@@ -1,0 +1,438 @@
+package resolver
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+)
+
+// JavaSystemProperties mimics properties available in Maven.
+type JavaSystemProperties struct {
+	JavaVersion   string
+	JavaHome      string
+	OSName        string
+	OSArch        string
+	OSVersion     string
+	FileSeparator string
+	PathSeparator string
+	LineSeparator string
+	UserHome      string
+	UserName      string
+	UserDir       string
+}
+
+func NewJavaSystemProperties() JavaSystemProperties {
+	isWindows := runtime.GOOS == "windows"
+	fileSep := "/"
+	pathSep := ":"
+	lineSep := "\n"
+	if isWindows {
+		fileSep = "\\"
+		pathSep = ";"
+		lineSep = "\r\n"
+	}
+
+	userHome := os.Getenv("HOME")
+	if userHome == "" {
+		userHome = os.Getenv("USERPROFILE")
+	}
+
+	userName := os.Getenv("USER")
+	if userName == "" {
+		userName = os.Getenv("USERNAME")
+	}
+
+	userDir, _ := os.Getwd()
+
+	return JavaSystemProperties{
+		JavaVersion:   os.Getenv("JAVA_VERSION"),
+		JavaHome:      os.Getenv("JAVA_HOME"),
+		OSName:        runtime.GOOS,
+		OSArch:        runtime.GOARCH,
+		OSVersion:     "", // System details aren't strictly required
+		FileSeparator: fileSep,
+		PathSeparator: pathSep,
+		LineSeparator: lineSep,
+		UserHome:      userHome,
+		UserName:      userName,
+		UserDir:       userDir,
+	}
+}
+
+func (jsp JavaSystemProperties) GetProperty(name string) string {
+	switch name {
+	case "java.version":
+		return jsp.JavaVersion
+	case "java.home":
+		return jsp.JavaHome
+	case "os.name":
+		return jsp.OSName
+	case "os.arch":
+		return jsp.OSArch
+	case "os.version":
+		return jsp.OSVersion
+	case "file.separator":
+		return jsp.FileSeparator
+	case "path.separator":
+		return jsp.PathSeparator
+	case "line.separator":
+		return jsp.LineSeparator
+	case "user.home":
+		return jsp.UserHome
+	case "user.name":
+		return jsp.UserName
+	case "user.dir":
+		return jsp.UserDir
+	default:
+		return ""
+	}
+}
+
+type ProjectContext struct {
+	Pom         *Pom
+	ParentChain []Pom
+	Basedir     string
+}
+
+type PomInterpolator struct {
+	MaxDepth         int
+	SystemProperties JavaSystemProperties
+}
+
+func NewPomInterpolator() *PomInterpolator {
+	return &PomInterpolator{
+		MaxDepth:         10,
+		SystemProperties: NewJavaSystemProperties(),
+	}
+}
+
+func (pi *PomInterpolator) Interpolate(pom *Pom, parentChain []Pom, additionalProperties map[string]string, basedir string) *EffectivePom {
+	// 1. Build property map
+	props := pi.buildPropertyMap(pom, parentChain, additionalProperties)
+
+	// 2. Build dependencyManagement
+	mgmt := pi.buildDependencyManagement(pom, parentChain)
+
+	ctx := &ProjectContext{
+		Pom:         pom,
+		ParentChain: parentChain,
+		Basedir:     basedir,
+	}
+
+	// 3. Interpolate dependencies
+	interpolatedDeps := make([]Dependency, len(pom.Dependencies))
+	for i, d := range pom.Dependencies {
+		interpolatedDeps[i] = pi.interpolateDependency(d, props, ctx)
+	}
+
+	// 4. Interpolate dependencyManagement
+	interpolatedMgmt := make([]Dependency, len(mgmt))
+	for i, d := range mgmt {
+		interpolatedMgmt[i] = pi.interpolateDependency(d, props, ctx)
+	}
+
+	// 5. Interpolate fields
+	groupId := pom.GroupID
+	if groupId == "" && pom.Parent != nil {
+		groupId = pom.Parent.GroupID
+	}
+	groupId = pi.interpolateValue(groupId, props, ctx)
+
+	version := pom.Version
+	if version == "" && pom.Parent != nil {
+		version = pom.Parent.Version
+	}
+	version = pi.interpolateValue(version, props, ctx)
+
+	name := pi.interpolateValue(pom.Name, props, ctx)
+	description := pi.interpolateValue(pom.Description, props, ctx)
+	url := pi.interpolateValue(pom.URL, props, ctx)
+
+	interpolatedPom := *pom
+	interpolatedPom.GroupID = groupId
+	interpolatedPom.Version = version
+	interpolatedPom.Name = name
+	interpolatedPom.Description = description
+	interpolatedPom.URL = url
+	interpolatedPom.Dependencies = interpolatedDeps
+	interpolatedPom.DependencyManagement = interpolatedMgmt
+
+	return &EffectivePom{
+		Pom:                  interpolatedPom,
+		ParentChain:          parentChain,
+		Properties:           props,
+		DependencyManagement: interpolatedMgmt,
+	}
+}
+
+func (pi *PomInterpolator) buildPropertyMap(pom *Pom, parentChain []Pom, additionalProperties map[string]string) PropertyMap {
+	props := make(PropertyMap)
+
+	// Additional properties first (lowest priority)
+	for k, v := range additionalProperties {
+		props[k] = v
+	}
+
+	// Parent properties
+	for i := len(parentChain) - 1; i >= 0; i-- {
+		for k, v := range parentChain[i].Properties {
+			props[k] = v
+		}
+	}
+
+	// Child properties (highest priority)
+	for k, v := range pom.Properties {
+		props[k] = v
+	}
+
+	return props
+}
+
+func (pi *PomInterpolator) buildDependencyManagement(pom *Pom, parentChain []Pom) []Dependency {
+	mgmtMap := make(map[string]Dependency)
+
+	// Parent management
+	for i := len(parentChain) - 1; i >= 0; i-- {
+		for _, dep := range parentChain[i].DependencyManagement {
+			if !dep.IsBomImport() {
+				mgmtMap[dep.ConflictKey()] = dep
+			}
+		}
+	}
+
+	// Child management
+	for _, dep := range pom.DependencyManagement {
+		if !dep.IsBomImport() {
+			mgmtMap[dep.ConflictKey()] = dep
+		}
+	}
+
+	var res []Dependency
+	for _, v := range mgmtMap {
+		res = append(res, v)
+	}
+	return res
+}
+
+func (pi *PomInterpolator) interpolateDependency(dep Dependency, props PropertyMap, ctx *ProjectContext) Dependency {
+	groupId := pi.interpolateValue(dep.GroupID, props, ctx)
+	if groupId == "" {
+		groupId = dep.GroupID
+	}
+
+	artifactId := pi.interpolateValue(dep.ArtifactID, props, ctx)
+	if artifactId == "" {
+		artifactId = dep.ArtifactID
+	}
+
+	version := pi.interpolateValue(dep.Version, props, ctx)
+	depType := pi.interpolateValue(dep.Type, props, ctx)
+	if depType == "" {
+		depType = dep.Type
+	}
+
+	classifier := pi.interpolateValue(dep.Classifier, props, ctx)
+	systemPath := pi.interpolateValue(dep.SystemPath, props, ctx)
+
+	d := dep
+	d.GroupID = groupId
+	d.ArtifactID = artifactId
+	d.Version = version
+	d.Type = depType
+	d.Classifier = classifier
+	d.SystemPath = systemPath
+	return d
+}
+
+func (pi *PomInterpolator) interpolateValue(val string, props PropertyMap, ctx *ProjectContext) string {
+	if val == "" {
+		return ""
+	}
+	if !strings.Contains(val, "$") {
+		return val
+	}
+	resolving := make(map[string]bool)
+	return pi.resolveProperties(val, props, ctx, resolving, 0)
+}
+
+var placeholderRegex = regexp.MustCompile(`\$\{([^}]+)\}`)
+
+func (pi *PomInterpolator) resolveProperties(val string, props PropertyMap, ctx *ProjectContext, resolving map[string]bool, depth int) string {
+	if depth > pi.MaxDepth {
+		return val
+	}
+
+	return placeholderRegex.ReplaceAllStringFunc(val, func(match string) string {
+		subMatches := placeholderRegex.FindStringSubmatch(match)
+		if len(subMatches) < 2 {
+			return match
+		}
+		propertyName := subMatches[1]
+
+		if resolving[propertyName] {
+			return match // Circular reference, leave unresolved
+		}
+
+		// Mark resolving
+		resolving[propertyName] = true
+		resolved := pi.resolveProperty(propertyName, props, ctx, resolving, depth+1)
+		delete(resolving, propertyName)
+
+		if resolved != "" {
+			return resolved
+		}
+		return match
+	})
+}
+
+func (pi *PomInterpolator) resolveProperty(name string, props PropertyMap, ctx *ProjectContext, resolving map[string]bool, depth int) string {
+	// 1. Check user-defined properties
+	if val, ok := props[name]; ok {
+		if strings.Contains(val, "$") {
+			return pi.resolveProperties(val, props, ctx, resolving, depth)
+		}
+		return val
+	}
+
+	// 2. Check project.* properties
+	if strings.HasPrefix(name, "project.") && ctx != nil {
+		projProp := pi.resolveProjectProperty(name, ctx)
+		if projProp != "" {
+			if strings.Contains(projProp, "$") {
+				return pi.resolveProperties(projProp, props, ctx, resolving, depth)
+			}
+			return projProp
+		}
+	}
+
+	// 3. Check pom.* properties (alias for project.*)
+	if strings.HasPrefix(name, "pom.") && ctx != nil {
+		aliasName := "project." + name[4:]
+		projProp := pi.resolveProjectProperty(aliasName, ctx)
+		if projProp != "" {
+			return projProp
+		}
+	}
+
+	// 4. Check Java system properties
+	if val := pi.SystemProperties.GetProperty(name); val != "" {
+		return val
+	}
+
+	// 5. Check env.* properties
+	if strings.HasPrefix(name, "env.") {
+		envVar := name[4:]
+		return os.Getenv(envVar)
+	}
+
+	return ""
+}
+
+func (pi *PomInterpolator) resolveProjectProperty(name string, ctx *ProjectContext) string {
+	pom := ctx.Pom
+	parent := pom.Parent
+
+	switch name {
+	case "project.groupId":
+		if pom.GroupID != "" {
+			return pom.GroupID
+		}
+		if parent != nil {
+			return parent.GroupID
+		}
+	case "project.artifactId":
+		return pom.ArtifactID
+	case "project.version":
+		if pom.Version != "" {
+			return pom.Version
+		}
+		if parent != nil {
+			return parent.Version
+		}
+	case "project.packaging":
+		return pom.Packaging
+	case "project.name":
+		return pom.Name
+	case "project.description":
+		return pom.Description
+	case "project.url":
+		return pom.URL
+	case "project.basedir":
+		return ctx.Basedir
+	case "project.build.directory":
+		if ctx.Basedir != "" {
+			return filepath.Join(ctx.Basedir, "target")
+		}
+	case "project.build.outputDirectory":
+		if ctx.Basedir != "" {
+			return filepath.Join(ctx.Basedir, "target", "classes")
+		}
+	case "project.build.sourceDirectory":
+		if ctx.Basedir != "" {
+			return filepath.Join(ctx.Basedir, "src", "main", "java")
+		}
+	case "project.build.testSourceDirectory":
+		if ctx.Basedir != "" {
+			return filepath.Join(ctx.Basedir, "src", "test", "java")
+		}
+	case "project.parent.groupId":
+		if parent != nil {
+			return parent.GroupID
+		}
+	case "project.parent.artifactId":
+		if parent != nil {
+			return parent.ArtifactID
+		}
+	case "project.parent.version":
+		if parent != nil {
+			return parent.Version
+		}
+	}
+	return ""
+}
+
+// DependencyManagementApplier fills defaults from dependencyManagement block.
+type DependencyManagementApplier struct{}
+
+func (dma DependencyManagementApplier) Apply(dependencies []Dependency, management []Dependency) []Dependency {
+	mgmtMap := make(map[string]Dependency)
+	for _, m := range management {
+		mgmtMap[m.ConflictKey()] = m
+	}
+
+	res := make([]Dependency, len(dependencies))
+	for i, dep := range dependencies {
+		managed, ok := mgmtMap[dep.ConflictKey()]
+		if !ok {
+			res[i] = dep
+			continue
+		}
+
+		// Apply management
+		merged := dep
+		if merged.Version == "" {
+			merged.Version = managed.Version
+		}
+		if merged.Type == "" || merged.Type == "jar" {
+			merged.Type = managed.Type
+		}
+		if merged.Classifier == "" {
+			merged.Classifier = managed.Classifier
+		}
+		if !merged.ScopeExplicit {
+			merged.Scope = managed.Scope
+			merged.ScopeExplicit = managed.ScopeExplicit
+			merged.ScopeStr = managed.ScopeStr
+		}
+		if merged.SystemPath == "" {
+			merged.SystemPath = managed.SystemPath
+		}
+		// Merge exclusions
+		merged.Exclusions = append(merged.Exclusions, managed.Exclusions...)
+		res[i] = merged
+	}
+
+	return res
+}

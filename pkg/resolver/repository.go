@@ -1,0 +1,630 @@
+package resolver
+
+import (
+	"crypto/md5"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// ArtifactCoordinate uniquely identifies an artifact.
+type ArtifactCoordinate struct {
+	GroupID    string
+	ArtifactID string
+	Version    string
+	Packaging  string
+	Classifier string
+}
+
+func ParseArtifactCoordinate(coord string) (ArtifactCoordinate, error) {
+	parts := strings.Split(coord, ":")
+	switch len(parts) {
+	case 3:
+		return ArtifactCoordinate{
+			GroupID:    parts[0],
+			ArtifactID: parts[1],
+			Version:    parts[2],
+			Packaging:  "jar",
+		}, nil
+	case 4:
+		return ArtifactCoordinate{
+			GroupID:    parts[0],
+			ArtifactID: parts[1],
+			Packaging:  parts[2],
+			Version:    parts[3],
+		}, nil
+	case 5:
+		return ArtifactCoordinate{
+			GroupID:    parts[0],
+			ArtifactID: parts[1],
+			Packaging:  parts[2],
+			Classifier: parts[3],
+			Version:    parts[4],
+		}, nil
+	default:
+		return ArtifactCoordinate{}, fmt.Errorf("invalid artifact coordinate: %s", coord)
+	}
+}
+
+func (ac ArtifactCoordinate) GroupPath() string {
+	return strings.ReplaceAll(ac.GroupID, ".", "/")
+}
+
+func (ac ArtifactCoordinate) BaseFilename() string {
+	fn := ac.ArtifactID + "-" + ac.Version
+	if ac.Classifier != "" {
+		fn = fn + "-" + ac.Classifier
+	}
+	return fn
+}
+
+func (ac ArtifactCoordinate) PomFilename() string {
+	return ac.ArtifactID + "-" + ac.Version + ".pom"
+}
+
+func (ac ArtifactCoordinate) ArtifactFilename(extension string) string {
+	ext := extension
+	if ext == "" {
+		ext = ac.PackagingToExtension()
+	}
+	return ac.BaseFilename() + "." + ext
+}
+
+func (ac ArtifactCoordinate) ArtifactPath() string {
+	return ac.GroupPath() + "/" + ac.ArtifactID + "/" + ac.Version
+}
+
+func (ac ArtifactCoordinate) PomPath() string {
+	return ac.ArtifactPath() + "/" + ac.PomFilename()
+}
+
+func (ac ArtifactCoordinate) ArtifactFilePath(extension string) string {
+	return ac.ArtifactPath() + "/" + ac.ArtifactFilename(extension)
+}
+
+func (ac ArtifactCoordinate) IsSnapshot() bool {
+	return strings.HasSuffix(ac.Version, "-SNAPSHOT")
+}
+
+func (ac ArtifactCoordinate) PackagingToExtension() string {
+	switch ac.Packaging {
+	case "bundle", "eclipse-plugin", "maven-plugin", "ejb", "ejb-client", "test-jar", "java-source", "javadoc":
+		return "jar"
+	default:
+		return ac.Packaging
+	}
+}
+
+func (ac ArtifactCoordinate) ConflictKey() string {
+	if ac.Classifier != "" {
+		return ac.GroupID + ":" + ac.ArtifactID + ":" + ac.Classifier
+	}
+	return ac.GroupID + ":" + ac.ArtifactID
+}
+
+func (ac ArtifactCoordinate) String() string {
+	if ac.Classifier != "" {
+		return ac.GroupID + ":" + ac.ArtifactID + ":" + ac.Packaging + ":" + ac.Classifier + ":" + ac.Version
+	}
+	if ac.Packaging != "jar" {
+		return ac.GroupID + ":" + ac.ArtifactID + ":" + ac.Packaging + ":" + ac.Version
+	}
+	return ac.GroupID + ":" + ac.ArtifactID + ":" + ac.Version
+}
+
+// FetchResult represents files resolved from a Repository.
+type FetchResult struct {
+	Content    []byte
+	CachedFile string
+	FromCache  bool
+}
+
+// Repository is the interface for resolving Maven artifacts.
+type Repository interface {
+	ID() string
+	Location() string
+	FetchPom(coord ArtifactCoordinate) (*FetchResult, error)
+	FetchArtifact(coord ArtifactCoordinate, extension string) (*FetchResult, error)
+	ListVersions(groupId, artifactId string) ([]MavenVersion, error)
+	FetchRaw(path string) (*FetchResult, error)
+	Close() error
+}
+
+// LocalRepository maps ~/.m2/repository.
+type LocalRepository struct {
+	id             string
+	RepositoryPath string
+}
+
+func NewLocalRepository(path string, id string) *LocalRepository {
+	return &LocalRepository{
+		id:             id,
+		RepositoryPath: path,
+	}
+}
+
+func DefaultLocalRepository() *LocalRepository {
+	hasLocalLib := false
+	var localRepoPath string
+	exePath, errExe := os.Executable()
+	if errExe == nil {
+		exeDir := filepath.Dir(exePath)
+		if _, errStat := os.Stat(filepath.Join(exeDir, "lib")); errStat == nil {
+			hasLocalLib = true
+			localRepoPath = filepath.Join(exeDir, "lib", "repository")
+		}
+	}
+	if !hasLocalLib {
+		cwd, errCwd := os.Getwd()
+		if errCwd == nil {
+			if _, errStat := os.Stat(filepath.Join(cwd, "lib")); errStat == nil {
+				hasLocalLib = true
+				localRepoPath = filepath.Join(cwd, "lib", "repository")
+			}
+		}
+	}
+
+	if hasLocalLib {
+		return NewLocalRepository(localRepoPath, "local")
+	}
+
+	// Fallback to local repository directory next to executable or in Cwd.
+	// We completely avoid any global system maven folders (e.g. ~/.m2).
+	var repoPath string
+	if exePath, errExe := os.Executable(); errExe == nil {
+		repoPath = filepath.Join(filepath.Dir(exePath), "repository")
+	} else {
+		cwd, _ := os.Getwd()
+		repoPath = filepath.Join(cwd, "repository")
+	}
+
+	return NewLocalRepository(repoPath, "local")
+}
+
+func (l *LocalRepository) ID() string       { return l.id }
+func (l *LocalRepository) Location() string { return l.RepositoryPath }
+
+func (l *LocalRepository) FetchPom(coord ArtifactCoordinate) (*FetchResult, error) {
+	return l.FetchRaw(coord.PomPath())
+}
+
+func (l *LocalRepository) FetchArtifact(coord ArtifactCoordinate, extension string) (*FetchResult, error) {
+	return l.FetchRaw(coord.ArtifactFilePath(extension))
+}
+
+type MetadataXML struct {
+	Versions []string `xml:"versioning>versions>version"`
+}
+
+func (l *LocalRepository) ListVersions(groupId, artifactId string) ([]MavenVersion, error) {
+	groupPath := strings.ReplaceAll(groupId, ".", "/")
+	metadataLocalPath := filepath.Join(l.RepositoryPath, groupPath, artifactId, "maven-metadata-local.xml")
+	data, err := os.ReadFile(metadataLocalPath)
+	if err != nil {
+		metadataPath := filepath.Join(l.RepositoryPath, groupPath, artifactId, "maven-metadata.xml")
+		data, err = os.ReadFile(metadataPath)
+	}
+
+	if err == nil {
+		var meta MetadataXML
+		if unmarshalXML(data, &meta) == nil {
+			var versions []MavenVersion
+			for _, v := range meta.Versions {
+				versions = append(versions, ParseMavenVersion(v))
+			}
+			return versions, nil
+		}
+	}
+
+	// Fallback to directory scan
+	dirPath := filepath.Join(l.RepositoryPath, groupPath, artifactId)
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return nil, nil
+	}
+
+	var versions []MavenVersion
+	for _, entry := range entries {
+		if entry.IsDir() {
+			vStr := entry.Name()
+			pomPath := filepath.Join(dirPath, vStr, artifactId+"-"+vStr+".pom")
+			if _, err := os.Stat(pomPath); err == nil {
+				versions = append(versions, ParseMavenVersion(vStr))
+			}
+		}
+	}
+	return versions, nil
+}
+
+func (l *LocalRepository) FetchRaw(path string) (*FetchResult, error) {
+	full := filepath.Join(l.RepositoryPath, path)
+	info, err := os.Stat(full)
+	if err != nil {
+		return nil, nil // Not found
+	}
+	if info.Size() == 0 {
+		return nil, nil
+	}
+	data, err := os.ReadFile(full)
+	if err != nil {
+		return nil, err
+	}
+	return &FetchResult{
+		Content:    data,
+		CachedFile: full,
+		FromCache:  true,
+	}, nil
+}
+
+func (l *LocalRepository) Save(path string, content []byte) (string, error) {
+	full := filepath.Join(l.RepositoryPath, path)
+	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(full, content, 0644); err != nil {
+		return "", err
+	}
+	return full, nil
+}
+
+func (l *LocalRepository) Close() error { return nil }
+
+// RemoteRepository fetches from HTTP endpoints.
+type RemoteRepository struct {
+	id         string
+	URL        string
+	LocalCache *LocalRepository
+	client     *http.Client
+}
+
+func NewRemoteRepository(urlStr string, id string, cache *LocalRepository) *RemoteRepository {
+	if !strings.HasSuffix(urlStr, "/") {
+		urlStr += "/"
+	}
+	return &RemoteRepository{
+		id:         id,
+		URL:        urlStr,
+		LocalCache: cache,
+		client: &http.Client{
+			Timeout: 30 * time.Second,
+		},
+	}
+}
+
+func (r *RemoteRepository) ID() string       { return r.id }
+func (r *RemoteRepository) Location() string { return r.URL }
+
+func (r *RemoteRepository) FetchPom(coord ArtifactCoordinate) (*FetchResult, error) {
+	path, err := r.resolveSnapshotPath(coord, "pom")
+	if err != nil {
+		path = coord.PomPath()
+	}
+	return r.fetchWithCache(path, true)
+}
+
+func (r *RemoteRepository) FetchArtifact(coord ArtifactCoordinate, extension string) (*FetchResult, error) {
+	path, err := r.resolveSnapshotPath(coord, extension)
+	if err != nil {
+		path = coord.ArtifactFilePath(extension)
+	}
+	return r.fetchWithCache(path, true)
+}
+
+type MetadataSnapshot struct {
+	XMLName        xml.Name          `xml:"metadata"`
+	GroupId        string            `xml:"groupId"`
+	ArtifactId     string            `xml:"artifactId"`
+	Version        string            `xml:"version"`
+	Timestamp      string            `xml:"versioning>snapshot>timestamp"`
+	BuildNumber    string            `xml:"versioning>snapshot>buildNumber"`
+	LocalCopy      bool              `xml:"versioning>snapshot>localCopy"`
+	SnapshotVersions []SnapshotVersionXml `xml:"versioning>snapshotVersions>snapshotVersion"`
+}
+
+type SnapshotVersionXml struct {
+	Extension  string `xml:"extension"`
+	Value      string `xml:"value"`
+	Classifier string `xml:"classifier"`
+}
+
+func (r *RemoteRepository) resolveSnapshotPath(coord ArtifactCoordinate, extension string) (string, error) {
+	if !coord.IsSnapshot() {
+		if extension == "pom" {
+			return coord.PomPath(), nil
+		}
+		return coord.ArtifactFilePath(extension), nil
+	}
+
+	metadataPath := coord.ArtifactPath() + "/maven-metadata.xml"
+	metaResult, err := r.FetchRaw(metadataPath)
+	if err != nil || metaResult == nil {
+		if extension == "pom" {
+			return coord.PomPath(), nil
+		}
+		return coord.ArtifactFilePath(extension), nil
+	}
+
+	var meta MetadataSnapshot
+	if err := unmarshalXML(metaResult.Content, &meta); err == nil {
+		ext := extension
+		if ext == "" {
+			ext = coord.PackagingToExtension()
+		}
+
+		// Look for matching snapshotVersion
+		for _, sv := range meta.SnapshotVersions {
+			if sv.Extension == ext && sv.Classifier == coord.Classifier {
+				return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + sv.Value + formatClassifier(coord.Classifier) + "." + ext, nil
+			}
+		}
+
+		if meta.Timestamp != "" && !meta.LocalCopy {
+			base := strings.TrimSuffix(coord.Version, "-SNAPSHOT")
+			resolvedVer := base + "-" + meta.Timestamp + "-" + meta.BuildNumber
+			return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + resolvedVer + formatClassifier(coord.Classifier) + "." + ext, nil
+		}
+	}
+
+	if extension == "pom" {
+		return coord.PomPath(), nil
+	}
+	return coord.ArtifactFilePath(extension), nil
+}
+
+func formatClassifier(c string) string {
+	if c != "" {
+		return "-" + c
+	}
+	return ""
+}
+
+func (r *RemoteRepository) ListVersions(groupId, artifactId string) ([]MavenVersion, error) {
+	groupPath := strings.ReplaceAll(groupId, ".", "/")
+	metadataPath := groupPath + "/" + artifactId + "/maven-metadata.xml"
+
+	metaResult, err := r.FetchRaw(metadataPath)
+	if err != nil || metaResult == nil {
+		return nil, nil
+	}
+
+	var meta MetadataXML
+	if err := unmarshalXML(metaResult.Content, &meta); err != nil {
+		return nil, err
+	}
+
+	var versions []MavenVersion
+	for _, v := range meta.Versions {
+		versions = append(versions, ParseMavenVersion(v))
+	}
+	return versions, nil
+}
+
+func (r *RemoteRepository) fetchWithCache(path string, verifyChecksum bool) (*FetchResult, error) {
+	if r.LocalCache != nil {
+		cached, err := r.LocalCache.FetchRaw(path)
+		if err == nil && cached != nil {
+			return cached, nil
+		}
+	}
+
+	result, err := r.FetchRaw(path)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, nil
+	}
+
+	// Verify checksums
+	if verifyChecksum {
+		if err := r.verifyChecksums(path, result.Content); err != nil {
+			// Checksum failed, return error or print warning based on policy (we log/warn and fail on true error)
+			return nil, err
+		}
+	}
+
+	if r.LocalCache != nil {
+		cachedFile, err := r.LocalCache.Save(path, result.Content)
+		if err == nil {
+			result.CachedFile = cachedFile
+			result.FromCache = true
+		}
+	}
+
+	return result, nil
+}
+
+func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
+	// Try SHA-1
+	sha1Result, err := r.FetchRaw(path + ".sha1")
+	if err == nil && sha1Result != nil {
+		expected := strings.TrimSpace(strings.Split(string(sha1Result.Content), " ")[0])
+		h := sha1.New()
+		h.Write(content)
+		actual := hex.EncodeToString(h.Sum(nil))
+		if strings.ToLower(expected) != strings.ToLower(actual) {
+			return fmt.Errorf("checksum validation failed (SHA-1) for %s: expected %s, got %s", path, expected, actual)
+		}
+		return nil
+	}
+	
+	// Try MD5
+	md5Result, err := r.FetchRaw(path + ".md5")
+	if err == nil && md5Result != nil {
+		expected := strings.TrimSpace(strings.Split(string(md5Result.Content), " ")[0])
+		h := md5.New()
+		h.Write(content)
+		actual := hex.EncodeToString(h.Sum(nil))
+		if strings.ToLower(expected) != strings.ToLower(actual) {
+			return fmt.Errorf("checksum validation failed (MD5) for %s: expected %s, got %s", path, expected, actual)
+		}
+		return nil
+	}
+
+	return nil
+}
+
+func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
+	fullURL, err := url.Parse(r.URL)
+	if err != nil {
+		return nil, err
+	}
+	ref, err := url.Parse(path)
+	if err != nil {
+		return nil, err
+	}
+	targetURL := fullURL.ResolveReference(ref).String()
+
+	resp, err := r.client.Get(targetURL)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP error %d resolving %s", resp.StatusCode, targetURL)
+	}
+
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	return &FetchResult{
+		Content:   data,
+		FromCache: false,
+	}, nil
+}
+
+func (r *RemoteRepository) Close() error {
+	r.client.CloseIdleConnections()
+	return nil
+}
+
+// CompositeRepository searches multiple repos in order.
+type CompositeRepository struct {
+	id           string
+	Repositories []Repository
+}
+
+func NewCompositeRepository(repos []Repository, id string) *CompositeRepository {
+	return &CompositeRepository{
+		id:           id,
+		Repositories: repos,
+	}
+}
+
+func (c *CompositeRepository) ID() string { return c.id }
+func (c *CompositeRepository) Location() string {
+	var locs []string
+	for _, repo := range c.Repositories {
+		locs = append(locs, repo.Location())
+	}
+	return strings.Join(locs, ", ")
+}
+
+func (c *CompositeRepository) FetchPom(coord ArtifactCoordinate) (*FetchResult, error) {
+	for _, repo := range c.Repositories {
+		res, err := repo.FetchPom(coord)
+		if err == nil && res != nil {
+			return res, nil
+		}
+	}
+	return nil, nil
+}
+
+func (c *CompositeRepository) FetchArtifact(coord ArtifactCoordinate, extension string) (*FetchResult, error) {
+	for _, repo := range c.Repositories {
+		res, err := repo.FetchArtifact(coord, extension)
+		if err == nil && res != nil {
+			return res, nil
+		}
+	}
+	return nil, nil
+}
+
+func (c *CompositeRepository) ListVersions(groupId, artifactId string) ([]MavenVersion, error) {
+	versionMap := make(map[string]MavenVersion)
+	for _, repo := range c.Repositories {
+		versions, err := repo.ListVersions(groupId, artifactId)
+		if err == nil {
+			for _, v := range versions {
+				versionMap[v.Canonical] = v
+			}
+		}
+	}
+	
+	// Sort unique versions
+	var list []MavenVersion
+	for _, v := range versionMap {
+		list = append(list, v)
+	}
+	
+	// Sort list ascending
+	for i := 0; i < len(list); i++ {
+		for j := i + 1; j < len(list); j++ {
+			if list[j].LessThan(list[i]) {
+				list[i], list[j] = list[j], list[i]
+			}
+		}
+	}
+	return list, nil
+}
+
+func (c *CompositeRepository) FetchRaw(path string) (*FetchResult, error) {
+	for _, repo := range c.Repositories {
+		res, err := repo.FetchRaw(path)
+		if err == nil && res != nil {
+			return res, nil
+		}
+	}
+	return nil, nil
+}
+
+func (c *CompositeRepository) Close() error {
+	for _, repo := range c.Repositories {
+		repo.Close()
+	}
+	return nil
+}
+
+// MD5 crypto helper
+func computeMD5(data []byte) string {
+	h := md5.New()
+	h.Write(data)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// SHA-1 crypto helper
+func computeSHA1(data []byte) string {
+	h := sha1.New()
+	h.Write(data)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// SHA-256 crypto helper
+func computeSHA256(data []byte) string {
+	h := sha256.New()
+	h.Write(data)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// SHA-512 crypto helper
+func computeSHA512(data []byte) string {
+	h := sha512.New()
+	h.Write(data)
+	return hex.EncodeToString(h.Sum(nil))
+}

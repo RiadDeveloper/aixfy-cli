@@ -1,0 +1,216 @@
+package services
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+type FileService struct {
+	Cwd          string
+	AIXFYHomeDir string
+	lgr          *Logger
+}
+
+func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
+	var homeDir string
+	var exeDir string
+	exePath, errExe := os.Executable()
+	if errExe == nil {
+		exeDir = filepath.Dir(exePath)
+	}
+
+	// First, check if a local "lib" folder exists next to the executable or in cwd.
+	// If it does, we are in portable mode and prioritize the local installation directory.
+	isPortable := false
+	if exeDir != "" {
+		if fi, err := os.Stat(filepath.Join(exeDir, "lib")); err == nil && fi.IsDir() {
+			homeDir = exeDir
+			isPortable = true
+		}
+	}
+	if !isPortable {
+		if fi, err := os.Stat(filepath.Join(cwd, "lib")); err == nil && fi.IsDir() {
+			if exeDir != "" {
+				homeDir = exeDir
+			} else {
+				homeDir = cwd
+			}
+			isPortable = true
+		}
+	}
+
+	if !isPortable {
+		if val := os.Getenv("AIXFY_HOME"); val != "" {
+			homeDir = val
+		} else if val := os.Getenv("AIXFY_DATA_DIR"); val != "" {
+			lgr.Warn("AIXFY_DATA_DIR env var is deprecated. Use AIXFY_HOME instead.")
+			homeDir = val
+		} else {
+			if exeDir != "" {
+				homeDir = exeDir
+			} else {
+				homeDir = cwd
+			}
+		}
+	}
+
+	// Create home dir if it doesn't exist
+	if err := os.MkdirAll(homeDir, 0755); err != nil {
+		return nil, fmt.Errorf("could not create AIXFY data directory at %s: %v", homeDir, err)
+	}
+
+	return &FileService{
+		Cwd:          cwd,
+		AIXFYHomeDir: homeDir,
+		lgr:          lgr,
+	}, nil
+}
+
+func (fs *FileService) SrcDir() string {
+	return filepath.Join(fs.Cwd, "src")
+}
+
+func (fs *FileService) LocalDepsDir() string {
+	return filepath.Join(fs.Cwd, "deps")
+}
+
+func (fs *FileService) DotAIXFYDir() string {
+	return filepath.Join(fs.Cwd, ".AIXFY")
+}
+
+func (fs *FileService) BuildDir() string {
+	p := filepath.Join(fs.DotAIXFYDir(), "build")
+	os.MkdirAll(p, 0755)
+	return p
+}
+
+func (fs *FileService) BuildClassesDir() string {
+	p := filepath.Join(fs.BuildDir(), "classes")
+	os.MkdirAll(p, 0755)
+	return p
+}
+
+func (fs *FileService) BuildRawDir() string {
+	p := filepath.Join(fs.BuildDir(), "raw")
+	os.MkdirAll(p, 0755)
+	return p
+}
+
+func (fs *FileService) BuildFilesDir() string {
+	p := filepath.Join(fs.BuildDir(), "files")
+	os.MkdirAll(p, 0755)
+	return p
+}
+
+func (fs *FileService) BuildKaptDir() string {
+	p := filepath.Join(fs.BuildDir(), "kapt")
+	os.MkdirAll(p, 0755)
+	return p
+}
+
+func (fs *FileService) BuildAarsDir() string {
+	p := filepath.Join(fs.BuildDir(), "extracted-aars")
+	os.MkdirAll(p, 0755)
+	return p
+}
+
+func (fs *FileService) ResolveLibPath(subPaths ...string) (string, bool) {
+	// 1. Check next to executable
+	exePath, err := os.Executable()
+	if err == nil {
+		exeDir := filepath.Dir(exePath)
+		path := filepath.Join(append([]string{exeDir, "lib"}, subPaths...)...)
+		if _, err := os.Stat(path); err == nil {
+			return path, true
+		}
+	}
+
+	// 2. Check in current working directory
+	path := filepath.Join(append([]string{fs.Cwd, "lib"}, subPaths...)...)
+	if _, err := os.Stat(path); err == nil {
+		return path, true
+	}
+
+	return "", false
+}
+
+func (fs *FileService) LibsDir() string {
+	if localPath, ok := fs.ResolveLibPath("libs"); ok {
+		return localPath
+	}
+	return filepath.Join(fs.AIXFYHomeDir, "libs")
+}
+
+func (fs *FileService) ConfigFile() string {
+	candidates := []string{
+		"aixfy.yml",
+		"aixfy.yaml",
+		"AIXFY.yml",
+		"AIXFY.yaml",
+	}
+
+	for _, c := range candidates {
+		path := filepath.Join(fs.Cwd, c)
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return filepath.Join(fs.Cwd, "aixfy.yml")
+}
+
+func (fs *FileService) JavacArgsFile() string {
+	return filepath.Join(fs.BuildFilesDir(), "javac.args")
+}
+
+func (fs *FileService) KotlincArgsFile() string {
+	return filepath.Join(fs.BuildFilesDir(), "kotlinc.args")
+}
+
+func (fs *FileService) JavaHomeDir() (string, error) {
+	javaHome := os.Getenv("JAVA_HOME")
+	if javaHome != "" {
+		return javaHome, nil
+	}
+
+	// Try running "where java" on windows or "which java" on unix
+	cmdName := "which"
+	if runtime.GOOS == "windows" {
+		cmdName = "where"
+	}
+
+	outBytes, err := exec.Command(cmdName, "java").Output()
+	if err != nil {
+		return "", fmt.Errorf("java binary not found in PATH: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(string(outBytes)), "\n")
+	if len(lines) == 0 || lines[0] == "" {
+		return "", fmt.Errorf("could not find java binary")
+	}
+
+	exe := strings.TrimSpace(lines[0])
+	// Resolve symlinks
+	realExe, err := filepath.EvalSymlinks(exe)
+	if err == nil {
+		exe = realExe
+	}
+	// exe is usually jdk/bin/java, parent of parent is JDK home
+	return filepath.Dir(filepath.Dir(exe)), nil
+}
+
+func (fs *FileService) ResolveFilePath(subPaths ...string) (string, error) {
+	// First check in portable lib directory
+	if path, ok := fs.ResolveLibPath(subPaths...); ok {
+		return path, nil
+	}
+	// Fallback to home directory
+	homePath := filepath.Join(append([]string{fs.AIXFYHomeDir}, subPaths...)...)
+	if _, err := os.Stat(homePath); err == nil {
+		return homePath, nil
+	}
+	return "", fmt.Errorf("unable to resolve path: %s", filepath.Join(subPaths...))
+}

@@ -1,0 +1,104 @@
+package resolver
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+type Scope string
+
+const (
+	ScopeCompile  Scope = "compile"
+	ScopeRuntime  Scope = "runtime"
+	ScopeProvided Scope = "provided"
+	ScopeTest     Scope = "test"
+	ScopeSystem   Scope = "system"
+	ScopeImport   Scope = "import"
+)
+
+// Artifact represents a downloaded library or coordinate in the cache database.
+type Artifact struct {
+	Coordinate   string   `json:"coordinate"`
+	Scope        Scope    `json:"scope"`
+	ArtifactFile string   `json:"artifactFile"`
+	SourcesJar   string   `json:"sourcesJar"`
+	Dependencies []string `json:"dependencies"`
+	Packaging    string   `json:"packaging"`
+}
+
+func (a *Artifact) GroupId() string {
+	parts := strings.Split(a.Coordinate, ":")
+	if len(parts) > 0 {
+		return parts[0]
+	}
+	return ""
+}
+
+func (a *Artifact) ArtifactId() string {
+	parts := strings.Split(a.Coordinate, ":")
+	if len(parts) > 1 {
+		return parts[1]
+	}
+	return ""
+}
+
+func (a *Artifact) VersionStr() string {
+	parts := strings.Split(a.Coordinate, ":")
+	if len(parts) > 2 {
+		return parts[2]
+	}
+	return ""
+}
+
+// ClassesJar returns the path to the JAR file containing the compiled bytecode.
+// For AAR files, it refers to the classes.jar inside the extracted folder.
+func (a *Artifact) ClassesJar() (string, error) {
+	if a.Packaging == "jar" || strings.HasSuffix(a.ArtifactFile, ".jar") {
+		return a.ArtifactFile, nil
+	}
+	if a.Packaging == "aar" || strings.HasSuffix(a.ArtifactFile, ".aar") {
+		dir := filepath.Dir(a.ArtifactFile)
+		nameWithoutExt := strings.TrimSuffix(filepath.Base(a.ArtifactFile), filepath.Ext(a.ArtifactFile))
+		extractedDir := filepath.Join(dir, nameWithoutExt)
+		return filepath.Join(extractedDir, "classes.jar"), nil
+	}
+	return "", fmt.Errorf("unexpected packaging (%s) for %s", a.Packaging, a.Coordinate)
+}
+
+// ClasspathJars returns the unique paths to the classes jars of this artifact and its dependencies recursively.
+func (a *Artifact) ClasspathJars(artifactIndex map[string]*Artifact) []string {
+	visited := make(map[string]bool)
+	var collect func(*Artifact) []string
+	collect = func(art *Artifact) []string {
+		if visited[art.Coordinate] {
+			return nil
+		}
+		visited[art.Coordinate] = true
+
+		cJar, err := art.ClassesJar()
+		if err != nil {
+			return nil
+		}
+		res := []string{cJar}
+
+		for _, depCoord := range art.Dependencies {
+			if depArt, exists := artifactIndex[depCoord]; exists {
+				res = append(res, collect(depArt)...)
+			}
+		}
+		return res
+	}
+
+	rawResult := collect(a)
+	// Deduplicate
+	seen := make(map[string]bool)
+	var unique []string
+	for _, path := range rawResult {
+		if !seen[path] && path != "" {
+			seen[path] = true
+			unique = append(unique, path)
+		}
+	}
+	return unique
+}

@@ -1,0 +1,606 @@
+package services
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/resolver"
+	"aixfy/pkg/utils"
+
+	"github.com/fatih/color"
+)
+
+const (
+	AIXFYApCoord = "io.github.RiadDeveloper.AIXFY:processor:" + utils.AnnotationProcVersion
+	R8Coord      = "com.android.tools:r8:3.3.28"
+	PgCoord      = "com.guardsquare:proguard-base:7.2.2"
+	DesugarCoord = "io.github.RiadDeveloper:desugar:1.0.0"
+)
+
+var ManifMergerAndDeps = []string{
+	"com.android.tools.build:manifest-merger:30.0.0",
+	"org.w3c:dom:2.3.0-jaxb-1.0.6",
+	"xml-apis:xml-apis:1.4.01",
+}
+
+const KotlinGroupId = "org.jetbrains.kotlin"
+
+type LibService struct {
+	fs                  *FileService
+	lgr                 *Logger
+	Ai2ProvidedDepsBox  *resolver.CacheBox
+	BuildLibsBox        *resolver.CacheBox
+	ExtensionDepsBox    *resolver.CacheBox
+}
+
+func NewLibService(fs *FileService, lgr *Logger) (*LibService, error) {
+	cacheDir := filepath.Join(fs.AIXFYHomeDir, "cache")
+	if localCache, ok := fs.ResolveLibPath("cache"); ok {
+		cacheDir = localCache
+	}
+
+	providedBox, err := resolver.OpenCacheBox(cacheDir, utils.ProvidedDepsBoxName)
+	if err != nil {
+		return nil, err
+	}
+
+	buildLibsBox, err := resolver.OpenCacheBox(cacheDir, utils.BuildLibsBoxName)
+	if err != nil {
+		return nil, err
+	}
+
+	var extBox *resolver.CacheBox
+	configFile := fs.ConfigFile()
+	if _, err := os.Stat(configFile); err == nil {
+		extBox, err = resolver.OpenCacheBox(fs.DotAIXFYDir(), utils.ExtensionDepsBoxName)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return &LibService{
+		fs:                 fs,
+		lgr:                lgr,
+		Ai2ProvidedDepsBox: providedBox,
+		BuildLibsBox:       buildLibsBox,
+		ExtensionDepsBox:   extBox,
+	}, nil
+}
+
+func (ls *LibService) AndroidJarPath() (string, error) {
+	// 1. Try to find the exact SDK version folder (e.g. android/android-33/android.jar)
+	exactPath := filepath.Join("android", "android-"+utils.AndroidPlatformSdkVersion, "android.jar")
+	if path, err := ls.fs.ResolveFilePath(exactPath); err == nil {
+		return path, nil
+	}
+
+	// 2. Try any folder under android/ (e.g. android/android-35/android.jar)
+	parentDir, err := ls.fs.ResolveFilePath("android")
+	if err == nil {
+		entries, err := os.ReadDir(parentDir)
+		if err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() && strings.HasPrefix(entry.Name(), "android-") {
+					candidate := filepath.Join(parentDir, entry.Name(), "android.jar")
+					if _, err := os.Stat(candidate); err == nil {
+						return candidate, nil
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Fallback: check legacy path libs/android-33.jar
+	if path, err := ls.fs.ResolveFilePath("libs", "android-"+utils.AndroidPlatformSdkVersion+".jar"); err == nil {
+		return path, nil
+	}
+
+	// 4. Fallback: check appinventor/android-33.jar (or libs/)
+	if path, err := ls.fs.ResolveFilePath("appinventor", "android-"+utils.AndroidPlatformSdkVersion+".jar"); err == nil {
+		return path, nil
+	}
+
+	return "", fmt.Errorf("unable to locate android.jar (tried SDK %s)", utils.AndroidPlatformSdkVersion)
+}
+
+func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artifact, error) {
+	var local []resolver.Artifact
+
+	// Determine the appinventor libraries folder
+	appinventorDir, err := ls.fs.ResolveFilePath("appinventor")
+	if err != nil {
+		// Fallback to legacy "libs" directory
+		appinventorDir, _ = ls.fs.ResolveFilePath("libs")
+	}
+
+	var appinventorFiles []string
+	if appinventorDir != "" {
+		entries, err := os.ReadDir(appinventorDir)
+		if err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					ext := strings.ToLower(filepath.Ext(entry.Name()))
+					if (ext == ".jar" || ext == ".aar") && !strings.HasPrefix(entry.Name(), "android-") {
+						appinventorFiles = append(appinventorFiles, entry.Name())
+					}
+				}
+			}
+		}
+	}
+
+	for _, f := range appinventorFiles {
+		ext := strings.TrimPrefix(filepath.Ext(f), ".")
+		local = append(local, resolver.Artifact{
+			Coordinate:   f,
+			Scope:        resolver.ScopeProvided,
+			ArtifactFile: filepath.Join(appinventorDir, f),
+			Packaging:    ext,
+			Dependencies: []string{},
+		})
+	}
+
+	// Resolve the Android.jar file
+	androidJar, err := ls.AndroidJarPath()
+	if err == nil && androidJar != "" {
+		local = append(local, resolver.Artifact{
+			Coordinate:   filepath.Base(androidJar),
+			Scope:        resolver.ScopeProvided,
+			ArtifactFile: androidJar,
+			Packaging:    "jar",
+			Dependencies: []string{},
+		})
+	}
+
+	// Fetch cached provided deps
+	var cached []resolver.Artifact
+	for _, key := range ls.Ai2ProvidedDepsBox.Keys() {
+		art, err := ls.Ai2ProvidedDepsBox.Get(key)
+		if err == nil && art != nil {
+			ls.adjustArtifactPaths(art)
+			cached = append(cached, *art)
+		}
+	}
+
+	if cfg == nil {
+		return append(cached, local...), nil
+	}
+
+	// Fetch extension remote provided dependencies
+	var extProvided []resolver.Artifact
+	if ls.ExtensionDepsBox != nil {
+		for _, depCoord := range cfg.ProvidedDependencies {
+			if strings.HasSuffix(depCoord, ".jar") || strings.HasSuffix(depCoord, ".aar") {
+				continue // handled as local jar/aar
+			}
+			art, err := ls.ExtensionDepsBox.Get(depCoord)
+			if err == nil && art != nil {
+				ls.adjustArtifactPaths(art)
+				extProvided = append(extProvided, *art)
+			}
+		}
+	}
+
+	// Local provided deps in cfg
+	for _, dep := range cfg.ProvidedDependencies {
+		if strings.HasSuffix(dep, ".jar") || strings.HasSuffix(dep, ".aar") {
+			ext := strings.TrimPrefix(filepath.Ext(dep), ".")
+			extProvided = append(extProvided, resolver.Artifact{
+				Coordinate:   dep,
+				Scope:        resolver.ScopeProvided,
+				ArtifactFile: filepath.Join(ls.fs.LocalDepsDir(), dep),
+				Packaging:    ext,
+				Dependencies: []string{},
+			})
+		}
+	}
+
+	return append(append(cached, extProvided...), local...), nil
+}
+
+func (ls *LibService) ExtensionDependencies(
+	cfg *config.Config,
+	includeAi2ProvidedDeps bool,
+	includeProjectProvidedDeps bool,
+	includeLocal bool,
+) ([]resolver.Artifact, error) {
+	var results []resolver.Artifact
+
+	// Load all cached deps
+	var allExtRemote []resolver.Artifact
+	if ls.ExtensionDepsBox != nil {
+		for _, key := range ls.ExtensionDepsBox.Keys() {
+			art, err := ls.ExtensionDepsBox.Get(key)
+			if err == nil && art != nil {
+				ls.adjustArtifactPaths(art)
+				allExtRemote = append(allExtRemote, *art)
+			}
+		}
+	}
+
+	// Direct dependencies
+	var direct []resolver.Artifact
+	for _, coord := range cfg.Dependencies {
+		if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+			continue // skip local
+		}
+		for _, art := range allExtRemote {
+			if art.Coordinate == coord {
+				direct = append(direct, art)
+				break
+			}
+		}
+	}
+
+	// Resolve transitive dependencies
+	requiredMap := make(map[string]resolver.Artifact)
+	ls.collectRequiredDeps(allExtRemote, direct, requiredMap)
+
+	var required []resolver.Artifact
+	for _, art := range requiredMap {
+		required = append(required, art)
+	}
+
+	// Direct project provided dependencies
+	var directProvided []resolver.Artifact
+	for _, coord := range cfg.ProvidedDependencies {
+		if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+			continue
+		}
+		for _, art := range allExtRemote {
+			if art.Coordinate == coord {
+				directProvided = append(directProvided, art)
+				break
+			}
+		}
+	}
+
+	requiredProvidedMap := make(map[string]resolver.Artifact)
+	ls.collectRequiredDeps(allExtRemote, directProvided, requiredProvidedMap)
+
+	var requiredProjectProvided []resolver.Artifact
+	for _, art := range requiredProvidedMap {
+		requiredProjectProvided = append(requiredProjectProvided, art)
+	}
+
+	// Local JARs/AARs
+	var local []resolver.Artifact
+	var localAars []string
+	if includeLocal {
+		for _, dep := range cfg.Dependencies {
+			if strings.HasSuffix(dep, ".jar") || strings.HasSuffix(dep, ".aar") {
+				ext := strings.TrimPrefix(filepath.Ext(dep), ".")
+				localPath := filepath.Join(ls.fs.LocalDepsDir(), dep)
+				local = append(local, resolver.Artifact{
+					Coordinate:   dep,
+					Scope:        resolver.ScopeCompile,
+					ArtifactFile: localPath,
+					Packaging:    ext,
+					Dependencies: []string{},
+				})
+
+				if ext == "aar" {
+					localAars = append(localAars, localPath)
+				}
+			}
+		}
+
+		// Extract local AARs
+		if len(localAars) > 0 {
+			if err := ls.ExtractAars(localAars); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	results = append(results, required...)
+	if includeLocal {
+		results = append(results, local...)
+	}
+	if includeAi2ProvidedDeps {
+		ai2Prov, err := ls.ProvidedDependencies(cfg)
+		if err == nil {
+			results = append(results, ai2Prov...)
+		}
+	}
+	if includeProjectProvidedDeps {
+		results = append(results, requiredProjectProvided...)
+	}
+
+	return results, nil
+}
+
+func (ls *LibService) collectRequiredDeps(
+	all []resolver.Artifact,
+	direct []resolver.Artifact,
+	collected map[string]resolver.Artifact,
+) {
+	for _, art := range direct {
+		if _, exists := collected[art.Coordinate]; exists {
+			continue
+		}
+		collected[art.Coordinate] = art
+
+		var childDeps []resolver.Artifact
+		for _, childCoord := range art.Dependencies {
+			for _, item := range all {
+				if item.Coordinate == childCoord {
+					childDeps = append(childDeps, item)
+					break
+				}
+			}
+		}
+		ls.collectRequiredDeps(all, childDeps, collected)
+	}
+}
+
+func (ls *LibService) ExtractAars(aars []string) error {
+	for _, aar := range aars {
+		var dest string
+		// Local AARs extracted under .AIXFY/build/extracted-aars/<aar_name>
+		// Remote AARs extracted in their own path directory
+		if strings.HasPrefix(aar, ls.fs.LocalDepsDir()) {
+			name := strings.TrimSuffix(filepath.Base(aar), filepath.Ext(aar))
+			dest = filepath.Join(ls.fs.BuildAarsDir(), name)
+		} else {
+			name := strings.TrimSuffix(filepath.Base(aar), filepath.Ext(aar))
+			dest = filepath.Join(filepath.Dir(aar), name)
+		}
+
+		if _, err := os.Stat(dest); os.IsNotExist(err) {
+			if err := utils.Unzip(aar, dest); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (ls *LibService) BuildLibArtifacts() ([]resolver.Artifact, error) {
+	var res []resolver.Artifact
+	for _, key := range ls.BuildLibsBox.Keys() {
+		art, err := ls.BuildLibsBox.Get(key)
+		if err == nil && art != nil {
+			ls.adjustArtifactPaths(art)
+			res = append(res, *art)
+		}
+	}
+	return res, nil
+}
+
+func (ls *LibService) findArtifact(box *resolver.CacheBox, coord string) (*resolver.Artifact, error) {
+	art, err := box.Get(coord)
+	if err != nil || art == nil {
+		ls.lgr.Err(fmt.Sprintf("Unable to find a required library in cache: %s", coord))
+		ls.lgr.Log("Try running `aixfy deps sync`", color.GreenString("help  "))
+		return nil, fmt.Errorf("missing library in cache: %s", coord)
+	}
+	ls.adjustArtifactPaths(art)
+	return art, nil
+}
+
+func (ls *LibService) ProcessorJar() (string, error) {
+	if path, err := ls.fs.ResolveFilePath("tools", "processor.jar"); err == nil {
+		return path, nil
+	}
+	art, err := ls.findArtifact(ls.BuildLibsBox, AIXFYApCoord)
+	if err != nil {
+		return "", err
+	}
+	return art.ClassesJar()
+}
+
+func (ls *LibService) R8Jar() (string, error) {
+	if path, err := ls.fs.ResolveFilePath("tools", "d8.jar"); err == nil {
+		return path, nil
+	}
+	if path, err := ls.fs.ResolveFilePath("tools", "r8.jar"); err == nil {
+		return path, nil
+	}
+	art, err := ls.findArtifact(ls.BuildLibsBox, R8Coord)
+	if err != nil {
+		return "", err
+	}
+	return art.ClassesJar()
+}
+
+func (ls *LibService) PgJars() ([]string, error) {
+	if dir, err := ls.fs.ResolveFilePath("proguard"); err == nil {
+		var jars []string
+		entries, err := os.ReadDir(dir)
+		if err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".jar") {
+					jars = append(jars, filepath.Join(dir, entry.Name()))
+				}
+			}
+		}
+		if len(jars) > 0 {
+			return jars, nil
+		}
+	}
+	if path, err := ls.fs.ResolveFilePath("tools", "proguard.jar"); err == nil {
+		return []string{path}, nil
+	}
+
+	art, err := ls.findArtifact(ls.BuildLibsBox, PgCoord)
+	if err != nil {
+		return nil, err
+	}
+	all, _ := ls.BuildLibArtifacts()
+	idx := make(map[string]*resolver.Artifact)
+	for i := range all {
+		idx[all[i].Coordinate] = &all[i]
+	}
+	return art.ClasspathJars(idx), nil
+}
+
+func (ls *LibService) DesugarJar() (string, error) {
+	if path, err := ls.fs.ResolveFilePath("tools", "desugar.jar"); err == nil {
+		return path, nil
+	}
+	art, err := ls.findArtifact(ls.BuildLibsBox, DesugarCoord)
+	if err != nil {
+		return "", err
+	}
+	return art.ClassesJar()
+}
+
+func (ls *LibService) ManifMergerJars() ([]string, error) {
+	if path, err := ls.fs.ResolveFilePath("tools", "manifest-merger.jar"); err == nil {
+		return []string{path}, nil
+	}
+
+	all, _ := ls.BuildLibArtifacts()
+	idx := make(map[string]*resolver.Artifact)
+	for i := range all {
+		idx[all[i].Coordinate] = &all[i]
+	}
+
+	var res []string
+	seen := make(map[string]bool)
+	for _, coord := range ManifMergerAndDeps {
+		art, err := ls.findArtifact(ls.BuildLibsBox, coord)
+		if err == nil {
+			jars := art.ClasspathJars(idx)
+			for _, jar := range jars {
+				if !seen[jar] && jar != "" {
+					seen[jar] = true
+					res = append(res, jar)
+				}
+			}
+		}
+	}
+	return res, nil
+}
+
+func (ls *LibService) getKotlinLibDir(ktVersion string) (string, error) {
+	exactPath := filepath.Join("compilers", "kotlinc", ktVersion, "lib")
+	if dir, err := ls.fs.ResolveFilePath(exactPath); err == nil {
+		return dir, nil
+	}
+
+	if dir, err := ls.fs.ResolveFilePath("compilers", "kotlinc", "lib"); err == nil {
+		return dir, nil
+	}
+
+	parentDir, err := ls.fs.ResolveFilePath("compilers", "kotlinc")
+	if err == nil {
+		entries, err := os.ReadDir(parentDir)
+		if err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() {
+					candidate := filepath.Join(parentDir, entry.Name(), "lib")
+					if _, err := os.Stat(candidate); err == nil {
+						return candidate, nil
+					}
+				}
+			}
+		}
+	}
+
+	return "", fmt.Errorf("unable to locate Kotlin compiler libraries")
+}
+
+func (ls *LibService) KotlincJars(ktVersion string) ([]string, error) {
+	if libDir, err := ls.getKotlinLibDir(ktVersion); err == nil {
+		var jars []string
+		entries, err := os.ReadDir(libDir)
+		if err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".jar") {
+					jars = append(jars, filepath.Join(libDir, entry.Name()))
+				}
+			}
+		}
+		if len(jars) > 0 {
+			return jars, nil
+		}
+	}
+
+	coord := KotlinGroupId + ":kotlin-compiler-embeddable:" + ktVersion
+	art, err := ls.findArtifact(ls.BuildLibsBox, coord)
+	if err != nil {
+		return nil, err
+	}
+	all, _ := ls.BuildLibArtifacts()
+	idx := make(map[string]*resolver.Artifact)
+	for i := range all {
+		idx[all[i].Coordinate] = &all[i]
+	}
+	return art.ClasspathJars(idx), nil
+}
+
+func (ls *LibService) KaptJars(ktVersion string) ([]string, error) {
+	if libDir, err := ls.getKotlinLibDir(ktVersion); err == nil {
+		kaptPath := filepath.Join(libDir, "kotlin-annotation-processing.jar")
+		if _, err := os.Stat(kaptPath); err == nil {
+			return []string{kaptPath}, nil
+		}
+		entries, err := os.ReadDir(libDir)
+		if err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() && strings.Contains(strings.ToLower(entry.Name()), "annotation") && strings.HasSuffix(entry.Name(), ".jar") {
+					return []string{filepath.Join(libDir, entry.Name())}, nil
+				}
+			}
+		}
+	}
+
+	coord := KotlinGroupId + ":kotlin-annotation-processing-embeddable:" + ktVersion
+	art, err := ls.findArtifact(ls.BuildLibsBox, coord)
+	if err != nil {
+		return nil, err
+	}
+	all, _ := ls.BuildLibArtifacts()
+	idx := make(map[string]*resolver.Artifact)
+	for i := range all {
+		idx[all[i].Coordinate] = &all[i]
+	}
+	return art.ClasspathJars(idx), nil
+}
+
+func (ls *LibService) adjustArtifactPaths(art *resolver.Artifact) {
+	if art == nil {
+		return
+	}
+
+	// Check if local lib exists
+	if _, ok := ls.fs.ResolveLibPath(); !ok {
+		return // not in local lib mode
+	}
+
+	// We resolve where the local lib root is
+	libRoot, _ := ls.fs.ResolveLibPath()
+
+	adjustPath := func(path string) string {
+		if path == "" {
+			return ""
+		}
+
+		// Find folder name like "repository", "libs", "tools", "cache", "appinventor" in the path
+		parts := []string{"repository", "libs", "tools", "cache", "appinventor"}
+		for _, part := range parts {
+			// Check if the path contains "/part/" or "\part\"
+			sepPart := string(filepath.Separator) + part + string(filepath.Separator)
+			idx := strings.Index(path, sepPart)
+			if idx != -1 {
+				return filepath.Join(libRoot, path[idx+1:])
+			}
+
+			// Fallback: check with forward slash just in case
+			forwardSepPart := "/" + part + "/"
+			idx = strings.Index(path, forwardSepPart)
+			if idx != -1 {
+				return filepath.Join(libRoot, filepath.FromSlash(path[idx+1:]))
+			}
+		}
+
+		return path
+	}
+
+	art.ArtifactFile = adjustPath(art.ArtifactFile)
+	art.SourcesJar = adjustPath(art.SourcesJar)
+}

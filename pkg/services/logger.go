@@ -1,0 +1,152 @@
+package services
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/fatih/color"
+)
+
+type Logger struct {
+	Debug          bool
+	isTaskRunning  bool
+	hasTaskLogged  bool
+	taskTitle      string
+	taskStart      time.Time
+}
+
+func NewLogger() *Logger {
+	return &Logger{}
+}
+
+func (l *Logger) Dbg(msg string) {
+	if l.Debug {
+		l.Log(msg, color.BlueString("⚙ debug "))
+	}
+}
+
+func (l *Logger) Info(msg string) {
+	l.Log(msg, color.CyanString("ℹ info  "))
+}
+
+func (l *Logger) Warn(msg string) {
+	l.Log(msg, color.YellowString("⚠ warn  "))
+}
+
+func (l *Logger) Err(msg string) {
+	l.Log(msg, color.RedString("✗ error "))
+}
+
+var (
+	warnRegex      = regexp.MustCompile(`(?i)(warning:?\s+){1,2}`)
+	errRegex       = regexp.MustCompile(`(?i)(error:?\s+){1,2}`)
+	exceptionRegex = regexp.MustCompile(`(?i)(exception:?\s+)`)
+	dbgRegex       = regexp.MustCompile(`(?i)((note:?\s+)|(debug:?\s+)){1,2}`)
+	infoRegex      = regexp.MustCompile(`(?i)(info:?\s+){1,2}`)
+)
+
+func (l *Logger) ParseAndLog(chunk string) {
+	lines := strings.Split(chunk, "\n")
+	for _, el := range lines {
+		trimmed := strings.TrimSpace(el)
+		if trimmed == "" {
+			continue
+		}
+
+		var prefix string
+		var msg string
+
+		if warnRegex.MatchString(trimmed) {
+			prefix = color.YellowString("⚠ warn  ")
+			msg = warnRegex.ReplaceAllString(trimmed, "")
+		} else if errRegex.MatchString(trimmed) {
+			prefix = color.RedString("✗ error ")
+			msg = errRegex.ReplaceAllString(trimmed, "")
+		} else if exceptionRegex.MatchString(trimmed) {
+			prefix = color.RedString("✗ error ")
+			msg = trimmed
+		} else if infoRegex.MatchString(trimmed) {
+			prefix = color.CyanString("ℹ info  ")
+			msg = infoRegex.ReplaceAllString(trimmed, "")
+		} else if dbgRegex.MatchString(trimmed) {
+			if !l.Debug {
+				continue
+			}
+			prefix = color.BlueString("⚙ debug ")
+			msg = dbgRegex.ReplaceAllString(trimmed, "")
+		} else {
+			prefix = "        "
+			msg = trimmed
+		}
+
+		l.Log(strings.TrimRight(msg, "\r\n"), prefix)
+	}
+}
+
+func (l *Logger) Log(message string, prefix ...string) {
+	pref := ""
+	if len(prefix) > 0 {
+		pref = prefix[0]
+	}
+
+	if !l.hasTaskLogged && l.isTaskRunning {
+		// Overwrite the "..." line
+		fmt.Print("\033[1A\033[2K")
+		fmt.Printf("%s %s %s\n", color.New(color.FgHiBlack).Sprint("╭─"), color.CyanString("⚙️ "), color.New(color.Bold).Sprint(l.taskTitle))
+		l.hasTaskLogged = true
+	}
+
+	if l.isTaskRunning {
+		pref = color.New(color.FgHiBlack).Sprint("│  ") + pref
+	}
+
+	fmt.Println(pref + strings.TrimRight(message, "\r\n"))
+}
+
+func (l *Logger) StartTask(title string) {
+	if l.isTaskRunning {
+		panic("A task is already running")
+	}
+	l.taskStart = time.Now()
+	l.isTaskRunning = true
+	l.taskTitle = title
+
+	fmt.Printf("  %s %s %s\n", color.CyanString("⚙️ "), title, color.New(color.FgHiBlack).Sprint("..."))
+}
+
+func (l *Logger) StopTask(success ...bool) {
+	if !l.isTaskRunning {
+		panic("No task is running")
+	}
+
+	ok := true
+	if len(success) > 0 {
+		ok = success[0]
+	}
+
+	elapsed := time.Since(l.taskStart).Seconds()
+	timeStr := fmt.Sprintf("(%.2fs)", elapsed)
+
+	var line string
+	if l.hasTaskLogged {
+		status := color.GreenString("✓ Done")
+		if !ok {
+			status = color.RedString("✗ Failed")
+		}
+		line = fmt.Sprintf("%s %s %s", color.New(color.FgHiBlack).Sprint("╰─"), status, color.New(color.FgHiBlack).Sprint(timeStr))
+	} else {
+		// No logs happened during the task. Clear the starting task line.
+		fmt.Print("\033[1A\033[2K")
+		statusIcon := color.GreenString("✓")
+		if !ok {
+			statusIcon = color.RedString("✗")
+		}
+		line = fmt.Sprintf("  %s %s %s", statusIcon, l.taskTitle, color.New(color.FgHiBlack).Sprint(timeStr))
+	}
+
+	fmt.Println(line)
+	l.isTaskRunning = false
+	l.hasTaskLogged = false
+}
