@@ -48,4 +48,7 @@ func (pr *ProcessRunner) streamOutput(r io.Reader) {
 			pr.LogCallback(scanner.Text())
 		}
 	}
+	if err := scanner.Err(); err != nil && pr.LogCallback != nil {
+		pr.LogCallback("Error reading stream: " + err.Error())
+	}
 }
