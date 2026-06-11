@@ -45,7 +45,7 @@ func (c *CreateCommand) Run(name string, orgName string, lang string, editor int
 	// Append extension name to orgName if not ending with it
 	parts := strings.Split(orgName, ".")
 	lastPart := parts[len(parts)-1]
-	if strings.ToLower(lastPart) != strings.ToLower(camelCasedName) {
+	if !strings.EqualFold(lastPart, camelCasedName) {
 		orgName = strings.ToLower(orgName) + "." + strings.ToLower(camelCasedName)
 	}
 
@@ -71,6 +71,10 @@ func (c *CreateCommand) Run(name string, orgName string, lang string, editor int
 				providedDepSources = append(providedDepSources, art.SourcesJar)
 			}
 		}
+	}
+	procJar, errProc := c.lib.ProcessorJar()
+	if errProc == nil && procJar != "" {
+		providedDepJars = append(providedDepJars, procJar)
 	}
 
 	filesToCreate := make(map[string]string)
@@ -205,17 +209,18 @@ func splitWords(s string) []string {
 
 func getExtensionTempJava(name string, org string) string {
 	return `package ` + org + `;
-
-import com.google.appinventor.components.annotations.Extension;
+ 
+import com.google.appinventor.components.annotations.DesignerComponent;
 import com.google.appinventor.components.annotations.SimpleFunction;
 import com.google.appinventor.components.runtime.util.YailList;
 import com.google.appinventor.components.runtime.ComponentContainer;
 import com.google.appinventor.components.runtime.errors.YailRuntimeError;
 import com.google.appinventor.components.runtime.AndroidNonvisibleComponent;
-
-@Extension(
+ 
+@DesignerComponent(
+        version = 1,
         description = "Extension component for ` + name + `. Built with <3 and AIXFY.",
-        icon = "icon.png"
+        iconName = "icon.png"
 )
 public class ` + name + ` extends AndroidNonvisibleComponent {
 
@@ -243,16 +248,17 @@ public class ` + name + ` extends AndroidNonvisibleComponent {
 
 func getExtensionTempKt(name string, org string) string {
 	return `package ` + org + `
-
-import com.google.appinventor.components.annotations.Extension
+ 
+import com.google.appinventor.components.annotations.DesignerComponent
 import com.google.appinventor.components.annotations.SimpleFunction
 import com.google.appinventor.components.runtime.AndroidNonvisibleComponent
 import com.google.appinventor.components.runtime.ComponentContainer
 import com.google.appinventor.components.runtime.util.YailList
-
-@Extension(
+ 
+@DesignerComponent(
+        version = 1,
         description = "Extension component for ` + name + `. Built with <3 and AIXFY.",
-        icon = "icon.png"
+        iconName = "icon.png"
 )
 class ` + name + `(
     private val container: ComponentContainer
@@ -286,8 +292,8 @@ func androidManifestXml(org string) string {
 }
 
 func pgRules(org string) string {
-	return `# Prevents extension classes (annotated with @Extension) from being removed, renamed or repackged.
--keep @com.google.appinventor.components.annotations.Extension public class * {
+	return `# Prevents extension classes (annotated with @DesignerComponent) from being removed, renamed or repackged.
+-keep @com.google.appinventor.components.annotations.DesignerComponent public class * {
   public *;
 }
 

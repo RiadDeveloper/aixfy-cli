@@ -228,10 +228,11 @@ func (mc *MigrateCommand) editSourceFile(srcFile string, oldConfig *OldConfig) e
 		description = fmt.Sprintf("Extension component for %s. Built with <3 and AIXFY.", oldConfig.Name)
 	}
 
-	annotation := fmt.Sprintf(`// FIXME: You might want to shorten this by importing @Extension annotation.
-@com.google.appinventor.components.annotations.Extension(
+	annotation := fmt.Sprintf(`// FIXME: You might want to shorten this by importing @DesignerComponent annotation.
+@com.google.appinventor.components.annotations.DesignerComponent(
+    version = 1,
     description = "%s",
-    icon = "%s"
+    iconName = "%s"
 )
 `, description, oldConfig.Assets.Icon)
 

@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	AIXFYApCoord = "io.github.RiadDeveloper.AIXFY:processor:" + utils.AnnotationProcVersion
+	AIXFYApCoord = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
 	R8Coord      = "com.android.tools:r8:3.3.28"
 	PgCoord      = "com.guardsquare:proguard-base:7.2.2"
 	DesugarCoord = "io.github.RiadDeveloper:desugar:1.0.0"

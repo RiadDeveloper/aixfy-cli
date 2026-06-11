@@ -4,7 +4,7 @@ version: '1.0.0'
 
 # The minimum Android SDK level your extension supports. Minimum SDK defined in
 # AndroidManifest.xml is ignored, you should always define it here.
-min_sdk: 14
+min_sdk: 7
 
 # Desuagring allows you to use Java 8 language features in your extension. You 
 # also need to enable desugaring if any of your dependencies use Java 8 language

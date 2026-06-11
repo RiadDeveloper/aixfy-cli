@@ -328,7 +328,7 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, supportJava8 bool, 
 		"-target", javaVer,
 		"-encoding", "UTF8",
 		"-d", bc.fs.BuildClassesDir(),
-		"-cp", strings.Join(classpath, getCpSeparator()),
+		"-cp", strings.Join(append(classpath, procClasspath), getCpSeparator()),
 		"-processorpath", procClasspath,
 	}
 	argsList = append(argsList, files...)
@@ -380,7 +380,7 @@ func (bc *BuildCommand) compileKtFiles(classpath []string, ktVer string, files [
 	}
 
 	kotlincArgs := []string{
-		"-cp", strings.Join(classpath, getCpSeparator()),
+		"-cp", strings.Join(append(classpath, procClasspath), getCpSeparator()),
 		"-Kapt-classes=" + bc.fs.BuildKaptDir(),
 		"-Kapt-sources=" + bc.fs.BuildKaptDir(),
 		"-Kapt-stubs=" + bc.fs.BuildKaptDir(),

@@ -11,17 +11,17 @@ compileKotlin {
     }
 }
 
-// Only compile sources from the rebranded AIXFY namespace
 sourceSets {
     main {
         kotlin {
-            srcDirs = ['src/main/java/io/github/RiadDeveloper/AIXFY']
+            srcDirs = ['src/main/java']
         }
         resources {
             srcDirs = ['src/main/resources']
         }
     }
 }
+
 
 repositories {
     mavenCentral()
@@ -72,7 +72,7 @@ task copyProcessorJar(type: Copy, dependsOn: shadowJar) {
 publishing {
     publications {
         mavenJava(MavenPublication) {
-            groupId    = 'io.github.RiadDeveloper.AIXFY'
+            groupId    = 'io.github.aixfy'
             artifactId = 'processor'
             version    = '1.0.0'
             artifact(shadowJar)
