@@ -249,7 +249,7 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
-	return pr.RunExecutable(bc.javaExe(), args, []string{"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd})
+	return pr.RunExecutable(bc.javaExe(), args, []string{"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd, "AIXFY_VERSION=" + utils.PackageVersion, "AIXFY_BUILT_WITH=" + utils.BuiltWithString})
 }
 
 func (bc *BuildCommand) compile(cfg *config.Config) error {
@@ -339,7 +339,7 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, supportJava8 bool, 
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
-	return pr.RunExecutable(bc.javacExe(), []string{"@" + bc.fs.JavacArgsFile()}, []string{"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd})
+	return pr.RunExecutable(bc.javacExe(), []string{"@" + bc.fs.JavacArgsFile()}, []string{"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd, "AIXFY_VERSION=" + utils.PackageVersion, "AIXFY_BUILT_WITH=" + utils.BuiltWithString})
 }
 
 func (bc *BuildCommand) compileKtFiles(classpath []string, ktVer string, files []string) error {
@@ -405,7 +405,7 @@ func (bc *BuildCommand) compileKtFiles(classpath []string, ktVer string, files [
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
-	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd})
+	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd, "AIXFY_VERSION=" + utils.PackageVersion, "AIXFY_BUILT_WITH=" + utils.BuiltWithString})
 }
 
 func (bc *BuildCommand) createArtJar(cfg *config.Config) (string, error) {
