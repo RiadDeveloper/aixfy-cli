@@ -82,14 +82,14 @@ func (bc *BuildCommand) Run(optimize bool) int {
 	buildInfosJson := filepath.Join(bc.fs.BuildRawDir(), "files", "component_build_infos.json")
 	if _, errC := os.Stat(componentsJson); os.IsNotExist(errC) {
 		bc.lgr.Err("Unable to find components.json or component_build_infos.json")
-		bc.lgr.Log("Make sure you have annotated your extension with @Extension annotation", color.GreenString("help "))
+		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent annotation", color.GreenString("help "))
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
 		return 1
 	}
 	if _, errB := os.Stat(buildInfosJson); os.IsNotExist(errB) {
 		bc.lgr.Err("Unable to find components.json or component_build_infos.json")
-		bc.lgr.Log("Make sure you have annotated your extension with @Extension annotation", color.GreenString("help "))
+		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent annotation", color.GreenString("help "))
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
 		return 1
