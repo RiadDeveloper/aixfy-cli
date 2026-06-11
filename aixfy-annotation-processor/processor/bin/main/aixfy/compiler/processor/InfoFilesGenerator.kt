@@ -28,7 +28,7 @@ class InfoFilesGenerator(
 ) {
     private val projectRoot = System.getenv("AIXFY_PROJECT_ROOT")
     private val aixfyVersion = System.getenv("AIXFY_VERSION") ?: "1.0.0"
-    private val builtWithStr = System.getenv("AIXFY_BUILT_WITH") ?: "AIXFY CLI (https://github.com/RiadDeveloper/aixfy-cli-go)"
+    private val builtWithStr = System.getenv("AIXFY_BUILT_WITH") ?: "AIXFY CLI"
     private val rawBuildDir = Paths.get(projectRoot, ".aixfy", "build", "raw").apply {
         if (!this.exists()) this.createDirectory()
     }

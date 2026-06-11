@@ -202,7 +202,7 @@ If you'd like to build Aixfy yourself:
 **Requirements:** Go 1.21+
 
 ```bash
-git clone https://github.com/RiadDeveloper/aixfy-cli.git
+git clone https://github.com/aixfy/aixfy-cli.git
 cd aixfy-cli
 go build -o aixfy.exe main.go
 ```
