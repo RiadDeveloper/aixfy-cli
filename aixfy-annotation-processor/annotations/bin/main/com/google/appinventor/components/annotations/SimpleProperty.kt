@@ -9,14 +9,8 @@ package com.google.appinventor.components.annotations
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.FUNCTION)
 annotation class SimpleProperty(
-    /**
-     * If non-empty, description to use in user-level documentation.
-     */
+    val value: String = "",
     val description: String = "",
-    /**
-     * If false, this property should not be accessible through Codeblocks.
-     * This was added to support the Row and Column properties, so they could
-     * be indirectly set in the Designer but not accessed in Codeblocks.
-     */
+    val category: PropertyCategory = PropertyCategory.UNSET,
     val userVisible: Boolean = true
 )

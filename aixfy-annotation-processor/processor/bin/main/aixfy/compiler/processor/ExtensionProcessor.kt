@@ -23,10 +23,15 @@ import javax.tools.Diagnostic
 @SupportedSourceVersion(SourceVersion.RELEASE_8)
 @SupportedAnnotationTypes(
     "com.google.appinventor.components.annotations.DesignerComponent",
+    "com.google.appinventor.components.annotations.Component",
     "com.google.appinventor.components.annotations.SimpleEvent",
+    "com.google.appinventor.components.annotations.Event",
     "com.google.appinventor.components.annotations.SimpleFunction",
+    "com.google.appinventor.components.annotations.Function",
     "com.google.appinventor.components.annotations.SimpleProperty",
+    "com.google.appinventor.components.annotations.Property",
     "com.google.appinventor.components.annotations.DesignerProperty",
+    "com.google.appinventor.components.annotations.Designer",
     "com.google.appinventor.components.annotations.Asset",
     "com.google.appinventor.components.annotations.Options",
     "com.google.appinventor.components.common.Default",
@@ -50,8 +55,13 @@ class ExtensionProcessor : AbstractProcessor() {
         }
         isFirstRound = false
 
-        val elements = roundEnv.getElementsAnnotatedWith(DesignerComponent::class.java)
-        elements
+        val elements = roundEnv.getElementsAnnotatedWith(DesignerComponent::class.java) +
+                       roundEnv.getElementsAnnotatedWith(com.google.appinventor.components.annotations.Component::class.java)
+        
+        // Remove duplicates if a class is annotated with both
+        val uniqueElements = elements.distinct()
+
+        uniqueElements
             .groupBy { elementUtils.getPackageOf(it).qualifiedName }
             .apply {
                 if (this.size > 1) {
@@ -75,7 +85,7 @@ class ExtensionProcessor : AbstractProcessor() {
                 }
             }
 
-        val extensions = elements.map {
+        val extensions = uniqueElements.map {
             processExtensionElement(it, elementUtils)
         }
 
@@ -85,20 +95,32 @@ class ExtensionProcessor : AbstractProcessor() {
     }
 
     private fun processExtensionElement(element: Element, elementUtils: Elements): Extension {
-        // Process simple events
+        // Process events
         val events = element.enclosedElements
-            .filter { it.getAnnotation(SimpleEvent::class.java) != null && isPublic(it) }
+            .filter { 
+                (it.getAnnotation(SimpleEvent::class.java) != null || 
+                 it.getAnnotation(com.google.appinventor.components.annotations.Event::class.java) != null) && 
+                isPublic(it) 
+            }
             .map { Event(it as ExecutableElement, messager, elementUtils) }
 
-        // Process simple functions
+        // Process functions
         val functions = element.enclosedElements
-            .filter { it.getAnnotation(SimpleFunction::class.java) != null && isPublic(it) }
+            .filter { 
+                (it.getAnnotation(SimpleFunction::class.java) != null || 
+                 it.getAnnotation(com.google.appinventor.components.annotations.Function::class.java) != null) && 
+                isPublic(it) 
+            }
             .map { Function(it as ExecutableElement, messager, elementUtils) }
 
-        // Process simple properties
+        // Process properties
         val processedProperties = mutableListOf<Property>()
         val properties = element.enclosedElements
-            .filter { it.getAnnotation(SimpleProperty::class.java) != null && isPublic(it) }
+            .filter { 
+                (it.getAnnotation(SimpleProperty::class.java) != null || 
+                 it.getAnnotation(com.google.appinventor.components.annotations.Property::class.java) != null) && 
+                isPublic(it) 
+            }
             .map {
                 val property = Property(it as ExecutableElement, messager, processedProperties, elementUtils)
                 processedProperties.add(property)
@@ -108,8 +130,9 @@ class ExtensionProcessor : AbstractProcessor() {
         // Process designer properties
         val designerProperties = element.enclosedElements
             .filter {
-                it.getAnnotation(com.google.appinventor.components.annotations.DesignerProperty::class.java) != null
-                        && isPublic(it)
+                (it.getAnnotation(com.google.appinventor.components.annotations.DesignerProperty::class.java) != null ||
+                 it.getAnnotation(com.google.appinventor.components.annotations.Designer::class.java) != null) &&
+                isPublic(it)
             }.map { DesignerProperty(it as ExecutableElement, messager, properties) }
 
         val packageName = elementUtils.getPackageOf(element).qualifiedName.toString()
@@ -119,12 +142,38 @@ class ExtensionProcessor : AbstractProcessor() {
         var name = className
         var description = ""
         var icon = ""
+        var version = 1
+        var versionName = ""
+        var showOnPalette = true
+        var nonVisible = true
+        var helpUrl = ""
+        var licenseName = ""
+        var androidMinSdk = 7
 
         val designerComp = element.getAnnotation(DesignerComponent::class.java)
+        val comp = element.getAnnotation(com.google.appinventor.components.annotations.Component::class.java)
         if (designerComp != null) {
             name = className
             description = designerComp.description
             icon = designerComp.iconName
+            version = designerComp.version
+            versionName = designerComp.versionName
+            showOnPalette = designerComp.showOnPalette
+            nonVisible = designerComp.nonVisible
+            helpUrl = designerComp.helpUrl
+            licenseName = designerComp.licenseName
+            androidMinSdk = designerComp.androidMinSdk
+        } else if (comp != null) {
+            name = className
+            description = comp.description
+            icon = comp.iconName
+            version = comp.version
+            versionName = comp.versionName
+            showOnPalette = comp.showOnPalette
+            nonVisible = comp.nonVisible
+            helpUrl = comp.helpUrl
+            licenseName = comp.licenseName
+            androidMinSdk = comp.androidMinSdk
         }
 
         return Extension(
@@ -132,6 +181,13 @@ class ExtensionProcessor : AbstractProcessor() {
             description,
             icon,
             fqcn,
+            version,
+            versionName,
+            showOnPalette,
+            nonVisible,
+            helpUrl,
+            licenseName,
+            androidMinSdk,
             events,
             functions,
             properties,
@@ -163,4 +219,3 @@ class ExtensionProcessor : AbstractProcessor() {
         return isPublic
     }
 }
-

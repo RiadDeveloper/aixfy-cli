@@ -50,20 +50,21 @@ class InfoFilesGenerator(
             extJsonObj
                 .put("external", "true")
                 .put("categoryString", "EXTENSION")
-                .put("showOnPalette", "true")
-                .put("nonVisible", "true")
+                .put("showOnPalette", ext.showOnPalette.toString())
+                .put("nonVisible", ext.nonVisible.toString())
                 .put("author", authorStr)
+
+            val finalMinSdk = if (ext.androidMinSdk > 7) ext.androidMinSdk else yaml.minSdk.coerceAtLeast(7)
 
             extJsonObj
                 .put("name", ext.name)
                 .put("helpString", parseMdString(ext.description))
                 .put("type", ext.fqcn)
-                .put("helpUrl", yaml.homepage)
-                .put("licenseName", yaml.license)
-                .put("versionName", yaml.version)
-                // Choosing version at random because it has no effect whatsoever.
-                .put("version", (0..999_999).random().toString())
-                .put("androidMinSdk", yaml.minSdk.coerceAtLeast(7).toString())
+                .put("helpUrl", ext.helpUrl.ifBlank { yaml.homepage })
+                .put("licenseName", ext.licenseName.ifBlank { yaml.license })
+                .put("versionName", ext.versionName.ifBlank { yaml.version })
+                .put("version", ext.version.toString())
+                .put("androidMinSdk", finalMinSdk.toString())
 
             val urlPattern = Pattern.compile(
                 """https?://(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()!@:%_+.~#?&//=]*)"""
@@ -110,9 +111,10 @@ class InfoFilesGenerator(
 
         val authorStr = yaml.authors.joinToString(", ")
         for (ext in extensions) {
+            val finalMinSdk = if (ext.androidMinSdk > 7) ext.androidMinSdk else yaml.minSdk.coerceAtLeast(7)
             val extJsonObj = JSONObject()
                 .put("type", ext.fqcn)
-                .put("androidMinSdk", listOf(yaml.minSdk.coerceAtLeast(7).toString()))
+                .put("androidMinSdk", listOf(finalMinSdk.toString()))
                 .put("author", authorStr)
 
             // Put assets

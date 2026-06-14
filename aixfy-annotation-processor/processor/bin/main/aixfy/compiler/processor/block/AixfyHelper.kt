@@ -65,27 +65,39 @@ data class AixfyHelper(
                 AixfyHelperType.OPTION_LIST -> {
                     val optionsAnnotation = element.getAnnotation(Options::class.java)
 
-                    val optionListEnumName = if (optionsAnnotation != null) {
-                        var elem: Element? = null
+                    // effectiveElement is the enum TypeElement used to resolve options.
+                    // When @Options is present, the annotated element's own type may be a
+                    // primitive wrapper (String, int, etc.). We must use the enum type from
+                    // the annotation instead.
+                    val effectiveElement: Element
+                    val optionListEnumName: String
+
+                    if (optionsAnnotation != null) {
+                        var enumElem: Element? = null
                         try {
-                            // This will always throw. For more info: https://stackoverflow.com/a/10167558/12401482
+                            // This will always throw MirroredTypeException at compile time.
+                            // For more info: https://stackoverflow.com/a/10167558/12401482
                             optionsAnnotation.value
                         } catch (e: MirroredTypeException) {
-                            elem = (e.typeMirror as DeclaredType).asElement()
+                            enumElem = (e.typeMirror as DeclaredType).asElement()
                         }
-
-                        // This will never be null, don't listen to IntelliJ
-                        elem!!.asType().toString()
+                        // enumElem is never null here — the annotation always has a value
+                        effectiveElement = enumElem!!
+                        optionListEnumName = effectiveElement.asType().toString()
                     } else if (element is ExecutableElement) {
-                        element.returnType.toString()
+                        // Native enum return type: the method's return type IS the enum
+                        effectiveElement = element
+                        optionListEnumName = element.returnType.toString()
                     } else {
-                        element.asType().toString()
+                        // Native enum parameter: the parameter's type IS the enum
+                        effectiveElement = element
+                        optionListEnumName = element.asType().toString()
                     }
 
                     val data = if (AixfyHelperSingleton.optionListCache.containsKey(optionListEnumName)) {
                         AixfyHelperSingleton.optionListCache[optionListEnumName]!!
                     } else {
-                        OptionListData(element).apply {
+                        OptionListData(effectiveElement).apply {
                             AixfyHelperSingleton.optionListCache.putIfAbsent(optionListEnumName, this)
                         }
                     }
@@ -139,7 +151,8 @@ private object AixfyHelperSingleton {
                 classesDir.toUri().toURL(),
                 annotationsJar.toUri().toURL(),
                 runtimeJar.toUri().toURL()
-            )
+            ),
+            AixfyHelperSingleton::class.java.classLoader
         )
     }
 }
@@ -188,7 +201,7 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
         val enumConsts =
             optionListEnum.enumConstants.associate { Pair(it.toString(), toValueMethod.invoke(it).toString()) }
 
-        // We need the enum elements only for finding which enum const has the Default annotation.
+        // We need the enum elements only for finding which enum const has the Default or Deprecated annotation.
         val enclosedElements = (elementType as DeclaredType).asElement().enclosedElements
         val enumElements = enclosedElements.filter { enumConsts.containsKey(it.simpleName.toString()) }
 
@@ -197,11 +210,20 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
 
         // The typeName property returns name like this: com.google.appinventor.components.common.OptionList<java.lang.String>
         // We only need the generic type's name, ie, the part inside <>.
-        underlyingType = optionListEnum.genericInterfaces.first().typeName.split("[<>]".toPattern())[1]
+        val optionListInterface = optionListEnum.genericInterfaces.firstOrNull { it.typeName.contains("OptionList") }
+        underlyingType = if (optionListInterface != null) {
+            optionListInterface.typeName.split("[<>]".toPattern()).getOrNull(1) ?: "java.lang.String"
+        } else {
+            "java.lang.String"
+        }
+
+        val deprecatedMap = enumElements.associate {
+            it.simpleName.toString() to (it.getAnnotation(java.lang.Deprecated::class.java) != null || it.getAnnotation(Deprecated::class.java) != null)
+        }
 
         return enumConsts.map {
             Option(
-                deprecated = element.getAnnotation(Deprecated::class.java) != null,
+                deprecated = deprecatedMap[it.key] ?: false,
                 name = it.key,
                 value = it.value,
             ).asJsonObject()

@@ -9,9 +9,7 @@ package com.google.appinventor.components.annotations
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.FUNCTION)
 annotation class SimpleFunction(
-    /**
-     * If non-empty, description to use in user-level documentation in place of
-     * Javadoc, which is meant for developers.
-     */
-    val description: String = ""
+    val value: String = "",
+    val description: String = "",
+    val userVisible: Boolean = true
 )

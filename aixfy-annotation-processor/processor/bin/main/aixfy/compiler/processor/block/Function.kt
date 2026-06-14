@@ -1,6 +1,7 @@
-﻿package aixfy.compiler.processor.block
+package aixfy.compiler.processor.block
 
 import com.google.appinventor.components.annotations.SimpleFunction
+import com.google.appinventor.components.annotations.Function as FunctionAnno
 import aixfy.compiler.processor.util.isCamelCase
 import aixfy.compiler.processor.util.isPascalCase
 import shaded.org.json.JSONObject
@@ -20,12 +21,16 @@ class Function(
 
     override val description: String
         get() {
-            val desc = this.element.getAnnotation(SimpleFunction::class.java).description.let {
-                it.ifBlank {
-                    elementUtils.getDocComment(element) ?: ""
-                }
+            val simpleFunction = element.getAnnotation(SimpleFunction::class.java)
+            val function = element.getAnnotation(FunctionAnno::class.java)
+            val annotationDesc = when {
+                simpleFunction != null -> simpleFunction.value.ifBlank { simpleFunction.description }
+                function != null -> function.value.ifBlank { function.description }
+                else -> ""
             }
-            return desc
+            return annotationDesc.ifBlank {
+                elementUtils.getDocComment(element) ?: ""
+            }
         }
 
     override fun runChecks() {
@@ -57,22 +62,13 @@ class Function(
 
     /**
      * @return JSON representation of this method.
-     * {
-     *  "name": "Foo",
-     *  "description": "This is a description",
-     *  "deprecated": "false",
-     *  "returnType": "any",
-     *  "params": [
-     *    { "name": "bar", "type": "number" },
-     *  ]
-     * }
      */
-    override fun asJsonObject(): JSONObject = JSONObject()
-        .put("name", name)
-        .put("description", description)
-        .put("deprecated", deprecated.toString())
-        .put("params", this.params.map { it.asJsonObject() })
-        .put("returnType", returnType)
-        .put("helper", helper)
+    override fun asJsonObject(): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("description", description)
+        put("deprecated", deprecated.toString())
+        put("params", this@Function.params.map { it.asJsonObject() })
+        put("returnType", returnType)
+        helper?.let { put("helper", it.asJsonObject()) }
+    }
 }
-

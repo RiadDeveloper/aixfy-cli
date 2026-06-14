@@ -249,7 +249,12 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
-	return pr.RunExecutable(bc.javaExe(), args, []string{"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd, "AIXFY_VERSION=" + utils.PackageVersion, "AIXFY_BUILT_WITH=" + utils.BuiltWithString})
+	return pr.RunExecutable(bc.javaExe(), args, []string{
+		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
+		"AIXFY_VERSION=" + utils.PackageVersion,
+		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
+		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
+	})
 }
 
 func (bc *BuildCommand) compile(cfg *config.Config) error {
@@ -323,6 +328,36 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, supportJava8 bool, 
 		javaVer = "1.8"
 	}
 
+	env := []string{
+		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
+		"AIXFY_VERSION=" + utils.PackageVersion,
+		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
+		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
+	}
+
+	// Pre-compile pass: compile classes without annotation processing so that custom OptionList enums
+	// are available in the classloader for the annotation processor in the second pass.
+	preArgsList := []string{
+		"-source", javaVer,
+		"-target", javaVer,
+		"-encoding", "UTF8",
+		"-d", bc.fs.BuildClassesDir(),
+		"-cp", strings.Join(append(classpath, procClasspath), getCpSeparator()),
+		"-proc:none",
+		"-nowarn",
+	}
+	preArgsList = append(preArgsList, files...)
+
+	preArgsFile := filepath.Join(bc.fs.BuildFilesDir(), "javac_pre.args")
+	if err := writeArgsFile(preArgsFile, preArgsList); err != nil {
+		return err
+	}
+
+	prPre := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
+	if err := prPre.RunExecutable(bc.javacExe(), []string{"@" + preArgsFile}, env); err != nil {
+		return err
+	}
+
 	argsList := []string{
 		"-source", javaVer,
 		"-target", javaVer,
@@ -339,7 +374,7 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, supportJava8 bool, 
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
-	return pr.RunExecutable(bc.javacExe(), []string{"@" + bc.fs.JavacArgsFile()}, []string{"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd, "AIXFY_VERSION=" + utils.PackageVersion, "AIXFY_BUILT_WITH=" + utils.BuiltWithString})
+	return pr.RunExecutable(bc.javacExe(), []string{"@" + bc.fs.JavacArgsFile()}, env)
 }
 
 func (bc *BuildCommand) compileKtFiles(classpath []string, ktVer string, files []string) error {
@@ -405,7 +440,12 @@ func (bc *BuildCommand) compileKtFiles(classpath []string, ktVer string, files [
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
-	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd, "AIXFY_VERSION=" + utils.PackageVersion, "AIXFY_BUILT_WITH=" + utils.BuiltWithString})
+	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{
+		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
+		"AIXFY_VERSION=" + utils.PackageVersion,
+		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
+		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
+	})
 }
 
 func (bc *BuildCommand) createArtJar(cfg *config.Config) (string, error) {

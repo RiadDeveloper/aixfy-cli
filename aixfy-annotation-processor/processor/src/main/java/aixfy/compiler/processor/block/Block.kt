@@ -1,8 +1,13 @@
 package aixfy.compiler.processor.block
 
 import aixfy.compiler.processor.util.yailTypeOf
+import com.google.appinventor.components.annotations.IsColor
+import com.google.appinventor.components.annotations.Shadow
+import com.google.appinventor.components.annotations.DefaultValue
+import com.google.appinventor.components.common.ShadowType
 import shaded.org.json.JSONObject
 import java.lang.Deprecated
+import javax.lang.model.element.Element
 import javax.lang.model.element.ExecutableElement
 import kotlin.String
 
@@ -43,12 +48,51 @@ abstract class ParameterizedBlock(element: ExecutableElement) : Block(element) {
     /**
      * @return The parameters (or arguments) of this block.
      */
-    val params = this.element.parameters.map {
-        val helper = AixfyHelper.tryFrom(it)
+    val params = this.element.parameters.map { param ->
+        val helper = AixfyHelper.tryFrom(param)
+
+        var isColorVal: String? = null
+        var shadowVal: String? = null
+        var shadowTypeVal: String? = null
+        var defaultVal: String? = null
+        var defaultTypeVal: String? = null
+
+        val isColorAnno = param.getAnnotation(IsColor::class.java)
+        if (isColorAnno != null) {
+            isColorVal = isColorAnno.value
+        }
+
+        val shadowAnno = param.getAnnotation(Shadow::class.java)
+        if (shadowAnno != null) {
+            if (shadowAnno.type == ShadowType.Color) {
+                isColorVal = shadowAnno.value.ifBlank { "white" }
+            } else {
+                shadowVal = shadowAnno.value
+                val sType = shadowAnno.type.getValue()
+                if (sType != "any") {
+                    shadowTypeVal = sType
+                }
+            }
+        }
+
+        val defaultAnno = param.getAnnotation(DefaultValue::class.java)
+        if (defaultAnno != null) {
+            defaultVal = defaultAnno.value
+            val dType = defaultAnno.type.getType()
+            if (dType.isNotBlank()) {
+                defaultTypeVal = dType
+            }
+        }
+
         BlockParam(
-            it.simpleName.toString(),
-            yailTypeOf(it.asType().toString(), helper != null),
-            helper
+            name = param.simpleName.toString(),
+            type = yailTypeOf(param.asType().toString(), helper != null),
+            helper = helper,
+            isColor = isColorVal,
+            shadowValue = shadowVal,
+            shadowType = shadowTypeVal,
+            defaultValue = defaultVal,
+            defaultValueType = defaultTypeVal
         )
     }
 }
@@ -57,10 +101,21 @@ data class BlockParam(
     val name: String,
     val type: String,
     val helper: AixfyHelper?,
+    val isColor: String? = null,
+    val shadowValue: String? = null,
+    val shadowType: String? = null,
+    val defaultValue: String? = null,
+    val defaultValueType: String? = null,
 ) {
-    fun asJsonObject(): JSONObject = JSONObject()
-        .put("name", name)
-        .put("type", type)
-        .put("helper", helper?.data?.asJsonObject())
+    fun asJsonObject(): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("type", type)
+        helper?.let { put("helper", it.asJsonObject()) }
+        isColor?.let { put("isColor", it) }
+        shadowValue?.let { put("shadowValue", it) }
+        shadowType?.let { put("shadowType", it) }
+        defaultValue?.let { put("defaultValue", it) }
+        defaultValueType?.let { put("defaultValueType", it) }
+    }
 }
 

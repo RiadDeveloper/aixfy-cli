@@ -41,6 +41,7 @@ dependencies {
 
     implementation fileTree('libs')
     implementation project(':annotations')
+    compileOnly files('../../lib/appinventor/AndroidRuntime.jar')
 }
 
 configurations.implementation.setCanBeResolved(true)

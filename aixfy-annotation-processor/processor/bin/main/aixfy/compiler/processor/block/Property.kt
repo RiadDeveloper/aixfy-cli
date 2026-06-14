@@ -1,10 +1,17 @@
 package aixfy.compiler.processor.block
 
 import com.google.appinventor.components.annotations.SimpleProperty
+import com.google.appinventor.components.annotations.Property as PropertyAnno
+import com.google.appinventor.components.annotations.PropertyCategory
+import com.google.appinventor.components.annotations.IsColor
+import com.google.appinventor.components.annotations.Shadow
+import com.google.appinventor.components.annotations.DefaultValue
+import com.google.appinventor.components.common.ShadowType
 import aixfy.compiler.processor.util.isPascalCase
 import aixfy.compiler.processor.util.yailTypeOf
 import shaded.org.json.JSONObject
 import javax.annotation.processing.Messager
+import javax.lang.model.element.Element
 import javax.lang.model.element.ExecutableElement
 import javax.lang.model.type.DeclaredType
 import javax.lang.model.util.Elements
@@ -25,22 +32,98 @@ class Property(
 ) : Block(element) {
     private val accessType: String
 
+    var isColorVal: String? = null
+    var shadowVal: String? = null
+    var shadowTypeVal: String? = null
+    var defaultVal: String? = null
+    var defaultTypeVal: String? = null
+    
+    var category: PropertyCategory = PropertyCategory.UNSET
+    
+    // Set from DesignerProperty when linked
+    var designerAlwaysSend: Boolean = false
+    var designerDefaultValue: String? = null
+    
+    private var partnerPropDesc: String? = null
+
     init {
-        runChecks()
-        accessType = accessType()
+        val partnerProp = priorProperties.firstOrNull {
+            it.name == name && it !== this
+        }
+
+        runChecks(partnerProp)
+        accessType = accessType(partnerProp)
+
+        // Parse annotations from the element (getter method) or setter parameter
+        if (element.returnType.toString() == "void" && element.parameters.size == 1) {
+            val param = element.parameters[0]
+            parseAnnotations(param)
+        }
+        parseAnnotations(element)
+        
+        val simpleProp = element.getAnnotation(SimpleProperty::class.java)
+        val prop = element.getAnnotation(PropertyAnno::class.java)
+        category = simpleProp?.category ?: prop?.category ?: PropertyCategory.UNSET
+
+        if (partnerProp != null) {
+            partnerPropDesc = partnerProp.description
+            if (isColorVal == null) isColorVal = partnerProp.isColorVal
+            if (shadowVal == null) shadowVal = partnerProp.shadowVal
+            if (shadowTypeVal == null) shadowTypeVal = partnerProp.shadowTypeVal
+            if (defaultVal == null) defaultVal = partnerProp.defaultVal
+            if (defaultTypeVal == null) defaultTypeVal = partnerProp.defaultTypeVal
+            if (category == PropertyCategory.UNSET) category = partnerProp.category
+        }
+    }
+
+    private fun parseAnnotations(elem: Element) {
+        val isColorAnno = elem.getAnnotation(IsColor::class.java)
+        if (isColorAnno != null) {
+            isColorVal = isColorAnno.value
+        }
+
+        val shadowAnno = elem.getAnnotation(Shadow::class.java)
+        if (shadowAnno != null) {
+            if (shadowAnno.type == ShadowType.Color) {
+                isColorVal = shadowAnno.value.ifBlank { "white" }
+            } else {
+                shadowVal = shadowAnno.value
+                val sType = shadowAnno.type.getValue()
+                if (sType != "any") {
+                    shadowTypeVal = sType
+                }
+            }
+        }
+
+        val defaultAnno = elem.getAnnotation(DefaultValue::class.java)
+        if (defaultAnno != null) {
+            defaultVal = defaultAnno.value
+            val dType = defaultAnno.type.getType()
+            if (dType.isNotBlank()) {
+                defaultTypeVal = dType
+            }
+        }
     }
 
     override val description: String
         get() {
-            val desc = this.element.getAnnotation(SimpleProperty::class.java).description.let {
-                it.ifBlank {
-                    elementUtils.getDocComment(element) ?: ""
-                }
+            val simpleProp = element.getAnnotation(SimpleProperty::class.java)
+            val prop = element.getAnnotation(PropertyAnno::class.java)
+            var annotationDesc = when {
+                simpleProp != null -> simpleProp.value.ifBlank { simpleProp.description }
+                prop != null -> prop.value.ifBlank { prop.description }
+                else -> ""
             }
-            return desc
+            if (annotationDesc.isBlank()) {
+                annotationDesc = elementUtils.getDocComment(element) ?: ""
+            }
+            if (annotationDesc.isBlank() && partnerPropDesc != null) {
+                annotationDesc = partnerPropDesc!!
+            }
+            return annotationDesc
         }
 
-    override fun runChecks() {
+    private fun runChecks(partnerProp: Property?) {
         if (!isPascalCase(name)) {
             messager.printMessage(
                 Diagnostic.Kind.WARNING,
@@ -71,9 +154,6 @@ class Property(
             )
         }
 
-        val partnerProp = priorProperties.firstOrNull {
-            it.name == name && it !== this
-        }
         // Return types of getters and setters must match
         if (partnerProp != null && partnerProp.returnType != returnType) {
             messager.printMessage(
@@ -81,6 +161,10 @@ class Property(
                 "Inconsistent types across getter and setter for simple property \"$name\"."
             )
         }
+    }
+
+    override fun runChecks() {
+        // Obsolete but required by base class interface
     }
 
     /**
@@ -112,28 +196,43 @@ class Property(
 
     /**
      * @return JSON representation of this property.
-     * {
-     *  "rw": "read-only",
-     *  "deprecated": "false",
-     *  "name": "Foo",
-     *  "description": "",
-     *  "type": "any"
-     * }
      */
-    override fun asJsonObject(): JSONObject = JSONObject()
-        .put("name", name)
-        .put("description", description)
-        .put("deprecated", deprecated.toString())
-        .put("type", returnType)
-        .put("rw", accessType)
-        .put("helper", helper?.asJsonObject())
+    override fun asJsonObject(): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("description", description)
+        put("deprecated", deprecated.toString())
+        put("type", returnType)
+        put("rw", accessType)
+        put("category", category.getName())
+        
+        if (designerAlwaysSend) {
+            put("alwaysSend", true)
+            designerDefaultValue?.let { put("defaultValue", it) }
+        }
+        
+        helper?.let { put("helper", it.asJsonObject()) }
+        isColorVal?.let { put("isColor", it) }
+        shadowVal?.let { put("shadowValue", it) }
+        shadowTypeVal?.let { put("shadowType", it) }
+        
+        if (!designerAlwaysSend) {
+            defaultVal?.let { put("defaultValue", it) }
+        }
+        defaultTypeVal?.let { put("defaultValueType", it) }
+    }
 
     /**
      * @return The access type of the current property.
-     * */
-    private fun accessType(): String {
-        val invisible = !this.element.getAnnotation(SimpleProperty::class.java).userVisible
+     */
+    private fun accessType(partnerProp: Property?): String {
+        val invisible = !(
+            (this.element.getAnnotation(SimpleProperty::class.java)?.userVisible ?: true) &&
+            (this.element.getAnnotation(PropertyAnno::class.java)?.userVisible ?: true)
+        )
         if (invisible) {
+            if (partnerProp != null) {
+                priorProperties.remove(partnerProp)
+            }
             return PropertyAccessType.INVISIBLE
         }
 
@@ -143,11 +242,6 @@ class Property(
             PropertyAccessType.READ
         }
 
-        // If the current property is a setter, this could be a getter and vice versa.
-        val partnerProp = priorProperties.firstOrNull {
-            it.name == name && it !== this
-        }
-
         // If the partner prop exists and is not invisible, then it means that both getter and setter
         // exists for this prop. In that case, we set the access type to read-write which tells AI2
         // to render two blocks -- one getter and one setter.
@@ -155,12 +249,9 @@ class Property(
             accessType = PropertyAccessType.READ_WRITE
         }
 
-        // Remove the partner prop from the prior props lst. This is necessary because AI2 doesn't
-        // expect getter and setter to be defined separately. It checks the access type to decide
-        // whether to generate getter (read-only), setter (write-only), both (read-write) or none
-        // (invisible).
-        priorProperties.remove(partnerProp)
+        if (partnerProp != null) {
+            priorProperties.remove(partnerProp)
+        }
         return accessType
     }
 }
-

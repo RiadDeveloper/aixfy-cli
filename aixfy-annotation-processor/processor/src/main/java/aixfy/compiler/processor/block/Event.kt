@@ -1,6 +1,7 @@
-﻿package aixfy.compiler.processor.block
+package aixfy.compiler.processor.block
 
 import com.google.appinventor.components.annotations.SimpleEvent
+import com.google.appinventor.components.annotations.Event as EventAnno
 import aixfy.compiler.processor.util.isCamelCase
 import aixfy.compiler.processor.util.isPascalCase
 import shaded.org.json.JSONObject
@@ -20,12 +21,16 @@ class Event(
 
     override val description: String
         get() {
-            val desc = this.element.getAnnotation(SimpleEvent::class.java).description.let {
-                it.ifBlank {
-                    elementUtils.getDocComment(element) ?: ""
-                }
+            val simpleEvent = element.getAnnotation(SimpleEvent::class.java)
+            val event = element.getAnnotation(EventAnno::class.java)
+            val annotationDesc = when {
+                simpleEvent != null -> simpleEvent.value.ifBlank { simpleEvent.description }
+                event != null -> event.value.ifBlank { event.description }
+                else -> ""
             }
-            return desc
+            return annotationDesc.ifBlank {
+                elementUtils.getDocComment(element) ?: ""
+            }
         }
 
     override fun runChecks() {
@@ -57,16 +62,6 @@ class Event(
 
     /**
      * @return JSON representation of this event.
-     *
-     * JSON:
-     * {
-     *  "name": "Foo",
-     *  "description": "This is a description",
-     *  "deprecated": "false",
-     *  "params": [
-     *    { "name": "bar", "type": "number" },
-     *  ]
-     * }
      */
     override fun asJsonObject(): JSONObject = JSONObject()
         .put("deprecated", deprecated.toString())
@@ -74,4 +69,3 @@ class Event(
         .put("description", description)
         .put("params", params.map { it.asJsonObject() })
 }
-

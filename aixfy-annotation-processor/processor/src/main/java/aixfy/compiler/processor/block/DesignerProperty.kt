@@ -1,6 +1,7 @@
-﻿package aixfy.compiler.processor.block
+package aixfy.compiler.processor.block
 
 import com.google.appinventor.components.annotations.DesignerProperty
+import com.google.appinventor.components.annotations.Designer
 import shaded.org.json.JSONObject
 import javax.annotation.processing.Messager
 import javax.lang.model.element.Element
@@ -31,22 +32,35 @@ class DesignerProperty(
 
     /**
      * @return JSON representation of this designer property.
-     * {
-     *  "alwaysSend": "false",
-     *  "defaultValue": "Bar",
-     *  "name": "Foo",
-     *  "editorArgs": ["Bar", "Baz"],
-     *  "editorType": "text"
-     * }
      */
     override fun asJsonObject(): JSONObject {
-        val annotation = element.getAnnotation(DesignerProperty::class.java)
-        return JSONObject()
+        val dp = element.getAnnotation(DesignerProperty::class.java)
+        val d = element.getAnnotation(Designer::class.java)
+
+        val editorType = dp?.editorType ?: d?.editorType ?: "text"
+        val editorArgs = dp?.editorArgs ?: d?.editorArgs ?: emptyArray()
+        val alwaysSend = dp?.alwaysSend ?: d?.alwaysSend ?: false
+
+        val value = dp?.value ?: d?.value ?: ""
+        val defaultValue = dp?.defaultValue ?: d?.defaultValue ?: ""
+        val finalDefaultValue = value.ifBlank { defaultValue }
+
+        // Find corresponding property and set designer properties on it
+        val matchingProp = properties.firstOrNull { it.name == name }
+        if (matchingProp != null) {
+            matchingProp.designerAlwaysSend = alwaysSend
+            matchingProp.designerDefaultValue = finalDefaultValue
+        }
+
+        val jsonObj = JSONObject()
             .put("name", name)
-            .put("editorType", annotation.editorType)
-            .put("editorArgs", annotation.editorArgs)
-            .put("defaultValue", annotation.defaultValue)
-            .put("alwaysSend", annotation.alwaysSend.toString())
+            .put("editorType", editorType)
+            .put("editorArgs", editorArgs)
+            .put("defaultValue", finalDefaultValue)
+
+        if (alwaysSend) {
+            jsonObj.put("alwaysSend", true)
+        }
+        return jsonObj
     }
 }
-

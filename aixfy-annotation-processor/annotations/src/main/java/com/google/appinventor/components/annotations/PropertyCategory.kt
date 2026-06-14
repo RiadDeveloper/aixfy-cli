@@ -7,7 +7,13 @@ enum class PropertyCategory(val value: String) {
     BEHAVIOR("Behavior"),
     APPEARANCE("Appearance"),
     DEPRECATED("Deprecated"),
-    UNSET("Unspecified");
+    UNSET("Unspecified"),
+    APPLICATION("Application"),
+    ADVANCED("Advanced"),
+    GENERAL("General"),
+    THEMING("Theming"),
+    PUBLISHING("Publishing"),
+    IOS("iOS Settings");
 
     fun getName() = value
 }
