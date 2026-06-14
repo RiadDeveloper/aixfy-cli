@@ -141,7 +141,6 @@ aixfy [command] [flags]
 | `aixfy deps sync --project-deps` | Syncs only your extension's declared dependencies |
 | `aixfy deps sync --force` | Forces a full re-sync of all dependencies |
 | `aixfy deps tree` | Prints the full dependency graph of your project |
-| `aixfy migrate` | Migrates an Aixfy v1 project to v2 format |
 | `aixfy upgrade` | Upgrades the CLI to the latest version |
 | `aixfy --version` | Prints the current CLI version |
 

@@ -212,29 +212,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 	depsCmd.AddCommand(syncCmd, treeCmd)
 
-	// Migrate Command
-	var migrateCmd = &cobra.Command{
-		Use:   "migrate",
-		Short: "Migrates extension projects built with AIXFY v1 to AIXFY v2.",
-		Run: func(cmd *cobra.Command, args []string) {
-			lgr := services.NewLogger()
-			cwd, _ := os.Getwd()
-			fs, err := services.NewFileService(cwd, lgr)
-			if err != nil {
-				lgr.Err(err.Error())
-				os.Exit(1)
-			}
-			lib, err := services.NewLibService(fs, lgr)
-			if err != nil {
-				lgr.Err(err.Error())
-				os.Exit(1)
-			}
 
-			depsCmd := NewDepsCommand(fs, lgr, lib)
-			migrator := NewMigrateCommand(fs, lgr, depsCmd)
-			os.Exit(migrator.Run())
-		},
-	}
 
 	// Upgrade Command
 	var forceUpgradeFlag bool
@@ -258,7 +236,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	upgradeCmd.Flags().BoolVarP(&forceUpgradeFlag, "force", "f", false, "Upgrades AIXFY even if you're using the latest version.")
 	upgradeCmd.Flags().StringVarP(&accessTokenOpt, "access-token", "t", "", "Your GitHub access token.")
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, migrateCmd, upgradeCmd)
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd)
 }
 
 func printLogo() {
@@ -332,7 +310,6 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		"🧹  Clean build files and caches",
 		"✨  Create new extension project",
 		"📦  Work with project dependencies",
-		"🔄  Migrate extension project (v1 to v2)",
 		"🚀  Upgrade AIXFY CLI",
 		"📖  Show usage help",
 		"❌  Exit",
@@ -347,11 +324,11 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 	reader := bufio.NewReader(os.Stdin)
 	var choice int
 	for {
-		fmt.Print("Enter selection (1-8): ")
+		fmt.Print("Enter selection (1-7): ")
 		input, _ := reader.ReadString('\n')
 		input = strings.TrimSpace(input)
 		val, err := strconv.Atoi(input)
-		if err == nil && val >= 1 && val <= 8 {
+		if err == nil && val >= 1 && val <= 7 {
 			choice = val - 1
 			break
 		}
@@ -465,25 +442,19 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			os.Exit(deps.RunTree())
 		}
 
-	case 4: // Migrate
-		deps := NewDepsCommand(fs, lgr, lib)
-		migrator := NewMigrateCommand(fs, lgr, deps)
-		os.Exit(migrator.Run())
-
-	case 5: // Upgrade
+	case 4: // Upgrade
 		upgrader := NewUpgradeCommand(fs, lgr)
 		os.Exit(upgrader.Run(false, ""))
 
-	case 6: // Usage
+	case 5: // Usage
 		fmt.Println("\nRun the tool with individual commands to see specific options:")
 		fmt.Println("  aixfy build --help")
 		fmt.Println("  aixfy create --help")
 		fmt.Println("  aixfy clean --help")
 		fmt.Println("  aixfy deps --help")
-		fmt.Println("  aixfy migrate --help")
 		fmt.Println("  aixfy upgrade --help")
 
-	case 7: // Exit
+	case 6: // Exit
 		fmt.Println(color.New(color.FgHiBlack).Sprint("Goodbye!"))
 		os.Exit(0)
 	}
