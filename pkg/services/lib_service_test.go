@@ -10,7 +10,7 @@ import (
 
 func TestResolveLibPath(t *testing.T) {
 	tmpDir := t.TempDir()
-	
+
 	// Create a fake lib folder inside tmpDir (simulating Cwd)
 	libDir := filepath.Join(tmpDir, "lib")
 	err := os.MkdirAll(libDir, 0755)
@@ -48,7 +48,7 @@ func TestResolveLibPath(t *testing.T) {
 
 func TestAdjustArtifactPaths(t *testing.T) {
 	tmpDir := t.TempDir()
-	
+
 	// Create fake local lib
 	libDir := filepath.Join(tmpDir, "lib")
 	os.MkdirAll(libDir, 0755)

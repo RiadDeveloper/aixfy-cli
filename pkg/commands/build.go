@@ -2,12 +2,15 @@ package commands
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,11 +23,11 @@ import (
 )
 
 type BuildCommand struct {
-	fs           *services.FileService
-	lgr          *services.Logger
-	lib          *services.LibService
-	outputAix    string
-	stopwatch    time.Time
+	fs        *services.FileService
+	lgr       *services.Logger
+	lib       *services.LibService
+	outputAix string
+	stopwatch time.Time
 }
 
 func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *services.LibService) *BuildCommand {
@@ -227,7 +230,7 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 
 	// Always merge for now (clean compiles update check)
 	bc.lgr.Info("Merging Android manifests...")
-	
+
 	classpathJars, err := bc.lib.ManifMergerJars()
 	if err != nil {
 		return err
@@ -531,7 +534,7 @@ func (bc *BuildCommand) createArtJar(cfg *config.Config) (string, error) {
 			if ext == ".class" && !strings.Contains(path, "META-INF") {
 				rel, _ := filepath.Rel(classesDir, path)
 				rel = strings.ReplaceAll(rel, "\\", "/")
-				
+
 				w, err := zw.Create(rel)
 				if err != nil {
 					return err
@@ -604,12 +607,16 @@ func (bc *BuildCommand) execDesugarer(artJarPath string, cfg *config.Config) err
 		return err
 	}
 
-	args := []string{
-		"-Djdk.internal.lambda.dumpProxyClasses=" + tempDumpDir,
+	args := []string{}
+	if bc.getJavaMajorVersion() >= 9 {
+		args = append(args, "--add-opens", "java.base/java.lang.invoke=ALL-UNNAMED")
+	}
+	args = append(args,
+		"-Djdk.internal.lambda.dumpProxyClasses="+tempDumpDir,
 		"-cp", desugarJar,
 		"com.google.devtools.build.android.desugar.Desugar",
-		"@" + argsFile,
-	}
+		"@"+argsFile,
+	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
 	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
@@ -756,10 +763,10 @@ func (bc *BuildCommand) assemble() error {
 		if !d.IsDir() {
 			rel, _ := filepath.Rel(rawDir, path)
 			rel = strings.ReplaceAll(rel, "\\", "/")
-			
+
 			// Store in subfolder matching package path inside zip
 			zipPath := org + "/" + rel
-			
+
 			w, err := zw.Create(zipPath)
 			if err != nil {
 				return err
@@ -882,7 +889,7 @@ func writeArgsFile(path string, args []string) error {
 	for _, arg := range args {
 		// Convert all backslashes to forward slashes to avoid escape sequence issues
 		normalized := strings.ReplaceAll(arg, "\\", "/")
-		
+
 		if strings.Contains(normalized, " ") {
 			// Double quote and escape double quotes
 			escaped := strings.ReplaceAll(normalized, "\"", "\\\"")
@@ -892,4 +899,40 @@ func writeArgsFile(path string, args []string) error {
 		}
 	}
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0644)
+}
+
+func (bc *BuildCommand) getJavaMajorVersion() int {
+	cmd := exec.Command(bc.javaExe(), "-version")
+	var out bytes.Buffer
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return 8
+	}
+	output := out.String()
+	idx := strings.Index(output, "version \"")
+	if idx == -1 {
+		return 8
+	}
+	start := idx + len("version \"")
+	end := strings.Index(output[start:], "\"")
+	if end == -1 {
+		return 8
+	}
+	verStr := output[start : start+end]
+	if strings.HasPrefix(verStr, "1.") {
+		parts := strings.Split(verStr, ".")
+		if len(parts) > 1 {
+			if v, err := strconv.Atoi(parts[1]); err == nil {
+				return v
+			}
+		}
+	} else {
+		parts := strings.Split(verStr, ".")
+		if len(parts) > 0 {
+			if v, err := strconv.Atoi(parts[0]); err == nil {
+				return v
+			}
+		}
+	}
+	return 8
 }

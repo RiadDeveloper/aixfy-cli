@@ -10,11 +10,11 @@ import (
 )
 
 type Logger struct {
-	Debug          bool
-	isTaskRunning  bool
-	hasTaskLogged  bool
-	taskTitle      string
-	taskStart      time.Time
+	Debug         bool
+	isTaskRunning bool
+	hasTaskLogged bool
+	taskTitle     string
+	taskStart     time.Time
 }
 
 func NewLogger() *Logger {

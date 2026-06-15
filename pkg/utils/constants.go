@@ -1,14 +1,14 @@
 package utils
 
 const (
-	PackageVersion = "1.0.0"
+	PackageVersion  = "1.0.0"
 	BuiltWithString = "AIXFY CLI (https://github.com/RiadDeveloper/aixfy-cli-go)"
 
-	ProvidedDepsBoxName  = "ai2-provided-deps"
-	BuildLibsBoxName     = "build-libs"
-	ExtensionDepsBoxName = "deps"
-	TimestampBoxName     = "timestamps"
-	ConfigTimestampKey       = "AIXFY-yaml"
+	ProvidedDepsBoxName         = "ai2-provided-deps"
+	BuildLibsBoxName            = "build-libs"
+	ExtensionDepsBoxName        = "deps"
+	TimestampBoxName            = "timestamps"
+	ConfigTimestampKey          = "AIXFY-yaml"
 	AndroidManifestTimestampKey = "android-manifest-xml"
 
 	DefaultKtVersion = "1.8.0"

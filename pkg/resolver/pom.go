@@ -46,18 +46,18 @@ type Exclusion struct {
 
 // Dependency represents a POM dependency coordinate.
 type Dependency struct {
-	XMLName       xml.Name         `xml:"dependency"`
-	GroupID       string           `xml:"groupId"`
-	ArtifactID    string           `xml:"artifactId"`
-	Version       string           `xml:"version,omitempty"`
-	Type          string           `xml:"type,omitempty"`
-	Classifier    string           `xml:"classifier,omitempty"`
-	ScopeStr      string           `xml:"scope,omitempty"`
-	Scope         DependencyScope  `xml:"-"`
-	ScopeExplicit bool             `xml:"-"`
-	SystemPath    string           `xml:"systemPath,omitempty"`
-	Optional      bool             `xml:"optional,omitempty"`
-	Exclusions    []Exclusion      `xml:"exclusions>exclusion,omitempty"`
+	XMLName       xml.Name        `xml:"dependency"`
+	GroupID       string          `xml:"groupId"`
+	ArtifactID    string          `xml:"artifactId"`
+	Version       string          `xml:"version,omitempty"`
+	Type          string          `xml:"type,omitempty"`
+	Classifier    string          `xml:"classifier,omitempty"`
+	ScopeStr      string          `xml:"scope,omitempty"`
+	Scope         DependencyScope `xml:"-"`
+	ScopeExplicit bool            `xml:"-"`
+	SystemPath    string          `xml:"systemPath,omitempty"`
+	Optional      bool            `xml:"optional,omitempty"`
+	Exclusions    []Exclusion     `xml:"exclusions>exclusion,omitempty"`
 }
 
 func (d *Dependency) ConflictKey() string {

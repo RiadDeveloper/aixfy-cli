@@ -19,7 +19,7 @@ func NewArtifactResolver(userRepos []string) *ArtifactResolver {
 	for _, repoURL := range userRepos {
 		repos = append(repos, NewRemoteRepository(repoURL, "custom", local))
 	}
-	
+
 	// Default repos
 	defaultRepos := []string{
 		"https://repo1.maven.org/maven2",
@@ -409,7 +409,7 @@ func (ar *ArtifactResolver) resolveSnapshotPath(coord ArtifactCoordinate, extens
 			}
 		}
 	}
-	
+
 	if extension == "pom" {
 		return coord.PomPath(), nil
 	}

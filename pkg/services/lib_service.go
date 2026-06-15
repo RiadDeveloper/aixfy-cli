@@ -29,11 +29,11 @@ var ManifMergerAndDeps = []string{
 const KotlinGroupId = "org.jetbrains.kotlin"
 
 type LibService struct {
-	fs                  *FileService
-	lgr                 *Logger
-	Ai2ProvidedDepsBox  *resolver.CacheBox
-	BuildLibsBox        *resolver.CacheBox
-	ExtensionDepsBox    *resolver.CacheBox
+	fs                 *FileService
+	lgr                *Logger
+	Ai2ProvidedDepsBox *resolver.CacheBox
+	BuildLibsBox       *resolver.CacheBox
+	ExtensionDepsBox   *resolver.CacheBox
 }
 
 func NewLibService(fs *FileService, lgr *Logger) (*LibService, error) {

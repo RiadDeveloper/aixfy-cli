@@ -149,8 +149,6 @@ func (c *CreateCommand) Run(name string, orgName string, lang string, editor int
 	return 0
 }
 
-
-
 func toCamelCase(s string) string {
 	parts := splitWords(s)
 	for i := range parts {

@@ -142,7 +142,7 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force bool) int {
 	// Fetch dev dependencies
 	if !onlyProject && (len(ai2ProvidedToFetch[resolver.ScopeCompile]) > 0 || len(toolsToFetch[resolver.ScopeCompile]) > 0) {
 		dc.lgr.StartTask("Syncing dev-dependencies")
-		
+
 		var userRepos []string
 		if cfg != nil {
 			userRepos = cfg.Repositories
@@ -617,7 +617,7 @@ func (dc *DepsCommand) buildRemoteDepsGraph(
 
 	for i, childCoord := range art.Dependencies {
 		childIsLast := i == len(art.Dependencies)-1
-		
+
 		newPrefix := prefix
 		if isLast {
 			newPrefix += ConnectorEmpty + "  "

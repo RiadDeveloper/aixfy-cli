@@ -99,8 +99,8 @@ func (i IntItem) String() string {
 
 // StringItem represents a qualifier version segment.
 type StringItem struct {
-	Value     string
-	Qual      Qualifier
+	Value string
+	Qual  Qualifier
 }
 
 func NewStringItem(val string, followedByDigit bool) StringItem {
@@ -267,14 +267,14 @@ func parseVersionStringRecursive(version string) ListItem {
 	// A token transition from digit to alpha also counts as a separator.
 	// Let's write a scanner.
 	var items []VersionItem
-	
+
 	// A helper to parse nested structures.
 	// In Maven, a hyphen '-' splits the version into list groups.
 	// For example, "1.0-alpha-1" -> [1, 0, [alpha, [1]]]
 	// Let's implement a simple parser:
 	// We scan the string and generate tokens.
 	tokens := tokenize(version)
-	
+
 	// Parse tokens into items
 	items = parseTokens(tokens)
 	normalizeList(&items)
@@ -298,7 +298,7 @@ func tokenize(s string) []token {
 			i++
 			continue
 		}
-		
+
 		isDigit := isDigitChar(c)
 		start := i
 		for i < len(s) {
@@ -330,11 +330,11 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 		item   VersionItem
 		list   []*node
 	}
-	
+
 	root := &node{isList: true, list: []*node{}}
 	current := root
 	stack := []*node{root}
-	
+
 	for i := 0; i < len(tokens); i++ {
 		t := tokens[i]
 		if t.isSep {
@@ -347,7 +347,7 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 			}
 			continue
 		}
-		
+
 		// Determine if followed by a digit
 		followedByDigit := false
 		if !t.isDigit && i+1 < len(tokens) {
@@ -356,11 +356,11 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 				followedByDigit = true
 			}
 		}
-		
+
 		item := parseItem(t.isDigit, t.text, followedByDigit)
 		current.list = append(current.list, &node{item: item})
 	}
-	
+
 	// Build the final VersionItem list from the node tree
 	var build func(*node) VersionItem
 	build = func(n *node) VersionItem {
@@ -375,7 +375,7 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 		normalizeList(&items)
 		return ListItem{Items: items}
 	}
-	
+
 	// Convert stack of nodes
 	result := make([]VersionItem, 0, len(root.list))
 	for _, n := range root.list {

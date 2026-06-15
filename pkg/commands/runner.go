@@ -212,8 +212,6 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 	depsCmd.AddCommand(syncCmd, treeCmd)
 
-
-
 	// Upgrade Command
 	var forceUpgradeFlag bool
 	var accessTokenOpt string
@@ -236,7 +234,126 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	upgradeCmd.Flags().BoolVarP(&forceUpgradeFlag, "force", "f", false, "Upgrades AIXFY even if you're using the latest version.")
 	upgradeCmd.Flags().StringVarP(&accessTokenOpt, "access-token", "t", "", "Your GitHub access token.")
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd)
+	// Migrate Command
+	var minSdkOverride int
+	var inPlaceFlag bool
+
+	var migrateCmd = &cobra.Command{
+		Use:   "migrate",
+		Short: "Migrates a legacy extension project to the AIXFY layout.",
+	}
+
+	var migrateRushCmd = &cobra.Command{
+		Use:   "rush [project-dir]",
+		Short: "Migrates a Rush project to AIXFY.",
+		Args:  cobra.MaximumNArgs(1),
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			cwd, _ := os.Getwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			projectDir := cwd
+			if len(args) > 0 {
+				projectDir = args[0]
+			}
+
+			migrator := NewMigrateCommand(fs, lgr, lib)
+			os.Exit(migrator.RunRush(projectDir, inPlaceFlag, minSdkOverride))
+		},
+	}
+	migrateRushCmd.Flags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, backing up old folders into Rush-LegacySource.")
+	migrateRushCmd.Flags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
+
+	var migrateTemplateCmd = &cobra.Command{
+		Use:   "template <build-xml-path> <extension-aix-path>",
+		Short: "Migrates a legacy template project to AIXFY.",
+		Args:  cobra.ExactArgs(2),
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			cwd, _ := os.Getwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			migrator := NewMigrateCommand(fs, lgr, lib)
+			os.Exit(migrator.RunTemplate(args[0], args[1], minSdkOverride))
+		},
+	}
+	migrateTemplateCmd.Flags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
+
+	var migrateAI2Cmd = &cobra.Command{
+		Use:   "ai2 <build-xml-path> <extension-aix-path>",
+		Short: "Migrates an App Inventor 2 source project to AIXFY.",
+		Args:  cobra.ExactArgs(2),
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			cwd, _ := os.Getwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			migrator := NewMigrateCommand(fs, lgr, lib)
+			os.Exit(migrator.RunAI2(args[0], args[1], minSdkOverride))
+		},
+	}
+	migrateAI2Cmd.Flags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
+
+	var migrateFastCmd = &cobra.Command{
+		Use:   "fast [project-dir]",
+		Short: "Migrates a FAST-CLI project to AIXFY.",
+		Args:  cobra.MaximumNArgs(1),
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			cwd, _ := os.Getwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			projectDir := cwd
+			if len(args) > 0 {
+				projectDir = args[0]
+			}
+
+			migrator := NewMigrateCommand(fs, lgr, lib)
+			os.Exit(migrator.RunFast(projectDir, inPlaceFlag, minSdkOverride))
+		},
+	}
+	migrateFastCmd.Flags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, replacing fast.yml with aixfy.yml and backing up original folders into Fast-LegacySource.")
+	migrateFastCmd.Flags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
+
+	migrateCmd.AddCommand(migrateRushCmd, migrateTemplateCmd, migrateAI2Cmd, migrateFastCmd)
+
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd)
 }
 
 func printLogo() {

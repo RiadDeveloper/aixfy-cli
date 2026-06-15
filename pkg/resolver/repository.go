@@ -321,13 +321,13 @@ func (r *RemoteRepository) FetchArtifact(coord ArtifactCoordinate, extension str
 }
 
 type MetadataSnapshot struct {
-	XMLName        xml.Name          `xml:"metadata"`
-	GroupId        string            `xml:"groupId"`
-	ArtifactId     string            `xml:"artifactId"`
-	Version        string            `xml:"version"`
-	Timestamp      string            `xml:"versioning>snapshot>timestamp"`
-	BuildNumber    string            `xml:"versioning>snapshot>buildNumber"`
-	LocalCopy      bool              `xml:"versioning>snapshot>localCopy"`
+	XMLName          xml.Name             `xml:"metadata"`
+	GroupId          string               `xml:"groupId"`
+	ArtifactId       string               `xml:"artifactId"`
+	Version          string               `xml:"version"`
+	Timestamp        string               `xml:"versioning>snapshot>timestamp"`
+	BuildNumber      string               `xml:"versioning>snapshot>buildNumber"`
+	LocalCopy        bool                 `xml:"versioning>snapshot>localCopy"`
 	SnapshotVersions []SnapshotVersionXml `xml:"versioning>snapshotVersions>snapshotVersion"`
 }
 
@@ -457,7 +457,7 @@ func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
 		}
 		return nil
 	}
-	
+
 	// Try MD5
 	md5Result, err := r.FetchRaw(path + ".md5")
 	if err == nil && md5Result != nil {
@@ -566,13 +566,13 @@ func (c *CompositeRepository) ListVersions(groupId, artifactId string) ([]MavenV
 			}
 		}
 	}
-	
+
 	// Sort unique versions
 	var list []MavenVersion
 	for _, v := range versionMap {
 		list = append(list, v)
 	}
-	
+
 	// Sort list ascending
 	for i := 0; i < len(list); i++ {
 		for j := i + 1; j < len(list); j++ {

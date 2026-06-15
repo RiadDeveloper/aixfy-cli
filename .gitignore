@@ -1,0 +1,39 @@
+# Binaries and executable files
+aixfy
+aixfy.exe
+main
+main.exe
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Directories
+dist/
+bin/
+out/
+cache/
+
+# Local test projects
+Testing/
+mytest/
+
+# Decompiled reference folders
+fast.jar_Decompiler.com/
+fast.jar_Decompiler.com_safe/
+fast_commands/
+
+# IDE configurations
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+.classpath
+.project
+.settings/
+
+# OS-specific files
+.DS_Store
+Thumbs.db
