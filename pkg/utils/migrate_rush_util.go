@@ -311,6 +311,7 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		nil,
 		providedJars,
 		providedSources,
+		nil,
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to scaffold configuration files: %v", err)

@@ -107,7 +107,7 @@ func ToParamCase(s string) string {
 }
 
 // ScaffoldConfigs creates standard project files (aixfy.yml, .gitignore, README.md, IntelliJ IDEA & Eclipse configurations)
-func ScaffoldConfigs(projectDir string, name string, authors []string, version string, minSdk int, isKotlin bool, deps []string, providedDeps []string, providedJars []string, providedSources []string) error {
+func ScaffoldConfigs(projectDir string, name string, authors []string, version string, minSdk int, isKotlin bool, deps []string, providedDeps []string, providedJars []string, providedSources []string, proguard *bool) error {
 	paramName := ToParamCase(name)
 
 	// 1. .gitignore
@@ -162,9 +162,15 @@ func ScaffoldConfigs(projectDir string, name string, authors []string, version s
 		}
 	}
 
+	proguardVal := true
+	if proguard != nil {
+		proguardVal = *proguard
+	}
+
 	aixfyYml := fmt.Sprintf(`version: '%s'
 min_sdk: %d
 desugar: true
+proguard: %t
 authors:
 %s
 %s
@@ -172,7 +178,7 @@ authors:
 %s
 %s
 %s
-`, version, minSdk, strings.Join(authorLines, "\n"), depHeader, strings.Join(depLines, "\n"), provHeader, strings.Join(provLines, "\n"), ktPart)
+`, version, minSdk, proguardVal, strings.Join(authorLines, "\n"), depHeader, strings.Join(depLines, "\n"), provHeader, strings.Join(provLines, "\n"), ktPart)
 
 	if err := os.WriteFile(filepath.Join(projectDir, "aixfy.yml"), []byte(aixfyYml), 0644); err != nil {
 		return err

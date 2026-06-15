@@ -124,12 +124,21 @@ func (bc *BuildCommand) Run(optimize bool) int {
 	}
 
 	if optimize {
-		bc.lgr.StartTask("Optimizing and obfuscating the bytecode")
-		if err := bc.execProGuard(cfg, artJarPath); err != nil {
-			bc.catchAndStop(err)
-			return 1
+		runProguard := true
+		if cfg != nil && cfg.Proguard != nil {
+			runProguard = *cfg.Proguard
 		}
-		bc.lgr.StopTask(true)
+
+		if runProguard {
+			bc.lgr.StartTask("Optimizing and obfuscating the bytecode")
+			if err := bc.execProGuard(cfg, artJarPath); err != nil {
+				bc.catchAndStop(err)
+				return 1
+			}
+			bc.lgr.StopTask(true)
+		} else {
+			bc.lgr.Info("Obfuscation requested but ProGuard is disabled in configuration (proguard: false). Skipping ProGuard step.")
+		}
 	}
 
 	bc.lgr.StartTask("Generating DEX bytecode")

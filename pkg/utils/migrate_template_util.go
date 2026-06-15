@@ -666,6 +666,7 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 		nil,
 		providedJars,
 		providedSources,
+		nil,
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to scaffold configuration files: %v", err)
@@ -888,6 +889,7 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 		nil,
 		providedJars,
 		providedSources,
+		nil,
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to scaffold configuration files: %v", err)

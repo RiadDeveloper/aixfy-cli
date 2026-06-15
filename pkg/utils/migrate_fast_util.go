@@ -14,6 +14,7 @@ type FastConfig struct {
 	Author        string   `yaml:"author"`
 	MinSDK        int      `yaml:"min_sdk"`
 	DesugarDex    bool     `yaml:"desugar_dex"`
+	Proguard      *bool    `yaml:"proguard"`
 	Dependencies  []string `yaml:"dependencies"`
 	CompileTime   []string `yaml:"compile_time"`
 	Repositories  []string `yaml:"repositories"`
@@ -183,6 +184,7 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		providedDeps,
 		providedJars,
 		providedSources,
+		fastCfg.Proguard,
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to scaffold configuration files: %v", err)

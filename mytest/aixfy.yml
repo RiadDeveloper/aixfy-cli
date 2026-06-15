@@ -11,6 +11,9 @@ min_sdk: 7
 # features.
 #desugar: true
 
+# If enabled, extension will be optimized using ProGuard.
+# proguard: true
+
 # External libraries your extension depends on. These can be local JARs / AARs
 # stored in the "deps" directory or coordinates of remote Maven artifacts in
 # <groupId>:<artifactId>:<version> format. 

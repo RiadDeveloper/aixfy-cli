@@ -18,7 +18,7 @@ cache/
 # Local test projects
 Testing/
 mytest/
-
+fast-cli/
 # Decompiled reference folders
 fast.jar_Decompiler.com/
 fast.jar_Decompiler.com_safe/

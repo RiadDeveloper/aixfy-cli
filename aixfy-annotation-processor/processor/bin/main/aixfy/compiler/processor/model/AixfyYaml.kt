@@ -9,6 +9,7 @@ data class AixfyYaml(
     val license: String = "",
     val homepage: String = "",
     val desugar: Boolean = false,
+    val proguard: Boolean = false,
     val assets: List<String> = listOf(),
     val authors: List<String> = listOf(),
     @SerialName("dependencies") val runtimeDeps: List<String> = listOf(),

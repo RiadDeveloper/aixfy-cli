@@ -18,6 +18,7 @@ type Config struct {
 	Homepage             string       `yaml:"homepage"`
 	License              string       `yaml:"license"`
 	Desugar              bool         `yaml:"desugar"`
+	Proguard             *bool        `yaml:"proguard"`
 	Assets               []string     `yaml:"assets"`
 	Authors              []string     `yaml:"authors"`
 	Dependencies         []string     `yaml:"dependencies"`
@@ -28,9 +29,11 @@ type Config struct {
 
 // NewDefaultConfig returns a Config with default values.
 func NewDefaultConfig() *Config {
+	proguardDefault := false
 	return &Config{
 		MinSDK:               7,
 		Desugar:              false,
+		Proguard:             &proguardDefault,
 		Assets:               []string{},
 		Authors:              []string{},
 		Dependencies:         []string{},

@@ -176,7 +176,8 @@ class InfoFilesGenerator(
             Paths.get(projectRoot, "aixfy.yaml").exists() -> Paths.get(projectRoot, "aixfy.yaml").toFile()
             else -> Paths.get(projectRoot, "aixfy.yml").toFile()
         }
-        return Yaml.default.decodeFromStream(AixfyYaml.serializer(), FileInputStream(configFile))
+        val yamlParser = Yaml(configuration = Yaml.default.configuration.copy(strictMode = false))
+        return yamlParser.decodeFromStream(AixfyYaml.serializer(), FileInputStream(configFile))
     }
 
     /** Parses [markdown] and returns it. */

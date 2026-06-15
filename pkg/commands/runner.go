@@ -411,6 +411,17 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		libCount := len(cfg.Dependencies) + len(cfg.ProvidedDependencies)
 		formatRow("Libraries", strconv.Itoa(libCount)+" package(s)", func(s string) string { return color.BlueString(s) })
 
+		obfuscation := "Disabled"
+		if cfg.Proguard != nil && *cfg.Proguard {
+			obfuscation = "Enabled"
+		}
+		formatRow("Obfuscation", obfuscation, func(s string) string {
+			if strings.HasPrefix(s, "Enabled") {
+				return color.GreenString(s)
+			}
+			return color.RedString(s)
+		})
+
 		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╰───────────────────────────────────────────────────╯"))
 	} else {
 		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╭───────────────────────────────────────────────────╮"))

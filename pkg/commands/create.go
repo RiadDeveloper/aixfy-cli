@@ -341,6 +341,9 @@ min_sdk: 7
 # also need to enable desugaring if any of your dependencies use Java 8 language
 # features.
 ` + selectComment(!enableKt) + `desugar: true
+
+# If enabled, extension will be optimized using ProGuard.
+proguard: true
 ` + ktPart + `
 # External libraries your extension depends on. These can be local JARs / AARs
 # stored in the "deps" directory or coordinates of remote Maven artifacts in
