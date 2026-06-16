@@ -171,6 +171,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVar(&svgFlag, "svg", false, "Pass to keep SVG blocks.")
 
 	// Clean Command
+	var cleanAllFlag bool
 	var cleanCmd = &cobra.Command{
 		Use:   "clean",
 		Short: "Deletes old build files and caches.",
@@ -183,9 +184,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 			cleaner := NewCleanCommand(fs, lgr)
-			os.Exit(cleaner.Run())
+			os.Exit(cleaner.Run(cleanAllFlag))
 		},
 	}
+	cleanCmd.Flags().BoolVarP(&cleanAllFlag, "all", "x", false, "Deletes the out directory as well.")
 
 	// Create Command
 	var packageOpt string
@@ -275,6 +277,33 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
 	syncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "This argument indicates to use Maven as resolver.")
 
+	var depsSyncCmd = &cobra.Command{
+		Use:   "sync",
+		Short: "Syncs dev and project dependencies.",
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			deps := NewDepsCommand(fs, lgr, lib)
+			os.Exit(deps.RunSync(devDepsFlag, projectDepsFlag, forceDepsFlag, gradleSyncFlag, mavenSyncFlag))
+		},
+	}
+	depsSyncCmd.Flags().BoolVarP(&devDepsFlag, "dev-deps", "d", false, "Syncs only the dev-dependencies.")
+	depsSyncCmd.Flags().BoolVarP(&projectDepsFlag, "project-deps", "p", false, "Syncs only the project dependencies.")
+	depsSyncCmd.Flags().BoolVarP(&forceDepsFlag, "force", "f", false, "Forcefully syncs all the dependencies.")
+	depsSyncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
+	depsSyncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "This argument indicates to use Maven as resolver.")
+
 	var treeCmd = &cobra.Command{
 		Use:   "tree",
 		Short: "Prints the dependency graph of the current extension project.",
@@ -297,7 +326,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 
-	depsCmd.AddCommand(syncCmd, treeCmd)
+	depsCmd.AddCommand(depsSyncCmd, treeCmd)
 
 	// Upgrade Command
 	var forceUpgradeFlag bool
@@ -440,7 +469,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 	migrateCmd.AddCommand(migrateRushCmd, migrateTemplateCmd, migrateAI2Cmd, migrateFastCmd)
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd)
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd)
 }
 
 func printLogo() {
@@ -491,7 +520,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		formatRow("Version", cfg.Version, func(s string) string { return color.GreenString(s) })
 		formatRow("Min SDK", strconv.Itoa(cfg.MinSDK), func(s string) string { return color.MagentaString(s) })
 		lang := "Java"
-		if cfg.Kotlin.CompilerVersion != "" {
+		if cfg.Kotlin.Enabled && cfg.Kotlin.CompilerVersion != "" {
 			lang = "Kotlin (" + cfg.Kotlin.CompilerVersion + ")"
 		}
 		formatRow("Language", lang, func(s string) string { return color.CyanString(s) })
@@ -587,8 +616,24 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		os.Exit(builder.Run(false, optChoice == 1, false, optChoice == 1, false, false, false, false, false, 0, false, false, false))
 
 	case 1: // Clean
+		fmt.Println("\nSelect clean mode:")
+		fmt.Println("  [1] 🧹 Standard Clean (deletes only build cache)")
+		fmt.Println("  [2] 🗑️  Deep Clean (deletes build cache and out directory)")
+		var cleanChoice int
+		for {
+			fmt.Print("Enter selection (1-2): ")
+			input, _ := reader.ReadString('\n')
+			input = strings.TrimSpace(input)
+			val, err := strconv.Atoi(input)
+			if err == nil && val >= 1 && val <= 2 {
+				cleanChoice = val - 1
+				break
+			}
+			fmt.Println(color.RedString("Invalid selection. Try again."))
+		}
+
 		cleaner := NewCleanCommand(fs, lgr)
-		os.Exit(cleaner.Run())
+		os.Exit(cleaner.Run(cleanChoice == 1))
 
 	case 2: // Create
 		fmt.Print("\nEnter your extension name: ")

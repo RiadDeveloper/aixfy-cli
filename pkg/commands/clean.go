@@ -22,7 +22,7 @@ func NewCleanCommand(fs *services.FileService, lgr *services.Logger) *CleanComma
 	}
 }
 
-func (c *CleanCommand) Run() int {
+func (c *CleanCommand) Run(cleanOut bool) int {
 	if !c.isAIXFYProject() {
 		c.lgr.Err("Not a AIXFY project.")
 		return 1
@@ -30,20 +30,31 @@ func (c *CleanCommand) Run() int {
 
 	c.lgr.StartTask("Cleaning build files and caches")
 
-	// Delete contents of .AIXFY
-	dir, err := os.ReadDir(c.fs.DotAIXFYDir())
-	if err != nil {
-		c.lgr.StopTask(false)
-		c.lgr.Err(fmt.Sprintf("Failed to read build dir: %v", err))
-		return 1
+	// Delete contents of .AIXFY if it exists
+	dotAixfy := c.fs.DotAIXFYDir()
+	if _, err := os.Stat(dotAixfy); err == nil {
+		dir, err := os.ReadDir(dotAixfy)
+		if err == nil {
+			for _, d := range dir {
+				path := filepath.Join(dotAixfy, d.Name())
+				if err := os.RemoveAll(path); err != nil {
+					c.lgr.StopTask(false)
+					c.lgr.Err(fmt.Sprintf("Failed to remove %s: %v", path, err))
+					return 1
+				}
+			}
+		}
 	}
 
-	for _, d := range dir {
-		path := filepath.Join(c.fs.DotAIXFYDir(), d.Name())
-		if err := os.RemoveAll(path); err != nil {
-			c.lgr.StopTask(false)
-			c.lgr.Err(fmt.Sprintf("Failed to remove %s: %v", path, err))
-			return 1
+	// Delete out directory if requested and exists
+	if cleanOut {
+		outDir := filepath.Join(c.fs.Cwd, "out")
+		if _, err := os.Stat(outDir); err == nil {
+			if err := os.RemoveAll(outDir); err != nil {
+				c.lgr.StopTask(false)
+				c.lgr.Err(fmt.Sprintf("Failed to remove out directory: %v", err))
+				return 1
+			}
 		}
 	}
 
@@ -54,12 +65,6 @@ func (c *CleanCommand) Run() int {
 
 func (c *CleanCommand) isAIXFYProject() bool {
 	configPath := c.fs.ConfigFile()
-	manifestPath := filepath.Join(c.fs.SrcDir(), "AndroidManifest.xml")
-
 	_, errConf := os.Stat(configPath)
-	_, errSrc := os.Stat(c.fs.SrcDir())
-	_, errManifest := os.Stat(manifestPath)
-	_, errDot := os.Stat(c.fs.DotAIXFYDir())
-
-	return errConf == nil && errSrc == nil && errManifest == nil && errDot == nil
+	return errConf == nil
 }

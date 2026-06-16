@@ -7,7 +7,7 @@
         </content>
         <orderEntry type="inheritedJdk" />
         <orderEntry type="sourceFolder" forTests="false" />
+        <orderEntry type="library" name="deps" level="project" />
         <orderEntry type="library" name="provided-deps" level="project" />
-        <orderEntry type="library" name="local-deps" level="project" />
     </component>
 </module>

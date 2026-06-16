@@ -74,7 +74,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 
 	// Check if dependencies need sync
-	needDevSync := bc.devDepsNeedSync()
+	needDevSync := bc.devDepsNeedSync(cfg)
 	var extDeps []resolver.Artifact
 	var needProjectSync bool
 	if cfg != nil {
@@ -2156,21 +2156,36 @@ func (bc *BuildCommand) generateDocs(cfg *config.Config) error {
 	return os.WriteFile(docFile, []byte(outputContent), 0644)
 }
 
-func (bc *BuildCommand) devDepsNeedSync() bool {
-	if _, err1 := bc.lib.ProcessorJar(); err1 == nil {
-		if _, err2 := bc.lib.DesugarJar(); err2 == nil {
-			return false
+func (bc *BuildCommand) devDepsNeedSync(cfg *config.Config) bool {
+	if _, err1 := bc.lib.ProcessorJar(); err1 != nil {
+		return true
+	}
+	if _, err2 := bc.lib.DesugarJar(); err2 != nil {
+		return true
+	}
+
+	if cfg != nil && cfg.Kotlin.Enabled {
+		ktVer := cfg.Kotlin.CompilerVersion
+		if ktVer == "" {
+			ktVer = "1.8.0"
+		}
+		compCoord := services.KotlinGroupId + ":kotlin-compiler-embeddable:" + ktVer
+		kaptCoord := services.KotlinGroupId + ":kotlin-annotation-processing-embeddable:" + ktVer
+
+		// Check runtime jars
+		if _, err := bc.lib.KotlinRuntimeJars(ktVer); err != nil {
+			return true
+		}
+		// Check compiler
+		if art, err := bc.lib.BuildLibsBox.Get(compCoord); err != nil || art == nil {
+			return true
+		}
+		// Check kapt
+		if art, err := bc.lib.BuildLibsBox.Get(kaptCoord); err != nil || art == nil {
+			return true
 		}
 	}
-	ai2RuntimeCoord := "io.github.RiadDeveloper.AIXFY:runtime:" + utils.Ai2RuntimeVersion
-	art, err := bc.lib.Ai2ProvidedDepsBox.Get(ai2RuntimeCoord)
-	if err != nil || art == nil {
-		return true
-	}
-	art2, err := bc.lib.BuildLibsBox.Get(services.AIXFYApCoord)
-	if err != nil || art2 == nil {
-		return true
-	}
+
 	return false
 }
 

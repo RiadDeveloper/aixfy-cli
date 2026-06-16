@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,29 @@ import (
 
 	"github.com/fatih/color"
 )
+
+type SyncMetadata struct {
+	Dependencies         []string `json:"dependencies"`
+	ProvidedDependencies []string `json:"provided_dependencies"`
+	CompileTime          []string `json:"compile_time"`
+	Excludes             []string `json:"excludes"`
+	KotlinEnabled        bool     `json:"kotlin_enabled"`
+	KotlinVersion        string   `json:"kotlin_version"`
+	Resolver             string   `json:"resolver"`
+	Repositories         []string `json:"repositories"`
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
 
 type DepsCommand struct {
 	fs  *services.FileService
@@ -71,8 +95,12 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		services.R8Coord,
 		services.PgCoord,
 		services.DesugarCoord,
-		services.KotlinGroupId + ":kotlin-compiler-embeddable:" + ktVer,
-		services.KotlinGroupId + ":kotlin-annotation-processing-embeddable:" + ktVer,
+	}
+	if cfg != nil && cfg.Kotlin.Enabled {
+		toolsCoord = append(toolsCoord,
+			services.KotlinGroupId + ":kotlin-compiler-embeddable:" + ktVer,
+			services.KotlinGroupId + ":kotlin-annotation-processing-embeddable:" + ktVer,
+		)
 	}
 	toolsCoord = append(toolsCoord, services.ManifMergerAndDeps...)
 
@@ -197,6 +225,9 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	needProjectSync := dc.doProjectDepsNeedSync(cfg, extDeps)
 
 	if force || (!onlyDev && needProjectSync) {
+		if dc.lib.ExtensionDepsBox != nil {
+			dc.lib.ExtensionDepsBox.Clear()
+		}
 		dc.lgr.StartTask("Syncing project dependencies")
 
 		var extCoords []string
@@ -284,6 +315,24 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	}
 
 	dc.lgr.StopTask(true)
+
+	// Save sync metadata to .AIXFY/last_sync.json
+	meta := SyncMetadata{
+		Dependencies:         cfg.Dependencies,
+		ProvidedDependencies: cfg.ProvidedDependencies,
+		CompileTime:          cfg.CompileTime,
+		Excludes:             cfg.Excludes,
+		KotlinEnabled:        cfg.Kotlin.Enabled,
+		KotlinVersion:        cfg.Kotlin.CompilerVersion,
+		Resolver:             cfg.Resolver,
+		Repositories:         cfg.Repositories,
+	}
+	metaBytes, errMeta := json.MarshalIndent(meta, "", "  ")
+	if errMeta == nil {
+		os.MkdirAll(dc.fs.DotAIXFYDir(), 0755)
+		os.WriteFile(filepath.Join(dc.fs.DotAIXFYDir(), "last_sync.json"), metaBytes, 0644)
+	}
+
 	return 0
 }
 
@@ -321,6 +370,29 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []resolver.Artifact) bool {
 	if cfg == nil {
 		return false
+	}
+
+	// 1. Check if metadata of the last sync matches the current config
+	metaPath := filepath.Join(dc.fs.DotAIXFYDir(), "last_sync.json")
+	metaBytes, err := os.ReadFile(metaPath)
+	if err == nil {
+		var lastMeta SyncMetadata
+		if err := json.Unmarshal(metaBytes, &lastMeta); err == nil {
+			if !slicesEqual(cfg.Dependencies, lastMeta.Dependencies) ||
+				!slicesEqual(cfg.ProvidedDependencies, lastMeta.ProvidedDependencies) ||
+				!slicesEqual(cfg.CompileTime, lastMeta.CompileTime) ||
+				!slicesEqual(cfg.Excludes, lastMeta.Excludes) ||
+				!slicesEqual(cfg.Repositories, lastMeta.Repositories) ||
+				cfg.Kotlin.Enabled != lastMeta.KotlinEnabled ||
+				cfg.Kotlin.CompilerVersion != lastMeta.KotlinVersion ||
+				cfg.Resolver != lastMeta.Resolver {
+				return true // Something changed!
+			}
+		} else {
+			return true
+		}
+	} else {
+		return true // No last sync metadata, sync is needed
 	}
 
 	// Check if any remote dependency in config is missing from ExtensionDepsBox cache
