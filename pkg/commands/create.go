@@ -27,7 +27,7 @@ func NewCreateCommand(fs *services.FileService, lgr *services.Logger, lib *servi
 	}
 }
 
-func (c *CreateCommand) Run(name string, orgName string, lang string, editor int) int {
+func (c *CreateCommand) Run(name string, orgName string, author string, lang string, editor int) int {
 	projectDir := filepath.Join(c.fs.Cwd, name)
 
 	// Check if project directory already exists and is not empty
@@ -87,7 +87,7 @@ func (c *CreateCommand) Run(name string, orgName string, lang string, editor int
 
 	filesToCreate[filepath.Join(projectDir, "src", "AndroidManifest.xml")] = androidManifestXml(orgName)
 	filesToCreate[filepath.Join(projectDir, "src", "proguard-rules.pro")] = pgRules(orgName)
-	filesToCreate[filepath.Join(projectDir, "aixfy.yml")] = configYml(strings.ToLower(lang) == "kotlin")
+	filesToCreate[filepath.Join(projectDir, "aixfy.yml")] = configYml(strings.ToLower(lang) == "kotlin", orgName, author)
 	filesToCreate[filepath.Join(projectDir, "README.md")] = readmeMd(pascalCasedName)
 	filesToCreate[filepath.Join(projectDir, ".gitignore")] = dotGitignore
 	filesToCreate[filepath.Join(projectDir, "deps", ".placeholder")] = "This directory stores your extension's local dependencies."
@@ -312,69 +312,107 @@ func pgRules(org string) string {
 `
 }
 
-func configYml(enableKt bool) string {
+func configYml(enableKt bool, pkg string, author string) string {
 	ktPart := ""
-	depPart := ""
 	if enableKt {
 		ktPart = `
-# Kotlin specific configuration.
-kotlin:
-  compiler_version: '` + utils.DefaultKtVersion + `'
+# Kotlin compiler version to use.
+kotlin_version: '` + utils.DefaultKtVersion + `'
 `
-		depPart = `dependencies:
-- ` + services.KotlinGroupId + `:kotlin-stdlib:` + utils.DefaultKtVersion
-	} else {
-		depPart = `#dependencies:
-#- example.jar                 # Local JAR or AAR file stored in "deps" directory
-#- com.example:foo-bar:1.2.3   # Coordinate of some remote Maven artifact`
 	}
 
-	return `# This is the version name of your extension. You should update it everytime you
-# publish a new version of your extension.
-version: '1.0.0'
+	var depLines string
+	if enableKt {
+		depLines = `dependencies:
+  - '` + services.KotlinGroupId + `:kotlin-stdlib:` + utils.DefaultKtVersion + `'`
+	} else {
+		depLines = `# dependencies:
+#   - 'com.squareup.okhttp3:okhttp:4.10.0'   # Remote Maven artifact
+#   - 'my-library.jar'                        # Local JAR in the "deps" directory
+#   - 'my-library.aar'                        # Local AAR in the "deps" directory`
+	}
 
-# The minimum Android SDK level your extension supports. Minimum SDK defined in
-# AndroidManifest.xml is ignored, you should always define it here.
+	if author == "" {
+		author = "AIXFY"
+	}
+
+	return `# The name of the extension developer.
+author: '` + author + `'
+
+# Define the minimum Android SDK API level your extension supports.
 min_sdk: 7
 
-# Desuagring allows you to use Java 8 language features in your extension. You 
-# also need to enable desugaring if any of your dependencies use Java 8 language
-# features.
-` + selectComment(!enableKt) + `desugar: true
+# Define the compile Android SDK API level.
+# compile_sdk: 35
+
+# If enabled, extension will be optimized using R8.
+R8: false
 
 # If enabled, extension will be optimized using ProGuard.
-proguard: true
+proguard: false
+
+# If enabled, the D8 tool will generate desugared jar (classes.dex).
+` + selectComment(!enableKt) + `desugar_dex: true
 ` + ktPart + `
-# External libraries your extension depends on. These can be local JARs / AARs
-# stored in the "deps" directory or coordinates of remote Maven artifacts in
-# <groupId>:<artifactId>:<version> format. 
-` + depPart + `
+# Select resolver tool between ` + "`gradle/maven`" + ` to fetch transitive dependencies.
+# resolver: gradle
 
-# Default Maven repositories includes Maven Central, Google Maven, JitPack and 
-# JCenter. If the library you want to use is not available in these repositories,
-# you can add additional repositories by specifying their URLs here.
-#repositories:
-#- https://jitpack.io
+# Default repositories are Maven Central, Google Maven & Maven Local.
+# If the library you want to use is not available in these repositories,
+# add here by specifying their URLs.
+# repositories:
+#   - 'https://jitpack.io'
 
-# Assets that your extension needs. Every asset file must be stored in the assets
-# directory as well as declared here. Assets can be of any type.
-#assets:
-#- data.json
+# Runtime dependencies [Remote and Local].
+` + depLines + `
 
-# Homepage of your extension. This may be the announcement thread on community 
-# forums or a link to your GitHub repository.
-#homepage: https://github.com/RiadDeveloper/aixfy-cli
+# Compile-time dependencies [Remote and Local].
+# compile_time:
+#   - 'com.example:foo-bar:1.2.3'
 
-# Path to the license file of your extension. This should be a path to a local
-# file or link to something hosted online.
-#license: LICENSE.txt
+# Define dependencies to skip during resolve [Remote only].
+# excludes:
+#   - 'com.example:foo-bar:1.2.3'
 
-# Similar to dependencies, except libraries defined as provided are not included
-# in the final AIX. This is useful when you want to use a library in your
-# extension but don't want to include it in the final AIX because it's already
-# included in the App Inventor.
-#provided_dependencies:
-#- com.example:foo-bar:1.2.3
+# Extension assets (must be present inside the "assets" directory).
+# assets:
+#   - 'data.json'
+
+# Attach custom XML to bundle it with APK.
+# (Must be present in assets directory within a relative child directory)
+# xmls:
+#   - 'targetPath/myfile.xml'
+
+# Define AAR libraries to attach with extension [Remote and Local].
+# aars:
+#   - 'com.example:foo-bar:1.2.3'
+
+# Define AAR libraries to merge manifest from [Remote and Local].
+# manifests:
+#   - 'com.example:foo-bar:1.2.3'
+
+# Enable to write docs in Markdown during build.
+gen_docs: false
+
+# Enable to increment the version number of each component during build.
+auto_version: false
+
+# Enable to remove @annotations from the extension.
+deannonate: false
+
+# Enable to skip matching classes provided by AI2.
+filter_mit_classes: false
+
+# Homepage of your extension (optional).
+# homepage: 'https://github.com/` + pkg + `'
+
+# Path to the license file of your extension (optional).
+# license: 'LICENSE.txt'
+
+# Libraries declared as provided are not included in the final AIX.
+# Useful for libraries already bundled with App Inventor.
+# provided_dependencies:
+#   - 'com.example:foo-bar:1.2.3'
 `
 }
 

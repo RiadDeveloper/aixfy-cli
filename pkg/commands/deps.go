@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -28,14 +29,21 @@ func NewDepsCommand(fs *services.FileService, lgr *services.Logger, lib *service
 	}
 }
 
-// RunSync handles downloading and indexing dependencies.
-func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force bool) int {
+func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven bool) int {
 	dc.lgr.StartTask("Initializing dependency synchronization")
 
 	cfg, err := config.LoadConfig(dc.fs.ConfigFile())
 	if err != nil && !onlyDev {
 		dc.lgr.Warn("Not in an AIXFY project. Only dev-dependencies will be synced.")
 		cfg = nil
+	}
+
+	if cfg != nil {
+		if useGradle {
+			cfg.Resolver = "gradle"
+		} else if useMaven {
+			cfg.Resolver = "maven"
+		}
 	}
 
 	// Force clear caches if requested
@@ -203,26 +211,39 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force bool) int {
 				extProvidedCoords = append(extProvidedCoords, dep)
 			}
 		}
-
-		res := resolver.NewArtifactResolver(cfg.Repositories)
-		defer res.CloseHttpConn()
-
-		// Provided first
-		providedMap := make(map[resolver.Scope][]string)
-		providedMap[resolver.ScopeProvided] = extProvidedCoords
-		if err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, providedMap); err != nil {
-			dc.lgr.StopTask(false)
-			dc.lgr.Err(fmt.Sprintf("Failed to sync extension provided deps: %v", err))
-			return 1
+		for _, dep := range cfg.CompileTime {
+			if !strings.HasSuffix(dep, ".jar") && !strings.HasSuffix(dep, ".aar") {
+				extProvidedCoords = append(extProvidedCoords, dep)
+			}
 		}
 
-		// Compile second
-		compileMap := make(map[resolver.Scope][]string)
-		compileMap[resolver.ScopeCompile] = extCoords
-		if err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, compileMap); err != nil {
-			dc.lgr.StopTask(false)
-			dc.lgr.Err(fmt.Sprintf("Failed to sync extension compile deps: %v", err))
-			return 1
+		if cfg.Resolver == "gradle" {
+			if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, extProvidedCoords, extCoords); err != nil {
+				dc.lgr.StopTask(false)
+				dc.lgr.Err(fmt.Sprintf("Failed to sync project dependencies using Gradle: %v", err))
+				return 1
+			}
+		} else {
+			res := resolver.NewArtifactResolver(cfg.Repositories)
+			defer res.CloseHttpConn()
+
+			// Provided first
+			providedMap := make(map[resolver.Scope][]string)
+			providedMap[resolver.ScopeProvided] = extProvidedCoords
+			if err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, providedMap); err != nil {
+				dc.lgr.StopTask(false)
+				dc.lgr.Err(fmt.Sprintf("Failed to sync extension provided deps: %v", err))
+				return 1
+			}
+
+			// Compile second
+			compileMap := make(map[resolver.Scope][]string)
+			compileMap[resolver.ScopeCompile] = extCoords
+			if err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, compileMap); err != nil {
+				dc.lgr.StopTask(false)
+				dc.lgr.Err(fmt.Sprintf("Failed to sync extension compile deps: %v", err))
+				return 1
+			}
 		}
 
 		dc.lgr.StopTask(true)
@@ -322,6 +343,15 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 				return true // missing from cache!
 			}
 		}
+		for _, coord := range cfg.CompileTime {
+			if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+				continue
+			}
+			art, err := dc.lib.ExtensionDepsBox.Get(coord)
+			if err != nil || art == nil {
+				return true // missing from cache!
+			}
+		}
 	} else {
 		hasRemote := false
 		for _, coord := range cfg.Dependencies {
@@ -331,6 +361,12 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 			}
 		}
 		for _, coord := range cfg.ProvidedDependencies {
+			if !strings.HasSuffix(coord, ".jar") && !strings.HasSuffix(coord, ".aar") {
+				hasRemote = true
+				break
+			}
+		}
+		for _, coord := range cfg.CompileTime {
 			if !strings.HasSuffix(coord, ".jar") && !strings.HasSuffix(coord, ".aar") {
 				hasRemote = true
 				break
@@ -640,4 +676,166 @@ func (dc *DepsCommand) buildRemoteDepsGraph(
 	}
 
 	return connector
+}
+
+func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string) error {
+	resolverDir := filepath.Join(dc.fs.BuildDir(), "gradle-resolver")
+	if err := os.MkdirAll(resolverDir, 0755); err != nil {
+		return err
+	}
+	defer os.RemoveAll(resolverDir)
+
+	gradleJar, err := dc.fs.ResolveFilePath("gradle-8.14.5", "lib", "gradle-gradle-cli-main-8.14.5.jar")
+	if err != nil {
+		return fmt.Errorf("gradle launcher jar not found: %v", err)
+	}
+
+	var reposBuilder strings.Builder
+	reposBuilder.WriteString("\tmavenCentral()\n")
+	reposBuilder.WriteString("\tgoogle()\n")
+	reposBuilder.WriteString("\tmavenLocal()\n")
+	for _, r := range cfg.Repositories {
+		reposBuilder.WriteString(fmt.Sprintf("\tmaven { url = %q }\n", r))
+	}
+
+	var excludesBuilder strings.Builder
+	for _, ex := range cfg.Excludes {
+		parts := strings.Split(ex, ":")
+		if len(parts) >= 2 {
+			excludesBuilder.WriteString(fmt.Sprintf("\t\texclude group: %q, module: %q\n", parts[0], parts[1]))
+		}
+	}
+
+	var depsBuilder strings.Builder
+	for _, d := range compileCoords {
+		depsBuilder.WriteString(fmt.Sprintf("\tdownloadDependencies %q\n", d))
+	}
+	for _, d := range providedCoords {
+		depsBuilder.WriteString(fmt.Sprintf("\tdownloadDependencies %q\n", d))
+	}
+
+	buildGradle := `plugins {
+    id 'java'
+}
+
+repositories {
+` + reposBuilder.String() + `}
+
+configurations {
+    downloadDependencies {
+` + excludesBuilder.String() + `    }
+}
+
+dependencies {
+` + depsBuilder.String() + `}
+
+task printDependencyPaths {
+    doLast {
+        def outputFile = new File("dependencies.txt")
+        outputFile.withWriter { writer ->
+            configurations.downloadDependencies.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+                def group = artifact.moduleVersion.id.group
+                def artifactId = artifact.moduleVersion.id.name
+                def version = artifact.moduleVersion.id.version
+                def extension = artifact.extension
+                def filePath = artifact.file.absolutePath
+                writer.println("${group}:${artifactId}:${version}:${extension}>${filePath}")
+            }
+        }
+    }
+}
+`
+	if err := os.WriteFile(filepath.Join(resolverDir, "build.gradle"), []byte(buildGradle), 0644); err != nil {
+		return err
+	}
+
+	settingsGradle := `rootProject.name = 'gradle-resolver'`
+	if err := os.WriteFile(filepath.Join(resolverDir, "settings.gradle"), []byte(settingsGradle), 0644); err != nil {
+		return err
+	}
+
+	javaExe := "java"
+	if jh := os.Getenv("JAVA_HOME"); jh != "" {
+		javaExe = filepath.Join(jh, "bin", "java")
+	}
+
+	args := []string{
+		"-jar", gradleJar,
+		"-p", resolverDir,
+		"printDependencyPaths",
+		"--parallel",
+		"--no-problems-report",
+		"-q",
+	}
+
+	userHome, err := os.UserHomeDir()
+	if err == nil {
+		args = append(args, "--gradle-user-home", filepath.Join(userHome, ".fast-gradle"))
+	}
+
+	cmd := exec.Command(javaExe, args...)
+	cmd.Dir = resolverDir
+
+	dc.lgr.Info("Resolving dependencies with Gradle...")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("gradle build failed: %v\nOutput: %s", err, string(output))
+	}
+
+	depTxtPath := filepath.Join(resolverDir, "dependencies.txt")
+	content, err := os.ReadFile(depTxtPath)
+	if err != nil {
+		return fmt.Errorf("gradle did not produce dependencies.txt: %v", err)
+	}
+
+	lines := strings.Split(string(content), "\n")
+	toPut := make(map[string]resolver.Artifact)
+
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, ">")
+		if len(parts) < 2 {
+			continue
+		}
+		coordStr := parts[0]
+		filePath := parts[1]
+
+		coordParts := strings.Split(coordStr, ":")
+		if len(coordParts) < 4 {
+			continue
+		}
+		groupId := coordParts[0]
+		artifactId := coordParts[1]
+		version := coordParts[2]
+		extension := coordParts[3]
+
+		canonicalCoord := groupId + ":" + artifactId + ":" + version
+
+		scope := resolver.ScopeCompile
+		for _, pc := range providedCoords {
+			if strings.HasPrefix(pc, groupId+":"+artifactId) {
+				scope = resolver.ScopeProvided
+				break
+			}
+		}
+
+		art := resolver.Artifact{
+			Coordinate:   canonicalCoord,
+			Scope:        scope,
+			ArtifactFile: filePath,
+			Packaging:    extension,
+		}
+
+		sourcesFile := strings.TrimSuffix(filePath, "."+extension) + "-sources.jar"
+		if _, err := os.Stat(sourcesFile); err == nil {
+			art.SourcesJar = sourcesFile
+		}
+
+		toPut[canonicalCoord] = art
+	}
+
+	return cacheBox.PutAll(toPut)
 }

@@ -20,9 +20,52 @@ var (
 	verboseFlag bool
 	colorFlag   bool
 	versionFlag bool
+	dirFlag     string
 )
 
+func getCwd() string {
+	if dirFlag != "" {
+		abs, err := filepath.Abs(dirFlag)
+		if err == nil {
+			return abs
+		}
+		return dirFlag
+	}
+	cwd, _ := os.Getwd()
+	return cwd
+}
+
+func normalizeArgs(args []string) []string {
+	if len(args) <= 1 {
+		return args
+	}
+	var normalized []string
+	normalized = append(normalized, args[0])
+
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
+			name := arg[1:]
+			if len(name) == 1 {
+				normalized = append(normalized, arg)
+				continue
+			}
+			switch name {
+			case "gradle", "maven", "self", "dir", "minSdk", "kt", "dx":
+				normalized = append(normalized, "--"+name)
+			default:
+				normalized = append(normalized, "--"+name)
+			}
+		} else {
+			normalized = append(normalized, arg)
+		}
+	}
+	return normalized
+}
+
 func Execute() {
+	os.Args = normalizeArgs(os.Args)
+
 	var rootCmd = &cobra.Command{
 		Use:   "aixfy",
 		Short: "Aixfy is a fast and feature rich extension builder for MIT App Inventor 2. Developed by Riad.",
@@ -37,7 +80,7 @@ func Execute() {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
 
-			cwd, _ := os.Getwd()
+			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -55,6 +98,7 @@ func Execute() {
 		},
 	}
 
+	rootCmd.PersistentFlags().StringVar(&dirFlag, "dir", "", "Pass to manually specify project directory.")
 	rootCmd.Flags().BoolVarP(&verboseFlag, "verbose", "v", false, "Turns on verbose logging.")
 	rootCmd.Flags().BoolVarP(&colorFlag, "color", "c", true, "Whether output should be colorized or not.")
 	rootCmd.Flags().BoolVarP(&versionFlag, "version", "V", false, "Prints the current version name.")
@@ -70,14 +114,28 @@ func Execute() {
 
 func registerSubcommands(rootCmd *cobra.Command) {
 	// Build Command
+	var debugFlag bool
+	var pgFlag bool
+	var r8Flag bool
 	var optimizeFlag bool
+	var r8DexFlag bool
+	var blocksFlag bool
+	var dxFlag bool
+	var gradleFlag bool
+	var mavenFlag bool
+	var minSdkFlag int
+	var ktFlag bool
+	var keepManifestFlag bool
+	var shadowFlag bool
+	var svgFlag bool
+
 	var buildCmd = &cobra.Command{
 		Use:   "build",
 		Short: "Builds the extension project in current working directory.",
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
-			cwd, _ := os.Getwd()
+			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -89,11 +147,28 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 
+			if dxFlag {
+				r8DexFlag = true
+			}
+
 			builder := NewBuildCommand(fs, lgr, lib)
-			os.Exit(builder.Run(optimizeFlag))
+			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, shadowFlag, svgFlag))
 		},
 	}
-	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "Optimizes extension's code using ProGuard.")
+	buildCmd.Flags().BoolVarP(&debugFlag, "debug", "d", false, "This argument indicates the current build as a debug build. Helpful for debugging the extension.")
+	buildCmd.Flags().BoolVarP(&pgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, FAST applies optimizations with ProGuard, resulting in a smaller AIX file.")
+	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "This argument indicates the current build as a release build, FAST applies optimizations with R8 shrinker, resulting in a smaller AIX file.")
+	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
+	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Generate the DEX Bytecode by the R8 dexer.")
+	buildCmd.Flags().BoolVarP(&blocksFlag, "blocks", "b", false, "This argument indicates to generate blocks as PNG for each platforms.")
+	buildCmd.Flags().BoolVar(&dxFlag, "dx", false, "This argument indicates to generate the DEX Bytecode by the R8 dexer, resulting in smaller classes.jar.")
+	buildCmd.Flags().BoolVar(&gradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
+	buildCmd.Flags().BoolVar(&mavenFlag, "maven", false, "This argument indicates to use Maven as resolver.")
+	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level.")
+	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
+	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Pass to keep (activity, service, receiver, provider) classes declared in manifest.")
+	buildCmd.Flags().BoolVar(&shadowFlag, "shadow", false, "Pass to generate blocks with shadow blocks (premium).")
+	buildCmd.Flags().BoolVar(&svgFlag, "svg", false, "Pass to keep SVG blocks.")
 
 	// Clean Command
 	var cleanCmd = &cobra.Command{
@@ -101,7 +176,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Short: "Deletes old build files and caches.",
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
-			cwd, _ := os.Getwd()
+			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -115,6 +190,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	// Create Command
 	var packageOpt string
 	var languageOpt string
+	var authorOpt string
 	var createCmd = &cobra.Command{
 		Use:   "create [name]",
 		Short: "Scaffolds a new extension project in the current working directory.",
@@ -122,7 +198,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Run: func(cmd *cobra.Command, args []string) {
 			name := args[0]
 			lgr := services.NewLogger()
-			cwd, _ := os.Getwd()
+			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -141,6 +217,12 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				packageOpt = strings.TrimSpace(input)
 			}
 
+			if authorOpt == "" {
+				fmt.Print("Author name: ")
+				input, _ := reader.ReadString('\n')
+				authorOpt = strings.TrimSpace(input)
+			}
+
 			if languageOpt == "" {
 				fmt.Print("Language (Java / Kotlin): ")
 				input, _ := reader.ReadString('\n')
@@ -148,10 +230,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			}
 
 			scaffolder := NewCreateCommand(fs, lgr, lib)
-			os.Exit(scaffolder.Run(name, packageOpt, languageOpt, 2)) // default to both Eclipse and IntelliJ configs
+			os.Exit(scaffolder.Run(name, packageOpt, authorOpt, languageOpt, 2)) // default to both Eclipse and IntelliJ configs
 		},
 	}
 	createCmd.Flags().StringVarP(&packageOpt, "package", "p", "", "The organization name in reverse domain name notation.")
+	createCmd.Flags().StringVarP(&authorOpt, "author", "a", "", "The name of the extension developer.")
 	createCmd.Flags().StringVarP(&languageOpt, "language", "l", "", "The language for the starter template (Java or Kotlin).")
 
 	// Deps Command Router
@@ -163,12 +246,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var devDepsFlag bool
 	var projectDepsFlag bool
 	var forceDepsFlag bool
+	var gradleSyncFlag bool
+	var mavenSyncFlag bool
 	var syncCmd = &cobra.Command{
 		Use:   "sync",
 		Short: "Syncs dev and project dependencies.",
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
-			cwd, _ := os.Getwd()
+			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -181,19 +266,21 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			}
 
 			deps := NewDepsCommand(fs, lgr, lib)
-			os.Exit(deps.RunSync(devDepsFlag, projectDepsFlag, forceDepsFlag))
+			os.Exit(deps.RunSync(devDepsFlag, projectDepsFlag, forceDepsFlag, gradleSyncFlag, mavenSyncFlag))
 		},
 	}
 	syncCmd.Flags().BoolVarP(&devDepsFlag, "dev-deps", "d", false, "Syncs only the dev-dependencies.")
 	syncCmd.Flags().BoolVarP(&projectDepsFlag, "project-deps", "p", false, "Syncs only the project dependencies.")
 	syncCmd.Flags().BoolVarP(&forceDepsFlag, "force", "f", false, "Forcefully syncs all the dependencies.")
+	syncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
+	syncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "This argument indicates to use Maven as resolver.")
 
 	var treeCmd = &cobra.Command{
 		Use:   "tree",
 		Short: "Prints the dependency graph of the current extension project.",
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
-			cwd, _ := os.Getwd()
+			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -220,7 +307,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Short: "Upgrades AIXFY to the latest available version.",
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
-			cwd, _ := os.Getwd()
+			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -249,7 +336,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Args:  cobra.MaximumNArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
-			cwd, _ := os.Getwd()
+			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -279,7 +366,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Args:  cobra.ExactArgs(2),
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
-			cwd, _ := os.Getwd()
+			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -303,7 +390,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Args:  cobra.ExactArgs(2),
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
-			cwd, _ := os.Getwd()
+			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -327,7 +414,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Args:  cobra.MaximumNArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
-			cwd, _ := os.Getwd()
+			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -497,7 +584,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 
 		lgr.Debug = verboseChoice == 1
 		builder := NewBuildCommand(fs, lgr, lib)
-		os.Exit(builder.Run(optChoice == 1))
+		os.Exit(builder.Run(false, optChoice == 1, false, optChoice == 1, false, false, false, false, false, 0, false, false, false))
 
 	case 1: // Clean
 		cleaner := NewCleanCommand(fs, lgr)
@@ -511,6 +598,10 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		fmt.Print("Package name (e.g. com.example): ")
 		pkgInput, _ := reader.ReadString('\n')
 		pkg := strings.TrimSpace(pkgInput)
+
+		fmt.Print("Author name: ")
+		authorInput, _ := reader.ReadString('\n')
+		authorName := strings.TrimSpace(authorInput)
 
 		fmt.Println("\nLanguage:")
 		fmt.Println("  [1] Java")
@@ -546,7 +637,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		}
 
 		scaffolder := NewCreateCommand(fs, lgr, lib)
-		os.Exit(scaffolder.Run(name, pkg, langChoice, ideChoice))
+		os.Exit(scaffolder.Run(name, pkg, authorName, langChoice, ideChoice))
 
 	case 3: // Deps
 		fmt.Println("\nChoose dependencies action:")
@@ -565,7 +656,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 
 		deps := NewDepsCommand(fs, lgr, lib)
 		if actionChoice == 1 {
-			os.Exit(deps.RunSync(false, false, false))
+			os.Exit(deps.RunSync(false, false, false, false, false))
 		} else {
 			os.Exit(deps.RunTree())
 		}

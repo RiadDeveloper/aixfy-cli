@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class AixfyYaml(
-    val version: String,
+    val version: String = "",
     val license: String = "",
     val homepage: String = "",
     val desugar: Boolean = false,
@@ -15,18 +15,25 @@ data class AixfyYaml(
     @SerialName("dependencies") val runtimeDeps: List<String> = listOf(),
     @SerialName("comptime_dependencies") val compileDeps: List<String> = listOf(),
     @SerialName("min_sdk") val minSdk: Int = 7,
-    val android: Android = Android(),
-    val kotlin: Kotlin = Kotlin(false),
-)
 
-@Serializable
-data class Android(
-    @SerialName("compile_sdk") val compileSdk: Int = 31,
-    @SerialName("min_sdk") val minSdk: Int = 7,
-)
-
-@Serializable
-data class Kotlin(
-    val enable: Boolean,
-    val version: String = "latest-stable",
+    // Extended fast.yml fields
+    val author: String = "",
+    @SerialName("compile_sdk") val compileSdkField: Int = 35,
+    val syntax: Boolean = false,
+    @SerialName("desugar_dex") val desugarDex: Boolean = false,
+    @SerialName("R8") val r8: Boolean = false,
+    @SerialName("proguard_version") val proguardVersion: String = "",
+    @SerialName("collect_rules") val collectRules: Boolean = false,
+    val resolver: String = "",
+    val repositories: List<String> = listOf(),
+    @SerialName("compile_time") val compileTime: List<String> = listOf(),
+    val excludes: List<String> = listOf(),
+    val xmls: List<String> = listOf(),
+    val aars: List<String> = listOf(),
+    val manifests: List<String> = listOf(),
+    @SerialName("gen_docs") val genDocs: Boolean = false,
+    @SerialName("shadow_blocks") val shadowBlocks: Boolean = false,
+    @SerialName("auto_version") val autoVersion: Boolean = false,
+    val deannonate: Boolean = false,
+    @SerialName("filter_mit_classes") val filterMitClasses: Boolean = false,
 )

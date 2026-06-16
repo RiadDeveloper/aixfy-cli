@@ -46,7 +46,7 @@ class InfoFilesGenerator(
         for (ext in extensions) {
             val extJsonObj = JSONObject()
 
-            val authorStr = yaml.authors.joinToString(", ")
+            val authorStr = if (yaml.authors.isNotEmpty()) yaml.authors.joinToString(", ") else yaml.author
             extJsonObj
                 .put("external", "true")
                 .put("categoryString", "EXTENSION")
@@ -109,7 +109,7 @@ class InfoFilesGenerator(
         val yaml = metadataFile()
         val buildInfoJsonArray = JSONArray()
 
-        val authorStr = yaml.authors.joinToString(", ")
+        val authorStr = if (yaml.authors.isNotEmpty()) yaml.authors.joinToString(", ") else yaml.author
         for (ext in extensions) {
             val finalMinSdk = if (ext.androidMinSdk > 7) ext.androidMinSdk else yaml.minSdk.coerceAtLeast(7)
             val extJsonObj = JSONObject()

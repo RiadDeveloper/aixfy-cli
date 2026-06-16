@@ -181,10 +181,32 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 				extProvided = append(extProvided, *art)
 			}
 		}
+		for _, depCoord := range cfg.CompileTime {
+			if strings.HasSuffix(depCoord, ".jar") || strings.HasSuffix(depCoord, ".aar") {
+				continue // handled as local jar/aar
+			}
+			art, err := ls.ExtensionDepsBox.Get(depCoord)
+			if err == nil && art != nil {
+				ls.adjustArtifactPaths(art)
+				extProvided = append(extProvided, *art)
+			}
+		}
 	}
 
 	// Local provided deps in cfg
 	for _, dep := range cfg.ProvidedDependencies {
+		if strings.HasSuffix(dep, ".jar") || strings.HasSuffix(dep, ".aar") {
+			ext := strings.TrimPrefix(filepath.Ext(dep), ".")
+			extProvided = append(extProvided, resolver.Artifact{
+				Coordinate:   dep,
+				Scope:        resolver.ScopeProvided,
+				ArtifactFile: filepath.Join(ls.fs.LocalDepsDir(), dep),
+				Packaging:    ext,
+				Dependencies: []string{},
+			})
+		}
+	}
+	for _, dep := range cfg.CompileTime {
 		if strings.HasSuffix(dep, ".jar") || strings.HasSuffix(dep, ".aar") {
 			ext := strings.TrimPrefix(filepath.Ext(dep), ".")
 			extProvided = append(extProvided, resolver.Artifact{
@@ -220,45 +242,64 @@ func (ls *LibService) ExtensionDependencies(
 		}
 	}
 
-	// Direct dependencies
-	var direct []resolver.Artifact
-	for _, coord := range cfg.Dependencies {
-		if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
-			continue // skip local
-		}
+	requiredMap := make(map[string]resolver.Artifact)
+	requiredProvidedMap := make(map[string]resolver.Artifact)
+
+	if cfg != nil && cfg.Resolver == "gradle" {
 		for _, art := range allExtRemote {
-			if art.Coordinate == coord {
-				direct = append(direct, art)
-				break
+			if art.Scope == resolver.ScopeProvided {
+				requiredProvidedMap[art.Coordinate] = art
+			} else {
+				requiredMap[art.Coordinate] = art
 			}
 		}
-	}
+	} else {
+		// Direct dependencies
+		var direct []resolver.Artifact
+		for _, coord := range cfg.Dependencies {
+			if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+				continue // skip local
+			}
+			for _, art := range allExtRemote {
+				if art.Coordinate == coord {
+					direct = append(direct, art)
+					break
+				}
+			}
+		}
+		ls.collectRequiredDeps(allExtRemote, direct, requiredMap)
 
-	// Resolve transitive dependencies
-	requiredMap := make(map[string]resolver.Artifact)
-	ls.collectRequiredDeps(allExtRemote, direct, requiredMap)
+		// Direct project provided dependencies
+		var directProvided []resolver.Artifact
+		for _, coord := range cfg.ProvidedDependencies {
+			if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+				continue
+			}
+			for _, art := range allExtRemote {
+				if art.Coordinate == coord {
+					directProvided = append(directProvided, art)
+					break
+				}
+			}
+		}
+		for _, coord := range cfg.CompileTime {
+			if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+				continue
+			}
+			for _, art := range allExtRemote {
+				if art.Coordinate == coord {
+					directProvided = append(directProvided, art)
+					break
+				}
+			}
+		}
+		ls.collectRequiredDeps(allExtRemote, directProvided, requiredProvidedMap)
+	}
 
 	var required []resolver.Artifact
 	for _, art := range requiredMap {
 		required = append(required, art)
 	}
-
-	// Direct project provided dependencies
-	var directProvided []resolver.Artifact
-	for _, coord := range cfg.ProvidedDependencies {
-		if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
-			continue
-		}
-		for _, art := range allExtRemote {
-			if art.Coordinate == coord {
-				directProvided = append(directProvided, art)
-				break
-			}
-		}
-	}
-
-	requiredProvidedMap := make(map[string]resolver.Artifact)
-	ls.collectRequiredDeps(allExtRemote, directProvided, requiredProvidedMap)
 
 	var requiredProjectProvided []resolver.Artifact
 	for _, art := range requiredProvidedMap {
@@ -502,6 +543,44 @@ func (ls *LibService) getKotlinLibDir(ktVersion string) (string, error) {
 	}
 
 	return "", fmt.Errorf("unable to locate Kotlin compiler libraries")
+}
+
+func (ls *LibService) KotlinRuntimeJars(ktVersion string) ([]string, error) {
+	var jars []string
+	if libDir, err := ls.getKotlinLibDir(ktVersion); err == nil {
+		stdlib := filepath.Join(libDir, "kotlin-stdlib.jar")
+		annotations := filepath.Join(libDir, "annotations-13.0.jar")
+		if _, err := os.Stat(stdlib); err == nil {
+			jars = append(jars, stdlib)
+		}
+		if _, err := os.Stat(annotations); err == nil {
+			jars = append(jars, annotations)
+		}
+		if len(jars) > 0 {
+			return jars, nil
+		}
+	}
+
+	// Fallback to checking caches
+	coord := "org.jetbrains.kotlin:kotlin-stdlib:" + ktVersion
+	if art, err := ls.BuildLibsBox.Get(coord); err == nil && art != nil {
+		ls.adjustArtifactPaths(art)
+		if cJar, err := art.ClassesJar(); err == nil && cJar != "" {
+			jars = append(jars, cJar)
+			return jars, nil
+		}
+	}
+	if ls.ExtensionDepsBox != nil {
+		if art, err := ls.ExtensionDepsBox.Get(coord); err == nil && art != nil {
+			ls.adjustArtifactPaths(art)
+			if cJar, err := art.ClassesJar(); err == nil && cJar != "" {
+				jars = append(jars, cJar)
+				return jars, nil
+			}
+		}
+	}
+
+	return nil, fmt.Errorf("unable to locate Kotlin runtime libraries")
 }
 
 func (ls *LibService) KotlincJars(ktVersion string) ([]string, error) {

@@ -8,23 +8,64 @@ import (
 
 // KotlinConfig contains Kotlin-specific compiler configuration.
 type KotlinConfig struct {
+	Enabled         bool   `yaml:"-"`
 	CompilerVersion string `yaml:"compiler_version"`
+}
+
+// UnmarshalYAML implements custom unmarshaling for KotlinConfig to support both map and boolean formats.
+func (kc *KotlinConfig) UnmarshalYAML(value *yaml.Node) error {
+	var enabled bool
+	if err := value.Decode(&enabled); err == nil {
+		kc.Enabled = enabled
+		return nil
+	}
+
+	type tempKotlin KotlinConfig
+	var tk tempKotlin
+	if err := value.Decode(&tk); err == nil {
+		kc.Enabled = true
+		kc.CompilerVersion = tk.CompilerVersion
+		return nil
+	}
+
+	return nil
 }
 
 // Config represents the extension builder configuration parsed from aixfy.yaml.
 type Config struct {
 	Version              string       `yaml:"version"`
+	Author               string       `yaml:"author"` // Singular fallback for fast-cli
+	Authors              []string     `yaml:"authors"`
 	MinSDK               int          `yaml:"min_sdk"`
+	CompileSDK           int          `yaml:"compile_sdk"`
+	Syntax               bool         `yaml:"syntax"`
+	Desugar              bool         `yaml:"desugar"`
+	DesugarSources       bool         `yaml:"desugar_sources"`
+	DesugarDeps          bool         `yaml:"desugar_deps"`
+	DesugarDex           bool         `yaml:"desugar_dex"` // fast-cli alias
+	R8                   bool         `yaml:"R8"`
+	Proguard             *bool        `yaml:"proguard"`
+	ProguardVersion      string       `yaml:"proguard_version"`
+	CollectRules         bool         `yaml:"collect_rules"`
+	Resolver             string       `yaml:"resolver"`
+	Repositories         []string     `yaml:"repositories"`
+	Dependencies         []string     `yaml:"dependencies"`
+	CompileTime          []string     `yaml:"compile_time"`
+	Excludes             []string     `yaml:"excludes"`
+	Assets               []string     `yaml:"assets"`
+	Xmls                 []string     `yaml:"xmls"`
+	Aars                 []string     `yaml:"aars"`
+	Manifests            []string     `yaml:"manifests"`
+	GenDocs              bool         `yaml:"gen_docs"`
+	ShadowBlocks         bool         `yaml:"shadow_blocks"`
+	AutoVersion          bool         `yaml:"auto_version"`
+	Deannonate           bool         `yaml:"deannonate"`
+	FilterMitClasses     bool         `yaml:"filter_mit_classes"`
 	Homepage             string       `yaml:"homepage"`
 	License              string       `yaml:"license"`
-	Desugar              bool         `yaml:"desugar"`
-	Proguard             *bool        `yaml:"proguard"`
-	Assets               []string     `yaml:"assets"`
-	Authors              []string     `yaml:"authors"`
-	Dependencies         []string     `yaml:"dependencies"`
 	ProvidedDependencies []string     `yaml:"provided_dependencies"`
-	Repositories         []string     `yaml:"repositories"`
 	Kotlin               KotlinConfig `yaml:"kotlin"`
+	KotlinVersion        string       `yaml:"kotlin_version"`
 }
 
 // NewDefaultConfig returns a Config with default values.
@@ -32,14 +73,34 @@ func NewDefaultConfig() *Config {
 	proguardDefault := false
 	return &Config{
 		MinSDK:               7,
+		CompileSDK:           35,
+		Syntax:               false,
 		Desugar:              false,
+		DesugarSources:       false,
+		DesugarDeps:          false,
+		DesugarDex:           false,
+		R8:                   false,
 		Proguard:             &proguardDefault,
+		ProguardVersion:      "7.9.1",
+		CollectRules:         false,
+		Resolver:             "gradle",
+		GenDocs:              true,
+		ShadowBlocks:         false,
+		AutoVersion:          true,
+		Deannonate:           true,
+		FilterMitClasses:     false,
 		Assets:               []string{},
 		Authors:              []string{},
 		Dependencies:         []string{},
+		CompileTime:          []string{},
+		Excludes:             []string{},
+		Xmls:                 []string{},
+		Aars:                 []string{},
+		Manifests:            []string{},
 		ProvidedDependencies: []string{},
 		Repositories:         []string{},
 		Kotlin: KotlinConfig{
+			Enabled:         false,
 			CompilerVersion: "1.8.0",
 		},
 	}
@@ -55,6 +116,21 @@ func LoadConfig(filePath string) (*Config, error) {
 	cfg := NewDefaultConfig()
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, err
+	}
+
+	// Normalize fast-cli aliases
+	if len(cfg.Authors) == 0 && cfg.Author != "" {
+		cfg.Authors = []string{cfg.Author}
+	}
+	if cfg.DesugarDex || cfg.DesugarSources || cfg.DesugarDeps {
+		cfg.Desugar = true
+	}
+	if cfg.KotlinVersion != "" {
+		cfg.Kotlin.Enabled = true
+		cfg.Kotlin.CompilerVersion = cfg.KotlinVersion
+	}
+	if cfg.Kotlin.Enabled && cfg.Kotlin.CompilerVersion == "" {
+		cfg.Kotlin.CompilerVersion = "1.8.0"
 	}
 
 	return cfg, nil
