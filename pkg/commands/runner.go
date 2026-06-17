@@ -469,7 +469,34 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 	migrateCmd.AddCommand(migrateRushCmd, migrateTemplateCmd, migrateAI2Cmd, migrateFastCmd)
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd)
+
+	// Jetify Command
+	var jetifyGradleFlag bool
+	var jetifyMavenFlag bool
+	var jetifyCmd = &cobra.Command{
+		Use:   "jetify",
+		Short: "Migrates support libraries in dependencies to AndroidX.",
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			jetifier := NewJetifyCommand(fs, lgr, lib)
+			os.Exit(jetifier.Run(jetifyGradleFlag, jetifyMavenFlag))
+		},
+	}
+	jetifyCmd.Flags().BoolVar(&jetifyGradleFlag, "gradle", false, "Use Gradle to resolve project dependencies for jetification.")
+	jetifyCmd.Flags().BoolVar(&jetifyMavenFlag, "maven", false, "Use Maven to resolve project dependencies for jetification.")
+
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd)
 }
 
 func printLogo() {

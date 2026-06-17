@@ -447,6 +447,20 @@ func (ls *LibService) R8Jar() (string, error) {
 	return art.ClassesJar()
 }
 
+func (ls *LibService) JetifierJar() (string, error) {
+	if path, err := ls.fs.ResolveFilePath("tools", "jetifier.jar"); err == nil {
+		return path, nil
+	}
+	return "", fmt.Errorf("jetifier library is absent")
+}
+
+func (ls *LibService) FastJar() (string, error) {
+	if path, err := ls.fs.ResolveFilePath("tools", "fast.jar"); err == nil {
+		return path, nil
+	}
+	return "", fmt.Errorf("fast.jar is absent")
+}
+
 func (ls *LibService) PgJars() ([]string, error) {
 	if dir, err := ls.fs.ResolveFilePath("proguard"); err == nil {
 		var jars []string
