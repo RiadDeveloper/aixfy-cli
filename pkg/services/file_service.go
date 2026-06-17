@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 )
 
 type FileService struct {
@@ -176,30 +175,48 @@ func (fs *FileService) JavaHomeDir() (string, error) {
 		return javaHome, nil
 	}
 
-	// Try running "where java" on windows or "which java" on unix
-	cmdName := "which"
-	if runtime.GOOS == "windows" {
-		cmdName = "where"
-	}
-
-	outBytes, err := exec.Command(cmdName, "java").Output()
+	exe, err := exec.LookPath("java")
 	if err != nil {
 		return "", fmt.Errorf("java binary not found in PATH: %v", err)
 	}
 
-	lines := strings.Split(strings.TrimSpace(string(outBytes)), "\n")
-	if len(lines) == 0 || lines[0] == "" {
-		return "", fmt.Errorf("could not find java binary")
-	}
-
-	exe := strings.TrimSpace(lines[0])
 	// Resolve symlinks
 	realExe, err := filepath.EvalSymlinks(exe)
 	if err == nil {
 		exe = realExe
 	}
+
+	absExe, err := filepath.Abs(exe)
+	if err == nil {
+		exe = absExe
+	}
+
 	// exe is usually jdk/bin/java, parent of parent is JDK home
 	return filepath.Dir(filepath.Dir(exe)), nil
+}
+
+func (fs *FileService) JavaExe() string {
+	jh, err := fs.JavaHomeDir()
+	if err == nil && jh != "" {
+		exe := filepath.Join(jh, "bin", "java")
+		if runtime.GOOS == "windows" {
+			exe += ".exe"
+		}
+		return exe
+	}
+	return "java"
+}
+
+func (fs *FileService) JavacExe() string {
+	jh, err := fs.JavaHomeDir()
+	if err == nil && jh != "" {
+		exe := filepath.Join(jh, "bin", "javac")
+		if runtime.GOOS == "windows" {
+			exe += ".exe"
+		}
+		return exe
+	}
+	return "javac"
 }
 
 func (fs *FileService) ResolveFilePath(subPaths ...string) (string, error) {

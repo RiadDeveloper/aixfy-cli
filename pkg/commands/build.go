@@ -906,6 +906,7 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
+	libraryJars = append([]string{androidJar}, libraryJars...)
 
 	rules := bc.gatherProguardRules(cfg)
 	tempRulesFile := filepath.Join(bc.fs.BuildFilesDir(), "proguard-rules-temp.pro")
@@ -1163,19 +1164,11 @@ func (bc *BuildCommand) assemble() error {
 }
 
 func (bc *BuildCommand) javaExe() string {
-	jh := os.Getenv("JAVA_HOME")
-	if jh != "" {
-		return filepath.Join(jh, "bin", "java")
-	}
-	return "java"
+	return bc.fs.JavaExe()
 }
 
 func (bc *BuildCommand) javacExe() string {
-	jh := os.Getenv("JAVA_HOME")
-	if jh != "" {
-		return filepath.Join(jh, "bin", "javac")
-	}
-	return "javac"
+	return bc.fs.JavacExe()
 }
 
 func getCpSeparator() string {
@@ -2461,6 +2454,8 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) []string {
 	rules = append(rules, "}")
 	rules = append(rules, "-keeppackagenames gnu.kawa**, gnu.expr**")
 	rules = append(rules, "-dontwarn java.lang.invoke.LambdaMetafactory")
+	rules = append(rules, "-dontwarn kotlin.**")
+	rules = append(rules, "-dontwarn org.jetbrains.annotations.**")
 	rules = append(rules, "-dontnote android.net.**,com.google.**,kotlin**,org.apache.**")
 	rules = append(rules, "-dontnote proguard.configuration.ConfigurationLogger")
 	rules = append(rules, "-dontnote com.google.devtools.build.android.desugar.runtime.ThrowableExtension")

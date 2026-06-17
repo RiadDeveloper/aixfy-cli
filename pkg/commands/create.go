@@ -92,12 +92,21 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	filesToCreate[filepath.Join(projectDir, ".gitignore")] = dotGitignore
 	filesToCreate[filepath.Join(projectDir, "deps", ".placeholder")] = "This directory stores your extension's local dependencies."
 
+	var normalizedJars []string
+	for _, j := range providedDepJars {
+		normalizedJars = append(normalizedJars, filepath.ToSlash(j))
+	}
+	var normalizedSources []string
+	for _, s := range providedDepSources {
+		normalizedSources = append(normalizedSources, filepath.ToSlash(s))
+	}
+
 	// IntelliJ IDEA files
 	if editor == 0 || editor == 2 {
 		paramName := toParamCase(name)
 		filesToCreate[filepath.Join(ideaDir, "misc.xml")] = ijMiscXml
 		filesToCreate[filepath.Join(ideaDir, "libraries", "local-deps.xml")] = ijLocalDepsXml
-		filesToCreate[filepath.Join(ideaDir, "libraries", "provided-deps.xml")] = ijProvidedDepsXml(providedDepJars, providedDepSources)
+		filesToCreate[filepath.Join(ideaDir, "libraries", "provided-deps.xml")] = ijProvidedDepsXml(normalizedJars, normalizedSources)
 		filesToCreate[filepath.Join(ideaDir, paramName+".iml")] = ijImlXml([]string{"provided-deps", "local-deps"})
 		filesToCreate[filepath.Join(ideaDir, "modules.xml")] = ijModulesXml(paramName)
 	}
@@ -106,7 +115,7 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	if editor == 1 || editor == 2 {
 		paramName := toParamCase(name)
 		filesToCreate[filepath.Join(projectDir, ".project")] = dotProject(paramName)
-		filesToCreate[filepath.Join(projectDir, ".classpath")] = dotClasspath(providedDepJars, []string{})
+		filesToCreate[filepath.Join(projectDir, ".classpath")] = dotClasspath(normalizedJars, []string{})
 	}
 
 	// Write files

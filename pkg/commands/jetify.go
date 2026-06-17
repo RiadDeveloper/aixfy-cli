@@ -108,10 +108,7 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		return 0
 	}
 
-	javaExe := "java"
-	if jh := os.Getenv("JAVA_HOME"); jh != "" {
-		javaExe = filepath.Join(jh, "bin", "java")
-	}
+	javaExe := j.fs.JavaExe()
 
 	// Jetify each file
 	for _, f := range finalFiles {

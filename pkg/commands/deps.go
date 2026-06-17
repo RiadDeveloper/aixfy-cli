@@ -472,9 +472,9 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 	for _, art := range provided {
 		jar, err := art.ClassesJar()
 		if err == nil {
-			classes = append(classes, jar)
+			classes = append(classes, filepath.ToSlash(jar))
 			if art.SourcesJar != "" {
-				sources = append(sources, art.SourcesJar)
+				sources = append(sources, filepath.ToSlash(art.SourcesJar))
 			}
 		}
 	}
@@ -482,9 +482,9 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 	for _, art := range extension {
 		jar, err := art.ClassesJar()
 		if err == nil {
-			classes = append(classes, jar)
+			classes = append(classes, filepath.ToSlash(jar))
 			if art.SourcesJar != "" {
-				sources = append(sources, art.SourcesJar)
+				sources = append(sources, filepath.ToSlash(art.SourcesJar))
 			}
 		}
 	}
@@ -505,9 +505,9 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 	for _, art := range provided {
 		jar, err := art.ClassesJar()
 		if err == nil {
-			providedJars = append(providedJars, jar)
+			providedJars = append(providedJars, filepath.ToSlash(jar))
 			if art.SourcesJar != "" {
-				providedSources = append(providedSources, art.SourcesJar)
+				providedSources = append(providedSources, filepath.ToSlash(art.SourcesJar))
 			}
 		}
 	}
@@ -532,13 +532,13 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 
 		sourcesPart := ""
 		if lib.SourcesJar != "" {
-			sourcesPart = `<root url="jar://` + lib.SourcesJar + `!/" />`
+			sourcesPart = `<root url="jar://` + filepath.ToSlash(lib.SourcesJar) + `!/" />`
 		}
 
 		content := `<component name="libraryTable">
   <library name="` + lib.Coordinate + `">
     <CLASSES>
-      <root url="jar://` + cJar + `!/" />
+      <root url="jar://` + filepath.ToSlash(cJar) + `!/" />
     </CLASSES>
     <SOURCES>
       ` + sourcesPart + `
@@ -826,10 +826,7 @@ task printDependencyPaths {
 		return err
 	}
 
-	javaExe := "java"
-	if jh := os.Getenv("JAVA_HOME"); jh != "" {
-		javaExe = filepath.Join(jh, "bin", "java")
-	}
+	javaExe := dc.fs.JavaExe()
 
 	args := []string{
 		"-jar", gradleJar,

@@ -218,11 +218,11 @@ authors:
 
 	var classes []string
 	for _, c := range providedJars {
-		classes = append(classes, `            <root url="jar://`+c+`!/"/>`)
+		classes = append(classes, `            <root url="jar://`+filepath.ToSlash(c)+`!/"/>`)
 	}
 	var sources []string
 	for _, s := range providedSources {
-		sources = append(sources, `            <root url="jar://`+s+`!/"/>`)
+		sources = append(sources, `            <root url="jar://`+filepath.ToSlash(s)+`!/"/>`)
 	}
 
 	ijProvidedDepsXml := fmt.Sprintf(`<component name="libraryTable">
@@ -296,7 +296,7 @@ authors:
 
 	var classpathentry []string
 	for _, c := range providedJars {
-		classpathentry = append(classpathentry, `    <classpathentry kind="lib" path="`+c+`"/>`)
+		classpathentry = append(classpathentry, `    <classpathentry kind="lib" path="`+filepath.ToSlash(c)+`"/>`)
 	}
 	dotClasspath := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <classpath>

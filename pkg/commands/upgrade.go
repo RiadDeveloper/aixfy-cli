@@ -127,27 +127,31 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 		return 1
 	}
 
-	if runtime.GOOS == "windows" {
-		// Rename currently running executable
-		oldExePath := filepath.Join(tempDir, fmt.Sprintf("aixfy.%s.exe", utils.PackageVersion))
-		os.Remove(oldExePath)
-		if err := os.Rename(currentExe, oldExePath); err != nil {
-			u.lgr.Err(fmt.Sprintf("Failed to move active binary: %v", err))
-			return 1
-		}
-		// Move new executable into place
-		if err := copyFile(newExePath, currentExe); err != nil {
-			u.lgr.Err(fmt.Sprintf("Failed to copy new binary: %v", err))
-			return 1
-		}
-	} else {
-		// Replace directly and chmod +x
-		if err := os.Rename(newExePath, currentExe); err != nil {
-			u.lgr.Err(fmt.Sprintf("Failed to replace binary: %v", err))
-			return 1
-		}
-		os.Chmod(currentExe, 0755)
+	// Rename currently running executable in its same directory to avoid cross-device partition errors
+	oldExePath := currentExe + ".old"
+	_ = os.Remove(oldExePath) // remove previous leftovers if any
+	if err := os.Rename(currentExe, oldExePath); err != nil {
+		u.lgr.Err(fmt.Sprintf("Failed to move active binary: %v", err))
+		return 1
 	}
+
+	// Copy new executable into place
+	if err := copyFile(newExePath, currentExe); err != nil {
+		u.lgr.Err(fmt.Sprintf("Failed to copy new binary: %v", err))
+		// Attempt rollback
+		_ = os.Rename(oldExePath, currentExe)
+		return 1
+	}
+
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(currentExe, 0755); err != nil {
+			u.lgr.Warn(fmt.Sprintf("Warning: failed to set executable permissions: %v", err))
+		}
+	}
+
+	// Attempt to clean up old binary. On Windows, this will fail because it is currently executing, which is expected.
+	// On Unix, it will succeed immediately.
+	_ = os.Remove(oldExePath)
 
 	// Clean up
 	os.RemoveAll(extractDir)

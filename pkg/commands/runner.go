@@ -215,19 +215,28 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			reader := bufio.NewReader(os.Stdin)
 			if packageOpt == "" {
 				fmt.Print("Package name (e.g. com.example): ")
-				input, _ := reader.ReadString('\n')
+				input, err := reader.ReadString('\n')
+				if err != nil {
+					os.Exit(0)
+				}
 				packageOpt = strings.TrimSpace(input)
 			}
 
 			if authorOpt == "" {
 				fmt.Print("Author name: ")
-				input, _ := reader.ReadString('\n')
+				input, err := reader.ReadString('\n')
+				if err != nil {
+					os.Exit(0)
+				}
 				authorOpt = strings.TrimSpace(input)
 			}
 
 			if languageOpt == "" {
 				fmt.Print("Language (Java / Kotlin): ")
-				input, _ := reader.ReadString('\n')
+				input, err := reader.ReadString('\n')
+				if err != nil {
+					os.Exit(0)
+				}
 				languageOpt = strings.TrimSpace(input)
 			}
 
@@ -355,9 +364,91 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var inPlaceFlag bool
 
 	var migrateCmd = &cobra.Command{
-		Use:   "migrate",
+		Use:   "migrate [build-xml-path/rush-yml-path] [extension-aix-path]",
 		Short: "Migrates a legacy extension project to the AIXFY layout.",
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			migrator := NewMigrateCommand(fs, lgr, lib)
+
+			// 1. If fast.yml exists in cwd, run MigrateFast
+			fastYml := filepath.Join(cwd, "fast.yml")
+			if _, err := os.Stat(fastYml); err == nil {
+				os.Exit(migrator.RunFast(cwd, inPlaceFlag, minSdkOverride))
+			}
+
+			// 2. If rush.yml exists in cwd, run MigrateRush
+			rushYml := filepath.Join(cwd, "rush.yml")
+			if _, err := os.Stat(rushYml); err == nil {
+				os.Exit(migrator.RunRush(cwd, inPlaceFlag, minSdkOverride))
+			}
+
+			// 3. If first argument is a directory, check for fast.yml/rush.yml inside it
+			if len(args) >= 1 {
+				targetDir := args[0]
+				if info, err := os.Stat(targetDir); err == nil && info.IsDir() {
+					if _, err := os.Stat(filepath.Join(targetDir, "fast.yml")); err == nil {
+						os.Exit(migrator.RunFast(targetDir, inPlaceFlag, minSdkOverride))
+					}
+					if _, err := os.Stat(filepath.Join(targetDir, "rush.yml")); err == nil {
+						os.Exit(migrator.RunRush(targetDir, inPlaceFlag, minSdkOverride))
+					}
+				}
+			}
+
+			// 4. If first argument ends with rush.yml or fast.yml, run respective migration
+			if len(args) >= 1 {
+				lowerArg := strings.ToLower(args[0])
+				if strings.HasSuffix(lowerArg, "rush.yml") {
+					os.Exit(migrator.RunRush(args[0], false, minSdkOverride))
+				}
+				if strings.HasSuffix(lowerArg, "fast.yml") {
+					os.Exit(migrator.RunFast(args[0], false, minSdkOverride))
+				}
+			}
+
+			// 4. If first argument ends with build.xml and we have 2 arguments
+			if len(args) >= 2 && strings.HasSuffix(strings.ToLower(args[0]), "build.xml") {
+				buildXml := args[0]
+				absBuildXml, err := filepath.Abs(buildXml)
+				if err != nil {
+					absBuildXml = buildXml
+				}
+				parent := filepath.Dir(absBuildXml)
+
+				libAppInventor := filepath.Join(parent, "lib", "appinventor")
+				componentsBuildXml := filepath.Join(parent, "components", "build.xml")
+				metaInfServices := filepath.Join(parent, "src", "META-INF", "services")
+
+				_, errLib := os.Stat(libAppInventor)
+				_, errComp := os.Stat(componentsBuildXml)
+				_, errMeta := os.Stat(metaInfServices)
+
+				// Template legacy has lib/appinventor, but not components/build.xml or src/META-INF/services
+				if errLib == nil && os.IsNotExist(errComp) && os.IsNotExist(errMeta) {
+					os.Exit(migrator.RunTemplate(args[0], args[1], minSdkOverride))
+				} else {
+					os.Exit(migrator.RunAI2(args[0], args[1], minSdkOverride))
+				}
+			}
+
+			// If no auto-detection matched, print the command's help
+			cmd.Help()
+		},
 	}
+	migrateCmd.PersistentFlags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, backing up old folders.")
+	migrateCmd.PersistentFlags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
 
 	var migrateRushCmd = &cobra.Command{
 		Use:   "rush [project-dir]",
@@ -386,8 +477,6 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			os.Exit(migrator.RunRush(projectDir, inPlaceFlag, minSdkOverride))
 		},
 	}
-	migrateRushCmd.Flags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, backing up old folders into Rush-LegacySource.")
-	migrateRushCmd.Flags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
 
 	var migrateTemplateCmd = &cobra.Command{
 		Use:   "template <build-xml-path> <extension-aix-path>",
@@ -411,7 +500,6 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			os.Exit(migrator.RunTemplate(args[0], args[1], minSdkOverride))
 		},
 	}
-	migrateTemplateCmd.Flags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
 
 	var migrateAI2Cmd = &cobra.Command{
 		Use:   "ai2 <build-xml-path> <extension-aix-path>",
@@ -435,7 +523,6 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			os.Exit(migrator.RunAI2(args[0], args[1], minSdkOverride))
 		},
 	}
-	migrateAI2Cmd.Flags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
 
 	var migrateFastCmd = &cobra.Command{
 		Use:   "fast [project-dir]",
@@ -464,8 +551,6 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			os.Exit(migrator.RunFast(projectDir, inPlaceFlag, minSdkOverride))
 		},
 	}
-	migrateFastCmd.Flags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, replacing fast.yml with aixfy.yml and backing up original folders into Fast-LegacySource.")
-	migrateFastCmd.Flags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
 
 	migrateCmd.AddCommand(migrateRushCmd, migrateTemplateCmd, migrateAI2Cmd, migrateFastCmd)
 
@@ -596,7 +681,10 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 	var choice int
 	for {
 		fmt.Print("Enter selection (1-7): ")
-		input, _ := reader.ReadString('\n')
+		input, err := reader.ReadString('\n')
+		if err != nil {
+			os.Exit(0)
+		}
 		input = strings.TrimSpace(input)
 		val, err := strconv.Atoi(input)
 		if err == nil && val >= 1 && val <= 7 {
@@ -614,7 +702,10 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		var optChoice int
 		for {
 			fmt.Print("Enter selection (1-2): ")
-			input, _ := reader.ReadString('\n')
+			input, err := reader.ReadString('\n')
+			if err != nil {
+				os.Exit(0)
+			}
 			input = strings.TrimSpace(input)
 			val, err := strconv.Atoi(input)
 			if err == nil && val >= 1 && val <= 2 {
@@ -629,7 +720,10 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		var verboseChoice int
 		for {
 			fmt.Print("Enter selection (1-2): ")
-			input, _ := reader.ReadString('\n')
+			input, err := reader.ReadString('\n')
+			if err != nil {
+				os.Exit(0)
+			}
 			input = strings.TrimSpace(input)
 			val, err := strconv.Atoi(input)
 			if err == nil && val >= 1 && val <= 2 {
@@ -649,7 +743,10 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		var cleanChoice int
 		for {
 			fmt.Print("Enter selection (1-2): ")
-			input, _ := reader.ReadString('\n')
+			input, err := reader.ReadString('\n')
+			if err != nil {
+				os.Exit(0)
+			}
 			input = strings.TrimSpace(input)
 			val, err := strconv.Atoi(input)
 			if err == nil && val >= 1 && val <= 2 {
@@ -664,15 +761,24 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 
 	case 2: // Create
 		fmt.Print("\nEnter your extension name: ")
-		nameInput, _ := reader.ReadString('\n')
+		nameInput, err := reader.ReadString('\n')
+		if err != nil {
+			os.Exit(0)
+		}
 		name := strings.TrimSpace(nameInput)
 
 		fmt.Print("Package name (e.g. com.example): ")
-		pkgInput, _ := reader.ReadString('\n')
+		pkgInput, err := reader.ReadString('\n')
+		if err != nil {
+			os.Exit(0)
+		}
 		pkg := strings.TrimSpace(pkgInput)
 
 		fmt.Print("Author name: ")
-		authorInput, _ := reader.ReadString('\n')
+		authorInput, err := reader.ReadString('\n')
+		if err != nil {
+			os.Exit(0)
+		}
 		authorName := strings.TrimSpace(authorInput)
 
 		fmt.Println("\nLanguage:")
@@ -681,7 +787,10 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		var langChoice string
 		for {
 			fmt.Print("Enter selection (1-2): ")
-			input, _ := reader.ReadString('\n')
+			input, err := reader.ReadString('\n')
+			if err != nil {
+				os.Exit(0)
+			}
 			input = strings.TrimSpace(input)
 			if input == "1" {
 				langChoice = "Java"
@@ -699,7 +808,10 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		var ideChoice int
 		for {
 			fmt.Print("Enter selection (1-3): ")
-			input, _ := reader.ReadString('\n')
+			input, err := reader.ReadString('\n')
+			if err != nil {
+				os.Exit(0)
+			}
 			input = strings.TrimSpace(input)
 			val, err := strconv.Atoi(input)
 			if err == nil && val >= 1 && val <= 3 {
@@ -718,7 +830,10 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		var actionChoice int
 		for {
 			fmt.Print("Enter selection (1-2): ")
-			input, _ := reader.ReadString('\n')
+			input, err := reader.ReadString('\n')
+			if err != nil {
+				os.Exit(0)
+			}
 			input = strings.TrimSpace(input)
 			if input == "1" || input == "2" {
 				actionChoice, _ = strconv.Atoi(input)
