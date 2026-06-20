@@ -46,6 +46,19 @@ class Property(
     
     private var partnerPropDesc: String? = null
 
+    override val helper: AixfyHelper?
+        get() {
+            val returnType = this.element.returnType
+            val elem = if (returnType.toString() == "void") {
+                this.element.parameters[0]
+            } else if (returnType is DeclaredType) {
+                returnType.asElement()
+            } else {
+                element
+            }
+            return AixfyHelper.tryFrom(elem)
+        }
+
     init {
         val partnerProp = priorProperties.firstOrNull {
             it.name == name && it !== this

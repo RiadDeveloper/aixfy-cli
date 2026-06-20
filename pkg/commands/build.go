@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"aixfy/pkg/blocks"
 	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
@@ -32,7 +33,6 @@ type BuildCommand struct {
 	keepKotlin   bool
 	keepManifest bool
 	blocks       bool
-	keepSvg      bool
 }
 
 func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *services.LibService) *BuildCommand {
@@ -43,11 +43,10 @@ func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *servic
 	}
 }
 
-func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, shadowBlocks, keepSvg bool) int {
+func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool) int {
 	bc.keepKotlin = kt
 	bc.keepManifest = keepManifest
 	bc.blocks = blocks
-	bc.keepSvg = keepSvg
 
 	bc.stopwatch = time.Now()
 	bc.lgr.StartTask("Initializing build")
@@ -68,9 +67,6 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 	if minSdk > 0 {
 		cfg.MinSDK = minSdk
-	}
-	if shadowBlocks {
-		cfg.ShadowBlocks = true
 	}
 
 	// Check if dependencies need sync
@@ -156,7 +152,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	bc.lgr.StopTask(true)
 
 	if bc.blocks {
-		bc.lgr.StartTask("Generating blocks as PNGs")
+		bc.lgr.StartTask("Generating blocks as SVGs")
 		if err := bc.generateBlocklyImages(cfg); err != nil {
 			bc.catchAndStop(err)
 			return 1
@@ -1480,62 +1476,11 @@ public class Deannotate {
 }
 
 func (bc *BuildCommand) generateBlocklyImages(cfg *config.Config) error {
-	fastJar, err := bc.fs.ResolveFilePath("tools", "fast.jar")
-	if err != nil {
-		return fmt.Errorf("failed to locate fast.jar: %w", err)
-	}
-
 	componentsJson := filepath.Join(bc.fs.BuildRawDir(), "components.json")
-
-	generateBlocksCode := `import com.jewel.fast.repacked.BF;
-import com.jewel.fast.repacked.cT;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.charset.StandardCharsets;
-
-public class GenerateBlocks {
-    public static void main(String[] args) throws Exception {
-        if (args.length < 4) {
-            System.err.println("Usage: GenerateBlocks <componentsJson> <keepSvg> <projectDir> <shadowBlocks>");
-            System.exit(1);
-        }
-        Path componentsJson = Paths.get(args[0]);
-        boolean keepSvg = Boolean.parseBoolean(args[1]);
-        Path projectDir = Paths.get(args[2]);
-        boolean shadowBlocks = Boolean.parseBoolean(args[3]);
-        
-        String jsonContent = new String(Files.readAllBytes(componentsJson), StandardCharsets.UTF_8);
-        BF bf = new BF(jsonContent);
-        
-        new cT(bf, keepSvg, projectDir, shadowBlocks);
-    }
-}`
-
-	javaFile := filepath.Join(bc.fs.BuildFilesDir(), "GenerateBlocks.java")
-	if err := os.WriteFile(javaFile, []byte(generateBlocksCode), 0644); err != nil {
-		return err
+	if _, err := os.Stat(componentsJson); os.IsNotExist(err) {
+		return nil
 	}
-	defer os.Remove(javaFile)
-
-	env := []string{
-		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
-		"AIXFY_VERSION=" + utils.PackageVersion,
-		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
-		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
-	}
-
-	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
-	args := []string{
-		"-cp", fastJar,
-		javaFile,
-		componentsJson,
-		strconv.FormatBool(bc.keepSvg),
-		bc.fs.Cwd,
-		strconv.FormatBool(cfg.ShadowBlocks),
-	}
-
-	return pr.RunExecutable(bc.javaExe(), args, env)
+	return blocks.GenerateBlocksImages(componentsJson, bc.fs.Cwd)
 }
 
 func (bc *BuildCommand) generateDocs(cfg *config.Config) error {

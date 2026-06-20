@@ -126,8 +126,6 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var minSdkFlag int
 	var ktFlag bool
 	var keepManifestFlag bool
-	var shadowFlag bool
-	var svgFlag bool
 
 	var buildCmd = &cobra.Command{
 		Use:   "build",
@@ -152,7 +150,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			}
 
 			builder := NewBuildCommand(fs, lgr, lib)
-			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, shadowFlag, svgFlag))
+			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag))
 		},
 	}
 	buildCmd.Flags().BoolVarP(&debugFlag, "debug", "d", false, "This argument indicates the current build as a debug build. Helpful for debugging the extension.")
@@ -160,15 +158,13 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "This argument indicates the current build as a release build, FAST applies optimizations with R8 shrinker, resulting in a smaller AIX file.")
 	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
 	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Generate the DEX Bytecode by the R8 dexer.")
-	buildCmd.Flags().BoolVarP(&blocksFlag, "blocks", "b", false, "This argument indicates to generate blocks as PNG for each platforms.")
+	buildCmd.Flags().BoolVarP(&blocksFlag, "blocks", "b", false, "This argument indicates to generate blocks as SVG for each platform.")
 	buildCmd.Flags().BoolVar(&dxFlag, "dx", false, "This argument indicates to generate the DEX Bytecode by the R8 dexer, resulting in smaller classes.jar.")
 	buildCmd.Flags().BoolVar(&gradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
 	buildCmd.Flags().BoolVar(&mavenFlag, "maven", false, "This argument indicates to use Maven as resolver.")
 	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level.")
 	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
 	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Pass to keep (activity, service, receiver, provider) classes declared in manifest.")
-	buildCmd.Flags().BoolVar(&shadowFlag, "shadow", false, "Pass to generate blocks with shadow blocks (premium).")
-	buildCmd.Flags().BoolVar(&svgFlag, "svg", false, "Pass to keep SVG blocks.")
 
 	// Clean Command
 	var cleanAllFlag bool
@@ -734,7 +730,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 
 		lgr.Debug = verboseChoice == 1
 		builder := NewBuildCommand(fs, lgr, lib)
-		os.Exit(builder.Run(false, optChoice == 1, false, optChoice == 1, false, false, false, false, false, 0, false, false, false))
+		os.Exit(builder.Run(false, optChoice == 1, false, optChoice == 1, false, false, false, false, false, 0, false))
 
 	case 1: // Clean
 		fmt.Println("\nSelect clean mode:")

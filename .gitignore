@@ -37,3 +37,17 @@ fast_commands/
 # OS-specific files
 .DS_Store
 Thumbs.db
+
+# Test projects and decompiled outputs
+JavaTestExtension/
+KotlinTestExtension/
+NewFeatureTest/
+Original Fast CLI blocks/
+aixfy-extension-project/
+fast_decompiled_case_preserved/
+fast_decompiled_temp/
+fastclidefaultvaluetest/
+scratch/
+*_bytecode.txt
+lib/tools/fast.jar
+
