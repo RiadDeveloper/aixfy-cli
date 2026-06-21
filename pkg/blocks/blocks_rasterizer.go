@@ -66,6 +66,43 @@ func getFontFace(size float64) font.Face {
 	return face
 }
 
+func drawStringWithTriangle(ctx *gg.Context, text string, x, y, fontSize float64, color string, fontFace font.Face) float64 {
+	ctx.SetFontFace(fontFace)
+	ctx.SetHexColor(color)
+
+	parts := strings.Split(text, "▾")
+	currX := x
+
+	// Triangle dimensions: slightly larger for clarity and anti-aliasing sharpness
+	triW := fontSize * 0.52
+	triH := triW * 0.55
+	// Align vertically to center precisely with the text height (at y - fontSize * 0.30)
+	topY := (y - fontSize*0.30) - triH/2.0
+
+	for i, part := range parts {
+		if part != "" {
+			ctx.SetHexColor(color)
+			ctx.DrawString(part, currX, y)
+			drawer := font.Drawer{Face: fontFace}
+			wAdvance := float64(drawer.MeasureString(part) >> 6)
+			currX += wAdvance * 1.045 // scale horizontal advance to match browser kerning/metrics
+		}
+		if i < len(parts)-1 {
+			// Draw triangle ▾ manually
+			ctx.NewSubPath()
+			ctx.MoveTo(currX, topY)
+			ctx.LineTo(currX+triW, topY)
+			ctx.LineTo(currX+triW/2.0, topY+triH)
+			ctx.ClosePath()
+			ctx.SetHexColor(color)
+			ctx.Fill()
+
+			currX += (triW + 3.0) * 1.045 // advance with scaled spacing
+		}
+	}
+	return currX
+}
+
 // RasterizeSVGToPNG takes an SVG XML byte slice, renders it to PNG at destPath, and overlays text.
 func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 	// 1. Render SVG shapes using oksvg
@@ -134,7 +171,7 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 				pt, _ := strconv.ParseFloat(strings.TrimSuffix(textNode.FontSize, "pt"), 64)
 				fontSize = pt * 1.3333333333333333
 			} else {
-				fontSize, _ = strconv.ParseFloat(textNode.FontSize, 64)
+				fontSize, _ = strconv.ParseFloat(strings.TrimSuffix(textNode.FontSize, "px"), 64)
 			}
 		}
 
@@ -144,13 +181,12 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 		// Set text color
 		fillColor := "#ffffff" // default
 		if textNode.Fill != "" {
-			fillColor = textNode.Fill
+			fillColor = parseSVGColor(textNode.Fill)
 		}
 
 		// Handle simple text (no tspans)
 		if len(textNode.TSpans) == 0 && textNode.Content != "" {
-			ctx.SetHexColor(fillColor)
-			ctx.DrawString(strings.TrimSpace(textNode.Content), currX, currY)
+			drawStringWithTriangle(ctx, textNode.Content, currX, currY, fontSize, fillColor, fontFace)
 			continue
 		}
 
@@ -166,7 +202,7 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 			}
 			if tspan.Dx != "" {
 				val, _ := strconv.ParseFloat(tspan.Dx, 64)
-				currX += val
+				currX += val * 1.045
 			}
 			if tspan.Dy != "" {
 				val, _ := strconv.ParseFloat(tspan.Dy, 64)
@@ -175,16 +211,10 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 
 			tspanColor := fillColor
 			if tspan.Fill != "" {
-				tspanColor = tspan.Fill
+				tspanColor = parseSVGColor(tspan.Fill)
 			}
-			ctx.SetHexColor(tspanColor)
 
-			ctx.DrawString(tspan.Content, currX, currY)
-
-			// Advance cursor X by tspan width
-			drawer := font.Drawer{Face: fontFace}
-			wAdvance := float64(drawer.MeasureString(tspan.Content) >> 6)
-			currX += wAdvance
+			currX = drawStringWithTriangle(ctx, tspan.Content, currX, currY, fontSize, tspanColor, fontFace)
 		}
 	}
 
@@ -205,4 +235,29 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 	}
 
 	return nil
+}
+
+func parseSVGColor(c string) string {
+	c = strings.TrimSpace(strings.ToLower(c))
+	switch c {
+	case "white":
+		return "#ffffff"
+	case "black":
+		return "#000000"
+	case "none":
+		return ""
+	case "red":
+		return "#ff0000"
+	case "green":
+		return "#00ff00"
+	case "blue":
+		return "#0000ff"
+	default:
+		if c != "" && !strings.HasPrefix(c, "#") {
+			if _, err := strconv.ParseUint(c, 16, 64); err == nil && (len(c) == 3 || len(c) == 6 || len(c) == 8) {
+				return "#" + c
+			}
+		}
+		return c
+	}
 }

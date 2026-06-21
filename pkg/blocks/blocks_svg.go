@@ -1285,7 +1285,11 @@ func WriteSVGFile(destPath string, content string) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	return os.WriteFile(destPath, []byte(content), 0644)
+	if err := os.WriteFile(destPath, []byte(content), 0644); err != nil {
+		return err
+	}
+	pngPath := strings.TrimSuffix(destPath, ".svg") + ".png"
+	return RasterizeSVGToPNG([]byte(content), pngPath)
 }
 
 // Component JSON structure mappings
