@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -66,29 +67,94 @@ func getFontFace(size float64) font.Face {
 	return face
 }
 
+func drawGear(ctx *gg.Context, cx, cy, r float64, color string) {
+	// Sample the background color FIRST, before drawing the gear (which would overwrite it)
+	bounds := ctx.Image().Bounds()
+	ix := int(cx)
+	iy := int(cy)
+	if ix < bounds.Min.X {
+		ix = bounds.Min.X
+	} else if ix >= bounds.Max.X {
+		ix = bounds.Max.X - 1
+	}
+	if iy < bounds.Min.Y {
+		iy = bounds.Min.Y
+	} else if iy >= bounds.Max.Y {
+		iy = bounds.Max.Y - 1
+	}
+	bgCol := ctx.Image().At(ix, iy)
+
+	ro := r
+	ri := r * 0.75
+	rh := r * 0.35
+
+	// Draw the hub (inner circle)
+	ctx.DrawCircle(cx, cy, ri)
+	ctx.SetHexColor(color)
+	ctx.Fill()
+
+	// Draw 8 teeth
+	numTeeth := 8
+	wi := math.Pi / 16.0
+	wo := math.Pi / 24.0
+
+	for i := 0; i < numTeeth; i++ {
+		theta := float64(i) * math.Pi / 4.0
+
+		x1 := cx + ri*math.Cos(theta-wi)
+		y1 := cy + ri*math.Sin(theta-wi)
+		x2 := cx + ro*math.Cos(theta-wo)
+		y2 := cy + ro*math.Sin(theta-wo)
+		x3 := cx + ro*math.Cos(theta+wo)
+		y3 := cy + ro*math.Sin(theta+wo)
+		x4 := cx + ri*math.Cos(theta+wi)
+		y4 := cy + ri*math.Sin(theta+wi)
+
+		ctx.NewSubPath()
+		ctx.MoveTo(x1, y1)
+		ctx.LineTo(x2, y2)
+		ctx.LineTo(x3, y3)
+		ctx.LineTo(x4, y4)
+		ctx.ClosePath()
+		ctx.SetHexColor(color)
+		ctx.Fill()
+	}
+
+	// Draw the center hole
+	ctx.SetColor(bgCol)
+	ctx.DrawCircle(cx, cy, rh)
+	ctx.Fill()
+}
+
 func drawStringWithTriangle(ctx *gg.Context, text string, x, y, fontSize float64, color string, fontFace font.Face) float64 {
 	ctx.SetFontFace(fontFace)
 	ctx.SetHexColor(color)
 
-	parts := strings.Split(text, "▾")
 	currX := x
+	runes := []rune(text)
+	var pending strings.Builder
 
-	// Triangle dimensions: slightly larger for clarity and anti-aliasing sharpness
-	triW := fontSize * 0.52
-	triH := triW * 0.55
-	// Align vertically to center precisely with the text height (at y - fontSize * 0.30)
-	topY := (y - fontSize*0.30) - triH/2.0
-
-	for i, part := range parts {
-		if part != "" {
+	flushPending := func() {
+		if pending.Len() > 0 {
+			str := pending.String()
 			ctx.SetHexColor(color)
-			ctx.DrawString(part, currX, y)
+			ctx.DrawString(str, currX, y)
 			drawer := font.Drawer{Face: fontFace}
-			wAdvance := float64(drawer.MeasureString(part) >> 6)
-			currX += wAdvance * 1.045 // scale horizontal advance to match browser kerning/metrics
+			wAdvance := float64(drawer.MeasureString(str) >> 6)
+			currX += wAdvance * 1.045
+			pending.Reset()
 		}
-		if i < len(parts)-1 {
+	}
+
+	for _, r := range runes {
+		switch r {
+		case '▾':
+			flushPending()
 			// Draw triangle ▾ manually
+			triW := fontSize * 0.52
+			triH := triW * 0.55
+			topY := (y - fontSize*0.30) - triH/2.0
+
 			ctx.NewSubPath()
 			ctx.MoveTo(currX, topY)
 			ctx.LineTo(currX+triW, topY)
@@ -97,9 +163,25 @@ func drawStringWithTriangle(ctx *gg.Context, text string, x, y, fontSize float64
 			ctx.SetHexColor(color)
 			ctx.Fill()
 
-			currX += (triW + 3.0) * 1.045 // advance with scaled spacing
+			currX += (triW + 3.0) * 1.045
+		case '⚙':
+			flushPending()
+			// Draw gear ⚙ manually
+			rVal := fontSize * 0.40
+			gearW := rVal * 2.0
+			// Precisely align gear center with the container rect (center is at tx+18, ty+12)
+			// since currX = tx + 11.0, y = ty + 18.0
+			cx := currX + 7.0
+			cy := y - 6.0
+
+			drawGear(ctx, cx, cy, rVal, color)
+
+			currX += (gearW + 4.0) * 1.045
+		default:
+			pending.WriteRune(r)
 		}
 	}
+	flushPending()
 	return currX
 }
 

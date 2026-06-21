@@ -391,7 +391,7 @@ func drawHelperMakeDictionary(tx, ty float64, pairs []string, platform string) (
 			pairX+keyLabelX, rowY+17.0)
 
 		// 3. Draw inline socket (pocket) for the key block
-		elementsXML += fmt.Sprintf(`<path transform="translate(%f,%f)" fill="rgba(0,0,0,0.15)" stroke="rgba(255,255,255,0.15)" stroke-width="1" d="m0 0h%fv25H0v-5c0-10 8-8 8-7.5s-8-2.5-8-7.5v-5z"/>`,
+		elementsXML += fmt.Sprintf(`<path transform="translate(%f,%f)" fill="#000000" fill-opacity="0.15" stroke="#ffffff" stroke-opacity="0.15" stroke-width="1" d="m0 0h%fv25H0v-5c0-10 8-8 8-7.5s-8-2.5-8-7.5v-5z"/>`,
 			pairX+keyBlockX-8.0, rowY, p.keyBlockW+8.0)
 
 		// 4. Draw key text block (flat right edge - since it sits inside the pocket)
@@ -402,7 +402,7 @@ func drawHelperMakeDictionary(tx, ty float64, pairs []string, platform string) (
 			pairX+valLabelX, rowY+17.0)
 
 		// 6. Draw inline socket (pocket) for the value block
-		elementsXML += fmt.Sprintf(`<path transform="translate(%f,%f)" fill="rgba(0,0,0,0.15)" stroke="rgba(255,255,255,0.15)" stroke-width="1" d="m0 0h%fv25H0v-5c0-10 8-8 8-7.5s-8-2.5-8-7.5v-5z"/>`,
+		elementsXML += fmt.Sprintf(`<path transform="translate(%f,%f)" fill="#000000" fill-opacity="0.15" stroke="#ffffff" stroke-opacity="0.15" stroke-width="1" d="m0 0h%fv25H0v-5c0-10 8-8 8-7.5s-8-2.5-8-7.5v-5z"/>`,
 			pairX+valBlockX-8.0, rowY, p.valBlockW+8.0)
 
 		// 7. Draw value text block (flat right edge - since it sits inside the pocket)
@@ -1065,7 +1065,7 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 	}
 
 	totalWidth := baseWidth + valWidth
-	svg := fmt.Sprintf(`<svg width="%f" height="%f" xmlns="http://www.w3.org/2000/svg"><path fill="%s" d="m0 8A8 8 0 0 1 8 0H15l6 4 3 0 6-4H%fv5c0 10-8-8-8,7.5s8-2.5 8 7.5v%fH29.5l-6 4-3 0-6-4H8a8 8 0 0 1-8-8z"/><rect fill="%s" x="39" rx="4" ry="4" y="5" height="16" width="%f"/><rect fill="%s" x="%f" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan>set</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="8">.</tspan><tspan dx="10" fill="black">%s</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="14">to</tspan></text>`,
+	svg := fmt.Sprintf(`<svg width="%f" height="%f" xmlns="http://www.w3.org/2000/svg"><path fill="%s" d="m0 8A8 8 0 0 1 8 0H15l6 4 3 0 6-4H%fv5c0 10-8-8-8 7.5s8-2.5 8 7.5v%fH29.5l-6 4-3 0-6-4H8a8 8 0 0 1-8-8z"/><rect fill="%s" x="39" rx="4" ry="4" y="5" height="16" width="%f"/><rect fill="%s" x="%f" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan>set</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="8">.</tspan><tspan dx="10" fill="black">%s</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="14">to</tspan></text>`,
 		totalWidth, height, color, baseWidth, height-25.0, tagColor, compWidth+26.0, tagColor, compWidth+79.0, propWidth+26.0, componentName, color, propName, color)
 	svg += helpersXML + "</svg>"
 
@@ -1283,9 +1283,6 @@ func GenerateHelperSVG(platform string, tag string, defaultOpt string) string {
 func WriteSVGFile(destPath string, content string) error {
 	dir := filepath.Dir(destPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(destPath, []byte(content), 0644); err != nil {
 		return err
 	}
 	pngPath := strings.TrimSuffix(destPath, ".svg") + ".png"
