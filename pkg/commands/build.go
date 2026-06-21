@@ -151,7 +151,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	bc.lgr.StopTask(true)
 
 	if bc.blocks {
-		bc.lgr.StartTask("Generating blocks as SVGs")
+		bc.lgr.StartTask("Generating blocks")
 		if err := bc.generateBlocklyImages(); err != nil {
 			bc.catchAndStop(err)
 			return 1
