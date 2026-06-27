@@ -95,8 +95,6 @@ func Generate(buildRawDir string, cwd string) error {
 	enumMap := make(map[string][]string)
 	addedEnums := make(map[string]bool)
 
-
-
 	addEnumHelper := func(param map[string]interface{}) string {
 		helper := getMap(param, "helper")
 		if helper != nil {
@@ -152,8 +150,6 @@ func Generate(buildRawDir string, cwd string) error {
 			}
 		}
 	}
-
-
 
 	appendComponentDetails := func(comp map[string]interface{}, compName string) {
 		// Methods
@@ -399,7 +395,7 @@ func Generate(buildRawDir string, cwd string) error {
 	if len(enumMap) > 0 {
 		lines = append(lines, "### Helper Enums & Option Lists")
 		lines = append(lines, "")
-		
+
 		var tags []string
 		for tag := range enumMap {
 			tags = append(tags, tag)
@@ -426,7 +422,7 @@ func Generate(buildRawDir string, cwd string) error {
 						formattedItems = append(formattedItems, "`"+item+"`")
 					}
 				}
-				
+
 				isFilter := strings.HasSuffix(tag, "-")
 				cleanTag := tag
 				if isFilter {
@@ -441,7 +437,7 @@ func Generate(buildRawDir string, cwd string) error {
 					lines = append(lines, fmt.Sprintf("**Description**: Allowed choices for the `%s` option list.", cleanTag))
 				}
 				lines = append(lines, "")
-				
+
 				if len(formattedItems) > 0 {
 					label := "Options"
 					if isFilter {
@@ -452,12 +448,12 @@ func Generate(buildRawDir string, cwd string) error {
 						lines = append(lines, "  - "+item)
 					}
 				}
-				
+
 				if !isFilter {
 					lines = append(lines, "")
 					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Helper/%s.png)", cleanTag, compName, cleanTag))
 				}
-				
+
 				lines = append(lines, "")
 				lines = append(lines, "---")
 				lines = append(lines, "")

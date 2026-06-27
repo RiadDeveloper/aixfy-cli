@@ -15,7 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"aixfy/pkg/blocks"
+	"aixfy/pkg/analyzer"
+	pkgblocks "aixfy/pkg/blocks"
 	"aixfy/pkg/config"
 	"aixfy/pkg/docs"
 	"aixfy/pkg/resolver"
@@ -113,6 +114,66 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	if _, errB := os.Stat(buildInfosJson); os.IsNotExist(errB) {
 		bc.lgr.Err("Unable to find components.json or component_build_infos.json")
 		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent annotation", color.GreenString("help "))
+		bc.lgr.StopTask(false)
+		bc.logFinalLine(false)
+		return 1
+	}
+
+	// Parse metadata for analysis
+	var comps []pkgblocks.ComponentMetadata
+	compData, err := os.ReadFile(componentsJson)
+	if err == nil {
+		json.Unmarshal(compData, &comps)
+	}
+	var buildInfos []utils.ComponentBuildInfo
+	infoData, err := os.ReadFile(buildInfosJson)
+	if err == nil {
+		json.Unmarshal(infoData, &buildInfos)
+	}
+
+	// Run static checks
+	diagnostics := analyzer.Analyze(bc.fs, cfg, comps, buildInfos)
+	hasErrors := false
+	for i, diag := range diagnostics {
+		if diag.Level == "ERROR" {
+			hasErrors = true
+		}
+
+		// Configure level prefix with colors
+		var prefix string
+		if diag.Level == "ERROR" {
+			prefix = color.RedString("✗ error ")
+		} else {
+			prefix = color.YellowString("⚠ warn  ")
+		}
+
+		// Format header message: [Rule Name] Message
+		ruleStr := ""
+		if diag.Rule != "" {
+			ruleStr = color.New(color.Bold, color.FgCyan).Sprintf("[%s] ", diag.Rule)
+		}
+		bc.lgr.Log(ruleStr+diag.Message, prefix)
+
+		// Print file location if available
+		if diag.File != "" {
+			label := color.New(color.FgHiBlack).Sprint("📍 Location:   ")
+			fileStr := color.New(color.FgWhite).Sprint(diag.File)
+			bc.lgr.Log(label+fileStr, "        ")
+		}
+
+		// Print helpful fix suggestions if available
+		if diag.Suggestion != "" {
+			label := color.New(color.FgHiBlack).Sprint("💡 Suggestion: ")
+			sugStr := color.GreenString(diag.Suggestion)
+			bc.lgr.Log(label+sugStr, "        ")
+		}
+
+		// Print empty spacing line between multiple issues for clean styling
+		if i < len(diagnostics)-1 {
+			bc.lgr.Log("", "        ")
+		}
+	}
+	if hasErrors {
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
 		return 1
@@ -612,27 +673,9 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	}
 	defer out.Close()
 
-	// Determine compression method: use Deflate if -o flag set OR total jar size > 4MB
-	compressMethod := zip.Store
-	if zipOptimize {
-		compressMethod = zip.Deflate
-	} else {
-		// Check total size of all dependency jars to decide dynamically
-		depsForSize, _ := bc.lib.ExtensionDependencies(cfg, false, false, true)
-		var totalSize int64
-		for _, art := range depsForSize {
-			if art.Scope == resolver.ScopeCompile || art.Scope == resolver.ScopeRuntime {
-				if cJar, err := art.ClassesJar(); err == nil && cJar != "" {
-					if fi, err := os.Stat(cJar); err == nil {
-						totalSize += fi.Size()
-					}
-				}
-			}
-		}
-		if totalSize > 4*1024*1024 {
-			compressMethod = zip.Deflate
-		}
-	}
+	// Use Deflate compression to ensure compatibility with Java/Kotlin classloaders
+	// (Stored files written without size info can cause EXT descriptor reading failures in javac/kotlinc)
+	compressMethod := zip.Deflate
 
 	zw := zip.NewWriter(out)
 	defer zw.Close()
@@ -1479,10 +1522,8 @@ func (bc *BuildCommand) generateBlocklyImages() error {
 	if _, err := os.Stat(componentsJson); os.IsNotExist(err) {
 		return nil
 	}
-	return blocks.GenerateBlocksImages(componentsJson, bc.fs.Cwd)
+	return pkgblocks.GenerateBlocksImages(componentsJson, bc.fs.Cwd)
 }
-
-
 
 func (bc *BuildCommand) devDepsNeedSync(cfg *config.Config) bool {
 	if _, err1 := bc.lib.ProcessorJar(); err1 != nil {
@@ -1829,4 +1870,3 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) []string {
 
 	return rules
 }
-

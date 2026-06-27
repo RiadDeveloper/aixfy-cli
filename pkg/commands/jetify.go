@@ -116,7 +116,7 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 
 		args := []string{"-jar", jetifierJar, "-i", f, "-o", f}
 		cmd := exec.Command(javaExe, args...)
-		
+
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			j.lgr.Err(fmt.Sprintf("Failed to get stdout pipe: %v", err))

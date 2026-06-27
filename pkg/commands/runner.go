@@ -550,7 +550,6 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 	migrateCmd.AddCommand(migrateRushCmd, migrateTemplateCmd, migrateAI2Cmd, migrateFastCmd)
 
-
 	// Jetify Command
 	var jetifyGradleFlag bool
 	var jetifyMavenFlag bool

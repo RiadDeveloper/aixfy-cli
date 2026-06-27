@@ -98,8 +98,8 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	}
 	if cfg != nil && cfg.Kotlin.Enabled {
 		toolsCoord = append(toolsCoord,
-			services.KotlinGroupId + ":kotlin-compiler-embeddable:" + ktVer,
-			services.KotlinGroupId + ":kotlin-annotation-processing-embeddable:" + ktVer,
+			services.KotlinGroupId+":kotlin-compiler-embeddable:"+ktVer,
+			services.KotlinGroupId+":kotlin-annotation-processing-embeddable:"+ktVer,
 		)
 	}
 	toolsCoord = append(toolsCoord, services.ManifMergerAndDeps...)

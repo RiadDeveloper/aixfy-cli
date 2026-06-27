@@ -20,13 +20,13 @@ func loadFont() *truetype.Font {
 	paths := []string{
 		"C:\\Windows\\Fonts\\arial.ttf",
 		"C:\\Windows\\Fonts\\Arial.ttf",
-		"/Library/Fonts/Arial.ttf",                        // macOS (older)
-		"/System/Library/Fonts/Supplemental/Arial.ttf",     // macOS (Catalina+)
-		"/usr/share/fonts/truetype/msttcorefonts/Arial.ttf", // Linux (MSTTCoreFonts capitalized)
-		"/usr/share/fonts/truetype/msttcorefonts/arial.ttf", // Linux (MSTTCoreFonts lowercase)
+		"/Library/Fonts/Arial.ttf",                                        // macOS (older)
+		"/System/Library/Fonts/Supplemental/Arial.ttf",                    // macOS (Catalina+)
+		"/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",               // Linux (MSTTCoreFonts capitalized)
+		"/usr/share/fonts/truetype/msttcorefonts/arial.ttf",               // Linux (MSTTCoreFonts lowercase)
 		"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", // Linux (Liberation Sans)
-		"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", // Linux (DejaVu Sans)
-		"/usr/share/fonts/truetype/freefont/FreeSans.ttf", // Linux (FreeSans)
+		"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",                 // Linux (DejaVu Sans)
+		"/usr/share/fonts/truetype/freefont/FreeSans.ttf",                 // Linux (FreeSans)
 	}
 	for _, p := range paths {
 		data, err := os.ReadFile(p)
@@ -1319,9 +1319,9 @@ type HelperData struct {
 }
 
 type ComponentEvent struct {
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	Params      []ComponentMethod `json:"params,omitempty"`
+	Name        string        `json:"name"`
+	Description string        `json:"description"`
+	Params      []MethodParam `json:"params,omitempty"`
 }
 
 type ComponentMethod struct {
