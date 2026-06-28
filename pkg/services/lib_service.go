@@ -20,12 +20,6 @@ const (
 	DesugarCoord = "io.github.RiadDeveloper:desugar:1.0.0"
 )
 
-var ManifMergerAndDeps = []string{
-	"com.android.tools.build:manifest-merger:30.0.0",
-	"org.w3c:dom:2.3.0-jaxb-1.0.6",
-	"xml-apis:xml-apis:1.4.01",
-}
-
 const KotlinGroupId = "org.jetbrains.kotlin"
 
 type LibService struct {
@@ -501,34 +495,6 @@ func (ls *LibService) DesugarJar() (string, error) {
 		return "", err
 	}
 	return art.ClassesJar()
-}
-
-func (ls *LibService) ManifMergerJars() ([]string, error) {
-	if path, err := ls.fs.ResolveFilePath("tools", "manifest-merger.jar"); err == nil {
-		return []string{path}, nil
-	}
-
-	all, _ := ls.BuildLibArtifacts()
-	idx := make(map[string]*resolver.Artifact)
-	for i := range all {
-		idx[all[i].Coordinate] = &all[i]
-	}
-
-	var res []string
-	seen := make(map[string]bool)
-	for _, coord := range ManifMergerAndDeps {
-		art, err := ls.findArtifact(ls.BuildLibsBox, coord)
-		if err == nil {
-			jars := art.ClasspathJars(idx)
-			for _, jar := range jars {
-				if !seen[jar] && jar != "" {
-					seen[jar] = true
-					res = append(res, jar)
-				}
-			}
-		}
-	}
-	return res, nil
 }
 
 func (ls *LibService) getKotlinLibDir(ktVersion string) (string, error) {

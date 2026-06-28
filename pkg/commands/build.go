@@ -19,6 +19,7 @@ import (
 	pkgblocks "aixfy/pkg/blocks"
 	"aixfy/pkg/config"
 	"aixfy/pkg/docs"
+	"aixfy/pkg/manifest"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
@@ -379,33 +380,7 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 	// Always merge for now (clean compiles update check)
 	bc.lgr.Info("Merging Android manifests...")
 
-	classpathJars, err := bc.lib.ManifMergerJars()
-	if err != nil {
-		return err
-	}
-	androidJar, err := bc.lib.AndroidJarPath()
-	if err != nil {
-		return err
-	}
-	classpathJars = append(classpathJars, androidJar)
-
-	args := []string{
-		"-cp", strings.Join(classpathJars, getCpSeparator()),
-		"com.android.manifmerger.Merger",
-		"--main", mainManifest,
-		"--libs", strings.Join(manifests, getCpSeparator()),
-		"--property", fmt.Sprintf("MIN_SDK_VERSION=%d", cfg.MinSDK),
-		"--out", outputManifest,
-		"--log", "INFO",
-	}
-
-	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
-	return pr.RunExecutable(bc.javaExe(), args, []string{
-		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
-		"AIXFY_VERSION=" + utils.PackageVersion,
-		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
-		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
-	})
+	return manifest.Merge(mainManifest, manifests, outputManifest)
 }
 
 func (bc *BuildCommand) compile(cfg *config.Config) error {

@@ -23,7 +23,7 @@ fast-cli/
 fast.jar_Decompiler.com/
 fast.jar_Decompiler.com_safe/
 fast_commands/
-
+manifest-merger decompile .jar/
 # IDE configurations
 .idea/
 .vscode/

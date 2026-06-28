@@ -102,7 +102,6 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 			services.KotlinGroupId+":kotlin-annotation-processing-embeddable:"+ktVer,
 		)
 	}
-	toolsCoord = append(toolsCoord, services.ManifMergerAndDeps...)
 
 	// Scan missing files to fetch
 	ai2ProvidedToFetch := make(map[resolver.Scope][]string)
