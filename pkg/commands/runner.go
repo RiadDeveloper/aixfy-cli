@@ -154,8 +154,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 	buildCmd.Flags().BoolVarP(&debugFlag, "debug", "d", false, "This argument indicates the current build as a debug build. Helpful for debugging the extension.")
-	buildCmd.Flags().BoolVarP(&pgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, FAST applies optimizations with ProGuard, resulting in a smaller AIX file.")
-	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "This argument indicates the current build as a release build, FAST applies optimizations with R8 shrinker, resulting in a smaller AIX file.")
+	buildCmd.Flags().BoolVarP(&pgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file.")
+	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file.")
 	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
 	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Generate the DEX Bytecode by the R8 dexer.")
 	buildCmd.Flags().BoolVarP(&blocksFlag, "blocks", "b", false, "This argument indicates to generate blocks as SVG for each platform.")
@@ -282,33 +282,6 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
 	syncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "This argument indicates to use Maven as resolver.")
 
-	var depsSyncCmd = &cobra.Command{
-		Use:   "sync",
-		Short: "Syncs dev and project dependencies.",
-		Run: func(cmd *cobra.Command, args []string) {
-			lgr := services.NewLogger()
-			cwd := getCwd()
-			fs, err := services.NewFileService(cwd, lgr)
-			if err != nil {
-				lgr.Err(err.Error())
-				os.Exit(1)
-			}
-			lib, err := services.NewLibService(fs, lgr)
-			if err != nil {
-				lgr.Err(err.Error())
-				os.Exit(1)
-			}
-
-			deps := NewDepsCommand(fs, lgr, lib)
-			os.Exit(deps.RunSync(devDepsFlag, projectDepsFlag, forceDepsFlag, gradleSyncFlag, mavenSyncFlag))
-		},
-	}
-	depsSyncCmd.Flags().BoolVarP(&devDepsFlag, "dev-deps", "d", false, "Syncs only the dev-dependencies.")
-	depsSyncCmd.Flags().BoolVarP(&projectDepsFlag, "project-deps", "p", false, "Syncs only the project dependencies.")
-	depsSyncCmd.Flags().BoolVarP(&forceDepsFlag, "force", "f", false, "Forcefully syncs all the dependencies.")
-	depsSyncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
-	depsSyncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "This argument indicates to use Maven as resolver.")
-
 	var treeCmd = &cobra.Command{
 		Use:   "tree",
 		Short: "Prints the dependency graph of the current extension project.",
@@ -331,7 +304,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 
-	depsCmd.AddCommand(depsSyncCmd, treeCmd)
+	depsCmd.AddCommand(treeCmd)
 
 	// Upgrade Command
 	var forceUpgradeFlag bool

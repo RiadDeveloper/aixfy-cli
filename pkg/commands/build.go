@@ -519,6 +519,92 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, supportJava8 bool, 
 }
 
 func (bc *BuildCommand) compileKtFiles(classpath []string, ktVer string, files []string) error {
+	// Try AixfyC first — our own Kotlin compiler driver.
+	// If aixfyc.jar is present in dist/lib/compilers/aixfyc/VERSION/, use it.
+	// Otherwise fall back to the KaptCli path (used before AixfyC was built).
+	aixfycJar, err := bc.lib.AixfycJar()
+	if err == nil && aixfycJar != "" {
+		return bc.compileKtFilesWithAixfyC(aixfycJar, classpath, ktVer, files)
+	}
+	// Fallback: KaptCli (pre-AixfyC path)
+	return bc.compileKtFilesWithKaptCli(classpath, ktVer, files)
+}
+
+// compileKtFilesWithAixfyC invokes our custom AixfyC compiler driver.
+// AixfyC uses the Kotlin compiler programmatic API with a clean interface we designed.
+func (bc *BuildCommand) compileKtFilesWithAixfyC(aixfycJar string, classpath []string, ktVer string, files []string) error {
+	procClasspath, err := bc.lib.ProcessorJar()
+	if err != nil {
+		return err
+	}
+
+	osSep := getCpSeparator()
+
+	// Engine classpath is simply the standalone fat compiler JAR itself!
+	engineClasspath := []string{aixfycJar}
+
+	toolsJarPath := ""
+	if jh, err := bc.fs.JavaHomeDir(); err == nil {
+		tj := filepath.Join(jh, "lib", "tools.jar")
+		if _, err := os.Stat(tj); err == nil {
+			toolsJarPath = tj
+		}
+	}
+	if toolsJarPath != "" {
+		engineClasspath = append(engineClasspath, toolsJarPath)
+	}
+
+	// AixfyC arguments — our own clean interface
+	aixfycArgs := []string{
+		"--out", bc.fs.BuildClassesDir(),
+		"--cp", strings.Join(append(classpath, procClasspath), osSep),
+		"--kapt-cp", procClasspath,
+		"--kapt-out", bc.fs.BuildKaptDir(),
+		"--jvm-target", "1.8",
+		"--kotlin-ver", ktVer,
+		"--src",
+	}
+	aixfycArgs = append(aixfycArgs, files...)
+
+	argsFile := bc.fs.KotlincArgsFile()
+	if err := writeArgsFile(argsFile, aixfycArgs); err != nil {
+		return err
+	}
+
+	javaArgs := []string{}
+	if bc.getJavaMajorVersion() >= 9 {
+		javaArgs = append(javaArgs,
+			"--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.model=ALL-UNNAMED",
+		)
+	}
+	javaArgs = append(javaArgs,
+		"-cp", strings.Join(engineClasspath, osSep),
+		"com.aixfy.compiler.AixfyCompilerKt",
+		"@"+argsFile,
+	)
+
+	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
+	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{
+		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
+		"AIXFY_VERSION=" + utils.PackageVersion,
+		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
+		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
+	})
+}
+
+// compileKtFilesWithKaptCli is the original compilation path using JetBrains' KaptCli.
+// This is used as a fallback when aixfyc.jar has not been built yet.
+func (bc *BuildCommand) compileKtFilesWithKaptCli(classpath []string, ktVer string, files []string) error {
 	// Kapt compiler workaround
 	kaptJars, err := bc.lib.KaptJars(ktVer)
 	if err != nil || len(kaptJars) == 0 {
@@ -566,6 +652,8 @@ func (bc *BuildCommand) compileKtFiles(classpath []string, ktVer string, files [
 		"-Kapt-use-light-analysis=true",
 		"-no-stdlib",
 		"-d", bc.fs.BuildClassesDir(),
+		"-Kapt-javac-option:-source=8",
+		"-jvm-target", "1.8",
 	}
 	kotlincArgs = append(kotlincArgs, files...)
 
@@ -574,11 +662,27 @@ func (bc *BuildCommand) compileKtFiles(classpath []string, ktVer string, files [
 		return err
 	}
 
-	javaArgs := []string{
+	javaArgs := []string{}
+	if bc.getJavaMajorVersion() >= 9 {
+		javaArgs = append(javaArgs,
+			"--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
+			"--add-opens=jdk.compiler/com.sun.tools.javac.model=ALL-UNNAMED",
+		)
+	}
+	javaArgs = append(javaArgs,
 		"-cp", strings.Join(javaClasspath, getCpSeparator()),
 		"org.jetbrains.kotlin.kapt.cli.KaptCli",
-		"@" + argsFile,
-	}
+		"@"+argsFile,
+	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
 	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{
@@ -588,6 +692,7 @@ func (bc *BuildCommand) compileKtFiles(classpath []string, ktVer string, files [
 		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
 	})
 }
+
 
 func (bc *BuildCommand) packageSourcesJar() (string, error) {
 	sourcesJarPath := filepath.Join(bc.fs.BuildRawDir(), "files", "sources.jar")
@@ -715,14 +820,8 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	}
 
 	if cfg.Kotlin.Enabled {
-		ktRuntimeJars, err := bc.lib.KotlinRuntimeJars(cfg.Kotlin.CompilerVersion)
-		if err == nil {
-			for _, jar := range ktRuntimeJars {
-				requiredJars = append(requiredJars, jar)
-			}
-		} else {
-			bc.lgr.Warn(fmt.Sprintf("Failed to resolve Kotlin runtime JARs for merging: %v", err))
-		}
+		// Note: kotlin-stdlib is already provided by the App Inventor runtime.
+		// Do NOT bundle it into the extension output — doing so inflates the .aix by ~1.7 MB unnecessarily.
 	}
 
 	if len(requiredJars) > 0 {
@@ -963,8 +1062,16 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		"com.android.tools.r8.D8",
 		"--min-api", fmt.Sprintf("%d", cfg.MinSDK),
 		"--lib", androidJar,
-		"--release",
 	}
+
+	provided, _ := bc.lib.ProvidedDependencies(cfg)
+	for _, art := range provided {
+		if art.ArtifactFile != "" {
+			args = append(args, "--lib", art.ArtifactFile)
+		}
+	}
+
+	args = append(args, "--release")
 	if !cfg.Desugar {
 		args = append(args, "--no-desugaring")
 	}
@@ -1513,20 +1620,22 @@ func (bc *BuildCommand) devDepsNeedSync(cfg *config.Config) bool {
 		if ktVer == "" {
 			ktVer = "1.8.0"
 		}
-		compCoord := services.KotlinGroupId + ":kotlin-compiler-embeddable:" + ktVer
-		kaptCoord := services.KotlinGroupId + ":kotlin-annotation-processing-embeddable:" + ktVer
+		if !bc.lib.HasLocalKotlin(ktVer) {
+			compCoord := services.KotlinGroupId + ":kotlin-compiler-embeddable:" + ktVer
+			kaptCoord := services.KotlinGroupId + ":kotlin-annotation-processing-embeddable:" + ktVer
 
-		// Check runtime jars
-		if _, err := bc.lib.KotlinRuntimeJars(ktVer); err != nil {
-			return true
-		}
-		// Check compiler
-		if art, err := bc.lib.BuildLibsBox.Get(compCoord); err != nil || art == nil {
-			return true
-		}
-		// Check kapt
-		if art, err := bc.lib.BuildLibsBox.Get(kaptCoord); err != nil || art == nil {
-			return true
+			// Check runtime jars
+			if _, err := bc.lib.KotlinRuntimeJars(ktVer); err != nil {
+				return true
+			}
+			// Check compiler
+			if art, err := bc.lib.BuildLibsBox.Get(compCoord); err != nil || art == nil {
+				return true
+			}
+			// Check kapt
+			if art, err := bc.lib.BuildLibsBox.Get(kaptCoord); err != nil || art == nil {
+				return true
+			}
 		}
 	}
 

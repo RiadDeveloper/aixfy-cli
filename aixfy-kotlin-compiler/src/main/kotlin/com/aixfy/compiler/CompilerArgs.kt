@@ -1,0 +1,119 @@
+package com.aixfy.compiler
+
+import java.io.File
+
+/**
+ * Parsed compilation arguments for AixfyC.
+ *
+ * AixfyC uses a clean, purpose-built CLI designed by the Aixfy team.
+ * This is NOT a copy of KaptCli or any third-party CLI.
+ */
+data class CompilerArgs(
+    /** Source files or directories to compile (.kt files). */
+    val sources: List<String>,
+    /** Output directory for compiled .class files. */
+    val outputDir: String,
+    /** Compile classpath JARs (colon/semicolon separated). */
+    val classpath: List<String>,
+    /** Annotation processor classpath (the processor.jar). */
+    val kaptClasspath: List<String>,
+    /** Output directory for kapt generated stubs/classes/sources. */
+    val kaptOutputDir: String,
+    /** JVM bytecode target version (e.g. "1.8"). */
+    val jvmTarget: String,
+    /** Kotlin engine version in use (informational). */
+    val kotlinVersion: String,
+    /** Enable verbose output. */
+    val verbose: Boolean,
+    /** Additional raw kotlinc flags passed through as-is. */
+    val extraFlags: List<String>,
+) {
+    companion object {
+        private val OS_SEPARATOR = if (System.getProperty("os.name").contains("win", ignoreCase = true)) ";" else ":"
+
+        fun parse(args: Array<String>): CompilerArgs {
+            val expanded = expandArgs(args)
+            val map = mutableMapOf<String, MutableList<String>>()
+            var i = 0
+            while (i < expanded.size) {
+                val arg = expanded[i]
+                when {
+                    arg.startsWith("--") -> {
+                        val key = arg.removePrefix("--")
+                        val value = if (i + 1 < expanded.size && !expanded[i + 1].startsWith("--")) {
+                            i++
+                            expanded[i]
+                        } else ""
+                        map.getOrPut(key) { mutableListOf() }.add(value)
+                    }
+                    else -> map.getOrPut("src") { mutableListOf() }.add(arg)
+                }
+                i++
+            }
+
+            fun get(key: String) = map[key]?.firstOrNull() ?: ""
+            fun getList(key: String) = map[key]?.flatMap { it.split(OS_SEPARATOR).filter(String::isNotBlank) } ?: emptyList()
+
+            return CompilerArgs(
+                sources = getList("src"),
+                outputDir = get("out"),
+                classpath = getList("cp"),
+                kaptClasspath = getList("kapt-cp"),
+                kaptOutputDir = get("kapt-out").ifBlank { get("out") + "-kapt" },
+                jvmTarget = get("jvm-target").ifBlank { "1.8" },
+                kotlinVersion = get("kotlin-ver").ifBlank { "1.9.24" },
+                verbose = map.containsKey("verbose"),
+                extraFlags = map["flag"] ?: emptyList(),
+            )
+        }
+
+        private fun expandArgs(args: Array<String>): List<String> {
+            val result = mutableListOf<String>()
+            for (arg in args) {
+                if (arg.startsWith("@")) {
+                    val file = File(arg.substring(1))
+                    if (file.isFile) {
+                        file.readLines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { line ->
+                            val cleaned = when {
+                                line.startsWith("\"") && line.endsWith("\"") -> line.substring(1, line.length - 1)
+                                line.startsWith("'") && line.endsWith("'") -> line.substring(1, line.length - 1)
+                                else -> line
+                            }
+                            result.add(cleaned)
+                        }
+                    } else {
+                        result.add(arg)
+                    }
+                } else {
+                    result.add(arg)
+                }
+            }
+            return result
+        }
+
+        fun usage(): String = """
+            AixfyC — Aixfy Kotlin Compiler Driver
+            Usage:
+              java -cp <engine-jars>:aixfyc.jar com.aixfy.compiler.AixfyCompilerKt [options] [<source-files>]
+
+            Options:
+              --src <path>        Source file or directory (repeatable, or positional)
+              --out <dir>         Output directory for compiled .class files
+              --cp <jars>         Compile classpath (OS path separator separated)
+              --kapt-cp <jars>    Annotation processor classpath (processor.jar)
+              --kapt-out <dir>    Output directory for kapt stubs/generated classes
+              --jvm-target <ver>  JVM bytecode target (default: 1.8)
+              --kotlin-ver <ver>  Kotlin engine version (informational, default: 1.9.24)
+              --verbose           Enable verbose output
+              --flag <flag>       Pass an extra raw flag to the underlying compiler
+
+            Examples:
+              java -cp engine.jar:aixfyc.jar com.aixfy.compiler.AixfyCompilerKt \
+                --src src/main/kotlin \
+                --out build/classes \
+                --cp appinventor.jar \
+                --kapt-cp processor.jar \
+                --jvm-target 1.8
+        """.trimIndent()
+    }
+}

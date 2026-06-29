@@ -15,9 +15,16 @@ import (
 
 const (
 	AIXFYApCoord = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
-	R8Coord      = "com.android.tools:r8:3.3.28"
+	R8Coord      = "com.android.tools:r8:8.2.42"
 	PgCoord      = "com.guardsquare:proguard-base:7.2.2"
 	DesugarCoord = "io.github.RiadDeveloper:desugar:1.0.0"
+
+	// AixfyC — our custom Kotlin compiler driver.
+	// Update AixfycVersion to ship a new driver build.
+	// Update KotlinEngineVersion to change the underlying Kotlin compiler engine.
+	// Both versions are fully independent of each other.
+	AixfycVersion       = "1.0.0"
+	KotlinEngineVersion = "1.9.24"
 )
 
 const KotlinGroupId = "org.jetbrains.kotlin"
@@ -455,6 +462,24 @@ func (ls *LibService) FastJar() (string, error) {
 	return "", fmt.Errorf("fast.jar is absent")
 }
 
+// AixfycJar returns the path to our custom AixfyC Kotlin compiler driver JAR (kotlin-compiler-<version>.jar).
+//
+// AixfyC is the Kotlin compiler driver built and owned by the Aixfy project.
+// It is now a fat JAR containing the entire Kotlin compiler engine.
+// Source lives at:  aixfy-kotlin-compiler/src/...
+// Output lives at:  lib/kotlin-compiler/kotlin-compiler-<version>.jar
+func (ls *LibService) AixfycJar() (string, error) {
+	// Primary: versioned path lib/kotlin-compiler/kotlin-compiler-<version>.jar
+	if path, err := ls.fs.ResolveFilePath("kotlin-compiler", "kotlin-compiler-"+KotlinEngineVersion+".jar"); err == nil {
+		return path, nil
+	}
+	// Fallback: unversioned lib/kotlin-compiler/kotlin-compiler.jar
+	if path, err := ls.fs.ResolveFilePath("kotlin-compiler", "kotlin-compiler.jar"); err == nil {
+		return path, nil
+	}
+	return "", fmt.Errorf("kotlin-compiler-%s.jar not found (expected at lib/kotlin-compiler/)", KotlinEngineVersion)
+}
+
 func (ls *LibService) PgJars() ([]string, error) {
 	if dir, err := ls.fs.ResolveFilePath("proguard"); err == nil {
 		var jars []string
@@ -479,10 +504,7 @@ func (ls *LibService) PgJars() ([]string, error) {
 		return nil, err
 	}
 	all, _ := ls.BuildLibArtifacts()
-	idx := make(map[string]*resolver.Artifact)
-	for i := range all {
-		idx[all[i].Coordinate] = &all[i]
-	}
+	idx := ls.buildClasspathIndex(all)
 	return art.ClasspathJars(idx), nil
 }
 
@@ -495,6 +517,14 @@ func (ls *LibService) DesugarJar() (string, error) {
 		return "", err
 	}
 	return art.ClassesJar()
+}
+
+func (ls *LibService) HasLocalKotlin(ktVersion string) bool {
+	if jar, err := ls.AixfycJar(); err == nil && jar != "" {
+		return true
+	}
+	_, err := ls.getKotlinLibDir(ktVersion)
+	return err == nil
 }
 
 func (ls *LibService) getKotlinLibDir(ktVersion string) (string, error) {
@@ -585,10 +615,7 @@ func (ls *LibService) KotlincJars(ktVersion string) ([]string, error) {
 		return nil, err
 	}
 	all, _ := ls.BuildLibArtifacts()
-	idx := make(map[string]*resolver.Artifact)
-	for i := range all {
-		idx[all[i].Coordinate] = &all[i]
-	}
+	idx := ls.buildClasspathIndex(all)
 	return art.ClasspathJars(idx), nil
 }
 
@@ -614,11 +641,24 @@ func (ls *LibService) KaptJars(ktVersion string) ([]string, error) {
 		return nil, err
 	}
 	all, _ := ls.BuildLibArtifacts()
+	idx := ls.buildClasspathIndex(all)
+	return art.ClasspathJars(idx), nil
+}
+
+func (ls *LibService) buildClasspathIndex(all []resolver.Artifact) map[string]*resolver.Artifact {
 	idx := make(map[string]*resolver.Artifact)
 	for i := range all {
 		idx[all[i].Coordinate] = &all[i]
 	}
-	return art.ClasspathJars(idx), nil
+	if ls.Ai2ProvidedDepsBox != nil {
+		for _, key := range ls.Ai2ProvidedDepsBox.Keys() {
+			if art, err := ls.Ai2ProvidedDepsBox.Get(key); err == nil && art != nil {
+				ls.adjustArtifactPaths(art)
+				idx[art.Coordinate] = art
+			}
+		}
+	}
+	return idx
 }
 
 func (ls *LibService) adjustArtifactPaths(art *resolver.Artifact) {

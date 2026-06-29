@@ -32,7 +32,30 @@ if exist "%AIXFY_HOME%\icon.png" (
     echo [WARNING] Default icon.png not found at %AIXFY_HOME%\icon.png
 )
 
-:: 3. Copy compiler & dependencies from project root
+:: 3. Build AixfyC compiler driver
+echo ==^> Compiling and packaging custom AixfyC compiler driver...
+pushd "%AIXFY_HOME%\aixfy-kotlin-compiler"
+call gradlew.bat clean shadowJar
+popd
+if %errorlevel% neq 0 (
+    echo [ERROR] AixfyC Gradle build failed.
+    exit /b %errorlevel%
+)
+
+if not exist "%AIXFY_HOME%\lib\kotlin-compiler" mkdir "%AIXFY_HOME%\lib\kotlin-compiler"
+:: Delete any stale versioned jars so only the freshly built one remains
+del /Q "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" 2>nul
+:: Copy the newly built fat jar (Gradle names it based on archiveVersion in build.gradle.kts)
+for %%f in ("%AIXFY_HOME%\aixfy-kotlin-compiler\build\libs\kotlin-compiler-*.jar") do (
+    copy /Y "%%f" "%AIXFY_HOME%\lib\kotlin-compiler\" > nul
+    echo ==^> Installed: %%~nxf
+)
+if not exist "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" (
+    echo [ERROR] No kotlin-compiler-*.jar found in build output.
+    exit /b 1
+)
+
+:: 4. Copy compiler & dependencies from project root
 echo ==^> Bundling local compilers and libraries...
 xcopy /E /I /Y "%AIXFY_HOME%\lib" "%DIST_DIR%\lib" > nul
 

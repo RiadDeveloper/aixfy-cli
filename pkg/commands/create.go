@@ -332,7 +332,14 @@ kotlin_version: '` + utils.DefaultKtVersion + `'
 
 	var depLines string
 	if enableKt {
-		depLines = `dependencies:
+		depLines = `# dependencies:
+#   - 'com.squareup.okhttp3:okhttp:4.10.0'   # Remote Maven artifact
+#   - 'my-library.jar'                        # Local JAR in the "deps" directory
+#   - 'my-library.aar'                        # Local AAR in the "deps" directory
+
+# Kotlin standard library is already provided by the App Inventor runtime.
+# Declaring it as compile_time makes it available at build time without bundling it.
+compile_time:
   - '` + services.KotlinGroupId + `:kotlin-stdlib:` + utils.DefaultKtVersion + `'`
 	} else {
 		depLines = `# dependencies:

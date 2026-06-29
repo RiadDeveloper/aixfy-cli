@@ -11,7 +11,7 @@ const (
 	ConfigTimestampKey          = "AIXFY-yaml"
 	AndroidManifestTimestampKey = "android-manifest-xml"
 
-	DefaultKtVersion = "1.8.0"
+	DefaultKtVersion = "1.9.24"
 
 	AnnotationProcVersion = "1.0.0"
 	Ai2RuntimeVersion     = "nb190b.1"
