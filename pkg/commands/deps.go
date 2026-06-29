@@ -866,9 +866,9 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	}
 	defer os.RemoveAll(resolverDir)
 
-	gradleJar, err := dc.fs.ResolveFilePath("gradle-8.14.5", "lib", "gradle-gradle-cli-main-8.14.5.jar")
+	gradleJar, err := dc.fs.ResolveFilePath("tools", "gradle-8.14.5.jar")
 	if err != nil {
-		return fmt.Errorf("gradle launcher jar not found: %v", err)
+		return fmt.Errorf("gradle-8.14.5.jar not found in tools: %v", err)
 	}
 
 	var reposBuilder strings.Builder
@@ -948,7 +948,7 @@ task printDependencyPaths {
 
 	userHome, err := os.UserHomeDir()
 	if err == nil {
-		args = append(args, "--gradle-user-home", filepath.Join(userHome, ".fast-gradle"))
+		args = append(args, "--gradle-user-home", filepath.Join(userHome, ".aixfy-gradle"))
 	}
 
 	cmd := exec.Command(javaExe, args...)
