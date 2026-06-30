@@ -975,7 +975,7 @@ func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config)
 	args = append(args,
 		"-Djdk.internal.lambda.dumpProxyClasses="+tempDumpDir,
 		"-cp", desugarJar,
-		"com.google.devtools.build.android.desugar.DesugarKt",
+		"com.riaddeveloper.aixfy.desugar.DesugarKt",
 		"@"+argsFile,
 	)
 

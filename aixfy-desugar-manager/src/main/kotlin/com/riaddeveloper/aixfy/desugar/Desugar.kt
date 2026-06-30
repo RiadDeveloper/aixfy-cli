@@ -1,4 +1,4 @@
-package com.google.devtools.build.android.desugar
+package com.riaddeveloper.aixfy.desugar
 
 import org.objectweb.asm.*
 import org.objectweb.asm.commons.*
@@ -439,7 +439,7 @@ class Desugar(
                     val args = Type.getArgumentTypes(descriptor)
                     val newArgs = arrayOf(Type.getObjectType(owner), *args)
                     val newDesc = Type.getMethodDescriptor(Type.getReturnType(descriptor), *newArgs)
-                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "$owner\$-CC", name, newDesc, false)
+                    super.visitMethodInsn(opcode, "$owner\$-CC", name, newDesc, false)
                     return
                 }
             }
