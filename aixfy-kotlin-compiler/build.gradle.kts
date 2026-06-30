@@ -6,7 +6,7 @@ plugins {
     application
 }
 
-group = "com.aixfy.compiler"
+group = "com.riaddeveloper.aixfy.kotlincompiler"
 version = "1.0.0"
 
 repositories {
@@ -28,7 +28,7 @@ dependencies {
 }
 
 application {
-    mainClass.set("com.aixfy.compiler.AixfyCompilerKt")
+    mainClass.set("com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt")
 }
 
 tasks.named<ShadowJar>("shadowJar") {
@@ -37,7 +37,7 @@ tasks.named<ShadowJar>("shadowJar") {
     archiveClassifier.set("")
     archiveVersion.set("1.9.24")
     manifest {
-        attributes["Main-Class"] = "com.aixfy.compiler.AixfyCompilerKt"
+        attributes["Main-Class"] = "com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt"
         attributes["AixfyC-Version"] = "1.0.0"
         attributes["Kotlin-Engine"] = "1.9.24"
     }

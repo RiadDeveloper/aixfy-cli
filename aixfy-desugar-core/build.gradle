@@ -1,0 +1,79 @@
+buildscript {
+    repositories {
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.guardsquare:proguard-gradle:7.1.0'
+    }
+}
+
+plugins {
+    id 'org.jetbrains.kotlin.jvm' version '1.9.24'
+    id 'com.github.johnrengelman.shadow' version '7.1.2'
+}
+
+group = 'io.github.aixfy'
+version = '1.0.0'
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk8'
+    implementation 'org.ow2.asm:asm:9.6'
+    implementation 'org.ow2.asm:asm-commons:9.6'
+    implementation 'org.ow2.asm:asm-tree:9.6'
+    implementation 'com.google.guava:guava:33.2.1-jre'
+}
+
+compileKotlin {
+    kotlinOptions {
+        jvmTarget = "1.8"
+    }
+}
+
+shadowJar {
+    archiveBaseName.set('aixfy-desugar')
+    archiveClassifier.set('')
+    manifest {
+        attributes 'Main-Class': 'com.riaddeveloper.aixfy.desugarcore.DesugarKt'
+    }
+}
+
+task obfuscateDesugarJar(type: proguard.gradle.ProGuardTask, dependsOn: shadowJar) {
+    injars shadowJar.archiveFile
+    outjars "${buildDir}/libs/aixfy-desugar-obfuscated.jar"
+
+    // Java standard library dependencies
+    def javaHome = System.getProperty("java.home")
+    def rtJar = file("${javaHome}/lib/rt.jar")
+    if (rtJar.exists()) {
+        libraryjars rtJar
+    } else {
+        def jmodsDir = file("${javaHome}/jmods")
+        if (jmodsDir.exists()) {
+            libraryjars jmodsDir, jarfilter: '!**.jar', classfilter: '!module-info.class'
+        }
+    }
+
+    // Suppress warnings from dependencies
+    dontwarn
+    dontnote
+
+    // Obfuscate and package internal classes to hide original names and packages
+    repackageclasses 'com.riaddeveloper.aixfy.desugarcore.internal'
+
+    // Preserve the entrypoint so Go CLI runner can execute it
+    keep 'public class com.riaddeveloper.aixfy.desugarcore.DesugarKt { public static void main(java.lang.String[]); }'
+}
+
+task copyDesugarJar(type: Copy, dependsOn: obfuscateDesugarJar) {
+    def toolsDir = file("${rootProject.projectDir}/../lib/tools")
+    doFirst {
+        toolsDir.mkdirs()
+    }
+    from "${buildDir}/libs/aixfy-desugar-obfuscated.jar"
+    into toolsDir
+    rename { 'aixfy-desugar.jar' }
+}

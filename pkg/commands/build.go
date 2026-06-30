@@ -589,7 +589,7 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(aixfycJar string, classpath []s
 	}
 	javaArgs = append(javaArgs,
 		"-cp", strings.Join(engineClasspath, osSep),
-		"com.aixfy.compiler.AixfyCompilerKt",
+		"com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt",
 		"@"+argsFile,
 	)
 
@@ -975,7 +975,7 @@ func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config)
 	args = append(args,
 		"-Djdk.internal.lambda.dumpProxyClasses="+tempDumpDir,
 		"-cp", desugarJar,
-		"com.riaddeveloper.aixfy.desugar.DesugarKt",
+		"com.riaddeveloper.aixfy.desugarcore.DesugarKt",
 		"@"+argsFile,
 	)
 
