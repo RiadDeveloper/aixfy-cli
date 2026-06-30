@@ -866,9 +866,9 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	}
 	defer os.RemoveAll(resolverDir)
 
-	gradleJar, err := dc.fs.ResolveFilePath("tools", "gradle-8.14.5.jar")
+	gradleJar, err := dc.fs.ResolveFilePath("tools", "aixfy-gradle-8.14.5.jar")
 	if err != nil {
-		return fmt.Errorf("gradle-8.14.5.jar not found in tools: %v", err)
+		return fmt.Errorf("aixfy-gradle-8.14.5.jar not found in tools: %v", err)
 	}
 
 	var reposBuilder strings.Builder

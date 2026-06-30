@@ -51,7 +51,7 @@ tasks.processResources {
 
 tasks.named<ShadowJar>("shadowJar") {
     configurations = listOf(project.configurations.runtimeClasspath.get())
-    archiveBaseName.set("gradle-8.14.5")
+    archiveBaseName.set("aixfy-gradle-8.14.5")
     archiveClassifier.set("")
     archiveVersion.set("")
     
