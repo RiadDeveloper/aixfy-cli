@@ -41,6 +41,16 @@ tasks.named<ShadowJar>("shadowJar") {
         attributes["AixfyC-Version"] = "1.0.0"
         attributes["Kotlin-Engine"] = "1.9.24"
     }
+
+    exclude("META-INF/licenses/**")
+    exclude("META-INF/maven/**")
+    exclude("license/**")
+    exclude("about.html")
+    exclude("readme.txt")
+    exclude("**/LICENSE*")
+    exclude("**/NOTICE*")
+    exclude("**/license*")
+    exclude("**/notice*")
 }
 
 // Disable default jar task in favour of shadowJar

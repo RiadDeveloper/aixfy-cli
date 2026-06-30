@@ -42,6 +42,10 @@ Thumbs.db
 JavaTestExtension/
 KotlinTestExtension/
 NewFeatureTest/
+Flashlight/
+ExpressionEvaluator/
+DeviceUtility/
+FlashlightKt/
 Original Fast CLI blocks/
 aixfy-extension-project/
 fast_decompiled_case_preserved/

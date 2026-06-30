@@ -1,11 +1,8 @@
 pluginManagement {
     repositories {
         gradlePluginPortal()
-        google()
         mavenCentral()
     }
 }
 
 rootProject.name = 'aixfy-annotation-processor'
-include ':annotations'
-include ':processor'

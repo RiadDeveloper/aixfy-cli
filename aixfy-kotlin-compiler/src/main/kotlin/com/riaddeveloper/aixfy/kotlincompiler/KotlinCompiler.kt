@@ -172,14 +172,43 @@ object KotlinCompiler {
             }
         }
 
-        AixfyLogger.dbg("Invoking K2JVMCompiler programmatically")
         val compiler = K2JVMCompiler()
-        val exitCode = compiler.exec(msgCollector, Services.EMPTY, compilerArguments)
 
-        return CompileResult(
-            success = exitCode == ExitCode.OK && !msgCollector.hasErrors(),
-            exitCode = exitCode.code
-        )
+        if (args.kaptClasspath.isNotEmpty()) {
+            AixfyLogger.dbg("Invoking K2JVMCompiler programmatically (Stage 1: Kapt)")
+            val exitCode1 = compiler.exec(msgCollector, Services.EMPTY, compilerArguments)
+            if (exitCode1 != ExitCode.OK || msgCollector.hasErrors()) {
+                return CompileResult(success = false, exitCode = exitCode1.code)
+            }
+
+            // Stage 2: Compile class files without the Kapt plugin options
+            val compileArguments = K2JVMCompilerArguments().apply {
+                destination = args.outputDir
+                classpath = args.classpath.joinToString(File.pathSeparator)
+                jvmTarget = args.jvmTarget
+                noStdlib = true
+                freeArgs = sourceFiles.map { it.absolutePath }
+                if (targetLangVer != null) {
+                    languageVersion = targetLangVer
+                    apiVersion      = targetLangVer
+                }
+            }
+
+            AixfyLogger.dbg("Invoking K2JVMCompiler programmatically (Stage 2: Code Compilation)")
+            msgCollector.clear()
+            val exitCode2 = compiler.exec(msgCollector, Services.EMPTY, compileArguments)
+            return CompileResult(
+                success = exitCode2 == ExitCode.OK && !msgCollector.hasErrors(),
+                exitCode = exitCode2.code
+            )
+        } else {
+            AixfyLogger.dbg("Invoking K2JVMCompiler programmatically")
+            val exitCode = compiler.exec(msgCollector, Services.EMPTY, compilerArguments)
+            return CompileResult(
+                success = exitCode == ExitCode.OK && !msgCollector.hasErrors(),
+                exitCode = exitCode.code
+            )
+        }
     }
 
     private fun findKaptJar(): File? {

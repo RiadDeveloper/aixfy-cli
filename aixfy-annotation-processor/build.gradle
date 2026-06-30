@@ -1,4 +1,102 @@
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'com.guardsquare:proguard-gradle:7.1.0' }
+}
+
 plugins {
-    id 'org.jetbrains.kotlin.jvm' version '1.7.10' apply false
-    id 'org.jetbrains.kotlin.plugin.serialization' version '1.7.10' apply false
+    id 'org.jetbrains.kotlin.jvm' version '1.9.24'
+    id 'org.jetbrains.kotlin.plugin.serialization' version '1.9.24'
+    id 'com.github.johnrengelman.shadow' version '7.1.2'
+    id 'maven-publish'
+}
+
+compileKotlin {
+    kotlinOptions { jvmTarget = JavaVersion.VERSION_1_8 }
+}
+
+sourceSets {
+    main {
+        kotlin { srcDirs = ['src/main/kotlin'] }
+        resources { srcDirs = ['src/main/resources'] }
+    }
+}
+
+repositories { mavenCentral() }
+
+dependencies {
+    compileOnly 'com.google.auto.service:auto-service:1.0.1'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk8'
+
+    // Markdown rendering
+    implementation 'org.commonmark:commonmark:0.19.0'
+    implementation 'org.commonmark:commonmark-ext-autolink:0.19.0'
+    implementation 'org.commonmark:commonmark-ext-task-list-items:0.19.0'
+
+    // YAML serialization
+    implementation 'com.charleskorn.kaml:kaml-jvm:0.47.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.4.0'
+
+    // Shaded JSON libs (org.json shaded to avoid conflicts)
+    implementation fileTree(dir: 'libs', include: ['*.jar'])
+
+    // App Inventor runtime — compile-time only for type resolution
+    compileOnly files('../lib/appinventor/AndroidRuntime.jar')
+}
+
+configurations.implementation.setCanBeResolved(true)
+
+shadowJar {
+    archiveBaseName.set('processor-uber')
+    archiveClassifier.set('')
+    // Do NOT use minimize() — strips annotation processor service entries
+    mergeServiceFiles()
+    
+    exclude 'META-INF/licenses/**'
+    exclude 'META-INF/maven/**'
+    exclude 'license/**'
+    exclude 'about.html'
+    exclude 'readme.txt'
+    exclude '**/LICENSE*'
+    exclude '**/NOTICE*'
+    exclude '**/license*'
+    exclude '**/notice*'
+}
+
+task obfuscateProcessorJar(type: proguard.gradle.ProGuardTask, dependsOn: shadowJar) {
+    injars shadowJar.archiveFile
+    outjars "${buildDir}/libs/aixfy-processor-obfuscated.jar"
+
+    def javaHome = System.getProperty("java.home")
+    def rtJar = file("${javaHome}/lib/rt.jar")
+    if (rtJar.exists()) {
+        libraryjars rtJar
+    } else {
+        def jmodsDir = file("${javaHome}/jmods")
+        if (jmodsDir.exists()) {
+            libraryjars jmodsDir, jarfilter: '!**.jar', classfilter: '!module-info.class'
+        }
+    }
+
+    configuration 'proguard-rules.pro'
+}
+
+// Deploy the obfuscated JAR to lib/tools/ where the Go CLI picks it up
+task copyProcessorJar(type: Copy, dependsOn: obfuscateProcessorJar) {
+    def toolsDir = file("${rootProject.projectDir}/../lib/tools")
+    doFirst { toolsDir.mkdirs() }
+    from "${buildDir}/libs/aixfy-processor-obfuscated.jar"
+    into toolsDir
+    rename { 'aixfy-processor.jar' }
+}
+
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            groupId    = 'com.riaddeveloper.aixfy'
+            artifactId = 'annotation-processor'
+            version    = '1.0.0'
+            artifact(shadowJar)
+        }
+    }
+    repositories { mavenLocal() }
 }
