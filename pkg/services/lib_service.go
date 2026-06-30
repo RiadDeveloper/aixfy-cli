@@ -509,7 +509,7 @@ func (ls *LibService) PgJars() ([]string, error) {
 }
 
 func (ls *LibService) DesugarJar() (string, error) {
-	if path, err := ls.fs.ResolveFilePath("tools", "desugar.jar"); err == nil {
+	if path, err := ls.fs.ResolveFilePath("tools", "aixfy-desugar.jar"); err == nil {
 		return path, nil
 	}
 	art, err := ls.findArtifact(ls.BuildLibsBox, DesugarCoord)

@@ -915,6 +915,10 @@ func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config)
 	bootclasspath := filepath.Join(jh, "jmods", "java.base.jmod")
 	if _, err := os.Stat(filepath.Join(jh, "jre", "lib", "rt.jar")); err == nil {
 		bootclasspath = filepath.Join(jh, "jre", "lib", "rt.jar")
+	} else if _, err := os.Stat(filepath.Join(jh, "lib", "rt.jar")); err == nil {
+		bootclasspath = filepath.Join(jh, "lib", "rt.jar")
+	} else if path, err := bc.fs.ResolveFilePath("tools", "rt.jar"); err == nil {
+		bootclasspath = path
 	}
 
 	provided, _ := bc.lib.ProvidedDependencies(cfg)
@@ -971,7 +975,7 @@ func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config)
 	args = append(args,
 		"-Djdk.internal.lambda.dumpProxyClasses="+tempDumpDir,
 		"-cp", desugarJar,
-		"com.google.devtools.build.android.desugar.Desugar",
+		"com.google.devtools.build.android.desugar.DesugarKt",
 		"@"+argsFile,
 	)
 
@@ -1444,9 +1448,9 @@ func (bc *BuildCommand) incrementComponentVersions() error {
 }
 
 func (bc *BuildCommand) deannotateSources(sourcesJarPath string, cfg *config.Config) error {
-	desugarJar, err := bc.fs.ResolveFilePath("tools", "desugar.jar")
+	desugarJar, err := bc.fs.ResolveFilePath("tools", "aixfy-desugar.jar")
 	if err != nil {
-		return fmt.Errorf("failed to locate desugar.jar: %w", err)
+		return fmt.Errorf("failed to locate aixfy-desugar.jar: %w", err)
 	}
 
 	deannotateCode := `import org.objectweb.asm.*;
