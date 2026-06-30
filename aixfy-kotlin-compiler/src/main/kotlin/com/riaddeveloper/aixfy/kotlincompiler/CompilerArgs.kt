@@ -15,7 +15,7 @@ data class CompilerArgs(
     val outputDir: String,
     /** Compile classpath JARs (colon/semicolon separated). */
     val classpath: List<String>,
-    /** Annotation processor classpath (the processor.jar). */
+    /** Annotation processor classpath (the aixfy-processor.jar). */
     val kaptClasspath: List<String>,
     /** Output directory for kapt generated stubs/classes/sources. */
     val kaptOutputDir: String,
@@ -100,7 +100,7 @@ data class CompilerArgs(
               --src <path>        Source file or directory (repeatable, or positional)
               --out <dir>         Output directory for compiled .class files
               --cp <jars>         Compile classpath (OS path separator separated)
-              --kapt-cp <jars>    Annotation processor classpath (processor.jar)
+              --kapt-cp <jars>    Annotation processor classpath (aixfy-processor.jar)
               --kapt-out <dir>    Output directory for kapt stubs/generated classes
               --jvm-target <ver>  JVM bytecode target (default: 1.8)
               --kotlin-ver <ver>  Kotlin engine version (informational, default: 1.9.24)
@@ -112,7 +112,7 @@ data class CompilerArgs(
                 --src src/main/kotlin \
                 --out build/classes \
                 --cp appinventor.jar \
-                --kapt-cp processor.jar \
+                --kapt-cp aixfy-processor.jar \
                 --jvm-target 1.8
         """.trimIndent()
     }

@@ -59,7 +59,7 @@ shadowJar {
     mergeServiceFiles()
 }
 
-// Copy the shadow JAR to lib/tools/processor.jar so the Go CLI finds it
+// Copy the shadow JAR to lib/tools/aixfy-processor.jar so the Go CLI finds it
 task copyProcessorJar(type: Copy, dependsOn: shadowJar) {
     def toolsDir = file("${rootProject.projectDir}/../lib/tools")
     doFirst {
@@ -67,7 +67,7 @@ task copyProcessorJar(type: Copy, dependsOn: shadowJar) {
     }
     from shadowJar.outputs.files
     into toolsDir
-    rename { 'processor.jar' }
+    rename { 'aixfy-processor.jar' }
 }
 
 publishing {

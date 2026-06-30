@@ -424,7 +424,7 @@ func (ls *LibService) findArtifact(box *resolver.CacheBox, coord string) (*resol
 }
 
 func (ls *LibService) ProcessorJar() (string, error) {
-	if path, err := ls.fs.ResolveFilePath("tools", "processor.jar"); err == nil {
+	if path, err := ls.fs.ResolveFilePath("tools", "aixfy-processor.jar"); err == nil {
 		return path, nil
 	}
 	art, err := ls.findArtifact(ls.BuildLibsBox, AIXFYApCoord)
