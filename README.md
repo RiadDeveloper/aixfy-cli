@@ -10,7 +10,7 @@ Aixfy is a hybrid toolchain combining a Go-based orchestration engine (`aixfy-cl
 The main execution flow is implemented in Go. When `aixfy build` is invoked, the Go engine manages the entire lifecycle.
 
 **Evidence of Structure:**
-*   `pkg/commands/` - Defines the Cobra CLI entry points (`build`, `create`, `deps sync`, etc.).
+*   `pkg/commands/` - Defines the Cobra CLI entry points (`build`, `create`, `sync`, etc.).
 *   `pkg/config/` - Parses and manages the `aixfy.yml` project configuration.
 *   `pkg/resolver/` - Handles remote Maven dependency resolution, caching, and downloading (`.jar` / `.aar` extraction).
 *   `pkg/compiler/` - The core orchestration layer. It invokes `javac` and `kotlinc`, passes the source files to the annotation processor, and executes `d8` (D8 dexer) for converting Java bytecode to Dalvik bytecode.
@@ -54,14 +54,15 @@ Aixfy is designed to be 100% portable. Instead of relying on system-installed SD
 
 ## 📖 Available Commands
 
-The CLI offers 7 main commands. Here is what a user can use:
+The CLI offers 8 main commands. Here is what a user can use:
 
 | Command | Description |
 | :--- | :--- |
 | **`aixfy build`** | Compiles the extension project in the current directory. You can optionally use `aixfy build -o` to build with ProGuard optimization (shrinks & obfuscates). |
 | **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java`). |
 | **`aixfy clean`** | Deletes old build files (`out/`), cached compilation data, and `.dex` files from the local workspace. |
-| **`aixfy deps`** | Manages dependencies. Subcommands: <br> • `aixfy deps sync`: Syncs all Maven dependencies (dev + project). <br> • `aixfy deps tree`: Prints the full dependency graph of your project. |
+| **`aixfy deps`** | Manages dependencies. Subcommands: <br> • `aixfy deps tree`: Prints the full dependency graph of your project. |
+| **`aixfy sync`** | Syncs dev and project dependencies. |
 | **`aixfy jetify`** | Migrates legacy Android Support dependencies to the newer AndroidX ecosystem using the Jetifier tool. |
 | **`aixfy migrate`** | A utility to migrate a legacy App Inventor / Rush project structure over to the modern Aixfy layout. |
 | **`aixfy upgrade`** | Upgrades the CLI to the latest available version on GitHub. |

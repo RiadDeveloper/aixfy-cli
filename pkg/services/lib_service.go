@@ -416,7 +416,7 @@ func (ls *LibService) findArtifact(box *resolver.CacheBox, coord string) (*resol
 	art, err := box.Get(coord)
 	if err != nil || art == nil {
 		ls.lgr.Err(fmt.Sprintf("Unable to find a required library in cache: %s", coord))
-		ls.lgr.Log("Try running `aixfy deps sync`", color.GreenString("help  "))
+		ls.lgr.Log("Try running `aixfy sync`", color.GreenString("help  "))
 		return nil, fmt.Errorf("missing library in cache: %s", coord)
 	}
 	ls.adjustArtifactPaths(art)

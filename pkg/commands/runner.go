@@ -826,6 +826,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		fmt.Println("  aixfy create --help")
 		fmt.Println("  aixfy clean --help")
 		fmt.Println("  aixfy deps --help")
+		fmt.Println("  aixfy sync --help")
 		fmt.Println("  aixfy upgrade --help")
 
 	case 6: // Exit

@@ -158,7 +158,7 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	os.Remove(archivePath)
 
 	fmt.Printf("%s! AIXFY %s has been installed. 🎉\n\n", color.GreenString("Success"), latestVersion)
-	fmt.Printf("Now, run %s to re-sync updated dev-dependencies.\n\n", color.BlueString("aixfy deps sync --dev-deps"))
+	fmt.Printf("Now, run %s to re-sync updated dependencies.\n\n", color.BlueString("aixfy sync"))
 	fmt.Printf("Check out the changelog for this release at: %s\n\n", release.HTMLURL)
 
 	return 0
