@@ -769,27 +769,8 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			}
 		}
 
-		fmt.Println("\nIDE Configuration:")
-		fmt.Println("  [1] IntelliJ Idea")
-		fmt.Println("  [2] Eclipse")
-		fmt.Println("  [3] Both")
-		var ideChoice int
-		for {
-			fmt.Print("Enter selection (1-3): ")
-			input, err := reader.ReadString('\n')
-			if err != nil {
-				os.Exit(0)
-			}
-			input = strings.TrimSpace(input)
-			val, err := strconv.Atoi(input)
-			if err == nil && val >= 1 && val <= 3 {
-				ideChoice = val - 1
-				break
-			}
-		}
-
 		scaffolder := NewCreateCommand(fs, lgr, lib)
-		os.Exit(scaffolder.Run(name, pkg, authorName, langChoice, ideChoice))
+		os.Exit(scaffolder.Run(name, pkg, authorName, langChoice, 2))
 
 	case 3: // Deps
 		fmt.Println("\nChoose dependencies action:")
