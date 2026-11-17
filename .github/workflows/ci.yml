@@ -55,9 +55,15 @@ jobs:
         run: |
           ./aixfy create TestExt --package com.example.test --author "CI" --language java </dev/null
           cd TestExt
+          # New projects default to versioned_aix: true, so the first
+          # build already produces <package>-v<version>.aix.
+          ../aixfy build
+          test -f out/com.example.test.testext-v1.0.aix
+          # Opt out: plain <package>.aix ...
+          sed -i.bak 's/versioned_aix: true/versioned_aix: false/' aixfy.yml
           ../aixfy build
           test -f out/com.example.test.testext.aix
-          # Versioned output: <package>-v<version>.aix
+          # ... unless the flag is passed.
           ../aixfy build --versioned-aix
           test -f out/com.example.test.testext-v1.0.aix
 
@@ -67,7 +73,7 @@ jobs:
           ./aixfy create KtExt --package com.example.kt --author "CI" --language kotlin </dev/null
           cd KtExt
           ../aixfy build
-          test -f out/com.example.kt.ktext.aix
+          test -f out/com.example.kt.ktext-v1.0.aix
 
       - name: Error messages are clean
         shell: bash
