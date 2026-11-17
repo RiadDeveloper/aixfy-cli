@@ -275,8 +275,10 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 	// The bundled desugarer rewrites lambdas and default interface
 	// methods for old Android — but from API 24 those are native, so
-	// min_sdk 24+ projects skip it entirely (D8 still desugars
-	// anything it needs to at dex time, since cfg.Desugar stays on).
+	// min_sdk 24+ projects skip it entirely. D8 still desugars
+	// anything it needs to at dex time: D8 desugaring is always on,
+	// because any modern dependency (Kotlin, Java 8+ bytecode) needs
+	// it below API 26, and it is a no-op at API 26+.
 	if cfg.Desugar && cfg.MinSDK < 24 {
 		bc.lgr.StartTask("Desugaring Java 8 language features")
 		if err := bc.execDesugarer(sourcesJarPath, cfg); err != nil {
@@ -1283,9 +1285,12 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 	}
 
 	args = append(args, "--release")
-	if !cfg.Desugar {
-		args = append(args, "--no-desugaring")
-	}
+	// D8 desugaring is always on. Passing --no-desugaring breaks any
+	// input with lambdas or method references below API 26, and every
+	// modern dependency ships those (play-services-ads failed dexing
+	// with "Invoke-customs are only supported starting with Android O").
+	// The `desugar` setting only controls the bundled ASM desugarer
+	// on sources, never D8.
 	args = append(args,
 		"--output", getShortPath(filepath.Join(bc.fs.BuildRawDir(), "classes.jar")),
 		getShortPath(artJarPath),
@@ -1344,9 +1349,8 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		"--release",
 		"--min-api", fmt.Sprintf("%d", cfg.MinSDK),
 	}
-	if !cfg.Desugar {
-		r8Args = append(r8Args, "--no-desugaring")
-	}
+	// R8 desugaring is always on, for the same reason as D8 above:
+	// --no-desugaring breaks modern dependencies below API 26.
 	for _, cp := range libraryJars {
 		r8Args = append(r8Args, "--classpath", getShortPath(cp))
 	}
