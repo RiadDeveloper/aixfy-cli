@@ -95,3 +95,20 @@ The MIT license in this repo is Aixfy's own.
 Some do, because Aixfy reads `fast.yml` files when migrating them —
 the aliases are marked in the code (`// fast-cli alias`). The rest of
 the config is Aixfy's own, and the template documents every key.
+
+## If someone challenges Aixfy
+
+Don't argue, don't admit anything, don't delete anything. One short,
+factual reply is enough — paste-ready:
+
+> Aixfy is written in Go from scratch — different language, different
+> code, different packages from Rush (Dart) and Fast (closed-source
+> Java). What looks the same is the App Inventor extension format
+> itself: every builder produces the same project layout and the same
+> .aix package, because that's what App Inventor requires. The full
+> comparison is in docs/COMPARISON.md in the repo.
+
+If a claim ever goes formal (a DMCA notice, a moderator complaint),
+it has to name specific copied code — and there is none. The evidence
+is in this repo's history and in `~/workspace/aixfy-cli-go-analysis/`
+(the Rush and Fast research reports and the overlap analysis).

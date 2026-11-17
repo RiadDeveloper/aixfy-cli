@@ -93,3 +93,21 @@ Set `versioned_aix: true` in `aixfy.yml` (on by default for new projects) or pas
 
 ## 📄 License
 This project is licensed under the MIT License.
+
+## 🙏 Acknowledgements
+
+Aixfy stands on the work of the platforms and open-source projects it
+actually uses:
+
+- **MIT App Inventor** — the platform this tool builds for, including
+  its extension format and its public annotation API
+  (`@DesignerComponent`, `@SimpleFunction`, …).
+- **Gradle** — dependency resolution through the Gradle Tooling API.
+- **Maven Central and Google Maven** — the public repositories
+  dependencies are fetched from.
+- **R8 / D8, ProGuard, ASM and Kotlin** — the open-source tools that
+  compile, shrink and desugar extensions.
+
+Aixfy is written from scratch in Go. It contains no code from any
+other extension builder. See [docs/COMPARISON.md](docs/COMPARISON.md)
+for how it differs from the other tools in this space.
