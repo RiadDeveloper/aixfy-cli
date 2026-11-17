@@ -77,7 +77,14 @@ class MetadataGenerator(
                 extJsonObj.put("iconName", "aiwebres/$icon")
             }
 
-            val time = java.time.ZonedDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXX"))
+            // Reproducible builds: dateBuilt must not be "now", or two
+            // builds of the same sources produce different .aix files.
+            // SOURCE_DATE_EPOCH (seconds since epoch) wins when set;
+            // otherwise a fixed date is used.
+            val time = System.getenv("SOURCE_DATE_EPOCH")?.toLongOrNull()?.let {
+                java.time.Instant.ofEpochSecond(it).atOffset(java.time.ZoneOffset.UTC)
+                    .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXX"))
+            } ?: "1980-01-01T00:00:00+0000"
             extJsonObj.put("dateBuilt", time)
 
             // Put all blocks' descriptions

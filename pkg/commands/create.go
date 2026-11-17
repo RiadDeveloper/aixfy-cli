@@ -466,6 +466,13 @@ versioned_aix: true
 
 ` + depLines + `
 
+# Library relocation (shading): rename bundled libraries under your own
+# package, so two extensions shipping the same library can never clash.
+# Every class of a listed package moves to
+# <your-package>.repacked.<original-package> at build time.
+# relocate:
+#   - 'com.google.gson'
+
 # Compile-time dependencies [Remote and Local]. Available at build time,
 # but NOT bundled into the final AIX.
 # compile_time:

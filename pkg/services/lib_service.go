@@ -512,6 +512,13 @@ func (ls *LibService) DesugarJar() (string, error) {
 	return art.ClassesJar()
 }
 
+func (ls *LibService) RelocatorJar() (string, error) {
+	if path, err := ls.fs.ResolveFilePath("tools", "aixfy-relocator.jar"); err == nil {
+		return path, nil
+	}
+	return "", fmt.Errorf("aixfy-relocator.jar not found (expected at lib/tools/)")
+}
+
 func (ls *LibService) HasLocalKotlin(ktVersion string) bool {
 	if jar, err := ls.AixfycJar(); err == nil && jar != "" {
 		return true

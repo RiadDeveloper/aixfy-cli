@@ -130,5 +130,15 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 	}
 
 	wg.Wait()
+
+	// One combined image per platform + component: all of the
+	// component's blocks stacked in a single picture (like Fast's
+	// blocks.png), so the whole set can be shared as one file.
+	for _, platform := range platforms {
+		for _, comp := range comps {
+			dir := filepath.Join(projectDir, "out", "blocks", platform, comp.Name)
+			_ = WriteCombinedBlocksImage(dir)
+		}
+	}
 	return nil
 }

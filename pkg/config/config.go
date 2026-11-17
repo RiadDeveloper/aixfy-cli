@@ -67,6 +67,14 @@ type Config struct {
 	Homepage             string       `yaml:"homepage"`
 	License              string       `yaml:"license"`
 	ProvidedDependencies []string     `yaml:"provided_dependencies"`
+	// Relocate lists the library packages to rename ("shade") under this
+	// extension's own package at build time, e.g. ['com.google.gson'].
+	// Every class of a listed package is moved to
+	// <extension-package>.repacked.<original-package>, so two extensions
+	// shipping the same library can never clash at runtime. The
+	// extension's own classes are never relocated. Empty means no
+	// relocation.
+	Relocate []string `yaml:"relocate"`
 	Kotlin               KotlinConfig `yaml:"kotlin"`
 	KotlinVersion        string       `yaml:"kotlin_version"`
 	// JavaHome pins the JDK used to compile this project (javac, kotlinc,
@@ -107,6 +115,7 @@ func NewDefaultConfig() *Config {
 		Aars:                 []string{},
 		Manifests:            []string{},
 		ProvidedDependencies: []string{},
+		Relocate:             []string{},
 		Repositories:         []string{},
 		Kotlin: KotlinConfig{
 			Enabled:         false,

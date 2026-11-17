@@ -576,7 +576,50 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd)
+	var copyComponentFlag, copyTypeFlag string
+	var copyPrintFlag bool
+	var copyCmd = &cobra.Command{
+		Use:   "copy",
+		Short: "Copies a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor.",
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			copy := NewCopyCommand(fs, lgr)
+			os.Exit(copy.Run(copyComponentFlag, copyTypeFlag, copyPrintFlag))
+		},
+	}
+	copyCmd.Flags().StringVarP(&copyComponentFlag, "component", "c", "", "Component to copy blocks for (asks when omitted).")
+	copyCmd.Flags().StringVarP(&copyTypeFlag, "type", "t", "", "Block type: event, method, getter, setter or all (asks when omitted).")
+	copyCmd.Flags().BoolVarP(&copyPrintFlag, "print", "p", false, "Print the blocks XML instead of copying it to the clipboard.")
+
+	// Add Command
+	var addCmd = &cobra.Command{
+		Use:   "add [ComponentName]",
+		Short: "Adds a new component to this project, in the same package and language as the existing one.",
+		Args:  cobra.ExactArgs(1),
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			add := NewAddCommand(fs, lgr)
+			os.Exit(add.Run(args[0]))
+		},
+	}
+
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd, copyCmd, addCmd)
 }
 
 func printLogo() {

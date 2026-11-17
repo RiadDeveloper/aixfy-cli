@@ -161,6 +161,7 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 	jars := []jarCheck{
 		{"Annotation processor jar", d.lib.ProcessorJar, "Rebuild it: ./package.sh (or restore lib/tools/aixfy-processor.jar from git)."},
 		{"Desugar jar", d.lib.DesugarJar, "Rebuild it: ./package.sh (or restore lib/tools/aixfy-desugar.jar from git)."},
+		{"Relocator jar", d.lib.RelocatorJar, "Rebuild it: cd aixfy-relocator && ./gradlew copyRelocatorJar (or restore lib/tools/aixfy-relocator.jar from git)."},
 		{"R8/D8 jar", d.lib.R8Jar, "Restore lib/tools/d8.jar from git."},
 		{"Jetifier jar", d.lib.JetifierJar, "Restore lib/tools/jetifier.jar from git."},
 		{"AixfyC Kotlin compiler jar", d.lib.AixfycJar, "Rebuild it: ./package.sh (or restore lib/kotlin-compiler/ from git)."},

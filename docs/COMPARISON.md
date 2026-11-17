@@ -19,6 +19,12 @@ anyone's word for it.
 | Watch mode | Yes — `aixfy build --watch` | No | No |
 | Versioned `.aix` output | Yes — `<package>-v<version>.aix` | No | No |
 | Per-project JDK (`java_home`) | Yes, free | No — deliberately out of scope | Yes, but premium-only |
+| Library relocation | Yes — opt-in per package (`relocate:`), own ASM relocator | Yes — private libraries relocated by default, own Java relocator | — |
+| AARs with resources | Yes — ship whole under `<package>/aars/`, listed in build infos | Yes — resource AARs repacked and shipped | — |
+| Block images | Yes — `build -b` renders per-block PNGs + a combined `blocks.png` | — | Yes — `build -b` renders `blocks.png` + per-builder `components.png` |
+| Copy blocks to clipboard | Yes — `aixfy copy` (Blockly XML) | — | Yes — `fast copy` |
+| Multi-component projects | Yes — `aixfy add` scaffolds another component in the same project | — | — |
+| Reproducible builds | Yes — pinned timestamps, `SOURCE_DATE_EPOCH` honoured, checked in CI | — | — |
 | CI | GitHub Actions (Linux / Windows / macOS) | GitHub Actions | — |
 | Migration | `aixfy migrate` reads Rush, Fast, template and AI2-source projects | `rush migrate` (Rush 1.x → 2.x) | `fast migrate` reads Rush, template and AI2-source projects |
 

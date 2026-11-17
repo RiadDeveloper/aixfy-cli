@@ -41,6 +41,10 @@ type BuildCommand struct {
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
+	// shippedAars holds the .aar files that ship whole inside the .aix
+	// (under <package>/aars/), because they carry resources. Set during
+	// the merge; staged by assemble(). See aar.go.
+	shippedAars []string
 	// diag collects parsed compiler errors so a failed build can show a
 	// clean summary instead of only the raw log. Created in compile().
 	diag *diagnostics.Collector
@@ -282,6 +286,15 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 	os.Remove(sourcesJarPath)
 	bc.lgr.StopTask(true)
+
+	if len(cfg.Relocate) > 0 {
+		bc.lgr.StartTask("Relocating private libraries")
+		if err := bc.relocateArtJar(artJarPath, cfg); err != nil {
+			bc.catchAndStop(err)
+			return 1
+		}
+		bc.lgr.StopTask(true)
+	}
 
 	runR8 := r8Build || r8Dex
 	if !pgBuild && !r8Build && !r8Dex && cfg != nil {
@@ -793,7 +806,13 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 				rel, _ := filepath.Rel(classesDir, path)
 				rel = strings.ReplaceAll(rel, "\\", "/")
 
-				w, err := zw.Create(rel)
+				// Fixed timestamp (see utils.ReproducibleTime).
+				hdr := &zip.FileHeader{
+					Name:   rel,
+					Method: zip.Deflate,
+				}
+				hdr.SetModTime(utils.ReproducibleTime())
+				w, err := zw.CreateHeader(hdr)
 				if err != nil {
 					return err
 				}
@@ -870,7 +889,10 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 			Name:   file.Name,
 			Method: compressMethod,
 		}
-		hdr.SetModTime(file.Modified)
+		// Fixed timestamp, not file.Modified: upstream tools stamp
+		// entries with the current time (deannotate/desugar rewrite
+		// jars in place), which would make every build different.
+		hdr.SetModTime(utils.ReproducibleTime())
 		w, err := zw.CreateHeader(hdr)
 		if err != nil {
 			return "", err
@@ -895,6 +917,16 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	var requiredJars []string
 	for _, art := range deps {
 		if art.Scope == resolver.ScopeCompile || art.Scope == resolver.ScopeRuntime {
+			// AARs that carry resources ship whole (see aar.go): their
+			// classes stay out of AndroidRuntime.jar, or the app build
+			// would see them twice — once from the AAR, once from the jar.
+			if art.Packaging == "aar" {
+				if dir := bc.extractedAarDir(art); dir != "" && aarHasResources(dir) {
+					bc.shippedAars = append(bc.shippedAars, art.ArtifactFile)
+					bc.lgr.Info(fmt.Sprintf("Shipping AAR with resources as-is: %s", filepath.Base(art.ArtifactFile)))
+					continue
+				}
+			}
 			cJar, err := art.ClassesJar()
 			if err == nil && cJar != "" {
 				requiredJars = append(requiredJars, cJar)
@@ -966,7 +998,8 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 					Name:   file.Name,
 					Method: compressMethod,
 				}
-				hdr.SetModTime(file.Modified)
+				// Fixed timestamp, not file.Modified (see above).
+				hdr.SetModTime(utils.ReproducibleTime())
 				w, err := zw.CreateHeader(hdr)
 				if err != nil {
 					depZr.Close()
@@ -1285,6 +1318,15 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	outDir := filepath.Join(bc.fs.Cwd, "out")
 	os.MkdirAll(outDir, 0755)
 
+	// Stage resource-bearing AARs and tell App Inventor about them
+	// (see aar.go) before the raw directory is zipped.
+	if err := bc.stageShippedAars(); err != nil {
+		return err
+	}
+	if err := bc.updateBuildInfosLibraries(); err != nil {
+		return err
+	}
+
 	aixName := org + ".aix"
 	if bc.versionedAix || cfg.VersionedAix {
 		version := strings.TrimSpace(cfg.Version)
@@ -1328,7 +1370,14 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 			// Store in subfolder matching package path inside zip
 			zipPath := org + "/" + rel
 
-			w, err := zw.Create(zipPath)
+			// Fixed timestamp: a build must be byte-identical no
+			// matter when it runs (see utils.ReproducibleTime).
+			hdr := &zip.FileHeader{
+				Name:   zipPath,
+				Method: zip.Deflate,
+			}
+			hdr.SetModTime(utils.ReproducibleTime())
+			w, err := zw.CreateHeader(hdr)
 			if err != nil {
 				return err
 			}

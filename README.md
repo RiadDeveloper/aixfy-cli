@@ -59,7 +59,7 @@ Aixfy is designed to be 100% portable. Instead of relying on system-installed SD
 
 ## 📖 Available Commands
 
-The CLI offers 9 main commands. Here is what a user can use:
+The CLI offers 11 main commands. Here is what a user can use:
 
 | Command | Description |
 | :--- | :--- |
@@ -72,6 +72,8 @@ The CLI offers 9 main commands. Here is what a user can use:
 | **`aixfy jetify`** | Migrates legacy Android Support dependencies to the newer AndroidX ecosystem using the Jetifier tool. |
 | **`aixfy migrate`** | A utility to migrate a legacy App Inventor / Rush project structure over to the modern Aixfy layout. |
 | **`aixfy upgrade`** | Upgrades the CLI to the latest available version on GitHub. |
+| **`aixfy copy`** | Copies a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor (`aixfy copy -c MyExt -t all`, or run it bare and pick from a list). |
+| **`aixfy add [Name]`** | Adds another component to the current project, in the same package and language as the existing one. No config change needed — the new component ships in the same `.aix`. |
 
 ### Better error messages
 
@@ -81,13 +83,36 @@ When a build fails, Aixfy now prints a short **"What went wrong"** summary after
 
 Set `versioned_aix: true` in `aixfy.yml` (on by default for new projects) or pass `--versioned-aix` to `aixfy build`, and the output becomes `<package>-v<version>.aix` (for example `com.example.myext-v2.3.aix`). The version comes from the `version:` key in `aixfy.yml`.
 
+### Library relocation
+
+Two extensions shipping the same library (say Gson) clash at app build time — App Inventor sees the same class twice. Aixfy can move a library under your own package so it never collides with anyone else's copy. It is opt-in, one package at a time, in `aixfy.yml`:
+
+```yaml
+relocate:
+  - 'com.google.gson'
+```
+
+Every class of a listed package is rewritten to `<your-package>.repacked.<original-package>` at build time — class names, string constants that name those classes, and `META-INF/services` entries — by Aixfy's own ASM relocator (`aixfy-relocator`, written for this project). It runs before R8/ProGuard/D8, so it composes with `--optimize`. AARs that ship whole (see below) are not relocated.
+
+### AARs with resources
+
+A plain JAR, or an AAR with no resources, merges into `AndroidRuntime.jar` like before. An AAR that carries resources (`res/`, `assets/`, `jni/`, `libs/`, or a non-empty `R.txt`) cannot be merged — its resources would be lost — so it ships whole inside the `.aix` at `<package>/aars/<file>.aar`, and its file name is added to the `libraries` field of `component_build_infos.json`, which is how App Inventor knows to attach it at app build time. That is the same mechanism App Inventor's own build server uses (`AttachAarLibs` reads the AARs from `aars/` and unpacks them itself, manifest included).
+
+### Block images and `aixfy copy`
+
+`aixfy build --blocks` (or `-b`) renders your extension's own blocks as PNGs into `out/blocks/<platform>/<Component>/…`, one image per block, plus a combined `blocks.png` per component with all its blocks stacked in order. `aixfy copy` puts a component's blocks on the clipboard as Blockly XML, so you can paste them straight into the Blocks editor with Ctrl+V.
+
+### Reproducible builds
+
+The same project builds to the same `.aix` byte for byte: timestamps inside the archive, `components.json`, and the merged jar are all pinned (to `SOURCE_DATE_EPOCH` when it is set, otherwise to 1980-01-01). Rebuild twice and the SHA-256 matches. CI checks this on every run.
+
 ### Releasing a new version
 
 `scripts/release.sh` builds the CLI for Windows, Linux and macOS, names the archives exactly the way `aixfy upgrade` expects them (`AIXFY-x86_64-windows.zip`, `AIXFY-x86_64-linux.zip`, `AIXFY-x86_64-apple-darwin.zip`, each with a `.sha256` file), smoke-tests the Linux binary, and publishes a GitHub release. Run `./scripts/release.sh --dry-run` first to check the archives without publishing.
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` runs on every push and pull request to `main` (Ubuntu, Windows, macOS): Go build, vet and tests, `aixfy doctor`, a real Java extension build, a versioned-output build, a Kotlin extension build, and a broken-extension build that asserts the "What went wrong" summary appears.
+`.github/workflows/ci.yml` runs on every push and pull request to `main` (Ubuntu, Windows, macOS): Go build, vet and tests, `aixfy doctor`, a real Java extension build, a versioned-output build, a Kotlin extension build, a reproducible-builds check (builds the same extension twice and compares SHA-256), and a broken-extension build that asserts the "What went wrong" summary appears.
 
 ---
 

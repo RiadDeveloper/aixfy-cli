@@ -1,0 +1,252 @@
+package commands
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	pkgblocks "aixfy/pkg/blocks"
+	"aixfy/pkg/services"
+)
+
+// CopyCommand copies a component's blocks to the clipboard as Blockly
+// XML, so they paste straight into the App Inventor Blocks editor with
+// Ctrl+V (the same idea as Fast's `fast copy`, but the XML is generated
+// from this project's own components.json, and the blocks are generic —
+// no component instance is needed on screen).
+//
+// Run it in a project directory after at least one `aixfy build`, which
+// writes components.json. With no flags it asks which component and
+// which block type to copy.
+type CopyCommand struct {
+	fs  *services.FileService
+	lgr *services.Logger
+}
+
+func NewCopyCommand(fs *services.FileService, lgr *services.Logger) *CopyCommand {
+	return &CopyCommand{fs: fs, lgr: lgr}
+}
+
+func (c *CopyCommand) Run(component, blockType string, printOnly bool) int {
+	componentsJson := filepath.Join(c.fs.BuildRawDir(), "components.json")
+	data, err := os.ReadFile(componentsJson)
+	if err != nil {
+		c.lgr.Err("No components.json found — run `aixfy build` in this project first, then `aixfy copy`.")
+		return 1
+	}
+
+	var comps []pkgblocks.ComponentMetadata
+	if err := json.Unmarshal(data, &comps); err != nil {
+		c.lgr.Err(fmt.Sprintf("Could not read components.json: %v", err))
+		return 1
+	}
+	if len(comps) == 0 {
+		c.lgr.Err("No components found in components.json.")
+		return 1
+	}
+
+	comp, ok := c.pickComponent(comps, component)
+	if !ok {
+		return 1
+	}
+
+	blockType, ok = c.pickType(comp, blockType)
+	if !ok {
+		return 1
+	}
+
+	xmlDoc, count := pkgblocks.BlocksXML(comp, blockType)
+	if count == 0 {
+		c.lgr.Err(fmt.Sprintf("Component %s has no %s blocks to copy.", comp.Name, blockType))
+		return 1
+	}
+
+	if printOnly {
+		fmt.Print(xmlDoc)
+		return 0
+	}
+
+	if err := copyToClipboard(xmlDoc); err != nil {
+		// No clipboard tool on this machine — print the XML so the
+		// user can copy it by hand instead of failing outright.
+		fmt.Print(xmlDoc)
+		c.lgr.Warn("No clipboard tool found (xclip, xsel, wl-copy, pbcopy or clip) — the blocks XML is printed above, copy it by hand.")
+		return 0
+	}
+
+	blockWord := "block"
+	if count != 1 {
+		blockWord = "blocks"
+	}
+	c.lgr.Info(fmt.Sprintf("Copied %d %s of %s (%s) to the clipboard — paste them in the Blocks editor with Ctrl+V.", count, blockWord, comp.Name, blockType))
+	return 0
+}
+
+func (c *CopyCommand) pickComponent(comps []pkgblocks.ComponentMetadata, name string) (pkgblocks.ComponentMetadata, bool) {
+	if name != "" {
+		for _, comp := range comps {
+			if strings.EqualFold(comp.Name, name) {
+				return comp, true
+			}
+		}
+		c.lgr.Err(fmt.Sprintf("No component named %q in this project (have: %s).", name, compNames(comps)))
+		return pkgblocks.ComponentMetadata{}, false
+	}
+
+	if len(comps) == 1 {
+		return comps[0], true
+	}
+
+	fmt.Println("Components:")
+	for i, comp := range comps {
+		fmt.Printf("  %d. %s\n", i+1, comp.Name)
+	}
+	n, ok := readChoice(len(comps))
+	if !ok {
+		c.lgr.Err("Cancelled.")
+		return pkgblocks.ComponentMetadata{}, false
+	}
+	return comps[n-1], true
+}
+
+func (c *CopyCommand) pickType(comp pkgblocks.ComponentMetadata, blockType string) (string, bool) {
+	types := availableTypes(comp)
+	if blockType != "" {
+		blockType = strings.ToLower(blockType)
+		for _, t := range types {
+			if t == blockType {
+				return blockType, true
+			}
+		}
+		if blockType == "all" {
+			return "all", true
+		}
+		c.lgr.Err(fmt.Sprintf("No %q blocks in %s (have: %s).", blockType, comp.Name, strings.Join(types, ", ")))
+		return "", false
+	}
+
+	if len(types) == 1 {
+		return types[0], true
+	}
+
+	fmt.Println("Block types:")
+	for i, t := range types {
+		fmt.Printf("  %d. %s\n", i+1, t)
+	}
+	fmt.Printf("  %d. all\n", len(types)+1)
+	n, ok := readChoice(len(types) + 1)
+	if !ok {
+		c.lgr.Err("Cancelled.")
+		return "", false
+	}
+	if n == len(types)+1 {
+		return "all", true
+	}
+	return types[n-1], true
+}
+
+// availableTypes lists the block types a component actually has, in
+// display order. Designer properties have no blocks, so they are not
+// listed.
+func availableTypes(comp pkgblocks.ComponentMetadata) []string {
+	var types []string
+	if len(comp.Events) > 0 {
+		types = append(types, "event")
+	}
+	if len(comp.Methods) > 0 {
+		types = append(types, "method")
+	}
+	hasGetter, hasSetter := false, false
+	for _, pr := range comp.BlockProperties {
+		rw := strings.ToLower(pr.RW)
+		if rw == "read-only" || rw == "read-write" {
+			hasGetter = true
+		}
+		if rw == "write-only" || rw == "read-write" {
+			hasSetter = true
+		}
+	}
+	if hasGetter {
+		types = append(types, "getter")
+	}
+	if hasSetter {
+		types = append(types, "setter")
+	}
+	return types
+}
+
+func compNames(comps []pkgblocks.ComponentMetadata) string {
+	names := make([]string, len(comps))
+	for i, comp := range comps {
+		names[i] = comp.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+// readChoice reads one line from stdin and parses it as a number in
+// 1..max. It returns false on EOF, empty input or an out-of-range
+// number.
+func readChoice(max int) (int, bool) {
+	reader := bufio.NewReader(os.Stdin)
+	fmt.Print("Choose a number: ")
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || n < 1 || n > max {
+		return 0, false
+	}
+	return n, true
+}
+
+// copyToClipboard writes text to the system clipboard using the first
+// tool available on this machine. It returns an error when no tool is
+// found (the caller falls back to printing the text).
+func copyToClipboard(text string) error {
+	var candidates []struct {
+		name string
+		args []string
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = []struct {
+			name string
+			args []string
+		}{{"pbcopy", nil}}
+	case "windows":
+		candidates = []struct {
+			name string
+			args []string
+		}{{"clip", nil}}
+	default: // linux and the rest
+		candidates = []struct {
+			name string
+			args []string
+		}{
+			{"xclip", []string{"-selection", "clipboard"}},
+			{"xsel", []string{"--clipboard", "--input"}},
+			{"wl-copy", nil},
+		}
+	}
+
+	for _, cand := range candidates {
+		path, err := exec.LookPath(cand.name)
+		if err != nil {
+			continue
+		}
+		cmd := exec.Command(path, cand.args...)
+		cmd.Stdin = bytes.NewReader([]byte(text))
+		if err := cmd.Run(); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("no clipboard tool found")
+}
