@@ -421,24 +421,68 @@ func (r *DuplicateBlockRule) Name() string { return "Duplicate Block Name Check"
 func (r *DuplicateBlockRule) Check(ctx *SourceContext) []Diagnostic {
 	var diags []Diagnostic
 	seen := make(map[string]blockDecl) // class + kind + lower(name) -> first decl
+	// A read/write @SimpleProperty is one getter + one setter with the
+	// same name — the standard App Inventor pattern. They are one
+	// property, not a duplicate. propSlots tracks the getter/setter
+	// seen per property (keyed by exact name: a getter "Text" and a
+	// setter "text" are different names to the processor, so they still
+	// go through the generic check below).
+	type propSlot struct {
+		getter *blockDecl
+		setter *blockDecl
+	}
+	props := make(map[string]*propSlot) // class + "|" + name
+	isVoid := func(t string) bool { return t == "void" || t == "Unit" || t == "" }
+	isGetter := func(d blockDecl) bool {
+		return len(d.Params) == 0 && d.ReturnType != "" && !isVoid(d.ReturnType)
+	}
+	isSetter := func(d blockDecl) bool {
+		return len(d.Params) == 1 && isVoid(d.ReturnType)
+	}
+	dupDiag := func(first, d blockDecl) Diagnostic {
+		if first.Name == d.Name {
+			return Diagnostic{
+				Level:      "ERROR",
+				Message:    fmt.Sprintf("Component '%s' has two %ss named '%s' — App Inventor cannot tell them apart.", d.Class, d.Kind, d.Name),
+				File:       fmt.Sprintf("%s:%d", d.File, d.Line),
+				Suggestion: "Rename one of them so every block name is unique in the component.",
+			}
+		}
+		return Diagnostic{
+			Level:      "WARNING",
+			Message:    fmt.Sprintf("Component '%s' has %ss named '%s' and '%s' — they differ only by case, which is confusing in the blocks editor.", d.Class, d.Kind, first.Name, d.Name),
+			File:       fmt.Sprintf("%s:%d", d.File, d.Line),
+			Suggestion: "Give them clearly different names.",
+		}
+	}
 	for _, d := range ctx.Decls {
+		if d.Kind == "property" && (isGetter(d) || isSetter(d)) {
+			key := d.Class + "|" + d.Name
+			slot := props[key]
+			if slot == nil {
+				slot = &propSlot{}
+				props[key] = slot
+			}
+			if isGetter(d) {
+				if slot.getter != nil {
+					diags = append(diags, dupDiag(*slot.getter, d))
+				} else {
+					dd := d
+					slot.getter = &dd
+				}
+			} else {
+				if slot.setter != nil {
+					diags = append(diags, dupDiag(*slot.setter, d))
+				} else {
+					dd := d
+					slot.setter = &dd
+				}
+			}
+			continue
+		}
 		key := d.Class + "|" + d.Kind + "|" + strings.ToLower(d.Name)
 		if first, exists := seen[key]; exists {
-			if first.Name == d.Name {
-				diags = append(diags, Diagnostic{
-					Level:   "ERROR",
-					Message: fmt.Sprintf("Component '%s' has two %ss named '%s' — App Inventor cannot tell them apart.", d.Class, d.Kind, d.Name),
-					File:    fmt.Sprintf("%s:%d", d.File, d.Line),
-					Suggestion: "Rename one of them so every block name is unique in the component.",
-				})
-			} else {
-				diags = append(diags, Diagnostic{
-					Level:   "WARNING",
-					Message: fmt.Sprintf("Component '%s' has %ss named '%s' and '%s' — they differ only by case, which is confusing in the blocks editor.", d.Class, d.Kind, first.Name, d.Name),
-					File:    fmt.Sprintf("%s:%d", d.File, d.Line),
-					Suggestion: "Give them clearly different names.",
-				})
-			}
+			diags = append(diags, dupDiag(first, d))
 		} else {
 			seen[key] = d
 		}
@@ -542,9 +586,9 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 		}
 		for label := range flagged {
 			diags = append(diags, Diagnostic{
-				Level:   "ERROR",
-				Message: fmt.Sprintf("This extension uses %s, which only exists on Android API 26+, but min_sdk is %d.", label, minSdk),
-				File:    f.Path,
+				Level:      "ERROR",
+				Message:    fmt.Sprintf("This extension uses %s, which only exists on Android API 26+, but min_sdk is %d.", label, minSdk),
+				File:       f.Path,
 				Suggestion: "Raise `min_sdk:` to 26 in aixfy.yml, or replace the API with an older alternative.",
 			})
 		}

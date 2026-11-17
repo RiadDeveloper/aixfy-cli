@@ -12,6 +12,7 @@ jobs:
   build:
     name: Build + test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -24,10 +25,22 @@ jobs:
           # Gradle path is tested too.
           lfs: true
 
+      - name: Gradle launcher jar is real (not an LFS pointer)
+        shell: bash
+        run: |
+          JAR=lib/tools/aixfy-gradle-9.9.1.jar
+          SIZE=$(wc -c < "$JAR" | tr -d ' ')
+          if [ "$SIZE" -le 1000 ]; then
+            echo "Error: $JAR is only $SIZE bytes — it is a Git LFS pointer, not the real jar. Run 'git lfs pull'."
+            exit 1
+          fi
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27"
+          # go.mod's minimum (1.26.4): pin it so code using a newer Go
+          # feature fails here instead of breaking 1.26.4 users.
+          go-version: "1.26.4"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -37,6 +50,11 @@ jobs:
 
       - name: Build
         run: go build ./...
+
+      - name: Go modules are tidy
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
 
       - name: Vet
         run: go vet ./...
@@ -66,6 +84,12 @@ jobs:
           # ... unless the flag is passed.
           ../aixfy build --versioned-aix
           test -f out/com.example.test.testext-v1.0.aix
+          # The .aix must be a valid zip whose build infos carry the
+          # "libraries" key — existence alone is not enough.
+          for AIX in out/com.example.test.testext-v1.0.aix out/com.example.test.testext.aix; do
+            unzip -t "$AIX"
+            unzip -p "$AIX" '*component_build_infos.json' | grep -q '"libraries"'
+          done
 
       - name: Build a Kotlin extension
         shell: bash
@@ -74,6 +98,8 @@ jobs:
           cd KtExt
           ../aixfy build
           test -f out/com.example.kt.ktext-v1.0.aix
+          unzip -t out/com.example.kt.ktext-v1.0.aix
+          unzip -p out/com.example.kt.ktext-v1.0.aix '*component_build_infos.json' | grep -q '"libraries"'
 
       - name: Builds are reproducible
         shell: bash
@@ -100,3 +126,103 @@ jobs:
           set -e
           echo "$OUT" | grep -q "What went wrong"
           echo "$OUT" | grep -q "cannot find symbol"
+
+      # --- Round 5/6 feature coverage (Ubuntu only: these builds pull
+      # real Maven Central artifacts and take minutes) ---
+      - name: Gradle resolver builds a project with a real dependency
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          ./aixfy create DepProj --package com.example.dep --author "CI" --language java </dev/null
+          cd DepProj
+          # Uncomment the template's dependency example and point it at
+          # a real Maven Central artifact (gson 2.10.1 is outdated on
+          # purpose — `deps outdated` below must spot 2.15.0).
+          sed -i.bak "s|^# dependencies:|dependencies:|; s|^#   - 'com.squareup.okhttp3:okhttp:4.10.0'.*|  - 'com.google.code.gson:gson:2.10.1'|" aixfy.yml
+          # Build with the Gradle resolver and prove Gradle actually ran:
+          # the log must name Gradle, and must NOT show the Maven fallback.
+          ../aixfy build --gradle > build.log 2>&1
+          grep -q "Resolving dependencies with Gradle" build.log
+          if grep -q "falling back to the built-in Maven" build.log; then
+            echo "Error: Gradle resolver was bypassed — the Maven fallback ran instead."
+            exit 1
+          fi
+          test -f out/com.example.dep.depproj-v1.0.aix
+          unzip -t out/com.example.dep.depproj-v1.0.aix
+          unzip -p out/com.example.dep.depproj-v1.0.aix '*component_build_infos.json' | grep -q '"libraries"'
+
+      - name: deps outdated spots the newer gson
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cd DepProj
+          ../aixfy deps outdated > outdated.log 2>&1
+          grep -q "com.google.code.gson:gson.*2.15.0" outdated.log
+
+      - name: aixfy test with --init, add, copy, incremental skip
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cd DepProj
+          ../aixfy test --init
+          test -f test/DepProjTest.java
+          ../aixfy test
+          # A second component, then a rebuild.
+          ../aixfy add Second
+          ../aixfy build
+          test -f out/com.example.dep.depproj-v1.0.aix
+          # copy prints the blocks XML for a component.
+          ../aixfy copy -c DepProj -t all -p | grep -q "<xml"
+          # Nothing changed since the last build: it must skip.
+          ../aixfy build > skip.log 2>&1
+          grep -q "Nothing changed since the last build" skip.log
+          # --force rebuilds anyway.
+          ../aixfy build --force
+          test -f out/com.example.dep.depproj-v1.0.aix
+
+      - name: Maven resolver build
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cd DepProj
+          ../aixfy build --maven --force
+          test -f out/com.example.dep.depproj-v1.0.aix
+          unzip -t out/com.example.dep.depproj-v1.0.aix
+
+      - name: Library relocation moves gson under the extension package
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cd DepProj
+          printf '\nrelocate:\n  - "com.google.gson"\n' >> aixfy.yml
+          ../aixfy build --force
+          test -f out/com.example.dep.depproj-v1.0.aix
+          unzip -p out/com.example.dep.depproj-v1.0.aix '*/files/AndroidRuntime.jar' > /tmp/rt.jar
+          # No gson class may remain at its original path ...
+          if unzip -l /tmp/rt.jar | awk '{print $4}' | grep -q '^com/google/gson/'; then
+            echo "Error: gson classes still at com/google/gson/ after relocation."
+            exit 1
+          fi
+          # ... they must all live under the repacked path instead.
+          unzip -l /tmp/rt.jar | grep -q 'repacked/com/google/gson/'
+
+      - name: AAR repackaging renames appcompat under the extension package
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          ./aixfy create RepackProj --package com.example.repack --author "CI" --language java </dev/null
+          cd RepackProj
+          sed -i.bak "s|^# dependencies:|dependencies:|; s|^#   - 'com.squareup.okhttp3:okhttp:4.10.0'.*|  - 'androidx.appcompat:appcompat:1.6.1'|" aixfy.yml
+          # appcompat needs desugaring at min_sdk 7, or D8 fails on its
+          # default interface methods.
+          sed -i.bak 's|^# desugar_dex: true|desugar_dex: true|; s|^# desugar_deps: false|desugar_deps: true|' aixfy.yml
+          printf '\nrepackage_aars:\n  - "androidx.appcompat:appcompat"\n' >> aixfy.yml
+          ../aixfy build
+          test -f out/com.example.repack.repackproj-v1.0.aix
+          unzip -t out/com.example.repack.repackproj-v1.0.aix
+          unzip -l out/com.example.repack.repackproj-v1.0.aix | grep -q 'repacked.appcompat-1.6.1.aar'
+          # The original appcompat AAR must not ship alongside it.
+          if unzip -l out/com.example.repack.repackproj-v1.0.aix | grep -q 'aars/appcompat-1.6.1.aar'; then
+            echo "Error: original appcompat AAR still ships in the .aix."
+            exit 1
+          fi

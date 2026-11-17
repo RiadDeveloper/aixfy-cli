@@ -44,12 +44,10 @@ func (d *DoctorCommand) Run() int {
 	d.lgr.Log("")
 
 	checks := []doctorCheck{
-		d.checkGo(),
 		d.checkJava(),
 	}
 	checks = append(checks, d.checkToolJars()...)
 	checks = append(checks, d.checkConfig())
-	checks = append(checks, d.checkProjectJDK())
 	checks = append(checks, d.checkGitLFS())
 	checks = append(checks, d.checkNetwork())
 	checks = append(checks, d.checkWritable())
@@ -94,69 +92,74 @@ func detailSuffix(detail string) string {
 	return " — " + detail
 }
 
-var goVersionRe = regexp.MustCompile(`go(\d+)\.(\d+)`)
-
-// checkGo requires Go >= 1.26 (the version in go.mod).
-func (d *DoctorCommand) checkGo() doctorCheck {
-	path, err := exec.LookPath("go")
-	if err != nil {
-		return doctorCheck{"Go", "fail", "not found on PATH", "Install Go 1.26.4 or newer from https://go.dev/dl/ and make sure `go` is on PATH."}
-	}
-	out, err := exec.Command(path, "version").Output()
-	if err != nil {
-		return doctorCheck{"Go", "fail", "could not run `go version`", "Reinstall Go from https://go.dev/dl/."}
-	}
-	m := goVersionRe.FindStringSubmatch(string(out))
-	if m == nil {
-		return doctorCheck{"Go", "warn", "could not parse version: " + strings.TrimSpace(string(out)), ""}
-	}
-	major, _ := strconv.Atoi(m[1])
-	minor, _ := strconv.Atoi(m[2])
-	ver := fmt.Sprintf("go%s.%s", m[1], m[2])
-	if major < 1 || (major == 1 && minor < 26) {
-		return doctorCheck{"Go", "fail", ver + " (need 1.26.4 or newer)", "Upgrade Go from https://go.dev/dl/."}
-	}
-	return doctorCheck{"Go", "ok", ver, ""}
-}
-
 var javacVersionRe = regexp.MustCompile(`javac (\d+)`)
 
-// checkJava requires javac (JDK 11+; 17+ recommended).
+// checkJava requires javac (JDK 11+; 17+ recommended) from the JDK the
+// build actually uses: a project's `java_home` wins over PATH, so
+// doctor checks that JDK's javac when one is configured instead of
+// passing on PATH while the build fails (or vice versa).
+//
+// (There is no Go check: building an extension never invokes Go — the
+// old "Go >= 1.26" requirement failed users who only ever run the
+// prebuilt binary.)
 func (d *DoctorCommand) checkJava() doctorCheck {
-	path, err := exec.LookPath("javac")
-	if err != nil {
-		return doctorCheck{"JDK (javac)", "fail", "not found on PATH", "Install a JDK 17+ (Temurin: https://adoptium.net/) and make sure `javac` is on PATH."}
+	name := "JDK (javac)"
+	javacPath := ""
+	if cfgFile := d.fs.ConfigFile(); cfgFile != "" {
+		if cfg, err := config.LoadConfig(cfgFile); err == nil && cfg.JavaHome != "" {
+			d.fs.SetJavaHome(cfg.JavaHome)
+			jh, err := d.fs.JavaHomeDir()
+			if err != nil {
+				return doctorCheck{"JDK (java_home)", "fail", err.Error(), "Point java_home at a real JDK directory, or remove it to use the system JDK."}
+			}
+			name = "JDK (java_home)"
+			javacPath = filepath.Join(jh, "bin", "javac")
+			if runtime.GOOS == "windows" {
+				javacPath += ".exe"
+			}
+		}
+	}
+	if javacPath == "" {
+		path, err := exec.LookPath("javac")
+		if err != nil {
+			return doctorCheck{name, "fail", "not found on PATH", "Install a JDK 17+ (Temurin: https://adoptium.net/) and make sure `javac` is on PATH."}
+		}
+		javacPath = path
 	}
 	// javac prints its version to stderr.
-	out, err := exec.Command(path, "-version").CombinedOutput()
+	out, err := exec.Command(javacPath, "-version").CombinedOutput()
 	if err != nil {
-		return doctorCheck{"JDK (javac)", "fail", "could not run `javac -version`", "Reinstall a JDK 17+."}
+		return doctorCheck{name, "fail", "could not run `" + javacPath + " -version`", "Reinstall a JDK 17+."}
 	}
 	m := javacVersionRe.FindStringSubmatch(string(out))
 	if m == nil {
-		return doctorCheck{"JDK (javac)", "warn", "could not parse version: " + strings.TrimSpace(string(out)), ""}
+		return doctorCheck{name, "warn", "could not parse version: " + strings.TrimSpace(string(out)), ""}
 	}
 	major, _ := strconv.Atoi(m[1])
 	ver := "javac " + m[1]
 	if major < 11 {
-		return doctorCheck{"JDK (javac)", "fail", ver + " (need JDK 11 or newer)", "Install a JDK 17+ (Temurin: https://adoptium.net/)."}
+		return doctorCheck{name, "fail", ver + " (need JDK 11 or newer)", "Install a JDK 17+ (Temurin: https://adoptium.net/)."}
 	}
 	if major < 17 {
-		return doctorCheck{"JDK (javac)", "warn", ver + " (17+ recommended)", "JDK 17+ is recommended — some tools need it."}
+		return doctorCheck{name, "warn", ver + " (17+ recommended)", "JDK 17+ is recommended — some tools need it."}
 	}
-	if _, err := exec.LookPath("java"); err != nil {
-		return doctorCheck{"JDK (javac)", "warn", ver + " but `java` is missing", "Your JDK install looks incomplete — reinstall it."}
+	javaExe := filepath.Join(filepath.Dir(filepath.Dir(javacPath)), "bin", "java")
+	if runtime.GOOS == "windows" {
+		javaExe += ".exe"
 	}
-	return doctorCheck{"JDK (javac)", "ok", ver, ""}
+	if _, err := os.Stat(javaExe); err != nil {
+		return doctorCheck{name, "warn", ver + " but `java` is missing", "Your JDK install looks incomplete — reinstall it."}
+	}
+	return doctorCheck{name, "ok", ver, ""}
 }
 
 // checkToolJars verifies every bundled jar the build pipeline needs: it
 // must exist and be a real jar (not a Git LFS pointer or a broken file).
 func (d *DoctorCommand) checkToolJars() []doctorCheck {
 	type jarCheck struct {
-		name   string
+		name    string
 		resolve func() (string, error)
-		fix    string
+		fix     string
 	}
 	jars := []jarCheck{
 		{"Annotation processor jar", d.lib.ProcessorJar, "Rebuild it: ./package.sh (or restore lib/tools/aixfy-processor.jar from git)."},
@@ -241,45 +244,6 @@ func (d *DoctorCommand) checkConfig() doctorCheck {
 		detail = "valid (version " + cfg.Version + ")"
 	}
 	return doctorCheck{"Project config (aixfy.yml)", "ok", detail, ""}
-}
-
-// checkProjectJDK validates the per-project `java_home` when a project
-// sets one. Without it the build uses JAVA_HOME / the JDK on PATH, which
-// checkJava already covers.
-func (d *DoctorCommand) checkProjectJDK() doctorCheck {
-	cfgFile := d.fs.ConfigFile()
-	cfg, err := config.LoadConfig(cfgFile)
-	if err != nil || cfg.JavaHome == "" {
-		return doctorCheck{"Project JDK (java_home)", "ok", "not set — using system JDK", ""}
-	}
-	// Point the FileService at the configured JDK so its validation
-	// (directory + bin/java) runs against the project JDK.
-	d.fs.SetJavaHome(cfg.JavaHome)
-	jh, err := d.fs.JavaHomeDir()
-	if err != nil {
-		return doctorCheck{"Project JDK (java_home)", "fail", err.Error(), "Point java_home at a real JDK directory, or remove it to use the system JDK."}
-	}
-	javacExe := filepath.Join(jh, "bin", "javac")
-	if runtime.GOOS == "windows" {
-		javacExe += ".exe"
-	}
-	// javac prints its version to stderr.
-	out, err := exec.Command(javacExe, "-version").CombinedOutput()
-	if err != nil {
-		return doctorCheck{"Project JDK (java_home)", "fail", "could not run `" + javacExe + " -version`", "Reinstall that JDK or point java_home elsewhere."}
-	}
-	m := javacVersionRe.FindStringSubmatch(string(out))
-	if m == nil {
-		return doctorCheck{"Project JDK (java_home)", "warn", "could not parse version: " + strings.TrimSpace(string(out)), ""}
-	}
-	ver, _ := strconv.Atoi(m[1])
-	if ver < 11 {
-		return doctorCheck{"Project JDK (java_home)", "fail", fmt.Sprintf("JDK %d (need 11 or newer)", ver), "Point java_home at a JDK 11+ install."}
-	}
-	if ver < 17 {
-		return doctorCheck{"Project JDK (java_home)", "warn", fmt.Sprintf("JDK %d (17+ recommended)", ver), "JDK 17+ is recommended — the Gradle daemon always uses the system JDK, so this only affects compilation."}
-	}
-	return doctorCheck{"Project JDK (java_home)", "ok", fmt.Sprintf("JDK %d (%s)", ver, jh), ""}
 }
 
 // checkGitLFS only matters when a jar is an LFS pointer, but it is cheap to

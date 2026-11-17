@@ -241,9 +241,11 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		}
 	}
 
-	if err := docs.Generate(bc.fs.BuildRawDir(), bc.fs.Cwd); err != nil {
-		bc.catchAndStop(err)
-		return 1
+	if cfg.GenDocs {
+		if err := docs.Generate(bc.fs.BuildRawDir(), bc.fs.Cwd); err != nil {
+			bc.catchAndStop(err)
+			return 1
+		}
 	}
 
 	sourcesJarPath, err := bc.packageSourcesJar()
@@ -271,13 +273,19 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.StopTask(true)
 	}
 
-	if cfg.Desugar {
+	// The bundled desugarer rewrites lambdas and default interface
+	// methods for old Android — but from API 24 those are native, so
+	// min_sdk 24+ projects skip it entirely (D8 still desugars
+	// anything it needs to at dex time, since cfg.Desugar stays on).
+	if cfg.Desugar && cfg.MinSDK < 24 {
 		bc.lgr.StartTask("Desugaring Java 8 language features")
 		if err := bc.execDesugarer(sourcesJarPath, cfg); err != nil {
 			bc.catchAndStop(err)
 			return 1
 		}
 		bc.lgr.StopTask(true)
+	} else if cfg.Desugar {
+		bc.lgr.Log("Skipping the desugarer — min_sdk 24+ supports lambdas and default methods natively.")
 	}
 
 	bc.lgr.StartTask("Merging dependencies and compiled sources")
@@ -540,9 +548,13 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 			return err
 		}
 		if !d.IsDir() {
-			if filepath.Ext(path) == ".java" {
+			// Case-insensitive: a Foo.JAVA / Foo.KT file must compile
+			// (or fail loudly in javac) — never be silently skipped
+			// on case-insensitive filesystems.
+			switch strings.ToLower(filepath.Ext(path)) {
+			case ".java":
 				javaFiles = append(javaFiles, path)
-			} else if filepath.Ext(path) == ".kt" {
+			case ".kt":
 				ktFiles = append(ktFiles, path)
 			}
 		}
@@ -642,12 +654,12 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 		"-source", javaVer,
 		"-target", javaVer,
 		"-encoding", "UTF8",
-		"-d", bc.fs.BuildClassesDir(),
-		"-cp", strings.Join(append(classpath, procClasspath), getCpSeparator()),
+		"-d", getShortPath(bc.fs.BuildClassesDir()),
+		"-cp", strings.Join(shortPaths(append(classpath, procClasspath)), getCpSeparator()),
 		"-proc:none",
 		"-nowarn",
 	}
-	preArgsList = append(preArgsList, files...)
+	preArgsList = append(preArgsList, shortPaths(files)...)
 
 	preArgsFile := filepath.Join(bc.fs.BuildFilesDir(), "javac_pre.args")
 	if err := writeArgsFile(preArgsFile, preArgsList); err != nil {
@@ -655,7 +667,7 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 	}
 
 	prPre := &utils.ProcessRunner{LogCallback: bc.logLine}
-	if err := prPre.RunExecutable(bc.javacExe(), []string{"@" + preArgsFile}, env); err != nil {
+	if err := prPre.RunExecutable(bc.javacExe(), []string{"@" + getShortPath(preArgsFile)}, env); err != nil {
 		return err
 	}
 
@@ -663,11 +675,11 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 		"-source", javaVer,
 		"-target", javaVer,
 		"-encoding", "UTF8",
-		"-d", bc.fs.BuildClassesDir(),
-		"-cp", strings.Join(append(classpath, procClasspath), getCpSeparator()),
-		"-processorpath", procClasspath,
+		"-d", getShortPath(bc.fs.BuildClassesDir()),
+		"-cp", strings.Join(shortPaths(append(classpath, procClasspath)), getCpSeparator()),
+		"-processorpath", getShortPath(procClasspath),
 	}
-	argsList = append(argsList, files...)
+	argsList = append(argsList, shortPaths(files)...)
 
 	// Save args to file
 	if err := writeArgsFile(bc.fs.JavacArgsFile(), argsList); err != nil {
@@ -675,7 +687,7 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	return pr.RunExecutable(bc.javacExe(), []string{"@" + bc.fs.JavacArgsFile()}, env)
+	return pr.RunExecutable(bc.javacExe(), []string{"@" + getShortPath(bc.fs.JavacArgsFile())}, env)
 }
 
 func (bc *BuildCommand) compileKtFiles(classpath []string, ktVer string, files []string) error {
@@ -716,15 +728,15 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(aixfycJar string, classpath []s
 
 	// AixfyC arguments — our own clean interface
 	aixfycArgs := []string{
-		"--out", bc.fs.BuildClassesDir(),
-		"--cp", strings.Join(append(classpath, procClasspath), osSep),
-		"--kapt-cp", procClasspath,
-		"--kapt-out", bc.fs.BuildKaptDir(),
+		"--out", getShortPath(bc.fs.BuildClassesDir()),
+		"--cp", strings.Join(shortPaths(append(classpath, procClasspath)), osSep),
+		"--kapt-cp", getShortPath(procClasspath),
+		"--kapt-out", getShortPath(bc.fs.BuildKaptDir()),
 		"--jvm-target", "1.8",
 		"--kotlin-ver", ktVer,
 		"--src",
 	}
-	aixfycArgs = append(aixfycArgs, files...)
+	aixfycArgs = append(aixfycArgs, shortPaths(files)...)
 
 	argsFile := bc.fs.KotlincArgsFile()
 	if err := writeArgsFile(argsFile, aixfycArgs); err != nil {
@@ -748,9 +760,9 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(aixfycJar string, classpath []s
 		)
 	}
 	javaArgs = append(javaArgs,
-		"-cp", strings.Join(engineClasspath, osSep),
+		"-cp", strings.Join(shortPaths(engineClasspath), osSep),
 		"com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt",
-		"@"+argsFile,
+		"@"+getShortPath(argsFile),
 	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
@@ -802,20 +814,20 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(classpath []string, ktVer stri
 	}
 
 	kotlincArgs := []string{
-		"-cp", strings.Join(append(classpath, procClasspath), getCpSeparator()),
-		"-Kapt-classes=" + bc.fs.BuildKaptDir(),
-		"-Kapt-sources=" + bc.fs.BuildKaptDir(),
-		"-Kapt-stubs=" + bc.fs.BuildKaptDir(),
-		"-Kapt-classpath=" + procClasspath,
+		"-cp", strings.Join(shortPaths(append(classpath, procClasspath)), getCpSeparator()),
+		"-Kapt-classes=" + getShortPath(bc.fs.BuildKaptDir()),
+		"-Kapt-sources=" + getShortPath(bc.fs.BuildKaptDir()),
+		"-Kapt-stubs=" + getShortPath(bc.fs.BuildKaptDir()),
+		"-Kapt-classpath=" + getShortPath(procClasspath),
 		"-Kapt-mode=compile",
 		"-Kapt-strip-metadata=true",
 		"-Kapt-use-light-analysis=true",
 		"-no-stdlib",
-		"-d", bc.fs.BuildClassesDir(),
+		"-d", getShortPath(bc.fs.BuildClassesDir()),
 		"-Kapt-javac-option:-source=8",
 		"-jvm-target", "1.8",
 	}
-	kotlincArgs = append(kotlincArgs, files...)
+	kotlincArgs = append(kotlincArgs, shortPaths(files)...)
 
 	argsFile := bc.fs.KotlincArgsFile()
 	if err := writeArgsFile(argsFile, kotlincArgs); err != nil {
@@ -839,9 +851,9 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(classpath []string, ktVer stri
 		)
 	}
 	javaArgs = append(javaArgs,
-		"-cp", strings.Join(javaClasspath, getCpSeparator()),
+		"-cp", strings.Join(shortPaths(javaClasspath), getCpSeparator()),
 		"org.jetbrains.kotlin.kapt.cli.KaptCli",
-		"@"+argsFile,
+		"@"+getShortPath(argsFile),
 	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
@@ -1227,12 +1239,12 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	defer os.Remove(tempRulesFile)
 
 	args := []string{
-		"-cp", strings.Join(pgJars, getCpSeparator()),
+		"-cp", strings.Join(shortPaths(pgJars), getCpSeparator()),
 		"proguard.ProGuard",
-		"-injars", artJarPath,
-		"-outjars", optimizedJar,
-		"-libraryjars", strings.Join(libraryJars, getCpSeparator()),
-		"-include", tempRulesFile,
+		"-injars", getShortPath(artJarPath),
+		"-outjars", getShortPath(optimizedJar),
+		"-libraryjars", strings.Join(shortPaths(libraryJars), getCpSeparator()),
+		"-include", getShortPath(tempRulesFile),
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
@@ -1260,13 +1272,13 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		"-cp", r8Jar,
 		"com.android.tools.r8.D8",
 		"--min-api", fmt.Sprintf("%d", cfg.MinSDK),
-		"--lib", androidJar,
+		"--lib", getShortPath(androidJar),
 	}
 
 	provided, _ := bc.lib.ProvidedDependencies(cfg)
 	for _, art := range provided {
 		if art.ArtifactFile != "" {
-			args = append(args, "--lib", art.ArtifactFile)
+			args = append(args, "--lib", getShortPath(art.ArtifactFile))
 		}
 	}
 
@@ -1275,8 +1287,8 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		args = append(args, "--no-desugaring")
 	}
 	args = append(args,
-		"--output", filepath.Join(bc.fs.BuildRawDir(), "classes.jar"),
-		artJarPath,
+		"--output", getShortPath(filepath.Join(bc.fs.BuildRawDir(), "classes.jar")),
+		getShortPath(artJarPath),
 	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}

@@ -75,8 +75,17 @@ class AixfyProcessor : AbstractProcessor() {
                 }
             }
 
-        val extensions = uniqueElements.map {
-            processExtensionElement(it, elementUtils)
+        val extensions = try {
+            uniqueElements.map {
+                processExtensionElement(it, elementUtils)
+            }
+        } catch (e: Exception) {
+            // A bad block (e.g. an unsupported type on a method) used to
+            // kill javac with a bare stack trace. Report it as a compiler
+            // error naming the problem instead, and stop without writing
+            // half-built metadata files.
+            messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: e.toString())
+            return false
         }
 
         generateInfoFiles(extensions)
@@ -84,35 +93,52 @@ class AixfyProcessor : AbstractProcessor() {
         return false
     }
 
+    /**
+     * Returns the element as an [ExecutableElement], or reports a compiler
+     * error and returns null when an annotation was placed on something
+     * that is not a method (a field, a class, ...). The old code did an
+     * unchecked cast, so misplaced annotations crashed the processor.
+     */
+    private fun executableOrError(element: Element, annotation: String): ExecutableElement? {
+        if (element is ExecutableElement) return element
+        messager.printMessage(
+            Diagnostic.Kind.ERROR,
+            "@$annotation must be applied to a method, but \"${element.simpleName}\" is a ${element.kind}."
+        )
+        return null
+    }
+
     private fun processExtensionElement(element: Element, elementUtils: Elements): Extension {
         val events = element.enclosedElements
             .filter { 
                 it.getAnnotation(SimpleEvent::class.java) != null && isPublic(it) 
             }
-            .map { Event(it as ExecutableElement, messager, elementUtils) }
+            .mapNotNull { executableOrError(it, "SimpleEvent")?.let { el -> Event(el, messager, elementUtils) } }
 
         val functions = element.enclosedElements
             .filter { 
                 it.getAnnotation(SimpleFunction::class.java) != null && isPublic(it) 
             }
-            .map { Function(it as ExecutableElement, messager, elementUtils) }
+            .mapNotNull { executableOrError(it, "SimpleFunction")?.let { el -> Function(el, messager, elementUtils) } }
 
         val processedProperties = mutableListOf<Property>()
         val properties = element.enclosedElements
             .filter { 
                 it.getAnnotation(SimpleProperty::class.java) != null && isPublic(it) 
             }
-            .map {
-                val property = Property(it as ExecutableElement, messager, processedProperties, elementUtils)
-                processedProperties.add(property)
-                property
+            .mapNotNull {
+                executableOrError(it, "SimpleProperty")?.let { el ->
+                    val property = Property(el, messager, processedProperties, elementUtils)
+                    processedProperties.add(property)
+                    property
+                }
             }
 
         val designerProperties = element.enclosedElements
             .filter {
                 it.getAnnotation(com.google.appinventor.components.annotations.DesignerProperty::class.java) != null &&
                 isPublic(it)
-            }.map { DesignerProperty(it as ExecutableElement, messager, properties) }
+            }.mapNotNull { executableOrError(it, "DesignerProperty")?.let { el -> DesignerProperty(el, messager, properties) } }
 
         val packageName = elementUtils.getPackageOf(element).qualifiedName.toString()
         val className = element.simpleName.toString()

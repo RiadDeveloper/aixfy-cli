@@ -24,7 +24,16 @@ abstract class Block(val element: ExecutableElement) {
      * @return YAIL equivalent of the return type of this block.
      */
     open val returnType = if (element.returnType.toString() != "void") {
-        yailTypeOf(element.returnType.toString(), AixfyHelperType.tryFrom(element) != null)
+        try {
+            yailTypeOf(element.returnType.toString(), AixfyHelperType.tryFrom(element) != null)
+        } catch (e: Exception) {
+            // Turn an opaque "Can't convert type ..." crash into an error
+            // naming the block and the type, so the user knows what to fix.
+            throw IllegalStateException(
+                "Cannot convert the return type of \"${element.simpleName}\" (${element.returnType}) to a YAIL type: ${e.message}. " +
+                "Use a YAIL type (String, int, boolean, YailList, YailDictionary, ...) or a component type.", e
+            )
+        }
     } else {
         null
     }
@@ -86,7 +95,14 @@ abstract class ParameterizedBlock(element: ExecutableElement) : Block(element) {
 
         BlockParam(
             name = param.simpleName.toString(),
-            type = yailTypeOf(param.asType().toString(), helper != null),
+            type = try {
+                yailTypeOf(param.asType().toString(), helper != null)
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "Cannot convert parameter \"${param.simpleName}\" of \"${element.simpleName}\" (${param.asType()}) to a YAIL type: ${e.message}. " +
+                    "Use a YAIL type (String, int, boolean, YailList, YailDictionary, ...) or a component type.", e
+                )
+            },
             helper = helper,
             isColor = isColorVal,
             shadowValue = shadowVal,

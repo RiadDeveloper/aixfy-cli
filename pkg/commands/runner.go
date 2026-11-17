@@ -25,7 +25,7 @@ var (
 
 func getCwd() string {
 	if dirFlag != "" {
-		abs, err := filepath.Abs(dirFlag)
+		abs, err := filepath.Abs(services.ExpandHome(dirFlag))
 		if err == nil {
 			return abs
 		}

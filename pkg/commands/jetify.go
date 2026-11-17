@@ -52,7 +52,7 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 	depsDir := filepath.Join(j.fs.Cwd, "deps")
 	if _, err := os.Stat(depsDir); err == nil {
 		filepath.Walk(depsDir, func(path string, info os.FileInfo, err error) error {
-			if err == nil && !info.IsDir() && (strings.HasSuffix(path, ".jar") || strings.HasSuffix(path, ".aar")) {
+			if err == nil && !info.IsDir() && (services.HasExtFold(path, ".jar") || services.HasExtFold(path, ".aar")) {
 				filesToJetify = append(filesToJetify, path)
 			}
 			return nil
@@ -66,7 +66,7 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 	aarsDir := j.fs.BuildAarsDir()
 	if _, err := os.Stat(aarsDir); err == nil {
 		filepath.Walk(aarsDir, func(path string, info os.FileInfo, err error) error {
-			if err == nil && !info.IsDir() && (strings.HasSuffix(path, ".jar") || strings.HasSuffix(path, ".aar")) {
+			if err == nil && !info.IsDir() && (services.HasExtFold(path, ".jar") || services.HasExtFold(path, ".aar")) {
 				filesToJetify = append(filesToJetify, path)
 			}
 			return nil
@@ -164,6 +164,11 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 			j.lgr.Err(fmt.Sprintf("Jetifier execution is failure for: %s. Error: %v", f, err))
 			return 1
 		}
+		// Gradle-cache jars are read-only, and on Windows replacing a
+		// read-only file fails with access denied (on Unix the
+		// directory permission governs, so this is a no-op there).
+		// Make the destination writable first so the rename succeeds.
+		_ = os.Chmod(f, 0644)
 		if err := os.Rename(tmpFile, f); err != nil {
 			os.Remove(tmpFile)
 			j.lgr.Err(fmt.Sprintf("Failed to replace %s with jetified output: %v", f, err))

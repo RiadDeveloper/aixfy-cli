@@ -31,8 +31,9 @@ else
 fi
 
 # 3. Rebuild the bundled Kotlin tools so dist/ ships fresh jars.
-# (package.bat does the AixfyC step; this also rebuilds the annotation
-# processor and the desugarer, whose jars live in lib/tools/.)
+# (package.bat does the same steps; this rebuilds the annotation
+# processor, the desugarer and the relocator, whose jars live in
+# lib/tools/.)
 # Uses the Gradle wrapper of each module; needs network on first run.
 GRADLEW="$AIXFY_HOME/aixfy-annotation-processor/gradlew"
 if [ -f "$GRADLEW" ]; then
@@ -50,6 +51,14 @@ else
     echo "[WARNING] gradlew not found in aixfy-desugar-core; using the existing lib/tools/aixfy-desugar.jar"
 fi
 
+RELOCATOR_GRADLEW="$AIXFY_HOME/aixfy-relocator/gradlew"
+if [ -f "$RELOCATOR_GRADLEW" ]; then
+    echo "==> Rebuilding relocator jar..."
+    (cd "$AIXFY_HOME/aixfy-relocator" && ./gradlew copyRelocatorJar --no-daemon -q)
+else
+    echo "[WARNING] gradlew not found in aixfy-relocator; using the existing lib/tools/aixfy-relocator.jar"
+fi
+
 echo "==> Compiling and packaging custom AixfyC compiler driver..."
 (cd "$AIXFY_HOME/aixfy-kotlin-compiler" && ./gradlew clean shadowJar --no-daemon -q)
 mkdir -p "$AIXFY_HOME/lib/kotlin-compiler"
@@ -65,10 +74,13 @@ if ! ls "$AIXFY_HOME/lib/kotlin-compiler/kotlin-compiler-"*.jar >/dev/null 2>&1;
     exit 1
 fi
 
-# 4. Copy compiler & dependencies from project root
+# 4. Copy compiler & dependencies from project root.
+# lib/repository/ is the machine-local Maven cache (rebuilt by
+# `aixfy sync`) — it must not ship in dist/.
 echo "==> Bundling local compilers and libraries..."
 if [ -d "$AIXFY_HOME/lib" ]; then
     cp -R "$AIXFY_HOME/lib/"* "$DIST_DIR/lib/"
+    rm -rf "$DIST_DIR/lib/repository"
 else
     echo "[WARNING] lib directory not found at $AIXFY_HOME/lib"
 fi
@@ -79,6 +91,8 @@ MISSING=0
 for jar in \
     "lib/tools/aixfy-processor.jar" \
     "lib/tools/aixfy-desugar.jar" \
+    "lib/tools/aixfy-relocator.jar" \
+    "lib/tools/aixfy-gradle-9.9.1.jar" \
     "lib/tools/d8.jar" \
     "lib/tools/jetifier.jar" \
     "lib/tools/asm-9.6.jar" \

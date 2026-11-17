@@ -211,38 +211,38 @@ func readChoice(max int) (int, bool) {
 // tool available on this machine. It returns an error when no tool is
 // found (the caller falls back to printing the text).
 func copyToClipboard(text string) error {
-	var candidates []struct {
-		name string
-		args []string
+	type candidate struct {
+		name   string
+		args   []string
+		viaCmd bool // run through cmd.exe — needed for builtins like clip
 	}
+	var candidates []candidate
 	switch runtime.GOOS {
 	case "darwin":
-		candidates = []struct {
-			name string
-			args []string
-		}{{"pbcopy", nil}}
+		candidates = []candidate{{"pbcopy", nil, false}}
 	case "windows":
-		candidates = []struct {
-			name string
-			args []string
-		}{{"clip", nil}}
+		// clip is a cmd.exe builtin, not an executable on PATH, so
+		// exec.LookPath("clip") always fails — invoke it via cmd.exe.
+		candidates = []candidate{{"clip", nil, true}}
 	default: // linux and the rest
-		candidates = []struct {
-			name string
-			args []string
-		}{
-			{"xclip", []string{"-selection", "clipboard"}},
-			{"xsel", []string{"--clipboard", "--input"}},
-			{"wl-copy", nil},
+		candidates = []candidate{
+			{"xclip", []string{"-selection", "clipboard"}, false},
+			{"xsel", []string{"--clipboard", "--input"}, false},
+			{"wl-copy", nil, false},
 		}
 	}
 
 	for _, cand := range candidates {
-		path, err := exec.LookPath(cand.name)
-		if err != nil {
-			continue
+		var cmd *exec.Cmd
+		if cand.viaCmd {
+			cmd = exec.Command("cmd.exe", "/c", cand.name)
+		} else {
+			path, err := exec.LookPath(cand.name)
+			if err != nil {
+				continue
+			}
+			cmd = exec.Command(path, cand.args...)
 		}
-		cmd := exec.Command(path, cand.args...)
 		cmd.Stdin = bytes.NewReader([]byte(text))
 		if err := cmd.Run(); err == nil {
 			return nil

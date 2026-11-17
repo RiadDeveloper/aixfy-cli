@@ -409,7 +409,7 @@ func InjectDesignerComponent(filePath string, designerComponent string) error {
 	srcContent := strings.Join(newLines, "\n")
 	if !strings.Contains(srcContent, "annotations.DesignerComponent") {
 		importStr := "import com.google.appinventor.components.annotations.DesignerComponent;"
-		if strings.HasSuffix(filePath, ".kt") {
+		if hasExtFold(filePath, ".kt") {
 			importStr = "import com.google.appinventor.components.annotations.DesignerComponent"
 		}
 		// Insert after package
@@ -581,7 +581,7 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 			if meta, ok := compMap[nameNoExt]; ok {
 				filePath := filepath.Join(srcPkgDir, entry.Name())
 
-				if strings.HasSuffix(entry.Name(), ".kt") {
+				if hasExtFold(entry.Name(), ".kt") {
 					isKotlin = true
 				}
 
@@ -646,7 +646,7 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 			depsList = append(depsList, lib+".aar")
 		} else {
 			// Fallback: list as is
-			if strings.HasSuffix(lib, ".jar") || strings.HasSuffix(lib, ".aar") {
+			if hasExtFold(lib, ".jar") || hasExtFold(lib, ".aar") {
 				depsList = append(depsList, lib)
 			} else {
 				depsList = append(depsList, lib+".jar")
@@ -757,7 +757,7 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 			if meta, ok := compMap[nameNoExt]; ok {
 				filePath := filepath.Join(srcPkgDir, entry.Name())
 
-				if strings.HasSuffix(entry.Name(), ".kt") {
+				if hasExtFold(entry.Name(), ".kt") {
 					isKotlin = true
 				}
 
@@ -825,7 +825,7 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 		// Copy mapped libraries
 		for lib := range allUsesLibs {
 			var mappedKey string
-			if strings.HasSuffix(lib, ".jar") || strings.HasSuffix(lib, ".aar") {
+			if hasExtFold(lib, ".jar") || hasExtFold(lib, ".aar") {
 				mappedKey = lib
 			} else {
 				mappedKey = lib + ".jar" // default fallback
@@ -867,7 +867,7 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 	var depsList []string
 	for lib := range allUsesLibs {
 		var mappedKey string
-		if strings.HasSuffix(lib, ".jar") || strings.HasSuffix(lib, ".aar") {
+		if hasExtFold(lib, ".jar") || hasExtFold(lib, ".aar") {
 			mappedKey = lib
 		} else {
 			mappedKey = lib + ".jar"

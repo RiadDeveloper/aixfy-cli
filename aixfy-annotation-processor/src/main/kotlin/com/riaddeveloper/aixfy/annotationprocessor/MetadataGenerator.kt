@@ -66,7 +66,11 @@ class MetadataGenerator(
                 """https?://(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()!@:%_+.~#?&//=]*)"""
             )
             val icon = ext.icon
-            if (urlPattern.matcher(icon).find()) {
+            if (icon.isBlank()) {
+                // No icon configured: leave iconName out entirely. Copying
+                // assets/ itself (the old behaviour for iconName = "")
+                // produced a broken aiwebres/ entry.
+            } else if (urlPattern.matcher(icon).find()) {
                 extJsonObj.put("iconName", icon)
             } else {
                 val origIcon = Paths.get(projectRoot, "assets", icon).toFile()
@@ -86,6 +90,13 @@ class MetadataGenerator(
                     .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXX"))
             } ?: "1980-01-01T00:00:00+0000"
             extJsonObj.put("dateBuilt", time)
+
+            // Apply @DesignerProperty flags (alwaysSend / defaultValue) to
+            // the matching @SimpleProperty blocks BEFORE serialising
+            // blockProperties: DesignerProperty.asJsonObject() is evaluated
+            // later (in the "properties" put below), which used to mean the
+            // flags were set only after the block JSON was already built.
+            ext.designerProperties.forEach { it.applyToProperty() }
 
             // Put all blocks' descriptions
             extJsonObj
@@ -143,13 +154,21 @@ class MetadataGenerator(
             return
         }
 
-        val builder = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        // XXE hardening: the manifest is the project's own file, but a
+        // DOCTYPE with external entities must never be expanded here.
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            setFeature("http://xml.org/sax/features/external-general-entities", false)
+            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+            setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+            isXIncludeAware = false
+            isExpandEntityReferences = false
+        }
+        val builder = factory.newDocumentBuilder()
         val doc = builder.parse(manifest)
 
         // Put application elements
         val appElements = applicationElementsXmlString(doc)
-        buildInfoJsonArray.getJSONObject(0).put("activities", appElements)
-
         // Put permissions
         val nodes = doc.getElementsByTagName("uses-permission")
         val permissions = JSONArray()
@@ -158,7 +177,15 @@ class MetadataGenerator(
                 permissions.put(generateXmlString(nodes.item(i), "manifest"))
             }
         }
-        buildInfoJsonArray.getJSONObject(0).put("permissions", permissions)
+
+        // Activities and permissions belong to the extension as a whole, so
+        // every component carries them: with two components, writing them
+        // only to the first meant an app using only the second component
+        // silently lost its activities/permissions.
+        for (i in 0 until buildInfoJsonArray.length()) {
+            buildInfoJsonArray.getJSONObject(i).put("activities", appElements)
+            buildInfoJsonArray.getJSONObject(i).put("permissions", permissions)
+        }
 
         val buildInfoJsonFile =
             Paths.get(rawBuildDir.toString(), "files", "component_build_infos.json").toFile().apply {
@@ -177,7 +204,9 @@ class MetadataGenerator(
             ?: projectPath.resolve("aixfy.yml").toFile()
 
         val yamlParser = Yaml(configuration = Yaml.default.configuration.copy(strictMode = false))
-        return yamlParser.decodeFromStream(AixfyYaml.serializer(), FileInputStream(configFile))
+        return FileInputStream(configFile).use { stream ->
+            yamlParser.decodeFromStream(AixfyYaml.serializer(), stream)
+        }
     }
 
     private fun parseMdString(markdown: String): String {

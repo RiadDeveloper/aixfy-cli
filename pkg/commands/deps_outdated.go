@@ -3,6 +3,7 @@ package commands
 import (
 	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
+	"aixfy/pkg/services"
 	"fmt"
 	"os"
 	"regexp"
@@ -47,7 +48,7 @@ func (dc *DepsCommand) checkOutdated(res *resolver.ArtifactResolver, coords []st
 		}
 		entry := outdatedEntry{coord: coord}
 		// Local files are not Maven artifacts.
-		if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+		if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
 			entry.note = "local file — not checked"
 			out = append(out, entry)
 			continue

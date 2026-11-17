@@ -154,6 +154,17 @@ private object AixfyHelperSingleton {
             ),
             AixfyHelperSingleton::class.java.classLoader
         )
+
+        // An open URLClassLoader keeps its jars locked on Windows, so they
+        // cannot be deleted or replaced while the compiler JVM lives.
+        // Close it when the JVM exits.
+        Runtime.getRuntime().addShutdownHook(Thread {
+            try {
+                (loader as? URLClassLoader)?.close()
+            } catch (_: Exception) {
+                // Nothing useful to do at shutdown.
+            }
+        })
     }
 }
 

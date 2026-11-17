@@ -20,9 +20,10 @@ type FileService struct {
 
 // SetJavaHome pins the JDK used by JavaExe/JavacExe/JavaHomeDir for this
 // project. Pass "" to clear it (system JDK again). The path may be
-// absolute or relative to the project directory.
+// absolute or relative to the project directory, and a leading "~" is
+// expanded to the user's home directory.
 func (fs *FileService) SetJavaHome(path string) {
-	fs.javaHomeOverride = strings.TrimSpace(path)
+	fs.javaHomeOverride = strings.TrimSpace(ExpandHome(path))
 }
 
 func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
@@ -55,15 +56,24 @@ func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
 
 	if !isPortable {
 		if val := os.Getenv("AIXFY_HOME"); val != "" {
-			homeDir = val
+			homeDir = ExpandHome(val)
 		} else if val := os.Getenv("AIXFY_DATA_DIR"); val != "" {
 			lgr.Warn("AIXFY_DATA_DIR env var is deprecated. Use AIXFY_HOME instead.")
-			homeDir = val
+			homeDir = ExpandHome(val)
 		} else {
-			if exeDir != "" {
-				homeDir = exeDir
-			} else {
-				homeDir = cwd
+			// Per-user data directory, always user-writable. The old
+			// fallback (the executable's directory) breaks every
+			// command on a system-wide install — C:\Program Files,
+			// /usr/local/bin and friends are not writable by a
+			// normal user — so it is only the last resort when no
+			// user config dir can be determined at all.
+			homeDir = DefaultAixfyHomeDir()
+			if homeDir == "" {
+				if exeDir != "" {
+					homeDir = exeDir
+				} else {
+					homeDir = cwd
+				}
 			}
 		}
 	}
@@ -196,7 +206,7 @@ func (fs *FileService) JavaHomeDir() (string, error) {
 	// A project-level `java_home` wins over everything: it pins the JDK
 	// that compiles this project.
 	if fs.javaHomeOverride != "" {
-		home := fs.javaHomeOverride
+		home := ExpandHome(fs.javaHomeOverride)
 		if !filepath.IsAbs(home) {
 			home = filepath.Join(fs.Cwd, home)
 		}
@@ -214,8 +224,22 @@ func (fs *FileService) JavaHomeDir() (string, error) {
 		return home, nil
 	}
 
-	javaHome := os.Getenv("JAVA_HOME")
+	// JAVA_HOME is validated the same way as java_home: a stale path, a
+	// JRE, or a typo used to fail late as a bare exec error. An invalid
+	// JAVA_HOME now errors here, so JavaExe()/JavacExe() fall back to
+	// the JDK on PATH instead.
+	javaHome := ExpandHome(os.Getenv("JAVA_HOME"))
 	if javaHome != "" {
+		if fi, err := os.Stat(javaHome); err != nil || !fi.IsDir() {
+			return "", fmt.Errorf("JAVA_HOME %q is not a directory", javaHome)
+		}
+		javaExe := filepath.Join(javaHome, "bin", "java")
+		if runtime.GOOS == "windows" {
+			javaExe += ".exe"
+		}
+		if _, err := os.Stat(javaExe); err != nil {
+			return "", fmt.Errorf("JAVA_HOME %q has no bin/java — not a JDK", javaHome)
+		}
 		return javaHome, nil
 	}
 

@@ -70,10 +70,21 @@ fun main(args: Array<String>) {
     }
 
     val installationDir = File(homeDir, "gradle-$gradleVersion")
-    if (!installationDir.exists() || !installationDir.isDirectory) {
+    val markerFile = File(installationDir, ".aixfy-extracted-ok")
+    if (!installationDir.exists() || !installationDir.isDirectory || !markerFile.isFile) {
+        if (installationDir.exists()) {
+            // A previous extraction was interrupted (crash, disk full,
+            // killed process): the half-extracted directory used to satisfy
+            // the exists-check forever, poisoning every later build until
+            // the user deleted it by hand. Drop it and extract again.
+            println("Aixfy Gradle Launcher: Previous Gradle extraction looks incomplete (no marker file); re-extracting...")
+            installationDir.deleteRecursively()
+        }
         println("Aixfy Gradle Launcher: Preparing offline Gradle distribution...")
         try {
             extractResourceAndUnzip("gradle-$gradleVersion-bin.zip", homeDir)
+            // Marker last: it only exists when the extraction fully succeeded.
+            markerFile.writeText("gradle-$gradleVersion extracted ok\n")
             println("Aixfy Gradle Launcher: Offline Gradle distribution prepared successfully.")
         } catch (e: Exception) {
             System.err.println("Aixfy Gradle Launcher Error: Failed to extract embedded Gradle distribution: ${e.message}")

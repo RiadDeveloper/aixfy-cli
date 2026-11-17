@@ -54,10 +54,10 @@ func (a *Artifact) VersionStr() string {
 // ClassesJar returns the path to the JAR file containing the compiled bytecode.
 // For AAR files, it refers to the classes.jar inside the extracted folder.
 func (a *Artifact) ClassesJar() (string, error) {
-	if a.Packaging == "jar" || strings.HasSuffix(a.ArtifactFile, ".jar") {
+	if a.Packaging == "jar" || hasExtFold(a.ArtifactFile, ".jar") {
 		return a.ArtifactFile, nil
 	}
-	if a.Packaging == "aar" || strings.HasSuffix(a.ArtifactFile, ".aar") {
+	if a.Packaging == "aar" || hasExtFold(a.ArtifactFile, ".aar") {
 		dir := filepath.Dir(a.ArtifactFile)
 		nameWithoutExt := strings.TrimSuffix(filepath.Base(a.ArtifactFile), filepath.Ext(a.ArtifactFile))
 		extractedDir := filepath.Join(dir, nameWithoutExt)

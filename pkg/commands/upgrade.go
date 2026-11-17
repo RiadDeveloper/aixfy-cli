@@ -95,7 +95,11 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 		u.lgr.Info(fmt.Sprintf("A newer version is available: %s", latestVersion))
 	}
 
-	archiveName := u.getArchiveName()
+	archiveName, err := u.getArchiveName()
+	if err != nil {
+		u.lgr.Err(err.Error())
+		return 1
+	}
 	var downloadURL, checksumURL string
 	for _, asset := range release.Assets {
 		if asset.Name == archiveName {
@@ -271,16 +275,30 @@ func (u *UpgradeCommand) verifyChecksum(path, checksumURL, token string) error {
 	return nil
 }
 
-func (u *UpgradeCommand) getArchiveName() string {
+// getArchiveName returns the release asset for this machine, e.g.
+// AIXFY-arm64-apple-darwin.zip on Apple Silicon. It errors on an
+// unknown OS/arch instead of silently handing out a wrong binary (the
+// old code returned the Linux x86_64 zip for everything else, which
+// cannot execute on e.g. Linux arm64).
+func (u *UpgradeCommand) getArchiveName() (string, error) {
+	var archName string
+	switch runtime.GOARCH {
+	case "amd64":
+		archName = "x86_64"
+	case "arm64":
+		archName = "arm64"
+	default:
+		return "", fmt.Errorf("no AIXFY release for your architecture (%s/%s) — download one from https://github.com/%s/releases", runtime.GOOS, runtime.GOARCH, upgradeRepo)
+	}
 	switch runtime.GOOS {
 	case "windows":
-		return "AIXFY-x86_64-windows.zip"
+		return "AIXFY-" + archName + "-windows.zip", nil
 	case "linux":
-		return "AIXFY-x86_64-linux.zip"
+		return "AIXFY-" + archName + "-linux.zip", nil
 	case "darwin":
 		// Standard Mac release format
-		return "AIXFY-x86_64-apple-darwin.zip"
+		return "AIXFY-" + archName + "-apple-darwin.zip", nil
 	default:
-		return "AIXFY-x86_64-linux.zip"
+		return "", fmt.Errorf("no AIXFY release for your operating system (%s/%s) — download one from https://github.com/%s/releases", runtime.GOOS, runtime.GOARCH, upgradeRepo)
 	}
 }

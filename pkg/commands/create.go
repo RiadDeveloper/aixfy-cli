@@ -386,9 +386,6 @@ version: '1.0'
 # The minimum Android SDK API level your extension supports.
 min_sdk: 7
 
-# The Android SDK API level to compile against (default 35).
-# compile_sdk: 35
-
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
@@ -398,9 +395,6 @@ R8: false
 
 # If enabled, the extension is optimized using ProGuard (shrinks the AIX).
 proguard: false
-
-# ProGuard version to use when proguard is on (default 7.9.1).
-# proguard_version: '7.9.1'
 
 # If enabled, collect ProGuard rules from dependencies into the build.
 # collect_rules: false
@@ -430,7 +424,7 @@ filter_mit_classes: false
 # ---------------------------------------------------------------------------
 
 # Enable to write docs in Markdown (out/documentation.md) during build.
-gen_docs: false
+gen_docs: true
 
 # Enable to generate shadow blocks (SVG) for each component.
 # shadow_blocks: false
@@ -505,14 +499,6 @@ versioned_aix: true
 # ---------------------------------------------------------------------------
 # Libraries and assets
 # ---------------------------------------------------------------------------
-
-# AAR libraries to attach with the extension [Remote and Local].
-# aars:
-#   - 'com.example:foo-bar:1.2.3'
-
-# AAR libraries to merge the AndroidManifest from [Remote and Local].
-# manifests:
-#   - 'com.example:foo-bar:1.2.3'
 
 # Extension assets (must be present inside the "assets" directory).
 # assets:

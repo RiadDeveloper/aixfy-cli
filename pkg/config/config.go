@@ -39,15 +39,12 @@ type Config struct {
 	Author               string   `yaml:"author"` // Singular fallback for fast-cli
 	Authors              []string `yaml:"authors"`
 	MinSDK               int      `yaml:"min_sdk"`
-	CompileSDK           int      `yaml:"compile_sdk"`
-	Syntax               bool     `yaml:"syntax"`
 	Desugar              bool     `yaml:"desugar"`
 	DesugarSources       bool     `yaml:"desugar_sources"`
 	DesugarDeps          bool     `yaml:"desugar_deps"`
 	DesugarDex           bool     `yaml:"desugar_dex"` // fast-cli alias
 	R8                   bool     `yaml:"R8"`
 	Proguard             *bool    `yaml:"proguard"`
-	ProguardVersion      string   `yaml:"proguard_version"`
 	CollectRules         bool     `yaml:"collect_rules"`
 	Resolver             string   `yaml:"resolver"`
 	Repositories         []string `yaml:"repositories"`
@@ -56,8 +53,6 @@ type Config struct {
 	Excludes             []string `yaml:"excludes"`
 	Assets               []string `yaml:"assets"`
 	Xmls                 []string `yaml:"xmls"`
-	Aars                 []string `yaml:"aars"`
-	Manifests            []string `yaml:"manifests"`
 	GenDocs              bool     `yaml:"gen_docs"`
 	ShadowBlocks         bool     `yaml:"shadow_blocks"`
 	AutoVersion          bool     `yaml:"auto_version"`
@@ -104,15 +99,12 @@ func NewDefaultConfig() *Config {
 	proguardDefault := false
 	return &Config{
 		MinSDK:               7,
-		CompileSDK:           35,
-		Syntax:               false,
 		Desugar:              false,
 		DesugarSources:       false,
 		DesugarDeps:          false,
 		DesugarDex:           false,
 		R8:                   false,
 		Proguard:             &proguardDefault,
-		ProguardVersion:      "7.9.1",
 		CollectRules:         false,
 		Resolver:             "gradle",
 		GenDocs:              true,
@@ -127,8 +119,6 @@ func NewDefaultConfig() *Config {
 		CompileTime:          []string{},
 		Excludes:             []string{},
 		Xmls:                 []string{},
-		Aars:                 []string{},
-		Manifests:            []string{},
 		ProvidedDependencies: []string{},
 		Relocate:             []string{},
 		RepackageAars:        []string{},

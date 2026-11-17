@@ -2,9 +2,11 @@ package resolver
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // CacheBox replicates a Hive LazyBox by storing artifacts as a JSON map in a file.
@@ -57,7 +59,21 @@ func (b *CacheBox) load() error {
 
 	var data map[string]Artifact
 	if err := json.Unmarshal(bytes, &data); err != nil {
-		// If corrupted, initialize empty
+		// Corrupt JSON used to be silently reset to empty, wiping the
+		// whole dependency cache (e.g. after a torn write from a
+		// concurrent process) and forcing a full resync. Keep the bad
+		// file aside for inspection and say so, then start empty.
+		// (Capture the error first: the rename below shadows err.)
+		unmarshalErr := err
+		badPath := b.filepath + ".corrupt"
+		if _, err := os.Stat(badPath); err == nil {
+			badPath = fmt.Sprintf("%s.corrupt.%d", b.filepath, time.Now().Unix())
+		}
+		if err := os.Rename(b.filepath, badPath); err == nil {
+			fmt.Fprintf(os.Stderr, "Warning: dependency cache %s is corrupt (%v) — moved to %s and starting empty; run `aixfy sync` if dependencies go missing.\n", b.filepath, unmarshalErr, badPath)
+		} else {
+			fmt.Fprintf(os.Stderr, "Warning: dependency cache %s is corrupt (%v) — starting empty; run `aixfy sync` if dependencies go missing.\n", b.filepath, unmarshalErr)
+		}
 		b.data = make(map[string]Artifact)
 		return nil
 	}
@@ -66,12 +82,55 @@ func (b *CacheBox) load() error {
 	return nil
 }
 
+// lockPath is the cross-process lock file next to the cache JSON.
+func (b *CacheBox) lockPath() string {
+	return b.filepath + ".lock"
+}
+
+// acquireLock serialises writers across processes (watch mode + a
+// manual sync/build running at the same time). It creates the lock file
+// exclusively and waits up to ~10s for a holder to finish; a lock older
+// than 30s is treated as stale (its process died holding it) and
+// stolen. Best-effort: if the lock cannot be taken, the write still
+// proceeds — the temp-file + rename in save() keeps the file itself
+// from ever being torn.
+func (b *CacheBox) acquireLock() (release func()) {
+	release = func() {}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		f, err := os.OpenFile(b.lockPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err == nil {
+			fmt.Fprintf(f, "%d", os.Getpid())
+			f.Close()
+			return func() { os.Remove(b.lockPath()) }
+		}
+		if fi, err := os.Stat(b.lockPath()); err == nil && time.Since(fi.ModTime()) > 30*time.Second {
+			os.Remove(b.lockPath())
+			continue
+		}
+		if time.Now().After(deadline) {
+			return release
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func (b *CacheBox) save() error {
 	bytes, err := json.MarshalIndent(b.data, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(b.filepath, bytes, 0644)
+	// Atomic write: temp file in the same directory + rename, so a
+	// concurrent reader (or a crash mid-write) never sees a torn file.
+	// The rename is atomic on Unix and replaces the destination on
+	// Windows too.
+	release := b.acquireLock()
+	defer release()
+	tmpFile := b.filepath + ".tmp"
+	if err := os.WriteFile(tmpFile, bytes, 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmpFile, b.filepath)
 }
 
 func (b *CacheBox) Keys() []string {

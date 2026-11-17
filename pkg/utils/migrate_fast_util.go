@@ -124,7 +124,7 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	entries, err := os.ReadDir(filepath.Join(destProjectDir, "deps"))
 	if err == nil {
 		for _, entry := range entries {
-			if !entry.IsDir() && (strings.HasSuffix(entry.Name(), ".jar") || strings.HasSuffix(entry.Name(), ".aar")) {
+			if !entry.IsDir() && (hasExtFold(entry.Name(), ".jar") || hasExtFold(entry.Name(), ".aar")) {
 				projectDeps = append(projectDeps, entry.Name())
 			}
 		}
@@ -132,7 +132,7 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 
 	// Add remote dependencies from fast.yml
 	for _, dep := range fastCfg.Dependencies {
-		if strings.Contains(dep, ":") || strings.HasSuffix(dep, ".jar") || strings.HasSuffix(dep, ".aar") {
+		if strings.Contains(dep, ":") || hasExtFold(dep, ".jar") || hasExtFold(dep, ".aar") {
 			// Ensure no duplicates
 			exists := false
 			for _, d := range projectDeps {
@@ -165,7 +165,7 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	isKotlin := fastCfg.Kotlin
 	if !isKotlin {
 		filepath.Walk(filepath.Join(destProjectDir, "src"), func(path string, info os.FileInfo, err error) error {
-			if err == nil && !info.IsDir() && strings.HasSuffix(info.Name(), ".kt") {
+			if err == nil && !info.IsDir() && hasExtFold(info.Name(), ".kt") {
 				isKotlin = true
 			}
 			return nil

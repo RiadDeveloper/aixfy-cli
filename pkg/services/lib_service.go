@@ -174,7 +174,7 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 	var extProvided []resolver.Artifact
 	if ls.ExtensionDepsBox != nil {
 		for _, depCoord := range cfg.ProvidedDependencies {
-			if strings.HasSuffix(depCoord, ".jar") || strings.HasSuffix(depCoord, ".aar") {
+			if HasExtFold(depCoord, ".jar") || HasExtFold(depCoord, ".aar") {
 				continue // handled as local jar/aar
 			}
 			art, err := ls.ExtensionDepsBox.Get(depCoord)
@@ -184,7 +184,7 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 			}
 		}
 		for _, depCoord := range cfg.CompileTime {
-			if strings.HasSuffix(depCoord, ".jar") || strings.HasSuffix(depCoord, ".aar") {
+			if HasExtFold(depCoord, ".jar") || HasExtFold(depCoord, ".aar") {
 				continue // handled as local jar/aar
 			}
 			art, err := ls.ExtensionDepsBox.Get(depCoord)
@@ -197,8 +197,8 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 
 	// Local provided deps in cfg
 	for _, dep := range cfg.ProvidedDependencies {
-		if strings.HasSuffix(dep, ".jar") || strings.HasSuffix(dep, ".aar") {
-			ext := strings.TrimPrefix(filepath.Ext(dep), ".")
+		if HasExtFold(dep, ".jar") || HasExtFold(dep, ".aar") {
+			ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(dep), "."))
 			extProvided = append(extProvided, resolver.Artifact{
 				Coordinate:   dep,
 				Scope:        resolver.ScopeProvided,
@@ -209,8 +209,8 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 		}
 	}
 	for _, dep := range cfg.CompileTime {
-		if strings.HasSuffix(dep, ".jar") || strings.HasSuffix(dep, ".aar") {
-			ext := strings.TrimPrefix(filepath.Ext(dep), ".")
+		if HasExtFold(dep, ".jar") || HasExtFold(dep, ".aar") {
+			ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(dep), "."))
 			extProvided = append(extProvided, resolver.Artifact{
 				Coordinate:   dep,
 				Scope:        resolver.ScopeProvided,
@@ -259,7 +259,7 @@ func (ls *LibService) ExtensionDependencies(
 		// Direct dependencies
 		var direct []resolver.Artifact
 		for _, coord := range cfg.Dependencies {
-			if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue // skip local
 			}
 			for _, art := range allExtRemote {
@@ -274,7 +274,7 @@ func (ls *LibService) ExtensionDependencies(
 		// Direct project provided dependencies
 		var directProvided []resolver.Artifact
 		for _, coord := range cfg.ProvidedDependencies {
-			if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue
 			}
 			for _, art := range allExtRemote {
@@ -285,7 +285,7 @@ func (ls *LibService) ExtensionDependencies(
 			}
 		}
 		for _, coord := range cfg.CompileTime {
-			if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue
 			}
 			for _, art := range allExtRemote {
@@ -313,8 +313,8 @@ func (ls *LibService) ExtensionDependencies(
 	var localAars []string
 	if includeLocal {
 		for _, dep := range cfg.Dependencies {
-			if strings.HasSuffix(dep, ".jar") || strings.HasSuffix(dep, ".aar") {
-				ext := strings.TrimPrefix(filepath.Ext(dep), ".")
+			if HasExtFold(dep, ".jar") || HasExtFold(dep, ".aar") {
+				ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(dep), "."))
 				localPath := filepath.Join(ls.fs.LocalDepsDir(), dep)
 				local = append(local, resolver.Artifact{
 					Coordinate:   dep,
@@ -493,7 +493,7 @@ func (ls *LibService) PgJars() ([]string, error) {
 		entries, err := os.ReadDir(dir)
 		if err == nil {
 			for _, entry := range entries {
-				if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".jar") {
+				if !entry.IsDir() && HasExtFold(entry.Name(), ".jar") {
 					jars = append(jars, filepath.Join(dir, entry.Name()))
 				}
 			}
@@ -613,7 +613,7 @@ func (ls *LibService) KotlincJars(ktVersion string) ([]string, error) {
 		entries, err := os.ReadDir(libDir)
 		if err == nil {
 			for _, entry := range entries {
-				if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".jar") {
+				if !entry.IsDir() && HasExtFold(entry.Name(), ".jar") {
 					jars = append(jars, filepath.Join(libDir, entry.Name()))
 				}
 			}
@@ -642,7 +642,7 @@ func (ls *LibService) KaptJars(ktVersion string) ([]string, error) {
 		entries, err := os.ReadDir(libDir)
 		if err == nil {
 			for _, entry := range entries {
-				if !entry.IsDir() && strings.Contains(strings.ToLower(entry.Name()), "annotation") && strings.HasSuffix(entry.Name(), ".jar") {
+				if !entry.IsDir() && strings.Contains(strings.ToLower(entry.Name()), "annotation") && HasExtFold(entry.Name(), ".jar") {
 					return []string{filepath.Join(libDir, entry.Name())}, nil
 				}
 			}

@@ -194,10 +194,17 @@ class Property(
             // happens when `elem` is set using `returnType.asElement()` above.
             val typeName = elem.asType().toString().replace("()", "")
 
-            AixfyHelperType.tryFrom(elem)?.apply {
-                return yailTypeOf(typeName, true)
+            try {
+                AixfyHelperType.tryFrom(elem)?.apply {
+                    return yailTypeOf(typeName, true)
+                }
+                return yailTypeOf(typeName, false)
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "Cannot convert the type of simple property \"$name\" ($typeName) to a YAIL type: ${e.message}. " +
+                    "Use a YAIL type (String, int, boolean, YailList, YailDictionary, ...) or a component type.", e
+                )
             }
-            return yailTypeOf(typeName, false)
         }
 
     /**

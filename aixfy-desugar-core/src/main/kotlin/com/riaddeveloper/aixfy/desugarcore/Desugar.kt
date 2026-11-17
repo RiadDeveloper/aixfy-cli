@@ -13,7 +13,10 @@ class ClassInfo {
     var superName: String? = null
     var interfaces: Array<String> = emptyArray()
     var isInterface: Boolean = false
+    /** True when the class comes from the input jar (not the classpath). */
+    var fromInputJar: Boolean = false
     val declaredMethods = HashSet<String>() // name + desc
+    val methods = HashMap<String, MethodNode>() // name + desc -> node (all methods)
     val defaultMethods = HashMap<String, MethodNode>() // name + desc -> node
     val staticMethods = HashMap<String, MethodNode>() // name + desc -> node
 }
@@ -31,6 +34,10 @@ class Desugar(
     private val outputClassBytes = HashMap<String, ByteArray>()
     private val generatedLambdaClasses = HashMap<String, ByteArray>()
     private var lambdaCounter = 0
+    /** Library interfaces whose default/static methods were called: their
+     * $-CC companion has to be synthesised, because no companion exists
+     * for a class that is not in the input jar. Owner -> method keys. */
+    private val neededLibraryCompanions = HashMap<String, MutableSet<String>>()
 
     private val resolver = ClassPathResolver().apply {
         classpath.forEach { addEntry(it) }
@@ -39,6 +46,19 @@ class Desugar(
     }
 
     fun run() {
+        require(inputJar.toAbsolutePath().normalize() != outputJar.toAbsolutePath().normalize()) {
+            "Desugar: input and output must be different files ($inputJar)"
+        }
+        if (minSdk >= 24) {
+            // Default/static interface methods are natively supported from
+            // API 24, and lambdas are desugared downstream by D8/R8 (which
+            // always runs after this step in the Aixfy build), so there is
+            // nothing left for this tool to do: copy the jar unchanged.
+            println("min_sdk_version is $minSdk (>= 24): interface default/static methods are natively supported; copying input jar unchanged.")
+            outputJar.parent?.let { Files.createDirectories(it) }
+            Files.copy(inputJar, outputJar, StandardCopyOption.REPLACE_EXISTING)
+            return
+        }
         analyzeInputJar()
         transformClasses()
         writeOutputJar()
@@ -66,16 +86,21 @@ class Desugar(
                         superName = cn.superName
                         interfaces = cn.interfaces.toTypedArray()
                         isInterface = (cn.access and Opcodes.ACC_INTERFACE) != 0
+                        fromInputJar = true
                     }
 
                     for (mn in cn.methods) {
                         val key = mn.name + mn.desc
                         ci.declaredMethods.add(key)
+                        ci.methods[key] = mn
 
                         if (ci.isInterface) {
                             if ((mn.access and Opcodes.ACC_STATIC) != 0) {
                                 ci.staticMethods[key] = mn
-                            } else if ((mn.access and Opcodes.ACC_ABSTRACT) == 0 && mn.name != "<init>" && mn.name != "<clinit>") {
+                            } else if ((mn.access and Opcodes.ACC_ABSTRACT) == 0 && (mn.access and Opcodes.ACC_PRIVATE) == 0 && mn.name != "<init>" && mn.name != "<clinit>") {
+                                // A private method is not a default method:
+                                // it stays in the interface and must never
+                                // be moved to a companion or bridged.
                                 ci.defaultMethods[key] = mn
                             }
                         }
@@ -96,24 +121,201 @@ class Desugar(
             val cw = ResolverClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
 
             val ci = classInfoMap[className]
-            val cv = ClassDesugarVisitor(Opcodes.ASM9, cw, className, ci)
+            val cv = ClassDesugarVisitor(Opcodes.ASM9, cw, className, ci, collectLambdaImplMethods(bytes, className))
             cr.accept(cv, 0)
 
             transformedClasses[className] = cw.toByteArray()
         }
 
         outputClassBytes.putAll(transformedClasses)
+
+        // Companions for default/static methods called on library
+        // interfaces (not in the input jar): no companion exists for them
+        // yet, so synthesise one from the interface's own method bodies.
+        generateLibraryCompanions()
+
         outputClassBytes.putAll(generatedLambdaClasses)
     }
 
+    /**
+     * Finds the methods of [className] that implement a lambda or method
+     * reference in this class (the invokedynamic bootstrap's implementation
+     * handle). javac makes those synthetic methods private, but the
+     * generated $$Lambda$ class is a *different* class and may not call a
+     * private method: the caller strips ACC_PRIVATE from exactly these
+     * methods (see ClassDesugarVisitor.visitMethod).
+     */
+    private fun collectLambdaImplMethods(bytes: ByteArray, className: String): Set<String> {
+        val impls = HashSet<String>()
+        val cr = ClassReader(bytes)
+        cr.accept(object : ClassVisitor(Opcodes.ASM9) {
+            override fun visitMethod(access: Int, name: String, desc: String, signature: String?, exceptions: Array<String>?): MethodVisitor? {
+                return object : MethodVisitor(Opcodes.ASM9) {
+                    override fun visitInvokeDynamicInsn(
+                        name: String, descriptor: String, bootstrapMethodHandle: Handle, vararg bootstrapMethodArguments: Any
+                    ) {
+                        if (bootstrapMethodHandle.owner == "java/lang/invoke/LambdaMetafactory" &&
+                            bootstrapMethodArguments.size > 1 && bootstrapMethodArguments[1] is Handle
+                        ) {
+                            val impl = bootstrapMethodArguments[1] as Handle
+                            if (impl.owner == className) {
+                                impls.add(impl.name + impl.desc)
+                            }
+                        }
+                    }
+                }
+            }
+        }, ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
+        return impls
+    }
+
+    /**
+     * Generates `$-CC` companion classes for library interfaces whose
+     * default/static methods were called from the input jar. The companion
+     * holds the interface's method bodies as static methods (receiver as
+     * first parameter), exactly like the companions generated for
+     * in-jar interfaces. Runs to a fixpoint: a companion body may itself
+     * call another library interface's default method.
+     */
+    private fun generateLibraryCompanions() {
+        while (neededLibraryCompanions.isNotEmpty()) {
+            val pending = neededLibraryCompanions.toMap()
+            neededLibraryCompanions.clear()
+            for ((owner, methodKeys) in pending) {
+                val companionName = "$owner\$-CC"
+                if (outputClassBytes.containsKey(companionName)) continue
+                val ci = classInfoMap[owner] ?: continue
+                // A default method's body may contain a lambda: its synthetic
+                // implementation method is a private method of the library
+                // interface, which is never transformed, so the generated
+                // $$Lambda$ class could not call it. Copy those methods
+                // into the companion (private flag stripped) and rewrite
+                // the invokedynamic handle to the copy. An instance lambda
+                // method (javac generates those for lambdas inside
+                // interface methods) is copied as a static method with the
+                // receiver prepended, exactly like a default method.
+                val implMethodsToCopy = collectLibraryLambdaImpls(ci, methodKeys, owner)
+                val implOwnerRewrite = HashMap<String, Handle>()
+                for (implKey in implMethodsToCopy) {
+                    val implNode = ci.methods[implKey] ?: continue
+                    val isStatic = (implNode.access and Opcodes.ACC_STATIC) != 0
+                    implOwnerRewrite["$owner#$implKey"] = if (isStatic) {
+                        Handle(Opcodes.H_INVOKESTATIC, companionName, implNode.name, implNode.desc, false)
+                    } else {
+                        val implArgs = Type.getArgumentTypes(implNode.desc)
+                        val newImplArgs = arrayOf(Type.getObjectType(owner), *implArgs)
+                        val newImplDesc = Type.getMethodDescriptor(Type.getReturnType(implNode.desc), *newImplArgs)
+                        Handle(Opcodes.H_INVOKESTATIC, companionName, implNode.name, newImplDesc, false)
+                    }
+                }
+                val cw = ResolverClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
+                cw.visit(Opcodes.V1_7, Opcodes.ACC_PUBLIC or Opcodes.ACC_SYNTHETIC, companionName, null, "java/lang/Object", null)
+                for (key in methodKeys) {
+                    val mn = ci.defaultMethods[key] ?: ci.staticMethods[key] ?: continue
+                    val isStatic = ci.staticMethods.containsKey(key)
+                    if (isStatic) {
+                        val mv = cw.visitMethod(mn.access, mn.name, mn.desc, mn.signature, mn.exceptions?.toTypedArray())
+                            ?: continue
+                        mn.accept(MethodDesugarVisitor(Opcodes.ASM9, mv, companionName, implOwnerRewrite))
+                    } else {
+                        val args = Type.getArgumentTypes(mn.desc)
+                        val newArgs = arrayOf(Type.getObjectType(owner), *args)
+                        val companionDesc = Type.getMethodDescriptor(Type.getReturnType(mn.desc), *newArgs)
+                        val newAccess = (mn.access and Opcodes.ACC_PUBLIC.inv()) or Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC
+                        val mv = cw.visitMethod(newAccess, mn.name, companionDesc, mn.signature, mn.exceptions?.toTypedArray())
+                            ?: continue
+                        mn.accept(MethodDesugarVisitor(Opcodes.ASM9, mv, companionName, implOwnerRewrite))
+                    }
+                }
+                for (implKey in implMethodsToCopy) {
+                    val implNode = ci.methods[implKey] ?: continue
+                    val isStatic = (implNode.access and Opcodes.ACC_STATIC) != 0
+                    if (isStatic) {
+                        val mv = cw.visitMethod(
+                            implNode.access and Opcodes.ACC_PRIVATE.inv(),
+                            implNode.name, implNode.desc, implNode.signature, implNode.exceptions?.toTypedArray()
+                        ) ?: continue
+                        implNode.accept(MethodDesugarVisitor(Opcodes.ASM9, mv, companionName, implOwnerRewrite))
+                    } else {
+                        // Instance lambda method -> static, receiver first.
+                        // The body uses local 0 as `this`, which is exactly
+                        // the receiver parameter in the static version.
+                        val implArgs = Type.getArgumentTypes(implNode.desc)
+                        val newImplArgs = arrayOf(Type.getObjectType(owner), *implArgs)
+                        val newImplDesc = Type.getMethodDescriptor(Type.getReturnType(implNode.desc), *newImplArgs)
+                        val newImplAccess = (implNode.access and Opcodes.ACC_PRIVATE.inv() and Opcodes.ACC_PUBLIC.inv()) or Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC
+                        val mv = cw.visitMethod(
+                            newImplAccess,
+                            implNode.name, newImplDesc, implNode.signature, implNode.exceptions?.toTypedArray()
+                        ) ?: continue
+                        implNode.accept(MethodDesugarVisitor(Opcodes.ASM9, mv, companionName, implOwnerRewrite))
+                    }
+                }
+                cw.visitEnd()
+                outputClassBytes[companionName] = cw.toByteArray()
+            }
+        }
+    }
+
+    /**
+     * Finds the private methods of a library interface that implement
+     * lambdas inside the moved default/static methods (transitively: a
+     * lambda body may contain another lambda). Both static and instance
+     * ones are collected; the instance ones are copied into the companion
+     * as static methods with the receiver prepended.
+     */
+    private fun collectLibraryLambdaImpls(ci: ClassInfo, methodKeys: Set<String>, owner: String): Set<String> {
+        val result = HashSet<String>()
+        val worklist = ArrayDeque<MethodNode>()
+        for (key in methodKeys) {
+            (ci.defaultMethods[key] ?: ci.staticMethods[key])?.let { worklist.add(it) }
+        }
+        while (worklist.isNotEmpty()) {
+            val mn = worklist.removeFirst()
+            for (insn in mn.instructions) {
+                if (insn is InvokeDynamicInsnNode &&
+                    insn.bsm.owner == "java/lang/invoke/LambdaMetafactory" &&
+                    insn.bsmArgs.size > 1 && insn.bsmArgs[1] is Handle
+                ) {
+                    val impl = insn.bsmArgs[1] as Handle
+                    if (impl.owner == owner) {
+                        val key = impl.name + impl.desc
+                        val target = ci.methods[key]
+                        if (target != null && (target.access and Opcodes.ACC_PRIVATE) != 0 && result.add(key)) {
+                            worklist.add(target)
+                        }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Records that a call was rewritten to the `$-CC` companion of [owner].
+     * For an interface from the input jar the companion is generated by its
+     * own transformation; for a library interface it has to be synthesised
+     * afterwards (see [generateLibraryCompanions]).
+     */
+    private fun ensureCompanion(owner: String, methodKey: String) {
+        val ci = classInfoMap[owner] ?: return
+        if (ci.fromInputJar) return
+        neededLibraryCompanions.getOrPut(owner) { HashSet() }.add(methodKey)
+    }
+
     private fun writeOutputJar() {
-        Files.createDirectories(outputJar.parent)
+        // A bare output file name has a null parent; only create it when present.
+        outputJar.parent?.let { Files.createDirectories(it) }
+        // Reproducible builds: pin every entry timestamp (SOURCE_DATE_EPOCH
+        // when set, else the zip epoch 1980-01-01) and emit entries in a
+        // fixed order, so the tool's own output is deterministic.
+        val fixedTime = System.getenv("SOURCE_DATE_EPOCH")?.toLongOrNull()?.let { it * 1000 } ?: 0L
         ZipInputStream(BufferedInputStream(Files.newInputStream(inputJar))).use { zis ->
             ZipOutputStream(BufferedOutputStream(Files.newOutputStream(outputJar))).use { zos ->
                 val writtenEntries = HashSet<String>()
-                for ((className, bytes) in outputClassBytes) {
+                for ((className, bytes) in outputClassBytes.toSortedMap()) {
                     val entryName = "$className.class"
-                    zos.putNextEntry(ZipEntry(entryName))
+                    zos.putNextEntry(ZipEntry(entryName).apply { time = fixedTime })
                     zos.write(bytes)
                     zos.closeEntry()
                     writtenEntries.add(entryName)
@@ -123,9 +325,24 @@ class Desugar(
                 val buffer = ByteArray(4096)
                 while (zis.nextEntry.also { entry = it } != null) {
                     val currentEntry = entry!!
-                    if (!currentEntry.name.endsWith(".class") && !writtenEntries.contains(currentEntry.name)) {
+                    // Track non-class entries too: a duplicate resource in
+                    // the input used to be emitted twice in the output.
+                    if (!currentEntry.name.endsWith(".class") && writtenEntries.add(currentEntry.name)) {
                         val outEntry = ZipEntry(currentEntry.name).apply {
-                            time = currentEntry.time
+                            time = fixedTime
+                            // Preserve the entry's shape; a STORED entry
+                            // needs its size/crc up front, and only when the
+                            // input actually carries them.
+                            if (currentEntry.method == ZipEntry.STORED && currentEntry.size >= 0 && currentEntry.crc != -1L) {
+                                method = ZipEntry.STORED
+                                size = currentEntry.size
+                                compressedSize = currentEntry.compressedSize
+                                crc = currentEntry.crc
+                            } else {
+                                method = ZipEntry.DEFLATED
+                            }
+                            extra = currentEntry.extra
+                            comment = currentEntry.comment
                         }
                         zos.putNextEntry(outEntry)
                         var len: Int
@@ -159,10 +376,11 @@ class Desugar(
                 for (mn in cn.methods) {
                     val key = mn.name + mn.desc
                     ci.declaredMethods.add(key)
+                    ci.methods[key] = mn
                     if (ci.isInterface) {
                         if ((mn.access and Opcodes.ACC_STATIC) != 0) {
                             ci.staticMethods[key] = mn
-                        } else if ((mn.access and Opcodes.ACC_ABSTRACT) == 0 && mn.name != "<init>" && mn.name != "<clinit>") {
+                        } else if ((mn.access and Opcodes.ACC_ABSTRACT) == 0 && (mn.access and Opcodes.ACC_PRIVATE) == 0 && mn.name != "<init>" && mn.name != "<clinit>") {
                             ci.defaultMethods[key] = mn
                         }
                     }
@@ -171,7 +389,9 @@ class Desugar(
                 return ci
             }
         } catch (e: IOException) {
-            // Ignore
+            // A corrupt/unreadable classpath entry used to fail silently
+            // (null -> Object fallback, call-site rewrites skipped). Say so.
+            System.err.println("Desugar: warning: could not read class $normalized from the classpath: ${e.message}")
         }
         return null
     }
@@ -200,12 +420,14 @@ class Desugar(
             }
             val supers = HashSet<String>()
             var c: String? = type1
-            while (c != null) {
-                supers.add(c)
+            // Visited sets: a cyclic superclass chain (corrupt input) used
+            // to spin both loops forever and hang the build.
+            while (c != null && supers.add(c)) {
                 c = getClassInfo(c)?.superName
             }
             var d: String? = type2
-            while (d != null) {
+            val seen2 = HashSet<String>()
+            while (d != null && seen2.add(d)) {
                 if (supers.contains(d)) return d
                 d = getClassInfo(d)?.superName
             }
@@ -268,7 +490,6 @@ class Desugar(
         samMethodName: String,
         samMethodType: Type,
         implMethod: Handle,
-        instantiatedMethodType: Type,
         capturedTypes: Array<Type>
     ): ByteArray {
         val cw = ResolverClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
@@ -314,6 +535,40 @@ class Desugar(
         mv.visitCode()
 
         val implTag = implMethod.tag
+        if (implTag == Opcodes.H_GETFIELD || implTag == Opcodes.H_PUTFIELD ||
+            implTag == Opcodes.H_GETSTATIC || implTag == Opcodes.H_PUTSTATIC) {
+            // A field reference (obj::field, Class::staticField) carries a
+            // field, not a method, in the bootstrap handle. Generate a SAM
+            // method that reads or writes the field.
+            emitFieldAccess(mv, lambdaClassName, implMethod, capturedTypes, samMethodType)
+        } else {
+            emitMethodCall(mv, lambdaClassName, implMethod, capturedTypes, samMethodType)
+        }
+
+        mv.visitMaxs(0, 0)
+        mv.visitEnd()
+
+        cw.visitEnd()
+        return cw.toByteArray()
+    }
+
+    /**
+     * Emits the SAM method body for a method/constructor reference or a
+     * lambda. The SAM method uses the *erased* signature, while the
+     * implementation uses the *instantiated* one, so every argument (and
+     * the return value) is adapted: a checkcast when the implementation
+     * wants a narrower reference type, boxing/unboxing across the
+     * primitive/reference boundary. Without this, any generic lambda
+     * (e.g. Function<String,Integer>) generated unverifiable code.
+     */
+    private fun emitMethodCall(
+        mv: MethodVisitor,
+        lambdaClassName: String,
+        implMethod: Handle,
+        capturedTypes: Array<Type>,
+        samMethodType: Type,
+    ) {
+        val implTag = implMethod.tag
         val invokeOpcode = when (implTag) {
             Opcodes.H_INVOKESTATIC -> Opcodes.INVOKESTATIC
             Opcodes.H_INVOKEVIRTUAL -> Opcodes.INVOKEVIRTUAL
@@ -323,21 +578,42 @@ class Desugar(
         }
 
         val isConstructor = (implTag == Opcodes.H_NEWINVOKESPECIAL)
+        val isStatic = (implTag == Opcodes.H_INVOKESTATIC)
+        // An unbound instance reference (String::trim) has no captured
+        // receiver: the first SAM argument IS the receiver.
+        val receiverFromSamArg = !isStatic && !isConstructor && capturedTypes.isEmpty()
         if (isConstructor) {
             mv.visitTypeInsn(Opcodes.NEW, implMethod.owner)
             mv.visitInsn(Opcodes.DUP)
         }
 
+        // Captured values first: for a bound reference captured[0] is the
+        // receiver, for a static implementation they are the leading
+        // parameters, in order.
         for (i in capturedTypes.indices) {
             mv.visitVarInsn(Opcodes.ALOAD, 0)
             mv.visitFieldInsn(Opcodes.GETFIELD, lambdaClassName, "arg$" + (i + 1), capturedTypes[i].descriptor)
         }
 
-        val interfaceMethodArgs = Type.getArgumentTypes(interfaceMethodDescriptor)
+        val interfaceMethodArgs = Type.getArgumentTypes(samMethodType.descriptor)
+        val implParamTypes = Type.getArgumentTypes(implMethod.desc)
+        // SAM argument i maps to implementation parameter
+        // (implParamOffset + i - samArgOffset).
+        val samArgOffset = if (receiverFromSamArg) 1 else 0
+        val implParamOffset = if (isStatic || isConstructor) capturedTypes.size else 0
         var localIdx = 1
         for (i in interfaceMethodArgs.indices) {
             mv.visitVarInsn(interfaceMethodArgs[i].getOpcode(Opcodes.ILOAD), localIdx)
             localIdx += interfaceMethodArgs[i].size
+            if (i == 0 && receiverFromSamArg) {
+                // Narrow the receiver to the class that declares the method.
+                mv.visitTypeInsn(Opcodes.CHECKCAST, implMethod.owner)
+            } else {
+                val implParamIndex = implParamOffset + i - samArgOffset
+                if (implParamIndex in implParamTypes.indices) {
+                    adaptValue(mv, interfaceMethodArgs[i], implParamTypes[implParamIndex])
+                }
+            }
         }
 
         if (isConstructor) {
@@ -347,23 +623,197 @@ class Desugar(
                 implTag == Opcodes.H_INVOKEINTERFACE)
         }
 
-        val returnType = Type.getReturnType(interfaceMethodDescriptor)
-        mv.visitInsn(returnType.getOpcode(Opcodes.IRETURN))
-        mv.visitMaxs(0, 0)
-        mv.visitEnd()
+        // Adapt the implementation's return value to the SAM's return type
+        // (boxing a primitive result, narrowing a reference one). For a
+        // constructor the new object is already on the stack.
+        val samReturn = Type.getReturnType(samMethodType.descriptor)
+        if (!isConstructor) {
+            adaptValue(mv, Type.getReturnType(implMethod.desc), samReturn)
+        }
+        mv.visitInsn(samReturn.getOpcode(Opcodes.IRETURN))
+    }
 
-        cw.visitEnd()
-        return cw.toByteArray()
+    /**
+     * Emits the SAM method body for a field reference: a getter reads the
+     * field, a setter writes it. The receiver is a captured value for a
+     * bound reference (obj::field) or the first SAM argument for an
+     * unbound one (Foo::field).
+     */
+    private fun emitFieldAccess(
+        mv: MethodVisitor,
+        lambdaClassName: String,
+        implMethod: Handle,
+        capturedTypes: Array<Type>,
+        samMethodType: Type,
+    ) {
+        val implTag = implMethod.tag
+        val isStatic = implTag == Opcodes.H_GETSTATIC || implTag == Opcodes.H_PUTSTATIC
+        val isGetter = implTag == Opcodes.H_GETFIELD || implTag == Opcodes.H_GETSTATIC
+        val fieldType = Type.getType(implMethod.desc)
+        val samArgs = Type.getArgumentTypes(samMethodType.descriptor)
+
+        val receiverFromSamArg = !isStatic && capturedTypes.isEmpty()
+        if (!isStatic) {
+            if (receiverFromSamArg) {
+                mv.visitVarInsn(Opcodes.ALOAD, 1)
+                mv.visitTypeInsn(Opcodes.CHECKCAST, implMethod.owner)
+            } else {
+                mv.visitVarInsn(Opcodes.ALOAD, 0)
+                mv.visitFieldInsn(Opcodes.GETFIELD, lambdaClassName, "arg$1", capturedTypes[0].descriptor)
+            }
+        }
+
+        if (isGetter) {
+            if (isStatic) {
+                mv.visitFieldInsn(Opcodes.GETSTATIC, implMethod.owner, implMethod.name, implMethod.desc)
+            } else {
+                mv.visitFieldInsn(Opcodes.GETFIELD, implMethod.owner, implMethod.name, implMethod.desc)
+            }
+            // The field's type is the instantiated return type; adapt it to
+            // the SAM's erased return type (boxing a primitive field).
+            val samReturn = Type.getReturnType(samMethodType.descriptor)
+            adaptValue(mv, fieldType, samReturn)
+            mv.visitInsn(samReturn.getOpcode(Opcodes.IRETURN))
+        } else {
+            // Setter: the value is the last SAM argument (after the
+            // receiver, when the receiver comes from a SAM argument).
+            val valueArgIndex = if (receiverFromSamArg) 1 else 0
+            require(valueArgIndex < samArgs.size) {
+                "Field setter reference ${implMethod.owner}.${implMethod.name} has no value argument"
+            }
+            var localIdx = 1
+            for (i in 0 until valueArgIndex) localIdx += samArgs[i].size
+            mv.visitVarInsn(samArgs[valueArgIndex].getOpcode(Opcodes.ILOAD), localIdx)
+            adaptValue(mv, samArgs[valueArgIndex], fieldType)
+            if (isStatic) {
+                mv.visitFieldInsn(Opcodes.PUTSTATIC, implMethod.owner, implMethod.name, implMethod.desc)
+            } else {
+                mv.visitFieldInsn(Opcodes.PUTFIELD, implMethod.owner, implMethod.name, implMethod.desc)
+            }
+            mv.visitInsn(Opcodes.RETURN)
+        }
+    }
+
+    /**
+     * Adapts a value of type [from] to type [to]: a checkcast when the
+     * target is a narrower reference type, boxing when a primitive value
+     * must become a reference, unboxing for the reverse. A void source
+     * (a constructor's new object is already on the stack) is a no-op.
+     */
+    private fun adaptValue(mv: MethodVisitor, from: Type, to: Type) {
+        if (from == to || from.sort == Type.VOID || to.sort == Type.VOID) return
+        if (to.sort == Type.OBJECT || to.sort == Type.ARRAY) {
+            if (from.sort != Type.OBJECT && from.sort != Type.ARRAY) {
+                boxPrimitive(mv, from)
+                // A boxed primitive only needs a checkcast when the target
+                // is not the wrapper itself (and never to java/lang/Object).
+                val wrapper = boxedType(from)
+                if (wrapper.internalName != to.internalName && to.internalName != "java/lang/Object") {
+                    mv.visitTypeInsn(Opcodes.CHECKCAST, to.internalName)
+                }
+            } else if (to.internalName != "java/lang/Object") {
+                mv.visitTypeInsn(Opcodes.CHECKCAST, to.internalName)
+            }
+            return
+        }
+        // Primitive target: unbox a reference source.
+        if (from.sort == Type.OBJECT || from.sort == Type.ARRAY) {
+            val wrapper = boxedType(to)
+            mv.visitTypeInsn(Opcodes.CHECKCAST, wrapper.internalName)
+            unboxPrimitive(mv, to)
+        }
+        // Primitive -> different primitive never occurs for a lambda
+        // (javac's instantiated types already match); leave it as-is.
+    }
+
+    private fun boxPrimitive(mv: MethodVisitor, type: Type) {
+        when (type.sort) {
+            Type.INT -> mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", false)
+            Type.LONG -> mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", false)
+            Type.FLOAT -> mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;", false)
+            Type.DOUBLE -> mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false)
+            Type.BOOLEAN -> mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", false)
+            Type.BYTE -> mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Byte", "valueOf", "(B)Ljava/lang/Byte;", false)
+            Type.CHAR -> mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Character", "valueOf", "(C)Ljava/lang/Character;", false)
+            Type.SHORT -> mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Short", "valueOf", "(S)Ljava/lang/Short;", false)
+        }
+    }
+
+    private fun boxedType(type: Type): Type = when (type.sort) {
+        Type.INT -> Type.getObjectType("java/lang/Integer")
+        Type.LONG -> Type.getObjectType("java/lang/Long")
+        Type.FLOAT -> Type.getObjectType("java/lang/Float")
+        Type.DOUBLE -> Type.getObjectType("java/lang/Double")
+        Type.BOOLEAN -> Type.getObjectType("java/lang/Boolean")
+        Type.BYTE -> Type.getObjectType("java/lang/Byte")
+        Type.CHAR -> Type.getObjectType("java/lang/Character")
+        Type.SHORT -> Type.getObjectType("java/lang/Short")
+        else -> type
+    }
+
+    private fun unboxPrimitive(mv: MethodVisitor, type: Type) {
+        when (type.sort) {
+            Type.INT -> mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I", false)
+            Type.LONG -> mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Long", "longValue", "()J", false)
+            Type.FLOAT -> mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Float", "floatValue", "()F", false)
+            Type.DOUBLE -> mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Double", "doubleValue", "()D", false)
+            Type.BOOLEAN -> mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false)
+            Type.BYTE -> mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Byte", "byteValue", "()B", false)
+            Type.CHAR -> mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Character", "charValue", "()C", false)
+            Type.SHORT -> mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Short", "shortValue", "()S", false)
+        }
     }
 
     inner class ClassDesugarVisitor(
         api: Int,
         classVisitor: ClassVisitor,
         private val className: String,
-        private val classInfo: ClassInfo?
+        private val classInfo: ClassInfo?,
+        private val lambdaImplMethods: Set<String> = emptySet()
     ) : ClassVisitor(api, classVisitor) {
         private var isCompanionGenerated = false
         private var companionWriter: ClassWriter? = null
+
+        /**
+         * Handle rewrites for lambda implementations that move into this
+         * class's $-CC companion (interfaces only). A lambda implementation
+         * method of an interface cannot stay in the interface: at class
+         * version 1.7 an interface may only declare abstract methods, so
+         * a concrete (or private) method left there is a ClassFormatError.
+         * Static and default implementations move with their descriptor
+         * unchanged (static) or with the receiver prepended (default /
+         * private instance lambda method); the invokedynamic handle is
+         * rewritten to the static companion method. Keyed by
+         * "owner#name+desc", as MethodDesugarVisitor expects.
+         */
+        private val interfaceLambdaImplRewrites: Map<String, Handle> =
+            if (classInfo?.isInterface == true) {
+                lambdaImplMethods.mapNotNull { key ->
+                    val mn = classInfo.methods[key] ?: return@mapNotNull null
+                    val isStatic = (mn.access and Opcodes.ACC_STATIC) != 0
+                    val isPrivate = (mn.access and Opcodes.ACC_PRIVATE) != 0
+                    val isSynthetic = (mn.access and Opcodes.ACC_SYNTHETIC) != 0
+                    val isDefault = (mn.access and Opcodes.ACC_ABSTRACT) == 0 && !isPrivate &&
+                        mn.name != "<init>" && mn.name != "<clinit>"
+                    val replacement = when {
+                        isStatic -> Handle(Opcodes.H_INVOKESTATIC, "$className\$-CC", mn.name, mn.desc, false)
+                        isDefault || (isPrivate && isSynthetic) -> {
+                            val args = Type.getArgumentTypes(mn.desc)
+                            val newArgs = arrayOf(Type.getObjectType(className), *args)
+                            val newDesc = Type.getMethodDescriptor(Type.getReturnType(mn.desc), *newArgs)
+                            Handle(Opcodes.H_INVOKESTATIC, "$className\$-CC", mn.name, newDesc, false)
+                        }
+                        // A genuine private helper (non-synthetic) that is
+                        // only ever used as a method reference: it stays in
+                        // the interface, and the generated lambda cannot
+                        // call it. Cannot occur in Java 8 source (private
+                        // interface methods are Java 9+); left as a known
+                        // limitation.
+                        else -> null
+                    }
+                    replacement?.let { "$className#$key" to it }
+                }.toMap()
+            } else emptyMap()
 
         private fun initCompanionWriter() {
             val companionName = "$className\$-CC"
@@ -378,9 +828,41 @@ class Desugar(
         }
 
         override fun visitMethod(access: Int, name: String, desc: String, signature: String?, exceptions: Array<String>?): MethodVisitor? {
+            // A lambda's synthetic implementation method is private, but the
+            // generated $$Lambda$ class (a different class, same package)
+            // calls it: strip the private flag or the call fails at runtime
+            // with IllegalAccessError. Package-private is enough for a
+            // class — but an interface method must be public or private,
+            // so in an interface the method becomes public instead.
+            val effectiveAccess =
+                if (lambdaImplMethods.contains(name + desc)) {
+                    val stripped = access and Opcodes.ACC_PRIVATE.inv()
+                    if (classInfo?.isInterface == true) stripped or Opcodes.ACC_PUBLIC else stripped
+                } else access
+
             if (classInfo != null && classInfo.isInterface) {
+                // NB: privateness is judged on the ORIGINAL access flags.
+                // A lambda implementation method has its private flag
+                // stripped above (effectiveAccess), so judging it there
+                // would mistake it for a default method and move it to the
+                // companion with a bogus abstract stub left behind.
                 val isStatic = (access and Opcodes.ACC_STATIC) != 0
-                val isDefault = (access and Opcodes.ACC_ABSTRACT) == 0 && name != "<init>" && name != "<clinit>"
+                // A private method is not a default method: it stays in the
+                // interface (only its own methods can call it). Treating it
+                // as a default used to move it to the companion and leave a
+                // bogus abstract stub behind.
+                val isDefault = (access and Opcodes.ACC_ABSTRACT) == 0 &&
+                    (access and Opcodes.ACC_PRIVATE) == 0 &&
+                    name != "<init>" && name != "<clinit>"
+                // A private synthetic instance method that implements a
+                // lambda: it cannot stay in the interface (at class version
+                // 1.7 an interface may only declare abstract methods), so
+                // it moves to the companion as a static method, receiver
+                // first, with no abstract stub left behind.
+                val isPrivateLambdaImpl = (access and Opcodes.ACC_PRIVATE) != 0 &&
+                    (access and Opcodes.ACC_STATIC) == 0 &&
+                    (access and Opcodes.ACC_SYNTHETIC) != 0 &&
+                    lambdaImplMethods.contains(name + desc)
 
                 if (isStatic || isDefault) {
                     if (!isCompanionGenerated) {
@@ -389,22 +871,35 @@ class Desugar(
                     val companionName = "$className\$-CC"
 
                     if (isStatic) {
-                        val mvCc = companionWriter!!.visitMethod(access, name, desc, signature, exceptions)
-                        return MethodDesugarVisitor(api, mvCc, companionName)
+                        val mvCc = companionWriter!!.visitMethod(effectiveAccess, name, desc, signature, exceptions)
+                        return MethodDesugarVisitor(api, mvCc, companionName, interfaceLambdaImplRewrites)
                     } else {
                         val args = Type.getArgumentTypes(desc)
                         val newArgs = arrayOf(Type.getObjectType(className), *args)
                         val companionDesc = Type.getMethodDescriptor(Type.getReturnType(desc), *newArgs)
-                        val newAccess = (access and Opcodes.ACC_PUBLIC.inv()) or Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC
+                        val newAccess = (effectiveAccess and Opcodes.ACC_PUBLIC.inv()) or Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC
 
                         val mvCc = companionWriter!!.visitMethod(newAccess, name, companionDesc, signature, exceptions)
-                        super.visitMethod(access or Opcodes.ACC_ABSTRACT, name, desc, signature, exceptions)?.visitEnd()
-                        return MethodDesugarVisitor(api, mvCc, companionName)
+                        super.visitMethod(effectiveAccess or Opcodes.ACC_ABSTRACT, name, desc, signature, exceptions)?.visitEnd()
+                        return MethodDesugarVisitor(api, mvCc, companionName, interfaceLambdaImplRewrites)
                     }
+                }
+
+                if (isPrivateLambdaImpl) {
+                    if (!isCompanionGenerated) {
+                        initCompanionWriter()
+                    }
+                    val companionName = "$className\$-CC"
+                    val args = Type.getArgumentTypes(desc)
+                    val newArgs = arrayOf(Type.getObjectType(className), *args)
+                    val companionDesc = Type.getMethodDescriptor(Type.getReturnType(desc), *newArgs)
+                    val newAccess = (access and Opcodes.ACC_PRIVATE.inv() and Opcodes.ACC_PUBLIC.inv()) or Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC
+                    val mvCc = companionWriter!!.visitMethod(newAccess, name, companionDesc, signature, exceptions)
+                    return MethodDesugarVisitor(api, mvCc, companionName, interfaceLambdaImplRewrites)
                 }
             }
 
-            val mv = super.visitMethod(access, name, desc, signature, exceptions) ?: return null
+            val mv = super.visitMethod(effectiveAccess, name, desc, signature, exceptions) ?: return null
             return MethodDesugarVisitor(api, mv, className)
         }
 
@@ -446,7 +941,23 @@ class Desugar(
         }
     }
 
-    inner class MethodDesugarVisitor(api: Int, methodVisitor: MethodVisitor, private val className: String) : MethodVisitor(api, methodVisitor) {
+    inner class MethodDesugarVisitor(
+        api: Int,
+        methodVisitor: MethodVisitor,
+        private val className: String,
+        /**
+         * Rewrites lambda implementation handles: "owner#name+desc" -> the
+         * replacement handle. Used when a library interface's default
+         * method is moved into a $-CC companion: its synthetic lambda
+         * methods are copied into the companion too, and the handle has
+         * to point at the copy (the original is private to the library
+         * interface, which is never transformed). An instance lambda
+         * method is copied as a static method with the receiver prepended,
+         * so its replacement handle is H_INVOKESTATIC with the widened
+         * descriptor.
+         */
+        private val implOwnerRewrite: Map<String, Handle> = emptyMap()
+    ) : MethodVisitor(api, methodVisitor) {
         override fun visitInvokeDynamicInsn(name: String, descriptor: String, bootstrapMethodHandle: Handle, vararg bootstrapMethodArguments: Any) {
             if (bootstrapMethodHandle.owner == "java/lang/invoke/LambdaMetafactory") {
                 val lambdaClassName = className + "\$\$Lambda\$" + (lambdaCounter++)
@@ -455,13 +966,14 @@ class Desugar(
                 val interfaceName = functionalInterface.internalName
 
                 val samMethodType = bootstrapMethodArguments[0] as Type
-                val implMethod = bootstrapMethodArguments[1] as Handle
-                val instantiatedMethodType = bootstrapMethodArguments[2] as Type
+                val rawImplMethod = bootstrapMethodArguments[1] as Handle
+                val rewriteKey = rawImplMethod.owner + "#" + rawImplMethod.name + rawImplMethod.desc
+                val implMethod = implOwnerRewrite[rewriteKey] ?: rawImplMethod
 
                 val capturedTypes = Type.getArgumentTypes(descriptor)
 
                 val lambdaClassBytes = generateLambdaClass(
-                    lambdaClassName, interfaceName, name, samMethodType, implMethod, instantiatedMethodType, capturedTypes
+                    lambdaClassName, interfaceName, name, samMethodType, implMethod, capturedTypes
                 )
                 generatedLambdaClasses[lambdaClassName] = lambdaClassBytes
 
@@ -476,6 +988,7 @@ class Desugar(
             if (opcode == Opcodes.INVOKESTATIC && isInterface) {
                 val ci = getClassInfo(owner)
                 if (ci != null && ci.staticMethods.containsKey(name + descriptor)) {
+                    ensureCompanion(owner, name + descriptor)
                     super.visitMethodInsn(opcode, "$owner\$-CC", name, descriptor, false)
                     return
                 }
@@ -483,12 +996,29 @@ class Desugar(
 
             if (opcode == Opcodes.INVOKESPECIAL && isInterface) {
                 val ci = getClassInfo(owner)
-                if (ci != null && ci.defaultMethods.containsKey(name + descriptor)) {
-                    val args = Type.getArgumentTypes(descriptor)
-                    val newArgs = arrayOf(Type.getObjectType(owner), *args)
-                    val newDesc = Type.getMethodDescriptor(Type.getReturnType(descriptor), *newArgs)
-                    super.visitMethodInsn(opcode, "$owner\$-CC", name, newDesc, false)
-                    return
+                if (ci != null) {
+                    val key = name + descriptor
+                    // The default method may be declared on this interface
+                    // itself, or inherited from a superinterface and invoked
+                    // through this (sub)interface: find the interface that
+                    // actually declares it.
+                    val declaringOwner: String? = when {
+                        ci.defaultMethods.containsKey(key) -> owner
+                        else -> getInheritedDefaultMethods(owner)
+                            .firstOrNull { it.methodNode.name == name && it.methodNode.desc == descriptor }?.owner
+                    }
+                    if (declaringOwner != null) {
+                        ensureCompanion(declaringOwner, key)
+                        val args = Type.getArgumentTypes(descriptor)
+                        val newArgs = arrayOf(Type.getObjectType(declaringOwner), *args)
+                        val newDesc = Type.getMethodDescriptor(Type.getReturnType(descriptor), *newArgs)
+                        // The companion method is static, so this must be
+                        // INVOKESTATIC: INVOKESPECIAL on a static method
+                        // fails verification ("Illegal type at constant
+                        // pool entry").
+                        super.visitMethodInsn(Opcodes.INVOKESTATIC, "$declaringOwner\$-CC", name, newDesc, false)
+                        return
+                    }
                 }
             }
 
@@ -535,6 +1065,13 @@ class ClassPathResolver {
     }
 }
 
+/** Prints [message] and exits with code 2 (bad invocation). */
+fun fail(message: String): Nothing {
+    System.err.println("Desugar: $message")
+    System.exit(2)
+    throw IllegalStateException("unreachable")
+}
+
 fun main(args: Array<String>) {
     val expandedArgs = ArrayList<String>()
     for (arg in args) {
@@ -561,12 +1098,31 @@ fun main(args: Array<String>) {
     var i = 0
     while (i < expandedArgs.size) {
         val arg = expandedArgs[i]
+        // A value flag with nothing after it used to throw
+        // IndexOutOfBoundsException outside the try/catch below.
+        fun nextValue(flag: String): String {
+            if (i + 1 >= expandedArgs.size) fail("$flag needs a value")
+            return expandedArgs[++i]
+        }
         when (arg) {
-            "--input" -> input = Paths.get(expandedArgs[++i])
-            "--output" -> output = Paths.get(expandedArgs[++i])
-            "--classpath_entry" -> cp.add(expandedArgs[++i])
-            "--bootclasspath_entry" -> bcp.add(expandedArgs[++i])
-            "--min_sdk_version" -> minSdk = expandedArgs[++i].toInt()
+            "--input" -> input = Paths.get(nextValue(arg))
+            "--output" -> output = Paths.get(nextValue(arg))
+            "--classpath_entry" -> cp.add(nextValue(arg))
+            "--bootclasspath_entry" -> bcp.add(nextValue(arg))
+            "--min_sdk_version" -> {
+                val raw = nextValue(arg)
+                minSdk = raw.toIntOrNull() ?: fail("--min_sdk_version needs an integer, got '$raw'")
+            }
+            // Accepted for compatibility: the Go CLI always passes these
+            // two. They are NOT implemented here — try-with-resources
+            // desugaring and bridge copying are left to D8/R8 downstream.
+            // Say so instead of silently ignoring them, so a typo'd flag
+            // can never silently change what a build does.
+            "--desugar_try_with_resources_if_needed" ->
+                System.err.println("Desugar: warning: --desugar_try_with_resources_if_needed is accepted but not implemented (try-with-resources desugaring is left to D8/R8)")
+            "--copy_bridges_from_classpath" ->
+                System.err.println("Desugar: warning: --copy_bridges_from_classpath is accepted but not implemented (bridge copying is left to D8/R8)")
+            else -> fail("unknown flag '$arg' (did you mean --classpath_entry?); refusing to guess")
         }
         i++
     }

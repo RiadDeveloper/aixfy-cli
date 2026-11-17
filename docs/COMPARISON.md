@@ -18,15 +18,15 @@ anyone's word for it.
 | `aixfy doctor` / diagnostics | Yes — `doctor` checks the whole toolchain; build errors come with "what went wrong" + a fix hint | No doctor command | No doctor command |
 | Watch mode | Yes — `aixfy build --watch` | No | No |
 | Versioned `.aix` output | Yes — `<package>-v<version>.aix` | No | No |
-| Per-project JDK (`java_home`) | Yes, free | No — deliberately out of scope | Yes, but premium-only |
+| Per-project JDK (`java_home`) | Yes, free (the Gradle daemon still uses the system JDK) | No — deliberately out of scope | Yes, but premium-only |
 | Library relocation | Yes — opt-in per package (`relocate:`), own ASM relocator | Yes — private libraries relocated by default, own Java relocator | — |
 | AARs with resources | Yes — ship whole under `<package>/aars/`, listed in build infos | Yes — resource AARs repacked and shipped | — |
-| Repackaging resource AARs | Yes — `repackage_aars:` renames classes, resources and manifest under your own package | Yes — private AARs repacked (`<ext-pkg>_repacked_` resources) | — |
+| Repackaging resource AARs | Yes — `repackage_aars:` renames classes, resources (prefix `<ext-pkg-with-dots-as-underscores>_repacked_`, e.g. `com_example_ext_repacked_`) and manifest under your own package | Yes — private AARs repacked (`<ext-pkg>_repacked_` resources) | — |
 | Incremental builds | Yes — unchanged projects skip the build in ~0.03s (`--force` rebuilds) | — | — |
-| Unit tests (`aixfy test`) | Yes — JUnit 5 console runner, JUnit 4 tests too, `--init` scaffolds tests | — | — |
+| Unit tests (`aixfy test`) | Yes — JUnit 5 console runner, JUnit 4 tests too, `--init` scaffolds one test file per component | — | — |
 | `deps outdated` | Yes — lists newer stable versions, `-u` updates `aixfy.yml` and re-syncs | — | — |
 | Source analyzer rules | Yes — duplicate blocks, bad block types, version bumps, min-SDK API use, before compiling | — | — |
-| Block images | Yes — `build -b` renders per-block PNGs + a combined `blocks.png` | — | Yes — `build -b` renders `blocks.png` + per-builder `components.png` |
+| Block images | Yes — `build -b` renders per-block PNGs + a combined `blocks.png` per platform | — | Yes — `build -b` renders `blocks.png` + per-builder `components.png` |
 | Copy blocks to clipboard | Yes — `aixfy copy` (Blockly XML) | — | Yes — `fast copy` |
 | Multi-component projects | Yes — `aixfy add` scaffolds another component in the same project | — | — |
 | Reproducible builds | Yes — pinned timestamps, `SOURCE_DATE_EPOCH` honoured, checked in CI | — | — |

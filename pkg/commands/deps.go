@@ -366,7 +366,7 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	providedList, _ = dc.lib.ProvidedDependencies(nil)
 	var aarFiles []string
 	for _, art := range providedList {
-		if strings.HasSuffix(art.ArtifactFile, ".aar") {
+		if services.HasExtFold(art.ArtifactFile, ".aar") {
 			aarFiles = append(aarFiles, art.ArtifactFile)
 		}
 	}
@@ -391,17 +391,17 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		var extCoords []string
 		var extProvidedCoords []string
 		for _, dep := range cfg.Dependencies {
-			if !strings.HasSuffix(dep, ".jar") && !strings.HasSuffix(dep, ".aar") {
+			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
 				extCoords = append(extCoords, dep)
 			}
 		}
 		for _, dep := range cfg.ProvidedDependencies {
-			if !strings.HasSuffix(dep, ".jar") && !strings.HasSuffix(dep, ".aar") {
+			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
 				extProvidedCoords = append(extProvidedCoords, dep)
 			}
 		}
 		for _, dep := range cfg.CompileTime {
-			if !strings.HasSuffix(dep, ".jar") && !strings.HasSuffix(dep, ".aar") {
+			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
 				extProvidedCoords = append(extProvidedCoords, dep)
 			}
 		}
@@ -444,7 +444,7 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	extDeps, _ = dc.lib.ExtensionDependencies(cfg, false, true, true)
 	var projectAars []string
 	for _, art := range extDeps {
-		if strings.HasSuffix(art.ArtifactFile, ".aar") {
+		if services.HasExtFold(art.ArtifactFile, ".aar") {
 			projectAars = append(projectAars, art.ArtifactFile)
 		}
 	}
@@ -562,7 +562,7 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 	// Check if any remote dependency in config is missing from ExtensionDepsBox cache
 	if dc.lib.ExtensionDepsBox != nil {
 		for _, coord := range cfg.Dependencies {
-			if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
 				continue
 			}
 			art, err := dc.lib.ExtensionDepsBox.Get(coord)
@@ -571,7 +571,7 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 			}
 		}
 		for _, coord := range cfg.ProvidedDependencies {
-			if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
 				continue
 			}
 			art, err := dc.lib.ExtensionDepsBox.Get(coord)
@@ -580,7 +580,7 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 			}
 		}
 		for _, coord := range cfg.CompileTime {
-			if strings.HasSuffix(coord, ".jar") || strings.HasSuffix(coord, ".aar") {
+			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
 				continue
 			}
 			art, err := dc.lib.ExtensionDepsBox.Get(coord)
@@ -591,19 +591,19 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 	} else {
 		hasRemote := false
 		for _, coord := range cfg.Dependencies {
-			if !strings.HasSuffix(coord, ".jar") && !strings.HasSuffix(coord, ".aar") {
+			if !services.HasExtFold(coord, ".jar") && !services.HasExtFold(coord, ".aar") {
 				hasRemote = true
 				break
 			}
 		}
 		for _, coord := range cfg.ProvidedDependencies {
-			if !strings.HasSuffix(coord, ".jar") && !strings.HasSuffix(coord, ".aar") {
+			if !services.HasExtFold(coord, ".jar") && !services.HasExtFold(coord, ".aar") {
 				hasRemote = true
 				break
 			}
 		}
 		for _, coord := range cfg.CompileTime {
-			if !strings.HasSuffix(coord, ".jar") && !strings.HasSuffix(coord, ".aar") {
+			if !services.HasExtFold(coord, ".jar") && !services.HasExtFold(coord, ".aar") {
 				hasRemote = true
 				break
 			}
@@ -762,12 +762,12 @@ func (dc *DepsCommand) RunTree() int {
 	var directLocal []string
 	var providedLocal []string
 	for _, dep := range cfg.Dependencies {
-		if strings.HasSuffix(dep, ".jar") || strings.HasSuffix(dep, ".aar") {
+		if services.HasExtFold(dep, ".jar") || services.HasExtFold(dep, ".aar") {
 			directLocal = append(directLocal, dep)
 		}
 	}
 	for _, dep := range cfg.ProvidedDependencies {
-		if strings.HasSuffix(dep, ".jar") || strings.HasSuffix(dep, ".aar") {
+		if services.HasExtFold(dep, ".jar") || services.HasExtFold(dep, ".aar") {
 			providedLocal = append(providedLocal, dep)
 		}
 	}

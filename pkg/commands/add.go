@@ -48,7 +48,7 @@ func (c *AddCommand) findComponentPackage() (string, string, error) {
 		if err != nil || d.IsDir() || found != "" {
 			return err
 		}
-		ext := filepath.Ext(path)
+		ext := strings.ToLower(filepath.Ext(path))
 		if ext != ".java" && ext != ".kt" {
 			return nil
 		}

@@ -32,7 +32,50 @@ if exist "%AIXFY_HOME%\icon.png" (
     echo [WARNING] Default icon.png not found at %AIXFY_HOME%\icon.png
 )
 
-:: 3. Build AixfyC compiler driver
+:: 3. Rebuild the bundled Kotlin tools so dist/ ships fresh jars.
+:: (Same steps as package.sh: annotation processor, desugarer and
+:: relocator, whose jars live in lib/tools/.)
+:: Uses the Gradle wrapper of each module; needs network on first run.
+if exist "%AIXFY_HOME%\aixfy-annotation-processor\gradlew.bat" (
+    echo ==^> Rebuilding annotation processor jar...
+    pushd "%AIXFY_HOME%\aixfy-annotation-processor"
+    call gradlew.bat copyProcessorJar --no-daemon -q
+    popd
+    if %errorlevel% neq 0 (
+        echo [ERROR] Annotation processor Gradle build failed.
+        exit /b %errorlevel%
+    )
+) else (
+    echo [WARNING] gradlew.bat not found in aixfy-annotation-processor; using the existing lib\tools\aixfy-processor.jar
+)
+
+if exist "%AIXFY_HOME%\aixfy-desugar-core\gradlew.bat" (
+    echo ==^> Rebuilding desugar jar...
+    pushd "%AIXFY_HOME%\aixfy-desugar-core"
+    call gradlew.bat copyDesugarJar --no-daemon -q
+    popd
+    if %errorlevel% neq 0 (
+        echo [ERROR] Desugar Gradle build failed.
+        exit /b %errorlevel%
+    )
+) else (
+    echo [WARNING] gradlew.bat not found in aixfy-desugar-core; using the existing lib\tools\aixfy-desugar.jar
+)
+
+if exist "%AIXFY_HOME%\aixfy-relocator\gradlew.bat" (
+    echo ==^> Rebuilding relocator jar...
+    pushd "%AIXFY_HOME%\aixfy-relocator"
+    call gradlew.bat copyRelocatorJar --no-daemon -q
+    popd
+    if %errorlevel% neq 0 (
+        echo [ERROR] Relocator Gradle build failed.
+        exit /b %errorlevel%
+    )
+) else (
+    echo [WARNING] gradlew.bat not found in aixfy-relocator; using the existing lib\tools\aixfy-relocator.jar
+)
+
+:: 4. Build AixfyC compiler driver
 echo ==^> Compiling and packaging custom AixfyC compiler driver...
 pushd "%AIXFY_HOME%\aixfy-kotlin-compiler"
 call gradlew.bat clean shadowJar
@@ -55,13 +98,41 @@ if not exist "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" (
     exit /b 1
 )
 
-:: 4. Copy compiler & dependencies from project root
+:: 5. Copy compiler & dependencies from project root.
+:: lib\repository\ is the machine-local Maven cache (rebuilt by
+:: `aixfy sync`) — it must not ship in dist/.
 echo ==^> Bundling local compilers and libraries...
 xcopy /E /I /Y "%AIXFY_HOME%\lib" "%DIST_DIR%\lib" > nul
+if exist "%DIST_DIR%\lib\repository" rd /s /q "%DIST_DIR%\lib\repository"
+
+:: 6. Smoke test: every jar the Go code resolves must exist in dist/lib/
+echo ==^> Verifying packaged tools...
+set "MISSING=0"
+for %%j in (
+    "lib\tools\aixfy-processor.jar"
+    "lib\tools\aixfy-desugar.jar"
+    "lib\tools\aixfy-relocator.jar"
+    "lib\tools\aixfy-gradle-9.9.1.jar"
+    "lib\tools\d8.jar"
+    "lib\tools\jetifier.jar"
+    "lib\tools\asm-9.6.jar"
+    "lib\kotlin-compiler\kotlin-compiler-1.9.24.jar"
+    "lib\proguard\proguard-7.9.1.jar"
+) do (
+    if not exist "%DIST_DIR%\%%~j" (
+        echo [ERROR] Missing in dist: %%~j
+        set "MISSING=1"
+    )
+)
+if "%MISSING%"=="1" (
+    echo [ERROR] Packaging incomplete — see missing files above.
+    exit /b 1
+)
+echo ==^> All bundled tools present.
 
 echo.
 echo ============================================================
-echo [SUCCESS] Portable Go CLI package created under go-language-cli/dist/
+echo [SUCCESS] Portable Go CLI package created under dist/
 echo Folder contains:
 echo   - dist/aixfy.exe
 echo   - dist/lib/

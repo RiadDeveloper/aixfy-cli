@@ -112,6 +112,7 @@ object KotlinCompiler {
                 languageVersion = targetLangVer
                 apiVersion      = targetLangVer
             }
+            applyExtraFlags(this, args.extraFlags)
         }
 
         // Kapt configuration if processor classpath is specified
@@ -135,14 +136,24 @@ object KotlinCompiler {
                 options.add("plugin:org.jetbrains.kotlin.kapt3:stripMetadata=true")
                 options.add("plugin:org.jetbrains.kotlin.kapt3:useLightAnalysis=true")
 
-                // Encode javac options (Kapt expects serialized int size + UTF key/value pairs in ObjectOutputStream)
-                val javacOpts = mapOf("-source" to "8", "-target" to "8")
+                // Encode javac options (Kapt expects serialized int size + UTF key/value pairs in ObjectOutputStream).
+                // The target follows --jvm-target instead of hardcoding 1.8.
+                val javacTarget = args.jvmTarget.removePrefix("1.").ifBlank { "8" }
+                val javacOpts = mapOf("-source" to javacTarget, "-target" to javacTarget)
                 val encodedJavac = encodeJavacOptions(javacOpts)
                 options.add("plugin:org.jetbrains.kotlin.kapt3:javacArguments=$encodedJavac")
 
                 compilerArguments.pluginOptions = options.toTypedArray()
             } else {
-                AixfyLogger.warn("Could not locate kotlin-annotation-processing-embeddable jar on classpath. Kapt is disabled.")
+                // Kapt is what runs the annotation processor: without it no
+                // components.json is generated and the build fails later
+                // with an obscure error. Fail here, loudly, instead of
+                // silently compiling without annotation processing.
+                AixfyLogger.err(
+                    "Could not locate kotlin-annotation-processing-embeddable jar on the classpath, so Kapt cannot run. " +
+                    "Annotation processing is required (it generates components.json). Aborting instead of compiling without it."
+                )
+                return CompileResult(success = false, exitCode = 1)
             }
         }
 
@@ -192,6 +203,7 @@ object KotlinCompiler {
                     languageVersion = targetLangVer
                     apiVersion      = targetLangVer
                 }
+                applyExtraFlags(this, args.extraFlags)
             }
 
             AixfyLogger.dbg("Invoking K2JVMCompiler programmatically (Stage 2: Code Compilation)")
@@ -237,6 +249,24 @@ object KotlinCompiler {
             // fallback
         }
         return null
+    }
+
+    /**
+     * Applies --flag values to the compiler arguments. K2JVMCompilerArguments
+     * has no catch-all for raw kotlinc flags, so the flags the API accepts
+     * are mapped onto their fields; anything else is warned about loudly
+     * instead of being silently dropped (the old behaviour).
+     */
+    private fun applyExtraFlags(compilerArgs: K2JVMCompilerArguments, extraFlags: List<String>) {
+        for (flag in extraFlags) {
+            when {
+                flag == "-Xno-param-assertions" -> compilerArgs.noParamAssertions = true
+                flag == "-Xno-call-assertions" -> compilerArgs.noCallAssertions = true
+                flag == "-Xno-receiver-assertions" -> compilerArgs.noReceiverAssertions = true
+                flag.startsWith("-Xjvm-default=") -> compilerArgs.jvmDefault = flag.removePrefix("-Xjvm-default=")
+                else -> AixfyLogger.warn("Ignoring unsupported --flag '$flag' (not a recognised kotlinc flag for AixfyC)")
+            }
+        }
     }
 
     private fun encodeJavacOptions(options: Map<String, String>): String {

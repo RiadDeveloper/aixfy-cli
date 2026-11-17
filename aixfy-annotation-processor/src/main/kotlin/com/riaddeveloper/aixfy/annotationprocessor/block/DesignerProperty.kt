@@ -30,6 +30,28 @@ class DesignerProperty(
     }
 
     /**
+     * Applies this designer property's flags to the matching @SimpleProperty
+     * block (alwaysSend / defaultValue). Called both from [asJsonObject] and
+     * explicitly by MetadataGenerator before blockProperties are serialised,
+     * so the flags always land in the block JSON regardless of evaluation
+     * order (serialising blockProperties first used to silently drop them).
+     */
+    fun applyToProperty() {
+        val dp = element.getAnnotation(DesignerProperty::class.java)
+        val alwaysSend = dp?.alwaysSend ?: false
+        val value = dp?.value ?: ""
+        val defaultValue = dp?.defaultValue ?: ""
+        val finalDefaultValue = value.ifBlank { defaultValue }
+
+        // Find corresponding property and set designer properties on it
+        val matchingProp = properties.firstOrNull { it.name == name }
+        if (matchingProp != null) {
+            matchingProp.designerAlwaysSend = alwaysSend
+            matchingProp.designerDefaultValue = finalDefaultValue
+        }
+    }
+
+    /**
      * @return JSON representation of this designer property.
      */
     override fun asJsonObject(): JSONObject {
@@ -43,12 +65,7 @@ class DesignerProperty(
         val defaultValue = dp?.defaultValue ?: ""
         val finalDefaultValue = value.ifBlank { defaultValue }
 
-        // Find corresponding property and set designer properties on it
-        val matchingProp = properties.firstOrNull { it.name == name }
-        if (matchingProp != null) {
-            matchingProp.designerAlwaysSend = alwaysSend
-            matchingProp.designerDefaultValue = finalDefaultValue
-        }
+        applyToProperty()
 
         val jsonObj = JSONObject()
             .put("name", name)

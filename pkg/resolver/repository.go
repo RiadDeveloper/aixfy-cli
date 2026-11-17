@@ -178,10 +178,17 @@ func DefaultLocalRepository() *LocalRepository {
 		return NewLocalRepository(localRepoPath, "local")
 	}
 
-	// Fallback to local repository directory next to executable or in Cwd.
+	// Fallback: the per-user data directory, not the executable's
+	// directory — a system-wide install (C:\Program Files,
+	// /usr/local/bin) is not user-writable, so a cache next to the
+	// exe would fail every sync at startup. AIXFY_HOME wins when set.
 	// We completely avoid any global system maven folders (e.g. ~/.m2).
 	var repoPath string
-	if exePath, errExe := os.Executable(); errExe == nil {
+	if home := expandHome(os.Getenv("AIXFY_HOME")); home != "" {
+		repoPath = filepath.Join(home, "repository")
+	} else if home := defaultAixfyHomeDir(); home != "" {
+		repoPath = filepath.Join(home, "repository")
+	} else if exePath, errExe := os.Executable(); errExe == nil {
 		repoPath = filepath.Join(filepath.Dir(exePath), "repository")
 	} else {
 		cwd, _ := os.Getwd()

@@ -278,7 +278,7 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	entries, err := os.ReadDir(filepath.Join(destProjectDir, "deps"))
 	if err == nil {
 		for _, entry := range entries {
-			if !entry.IsDir() && (strings.HasSuffix(entry.Name(), ".jar") || strings.HasSuffix(entry.Name(), ".aar")) {
+			if !entry.IsDir() && (hasExtFold(entry.Name(), ".jar") || hasExtFold(entry.Name(), ".aar")) {
 				projectDeps = append(projectDeps, entry.Name())
 			}
 		}

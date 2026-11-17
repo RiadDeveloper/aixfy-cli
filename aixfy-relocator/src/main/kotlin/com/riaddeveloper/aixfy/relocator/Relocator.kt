@@ -50,18 +50,36 @@ data class RelocationSpec(
 
 fun parseSpec(file: File): RelocationSpec {
     var prefix = ""
+    var prefixLine = -1
     val classes = sortedSetOf<String>()
     val fields = sortedMapOf<String, String>()
     val keepStrings = sortedSetOf<String>()
-    for (raw in file.readLines()) {
+    for ((lineNo, raw) in file.readLines().withIndex()) {
         val line = raw.trim()
         if (line.isEmpty() || line.startsWith("#")) continue
         val parts = line.split("\\s+".toRegex())
         when (parts[0]) {
-            "prefix" -> if (parts.size > 1) prefix = parts[1]
-            "class" -> if (parts.size > 1) classes.add(parts[1])
-            "field" -> if (parts.size > 3) fields["${parts[1]}.${parts[2]}"] = parts[3]
-            "keep-string" -> if (parts.size > 1) keepStrings.add(parts.drop(1).joinToString(" "))
+            "prefix" -> {
+                require(parts.size == 2) { "relocation spec line ${lineNo + 1}: 'prefix' needs exactly one value" }
+                require(prefix.isEmpty()) { "relocation spec line ${lineNo + 1}: duplicate 'prefix' line (first one is on line $prefixLine)" }
+                prefix = parts[1]
+                prefixLine = lineNo + 1
+            }
+            "class" -> {
+                require(parts.size == 2) { "relocation spec line ${lineNo + 1}: 'class' needs exactly one class name" }
+                classes.add(parts[1])
+            }
+            "field" -> {
+                require(parts.size == 4) { "relocation spec line ${lineNo + 1}: 'field' needs '<owner> <name> <new-name>'" }
+                fields["${parts[1]}.${parts[2]}"] = parts[3]
+            }
+            "keep-string" -> {
+                require(parts.size > 1) { "relocation spec line ${lineNo + 1}: 'keep-string' needs a value" }
+                keepStrings.add(parts.drop(1).joinToString(" "))
+            }
+            else -> throw IllegalArgumentException(
+                "relocation spec line ${lineNo + 1}: unknown directive '${parts[0]}' (expected prefix, class, field or keep-string)"
+            )
         }
     }
     require(prefix.isNotEmpty()) { "relocation spec has no prefix line" }
@@ -100,13 +118,26 @@ class RelocationRemapper(private val spec: RelocationSpec) : Remapper() {
 }
 
 fun relocate(input: File, output: File, spec: RelocationSpec) {
+    require(input.canonicalFile != output.canonicalFile) {
+        "relocator: input and output must be different files ($input)"
+    }
+    output.parentFile?.mkdirs()
     val remapper = RelocationRemapper(spec)
     JarInputStream(input.inputStream().buffered()).use { jin ->
         JarOutputStream(output.outputStream().buffered()).use { jout ->
+            // A jar may contain the same entry twice; emitting it twice
+            // makes D8/javac fail or silently pick one. Keep the first.
+            val writtenEntries = HashSet<String>()
             var entry = jin.nextJarEntry
             while (entry != null) {
                 val name = entry.name
-                val outEntry = JarEntry(remapEntryName(name, spec))
+                val outName = remapEntryName(name, spec)
+                if (!writtenEntries.add(outName)) {
+                    System.err.println("warning: duplicate jar entry '$outName' skipped")
+                    entry = jin.nextJarEntry
+                    continue
+                }
+                val outEntry = JarEntry(outName)
                 outEntry.time = entry.time // preserve timestamps
                 jout.putNextEntry(outEntry)
                 val bytes = jin.readBytes()
@@ -185,6 +216,11 @@ fun main(args: Array<String>) {
         System.err.println("Usage: relocator.jar <input.jar> <output.jar> <spec.txt>")
         exitProcess(2)
     }
-    val spec = parseSpec(File(args[2]))
-    relocate(File(args[0]), File(args[1]), spec)
+    try {
+        val spec = parseSpec(File(args[2]))
+        relocate(File(args[0]), File(args[1]), spec)
+    } catch (e: Exception) {
+        System.err.println("relocator: ${e.message}")
+        exitProcess(1)
+    }
 }

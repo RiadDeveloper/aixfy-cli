@@ -66,9 +66,10 @@ func (tc *TestCommand) logLine(line string) {
 }
 
 // Run executes `aixfy test`. filter matches test class names (substring);
-// init scaffolds a first test; noBuild skips compiling the extension;
-// list only prints the discovered tests; robolectric is not implemented
-// in this version and fails with a clear message.
+// init scaffolds a first test for every component; noBuild skips
+// compiling the extension; list only prints the discovered tests;
+// robolectric is not implemented in this version and fails with a clear
+// message.
 func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool) int {
 	if robolectric {
 		tc.lgr.Err("Robolectric support is not in this version yet — tests that touch android.* cannot run on a plain JVM. Keep the logic in pure-Java helpers so `aixfy test` can cover it.")
@@ -247,38 +248,49 @@ type componentInfo struct {
 	methods []componentMethod
 }
 
-// runInit finds the project's first component and writes a first test
-// for it under test/. It refuses to overwrite an existing test file.
+// runInit scaffolds a first test for every component in the project
+// under test/. It never overwrites an existing test file — those are
+// reported as skipped. It fails only when no component is found or a
+// new test file cannot be written.
 func (tc *TestCommand) runInit(cfg *config.Config) int {
-	comp, err := tc.findFirstComponent()
+	comps, err := tc.findComponents()
 	if err != nil {
 		tc.lgr.Err(err.Error())
 		return 1
-	}
-	ext := ".java"
-	if comp.lang == "kotlin" {
-		ext = ".kt"
-	}
-	testPath := filepath.Join(tc.fs.TestDir(), comp.class+"Test"+ext)
-	if _, err := os.Stat(testPath); err == nil {
-		tc.lgr.Err(fmt.Sprintf("%s already exists — refusing to overwrite it.", testPath))
-		return 1
-	}
-	var content string
-	if comp.lang == "kotlin" {
-		content = scaffoldKotlinTest(comp)
-	} else {
-		content = scaffoldJavaTest(comp)
 	}
 	if err := os.MkdirAll(tc.fs.TestDir(), 0755); err != nil {
 		tc.lgr.Err(fmt.Sprintf("Could not create test/: %v", err))
 		return 1
 	}
-	if err := os.WriteFile(testPath, []byte(content), 0644); err != nil {
-		tc.lgr.Err(fmt.Sprintf("Could not write %s: %v", testPath, err))
+	created, skipped := 0, 0
+	for _, comp := range comps {
+		ext := ".java"
+		if comp.lang == "kotlin" {
+			ext = ".kt"
+		}
+		testPath := filepath.Join(tc.fs.TestDir(), comp.class+"Test"+ext)
+		if _, err := os.Stat(testPath); err == nil {
+			tc.lgr.Log(fmt.Sprintf("%s already exists — skipping.", testPath))
+			skipped++
+			continue
+		}
+		var content string
+		if comp.lang == "kotlin" {
+			content = scaffoldKotlinTest(comp)
+		} else {
+			content = scaffoldJavaTest(comp)
+		}
+		if err := os.WriteFile(testPath, []byte(content), 0644); err != nil {
+			tc.lgr.Err(fmt.Sprintf("Could not write %s: %v", testPath, err))
+			return 1
+		}
+		tc.lgr.Info(fmt.Sprintf("Created %s — run `aixfy test` to run it.", testPath))
+		created++
+	}
+	if created == 0 && skipped == 0 {
+		tc.lgr.Err("No test was created.")
 		return 1
 	}
-	tc.lgr.Info(fmt.Sprintf("Created %s — run `aixfy test` to run it.", testPath))
 	return 0
 }
 
@@ -292,15 +304,16 @@ var (
 	ktMethodRe = regexp.MustCompile(`(?m)@SimpleFunction\s*(?:\([^)]*\))?\s*\n\s*(?:open\s+)?fun\s+([A-Za-z][A-Za-z0-9_]*)\s*\(([^)]*)\)(?:\s*:\s*([A-Za-z0-9_<>.? ]+?))?\s*\{`)
 )
 
-// findFirstComponent returns the first source file under src/ that
-// carries @DesignerComponent, with its @SimpleFunction methods.
-func (tc *TestCommand) findFirstComponent() (*componentInfo, error) {
-	var comp *componentInfo
+// findComponents returns every source file under src/ that carries
+// @DesignerComponent, with its @SimpleFunction methods.
+func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
+	var comps []*componentInfo
 	err := filepath.WalkDir(tc.fs.SrcDir(), func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || comp != nil {
+		if err != nil || d.IsDir() {
 			return nil
 		}
-		if !strings.HasSuffix(path, ".java") && !strings.HasSuffix(path, ".kt") {
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".java" && ext != ".kt" {
 			return nil
 		}
 		data, err := os.ReadFile(path)
@@ -308,7 +321,7 @@ func (tc *TestCommand) findFirstComponent() (*componentInfo, error) {
 			return nil
 		}
 		lang := "java"
-		if strings.HasSuffix(path, ".kt") {
+		if ext == ".kt" {
 			lang = "kotlin"
 		}
 		c := &componentInfo{lang: lang}
@@ -330,16 +343,16 @@ func (tc *TestCommand) findFirstComponent() (*componentInfo, error) {
 		} else {
 			c.methods = scanJavaMethods(string(data))
 		}
-		comp = c
+		comps = append(comps, c)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if comp == nil {
+	if len(comps) == 0 {
 		return nil, fmt.Errorf("no component found under src/ — add a @DesignerComponent class first")
 	}
-	return comp, nil
+	return comps, nil
 }
 
 func scanJavaMethods(src string) []componentMethod {
@@ -624,11 +637,11 @@ func (tc *TestCommand) discoverTests() ([]testFile, error) {
 			return nil
 		}
 		base := filepath.Base(path)
-		if !strings.HasSuffix(base, "Test.java") && !strings.HasSuffix(base, "Test.kt") {
+		if !services.HasExtFold(base, "Test.java") && !services.HasExtFold(base, "Test.kt") {
 			return nil
 		}
 		lang := "java"
-		if strings.HasSuffix(base, ".kt") {
+		if services.HasExtFold(base, ".kt") {
 			lang = "kotlin"
 		}
 		tf := testFile{path: path, lang: lang, class: strings.TrimSuffix(base, filepath.Ext(base))}
@@ -656,16 +669,16 @@ func (tc *TestCommand) compileJavaTests(bc *BuildCommand, testCp []string, tests
 		"-encoding", "UTF8",
 		"-proc:none",
 		"-nowarn",
-		"-d", outDir,
-		"-cp", strings.Join(testCp, getCpSeparator()),
+		"-d", getShortPath(outDir),
+		"-cp", strings.Join(shortPaths(testCp), getCpSeparator()),
 	}
-	argsList = append(argsList, files...)
+	argsList = append(argsList, shortPaths(files)...)
 	argsFile := filepath.Join(tc.fs.BuildFilesDir(), "javac_test.args")
 	if err := writeArgsFile(argsFile, argsList); err != nil {
 		return err
 	}
 	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
-	return pr.RunExecutable(bc.javacExe(), []string{"@" + argsFile}, nil)
+	return pr.RunExecutable(bc.javacExe(), []string{"@" + getShortPath(argsFile)}, nil)
 }
 
 // compileKotlinTests compiles Kotlin test sources with AixfyC — the same
@@ -687,15 +700,15 @@ func (tc *TestCommand) compileKotlinTests(bc *BuildCommand, testCp []string, tes
 
 func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, aixfycJar, procClasspath string, testCp, files []string, outDir, ktVer string) error {
 	aixfycArgs := []string{
-		"--out", outDir,
-		"--cp", strings.Join(testCp, getCpSeparator()),
-		"--kapt-cp", procClasspath,
-		"--kapt-out", tc.fs.BuildKaptDir(),
+		"--out", getShortPath(outDir),
+		"--cp", strings.Join(shortPaths(testCp), getCpSeparator()),
+		"--kapt-cp", getShortPath(procClasspath),
+		"--kapt-out", getShortPath(tc.fs.BuildKaptDir()),
 		"--jvm-target", "1.8",
 		"--kotlin-ver", ktVer,
 		"--src",
 	}
-	aixfycArgs = append(aixfycArgs, files...)
+	aixfycArgs = append(aixfycArgs, shortPaths(files)...)
 	argsFile := tc.fs.KotlincArgsFile()
 	if err := writeArgsFile(argsFile, aixfycArgs); err != nil {
 		return err
@@ -704,7 +717,7 @@ func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, aixfycJar,
 	javaArgs = append(javaArgs,
 		"-cp", aixfycJar,
 		"com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt",
-		"@"+argsFile,
+		"@"+getShortPath(argsFile),
 	)
 	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
 	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{
@@ -721,14 +734,14 @@ func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, testCp, f
 		return fmt.Errorf("kotlin compiler jars not found: %v", err)
 	}
 	args := []string{
-		"-cp", strings.Join(kotlincJars, getCpSeparator()),
+		"-cp", strings.Join(shortPaths(kotlincJars), getCpSeparator()),
 		"org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-		"-cp", strings.Join(testCp, getCpSeparator()),
-		"-d", outDir,
+		"-cp", strings.Join(shortPaths(testCp), getCpSeparator()),
+		"-d", getShortPath(outDir),
 		"-jvm-target", "1.8",
 		"-no-stdlib",
 	}
-	args = append(args, files...)
+	args = append(args, shortPaths(files)...)
 	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
 	return pr.RunExecutable(bc.javaExe(), args, nil)
 }
