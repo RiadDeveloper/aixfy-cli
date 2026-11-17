@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/aixfy-logo-4k.png" alt="Aixfy logo" width="320">
+</p>
+
 # Aixfy CLI - Project Architecture & Analysis
 
 This document provides a comprehensive structural and architectural analysis of the **Aixfy CLI** project, outlining how everything works under the hood and exactly where each subsystem is located.
