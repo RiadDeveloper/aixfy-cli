@@ -3,6 +3,7 @@ package commands
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -77,9 +78,15 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	var extDeps []resolver.Artifact
 	var needProjectSync bool
 	if cfg != nil {
-		extDeps, _ = bc.lib.ExtensionDependencies(cfg, false, true, true)
-		dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
-		needProjectSync = dc.doProjectDepsNeedSync(cfg, extDeps)
+		var err error
+		extDeps, err = bc.lib.ExtensionDependencies(cfg, false, true, true)
+		if err != nil {
+			bc.lgr.Warn(fmt.Sprintf("Could not list extension dependencies (%v); assuming a sync is needed.", err))
+			needProjectSync = true
+		} else {
+			dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
+			needProjectSync = dc.doProjectDepsNeedSync(cfg, extDeps)
+		}
 	}
 
 	if needDevSync || needProjectSync {
@@ -106,14 +113,14 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	componentsJson := filepath.Join(bc.fs.BuildRawDir(), "components.json")
 	buildInfosJson := filepath.Join(bc.fs.BuildRawDir(), "files", "component_build_infos.json")
 	if _, errC := os.Stat(componentsJson); os.IsNotExist(errC) {
-		bc.lgr.Err("Unable to find components.json or component_build_infos.json")
+		bc.lgr.Err(fmt.Sprintf("Unable to find components.json at %s", componentsJson))
 		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent annotation", color.GreenString("help "))
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
 		return 1
 	}
 	if _, errB := os.Stat(buildInfosJson); os.IsNotExist(errB) {
-		bc.lgr.Err("Unable to find components.json or component_build_infos.json")
+		bc.lgr.Err(fmt.Sprintf("Unable to find component_build_infos.json at %s", buildInfosJson))
 		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent annotation", color.GreenString("help "))
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
@@ -458,7 +465,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	}
 
 	if len(javaFiles) > 0 {
-		if err := bc.compileJavaFiles(compileClasspath, cfg.Desugar, javaFiles); err != nil {
+		if err := bc.compileJavaFiles(compileClasspath, javaFiles); err != nil {
 			return err
 		}
 	}
@@ -466,16 +473,15 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	return nil
 }
 
-func (bc *BuildCommand) compileJavaFiles(classpath []string, supportJava8 bool, files []string) error {
+func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) error {
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {
 		return err
 	}
 
-	javaVer := "1.7"
-	if supportJava8 {
-		javaVer = "1.8"
-	}
+	// Java 8 is the floor: -source 1.7 was removed in JDK 20 (JDK 21 minimum
+	// is 8), so 1.7 fails on any current JDK.
+	javaVer := "1.8"
 
 	env := []string{
 		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
@@ -767,6 +773,14 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 
 	zw := zip.NewWriter(out)
 	defer zw.Close()
+
+	// --optimize: use the slowest (best) Deflate compression instead of the
+	// default level, so AndroidRuntime.jar comes out as small as possible.
+	if zipOptimize {
+		zw.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) {
+			return flate.NewWriter(w, flate.BestCompression)
+		})
+	}
 
 	// 1. Copy classes from sources.jar
 	zr, err := zip.OpenReader(sourcesJarPath)
@@ -1435,13 +1449,13 @@ func (bc *BuildCommand) incrementComponentVersions() error {
 	if _, err := os.Stat(buildInfosFile); err == nil {
 		infoBytes, err := os.ReadFile(buildInfosFile)
 		if err == nil {
-			var buildInfos map[string]interface{}
+			// The processor writes component_build_infos.json as a JSON
+			// array of objects (not a map), so unmarshal into a slice.
+			var buildInfos []map[string]interface{}
 			if err := json.Unmarshal(infoBytes, &buildInfos); err == nil {
-				for _, infoVal := range buildInfos {
-					if infoMap, ok := infoVal.(map[string]interface{}); ok {
-						if v, ok := infoMap["version"]; ok {
-							infoMap["version"] = incrVersion(v)
-						}
+				for _, infoMap := range buildInfos {
+					if v, ok := infoMap["version"]; ok {
+						infoMap["version"] = incrVersion(v)
 					}
 				}
 				updatedInfoBytes, err := json.MarshalIndent(buildInfos, "", "  ")

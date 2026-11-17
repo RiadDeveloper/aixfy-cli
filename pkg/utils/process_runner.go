@@ -43,6 +43,10 @@ func (pr *ProcessRunner) RunExecutable(exe string, args []string, extraEnv []str
 
 func (pr *ProcessRunner) streamOutput(r io.Reader) {
 	scanner := bufio.NewScanner(r)
+	// Compiler output lines can be very long (e.g. a full javac command);
+	// the default 64 KB scanner limit would truncate them and log a stream
+	// error instead. Allow lines up to 10 MB.
+	scanner.Buffer(make([]byte, 1024*1024), 10*1024*1024)
 	for scanner.Scan() {
 		if pr.LogCallback != nil {
 			pr.LogCallback(scanner.Text())

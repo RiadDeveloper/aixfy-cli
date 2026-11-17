@@ -32,7 +32,7 @@ func (r *PropertyAlignmentRule) Check(fs *services.FileService, cfg *config.Conf
 					Level:      "WARNING",
 					Message:    fmt.Sprintf("Component '%s', Property '%s' should start with an uppercase letter (PascalCase).", comp.Name, prop.Name),
 					File:       comp.Name,
-					Suggestion: "Rename the property to start with a capital letter (e.g. " + strings.Title(prop.Name) + ").",
+					Suggestion: "Rename the property to start with a capital letter (e.g. " + utils.TitleCase(prop.Name) + ").",
 				})
 			}
 

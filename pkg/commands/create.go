@@ -162,7 +162,7 @@ func toCamelCase(s string) string {
 	parts := splitWords(s)
 	for i := range parts {
 		if i > 0 {
-			parts[i] = strings.Title(strings.ToLower(parts[i]))
+			parts[i] = utils.TitleCase(strings.ToLower(parts[i]))
 		} else {
 			parts[i] = strings.ToLower(parts[i])
 		}
@@ -173,7 +173,7 @@ func toCamelCase(s string) string {
 func toPascalCase(s string) string {
 	parts := splitWords(s)
 	for i := range parts {
-		parts[i] = strings.Title(strings.ToLower(parts[i]))
+		parts[i] = utils.TitleCase(strings.ToLower(parts[i]))
 	}
 	return strings.Join(parts, "")
 }

@@ -69,11 +69,11 @@ fun main(args: Array<String>) {
         File(System.getProperty("user.home"), ".aixfy-gradle")
     }
 
-    val installationDir = File(homeDir, "gradle-8.14.5")
+    val installationDir = File(homeDir, "gradle-$gradleVersion")
     if (!installationDir.exists() || !installationDir.isDirectory) {
         println("Aixfy Gradle Launcher: Preparing offline Gradle distribution...")
         try {
-            extractResourceAndUnzip("gradle-8.14.5-bin.zip", homeDir)
+            extractResourceAndUnzip("gradle-$gradleVersion-bin.zip", homeDir)
             println("Aixfy Gradle Launcher: Offline Gradle distribution prepared successfully.")
         } catch (e: Exception) {
             System.err.println("Aixfy Gradle Launcher Error: Failed to extract embedded Gradle distribution: ${e.message}")

@@ -50,12 +50,7 @@ func normalizeArgs(args []string) []string {
 				normalized = append(normalized, arg)
 				continue
 			}
-			switch name {
-			case "gradle", "maven", "self", "dir", "minSdk", "kt", "dx":
-				normalized = append(normalized, "--"+name)
-			default:
-				normalized = append(normalized, "--"+name)
-			}
+			normalized = append(normalized, "--"+name)
 		} else {
 			normalized = append(normalized, arg)
 		}

@@ -455,13 +455,6 @@ func (ls *LibService) JetifierJar() (string, error) {
 	return "", fmt.Errorf("jetifier library is absent")
 }
 
-func (ls *LibService) FastJar() (string, error) {
-	if path, err := ls.fs.ResolveFilePath("tools", "fast.jar"); err == nil {
-		return path, nil
-	}
-	return "", fmt.Errorf("fast.jar is absent")
-}
-
 // AixfycJar returns the path to our custom AixfyC Kotlin compiler driver JAR (kotlin-compiler-<version>.jar).
 //
 // AixfyC is the Kotlin compiler driver built and owned by the Aixfy project.

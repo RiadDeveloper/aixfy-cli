@@ -124,6 +124,18 @@ class MetadataGenerator(
             Paths.get(projectRoot, "src", "AndroidManifest.xml").toFile()
         }
 
+        // A project with zero extensions leaves the array empty; accessing
+        // index 0 would throw IndexOutOfBoundsException. Just write the
+        // empty array and let the build fail later with a clear error.
+        if (buildInfoJsonArray.length() == 0) {
+            val buildInfoJsonFile =
+                Paths.get(rawBuildDir.toString(), "files", "component_build_infos.json").toFile().apply {
+                    this.parentFile.mkdirs()
+                }
+            buildInfoJsonFile.writeText(serializeJson(buildInfoJsonArray))
+            return
+        }
+
         val builder = DocumentBuilderFactory.newInstance().newDocumentBuilder()
         val doc = builder.parse(manifest)
 
@@ -150,7 +162,9 @@ class MetadataGenerator(
 
     private fun metadataFile(): AixfyYaml {
         val projectPath = Paths.get(projectRoot)
-        val configFile = listOf("aixfy.yml", "aixfy.yaml")
+        // Go accepts AIXFY.yml / AIXFY.yaml too, so the processor must look
+        // for those as well, or a project using the uppercase name fails here.
+        val configFile = listOf("aixfy.yml", "aixfy.yaml", "AIXFY.yml", "AIXFY.yaml")
             .map { projectPath.resolve(it).toFile() }
             .firstOrNull { it.exists() }
             ?: projectPath.resolve("aixfy.yml").toFile()

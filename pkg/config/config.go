@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 
+	"aixfy/pkg/utils"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -101,7 +103,7 @@ func NewDefaultConfig() *Config {
 		Repositories:         []string{},
 		Kotlin: KotlinConfig{
 			Enabled:         false,
-			CompilerVersion: "1.8.0",
+			CompilerVersion: utils.DefaultKtVersion,
 		},
 	}
 }
@@ -130,7 +132,7 @@ func LoadConfig(filePath string) (*Config, error) {
 		cfg.Kotlin.CompilerVersion = cfg.KotlinVersion
 	}
 	if cfg.Kotlin.Enabled && cfg.Kotlin.CompilerVersion == "" {
-		cfg.Kotlin.CompilerVersion = "1.8.0"
+		cfg.Kotlin.CompilerVersion = utils.DefaultKtVersion
 	}
 
 	return cfg, nil

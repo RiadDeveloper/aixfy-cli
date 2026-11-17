@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // CopyFile copies a file from src to dst.
@@ -104,6 +105,17 @@ func ToParamCase(s string) string {
 		words[i] = strings.ToLower(words[i])
 	}
 	return strings.Join(words, "-")
+}
+
+// TitleCase uppercases the first letter of s (replaces the deprecated
+// strings.Title, which also mishandles non-ASCII input).
+func TitleCase(s string) string {
+	if s == "" {
+		return s
+	}
+	r := []rune(s)
+	r[0] = unicode.ToUpper(r[0])
+	return string(r)
 }
 
 // ScaffoldConfigs creates standard project files (aixfy.yml, .gitignore, README.md, IntelliJ IDEA & Eclipse configurations)

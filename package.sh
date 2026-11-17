@@ -30,13 +30,70 @@ else
     echo "[WARNING] Default icon.png not found at $AIXFY_HOME/icon.png"
 fi
 
-# 3. Copy compiler & dependencies from project root
+# 3. Rebuild the bundled Kotlin tools so dist/ ships fresh jars.
+# (package.bat does the AixfyC step; this also rebuilds the annotation
+# processor and the desugarer, whose jars live in lib/tools/.)
+# Uses the Gradle wrapper of each module; needs network on first run.
+GRADLEW="$AIXFY_HOME/aixfy-annotation-processor/gradlew"
+if [ -f "$GRADLEW" ]; then
+    echo "==> Rebuilding annotation processor jar..."
+    (cd "$AIXFY_HOME/aixfy-annotation-processor" && ./gradlew copyProcessorJar --no-daemon -q)
+else
+    echo "[WARNING] gradlew not found in aixfy-annotation-processor; using the existing lib/tools/aixfy-processor.jar"
+fi
+
+DESUGAR_GRADLEW="$AIXFY_HOME/aixfy-desugar-core/gradlew"
+if [ -f "$DESUGAR_GRADLEW" ]; then
+    echo "==> Rebuilding desugar jar..."
+    (cd "$AIXFY_HOME/aixfy-desugar-core" && ./gradlew copyDesugarJar --no-daemon -q)
+else
+    echo "[WARNING] gradlew not found in aixfy-desugar-core; using the existing lib/tools/aixfy-desugar.jar"
+fi
+
+echo "==> Compiling and packaging custom AixfyC compiler driver..."
+(cd "$AIXFY_HOME/aixfy-kotlin-compiler" && ./gradlew clean shadowJar --no-daemon -q)
+mkdir -p "$AIXFY_HOME/lib/kotlin-compiler"
+# Delete any stale versioned jars so only the freshly built one remains
+rm -f "$AIXFY_HOME/lib/kotlin-compiler/kotlin-compiler-"*.jar
+# Copy the newly built fat jar (Gradle names it based on archiveVersion in build.gradle.kts)
+for f in "$AIXFY_HOME/aixfy-kotlin-compiler/build/libs/kotlin-compiler-"*.jar; do
+    cp "$f" "$AIXFY_HOME/lib/kotlin-compiler/"
+    echo "==> Installed: $(basename "$f")"
+done
+if ! ls "$AIXFY_HOME/lib/kotlin-compiler/kotlin-compiler-"*.jar >/dev/null 2>&1; then
+    echo "[ERROR] No kotlin-compiler-*.jar found in build output."
+    exit 1
+fi
+
+# 4. Copy compiler & dependencies from project root
 echo "==> Bundling local compilers and libraries..."
 if [ -d "$AIXFY_HOME/lib" ]; then
     cp -R "$AIXFY_HOME/lib/"* "$DIST_DIR/lib/"
 else
     echo "[WARNING] lib directory not found at $AIXFY_HOME/lib"
 fi
+
+# 5. Smoke test: every jar the Go code resolves must exist in dist/lib/
+echo "==> Verifying packaged tools..."
+MISSING=0
+for jar in \
+    "lib/tools/aixfy-processor.jar" \
+    "lib/tools/aixfy-desugar.jar" \
+    "lib/tools/d8.jar" \
+    "lib/tools/jetifier.jar" \
+    "lib/tools/asm-9.6.jar" \
+    "lib/kotlin-compiler/kotlin-compiler-1.9.24.jar" \
+    "lib/proguard/proguard-7.9.1.jar" ; do
+    if [ ! -f "$DIST_DIR/$jar" ]; then
+        echo "[ERROR] Missing in dist: $jar"
+        MISSING=1
+    fi
+done
+if [ "$MISSING" -ne 0 ]; then
+    echo "[ERROR] Packaging incomplete — see missing files above."
+    exit 1
+fi
+echo "==> All bundled tools present."
 
 echo
 echo "============================================================"
