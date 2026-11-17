@@ -18,6 +18,7 @@ import (
 
 	"aixfy/pkg/analyzer"
 	pkgblocks "aixfy/pkg/blocks"
+	"aixfy/pkg/buildstate"
 	"aixfy/pkg/config"
 	"aixfy/pkg/diagnostics"
 	"aixfy/pkg/docs"
@@ -41,10 +42,17 @@ type BuildCommand struct {
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
+	// forceRebuild ignores the incremental-build cache (see Run). Set
+	// from the --force flag.
+	forceRebuild bool
 	// shippedAars holds the .aar files that ship whole inside the .aix
 	// (under <package>/aars/), because they carry resources. Set during
 	// the merge; staged by assemble(). See aar.go.
 	shippedAars []string
+	// shippedAarArts holds the resolver artifacts behind shippedAars,
+	// in the same order — the merge loop records them so repackaging
+	// can match repackage_aars entries by coordinate.
+	shippedAarArts []resolver.Artifact
 	// diag collects parsed compiler errors so a failed build can show a
 	// clean summary instead of only the raw log. Created in compile().
 	diag *diagnostics.Collector
@@ -129,6 +137,40 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		}
 	}
 
+	// Round 6 — incremental build + pre-compile source checks.
+	// The fingerprint covers sources, assets, local deps, the last sync
+	// (which remote versions were resolved) and the build flags. Two
+	// builds with the same fingerprint produce byte-identical output
+	// (reproducible builds), so when nothing changed the previous .aix
+	// is still valid and the whole build can be skipped.
+	fpOpts := buildstate.FingerprintOptions{
+		Debug: debugBuild, Proguard: pgBuild, R8: r8Build,
+		ZipOptimize: zipOptimize, R8Dex: r8Dex, Blocks: blocks,
+		KeepManifest: keepManifest, Kt: kt,
+		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
+	}
+	fp, fpErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts)
+	if fpErr == nil && !bc.forceRebuild {
+		if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil && st.Fingerprint == fp {
+			if _, err := os.Stat(st.AixFile); err == nil {
+				bc.outputAix = st.AixFile
+				bc.lgr.Log(fmt.Sprintf("Nothing changed since the last build — %s is up to date.", filepath.Base(st.AixFile)), color.GreenString("up to date "))
+				bc.logFinalLine(true)
+				return 0
+			}
+		}
+	}
+	// Fail fast on source problems the compiler would only report as a
+	// raw stack trace (bad block types, duplicate block names, APIs
+	// above min_sdk). No task is running here, so a failure must not
+	// call StopTask (it panics with no active task).
+	if fpErr == nil {
+		if bc.printDiagnostics(analyzer.AnalyzeSources(bc.fs, cfg, fp)) {
+			bc.logFinalLine(false)
+			return 1
+		}
+	}
+
 	bc.lgr.StartTask("Compiling sources")
 	if err := bc.mergeManifests(cfg); err != nil {
 		bc.catchAndStop(err)
@@ -173,47 +215,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 	// Run static checks
 	diagnostics := analyzer.Analyze(bc.fs, cfg, comps, buildInfos)
-	hasErrors := false
-	for i, diag := range diagnostics {
-		if diag.Level == "ERROR" {
-			hasErrors = true
-		}
-
-		// Configure level prefix with colors
-		var prefix string
-		if diag.Level == "ERROR" {
-			prefix = color.RedString("✗ error ")
-		} else {
-			prefix = color.YellowString("⚠ warn  ")
-		}
-
-		// Format header message: [Rule Name] Message
-		ruleStr := ""
-		if diag.Rule != "" {
-			ruleStr = color.New(color.Bold, color.FgCyan).Sprintf("[%s] ", diag.Rule)
-		}
-		bc.lgr.Log(ruleStr+diag.Message, prefix)
-
-		// Print file location if available
-		if diag.File != "" {
-			label := color.New(color.FgHiBlack).Sprint("📍 Location:   ")
-			fileStr := color.New(color.FgWhite).Sprint(diag.File)
-			bc.lgr.Log(label+fileStr, "        ")
-		}
-
-		// Print helpful fix suggestions if available
-		if diag.Suggestion != "" {
-			label := color.New(color.FgHiBlack).Sprint("💡 Suggestion: ")
-			sugStr := color.GreenString(diag.Suggestion)
-			bc.lgr.Log(label+sugStr, "        ")
-		}
-
-		// Print empty spacing line between multiple issues for clean styling
-		if i < len(diagnostics)-1 {
-			bc.lgr.Log("", "        ")
-		}
-	}
-	if hasErrors {
+	if bc.printDiagnostics(diagnostics) {
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
 		return 1
@@ -343,8 +345,65 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 	bc.lgr.StopTask(true)
 
+	// Record this build so the next one can be incremental and the
+	// version-bump check can compare against it. Best-effort: a
+	// failure here must never fail a successful build.
+	if fpErr == nil && bc.outputAix != "" {
+		_ = buildstate.WriteLastBuild(bc.fs, buildstate.LastBuild{
+			Version:     cfg.Version,
+			Fingerprint: fp,
+			AixFile:     bc.outputAix,
+		})
+	}
+
 	bc.logFinalLine(true)
 	return 0
+}
+
+// printDiagnostics prints analyzer findings in the standard format and
+// reports whether any of them is an ERROR (which fails the build).
+func (bc *BuildCommand) printDiagnostics(diagnostics []analyzer.Diagnostic) bool {
+	hasErrors := false
+	for i, diag := range diagnostics {
+		if diag.Level == "ERROR" {
+			hasErrors = true
+		}
+
+		// Configure level prefix with colors
+		var prefix string
+		if diag.Level == "ERROR" {
+			prefix = color.RedString("✗ error ")
+		} else {
+			prefix = color.YellowString("⚠ warn  ")
+		}
+
+		// Format header message: [Rule Name] Message
+		ruleStr := ""
+		if diag.Rule != "" {
+			ruleStr = color.New(color.Bold, color.FgCyan).Sprintf("[%s] ", diag.Rule)
+		}
+		bc.lgr.Log(ruleStr+diag.Message, prefix)
+
+		// Print file location if available
+		if diag.File != "" {
+			label := color.New(color.FgHiBlack).Sprint("📍 Location:   ")
+			fileStr := color.New(color.FgWhite).Sprint(diag.File)
+			bc.lgr.Log(label+fileStr, "        ")
+		}
+
+		// Print helpful fix suggestions if available
+		if diag.Suggestion != "" {
+			label := color.New(color.FgHiBlack).Sprint("💡 Suggestion: ")
+			sugStr := color.GreenString(diag.Suggestion)
+			bc.lgr.Log(label+sugStr, "        ")
+		}
+
+		// Print empty spacing line between multiple issues for clean styling
+		if i < len(diagnostics)-1 {
+			bc.lgr.Log("", "        ")
+		}
+	}
+	return hasErrors
 }
 
 func (bc *BuildCommand) catchAndStop(err error) {
@@ -493,9 +552,34 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	fileCount := len(javaFiles) + len(ktFiles)
 	bc.lgr.Info(fmt.Sprintf("Picked %d source file(s)", fileCount))
 
-	deps, err := bc.lib.ExtensionDependencies(cfg, true, true, true)
+	compileClasspath, err := bc.buildCompileClasspath(cfg)
 	if err != nil {
 		return err
+	}
+
+	if len(ktFiles) > 0 {
+		if err := bc.compileKtFiles(compileClasspath, cfg.Kotlin.CompilerVersion, ktFiles); err != nil {
+			return err
+		}
+	}
+
+	if len(javaFiles) > 0 {
+		if err := bc.compileJavaFiles(compileClasspath, javaFiles); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// buildCompileClasspath returns the jars the extension compiles against:
+// project dependencies in compile/provided scope, plus the Kotlin runtime
+// when the project uses Kotlin. Shared with `aixfy test`, which compiles
+// test sources against the same classpath.
+func (bc *BuildCommand) buildCompileClasspath(cfg *config.Config) ([]string, error) {
+	deps, err := bc.lib.ExtensionDependencies(cfg, true, true, true)
+	if err != nil {
+		return nil, err
 	}
 
 	var compileClasspath []string
@@ -532,19 +616,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		}
 	}
 
-	if len(ktFiles) > 0 {
-		if err := bc.compileKtFiles(compileClasspath, cfg.Kotlin.CompilerVersion, ktFiles); err != nil {
-			return err
-		}
-	}
-
-	if len(javaFiles) > 0 {
-		if err := bc.compileJavaFiles(compileClasspath, javaFiles); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return compileClasspath, nil
 }
 
 func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) error {
@@ -781,7 +853,6 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(classpath []string, ktVer stri
 	})
 }
 
-
 func (bc *BuildCommand) packageSourcesJar() (string, error) {
 	sourcesJarPath := filepath.Join(bc.fs.BuildRawDir(), "files", "sources.jar")
 	os.MkdirAll(filepath.Dir(sourcesJarPath), 0755)
@@ -923,6 +994,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 			if art.Packaging == "aar" {
 				if dir := bc.extractedAarDir(art); dir != "" && aarHasResources(dir) {
 					bc.shippedAars = append(bc.shippedAars, art.ArtifactFile)
+					bc.shippedAarArts = append(bc.shippedAarArts, art)
 					bc.lgr.Info(fmt.Sprintf("Shipping AAR with resources as-is: %s", filepath.Base(art.ArtifactFile)))
 					continue
 				}
@@ -1026,7 +1098,20 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 
 func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config) error {
 	outputJar := filepath.Join(bc.fs.BuildRawDir(), "files", "sources.dsgr.jar")
+	if err := bc.runDesugarer(sourcesJarPath, outputJar, cfg); err != nil {
+		return err
+	}
+	copyFile(outputJar, sourcesJarPath)
+	os.Remove(outputJar)
+	return nil
+}
 
+// runDesugarer runs the bundled desugarer (aixfy-desugar-core) on one
+// jar: inputJar -> outputJar. Shared by execDesugarer (extension
+// sources) and AAR repackaging (a repacked AAR's relocated
+// classes.jar never enters the merged jar, so D8 never sees it —
+// Rush desugars repacked AAR classes explicitly for the same reason).
+func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Config) error {
 	jh, _ := bc.fs.JavaHomeDir()
 	bootclasspath := filepath.Join(jh, "jmods", "java.base.jmod")
 	if _, err := os.Stat(filepath.Join(jh, "jre", "lib", "rt.jar")); err == nil {
@@ -1063,7 +1148,7 @@ func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config)
 		"--desugar_try_with_resources_if_needed",
 		"--copy_bridges_from_classpath",
 		"--bootclasspath_entry", getShortPath(bootclasspath),
-		"--input", getShortPath(sourcesJarPath),
+		"--input", getShortPath(inputJar),
 		"--output", getShortPath(outputJar),
 	}
 	for _, dep := range classpathJars {
@@ -1096,13 +1181,7 @@ func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config)
 	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
-		return err
-	}
-
-	copyFile(outputJar, sourcesJarPath)
-	os.Remove(outputJar)
-	return nil
+	return pr.RunExecutable(bc.javaExe(), args, nil)
 }
 
 func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) error {
@@ -1317,6 +1396,13 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 
 	outDir := filepath.Join(bc.fs.Cwd, "out")
 	os.MkdirAll(outDir, 0755)
+
+	// Repackage whole AARs listed in repackage_aars: (round 6) before
+	// staging — repackaging swaps the shippedAars entries for the
+	// repacked file paths.
+	if err := bc.repackageAars(cfg); err != nil {
+		return err
+	}
 
 	// Stage resource-bearing AARs and tell App Inventor about them
 	// (see aar.go) before the raw directory is zipped.

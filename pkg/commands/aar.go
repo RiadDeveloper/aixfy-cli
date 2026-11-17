@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"aixfy/pkg/resolver"
@@ -117,6 +118,9 @@ func (bc *BuildCommand) updateBuildInfosLibraries() error {
 	for _, aar := range bc.shippedAars {
 		names = append(names, filepath.Base(aar))
 	}
+	// Sorted, so the file is identical across builds even if the
+	// staging order ever changes.
+	sort.Slice(names, func(i, j int) bool { return names[i].(string) < names[j].(string) })
 	for _, info := range infos {
 		info["libraries"] = names
 	}

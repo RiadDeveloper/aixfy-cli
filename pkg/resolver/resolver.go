@@ -43,6 +43,14 @@ func (ar *ArtifactResolver) CloseHttpConn() {
 	}
 }
 
+// ListVersions returns all known versions of an artifact, ascending,
+// merged across the configured repositories (custom + defaults). Used
+// by `aixfy deps outdated`.
+func (ar *ArtifactResolver) ListVersions(groupId, artifactId string) ([]MavenVersion, error) {
+	composite := NewCompositeRepository(ar.repos, "outdated")
+	return composite.ListVersions(groupId, artifactId)
+}
+
 func (ar *ArtifactResolver) resolvePomAndParents(coordinate string) ([]Pom, error) {
 	if coordinate == "" {
 		return nil, nil
@@ -240,7 +248,11 @@ func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, excl
 		return nil, nil
 	}
 	for _, ex := range exclude {
-		if ex == coordinate {
+		ex = strings.TrimSpace(ex)
+		// An entry may be a full coordinate ("g:a:v", as in the
+		// aixfy.yml template) or just "g:a" (as Gradle writes it):
+		// either form excludes every version of that artifact.
+		if ex == coordinate || strings.HasPrefix(coordinate, ex+":") {
 			return nil, nil
 		}
 	}

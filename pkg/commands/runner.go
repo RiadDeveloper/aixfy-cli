@@ -123,6 +123,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var keepManifestFlag bool
 	var watchFlag bool
 	var versionedAixFlag bool
+	var forceFlag bool
 
 	var buildCmd = &cobra.Command{
 		Use:   "build",
@@ -147,8 +148,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			}
 
 			builder := NewBuildCommand(fs, lgr, lib)
+			builder.forceRebuild = forceFlag
 			if watchFlag {
-				os.Exit(watchAndBuild(fs, lgr, lib, debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag))
+				os.Exit(watchAndBuild(fs, lgr, lib, debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, forceFlag))
 			}
 			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag))
 		},
@@ -167,6 +169,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Pass to keep (activity, service, receiver, provider) classes declared in manifest.")
 	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/ and aixfy.yml for changes and rebuild automatically. Stop with Ctrl+C.")
 	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with `versioned_aix: true` in aixfy.yml).")
+	buildCmd.Flags().BoolVar(&forceFlag, "force", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
 
 	// Clean Command
 	var cleanAllFlag bool
@@ -307,6 +310,31 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	}
 
 	depsCmd.AddCommand(treeCmd)
+
+	var updateOutdatedFlag bool
+	var outdatedCmd = &cobra.Command{
+		Use:   "outdated",
+		Short: "Lists dependencies with newer versions available, and updates them with --update.",
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			deps := NewDepsCommand(fs, lgr, lib)
+			os.Exit(deps.RunOutdated(updateOutdatedFlag))
+		},
+	}
+	outdatedCmd.Flags().BoolVarP(&updateOutdatedFlag, "update", "u", false, "Rewrite aixfy.yml with the latest versions and sync.")
+	depsCmd.AddCommand(outdatedCmd)
 
 	// Upgrade Command
 	var forceUpgradeFlag bool
@@ -619,7 +647,43 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd, copyCmd, addCmd)
+	// Test Command
+	var testFilterFlag string
+	var testInitFlag, testNoBuildFlag, testListFlag, testRobolectricFlag bool
+	var testCmd = &cobra.Command{
+		Use:   "test [filter]",
+		Short: "Runs the project's JUnit tests (test/*Test.java or *Test.kt) on a plain JVM — no phone needed.",
+		Args:  cobra.MaximumNArgs(1),
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			filter := testFilterFlag
+			if len(args) == 1 {
+				filter = args[0]
+			}
+			test := NewTestCommand(fs, lgr, lib)
+			os.Exit(test.Run(filter, testInitFlag, testNoBuildFlag, testListFlag, testRobolectricFlag))
+		},
+	}
+	testCmd.Flags().StringVarP(&testFilterFlag, "filter", "f", "", "Only run tests whose class name contains this text.")
+	testCmd.Flags().BoolVar(&testInitFlag, "init", false, "Scaffold a first test for the project's first component and exit.")
+	testCmd.Flags().BoolVar(&testNoBuildFlag, "no-build", false, "Skip compiling the extension; use the classes from the last build.")
+	testCmd.Flags().BoolVar(&testListFlag, "list", false, "List the discovered tests and exit.")
+	testCmd.Flags().BoolVar(&testRobolectricFlag, "robolectric", false, "Run tests under Robolectric (not in this version yet).")
+
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd, copyCmd, addCmd, testCmd)
 }
 
 func printLogo() {

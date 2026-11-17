@@ -1,0 +1,966 @@
+package commands
+
+import (
+	"archive/zip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/resolver"
+	"aixfy/pkg/utils"
+)
+
+// Repackaging whole AARs (round 6, AAR renaming).
+//
+// Round 5 ships resource-bearing AARs whole, with their original file
+// names and package names. App Inventor de-duplicates AARs by package
+// name (first wins), so two extensions shipping different versions of
+// the same AAR silently resolve to one version. Repackaging fixes
+// that: selected AARs are renamed under the extension's own package —
+// classes, manifest package and resources — and ship as
+// <ext-package>.repacked.<file>.aar, so two copies can never collide.
+//
+// Opt-in via `repackage_aars:` in aixfy.yml (Maven coordinates
+// without the version, or file names for local AARs). With the key
+// absent, behaviour is exactly round 5. See the design doc
+// (aixfy-cli-go-analysis/round6-aar-rename-design.md) for the full
+// algorithm this implements.
+//
+// Pipeline: the merge loop still decides which AARs ship whole; this
+// runs in assemble(), before staging, and replaces the shippedAars
+// entries of repackaged AARs with the repacked file paths. The merged
+// jar is untouched — repackaged AAR classes never enter it.
+
+// repackagePlan is one AAR selected for repackaging.
+type repackagePlan struct {
+	art          resolver.Artifact
+	extracted    string // extracted AAR directory
+	origName     string // e.g. appcompat-1.6.1.aar
+	repackedName string // e.g. com.example.deptest.repacked.appcompat-1.6.1.aar
+	libPkg       string // manifest package, e.g. androidx.appcompat
+}
+
+// repackageAars repackages every AAR listed in cfg.RepackageAars and
+// swaps the shippedAars entries for the repacked files. No-op when
+// the key is empty.
+func (bc *BuildCommand) repackageAars(cfg *config.Config) error {
+	if len(cfg.RepackageAars) == 0 {
+		return nil
+	}
+	plans, err := bc.planRepackage(cfg)
+	if err != nil {
+		return err
+	}
+	if len(plans) == 0 {
+		return nil
+	}
+	extPath, err := bc.extensionPackagePath()
+	if err != nil {
+		return err
+	}
+	extPkg := strings.ReplaceAll(extPath, "/", ".")
+	// Combined class set of every repackaged AAR: one AAR's classes
+	// may reference another repackaged AAR's classes (appcompat
+	// calls into appcompat-resources), and those references must
+	// move together, or the first AAR keeps pointing at the
+	// original names the second AAR no longer has.
+	allClasses := make(map[string]bool)
+	for _, plan := range plans {
+		classes, err := listAarClasses(plan.extracted)
+		if err != nil {
+			return fmt.Errorf("could not list classes of %s: %w", plan.origName, err)
+		}
+		for c := range classes {
+			if !bc.keptByOriginalNames(cfg, c) {
+				allClasses[c] = true
+			}
+		}
+	}
+	// classMaps collects every relocated class (dotted form) so the
+	// build-infos fragments can be renamed defensively (§3.5).
+	classMaps := make(map[string]string)
+	for _, plan := range plans {
+		m, err := bc.repackageOneAar(plan, cfg, extPath, extPkg, allClasses)
+		if err != nil {
+			return err
+		}
+		for k, v := range m {
+			classMaps[k] = v
+		}
+		// Swap the shipped entry for the repacked file.
+		for i, shipped := range bc.shippedAars {
+			if shipped == plan.art.ArtifactFile {
+				bc.shippedAars[i] = filepath.Join(bc.fs.BuildDir(), "repacked-aars", plan.repackedName)
+			}
+		}
+	}
+	if len(classMaps) > 0 {
+		if err := bc.renameBuildInfosClasses(classMaps); err != nil {
+			bc.lgr.Warn(fmt.Sprintf("Could not rename classes in component_build_infos.json: %v", err))
+		}
+	}
+	return nil
+}
+
+// planRepackage matches the config entries against the resource AARs
+// this build ships, and validates each one. Unknown entries, AARs
+// with assets/ or libs/, and JNI-named packages missing from
+// original_names are hard errors.
+func (bc *BuildCommand) planRepackage(cfg *config.Config) ([]repackagePlan, error) {
+	// Map the shipped resource AARs by coordinate and by file name.
+	byCoord := make(map[string]resolver.Artifact)
+	byFile := make(map[string]resolver.Artifact)
+	for _, art := range bc.shippedArtifacts() {
+		byCoord[art.GroupId()+":"+art.ArtifactId()] = art
+		byFile[filepath.Base(art.ArtifactFile)] = art
+	}
+	var plans []repackagePlan
+	for _, entry := range cfg.RepackageAars {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		var art resolver.Artifact
+		var ok bool
+		if strings.Contains(entry, ":") {
+			art, ok = byCoord[entry]
+		} else {
+			art, ok = byFile[entry]
+		}
+		if !ok {
+			return nil, fmt.Errorf("repackage_aars: %q matches no resource AAR in this build — check the coordinate (group:artifact, no version) or file name", entry)
+		}
+		dir := bc.extractedAarDir(art)
+		if dir == "" {
+			return nil, fmt.Errorf("repackage_aars: could not find the extracted AAR for %q", entry)
+		}
+		plan := repackagePlan{
+			art:       art,
+			extracted: dir,
+			origName:  filepath.Base(art.ArtifactFile),
+		}
+		plan.repackedName = bc.extensionPackageDot() + ".repacked." + plan.origName
+		pkg, err := aarManifestPackage(dir)
+		if err != nil {
+			return nil, fmt.Errorf("repackage_aars: %q: %w", entry, err)
+		}
+		plan.libPkg = pkg
+		// assets/ and libs/ keep their original paths/names, so an
+		// AAR carrying them cannot be repackaged — it must stay shared.
+		if dirHasEntries(filepath.Join(dir, "assets")) {
+			return nil, fmt.Errorf("repackage_aars: %q has assets/ — its assets keep their original paths, so it cannot be repackaged; remove it from repackage_aars and ship it shared instead", entry)
+		}
+		if dirHasEntries(filepath.Join(dir, "libs")) {
+			return nil, fmt.Errorf("repackage_aars: %q has libs/ — the JARs in its libs/ folder keep their original names, so it cannot be repackaged; remove it from repackage_aars and ship it shared instead", entry)
+		}
+		if dirHasEntries(filepath.Join(dir, "jni")) {
+			if err := bc.checkNativeNames(dir, cfg.OriginalNames); err != nil {
+				return nil, fmt.Errorf("repackage_aars: %q: %w", entry, err)
+			}
+		}
+		plans = append(plans, plan)
+	}
+	// Every original_names entry must match a repackaged AAR, or it
+	// is probably a typo.
+	if len(cfg.OriginalNames) > 0 {
+		used := make(map[string]bool)
+		for _, plan := range plans {
+			classes, err := listAarClasses(plan.extracted)
+			if err != nil {
+				continue
+			}
+			for _, pkg := range cfg.OriginalNames {
+				pkgPath := strings.ReplaceAll(strings.TrimSpace(pkg), ".", "/") + "/"
+				for class := range classes {
+					if strings.HasPrefix(class, pkgPath) {
+						used[pkg] = true
+					}
+				}
+			}
+		}
+		for _, pkg := range cfg.OriginalNames {
+			if !used[strings.TrimSpace(pkg)] {
+				return nil, fmt.Errorf("original_names: %q matches no class in any repackaged AAR — check for a typo", pkg)
+			}
+		}
+	}
+	return plans, nil
+}
+
+// shippedArtifacts returns the resolver artifacts behind
+// bc.shippedAars, in merge order (recorded by the merge loop).
+func (bc *BuildCommand) shippedArtifacts() []resolver.Artifact {
+	return bc.shippedAarArts
+}
+
+// extensionPackageDot returns the extension's package in dotted form
+// (com.example.deptest), read from components.json.
+func (bc *BuildCommand) extensionPackageDot() string {
+	extPath, err := bc.extensionPackagePath()
+	if err != nil {
+		return "repacked"
+	}
+	return strings.ReplaceAll(extPath, "/", ".")
+}
+
+var manifestPackageRe = regexp.MustCompile(`package="([^"]+)"`)
+
+// aarManifestPackage reads an AAR's package from its (text)
+// AndroidManifest.xml — a regex over the package="..." attribute,
+// the same approach Rush uses.
+func aarManifestPackage(extractedDir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(extractedDir, "AndroidManifest.xml"))
+	if err != nil {
+		return "", fmt.Errorf("could not read AndroidManifest.xml: %w", err)
+	}
+	m := manifestPackageRe.FindSubmatch(data)
+	if m == nil {
+		return "", fmt.Errorf("AndroidManifest.xml has no package attribute")
+	}
+	return string(m[1]), nil
+}
+
+// listAarClasses returns the .class entries of an AAR's classes.jar
+// as internal names without the .class suffix.
+func listAarClasses(extractedDir string) (map[string]bool, error) {
+	classes := make(map[string]bool)
+	zr, err := zip.OpenReader(filepath.Join(extractedDir, "classes.jar"))
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if strings.HasSuffix(f.Name, ".class") {
+			classes[strings.TrimSuffix(f.Name, ".class")] = true
+		}
+	}
+	return classes, nil
+}
+
+// ==========================================
+// Repackaging one AAR
+// ==========================================
+
+// repackageOneAar renames one AAR's classes, manifest package and
+// resources under the extension's package and writes the repacked AAR
+// to <BuildDir>/repacked-aars/. It returns the relocated class map
+// (original dotted name -> relocated dotted name) for the defensive
+// build-infos rename.
+func (bc *BuildCommand) keptByOriginalNames(cfg *config.Config, internal string) bool {
+	for _, pkg := range cfg.OriginalNames {
+		pkg = strings.TrimSpace(pkg)
+		if pkg != "" && strings.HasPrefix(internal, strings.ReplaceAll(pkg, ".", "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (bc *BuildCommand) repackageOneAar(plan repackagePlan, cfg *config.Config, extPath, extPkg string, allClasses map[string]bool) (map[string]string, error) {
+	// Resource definitions, minus the ones App Inventor's own
+	// runtime AARs already define (those stay shared — renaming
+	// them in one library would split one shared resource into two).
+	defs, err := collectResDefs(plan.extracted)
+	if err != nil {
+		return nil, fmt.Errorf("could not collect resource definitions for %s: %w", plan.origName, err)
+	}
+	if excluded, err := bc.providedResDefs(cfg); err == nil {
+		defs.subtract(excluded)
+	}
+
+	prefix := strings.ReplaceAll(extPkg, ".", "_") + "_repacked_"
+	renameTable := make(map[resDef]string)
+	for d := range defs.defined {
+		if d.typ == "id" {
+			continue // ids are never renamed
+		}
+		if strings.HasPrefix(d.name, prefix) {
+			continue // already repackaged once
+		}
+		renameTable[d] = prefix + d.name
+		// R.txt stores the *field* name (dots and colons become
+		// underscores), while XML stores the resource name — a style
+		// called AlertDialog.AppCompat in XML is
+		// AlertDialog_AppCompat in R.txt. Index the field form too,
+		// so the R.txt rewrite finds the same rename.
+		if field := resourceField(d.name); field != d.name {
+			renameTable[resDef{typ: d.typ, name: field}] = prefix + field
+		}
+	}
+	rename := func(typ, name string) (string, bool) {
+		if n, ok := renameTable[resDef{typ: typ, name: name}]; ok {
+			return n, ok
+		}
+		// Styleable rows in R.txt are composites, S_A (or
+		// S_android_A): the styleable and the attr are renamed
+		// separately. android: attrs keep their name.
+		if typ == "styleable" {
+			if i := strings.Index(name, "_"); i > 0 {
+				s, a := name[:i], name[i+1:]
+				if rs, ok := renameTable[resDef{typ: "styleable", name: s}]; ok {
+					if strings.HasPrefix(a, "android_") {
+						return rs + "_" + a, true
+					}
+					if ra, ok := renameTable[resDef{typ: "attr", name: a}]; ok {
+						return rs + "_" + ra, true
+					}
+					return rs + "_" + a, true
+				}
+			}
+		}
+		return "", false
+	}
+
+	// Classes of this AAR, minus original_names packages (those keep
+	// their names because native code finds them by name).
+	classes, err := listAarClasses(plan.extracted)
+	if err != nil {
+		return nil, fmt.Errorf("could not list classes of %s: %w", plan.origName, err)
+	}
+	kept := func(internal string) bool { return bc.keptByOriginalNames(cfg, internal) }
+	relocated := make(map[string]bool) // internal names that move
+	for class := range classes {
+		if !kept(class) {
+			relocated[class] = true
+		}
+	}
+	// Dotted class map, for the manifest and the build infos.
+	classMap := make(map[string]string) // original dotted -> relocated dotted
+	for class := range relocated {
+		orig := strings.ReplaceAll(class, "/", ".")
+		classMap[orig] = extPkg + ".repacked." + orig
+	}
+	classRename := func(dotted string) (string, bool) {
+		n, ok := classMap[dotted]
+		return n, ok
+	}
+
+	// Intent action/category values that name a relocated class are
+	// kept as strings (they are names, not classes).
+	keepStrings := bc.intentNames(plan.extracted, classMap)
+
+	// Relocate classes.jar with the per-AAR spec, plus class lines
+	// for every other repackaged AAR's classes (cross-AAR refs).
+	relocatedJar, err := bc.relocateAarClasses(plan, cfg, extPath, relocated, allClasses, defs, renameTable, keepStrings)
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(relocatedJar)
+	classesJarBytes, err := os.ReadFile(relocatedJar)
+	if err != nil {
+		return nil, err
+	}
+
+	// Rebuild the AAR: renamed resources, rewritten manifest and
+	// R.txt, relocated classes.jar, everything else byte-identical.
+	origAar, err := zip.OpenReader(plan.art.ArtifactFile)
+	if err != nil {
+		return nil, fmt.Errorf("could not open %s: %w", plan.origName, err)
+	}
+	defer origAar.Close()
+	newPkg := extPkg + ".repacked." + plan.libPkg
+
+	outDir := filepath.Join(bc.fs.BuildDir(), "repacked-aars")
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		return nil, err
+	}
+	outPath := filepath.Join(outDir, plan.repackedName)
+	outFile, err := os.Create(outPath)
+	if err != nil {
+		return nil, err
+	}
+	zw := zip.NewWriter(outFile)
+
+	// Sorted entries + pinned timestamps: the repacked AAR must be
+	// byte-identical across builds.
+	entries := make([]*zip.File, 0, len(origAar.File))
+	entries = append(entries, origAar.File...)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+
+	for _, file := range entries {
+		name := file.Name
+		var data []byte
+		switch {
+		case name == "classes.jar":
+			data = classesJarBytes
+		case name == "R.txt":
+			raw, err := readZipEntry(file)
+			if err != nil {
+				zw.Close()
+				outFile.Close()
+				return nil, err
+			}
+			data = rewriteRTxt(raw, rename)
+		case name == "AndroidManifest.xml":
+			raw, err := readZipEntry(file)
+			if err != nil {
+				zw.Close()
+				outFile.Close()
+				return nil, err
+			}
+			data, err = rewriteManifestXML(raw, plan.libPkg, newPkg, rename, classRename)
+			if err != nil {
+				zw.Close()
+				outFile.Close()
+				return nil, fmt.Errorf("could not rewrite the manifest of %s: %w", plan.origName, err)
+			}
+		case strings.HasPrefix(name, "res/") && strings.HasSuffix(name, ".xml") && !strings.HasPrefix(name, "res/raw/"):
+			raw, err := readZipEntry(file)
+			if err != nil {
+				zw.Close()
+				outFile.Close()
+				return nil, err
+			}
+			isValues := strings.HasPrefix(name, "res/values")
+			data, err = rewriteResourceXML(raw, rename, isValues, classRename)
+			if err != nil {
+				zw.Close()
+				outFile.Close()
+				return nil, fmt.Errorf("could not rewrite %s in %s: %w", name, plan.origName, err)
+			}
+			name = renameResFilePath(name, rename)
+		case strings.HasPrefix(name, "res/"):
+			raw, err := readZipEntry(file)
+			if err != nil {
+				zw.Close()
+				outFile.Close()
+				return nil, err
+			}
+			data = raw
+			name = renameResFilePath(name, rename)
+		default:
+			raw, err := readZipEntry(file)
+			if err != nil {
+				zw.Close()
+				outFile.Close()
+				return nil, err
+			}
+			data = raw
+		}
+		hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		hdr.SetModTime(utils.ReproducibleTime())
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			zw.Close()
+			outFile.Close()
+			return nil, err
+		}
+		if _, err := w.Write(data); err != nil {
+			zw.Close()
+			outFile.Close()
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		outFile.Close()
+		return nil, err
+	}
+	if err := outFile.Close(); err != nil {
+		return nil, err
+	}
+	bc.lgr.Info(fmt.Sprintf("Repackaged %s as %s (%d resources renamed, %d classes relocated).", plan.origName, plan.repackedName, len(renameTable), len(relocated)))
+	return classMap, nil
+}
+
+// readZipEntry reads one zip entry fully.
+func readZipEntry(file *zip.File) ([]byte, error) {
+	rc, err := file.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(rc)
+}
+
+// providedResDefs collects the resource definitions of the project's
+// provided AARs (App Inventor's own runtime libraries) — the
+// exclusion set: resources they define are not renamed.
+func (bc *BuildCommand) providedResDefs(cfg *config.Config) (*resourceDefs, error) {
+	provided, err := bc.lib.ProvidedDependencies(cfg)
+	if err != nil {
+		return nil, err
+	}
+	out := &resourceDefs{defined: make(map[resDef]bool), styleables: make(map[string][]string)}
+	for _, art := range provided {
+		if art.Packaging != "aar" {
+			continue
+		}
+		dir := bc.extractedAarDir(art)
+		if dir == "" {
+			// Provided AARs are not extracted at sync; extract this
+			// one under the build dir (never into the repo tree).
+			dir = filepath.Join(bc.fs.BuildDir(), "provided-aars", strings.TrimSuffix(filepath.Base(art.ArtifactFile), filepath.Ext(art.ArtifactFile)))
+			if _, err := os.Stat(filepath.Join(dir, "AndroidManifest.xml")); err != nil {
+				if err := utils.Unzip(art.ArtifactFile, dir); err != nil {
+					continue
+				}
+			}
+		}
+		defs, err := collectResDefs(dir)
+		if err != nil {
+			continue
+		}
+		for d := range defs.defined {
+			out.defined[d] = true
+		}
+		for s, attrs := range defs.styleables {
+			out.styleables[s] = attrs
+		}
+	}
+	return out, nil
+}
+
+// intentNames collects the android:name values of <action> and
+// <category> elements in an AAR's manifest that name a relocated
+// class — those are intent names and must be kept as strings.
+func (bc *BuildCommand) intentNames(extractedDir string, classMap map[string]string) map[string]bool {
+	keep := make(map[string]bool)
+	data, err := os.ReadFile(filepath.Join(extractedDir, "AndroidManifest.xml"))
+	if err != nil {
+		return keep
+	}
+	// Small regex pass: <action android:name="..."/> and <category .../>.
+	re := regexp.MustCompile(`<(?:action|category)\s+[^>]*android:name="([^"]+)"`)
+	for _, m := range re.FindAllSubmatch(data, -1) {
+		if _, ok := classMap[string(m[1])]; ok {
+			keep[string(m[1])] = true
+		}
+	}
+	return keep
+}
+
+// relocateAarClasses builds the per-AAR relocator spec (classes +
+// renamed R fields + kept intent strings), runs the bundled
+// relocator jar on the AAR's classes.jar, desugars the result when
+// the build has desugar on, and returns the path of the final jar
+// (re-zipped with pinned timestamps and sorted entries, so the
+// repacked AAR is reproducible).
+func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Config, extPath string, relocated, allClasses map[string]bool, defs *resourceDefs, renameTable map[resDef]string, keepStrings map[string]bool) (string, error) {
+	relocatorJar, err := bc.lib.RelocatorJar()
+	if err != nil {
+		return "", err
+	}
+	prefix := extPath + "/repacked/"
+	libPkgPath := strings.ReplaceAll(plan.libPkg, ".", "/")
+
+	var sb strings.Builder
+	sb.WriteString("# Aixfy relocation spec — generated by `aixfy build` for " + plan.origName + ".\n")
+	sb.WriteString("prefix " + prefix + "\n")
+	sorted := make([]string, 0, len(relocated))
+	for c := range relocated {
+		sorted = append(sorted, c)
+	}
+	sort.Strings(sorted)
+	for _, c := range sorted {
+		sb.WriteString("class " + c + "\n")
+	}
+	// Classes of the other repackaged AARs: references to them
+	// from this AAR must move to their repacked names too.
+	extra := make([]string, 0, len(allClasses))
+	for c := range allClasses {
+		if !relocated[c] {
+			extra = append(extra, c)
+		}
+	}
+	sort.Strings(extra)
+	for _, c := range extra {
+		sb.WriteString("class " + c + "\n")
+	}
+	// The R class itself is never shipped in classes.jar (aapt
+	// generates it from R.txt at app build time), so it is not in
+	// `relocated` — but dozens of classes still reference
+	// androidx/appcompat/R and R$<type>. Relocate those references
+	// explicitly, one class line per R.txt type, or the repacked
+	// classes keep stale references to the original package.
+	rTypes := make(map[string]bool)
+	for d := range defs.defined {
+		rTypes[d.typ] = true
+	}
+	sb.WriteString("class " + libPkgPath + "/R\n")
+	rTypeList := make([]string, 0, len(rTypes))
+	for t := range rTypes {
+		rTypeList = append(rTypeList, t)
+	}
+	sort.Strings(rTypeList)
+	for _, t := range rTypeList {
+		sb.WriteString("class " + libPkgPath + "/R$" + t + "\n")
+	}
+	// R-field renames: (type, field) -> renamed field. The R class
+	// owner is <lib-pkg>/R$<type>.
+	type fieldRename struct {
+		owner, from, to string
+	}
+	var fields []fieldRename
+	for d, newName := range renameTable {
+		fields = append(fields, fieldRename{
+			owner: libPkgPath + "/R$" + d.typ,
+			from:  resourceField(d.name),
+			to:    resourceField(newName),
+		})
+	}
+	// Styleable composite fields: S_A -> renamedS_renamedA, added
+	// when either side is defined. android: attrs keep their
+	// android_ prefix: S_android_A -> renamedS_android_A.
+	for styleable, attrs := range defs.styleables {
+		renamedS, sOk := renameTable[resDef{typ: "styleable", name: styleable}]
+		for _, attr := range attrs {
+			isAndroid := strings.HasPrefix(attr, "android:")
+			plain := strings.TrimPrefix(attr, "android:")
+			renamedA, aOk := renameTable[resDef{typ: "attr", name: plain}]
+			if !sOk && !aOk {
+				continue
+			}
+			from := resourceField(styleable) + "_"
+			to := resourceField(styleable) + "_"
+			if sOk {
+				to = resourceField(renamedS) + "_"
+			}
+			if isAndroid {
+				from += "android_" + resourceField(plain)
+				to += "android_" + resourceField(plain)
+			} else if aOk {
+				from += resourceField(plain)
+				to += resourceField(renamedA)
+			} else {
+				from += resourceField(plain)
+				to += resourceField(plain)
+			}
+			fields = append(fields, fieldRename{
+				owner: libPkgPath + "/R$styleable",
+				from:  from,
+				to:    to,
+			})
+		}
+	}
+	sort.Slice(fields, func(i, j int) bool {
+		if fields[i].owner != fields[j].owner {
+			return fields[i].owner < fields[j].owner
+		}
+		return fields[i].from < fields[j].from
+	})
+	for _, f := range fields {
+		sb.WriteString("field " + f.owner + " " + f.from + " " + f.to + "\n")
+	}
+	keptStrings := make([]string, 0, len(keepStrings))
+	for s := range keepStrings {
+		keptStrings = append(keptStrings, s)
+	}
+	sort.Strings(keptStrings)
+	for _, s := range keptStrings {
+		sb.WriteString("keep-string " + s + "\n")
+	}
+	specPath := filepath.Join(bc.fs.BuildDir(), "relocation-"+strings.TrimSuffix(plan.origName, ".aar")+".txt")
+	if err := os.WriteFile(specPath, []byte(sb.String()), 0644); err != nil {
+		return "", fmt.Errorf("failed to write relocation spec: %w", err)
+	}
+
+	workDir := filepath.Join(bc.fs.BuildDir(), "repackaged-classes")
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		return "", err
+	}
+	inJar := filepath.Join(plan.extracted, "classes.jar")
+	relocatedJar := filepath.Join(workDir, strings.TrimSuffix(plan.origName, ".aar")+".relocated.jar")
+	args := []string{"-jar", relocatorJar, inJar, relocatedJar, specPath}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
+		os.Remove(relocatedJar)
+		return "", fmt.Errorf("relocation of %s failed: %w", plan.origName, err)
+	}
+	finalJar := relocatedJar
+	if cfg.Desugar {
+		desugaredJar := filepath.Join(workDir, strings.TrimSuffix(plan.origName, ".aar")+".desugared.jar")
+		if err := bc.runDesugarer(relocatedJar, desugaredJar, cfg); err != nil {
+			return "", fmt.Errorf("desugaring %s failed: %w", plan.origName, err)
+		}
+		os.Remove(relocatedJar)
+		finalJar = desugaredJar
+	}
+	// Re-zip with pinned timestamps + sorted entries: neither the
+	// relocator nor the desugarer guarantees deterministic zip
+	// metadata, and the repacked AAR must be byte-identical across
+	// builds.
+	normalizedJar := filepath.Join(workDir, strings.TrimSuffix(plan.origName, ".aar")+".jar")
+	if err := normalizeJar(finalJar, normalizedJar); err != nil {
+		return "", err
+	}
+	if finalJar != relocatedJar {
+		os.Remove(finalJar)
+	} else {
+		os.Remove(relocatedJar)
+	}
+	return normalizedJar, nil
+}
+
+// normalizeJar copies a jar with sorted entries and pinned
+// timestamps, so its bytes are deterministic across builds.
+func normalizeJar(inPath, outPath string) error {
+	zr, err := zip.OpenReader(inPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	entries := make([]*zip.File, 0, len(zr.File))
+	entries = append(entries, zr.File...)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	outFile, err := os.Create(outPath)
+	if err != nil {
+		return err
+	}
+	zw := zip.NewWriter(outFile)
+	for _, file := range entries {
+		// Directory entries carry no data and are implied by the
+		// file entries; dropping them also removes stale entries
+		// left at a relocated package's original path.
+		if strings.HasSuffix(file.Name, "/") {
+			continue
+		}
+		data, err := readZipEntry(file)
+		if err != nil {
+			zw.Close()
+			outFile.Close()
+			return err
+		}
+		hdr := &zip.FileHeader{Name: file.Name, Method: zip.Deflate}
+		hdr.SetModTime(utils.ReproducibleTime())
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			zw.Close()
+			outFile.Close()
+			return err
+		}
+		if _, err := w.Write(data); err != nil {
+			zw.Close()
+			outFile.Close()
+			return err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		outFile.Close()
+		return err
+	}
+	return outFile.Close()
+}
+
+// renameBuildInfosClasses renames relocated class names in the
+// build-infos fragments (the extension's own manifest elements),
+// defensively: only exact string matches are replaced, so in the
+// common case this is a no-op.
+func (bc *BuildCommand) renameBuildInfosClasses(classMap map[string]string) error {
+	path := filepath.Join(bc.fs.BuildRawDir(), "files", "component_build_infos.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var infos []map[string]interface{}
+	if err := json.Unmarshal(data, &infos); err != nil {
+		return err
+	}
+	var walk func(v interface{}) interface{}
+	walk = func(v interface{}) interface{} {
+		switch t := v.(type) {
+		case string:
+			if renamed, ok := classMap[t]; ok {
+				return renamed
+			}
+			return t
+		case []interface{}:
+			for i, e := range t {
+				t[i] = walk(e)
+			}
+			return t
+		case map[string]interface{}:
+			for k, e := range t {
+				t[k] = walk(e)
+			}
+			return t
+		}
+		return v
+	}
+	for _, info := range infos {
+		walk(info)
+	}
+	out, err := json.MarshalIndent(infos, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(out, '\n'), 0644)
+}
+
+// ==========================================
+// JNI .so string scan (original_names)
+// ==========================================
+
+var (
+	jniFuncRe     = regexp.MustCompile(`^Java_([A-Za-z0-9_]+)$`)
+	descriptorRe  = regexp.MustCompile(`L([A-Za-z0-9_/$]+);`)
+	dottedClassRe = regexp.MustCompile(`\b([a-z][a-z0-9_]*\.)+[A-Z][A-Za-z0-9_]*\b`)
+)
+
+// checkNativeNames scans an AAR's .so files for class names the
+// native code looks up (JNI function names, class descriptors,
+// dotted class names). Any named class whose package is not in
+// original_names is a hard error that prints the exact lines to add.
+func (bc *BuildCommand) checkNativeNames(aarDir string, originalNames []string) error {
+	classes, err := listAarClasses(aarDir)
+	if err != nil {
+		return fmt.Errorf("could not list classes for the JNI check: %w", err)
+	}
+	keptPkgs := make([]string, 0, len(originalNames))
+	for _, pkg := range originalNames {
+		pkg = strings.TrimSpace(pkg)
+		if pkg != "" {
+			keptPkgs = append(keptPkgs, strings.ReplaceAll(pkg, ".", "/")+"/")
+		}
+	}
+	isKept := func(internal string) bool {
+		for _, p := range keptPkgs {
+			if strings.HasPrefix(internal, p) {
+				return true
+			}
+		}
+		return false
+	}
+	offenders := make(map[string]bool)
+	jniDir := filepath.Join(aarDir, "jni")
+	_ = filepath.WalkDir(jniDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".so") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		for _, s := range printableStrings(data) {
+			// JNI function names: Java_<pkg>_<Class>_<method>.
+			if m := jniFuncRe.FindStringSubmatch(s); m != nil {
+				if class := longestClassPrefix(demangleJniName(m[1]), classes); class != "" && !isKept(class) {
+					offenders[classPackage(class)] = true
+				}
+				continue
+			}
+			// Class descriptors: Lcom/foo/Bar;
+			for _, m := range descriptorRe.FindAllStringSubmatch(s, -1) {
+				if classes[m[1]] && !isKept(m[1]) {
+					offenders[classPackage(m[1])] = true
+				}
+			}
+			// Dotted class names: com.foo.Bar
+			for _, m := range dottedClassRe.FindAllString(s, -1) {
+				internal := strings.ReplaceAll(m, ".", "/")
+				if classes[internal] && !isKept(internal) {
+					offenders[classPackage(internal)] = true
+				}
+			}
+		}
+		return nil
+	})
+	if len(offenders) == 0 {
+		return nil
+	}
+	var pkgs []string
+	for p := range offenders {
+		pkgs = append(pkgs, p)
+	}
+	sort.Strings(pkgs)
+	var lines []string
+	for _, p := range pkgs {
+		lines = append(lines, "  - '"+strings.ReplaceAll(p, "/", ".")+"'")
+	}
+	return fmt.Errorf("native code finds classes in %s by name, and those packages are not in original_names — renaming them would break the native calls; add to aixfy.yml:\noriginal_names:\n%s", strings.Join(pkgs, ", "), strings.Join(lines, "\n"))
+}
+
+// classPackage returns the dotted package of an internal class name.
+func classPackage(internal string) string {
+	if i := strings.LastIndex(internal, "/"); i >= 0 {
+		return internal[:i]
+	}
+	return ""
+}
+
+// longestClassPrefix finds the longest prefix of a demangled JNI path
+// that is a class in the AAR (the method name is the last segment).
+func longestClassPrefix(demangled string, classes map[string]bool) string {
+	parts := strings.Split(demangled, "/")
+	for len(parts) > 1 {
+		candidate := strings.Join(parts[:len(parts)-1], "/")
+		if classes[candidate] {
+			return candidate
+		}
+		parts = parts[:len(parts)-1]
+	}
+	return ""
+}
+
+// demangleJniName undoes JNI name mangling: _ -> /, _1 -> _, _2 -> ;,
+// _3 -> [, _0XXXX -> the unicode character.
+func demangleJniName(mangled string) string {
+	var b strings.Builder
+	for i := 0; i < len(mangled); {
+		c := mangled[i]
+		if c != '_' {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if i+1 >= len(mangled) {
+			b.WriteByte('_')
+			i++
+			continue
+		}
+		switch mangled[i+1] {
+		case '1':
+			b.WriteByte('_')
+			i += 2
+		case '2':
+			b.WriteByte(';')
+			i += 2
+		case '3':
+			b.WriteByte('[')
+			i += 2
+		case '0':
+			if i+6 <= len(mangled) {
+				var r int
+				fmt.Sscanf(mangled[i+2:i+6], "%04x", &r)
+				b.WriteRune(rune(r))
+				i += 6
+			} else {
+				b.WriteByte('_')
+				i++
+			}
+		default:
+			b.WriteByte('/')
+			i++
+		}
+	}
+	return b.String()
+}
+
+// printableStrings returns the runs of printable ASCII (>= 4 chars)
+// in a binary blob, for .so string scanning.
+func printableStrings(data []byte) []string {
+	var out []string
+	start := -1
+	flush := func(end int) {
+		if start >= 0 && end-start >= 4 {
+			out = append(out, string(data[start:end]))
+		}
+		start = -1
+	}
+	for i, b := range data {
+		if b >= 0x20 && b <= 0x7e {
+			if start < 0 {
+				start = i
+			}
+		} else {
+			flush(i)
+		}
+	}
+	flush(len(data))
+	return out
+}

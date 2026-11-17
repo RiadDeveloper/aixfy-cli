@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"aixfy/pkg/config"
@@ -350,6 +351,19 @@ func (ls *LibService) ExtensionDependencies(
 	if includeProjectProvidedDeps {
 		results = append(results, requiredProjectProvided...)
 	}
+
+	// The required maps above iterate in Go's random map order, so
+	// the result order changed on every run — and with it the merge
+	// order, AndroidRuntime.jar, the DEX output and the libraries
+	// list, breaking reproducible builds on any project with more
+	// than a couple of dependencies. Sort by coordinate (then file)
+	// so every caller sees the same order every time.
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].Coordinate != results[j].Coordinate {
+			return results[i].Coordinate < results[j].Coordinate
+		}
+		return results[i].ArtifactFile < results[j].ArtifactFile
+	})
 
 	return results, nil
 }

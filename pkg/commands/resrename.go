@@ -1,0 +1,384 @@
+package commands
+
+import (
+	"bytes"
+	"encoding/xml"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// Renaming resources inside a repackaged AAR (round 6, AAR renaming).
+//
+// Every defined resource name becomes <prefix><name>, where the
+// prefix is <extension-package with dots as underscores>_repacked_.
+// Anything not in the defined set is left alone. Resource ids (@+id/)
+// are exempt — they are never renamed.
+//
+// The rewriting is a token-stream pass over the XML with Go's
+// encoding/xml (see the design doc §2.5): references in attribute
+// values and text nodes, res-auto attribute names, values-file name
+// attributes, style parents and items, styleable attrs, the manifest
+// (package + class names), and custom-view tag names in layouts.
+//
+// One encoding/xml quirk matters: the decoder returns xmlns
+// declarations as ordinary attributes, and the encoder would re-emit
+// them with a mangled `_xmlns:` prefix. The encoder re-declares
+// exactly the prefixes the attributes actually use, so the
+// declarations are dropped from the token stream here and the
+// `android:` / `app:` / `ns1:` prefixes come back clean.
+
+var (
+	// @type/name or @+type/name — full-value match.
+	resourceRefRe = regexp.MustCompile(`^@(\+?)([a-z]+)/([\w.]+)$`)
+	// ?attr/name or ?name — full-value match.
+	themeRefRe = regexp.MustCompile(`^\?(attr/)?([A-Za-z_]\w*)$`)
+)
+
+// resourceField maps a resource name to its R-field form: Java field
+// names cannot contain '.' or ':', so both become '_'.
+func resourceField(name string) string {
+	return strings.NewReplacer(".", "_", ":", "_").Replace(name)
+}
+
+// renameReference rewrites one attribute value (or trimmed text node)
+// that is a resource reference, using the rename table. Values that
+// are not references, or whose (type, name) is not in the table, are
+// returned unchanged.
+func renameReference(value string, rename func(typ, name string) (string, bool)) string {
+	if m := resourceRefRe.FindStringSubmatch(value); m != nil {
+		if newName, ok := rename(m[2], m[3]); ok {
+			return "@" + m[1] + m[2] + "/" + newName
+		}
+		return value
+	}
+	if m := themeRefRe.FindStringSubmatch(value); m != nil {
+		if newName, ok := rename("attr", m[2]); ok {
+			return "?" + m[1] + newName
+		}
+		return value
+	}
+	return value
+}
+
+// renameResFilePath renames a res/<dir>/<name>.<ext> path when
+// (dir-type, name) is defined. Only the 13 file types count.
+func renameResFilePath(relPath string, rename func(typ, name string) (string, bool)) string {
+	parts := strings.Split(relPath, "/")
+	if len(parts) < 3 || parts[0] != "res" {
+		return relPath
+	}
+	dirType := strings.SplitN(parts[1], "-", 2)[0]
+	if !fileResourceTypes[dirType] {
+		return relPath
+	}
+	base := parts[len(parts)-1]
+	ext := filepath.Ext(base)
+	name := strings.TrimSuffix(base, ext)
+	// Nine-patch files are abc_foo.9.png on disk but abc_foo in
+	// R.txt — look the canonical name up, then keep the .9.
+	ninePatch := strings.HasSuffix(name, ".9")
+	if ninePatch {
+		name = strings.TrimSuffix(name, ".9")
+	}
+	if newName, ok := rename(dirType, name); ok {
+		if ninePatch {
+			newName += ".9"
+		}
+		parts[len(parts)-1] = newName + ext
+		return strings.Join(parts, "/")
+	}
+	return relPath
+}
+
+// rewriteXML runs a token-stream rewrite over an XML document: the
+// visitor may replace tokens, and the result is re-encoded. xmlns
+// declarations are dropped (the encoder re-declares the prefixes it
+// uses), and a ProcInst / comment / CharData passes through untouched.
+func rewriteXML(data []byte, visit func(tok xml.Token) xml.Token) ([]byte, error) {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var buf bytes.Buffer
+	enc := xml.NewEncoder(&buf)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		if se, ok := tok.(xml.StartElement); ok {
+			kept := se.Attr[:0]
+			for _, a := range se.Attr {
+				if a.Name.Space == "xmlns" || a.Name.Local == "xmlns" {
+					continue
+				}
+				kept = append(kept, a)
+			}
+			se.Attr = kept
+			tok = se
+		}
+		if visit != nil {
+			tok = visit(tok)
+		}
+		if tok == nil {
+			continue
+		}
+		if err := enc.EncodeToken(tok); err != nil {
+			return nil, err
+		}
+	}
+	if err := enc.Flush(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// rewriteResourceXML rewrites one resource XML file of a repackaged
+// AAR. valuesFile selects the values-file rules (name attributes,
+// style parents and items, styleable attrs, the short-id fix).
+func rewriteResourceXML(data []byte, rename func(typ, name string) (string, bool), valuesFile bool, classRename func(string) (string, bool)) ([]byte, error) {
+	// Element stack, for <style> / <declare-styleable> context.
+	var stack []string
+	inID := false // inside a <id> element being rewritten to <item>
+	return rewriteXML(data, func(tok xml.Token) xml.Token {
+		switch t := tok.(type) {
+		case xml.StartElement:
+			local := t.Name.Local
+			// Custom-view tag names in layouts name relocated classes.
+			if classRename != nil && t.Name.Space == "" && strings.Contains(local, ".") {
+				if renamed, ok := classRename(local); ok {
+					t.Name.Local = renamed
+					local = renamed
+				}
+			}
+			// The short-id fix (values files only): <id .../> becomes
+			// <item type="id" .../>, the long form App Inventor's
+			// aapt accepts.
+			if valuesFile && local == "id" {
+				t.Name.Local = "item"
+				hasType := false
+				for _, a := range t.Attr {
+					if a.Name.Local == "type" {
+						hasType = true
+					}
+				}
+				if !hasType {
+					t.Attr = append(t.Attr, xml.Attr{Name: xml.Name{Local: "type"}, Value: "id"})
+				}
+				inID = true
+				local = "item"
+			}
+			// Rewrite every attribute.
+			for i, a := range t.Attr {
+				if a.Name.Space == resAutoNS {
+					// res-auto attributes are library attributes
+					// resolved by name: rename the local name too.
+					if newName, ok := rename("attr", a.Name.Local); ok {
+						t.Attr[i].Name.Local = newName
+					}
+					continue
+				}
+				if valuesFile && a.Name.Local == "name" && a.Name.Space == "" {
+					t.Attr[i].Value = rewriteNameAttr(local, t.Attr, stack, rename)
+					continue
+				}
+				if valuesFile && a.Name.Local == "parent" && local == "style" {
+					// A @style/... parent is renamed as a reference;
+					// a bare dotted name gets an implied
+					// @style/<renamed parent>.
+					if strings.HasPrefix(a.Value, "@") || strings.HasPrefix(a.Value, "?") {
+						t.Attr[i].Value = renameReference(a.Value, rename)
+					} else if newName, ok := rename("style", a.Value); ok {
+						t.Attr[i].Value = "@style/" + newName
+					}
+					continue
+				}
+				t.Attr[i].Value = rewritePlainAttrValue(a.Value, rename, classRename)
+			}
+			stack = append(stack, local)
+			return t
+		case xml.EndElement:
+			// End tags of renamed custom-view elements must match
+			// their start tags, or the XML is malformed.
+			if classRename != nil && t.Name.Space == "" && strings.Contains(t.Name.Local, ".") {
+				if renamed, ok := classRename(t.Name.Local); ok {
+					t.Name.Local = renamed
+				}
+			}
+			if inID && t.Name.Local == "id" {
+				inID = false
+				t.Name.Local = "item"
+			}
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+			return t
+		case xml.CharData:
+			// Text nodes: rename the first reference in the trimmed
+			// value, keeping the surrounding whitespace.
+			s := string(t)
+			trimmed := strings.TrimSpace(s)
+			if renamed := renameReference(trimmed, rename); renamed != trimmed {
+				lead := s[:len(s)-len(strings.TrimLeft(s, " \t\r\n"))]
+				trail := s[len(strings.TrimRight(s, " \t\r\n")):]
+				return xml.CharData(lead + renamed + trail)
+			}
+			return t
+		}
+		return tok
+	})
+}
+
+// rewriteNameAttr renames the `name` attribute of a values-file
+// element by the element's resource type. `attrs` is the element's
+// full attribute list (needed for <item type="...">); `stack` is the
+// element stack, whose top is the parent element.
+func rewriteNameAttr(elemLocal string, attrs []xml.Attr, stack []string, rename func(typ, name string) (string, bool)) string {
+	name := attrValue(attrs, "name")
+	if name == "" {
+		return name
+	}
+	parent := ""
+	if len(stack) > 0 {
+		parent = stack[len(stack)-1]
+	}
+	switch elemLocal {
+	case "attr":
+		// Inside a declare-styleable, <attr name="android:x"/> is
+		// a framework reference — never rename it.
+		if strings.HasPrefix(name, "android:") {
+			return name
+		}
+		if newName, ok := rename("attr", name); ok {
+			return newName
+		}
+		return name
+	case "declare-styleable":
+		if newName, ok := rename("styleable", name); ok {
+			return newName
+		}
+		return name
+	case "item":
+		if parent == "style" {
+			// <item> inside <style> names an attr.
+			if newName, ok := rename("attr", name); ok {
+				return newName
+			}
+			return name
+		}
+		if typ := attrValue(attrs, "type"); typ != "" {
+			if newName, ok := rename(typ, name); ok {
+				return newName
+			}
+		}
+		return name
+	default:
+		if typ, ok := valuesTagTypes[elemLocal]; ok {
+			if newName, ok := rename(typ, name); ok {
+				return newName
+			}
+		}
+		return name
+	}
+}
+
+// rewritePlainAttrValue rewrites a non-name attribute value: a
+// resource reference (@type/name, ?attr/name) or a class name.
+func rewritePlainAttrValue(value string, rename func(typ, name string) (string, bool), classRename func(string) (string, bool)) string {
+	if strings.HasPrefix(value, "@") || strings.HasPrefix(value, "?") {
+		return renameReference(value, rename)
+	}
+	if classRename != nil {
+		if renamed, ok := classRename(value); ok {
+			return renamed
+		}
+	}
+	return value
+}
+
+// rewriteManifestXML rewrites an AAR's AndroidManifest.xml for
+// repackaging: relative class names are expanded against the original
+// package first, then the package is rewritten to
+// <ext>.repacked.<original>, and class names are renamed. Intent
+// action/category values are kept byte-identical (they are names, not
+// classes).
+func rewriteManifestXML(data []byte, origPkg, newPkg string, rename func(typ, name string) (string, bool), classRename func(string) (string, bool)) ([]byte, error) {
+	// Component elements whose android:name-style attributes hold
+	// class names, and the attributes to expand/rename in them.
+	componentElems := map[string]bool{
+		"application": true, "activity": true, "activity-alias": true,
+		"service": true, "receiver": true, "provider": true,
+		"instrumentation": true,
+	}
+	componentAttrs := map[string]bool{
+		"name": true, "targetActivity": true, "parentActivityName": true,
+		"backupAgent": true, "manageSpaceActivity": true,
+		"appComponentFactory": true,
+	}
+	return rewriteXML(data, func(tok xml.Token) xml.Token {
+		switch t := tok.(type) {
+		case xml.StartElement:
+			local := t.Name.Local
+			for i, a := range t.Attr {
+				// The manifest's own package.
+				if local == "manifest" && a.Name.Local == "package" && a.Name.Space == "" {
+					t.Attr[i].Value = newPkg
+					continue
+				}
+				// Intent names are kept, never renamed.
+				if local == "action" || local == "category" {
+					continue
+				}
+				// Resource references (android:icon="@mipmap/..." etc).
+				if strings.HasPrefix(a.Value, "@") || strings.HasPrefix(a.Value, "?") {
+					t.Attr[i].Value = renameReference(a.Value, rename)
+					continue
+				}
+				// Class names in component elements: expand a
+				// relative name first, then rename.
+				if componentElems[local] && componentAttrs[a.Name.Local] {
+					v := a.Value
+					if strings.HasPrefix(v, ".") {
+						v = origPkg + v
+					}
+					if renamed, ok := classRename(v); ok {
+						t.Attr[i].Value = renamed
+					} else if v != a.Value {
+						t.Attr[i].Value = v
+					}
+					continue
+				}
+				// Any other value that names a relocated class.
+				if classRename != nil {
+					if renamed, ok := renameClassValue(a.Value, classRename); ok {
+						t.Attr[i].Value = renamed
+					}
+				}
+			}
+			return t
+		case xml.EndElement:
+			return t
+		case xml.CharData:
+			s := string(t)
+			trimmed := strings.TrimSpace(s)
+			if renamed := renameReference(trimmed, rename); renamed != trimmed {
+				lead := s[:len(s)-len(strings.TrimLeft(s, " \t\r\n"))]
+				trail := s[len(strings.TrimRight(s, " \t\r\n")):]
+				return xml.CharData(lead + renamed + trail)
+			}
+			return t
+		}
+		return tok
+	})
+}
+
+// renameClassValue renames a value that names a relocated class. A
+// value containing ':' is split at the last colon and only the part
+// after it is renamed, so prefixed values survive.
+func renameClassValue(value string, classRename func(string) (string, bool)) (string, bool) {
+	if i := strings.LastIndex(value, ":"); i >= 0 {
+		if renamed, ok := classRename(value[i+1:]); ok {
+			return value[:i+1] + renamed, true
+		}
+		return "", false
+	}
+	return classRename(value)
+}

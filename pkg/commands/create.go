@@ -473,6 +473,21 @@ versioned_aix: true
 # relocate:
 #   - 'com.google.gson'
 
+# AAR repackaging: repackage whole resource-bearing AARs under your own
+# package, so two extensions shipping different versions of the same
+# AAR can never clash at app build time (App Inventor de-duplicates
+# AARs by package name). Each entry is a Maven coordinate WITHOUT the
+# version (group:artifact), or a file name for a local AAR in deps/.
+# A repackaged AAR ships as <your-package>.repacked.<file>.aar.
+# repackage_aars:
+#   - 'androidx.appcompat:appcompat'
+
+# Packages whose classes keep their original names inside a repackaged
+# AAR, because native code finds them by name (JNI). Keep as few as
+# possible — kept classes can still clash.
+# original_names:
+#   - 'androidx.datastore.core'
+
 # Compile-time dependencies [Remote and Local]. Available at build time,
 # but NOT bundled into the final AIX.
 # compile_time:

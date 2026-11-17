@@ -1,0 +1,803 @@
+package commands
+
+import (
+	"aixfy/pkg/config"
+	"aixfy/pkg/resolver"
+	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/fatih/color"
+)
+
+// ==========================================
+// `aixfy test` (round 6)
+// ==========================================
+//
+// Runs JUnit tests for the extension on a plain JVM — no phone, no
+// Companion. Test sources live in test/, mirroring src/, and are named
+// *Test.java / *Test.kt. They compile against the exact classpath the
+// build uses (project deps + provided deps + android.jar + kawa.jar),
+// plus the compiled extension classes, and run under the JUnit Platform
+// Console Standalone runner (one jar, runs JUnit 5 and JUnit 4 tests).
+//
+// What runs here and what does not: pure-logic @SimpleFunction methods
+// (list math, strings, JSON) run fine — a component can be built with a
+// stub ComponentContainer whose $form() returns null. Anything that
+// touches android.* fails loudly with RuntimeException("Stub!") because
+// android.jar is a stub jar; those tests need Robolectric (a later
+// version) or a device.
+
+const (
+	consoleStandaloneCoord = "org.junit.platform:junit-platform-console-standalone:1.10.2"
+	junit4Coord            = "junit:junit:4.13.2"
+)
+
+type TestCommand struct {
+	fs  *services.FileService
+	lgr *services.Logger
+	lib *services.LibService
+}
+
+func NewTestCommand(fs *services.FileService, lgr *services.Logger, lib *services.LibService) *TestCommand {
+	return &TestCommand{fs: fs, lgr: lgr, lib: lib}
+}
+
+type testFile struct {
+	path  string // absolute path
+	pkg   string // package from the source file
+	lang  string // "java" or "kotlin"
+	class string // simple class name (file name without extension)
+}
+
+func (t testFile) fqcn() string {
+	if t.pkg == "" {
+		return t.class
+	}
+	return t.pkg + "." + t.class
+}
+
+func (tc *TestCommand) logLine(line string) {
+	tc.lgr.Log(line)
+}
+
+// Run executes `aixfy test`. filter matches test class names (substring);
+// init scaffolds a first test; noBuild skips compiling the extension;
+// list only prints the discovered tests; robolectric is not implemented
+// in this version and fails with a clear message.
+func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool) int {
+	if robolectric {
+		tc.lgr.Err("Robolectric support is not in this version yet — tests that touch android.* cannot run on a plain JVM. Keep the logic in pure-Java helpers so `aixfy test` can cover it.")
+		return 1
+	}
+
+	cfg, err := config.LoadConfig(tc.fs.ConfigFile())
+	if err != nil {
+		tc.lgr.Err("Not an aixfy project — no aixfy.yml here.")
+		return 1
+	}
+	tc.fs.SetJavaHome(cfg.JavaHome)
+	if _, err := tc.fs.JavaHomeDir(); err != nil {
+		tc.lgr.Err("Invalid java_home in aixfy.yml: " + err.Error())
+		return 1
+	}
+
+	if init {
+		return tc.runInit(cfg)
+	}
+
+	tests, err := tc.discoverTests()
+	if err != nil {
+		tc.lgr.Err(fmt.Sprintf("Could not list tests: %v", err))
+		return 1
+	}
+	if len(tests) == 0 {
+		tc.lgr.Log("No tests found under test/ — run `aixfy test --init` to scaffold a first test.")
+		return 1
+	}
+	if list {
+		for _, t := range tests {
+			tc.lgr.Log("  " + t.fqcn())
+		}
+		return 0
+	}
+
+	selected := tests
+	if filter != "" {
+		selected = nil
+		for _, t := range tests {
+			if strings.Contains(t.class, filter) || strings.Contains(t.fqcn(), filter) {
+				selected = append(selected, t)
+			}
+		}
+		if len(selected) == 0 {
+			tc.lgr.Err(fmt.Sprintf("No test matches %q.", filter))
+			return 1
+		}
+	}
+
+	bc := NewBuildCommand(tc.fs, tc.lgr, tc.lib)
+	if !noBuild {
+		// Same sync check as `aixfy build`: a first run must fetch the
+		// dependencies before anything can compile.
+		needDevSync := bc.devDepsNeedSync(cfg)
+		var extDeps []resolver.Artifact
+		var needProjectSync bool
+		if extDeps, err = tc.lib.ExtensionDependencies(cfg, false, true, true); err != nil {
+			tc.lgr.Warn(fmt.Sprintf("Could not list extension dependencies (%v); assuming a sync is needed.", err))
+			needProjectSync = true
+		} else {
+			dc := NewDepsCommand(tc.fs, tc.lgr, tc.lib)
+			needProjectSync = dc.doProjectDepsNeedSync(cfg, extDeps)
+		}
+		if needDevSync || needProjectSync {
+			dc := NewDepsCommand(tc.fs, tc.lgr, tc.lib)
+			if code := dc.RunSync(false, false, false, false, false); code != 0 {
+				return code
+			}
+		}
+		tc.lgr.StartTask("Compiling extension sources")
+		if err := bc.compile(cfg); err != nil {
+			tc.lgr.StopTask(false)
+			return 1
+		}
+		tc.lgr.StopTask(true)
+	} else if !tc.hasCompiledClasses() {
+		tc.lgr.Err("No compiled extension classes found — run `aixfy test` without --no-build first (or run `aixfy build`).")
+		return 1
+	}
+
+	// Test classpath: the build's compile classpath + the compiled
+	// extension classes + the test runner jars.
+	compileClasspath, err := bc.buildCompileClasspath(cfg)
+	if err != nil {
+		tc.lgr.Err(fmt.Sprintf("Could not build the test classpath: %v", err))
+		return 1
+	}
+	ktVer := cfg.Kotlin.CompilerVersion
+	if ktVer == "" {
+		ktVer = utils.DefaultKtVersion
+	}
+	hasKtTests := false
+	for _, t := range selected {
+		if t.lang == "kotlin" {
+			hasKtTests = true
+		}
+	}
+	if hasKtTests && !cfg.Kotlin.Enabled {
+		// A Java project with Kotlin tests still needs the Kotlin runtime.
+		if jars, err := tc.lib.KotlinRuntimeJars(ktVer); err == nil {
+			compileClasspath = append(compileClasspath, jars...)
+		}
+	}
+
+	res := resolver.NewArtifactResolver(cfg.Repositories)
+	defer res.CloseHttpConn()
+	consoleJars, err := tc.resolveTool(res, consoleStandaloneCoord)
+	if err != nil {
+		tc.lgr.Err(fmt.Sprintf("Could not fetch the test runner (%s): %v", consoleStandaloneCoord, err))
+		return 1
+	}
+	junit4Jars, err := tc.resolveTool(res, junit4Coord)
+	if err != nil {
+		tc.lgr.Err(fmt.Sprintf("Could not fetch JUnit 4 (%s): %v", junit4Coord, err))
+		return 1
+	}
+	testCp := append([]string{}, compileClasspath...)
+	testCp = append(testCp, tc.fs.BuildClassesDir())
+	testCp = append(testCp, consoleJars...)
+	testCp = append(testCp, junit4Jars...)
+
+	// Compile the test sources into a fresh test-classes dir.
+	testClassesDir := tc.fs.TestClassesDir()
+	if err := os.RemoveAll(testClassesDir); err != nil {
+		tc.lgr.Err(fmt.Sprintf("Could not clean %s: %v", testClassesDir, err))
+		return 1
+	}
+	if err := os.MkdirAll(testClassesDir, 0755); err != nil {
+		tc.lgr.Err(fmt.Sprintf("Could not create %s: %v", testClassesDir, err))
+		return 1
+	}
+	var javaTests, ktTests []testFile
+	for _, t := range selected {
+		if t.lang == "kotlin" {
+			ktTests = append(ktTests, t)
+		} else {
+			javaTests = append(javaTests, t)
+		}
+	}
+	if len(javaTests) > 0 {
+		if err := tc.compileJavaTests(bc, testCp, javaTests, testClassesDir); err != nil {
+			tc.lgr.Err(fmt.Sprintf("Failed to compile test sources: %v", err))
+			return 1
+		}
+	}
+	if len(ktTests) > 0 {
+		if err := tc.compileKotlinTests(bc, testCp, ktTests, testClassesDir, ktVer); err != nil {
+			tc.lgr.Err(fmt.Sprintf("Failed to compile test sources: %v", err))
+			return 1
+		}
+	}
+
+	return tc.runTests(bc, consoleJars[0], testCp, selected, testClassesDir, filter != "")
+}
+
+// ==========================================
+// `aixfy test --init` — scaffold a first test
+// ==========================================
+
+type componentMethod struct {
+	name   string
+	params []componentParam // in order
+}
+
+type componentParam struct {
+	typeName string
+	name     string
+}
+
+type componentInfo struct {
+	pkg     string
+	lang    string // "java" or "kotlin"
+	class   string
+	methods []componentMethod
+}
+
+// runInit finds the project's first component and writes a first test
+// for it under test/. It refuses to overwrite an existing test file.
+func (tc *TestCommand) runInit(cfg *config.Config) int {
+	comp, err := tc.findFirstComponent()
+	if err != nil {
+		tc.lgr.Err(err.Error())
+		return 1
+	}
+	ext := ".java"
+	if comp.lang == "kotlin" {
+		ext = ".kt"
+	}
+	testPath := filepath.Join(tc.fs.TestDir(), comp.class+"Test"+ext)
+	if _, err := os.Stat(testPath); err == nil {
+		tc.lgr.Err(fmt.Sprintf("%s already exists — refusing to overwrite it.", testPath))
+		return 1
+	}
+	var content string
+	if comp.lang == "kotlin" {
+		content = scaffoldKotlinTest(comp)
+	} else {
+		content = scaffoldJavaTest(comp)
+	}
+	if err := os.MkdirAll(tc.fs.TestDir(), 0755); err != nil {
+		tc.lgr.Err(fmt.Sprintf("Could not create test/: %v", err))
+		return 1
+	}
+	if err := os.WriteFile(testPath, []byte(content), 0644); err != nil {
+		tc.lgr.Err(fmt.Sprintf("Could not write %s: %v", testPath, err))
+		return 1
+	}
+	tc.lgr.Info(fmt.Sprintf("Created %s — run `aixfy test` to run it.", testPath))
+	return 0
+}
+
+var (
+	packageLineRe = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z0-9_.]+)`)
+	javaClassRe   = regexp.MustCompile(`(?m)^\s*(?:public\s+)?(?:final\s+)?class\s+([A-Z][A-Za-z0-9_]*)`)
+	ktClassRe     = regexp.MustCompile(`(?m)^\s*(?:open\s+|abstract\s+)?class\s+([A-Z][A-Za-z0-9_]*)`)
+	// Java: @SimpleFunction followed by a public method declaration.
+	javaMethodRe = regexp.MustCompile(`(?m)@SimpleFunction\s*(?:\([^)]*\))?\s*\n\s*public\s+([A-Za-z0-9_<>\[\].,? ]+?)\s+([A-Za-z][A-Za-z0-9_]*)\s*\(([^)]*)\)`)
+	// Kotlin: @SimpleFunction followed by a fun declaration.
+	ktMethodRe = regexp.MustCompile(`(?m)@SimpleFunction\s*(?:\([^)]*\))?\s*\n\s*(?:open\s+)?fun\s+([A-Za-z][A-Za-z0-9_]*)\s*\(([^)]*)\)(?:\s*:\s*([A-Za-z0-9_<>.? ]+?))?\s*\{`)
+)
+
+// findFirstComponent returns the first source file under src/ that
+// carries @DesignerComponent, with its @SimpleFunction methods.
+func (tc *TestCommand) findFirstComponent() (*componentInfo, error) {
+	var comp *componentInfo
+	err := filepath.WalkDir(tc.fs.SrcDir(), func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || comp != nil {
+			return nil
+		}
+		if !strings.HasSuffix(path, ".java") && !strings.HasSuffix(path, ".kt") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(data), "@DesignerComponent") {
+			return nil
+		}
+		lang := "java"
+		if strings.HasSuffix(path, ".kt") {
+			lang = "kotlin"
+		}
+		c := &componentInfo{lang: lang}
+		if m := packageLineRe.FindSubmatch(data); m != nil {
+			c.pkg = string(m[1])
+		}
+		classRe := javaClassRe
+		if lang == "kotlin" {
+			classRe = ktClassRe
+		}
+		if m := classRe.FindSubmatch(data); m != nil {
+			c.class = string(m[1])
+		}
+		if c.class == "" {
+			return nil
+		}
+		if lang == "kotlin" {
+			c.methods = scanKotlinMethods(string(data))
+		} else {
+			c.methods = scanJavaMethods(string(data))
+		}
+		comp = c
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if comp == nil {
+		return nil, fmt.Errorf("no component found under src/ — add a @DesignerComponent class first")
+	}
+	return comp, nil
+}
+
+func scanJavaMethods(src string) []componentMethod {
+	var methods []componentMethod
+	for _, m := range javaMethodRe.FindAllStringSubmatch(src, -1) {
+		methods = append(methods, componentMethod{
+			name:   m[2],
+			params: parseParamList(m[3], false),
+		})
+	}
+	return methods
+}
+
+func scanKotlinMethods(src string) []componentMethod {
+	var methods []componentMethod
+	for _, m := range ktMethodRe.FindAllStringSubmatch(src, -1) {
+		methods = append(methods, componentMethod{
+			name:   m[1],
+			params: parseParamList(m[2], true),
+		})
+	}
+	return methods
+}
+
+// parseParamList splits a "Type name, Type name" list into typed params.
+// Unknown/empty entries are dropped by the caller when scaffolding.
+func parseParamList(list string, kotlin bool) []componentParam {
+	list = strings.TrimSpace(list)
+	if list == "" {
+		return nil
+	}
+	var params []componentParam
+	for _, part := range strings.Split(list, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		// Kotlin: "name: Type"; Java: "Type name".
+		if kotlin {
+			if i := strings.LastIndex(part, ":"); i >= 0 {
+				params = append(params, componentParam{
+					typeName: strings.TrimSpace(part[i+1:]),
+					name:     strings.TrimSpace(part[:i]),
+				})
+				continue
+			}
+		}
+		fields := strings.Fields(part)
+		if len(fields) >= 2 {
+			params = append(params, componentParam{
+				typeName: strings.Join(fields[:len(fields)-1], " "),
+				name:     fields[len(fields)-1],
+			})
+		}
+	}
+	return params
+}
+
+// defaultArg returns a literal for a parameter type the scaffold can
+// fabricate, and "" when it cannot (the method is then skipped).
+func defaultArg(typeName string, kotlin bool) string {
+	base := strings.TrimSuffix(strings.TrimSpace(typeName), "?")
+	base = strings.TrimPrefix(base, "kotlin.")
+	switch base {
+	case "YailList", "com.google.appinventor.components.runtime.util.YailList", "java.util.List", "List":
+		if kotlin {
+			return "YailList.makeList(arrayOf<Any>(1, 2, 3))"
+		}
+		return "YailList.makeList(new Object[]{1, 2, 3})"
+	case "YailDictionary", "com.google.appinventor.components.runtime.util.YailDictionary":
+		if kotlin {
+			return "YailDictionary()"
+		}
+		return "new YailDictionary()"
+	case "String":
+		return `"hello"`
+	case "int", "Integer", "Int":
+		return "1"
+	case "long", "Long":
+		return "1L"
+	case "double", "Double":
+		return "1.0"
+	case "float", "Float":
+		return "1.0f"
+	case "boolean", "Boolean":
+		return "true"
+	case "short", "Short":
+		if kotlin {
+			return "1"
+		}
+		return "(short) 1"
+	case "byte", "Byte":
+		if kotlin {
+			return "1"
+		}
+		return "(byte) 1"
+	case "Object", "Any":
+		if kotlin {
+			return "1"
+		}
+		return "new Object()"
+	}
+	return ""
+}
+
+// lowerFirst turns a block name (SumAll) into a test-method name (sumAll).
+func lowerFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToLower(s[:1]) + s[1:]
+}
+
+const javaStubContainer = `    // The component's constructor needs a ComponentContainer, but the
+    // methods under test never touch it — a stub whose $form() returns
+    // null is enough. (AndroidNonvisibleComponent's constructor only
+    // stores the form; it makes no Android calls.)
+    private static ComponentContainer stubContainer() {
+        return new ComponentContainer() {
+            public android.app.Activity $context() { return null; }
+            public com.google.appinventor.components.runtime.Form $form() { return null; }
+            public void $add(AndroidViewComponent c) {}
+            public void setChildWidth(AndroidViewComponent c, int w) {}
+            public void setChildHeight(AndroidViewComponent c, int h) {}
+            public void setChildNeedsLayout(AndroidViewComponent c) {}
+            public java.util.List<? extends Component> getChildren() { return java.util.Collections.emptyList(); }
+            public int Width() { return 0; }
+            public int Height() { return 0; }
+        };
+    }
+`
+
+func scaffoldJavaTest(comp *componentInfo) string {
+	var b strings.Builder
+	b.WriteString("package " + comp.pkg + ";\n\n")
+	b.WriteString(`import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+
+import com.google.appinventor.components.runtime.AndroidViewComponent;
+import com.google.appinventor.components.runtime.Component;
+import com.google.appinventor.components.runtime.ComponentContainer;
+import com.google.appinventor.components.runtime.util.YailDictionary;
+import com.google.appinventor.components.runtime.util.YailList;
+import org.junit.jupiter.api.Test;
+
+`)
+	b.WriteString("public class " + comp.class + "Test {\n\n")
+	b.WriteString(javaStubContainer)
+	b.WriteString("\n")
+	wrote := 0
+	for _, m := range comp.methods {
+		var args []string
+		skip := false
+		for _, p := range m.params {
+			arg := defaultArg(p.typeName, false)
+			if arg == "" {
+				skip = true
+				break
+			}
+			args = append(args, arg)
+		}
+		if skip {
+			continue
+		}
+		call := "ext." + m.name + "(" + strings.Join(args, ", ") + ")"
+		fmt.Fprintf(&b, "    @Test\n    public void %sRuns() {\n        %s ext = new %s(stubContainer());\n        assertDoesNotThrow(() -> %s);\n        // TODO: check the result, e.g. assertEquals(..., %s);\n    }\n\n",
+			lowerFirst(m.name), comp.class, comp.class, call, call)
+		wrote++
+	}
+	if wrote == 0 {
+		fmt.Fprintf(&b, "    @Test\n    public void builds() {\n        // No @SimpleFunction with testable parameters found —\n        // add a test for one of %s's methods here.\n        new %s(stubContainer());\n    }\n\n", comp.class, comp.class)
+	}
+	b.WriteString("}\n")
+	return b.String()
+}
+
+const kotlinStubContainer = `    // The component's constructor needs a ComponentContainer, but the
+    // methods under test never touch it — a stub whose $form() returns
+    // null is enough. (AndroidNonvisibleComponent's constructor only
+    // stores the form; it makes no Android calls.)
+    private fun stubContainer(): ComponentContainer {
+        return object : ComponentContainer {
+            override fun ` + "`$context`" + `(): android.app.Activity? = null
+            override fun ` + "`$form`" + `(): Form? = null
+            override fun ` + "`$add`" + `(component: AndroidViewComponent) {}
+            override fun setChildWidth(component: AndroidViewComponent, width: Int) {}
+            override fun setChildHeight(component: AndroidViewComponent, height: Int) {}
+            override fun setChildNeedsLayout(component: AndroidViewComponent) {}
+            override fun getChildren(): List<Component> = emptyList()
+            override fun Width(): Int = 0
+            override fun Height(): Int = 0
+        }
+    }
+`
+
+func scaffoldKotlinTest(comp *componentInfo) string {
+	var b strings.Builder
+	b.WriteString("package " + comp.pkg + "\n\n")
+	b.WriteString(`import com.google.appinventor.components.runtime.AndroidViewComponent
+import com.google.appinventor.components.runtime.Component
+import com.google.appinventor.components.runtime.ComponentContainer
+import com.google.appinventor.components.runtime.Form
+import com.google.appinventor.components.runtime.util.YailDictionary
+import com.google.appinventor.components.runtime.util.YailList
+import org.junit.jupiter.api.Assertions.assertDoesNotThrow
+import org.junit.jupiter.api.Test
+
+`)
+	b.WriteString("class " + comp.class + "Test {\n\n")
+	b.WriteString(kotlinStubContainer)
+	b.WriteString("\n")
+	wrote := 0
+	for _, m := range comp.methods {
+		var args []string
+		skip := false
+		for _, p := range m.params {
+			arg := defaultArg(p.typeName, true)
+			if arg == "" {
+				skip = true
+				break
+			}
+			args = append(args, arg)
+		}
+		if skip {
+			continue
+		}
+		call := "ext." + m.name + "(" + strings.Join(args, ", ") + ")"
+		fmt.Fprintf(&b, "    @Test\n    fun %sRuns() {\n        val ext = %s(stubContainer())\n        assertDoesNotThrow { %s }\n        // TODO: check the result, e.g. assertEquals(..., %s)\n    }\n\n",
+			lowerFirst(m.name), comp.class, call, call)
+		wrote++
+	}
+	if wrote == 0 {
+		fmt.Fprintf(&b, "    @Test\n    fun builds() {\n        // No @SimpleFunction with testable parameters found —\n        // add a test for one of %s's methods here.\n        %s(stubContainer())\n    }\n\n", comp.class, comp.class)
+	}
+	b.WriteString("}\n")
+	return b.String()
+}
+
+// resolveTool resolves one Maven coordinate (plus its transitive deps)
+// and downloads the jars into the local repository cache. Later runs
+// are cache hits and work offline.
+func (tc *TestCommand) resolveTool(res *resolver.ArtifactResolver, coord string) ([]string, error) {
+	resolved, err := res.ResolveArtifact(coord, resolver.ScopeCompile, nil)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, art := range resolved {
+		p, err := res.DownloadArtifact(art)
+		if err != nil {
+			return nil, err
+		}
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("no artifact downloaded for %s", coord)
+	}
+	return paths, nil
+}
+
+func (tc *TestCommand) hasCompiledClasses() bool {
+	found := false
+	_ = filepath.WalkDir(tc.fs.BuildClassesDir(), func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".class") {
+			found = true
+		}
+		return nil
+	})
+	return found
+}
+
+// discoverTests walks test/ for *Test.java / *Test.kt files.
+func (tc *TestCommand) discoverTests() ([]testFile, error) {
+	var tests []testFile
+	pkgRe := regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z0-9_.]+)`)
+	err := filepath.WalkDir(tc.fs.TestDir(), func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil // missing test/ dir: no tests, not an error
+		}
+		if d.IsDir() {
+			return nil
+		}
+		base := filepath.Base(path)
+		if !strings.HasSuffix(base, "Test.java") && !strings.HasSuffix(base, "Test.kt") {
+			return nil
+		}
+		lang := "java"
+		if strings.HasSuffix(base, ".kt") {
+			lang = "kotlin"
+		}
+		tf := testFile{path: path, lang: lang, class: strings.TrimSuffix(base, filepath.Ext(base))}
+		if data, err := os.ReadFile(path); err == nil {
+			if m := pkgRe.FindSubmatch(data); m != nil {
+				tf.pkg = string(m[1])
+			}
+		}
+		tests = append(tests, tf)
+		return nil
+	})
+	return tests, err
+}
+
+// compileJavaTests compiles Java test sources with javac, no annotation
+// processing (test sources are never components).
+func (tc *TestCommand) compileJavaTests(bc *BuildCommand, testCp []string, tests []testFile, outDir string) error {
+	var files []string
+	for _, t := range tests {
+		files = append(files, t.path)
+	}
+	argsList := []string{
+		"-source", "1.8",
+		"-target", "1.8",
+		"-encoding", "UTF8",
+		"-proc:none",
+		"-nowarn",
+		"-d", outDir,
+		"-cp", strings.Join(testCp, getCpSeparator()),
+	}
+	argsList = append(argsList, files...)
+	argsFile := filepath.Join(tc.fs.BuildFilesDir(), "javac_test.args")
+	if err := writeArgsFile(argsFile, argsList); err != nil {
+		return err
+	}
+	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
+	return pr.RunExecutable(bc.javacExe(), []string{"@" + argsFile}, nil)
+}
+
+// compileKotlinTests compiles Kotlin test sources with AixfyC — the same
+// compiler driver the build uses — pointed at the test-classes dir. It
+// falls back to plain kotlinc when AixfyC is unavailable.
+func (tc *TestCommand) compileKotlinTests(bc *BuildCommand, testCp []string, tests []testFile, outDir string, ktVer string) error {
+	var files []string
+	for _, t := range tests {
+		files = append(files, t.path)
+	}
+	if aixfycJar, err := tc.lib.AixfycJar(); err == nil && aixfycJar != "" {
+		procClasspath, err := tc.lib.ProcessorJar()
+		if err == nil {
+			return tc.compileKotlinTestsWithAixfyC(bc, aixfycJar, procClasspath, testCp, files, outDir, ktVer)
+		}
+	}
+	return tc.compileKotlinTestsWithKotlinc(bc, testCp, files, outDir)
+}
+
+func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, aixfycJar, procClasspath string, testCp, files []string, outDir, ktVer string) error {
+	aixfycArgs := []string{
+		"--out", outDir,
+		"--cp", strings.Join(testCp, getCpSeparator()),
+		"--kapt-cp", procClasspath,
+		"--kapt-out", tc.fs.BuildKaptDir(),
+		"--jvm-target", "1.8",
+		"--kotlin-ver", ktVer,
+		"--src",
+	}
+	aixfycArgs = append(aixfycArgs, files...)
+	argsFile := tc.fs.KotlincArgsFile()
+	if err := writeArgsFile(argsFile, aixfycArgs); err != nil {
+		return err
+	}
+	javaArgs := tc.addOpensArgs(bc)
+	javaArgs = append(javaArgs,
+		"-cp", aixfycJar,
+		"com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt",
+		"@"+argsFile,
+	)
+	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
+	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{
+		"AIXFY_PROJECT_ROOT=" + tc.fs.Cwd,
+		"AIXFY_VERSION=" + utils.PackageVersion,
+		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
+		"AIXFY_HOME=" + tc.fs.AIXFYHomeDir,
+	})
+}
+
+func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, testCp, files []string, outDir string) error {
+	kotlincJars, err := tc.lib.KotlincJars(utils.DefaultKtVersion)
+	if err != nil || len(kotlincJars) == 0 {
+		return fmt.Errorf("kotlin compiler jars not found: %v", err)
+	}
+	args := []string{
+		"-cp", strings.Join(kotlincJars, getCpSeparator()),
+		"org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+		"-cp", strings.Join(testCp, getCpSeparator()),
+		"-d", outDir,
+		"-jvm-target", "1.8",
+		"-no-stdlib",
+	}
+	args = append(args, files...)
+	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
+	return pr.RunExecutable(bc.javaExe(), args, nil)
+}
+
+// addOpensArgs mirrors the build's --add-opens flags for the Kotlin
+// compiler on JDK 9+.
+func (tc *TestCommand) addOpensArgs(bc *BuildCommand) []string {
+	if bc.getJavaMajorVersion() < 9 {
+		return nil
+	}
+	return []string{
+		"--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
+		"--add-opens=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED",
+		"--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
+		"--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED",
+		"--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
+		"--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED",
+		"--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
+		"--add-opens=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED",
+		"--add-opens=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED",
+		"--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
+		"--add-opens=jdk.compiler/com.sun.tools.javac.model=ALL-UNNAMED",
+	}
+}
+
+// runTests invokes the JUnit Platform Console Standalone runner and
+// streams its output. A non-zero exit means tests failed (or the runner
+// could not start) — either way the command fails.
+func (tc *TestCommand) runTests(bc *BuildCommand, consoleJar string, testCp []string, selected []testFile, testClassesDir string, filtered bool) int {
+	reportsDir := filepath.Join(tc.fs.BuildDir(), "test-reports")
+	// The test-classes dir itself must be on the classpath, or the
+	// --scan-classpath root is silently ignored and no tests are found.
+	runtimeCp := append([]string{}, testCp...)
+	runtimeCp = append(runtimeCp, testClassesDir)
+	args := []string{
+		"-jar", consoleJar,
+		"execute",
+		"--classpath", strings.Join(runtimeCp, getCpSeparator()),
+		"--reports-dir", reportsDir,
+		"--details", "summary",
+	}
+	// --scan-classpath and --select-class cannot be combined: with a
+	// filter, select the chosen classes explicitly; otherwise scan the
+	// whole test-classes dir.
+	if filtered {
+		for _, t := range selected {
+			args = append(args, "--select-class", t.fqcn())
+		}
+	} else {
+		args = append(args, "--scan-classpath", testClassesDir)
+	}
+
+	var out strings.Builder
+	pr := &utils.ProcessRunner{LogCallback: func(line string) {
+		out.WriteString(line + "\n")
+		tc.lgr.Log(line)
+	}}
+	tc.lgr.Log(color.New(color.FgCyan, color.Bold).Sprint("Running tests…"))
+	err := pr.RunExecutable(bc.javaExe(), args, nil)
+	if err != nil {
+		// A test that touches android.* dies with RuntimeException("Stub!")
+		// from the stub android.jar — say so plainly instead of leaving
+		// the user with a bare stack trace.
+		if strings.Contains(out.String(), "Stub!") {
+			tc.lgr.Log("")
+			tc.lgr.Log(color.YellowString("⚠ Some test touched android.* — android.jar is a stub here, so those calls always fail."))
+			tc.lgr.Log("  Keep the logic in pure-Java helpers to test it, or wait for Robolectric support in a later version.")
+		}
+		return 1
+	}
+	return 0
+}

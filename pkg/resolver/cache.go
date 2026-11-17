@@ -114,6 +114,31 @@ func (b *CacheBox) PutAll(items map[string]Artifact) error {
 	return b.save()
 }
 
+// Retain drops every entry whose key parses as a Maven coordinate and is
+// not in keep. Keys that are not Maven coordinates (e.g. local files)
+// are left alone. Used after a project sync so artifacts that were
+// removed from aixfy.yml — or excluded — do not linger in the box and
+// keep getting merged into the build.
+func (b *CacheBox) Retain(keep map[string]bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	changed := false
+	for k := range b.data {
+		if _, err := ParseArtifactCoordinate(k); err != nil {
+			continue
+		}
+		if !keep[k] {
+			delete(b.data, k)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return b.save()
+}
+
 func (b *CacheBox) Clear() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()

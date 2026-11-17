@@ -344,13 +344,13 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		res := resolver.NewArtifactResolver(userRepos)
 		defer res.CloseHttpConn()
 
-		if err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch); err != nil {
+		if _, err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch, nil); err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to sync provided dev deps: %v", err))
 			return 1
 		}
 
-		if err := dc.syncArtifacts(res, dc.lib.BuildLibsBox, toolsToFetch); err != nil {
+		if _, err := dc.syncArtifacts(res, dc.lib.BuildLibsBox, toolsToFetch, nil); err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to sync build tool deps: %v", err))
 			return 1
@@ -491,12 +491,18 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	return 0
 }
 
-func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *resolver.CacheBox, coords map[resolver.Scope][]string) error {
+// syncArtifacts resolves every coordinate in coords, downloads the
+// artifacts and stores them in cacheBox. exclude lists artifacts to skip
+// (full "g:a:v" or short "g:a" form); it is only honoured for project
+// dependencies — dev dependencies pass nil. It returns the artifacts it
+// stored, so callers can prune the box to exactly that set.
+func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *resolver.CacheBox, coords map[resolver.Scope][]string, exclude []string) (map[string]resolver.Artifact, error) {
+	all := make(map[string]resolver.Artifact)
 	for sc, cList := range coords {
 		for _, coord := range cList {
-			resolved, err := res.ResolveArtifact(coord, sc, nil)
+			resolved, err := res.ResolveArtifact(coord, sc, exclude)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
 			// Download and Cache
@@ -504,7 +510,7 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 			for _, art := range resolved {
 				cachedPath, err := res.DownloadArtifact(art)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				art.ArtifactFile = cachedPath
 
@@ -515,11 +521,14 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 			}
 
 			if err := cacheBox.PutAll(toPut); err != nil {
-				return err
+				return nil, err
+			}
+			for k, v := range toPut {
+				all[k] = v
 			}
 		}
 	}
-	return nil
+	return all, nil
 }
 
 func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []resolver.Artifact) bool {
@@ -916,17 +925,31 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 	// Provided first
 	providedMap := make(map[resolver.Scope][]string)
 	providedMap[resolver.ScopeProvided] = providedCoords
-	if err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, providedMap); err != nil {
+	provided, err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, providedMap, cfg.Excludes)
+	if err != nil {
 		return fmt.Errorf("failed to sync extension provided deps: %w", err)
 	}
 
 	// Compile second
 	compileMap := make(map[resolver.Scope][]string)
 	compileMap[resolver.ScopeCompile] = compileCoords
-	if err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, compileMap); err != nil {
+	compiled, err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, compileMap, cfg.Excludes)
+	if err != nil {
 		return fmt.Errorf("failed to sync extension compile deps: %w", err)
 	}
-	return nil
+
+	// Drop artifacts that are no longer in the dependency tree (removed
+	// from aixfy.yml, or excluded): PutAll only merges, so without this
+	// they would linger in the box and keep getting merged into the
+	// build.
+	keep := make(map[string]bool)
+	for k := range provided {
+		keep[k] = true
+	}
+	for k := range compiled {
+		keep[k] = true
+	}
+	return dc.lib.ExtensionDepsBox.Retain(keep)
 }
 
 func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string) error {
@@ -1104,5 +1127,16 @@ task printDependencyPaths {
 		toPut[canonicalCoord] = art
 	}
 
-	return cacheBox.PutAll(toPut)
+	if err := cacheBox.PutAll(toPut); err != nil {
+		return err
+	}
+	// Drop artifacts that are no longer in the dependency tree (removed
+	// from aixfy.yml, or excluded): PutAll only merges, so without this
+	// they would linger in the box and keep getting merged into the
+	// build. Gradle itself already applies cfg.Excludes while resolving.
+	keep := make(map[string]bool, len(toPut))
+	for k := range toPut {
+		keep[k] = true
+	}
+	return cacheBox.Retain(keep)
 }

@@ -35,38 +35,38 @@ func (kc *KotlinConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // Config represents the extension builder configuration parsed from aixfy.yaml.
 type Config struct {
-	Version              string       `yaml:"version"`
-	Author               string       `yaml:"author"` // Singular fallback for fast-cli
-	Authors              []string     `yaml:"authors"`
-	MinSDK               int          `yaml:"min_sdk"`
-	CompileSDK           int          `yaml:"compile_sdk"`
-	Syntax               bool         `yaml:"syntax"`
-	Desugar              bool         `yaml:"desugar"`
-	DesugarSources       bool         `yaml:"desugar_sources"`
-	DesugarDeps          bool         `yaml:"desugar_deps"`
-	DesugarDex           bool         `yaml:"desugar_dex"` // fast-cli alias
-	R8                   bool         `yaml:"R8"`
-	Proguard             *bool        `yaml:"proguard"`
-	ProguardVersion      string       `yaml:"proguard_version"`
-	CollectRules         bool         `yaml:"collect_rules"`
-	Resolver             string       `yaml:"resolver"`
-	Repositories         []string     `yaml:"repositories"`
-	Dependencies         []string     `yaml:"dependencies"`
-	CompileTime          []string     `yaml:"compile_time"`
-	Excludes             []string     `yaml:"excludes"`
-	Assets               []string     `yaml:"assets"`
-	Xmls                 []string     `yaml:"xmls"`
-	Aars                 []string     `yaml:"aars"`
-	Manifests            []string     `yaml:"manifests"`
-	GenDocs              bool         `yaml:"gen_docs"`
-	ShadowBlocks         bool         `yaml:"shadow_blocks"`
-	AutoVersion          bool         `yaml:"auto_version"`
-	VersionedAix         bool         `yaml:"versioned_aix"`
-	Deannonate           bool         `yaml:"deannonate"`
-	FilterMitClasses     bool         `yaml:"filter_mit_classes"`
-	Homepage             string       `yaml:"homepage"`
-	License              string       `yaml:"license"`
-	ProvidedDependencies []string     `yaml:"provided_dependencies"`
+	Version              string   `yaml:"version"`
+	Author               string   `yaml:"author"` // Singular fallback for fast-cli
+	Authors              []string `yaml:"authors"`
+	MinSDK               int      `yaml:"min_sdk"`
+	CompileSDK           int      `yaml:"compile_sdk"`
+	Syntax               bool     `yaml:"syntax"`
+	Desugar              bool     `yaml:"desugar"`
+	DesugarSources       bool     `yaml:"desugar_sources"`
+	DesugarDeps          bool     `yaml:"desugar_deps"`
+	DesugarDex           bool     `yaml:"desugar_dex"` // fast-cli alias
+	R8                   bool     `yaml:"R8"`
+	Proguard             *bool    `yaml:"proguard"`
+	ProguardVersion      string   `yaml:"proguard_version"`
+	CollectRules         bool     `yaml:"collect_rules"`
+	Resolver             string   `yaml:"resolver"`
+	Repositories         []string `yaml:"repositories"`
+	Dependencies         []string `yaml:"dependencies"`
+	CompileTime          []string `yaml:"compile_time"`
+	Excludes             []string `yaml:"excludes"`
+	Assets               []string `yaml:"assets"`
+	Xmls                 []string `yaml:"xmls"`
+	Aars                 []string `yaml:"aars"`
+	Manifests            []string `yaml:"manifests"`
+	GenDocs              bool     `yaml:"gen_docs"`
+	ShadowBlocks         bool     `yaml:"shadow_blocks"`
+	AutoVersion          bool     `yaml:"auto_version"`
+	VersionedAix         bool     `yaml:"versioned_aix"`
+	Deannonate           bool     `yaml:"deannonate"`
+	FilterMitClasses     bool     `yaml:"filter_mit_classes"`
+	Homepage             string   `yaml:"homepage"`
+	License              string   `yaml:"license"`
+	ProvidedDependencies []string `yaml:"provided_dependencies"`
 	// Relocate lists the library packages to rename ("shade") under this
 	// extension's own package at build time, e.g. ['com.google.gson'].
 	// Every class of a listed package is moved to
@@ -75,8 +75,23 @@ type Config struct {
 	// extension's own classes are never relocated. Empty means no
 	// relocation.
 	Relocate []string `yaml:"relocate"`
-	Kotlin               KotlinConfig `yaml:"kotlin"`
-	KotlinVersion        string       `yaml:"kotlin_version"`
+	// RepackageAars lists whole AARs to repackage under this extension's
+	// own package, e.g. ['androidx.appcompat:appcompat']. Each entry is
+	// a Maven coordinate WITHOUT the version (group:artifact), or a file
+	// name for a local AAR in deps/. A repackaged AAR ships as
+	// <your-package>.repacked.<file>.aar, with its classes, manifest
+	// package and resources renamed, so two extensions shipping
+	// different versions of the same AAR can never clash at app build
+	// time (App Inventor de-duplicates AARs by package name). Empty
+	// means every resource AAR ships whole, as before.
+	RepackageAars []string `yaml:"repackage_aars"`
+	// OriginalNames lists Java packages whose classes keep their
+	// original names inside a repackaged AAR, because native code
+	// finds them by name (JNI). Keep as few as possible — kept classes
+	// can still clash with another extension shipping the same ones.
+	OriginalNames []string     `yaml:"original_names"`
+	Kotlin        KotlinConfig `yaml:"kotlin"`
+	KotlinVersion string       `yaml:"kotlin_version"`
 	// JavaHome pins the JDK used to compile this project (javac, kotlinc,
 	// desugar, D8/R8). Empty means JAVA_HOME or the JDK on PATH. The
 	// Gradle daemon that resolves dependencies always uses the system
@@ -116,6 +131,8 @@ func NewDefaultConfig() *Config {
 		Manifests:            []string{},
 		ProvidedDependencies: []string{},
 		Relocate:             []string{},
+		RepackageAars:        []string{},
+		OriginalNames:        []string{},
 		Repositories:         []string{},
 		Kotlin: KotlinConfig{
 			Enabled:         false,

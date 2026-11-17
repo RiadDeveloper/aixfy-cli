@@ -128,6 +128,18 @@ func (fs *FileService) BuildAarsDir() string {
 	return p
 }
 
+// TestDir is where `aixfy test` looks for test sources (<cwd>/test).
+func (fs *FileService) TestDir() string {
+	return filepath.Join(fs.Cwd, "test")
+}
+
+// TestClassesDir is where `aixfy test` compiles test sources to.
+func (fs *FileService) TestClassesDir() string {
+	p := filepath.Join(fs.BuildDir(), "test-classes")
+	os.MkdirAll(p, 0755)
+	return p
+}
+
 func (fs *FileService) ResolveLibPath(subPaths ...string) (string, bool) {
 	// 1. Check next to executable
 	exePath, err := os.Executable()

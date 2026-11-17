@@ -59,15 +59,16 @@ Aixfy is designed to be 100% portable. Instead of relying on system-installed SD
 
 ## 📖 Available Commands
 
-The CLI offers 11 main commands. Here is what a user can use:
+The CLI offers 12 main commands. Here is what a user can use:
 
 | Command | Description |
 | :--- | :--- |
-| **`aixfy build`** | Compiles the extension project in the current directory. You can optionally use `aixfy build -o` to build with ProGuard optimization (shrinks & obfuscates). Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`. |
+| **`aixfy build`** | Compiles the extension project in the current directory. You can optionally use `aixfy build -o` to build with ProGuard optimization (shrinks & obfuscates). Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`. Rebuilds are incremental: if nothing changed since the last build, it finishes in a fraction of a second; pass `--force` to rebuild anyway. |
+| **`aixfy test`** | Runs the extension's unit tests from `test/` with JUnit 5 (JUnit 4 tests work too). Run `aixfy test --init` once to scaffold a test file for each component, then write plain JUnit tests against your component — no phone or emulator needed. `--filter` runs one test class, `--list` lists the tests without running them. |
 | **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java`). New projects have versioned output on by default. |
 | **`aixfy doctor`** | Checks the whole toolchain and tells you what is broken: Go and JDK versions, every bundled tool jar, the Gradle launcher, your `aixfy.yml`, Git LFS, network access to Maven Central / GitHub, and whether the working directory is writable. Exits non-zero only when something actually fails — warnings (like a missing Gradle jar, which falls back to Maven) do not fail the check. |
 | **`aixfy clean`** | Deletes old build files (`out/`), cached compilation data, and `.dex` files from the local workspace. |
-| **`aixfy deps`** | Manages dependencies. Subcommands: <br> • `aixfy deps tree`: Prints the full dependency graph of your project. |
+| **`aixfy deps`** | Manages dependencies. Subcommands: <br> • `aixfy deps tree`: Prints the full dependency graph of your project. <br> • `aixfy deps outdated`: Lists the project's dependencies that have a newer stable version available. Add `-u` to update `aixfy.yml` to the newest versions and re-sync. |
 | **`aixfy sync`** | Syncs dev and project dependencies. |
 | **`aixfy jetify`** | Migrates legacy Android Support dependencies to the newer AndroidX ecosystem using the Jetifier tool. |
 | **`aixfy migrate`** | A utility to migrate a legacy App Inventor / Rush project structure over to the modern Aixfy layout. |
@@ -97,6 +98,34 @@ Every class of a listed package is rewritten to `<your-package>.repacked.<origin
 ### AARs with resources
 
 A plain JAR, or an AAR with no resources, merges into `AndroidRuntime.jar` like before. An AAR that carries resources (`res/`, `assets/`, `jni/`, `libs/`, or a non-empty `R.txt`) cannot be merged — its resources would be lost — so it ships whole inside the `.aix` at `<package>/aars/<file>.aar`, and its file name is added to the `libraries` field of `component_build_infos.json`, which is how App Inventor knows to attach it at app build time. That is the same mechanism App Inventor's own build server uses (`AttachAarLibs` reads the AARs from `aars/` and unpacks them itself, manifest included).
+
+### Repackaging resource AARs (`repackage_aars`)
+
+Two extensions shipping different versions of the same resource AAR clash at app build time — App Inventor attaches AARs by package name, first one wins. To make an extension self-contained, Aixfy can repackage a resource AAR under your own package so it never collides with anyone else's copy:
+
+```yaml
+repackage_aars:
+  - 'androidx.appcompat:appcompat'
+```
+
+The AAR's classes move to `<your-package>.repacked.<original-package>`, its resource names get a `<your-package>_repacked_` prefix (in `R.txt`, in `res/` file names, and in every XML reference — including style parents and custom-view tags in layouts), its manifest package becomes `<your-package>.repacked.<original-package>`, and it ships as `<package>/aars/<your-package>.repacked.<file>.aar`. `@+id/` resources are never renamed, and references between two repackaged AARs (appcompat calling into appcompat-resources, for example) move together. Two hard limits, both reported as errors with the fix: an AAR with `assets/` or `libs/` cannot be repackaged (its contents keep their original paths), and an AAR whose native code calls Java by name needs those packages listed under `original_names:` so the native calls keep working:
+
+```yaml
+original_names:
+  - 'com.example.somelib'
+```
+
+### Incremental builds
+
+`aixfy build` remembers the last build's fingerprint — your `aixfy.yml`, sources, assets, dependencies, flags and the CLI binary itself. If nothing changed, it skips the whole build and reports the existing `.aix` in a fraction of a second. Any change rebuilds fully. `aixfy clean` clears the remembered state, and `aixfy build --force` rebuilds no matter what.
+
+### `aixfy test`
+
+Extensions are plain Java/Kotlin classes on the JVM, so they can be unit-tested without a phone: `aixfy test --init` scaffolds one test file per component (a stub `ComponentContainer` is provided, so the component constructs on a plain JVM), and `aixfy test` compiles and runs everything in `test/` with the JUnit 5 console runner — JUnit 4 tests run too. A failing test fails the command with a non-zero exit code. Tests that touch `android.*` classes fail with a hint that Robolectric support is planned, not included yet.
+
+### More analyzer rules
+
+Besides the post-compile checks, the analyzer now reads your sources before compiling and catches four mistakes that only show up at runtime otherwise: a duplicate block name in one component, a block returning or taking a type App Inventor cannot represent (with the fix — for example `HashMap` → `YailDictionary`), a version number that was not bumped after a change (warning), and a Java API call that needs a higher `min_sdk` than the project sets (for example `java.time.*` below SDK 26).
 
 ### Block images and `aixfy copy`
 

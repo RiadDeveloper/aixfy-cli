@@ -93,7 +93,7 @@ class Desugar(
 
         for ((className, bytes) in outputClassBytes) {
             val cr = ClassReader(bytes)
-            val cw = ClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
+            val cw = ResolverClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
 
             val ci = classInfoMap[className]
             val cv = ClassDesugarVisitor(Opcodes.ASM9, cw, className, ci)
@@ -176,6 +176,54 @@ class Desugar(
         return null
     }
 
+    // A ClassWriter that resolves common superclasses through the
+    // desugarer's own classpath resolver instead of reflection.
+    //
+    // ASM's default getCommonSuperClass() calls Class.forName(), which
+    // only sees the JVM's system classpath (the desugar jar itself).
+    // That breaks on any class the input jar references but the JVM
+    // cannot load — library types like org.xmlpull.v1.XmlPullParser,
+    // and even classes inside the input jar itself. Resolving through
+    // the resolver (which reads class bytes from the --classpath_entry
+    // jars, the bootclasspath and the input jar) fixes it, and an
+    // unresolvable type safely falls back to java/lang/Object (a
+    // supertype of everything, so the frame stays valid).
+    private inner class ResolverClassWriter(flags: Int) : ClassWriter(flags) {
+        override fun getCommonSuperClass(type1: String, type2: String): String {
+            if (type1 == type2) return type1
+            val info1 = getClassInfo(type1) ?: return "java/lang/Object"
+            val info2 = getClassInfo(type2) ?: return "java/lang/Object"
+            if (info1.isInterface || info2.isInterface) {
+                if (isAssignable(type1, type2)) return type2
+                if (isAssignable(type2, type1)) return type1
+                return "java/lang/Object"
+            }
+            val supers = HashSet<String>()
+            var c: String? = type1
+            while (c != null) {
+                supers.add(c)
+                c = getClassInfo(c)?.superName
+            }
+            var d: String? = type2
+            while (d != null) {
+                if (supers.contains(d)) return d
+                d = getClassInfo(d)?.superName
+            }
+            return "java/lang/Object"
+        }
+
+        private fun isAssignable(from: String, to: String, visited: HashSet<String> = HashSet()): Boolean {
+            if (from == to) return true
+            if (!visited.add(from)) return false
+            val info = getClassInfo(from) ?: return false
+            info.superName?.let { if (isAssignable(it, to, visited)) return true }
+            for (iface in info.interfaces) {
+                if (isAssignable(iface, to, visited)) return true
+            }
+            return false
+        }
+    }
+
     private fun getInheritedDefaultMethods(className: String): List<DefaultMethodInfo> {
         val list = ArrayList<DefaultMethodInfo>()
         val visited = HashSet<String>()
@@ -223,7 +271,7 @@ class Desugar(
         instantiatedMethodType: Type,
         capturedTypes: Array<Type>
     ): ByteArray {
-        val cw = ClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
+        val cw = ResolverClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
         cw.visit(Opcodes.V1_7, Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL or Opcodes.ACC_SUPER,
             lambdaClassName, null, "java/lang/Object", arrayOf(interfaceName))
 
@@ -319,7 +367,7 @@ class Desugar(
 
         private fun initCompanionWriter() {
             val companionName = "$className\$-CC"
-            val cwCc = ClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
+            val cwCc = ResolverClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
             cwCc.visit(Opcodes.V1_7, Opcodes.ACC_PUBLIC or Opcodes.ACC_SYNTHETIC, companionName, null, "java/lang/Object", null)
             companionWriter = cwCc
             isCompanionGenerated = true

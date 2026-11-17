@@ -21,6 +21,11 @@ anyone's word for it.
 | Per-project JDK (`java_home`) | Yes, free | No — deliberately out of scope | Yes, but premium-only |
 | Library relocation | Yes — opt-in per package (`relocate:`), own ASM relocator | Yes — private libraries relocated by default, own Java relocator | — |
 | AARs with resources | Yes — ship whole under `<package>/aars/`, listed in build infos | Yes — resource AARs repacked and shipped | — |
+| Repackaging resource AARs | Yes — `repackage_aars:` renames classes, resources and manifest under your own package | Yes — private AARs repacked (`<ext-pkg>_repacked_` resources) | — |
+| Incremental builds | Yes — unchanged projects skip the build in ~0.03s (`--force` rebuilds) | — | — |
+| Unit tests (`aixfy test`) | Yes — JUnit 5 console runner, JUnit 4 tests too, `--init` scaffolds tests | — | — |
+| `deps outdated` | Yes — lists newer stable versions, `-u` updates `aixfy.yml` and re-syncs | — | — |
+| Source analyzer rules | Yes — duplicate blocks, bad block types, version bumps, min-SDK API use, before compiling | — | — |
 | Block images | Yes — `build -b` renders per-block PNGs + a combined `blocks.png` | — | Yes — `build -b` renders `blocks.png` + per-builder `components.png` |
 | Copy blocks to clipboard | Yes — `aixfy copy` (Blockly XML) | — | Yes — `fast copy` |
 | Multi-component projects | Yes — `aixfy add` scaffolds another component in the same project | — | — |
