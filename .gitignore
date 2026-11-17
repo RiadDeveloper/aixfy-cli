@@ -70,3 +70,10 @@ aixfy-gradle-package/src/main/resources/gradle-8.14.5-bin.zip
 
 # Test extensions workspace
 test-extensions/
+
+# Release archives built by scripts/release.sh
+/dist-release/
+
+# Local Maven repository cache (downloaded dependencies, machine-local).
+# Never commit — it is rebuilt by `aixfy sync`.
+/lib/repository/

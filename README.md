@@ -59,18 +59,35 @@ Aixfy is designed to be 100% portable. Instead of relying on system-installed SD
 
 ## 📖 Available Commands
 
-The CLI offers 8 main commands. Here is what a user can use:
+The CLI offers 9 main commands. Here is what a user can use:
 
 | Command | Description |
 | :--- | :--- |
-| **`aixfy build`** | Compiles the extension project in the current directory. You can optionally use `aixfy build -o` to build with ProGuard optimization (shrinks & obfuscates). |
-| **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java`). |
+| **`aixfy build`** | Compiles the extension project in the current directory. You can optionally use `aixfy build -o` to build with ProGuard optimization (shrinks & obfuscates). Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`. |
+| **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java`). New projects have versioned output on by default. |
+| **`aixfy doctor`** | Checks the whole toolchain and tells you what is broken: Go and JDK versions, every bundled tool jar, the Gradle launcher, your `aixfy.yml`, Git LFS, network access to Maven Central / GitHub, and whether the working directory is writable. Exits non-zero only when something actually fails — warnings (like a missing Gradle jar, which falls back to Maven) do not fail the check. |
 | **`aixfy clean`** | Deletes old build files (`out/`), cached compilation data, and `.dex` files from the local workspace. |
 | **`aixfy deps`** | Manages dependencies. Subcommands: <br> • `aixfy deps tree`: Prints the full dependency graph of your project. |
 | **`aixfy sync`** | Syncs dev and project dependencies. |
 | **`aixfy jetify`** | Migrates legacy Android Support dependencies to the newer AndroidX ecosystem using the Jetifier tool. |
 | **`aixfy migrate`** | A utility to migrate a legacy App Inventor / Rush project structure over to the modern Aixfy layout. |
 | **`aixfy upgrade`** | Upgrades the CLI to the latest available version on GitHub. |
+
+### Better error messages
+
+When a build fails, Aixfy now prints a short **"What went wrong"** summary after the raw log: the file and line of each error plus a hint on how to fix it — for example, a missing package tells you to add the library to `dependencies:` and run `aixfy sync`, and a missing `icon.png` tells you to put one in `assets/`. The raw compiler output is still shown above for the full detail.
+
+### Versioned output
+
+Set `versioned_aix: true` in `aixfy.yml` (on by default for new projects) or pass `--versioned-aix` to `aixfy build`, and the output becomes `<package>-v<version>.aix` (for example `com.example.myext-v2.3.aix`). The version comes from the `version:` key in `aixfy.yml`.
+
+### Releasing a new version
+
+`scripts/release.sh` builds the CLI for Windows, Linux and macOS, names the archives exactly the way `aixfy upgrade` expects them (`AIXFY-x86_64-windows.zip`, `AIXFY-x86_64-linux.zip`, `AIXFY-x86_64-apple-darwin.zip`, each with a `.sha256` file), smoke-tests the Linux binary, and publishes a GitHub release. Run `./scripts/release.sh --dry-run` first to check the archives without publishing.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request to `main` (Ubuntu, Windows, macOS): Go build, vet and tests, `aixfy doctor`, a real Java extension build, a versioned-output build, a Kotlin extension build, and a broken-extension build that asserts the "What went wrong" summary appears.
 
 ---
 

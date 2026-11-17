@@ -1,0 +1,84 @@
+# CI: build, vet, test and prove a real extension builds on every OS.
+# Runs on every push and pull request to main.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    name: Build + test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # The Gradle launcher jar is a Git LFS file; pull it so the
+          # Gradle resolver path is tested too.
+          lfs: true
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build the CLI binary
+        run: go build -o aixfy .
+
+      - name: Doctor passes
+        run: ./aixfy doctor
+
+      - name: Build a Java extension
+        shell: bash
+        run: |
+          ./aixfy create TestExt --package com.example.test --author "CI" --language java </dev/null
+          cd TestExt
+          ../aixfy build
+          test -f out/com.example.test.testext.aix
+          # Versioned output: <package>-v<version>.aix
+          ../aixfy build --versioned-aix
+          test -f out/com.example.test.testext-v1.0.aix
+
+      - name: Build a Kotlin extension
+        shell: bash
+        run: |
+          ./aixfy create KtExt --package com.example.kt --author "CI" --language kotlin </dev/null
+          cd KtExt
+          ../aixfy build
+          test -f out/com.example.kt.ktext.aix
+
+      - name: Error messages are clean
+        shell: bash
+        run: |
+          ./aixfy create BrokenExt --package com.example.broken --author "CI" --language java </dev/null
+          cd BrokenExt
+          # Break the source on purpose: undefined variable.
+          # (-i.bak works with both GNU sed and macOS BSD sed.)
+          sed -i.bak 's/return sum;/return undefinedVar;/' src/com/example/broken/brokenext/BrokenExt.java
+          set +e
+          OUT=$(../aixfy build 2>&1)
+          set -e
+          echo "$OUT" | grep -q "What went wrong"
+          echo "$OUT" | grep -q "cannot find symbol"

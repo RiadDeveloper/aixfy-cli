@@ -325,6 +325,10 @@ func configYml(enableKt bool, pkg string, author string) string {
 	ktPart := ""
 	if enableKt {
 		ktPart = `
+# ---------------------------------------------------------------------------
+# Kotlin
+# ---------------------------------------------------------------------------
+
 # Kotlin compiler version to use.
 kotlin_version: '` + utils.DefaultKtVersion + `'
 `
@@ -332,7 +336,8 @@ kotlin_version: '` + utils.DefaultKtVersion + `'
 
 	var depLines string
 	if enableKt {
-		depLines = `# dependencies:
+		depLines = `# Runtime dependencies [Remote and Local].
+# dependencies:
 #   - 'com.squareup.okhttp3:okhttp:4.10.0'   # Remote Maven artifact
 #   - 'my-library.jar'                        # Local JAR in the "deps" directory
 #   - 'my-library.aar'                        # Local AAR in the "deps" directory
@@ -342,7 +347,8 @@ kotlin_version: '` + utils.DefaultKtVersion + `'
 compile_time:
   - '` + services.KotlinGroupId + `:kotlin-stdlib:` + utils.DefaultKtVersion + `'`
 	} else {
-		depLines = `# dependencies:
+		depLines = `# Runtime dependencies [Remote and Local].
+# dependencies:
 #   - 'com.squareup.okhttp3:okhttp:4.10.0'   # Remote Maven artifact
 #   - 'my-library.jar'                        # Local JAR in the "deps" directory
 #   - 'my-library.aar'                        # Local AAR in the "deps" directory`
@@ -352,72 +358,20 @@ compile_time:
 		author = "AIXFY"
 	}
 
-	return `# The name of the extension developer.
+	return `# aixfy.yml — AIXFY extension project configuration.
+# Lines starting with '#' are comments. Every setting below is optional;
+# anything left out uses the default shown in the comment.
+
+# ---------------------------------------------------------------------------
+# About the extension
+# ---------------------------------------------------------------------------
+
+# The name of the extension developer.
 author: '` + author + `'
 
-# Define the minimum Android SDK API level your extension supports.
-min_sdk: 7
-
-# Define the compile Android SDK API level.
-# compile_sdk: 35
-
-# If enabled, extension will be optimized using R8.
-R8: false
-
-# If enabled, extension will be optimized using ProGuard.
-proguard: false
-
-# If enabled, the D8 tool will generate desugared jar (classes.dex).
-` + selectComment(!enableKt) + `desugar_dex: true
-` + ktPart + `
-# Select resolver tool between ` + "`gradle/maven`" + ` to fetch transitive dependencies.
-# resolver: gradle
-
-# Default repositories are Maven Central, Google Maven & Maven Local.
-# If the library you want to use is not available in these repositories,
-# add here by specifying their URLs.
-# repositories:
-#   - 'https://jitpack.io'
-
-# Runtime dependencies [Remote and Local].
-` + depLines + `
-
-# Compile-time dependencies [Remote and Local].
-# compile_time:
-#   - 'com.example:foo-bar:1.2.3'
-
-# Define dependencies to skip during resolve [Remote only].
-# excludes:
-#   - 'com.example:foo-bar:1.2.3'
-
-# Extension assets (must be present inside the "assets" directory).
-# assets:
-#   - 'data.json'
-
-# Attach custom XML to bundle it with APK.
-# (Must be present in assets directory within a relative child directory)
-# xmls:
-#   - 'targetPath/myfile.xml'
-
-# Define AAR libraries to attach with extension [Remote and Local].
-# aars:
-#   - 'com.example:foo-bar:1.2.3'
-
-# Define AAR libraries to merge manifest from [Remote and Local].
-# manifests:
-#   - 'com.example:foo-bar:1.2.3'
-
-# Enable to write docs in Markdown during build.
-gen_docs: false
-
-# Enable to increment the version number of each component during build.
-auto_version: false
-
-# Enable to remove @annotations from the extension.
-deannonate: false
-
-# Enable to skip matching classes provided by AI2.
-filter_mit_classes: false
+# The extension version. Used for the output file name when versioned_aix
+# is on, e.g. com.example.myext-v1.0.aix.
+version: '1.0'
 
 # Homepage of your extension (optional).
 # homepage: 'https://github.com/` + pkg + `'
@@ -425,11 +379,120 @@ filter_mit_classes: false
 # Path to the license file of your extension (optional).
 # license: 'LICENSE.txt'
 
+# ---------------------------------------------------------------------------
+# Android
+# ---------------------------------------------------------------------------
+
+# The minimum Android SDK API level your extension supports.
+min_sdk: 7
+
+# The Android SDK API level to compile against (default 35).
+# compile_sdk: 35
+
+# ---------------------------------------------------------------------------
+# Build
+# ---------------------------------------------------------------------------
+
+# If enabled, the extension is optimized using R8 (shrinks the AIX).
+R8: false
+
+# If enabled, the extension is optimized using ProGuard (shrinks the AIX).
+proguard: false
+
+# ProGuard version to use when proguard is on (default 7.9.1).
+# proguard_version: '7.9.1'
+
+# If enabled, collect ProGuard rules from dependencies into the build.
+# collect_rules: false
+
+# If enabled, the D8 tool generates a desugared jar (classes.dex), so the
+# extension can use newer Java APIs on old Android versions.
+` + selectComment(!enableKt) + `desugar_dex: true
+
+# Desugar the extension sources (default false).
+# desugar: false
+
+# Desugar the extension sources only (default false).
+# desugar_sources: false
+
+# Desugar the dependencies only (default false).
+# desugar_deps: false
+
+# Enable to remove @annotations from the extension (default true in code,
+# but new projects start with false so annotations stay visible).
+deannonate: false
+
+# Enable to skip classes already provided by App Inventor.
+filter_mit_classes: false
+
+# ---------------------------------------------------------------------------
+# Output
+# ---------------------------------------------------------------------------
+
+# Enable to write docs in Markdown (out/documentation.md) during build.
+gen_docs: false
+
+# Enable to generate shadow blocks (SVG) for each component.
+# shadow_blocks: false
+
+# Enable to increment the version number of each component during build.
+auto_version: false
+
+# Enable to name the output <package>-v<version>.aix instead of
+# <package>.aix, so older versions are not overwritten.
+versioned_aix: true
+
+# ---------------------------------------------------------------------------
+# Dependencies
+# ---------------------------------------------------------------------------
+
+# Which resolver fetches transitive dependencies: gradle or maven.
+# The Gradle resolver needs the Gradle launcher jar (git lfs pull);
+# without it, Aixfy falls back to the built-in Maven resolver.
+# resolver: gradle
+
+# Default repositories are Maven Central, Google Maven and Maven Local.
+# If the library you want is not in those, add its URL here.
+# repositories:
+#   - 'https://jitpack.io'
+
+` + depLines + `
+
+# Compile-time dependencies [Remote and Local]. Available at build time,
+# but NOT bundled into the final AIX.
+# compile_time:
+#   - 'com.example:foo-bar:1.2.3'
+
 # Libraries declared as provided are not included in the final AIX.
 # Useful for libraries already bundled with App Inventor.
 # provided_dependencies:
 #   - 'com.example:foo-bar:1.2.3'
-`
+
+# Dependencies to skip during resolve [Remote only].
+# excludes:
+#   - 'com.example:foo-bar:1.2.3'
+
+# ---------------------------------------------------------------------------
+# Libraries and assets
+# ---------------------------------------------------------------------------
+
+# AAR libraries to attach with the extension [Remote and Local].
+# aars:
+#   - 'com.example:foo-bar:1.2.3'
+
+# AAR libraries to merge the AndroidManifest from [Remote and Local].
+# manifests:
+#   - 'com.example:foo-bar:1.2.3'
+
+# Extension assets (must be present inside the "assets" directory).
+# assets:
+#   - 'data.json'
+
+# Custom XML to bundle with the APK.
+# (Must be present in the assets directory, in a relative child directory.)
+# xmls:
+#   - 'targetPath/myfile.xml'
+` + ktPart
 }
 
 func selectComment(b bool) string {

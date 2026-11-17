@@ -19,6 +19,7 @@ import (
 	"aixfy/pkg/analyzer"
 	pkgblocks "aixfy/pkg/blocks"
 	"aixfy/pkg/config"
+	"aixfy/pkg/diagnostics"
 	"aixfy/pkg/docs"
 	"aixfy/pkg/manifest"
 	"aixfy/pkg/resolver"
@@ -37,6 +38,21 @@ type BuildCommand struct {
 	keepKotlin   bool
 	keepManifest bool
 	blocks       bool
+	// versionedAix forces versioned output filenames for this build
+	// (see assemble). Set from the --versioned-aix flag.
+	versionedAix bool
+	// diag collects parsed compiler errors so a failed build can show a
+	// clean summary instead of only the raw log. Created in compile().
+	diag *diagnostics.Collector
+}
+
+// logLine forwards one subprocess output line to the logger and, when a
+// build is running, feeds it to the diagnostics collector.
+func (bc *BuildCommand) logLine(line string) {
+	bc.lgr.ParseAndLog(line)
+	if bc.diag != nil {
+		bc.diag.Feed(line)
+	}
 }
 
 func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *services.LibService) *BuildCommand {
@@ -47,10 +63,11 @@ func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *servic
 	}
 }
 
-func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool) int {
+func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool) int {
 	bc.keepKotlin = kt
 	bc.keepManifest = keepManifest
 	bc.blocks = blocks
+	bc.versionedAix = versionedAix
 
 	bc.stopwatch = time.Now()
 	bc.lgr.StartTask("Initializing build")
@@ -296,7 +313,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 
 	bc.lgr.StartTask("Packaging the extension")
-	if err := bc.assemble(); err != nil {
+	if err := bc.assemble(cfg); err != nil {
 		bc.catchAndStop(err)
 		return 1
 	}
@@ -309,6 +326,31 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 func (bc *BuildCommand) catchAndStop(err error) {
 	if err != nil && err.Error() != "" {
 		bc.lgr.Dbg(err.Error())
+	}
+	// If the compiler reported errors, show a clean summary — file, line,
+	// message and a hint on how to fix each one — instead of only pointing
+	// at the raw log above.
+	if bc.diag != nil && bc.diag.HasErrors() {
+		errs := bc.diag.Errors()
+		bc.lgr.Log("")
+		bc.lgr.Log(color.RedString("❌ What went wrong:"))
+		shown := errs
+		if len(shown) > 5 {
+			shown = shown[:5]
+		}
+		for _, d := range shown {
+			bc.lgr.Log("  " + diagnostics.Format(d))
+		}
+		if len(errs) > 5 {
+			bc.lgr.Log(fmt.Sprintf("  ... and %d more error(s) — see the full log above.", len(errs)-5))
+		}
+	} else if err != nil {
+		// No parsed compiler errors: try to explain the raw error itself
+		// (e.g. a missing JDK).
+		if hint := diagnostics.HintForError(err); hint != "" {
+			bc.lgr.Log("")
+			bc.lgr.Log(color.YellowString("💡 Hint: ") + hint)
+		}
 	}
 	bc.lgr.StopTask(false)
 	bc.logFinalLine(false)
@@ -350,7 +392,11 @@ func (bc *BuildCommand) logFinalLine(success bool) {
 		bc.lgr.Log(color.RedString("✨ ══════════════════════════════════════════════════ ✨"))
 		bc.lgr.Log("💥               " + color.New(color.FgRed, color.Bold).Sprint("BUILD FAILED"))
 		bc.lgr.Log(color.RedString("✨ ══════════════════════════════════════════════════ ✨"))
-		bc.lgr.Log("  " + color.YellowString("❌ Please check the error logs above."))
+		if bc.diag != nil && bc.diag.HasErrors() {
+			bc.lgr.Log("  " + color.YellowString("❌ Fix the error(s) above and rebuild."))
+		} else {
+			bc.lgr.Log("  " + color.YellowString("❌ Please check the error logs above."))
+		}
 		bc.lgr.Log("  " + color.New(color.FgHiBlack).Sprint("⏱️  Time:    ") + color.MagentaString(timeStr))
 		bc.lgr.Log(color.RedString("✨ ══════════════════════════════════════════════════ ✨"))
 		bc.lgr.Log("")
@@ -391,6 +437,10 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 }
 
 func (bc *BuildCommand) compile(cfg *config.Config) error {
+	// Fresh collector for this build: every compiler line is parsed so a
+	// failure can show a clean error summary (see catchAndStop).
+	bc.diag = diagnostics.NewCollector()
+
 	// The annotation processor writes components.json into the raw build
 	// dir and creates it with a single-level mkdir, which fails when the
 	// parent .aixfy/build does not exist yet (fresh project). Make sure the
@@ -508,7 +558,7 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 		return err
 	}
 
-	prPre := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
+	prPre := &utils.ProcessRunner{LogCallback: bc.logLine}
 	if err := prPre.RunExecutable(bc.javacExe(), []string{"@" + preArgsFile}, env); err != nil {
 		return err
 	}
@@ -528,7 +578,7 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 		return err
 	}
 
-	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	return pr.RunExecutable(bc.javacExe(), []string{"@" + bc.fs.JavacArgsFile()}, env)
 }
 
@@ -607,7 +657,7 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(aixfycJar string, classpath []s
 		"@"+argsFile,
 	)
 
-	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{
 		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
 		"AIXFY_VERSION=" + utils.PackageVersion,
@@ -698,7 +748,7 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(classpath []string, ktVer stri
 		"@"+argsFile,
 	)
 
-	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{
 		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
 		"AIXFY_VERSION=" + utils.PackageVersion,
@@ -1001,7 +1051,7 @@ func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config)
 		"@"+argsFile,
 	)
 
-	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
 		return err
 	}
@@ -1062,7 +1112,7 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		"-include", tempRulesFile,
 	}
 
-	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
 		return err
 	}
@@ -1106,7 +1156,7 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		artJarPath,
 	)
 
-	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	return pr.RunExecutable(bc.javaExe(), args, nil)
 }
 
@@ -1184,11 +1234,16 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		"@" + argsFile,
 	}
 
-	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	return pr.RunExecutable(bc.javaExe(), args, nil)
 }
 
-func (bc *BuildCommand) assemble() error {
+// assemble packages the compiled extension into out/<org>.aix — or, when
+// versioned output is on (config `versioned_aix` or the --versioned-aix
+// flag), into out/<org>-v<version>.aix so older versions are not
+// overwritten. The version comes from aixfy.yml (`version:`), defaulting
+// to 1.0 when unset.
+func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	componentsFile := filepath.Join(bc.fs.BuildRawDir(), "components.json")
 	bytes, err := os.ReadFile(componentsFile)
 	if err != nil {
@@ -1219,7 +1274,16 @@ func (bc *BuildCommand) assemble() error {
 	outDir := filepath.Join(bc.fs.Cwd, "out")
 	os.MkdirAll(outDir, 0755)
 
-	aixFile := filepath.Join(outDir, org+".aix")
+	aixName := org + ".aix"
+	if bc.versionedAix || cfg.VersionedAix {
+		version := strings.TrimSpace(cfg.Version)
+		if version == "" {
+			version = "1.0"
+		}
+		aixName = org + "-v" + sanitizeVersion(version) + ".aix"
+	}
+
+	aixFile := filepath.Join(outDir, aixName)
 	bc.outputAix = aixFile
 
 	outFile, err := os.Create(aixFile)
@@ -1322,6 +1386,26 @@ func getCpSeparator() string {
 		return ";"
 	}
 	return ":"
+}
+
+// sanitizeVersion makes a version string safe for a filename: spaces and
+// path separators become "-", and anything that is not a letter, digit,
+// dot, dash or underscore is dropped.
+func sanitizeVersion(v string) string {
+	var b strings.Builder
+	for _, r := range v {
+		switch {
+		case r == ' ' || r == '/' || r == '\\':
+			b.WriteByte('-')
+		case r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_':
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if out == "" {
+		return "1.0"
+	}
+	return out
 }
 
 func copyFile(src, dst string) error {
@@ -1622,7 +1706,7 @@ public class Deannotate {
 		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
 	}
 
-	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	args := []string{
 		"-cp", desugarJar + string(filepath.ListSeparator) + asmJar,
 		javaFile,

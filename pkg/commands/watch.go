@@ -1,0 +1,151 @@
+package commands
+
+import (
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"aixfy/pkg/services"
+
+	"github.com/fatih/color"
+)
+
+// fileState is one watched file's fingerprint: modification time + size.
+type fileState struct {
+	modTime time.Time
+	size    int64
+}
+
+// snapshotProject records the current state of every source file and the
+// project config, so a later snapshot can tell whether anything changed.
+// Only src/ and aixfy.yml are watched — build output (.AIXFY/, out/)
+// never triggers a rebuild.
+func snapshotProject(fs *services.FileService) map[string]fileState {
+	snap := map[string]fileState{}
+
+	if info, err := os.Stat(fs.ConfigFile()); err == nil {
+		snap[fs.ConfigFile()] = fileState{info.ModTime(), info.Size()}
+	}
+
+	_ = filepath.WalkDir(fs.SrcDir(), func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			snap[path] = fileState{info.ModTime(), info.Size()}
+		}
+		return nil
+	})
+
+	return snap
+}
+
+func snapshotsEqual(a, b map[string]fileState) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for path, sa := range a {
+		sb, ok := b[path]
+		if !ok || sa != sb {
+			return false
+		}
+	}
+	return true
+}
+
+func changedFiles(old, new map[string]fileState) []string {
+	var changed []string
+	for path := range new {
+		if _, ok := old[path]; !ok {
+			changed = append(changed, path+" (added)")
+		} else if old[path] != new[path] {
+			changed = append(changed, path)
+		}
+	}
+	for path := range old {
+		if _, ok := new[path]; !ok {
+			changed = append(changed, path+" (deleted)")
+		}
+	}
+	return changed
+}
+
+// watchAndBuild runs one build, then watches src/ and aixfy.yml and rebuilds
+// on every change until the user stops it with Ctrl+C. It uses plain polling
+// (no extra dependency), so it works the same on Windows, macOS and Linux.
+// A failed build does not stop the watcher — fix the error, save, and it
+// rebuilds.
+func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services.LibService, debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool) int {
+	if _, err := os.Stat(fs.SrcDir()); os.IsNotExist(err) {
+		lgr.Err("No src/ directory found — run this inside an extension project.")
+		return 1
+	}
+
+	rebuild := func() int {
+		builder := NewBuildCommand(fs, lgr, lib)
+		return builder.Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven, minSdk, kt, versionedAix)
+	}
+
+	lgr.Log(color.CyanString("👀 Watch mode — rebuilding on every change. Stop with Ctrl+C."))
+	lgr.Log("")
+	code := rebuild()
+	if code == 0 {
+		lgr.Log(color.GreenString("  ✓ Watching for changes..."))
+	} else {
+		lgr.Log(color.YellowString("  ⚠ Last build failed — fix the error, save, and it will rebuild."))
+	}
+
+	// Stop cleanly on Ctrl+C / SIGTERM.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(stop)
+
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
+	prev := snapshotProject(fs)
+	for {
+		select {
+		case <-stop:
+			lgr.Log("")
+			lgr.Log(color.CyanString("👋 Stopping watch mode."))
+			return 0
+		case <-ticker.C:
+			cur := snapshotProject(fs)
+			if snapshotsEqual(prev, cur) {
+				continue
+			}
+			// Debounce: editors often write in a burst — wait for the
+			// writes to settle before rebuilding.
+			time.Sleep(400 * time.Millisecond)
+			cur = snapshotProject(fs)
+			if snapshotsEqual(prev, cur) {
+				continue
+			}
+			changed := changedFiles(prev, cur)
+			prev = cur
+
+			lgr.Log("")
+			lgr.Log(color.CyanString("🔄 Change detected:"))
+			for _, f := range changed {
+				rel, err := filepath.Rel(fs.Cwd, f)
+				if err != nil {
+					rel = f
+				}
+				lgr.Log("   " + rel)
+			}
+			lgr.Log("")
+			code = rebuild()
+			if code == 0 {
+				lgr.Log(color.GreenString("  ✓ Watching for changes..."))
+			} else {
+				lgr.Log(color.YellowString("  ⚠ Last build failed — fix the error, save, and it will rebuild."))
+			}
+			// Rebuilds write build output; re-snapshot so our own output
+			// is never mistaken for a source change.
+			prev = snapshotProject(fs)
+		}
+	}
+}

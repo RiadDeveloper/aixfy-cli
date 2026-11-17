@@ -121,6 +121,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var minSdkFlag int
 	var ktFlag bool
 	var keepManifestFlag bool
+	var watchFlag bool
+	var versionedAixFlag bool
 
 	var buildCmd = &cobra.Command{
 		Use:   "build",
@@ -145,7 +147,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			}
 
 			builder := NewBuildCommand(fs, lgr, lib)
-			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag))
+			if watchFlag {
+				os.Exit(watchAndBuild(fs, lgr, lib, debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag))
+			}
+			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag))
 		},
 	}
 	buildCmd.Flags().BoolVarP(&debugFlag, "debug", "d", false, "This argument indicates the current build as a debug build. Helpful for debugging the extension.")
@@ -160,6 +165,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level.")
 	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
 	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Pass to keep (activity, service, receiver, provider) classes declared in manifest.")
+	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/ and aixfy.yml for changes and rebuild automatically. Stop with Ctrl+C.")
+	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with `versioned_aix: true` in aixfy.yml).")
 
 	// Clean Command
 	var cleanAllFlag bool
@@ -544,7 +551,32 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	jetifyCmd.Flags().BoolVar(&jetifyGradleFlag, "gradle", false, "Use Gradle to resolve project dependencies for jetification.")
 	jetifyCmd.Flags().BoolVar(&jetifyMavenFlag, "maven", false, "Use Maven to resolve project dependencies for jetification.")
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd)
+	// Doctor Command — checks the machine and the install for everything a
+	// build needs, and says exactly what is broken and how to fix it.
+	var doctorCmd = &cobra.Command{
+		Use:   "doctor",
+		Short: "Checks your setup (Go, JDK, jars, config, network) and reports problems with fixes.",
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			doctor := NewDoctorCommand(fs, lgr, lib)
+			os.Exit(doctor.Run())
+		},
+	}
+
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd)
 }
 
 func printLogo() {
@@ -697,7 +729,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 
 		lgr.Debug = verboseChoice == 1
 		builder := NewBuildCommand(fs, lgr, lib)
-		os.Exit(builder.Run(false, optChoice == 1, false, optChoice == 1, false, false, false, false, false, 0, false))
+		os.Exit(builder.Run(false, optChoice == 1, false, optChoice == 1, false, false, false, false, false, 0, false, false))
 
 	case 1: // Clean
 		fmt.Println("\nSelect clean mode:")

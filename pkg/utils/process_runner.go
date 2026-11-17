@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync"
 )
 
 // ProcessRunner handles executing external commands and forwarding stdout/stderr to a callback.
@@ -34,11 +35,24 @@ func (pr *ProcessRunner) RunExecutable(exe string, args []string, extraEnv []str
 		return err
 	}
 
-	// Read output concurrently
-	go pr.streamOutput(stdoutPipe)
-	go pr.streamOutput(stderrPipe)
+	// Read output concurrently. cmd.Wait() only waits for the process to
+	// exit, NOT for the pipes to drain — so wait for both readers to
+	// finish too, or the last lines of output (often the actual error)
+	// can be lost when the caller moves on.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		pr.streamOutput(stdoutPipe)
+	}()
+	go func() {
+		defer wg.Done()
+		pr.streamOutput(stderrPipe)
+	}()
 
-	return cmd.Wait()
+	waitErr := cmd.Wait()
+	wg.Wait()
+	return waitErr
 }
 
 func (pr *ProcessRunner) streamOutput(r io.Reader) {

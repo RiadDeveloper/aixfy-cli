@@ -61,6 +61,7 @@ type Config struct {
 	GenDocs              bool         `yaml:"gen_docs"`
 	ShadowBlocks         bool         `yaml:"shadow_blocks"`
 	AutoVersion          bool         `yaml:"auto_version"`
+	VersionedAix         bool         `yaml:"versioned_aix"`
 	Deannonate           bool         `yaml:"deannonate"`
 	FilterMitClasses     bool         `yaml:"filter_mit_classes"`
 	Homepage             string       `yaml:"homepage"`
@@ -89,6 +90,7 @@ func NewDefaultConfig() *Config {
 		GenDocs:              true,
 		ShadowBlocks:         false,
 		AutoVersion:          true,
+		VersionedAix:         false,
 		Deannonate:           true,
 		FilterMitClasses:     false,
 		Assets:               []string{},

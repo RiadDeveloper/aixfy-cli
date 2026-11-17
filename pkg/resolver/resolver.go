@@ -165,19 +165,38 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 	if strings.Contains(version, "[") || strings.Contains(version, "(") {
 		vr, err := ParseVersionRange(version)
 		if err == nil {
-			// Fetch versions from local/remote
-			versions, err := ar.localRepo.ListVersions(coord.GroupID, coord.ArtifactID)
-			if err != nil || len(versions) == 0 {
-				for _, repo := range ar.repos {
-					versions, err = repo.ListVersions(coord.GroupID, coord.ArtifactID)
-					if err == nil && len(versions) > 0 {
-						break
-					}
+			// Fast path: an exact range like [2.5.1] names one version —
+			// no metadata lookup is needed. (AndroidX POMs use this
+			// form a lot, e.g. lifecycle-common [2.5.1].)
+			if hr, ok := vr.(HardRequirement); ok {
+				r := hr.Restr
+				if r.LowerBound != nil && r.UpperBound != nil &&
+					r.LowerBound.Canonical == r.UpperBound.Canonical &&
+					r.LowerInclusive && r.UpperInclusive {
+					return r.LowerBound.String(), nil
 				}
 			}
 
-			best := vr.SelectBest(versions)
-			if best != nil {
+			// Fetch versions from local cache first, then the remotes.
+			// The local cache can be stale or incomplete (a directory
+			// scan only sees versions downloaded before), so a miss
+			// there must NOT stop us from asking the remotes — otherwise
+			// a range like [2.5.1] fails even though the version exists.
+			versions, _ := ar.localRepo.ListVersions(coord.GroupID, coord.ArtifactID)
+			if best := vr.SelectBest(versions); best != nil {
+				return best.String(), nil
+			}
+			for _, repo := range ar.repos {
+				remoteVersions, err := repo.ListVersions(coord.GroupID, coord.ArtifactID)
+				if err != nil || len(remoteVersions) == 0 {
+					continue
+				}
+				if best := vr.SelectBest(remoteVersions); best != nil {
+					return best.String(), nil
+				}
+				versions = append(versions, remoteVersions...)
+			}
+			if best := vr.SelectBest(versions); best != nil {
 				return best.String(), nil
 			}
 		}
