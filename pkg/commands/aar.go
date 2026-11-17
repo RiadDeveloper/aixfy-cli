@@ -94,12 +94,16 @@ func (bc *BuildCommand) stageShippedAars() error {
 
 // updateBuildInfosLibraries adds the shipped AAR file names to the
 // "libraries" field of every component in component_build_infos.json,
-// so App Inventor attaches them at app build time. It is a no-op when
-// nothing ships.
+// so App Inventor attaches them at app build time.
+//
+// The key is written ALWAYS, even when nothing ships: App Inventor's
+// ExternalComponentGenerator reads it with getJSONArray("libraries"),
+// which throws when the key is missing — a real App Inventor
+// extension's build infos always carry "libraries": [] at minimum
+// (see aiplayapp's bundled CompanionExtras in appinventor-sources).
+// Leaving the key out would break the app build for every extension
+// that ships no AARs.
 func (bc *BuildCommand) updateBuildInfosLibraries() error {
-	if len(bc.shippedAars) == 0 {
-		return nil
-	}
 	path := filepath.Join(bc.fs.BuildRawDir(), "files", "component_build_infos.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
