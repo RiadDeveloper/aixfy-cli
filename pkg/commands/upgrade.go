@@ -32,8 +32,12 @@ type GitHubRelease struct {
 	TagName string `json:"tag_name"`
 	HTMLURL string `json:"html_url"`
 	Assets  []struct {
-		Name               string `json:"name"`
-		BrowserDownloadURL string `json:"browser_download_url"`
+		Name string `json:"name"`
+		// URL is the API asset URL. It works for private repos (with a
+		// token) and public ones alike; the browser_download_url only
+		// works for public repos, because it needs a browser session,
+		// not a token, for private ones.
+		URL string `json:"url"`
 	} `json:"assets"`
 }
 
@@ -95,10 +99,10 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	var downloadURL, checksumURL string
 	for _, asset := range release.Assets {
 		if asset.Name == archiveName {
-			downloadURL = asset.BrowserDownloadURL
+			downloadURL = asset.URL
 		}
 		if asset.Name == archiveName+".sha256" {
-			checksumURL = asset.BrowserDownloadURL
+			checksumURL = asset.URL
 		}
 	}
 
@@ -112,7 +116,7 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	os.MkdirAll(tempDir, 0755)
 	archivePath := filepath.Join(tempDir, archiveName)
 
-	if err := u.downloadFile(downloadURL, archivePath); err != nil {
+	if err := u.downloadFile(downloadURL, archivePath, token); err != nil {
 		u.lgr.Err(fmt.Sprintf("Failed to download update: %v", err))
 		return 1
 	}
@@ -121,7 +125,7 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	// before replacing the running binary. A mismatch means the download
 	// is corrupt or tampered with — abort instead of installing it.
 	if checksumURL != "" {
-		if err := u.verifyChecksum(archivePath, checksumURL); err != nil {
+		if err := u.verifyChecksum(archivePath, checksumURL, token); err != nil {
 			u.lgr.Err(fmt.Sprintf("Checksum verification failed: %v", err))
 			os.Remove(archivePath)
 			return 1
@@ -192,8 +196,25 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	return 0
 }
 
-func (u *UpgradeCommand) downloadFile(url string, dest string) error {
-	resp, err := httpClient.Get(url)
+// getWithToken fetches a URL, sending the GitHub token when one was
+// given. Private repos need it: without it, GitHub answers 404 for both
+// the release API and the asset download links. The octet-stream Accept
+// header makes the API asset endpoint return the file bytes (via a
+// redirect to signed storage) instead of JSON metadata about the asset.
+func (u *UpgradeCommand) getWithToken(url, token string) (*http.Response, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "token "+token)
+	}
+	req.Header.Set("Accept", "application/octet-stream")
+	return httpClient.Do(req)
+}
+
+func (u *UpgradeCommand) downloadFile(url string, dest string, token string) error {
+	resp, err := u.getWithToken(url, token)
 	if err != nil {
 		return err
 	}
@@ -215,8 +236,8 @@ func (u *UpgradeCommand) downloadFile(url string, dest string) error {
 
 // verifyChecksum downloads the expected SHA-256 (a "<sha256>  <filename>"
 // or bare "<sha256>" text file) and compares it against the file at path.
-func (u *UpgradeCommand) verifyChecksum(path, checksumURL string) error {
-	resp, err := httpClient.Get(checksumURL)
+func (u *UpgradeCommand) verifyChecksum(path, checksumURL, token string) error {
+	resp, err := u.getWithToken(checksumURL, token)
 	if err != nil {
 		return fmt.Errorf("failed to download checksum: %w", err)
 	}
