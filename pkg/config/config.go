@@ -69,6 +69,11 @@ type Config struct {
 	ProvidedDependencies []string     `yaml:"provided_dependencies"`
 	Kotlin               KotlinConfig `yaml:"kotlin"`
 	KotlinVersion        string       `yaml:"kotlin_version"`
+	// JavaHome pins the JDK used to compile this project (javac, kotlinc,
+	// desugar, D8/R8). Empty means JAVA_HOME or the JDK on PATH. The
+	// Gradle daemon that resolves dependencies always uses the system
+	// JDK (it needs 17+), so java_home never breaks dependency sync.
+	JavaHome string `yaml:"java_home"`
 }
 
 // NewDefaultConfig returns a Config with default values.

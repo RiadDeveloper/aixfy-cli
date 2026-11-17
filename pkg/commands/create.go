@@ -442,13 +442,21 @@ auto_version: false
 # <package>.aix, so older versions are not overwritten.
 versioned_aix: true
 
+# Pin the JDK that compiles this project (javac, kotlinc, desugar, D8/R8).
+# Use it when a project needs a different JDK than the one on your PATH,
+# e.g. an older project that must build with JDK 11. Leave it commented
+# out to use JAVA_HOME or the JDK on PATH. The Gradle daemon that
+# resolves dependencies always uses the system JDK (it needs 17+), so
+# java_home never breaks dependency sync.
+# java_home: '/usr/lib/jvm/java-17-openjdk-amd64'
+
 # ---------------------------------------------------------------------------
 # Dependencies
 # ---------------------------------------------------------------------------
 
-# Which resolver fetches transitive dependencies: gradle or maven.
-# The Gradle resolver needs the Gradle launcher jar (git lfs pull);
-# without it, Aixfy falls back to the built-in Maven resolver.
+# Which engine fetches transitive dependencies: gradle or maven.
+# Gradle needs the Gradle launcher jar (git lfs pull);
+# without it, Aixfy falls back to the built-in Maven.
 # resolver: gradle
 
 # Default repositories are Maven Central, Google Maven and Maven Local.

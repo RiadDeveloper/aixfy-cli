@@ -8,7 +8,7 @@ fun main(args: Array<String>) {
     var projectDirStr = ""
     var gradleUserHomeStr = ""
     val tasks = mutableListOf<String>()
-    var gradleVersion = "8.14.5"
+    var gradleVersion = "9.9.1"
     var verbose = false
 
     var i = 0
@@ -98,6 +98,13 @@ fun main(args: Array<String>) {
         try {
             val build = connection.newBuild()
             build.forTasks(*tasks.toTypedArray())
+
+            // Force IPv4 for the Gradle daemon: on hosts where localhost
+            // resolves to ::1 first, the daemon socket and the daemon's own
+            // HTTP downloads can be intercepted/reset, failing the build
+            // with "Could not receive a message from the daemon" even
+            // though plain localhost TCP works fine.
+            build.setJvmArguments("-Djava.net.preferIPv4Stack=true")
             
             // Redirect standard output and error back to the caller
             build.setStandardOutput(System.out)
@@ -139,6 +146,12 @@ fun extractResourceAndUnzip(resourceName: String, destDir: File) {
                 file.parentFile.mkdirs()
                 java.io.FileOutputStream(file).use { out ->
                     zipStream.copyTo(out)
+                }
+                // Zip entries carry no Unix mode through ZipInputStream, so
+                // the extracted Gradle scripts would not be executable.
+                // Restore the bit for the launcher scripts.
+                if (entry.name.startsWith("bin/") || entry.name.endsWith(".sh")) {
+                    file.setExecutable(true)
                 }
             }
             zipStream.closeEntry()

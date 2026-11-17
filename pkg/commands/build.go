@@ -78,6 +78,17 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
+	// A project-level `java_home` pins the JDK that compiles this project.
+	bc.fs.SetJavaHome(cfg.JavaHome)
+	// Fail fast on a bad `java_home`: JavaExe()/JavacExe() silently fall
+	// back to the system JDK on error, which would hide a typo and build
+	// with the wrong JDK. A bad path must stop the build here, loudly.
+	if _, err := bc.fs.JavaHomeDir(); err != nil {
+		bc.lgr.StopTask(false)
+		bc.lgr.Err("Invalid java_home in aixfy.yml: " + err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
 	bc.lgr.StopTask(true)
 
 	// Apply command line overrides

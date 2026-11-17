@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -48,6 +49,7 @@ func (d *DoctorCommand) Run() int {
 	}
 	checks = append(checks, d.checkToolJars()...)
 	checks = append(checks, d.checkConfig())
+	checks = append(checks, d.checkProjectJDK())
 	checks = append(checks, d.checkGitLFS())
 	checks = append(checks, d.checkNetwork())
 	checks = append(checks, d.checkWritable())
@@ -193,16 +195,16 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 	}
 
 	// Gradle launcher jar: the one file that is a Git LFS pointer in a
-	// fresh clone. The Maven resolver covers sync without it, so this is a
+	// fresh clone. Maven covers sync without it, so this is a
 	// warning, not a failure.
-	if gradleJar, err := d.fs.ResolveFilePath("tools", "aixfy-gradle-8.14.5.jar"); err != nil {
-		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "not found", "Run `git lfs pull` to download it, or keep using the Maven resolver (the default fallback)."})
+	if gradleJar, err := d.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.1.jar"); err != nil {
+		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "not found", "Run `git lfs pull` to download it, or keep using Maven (the default fallback)."})
 	} else if isLFSpointerFile(gradleJar) {
-		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "is a Git LFS pointer, not the real jar", "Run `git lfs pull` to download it, or keep using the Maven resolver (the default fallback)."})
+		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "is a Git LFS pointer, not the real jar", "Run `git lfs pull` to download it, or keep using Maven (the default fallback)."})
 	} else if !isValidJarFile(gradleJar) {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "is not a valid jar file", "Run `git lfs pull` to re-download it."})
 	} else {
-		checks = append(checks, doctorCheck{"Gradle launcher jar", "ok", "143 MB launcher present", ""})
+		checks = append(checks, doctorCheck{"Gradle launcher jar", "ok", "140 MB launcher present", ""})
 	}
 
 	return checks
@@ -238,6 +240,45 @@ func (d *DoctorCommand) checkConfig() doctorCheck {
 		detail = "valid (version " + cfg.Version + ")"
 	}
 	return doctorCheck{"Project config (aixfy.yml)", "ok", detail, ""}
+}
+
+// checkProjectJDK validates the per-project `java_home` when a project
+// sets one. Without it the build uses JAVA_HOME / the JDK on PATH, which
+// checkJava already covers.
+func (d *DoctorCommand) checkProjectJDK() doctorCheck {
+	cfgFile := d.fs.ConfigFile()
+	cfg, err := config.LoadConfig(cfgFile)
+	if err != nil || cfg.JavaHome == "" {
+		return doctorCheck{"Project JDK (java_home)", "ok", "not set — using system JDK", ""}
+	}
+	// Point the FileService at the configured JDK so its validation
+	// (directory + bin/java) runs against the project JDK.
+	d.fs.SetJavaHome(cfg.JavaHome)
+	jh, err := d.fs.JavaHomeDir()
+	if err != nil {
+		return doctorCheck{"Project JDK (java_home)", "fail", err.Error(), "Point java_home at a real JDK directory, or remove it to use the system JDK."}
+	}
+	javacExe := filepath.Join(jh, "bin", "javac")
+	if runtime.GOOS == "windows" {
+		javacExe += ".exe"
+	}
+	// javac prints its version to stderr.
+	out, err := exec.Command(javacExe, "-version").CombinedOutput()
+	if err != nil {
+		return doctorCheck{"Project JDK (java_home)", "fail", "could not run `" + javacExe + " -version`", "Reinstall that JDK or point java_home elsewhere."}
+	}
+	m := javacVersionRe.FindStringSubmatch(string(out))
+	if m == nil {
+		return doctorCheck{"Project JDK (java_home)", "warn", "could not parse version: " + strings.TrimSpace(string(out)), ""}
+	}
+	ver, _ := strconv.Atoi(m[1])
+	if ver < 11 {
+		return doctorCheck{"Project JDK (java_home)", "fail", fmt.Sprintf("JDK %d (need 11 or newer)", ver), "Point java_home at a JDK 11+ install."}
+	}
+	if ver < 17 {
+		return doctorCheck{"Project JDK (java_home)", "warn", fmt.Sprintf("JDK %d (17+ recommended)", ver), "JDK 17+ is recommended — the Gradle daemon always uses the system JDK, so this only affects compilation."}
+	}
+	return doctorCheck{"Project JDK (java_home)", "ok", fmt.Sprintf("JDK %d (%s)", ver, jh), ""}
 }
 
 // checkGitLFS only matters when a jar is an LFS pointer, but it is cheap to

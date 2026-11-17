@@ -8,7 +8,7 @@ Aixfy is a hybrid toolchain combining a Go-based orchestration engine (`aixfy-cl
 
 ## Prerequisites
 
-After cloning, run `git lfs pull`. The Gradle launcher jar (`lib/tools/aixfy-gradle-8.14.5.jar`, ~143 MB) is stored with Git LFS; without it, Gradle-based dependency resolving is unavailable and `aixfy sync` falls back to the built-in Maven resolver instead.
+After cloning, run `git lfs pull`. The Gradle launcher jar (`lib/tools/aixfy-gradle-9.9.1.jar`, ~140 MB) is stored with Git LFS; without it, Gradle-based dependency resolving is unavailable and `aixfy sync` falls back to the built-in Maven instead.
 
 ### 1. The Go CLI Pipeline (`aixfy-cli-go/pkg/`)
 The main execution flow is implemented in Go. When `aixfy build` is invoked, the Go engine manages the entire lifecycle.

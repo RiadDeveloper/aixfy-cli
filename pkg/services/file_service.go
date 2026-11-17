@@ -6,12 +6,23 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 type FileService struct {
 	Cwd          string
 	AIXFYHomeDir string
 	lgr          *Logger
+	// javaHomeOverride pins the JDK for compilation tools when a project
+	// sets `java_home` in aixfy.yml. Empty means "use JAVA_HOME / PATH".
+	javaHomeOverride string
+}
+
+// SetJavaHome pins the JDK used by JavaExe/JavacExe/JavaHomeDir for this
+// project. Pass "" to clear it (system JDK again). The path may be
+// absolute or relative to the project directory.
+func (fs *FileService) SetJavaHome(path string) {
+	fs.javaHomeOverride = strings.TrimSpace(path)
 }
 
 func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
@@ -170,6 +181,27 @@ func (fs *FileService) KotlincArgsFile() string {
 }
 
 func (fs *FileService) JavaHomeDir() (string, error) {
+	// A project-level `java_home` wins over everything: it pins the JDK
+	// that compiles this project.
+	if fs.javaHomeOverride != "" {
+		home := fs.javaHomeOverride
+		if !filepath.IsAbs(home) {
+			home = filepath.Join(fs.Cwd, home)
+		}
+		home = filepath.Clean(home)
+		if fi, err := os.Stat(home); err != nil || !fi.IsDir() {
+			return "", fmt.Errorf("java_home %q is not a directory", fs.javaHomeOverride)
+		}
+		javaExe := filepath.Join(home, "bin", "java")
+		if runtime.GOOS == "windows" {
+			javaExe += ".exe"
+		}
+		if _, err := os.Stat(javaExe); err != nil {
+			return "", fmt.Errorf("java_home %q has no bin/java — not a JDK", fs.javaHomeOverride)
+		}
+		return home, nil
+	}
+
 	javaHome := os.Getenv("JAVA_HOME")
 	if javaHome != "" {
 		return javaHome, nil
@@ -205,6 +237,17 @@ func (fs *FileService) JavaExe() string {
 		return exe
 	}
 	return "java"
+}
+
+// SystemJavaExe is the JDK's java ignoring any project-level java_home.
+// Dependency tooling (the Gradle launcher and its daemon) always uses
+// this: the daemon needs JDK 17+, and resolving dependencies does not
+// depend on which JDK compiles the extension.
+func (fs *FileService) SystemJavaExe() string {
+	saved := fs.javaHomeOverride
+	fs.javaHomeOverride = ""
+	defer func() { fs.javaHomeOverride = saved }()
+	return fs.JavaExe()
 }
 
 func (fs *FileService) JavacExe() string {

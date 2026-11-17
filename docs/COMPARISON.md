@@ -1,0 +1,97 @@
+# How Aixfy compares with Rush and Fast
+
+Aixfy, Rush and Fast all build MIT App Inventor extensions, so they solve
+the same problem and share the same vocabulary: `aixfy.yml` / `rush.yml` /
+`fast.yml`, `build`, `sync`, `migrate`, `jetify`. The tools themselves are
+built very differently. This page states the facts, so nobody has to take
+anyone's word for it.
+
+## At a glance
+
+| | Aixfy | Rush 2.1.2 | Fast 8.1.1 |
+|---|---|---|---|
+| CLI written in | Go | Dart | Java (closed source) |
+| License | MIT, free, no license key | GPLv3 | Custom, restrictive; per-device license token for premium |
+| Dependency engine | Gradle 9.9.1 **or** built-in Maven (Go client) | Own Dart Maven resolver; no Gradle | Gradle 8.14.7 **or** Maven (premium-gated) |
+| Config | `aixfy.yml` | `rush.yml` | `fast.yml` |
+| Metadata | `@DesignerComponent` in your code (App Inventor's own annotations) | `rush.yml` + own `@Extension` annotation | `@DesignerComponent` in your code |
+| `aixfy doctor` / diagnostics | Yes — `doctor` checks the whole toolchain; build errors come with "what went wrong" + a fix hint | No doctor command | No doctor command |
+| Watch mode | Yes — `aixfy build --watch` | No | No |
+| Versioned `.aix` output | Yes — `<package>-v<version>.aix` | No | No |
+| Per-project JDK (`java_home`) | Yes, free | No — deliberately out of scope | Yes, but premium-only |
+| CI | GitHub Actions (Linux / Windows / macOS) | GitHub Actions | — |
+| Migration | `aixfy migrate` reads Rush, Fast, template and AI2-source projects | `rush migrate` (Rush 1.x → 2.x) | `fast migrate` reads Rush, template and AI2-source projects |
+
+Versions checked 2026-11-17: Rush from
+[github.com/shreyashsaitwal/rush-cli](https://github.com/shreyashsaitwal/rush-cli),
+Fast from its wiki and release notes
+([github.com/jewelshkjony/fast-cli](https://github.com/jewelshkjony/fast-cli)).
+
+## The parts are not the same parts
+
+- **CLI.** Aixfy is Go (cobra). Rush is Dart. Fast is a Java jar whose
+  source is not public. Three languages, three codebases — there is no
+  shared code to copy.
+- **Annotation processor.** Aixfy's processor is
+  `com.riaddeveloper.aixfy.annotationprocessor.AixfyProcessor`; Rush's is
+  `io.github.shreyashsaitwal.rush.ExtensionProcessor`. The annotations
+  themselves (`@DesignerComponent`, `@SimpleFunction`, …) are App
+  Inventor's own public API — every builder ships them, the same way
+  every Android app ships `androidx` annotations. Using App Inventor's
+  API is not using Rush's or Fast's code.
+- **Dependency resolution.** Aixfy's Maven engine is a Go client that
+  speaks the Maven repository protocol (POM parsing, version ranges,
+  checksums). Rush has its own Dart resolver package. Fast uses the
+  Apache Maven Artifact Resolver. Different implementations of the same
+  public protocol.
+- **Gradle.** Aixfy drives Gradle 9.9.1 through the Gradle Tooling API
+  from a Kotlin launcher jar. Rush does not use Gradle at all. Fast's
+  Gradle side is on the 8.14.x line.
+- **Desugarer and compiler driver.** Aixfy's desugarer is a clean-room
+  ASM tool written for this project, and AixfyC is its own Kotlin
+  compiler driver. Neither exists in Rush or Fast in this form.
+
+## Why the config files look similar
+
+`aixfy.yml`, `rush.yml` and `fast.yml` share key names (`dependencies`,
+`repositories`, `excludes`, `desugar_dex`, `kotlin_version`, …) because
+they all describe the same thing: an App Inventor extension build. The
+keys name App Inventor concepts (min SDK, compile SDK, AARs, manifest
+merging), not anyone's invention — and Aixfy deliberately reads the
+other formats so `aixfy migrate` can bring an existing Rush or Fast
+project over. Reading a format for compatibility is the same thing Fast
+itself does with Rush projects, and Rush does with Rush 1.x projects.
+
+## Answers to the questions that come up
+
+**"You copied Rush / Fast."**
+The CLI is Go; Rush is Dart, Fast is closed-source Java. The processor,
+the resolver, the desugarer and the compiler driver are Aixfy's own
+code, in Aixfy's own packages. What is shared is the problem domain:
+App Inventor extensions, its public annotation API, and the Maven
+repository protocol. Nobody owns those.
+
+**"Then why does it work the same way?"**
+Because the job is the same: take Java/Kotlin source, run App
+Inventor's annotation processor, compile, dex, and pack a `.aix`.
+Any tool that does this job will have `build`, `sync`, `clean`,
+`migrate` and `jetify` — the same way every text editor has open,
+save and find.
+
+**"Why do you have `migrate rush` / `migrate fast` commands?"**
+To help people move *away* from those tools, with their projects
+intact. Migration commands name the source format — Fast has the same
+command for Rush projects. A migrator is not a copy; it is the
+opposite: proof the tools are different enough that moving takes work.
+
+**"Give us credit."**
+Aixfy credits what it actually uses: App Inventor (the platform and
+its annotation API), Gradle, Maven Central, and the open-source
+libraries listed in the project. It does not contain Rush code (GPLv3)
+or Fast code (closed source), so there is nothing of theirs to credit.
+The MIT license in this repo is Aixfy's own.
+
+**"Your config keys match Fast's."**
+Some do, because Aixfy reads `fast.yml` files when migrating them —
+the aliases are marked in the code (`// fast-cli alias`). The rest of
+the config is Aixfy's own, and the template documents every key.

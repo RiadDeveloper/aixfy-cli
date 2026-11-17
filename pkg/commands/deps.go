@@ -44,7 +44,7 @@ func slicesEqual(a, b []string) bool {
 // errGradleJarUnavailable is returned when the bundled Gradle launcher jar
 // cannot be used — typically because a fresh clone only has the Git LFS
 // pointer (134 bytes) instead of the real 143 MB jar. Callers fall back to
-// the built-in Maven resolver in that case instead of failing the sync.
+// the built-in Maven in that case instead of failing the sync.
 var errGradleJarUnavailable = errors.New("gradle launcher jar is unavailable")
 
 // isLFSpointerFile reports whether path looks like a Git LFS pointer file
@@ -99,6 +99,16 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	if err != nil && !onlyDev {
 		dc.lgr.Warn("Not in an AIXFY project. Only dev-dependencies will be synced.")
 		cfg = nil
+	}
+	if cfg != nil {
+		dc.fs.SetJavaHome(cfg.JavaHome)
+		// Fail fast on a bad `java_home` instead of silently falling
+		// back to the system JDK and building with the wrong one.
+		if _, err := dc.fs.JavaHomeDir(); err != nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err("Invalid java_home in aixfy.yml: " + err.Error())
+			return 1
+		}
 	}
 
 	if cfg != nil {
@@ -401,8 +411,8 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 				if errors.Is(err, errGradleJarUnavailable) {
 					// Gradle launcher jar is unusable (e.g. an un-pulled Git
 					// LFS pointer in a fresh clone) — fall back to the
-					// built-in Maven resolver instead of failing the sync.
-					dc.lgr.Warn("Gradle launcher jar is not usable, falling back to the built-in Maven resolver. Run `git lfs pull` to enable Gradle resolving.")
+					// built-in Maven instead of failing the sync.
+					dc.lgr.Warn("Gradle launcher jar is not usable, falling back to the built-in Maven. Run `git lfs pull` to enable Gradle.")
 					if err := dc.syncArtifactsWithMaven(cfg, extProvidedCoords, extCoords); err != nil {
 						dc.lgr.StopTask(false)
 						dc.lgr.Err(fmt.Sprintf("Failed to sync project dependencies using Maven fallback: %v", err))
@@ -734,6 +744,7 @@ func (dc *DepsCommand) RunTree() int {
 		dc.lgr.Err("Failed to load the config file aixfy.yml")
 		return 1
 	}
+	dc.fs.SetJavaHome(cfg.JavaHome)
 
 	// Print root directory name
 	dc.lgr.Log(color.New(color.FgCyan, color.Bold).Sprint(filepath.Base(dc.fs.Cwd)))
@@ -896,7 +907,7 @@ func (dc *DepsCommand) buildRemoteDepsGraph(
 }
 
 // syncArtifactsWithMaven resolves project dependencies with the built-in
-// Maven resolver. Used directly when resolver is "maven", and as a fallback
+// Maven. Used directly when resolver is "maven", and as a fallback
 // when the Gradle launcher jar is unavailable.
 func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string) error {
 	res := resolver.NewArtifactResolver(cfg.Repositories)
@@ -925,14 +936,14 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	}
 	defer os.RemoveAll(resolverDir)
 
-	gradleJar, err := dc.fs.ResolveFilePath("tools", "aixfy-gradle-8.14.5.jar")
+	gradleJar, err := dc.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.1.jar")
 	if err != nil {
-		return fmt.Errorf("%w: aixfy-gradle-8.14.5.jar not found in tools: %v", errGradleJarUnavailable, err)
+		return fmt.Errorf("%w: aixfy-gradle-9.9.1.jar not found in tools: %v", errGradleJarUnavailable, err)
 	}
 	// A fresh clone without `git lfs pull` only has the 134-byte LFS pointer
-	// here, not the real 143 MB jar — java would fail with "corrupt jarfile".
+	// here, not the real ~140 MB jar — java would fail with "corrupt jarfile".
 	// Detect that (and any other non-jar) up front so the caller can fall
-	// back to the built-in Maven resolver instead.
+	// back to the built-in Maven instead.
 	if isLFSpointerFile(gradleJar) {
 		return fmt.Errorf("%w: %s is a Git LFS pointer, not the real jar (run `git lfs pull` to download it)", errGradleJarUnavailable, gradleJar)
 	}
@@ -1004,9 +1015,18 @@ task printDependencyPaths {
 		return err
 	}
 
-	javaExe := dc.fs.JavaExe()
+	// The launcher + Gradle daemon always run on the system JDK, even
+	// when the project pins its own `java_home`: the daemon needs JDK
+	// 17+, and resolving dependencies does not depend on the project's
+	// compile JDK. The project's JDK is used for javac/kotlinc instead.
+	javaExe := dc.fs.SystemJavaExe()
 
 	args := []string{
+		// Force IPv4 for the launcher JVM: on hosts where localhost
+		// resolves to ::1 first, the Tooling API client cannot talk to
+		// its daemon ("Could not receive a message from the daemon").
+		// The launcher also passes the same flag to the daemon itself.
+		"-Djava.net.preferIPv4Stack=true",
 		"-jar", gradleJar,
 		"-p", resolverDir,
 		"printDependencyPaths",

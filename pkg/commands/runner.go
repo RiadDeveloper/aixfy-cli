@@ -64,7 +64,7 @@ func Execute() {
 	var rootCmd = &cobra.Command{
 		Use:   "aixfy",
 		Short: "Aixfy is a fast and feature rich extension builder for MIT App Inventor 2. Developed by Riad.",
-		Long:  `Aixfy CLI tool migrated from Dart to Go.`,
+		Long:  `Aixfy CLI — a fast, feature-rich extension builder for MIT App Inventor 2, written in Go.`,
 		Run: func(cmd *cobra.Command, args []string) {
 			if versionFlag {
 				fmt.Printf("Running on version %s\n", color.CyanString(utils.PackageVersion))
@@ -94,7 +94,7 @@ func Execute() {
 	}
 
 	rootCmd.PersistentFlags().StringVar(&dirFlag, "dir", "", "Pass to manually specify project directory.")
-	rootCmd.Flags().BoolVarP(&verboseFlag, "verbose", "v", false, "Turns on verbose logging.")
+	rootCmd.PersistentFlags().BoolVarP(&verboseFlag, "verbose", "v", false, "Turns on verbose logging.")
 	rootCmd.Flags().BoolVarP(&colorFlag, "color", "c", true, "Whether output should be colorized or not.")
 	rootCmd.Flags().BoolVarP(&versionFlag, "version", "V", false, "Prints the current version name.")
 
