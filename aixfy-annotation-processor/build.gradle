@@ -1,6 +1,8 @@
 buildscript {
     repositories { mavenCentral() }
-    dependencies { classpath 'com.guardsquare:proguard-gradle:7.1.0' }
+    // ProGuard 7.4.2: 7.1.0 cannot read JDK 17 class files (version 61.0,
+    // max 60 = Java 16), so obfuscation failed on a current JDK.
+    dependencies { classpath 'com.guardsquare:proguard-gradle:7.4.2' }
 }
 
 plugins {

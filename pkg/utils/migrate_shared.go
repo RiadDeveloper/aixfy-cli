@@ -171,6 +171,7 @@ func ScaffoldConfigs(projectDir string, name string, authors []string, version s
 min_sdk: %d
 desugar: true
 proguard: %t
+deannonate: false
 authors:
 %s
 %s

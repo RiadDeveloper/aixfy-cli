@@ -59,19 +59,13 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		})
 	}
 
-	// 2. Gather files inside .aixfy/aars/compile and .aixfy/aars/runtime
-	aarsCompileDir := filepath.Join(j.fs.Cwd, ".aixfy", "aars", "compile")
-	if _, err := os.Stat(aarsCompileDir); err == nil {
-		filepath.Walk(aarsCompileDir, func(path string, info os.FileInfo, err error) error {
-			if err == nil && !info.IsDir() && (strings.HasSuffix(path, ".jar") || strings.HasSuffix(path, ".aar")) {
-				filesToJetify = append(filesToJetify, path)
-			}
-			return nil
-		})
-	}
-	aarsRuntimeDir := filepath.Join(j.fs.Cwd, ".aixfy", "aars", "runtime")
-	if _, err := os.Stat(aarsRuntimeDir); err == nil {
-		filepath.Walk(aarsRuntimeDir, func(path string, info os.FileInfo, err error) error {
+	// 2. Gather files inside the extracted-AARs dir (.AIXFY/build/extracted-aars).
+	// The old code looked in ".aixfy/aars/compile" and ".aixfy/aars/runtime",
+	// which never exist: the build dir is ".AIXFY" (uppercase, see
+	// FileService.BuildAarsDir) and AARs are extracted there, not under aars/.
+	aarsDir := j.fs.BuildAarsDir()
+	if _, err := os.Stat(aarsDir); err == nil {
+		filepath.Walk(aarsDir, func(path string, info os.FileInfo, err error) error {
 			if err == nil && !info.IsDir() && (strings.HasSuffix(path, ".jar") || strings.HasSuffix(path, ".aar")) {
 				filesToJetify = append(filesToJetify, path)
 			}
@@ -110,11 +104,16 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 
 	javaExe := j.fs.JavaExe()
 
-	// Jetify each file
+	// Jetify each file. Write to a temp file first and atomically replace
+	// the original only on success — jetifying in place ("-o <same file>")
+	// corrupts the original (including jars in the shared dependency cache)
+	// if Jetifier fails midway.
 	for _, f := range finalFiles {
 		j.lgr.Info(fmt.Sprintf("  %s ...", filepath.Base(f)))
 
-		args := []string{"-jar", jetifierJar, "-i", f, "-o", f}
+		tmpFile := f + ".jetified.tmp"
+		os.Remove(tmpFile)
+		args := []string{"-jar", jetifierJar, "-i", f, "-o", tmpFile}
 		cmd := exec.Command(javaExe, args...)
 
 		stdout, err := cmd.StdoutPipe()
@@ -161,7 +160,13 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		}()
 
 		if err := cmd.Wait(); err != nil {
+			os.Remove(tmpFile)
 			j.lgr.Err(fmt.Sprintf("Jetifier execution is failure for: %s. Error: %v", f, err))
+			return 1
+		}
+		if err := os.Rename(tmpFile, f); err != nil {
+			os.Remove(tmpFile)
+			j.lgr.Err(fmt.Sprintf("Failed to replace %s with jetified output: %v", f, err))
 			return 1
 		}
 	}

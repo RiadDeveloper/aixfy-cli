@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,12 +10,23 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"time"
 
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
 
 	"github.com/fatih/color"
 )
+
+// httpClient is used for all upgrade requests. The default client has no
+// timeout, so a hung connection would block the upgrade forever.
+var httpClient = &http.Client{Timeout: 30 * time.Second}
+
+// upgradeRepo is the GitHub repo releases are published from. (It used to
+// point at RiadDeveloper/aixfy-cli, the old Dart CLI, which has no releases
+// for this Go CLI at all.)
+const upgradeRepo = "RiadDeveloper/aixfy-cli-go"
 
 type GitHubRelease struct {
 	TagName string `json:"tag_name"`
@@ -39,7 +52,7 @@ func NewUpgradeCommand(fs *services.FileService, lgr *services.Logger) *UpgradeC
 func (u *UpgradeCommand) Run(force bool, token string) int {
 	u.lgr.Info("Checking for new version...")
 
-	req, err := http.NewRequest("GET", "https://api.github.com/repos/RiadDeveloper/aixfy-cli/releases/latest", nil)
+	req, err := http.NewRequest("GET", "https://api.github.com/repos/"+upgradeRepo+"/releases/latest", nil)
 	if err != nil {
 		u.lgr.Err(fmt.Sprintf("Failed to build request: %v", err))
 		return 1
@@ -48,7 +61,7 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 		req.Header.Set("Authorization", "token "+token)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		u.lgr.Err(fmt.Sprintf("Failed to query GitHub: %v", err))
 		return 1
@@ -79,11 +92,13 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	}
 
 	archiveName := u.getArchiveName()
-	var downloadURL string
+	var downloadURL, checksumURL string
 	for _, asset := range release.Assets {
 		if asset.Name == archiveName {
 			downloadURL = asset.BrowserDownloadURL
-			break
+		}
+		if asset.Name == archiveName+".sha256" {
+			checksumURL = asset.BrowserDownloadURL
 		}
 	}
 
@@ -100,6 +115,19 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	if err := u.downloadFile(downloadURL, archivePath); err != nil {
 		u.lgr.Err(fmt.Sprintf("Failed to download update: %v", err))
 		return 1
+	}
+
+	// Verify the download against the release's SHA-256 checksum file
+	// before replacing the running binary. A mismatch means the download
+	// is corrupt or tampered with — abort instead of installing it.
+	if checksumURL != "" {
+		if err := u.verifyChecksum(archivePath, checksumURL); err != nil {
+			u.lgr.Err(fmt.Sprintf("Checksum verification failed: %v", err))
+			os.Remove(archivePath)
+			return 1
+		}
+	} else {
+		u.lgr.Warn(fmt.Sprintf("No %s checksum found in the release — the download could not be verified.", archiveName+".sha256"))
 	}
 
 	u.lgr.Info(fmt.Sprintf("Extracting %s...", archiveName))
@@ -165,7 +193,7 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 }
 
 func (u *UpgradeCommand) downloadFile(url string, dest string) error {
-	resp, err := http.Get(url)
+	resp, err := httpClient.Get(url)
 	if err != nil {
 		return err
 	}
@@ -183,6 +211,43 @@ func (u *UpgradeCommand) downloadFile(url string, dest string) error {
 
 	_, err = io.Copy(out, resp.Body)
 	return err
+}
+
+// verifyChecksum downloads the expected SHA-256 (a "<sha256>  <filename>"
+// or bare "<sha256>" text file) and compares it against the file at path.
+func (u *UpgradeCommand) verifyChecksum(path, checksumURL string) error {
+	resp, err := httpClient.Get(checksumURL)
+	if err != nil {
+		return fmt.Errorf("failed to download checksum: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("checksum download returned status %s", resp.Status)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read checksum: %w", err)
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) == 0 {
+		return fmt.Errorf("checksum file is empty")
+	}
+	expectedHash := strings.ToLower(fields[0])
+
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return fmt.Errorf("failed to hash download: %w", err)
+	}
+	actualHash := hex.EncodeToString(h.Sum(nil))
+	if actualHash != expectedHash {
+		return fmt.Errorf("SHA-256 mismatch: expected %s, got %s", expectedHash, actualHash)
+	}
+	return nil
 }
 
 func (u *UpgradeCommand) getArchiveName() string {

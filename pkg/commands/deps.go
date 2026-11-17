@@ -2,7 +2,9 @@ package commands
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +39,43 @@ func slicesEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// errGradleJarUnavailable is returned when the bundled Gradle launcher jar
+// cannot be used — typically because a fresh clone only has the Git LFS
+// pointer (134 bytes) instead of the real 143 MB jar. Callers fall back to
+// the built-in Maven resolver in that case instead of failing the sync.
+var errGradleJarUnavailable = errors.New("gradle launcher jar is unavailable")
+
+// isLFSpointerFile reports whether path looks like a Git LFS pointer file
+// (a small text file starting with the LFS spec version line).
+func isLFSpointerFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 64)
+	n, err := io.ReadFull(f, head)
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return false
+	}
+	return strings.HasPrefix(string(head[:n]), "version https://git-lfs.github.com/spec/v1")
+}
+
+// isValidJarFile reports whether path starts with the ZIP magic bytes
+// ("PK\x03\x04") that every .jar file has.
+func isValidJarFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	magic := make([]byte, 4)
+	if _, err := io.ReadFull(f, magic); err != nil {
+		return false
+	}
+	return magic[0] == 'P' && magic[1] == 'K' && magic[2] == 0x03 && magic[3] == 0x04
 }
 
 type DepsCommand struct {
@@ -359,29 +398,26 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 
 		if cfg.Resolver == "gradle" {
 			if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, extProvidedCoords, extCoords); err != nil {
-				dc.lgr.StopTask(false)
-				dc.lgr.Err(fmt.Sprintf("Failed to sync project dependencies using Gradle: %v", err))
-				return 1
+				if errors.Is(err, errGradleJarUnavailable) {
+					// Gradle launcher jar is unusable (e.g. an un-pulled Git
+					// LFS pointer in a fresh clone) — fall back to the
+					// built-in Maven resolver instead of failing the sync.
+					dc.lgr.Warn("Gradle launcher jar is not usable, falling back to the built-in Maven resolver. Run `git lfs pull` to enable Gradle resolving.")
+					if err := dc.syncArtifactsWithMaven(cfg, extProvidedCoords, extCoords); err != nil {
+						dc.lgr.StopTask(false)
+						dc.lgr.Err(fmt.Sprintf("Failed to sync project dependencies using Maven fallback: %v", err))
+						return 1
+					}
+				} else {
+					dc.lgr.StopTask(false)
+					dc.lgr.Err(fmt.Sprintf("Failed to sync project dependencies using Gradle: %v", err))
+					return 1
+				}
 			}
 		} else {
-			res := resolver.NewArtifactResolver(cfg.Repositories)
-			defer res.CloseHttpConn()
-
-			// Provided first
-			providedMap := make(map[resolver.Scope][]string)
-			providedMap[resolver.ScopeProvided] = extProvidedCoords
-			if err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, providedMap); err != nil {
+			if err := dc.syncArtifactsWithMaven(cfg, extProvidedCoords, extCoords); err != nil {
 				dc.lgr.StopTask(false)
-				dc.lgr.Err(fmt.Sprintf("Failed to sync extension provided deps: %v", err))
-				return 1
-			}
-
-			// Compile second
-			compileMap := make(map[resolver.Scope][]string)
-			compileMap[resolver.ScopeCompile] = extCoords
-			if err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, compileMap); err != nil {
-				dc.lgr.StopTask(false)
-				dc.lgr.Err(fmt.Sprintf("Failed to sync extension compile deps: %v", err))
+				dc.lgr.Err(fmt.Sprintf("Failed to sync project dependencies: %v", err))
 				return 1
 			}
 		}
@@ -859,6 +895,29 @@ func (dc *DepsCommand) buildRemoteDepsGraph(
 	return connector
 }
 
+// syncArtifactsWithMaven resolves project dependencies with the built-in
+// Maven resolver. Used directly when resolver is "maven", and as a fallback
+// when the Gradle launcher jar is unavailable.
+func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string) error {
+	res := resolver.NewArtifactResolver(cfg.Repositories)
+	defer res.CloseHttpConn()
+
+	// Provided first
+	providedMap := make(map[resolver.Scope][]string)
+	providedMap[resolver.ScopeProvided] = providedCoords
+	if err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, providedMap); err != nil {
+		return fmt.Errorf("failed to sync extension provided deps: %w", err)
+	}
+
+	// Compile second
+	compileMap := make(map[resolver.Scope][]string)
+	compileMap[resolver.ScopeCompile] = compileCoords
+	if err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, compileMap); err != nil {
+		return fmt.Errorf("failed to sync extension compile deps: %w", err)
+	}
+	return nil
+}
+
 func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string) error {
 	resolverDir := filepath.Join(dc.fs.BuildDir(), "gradle-resolver")
 	if err := os.MkdirAll(resolverDir, 0755); err != nil {
@@ -868,7 +927,17 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 
 	gradleJar, err := dc.fs.ResolveFilePath("tools", "aixfy-gradle-8.14.5.jar")
 	if err != nil {
-		return fmt.Errorf("aixfy-gradle-8.14.5.jar not found in tools: %v", err)
+		return fmt.Errorf("%w: aixfy-gradle-8.14.5.jar not found in tools: %v", errGradleJarUnavailable, err)
+	}
+	// A fresh clone without `git lfs pull` only has the 134-byte LFS pointer
+	// here, not the real 143 MB jar — java would fail with "corrupt jarfile".
+	// Detect that (and any other non-jar) up front so the caller can fall
+	// back to the built-in Maven resolver instead.
+	if isLFSpointerFile(gradleJar) {
+		return fmt.Errorf("%w: %s is a Git LFS pointer, not the real jar (run `git lfs pull` to download it)", errGradleJarUnavailable, gradleJar)
+	}
+	if !isValidJarFile(gradleJar) {
+		return fmt.Errorf("%w: %s is not a valid jar file", errGradleJarUnavailable, gradleJar)
 	}
 
 	var reposBuilder strings.Builder

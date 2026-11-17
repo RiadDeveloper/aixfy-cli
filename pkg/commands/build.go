@@ -384,6 +384,14 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 }
 
 func (bc *BuildCommand) compile(cfg *config.Config) error {
+	// The annotation processor writes components.json into the raw build
+	// dir and creates it with a single-level mkdir, which fails when the
+	// parent .aixfy/build does not exist yet (fresh project). Make sure the
+	// whole build layout exists before compiling anything.
+	if err := os.MkdirAll(bc.fs.BuildRawDir(), 0755); err != nil {
+		return fmt.Errorf("failed to create build raw dir: %w", err)
+	}
+
 	var javaFiles []string
 	var ktFiles []string
 
@@ -1452,6 +1460,14 @@ func (bc *BuildCommand) deannotateSources(sourcesJarPath string, cfg *config.Con
 	if err != nil {
 		return fmt.Errorf("failed to locate aixfy-desugar.jar: %w", err)
 	}
+	// Deannotate.java imports org.objectweb.asm.*. The desugar jar does not
+	// contain ASM classes (ProGuard repackaged them under
+	// desugarcore.internal.*), so the ASM jar must be on the classpath too,
+	// otherwise the build fails with NoClassDefFoundError.
+	asmJar, err := bc.fs.ResolveFilePath("tools", "asm-9.6.jar")
+	if err != nil {
+		return fmt.Errorf("failed to locate asm-9.6.jar (needed by deannotate): %w", err)
+	}
 
 	deannotateCode := `import org.objectweb.asm.*;
 import java.io.*;
@@ -1594,7 +1610,7 @@ public class Deannotate {
 
 	pr := &utils.ProcessRunner{LogCallback: bc.lgr.ParseAndLog}
 	args := []string{
-		"-cp", desugarJar,
+		"-cp", desugarJar + string(filepath.ListSeparator) + asmJar,
 		javaFile,
 		sourcesJarPath,
 		strconv.FormatBool(cfg.Kotlin.Enabled),

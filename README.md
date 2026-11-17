@@ -6,6 +6,10 @@ This document provides a comprehensive structural and architectural analysis of 
 
 Aixfy is a hybrid toolchain combining a Go-based orchestration engine (`aixfy-cli-go`) and a custom Kotlin-based annotation processor (`aixfy-annotation-processor`). It completely replaces Ant for App Inventor extension development.
 
+## Prerequisites
+
+After cloning, run `git lfs pull`. The Gradle launcher jar (`lib/tools/aixfy-gradle-8.14.5.jar`, ~143 MB) is stored with Git LFS; without it, Gradle-based dependency resolving is unavailable and `aixfy sync` falls back to the built-in Maven resolver instead.
+
 ### 1. The Go CLI Pipeline (`aixfy-cli-go/pkg/`)
 The main execution flow is implemented in Go. When `aixfy build` is invoked, the Go engine manages the entire lifecycle.
 

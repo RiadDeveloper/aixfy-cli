@@ -138,7 +138,7 @@ private object AixfyHelperSingleton {
     val loader: ClassLoader
 
     init {
-        val classesDir = Paths.get(System.getenv("AIXFY_PROJECT_ROOT"), ".aixfy", "build", "classes")
+        val classesDir = Paths.get(System.getenv("AIXFY_PROJECT_ROOT"), ".AIXFY", "build", "classes")
         val libDir = Paths.get(System.getenv("AIXFY_HOME"), "libs")
 
         val annotationsJar = Paths.get(libDir.toString(), "annotations.jar")
