@@ -1,14 +1,18 @@
 package commands
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
+	"aixfy/pkg/utils"
 )
 
 // AARs with resources need different handling from plain JARs.
@@ -33,6 +37,19 @@ import (
 // into AndroidRuntime.jar, and relocation applies to them. Shipped
 // AARs keep their original package names (they are the "shared" kind);
 // relocating inside a shipped AAR is a follow-up.
+//
+// With optimize_aars (config `optimize_aars: true`) the shipped AARs
+// go resource-only instead: their classes join AndroidRuntime.jar like
+// every other dependency, and the staged copy drops classes.jar (plus
+// build-only files such as inspector.jar, lint.jar and the license
+// texts). That is safe because App Inventor already handles AARs
+// without classes.jar — its own bundled libraries ship that way, and
+// GenerateClasses skips a null classes.jar while AttachAarLibs still
+// explodes the AAR for its resources. The classes reach the app build
+// once, through the extension's AndroidRuntime.jar (compile classpath
+// and dex), instead of twice (jar + AAR). Repackaged AARs are the one
+// exception: their relocated classes live only inside the AAR, so they
+// always ship whole.
 
 // aarHasResources reports whether an extracted AAR carries anything
 // beyond classes.jar and AndroidManifest.xml.
@@ -73,7 +90,10 @@ func (bc *BuildCommand) extractedAarDir(art resolver.Artifact) string {
 // directory, so the .aix packager writes them as
 // <package>/aars/<file>.aar — exactly where App Inventor looks for
 // them. Any aars/ left over from a previous build are cleared first.
-func (bc *BuildCommand) stageShippedAars() error {
+// With optimize_aars the staged copy is resource-only (see stripAar);
+// repackaged AARs always ship whole, because their relocated classes
+// live only inside the AAR.
+func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 	aarsDir := filepath.Join(bc.fs.BuildRawDir(), "aars")
 	if err := os.RemoveAll(aarsDir); err != nil {
 		return err
@@ -86,11 +106,86 @@ func (bc *BuildCommand) stageShippedAars() error {
 	}
 	for _, aar := range bc.shippedAars {
 		dest := filepath.Join(aarsDir, filepath.Base(aar))
+		if cfg.OptimizeAars && !strings.Contains(filepath.Base(aar), ".repacked.") {
+			if err := stripAar(aar, dest); err != nil {
+				return fmt.Errorf("failed to optimize AAR %s: %w", aar, err)
+			}
+			bc.lgr.Info(fmt.Sprintf("Optimized AAR (resource-only): %s", filepath.Base(aar)))
+			continue
+		}
 		if err := copyFile(aar, dest); err != nil {
 			return fmt.Errorf("failed to stage AAR %s: %w", aar, err)
 		}
 	}
 	return nil
+}
+
+// optimizeAarDrop lists the AAR entries that carry no runtime value
+// and are dropped from a shipped AAR when optimize_aars is on. The
+// classes live in AndroidRuntime.jar instead (see
+// mergeToAndroidRuntimeJar); the inspector/lint jars and license texts
+// are build-time artefacts. Everything else — AndroidManifest.xml,
+// R.txt, public.txt, proguard.txt, res/, assets/, jni/, libs/,
+// META-INF/ — ships untouched, so the build server still gets the
+// AAR's resources, manifest and resource table.
+var optimizeAarDrop = map[string]bool{
+	"classes.jar":               true,
+	"inspector.jar":             true,
+	"lint.jar":                  true,
+	"third_party_licenses.txt":  true,
+	"third_party_licenses.json": true,
+}
+
+// stripAar rewrites an AAR without the optimizeAarDrop entries,
+// preserving entry order and stamping every entry with the
+// reproducible build time so the output is byte-identical across runs.
+func stripAar(src, dest string) error {
+	in, err := zip.OpenReader(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dest)
+	if err != nil {
+		return err
+	}
+	zw := zip.NewWriter(out)
+	for _, f := range in.File {
+		if optimizeAarDrop[f.Name] {
+			continue
+		}
+		hdr := &zip.FileHeader{
+			Name:   f.Name,
+			Method: zip.Deflate,
+		}
+		// Fixed timestamp, not f.Modified: a build must be
+		// byte-identical no matter when it runs.
+		hdr.SetModTime(utils.ReproducibleTime())
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			zw.Close()
+			out.Close()
+			return err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			zw.Close()
+			out.Close()
+			return err
+		}
+		_, err = io.Copy(w, rc)
+		rc.Close()
+		if err != nil {
+			zw.Close()
+			out.Close()
+			return err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // updateBuildInfosLibraries adds the shipped AAR file names to the

@@ -35,30 +35,38 @@ func (kc *KotlinConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // Config represents the extension builder configuration parsed from aixfy.yaml.
 type Config struct {
-	Version              string   `yaml:"version"`
-	Author               string   `yaml:"author"` // Singular fallback for fast-cli
-	Authors              []string `yaml:"authors"`
-	MinSDK               int      `yaml:"min_sdk"`
-	Desugar              bool     `yaml:"desugar"`
-	DesugarSources       bool     `yaml:"desugar_sources"`
-	DesugarDeps          bool     `yaml:"desugar_deps"`
-	DesugarDex           bool     `yaml:"desugar_dex"` // fast-cli alias
-	R8                   bool     `yaml:"R8"`
-	Proguard             *bool    `yaml:"proguard"`
-	CollectRules         bool     `yaml:"collect_rules"`
-	Resolver             string   `yaml:"resolver"`
-	Repositories         []string `yaml:"repositories"`
-	Dependencies         []string `yaml:"dependencies"`
-	CompileTime          []string `yaml:"compile_time"`
-	Excludes             []string `yaml:"excludes"`
-	Assets               []string `yaml:"assets"`
-	Xmls                 []string `yaml:"xmls"`
-	GenDocs              bool     `yaml:"gen_docs"`
-	ShadowBlocks         bool     `yaml:"shadow_blocks"`
-	AutoVersion          bool     `yaml:"auto_version"`
-	VersionedAix         bool     `yaml:"versioned_aix"`
-	Deannonate           bool     `yaml:"deannonate"`
-	FilterMitClasses     bool     `yaml:"filter_mit_classes"`
+	Version          string   `yaml:"version"`
+	Author           string   `yaml:"author"` // Singular fallback for fast-cli
+	Authors          []string `yaml:"authors"`
+	MinSDK           int      `yaml:"min_sdk"`
+	Desugar          bool     `yaml:"desugar"`
+	DesugarSources   bool     `yaml:"desugar_sources"`
+	DesugarDeps      bool     `yaml:"desugar_deps"`
+	DesugarDex       bool     `yaml:"desugar_dex"` // fast-cli alias
+	R8               bool     `yaml:"R8"`
+	Proguard         *bool    `yaml:"proguard"`
+	CollectRules     bool     `yaml:"collect_rules"`
+	Resolver         string   `yaml:"resolver"`
+	Repositories     []string `yaml:"repositories"`
+	Dependencies     []string `yaml:"dependencies"`
+	CompileTime      []string `yaml:"compile_time"`
+	Excludes         []string `yaml:"excludes"`
+	Assets           []string `yaml:"assets"`
+	Xmls             []string `yaml:"xmls"`
+	GenDocs          bool     `yaml:"gen_docs"`
+	ShadowBlocks     bool     `yaml:"shadow_blocks"`
+	AutoVersion      bool     `yaml:"auto_version"`
+	VersionedAix     bool     `yaml:"versioned_aix"`
+	Deannonate       bool     `yaml:"deannonate"`
+	FilterMitClasses bool     `yaml:"filter_mit_classes"`
+	// OptimizeAars strips the classes (and other build-only files) out of
+	// shipped AARs: their classes join AndroidRuntime.jar instead, so the
+	// .aix carries each class once instead of twice. App Inventor already
+	// supports such "optimized AARs" — its own bundled libraries ship
+	// without classes.jar (GenerateClasses skips a null classes.jar).
+	// Only the resources (res/, manifest, R.txt, assets/, jni/) still
+	// ship inside the AAR. False means every resource AAR ships whole.
+	OptimizeAars         bool     `yaml:"optimize_aars"`
 	Homepage             string   `yaml:"homepage"`
 	License              string   `yaml:"license"`
 	ProvidedDependencies []string `yaml:"provided_dependencies"`
@@ -113,6 +121,7 @@ func NewDefaultConfig() *Config {
 		VersionedAix:         false,
 		Deannonate:           true,
 		FilterMitClasses:     false,
+		OptimizeAars:         false,
 		Assets:               []string{},
 		Authors:              []string{},
 		Dependencies:         []string{},

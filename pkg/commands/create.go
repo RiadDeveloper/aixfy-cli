@@ -419,6 +419,14 @@ deannonate: false
 # Enable to skip classes already provided by App Inventor.
 filter_mit_classes: false
 
+# Enable to ship resource-bearing AARs without their classes (the
+# classes join AndroidRuntime.jar instead, so each class is carried
+# once, not twice). Shrinks big-SDK extensions a lot — the .aix of an
+# AdMob-style extension drops by most of its AAR weight. App Inventor
+# already handles AARs without classes.jar (its own bundled libraries
+# ship that way).
+# optimize_aars: false
+
 # ---------------------------------------------------------------------------
 # Output
 # ---------------------------------------------------------------------------

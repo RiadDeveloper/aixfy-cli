@@ -1005,12 +1005,22 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 			// AARs that carry resources ship whole (see aar.go): their
 			// classes stay out of AndroidRuntime.jar, or the app build
 			// would see them twice — once from the AAR, once from the jar.
+			// With optimize_aars the opposite holds: the classes join
+			// AndroidRuntime.jar and the staged AAR ships resource-only
+			// (stageShippedAars strips classes.jar), so each class is
+			// still carried exactly once — App Inventor already handles
+			// such "optimized AARs" (its own bundled libraries ship
+			// without classes.jar; GenerateClasses skips a null one).
 			if art.Packaging == "aar" {
 				if dir := bc.extractedAarDir(art); dir != "" && aarHasResources(dir) {
 					bc.shippedAars = append(bc.shippedAars, art.ArtifactFile)
 					bc.shippedAarArts = append(bc.shippedAarArts, art)
-					bc.lgr.Info(fmt.Sprintf("Shipping AAR with resources as-is: %s", filepath.Base(art.ArtifactFile)))
-					continue
+					if cfg.OptimizeAars {
+						bc.lgr.Info(fmt.Sprintf("Shipping resource-only AAR (classes merged into AndroidRuntime.jar): %s", filepath.Base(art.ArtifactFile)))
+					} else {
+						bc.lgr.Info(fmt.Sprintf("Shipping AAR with resources as-is: %s", filepath.Base(art.ArtifactFile)))
+						continue
+					}
 				}
 			}
 			cJar, err := art.ClassesJar()
@@ -1422,7 +1432,7 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 
 	// Stage resource-bearing AARs and tell App Inventor about them
 	// (see aar.go) before the raw directory is zipped.
-	if err := bc.stageShippedAars(); err != nil {
+	if err := bc.stageShippedAars(cfg); err != nil {
 		return err
 	}
 	if err := bc.updateBuildInfosLibraries(); err != nil {
@@ -2196,6 +2206,35 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) []string {
 	rules = append(rules, "-dontwarn java.lang.invoke.LambdaMetafactory")
 	rules = append(rules, "-dontwarn kotlin.**")
 	rules = append(rules, "-dontwarn org.jetbrains.annotations.**")
+	// Optional references that real libraries carry but never need at
+	// runtime on Android — without these, ProGuard refuses to run at
+	// all ("Please correct the above warnings first"):
+	//  - sun.misc / java.lang.instrument: kotlinx-coroutines' debug
+	//    agent (only used with -javaagent, never on Android).
+	//  - animal_sniffer: compile-time-only annotation on Kotlin code.
+	//  - **.R / **.R$*: a library's R class is compile-time only —
+	//    its fields are inlined by javac, and modern AARs do not ship
+	//    R.class in classes.jar, so every R reference looks missing.
+	rules = append(rules, "-dontwarn sun.misc.**")
+	rules = append(rules, "-dontwarn java.lang.instrument.**")
+	rules = append(rules, "-dontwarn org.codehaus.mojo.animal_sniffer.**")
+	rules = append(rules, "-dontwarn **.R")
+	rules = append(rules, "-dontwarn **.R$*")
+	// App Inventor ships ancient copies of several libraries as
+	// "provided" jars (gson 2.1, old androidx appcompat/fragment/
+	// lifecycle, firebase, protobuf...), and the extension bundles
+	// the current versions of the same libraries. ProGuard resolves
+	// a program class's references against the older provided copy
+	// whenever the class exists in both, so it reports hundreds of
+	// "can't find referenced method/field" warnings for members the
+	// old copy simply does not have yet. Those warnings are not real
+	// missing classes — the shipped program classes are the newer
+	// ones, and the app build uses them. Silence the overlap.
+	rules = append(rules, "-dontwarn androidx.**")
+	rules = append(rules, "-dontwarn com.google.gson.**")
+	rules = append(rules, "-dontwarn com.google.firebase.**")
+	rules = append(rules, "-dontwarn com.google.api.**")
+	rules = append(rules, "-dontwarn com.google.protobuf.**")
 	rules = append(rules, "-dontnote android.net.**,com.google.**,kotlin**,org.apache.**")
 	rules = append(rules, "-dontnote proguard.configuration.ConfigurationLogger")
 	rules = append(rules, "-dontnote com.google.devtools.build.android.desugar.runtime.ThrowableExtension")
