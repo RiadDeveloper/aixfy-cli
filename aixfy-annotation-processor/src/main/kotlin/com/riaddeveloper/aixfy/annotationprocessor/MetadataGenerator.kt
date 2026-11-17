@@ -50,7 +50,11 @@ class MetadataGenerator(
                 .put("nonVisible", ext.nonVisible.toString())
                 .put("author", authorStr)
 
-            val finalMinSdk = if (ext.androidMinSdk > 7) ext.androidMinSdk else yaml.minSdk.coerceAtLeast(7)
+            // The annotation's own default is 14 (the bundled
+            // DesignerComponent's androidMinSdk default), so "not set"
+            // arrives here as 14 — the threshold must be above 14, or the
+            // default shadows the project's min_sdk from aixfy.yml.
+            val finalMinSdk = if (ext.androidMinSdk > 14) ext.androidMinSdk else yaml.minSdk.coerceAtLeast(7)
 
             extJsonObj
                 .put("name", ext.name)
@@ -122,7 +126,9 @@ class MetadataGenerator(
         val authorStr = if (yaml.authors.isNotEmpty()) yaml.authors.joinToString(", ") else yaml.author
 
         for (ext in extensions) {
-            val finalMinSdk = if (ext.androidMinSdk > 7) ext.androidMinSdk else yaml.minSdk.coerceAtLeast(7)
+            // Same threshold as above: the annotation default is 14, so
+            // only a value above 14 counts as explicitly set.
+            val finalMinSdk = if (ext.androidMinSdk > 14) ext.androidMinSdk else yaml.minSdk.coerceAtLeast(7)
             val extJsonObj = JSONObject()
                 .put("type", ext.fqcn)
                 .put("androidMinSdk", listOf(finalMinSdk.toString()))
