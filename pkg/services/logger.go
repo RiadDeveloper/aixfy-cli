@@ -2,12 +2,24 @@ package services
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/fatih/color"
 )
+
+// stdoutIsTTY reports whether stdout is a terminal. Cursor-movement
+// escapes are only meaningful on a TTY; when output is piped or
+// redirected they leak into the captured text as raw garbage.
+func stdoutIsTTY() bool {
+	fi, err := os.Stdout.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
+}
 
 type Logger struct {
 	Debug         bool
@@ -91,7 +103,7 @@ func (l *Logger) Log(message string, prefix ...string) {
 		pref = prefix[0]
 	}
 
-	if !l.hasTaskLogged && l.isTaskRunning {
+	if !l.hasTaskLogged && l.isTaskRunning && stdoutIsTTY() {
 		// Overwrite the "..." line
 		fmt.Print("\033[1A\033[2K")
 		fmt.Printf("%s %s %s\n", color.New(color.FgHiBlack).Sprint("╭─"), color.CyanString("⚙️ "), color.New(color.Bold).Sprint(l.taskTitle))
@@ -117,8 +129,11 @@ func (l *Logger) StartTask(title string) {
 }
 
 func (l *Logger) StopTask(success ...bool) {
+	// P0-1: callers (e.g. deps RunSync) sometimes reach StopTask on an
+	// error path after the task was already stopped. A panic there
+	// hides the real error, so a stray StopTask is a silent no-op.
 	if !l.isTaskRunning {
-		panic("No task is running")
+		return
 	}
 
 	ok := true
@@ -136,7 +151,7 @@ func (l *Logger) StopTask(success ...bool) {
 			status = color.RedString("✗ Failed")
 		}
 		line = fmt.Sprintf("%s %s %s", color.New(color.FgHiBlack).Sprint("╰─"), status, color.New(color.FgHiBlack).Sprint(timeStr))
-	} else {
+	} else if stdoutIsTTY() {
 		// No logs happened during the task. Clear the starting task line.
 		fmt.Print("\033[1A\033[2K")
 		statusIcon := color.GreenString("✓")

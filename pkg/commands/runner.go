@@ -232,32 +232,37 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 
+			// P1-12: prompting only makes sense on a TTY. Piped
+			// stdin (scripts, CI) used to hit EOF on the first
+			// prompt and exit 0 — success, having done nothing.
+			// Without a TTY and with flags missing, fail loudly
+			// and say which flags to pass instead.
+			if packageOpt == "" || authorOpt == "" || languageOpt == "" {
+				if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+					fmt.Fprintln(os.Stderr, "create needs --package, --author and --language in scripts (no terminal to prompt on).")
+					os.Exit(1)
+				}
+			}
 			reader := bufio.NewReader(os.Stdin)
-			if packageOpt == "" {
-				fmt.Print("Package name (e.g. com.example): ")
+			prompt := func(label string) string {
+				fmt.Print(label)
 				input, err := reader.ReadString('\n')
 				if err != nil {
-					os.Exit(0)
+					fmt.Fprintln(os.Stderr, "create was interrupted (EOF on stdin) — pass --package/--author/--language in scripts.")
+					os.Exit(1)
 				}
-				packageOpt = strings.TrimSpace(input)
+				return strings.TrimSpace(input)
+			}
+			if packageOpt == "" {
+				packageOpt = prompt("Package name (e.g. com.example): ")
 			}
 
 			if authorOpt == "" {
-				fmt.Print("Author name: ")
-				input, err := reader.ReadString('\n')
-				if err != nil {
-					os.Exit(0)
-				}
-				authorOpt = strings.TrimSpace(input)
+				authorOpt = prompt("Author name: ")
 			}
 
 			if languageOpt == "" {
-				fmt.Print("Language (Java / Kotlin): ")
-				input, err := reader.ReadString('\n')
-				if err != nil {
-					os.Exit(0)
-				}
-				languageOpt = strings.TrimSpace(input)
+				languageOpt = prompt("Language (Java / Kotlin): ")
 			}
 
 			scaffolder := NewCreateCommand(fs, lgr, lib)

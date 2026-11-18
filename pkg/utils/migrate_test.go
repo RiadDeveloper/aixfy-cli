@@ -1,6 +1,9 @@
 package utils
 
 import (
+	"archive/zip"
+	"encoding/xml"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -214,7 +217,7 @@ func TestScaffoldConfigsClasspath(t *testing.T) {
 	outJar := "/libs/bar-1.0.jar"
 
 	if err := ScaffoldConfigs(projectDir, "MyExt", []string{"me"}, "1.0", 7, true,
-		nil, nil, []string{inJar, outJar}, []string{inSrc}, nil); err != nil {
+		nil, nil, []string{inJar, outJar}, []string{inSrc}, nil, nil, nil, nil, ""); err != nil {
 		t.Fatalf("ScaffoldConfigs: %v", err)
 	}
 
@@ -251,4 +254,282 @@ func TestScaffoldConfigsClasspath(t *testing.T) {
 	if !strings.Contains(string(iml), `name="local-deps"`) {
 		t.Errorf(".iml does not reference local-deps:\n%s", iml)
 	}
+}
+
+// --- Fixer B audit round (2026-11-18) ---
+
+func TestStripLegacyAnnotationsVisibleComponent(t *testing.T) {
+	// P0-2: a visible component (extends AndroidVisibleComponent, no
+	// `extends AndroidNonvisibleComponent`) must not lose the rest of
+	// the file after its annotations.
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "Visible.java")
+	content := `package com.example;
+
+import com.google.appinventor.components.annotations.DesignerComponent;
+import com.google.appinventor.components.annotations.UsesPermissions;
+
+@DesignerComponent(
+	version = 1,
+	description = "Old"
+)
+@UsesPermissions(permissionNames = "android.permission.INTERNET")
+public class Visible extends AndroidVisibleComponent {
+	// Class body — must survive
+	public void DoIt() {}
+}
+`
+	if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := StripLegacyAnnotations(filePath); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, want := range []string{"public class Visible extends AndroidVisibleComponent", "public void DoIt() {}", "// Class body"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q after strip:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "@DesignerComponent") || strings.Contains(got, "@UsesPermissions") {
+		t.Errorf("annotations not stripped:\n%s", got)
+	}
+}
+
+func TestStripLegacyAnnotationsKotlin(t *testing.T) {
+	// P0-2: Kotlin class + multi-line annotation.
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "KtExt.kt")
+	content := `package com.example
+
+import com.google.appinventor.components.annotations.DesignerComponent
+
+@DesignerComponent(
+    version = 1,
+    description = "Old"
+)
+class KtExt(
+    private val container: ComponentContainer
+) : AndroidNonvisibleComponent(container.$form()) {
+    fun SumAll(list: YailList): Int = 0
+}
+`
+	if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := StripLegacyAnnotations(filePath); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, want := range []string{"class KtExt", "fun SumAll"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q after strip:\n%s", want, got)
+		}
+	}
+}
+
+func TestInjectDesignerComponentForms(t *testing.T) {
+	// P0-3: public final / public abstract / Kotlin open class.
+	cases := map[string]string{
+		"final":    "package com.example;\n\npublic final class MyExt {\n}\n",
+		"abstract": "package com.example;\n\npublic abstract class MyExt {\n}\n",
+		"kotlin":   "package com.example\n\nopen class MyExt {\n}\n",
+	}
+	for name, content := range cases {
+		tmpDir := t.TempDir()
+		ext := ".java"
+		if name == "kotlin" {
+			ext = ".kt"
+		}
+		filePath := filepath.Join(tmpDir, "MyExt"+ext)
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := InjectDesignerComponent(filePath, "@DesignerComponent(version = 1)"); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "@DesignerComponent") {
+			t.Errorf("%s: annotation not injected:\n%s", name, data)
+		}
+	}
+	// No class at all: fail loudly instead of reporting success.
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "NoClass.java")
+	if err := os.WriteFile(filePath, []byte("package com.example;\n\n// no class here\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InjectDesignerComponent(filePath, "@DesignerComponent(version = 1)"); err == nil {
+		t.Fatal("expected an error when no class declaration exists")
+	}
+}
+
+func TestReadAixMetadataMissingBuildInfos(t *testing.T) {
+	// P0-4: components.json without component_build_infos.json errors.
+	tmpDir := t.TempDir()
+	aixPath := filepath.Join(tmpDir, "test.aix")
+	if err := writeTestAix(t, aixPath, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadAixMetadata(aixPath); err == nil {
+		t.Fatal("expected an error for a .aix without build infos")
+	}
+}
+
+func TestExtractAixAssetsZipSlip(t *testing.T) {
+	// P0-5: an entry escaping the assets dir is rejected.
+	tmpDir := t.TempDir()
+	aixPath := filepath.Join(tmpDir, "evil.aix")
+	if err := writeTestAix(t, aixPath, true, true); err != nil {
+		t.Fatal(err)
+	}
+	// Append a traversal entry by rewriting the zip with one.
+	if err := addZipSlipEntry(t, aixPath); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(tmpDir, "assets")
+	if err := ExtractAixAssets(aixPath, dest); err == nil {
+		t.Fatal("expected a ZipSlip error")
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "evil.txt")); err == nil {
+		t.Fatal("traversal entry escaped the destination")
+	}
+}
+
+func TestGenerateAndroidManifestMultiComponent(t *testing.T) {
+	// P0-6: two components -> one <application>, valid XML, no
+	// duplicated permissions, backslashes preserved.
+	tmpDir := t.TempDir()
+	infos := []ComponentBuildInfo{
+		{Type: "com.example.Foo", Activities: []string{`<activity android:name=".FooActivity"/>`}, Permissions: []string{"android.permission.INTERNET"}},
+		{Type: "com.example.Bar", Services: []string{`<service android:name=".BarService"/>`}, Permissions: []string{"android.permission.INTERNET", "android.permission.VIBRATE"}},
+	}
+	if err := GenerateAndroidManifest(infos, tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(tmpDir, "src", "AndroidManifest.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Must be well-formed XML with exactly one <application>.
+	var doc struct {
+		XMLName xml.Name `xml:"manifest"`
+	}
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("manifest is not well-formed XML: %v\n%s", err, data)
+	}
+	if strings.Count(string(data), "<application>") != 1 || strings.Count(string(data), "</application>") != 1 {
+		t.Fatalf("want exactly one <application>, got:\n%s", data)
+	}
+	if strings.Contains(string(data), "<component") {
+		t.Fatalf("must not emit <component> wrappers:\n%s", data)
+	}
+	if strings.Count(string(data), "android.permission.INTERNET") != 1 {
+		t.Fatalf("INTERNET permission must appear once:\n%s", data)
+	}
+	if !strings.Contains(string(data), "android.permission.VIBRATE") || !strings.Contains(string(data), "BarService") {
+		t.Fatalf("missing Bar entries:\n%s", data)
+	}
+}
+
+func TestEscapeJavaString(t *testing.T) {
+	// P1-21: backslash, quote, newline, tab all escaped.
+	in := "a\\b\"c\nd\te"
+	want := `a\\b\"c\nd\te`
+	if got := EscapeJavaString(in); got != want {
+		t.Fatalf("EscapeJavaString(%q) = %q, want %q", in, got, want)
+	}
+}
+
+// writeTestAix writes a minimal .aix zip with components.json and,
+// when withInfos, component_build_infos.json.
+func writeTestAix(t *testing.T, aixPath string, withComponents, withInfos bool) error {
+	t.Helper()
+	f, err := os.Create(aixPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := zip.NewWriter(f)
+	defer w.Close()
+	if withComponents {
+		cw, err := w.Create("TestExt/components.json")
+		if err != nil {
+			return err
+		}
+		if _, err := cw.Write([]byte(`[{"name":"TestExt","version":1,"versionName":"1.0"}]`)); err != nil {
+			return err
+		}
+	}
+	if withInfos {
+		iw, err := w.Create("TestExt/files/component_build_infos.json")
+		if err != nil {
+			return err
+		}
+		if _, err := iw.Write([]byte(`[{"type":"com.example.TestExt"}]`)); err != nil {
+			return err
+		}
+	}
+	return w.Close()
+}
+
+// addZipSlipEntry rewrites the .aix adding an assets entry that
+// traverses out of the destination directory.
+func addZipSlipEntry(t *testing.T, aixPath string) error {
+	t.Helper()
+	// Read the existing entries, then rewrite the zip with an extra one.
+	r, err := zip.OpenReader(aixPath)
+	if err != nil {
+		return err
+	}
+	type entry struct {
+		name string
+		data []byte
+	}
+	var entries []entry
+	for _, f := range r.File {
+		rc, err := f.Open()
+		if err != nil {
+			r.Close()
+			return err
+		}
+		var buf strings.Builder
+		if _, err := io.Copy(&buf, rc); err != nil {
+			rc.Close()
+			r.Close()
+			return err
+		}
+		rc.Close()
+		entries = append(entries, entry{f.Name, []byte(buf.String())})
+	}
+	r.Close()
+	entries = append(entries, entry{"TestExt/assets/../../evil.txt", []byte("pwned")})
+	f, err := os.Create(aixPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := zip.NewWriter(f)
+	defer w.Close()
+	for _, e := range entries {
+		cw, err := w.Create(e.name)
+		if err != nil {
+			return err
+		}
+		if _, err := cw.Write(e.data); err != nil {
+			return err
+		}
+	}
+	return w.Close()
 }

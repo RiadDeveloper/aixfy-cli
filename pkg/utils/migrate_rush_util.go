@@ -54,8 +54,47 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	if rushCfg.Name == "" {
 		return "", fmt.Errorf("invalid rush.yml: 'name' field is missing")
 	}
+	// A name containing '/' or '\' escapes the destination via
+	// filepath.Join — validate it before it is used as a path.
+	if strings.ContainsAny(rushCfg.Name, `/\`) || rushCfg.Name == "." || rushCfg.Name == ".." {
+		return "", fmt.Errorf("invalid rush.yml: 'name' %q contains a path separator", rushCfg.Name)
+	}
 
 	rushDir := filepath.Dir(rushYmlPath)
+
+	// Validate the manifest and the main source file BEFORE moving
+	// anything: the old code ran the destructive in-place backup
+	// first, so a missing manifest failed after the original layout
+	// was already gone, with no rollback.
+	manifestPath := filepath.Join(rushDir, "src", "AndroidManifest.xml")
+	manifestData, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return "", fmt.Errorf("AndroidManifest.xml is absent or unreadable: %v (nothing was moved; the original project is untouched)", err)
+	}
+	rePkg := regexp.MustCompile(`package="([^"]+)"`)
+	pkgMatches := rePkg.FindStringSubmatch(string(manifestData))
+	if len(pkgMatches) < 2 {
+		return "", fmt.Errorf("could not find 'package' attribute in AndroidManifest.xml (nothing was moved)")
+	}
+	packageName := pkgMatches[1]
+	packagePath := filepath.Join(strings.Split(packageName, ".")...)
+	mainFileBase := filepath.Join(rushDir, "src", packagePath, rushCfg.Name)
+	mainSrcPath := mainFileBase + ".java"
+	isKotlin := false
+	if _, err := os.Stat(mainSrcPath); err != nil {
+		mainSrcPath = mainFileBase + ".kt"
+		if _, err := os.Stat(mainSrcPath); err != nil {
+			return "", fmt.Errorf("main component source file (%s.java or %s.kt) not found under package path (nothing was moved)", rushCfg.Name, rushCfg.Name)
+		}
+		isKotlin = true
+	}
+	if _, err := os.Stat(mainFileBase + ".java"); err == nil {
+		if _, err := os.Stat(mainFileBase + ".kt"); err == nil {
+			// Both exist: .java wins, but say so — silently picking
+			// one hides a real ambiguity in the source project.
+			fmt.Fprintf(os.Stderr, "warning: both %s.java and %s.kt exist — migrating the .java file\n", rushCfg.Name, rushCfg.Name)
+		}
+	}
 
 	// Determine output directory
 	var destProjectDir string
@@ -78,7 +117,7 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 				target := filepath.Join(backupDir, d)
 				if fi.IsDir() {
 					if err := CopyDir(p, target); err != nil {
-						return "", fmt.Errorf("failed to backup directory %s: %v", d, err)
+						return "", fmt.Errorf("failed to backup directory %s: %v (originals are in %s)", d, err, backupDir)
 					}
 					os.RemoveAll(p)
 				}
@@ -139,31 +178,14 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		}
 	}
 
-	// 3. Parse AndroidManifest.xml package name
-	manifestPath := filepath.Join(destProjectDir, "src", "AndroidManifest.xml")
-	manifestData, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return "", fmt.Errorf("AndroidManifest.xml is absent or unreadable: %v", err)
-	}
-
-	rePkg := regexp.MustCompile(`package="([^"]+)"`)
-	pkgMatches := rePkg.FindStringSubmatch(string(manifestData))
-	if len(pkgMatches) < 2 {
-		return "", fmt.Errorf("could not find 'package' attribute in AndroidManifest.xml")
-	}
-	packageName := pkgMatches[1]
-	packagePath := filepath.Join(strings.Split(packageName, ".")...)
-
-	// 4. Locate main source file
-	mainFileBase := filepath.Join(destProjectDir, "src", packagePath, rushCfg.Name)
-	mainSrcPath := mainFileBase + ".java"
-	isKotlin := false
-	if _, err := os.Stat(mainSrcPath); err != nil {
-		mainSrcPath = mainFileBase + ".kt"
-		if _, err := os.Stat(mainSrcPath); err != nil {
-			return "", fmt.Errorf("main component source file (%s.java or %s.kt) not found under package path", rushCfg.Name, rushCfg.Name)
-		}
-		isKotlin = true
+	// 3. Manifest + main file were already validated (before any
+	// move) above; re-resolve the main file under the destination
+	// (in-place: same dir; copy: the new project dir).
+	mainSrcPath = filepath.Join(destProjectDir, "src", packagePath, rushCfg.Name)
+	if isKotlin {
+		mainSrcPath += ".kt"
+	} else {
+		mainSrcPath += ".java"
 	}
 
 	// 5. Rewrite main source file to inject DesignerComponent
@@ -195,9 +217,9 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	if rushCfg.Version.Name != "" {
 		versionName = rushCfg.Version.Name
 	}
-	description := strings.ReplaceAll(rushCfg.Description, `"`, `\"`)
-	licenseName := strings.ReplaceAll(rushCfg.License, `"`, `\"`)
-	helpUrl := strings.ReplaceAll(rushCfg.Homepage, `"`, `\"`)
+	description := EscapeJavaString(rushCfg.Description)
+	licenseName := EscapeJavaString(rushCfg.License)
+	helpUrl := EscapeJavaString(rushCfg.Homepage)
 	iconName := rushCfg.Assets.Icon
 	if iconName == "" {
 		iconName = "icon.png"
@@ -206,7 +228,7 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	designerComponent := fmt.Sprintf(`@DesignerComponent(
         version = %d,
         versionName = "%s",
-        description = "%s",`, version, versionName, description)
+        description = "%s",`, version, EscapeJavaString(versionName), description)
 
 	if licenseName != "" {
 		designerComponent += fmt.Sprintf(`
@@ -218,7 +240,7 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	}
 	designerComponent += fmt.Sprintf(`
         iconName = "%s"
-)`, iconName)
+)`, EscapeJavaString(iconName))
 
 	// Check if import needs to be added
 	importStr := "import com.google.appinventor.components.annotations.DesignerComponent;"
@@ -274,20 +296,34 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 
 	// 6. Gather dependencies
 	var projectDeps []string
-	// Add all local jar/aar files from deps folder
-	entries, err := os.ReadDir(filepath.Join(destProjectDir, "deps"))
-	if err == nil {
-		for _, entry := range entries {
-			if !entry.IsDir() && (hasExtFold(entry.Name(), ".jar") || hasExtFold(entry.Name(), ".aar")) {
-				projectDeps = append(projectDeps, entry.Name())
+	seenDeps := make(map[string]bool)
+	addDep := func(dep string) {
+		key := strings.ToLower(dep)
+		if seenDeps[key] {
+			return
+		}
+		seenDeps[key] = true
+		projectDeps = append(projectDeps, dep)
+	}
+	// Add all local jar/aar files from deps folder, including
+	// subdirectories (a dep in deps/nested/foo.jar used to be ignored).
+	_ = filepath.WalkDir(filepath.Join(destProjectDir, "deps"), func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if hasExtFold(d.Name(), ".jar") || hasExtFold(d.Name(), ".aar") {
+			rel, err := filepath.Rel(filepath.Join(destProjectDir, "deps"), path)
+			if err == nil {
+				addDep(filepath.ToSlash(rel))
 			}
 		}
-	}
+		return nil
+	})
 
-	// Add remote dependencies from rush.yml
+	// Add remote dependencies from rush.yml (deduped, like Fast).
 	for _, dep := range rushCfg.Deps {
 		if strings.Contains(dep, ":") {
-			projectDeps = append(projectDeps, dep)
+			addDep(dep)
 		}
 	}
 
@@ -299,7 +335,10 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		minSdk = 7
 	}
 
-	// 7. Scaffold config files
+	// 7. Scaffold config files. proguard comes from the source
+	// project's build.release.optimize (default false) — the old code
+	// passed nil, which ScaffoldConfigs used to read as true.
+	optimize := rushCfg.Build.Release.Optimize
 	err = ScaffoldConfigs(
 		destProjectDir,
 		rushCfg.Name,
@@ -311,7 +350,11 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		nil,
 		providedJars,
 		providedSources,
+		&optimize,
 		nil,
+		rushCfg.Assets.Other,
+		nil,
+		"",
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to scaffold configuration files: %v", err)

@@ -16,6 +16,9 @@ type FileService struct {
 	// javaHomeOverride pins the JDK for compilation tools when a project
 	// sets `java_home` in aixfy.yml. Empty means "use JAVA_HOME / PATH".
 	javaHomeOverride string
+	// configWarnedOnce keeps ConfigFile's multiple-candidates warning
+	// to one per process: ConfigFile is called on nearly every command.
+	configWarnedOnce bool
 }
 
 // SetJavaHome pins the JDK used by JavaExe/JavacExe/JavaHomeDir for this
@@ -85,10 +88,10 @@ func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
 		}
 	}
 
-	// Create home dir if it doesn't exist
-	if err := os.MkdirAll(homeDir, 0755); err != nil {
-		return nil, fmt.Errorf("could not create AIXFY data directory at %s: %v", homeDir, err)
-	}
+	// NOTE: the home dir is NOT created here. Every invocation —
+	// including `aixfy --help` — used to MkdirAll it. It is created
+	// on demand by the code that actually writes into it (cache boxes
+	// via OpenCacheBox, upgrade's temp dir, ...).
 
 	return &FileService{
 		Cwd:          cwd,
@@ -192,11 +195,22 @@ func (fs *FileService) ConfigFile() string {
 		"AIXFY.yaml",
 	}
 
+	var found string
 	for _, c := range candidates {
 		path := filepath.Join(fs.Cwd, c)
 		if _, err := os.Stat(path); err == nil {
-			return path
+			if found == "" {
+				found = path
+			} else if !fs.configWarnedOnce {
+				// Several config files exist: the first wins
+				// silently, which is surprising — say so once.
+				fs.configWarnedOnce = true
+				fs.Warn(fmt.Sprintf("Multiple config files found (%s and %s) — using %s.", found, path, found))
+			}
 		}
+	}
+	if found != "" {
+		return found
 	}
 	return filepath.Join(fs.Cwd, "aixfy.yml")
 }
@@ -228,6 +242,9 @@ func (fs *FileService) JavaHomeDir() (string, error) {
 		if _, err := os.Stat(javaExe); err != nil {
 			return "", fmt.Errorf("java_home %q has no bin/java — not a JDK", fs.javaHomeOverride)
 		}
+		if err := checkJavac(home); err != nil {
+			return "", fmt.Errorf("java_home %q: %v", fs.javaHomeOverride, err)
+		}
 		return home, nil
 	}
 
@@ -246,6 +263,9 @@ func (fs *FileService) JavaHomeDir() (string, error) {
 		}
 		if _, err := os.Stat(javaExe); err != nil {
 			return "", fmt.Errorf("JAVA_HOME %q has no bin/java — not a JDK", javaHome)
+		}
+		if err := checkJavac(javaHome); err != nil {
+			return "", fmt.Errorf("JAVA_HOME %q: %v", javaHome, err)
 		}
 		return javaHome, nil
 	}
@@ -267,10 +287,50 @@ func (fs *FileService) JavaHomeDir() (string, error) {
 	}
 
 	// exe is usually jdk/bin/java, parent of parent is JDK home
-	return filepath.Dir(filepath.Dir(exe)), nil
+	home := filepath.Dir(filepath.Dir(exe))
+	if err := checkJavac(home); err != nil {
+		return "", fmt.Errorf("java on PATH (%s) is not a JDK: %v", exe, err)
+	}
+	return home, nil
+}
+
+// checkJavac reports whether dir looks like a JDK (bin/javac present),
+// not just a JRE (bin/java only).
+func checkJavac(home string) error {
+	javac := filepath.Join(home, "bin", "javac")
+	if runtime.GOOS == "windows" {
+		javac += ".exe"
+	}
+	if _, err := os.Stat(javac); err != nil {
+		return fmt.Errorf("has no bin/javac — a JRE, not a JDK")
+	}
+	return nil
 }
 
 func (fs *FileService) JavaExe() string {
+	// An explicitly configured JDK (java_home or JAVA_HOME) that is
+	// invalid must fail loudly at exec time, not silently fall back
+	// to whatever `java` happens to be on PATH: doctor/ide already
+	// hard-fail on the same configuration, and a silent fallback
+	// builds with the wrong JDK.
+	if fs.javaHomeOverride != "" {
+		home := ExpandHome(fs.javaHomeOverride)
+		if !filepath.IsAbs(home) {
+			home = filepath.Join(fs.Cwd, home)
+		}
+		exe := filepath.Join(filepath.Clean(home), "bin", "java")
+		if runtime.GOOS == "windows" {
+			exe += ".exe"
+		}
+		return exe
+	}
+	if javaHome := ExpandHome(os.Getenv("JAVA_HOME")); javaHome != "" {
+		exe := filepath.Join(javaHome, "bin", "java")
+		if runtime.GOOS == "windows" {
+			exe += ".exe"
+		}
+		return exe
+	}
 	jh, err := fs.JavaHomeDir()
 	if err == nil && jh != "" {
 		exe := filepath.Join(jh, "bin", "java")
@@ -294,6 +354,26 @@ func (fs *FileService) SystemJavaExe() string {
 }
 
 func (fs *FileService) JavacExe() string {
+	// Same rule as JavaExe: an explicitly configured JDK never
+	// silently falls back to PATH.
+	if fs.javaHomeOverride != "" {
+		home := ExpandHome(fs.javaHomeOverride)
+		if !filepath.IsAbs(home) {
+			home = filepath.Join(fs.Cwd, home)
+		}
+		exe := filepath.Join(filepath.Clean(home), "bin", "javac")
+		if runtime.GOOS == "windows" {
+			exe += ".exe"
+		}
+		return exe
+	}
+	if javaHome := ExpandHome(os.Getenv("JAVA_HOME")); javaHome != "" {
+		exe := filepath.Join(javaHome, "bin", "javac")
+		if runtime.GOOS == "windows" {
+			exe += ".exe"
+		}
+		return exe
+	}
 	jh, err := fs.JavaHomeDir()
 	if err == nil && jh != "" {
 		exe := filepath.Join(jh, "bin", "javac")

@@ -129,3 +129,26 @@ func TestProcessorFileErrorWithLevelPrefix(t *testing.T) {
 		t.Fatal("expected a hint for the missing icon")
 	}
 }
+
+// P1-30: warnings are tracked separately from errors.
+func TestCollectorSeparatesWarnings(t *testing.T) {
+	c := NewCollector()
+	c.Feed("src/com/example/MyExt.java:12: warning: [deprecation] foo is deprecated")
+	c.Feed("src/com/example/MyExt.java:20: error: cannot find symbol")
+	c.Feed("e: src/com/example/MyExt.kt: (3, 5): Unresolved reference: bar")
+	c.Feed("w: src/com/example/MyExt.kt: (9, 1): Unused variable")
+	if len(c.Errors()) != 2 {
+		t.Fatalf("errors = %d, want 2: %+v", len(c.Errors()), c.Errors())
+	}
+	if len(c.Warnings()) != 2 {
+		t.Fatalf("warnings = %d, want 2: %+v", len(c.Warnings()), c.Warnings())
+	}
+	if !c.HasErrors() || !c.HasWarnings() {
+		t.Fatal("HasErrors/HasWarnings mismatch")
+	}
+	for _, d := range c.Errors() {
+		if d.Warning {
+			t.Fatalf("error marked as warning: %+v", d)
+		}
+	}
+}

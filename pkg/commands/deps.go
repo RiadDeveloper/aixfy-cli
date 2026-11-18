@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"aixfy/pkg/config"
@@ -29,12 +31,20 @@ type SyncMetadata struct {
 	Repositories         []string `json:"repositories"`
 }
 
+// slicesEqual compares two string lists as sets: order and duplicates
+// do not matter, so reordering `dependencies:` in aixfy.yml alone
+// must not trigger a re-sync.
 func slicesEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	for i := range a {
-		if a[i] != b[i] {
+	counts := make(map[string]int, len(a))
+	for _, v := range a {
+		counts[v]++
+	}
+	for _, v := range b {
+		counts[v]--
+		if counts[v] < 0 {
 			return false
 		}
 	}
@@ -63,19 +73,18 @@ func isLFSpointerFile(path string) bool {
 	return strings.HasPrefix(string(head[:n]), "version https://git-lfs.github.com/spec/v1")
 }
 
-// isValidJarFile reports whether path starts with the ZIP magic bytes
-// ("PK\x03\x04") that every .jar file has.
+// isValidJarFile reports whether path is a readable ZIP archive.
+// Magic bytes alone pass truncated/corrupt jars (the central
+// directory is what a truncated file is missing), so the file is
+// opened as a zip: a corrupt jar fails here instead of later, inside
+// javac or the Gradle launcher, with a confusing error.
 func isValidJarFile(path string) bool {
-	f, err := os.Open(path)
+	r, err := zip.OpenReader(path)
 	if err != nil {
 		return false
 	}
-	defer f.Close()
-	magic := make([]byte, 4)
-	if _, err := io.ReadFull(f, magic); err != nil {
-		return false
-	}
-	return magic[0] == 'P' && magic[1] == 'K' && magic[2] == 0x03 && magic[3] == 0x04
+	_ = r.Close()
+	return true
 }
 
 type DepsCommand struct {
@@ -119,16 +128,11 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		}
 	}
 
-	// Force clear caches if requested
-	if force {
-		if !onlyProject {
-			dc.lib.Ai2ProvidedDepsBox.Clear()
-			dc.lib.BuildLibsBox.Clear()
-		}
-		if !onlyDev && cfg != nil && dc.lib.ExtensionDepsBox != nil {
-			dc.lib.ExtensionDepsBox.Clear()
-		}
-	}
+	// NOTE (P1-14): --force used to clear the caches up front, so a
+	// failed sync destroyed the previously-good cache. Caches are
+	// now pruned to the freshly resolved set only AFTER a successful
+	// sync (see the Retain calls below); a failed sync leaves the
+	// old cache untouched.
 
 	ktVer := utils.DefaultKtVersion
 	if cfg != nil && cfg.Kotlin.CompilerVersion != "" {
@@ -162,7 +166,12 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		dc.lgr.Err(fmt.Sprintf("Failed to resolve provided dependencies: %v", err))
 		return 1
 	}
-	buildList, _ := dc.lib.BuildLibArtifacts()
+	buildList, err := dc.lib.BuildLibArtifacts()
+	if err != nil {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err(fmt.Sprintf("Failed to list build libraries: %v", err))
+		return 1
+	}
 
 	hasLocalTools := false
 	if _, err1 := dc.lib.ProcessorJar(); err1 == nil {
@@ -349,16 +358,45 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		res := resolver.NewArtifactResolver(userRepos)
 		defer res.CloseHttpConn()
 
-		if _, err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch, nil); err != nil {
+		providedSynced, err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch, nil)
+		if err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to sync provided dev deps: %v", err))
 			return 1
 		}
 
-		if _, err := dc.syncArtifacts(res, dc.lib.BuildLibsBox, toolsToFetch, nil); err != nil {
+		toolsSynced, err := dc.syncArtifacts(res, dc.lib.BuildLibsBox, toolsToFetch, nil)
+		if err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to sync build tool deps: %v", err))
 			return 1
+		}
+
+		// --force semantics, applied only after the new resolution
+		// succeeded: drop dev artifacts that are no longer in the
+		// resolved set, instead of wiping the cache up front.
+		if force {
+			// Only prune a box that actually fetched something: an
+			// empty resolved set means "nothing to fetch", not
+			// "nothing is needed", and Retain(empty) would wipe it.
+			if len(ai2ProvidedToFetch[resolver.ScopeCompile]) > 0 {
+				keepProvided := make(map[string]bool, len(providedSynced))
+				for k := range providedSynced {
+					keepProvided[k] = true
+				}
+				if err := dc.lib.Ai2ProvidedDepsBox.Retain(keepProvided); err != nil {
+					dc.lgr.Warn(fmt.Sprintf("Could not prune provided dev deps cache: %v", err))
+				}
+			}
+			if len(toolsToFetch[resolver.ScopeCompile]) > 0 {
+				keepTools := make(map[string]bool, len(toolsSynced))
+				for k := range toolsSynced {
+					keepTools[k] = true
+				}
+				if err := dc.lib.BuildLibsBox.Retain(keepTools); err != nil {
+					dc.lgr.Warn(fmt.Sprintf("Could not prune build tools cache: %v", err))
+				}
+			}
 		}
 
 		dc.lgr.StopTask(true)
@@ -381,7 +419,11 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		}
 	}
 	if len(aarFiles) > 0 {
-		dc.lib.ExtractAars(aarFiles)
+		if err := dc.lib.ExtractAars(aarFiles); err != nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(fmt.Sprintf("Failed to extract provided AARs: %v", err))
+			return 1
+		}
 	}
 
 	if cfg == nil {
@@ -548,7 +590,9 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 				return nil, err
 			}
 
-			// Download and Cache
+			// Download everything for this coordinate first; the box
+			// is only written once the whole coordinate resolved, so
+			// a failed sync leaves the previously-good cache intact.
 			toPut := make(map[string]resolver.Artifact)
 			for _, art := range resolved {
 				cachedPath, err := res.DownloadArtifact(art)
@@ -558,17 +602,21 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 				art.ArtifactFile = cachedPath
 
 				// Download sources as well
-				res.DownloadSourcesJar(art)
+				if srcPath, err := res.DownloadSourcesJar(art); err == nil && srcPath != "" {
+					art.SourcesJar = srcPath
+				}
 
 				toPut[art.Coordinate] = art
 			}
 
-			if err := cacheBox.PutAll(toPut); err != nil {
-				return nil, err
-			}
 			for k, v := range toPut {
 				all[k] = v
 			}
+		}
+	}
+	if len(all) > 0 {
+		if err := cacheBox.PutAll(all); err != nil {
+			return nil, err
 		}
 	}
 	return all, nil
@@ -608,8 +656,7 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
 				continue
 			}
-			art, err := dc.lib.ExtensionDepsBox.Get(coord)
-			if err != nil || art == nil {
+			if !dc.boxHasCoord(dc.lib.ExtensionDepsBox, coord) {
 				return true // missing from cache!
 			}
 		}
@@ -617,8 +664,7 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
 				continue
 			}
-			art, err := dc.lib.ExtensionDepsBox.Get(coord)
-			if err != nil || art == nil {
+			if !dc.boxHasCoord(dc.lib.ExtensionDepsBox, coord) {
 				return true // missing from cache!
 			}
 		}
@@ -626,8 +672,7 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
 				continue
 			}
-			art, err := dc.lib.ExtensionDepsBox.Get(coord)
-			if err != nil || art == nil {
+			if !dc.boxHasCoord(dc.lib.ExtensionDepsBox, coord) {
 				return true // missing from cache!
 			}
 		}
@@ -662,6 +707,26 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 			if _, err := os.Stat(art.ArtifactFile); os.IsNotExist(err) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// boxHasCoord reports whether the cache box holds coord. CacheBox.Get
+// does a raw key lookup, but the box is keyed by the canonical
+// coordinate the resolver produced (g:a:v) while aixfy.yml may spell
+// the same artifact with packaging/classifier (g:a:v:aar) or extra
+// whitespace — so try the raw string first, then the canonical form.
+// Without this, doProjectDepsNeedSync re-synced on every run.
+func (dc *DepsCommand) boxHasCoord(box *resolver.CacheBox, coord string) bool {
+	coord = strings.TrimSpace(coord)
+	if art, err := box.Get(coord); err == nil && art != nil {
+		return true
+	}
+	if parsed, err := resolver.ParseArtifactCoordinate(coord); err == nil {
+		canonical := parsed.GroupID + ":" + parsed.ArtifactID + ":" + parsed.Version
+		if art, err := box.Get(canonical); err == nil && art != nil {
+			return true
 		}
 	}
 	return false
@@ -824,6 +889,8 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 			if art.SourcesJar != "" {
 				providedSources = append(providedSources, filepath.ToSlash(art.SourcesJar))
 			}
+		} else {
+			dc.lgr.Warn(fmt.Sprintf("Skipping provided dependency %s in IntelliJ lib index: %v", art.Coordinate, err))
 		}
 	}
 
@@ -859,6 +926,10 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 
 		cJar, err := lib.ClassesJar()
 		if err != nil {
+			// Do not silently drop it: warn, and do NOT prune its
+			// library XML as stale below (keepLibs is only set on
+			// success, so the old file survives for the next sync).
+			dc.lgr.Warn(fmt.Sprintf("Skipping dependency %s in IntelliJ lib index: %v", lib.Coordinate, err))
 			continue
 		}
 
@@ -886,11 +957,16 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 		libNames = append(libNames, lib.Coordinate)
 	}
 
-	// Prune library files the tool generated for deps that are gone:
-	// only *.xml files are touched, and only ones outside the current set.
+	// Prune library files the tool generated for deps that are gone.
+	// Only files matching the tool's generated naming pattern are
+	// touched (coordinate with ':'/'.' replaced by '_', plus .xml):
+	// a hand-added library file must never be deleted by a sync.
 	if entries, err := os.ReadDir(libsDir); err == nil {
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".xml") || keepLibs[e.Name()] {
+				continue
+			}
+			if !generatedLibXMLRe.MatchString(e.Name()) {
 				continue
 			}
 			if err := os.Remove(filepath.Join(libsDir, e.Name())); err != nil {
@@ -921,6 +997,10 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 
 	return os.WriteFile(imlFile, []byte(ijImlXml(libNames, kotlin)), 0644)
 }
+
+// generatedLibXMLRe matches the *.xml names updateIntellijLibIndex
+// generates from a Maven coordinate (':' and '.' become '_').
+var generatedLibXMLRe = regexp.MustCompile(`^[A-Za-z0-9_\-]+\.xml$`)
 
 // Tree connectors
 const (
@@ -982,6 +1062,12 @@ func (dc *DepsCommand) RunTree() int {
 			}
 		}
 		for _, dep := range cfg.ProvidedDependencies {
+			if dep == art.Coordinate {
+				isDirect = true
+				break
+			}
+		}
+		for _, dep := range cfg.CompileTime {
 			if dep == art.Coordinate {
 				isDirect = true
 				break
@@ -1099,6 +1185,20 @@ func (dc *DepsCommand) buildRemoteDepsGraph(
 	}
 
 	return connector
+}
+
+// isProvidedCoord reports whether groupId:artifactId is among the
+// provided coordinates. Both sides are parsed and compared by
+// group+artifact: a bare prefix match mis-scopes
+// com.squareup.okhttp3:okhttp as provided when the provided dep is
+// com.squareup.okhttp3:okhttp-urlconnection (P0-7).
+func isProvidedCoord(providedCoords []string, groupId, artifactId string) bool {
+	for _, pc := range providedCoords {
+		if pcParts := strings.Split(pc, ":"); len(pcParts) >= 2 && pcParts[0] == groupId && pcParts[1] == artifactId {
+			return true
+		}
+	}
+	return false
 }
 
 // syncArtifactsWithMaven resolves project dependencies with the built-in
@@ -1267,6 +1367,12 @@ task printDependencyPaths {
 	lines := strings.Split(string(content), "\n")
 	toPut := make(map[string]resolver.Artifact)
 
+	// A resolver for the -sources jars (same repositories as the
+	// project); the Gradle output only lists the artifacts Gradle
+	// itself downloaded, not their sources.
+	srcRes := resolver.NewArtifactResolver(cfg.Repositories)
+	defer srcRes.CloseHttpConn()
+
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -1291,11 +1397,8 @@ task printDependencyPaths {
 		canonicalCoord := groupId + ":" + artifactId + ":" + version
 
 		scope := resolver.ScopeCompile
-		for _, pc := range providedCoords {
-			if strings.HasPrefix(pc, groupId+":"+artifactId) {
-				scope = resolver.ScopeProvided
-				break
-			}
+		if isProvidedCoord(providedCoords, groupId, artifactId) {
+			scope = resolver.ScopeProvided
 		}
 
 		art := resolver.Artifact{
@@ -1308,9 +1411,21 @@ task printDependencyPaths {
 		sourcesFile := strings.TrimSuffix(filePath, "."+extension) + "-sources.jar"
 		if _, err := os.Stat(sourcesFile); err == nil {
 			art.SourcesJar = sourcesFile
+		} else if srcPath, err := srcRes.DownloadSourcesJar(art); err == nil && srcPath != "" {
+			// Same as the Maven path: fetch the -sources jar from
+			// the repositories when it is not next to the artifact.
+			art.SourcesJar = srcPath
 		}
 
-		toPut[canonicalCoord] = art
+		// Key by the full coordinate: two artifacts with the same
+		// g:a:v but different packaging/classifier must not
+		// overwrite each other in the box.
+		key := canonicalCoord
+		if extension != "" && extension != "jar" {
+			key = canonicalCoord + ":" + extension
+			art.Coordinate = key
+		}
+		toPut[key] = art
 	}
 
 	if err := cacheBox.PutAll(toPut); err != nil {

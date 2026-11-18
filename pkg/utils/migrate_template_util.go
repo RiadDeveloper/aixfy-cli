@@ -9,8 +9,39 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
+
+// EscapeJavaString escapes a value for embedding in a Java/Kotlin
+// string literal: backslashes first, then quotes and control
+// characters. The old builders only escaped `"`, so a `\`, newline or
+// tab in a description/license/helpUrl injected a raw newline into
+// the generated source and broke compilation.
+func EscapeJavaString(v string) string {
+	var b strings.Builder
+	for _, r := range v {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// classLineRe matches any class declaration line, Java or Kotlin:
+// public/final/abstract/open/sealed/data/internal class <Name>.
+var classLineRe = regexp.MustCompile(`^\s*(?:public\s+)?(?:final\s+|abstract\s+|open\s+|sealed\s+|data\s+|internal\s+)*class\s+[A-Za-z_][A-Za-z0-9_]*`)
 
 // ComponentMetadata represents the component structure in components.json
 type ComponentMetadata struct {
@@ -108,6 +139,18 @@ func ReadAixMetadata(aixPath string) ([]ComponentMetadata, []ComponentBuildInfo,
 		}
 	}
 
+	// P0-4: a .aix with components.json but no component_build_infos.json
+	// used to return (components, nil, nil); callers index buildInfos[0]
+	// and panic. Missing/empty build infos are an error now.
+	if len(components) > 0 && len(buildInfos) == 0 {
+		return nil, nil, fmt.Errorf(".aix has components.json but no component_build_infos.json — the .aix is incomplete")
+	}
+	for _, info := range buildInfos {
+		if !strings.Contains(info.Type, ".") {
+			return nil, nil, fmt.Errorf("component_build_infos.json has a component type without a package: %q", info.Type)
+		}
+	}
+
 	return components, buildInfos, nil
 }
 
@@ -119,6 +162,9 @@ func ExtractAixAssets(aixPath string, destAssetsDir string) error {
 	}
 	defer r.Close()
 
+	if len(r.File) == 0 {
+		return fmt.Errorf("empty aix zip file")
+	}
 	firstParts := strings.Split(r.File[0].Name, "/")
 	rootDir := firstParts[0]
 
@@ -140,6 +186,12 @@ func ExtractAixAssets(aixPath string, destAssetsDir string) error {
 		}
 
 		destPath := filepath.Join(destAssetsDir, relPath)
+		// ZipSlip guard (same rule utils.Unzip uses): a zip entry
+		// like "../../evil" must never escape the destination dir.
+		cleanDest := filepath.Clean(destAssetsDir) + string(os.PathSeparator)
+		if !strings.HasPrefix(filepath.Clean(destPath), cleanDest) && filepath.Clean(destPath) != filepath.Clean(destAssetsDir) {
+			return fmt.Errorf("aix entry %q escapes the assets directory", f.Name)
+		}
 		if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
 			return err
 		}
@@ -166,7 +218,13 @@ func ExtractAixAssets(aixPath string, destAssetsDir string) error {
 	return nil
 }
 
-// GenerateAndroidManifest creates AndroidManifest.xml from build info
+// GenerateAndroidManifest creates AndroidManifest.xml from build info.
+// Multi-component extensions get ONE <application> holding every
+// component's tags: the old code emitted a <component><application>
+// nest per component, which is not valid AndroidManifest XML.
+// Permissions are de-duplicated across components, and tag backslashes
+// are preserved (only the JSON `\/` escape is unescaped — the old code
+// stripped every backslash, mangling e.g. regexes in metadata values).
 func GenerateAndroidManifest(buildInfos []ComponentBuildInfo, destProjectDir string) error {
 	var sb strings.Builder
 	sb.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
@@ -175,33 +233,31 @@ func GenerateAndroidManifest(buildInfos []ComponentBuildInfo, destProjectDir str
 	if len(buildInfos) == 0 {
 		return fmt.Errorf("no component build info found")
 	}
+	for _, info := range buildInfos {
+		if !strings.Contains(info.Type, ".") {
+			return fmt.Errorf("invalid build info component type: %s", info.Type)
+		}
+	}
 	firstType := buildInfos[0].Type
 	lastDot := strings.LastIndex(firstType, ".")
-	if lastDot == -1 {
-		return fmt.Errorf("invalid build info component type: %s", firstType)
-	}
 	packageName := firstType[:lastDot]
 
 	sb.WriteString("  package=\"")
 	sb.WriteString(packageName)
 	sb.WriteString("\">\n\n")
 
-	isMulti := len(buildInfos) > 1
+	cleanTag := func(tag string) string {
+		cleaned := strings.TrimSpace(tag)
+		cleaned = strings.ReplaceAll(cleaned, "\\/", "/")
+		cleaned = strings.ReplaceAll(cleaned, "\n", "")
+		return cleaned
+	}
 
+	sb.WriteString("  <application>\n")
+	anyTags := false
 	for _, info := range buildInfos {
 		componentName := info.Type[strings.LastIndex(info.Type, ".")+1:]
-		if isMulti {
-			sb.WriteString("  <component name=\"")
-			sb.WriteString(componentName)
-			sb.WriteString("\"> \n")
-		}
-
-		if isMulti {
-			sb.WriteString("    <application>\n")
-		} else {
-			sb.WriteString("  <application>\n")
-		}
-
+		sb.WriteString("    <!-- component: " + componentName + " -->\n")
 		var tags []string
 		tags = append(tags, info.Activities...)
 		tags = append(tags, info.BroadcastReceiver...)
@@ -210,93 +266,60 @@ func GenerateAndroidManifest(buildInfos []ComponentBuildInfo, destProjectDir str
 		tags = append(tags, info.Metadata...)
 		tags = append(tags, info.Services...)
 		tags = append(tags, info.ActivityMetadata...)
-
-		indent := "    "
-		if isMulti {
-			indent = "      "
+		for _, tag := range tags {
+			anyTags = true
+			sb.WriteString("    ")
+			sb.WriteString(cleanTag(tag))
+			sb.WriteString("\n")
 		}
+	}
+	if !anyTags {
+		sb.WriteString("    <!-- You can use any manifest tag that goes inside the <application> tag -->\n")
+		sb.WriteString("    <!-- <service android:name=\"com.example.MyService\"> ... </service> -->\n")
+	}
+	sb.WriteString("  </application>\n\n")
 
-		if len(tags) == 0 {
-			sb.WriteString(indent)
-			sb.WriteString("<!-- You can use any manifest tag that goes inside the <application> tag -->\n")
-			sb.WriteString(indent)
-			sb.WriteString("<!-- <service android:name=\"com.example.MyService\"> ... </service> -->\n")
-		} else {
-			for _, tag := range tags {
-				cleaned := strings.TrimSpace(tag)
-				cleaned = strings.ReplaceAll(cleaned, "\n", "")
-				cleaned = strings.ReplaceAll(cleaned, "\\", "")
-				sb.WriteString(indent)
+	seenPerms := make(map[string]bool)
+	var perms []string
+	for _, info := range buildInfos {
+		for _, perm := range info.Permissions {
+			if !seenPerms[perm] {
+				seenPerms[perm] = true
+				perms = append(perms, perm)
+			}
+		}
+	}
+	if len(perms) == 0 {
+		sb.WriteString("  <!-- <uses-permission android:name=\"android.permission.INTERNET\"/> -->\n")
+	} else {
+		for _, perm := range perms {
+			sb.WriteString("  <uses-permission android:name=\"")
+			sb.WriteString(perm)
+			sb.WriteString("\"/>\n")
+		}
+		sb.WriteString("\n")
+	}
+
+	anyQueries := false
+	for _, info := range buildInfos {
+		if len(info.Queries) > 0 {
+			anyQueries = true
+		}
+	}
+	if !anyQueries {
+		sb.WriteString("  <!-- <queries> ... </queries> -->\n")
+	} else {
+		sb.WriteString("  <queries>\n")
+		for _, info := range buildInfos {
+			for _, q := range info.Queries {
+				cleaned := cleanTag(q)
+				cleaned = strings.ReplaceAll(cleaned, "<intent / >", "<intent>")
+				sb.WriteString("    ")
 				sb.WriteString(cleaned)
 				sb.WriteString("\n")
 			}
 		}
-
-		if isMulti {
-			sb.WriteString("    </application>\n\n")
-		} else {
-			sb.WriteString("  </application>\n\n")
-		}
-
-		if len(info.Permissions) == 0 {
-			if isMulti {
-				sb.WriteString("    <!-- <uses-permission android:name=\"android.permission.INTERNET\"/> -->\n")
-			} else {
-				sb.WriteString("  <!-- <uses-permission android:name=\"android.permission.INTERNET\"/> -->\n")
-			}
-		} else {
-			for _, perm := range info.Permissions {
-				if isMulti {
-					sb.WriteString("    <uses-permission android:name=\"")
-					sb.WriteString(perm)
-					sb.WriteString("\"/>\n")
-				} else {
-					sb.WriteString("  <uses-permission android:name=\"")
-					sb.WriteString(perm)
-					sb.WriteString("\"/>\n")
-				}
-			}
-			sb.WriteString("\n")
-		}
-
-		if len(info.Queries) == 0 {
-			if isMulti {
-				sb.WriteString("    <!-- <queries> ... </queries> -->\n")
-			} else {
-				sb.WriteString("  <!-- <queries> ... </queries> -->\n")
-			}
-		} else {
-			if isMulti {
-				sb.WriteString("    <queries>\n")
-			} else {
-				sb.WriteString("  <queries>\n")
-			}
-			for _, q := range info.Queries {
-				cleaned := strings.TrimSpace(q)
-				cleaned = strings.ReplaceAll(cleaned, "\\/", "")
-				cleaned = strings.ReplaceAll(cleaned, "\n", "")
-				cleaned = strings.ReplaceAll(cleaned, "\\", "")
-				cleaned = strings.ReplaceAll(cleaned, "<intent / >", "<intent>")
-				if isMulti {
-					sb.WriteString("      ")
-					sb.WriteString(cleaned)
-					sb.WriteString("\n")
-				} else {
-					sb.WriteString("    ")
-					sb.WriteString(cleaned)
-					sb.WriteString("\n")
-				}
-			}
-			if isMulti {
-				sb.WriteString("    </queries>\n")
-			} else {
-				sb.WriteString("  </queries>\n")
-			}
-		}
-
-		if isMulti {
-			sb.WriteString("  </component>\n")
-		}
+		sb.WriteString("  </queries>\n")
 	}
 
 	sb.WriteString("</manifest>")
@@ -308,7 +331,13 @@ func GenerateAndroidManifest(buildInfos []ComponentBuildInfo, destProjectDir str
 	return os.WriteFile(manifestPath, []byte(sb.String()), 0644)
 }
 
-// StripLegacyAnnotations removes legacy class annotations
+// StripLegacyAnnotations removes legacy class annotations.
+// The annotation block ends at its closing paren (balanced-paren
+// tracking), or at the next class declaration as a safety net — the
+// old code only stopped skipping on a line with `public class` +
+// `extends` + `AndroidNonvisibleComponent`, so a visible component, a
+// Kotlin class, a multi-line header or a method-level annotation
+// deleted the rest of the file.
 func StripLegacyAnnotations(filePath string) error {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
@@ -317,12 +346,46 @@ func StripLegacyAnnotations(filePath string) error {
 	lines := strings.Split(string(data), "\n")
 	var newLines []string
 	skipping := false
+	parenDepth := 0
+
+	// parenDelta counts unquoted '(' minus ')' on one line.
+	parenDelta := func(line string) int {
+		depth := 0
+		inStr := false
+		for i := 0; i < len(line); i++ {
+			c := line[i]
+			if c == '"' && (i == 0 || line[i-1] != '\\') {
+				inStr = !inStr
+			}
+			if inStr {
+				continue
+			}
+			switch c {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+		}
+		return depth
+	}
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 
-		if skipping && strings.Contains(trimmed, "public class") && strings.Contains(trimmed, "extends") && strings.Contains(trimmed, "AndroidNonvisibleComponent") {
-			skipping = false
+		if skipping {
+			// Safety net: a class declaration ends the annotation
+			// block whatever its shape — keep the line.
+			if classLineRe.MatchString(trimmed) {
+				skipping = false
+				newLines = append(newLines, line)
+				continue
+			}
+			parenDepth += parenDelta(line)
+			if parenDepth <= 0 {
+				skipping = false
+			}
+			continue
 		}
 
 		isLegacyImport := strings.HasPrefix(trimmed, "import") && (strings.Contains(trimmed, "com.google.appinventor.components.annotations.androidmanifest.") ||
@@ -375,13 +438,15 @@ func StripLegacyAnnotations(filePath string) error {
 		}
 
 		if isLegacyAnnotation {
-			skipping = true
+			parenDepth = parenDelta(line)
+			if parenDepth > 0 {
+				// Multi-line annotation: skip until the parens balance.
+				skipping = true
+			}
 			continue
 		}
 
-		if !skipping {
-			newLines = append(newLines, line)
-		}
+		newLines = append(newLines, line)
 	}
 
 	return os.WriteFile(filePath, []byte(strings.Join(newLines, "\n")), 0644)
@@ -399,11 +464,14 @@ func InjectDesignerComponent(filePath string, designerComponent string) error {
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if !injected && (strings.HasPrefix(trimmed, "public class ") || strings.HasPrefix(trimmed, "class ")) {
+		if !injected && classLineRe.MatchString(trimmed) {
 			newLines = append(newLines, designerComponent)
 			injected = true
 		}
 		newLines = append(newLines, line)
+	}
+	if !injected {
+		return fmt.Errorf("no class declaration found in %s — cannot inject @DesignerComponent", filePath)
 	}
 
 	srcContent := strings.Join(newLines, "\n")
@@ -465,7 +533,10 @@ func ParseUsesLibraries(filePath string) (map[string]bool, error) {
 			reStr := regexp.MustCompile(`"([^"]+)"`)
 			matches := reStr.FindAllStringSubmatch(decl, -1)
 			for _, m := range matches {
-				libName := strings.TrimSpace(strings.ToLower(m[1]))
+				// Preserve case: library file names are case-sensitive
+				// on Linux. Callers lowercase only when comparing
+				// against a lowercased lookup map.
+				libName := strings.TrimSpace(m[1])
 				if libName != "" {
 					libs[libName] = true
 				}
@@ -485,14 +556,14 @@ func BuildDesignerComponentString(meta ComponentMetadata) string {
 	if icon == "" {
 		icon = "icon.png"
 	}
-	desc := strings.ReplaceAll(meta.HelpString, `"`, `\"`)
-	license := strings.ReplaceAll(meta.LicenseName, `"`, `\"`)
-	help := strings.ReplaceAll(meta.HelpUrl, `"`, `\"`)
+	desc := EscapeJavaString(meta.HelpString)
+	license := EscapeJavaString(meta.LicenseName)
+	help := EscapeJavaString(meta.HelpUrl)
 
 	sb := fmt.Sprintf(`@DesignerComponent(
         version = %d,
         versionName = "%s",
-        description = "%s",`, meta.Version, meta.VersionName, desc)
+        description = "%s",`, meta.Version, EscapeJavaString(meta.VersionName), desc)
 
 	if license != "" {
 		sb += fmt.Sprintf(`
@@ -504,13 +575,21 @@ func BuildDesignerComponentString(meta ComponentMetadata) string {
 	}
 	sb += fmt.Sprintf(`
         iconName = "%s"
-)`, icon)
+)`, EscapeJavaString(icon))
 
 	return sb
 }
 
 // MigrateTemplateLegacy migrates a legacy template project to the AIXFY layout
-func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride int, cwd string, providedJars, providedSources []string) (string, error) {
+func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride int, cwd string, providedJars, providedSources []string) (destProjectDir string, err error) {
+	// On failure, remove the half-migrated destination instead of
+	// leaving a broken project behind.
+	createdDest := false
+	defer func() {
+		if err != nil && createdDest {
+			os.RemoveAll(destProjectDir)
+		}
+	}()
 	// 1. Read aix metadata
 	components, buildInfos, err := ReadAixMetadata(extensionAixPath)
 	if err != nil {
@@ -523,7 +602,10 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 
 	// 2. Determine target project directory name (using first component name)
 	projectName := components[0].Name
-	destProjectDir := filepath.Join(cwd, projectName)
+	if strings.ContainsAny(projectName, `/\`) || projectName == "" || projectName == "." || projectName == ".." {
+		return "", fmt.Errorf("invalid component name %q in .aix metadata", projectName)
+	}
+	destProjectDir = filepath.Join(cwd, projectName)
 
 	if _, err := os.Stat(destProjectDir); err == nil {
 		if entries, err := os.ReadDir(destProjectDir); err == nil && len(entries) > 0 {
@@ -534,6 +616,7 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 	if err := os.MkdirAll(destProjectDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create destination dir: %v", err)
 	}
+	createdDest = true
 
 	templateDir := filepath.Dir(buildXmlPath)
 
@@ -615,7 +698,9 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 	destDeps := filepath.Join(destProjectDir, "deps")
 	os.MkdirAll(destDeps, 0755)
 	if fi, err := os.Stat(templateDeps); err == nil && fi.IsDir() {
-		CopyDir(templateDeps, destDeps)
+		if err := CopyDir(templateDeps, destDeps); err != nil {
+			return "", fmt.Errorf("failed to copy dependencies: %v", err)
+		}
 	}
 
 	// 7. Reconstruct AndroidManifest.xml
@@ -634,7 +719,9 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 		minSdk = minSdkOverride
 	}
 
-	// Collect dependencies filenames
+	// Collect dependencies filenames (sorted: allUsesLibs is a map,
+	// so ranging over it is nondeterministic and the generated
+	// aixfy.yml used to change order on every run).
 	var depsList []string
 	for lib := range allUsesLibs {
 		// Verify if it exists in destDeps
@@ -653,6 +740,7 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 			}
 		}
 	}
+	sort.Strings(depsList)
 
 	// 8. Scaffold IDE config files
 	err = ScaffoldConfigs(
@@ -667,6 +755,10 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 		providedJars,
 		providedSources,
 		nil,
+		nil,
+		nil,
+		nil,
+		"",
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to scaffold configuration files: %v", err)
@@ -676,7 +768,13 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 }
 
 // MigrateTemplateAI2 migrates an AI2 source-style project using the build.xml libraries mapping
-func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride int, cwd string, providedJars, providedSources []string) (string, error) {
+func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride int, cwd string, providedJars, providedSources []string) (destProjectDir string, err error) {
+	createdDest := false
+	defer func() {
+		if err != nil && createdDest {
+			os.RemoveAll(destProjectDir)
+		}
+	}()
 	// 1. Read aix metadata
 	components, buildInfos, err := ReadAixMetadata(extensionAixPath)
 	if err != nil {
@@ -689,7 +787,10 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 
 	// 2. Determine target project directory name (using first component name)
 	projectName := components[0].Name
-	destProjectDir := filepath.Join(cwd, projectName)
+	if strings.ContainsAny(projectName, `/\`) || projectName == "" || projectName == "." || projectName == ".." {
+		return "", fmt.Errorf("invalid component name %q in .aix metadata", projectName)
+	}
+	destProjectDir = filepath.Join(cwd, projectName)
 
 	if _, err := os.Stat(destProjectDir); err == nil {
 		if entries, err := os.ReadDir(destProjectDir); err == nil && len(entries) > 0 {
@@ -700,6 +801,7 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 	if err := os.MkdirAll(destProjectDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create destination dir: %v", err)
 	}
+	createdDest = true
 
 	templateDir := filepath.Dir(buildXmlPath)
 
@@ -822,7 +924,12 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 			}
 		}
 
-		// Copy mapped libraries
+		// Copy mapped libraries. A @UsesLibraries lib with no
+		// CopyComponentLibraries mapping used to be silently skipped
+		// AND dropped from depsList, so the migration reported
+		// success while the built extension missed a library.
+		// Fail loudly, naming the unmapped libs.
+		var unmapped []string
 		for lib := range allUsesLibs {
 			var mappedKey string
 			if hasExtFold(lib, ".jar") || hasExtFold(lib, ".aar") {
@@ -831,7 +938,10 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 				mappedKey = lib + ".jar" // default fallback
 			}
 
-			if relPath, ok := copyMap[mappedKey]; ok {
+			// copyMap keys are lowercased (build.xml file names are
+			// compared case-insensitively); the lib name itself
+			// keeps its case for the file system.
+			if relPath, ok := copyMap[strings.ToLower(mappedKey)]; ok {
 				// Relpath could be split by '/'
 				parts := strings.Split(relPath, "/")
 				srcLibPath := filepath.Join(append([]string{libDir}, parts...)...)
@@ -843,7 +953,13 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 					// Check without suffix or search
 					return "", fmt.Errorf("library %s mapped from build.xml is absent at: %s", mappedKey, srcLibPath)
 				}
+			} else {
+				unmapped = append(unmapped, lib)
 			}
+		}
+		if len(unmapped) > 0 {
+			sort.Strings(unmapped)
+			return "", fmt.Errorf("@UsesLibraries libraries with no CopyComponentLibraries mapping in build.xml (not copied, would be missing from the build): %s", strings.Join(unmapped, ", "))
 		}
 	}
 
@@ -863,7 +979,7 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 		minSdk = minSdkOverride
 	}
 
-	// Collect dependencies filenames
+	// Collect dependencies filenames (sorted: map order is random).
 	var depsList []string
 	for lib := range allUsesLibs {
 		var mappedKey string
@@ -876,6 +992,7 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 			depsList = append(depsList, mappedKey)
 		}
 	}
+	sort.Strings(depsList)
 
 	// 8. Scaffold IDE config files
 	err = ScaffoldConfigs(
@@ -890,6 +1007,10 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 		providedJars,
 		providedSources,
 		nil,
+		nil,
+		nil,
+		nil,
+		"",
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to scaffold configuration files: %v", err)

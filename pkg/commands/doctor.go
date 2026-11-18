@@ -95,7 +95,10 @@ func detailSuffix(detail string) string {
 	return " — " + detail
 }
 
-var javacVersionRe = regexp.MustCompile(`javac (\d+)`)
+// javacVersionRe matches both modern ("javac 17.0.9") and legacy
+// ("javac 1.8.0_391") version output: for the 1.x form the major
+// version is the second component.
+var javacVersionRe = regexp.MustCompile(`javac (\d+)(?:\.(\d+))?`)
 
 // checkJava requires javac (JDK 11+; 17+ recommended) from the JDK the
 // build actually uses: a project's `java_home` wins over PATH, so
@@ -139,14 +142,25 @@ func (d *DoctorCommand) checkJava() doctorCheck {
 		return doctorCheck{name, "warn", "could not parse version: " + strings.TrimSpace(string(out)), ""}
 	}
 	major, _ := strconv.Atoi(m[1])
-	ver := "javac " + m[1]
+	if major == 1 && m[2] != "" {
+		// "javac 1.8.0" is JDK 8, not JDK 1.
+		major, _ = strconv.Atoi(m[2])
+	}
+	ver := "javac " + strconv.Itoa(major)
 	if major < 11 {
 		return doctorCheck{name, "fail", ver + " (need JDK 11 or newer)", "Install a JDK 17+ (Temurin: https://adoptium.net/)."}
 	}
 	if major < 17 {
 		return doctorCheck{name, "warn", ver + " (17+ recommended)", "JDK 17+ is recommended — some tools need it."}
 	}
-	javaExe := filepath.Join(filepath.Dir(filepath.Dir(javacPath)), "bin", "java")
+	// Resolve symlinks first: on many systems javac is a symlink
+	// (e.g. /usr/bin/javac -> /etc/alternatives/javac -> the real
+	// JDK), and Dir(Dir(symlink)) points at /usr, not the JDK home.
+	resolvedJavac := javacPath
+	if real, err := filepath.EvalSymlinks(javacPath); err == nil {
+		resolvedJavac = real
+	}
+	javaExe := filepath.Join(filepath.Dir(filepath.Dir(resolvedJavac)), "bin", "java")
 	if runtime.GOOS == "windows" {
 		javaExe += ".exe"
 	}
@@ -210,8 +224,10 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "is a Git LFS pointer, not the real jar", "Run `git lfs pull` to download it, or keep using Maven (the default fallback)."})
 	} else if !isValidJarFile(gradleJar) {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "is not a valid jar file", "Run `git lfs pull` to re-download it."})
+	} else if info, err := os.Stat(gradleJar); err == nil {
+		checks = append(checks, doctorCheck{"Gradle launcher jar", "ok", fmt.Sprintf("%.1f MB launcher present", float64(info.Size())/1024/1024), ""})
 	} else {
-		checks = append(checks, doctorCheck{"Gradle launcher jar", "ok", "140 MB launcher present", ""})
+		checks = append(checks, doctorCheck{"Gradle launcher jar", "ok", "launcher present", ""})
 	}
 
 	return checks
@@ -238,9 +254,12 @@ func (d *DoctorCommand) checkConfig() doctorCheck {
 	if _, err := os.Stat(cfgFile); os.IsNotExist(err) {
 		return doctorCheck{"Project config (aixfy.yml)", "ok", "no aixfy.yml here — toolchain checks only", ""}
 	}
+	// LoadConfig is strict now: unknown keys, a bad min_sdk or an
+	// unknown resolver all fail here instead of being silently
+	// accepted and reported as "valid".
 	cfg, err := config.LoadConfig(cfgFile)
 	if err != nil {
-		return doctorCheck{"Project config (aixfy.yml)", "fail", "cannot parse: " + err.Error(), "Fix the YAML syntax in aixfy.yml."}
+		return doctorCheck{"Project config (aixfy.yml)", "fail", "invalid: " + err.Error(), "Fix aixfy.yml — check for typos in key names, a min_sdk in 1-36, and resolver gradle or maven."}
 	}
 	detail := "valid"
 	if cfg.Version != "" {
@@ -642,8 +661,23 @@ func (d *DoctorCommand) checkGitLFS() doctorCheck {
 // cached dependencies still build — so this is a warning at most.
 func (d *DoctorCommand) checkNetwork() doctorCheck {
 	client := &http.Client{Timeout: 5 * time.Second}
-	mavenOK := urlReachable(client, "https://repo.maven.apache.org/maven2/")
-	githubOK := urlReachable(client, "https://api.github.com/")
+	// Probe both hosts concurrently: two sequential 5s HEADs made
+	// doctor take 10s on a dead network.
+	type probe struct {
+		name string
+		ok   bool
+	}
+	ch := make(chan probe, 2)
+	go func() { ch <- probe{"maven", urlReachable(client, "https://repo.maven.apache.org/maven2/")} }()
+	go func() { ch <- probe{"github", urlReachable(client, "https://api.github.com/")} }()
+	mavenOK, githubOK := false, false
+	for i := 0; i < 2; i++ {
+		if p := <-ch; p.name == "maven" {
+			mavenOK = p.ok
+		} else {
+			githubOK = p.ok
+		}
+	}
 	switch {
 	case mavenOK && githubOK:
 		return doctorCheck{"Network (Maven Central, GitHub)", "ok", "reachable", ""}

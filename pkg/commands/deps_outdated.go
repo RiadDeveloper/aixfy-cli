@@ -30,10 +30,19 @@ type outdatedEntry struct {
 	note     string // why it was skipped, if it was
 }
 
-var unstableVersionRe = regexp.MustCompile(`(?i)snapshot|alpha|beta|rc|milestone|preview|dev|nightly|-m[0-9]`)
+// unstableSegmentRe matches one whole version segment (between '.' or
+// '-'). The old unanchored regex called e.g. "1.0-devtools" or a
+// version containing "dev" anywhere unstable; anchoring to segments
+// keeps that to real pre-release markers.
+var unstableSegmentRe = regexp.MustCompile(`(?i)^(snapshot|alpha|beta|rc[0-9]*|m[0-9]+|milestone|preview|dev|nightly)$`)
 
 func isStableVersion(v string) bool {
-	return !unstableVersionRe.MatchString(v)
+	for _, seg := range strings.FieldsFunc(v, func(r rune) bool { return r == '.' || r == '-' || r == '_' }) {
+		if unstableSegmentRe.MatchString(seg) {
+			return false
+		}
+	}
+	return true
 }
 
 // checkOutdated asks the repositories for the newest stable version of
@@ -160,14 +169,17 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 		return 0
 	}
 
-	// Rewrite aixfy.yml in place: replace the exact old coordinate with
-	// the new one, preserving the rest of the file (comments, layout).
+	// Rewrite aixfy.yml in place, one list item at a time: replace the
+	// old coordinate only on the line inside its own section
+	// (dependencies: / provided_dependencies:) that actually lists
+	// it. A whole-file ReplaceAll also rewrote comments mentioning
+	// the coordinate and could update the same coordinate twice.
 	raw, err := os.ReadFile(dc.fs.ConfigFile())
 	if err != nil {
 		dc.lgr.Err(fmt.Sprintf("Could not read aixfy.yml: %v", err))
 		return 1
 	}
-	content := string(raw)
+	lines := strings.Split(string(raw), "\n")
 	for _, e := range toUpdate {
 		parsed, err := resolver.ParseArtifactCoordinate(e.coord)
 		if err != nil {
@@ -181,18 +193,34 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 			newCoord += ":" + parsed.Classifier
 		}
 		newCoord += ":" + e.latest
-		if !strings.Contains(content, e.coord) {
+		if !updateCoordLine(lines, e.coord, newCoord) {
 			dc.lgr.Warn(fmt.Sprintf("Could not find %s in aixfy.yml — skipped.", e.coord))
 			continue
 		}
-		content = strings.ReplaceAll(content, e.coord, newCoord)
 		dc.lgr.Log(fmt.Sprintf("Updated %s:%s to %s.", e.group, e.artifact, e.latest))
 	}
-	if err := os.WriteFile(dc.fs.ConfigFile(), []byte(content), 0644); err != nil {
+	if err := os.WriteFile(dc.fs.ConfigFile(), []byte(strings.Join(lines, "\n")), 0644); err != nil {
 		dc.lgr.Err(fmt.Sprintf("Could not write aixfy.yml: %v", err))
 		return 1
 	}
 
 	// Download the new versions.
 	return dc.RunSync(false, false, false, false, false)
+}
+
+// updateCoordLine replaces oldCoord with newCoord on the single list-item
+// line that carries it (a "- ..." line, quoted or not), and reports
+// whether it replaced anything. Comment lines are never touched.
+func updateCoordLine(lines []string, oldCoord, newCoord string) bool {
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") || !strings.HasPrefix(trimmed, "-") {
+			continue
+		}
+		if strings.Contains(line, oldCoord) {
+			lines[i] = strings.Replace(line, oldCoord, newCoord, 1)
+			return true
+		}
+	}
+	return false
 }

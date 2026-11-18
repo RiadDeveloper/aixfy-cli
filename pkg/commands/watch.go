@@ -20,8 +20,9 @@ type fileState struct {
 
 // snapshotProject records the current state of every source file and the
 // project config, so a later snapshot can tell whether anything changed.
-// Only src/ and aixfy.yml are watched — build output (.AIXFY/, out/)
-// never triggers a rebuild.
+// src/, deps/, assets/ and aixfy.yml are watched — build output
+// (.AIXFY/, out/) never triggers a rebuild. deps/ and assets/ used to
+// be unwatched, so changing a dependency or an asset never rebuilt.
 func snapshotProject(fs *services.FileService) map[string]fileState {
 	snap := map[string]fileState{}
 
@@ -29,15 +30,17 @@ func snapshotProject(fs *services.FileService) map[string]fileState {
 		snap[fs.ConfigFile()] = fileState{info.ModTime(), info.Size()}
 	}
 
-	_ = filepath.WalkDir(fs.SrcDir(), func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	for _, dir := range []string{fs.SrcDir(), fs.LocalDepsDir(), filepath.Join(fs.Cwd, "assets")} {
+		_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if info, err := d.Info(); err == nil {
+				snap[path] = fileState{info.ModTime(), info.Size()}
+			}
 			return nil
-		}
-		if info, err := d.Info(); err == nil {
-			snap[path] = fileState{info.ModTime(), info.Size()}
-		}
-		return nil
-	})
+		})
+	}
 
 	return snap
 }
@@ -126,6 +129,12 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 				continue
 			}
 			changed := changedFiles(prev, cur)
+			// Snapshot BEFORE the rebuild: edits made during the
+			// rebuild used to be swallowed (prev was re-snapshotted
+			// after the build, so the during-build edit looked like
+			// the baseline). Diff again after the build and rebuild
+			// immediately if anything changed while building.
+			beforeRebuild := cur
 			prev = cur
 
 			lgr.Log("")
@@ -145,8 +154,21 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 				lgr.Log(color.YellowString("  ⚠ Last build failed — fix the error, save, and it will rebuild."))
 			}
 			// Rebuilds write build output; re-snapshot so our own output
-			// is never mistaken for a source change.
-			prev = snapshotProject(fs)
+			// is never mistaken for a source change — but only after
+			// checking whether the sources moved during the build.
+			after := snapshotProject(fs)
+			if !snapshotsEqual(beforeRebuild, after) {
+				lgr.Log(color.CyanString("🔄 Files changed during the rebuild — rebuilding again."))
+				code = rebuild()
+				if code == 0 {
+					lgr.Log(color.GreenString("  ✓ Watching for changes..."))
+				} else {
+					lgr.Log(color.YellowString("  ⚠ Last build failed — fix the error, save, and it will rebuild."))
+				}
+				prev = snapshotProject(fs)
+			} else {
+				prev = after
+			}
 		}
 	}
 }

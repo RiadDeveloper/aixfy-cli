@@ -16,7 +16,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -305,13 +304,26 @@ func javaRuntimeName(jdkHome string) string {
 	}
 	base := filepath.Base(filepath.Clean(jdkHome))
 	// "jdk-17" / "jdk17" / "java-21-openjdk" -> just the number.
+	// A legacy "1.8" layout ("jdk1.8.0_391") is JDK 8, not JDK 1:
+	// the 1.x -> x rule applies here too.
 	for i := 0; i < len(base); i++ {
 		if base[i] >= '0' && base[i] <= '9' {
 			j := i
 			for j < len(base) && base[j] >= '0' && base[j] <= '9' {
 				j++
 			}
-			return fmt.Sprintf("JavaSE-%s", base[i:j])
+			num := base[i:j]
+			if num == "1" && j < len(base) && base[j] == '.' {
+				k := j + 1
+				m := k
+				for m < len(base) && base[m] >= '0' && base[m] <= '9' {
+					m++
+				}
+				if m > k {
+					return fmt.Sprintf("JavaSE-%s", base[k:m])
+				}
+			}
+			return fmt.Sprintf("JavaSE-%s", num)
 		}
 	}
 	return "JavaSE-" + base
@@ -384,7 +396,31 @@ func updateVSCodeSettings(projectDir string, jars []string, sources map[string]s
 		"exclude": exclude,
 		"sources": sourcesMap,
 	}
-	settings["java.project.sourcePaths"] = []string{"src"}
+	// Merge source paths: keep the user's existing entries, ensure
+	// "src" is present, and add "test" when the project has one —
+	// the old code overwrote the list with ["src"], so test/ was
+	// never a JDT source path.
+	var sourcePaths []string
+	seenPaths := make(map[string]bool)
+	if existing, ok := settings["java.project.sourcePaths"].([]any); ok {
+		for _, v := range existing {
+			if str, ok := v.(string); ok && str != "" && !seenPaths[str] {
+				seenPaths[str] = true
+				sourcePaths = append(sourcePaths, str)
+			}
+		}
+	}
+	ensurePath := func(p string) {
+		if !seenPaths[p] {
+			seenPaths[p] = true
+			sourcePaths = append(sourcePaths, p)
+		}
+	}
+	ensurePath("src")
+	if _, err := os.Stat(filepath.Join(projectDir, "test")); err == nil {
+		ensurePath("test")
+	}
+	settings["java.project.sourcePaths"] = sourcePaths
 	settings["java.project.outputPath"] = ".AIXFY/bin"
 	if jdkHome != "" {
 		settings["java.configuration.runtimes"] = []any{
@@ -394,6 +430,10 @@ func updateVSCodeSettings(projectDir string, jars []string, sources map[string]s
 				"default": true,
 			},
 		}
+	} else {
+		// No JDK any more: drop the stale runtimes entry instead of
+		// leaving a runtime that points at a deleted JDK.
+		delete(settings, "java.configuration.runtimes")
 	}
 	// java.awt has no place in an App Inventor extension: hide it from
 	// completion so it never gets imported by accident.
@@ -430,9 +470,14 @@ func updateVSCodeExtensions(projectDir string, kotlin bool) error {
 	seen := make(map[string]bool)
 	if existing, ok := ext["recommendations"].([]any); ok {
 		for _, r := range existing {
-			if s, ok := r.(string); ok && s != "" && !seen[s] {
-				seen[s] = true
-				recs = append(recs, s)
+			if str, ok := r.(string); ok && str != "" && !seen[str] {
+				// Kotlin turned off: drop the stale server
+				// recommendation instead of merging it forever.
+				if str == "JetBrains.kotlin-server" && !kotlin {
+					continue
+				}
+				seen[str] = true
+				recs = append(recs, str)
 			}
 		}
 	}
@@ -596,11 +641,19 @@ var aixfySnippets = map[string]vscodeSnippet{
 	},
 	"Options": {
 		Prefix: "@Options",
-		Scope:  "java,kotlin",
+		Scope:  "java",
 		Body: []string{
 			"@Options(${1:MyOptions}.class)",
 		},
 		Description: "MIT @Options: restrict a String property/function to an OptionList enum.",
+	},
+	"Options (Kotlin)": {
+		Prefix: "@Options",
+		Scope:  "kotlin",
+		Body: []string{
+			"@Options(${1:MyOptions}::class)",
+		},
+		Description: "MIT @Options: restrict a String property/function to an OptionList enum (Kotlin).",
 	},
 	"Asset": {
 		Prefix: "@Asset",
@@ -737,9 +790,20 @@ type kotlinSDK struct {
 	AdditionalData string  `json:"additionalData"`
 }
 
-// libraryName is the jar file name minus ".jar".
+// libraryName is the jar file name minus ".jar". Every AAR's
+// classes jar is literally <dir>/classes.jar, so naming it "classes"
+// collides as soon as a project has two AARs: an extracted AAR's
+// classes.jar is named after its AAR directory instead
+// (e.g. "appcompat-1.6.1-classes").
 func libraryName(jarPath string) string {
-	return strings.TrimSuffix(filepath.Base(jarPath), filepath.Ext(jarPath))
+	base := filepath.Base(jarPath)
+	if base == "classes.jar" {
+		parent := filepath.Base(filepath.Dir(jarPath))
+		if parent != "" && parent != "." && parent != "/" {
+			return parent + "-classes"
+		}
+	}
+	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
 // updateKotlinWorkspace writes workspace.json at the project root for the
@@ -759,6 +823,12 @@ func libraryName(jarPath string) string {
 // lives inside the project (the server resolves them against the
 // workspace root — proven live), absolute otherwise.
 func updateKotlinWorkspace(projectDir string, jars []string, sources map[string]string, jdkHome string) error {
+	// No JDK: the module declares inheritedSdk, so writing sdks: []
+	// leaves a dangling SDK reference. Fail instead of writing a
+	// workspace the server cannot use; callers report the error.
+	if jdkHome == "" {
+		return fmt.Errorf("no JDK found — workspace.json needs a JDK (set JAVA_HOME or java_home in aixfy.yml)")
+	}
 	srcDir := editorRelPath(projectDir, filepath.Join(projectDir, "src"))
 
 	// Sources are keyed by absolute binary jar path (as
@@ -772,6 +842,7 @@ func updateKotlinWorkspace(projectDir string, jars []string, sources map[string]
 	var deps []kotlinDependency
 	var libs []kotlinLibrary
 	seen := make(map[string]bool)
+	seenNames := make(map[string]int)
 	for _, jar := range jars {
 		p := editorRelPath(projectDir, jar)
 		if p == "" || seen[p] {
@@ -779,6 +850,14 @@ func updateKotlinWorkspace(projectDir string, jars []string, sources map[string]
 		}
 		seen[p] = true
 		name := libraryName(p)
+		// Disambiguate any remaining basename collision (two jars
+		// with the same file name from different directories).
+		if n, ok := seenNames[name]; ok {
+			seenNames[name] = n + 1
+			name = fmt.Sprintf("%s-%d", name, n+1)
+		} else {
+			seenNames[name] = 1
+		}
 		deps = append(deps, kotlinDependency{Type: "library", Name: name, Scope: "compile"})
 		roots := []kotlinRoot{{Path: p, Type: "CLASSES"}}
 		absJar := jar
@@ -828,21 +907,6 @@ func updateKotlinWorkspace(projectDir string, jars []string, sources map[string]
 	return writeJSONFile(filepath.Join(projectDir, "workspace.json"), ws)
 }
 
-// hasKotlinSources reports whether any .kt file exists under <dir>/src.
-func hasKotlinSources(dir string) bool {
-	found := false
-	_ = filepath.WalkDir(filepath.Join(dir, "src"), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || found || d.IsDir() {
-			return nil
-		}
-		if strings.EqualFold(filepath.Ext(path), ".kt") {
-			found = true
-		}
-		return nil
-	})
-	return found
-}
-
 // refreshIDEFiles is the sync-path entry point for the IDE files: extract
 // project AARs (idempotent), compute the compile classpath + sources,
 // resolve the JDK, and rewrite the VS Code / kotlin-lsp files for
@@ -883,7 +947,11 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 		jdkHome = ""
 	}
 
-	kotlin := cfg.Kotlin.Enabled || hasKotlinSources(fs.Cwd)
+	// The Kotlin-server recommendation and the Kotlin stdlib on the
+	// compile classpath must use the same condition
+	// (cfg.Kotlin.Enabled): the old `|| hasKotlinSources` recommended
+	// the server for a project whose stdlib the build never added.
+	kotlin := cfg.Kotlin.Enabled
 
 	projectDir := fs.Cwd
 	if err := updateVSCodeSettings(projectDir, jars, sources, jdkHome); err != nil {
@@ -894,6 +962,13 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 	}
 	if err := updateVSCodeSnippets(projectDir); err != nil {
 		return err
+	}
+	if jdkHome == "" {
+		// No JDK: do not write an SDK-less workspace.json (its
+		// module declares inheritedSdk but no SDK exists). Warn
+		// and keep the VS Code files, which are still valid.
+		fs.Warn("No JDK found — skipping workspace.json (set JAVA_HOME or java_home in aixfy.yml to generate it).")
+		return nil
 	}
 	return updateKotlinWorkspace(projectDir, jars, sources, jdkHome)
 }

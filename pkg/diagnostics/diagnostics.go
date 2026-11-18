@@ -18,6 +18,11 @@ type Diagnostic struct {
 	Col     int
 	Message string
 	Hint    string
+	// Warning is true for a compiler warning (javac `warning:` / kotlinc
+	// `w:`). Warnings are tracked separately from errors: they must
+	// never be printed under "What went wrong" as if they caused a
+	// failed build.
+	Warning bool
 }
 
 // hintRule maps an error pattern to a human-readable fix.
@@ -56,10 +61,10 @@ func hintFor(message string) string {
 }
 
 // javac: src/com/example/MyExt.java:12: error: cannot find symbol
-var javacRe = regexp.MustCompile(`^(.+\.java):(\d+): (?:error|warning): (.*)$`)
+var javacRe = regexp.MustCompile(`^(.+\.java):(\d+): (error|warning): (.*)$`)
 
 // kotlinc: e: src/com/example/MyExt.kt: (12, 5): Unresolved reference: foo
-var kotlincRe = regexp.MustCompile(`^[ew]: (.+\.kt): \((\d+), (\d+)\): (.*)$`)
+var kotlincRe = regexp.MustCompile(`^([ew]): (.+\.kt): \((\d+), (\d+)\): (.*)$`)
 
 // javac context lines that follow an error, e.g. "  symbol:   variable foo"
 var javacContextRe = regexp.MustCompile(`^\s+(symbol|location|reason):\s+(.*)$`)
@@ -81,7 +86,8 @@ var errorWords = []string{
 
 // Collector feeds on compiler output lines and extracts structured errors.
 type Collector struct {
-	errors []Diagnostic
+	errors   []Diagnostic
+	warnings []Diagnostic
 	// pending is the error whose javac block is still open. javac prints
 	// an error as a block: the error line, then the source line, a caret
 	// line, and symbol/location context lines. pendingLines counts how
@@ -123,20 +129,28 @@ func (c *Collector) Feed(line string) {
 
 	if m := javacRe.FindStringSubmatch(line); m != nil {
 		ln, _ := strconv.Atoi(m[2])
-		d := Diagnostic{File: m[1], Line: ln, Message: strings.TrimSpace(m[3])}
+		d := Diagnostic{File: m[1], Line: ln, Message: strings.TrimSpace(m[4]), Warning: m[3] == "warning"}
 		d.Hint = hintFor(d.Message)
-		c.errors = append(c.errors, d)
-		c.pending = &c.errors[len(c.errors)-1]
-		c.pendingLines = 4
+		if d.Warning {
+			c.warnings = append(c.warnings, d)
+		} else {
+			c.errors = append(c.errors, d)
+			c.pending = &c.errors[len(c.errors)-1]
+			c.pendingLines = 4
+		}
 		return
 	}
 
 	if m := kotlincRe.FindStringSubmatch(line); m != nil {
-		ln, _ := strconv.Atoi(m[2])
-		col, _ := strconv.Atoi(m[3])
-		d := Diagnostic{File: m[1], Line: ln, Col: col, Message: strings.TrimSpace(m[4])}
+		ln, _ := strconv.Atoi(m[3])
+		col, _ := strconv.Atoi(m[4])
+		d := Diagnostic{File: m[2], Line: ln, Col: col, Message: strings.TrimSpace(m[5]), Warning: m[1] == "w"}
 		d.Hint = hintFor(d.Message)
-		c.errors = append(c.errors, d)
+		if d.Warning {
+			c.warnings = append(c.warnings, d)
+		} else {
+			c.errors = append(c.errors, d)
+		}
 		return
 	}
 
@@ -157,9 +171,19 @@ func (c *Collector) Feed(line string) {
 	}
 }
 
-// Errors returns the collected errors in order.
+// Errors returns the collected errors in order (warnings excluded).
 func (c *Collector) Errors() []Diagnostic {
 	return c.errors
+}
+
+// Warnings returns the collected compiler warnings in order.
+func (c *Collector) Warnings() []Diagnostic {
+	return c.warnings
+}
+
+// HasWarnings reports whether any warning was collected.
+func (c *Collector) HasWarnings() bool {
+	return len(c.warnings) > 0
 }
 
 // HasErrors reports whether any error was collected.

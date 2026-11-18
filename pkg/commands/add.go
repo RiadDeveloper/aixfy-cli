@@ -35,17 +35,22 @@ func NewAddCommand(fs *services.FileService, lgr *services.Logger) *AddCommand {
 	return &AddCommand{fs: fs, lgr: lgr}
 }
 
-var packageLine = regexp.MustCompile(`(?m)^\s*package\s+([\w.]+)\s*;`)
+// packageLine matches a package declaration with or without the
+// trailing ';' — Kotlin package lines have none, so the old regex
+// (which required ';') made `aixfy add` fail on every Kotlin project.
+var packageLine = regexp.MustCompile(`(?m)^\s*package\s+([\w.]+)\s*;?`)
 
-// findComponentPackage reads the package (and language) of the first
-// component source under src/. It is the package every new component
-// in this project belongs to.
+// findComponentPackage reads the package (and language) of the
+// project's component source under src/. It is the package every new
+// component in this project belongs to. The package is taken from the
+// file carrying @DesignerComponent — not from the lexically-first
+// source file, which may be a helper in a different package.
 func (c *AddCommand) findComponentPackage() (string, string, error) {
 	srcDir := filepath.Join(c.fs.Cwd, "src")
-	var found string
-	var lang string
+	var found, foundLang string
+	var first, firstLang string
 	err := filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || found != "" {
+		if err != nil || d.IsDir() {
 			return err
 		}
 		ext := strings.ToLower(filepath.Ext(path))
@@ -56,23 +61,33 @@ func (c *AddCommand) findComponentPackage() (string, string, error) {
 		if err != nil {
 			return err
 		}
-		if m := packageLine.FindSubmatch(data); m != nil {
-			found = string(m[1])
-			if ext == ".kt" {
-				lang = "kotlin"
-			} else {
-				lang = "java"
-			}
+		m := packageLine.FindSubmatch(data)
+		if m == nil {
+			return nil
+		}
+		pkg := string(m[1])
+		lang := "java"
+		if ext == ".kt" {
+			lang = "kotlin"
+		}
+		if first == "" {
+			first, firstLang = pkg, lang
+		}
+		if strings.Contains(string(data), "@DesignerComponent") {
+			found, foundLang = pkg, lang
 		}
 		return nil
 	})
 	if err != nil {
 		return "", "", err
 	}
-	if found == "" {
-		return "", "", fmt.Errorf("no component source found under src/ — is this an aixfy project?")
+	if found != "" {
+		return found, foundLang, nil
 	}
-	return found, lang, nil
+	if first != "" {
+		return first, firstLang, nil
+	}
+	return "", "", fmt.Errorf("no component source found under src/ — is this an aixfy project?")
 }
 
 func (c *AddCommand) Run(name string) int {

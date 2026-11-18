@@ -190,11 +190,17 @@ func compNames(comps []pkgblocks.ComponentMetadata) string {
 	return strings.Join(names, ", ")
 }
 
+// stdinReader is shared by every readChoice call in the process. A
+// new bufio.Reader per call used to buffer past the first line, so
+// piped input lost the second answer (the first reader had already
+// swallowed it).
+var stdinReader = bufio.NewReader(os.Stdin)
+
 // readChoice reads one line from stdin and parses it as a number in
 // 1..max. It returns false on EOF, empty input or an out-of-range
 // number.
 func readChoice(max int) (int, bool) {
-	reader := bufio.NewReader(os.Stdin)
+	reader := stdinReader
 	fmt.Print("Choose a number: ")
 	line, err := reader.ReadString('\n')
 	if err != nil {

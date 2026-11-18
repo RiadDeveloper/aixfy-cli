@@ -224,7 +224,7 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 		}
 	}
 
-	return tc.runTests(bc, consoleJars[0], testCp, selected, testClassesDir, filter != "")
+	return tc.runTests(bc, selectConsoleJar(consoleJars), testCp, selected, testClassesDir, filter != "")
 }
 
 // ==========================================
@@ -268,7 +268,18 @@ func (tc *TestCommand) runInit(cfg *config.Config) int {
 		if comp.lang == "kotlin" {
 			ext = ".kt"
 		}
-		testPath := filepath.Join(tc.fs.TestDir(), comp.class+"Test"+ext)
+		// Namespace by package: two components with the same class
+		// name in different packages used to collide on one flat
+		// test/<Class>Test file.
+		testDir := tc.fs.TestDir()
+		if comp.pkg != "" {
+			testDir = filepath.Join(testDir, filepath.Join(strings.Split(comp.pkg, ".")...))
+		}
+		if err := os.MkdirAll(testDir, 0755); err != nil {
+			tc.lgr.Err(fmt.Sprintf("Could not create %s: %v", testDir, err))
+			return 1
+		}
+		testPath := filepath.Join(testDir, comp.class+"Test"+ext)
 		if _, err := os.Stat(testPath); err == nil {
 			tc.lgr.Log(fmt.Sprintf("%s already exists — skipping.", testPath))
 			skipped++
@@ -298,11 +309,50 @@ var (
 	packageLineRe = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z0-9_.]+)`)
 	javaClassRe   = regexp.MustCompile(`(?m)^\s*(?:public\s+)?(?:final\s+)?class\s+([A-Z][A-Za-z0-9_]*)`)
 	ktClassRe     = regexp.MustCompile(`(?m)^\s*(?:open\s+|abstract\s+)?class\s+([A-Z][A-Za-z0-9_]*)`)
-	// Java: @SimpleFunction followed by a public method declaration.
-	javaMethodRe = regexp.MustCompile(`(?m)@SimpleFunction\s*(?:\([^)]*\))?\s*\n\s*public\s+([A-Za-z0-9_<>\[\].,? ]+?)\s+([A-Za-z][A-Za-z0-9_]*)\s*\(([^)]*)\)`)
-	// Kotlin: @SimpleFunction followed by a fun declaration.
-	ktMethodRe = regexp.MustCompile(`(?m)@SimpleFunction\s*(?:\([^)]*\))?\s*\n\s*(?:open\s+)?fun\s+([A-Za-z][A-Za-z0-9_]*)\s*\(([^)]*)\)(?:\s*:\s*([A-Za-z0-9_<>.? ]+?))?\s*\{`)
+	// Java: a public method declaration after the @SimpleFunction
+	// annotation (the annotation itself is skipped with balanced
+	// parens first — its description may contain ')').
+	javaMethodRe = regexp.MustCompile(`(?m)\A\s*public\s+([A-Za-z0-9_<>\[\].,? ]+?)\s+([A-Za-z][A-Za-z0-9_]*)\s*\(`)
+	// Kotlin: a fun declaration after the @SimpleFunction annotation.
+	ktMethodRe = regexp.MustCompile(`(?m)\A\s*(?:open\s+)?fun\s+([A-Za-z][A-Za-z0-9_]*)\s*\(`)
 )
+
+// skipBalancedParens advances past a '(' ... ')' group starting at
+// src[i] == '(', handling nesting and string literals, and returns
+// the index just past the closing paren (or -1 if unbalanced).
+func skipBalancedParens(src string, i int) int {
+	depth := 0
+	inStr := false
+	for ; i < len(src); i++ {
+		c := src[i]
+		if c == '"' && (i == 0 || src[i-1] != '\\') {
+			inStr = !inStr
+		}
+		if inStr {
+			continue
+		}
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
+// methodParams returns the parameter list after the '(' at src[i],
+// skipping nested parens (e.g. a default value or a generic type).
+func methodParams(src string, i int) (string, int) {
+	end := skipBalancedParens(src, i)
+	if end < 0 {
+		return "", -1
+	}
+	return src[i+1 : end-1], end
+}
 
 // findComponents returns every source file under src/ that carries
 // @DesignerComponent, with its @SimpleFunction methods.
@@ -357,22 +407,55 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 
 func scanJavaMethods(src string) []componentMethod {
 	var methods []componentMethod
-	for _, m := range javaMethodRe.FindAllStringSubmatch(src, -1) {
-		methods = append(methods, componentMethod{
-			name:   m[2],
-			params: parseParamList(m[3], false),
-		})
+	for idx := strings.Index(src, "@SimpleFunction"); idx != -1; idx = strings.Index(src, "@SimpleFunction") {
+		rest := src[idx+len("@SimpleFunction"):]
+		rest = strings.TrimLeft(rest, " \t")
+		if strings.HasPrefix(rest, "(") {
+			end := skipBalancedParens(rest, 0)
+			if end < 0 {
+				break
+			}
+			rest = rest[end:]
+		}
+		if m := javaMethodRe.FindStringSubmatch(rest); m != nil {
+			// Find the '(' that opens the parameter list.
+			parenIdx := strings.Index(rest, "(")
+			if parenIdx >= 0 {
+				params, _ := methodParams(rest, parenIdx)
+				methods = append(methods, componentMethod{
+					name:   m[2],
+					params: parseParamList(params, false),
+				})
+			}
+		}
+		src = src[idx+len("@SimpleFunction"):]
 	}
 	return methods
 }
 
 func scanKotlinMethods(src string) []componentMethod {
 	var methods []componentMethod
-	for _, m := range ktMethodRe.FindAllStringSubmatch(src, -1) {
-		methods = append(methods, componentMethod{
-			name:   m[1],
-			params: parseParamList(m[2], true),
-		})
+	for idx := strings.Index(src, "@SimpleFunction"); idx != -1; idx = strings.Index(src, "@SimpleFunction") {
+		rest := src[idx+len("@SimpleFunction"):]
+		rest = strings.TrimLeft(rest, " \t")
+		if strings.HasPrefix(rest, "(") {
+			end := skipBalancedParens(rest, 0)
+			if end < 0 {
+				break
+			}
+			rest = rest[end:]
+		}
+		if m := ktMethodRe.FindStringSubmatch(rest); m != nil {
+			parenIdx := strings.Index(rest, "(")
+			if parenIdx >= 0 {
+				params, _ := methodParams(rest, parenIdx)
+				methods = append(methods, componentMethod{
+					name:   m[1],
+					params: parseParamList(params, true),
+				})
+			}
+		}
+		src = src[idx+len("@SimpleFunction"):]
 	}
 	return methods
 }
@@ -590,6 +673,21 @@ import org.junit.jupiter.api.Test
 	return b.String()
 }
 
+// selectConsoleJar picks the junit-platform-console-standalone jar out
+// of the resolved tool jars: resolveTool returns the coordinate's
+// transitive closure, so [0] is not necessarily the console jar.
+func selectConsoleJar(jars []string) string {
+	for _, j := range jars {
+		if strings.Contains(filepath.Base(j), "junit-platform-console-standalone") {
+			return j
+		}
+	}
+	if len(jars) > 0 {
+		return jars[0]
+	}
+	return ""
+}
+
 // resolveTool resolves one Maven coordinate (plus its transitive deps)
 // and downloads the jars into the local repository cache. Later runs
 // are cache hits and work offline.
@@ -637,17 +735,30 @@ func (tc *TestCommand) discoverTests() ([]testFile, error) {
 			return nil
 		}
 		base := filepath.Base(path)
-		if !services.HasExtFold(base, "Test.java") && !services.HasExtFold(base, "Test.kt") {
+		class := strings.TrimSuffix(base, filepath.Ext(base))
+		// The class name itself must end in "Test": a suffix match
+		// on the file name treats Latest.java / Contest.java as
+		// tests ("...test.java" ends in "Test.java" case-insensitively).
+		if !strings.HasSuffix(class, "Test") {
+			return nil
+		}
+		if !services.HasExtFold(base, ".java") && !services.HasExtFold(base, ".kt") {
 			return nil
 		}
 		lang := "java"
 		if services.HasExtFold(base, ".kt") {
 			lang = "kotlin"
 		}
-		tf := testFile{path: path, lang: lang, class: strings.TrimSuffix(base, filepath.Ext(base))}
+		tf := testFile{path: path, lang: lang, class: class}
 		if data, err := os.ReadFile(path); err == nil {
 			if m := pkgRe.FindSubmatch(data); m != nil {
 				tf.pkg = string(m[1])
+			}
+			// The file must actually declare a class of that name
+			// (a stray *Test file with no Test class is not a test).
+			classRe := regexp.MustCompile(`(?m)(?:class|object)\s+` + regexp.QuoteMeta(class) + `\b`)
+			if !classRe.Match(data) {
+				return nil
 			}
 		}
 		tests = append(tests, tf)

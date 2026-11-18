@@ -1,7 +1,9 @@
 package config
 
 import (
+	"fmt"
 	"os"
+	"strings"
 
 	"aixfy/pkg/utils"
 
@@ -28,9 +30,12 @@ func (kc *KotlinConfig) UnmarshalYAML(value *yaml.Node) error {
 		kc.Enabled = true
 		kc.CompilerVersion = tk.CompilerVersion
 		return nil
+	} else {
+		// Garbage like `kotlin: "banana"` used to be swallowed (nil)
+		// and silently treated as Kotlin-off. Surface the decode
+		// error instead.
+		return err
 	}
-
-	return nil
 }
 
 // Config represents the extension builder configuration parsed from aixfy.yaml.
@@ -148,7 +153,14 @@ func LoadConfig(filePath string) (*Config, error) {
 	}
 
 	cfg := NewDefaultConfig()
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	// Strict decoding: an unknown key (usually a typo like
+	// `min_skd: 99`) used to be silently ignored, so doctor reported
+	// a broken config as valid. KnownFields makes it an error.
+	// shadow_blocks / authors / homepage stay parsed (they are struct
+	// fields) but are documented as ignored by the build.
+	dec := yaml.NewDecoder(strings.NewReader(string(data)))
+	dec.KnownFields(true)
+	if err := dec.Decode(cfg); err != nil {
 		return nil, err
 	}
 
@@ -167,5 +179,23 @@ func LoadConfig(filePath string) (*Config, error) {
 		cfg.Kotlin.CompilerVersion = utils.DefaultKtVersion
 	}
 
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+
 	return cfg, nil
+}
+
+// Validate checks the parsed values: min_sdk must be a real Android
+// API level and resolver must be one of the engines the tool knows.
+func (c *Config) Validate() error {
+	if c.MinSDK < 1 || c.MinSDK > 36 {
+		return fmt.Errorf("min_sdk %d is out of range (1-36)", c.MinSDK)
+	}
+	switch c.Resolver {
+	case "", "gradle", "maven":
+	default:
+		return fmt.Errorf("resolver %q is not supported (want gradle or maven)", c.Resolver)
+	}
+	return nil
 }

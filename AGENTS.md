@@ -182,13 +182,18 @@ dependencies as resolved right now. Both take
 
 ## Config keys the build parses but ignores
 
-`shadow_blocks`, `authors` and `homepage` exist in `pkg/config`
-(`Config` struct) and in the `aixfy create` template, but the build
-never reads them — they change nothing in the built `.aix`. (The
-`authors`/`homepage` fields in `pkg/utils/migrate_rush_util.go` are
-the *Rush* config's own keys, read only while migrating a Rush
-project.) Do not document these three keys as working build options;
-the create template drops them.
+`aixfy.yml` is strictly decoded (unknown keys are an error), but three
+keys are parsed and deliberately never used by the build — they stay
+accepted so old configs keep loading:
+- `shadow_blocks` (bool): shadow-block SVG generation was never
+  implemented; setting it changes nothing. Do not implement it as a
+  drive-by fix — it is a feature, not a bug fix.
+- `authors` (list) and `homepage` (string): accepted for Fast/Rush
+  compatibility; the build does not read them. `aixfy create` no
+  longer writes either key into new projects' templates.
+(The `authors`/`homepage` fields in `pkg/utils/migrate_rush_util.go`
+are the *Rush* config's own keys, read only while migrating a Rush
+project.) Do not document these three keys as working build options.
 
 ## The 4 MB Designer limit is observed behaviour, not MIT source
 

@@ -145,8 +145,8 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 	}
 
 	// Resolve the Android.jar file
-	androidJar, err := ls.AndroidJarPath()
-	if err == nil && androidJar != "" {
+	androidJar, androidErr := ls.AndroidJarPath()
+	if androidErr == nil && androidJar != "" {
 		local = append(local, resolver.Artifact{
 			Coordinate:   filepath.Base(androidJar),
 			Scope:        resolver.ScopeProvided,
@@ -167,6 +167,14 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 	}
 
 	if cfg == nil {
+		// The error return used to be dead (always nil): with no
+		// appinventor dir, no android.jar AND nothing cached, the
+		// build cannot compile anything — say so instead of
+		// returning an empty list that fails much later with a
+		// confusing error. Cached deps alone are enough to proceed.
+		if len(cached) == 0 && len(local) == 0 {
+			return nil, fmt.Errorf("no appinventor libraries found and no android.jar: %v (is lib/ present next to the aixfy binary? run `aixfy doctor`)", androidErr)
+		}
 		return append(cached, local...), nil
 	}
 
@@ -221,7 +229,26 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 		}
 	}
 
-	return append(append(cached, extProvided...), local...), nil
+	// Dedupe: a coordinate in both the provided list and the
+	// compile_time list used to be appended twice, so the same jar
+	// was compiled/merged twice.
+	seen := make(map[string]bool)
+	deduped := make([]resolver.Artifact, 0, len(cached)+len(extProvided)+len(local))
+	for _, art := range append(append(cached, extProvided...), local...) {
+		key := art.Coordinate
+		if key == "" {
+			key = art.ArtifactFile
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		deduped = append(deduped, art)
+	}
+	if len(deduped) == 0 && appinventorDir == "" && androidErr != nil {
+		return nil, fmt.Errorf("no appinventor libraries found and no android.jar: %v (is lib/ present next to the aixfy binary? run `aixfy doctor`)", androidErr)
+	}
+	return deduped, nil
 }
 
 func (ls *LibService) ExtensionDependencies(
@@ -231,6 +258,19 @@ func (ls *LibService) ExtensionDependencies(
 	includeLocal bool,
 ) ([]resolver.Artifact, error) {
 	var results []resolver.Artifact
+
+	// A nil config used to panic dereferencing cfg.Dependencies
+	// below. With no project config there are no project deps —
+	// only the AI2 provided ones, if asked for.
+	if cfg == nil {
+		if includeAi2ProvidedDeps {
+			ai2Prov, err := ls.ProvidedDependencies(nil)
+			if err == nil {
+				results = append(results, ai2Prov...)
+			}
+		}
+		return results, nil
+	}
 
 	// Load all cached deps
 	var allExtRemote []resolver.Artifact
@@ -405,13 +445,37 @@ func (ls *LibService) ExtractAars(aars []string) error {
 			dest = filepath.Join(filepath.Dir(aar), name)
 		}
 
-		if _, err := os.Stat(dest); os.IsNotExist(err) {
+		if !ls.aarExtractionValid(aar, dest) {
+			// Missing, partial/corrupt (no classes.jar or
+			// AndroidManifest.xml), or older than the AAR: a stale
+			// extraction used to be reused forever.
+			_ = os.RemoveAll(dest)
 			if err := utils.Unzip(aar, dest); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// aarExtractionValid reports whether dest holds a complete, fresh
+// extraction of aar: classes.jar and AndroidManifest.xml present, and
+// the extraction newer than the AAR itself.
+func (ls *LibService) aarExtractionValid(aar, dest string) bool {
+	classesJar := filepath.Join(dest, "classes.jar")
+	manifest := filepath.Join(dest, "AndroidManifest.xml")
+	jarInfo, err := os.Stat(classesJar)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Stat(manifest); err != nil {
+		return false
+	}
+	aarInfo, err := os.Stat(aar)
+	if err != nil {
+		return false
+	}
+	return !jarInfo.ModTime().Before(aarInfo.ModTime())
 }
 
 func (ls *LibService) BuildLibArtifacts() ([]resolver.Artifact, error) {
@@ -466,7 +530,29 @@ func (ls *LibService) JetifierJar() (string, error) {
 	if path, err := ls.fs.ResolveFilePath("tools", "jetifier.jar"); err == nil {
 		return path, nil
 	}
+	// Cache fallback, like ProcessorJar/R8Jar/DesugarJar: a synced
+	// jetifier artifact in the build-libs box is usable too.
+	if path, err := ls.findCachedJarByArtifact("jetifier"); err == nil {
+		return path, nil
+	}
 	return "", fmt.Errorf("jetifier library is absent")
+}
+
+// findCachedJarByArtifact finds a cached artifact whose artifact id
+// contains substr (case-insensitive) and returns its classes jar.
+func (ls *LibService) findCachedJarByArtifact(substr string) (string, error) {
+	arts, err := ls.BuildLibArtifacts()
+	if err != nil {
+		return "", err
+	}
+	for _, art := range arts {
+		if strings.Contains(strings.ToLower(art.ArtifactId()), strings.ToLower(substr)) {
+			if jar, err := art.ClassesJar(); err == nil && jar != "" {
+				return jar, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no cached artifact matching %q", substr)
 }
 
 // AixfycJar returns the path to our custom AixfyC Kotlin compiler driver JAR (kotlin-compiler-<version>.jar).
@@ -480,8 +566,11 @@ func (ls *LibService) AixfycJar() (string, error) {
 	if path, err := ls.fs.ResolveFilePath("kotlin-compiler", "kotlin-compiler-"+KotlinEngineVersion+".jar"); err == nil {
 		return path, nil
 	}
-	// Fallback: unversioned lib/kotlin-compiler/kotlin-compiler.jar
+	// Fallback: unversioned lib/kotlin-compiler/kotlin-compiler.jar.
+	// Say so: the unversioned jar may be an older compiler than the
+	// versioned one the build expects.
 	if path, err := ls.fs.ResolveFilePath("kotlin-compiler", "kotlin-compiler.jar"); err == nil {
+		ls.lgr.Warn(fmt.Sprintf("Using unversioned kotlin-compiler.jar (expected kotlin-compiler-%s.jar) — it may be an older compiler.", KotlinEngineVersion))
 		return path, nil
 	}
 	return "", fmt.Errorf("kotlin-compiler-%s.jar not found (expected at lib/kotlin-compiler/)", KotlinEngineVersion)
@@ -530,6 +619,9 @@ func (ls *LibService) RelocatorJar() (string, error) {
 	if path, err := ls.fs.ResolveFilePath("tools", "aixfy-relocator.jar"); err == nil {
 		return path, nil
 	}
+	if path, err := ls.findCachedJarByArtifact("relocator"); err == nil {
+		return path, nil
+	}
 	return "", fmt.Errorf("aixfy-relocator.jar not found (expected at lib/tools/)")
 }
 
@@ -547,26 +639,44 @@ func (ls *LibService) getKotlinLibDir(ktVersion string) (string, error) {
 		return dir, nil
 	}
 
-	if dir, err := ls.fs.ResolveFilePath("compilers", "kotlinc", "lib"); err == nil {
-		return dir, nil
-	}
-
+	// The old fallback returned the FIRST directory under
+	// compilers/kotlinc/ containing lib/ — a stale 1.8.0 install
+	// shadowed the requested version with no warning. Only accept
+	// a directory whose version matches the request: an exact
+	// version dir, or one carrying a version marker for it.
 	parentDir, err := ls.fs.ResolveFilePath("compilers", "kotlinc")
 	if err == nil {
+		var found []string
 		entries, err := os.ReadDir(parentDir)
 		if err == nil {
 			for _, entry := range entries {
-				if entry.IsDir() {
-					candidate := filepath.Join(parentDir, entry.Name(), "lib")
-					if _, err := os.Stat(candidate); err == nil {
-						return candidate, nil
-					}
+				if !entry.IsDir() {
+					continue
+				}
+				found = append(found, entry.Name())
+				candidate := filepath.Join(parentDir, entry.Name(), "lib")
+				if _, err := os.Stat(candidate); err != nil {
+					continue
+				}
+				// Accept only when the dir name is the requested
+				// version, or a version file inside it says so.
+				if entry.Name() == ktVersion {
+					return candidate, nil
+				}
+				if data, err := os.ReadFile(filepath.Join(candidate, "version.txt")); err == nil && strings.TrimSpace(string(data)) == ktVersion {
+					return candidate, nil
+				}
+				if _, err := os.Stat(filepath.Join(candidate, "kotlin-compiler-"+ktVersion+".jar")); err == nil {
+					return candidate, nil
 				}
 			}
 		}
+		if len(found) > 0 {
+			return "", fmt.Errorf("unable to locate Kotlin compiler libraries for version %s (found: %s)", ktVersion, strings.Join(found, ", "))
+		}
 	}
 
-	return "", fmt.Errorf("unable to locate Kotlin compiler libraries")
+	return "", fmt.Errorf("unable to locate Kotlin compiler libraries for version %s", ktVersion)
 }
 
 func (ls *LibService) KotlinRuntimeJars(ktVersion string) ([]string, error) {

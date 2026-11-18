@@ -73,7 +73,24 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		u.lgr.Err(fmt.Sprintf("GitHub API returned status %d", resp.StatusCode))
+		// Include the response body hint: a bare status hides the
+		// difference between "private repo" (404 — pass --token)
+		// and "rate limited" (403 — pass --token).
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		hint := ""
+		switch resp.StatusCode {
+		case http.StatusNotFound:
+			hint = " — the repo may be private; pass --token with a GitHub token that can read it"
+		case http.StatusForbidden:
+			hint = " — you may be rate limited; pass --token with a GitHub token"
+		case http.StatusUnauthorized:
+			hint = " — the token is missing or invalid; pass --token with a valid GitHub token"
+		}
+		msg := fmt.Sprintf("GitHub API returned status %d%s", resp.StatusCode, hint)
+		if trimmed := strings.TrimSpace(string(body)); trimmed != "" {
+			msg += fmt.Sprintf(" (response: %s)", trimmed)
+		}
+		u.lgr.Err(msg)
 		return 1
 	}
 
@@ -128,14 +145,20 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	// Verify the download against the release's SHA-256 checksum file
 	// before replacing the running binary. A mismatch means the download
 	// is corrupt or tampered with — abort instead of installing it.
+	// With no checksum file at all, refuse to install silently: the
+	// user must opt in with --force, knowing it is unverified.
 	if checksumURL != "" {
 		if err := u.verifyChecksum(archivePath, checksumURL, token); err != nil {
 			u.lgr.Err(fmt.Sprintf("Checksum verification failed: %v", err))
 			os.Remove(archivePath)
 			return 1
 		}
+	} else if !force {
+		u.lgr.Err(fmt.Sprintf("No %s checksum found in the release — refusing to install an unverified download. Re-run with --force to install it anyway.", archiveName+".sha256"))
+		os.Remove(archivePath)
+		return 1
 	} else {
-		u.lgr.Warn(fmt.Sprintf("No %s checksum found in the release — the download could not be verified.", archiveName+".sha256"))
+		u.lgr.Warn(fmt.Sprintf("No %s checksum found in the release — installing UNVERIFIED because --force was given.", archiveName+".sha256"))
 	}
 
 	u.lgr.Info(fmt.Sprintf("Extracting %s...", archiveName))
@@ -234,8 +257,16 @@ func (u *UpgradeCommand) downloadFile(url string, dest string, token string) err
 	}
 	defer out.Close()
 
-	_, err = io.Copy(out, resp.Body)
-	return err
+	// Verify the size before the caller installs anything: a
+	// truncated download used to be written and installed as-is.
+	n, err := io.Copy(out, resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.ContentLength > 0 && n != resp.ContentLength {
+		return fmt.Errorf("download is truncated: got %d bytes, expected %d", n, resp.ContentLength)
+	}
+	return nil
 }
 
 // verifyChecksum downloads the expected SHA-256 (a "<sha256>  <filename>"

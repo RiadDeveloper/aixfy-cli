@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -13,6 +14,39 @@ import (
 
 	"github.com/fatih/color"
 )
+
+var (
+	// validExtName is the component name after casing: a Java class
+	// name, so it must start with a letter.
+	validExtNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
+	// validPkgSegmentRe is one lower-case Java package segment.
+	validPkgSegmentRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+)
+
+// validateCreateArgs rejects names/packages that would escape the cwd
+// or scaffold invalid Java, BEFORE anything is written.
+func validateCreateArgs(name, orgName, lang string) error {
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." || strings.Contains(name, "..") {
+		return fmt.Errorf("invalid extension name %q — use letters, digits, '-' or '_' (no slashes or '..')", name)
+	}
+	if !validExtNameRe.MatchString(toPascalCase(name)) || toPascalCase(name) == "" {
+		return fmt.Errorf("invalid extension name %q — it must start with a letter and contain only letters and digits", name)
+	}
+	if orgName == "" {
+		return fmt.Errorf("package name is empty — pass --package com.example")
+	}
+	for _, seg := range strings.Split(orgName, ".") {
+		if !validPkgSegmentRe.MatchString(seg) {
+			return fmt.Errorf("invalid package segment %q in %q — each part must start with a lower-case letter and contain only lower-case letters, digits or '_'", seg, orgName)
+		}
+	}
+	switch strings.ToLower(lang) {
+	case "java", "kotlin":
+	default:
+		return fmt.Errorf("invalid language %q — use java or kotlin", lang)
+	}
+	return nil
+}
 
 type CreateCommand struct {
 	fs  *services.FileService
@@ -29,6 +63,15 @@ func NewCreateCommand(fs *services.FileService, lgr *services.Logger, lib *servi
 }
 
 func (c *CreateCommand) Run(name string, orgName string, author string, lang string, editor int) int {
+	// Validate before writing anything: `create '../Evil'` used to
+	// escape the cwd, and `create '123abc'` scaffolded invalid Java
+	// after a success banner.
+	if err := validateCreateArgs(name, orgName, lang); err != nil {
+		c.lgr.Err(err.Error())
+		return 1
+	}
+	lang = strings.ToLower(lang)
+
 	projectDir := filepath.Join(c.fs.Cwd, name)
 
 	// Check if project directory already exists and is not empty
@@ -62,7 +105,7 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	// kotlin-stdlib as a compile_time dep in aixfy.yml; pass a minimal
 	// config carrying that entry so the stdlib is in the initial IDE
 	// files instead of only after the first sync.
-	isKotlin := strings.ToLower(lang) == "kotlin"
+	isKotlin := lang == "kotlin"
 	var createCfg *config.Config
 	if isKotlin {
 		createCfg = kotlinCreateConfig()
@@ -114,7 +157,7 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 
 	filesToCreate := make(map[string]string)
 
-	if strings.ToLower(lang) == "java" {
+	if lang == "java" {
 		filesToCreate[filepath.Join(extPath, pascalCasedName+".java")] = getExtensionTempJava(pascalCasedName, orgName)
 	} else {
 		filesToCreate[filepath.Join(extPath, pascalCasedName+".kt")] = getExtensionTempKt(pascalCasedName, orgName)
@@ -122,7 +165,7 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 
 	filesToCreate[filepath.Join(projectDir, "src", "AndroidManifest.xml")] = androidManifestXml(orgName)
 	filesToCreate[filepath.Join(projectDir, "src", "proguard-rules.pro")] = pgRules(orgName)
-	filesToCreate[filepath.Join(projectDir, "aixfy.yml")] = configYml(strings.ToLower(lang) == "kotlin", orgName, author)
+	filesToCreate[filepath.Join(projectDir, "aixfy.yml")] = configYml(isKotlin, orgName, author)
 	filesToCreate[filepath.Join(projectDir, "README.md")] = readmeMd(pascalCasedName)
 	filesToCreate[filepath.Join(projectDir, ".gitignore")] = dotGitignore
 	filesToCreate[filepath.Join(projectDir, "deps", ".placeholder")] = "This directory stores your extension's local dependencies."
@@ -159,33 +202,61 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		filesToCreate[filepath.Join(projectDir, ".classpath")] = dotClasspath(relativizePaths(projectDir, normalizedJars), relativizePathMap(projectDir, providedDepSourcesMap))
 	}
 
-	// Write files
-	for path, content := range filesToCreate {
-		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-			c.lgr.StopTask(false)
-			c.lgr.Err(fmt.Sprintf("Failed to create folder %s: %v", filepath.Dir(path), err))
-			return 1
+	// Write files into a temp dir first, then rename it into place,
+	// so a failure mid-write never leaves a half-written project.
+	tmpDir := filepath.Join(c.fs.Cwd, ".aixfy-create-"+toParamCase(name)+".tmp")
+	_ = os.RemoveAll(tmpDir)
+	writeErr := func() error {
+		for path, content := range filesToCreate {
+			rel, err := filepath.Rel(projectDir, path)
+			if err != nil {
+				return err
+			}
+			tmpPath := filepath.Join(tmpDir, rel)
+			if err := os.MkdirAll(filepath.Dir(tmpPath), 0755); err != nil {
+				return fmt.Errorf("failed to create folder %s: %v", filepath.Dir(tmpPath), err)
+			}
+			if err := os.WriteFile(tmpPath, []byte(content), 0644); err != nil {
+				return fmt.Errorf("failed to write file %s: %v", tmpPath, err)
+			}
 		}
-		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
-			c.lgr.StopTask(false)
-			c.lgr.Err(fmt.Sprintf("Failed to write file %s: %v", path, err))
-			return 1
-		}
+		return nil
+	}()
+	if writeErr != nil {
+		_ = os.RemoveAll(tmpDir)
+		c.lgr.StopTask(false)
+		c.lgr.Err(writeErr.Error())
+		return 1
+	}
+	if _, err := os.Stat(projectDir); err == nil {
+		// Empty pre-existing dir (checked above): rename needs it gone.
+		_ = os.Remove(projectDir)
+	}
+	if err := os.Rename(tmpDir, projectDir); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		c.lgr.StopTask(false)
+		c.lgr.Err(fmt.Sprintf("Failed to create project directory %s: %v", projectDir, err))
+		return 1
 	}
 
 	// VS Code files (written directly; full dep list arrives at first sync/build)
+	vscodeFailed := false
+	iconFailed := false
 	if editor == 3 || editor == 4 {
 		jdkHome, err := c.fs.JavaHomeDir()
 		if err != nil {
 			jdkHome = ""
 		}
 		if err := updateVSCodeSettings(projectDir, normalizedVSCodeJars, providedDepSourcesMap, jdkHome); err != nil {
+			vscodeFailed = true
 			c.lgr.Warn(fmt.Sprintf("Could not write VS Code settings: %v", err))
 		}
 		if err := updateVSCodeExtensions(projectDir, isKotlin); err != nil {
+			vscodeFailed = true
 			c.lgr.Warn(fmt.Sprintf("Could not write VS Code extensions: %v", err))
 		}
 		if err := updateVSCodeSnippets(projectDir); err != nil {
+			vscodeFailed = true
 			c.lgr.Warn(fmt.Sprintf("Could not write VS Code snippets: %v", err))
 		}
 		// workspace.json is written for Java projects too, not just
@@ -193,6 +264,7 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		// whenever Kotlin is added later, and `aixfy ide` writes it
 		// unconditionally — create matches that.
 		if err := updateKotlinWorkspace(projectDir, normalizedVSCodeJars, providedDepSourcesMap, jdkHome); err != nil {
+			vscodeFailed = true
 			c.lgr.Warn(fmt.Sprintf("Could not write VS Code Kotlin workspace: %v", err))
 		}
 	}
@@ -202,24 +274,42 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	srcIcon := filepath.Join(c.fs.AIXFYHomeDir, "icon.png")
 	destIcon := filepath.Join(projectDir, "assets", "icon.png")
 	if err := copyFile(srcIcon, destIcon); err != nil {
+		iconFailed = true
 		c.lgr.Warn(fmt.Sprintf("Could not copy default icon.png: %v", err))
 	}
 
-	c.lgr.StopTask(true)
+	c.lgr.StopTask(!vscodeFailed)
 
-	// Print success info
+	// Print success info — downgraded when the editor files did not
+	// all land: the old code printed SUCCESS even then.
 	relDir, _ := filepath.Rel(c.fs.Cwd, projectDir)
 	fmt.Println()
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint("EXTENSION GENERATED SUCCESSFULLY!"))
+	if vscodeFailed {
+		fmt.Printf("  ⚠         %s\n", color.New(color.FgYellow, color.Bold).Sprint("EXTENSION GENERATED WITH WARNINGS"))
+	} else {
+		fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint("EXTENSION GENERATED SUCCESSFULLY!"))
+	}
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
 	fmt.Printf("  📁 Directory: %s\n\n", color.BlueString(relDir))
+	if vscodeFailed {
+		fmt.Println("  ⚠ Some VS Code files could not be written (see warnings above).")
+		fmt.Println("    Run `aixfy ide` inside the project to regenerate them.")
+		fmt.Println()
+	}
+	if iconFailed {
+		fmt.Println("  ⚠ The default icon.png could not be copied — add your own assets/icon.png.")
+		fmt.Println()
+	}
 	fmt.Println("  👉 Next steps:")
 	fmt.Printf("    1. %s into %s\n", color.YellowString("cd"), color.BlueString(relDir))
 	fmt.Printf("    2. Run %s to compile your starter extension!\n", color.YellowString("aixfy build"))
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
 	fmt.Println()
 
+	if vscodeFailed {
+		return 1
+	}
 	return 0
 }
 
@@ -251,25 +341,30 @@ func toParamCase(s string) string {
 	return strings.Join(parts, "-")
 }
 
+// splitWords splits on '-', '_' and spaces and on lower->Upper
+// boundaries. It works on runes, not bytes, so a multi-byte character
+// is never split in half.
 func splitWords(s string) []string {
 	var words []string
 	var current strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
+	var prev rune
+	for i, c := range s {
 		if c == '-' || c == '_' || c == ' ' {
 			if current.Len() > 0 {
 				words = append(words, current.String())
 				current.Reset()
 			}
+			prev = c
 			continue
 		}
-		if i > 0 && unicode.IsUpper(rune(c)) && !unicode.IsUpper(rune(s[i-1])) {
+		if i > 0 && unicode.IsUpper(c) && !unicode.IsUpper(prev) {
 			if current.Len() > 0 {
 				words = append(words, current.String())
 				current.Reset()
 			}
 		}
-		current.WriteByte(c)
+		current.WriteRune(c)
+		prev = c
 	}
 	if current.Len() > 0 {
 		words = append(words, current.String())
@@ -438,9 +533,6 @@ author: '` + author + `'
 # is on, e.g. com.example.myext-v1.0.aix.
 version: '1.0'
 
-# Homepage of your extension (optional).
-# homepage: 'https://github.com/` + pkg + `'
-
 # Path to the license file of your extension (optional).
 # license: 'LICENSE.txt'
 
@@ -499,14 +591,13 @@ filter_mit_classes: false
 # Enable to write docs in Markdown (out/documentation.md) during build.
 gen_docs: true
 
-# Enable to generate shadow blocks (SVG) for each component.
-# shadow_blocks: false
-
 # Enable to increment the version number of each component during build.
+# (Code default when the line is left out: true.)
 auto_version: false
 
 # Enable to name the output <package>-v<version>.aix instead of
 # <package>.aix, so older versions are not overwritten.
+# (Code default when the line is left out: false.)
 versioned_aix: true
 
 # Pin the JDK that compiles this project (javac, kotlinc, desugar, D8/R8).

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"gopkg.in/yaml.v3"
 )
 
 // CopyFile copies a file from src to dst.
@@ -136,28 +138,66 @@ func relativizeForProject(projectDir, path string) string {
 	return filepath.ToSlash(abs)
 }
 
+// yamlQuote renders one scalar as YAML, quoting it when it contains
+// characters that would break a plain scalar (`:`, `#`, quotes...).
+func yamlQuote(v string) string {
+	b, err := yaml.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%q", v)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// backupIfExists copies an existing file to <path>.pre-aixfy.bak before
+// it is overwritten, so an in-place migration never silently destroys
+// a hand-written README.md, .gitignore or editor file. No-op when the
+// file does not exist yet (fresh destination).
+func backupIfExists(path string) {
+	if _, err := os.Stat(path); err != nil {
+		return
+	}
+	bak := path + ".pre-aixfy.bak"
+	if _, err := os.Stat(bak); err == nil {
+		return // keep the first backup; do not overwrite it
+	}
+	if data, err := os.ReadFile(path); err == nil {
+		_ = os.WriteFile(bak, data, 0644)
+	}
+}
+
+// writeScaffoldFile backs up an existing file, then writes content.
+func writeScaffoldFile(path string, content []byte) error {
+	backupIfExists(path)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, content, 0644)
+}
+
 // ScaffoldConfigs creates standard project files (aixfy.yml, .gitignore, README.md, IntelliJ IDEA & Eclipse configurations)
-func ScaffoldConfigs(projectDir string, name string, authors []string, version string, minSdk int, isKotlin bool, deps []string, providedDeps []string, providedJars []string, providedSources []string, proguard *bool) error {
+func ScaffoldConfigs(projectDir string, name string, authors []string, version string, minSdk int, isKotlin bool, deps []string, providedDeps []string, providedJars []string, providedSources []string, proguard *bool, repositories []string, assets []string, xmls []string, kotlinVersion string) error {
 	paramName := ToParamCase(name)
 
 	// 1. .gitignore
 	dotGitignore := "/out\n/.AIXFY\n"
-	if err := os.WriteFile(filepath.Join(projectDir, ".gitignore"), []byte(dotGitignore), 0644); err != nil {
+	if err := writeScaffoldFile(filepath.Join(projectDir, ".gitignore"), []byte(dotGitignore)); err != nil {
 		return err
 	}
 
 	// 2. README.md
 	readmeMd := fmt.Sprintf("# %s\n\nAn App Inventor 2 extension migrated using AIXFY.\n", name)
-	if err := os.WriteFile(filepath.Join(projectDir, "README.md"), []byte(readmeMd), 0644); err != nil {
+	if err := writeScaffoldFile(filepath.Join(projectDir, "README.md"), []byte(readmeMd)); err != nil {
 		return err
 	}
 
-	// 3. aixfy.yml
+	// 3. aixfy.yml — every interpolated string is YAML-quoted, so an
+	// author like `John: Doe` or a dep containing `#` cannot break
+	// the file.
 	depHeader := "dependencies:"
 	var depLines []string
 	if len(deps) > 0 {
 		for _, dep := range deps {
-			depLines = append(depLines, fmt.Sprintf("- %s", dep))
+			depLines = append(depLines, fmt.Sprintf("- %s", yamlQuote(dep)))
 		}
 	} else {
 		depHeader = "#dependencies:"
@@ -168,7 +208,7 @@ func ScaffoldConfigs(projectDir string, name string, authors []string, version s
 	var provLines []string
 	if len(providedDeps) > 0 {
 		for _, dep := range providedDeps {
-			provLines = append(provLines, fmt.Sprintf("- %s", dep))
+			provLines = append(provLines, fmt.Sprintf("- %s", yamlQuote(dep)))
 		}
 	} else {
 		provHeader = "#provided_dependencies:"
@@ -177,27 +217,61 @@ func ScaffoldConfigs(projectDir string, name string, authors []string, version s
 
 	var authorLines []string
 	for _, a := range authors {
-		authorLines = append(authorLines, fmt.Sprintf("  - %s", a))
+		if strings.TrimSpace(a) == "" {
+			continue
+		}
+		authorLines = append(authorLines, fmt.Sprintf("  - %s", yamlQuote(a)))
 	}
 	if len(authorLines) == 0 {
 		authorLines = append(authorLines, "  - migrated")
 	}
 
+	ktVer := kotlinVersion
+	if ktVer == "" {
+		ktVer = DefaultKtVersion
+	}
 	ktPart := ""
 	if isKotlin {
-		ktPart = fmt.Sprintf("\nkotlin:\n  compiler_version: '%s'\n", DefaultKtVersion)
+		ktPart = fmt.Sprintf("\nkotlin:\n  compiler_version: %s\n", yamlQuote(ktVer))
 		if len(deps) == 0 || (len(deps) == 1 && deps[0] == "#- example.jar") {
-			depLines = []string{fmt.Sprintf("- org.jetbrains.kotlin:kotlin-stdlib:%s", DefaultKtVersion)}
+			depLines = []string{fmt.Sprintf("- org.jetbrains.kotlin:kotlin-stdlib:%s", ktVer)}
 			depHeader = "dependencies:"
 		}
 	}
 
-	proguardVal := true
+	// proguard defaults to FALSE when nil, like `aixfy create`
+	// (the old default of true shrank migrated extensions that the
+	// author never asked to shrink).
+	proguardVal := false
 	if proguard != nil {
 		proguardVal = *proguard
 	}
 
-	aixfyYml := fmt.Sprintf(`version: '%s'
+	var extraLines []string
+	if len(repositories) > 0 {
+		extraLines = append(extraLines, "repositories:")
+		for _, r := range repositories {
+			extraLines = append(extraLines, fmt.Sprintf("  - %s", yamlQuote(r)))
+		}
+	}
+	if len(assets) > 0 {
+		extraLines = append(extraLines, "assets:")
+		for _, a := range assets {
+			extraLines = append(extraLines, fmt.Sprintf("  - %s", yamlQuote(a)))
+		}
+	}
+	if len(xmls) > 0 {
+		extraLines = append(extraLines, "xmls:")
+		for _, x := range xmls {
+			extraLines = append(extraLines, fmt.Sprintf("  - %s", yamlQuote(x)))
+		}
+	}
+	extra := ""
+	if len(extraLines) > 0 {
+		extra = strings.Join(extraLines, "\n") + "\n"
+	}
+
+	aixfyYml := fmt.Sprintf(`version: %s
 min_sdk: %d
 desugar: true
 proguard: %t
@@ -209,9 +283,9 @@ authors:
 %s
 %s
 %s
-`, version, minSdk, proguardVal, strings.Join(authorLines, "\n"), depHeader, strings.Join(depLines, "\n"), provHeader, strings.Join(provLines, "\n"), ktPart)
+%s`, yamlQuote(version), minSdk, proguardVal, strings.Join(authorLines, "\n"), depHeader, strings.Join(depLines, "\n"), provHeader, strings.Join(provLines, "\n"), extra, ktPart)
 
-	if err := os.WriteFile(filepath.Join(projectDir, "aixfy.yml"), []byte(aixfyYml), 0644); err != nil {
+	if err := writeScaffoldFile(filepath.Join(projectDir, "aixfy.yml"), []byte(aixfyYml)); err != nil {
 		return err
 	}
 
@@ -228,7 +302,7 @@ authors:
     </component>
 </project>
 `
-	if err := os.WriteFile(filepath.Join(ideaDir, "misc.xml"), []byte(ijMiscXml), 0644); err != nil {
+	if err := writeScaffoldFile(filepath.Join(ideaDir, "misc.xml"), []byte(ijMiscXml)); err != nil {
 		return err
 	}
 
@@ -243,7 +317,7 @@ authors:
     </library>
 </component>
 `
-	if err := os.WriteFile(filepath.Join(ideaDir, "libraries", "local-deps.xml"), []byte(ijLocalDepsXml), 0644); err != nil {
+	if err := writeScaffoldFile(filepath.Join(ideaDir, "libraries", "local-deps.xml"), []byte(ijLocalDepsXml)); err != nil {
 		return err
 	}
 
@@ -269,7 +343,7 @@ authors:
 </component>
 `, strings.Join(classes, "\n"), strings.Join(sources, "\n"))
 
-	if err := os.WriteFile(filepath.Join(ideaDir, "libraries", "provided-deps.xml"), []byte(ijProvidedDepsXml), 0644); err != nil {
+	if err := writeScaffoldFile(filepath.Join(ideaDir, "libraries", "provided-deps.xml"), []byte(ijProvidedDepsXml)); err != nil {
 		return err
 	}
 
@@ -299,7 +373,7 @@ authors:
 	ijImlXml += `
 </module>
 `
-	if err := os.WriteFile(filepath.Join(ideaDir, paramName+".iml"), []byte(ijImlXml), 0644); err != nil {
+	if err := writeScaffoldFile(filepath.Join(ideaDir, paramName+".iml"), []byte(ijImlXml)); err != nil {
 		return err
 	}
 
@@ -312,7 +386,7 @@ authors:
     </component>
 </project>
 `, paramName, paramName)
-	if err := os.WriteFile(filepath.Join(ideaDir, "modules.xml"), []byte(ijModulesXml), 0644); err != nil {
+	if err := writeScaffoldFile(filepath.Join(ideaDir, "modules.xml"), []byte(ijModulesXml)); err != nil {
 		return err
 	}
 
@@ -333,7 +407,7 @@ authors:
     </natures>
 </projectDescription>
 `, paramName)
-	if err := os.WriteFile(filepath.Join(projectDir, ".project"), []byte(dotProject), 0644); err != nil {
+	if err := writeScaffoldFile(filepath.Join(projectDir, ".project"), []byte(dotProject)); err != nil {
 		return err
 	}
 
@@ -371,7 +445,7 @@ authors:
 %s
 </classpath>
 `, strings.Join(classpathentry, "\n"))
-	if err := os.WriteFile(filepath.Join(projectDir, ".classpath"), []byte(dotClasspath), 0644); err != nil {
+	if err := writeScaffoldFile(filepath.Join(projectDir, ".classpath"), []byte(dotClasspath)); err != nil {
 		return err
 	}
 

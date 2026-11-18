@@ -52,43 +52,51 @@ func (m *MigrateCommand) getProvidedDeps() ([]string, []string) {
 // refreshMigratedEditorFiles regenerates the editor files for a
 // freshly migrated project: ScaffoldConfigs writes the IntelliJ and
 // Eclipse files but no VS Code files, so run the same create-missing
-// step + VS Code refresh `aixfy ide` runs. An editor-file failure
-// only warns — the migration itself already succeeded.
-func (m *MigrateCommand) refreshMigratedEditorFiles(destDir string) {
+// step + VS Code refresh `aixfy ide` runs. It returns false when the
+// editor files could not be refreshed — the migration itself already
+// succeeded, but the caller says so in its banner instead of printing
+// "MIGRATED SUCCESSFULLY!" as if everything were fine.
+func (m *MigrateCommand) refreshMigratedEditorFiles(destDir string) bool {
+	fail := func(format string, args ...any) bool {
+		m.lgr.Warn(fmt.Sprintf(format, args...))
+		return false
+	}
 	fs2, err := services.NewFileService(destDir, m.lgr)
 	if err != nil {
-		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
-		return
+		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
 	lib2, err := services.NewLibService(fs2, m.lgr)
 	if err != nil {
-		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
-		return
+		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
 	cfg, err := config.LoadConfig(fs2.ConfigFile())
 	if err != nil {
-		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
-		return
+		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
 	fs2.SetJavaHome(cfg.JavaHome)
 	provided, err := lib2.ProvidedDependencies(cfg)
 	if err != nil {
-		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
-		return
+		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
 	ext, err := lib2.ExtensionDependencies(cfg, false, true, true)
 	if err != nil {
-		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
-		return
+		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
 	deps := NewDepsCommand(fs2, m.lgr, lib2)
 	if err := deps.ensureEditorFiles(provided, ext); err != nil {
-		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
-		return
+		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
 	if err := refreshIDEFiles(fs2, lib2, cfg); err != nil {
-		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
+		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
+	return true
+}
+
+// editorFilesNote prints the banner footnote used when the migration
+// succeeded but its editor files did not refresh.
+func editorFilesNote() {
+	fmt.Println("  ⚠ Editor files could not be fully refreshed — run `aixfy ide` in the new project.")
+	fmt.Println()
 }
 
 // RunRush migrates a Rush project to AIXFY
@@ -113,7 +121,7 @@ func (m *MigrateCommand) RunRush(projectDir string, inPlace bool, minSdkOverride
 		return 1
 	}
 
-	m.refreshMigratedEditorFiles(destDir)
+	editorOK := m.refreshMigratedEditorFiles(destDir)
 
 	m.lgr.StopTask(true)
 
@@ -130,6 +138,9 @@ func (m *MigrateCommand) RunRush(projectDir string, inPlace bool, minSdkOverride
 	fmt.Printf("    2. Run %s to build your migrated extension!\n", color.YellowString("aixfy build"))
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
 	fmt.Println()
+	if !editorOK {
+		editorFilesNote()
+	}
 
 	return 0
 }
@@ -156,7 +167,7 @@ func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, minS
 		return 1
 	}
 
-	m.refreshMigratedEditorFiles(destDir)
+	editorOK := m.refreshMigratedEditorFiles(destDir)
 
 	m.lgr.StopTask(true)
 
@@ -171,6 +182,9 @@ func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, minS
 	fmt.Printf("    2. Run %s to build your migrated extension!\n", color.YellowString("aixfy build"))
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
 	fmt.Println()
+	if !editorOK {
+		editorFilesNote()
+	}
 
 	return 0
 }
@@ -197,7 +211,7 @@ func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, minSdkOve
 		return 1
 	}
 
-	m.refreshMigratedEditorFiles(destDir)
+	editorOK := m.refreshMigratedEditorFiles(destDir)
 
 	m.lgr.StopTask(true)
 
@@ -212,6 +226,9 @@ func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, minSdkOve
 	fmt.Printf("    2. Run %s to build your migrated extension!\n", color.YellowString("aixfy build"))
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
 	fmt.Println()
+	if !editorOK {
+		editorFilesNote()
+	}
 
 	return 0
 }
@@ -238,7 +255,7 @@ func (m *MigrateCommand) RunFast(projectDir string, inPlace bool, minSdkOverride
 		return 1
 	}
 
-	m.refreshMigratedEditorFiles(destDir)
+	editorOK := m.refreshMigratedEditorFiles(destDir)
 
 	m.lgr.StopTask(true)
 
@@ -255,6 +272,9 @@ func (m *MigrateCommand) RunFast(projectDir string, inPlace bool, minSdkOverride
 	fmt.Printf("    2. Run %s to build your migrated extension!\n", color.YellowString("aixfy build"))
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
 	fmt.Println()
+	if !editorOK {
+		editorFilesNote()
+	}
 
 	return 0
 }

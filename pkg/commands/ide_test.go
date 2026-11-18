@@ -16,6 +16,11 @@ import (
 
 // repoRoot returns the aixfy-cli-go checkout root (tests run in
 // pkg/commands, two levels down).
+func dirExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
+}
+
 func ideRepoRoot(t *testing.T) string {
 	t.Helper()
 	wd, err := os.Getwd()
@@ -326,8 +331,10 @@ func TestUpdateVSCodeSettings(t *testing.T) {
 		t.Fatalf("exclude = %v, want [%s]", exclude, srcJar)
 	}
 
-	if got := settings["java.project.sourcePaths"]; len(got.([]any)) != 1 || got.([]any)[0] != "src" {
-		t.Fatalf("sourcePaths = %v, want [src]", got)
+	// sourcePaths merges: the pre-existing "other" entry survives
+	// and "src" is ensured (the old code overwrote the list).
+	if got := settings["java.project.sourcePaths"]; len(got.([]any)) != 2 || got.([]any)[0] != "other" || got.([]any)[1] != "src" {
+		t.Fatalf("sourcePaths = %v, want [other src]", got)
 	}
 	if got := settings["java.project.outputPath"]; got != ".AIXFY/bin" {
 		t.Fatalf("outputPath = %v, want .AIXFY/bin", got)
@@ -585,6 +592,16 @@ func TestRefreshIDEFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.NewDefaultConfig()
+	// refreshIDEFiles needs a JDK for workspace.json; point it at a
+	// real JDK when one is available (JAVA_HOME may be unset in the
+	// test env — the sandbox keeps one under ~/workspace/tools).
+	if jdk := os.Getenv("JAVA_HOME"); jdk == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			if cand := filepath.Join(home, "workspace", "tools", "jdk-17"); dirExists(cand) {
+				t.Setenv("JAVA_HOME", cand)
+			}
+		}
+	}
 
 	if err := refreshIDEFiles(fs, lib, cfg); err != nil {
 		t.Fatal(err)
@@ -618,10 +635,12 @@ func TestRefreshIDEFiles(t *testing.T) {
 		t.Fatalf("aixfy.code-snippets missing: %v", err)
 	}
 
-	// A .kt file under src/ turns Kotlin on.
-	if err := os.WriteFile(filepath.Join(projectDir, "src", "Main.kt"), []byte("class Main\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	// Enabling Kotlin in the config turns the Kotlin server
+	// recommendation on. (A bare .kt file alone used to do it, but
+	// the recommendation and the stdlib now share one condition:
+	// cfg.Kotlin.Enabled — a .kt file without Kotlin enabled gets
+	// neither the server nor the stdlib.)
+	cfg.Kotlin.Enabled = true
 	if err := refreshIDEFiles(fs, lib, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -645,13 +664,16 @@ func TestIdeCommandAbortsBeforePruneOnResolveError(t *testing.T) {
 	// wipe good files and only fail afterwards.
 	projectDir := t.TempDir()
 
-	// Fake JDK dir: JavaHomeDir only checks bin/java exists.
+	// Fake JDK dir: JavaHomeDir requires bin/java AND bin/javac
+	// (a JRE is not a JDK).
 	jdkDir := filepath.Join(t.TempDir(), "jdk-17")
 	if err := os.MkdirAll(filepath.Join(jdkDir, "bin"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(jdkDir, "bin", "java"), []byte("#!/bin/sh\n"), 0755); err != nil {
-		t.Fatal(err)
+	for _, exe := range []string{"java", "javac"} {
+		if err := os.WriteFile(filepath.Join(jdkDir, "bin", exe), []byte("#!/bin/sh\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	yml := "java_home: '" + filepath.ToSlash(jdkDir) + "'\ndependencies:\n  - 'bad.aar'\n"
 	if err := os.WriteFile(filepath.Join(projectDir, "aixfy.yml"), []byte(yml), 0644); err != nil {
@@ -773,7 +795,16 @@ func TestRelativePathsInEditorFiles(t *testing.T) {
 		}
 	}
 
-	if err := updateKotlinWorkspace(projectDir, jars, sources, ""); err != nil {
+	// No JDK means no workspace.json at all now (an SDK-less
+	// workspace declares inheritedSdk but no SDK).
+	if err := updateKotlinWorkspace(projectDir, jars, sources, ""); err == nil {
+		t.Fatal("updateKotlinWorkspace with no JDK must fail instead of writing an SDK-less workspace")
+	}
+	jdkHome := filepath.Join(t.TempDir(), "jdk-21")
+	if err := os.MkdirAll(jdkHome, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateKotlinWorkspace(projectDir, jars, sources, jdkHome); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(projectDir, "workspace.json"))
@@ -849,6 +880,7 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 		"SimpleEvent (Kotlin)":              "@SimpleEvent",
 		"DesignerProperty":                  "@DesignerProperty",
 		"Options":                           "@Options",
+		"Options (Kotlin)":                  "@Options",
 		"Asset":                             "@Asset",
 		"Component class skeleton":          "aixfy-component",
 		"Component class skeleton (Kotlin)": "aixfy-component",
@@ -866,7 +898,8 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 		"SimpleEvent":                       "java",
 		"SimpleEvent (Kotlin)":              "kotlin",
 		"DesignerProperty":                  "java,kotlin",
-		"Options":                           "java,kotlin",
+		"Options":                           "java",
+		"Options (Kotlin)":                  "kotlin",
 		"Asset":                             "java,kotlin",
 		"Component class skeleton":          "java",
 		"Component class skeleton (Kotlin)": "kotlin",

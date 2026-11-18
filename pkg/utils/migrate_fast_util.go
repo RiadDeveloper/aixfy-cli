@@ -120,30 +120,35 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 
 	// 2. Map dependencies
 	var projectDeps []string
-	// Add all local jar/aar files from deps folder
-	entries, err := os.ReadDir(filepath.Join(destProjectDir, "deps"))
-	if err == nil {
-		for _, entry := range entries {
-			if !entry.IsDir() && (hasExtFold(entry.Name(), ".jar") || hasExtFold(entry.Name(), ".aar")) {
-				projectDeps = append(projectDeps, entry.Name())
+	// Add all local jar/aar files from deps folder, including
+	// subdirectories (a dep in deps/nested/foo.jar used to be ignored).
+	seenDeps := make(map[string]bool)
+	addDep := func(dep string) {
+		key := strings.ToLower(dep)
+		if seenDeps[key] {
+			return
+		}
+		seenDeps[key] = true
+		projectDeps = append(projectDeps, dep)
+	}
+	_ = filepath.WalkDir(filepath.Join(destProjectDir, "deps"), func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if hasExtFold(d.Name(), ".jar") || hasExtFold(d.Name(), ".aar") {
+			rel, err := filepath.Rel(filepath.Join(destProjectDir, "deps"), path)
+			if err == nil {
+				addDep(filepath.ToSlash(rel))
 			}
 		}
-	}
+		return nil
+	})
 
-	// Add remote dependencies from fast.yml
+	// Add remote dependencies from fast.yml (deduped against local
+	// files AND against other remote entries).
 	for _, dep := range fastCfg.Dependencies {
 		if strings.Contains(dep, ":") || hasExtFold(dep, ".jar") || hasExtFold(dep, ".aar") {
-			// Ensure no duplicates
-			exists := false
-			for _, d := range projectDeps {
-				if d == dep {
-					exists = true
-					break
-				}
-			}
-			if !exists {
-				projectDeps = append(projectDeps, dep)
-			}
+			addDep(dep)
 		}
 	}
 
@@ -185,6 +190,10 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		providedJars,
 		providedSources,
 		fastCfg.Proguard,
+		fastCfg.Repositories,
+		fastCfg.Assets,
+		nil,
+		fastCfg.KotlinVersion,
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to scaffold configuration files: %v", err)
