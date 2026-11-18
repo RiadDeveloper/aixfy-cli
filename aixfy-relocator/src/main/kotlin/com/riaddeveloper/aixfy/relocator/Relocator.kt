@@ -6,8 +6,7 @@ import org.objectweb.asm.commons.ClassRemapper
 import org.objectweb.asm.commons.Remapper
 import java.io.File
 import java.util.jar.JarEntry
-import java.util.jar.JarInputStream
-import java.util.jar.JarOutputStream
+import java.util.zip.ZipOutputStream
 import kotlin.system.exitProcess
 
 /**
@@ -75,7 +74,12 @@ fun parseSpec(file: File): RelocationSpec {
             }
             "keep-string" -> {
                 require(parts.size > 1) { "relocation spec line ${lineNo + 1}: 'keep-string' needs a value" }
-                keepStrings.add(parts.drop(1).joinToString(" "))
+                // Keep the value's exact whitespace: splitting on \s+
+                // and re-joining with single spaces used to collapse
+                // "a  b" into "a b", so the keep never matched the
+                // original constant. Take everything after the
+                // directive word and its separator whitespace, verbatim.
+                keepStrings.add(line.removePrefix("keep-string").dropWhile { it == ' ' || it == '\t' })
             }
             else -> throw IllegalArgumentException(
                 "relocation spec line ${lineNo + 1}: unknown directive '${parts[0]}' (expected prefix, class, field or keep-string)"
@@ -105,16 +109,35 @@ class RelocationRemapper(private val spec: RelocationSpec) : Remapper() {
         if (!value.contains('/') && !value.contains('.')) return value
         var out: String = value
         for (cls in spec.classes) {
-            if (out.contains(cls)) {
-                out = out.replace(cls, spec.prefix + cls)
-            }
+            // Replace only on token boundaries: an occurrence that is
+            // part of a longer identifier (com/foo/Barista when
+            // relocating com/foo/Bar) must NOT be rewritten. A match
+            // counts when it is exact, or followed by a separator
+            // ('$', '/', '.', ';', ... — anything that cannot continue
+            // an identifier), and preceded by the start or a separator
+            // (never a letter/digit/_/$/'/'/'.', or the match would be
+            // a suffix of a longer name).
+            out = replaceOnBoundaries(out, cls, spec.prefix + cls)
             val dotted = cls.replace('/', '.')
-            if (out.contains(dotted)) {
-                out = out.replace(dotted, (spec.prefix + cls).replace('/', '.'))
-            }
+            out = replaceOnBoundaries(out, dotted, (spec.prefix + cls).replace('/', '.'))
         }
         return out
     }
+}
+
+/**
+ * Replaces every occurrence of [from] in [value] with [to] that sits on
+ * a token boundary (see [RelocationRemapper.mapValue]): the character
+ * before the match (if any) must not be an identifier character, '$',
+ * '/' or '.', and the character after it (if any) must not be an
+ * identifier character ('$' is allowed after — Bar$Inner is still
+ * Bar's inner class, so the prefix applies).
+ */
+private fun replaceOnBoundaries(value: String, from: String, to: String): String {
+    val pattern = java.util.regex.Pattern.compile(
+        "(?<![A-Za-z0-9_\$/.])" + java.util.regex.Pattern.quote(from) + "(?![A-Za-z0-9_])"
+    )
+    return pattern.matcher(value).replaceAll(java.util.regex.Matcher.quoteReplacement(to))
 }
 
 fun relocate(input: File, output: File, spec: RelocationSpec) {
@@ -123,24 +146,51 @@ fun relocate(input: File, output: File, spec: RelocationSpec) {
     }
     output.parentFile?.mkdirs()
     val remapper = RelocationRemapper(spec)
-    JarInputStream(input.inputStream().buffered()).use { jin ->
-        JarOutputStream(output.outputStream().buffered()).use { jout ->
+    // JarFile (not JarInputStream): entry comments and the central
+    // directory's extra data are NOT in the local file headers a
+    // streaming reader sees, so a JarInputStream-based copy silently
+    // dropped every entry comment. JarFile reads the central
+    // directory, so method/extra/comment/time all survive verbatim.
+    // verify = false: never reject an input jar over signatures.
+    java.util.jar.JarFile(input, false).use { jin ->
+        // Plain ZipOutputStream, not JarOutputStream: JarOutputStream
+        // unconditionally prepends a 4-byte 0xCAFE marker to every
+        // entry's extra field (even entries that had none), so the
+        // output could never be byte-identical to the input. A jar
+        // is a zip; ZipOutputStream writes method/extra/comment/time
+        // exactly as set, and nothing else.
+        ZipOutputStream(output.outputStream().buffered()).use { jout ->
             // A jar may contain the same entry twice; emitting it twice
             // makes D8/javac fail or silently pick one. Keep the first.
             val writtenEntries = HashSet<String>()
-            var entry = jin.nextJarEntry
-            while (entry != null) {
+            for (entry in jin.entries()) {
                 val name = entry.name
                 val outName = remapEntryName(name, spec)
                 if (!writtenEntries.add(outName)) {
                     System.err.println("warning: duplicate jar entry '$outName' skipped")
-                    entry = jin.nextJarEntry
                     continue
                 }
-                val outEntry = JarEntry(outName)
-                outEntry.time = entry.time // preserve timestamps
+                // Read the bytes first: a STORED entry needs its
+                // size/crc set on the JarEntry before putNextEntry,
+                // and non-class entries keep the input's compression
+                // method, extra data and comment (the old code dropped
+                // all three, so "copied verbatim" was a lie).
+                val bytes = jin.getInputStream(entry).readBytes()
+                val isTransformed = name.endsWith(".class") || name.startsWith("META-INF/services/")
+                val outEntry = JarEntry(outName).apply {
+                    time = entry.time // preserve timestamps
+                    extra = entry.extra
+                    comment = entry.comment
+                    if (!isTransformed && entry.method == JarEntry.STORED) {
+                        method = JarEntry.STORED
+                        size = bytes.size.toLong()
+                        compressedSize = bytes.size.toLong()
+                        crc = java.util.zip.CRC32().apply { update(bytes) }.value
+                    } else {
+                        method = JarEntry.DEFLATED
+                    }
+                }
                 jout.putNextEntry(outEntry)
-                val bytes = jin.readBytes()
                 when {
                     name.endsWith(".class") -> {
                         val cr = ClassReader(bytes)
@@ -170,7 +220,6 @@ fun relocate(input: File, output: File, spec: RelocationSpec) {
                     else -> jout.write(bytes)
                 }
                 jout.closeEntry()
-                entry = jin.nextJarEntry
             }
         }
     }
@@ -181,6 +230,17 @@ fun relocate(input: File, output: File, spec: RelocationSpec) {
  * interface name, and a directory that holds only relocated classes
  * moves with them. Everything else keeps its name. */
 fun remapEntryName(name: String, spec: RelocationSpec): String {
+    // A multi-release entry (META-INF/versions/<n>/...) carries the
+    // version prefix in front of the class path: remap the remainder
+    // and reattach the prefix. Without this the entry kept its old
+    // path while its bytes were already renamed to the new class
+    // name, so the runtime could never find the versioned class.
+    val versionsPrefix = Regex("^META-INF/versions/[^/]+/").find(name)?.value
+    if (versionsPrefix != null) {
+        val rest = name.removePrefix(versionsPrefix)
+        val remapped = remapEntryName(rest, spec)
+        return if (remapped == rest) name else versionsPrefix + remapped
+    }
     if (name.endsWith(".class")) {
         val internal = name.removeSuffix(".class")
         if (spec.classes.contains(internal)) return spec.prefix + name

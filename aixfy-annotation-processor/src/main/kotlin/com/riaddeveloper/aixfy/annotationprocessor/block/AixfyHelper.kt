@@ -160,6 +160,10 @@ data class AixfyHelper(
                         }
                     }
 
+                    // An enum with no usable options: MIT returns false
+                    // from tryAddOptionList and emits no helper at all.
+                    if (data.isEmpty()) return null
+
                     AixfyHelper(helperType, data)
                 }
 
@@ -195,16 +199,31 @@ private object AixfyHelperSingleton {
     val loader: ClassLoader
 
     init {
-        val classesDir = Paths.get(System.getenv("AIXFY_PROJECT_ROOT"), ".AIXFY", "build", "classes")
-        val libDir = Paths.get(System.getenv("AIXFY_HOME"), "libs")
-
-        val annotationsJar = Paths.get(libDir.toString(), "annotations.jar")
-        val runtimeJar = Paths.get(libDir.toString(), "runtime.jar")
+        // Fail with a clear message when the build did not set the env
+        // vars, instead of a NullPointerException from Paths.get(null)
+        // at class-init time.
+        val projectRoot = System.getenv("AIXFY_PROJECT_ROOT")
+            ?: throw IllegalStateException(
+                "AIXFY_PROJECT_ROOT environment variable is not set; the build must set it to the " +
+                "extension project directory before running the annotation processor."
+            )
+        val aixfyHome = System.getenv("AIXFY_HOME")
+            ?: throw IllegalStateException(
+                "AIXFY_HOME environment variable is not set; the build must set it to the Aixfy " +
+                "installation directory before running the annotation processor."
+            )
+        val classesDir = Paths.get(projectRoot, ".AIXFY", "build", "classes")
+        // The jars live in lib/appinventor/, not libs/: there is no
+        // libs/ directory anywhere, and no runtime.jar at all, so the
+        // old URLs were dead. annotations.jar is the one that exists;
+        // the runtime.jar entry is dropped, not re-pointed — the
+        // runtime classes are already visible through the parent
+        // classloader (AndroidRuntime.jar is on javac's classpath).
+        val annotationsJar = Paths.get(aixfyHome, "lib", "appinventor", "annotations.jar")
 
         val urls = mutableListOf(
             classesDir.toUri().toURL(),
-            annotationsJar.toUri().toURL(),
-            runtimeJar.toUri().toURL()
+            annotationsJar.toUri().toURL()
         )
 
         // The jars the extension compiles against, passed by the build as
@@ -290,11 +309,51 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
         }
 
         if (!optionListEnum.isEnum) {
-            throw Exception("OptionList is not an enum: $optionListEnumName")
+            // MIT's exact message (ComponentProcessor.java): the old
+            // text ("OptionList is not an enum: X", plain Exception)
+            // matched nothing MIT emits. Order matches MIT too: the
+            // toUnderlyingValue check above runs first, this check
+            // second (getEnumConstants() == null in MIT).
+            throw IllegalArgumentException(
+                "Class: $optionListEnumName should be an enum and declare enum constants."
+            )
         }
 
+        // MIT swallows per-constant failures and drops that option; the
+        // old code let one throwing toUnderlyingValue() abort the
+        // whole build.
         val enumConsts =
-            optionListEnum.enumConstants.associate { Pair(it.toString(), toValueMethod.invoke(it).toString()) }
+            optionListEnum.enumConstants.mapNotNull { const ->
+                try {
+                    Pair(const.toString(), toValueMethod.invoke(const).toString())
+                } catch (_: Exception) {
+                    null
+                }
+            }.toMap()
+
+        // The underlying type is the OptionList interface's type
+        // argument, read from the DeclaredType (MIT:
+        // getInterfaces().get(0).getTypeArguments().get(0)). The old
+        // code string-split the generic type name on [<>], so
+        // OptionList<List<String>> came out as "java.util.List".
+        underlyingType = run {
+            val enumTypeElement = (elementType as? DeclaredType)?.asElement() as? TypeElement
+            val optionListInterface = enumTypeElement?.interfaces?.firstOrNull {
+                val ifaceElement = (it as? DeclaredType)?.asElement() as? TypeElement
+                ifaceElement?.simpleName?.toString() == "OptionList"
+            } as? DeclaredType
+                ?: enumTypeElement?.interfaces?.firstOrNull() as? DeclaredType
+            optionListInterface?.typeArguments?.getOrNull(0)?.toString() ?: "java.lang.String"
+        }
+
+        // An enum with no constants (or none surviving the invoke
+        // above): MIT returns false and emits no helper. The old code
+        // threw NoSuchElementException at enumConsts.keys.first().
+        // defaultOption is lateinit, so set it before returning.
+        if (enumConsts.isEmpty()) {
+            defaultOption = ""
+            return emptyList()
+        }
 
         // We need the enum elements only for finding which enum const has the Default or Deprecated annotation.
         val enclosedElements = (elementType as DeclaredType).asElement().enclosedElements
@@ -304,15 +363,6 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
         // with @Default when there is one.
         defaultOption = enumElements.filter { it.getAnnotation(Default::class.java) != null }
             .lastOrNull()?.simpleName?.toString() ?: enumConsts.keys.first()
-
-        // The typeName property returns name like this: com.google.appinventor.components.common.OptionList<java.lang.String>
-        // We only need the generic type's name, ie, the part inside <>.
-        val optionListInterface = optionListEnum.genericInterfaces.firstOrNull { it.typeName.contains("OptionList") }
-        underlyingType = if (optionListInterface != null) {
-            optionListInterface.typeName.split("[<>]".toPattern()).getOrNull(1) ?: "java.lang.String"
-        } else {
-            "java.lang.String"
-        }
 
         val deprecatedMap = enumElements.associate {
             it.simpleName.toString() to (it.getAnnotation(java.lang.Deprecated::class.java) != null || it.getAnnotation(Deprecated::class.java) != null)
@@ -329,12 +379,22 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
 
     override fun asJsonObject(): JSONObject {
         val enumName = cleanTypeName(elementType).split(".").last()
+        // MIT (ComponentProcessor.java:2166): the ButtonShape helper's
+        // tag is "Shape", not the enum name.
+        val tag = if (enumName == "ButtonShape") "Shape" else enumName
         return JSONObject()
             .put("className", cleanTypeName(elementType))
             .put("key", enumName)
-            .put("tag", enumName)
+            .put("tag", tag)
             .put("options", options())
             .put("underlyingType", underlyingType)
             .put("defaultOpt", defaultOption)
     }
+
+    /**
+     * True when the enum declares no usable options (empty enum, or
+     * every constant's toUnderlyingValue() failed): MIT emits no helper
+     * at all for such an enum.
+     */
+    fun isEmpty(): Boolean = options().isEmpty()
 }

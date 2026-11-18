@@ -25,6 +25,18 @@ data class Extension(
     val functions: List<Function>,
     val properties: List<Property>,
     val designerProperties: List<DesignerProperty>,
+    /**
+     * Help string for components.json: MIT uses
+     * designerHelpDescription when non-empty, else description
+     * (ComponentProcessor.java). Resolved in AixfyProcessor.
+     */
+    val helpDescription: String = description,
+    /**
+     * Category string for components.json: MIT uses
+     * category().toString() (e.g. "EXTENSION"), never a hardcoded
+     * value. Resolved in AixfyProcessor.
+     */
+    val categoryString: String = "EXTENSION",
 )
 
 // ─── aixfy.yml / aixfy.yaml schema ──────────────────────────────────────────

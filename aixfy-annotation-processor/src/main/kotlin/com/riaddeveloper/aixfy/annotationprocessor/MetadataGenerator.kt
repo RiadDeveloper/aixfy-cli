@@ -24,9 +24,14 @@ import kotlin.io.path.exists
 class MetadataGenerator(
     private val extensions: List<Extension>,
 ) {
+    // Fail with a clear message when the build did not set the env
+    // var, instead of a NullPointerException from Paths.get(null, ...)
+    // at class-init time.
     private val projectRoot = System.getenv("AIXFY_PROJECT_ROOT")
-    private val aixfyVersion = System.getenv("AIXFY_VERSION") ?: "1.0.0"
-    private val builtWithStr = System.getenv("AIXFY_BUILT_WITH") ?: "AIXFY CLI"
+        ?: throw IllegalStateException(
+            "AIXFY_PROJECT_ROOT environment variable is not set; the build must set it to the " +
+            "extension project directory before running the annotation processor."
+        )
     private val rawBuildDir = Paths.get(projectRoot, ".AIXFY", "build", "raw").apply {
         if (!this.exists()) this.createDirectories()
     }
@@ -45,7 +50,7 @@ class MetadataGenerator(
 
             extJsonObj
                 .put("external", "true")
-                .put("categoryString", "EXTENSION")
+                .put("categoryString", ext.categoryString)
                 .put("showOnPalette", ext.showOnPalette.toString())
                 .put("nonVisible", ext.nonVisible.toString())
                 .put("author", authorStr)
@@ -58,13 +63,21 @@ class MetadataGenerator(
 
             extJsonObj
                 .put("name", ext.name)
-                .put("helpString", parseMdString(ext.description))
+                .put("helpString", parseMdString(ext.helpDescription))
                 .put("type", ext.fqcn)
-                .put("helpUrl", ext.helpUrl.ifBlank { yaml.homepage })
+                .put("helpUrl", sanitizeHelpUrl(ext.helpUrl.ifBlank { yaml.homepage }))
                 .put("licenseName", ext.licenseName.ifBlank { yaml.license })
                 .put("versionName", ext.versionName.ifBlank { yaml.version })
                 .put("version", ext.version.toString())
                 .put("androidMinSdk", finalMinSdk.toString())
+                // MIT emits these keys in components.json: the
+                // extension's assets from the project config, and empty
+                // arrays for provider/providermodel/conditionals (the
+                // processor has no source for them).
+                .put("assets", yaml.assets.map { it.trim() })
+                .put("provider", JSONArray())
+                .put("providermodel", JSONArray())
+                .put("conditionals", JSONArray())
 
             val urlPattern = Pattern.compile(
                 """https?://(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()!@:%_+.~#?&//=]*)"""
@@ -173,15 +186,32 @@ class MetadataGenerator(
         val builder = factory.newDocumentBuilder()
         val doc = builder.parse(manifest)
 
-        // Put application elements
-        val appElements = applicationElementsXmlString(doc)
-        // Put permissions
-        val nodes = doc.getElementsByTagName("uses-permission")
+        // Application elements, split into MIT's canonical build-info
+        // keys instead of dumping everything into "activities" (a
+        // receiver or service string in "activities" is ignored by the
+        // build server, so the component silently lost it). "activities"
+        // still carries the activity/activity-alias elements, for
+        // compatibility with consumers that only read that key.
+        val appElements = applicationElementsByTag(doc)
+        // Permissions: <uses-permission> plus the SDK-gated variants,
+        // which used to be silently dropped.
         val permissions = JSONArray()
-        if (nodes.length != 0) {
+        for (tag in listOf("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m")) {
+            val nodes = doc.getElementsByTagName(tag)
             for (i in 0 until nodes.length) {
                 permissions.put(generateXmlString(nodes.item(i), "manifest"))
             }
+        }
+        // <queries> children (each <package>/<intent>/<provider> as its
+        // own string, the way MIT emits them) and <uses-feature>
+        // elements, both read from the merged manifest the Go merger
+        // now preserves.
+        val queries = JSONArray(queriesXmlStrings(doc))
+        val features = JSONArray()
+        val featureNodes = doc.getElementsByTagName("uses-feature")
+        for (i in 0 until featureNodes.length) {
+            val s = generateXmlString(featureNodes.item(i), "manifest")
+            if (s.isNotEmpty()) features.put(s)
         }
 
         // Activities and permissions belong to the extension as a whole, so
@@ -189,8 +219,20 @@ class MetadataGenerator(
         // only to the first meant an app using only the second component
         // silently lost its activities/permissions.
         for (i in 0 until buildInfoJsonArray.length()) {
-            buildInfoJsonArray.getJSONObject(i).put("activities", appElements)
-            buildInfoJsonArray.getJSONObject(i).put("permissions", permissions)
+            val obj = buildInfoJsonArray.getJSONObject(i)
+            obj.put("activities", JSONArray(appElements["activities"] ?: emptyList<String>()))
+            obj.put("services", JSONArray(appElements["services"] ?: emptyList<String>()))
+            obj.put("broadcastReceivers", JSONArray(appElements["broadcastReceivers"] ?: emptyList<String>()))
+            obj.put("contentProviders", JSONArray(appElements["contentProviders"] ?: emptyList<String>()))
+            obj.put("metadata", JSONArray(appElements["metadata"] ?: emptyList<String>()))
+            obj.put("permissions", permissions)
+            obj.put("queries", queries)
+            obj.put("features", features)
+            // No manifest source for these in Aixfy (xmls come from
+            // MIT's @UsesXmls annotation, native libs from AARs): emit
+            // the canonical keys as empty arrays, not omissions.
+            obj.put("xmls", JSONArray())
+            obj.put("nativeLibs", JSONArray())
         }
 
         val buildInfoJsonFile =
@@ -231,12 +273,24 @@ class MetadataGenerator(
     }
 
     /**
+     * MIT blanks any help URL that is not http:/https: (a javascript:
+     * URL here would run in the Designer's help pane).
+     * ComponentProcessor.java: `if (!helpUrl.startsWith("http:") &&
+     * !helpUrl.startsWith("https:")) helpUrl = "";`
+     */
+    private fun sanitizeHelpUrl(url: String): String =
+        if (url.startsWith("http:") || url.startsWith("https:")) url else ""
+
+    /**
      * Recursive function to extract XML elements from DOM node, dropping tools: attributes.
      */
     private fun generateXmlString(node: Node, parent: String): String {
-        if (node.nodeName == "uses-permission") {
+        if (node.nodeName == "uses-permission" ||
+            node.nodeName == "uses-permission-sdk-23" ||
+            node.nodeName == "uses-permission-sdk-m"
+        ) {
             val permission = node.attributes?.getNamedItem("android:name")?.nodeValue
-                ?: throw DOMException(DOMException.NOT_FOUND_ERR, "ERR No android:name attribute found in <uses-permission>")
+                ?: throw DOMException(DOMException.NOT_FOUND_ERR, "ERR No android:name attribute found in <${node.nodeName}>")
             return permission
         }
 
@@ -255,7 +309,10 @@ class MetadataGenerator(
         val attrs = (0 until (element.attributes?.length ?: 0))
             .map { element.attributes.item(it) as Attr }
             .filter { !it.nodeName.contains("tools:") }
-            .joinToString(" ") { "${it.nodeName} = \"${it.nodeValue}\"" }
+            // Attribute values are interpolated raw into "..." here:
+            // escape them, or a value containing & < > " breaks the
+            // generated XML (and a crafted one could inject markup).
+            .joinToString(" ") { "${it.nodeName} = \"${escapeXmlAttr(it.nodeValue)}\"" }
 
         val attrPart = if (attrs.isNotEmpty()) " $attrs" else ""
         
@@ -268,15 +325,65 @@ class MetadataGenerator(
         }
     }
 
+    /** Escapes a value interpolated into a "..." XML attribute. */
+    private fun escapeXmlAttr(value: String): String =
+        value
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+
     /**
-     * Stringifies all application elements (activities, services, providers, receivers, etc.).
+     * Stringifies all application elements, split by MIT's canonical
+     * build-info keys. Elements nested inside another element (e.g. a
+     * <meta-data> inside an <activity>) stringify to "" — their parent
+     * is not <application> — and are filtered out here, instead of
+     * landing as "" entries in the build infos.
      */
-    private fun applicationElementsXmlString(doc: Document): List<String> {
-        val validTags = listOf("activity", "activity-alias", "meta-data", "provider", "service", "receiver", "uses-library")
-        return validTags.flatMap { tag ->
+    private fun applicationElementsByTag(doc: Document): Map<String, List<String>> {
+        val tagToKey = mapOf(
+            "activity" to "activities",
+            "activity-alias" to "activities",
+            "service" to "services",
+            "receiver" to "broadcastReceivers",
+            "provider" to "contentProviders",
+            "meta-data" to "metadata",
+            // <uses-library> has no MIT key of its own; it used to ride
+            // along in "activities", so keep it there for compatibility.
+            "uses-library" to "activities"
+        )
+        val out = mutableMapOf<String, MutableList<String>>()
+        for ((tag, key) in tagToKey) {
             val elements = doc.getElementsByTagName(tag)
-            (0 until elements.length).map { generateXmlString(elements.item(it), "application") }
+            for (i in 0 until elements.length) {
+                val s = generateXmlString(elements.item(i), "application")
+                if (s.isNotEmpty()) out.getOrPut(key) { mutableListOf() }.add(s)
+            }
         }
+        return out
+    }
+
+    /**
+     * Stringifies each child of every <queries> element as its own
+     * entry (a <package>, <intent> or <provider> string), the way MIT
+     * emits its "queries" build-info key — not the whole <queries>
+     * block as one string, which the build server would nest inside
+     * another <queries> element.
+     */
+    private fun queriesXmlStrings(doc: Document): List<String> {
+        val out = mutableListOf<String>()
+        val queriesEls = doc.getElementsByTagName("queries")
+        for (i in 0 until queriesEls.length) {
+            val queriesEl = queriesEls.item(i)
+            for (j in 0 until queriesEl.childNodes.length) {
+                val child = queriesEl.childNodes.item(j)
+                if (child.nodeType == Node.ELEMENT_NODE) {
+                    val s = generateXmlString(child, "queries")
+                    if (s.isNotEmpty()) out.add(s)
+                }
+            }
+        }
+        return out
     }
 
     private fun serializeJson(value: Any?, indent: String = ""): String {

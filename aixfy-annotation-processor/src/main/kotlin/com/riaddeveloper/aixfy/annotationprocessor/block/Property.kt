@@ -50,6 +50,11 @@ class Property(
         get() {
             val returnType = this.element.returnType
             val elem = if (returnType.toString() == "void") {
+                // A malformed setter (void, 0 params) has no
+                // parameter: runChecks already recorded the ERROR, so
+                // there is no helper to resolve — return null instead
+                // of crashing on parameters[0].
+                if (this.element.parameters.isEmpty()) return null
                 this.element.parameters[0]
             } else {
                 // Getter: resolve the helper from the method itself. Its
@@ -183,6 +188,14 @@ class Property(
     override val returnType: String
         get() {
             val returnType = this.element.returnType
+            // A malformed setter (void, 0 params) has no parameter:
+            // runChecks already recorded the ERROR and the build fails
+            // anyway, so return a placeholder type instead of throwing
+            // IndexOutOfBoundsException as a raw stack trace from
+            // serialization.
+            if (returnType.kind == TypeKind.VOID && this.element.parameters.isEmpty()) {
+                return "text"
+            }
             // If the property is of setter type, the JSON property "type" is equal to the type of
             // parameter the setter expects.
             val (typeMirror, helperElem) = if (returnType.kind == TypeKind.VOID) {

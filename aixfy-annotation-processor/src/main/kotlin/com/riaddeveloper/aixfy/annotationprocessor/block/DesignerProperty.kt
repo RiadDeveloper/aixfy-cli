@@ -1,6 +1,7 @@
 package com.riaddeveloper.aixfy.annotationprocessor.block
 
 import com.google.appinventor.components.annotations.DesignerProperty
+import com.google.appinventor.components.annotations.PropertyCategory
 import shaded.org.json.JSONObject
 import javax.annotation.processing.Messager
 import javax.lang.model.element.Element
@@ -25,6 +26,20 @@ class DesignerProperty(
             messager.printMessage(
                 Diagnostic.Kind.ERROR,
                 "Unable to find corresponding @SimpleProperty annotation for designer property '$name'."
+            )
+        }
+        // MIT (ComponentDescriptorGenerator.outputBlockProperty): a
+        // DesignerProperty-backed property with no category is a
+        // compiler ERROR, not a silent UNSET in the JSON. A property
+        // may have a getter and a setter entry; the check is on the
+        // merged property, so it only fires when none of them sets a
+        // category.
+        val matchingProps = properties.filter { it.name == name }
+        if (matchingProps.isNotEmpty() && matchingProps.all { it.category == PropertyCategory.UNSET }) {
+            val componentName = element.enclosingElement?.simpleName?.toString() ?: ""
+            messager.printMessage(
+                Diagnostic.Kind.ERROR,
+                "Property $componentName.$name has no category."
             )
         }
     }

@@ -1,0 +1,149 @@
+#!/bin/bash
+# Manual rebuild of aixfy-relocator.jar without Gradle (Gradle daemon TCP is
+# blocked by the sandbox runtime). Mirrors aixfy-relocator/build.gradle:
+#   kotlinc (jvmTarget 1.8) -> shadow uber jar (no ProGuard: the relocator
+#   jar is shipped unobfuscated, Main-Class RelocatorKt)
+#
+# Paths: the repo root is derived from this script's location, and the home
+# directory (Gradle cache, JDKs) defaults to $HOME and can be overridden
+# with AIXFY_HOME_DIR. No absolute /home/hatch paths are hardcoded.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+HOME_DIR="${AIXFY_HOME_DIR:-$HOME}"
+export JAVA_HOME="$HOME_DIR/workspace/tools/jdk-17"
+export PATH="$JAVA_HOME/bin:$PATH"
+unset JDK_JAVA_OPTIONS
+
+PROJ="$REPO_ROOT/aixfy-relocator"
+M2="$HOME_DIR/.gradle/caches/modules-2/files-2.1"
+MVN="$HOME_DIR/workspace/maven-cache/maven2"
+WORK=/tmp/relocator-rebuild
+rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/uber"
+
+# Deterministic jar lookup across the Gradle cache and the local Maven
+# cache (asm-commons 9.7.1 lives in the Maven cache here): newest by
+# mtime wins, ties broken by path.
+find_jar() {
+  local matches count picked
+  matches=$(find "$M2" "$MVN" -name "$1" 2>/dev/null | grep -v sources | sort)
+  count=$(printf '%s' "$matches" | grep -c . || true)
+  if [ "$count" -eq 0 ]; then
+    echo ""
+    return 0
+  fi
+  if [ "$count" -gt 1 ]; then
+    echo "find_jar: $count copies of $1 in cache; using newest by mtime" >&2
+  fi
+  picked=$(printf '%s\n' "$matches" | while read -r f; do stat -c '%Y %n' "$f"; done | sort -rn -k1,1 -k2 | head -1 | cut -d' ' -f2-)
+  echo "$picked"
+}
+KOTLINC=$(find_jar "kotlin-compiler-embeddable-1.9.24.jar")
+STDLIB=$(find_jar "kotlin-stdlib-1.9.24.jar")
+STDLIB7=$(find_jar "kotlin-stdlib-jdk7-1.9.24.jar")
+STDLIB8=$(find_jar "kotlin-stdlib-jdk8-1.9.24.jar")
+ANNOT=$(find_jar "annotations-13.0.jar")
+ASM=$(find_jar "asm-9.7.1.jar")
+ASM_COMMONS=$(find_jar "asm-commons-9.7.1.jar")
+# asm-tree is not a direct dependency (build.gradle lists only asm and
+# asm-commons) but asm-commons pulls it in transitively, so the shipped
+# shadow jar contains org/objectweb/asm/tree/*. The relocator never uses
+# those classes, but a faithful rebuild keeps them: dropping the whole
+# package went unnoticed through the smoke check, which only loads
+# RelocatorKt.
+ASM_TREE=$(find_jar "asm-tree-9.7.1.jar")
+TROVE=$(find_jar "trove4j-1.0.20200330.jar")
+SCRIPT_RT=$(find_jar "kotlin-script-runtime-1.9.24.jar")
+
+for j in "$KOTLINC" "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$ASM" "$ASM_COMMONS" "$ASM_TREE" "$TROVE" "$SCRIPT_RT"; do
+  [ -f "$j" ] || { echo "MISSING: $j"; exit 1; }
+done
+echo "all jars found"
+
+CP="$STDLIB:$STDLIB7:$STDLIB8:$ANNOT:$ASM:$ASM_COMMONS"
+
+echo "=== compiling ==="
+# shellcheck disable=SC2046
+java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
+  -cp "$CP" -d "$WORK/classes" -jvm-target 1.8 -module-name aixfy-relocator \
+  $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
+echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
+
+echo "=== shadow uber jar ==="
+cd "$WORK/uber"
+for j in "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$ASM" "$ASM_COMMONS" "$ASM_TREE"; do
+  unzip -o -q "$j"
+done
+cp -r "$WORK/classes/"* .
+cp -r "$PROJ/src/main/resources/"* . 2>/dev/null || true
+rm -f META-INF/*.SF META-INF/*.DSA META-INF/*.RSA
+find . -name "LICENSE*" -o -name "NOTICE*" -o -name "about.html" -o -name "readme.txt" | xargs -r rm -f
+rm -rf META-INF/maven META-INF/licenses
+# The shipped jar carries no root module-info.class and keeps
+# stdlib-jdk7's META-INF/versions/9/module-info.class (257 bytes):
+# asm/asm-commons ship root module-info files that shadow drops, and
+# the `jar` tool would otherwise synthesize a module descriptor for
+# the whole jar. Reproduce the shipped layout explicitly.
+rm -f module-info.class
+mkdir -p META-INF/versions/9
+unzip -p "$STDLIB7" META-INF/versions/9/module-info.class > META-INF/versions/9/module-info.class
+mkdir -p META-INF
+printf 'Manifest-Version: 1.0\nMain-Class: com.riaddeveloper.aixfy.relocator.RelocatorKt\n' > META-INF/MANIFEST.MF
+# Pack with Python zipfile, NOT `jar cfm`: the `jar` tool synthesizes a
+# module-info.class for the whole jar and mangles non-ASCII entry
+# names, so the jar it produces is not what shadow would build.
+python3 - "$WORK/uber" "$WORK/aixfy-relocator.jar" <<'PYEOF'
+import os, sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+    for root, dirs, files in os.walk(src):
+        dirs.sort()
+        # Directory entries too: the shipped jar carries them (101 in
+        # the relocator jar), and dropping them is a needless deviation
+        # even though the JVM ignores them.
+        for d in sorted(dirs):
+            arc = os.path.relpath(os.path.join(root, d), src).replace(os.sep, "/") + "/"
+            zi = zipfile.ZipInfo(arc, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.external_attr = 0o40755 << 16 | 0x10
+            z.writestr(zi, b"")
+        for f in sorted(files):
+            path = os.path.join(root, f)
+            arc = os.path.relpath(path, src).replace(os.sep, "/")
+            zi = zipfile.ZipInfo(arc, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o644 << 16
+            z.writestr(zi, open(path, "rb").read())
+PYEOF
+echo "relocator jar: $(du -h "$WORK/aixfy-relocator.jar" | cut -f1) bytes: $(stat -c %s "$WORK/aixfy-relocator.jar")"
+cp "$WORK/aixfy-relocator.jar" "$REPO_ROOT/lib/tools/aixfy-relocator.jar"
+ls -la "$REPO_ROOT/lib/tools/aixfy-relocator.jar"
+
+echo "=== smoke check ==="
+OUT_JAR="$REPO_ROOT/lib/tools/aixfy-relocator.jar"
+"$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.relocator.RelocatorKt >/dev/null \
+  || { echo "SMOKE FAIL: RelocatorKt class not found in rebuilt jar"; exit 1; }
+echo "RelocatorKt class OK"
+# The shipped jar carries no root module-info.class and keeps
+# stdlib-jdk7's 257-byte META-INF/versions/9/module-info.class; the
+# `jar` tool used to synthesize both, so check the layout explicitly.
+python3 - "$OUT_JAR" <<'PYEOF'
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+names = z.namelist()
+assert "module-info.class" not in names, "SMOKE FAIL: spurious root module-info.class"
+info = z.getinfo("META-INF/versions/9/module-info.class")
+assert info.file_size == 257, f"SMOKE FAIL: versions/9 module-info is {info.file_size} bytes, expected 257"
+print("module-info layout OK")
+PYEOF
+# A trivial relocation must rename a class and its entry.
+SMOKE_DIR="$WORK/smoke"
+mkdir -p "$SMOKE_DIR/com/foo"
+printf 'package com.foo;\npublic class Bar { public String who() { return "bar"; } }\n' > "$SMOKE_DIR/Bar.java"
+"$JAVA_HOME/bin/javac" -d "$SMOKE_DIR" "$SMOKE_DIR/Bar.java"
+(cd "$SMOKE_DIR" && "$JAVA_HOME/bin/jar" cf in.jar com/foo/Bar.class)
+printf 'prefix com/example/repacked/\nclass com/foo/Bar\n' > "$SMOKE_DIR/spec.txt"
+java -jar "$OUT_JAR" "$SMOKE_DIR/in.jar" "$SMOKE_DIR/out.jar" "$SMOKE_DIR/spec.txt" \
+  || { echo "SMOKE FAIL: relocator run failed"; exit 1; }
+"$JAVA_HOME/bin/jar" tf "$SMOKE_DIR/out.jar" | grep -q "com/example/repacked/com/foo/Bar.class" \
+  || { echo "SMOKE FAIL: relocated entry missing"; exit 1; }
+echo "smoke check passed"

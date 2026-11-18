@@ -146,6 +146,8 @@ class AixfyProcessor : AbstractProcessor() {
 
         var name = className
         var description = ""
+        var helpDescription: String
+        var categoryString = "EXTENSION"
         var icon = ""
         var version = 1
         var versionName = ""
@@ -153,12 +155,23 @@ class AixfyProcessor : AbstractProcessor() {
         var nonVisible = true
         var helpUrl = ""
         var licenseName = ""
-        var androidMinSdk = 7
+        // No local default: the annotation always supplies the value
+        // (its own default is now 14, matching MIT), and a local 7
+        // here was dead — the annotation assignment below always
+        // overwrote it.
+        var androidMinSdk: Int
 
         val designerComp = element.getAnnotation(DesignerComponent::class.java)
         if (designerComp != null) {
             name = className
             description = designerComp.description
+            // MIT (ComponentProcessor.java): helpString is
+            // designerHelpDescription when non-empty, else description.
+            helpDescription = designerComp.designerHelpDescription.ifBlank { designerComp.description }
+            // MIT: categoryString is category().toString(), never
+            // hardcoded — a non-EXTENSION category used to be
+            // reported as EXTENSION.
+            categoryString = designerComp.category.toString()
             icon = designerComp.iconName
             version = designerComp.version
             versionName = designerComp.versionName
@@ -167,6 +180,12 @@ class AixfyProcessor : AbstractProcessor() {
             helpUrl = designerComp.helpUrl
             licenseName = designerComp.licenseName
             androidMinSdk = designerComp.androidMinSdk
+        } else {
+            // Unreachable in practice: processExtensionElement is only
+            // called for @DesignerComponent elements. Fall back to the
+            // annotation's own defaults rather than a stale local 7.
+            helpDescription = description
+            androidMinSdk = 14
         }
 
         return Extension(
@@ -184,7 +203,9 @@ class AixfyProcessor : AbstractProcessor() {
             events,
             functions,
             properties,
-            designerProperties
+            designerProperties,
+            helpDescription,
+            categoryString
         )
     }
 

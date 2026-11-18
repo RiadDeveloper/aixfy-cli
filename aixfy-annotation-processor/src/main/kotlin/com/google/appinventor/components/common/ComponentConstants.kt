@@ -6,8 +6,14 @@ package com.google.appinventor.components.common
 object ComponentConstants {
     /**
      * App constants
+     *
+     * MIT's value is 14 (see AndroidRuntime.jar's ComponentConstants):
+     * 7 was the original App Inventor minimum, but the runtime has
+     * required 14 for years. The bundled copy said 7, contradicting
+     * MIT and the >14 threshold in MetadataGenerator that treats the
+     * annotation default as "not set".
      */
-    const val APP_INVENTOR_MIN_SDK = 7
+    const val APP_INVENTOR_MIN_SDK = 14
 
     /**
      * Layout constants.

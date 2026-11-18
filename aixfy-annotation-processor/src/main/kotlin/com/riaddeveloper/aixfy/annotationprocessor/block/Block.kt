@@ -42,8 +42,9 @@ abstract class Block(val element: ExecutableElement) {
 
     open val helper = AixfyHelper.tryFrom(element)
 
-    /** Whether this block is deprecated */
-    val deprecated = element.getAnnotation(Deprecated::class.java) != null
+    /** Whether this block is deprecated (Java or Kotlin annotation). */
+    val deprecated = element.getAnnotation(Deprecated::class.java) != null ||
+        element.getAnnotation(kotlin.Deprecated::class.java) != null
 
     /** Checks that are supposed to be performed on this block */
     abstract fun runChecks()

@@ -39,9 +39,19 @@ fun main(args: Array<String>) {
                 // Ignore flags passed by the Go orchestrator
             }
             else -> {
-                if (!args[i].startsWith("-")) {
-                    tasks.add(args[i])
+                if (args[i].startsWith("-")) {
+                    // An unknown dash-flag used to be silently ignored,
+                    // so a typo'd flag (e.g. --gradle-versoin) ran the
+                    // build with the wrong settings and no complaint.
+                    // Fail loudly instead.
+                    System.err.println(
+                        "Error: unknown flag '${args[i]}' (known flags: -p/--project, " +
+                        "-g/--gradle-user-home, -v/--gradle-version, --verbose, --parallel, " +
+                        "--no-problems-report, -q)."
+                    )
+                    exitProcess(1)
                 }
+                tasks.add(args[i])
             }
         }
         i++
@@ -71,25 +81,15 @@ fun main(args: Array<String>) {
 
     val installationDir = File(homeDir, "gradle-$gradleVersion")
     val markerFile = File(installationDir, ".aixfy-extracted-ok")
-    if (!installationDir.exists() || !installationDir.isDirectory || !markerFile.isFile) {
-        if (installationDir.exists()) {
-            // A previous extraction was interrupted (crash, disk full,
-            // killed process): the half-extracted directory used to satisfy
-            // the exists-check forever, poisoning every later build until
-            // the user deleted it by hand. Drop it and extract again.
-            println("Aixfy Gradle Launcher: Previous Gradle extraction looks incomplete (no marker file); re-extracting...")
-            installationDir.deleteRecursively()
-        }
-        println("Aixfy Gradle Launcher: Preparing offline Gradle distribution...")
-        try {
-            extractResourceAndUnzip("gradle-$gradleVersion-bin.zip", homeDir)
-            // Marker last: it only exists when the extraction fully succeeded.
-            markerFile.writeText("gradle-$gradleVersion extracted ok\n")
-            println("Aixfy Gradle Launcher: Offline Gradle distribution prepared successfully.")
-        } catch (e: Exception) {
-            System.err.println("Aixfy Gradle Launcher Error: Failed to extract embedded Gradle distribution: ${e.message}")
-            e.printStackTrace()
-            exitProcess(1)
+    // Serialize extraction with a lock file: two builds starting at
+    // once used to both deleteRecursively() + extract the same
+    // gradle-$version dir, corrupting each other's installation.
+    // The lock is held for the whole check-and-extract, so the second
+    // build sees the finished marker and skips straight to connecting.
+    homeDir.mkdirs()
+    java.io.FileOutputStream(File(homeDir, "gradle-$gradleVersion.lock")).channel.use { channel ->
+        channel.lock().use {
+            extractIfNeeded(installationDir, markerFile, gradleVersion, homeDir)
         }
     }
 
@@ -135,9 +135,66 @@ fun main(args: Array<String>) {
     }
 }
 
+fun extractIfNeeded(installationDir: File, markerFile: File, gradleVersion: String, homeDir: File) {
+    if (!installationDir.exists() || !installationDir.isDirectory || !markerFile.isFile) {
+        if (installationDir.exists()) {
+            // A previous extraction was interrupted (crash, disk full,
+            // killed process): the half-extracted directory used to satisfy
+            // the exists-check forever, poisoning every later build until
+            // the user deleted it by hand. Drop it and extract again.
+            println("Aixfy Gradle Launcher: Previous Gradle extraction looks incomplete (no marker file); re-extracting...")
+            installationDir.deleteRecursively()
+        }
+        println("Aixfy Gradle Launcher: Preparing offline Gradle distribution...")
+        try {
+            extractResourceAndUnzip("gradle-$gradleVersion-bin.zip", homeDir)
+            // Marker last: it only exists when the extraction fully succeeded.
+            markerFile.writeText("gradle-$gradleVersion extracted ok\n")
+            println("Aixfy Gradle Launcher: Offline Gradle distribution prepared successfully.")
+        } catch (e: Exception) {
+            System.err.println("Aixfy Gradle Launcher Error: Failed to extract embedded Gradle distribution: ${e.message}")
+            e.printStackTrace()
+            exitProcess(1)
+        }
+    }
+}
+
+/**
+ * Lists the Gradle distributions embedded in this jar (gradle-*-bin.zip
+ * resources), best effort: used to make the missing-resource error say
+ * which versions are actually available. Works whether the code runs
+ * from a jar or from an exploded classes directory.
+ */
+fun listEmbeddedGradleDistributions(): List<String> {
+    val result = mutableListOf<String>()
+    try {
+        val uri = object {}.javaClass.protectionDomain.codeSource?.location?.toURI() ?: return result
+        val file = File(uri)
+        val pattern = Regex("gradle-.*-bin\\.zip")
+        if (file.isDirectory) {
+            file.listFiles { f -> pattern.matches(f.name) }?.forEach { result += it.name }
+        } else if (file.isFile) {
+            java.util.jar.JarFile(file).use { jar ->
+                jar.entries().asSequence().map { it.name }
+                    .filter { pattern.matches(it) }.forEach { result += it }
+            }
+        }
+    } catch (_: Exception) {
+        // Best effort only; a listing failure must not mask the real error.
+    }
+    return result.sorted()
+}
+
 fun extractResourceAndUnzip(resourceName: String, destDir: File) {
+    // Name the distributions this jar actually embeds when the
+    // requested one is missing: the old "Resource not found" error
+    // never said which versions were available, so a version typo
+    // looked identical to a corrupt jar.
     val stream = object {}.javaClass.getResourceAsStream("/$resourceName")
-        ?: throw RuntimeException("Resource not found in classpath: /$resourceName")
+        ?: throw RuntimeException(
+            "Resource not found in classpath: /$resourceName " +
+            "(embedded Gradle distributions in this jar: ${listEmbeddedGradleDistributions().ifEmpty { listOf("<none>") }})"
+        )
 
     java.util.zip.ZipInputStream(stream).use { zipStream ->
         var entry = zipStream.nextEntry

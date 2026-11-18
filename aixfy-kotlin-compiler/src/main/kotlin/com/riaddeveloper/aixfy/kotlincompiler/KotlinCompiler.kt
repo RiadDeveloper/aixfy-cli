@@ -226,14 +226,25 @@ object KotlinCompiler {
     private fun findKaptJar(): File? {
         val cp = System.getProperty("java.class.path") ?: ""
         val paths = cp.split(File.pathSeparator)
+        // Prefer the real Kapt jar: the old single-pass match accepted
+        // any name containing "kotlin-compiler", and the compiler jar
+        // comes first on the classpath, so Kapt silently ran (or failed
+        // to run) off the wrong jar. Only fall back to the compiler jar
+        // when no annotation-processing jar is on the classpath at all.
         for (path in paths) {
             val file = File(path)
             val name = file.name.lowercase()
             if (file.isFile && (
                 name.contains("kotlin-annotation-processing-embeddable") ||
-                name.contains("kotlin-annotation-processing.jar") ||
-                name.contains("kotlin-compiler")
+                name.contains("kotlin-annotation-processing.jar")
             )) {
+                return file
+            }
+        }
+        for (path in paths) {
+            val file = File(path)
+            val name = file.name.lowercase()
+            if (file.isFile && name.contains("kotlin-compiler")) {
                 return file
             }
         }

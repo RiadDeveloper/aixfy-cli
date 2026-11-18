@@ -24,7 +24,14 @@ mkdir "%DIST_DIR%"
 mkdir "%DIST_DIR%\lib"
 
 :: Copy executable and default files
+:: Only delete the build output once the copy succeeded: an unchecked
+:: copy followed by an unconditional del used to delete aixfy.exe even
+:: when the copy had failed, losing the only built binary.
 copy aixfy.exe "%DIST_DIR%\" > nul
+if %errorlevel% neq 0 (
+    echo [ERROR] Failed to copy aixfy.exe to dist/.
+    exit /b %errorlevel%
+)
 del aixfy.exe
 if exist "%AIXFY_HOME%\icon.png" (
     copy "%AIXFY_HOME%\icon.png" "%DIST_DIR%\" > nul
@@ -33,17 +40,24 @@ if exist "%AIXFY_HOME%\icon.png" (
 )
 
 :: 3. Rebuild the bundled Kotlin tools so dist/ ships fresh jars.
-:: (Same steps as package.sh: annotation processor, desugarer and
-:: relocator, whose jars live in lib/tools/.)
+:: (Same steps as package.sh: annotation processor, desugarer,
+:: relocator and Gradle launcher, whose jars live in lib/tools/.)
 :: Uses the Gradle wrapper of each module; needs network on first run.
+:: NOTE: %errorlevel% must be captured into a variable immediately
+:: after each `call gradlew.bat`, BEFORE popd: popd resets %errorlevel%
+:: to 0 on success, so a check after popd could never fire. Inside the
+:: parenthesised blocks below the capture uses !errorlevel! (delayed
+:: expansion): %errorlevel% there would expand when the block is parsed,
+:: i.e. before gradlew.bat has even run.
 if exist "%AIXFY_HOME%\aixfy-annotation-processor\gradlew.bat" (
     echo ==^> Rebuilding annotation processor jar...
     pushd "%AIXFY_HOME%\aixfy-annotation-processor"
     call gradlew.bat copyProcessorJar --no-daemon -q
+    set "GRADLE_ERR=!errorlevel!"
     popd
-    if %errorlevel% neq 0 (
+    if %GRADLE_ERR% neq 0 (
         echo [ERROR] Annotation processor Gradle build failed.
-        exit /b %errorlevel%
+        exit /b %GRADLE_ERR%
     )
 ) else (
     echo [WARNING] gradlew.bat not found in aixfy-annotation-processor; using the existing lib\tools\aixfy-processor.jar
@@ -53,10 +67,11 @@ if exist "%AIXFY_HOME%\aixfy-desugar-core\gradlew.bat" (
     echo ==^> Rebuilding desugar jar...
     pushd "%AIXFY_HOME%\aixfy-desugar-core"
     call gradlew.bat copyDesugarJar --no-daemon -q
+    set "GRADLE_ERR=!errorlevel!"
     popd
-    if %errorlevel% neq 0 (
+    if %GRADLE_ERR% neq 0 (
         echo [ERROR] Desugar Gradle build failed.
-        exit /b %errorlevel%
+        exit /b %GRADLE_ERR%
     )
 ) else (
     echo [WARNING] gradlew.bat not found in aixfy-desugar-core; using the existing lib\tools\aixfy-desugar.jar
@@ -66,23 +81,39 @@ if exist "%AIXFY_HOME%\aixfy-relocator\gradlew.bat" (
     echo ==^> Rebuilding relocator jar...
     pushd "%AIXFY_HOME%\aixfy-relocator"
     call gradlew.bat copyRelocatorJar --no-daemon -q
+    set "GRADLE_ERR=!errorlevel!"
     popd
-    if %errorlevel% neq 0 (
+    if %GRADLE_ERR% neq 0 (
         echo [ERROR] Relocator Gradle build failed.
-        exit /b %errorlevel%
+        exit /b %GRADLE_ERR%
     )
 ) else (
     echo [WARNING] gradlew.bat not found in aixfy-relocator; using the existing lib\tools\aixfy-relocator.jar
+)
+
+if exist "%AIXFY_HOME%\aixfy-gradle-package\gradlew.bat" (
+    echo ==^> Rebuilding Gradle launcher jar...
+    pushd "%AIXFY_HOME%\aixfy-gradle-package"
+    call gradlew.bat shadowJar --no-daemon -q
+    set "GRADLE_ERR=!errorlevel!"
+    popd
+    if %GRADLE_ERR% neq 0 (
+        echo [ERROR] Gradle launcher build failed.
+        exit /b %GRADLE_ERR%
+    )
+) else (
+    echo [WARNING] gradlew.bat not found in aixfy-gradle-package; using the existing lib\tools\aixfy-gradle-9.9.1.jar
 )
 
 :: 4. Build AixfyC compiler driver
 echo ==^> Compiling and packaging custom AixfyC compiler driver...
 pushd "%AIXFY_HOME%\aixfy-kotlin-compiler"
 call gradlew.bat clean shadowJar
+set "GRADLE_ERR=!errorlevel!"
 popd
-if %errorlevel% neq 0 (
+if %GRADLE_ERR% neq 0 (
     echo [ERROR] AixfyC Gradle build failed.
-    exit /b %errorlevel%
+    exit /b %GRADLE_ERR%
 )
 
 if not exist "%AIXFY_HOME%\lib\kotlin-compiler" mkdir "%AIXFY_HOME%\lib\kotlin-compiler"
@@ -105,10 +136,13 @@ echo ==^> Bundling local compilers and libraries...
 xcopy /E /I /Y "%AIXFY_HOME%\lib" "%DIST_DIR%\lib" > nul
 if exist "%DIST_DIR%\lib\repository" rd /s /q "%DIST_DIR%\lib\repository"
 
-:: 6. Smoke test: every jar the Go code resolves must exist in dist/lib/
+:: 6. Smoke test: the built executable and every jar the Go code
+:: resolves must exist in dist/ (the executable used to be missing
+:: from this list: a failed copy in step 1 went unnoticed here too).
 echo ==^> Verifying packaged tools...
 set "MISSING=0"
 for %%j in (
+    "aixfy.exe"
     "lib\tools\aixfy-processor.jar"
     "lib\tools\aixfy-desugar.jar"
     "lib\tools\aixfy-relocator.jar"

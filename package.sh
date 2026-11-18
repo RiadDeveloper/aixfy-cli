@@ -32,8 +32,8 @@ fi
 
 # 3. Rebuild the bundled Kotlin tools so dist/ ships fresh jars.
 # (package.bat does the same steps; this rebuilds the annotation
-# processor, the desugarer and the relocator, whose jars live in
-# lib/tools/.)
+# processor, the desugarer, the relocator and the Gradle launcher,
+# whose jars live in lib/tools/.)
 # Uses the Gradle wrapper of each module; needs network on first run.
 GRADLEW="$AIXFY_HOME/aixfy-annotation-processor/gradlew"
 if [ -f "$GRADLEW" ]; then
@@ -57,6 +57,14 @@ if [ -f "$RELOCATOR_GRADLEW" ]; then
     (cd "$AIXFY_HOME/aixfy-relocator" && ./gradlew copyRelocatorJar --no-daemon -q)
 else
     echo "[WARNING] gradlew not found in aixfy-relocator; using the existing lib/tools/aixfy-relocator.jar"
+fi
+
+GRADLE_PKG_GRADLEW="$AIXFY_HOME/aixfy-gradle-package/gradlew"
+if [ -f "$GRADLE_PKG_GRADLEW" ]; then
+    echo "==> Rebuilding Gradle launcher jar..."
+    (cd "$AIXFY_HOME/aixfy-gradle-package" && ./gradlew shadowJar --no-daemon -q)
+else
+    echo "[WARNING] gradlew not found in aixfy-gradle-package; using the existing lib/tools/aixfy-gradle-9.9.1.jar"
 fi
 
 echo "==> Compiling and packaging custom AixfyC compiler driver..."
@@ -85,10 +93,11 @@ else
     echo "[WARNING] lib directory not found at $AIXFY_HOME/lib"
 fi
 
-# 5. Smoke test: every jar the Go code resolves must exist in dist/lib/
+# 5. Smoke test: the built executable and every jar the Go code resolves must exist in dist/
 echo "==> Verifying packaged tools..."
 MISSING=0
 for jar in \
+    "aixfy" \
     "lib/tools/aixfy-processor.jar" \
     "lib/tools/aixfy-desugar.jar" \
     "lib/tools/aixfy-relocator.jar" \

@@ -31,6 +31,14 @@ data class CompilerArgs(
     companion object {
         private val OS_SEPARATOR = if (System.getProperty("os.name").contains("win", ignoreCase = true)) ";" else ":"
 
+        /**
+         * Flags that take no value. Treating every --flag as taking a
+         * value used to swallow the following positional source file
+         * (--verbose Hi.kt ate Hi.kt as verbose's value, and the build
+         * then failed with "no source files").
+         */
+        private val BOOLEAN_FLAGS = setOf("verbose")
+
         fun parse(args: Array<String>): CompilerArgs {
             val expanded = expandArgs(args)
             val map = mutableMapOf<String, MutableList<String>>()
@@ -40,7 +48,9 @@ data class CompilerArgs(
                 when {
                     arg.startsWith("--") -> {
                         val key = arg.removePrefix("--")
-                        val value = if (i + 1 < expanded.size && !expanded[i + 1].startsWith("--")) {
+                        val value = if (key in BOOLEAN_FLAGS) {
+                            ""
+                        } else if (i + 1 < expanded.size && !expanded[i + 1].startsWith("--")) {
                             i++
                             expanded[i]
                         } else ""

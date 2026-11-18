@@ -2,18 +2,41 @@
 # Manual rebuild of aixfy-processor.jar without Gradle (Gradle daemon TCP is
 # blocked by the sandbox runtime). Mirrors aixfy-annotation-processor/build.gradle:
 #   kotlinc (jvmTarget 1.8, serialization plugin) -> shadow uber jar -> ProGuard 7.4.2
+#
+# Paths: the repo root is derived from this script's location, and the home
+# directory (Gradle cache, JDKs) defaults to $HOME and can be overridden
+# with AIXFY_HOME_DIR. No absolute /home/hatch paths are hardcoded.
 set -euo pipefail
-export JAVA_HOME=/home/hatch/workspace/tools/jdk-17
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+HOME_DIR="${AIXFY_HOME_DIR:-$HOME}"
+export JAVA_HOME="$HOME_DIR/workspace/tools/jdk-17"
 export PATH="$JAVA_HOME/bin:$PATH"
 unset JDK_JAVA_OPTIONS
 
-PROJ=/home/hatch/workspace/aixfy-cli-go/aixfy-annotation-processor
-M2=/home/hatch/.gradle/caches/modules-2/files-2.1
-J9=/home/hatch/.gradle/caches/jars-9
+PROJ="$REPO_ROOT/aixfy-annotation-processor"
+M2="$HOME_DIR/.gradle/caches/modules-2/files-2.1"
 WORK=/tmp/processor-rebuild
 rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/uber"
 
-find_jar() { find "$M2" -name "$1" 2>/dev/null | grep -v sources | head -1; }
+# Deterministic jar lookup: the Gradle cache can hold the same jar under
+# several hash dirs, and `head -1` on find output picked whichever the
+# filesystem returned first. Pick the newest by mtime (ties broken by
+# path), and say so when there was more than one candidate.
+find_jar() {
+  local matches count picked
+  matches=$(find "$M2" -name "$1" 2>/dev/null | grep -v sources | sort)
+  count=$(printf '%s' "$matches" | grep -c . || true)
+  if [ "$count" -eq 0 ]; then
+    echo ""
+    return 0
+  fi
+  if [ "$count" -gt 1 ]; then
+    echo "find_jar: $count copies of $1 in cache; using newest by mtime" >&2
+  fi
+  picked=$(printf '%s\n' "$matches" | while read -r f; do stat -c '%Y %n' "$f"; done | sort -rn -k1,1 -k2 | head -1 | cut -d' ' -f2-)
+  echo "$picked"
+}
 KOTLINC=$(find_jar "kotlin-compiler-embeddable-1.9.24.jar")
 SER_PLUGIN=$(find_jar "kotlin-serialization-compiler-plugin-embeddable-1.9.24.jar")
 STDLIB=$(find_jar "kotlin-stdlib-1.9.24.jar")
@@ -31,7 +54,7 @@ AUTOSVC_ANN=$(find_jar "auto-service-annotations-1.0.1.jar")
 TROVE=$(find_jar "trove4j-1.0.20200330.jar")
 SCRIPT_RT=$(find_jar "kotlin-script-runtime-1.9.24.jar")
 SHADED_JSON="$PROJ/libs/shaded-json.jar"
-ANDROID_RT="/home/hatch/workspace/aixfy-cli-go/lib/appinventor/AndroidRuntime.jar"
+ANDROID_RT="$REPO_ROOT/lib/appinventor/AndroidRuntime.jar"
 PROGUARD=$(find_jar "proguard-base-7.4.2.jar")
 PROGUARD_CORE=$(find_jar "proguard-core-9.1.1.jar")
 PG_STDLIB8=$(find_jar "kotlin-stdlib-jdk8-1.7.20.jar")
@@ -78,5 +101,26 @@ cat > "$WORK/proguard.conf" <<EOF
 EOF
 java -cp "$PROGUARD:$PROGUARD_CORE:$PG_STDLIB8:$PG_GSON:$PG_LOG4J_API:$PG_LOG4J_CORE:$PG_JSON" proguard.ProGuard @"$WORK/proguard.conf"
 echo "obfuscated jar: $(du -h "$WORK/obfuscated.jar" | cut -f1) bytes: $(stat -c %s "$WORK/obfuscated.jar")"
-cp "$WORK/obfuscated.jar" /home/hatch/workspace/aixfy-cli-go/lib/tools/aixfy-processor.jar
-ls -la /home/hatch/workspace/aixfy-cli-go/lib/tools/aixfy-processor.jar
+cp "$WORK/obfuscated.jar" "$REPO_ROOT/lib/tools/aixfy-processor.jar"
+ls -la "$REPO_ROOT/lib/tools/aixfy-processor.jar"
+
+echo "=== smoke check ==="
+OUT_JAR="$REPO_ROOT/lib/tools/aixfy-processor.jar"
+# javac discovers the processor through this services file; a rebuild
+# that lost it would silently produce no components.json.
+unzip -p "$OUT_JAR" META-INF/services/javax.annotation.processing.Processor | grep -q AixfyProcessor \
+  || { echo "SMOKE FAIL: META-INF/services/javax.annotation.processing.Processor missing or does not name AixfyProcessor"; exit 1; }
+echo "services file OK: $(unzip -p "$OUT_JAR" META-INF/services/javax.annotation.processing.Processor)"
+# The entry point class must survive ProGuard unobfuscated (kept by
+# proguard-rules.pro); if it is gone, every build breaks.
+"$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.annotationprocessor.AixfyProcessor >/dev/null \
+  || { echo "SMOKE FAIL: AixfyProcessor class not found in rebuilt jar"; exit 1; }
+echo "AixfyProcessor class OK"
+# The bundled DesignerComponent default must be MIT's 14, not 7.
+# (The only int-valued defaults in this annotation are version = 1
+# and androidMinSdk = 14, so an Integer 14 constant is the check.)
+"$JAVA_HOME/bin/javap" -v -cp "$OUT_JAR" com.google.appinventor.components.annotations.DesignerComponent \
+  | grep -Eq "^ +#[0-9]+ = Integer +14$" \
+  || { echo "SMOKE FAIL: DesignerComponent androidMinSdk default is not 14"; exit 1; }
+echo "DesignerComponent androidMinSdk default 14 OK"
+echo "smoke check passed"

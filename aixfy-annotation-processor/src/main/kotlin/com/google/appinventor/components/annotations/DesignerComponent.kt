@@ -13,7 +13,7 @@ annotation class DesignerComponent(
     val iconName: String = "",
     val version: Int = 1,
     val helpUrl: String = "",
-    val androidMinSdk: Int = 7,
+    val androidMinSdk: Int = 14,
     val versionName: String = "",
     val dateBuilt: String = "",
     val licenseName: String = ""

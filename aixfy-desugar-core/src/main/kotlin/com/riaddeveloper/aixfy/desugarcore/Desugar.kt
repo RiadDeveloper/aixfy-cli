@@ -23,6 +23,28 @@ class ClassInfo {
 
 class DefaultMethodInfo(val methodNode: MethodNode, val owner: String)
 
+/**
+ * Clean-room Java 8 desugarer: rewrites lambdas and interface
+ * default/static methods so the output runs on API 19 (class version
+ * 1.7), where interfaces may only declare abstract methods.
+ *
+ * WHOLE-JAR ASSUMPTION (verified limitation, 2026-11-18): the rewrite
+ * is only sound for code inside the input jar. A default/static
+ * interface method is moved into a `$-CC` companion and every call
+ * site *in this jar* is rewritten to call the companion — but a class
+ * in another, untransformed jar cannot be rewritten, so:
+ * - calling a moved *static* interface method from untransformed code
+ *   fails at runtime with NoSuchMethodError (no stub is left on the
+ *   interface; a V1_7 interface cannot carry a concrete method);
+ * - calling a moved *default* method on an untransformed *implementer*
+ *   fails with AbstractMethodError (the interface keeps only an
+ *   abstract stub, and the implementer never got the synthetic bridge
+ *   this tool adds to in-jar implementers).
+ * There is no fix inside this tool: the call sites live in jars it
+ * never sees. Callers must desugar the whole program together, or
+ * keep such interfaces out of desugared jars. (Default methods called
+ * on *in-jar* implementers do work: the implementer gets a bridge.)
+ */
 class Desugar(
     private val inputJar: Path,
     private val outputJar: Path,
@@ -32,6 +54,13 @@ class Desugar(
 ) {
     private val classInfoMap = HashMap<String, ClassInfo>()
     private val outputClassBytes = HashMap<String, ByteArray>()
+    /**
+     * Multi-release (META-INF/versions/<n>/) class variants, keyed by
+     * full entry path. They are copied through untouched: keying them by
+     * class name like the base classes would collide with (and silently
+     * drop) the base variant, since both share one class name.
+     */
+    private val passthroughEntries = HashMap<String, ByteArray>()
     private val generatedLambdaClasses = HashMap<String, ByteArray>()
     private var lambdaCounter = 0
     /** Library interfaces whose default/static methods were called: their
@@ -53,15 +82,62 @@ class Desugar(
             // Default/static interface methods are natively supported from
             // API 24, and lambdas are desugared downstream by D8/R8 (which
             // always runs after this step in the Aixfy build), so there is
-            // nothing left for this tool to do: copy the jar unchanged.
+            // nothing left for this tool to do: copy the jar unchanged,
+            // with entry timestamps pinned like the transform path does,
+            // so the output stays reproducible.
             println("min_sdk_version is $minSdk (>= 24): interface default/static methods are natively supported; copying input jar unchanged.")
             outputJar.parent?.let { Files.createDirectories(it) }
-            Files.copy(inputJar, outputJar, StandardCopyOption.REPLACE_EXISTING)
+            copyJarWithPinnedTimestamps(inputJar, outputJar)
             return
         }
         analyzeInputJar()
         transformClasses()
         writeOutputJar()
+    }
+
+    /**
+     * Copies [input] to [output] entry by entry, pinning every entry
+     * timestamp (SOURCE_DATE_EPOCH when set, else the zip epoch) and
+     * preserving each entry's compression method, extra data and
+     * comment, so a byte-identical copy is still reproducible. Used by
+     * the minSdk >= 24 fast path, which used to be a raw Files.copy
+     * that kept the input's original timestamps.
+     */
+    private fun copyJarWithPinnedTimestamps(input: Path, output: Path) {
+        val fixedTime = System.getenv("SOURCE_DATE_EPOCH")?.toLongOrNull()?.let { it * 1000 } ?: 0L
+        ZipInputStream(BufferedInputStream(Files.newInputStream(input))).use { zis ->
+            ZipOutputStream(BufferedOutputStream(Files.newOutputStream(output))).use { zos ->
+                var entry: ZipEntry?
+                val buffer = ByteArray(4096)
+                while (zis.nextEntry.also { entry = it } != null) {
+                    val currentEntry = entry!!
+                    val bytes = ByteArrayOutputStream()
+                    var len: Int
+                    while (zis.read(buffer).also { len = it } != -1) {
+                        bytes.write(buffer, 0, len)
+                    }
+                    val data = bytes.toByteArray()
+                    val outEntry = ZipEntry(currentEntry.name).apply {
+                        time = fixedTime
+                        extra = currentEntry.extra
+                        comment = currentEntry.comment
+                        if (currentEntry.method == ZipEntry.STORED) {
+                            // A STORED entry needs size/crc up front;
+                            // recompute them from the bytes just read.
+                            method = ZipEntry.STORED
+                            size = data.size.toLong()
+                            compressedSize = data.size.toLong()
+                            crc = java.util.zip.CRC32().apply { update(data) }.value
+                        } else {
+                            method = ZipEntry.DEFLATED
+                        }
+                    }
+                    zos.putNextEntry(outEntry)
+                    zos.write(data)
+                    zos.closeEntry()
+                }
+            }
+        }
     }
 
     private fun analyzeInputJar() {
@@ -77,6 +153,17 @@ class Desugar(
                         baos.write(buffer, 0, len)
                     }
                     val bytes = baos.toByteArray()
+                    // A multi-release variant (META-INF/versions/<n>/) has
+                    // the same class name as the base class: keying it by
+                    // name would collide with (and silently drop) one of
+                    // the two. Copy versioned variants through untouched
+                    // instead — the Android runtime loads the base class
+                    // at minSdk < 24, so the variant never needs
+                    // desugaring here.
+                    if (currentEntry.name.startsWith("META-INF/versions/")) {
+                        passthroughEntries[currentEntry.name] = bytes
+                        continue
+                    }
                     val cr = ClassReader(bytes)
                     val cn = ClassNode()
                     cr.accept(cn, ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
@@ -321,6 +408,20 @@ class Desugar(
                     writtenEntries.add(entryName)
                 }
 
+                // Multi-release variants pass through untouched (see
+                // analyzeInputJar): same class name as the base class, so
+                // they live under their full entry path, not the class
+                // name, and must be written out explicitly — the
+                // non-class copy pass below skips anything ending in
+                // ".class".
+                for ((entryName, bytes) in passthroughEntries.toSortedMap()) {
+                    if (writtenEntries.add(entryName)) {
+                        zos.putNextEntry(ZipEntry(entryName).apply { time = fixedTime })
+                        zos.write(bytes)
+                        zos.closeEntry()
+                    }
+                }
+
                 var entry: ZipEntry?
                 val buffer = ByteArray(4096)
                 while (zis.nextEntry.also { entry = it } != null) {
@@ -490,11 +591,16 @@ class Desugar(
         samMethodName: String,
         samMethodType: Type,
         implMethod: Handle,
-        capturedTypes: Array<Type>
+        capturedTypes: Array<Type>,
+        serializable: Boolean = false
     ): ByteArray {
         val cw = ResolverClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
+        // A serializable lambda (see visitInvokeDynamicInsn) also
+        // implements java.io.Serializable, or the lambda fails
+        // instanceof/cast checks and serialization outright.
+        val interfaces = if (serializable) arrayOf(interfaceName, "java/io/Serializable") else arrayOf(interfaceName)
         cw.visit(Opcodes.V1_7, Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL or Opcodes.ACC_SUPER,
-            lambdaClassName, null, "java/lang/Object", arrayOf(interfaceName))
+            lambdaClassName, null, "java/lang/Object", interfaces)
 
         for (i in capturedTypes.indices) {
             cw.visitField(Opcodes.ACC_PRIVATE or Opcodes.ACC_FINAL, "arg$" + (i + 1),
@@ -506,10 +612,18 @@ class Desugar(
         mv.visitCode()
         mv.visitVarInsn(Opcodes.ALOAD, 0)
         mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false)
+        // Captured values start at slot 1 (slot 0 is `this`), but a
+        // long/double capture occupies TWO slots: accumulate the slot
+        // index by each capture's size, or every capture after a wide
+        // one loads from the wrong slot (VerifyError: "long_2nd is not
+        // assignable to integer"). The get$Lambda factory below already
+        // did this correctly; the constructor did not.
+        var slot = 1
         for (i in capturedTypes.indices) {
             mv.visitVarInsn(Opcodes.ALOAD, 0)
-            mv.visitVarInsn(capturedTypes[i].getOpcode(Opcodes.ILOAD), i + 1)
+            mv.visitVarInsn(capturedTypes[i].getOpcode(Opcodes.ILOAD), slot)
             mv.visitFieldInsn(Opcodes.PUTFIELD, lambdaClassName, "arg$" + (i + 1), capturedTypes[i].descriptor)
+            slot += capturedTypes[i].size
         }
         mv.visitInsn(Opcodes.RETURN)
         mv.visitMaxs(0, 0)
@@ -807,8 +921,9 @@ class Desugar(
                         // only ever used as a method reference: it stays in
                         // the interface, and the generated lambda cannot
                         // call it. Cannot occur in Java 8 source (private
-                        // interface methods are Java 9+); left as a known
-                        // limitation.
+                        // interface methods are Java 9+); visitMethod below
+                        // now fails loudly on it instead of shipping a jar
+                        // that dies at runtime with ClassFormatError.
                         else -> null
                     }
                     replacement?.let { "$className#$key" to it }
@@ -825,6 +940,35 @@ class Desugar(
 
         override fun visit(version: Int, access: Int, name: String, signature: String?, superName: String?, interfaces: Array<String>?) {
             super.visit(Opcodes.V1_7, access, name, signature, superName, interfaces)
+        }
+
+        // Java 9+ features with no Java 7 equivalent: fail loudly here
+        // instead of emitting a jar that is silently broken. A record
+        // forced to V1_7 keeps its Record attribute but the JVM ignores
+        // it below class version 60, so isRecord() goes false and
+        // getRecordComponents() returns null; a sealed class likewise
+        // loses its PermittedSubclasses (isSealed() false). There is no
+        // faithful V1_7 form of either, so refusing is the honest
+        // behaviour — the same reason minSdk >= 24 skips desugaring
+        // entirely (see run()).
+        override fun visitRecordComponent(
+            name: String?,
+            descriptor: String?,
+            signature: String?
+        ): RecordComponentVisitor? {
+            throw IllegalStateException(
+                "Desugar cannot desugar $className: it is a record (Java 16+), which has no Java 7 " +
+                "equivalent — forcing it to class version 1.7 would silently drop its record components " +
+                "(isRecord() false, getRecordComponents() null). Remove the record or raise minSdk to 24+."
+            )
+        }
+
+        override fun visitPermittedSubclass(permittedSubclass: String?) {
+            throw IllegalStateException(
+                "Desugar cannot desugar $className: it is a sealed class (Java 17+), which has no Java 7 " +
+                "equivalent — forcing it to class version 1.7 would silently drop its permitted subclasses " +
+                "(isSealed() false). Remove the sealed modifier or raise minSdk to 24+."
+            )
         }
 
         override fun visitMethod(access: Int, name: String, desc: String, signature: String?, exceptions: Array<String>?): MethodVisitor? {
@@ -896,6 +1040,22 @@ class Desugar(
                     val newAccess = (access and Opcodes.ACC_PRIVATE.inv() and Opcodes.ACC_PUBLIC.inv()) or Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC
                     val mvCc = companionWriter!!.visitMethod(newAccess, name, companionDesc, signature, exceptions)
                     return MethodDesugarVisitor(api, mvCc, companionName, interfaceLambdaImplRewrites)
+                }
+
+                // A genuine private instance method (Java 9+) that is not
+                // a synthetic lambda implementation: it cannot move to the
+                // companion and cannot stay in the interface either — at
+                // class version 1.7 an interface method must be abstract
+                // or (public) static, so leaving it here ships a jar that
+                // fails at runtime with ClassFormatError ("illegal
+                // modifiers: 0x2"). Fail here, loudly, instead.
+                if ((access and Opcodes.ACC_PRIVATE) != 0 && (access and Opcodes.ACC_STATIC) == 0) {
+                    throw IllegalStateException(
+                        "Desugar cannot desugar $className: private interface method $name$desc is a Java 9+ " +
+                        "feature with no Java 7 equivalent — it would stay in the interface and the class " +
+                        "would fail to load (ClassFormatError: illegal modifiers). Make the method public, " +
+                        "move it out of the interface, or raise minSdk to 24+."
+                    )
                 }
             }
 
@@ -972,8 +1132,23 @@ class Desugar(
 
                 val capturedTypes = Type.getArgumentTypes(descriptor)
 
+                // A serializable lambda ((Runnable & Serializable) () -> ...):
+                // javac emits altMetafactory with FLAG_SERIALIZABLE (bit 0
+                // of the flags argument, bootstrap args index 3). The
+                // generated class must implement java.io.Serializable too,
+                // or the lambda fails instanceof/cast checks and
+                // serialization (ClassCastException / NotSerializableException).
+                // The `interface T extends Runnable, Serializable` form needs
+                // no flag: the generated class inherits Serializable through
+                // the SAM interface. Other altMetafactory flags (markers,
+                // bridges) are not handled: a lambda cast to an intersection
+                // with a non-Serializable marker interface still loses it.
+                val serializable = bootstrapMethodHandle.name == "altMetafactory" &&
+                    bootstrapMethodArguments.size > 3 &&
+                    (bootstrapMethodArguments[3] as? Int)?.let { it and 1 != 0 } == true
+
                 val lambdaClassBytes = generateLambdaClass(
-                    lambdaClassName, interfaceName, name, samMethodType, implMethod, capturedTypes
+                    lambdaClassName, interfaceName, name, samMethodType, implMethod, capturedTypes, serializable
                 )
                 generatedLambdaClasses[lambdaClassName] = lambdaClassBytes
 
@@ -1093,6 +1268,11 @@ fun main(args: Array<String>) {
     var output: Path? = null
     val cp = ArrayList<String>()
     val bcp = ArrayList<String>()
+    // Default for direct CLI invocation only: the Go CLI always passes
+    // --min_sdk_version explicitly. 19 is the floor this desugarer was
+    // written for — below API 24 lambdas and default/static interface
+    // methods need rewriting, and 19 is the lowest minSdk the tool
+    // targets (older targets are untested).
     var minSdk = 19
 
     var i = 0
@@ -1113,15 +1293,15 @@ fun main(args: Array<String>) {
                 val raw = nextValue(arg)
                 minSdk = raw.toIntOrNull() ?: fail("--min_sdk_version needs an integer, got '$raw'")
             }
-            // Accepted for compatibility: the Go CLI always passes these
-            // two. They are NOT implemented here — try-with-resources
-            // desugaring and bridge copying are left to D8/R8 downstream.
-            // Say so instead of silently ignoring them, so a typo'd flag
-            // can never silently change what a build does.
-            "--desugar_try_with_resources_if_needed" ->
-                System.err.println("Desugar: warning: --desugar_try_with_resources_if_needed is accepted but not implemented (try-with-resources desugaring is left to D8/R8)")
-            "--copy_bridges_from_classpath" ->
-                System.err.println("Desugar: warning: --copy_bridges_from_classpath is accepted but not implemented (bridge copying is left to D8/R8)")
+            // Accepted for compatibility: the Go CLI passes these two on
+            // every run, so warning about them here would print a stderr
+            // warning on every desugar run. They are NOT implemented
+            // here — try-with-resources desugaring and bridge copying
+            // are left to D8/R8 downstream — and that is intentional,
+            // not something the caller needs to be told about each time.
+            "--desugar_try_with_resources_if_needed", "--copy_bridges_from_classpath" -> {
+                // Accepted and intentionally ignored; see above.
+            }
             else -> fail("unknown flag '$arg' (did you mean --classpath_entry?); refusing to guess")
         }
         i++
