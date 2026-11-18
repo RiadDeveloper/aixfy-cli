@@ -2266,6 +2266,13 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) []string {
 	// calls at runtime with API-level checks, so the references are never
 	// executed on devices that lack them. Silence them the same way.
 	rules = append(rules, "-dontwarn com.google.android.gms.internal.ads.**")
+	// OneSignal's own classes reference each other in ways ProGuard
+	// flags as unresolved (optional code paths the SDK never takes
+	// without the missing piece). Silence those, and keep the one
+	// descriptor class ProGuard complains is kept only by reference
+	// (FCMInstallationIdException's constructor takes it).
+	rules = append(rules, "-dontwarn com.onesignal.**")
+	rules = append(rules, "-keep class com.onesignal.notifications.internal.registration.impl.FCMInstallationIdFailureReason { *; }")
 	rules = append(rules, "-dontnote android.net.**,com.google.**,kotlin**,org.apache.**")
 	rules = append(rules, "-dontnote proguard.configuration.ConfigurationLogger")
 	rules = append(rules, "-dontnote com.google.devtools.build.android.desugar.runtime.ThrowableExtension")
