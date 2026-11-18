@@ -1,0 +1,128 @@
+package buildstate
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/services"
+)
+
+func fingerprintTestFS(t *testing.T) (*services.FileService, *config.Config) {
+	t.Helper()
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	cfg := &config.Config{Version: "1.0", MinSDK: 7}
+	if err := os.MkdirAll(fs.SrcDir(), 0755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.SrcDir(), "Foo.java"), []byte("class Foo {}"), 0644); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+	if err := os.WriteFile(fs.ConfigFile(), []byte("version: '1.0'\n"), 0644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	return fs, cfg
+}
+
+// TestFingerprintCoversLicenseAndEpoch: editing the license file or
+// changing SOURCE_DATE_EPOCH must change the fingerprint.
+func TestFingerprintCoversLicenseAndEpoch(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+	cfg.License = "LICENSE.txt"
+	licPath := filepath.Join(fs.Cwd, "LICENSE.txt")
+	if err := os.WriteFile(licPath, []byte("license v1"), 0644); err != nil {
+		t.Fatalf("write license: %v", err)
+	}
+	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+	if err := os.WriteFile(licPath, []byte("license v2"), 0644); err != nil {
+		t.Fatalf("rewrite license: %v", err)
+	}
+	edited, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after license edit: %v", err)
+	}
+	if edited == base {
+		t.Fatalf("license edit did not change the fingerprint")
+	}
+	t.Setenv("SOURCE_DATE_EPOCH", "1234567890")
+	withEpoch, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint with SOURCE_DATE_EPOCH: %v", err)
+	}
+	if withEpoch == edited {
+		t.Fatalf("SOURCE_DATE_EPOCH did not change the fingerprint")
+	}
+}
+
+// TestVerifyLastBuildAix: a recorded .aix that was replaced or
+// truncated must fail verification, so the build runs again.
+func TestVerifyLastBuildAix(t *testing.T) {
+	dir := t.TempDir()
+	aix := filepath.Join(dir, "out.aix")
+	if err := os.WriteFile(aix, []byte("good-aix-bytes"), 0644); err != nil {
+		t.Fatalf("write aix: %v", err)
+	}
+	size, sha, err := HashFile(aix)
+	if err != nil {
+		t.Fatalf("HashFile: %v", err)
+	}
+	st := &LastBuild{Fingerprint: "fp", AixFile: aix, AixSize: size, AixSHA256: sha}
+	if ok, why := VerifyLastBuildAix(st); !ok {
+		t.Fatalf("untouched .aix failed verification: %s", why)
+	}
+	// Truncated in place: same path, different size/hash.
+	if err := os.WriteFile(aix, []byte("x"), 0644); err != nil {
+		t.Fatalf("truncate aix: %v", err)
+	}
+	if ok, _ := VerifyLastBuildAix(st); ok {
+		t.Fatalf("truncated .aix passed verification")
+	}
+	// Deleted: fails too.
+	if err := os.Remove(aix); err != nil {
+		t.Fatalf("remove aix: %v", err)
+	}
+	if ok, _ := VerifyLastBuildAix(st); ok {
+		t.Fatalf("deleted .aix passed verification")
+	}
+	// Old records without size/hash verify by existence only.
+	if err := os.WriteFile(aix, []byte("whatever"), 0644); err != nil {
+		t.Fatalf("rewrite aix: %v", err)
+	}
+	legacy := &LastBuild{Fingerprint: "fp", AixFile: aix}
+	if ok, why := VerifyLastBuildAix(legacy); !ok {
+		t.Fatalf("legacy record (no size/hash) failed verification: %s", why)
+	}
+}
+
+// TestHashDirFailsOnUnreadable: an unreadable file must fail the
+// fingerprint loudly instead of being silently skipped.
+func TestHashDirFailsOnUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0644); err != nil {
+		t.Fatalf("write a: %v", err)
+	}
+	// A dangling symlink: WalkDir lists it, ReadFile fails.
+	if err := os.Symlink(filepath.Join(dir, "missing-target"), filepath.Join(dir, "broken.txt")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	h := discardWriter{}
+	if err := hashDir(h, dir); err == nil {
+		t.Fatalf("hashDir silently skipped an unreadable file")
+	}
+	// A missing directory is still fine.
+	if err := hashDir(h, filepath.Join(dir, "no-such-dir")); err != nil {
+		t.Fatalf("hashDir on a missing dir: %v", err)
+	}
+}
+
+type discardWriter struct{}
+
+func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }

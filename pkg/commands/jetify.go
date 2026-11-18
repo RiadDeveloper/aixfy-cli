@@ -2,11 +2,18 @@ package commands
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
@@ -26,6 +33,35 @@ func NewJetifyCommand(fs *services.FileService, lgr *services.Logger, lib *servi
 		lgr: lgr,
 		lib: lib,
 	}
+}
+
+// jetifiedEntry records one file jetify rewrote, for the manifest in
+// .AIXFY/build/jetified.json (hashed into the build fingerprint, so a
+// jetified dependency invalidates the incremental-build cache).
+type jetifiedEntry struct {
+	Path       string `json:"path"`
+	BeforeSHA  string `json:"beforeSha256"`
+	AfterSHA   string `json:"afterSha256"`
+	BackedUp   bool   `json:"backedUp"`
+	BackupPath string `json:"backupPath,omitempty"`
+}
+
+type jetifiedManifest struct {
+	JetifiedAt string          `json:"jetifiedAt"`
+	Files      []jetifiedEntry `json:"files"`
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
@@ -104,78 +140,175 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 
 	javaExe := j.fs.JavaExe()
 
-	// Jetify each file. Write to a temp file first and atomically replace
-	// the original only on success — jetifying in place ("-o <same file>")
-	// corrupts the original (including jars in the shared dependency cache)
-	// if Jetifier fails midway.
+	// Files under the project directory (deps/, extracted AARs) are
+	// the project's own copies and are jetified in place. Anything
+	// else lives in the SHARED dependency cache (the Maven/Gradle
+	// repository): jetifying it in place would rewrite jars other
+	// projects — and other versions of this project — depend on. Those
+	// are backed up under .AIXFY/build/jetify-backup/ BEFORE jetifying,
+	// so a failure midway can restore every file this run already
+	// rewrote instead of leaving a half-jetified cache behind.
+	// (A per-project jetified copy instead would be dead weight: the
+	// build resolves dependencies from the cache, so only the cached
+	// file itself is ever read. Backups + restore keep that working
+	// while making a failed run recoverable.)
+	backupDir := filepath.Join(j.fs.BuildDir(), "jetify-backup")
+	if err := os.MkdirAll(backupDir, 0755); err != nil {
+		j.lgr.Err(fmt.Sprintf("Failed to create jetify backup dir: %v", err))
+		return 1
+	}
+	projectRoot := filepath.Clean(j.fs.Cwd) + string(os.PathSeparator)
+
+	var done []jetifiedEntry
+	fail := func(format string, args ...interface{}) int {
+		j.lgr.Err(fmt.Sprintf(format, args...))
+		j.restoreJetified(done)
+		// The manifest may describe files that no longer match what
+		// is on disk: drop it so the next build cannot skip on a
+		// stale fingerprint.
+		_ = os.Remove(filepath.Join(j.fs.BuildDir(), "jetified.json"))
+		return 1
+	}
+
 	for _, f := range finalFiles {
 		j.lgr.Info(fmt.Sprintf("  %s ...", filepath.Base(f)))
 
-		tmpFile := f + ".jetified.tmp"
-		os.Remove(tmpFile)
-		args := []string{"-jar", jetifierJar, "-i", f, "-o", tmpFile}
-		cmd := exec.Command(javaExe, args...)
-
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			j.lgr.Err(fmt.Sprintf("Failed to get stdout pipe: %v", err))
-			return 1
-		}
-		stderr, err := cmd.StderrPipe()
-		if err != nil {
-			j.lgr.Err(fmt.Sprintf("Failed to get stderr pipe: %v", err))
-			return 1
-		}
-
-		if err := cmd.Start(); err != nil {
-			j.lgr.Err(fmt.Sprintf("Failed to start Jetifier: %v", err))
-			return 1
-		}
-
-		// Read output in goroutines
-		go func() {
-			scanner := bufio.NewScanner(stdout)
-			for scanner.Scan() {
-				line := scanner.Text()
-				if !strings.Contains(line, "You don't need to run Jetifier") {
-					j.lgr.Warn("  - " + line)
-				}
+		beforeSHA, _ := fileSHA256(f)
+		entry := jetifiedEntry{Path: f, BeforeSHA: beforeSHA}
+		if !strings.HasPrefix(filepath.Clean(f), projectRoot) {
+			backupPath := filepath.Join(backupDir, fmt.Sprintf("%d-%s", len(done), filepath.Base(f)))
+			if err := copyFile(f, backupPath); err != nil {
+				return fail("Failed to back up %s before jetifying: %v", f, err)
 			}
-			if err := scanner.Err(); err != nil {
-				j.lgr.Err(fmt.Sprintf("  - Error reading stdout: %v", err))
-			}
-		}()
-
-		go func() {
-			scanner := bufio.NewScanner(stderr)
-			for scanner.Scan() {
-				line := scanner.Text()
-				if !strings.Contains(line, "You don't need to run Jetifier") {
-					j.lgr.Err("  - " + line)
-				}
-			}
-			if err := scanner.Err(); err != nil {
-				j.lgr.Err(fmt.Sprintf("  - Error reading stderr: %v", err))
-			}
-		}()
-
-		if err := cmd.Wait(); err != nil {
-			os.Remove(tmpFile)
-			j.lgr.Err(fmt.Sprintf("Jetifier execution is failure for: %s. Error: %v", f, err))
-			return 1
+			entry.BackedUp = true
+			entry.BackupPath = backupPath
 		}
-		// Gradle-cache jars are read-only, and on Windows replacing a
-		// read-only file fails with access denied (on Unix the
-		// directory permission governs, so this is a no-op there).
-		// Make the destination writable first so the rename succeeds.
-		_ = os.Chmod(f, 0644)
-		if err := os.Rename(tmpFile, f); err != nil {
-			os.Remove(tmpFile)
-			j.lgr.Err(fmt.Sprintf("Failed to replace %s with jetified output: %v", f, err))
-			return 1
+
+		if err := j.jetifyOne(jetifierJar, javaExe, f); err != nil {
+			return fail("Jetifier execution failed for: %s. Error: %v", f, err)
 		}
+		afterSHA, _ := fileSHA256(f)
+		entry.AfterSHA = afterSHA
+		done = append(done, entry)
+	}
+
+	// Record the run: the build fingerprint hashes this manifest, so
+	// a jetified dependency invalidates the incremental-build cache.
+	manifest := jetifiedManifest{
+		JetifiedAt: time.Now().UTC().Format(time.RFC3339),
+		Files:      done,
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err == nil {
+		_ = os.WriteFile(filepath.Join(j.fs.BuildDir(), "jetified.json"), append(data, '\n'), 0644)
 	}
 
 	j.lgr.Info(color.GreenString("JETIFY SUCCESSFUL"))
 	return 0
+}
+
+// restoreJetified copies every backed-up original back over the file
+// this run jetified, most recent first. Best-effort: it logs failures
+// but never fails itself — the caller already reports the real error.
+func (j *JetifyCommand) restoreJetified(done []jetifiedEntry) {
+	for i := len(done) - 1; i >= 0; i-- {
+		entry := done[i]
+		if !entry.BackedUp || entry.BackupPath == "" {
+			continue
+		}
+		_ = os.Chmod(entry.Path, 0644)
+		if err := copyFile(entry.BackupPath, entry.Path); err != nil {
+			j.lgr.Err(fmt.Sprintf("Failed to restore %s from backup %s: %v — restore it by hand", entry.Path, entry.BackupPath, err))
+		}
+	}
+}
+
+// jetifyOne runs the Jetifier standalone on one file, writing to a
+// uniquely-named temp file in the same directory and renaming it over
+// the original only on success — jetifying in place ("-o <same file>")
+// corrupts the original if Jetifier fails midway. Scanner output is
+// drained with a WaitGroup before returning, so no log line is lost
+// and no goroutine outlives the call.
+func (j *JetifyCommand) jetifyOne(jetifierJar, javaExe, f string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(f), ".jetified-*")
+	if err != nil {
+		return fmt.Errorf("failed to create temp file for %s: %w", f, err)
+	}
+	tmpName := tmp.Name()
+	tmp.Close()
+	// The Jetifier writes the output itself, so the placeholder must
+	// go; the name stays unique (CreateTemp) so concurrent runs can
+	// never collide on "<file>.jetified.tmp" as the old code did.
+	os.Remove(tmpName)
+	defer os.Remove(tmpName)
+
+	args := []string{"-jar", jetifierJar, "-i", f, "-o", tmpName}
+	cmd := exec.Command(javaExe, args...)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("failed to get stdout pipe: %w", err)
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return fmt.Errorf("failed to get stderr pipe: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("failed to start Jetifier: %w", err)
+	}
+
+	// Read output in goroutines, with a WaitGroup: returning before
+	// they drain loses the Jetifier's last lines, and the pipes must
+	// be drained before Wait or the child can block writing.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		j.scanJetifierOutput(stdout, false)
+	}()
+	go func() {
+		defer wg.Done()
+		j.scanJetifierOutput(stderr, true)
+	}()
+
+	waitErr := cmd.Wait()
+	wg.Wait()
+	if waitErr != nil {
+		return waitErr
+	}
+	// Gradle-cache jars are read-only, and on Windows replacing a
+	// read-only file fails with access denied (on Unix the
+	// directory permission governs, so this is a no-op there).
+	// Make the destination writable first so the rename succeeds.
+	_ = os.Chmod(f, 0644)
+	if err := os.Rename(tmpName, f); err != nil {
+		return fmt.Errorf("failed to replace %s with jetified output: %w", f, err)
+	}
+	return nil
+}
+
+// scanJetifierOutput drains one Jetifier stream, logging its lines.
+// Long lines (up to 10 MB) are allowed, as in ProcessRunner; a
+// closed pipe at exit is benign and is not reported as an error.
+func (j *JetifyCommand) scanJetifierOutput(r io.Reader, isStderr bool) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.Contains(line, "You don't need to run Jetifier") {
+			continue
+		}
+		if isStderr {
+			j.lgr.Err("  - " + line)
+		} else {
+			j.lgr.Warn("  - " + line)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, os.ErrClosed) {
+			return
+		}
+		j.lgr.Err(fmt.Sprintf("  - Error reading Jetifier output: %v", err))
+	}
 }

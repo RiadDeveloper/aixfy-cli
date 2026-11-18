@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -32,6 +33,48 @@ type LastBuild struct {
 	Version     string `json:"version"`
 	Fingerprint string `json:"fingerprint"`
 	AixFile     string `json:"aixFile"`
+	// AixSize and AixSHA256 identify the .aix this build produced, so
+	// the skip path can verify the file on disk is still that build's
+	// output (not deleted, truncated or replaced). Empty on records
+	// written before they existed: those verify by existence only.
+	AixSize   int64  `json:"aixSize,omitempty"`
+	AixSHA256 string `json:"aixSha256,omitempty"`
+}
+
+// HashFile returns the size and hex SHA-256 of a file's contents.
+func HashFile(path string) (int64, string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	size, err := io.Copy(h, f)
+	if err != nil {
+		return 0, "", err
+	}
+	return size, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// VerifyLastBuildAix checks that the .aix recorded in st is still on
+// disk and still the file that build produced. It returns false with a
+// reason when the file is missing, the wrong size, or the wrong hash —
+// in which case the build must run again instead of skipping.
+func VerifyLastBuildAix(st *LastBuild) (bool, string) {
+	if st == nil || st.AixFile == "" {
+		return false, "no recorded .aix file"
+	}
+	size, sha, err := HashFile(st.AixFile)
+	if err != nil {
+		return false, fmt.Sprintf("recorded .aix %s is not readable: %v", st.AixFile, err)
+	}
+	if st.AixSize != 0 && size != st.AixSize {
+		return false, fmt.Sprintf("recorded .aix %s changed size (%d, expected %d)", st.AixFile, size, st.AixSize)
+	}
+	if st.AixSHA256 != "" && sha != st.AixSHA256 {
+		return false, fmt.Sprintf("recorded .aix %s changed content (hash mismatch)", st.AixFile)
+	}
+	return true, ""
 }
 
 func lastBuildPath(fs *services.FileService) string {
@@ -88,6 +131,11 @@ type FingerprintOptions struct {
 //   - .AIXFY/last_sync.json (which remote versions were resolved —
 //     covers version ranges resolving to a new release without any
 //     aixfy.yml change)
+//   - the license file (it is copied into the .aix), SOURCE_DATE_EPOCH
+//     (it pins every artifact timestamp), the tool jars (processor,
+//     desugarer, R8, relocator) and the JDK (`java -version`)
+//   - .AIXFY/build/jetified.json (jetification state, whose files live
+//     in the shared cache, outside the hashed trees)
 //   - the build flags (see FingerprintOptions) and the config knobs
 //     that change the output
 //   - the aixfy binary itself (a tool update invalidates the cache)
@@ -119,6 +167,48 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 		write("last_sync.json", syncBytes)
 	}
 
+	// The license file: editing it changes the .aix (it is copied
+	// into aiwebres/LICENSE), so it must invalidate the cache.
+	if cfg != nil && cfg.License != "" && !strings.HasPrefix(cfg.License, "http://") && !strings.HasPrefix(cfg.License, "https://") {
+		if data, err := os.ReadFile(filepath.Join(fs.Cwd, cfg.License)); err == nil {
+			write("license", data)
+		}
+	}
+
+	// SOURCE_DATE_EPOCH pins every artifact timestamp: same inputs
+	// under a different epoch are a different build.
+	fmt.Fprintf(h, "source_date_epoch:%s\n", os.Getenv("SOURCE_DATE_EPOCH"))
+
+	// The tool jars: a rebuilt processor, desugarer, R8 (d8.jar) or
+	// relocator changes the output even when every project input is
+	// identical. Missing jars are skipped, not errors — a fresh
+	// install may not have them yet when the fingerprint is first
+	// computed.
+	for _, jar := range []string{"aixfy-processor.jar", "aixfy-desugar.jar", "d8.jar", "aixfy-relocator.jar"} {
+		if path, err := fs.ResolveFilePath("tools", jar); err == nil {
+			if _, sha, err := HashFile(path); err == nil {
+				fmt.Fprintf(h, "tool:%s:%s\n", jar, sha)
+			}
+		}
+	}
+
+	// The JDK: same sources, different javac, different classes.
+	// Hash the `java -version` output (cheap, and it names the exact
+	// runtime); on failure the fingerprint simply omits it.
+	if javaExe := fs.JavaExe(); javaExe != "" {
+		if out, err := exec.Command(javaExe, "-version").CombinedOutput(); err == nil {
+			write("jdk", out)
+		}
+	}
+
+	// Jetification state (see jetify): a jetified dependency changes
+	// the output, and the jetified files themselves live in the shared
+	// cache, outside the hashed trees — so the marker file the jetify
+	// command writes into the build dir stands in for them.
+	if jetifiedBytes, err := os.ReadFile(filepath.Join(fs.BuildDir(), "jetified.json")); err == nil {
+		write("jetified.json", jetifiedBytes)
+	}
+
 	// Build flags and config knobs that change the output.
 	fmt.Fprintf(h, "flags: debug=%v proguard=%v r8=%v zipOptimize=%v r8Dex=%v blocks=%v keepManifest=%v kt=%v versionedAix=%v minSdk=%d\n",
 		opts.Debug, opts.Proguard, opts.R8, opts.ZipOptimize, opts.R8Dex,
@@ -144,12 +234,22 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 }
 
 // hashDir feeds every regular file under dir (sorted, relative paths)
-// into h. A missing directory is not an error.
+// into h. A missing directory is not an error. An unreadable entry or
+// file IS an error: silently skipping it would certify a stale .aix as
+// up to date.
 func hashDir(h io.Writer, dir string) error {
+	if info, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	} else if !info.IsDir() {
+		return fmt.Errorf("not a directory: %s", dir)
+	}
 	var files []string
 	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil // unreadable entries are skipped, not fatal
+			return err
 		}
 		if !d.IsDir() {
 			files = append(files, path)
@@ -167,7 +267,7 @@ func hashDir(h io.Writer, dir string) error {
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			continue
+			return fmt.Errorf("failed to read %s for fingerprint: %w", path, err)
 		}
 		fmt.Fprintf(h, "file:%s:%x\n", filepath.ToSlash(rel), sha256.Sum256(data))
 	}

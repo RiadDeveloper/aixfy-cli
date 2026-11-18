@@ -1,0 +1,267 @@
+package commands
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"aixfy/pkg/services"
+)
+
+// makeTestJar writes a jar with one empty entry per class name and
+// returns its path.
+func makeTestClassJar(t *testing.T, classes ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.jar")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create test jar: %v", err)
+	}
+	zw := zip.NewWriter(f)
+	for _, cls := range classes {
+		w, err := zw.Create(cls)
+		if err != nil {
+			t.Fatalf("create entry %s: %v", cls, err)
+		}
+		if _, err := w.Write([]byte("fake-class-bytes")); err != nil {
+			t.Fatalf("write entry %s: %v", cls, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close test jar: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close test jar file: %v", err)
+	}
+	return path
+}
+
+func newTestBuildCommand() *BuildCommand {
+	return &BuildCommand{lgr: services.NewLogger()}
+}
+
+// TestDedupBoundary: a jar that is 90% duplicate but keeps 10% unique
+// classes must be KEPT (the old >90% rule dropped it and lost those
+// classes); a jar that is 100% duplicate is dropped.
+func TestDeduplicateClasspathJarsBoundary(t *testing.T) {
+	bc := newTestBuildCommand()
+	// 10 classes in the first jar.
+	var first []string
+	for i := 0; i < 10; i++ {
+		first = append(first, filepath.Join("com", "example", "A"+string(rune('0'+i))+".class"))
+	}
+	jarA := makeTestClassJar(t, first...)
+	// 9 duplicates + 1 unique class: 90% overlap, must be kept.
+	almost := append(append([]string{}, first[:9]...), "com/example/Unique.class")
+	jarB := makeTestClassJar(t, almost...)
+	// 100% duplicate: must be dropped.
+	jarC := makeTestClassJar(t, first...)
+
+	got := bc.deduplicateClasspathJars([]string{jarA, jarB, jarC})
+	if len(got) != 2 || got[0] != jarA || got[1] != jarB {
+		t.Fatalf("expected [jarA jarB] (90%%-overlap jar kept, 100%% jar dropped), got %v", got)
+	}
+}
+
+// TestDedupeClasspathJarsMirrorBoundary is the same boundary for the
+// ide.go mirror: the two implementations must stay identical.
+func TestDedupeClasspathJarsMirrorBoundary(t *testing.T) {
+	var first []string
+	for i := 0; i < 10; i++ {
+		first = append(first, filepath.Join("com", "example", "A"+string(rune('0'+i))+".class"))
+	}
+	jarA := makeTestClassJar(t, first...)
+	almost := append(append([]string{}, first[:9]...), "com/example/Unique.class")
+	jarB := makeTestClassJar(t, almost...)
+	jarC := makeTestClassJar(t, first...)
+
+	got := dedupeClasspathJars([]string{jarA, jarB, jarC})
+	if len(got) != 2 || got[0] != jarA || got[1] != jarB {
+		t.Fatalf("mirror: expected [jarA jarB], got %v", got)
+	}
+}
+
+// TestFilterJarsAgainstLibJarBoundary: a jar overlapping android.jar
+// by 10% (1 of 10 classes) must be KEPT — the old >10% rule dropped
+// it and lost its 9 unique classes.
+func TestFilterJarsAgainstLibJarBoundary(t *testing.T) {
+	bc := newTestBuildCommand()
+	var libClasses []string
+	for i := 0; i < 10; i++ {
+		libClasses = append(libClasses, filepath.Join("android", "A"+string(rune('0'+i))+".class"))
+	}
+	libJar := makeTestClassJar(t, libClasses...)
+	// 1 overlapping class + 9 unique: must be kept.
+	partial := append([]string{"android/A0.class"}, []string{
+		"com/example/U0.class", "com/example/U1.class", "com/example/U2.class",
+		"com/example/U3.class", "com/example/U4.class", "com/example/U5.class",
+		"com/example/U6.class", "com/example/U7.class", "com/example/U8.class",
+	}...)
+	jarB := makeTestClassJar(t, partial...)
+	// Fully shadowed: must be dropped.
+	jarC := makeTestClassJar(t, libClasses[:5]...)
+
+	got := bc.filterJarsAgainstLibJar([]string{jarB, jarC}, libJar)
+	if len(got) != 1 || got[0] != jarB {
+		t.Fatalf("expected [jarB] (10%%-overlap jar kept, fully-shadowed jar dropped), got %v", got)
+	}
+}
+
+// TestGetManifestClasses verifies relative-name expansion and the
+// extra element types (activity-alias, instrumentation, application
+// android:name, parentActivityName, targetActivity).
+func TestGetManifestClasses(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	manifest := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <instrumentation android:name=".TestRunner" android:targetPackage="com.example.app" />
+    <application android:name=".MyApp">
+        <activity android:name=".MainActivity" android:parentActivityName="com.example.app.ParentActivity" />
+        <activity-alias android:name="AliasActivity" android:targetActivity=".MainActivity" />
+        <service android:name="com.example.app.MyService" />
+        <receiver android:name=".MyReceiver" />
+        <provider android:name="MyProvider" />
+    </application>
+</manifest>`
+	if err := os.MkdirAll(fs.BuildFilesDir(), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.BuildFilesDir(), "AndroidManifest.xml"), []byte(manifest), 0644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	got := bc.getManifestClasses()
+	want := []string{
+		"com.example.app.MyApp",
+		"com.example.app.MainActivity",
+		"com.example.app.ParentActivity",
+		"com.example.app.AliasActivity",
+		"com.example.app.MainActivity",
+		"com.example.app.MyService",
+		"com.example.app.MyReceiver",
+		"com.example.app.MyProvider",
+		"com.example.app.TestRunner",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("expected %d classes %v, got %v", len(want), want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("class %d: expected %q, got %q", i, want[i], got[i])
+		}
+	}
+	for _, c := range got {
+		if strings.HasPrefix(c, ".") {
+			t.Errorf("unexpanded relative name in keep list: %q", c)
+		}
+	}
+}
+
+// TestNormalizeArgs checks the known-flag-only rewrite: combined
+// short flags and positional values starting with "-" are left alone.
+func TestNormalizeArgs(t *testing.T) {
+	cases := []struct {
+		in, want []string
+	}{
+		{[]string{"aixfy", "build", "-debug"}, []string{"aixfy", "build", "--debug"}},
+		{[]string{"aixfy", "build", "-minSdk=24"}, []string{"aixfy", "build", "--minSdk=24"}},
+		{[]string{"aixfy", "build", "-vd"}, []string{"aixfy", "build", "-vd"}},
+		{[]string{"aixfy", "build", "-d"}, []string{"aixfy", "build", "-d"}},
+		{[]string{"aixfy", "create", "MyExt", "-unknown"}, []string{"aixfy", "create", "MyExt", "-unknown"}},
+		{[]string{"aixfy", "build", "--", "-debug"}, []string{"aixfy", "build", "--", "-debug"}},
+		{[]string{"aixfy", "build", "--color=false"}, []string{"aixfy", "build", "--color=false"}},
+	}
+	for _, c := range cases {
+		got := normalizeArgs(c.in)
+		if len(got) != len(c.want) {
+			t.Errorf("normalizeArgs(%v) = %v, want %v", c.in, got, c.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Errorf("normalizeArgs(%v) = %v, want %v", c.in, got, c.want)
+				break
+			}
+		}
+	}
+}
+
+// TestIncrementComponentVersionsFilename checks that the returned
+// version is the bumped one (the .aix filename must use it, not the
+// pre-bump aixfy.yml version).
+func TestIncrementComponentVersionsFilename(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := os.MkdirAll(filepath.Join(fs.BuildRawDir(), "files"), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	comps := `[{"type": "com.example.Foo", "version": 1}]`
+	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "components.json"), []byte(comps), 0644); err != nil {
+		t.Fatalf("write components.json: %v", err)
+	}
+	infos := `[{"type": "com.example.Foo", "version": 1}]`
+	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "files", "component_build_infos.json"), []byte(infos), 0644); err != nil {
+		t.Fatalf("write build infos: %v", err)
+	}
+	ver, err := bc.incrementComponentVersions()
+	if err != nil {
+		t.Fatalf("incrementComponentVersions: %v", err)
+	}
+	if ver != "2" {
+		t.Fatalf("expected bumped version %q, got %q", "2", ver)
+	}
+	data, err := os.ReadFile(filepath.Join(fs.BuildRawDir(), "components.json"))
+	if err != nil {
+		t.Fatalf("read components.json: %v", err)
+	}
+	if !strings.Contains(string(data), `"version": 2`) {
+		t.Fatalf("components.json was not bumped: %s", data)
+	}
+}
+
+// TestCopyFileAtomic: a copy that fails midway must not truncate the
+// destination (the previous good file stays intact).
+func TestCopyFileAtomic(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "dst.jar")
+	if err := os.WriteFile(dst, []byte("previous-good"), 0644); err != nil {
+		t.Fatalf("write dst: %v", err)
+	}
+	// Missing source: copyFile must fail and leave dst untouched.
+	if err := copyFile(filepath.Join(dir, "missing.jar"), dst); err == nil {
+		t.Fatalf("expected copyFile to fail for a missing source")
+	}
+	data, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatalf("read dst: %v", err)
+	}
+	if string(data) != "previous-good" {
+		t.Fatalf("failed copy corrupted the destination: %q", data)
+	}
+	// A successful copy replaces the destination.
+	src := filepath.Join(dir, "src.jar")
+	if err := os.WriteFile(src, []byte("new-content"), 0644); err != nil {
+		t.Fatalf("write src: %v", err)
+	}
+	if err := copyFile(src, dst); err != nil {
+		t.Fatalf("copyFile: %v", err)
+	}
+	data, err = os.ReadFile(dst)
+	if err != nil {
+		t.Fatalf("read dst: %v", err)
+	}
+	if string(data) != "new-content" {
+		t.Fatalf("successful copy wrote %q", data)
+	}
+}

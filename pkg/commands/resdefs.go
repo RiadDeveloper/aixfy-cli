@@ -3,6 +3,8 @@ package commands
 import (
 	"bytes"
 	"encoding/xml"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -71,7 +73,9 @@ func collectResDefs(aarDir string) (*resourceDefs, error) {
 		if strings.HasPrefix(parts[0], "values") {
 			// Values XML: definitions come from the document.
 			if strings.HasSuffix(path, ".xml") {
-				defs.collectValuesXML(path)
+				if err := defs.collectValuesXML(path); err != nil {
+					return err
+				}
 			}
 			return nil
 		}
@@ -110,10 +114,14 @@ func collectResDefs(aarDir string) (*resourceDefs, error) {
 // break that reference. The styleable's attr list keeps every child
 // attr either way (as "android:name" or "name"), because the R class
 // has a composite field for each of them.
-func (defs *resourceDefs) collectValuesXML(path string) {
+//
+// A malformed values file is an error, not a silent skip: stopping
+// the token stream early (or on any decoder error) would leave the
+// rename table incomplete and rename only part of the AAR.
+func (defs *resourceDefs) collectValuesXML(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return
+		return err
 	}
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	var inResources, inStyleable bool
@@ -128,7 +136,10 @@ func (defs *resourceDefs) collectValuesXML(path string) {
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return
+			if err == io.EOF {
+				return nil
+			}
+			return fmt.Errorf("failed to parse %s: %w", path, err)
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:

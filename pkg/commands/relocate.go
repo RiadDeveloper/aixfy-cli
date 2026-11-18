@@ -108,9 +108,21 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 		os.Remove(outPath)
 		return fmt.Errorf("relocation failed: %w", err)
 	}
-	if err := os.Rename(outPath, artJarPath); err != nil {
-		return fmt.Errorf("failed to replace %s with the relocated jar: %w", artJarPath, err)
+	// Install atomically, but do NOT normalize: the relocator's output
+	// is already reproducible — its entries carry pinned 1980-01-01
+	// timestamps, a zero extended-timestamp extra field, and sorted
+	// order (two baseline AdMob builds hours apart are byte-identical,
+	// sha 949fccf3…). Normalizing it would only strip its data
+	// descriptors/extra fields, which costs ~7 KB in the final .aix
+	// for zero reproducibility gain. R8/ProGuard/desugar DO get
+	// normalized (see replaceJarAtomic): their outputs demonstrably
+	// are not reproducible (S-1: two identical --proguard builds
+	// differed by wall-clock entry times).
+	if err := copyFile(outPath, artJarPath); err != nil {
+		os.Remove(outPath)
+		return fmt.Errorf("failed to install relocated jar: %w", err)
 	}
+	os.Remove(outPath)
 
 	bc.lgr.Info(fmt.Sprintf("Relocated %d classes under %s (see %s).", len(sorted), strings.ReplaceAll(prefix, "/", "."), specPath))
 	return nil

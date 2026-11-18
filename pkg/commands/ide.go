@@ -80,10 +80,13 @@ func compileClasspath(lib *services.LibService, cfg *config.Config, warn func(st
 	return compileClasspath, nil
 }
 
-// dedupeClasspathJars mirrors BuildCommand.deduplicateClasspathJars (same
-// >90% class-overlap rule): a jar whose classes are almost all already
-// covered by an earlier jar is dropped. It has no logger, so dropped jars
-// are not reported — the build path keeps its own logging version.
+// dedupeClasspathJars mirrors BuildCommand.deduplicateClasspathJars
+// (same per-class rule): a jar is dropped only when every one of its
+// classes is already covered by an earlier jar — never at a percentage
+// overlap, which would silently lose the jar's unique classes. It has
+// no logger, so dropped jars are not reported here — the build path
+// keeps its own logging version, and a fully-duplicate jar is routine
+// in the editor classpath, not something the user can act on.
 func dedupeClasspathJars(jarPaths []string) []string {
 	type jarInfo struct {
 		path    string
@@ -123,7 +126,7 @@ func dedupeClasspathJars(jarPaths []string) []string {
 			}
 		}
 
-		if float64(dupCount)/float64(len(jar.classes)) > 0.9 {
+		if dupCount == len(jar.classes) {
 			continue
 		}
 

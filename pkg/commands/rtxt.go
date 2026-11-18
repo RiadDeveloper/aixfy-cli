@@ -14,24 +14,6 @@ import (
 // This file parses R.txt the way Rush does (split on spaces, keep
 // rows with >= 3 parts) and rewrites it with renamed names.
 
-// rtxtRow is one row of R.txt.
-type rtxtRow struct {
-	typ  string
-	name string
-}
-
-// parseRTxt returns the (type, name) rows of an R.txt file.
-func parseRTxt(data []byte) []rtxtRow {
-	var rows []rtxtRow
-	for _, line := range strings.Split(string(data), "\n") {
-		parts := strings.Fields(line)
-		if len(parts) >= 3 {
-			rows = append(rows, rtxtRow{typ: parts[1], name: parts[2]})
-		}
-	}
-	return rows
-}
-
 // rewriteRTxt returns R.txt with every row's name replaced by the
 // rename table's entry for it, when one exists. Lines that are not
 // rows (comments, blanks) pass through unchanged, and the line

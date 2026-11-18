@@ -106,7 +106,10 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 	}
 	for _, aar := range bc.shippedAars {
 		dest := filepath.Join(aarsDir, filepath.Base(aar))
-		if cfg.OptimizeAars && !strings.Contains(filepath.Base(aar), ".repacked.") {
+		// Repackaged AARs always ship whole (their relocated classes
+		// live only inside the AAR); membership in the repackaged set
+		// decides this, not a ".repacked." substring in the name.
+		if cfg.OptimizeAars && !bc.repackedAarPaths[aar] {
 			if err := stripAar(aar, dest); err != nil {
 				return fmt.Errorf("failed to optimize AAR %s: %w", aar, err)
 			}
@@ -137,8 +140,10 @@ var optimizeAarDrop = map[string]bool{
 }
 
 // stripAar rewrites an AAR without the optimizeAarDrop entries,
-// preserving entry order and stamping every entry with the
-// reproducible build time so the output is byte-identical across runs.
+// preserving entry order, Unix mode bits (minus setuid/setgid/sticky,
+// which must never survive into a shipped artifact) and entry
+// comments, and stamping every entry with the reproducible build
+// time so the output is byte-identical across runs.
 func stripAar(src, dest string) error {
 	in, err := zip.OpenReader(src)
 	if err != nil {
@@ -155,9 +160,21 @@ func stripAar(src, dest string) error {
 			continue
 		}
 		hdr := &zip.FileHeader{
-			Name:   f.Name,
-			Method: zip.Deflate,
+			Name:    f.Name,
+			Method:  zip.Deflate,
+			Comment: f.Comment,
 		}
+		// Preserve the entry's Unix mode (executable scripts,
+		// read-only files) from the high 16 bits of ExternalAttrs,
+		// minus setuid/setgid/sticky (0o7000). The entry must also be
+		// marked Unix-created (CreatorVersion high byte 3), or
+		// readers ignore ExternalAttrs entirely and report 0666.
+		hdr.ExternalAttrs = f.ExternalAttrs &^ (0o7000 << 16)
+		ver := f.CreatorVersion & 0xff
+		if ver == 0 {
+			ver = 20
+		}
+		hdr.CreatorVersion = ver | 3<<8
 		// Fixed timestamp, not f.Modified: a build must be
 		// byte-identical no matter when it runs.
 		hdr.SetModTime(utils.ReproducibleTime())

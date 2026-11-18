@@ -53,6 +53,15 @@ type BuildCommand struct {
 	// in the same order — the merge loop records them so repackaging
 	// can match repackage_aars entries by coordinate.
 	shippedAarArts []resolver.Artifact
+	// repackedAarPaths is the set of shipped-AAR paths that were
+	// repackaged (see repackageAars): those ship whole even with
+	// optimize_aars, because their relocated classes live only inside
+	// the AAR. Membership here — not a ".repacked." substring test —
+	// decides that.
+	repackedAarPaths map[string]bool
+	// debugBuild keeps intermediate files (sources.jar, desugar
+	// output) and compiles Java with -g debug info. Set from --debug.
+	debugBuild bool
 	// diag collects parsed compiler errors so a failed build can show a
 	// clean summary instead of only the raw log. Created in compile().
 	diag *diagnostics.Collector
@@ -77,12 +86,36 @@ func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *servic
 
 func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool) int {
 	bc.keepKotlin = kt
+	// --keep-manifest is compatibility-only: manifest classes are
+	// always kept (see gatherProguardRules). The flag is still
+	// recorded in the fingerprint, so keep the value.
 	bc.keepManifest = keepManifest
 	bc.blocks = blocks
 	bc.versionedAix = versionedAix
+	bc.debugBuild = debugBuild
+
+	// --r8-dex is a deprecated alias of --r8: there is no separate
+	// R8-dexer path, and the two flags must fingerprint (and behave)
+	// identically. Fold it into r8Build up front so every check below
+	// — and the fingerprint — sees one flag.
+	if r8Dex {
+		r8Build = true
+		r8Dex = false
+	}
 
 	bc.stopwatch = time.Now()
 	bc.lgr.StartTask("Initializing build")
+
+	// Serialize builds and cleans of this project: two concurrent
+	// builds would race on the same build dirs and .aix file.
+	unlock, err := acquireBuildLock(bc.fs)
+	if err != nil {
+		bc.lgr.StopTask(false)
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+	defer unlock()
 
 	cfg, err := config.LoadConfig(bc.fs.ConfigFile())
 	if err != nil {
@@ -90,6 +123,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
+	// A Kotlin project keeps .kotlin_module metadata even without
+	// --kt: Kotlin sources cannot work without it.
+	bc.keepKotlin = kt || cfg.Kotlin.Enabled
 	// A project-level `java_home` pins the JDK that compiles this project.
 	bc.fs.SetJavaHome(cfg.JavaHome)
 	// Fail fast on a bad `java_home`: JavaExe()/JavacExe() silently fall
@@ -152,11 +188,17 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	fp, fpErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts)
 	if fpErr == nil && !bc.forceRebuild {
 		if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil && st.Fingerprint == fp {
-			if _, err := os.Stat(st.AixFile); err == nil {
+			// A fingerprint match is not enough on its own: the
+			// recorded .aix may have been deleted, truncated or
+			// replaced since the last build. Verify what is actually
+			// on disk (size + SHA-256 when recorded) before skipping.
+			if ok, why := buildstate.VerifyLastBuildAix(st); ok {
 				bc.outputAix = st.AixFile
 				bc.lgr.Log(fmt.Sprintf("Nothing changed since the last build — %s is up to date.", filepath.Base(st.AixFile)), color.GreenString("up to date "))
 				bc.logFinalLine(true)
 				return 0
+			} else if why != "" {
+				bc.lgr.Dbg("Ignoring stale last-build record: " + why)
 			}
 		}
 	}
@@ -201,16 +243,36 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
-	// Parse metadata for analysis
+	// Parse metadata for analysis. A missing file was already reported
+	// above; a read or parse failure here is a real error and must say
+	// which file broke, not silently analyse zero components.
 	var comps []pkgblocks.ComponentMetadata
 	compData, err := os.ReadFile(componentsJson)
-	if err == nil {
-		json.Unmarshal(compData, &comps)
+	if err != nil {
+		bc.lgr.Err(fmt.Sprintf("Unable to read components.json at %s: %v", componentsJson, err))
+		bc.lgr.StopTask(false)
+		bc.logFinalLine(false)
+		return 1
+	}
+	if err := json.Unmarshal(compData, &comps); err != nil {
+		bc.lgr.Err(fmt.Sprintf("Unable to parse components.json at %s: %v", componentsJson, err))
+		bc.lgr.StopTask(false)
+		bc.logFinalLine(false)
+		return 1
 	}
 	var buildInfos []utils.ComponentBuildInfo
 	infoData, err := os.ReadFile(buildInfosJson)
-	if err == nil {
-		json.Unmarshal(infoData, &buildInfos)
+	if err != nil {
+		bc.lgr.Err(fmt.Sprintf("Unable to read component_build_infos.json at %s: %v", buildInfosJson, err))
+		bc.lgr.StopTask(false)
+		bc.logFinalLine(false)
+		return 1
+	}
+	if err := json.Unmarshal(infoData, &buildInfos); err != nil {
+		bc.lgr.Err(fmt.Sprintf("Unable to parse component_build_infos.json at %s: %v", buildInfosJson, err))
+		bc.lgr.StopTask(false)
+		bc.logFinalLine(false)
+		return 1
 	}
 
 	// Run static checks
@@ -235,9 +297,13 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 
 	if cfg.AutoVersion {
-		if err := bc.incrementComponentVersions(); err != nil {
+		if newVersion, err := bc.incrementComponentVersions(); err != nil {
 			bc.catchAndStop(err)
 			return 1
+		} else if newVersion != "" {
+			// The output filename (versioned_aix) must use the
+			// bumped version, not the pre-bump aixfy.yml version.
+			cfg.Version = newVersion
 		}
 	}
 
@@ -299,7 +365,12 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.catchAndStop(err)
 		return 1
 	}
-	os.Remove(sourcesJarPath)
+	// --debug keeps the intermediate sources jar for inspection.
+	if !bc.debugBuild {
+		os.Remove(sourcesJarPath)
+	} else {
+		bc.lgr.Dbg("Debug build: keeping intermediate " + sourcesJarPath)
+	}
 	bc.lgr.StopTask(true)
 
 	if len(cfg.Relocate) > 0 {
@@ -367,13 +438,20 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 	// Record this build so the next one can be incremental and the
 	// version-bump check can compare against it. Best-effort: a
-	// failure here must never fail a successful build.
+	// failure here must never fail a successful build. The .aix size
+	// and hash are recorded so the skip path can verify the file is
+	// still the one this build produced (see VerifyLastBuildAix).
 	if fpErr == nil && bc.outputAix != "" {
-		_ = buildstate.WriteLastBuild(bc.fs, buildstate.LastBuild{
+		lastBuild := buildstate.LastBuild{
 			Version:     cfg.Version,
 			Fingerprint: fp,
 			AixFile:     bc.outputAix,
-		})
+		}
+		if size, sha, err := buildstate.HashFile(bc.outputAix); err == nil {
+			lastBuild.AixSize = size
+			lastBuild.AixSHA256 = sha
+		}
+		_ = buildstate.WriteLastBuild(bc.fs, lastBuild)
 	}
 
 	bc.logFinalLine(true)
@@ -529,6 +607,12 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 
 	if len(manifests) == 0 {
 		bc.lgr.Dbg("No manifests found in dependencies; skipping manifest merge")
+		// ...but the extension's own manifest must still exist: a
+		// missing src/AndroidManifest.xml used to pass silently here
+		// and only fail later, far from the cause.
+		if _, err := os.Stat(mainManifest); err != nil {
+			return fmt.Errorf("src/AndroidManifest.xml is missing at %s (and no dependency ships a manifest to merge): %w", mainManifest, err)
+		}
 		os.Remove(outputManifest)
 		return nil
 	}
@@ -552,10 +636,22 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		return fmt.Errorf("failed to create build raw dir: %w", err)
 	}
 
+	// Stale .class files from a previous build (e.g. a deleted source
+	// file) must not survive into the new build: clear the classes
+	// and kapt dirs first, then recreate them.
+	for _, dir := range []string{bc.fs.BuildClassesDir(), bc.fs.BuildKaptDir()} {
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("failed to clean build dir %s: %w", dir, err)
+		}
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("failed to create build dir %s: %w", dir, err)
+		}
+	}
+
 	var javaFiles []string
 	var ktFiles []string
 
-	filepath.WalkDir(bc.fs.SrcDir(), func(path string, d os.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(bc.fs.SrcDir(), func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -572,8 +668,14 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		}
 		return nil
 	})
+	if walkErr != nil {
+		return fmt.Errorf("failed to list sources in %s: %w", bc.fs.SrcDir(), walkErr)
+	}
 
 	fileCount := len(javaFiles) + len(ktFiles)
+	if fileCount == 0 {
+		return fmt.Errorf("no source files found in %s", bc.fs.SrcDir())
+	}
 	bc.lgr.Info(fmt.Sprintf("Picked %d source file(s)", fileCount))
 
 	compileClasspath, err := bc.buildCompileClasspath(cfg)
@@ -636,6 +738,11 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 		"-proc:none",
 		"-nowarn",
 	}
+	// --debug compiles with -g (all debug info: lines, variables,
+	// source file), so the classes can actually be debugged.
+	if bc.debugBuild {
+		preArgsList = append(preArgsList, "-g")
+	}
 	preArgsList = append(preArgsList, shortPaths(files)...)
 
 	preArgsFile := filepath.Join(bc.fs.BuildFilesDir(), "javac_pre.args")
@@ -655,6 +762,9 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 		"-d", getShortPath(bc.fs.BuildClassesDir()),
 		"-cp", strings.Join(shortPaths(append(classpath, procClasspath)), getCpSeparator()),
 		"-processorpath", getShortPath(procClasspath),
+	}
+	if bc.debugBuild {
+		argsList = append(argsList, "-g")
 	}
 	argsList = append(argsList, shortPaths(files)...)
 
@@ -721,7 +831,11 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(aixfycJar string, classpath []s
 	}
 
 	javaArgs := []string{}
-	if bc.getJavaMajorVersion() >= 9 {
+	javaMajor, err := bc.getJavaMajorVersionE()
+	if err != nil {
+		return fmt.Errorf("could not determine Java version (needed for --add-opens): %w", err)
+	}
+	if javaMajor >= 9 {
 		javaArgs = append(javaArgs,
 			"--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
 			"--add-opens=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED",
@@ -762,7 +876,9 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(classpath []string, ktVer stri
 	kaptJar := kaptJars[0]
 	duplicateKaptJar := filepath.Join(filepath.Dir(kaptJar), "kotlin-annotation-processing.jar")
 	if filepath.Clean(kaptJar) != filepath.Clean(duplicateKaptJar) {
-		copyFile(kaptJar, duplicateKaptJar)
+		if err := copyFile(kaptJar, duplicateKaptJar); err != nil {
+			return fmt.Errorf("failed to copy kapt jar %s to %s: %w", kaptJar, duplicateKaptJar, err)
+		}
 	}
 
 	toolsJarPath := ""
@@ -812,7 +928,11 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(classpath []string, ktVer stri
 	}
 
 	javaArgs := []string{}
-	if bc.getJavaMajorVersion() >= 9 {
+	javaMajor, err := bc.getJavaMajorVersionE()
+	if err != nil {
+		return fmt.Errorf("could not determine Java version (needed for --add-opens): %w", err)
+	}
+	if javaMajor >= 9 {
 		javaArgs = append(javaArgs,
 			"--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
 			"--add-opens=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED",
@@ -862,10 +982,14 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 		}
 		if !d.IsDir() {
 			ext := filepath.Ext(path)
-			if ext == ".class" && !strings.Contains(path, "META-INF") {
-				rel, _ := filepath.Rel(classesDir, path)
-				rel = strings.ReplaceAll(rel, "\\", "/")
-
+			rel, _ := filepath.Rel(classesDir, path)
+			rel = strings.ReplaceAll(rel, "\\", "/")
+			// Kotlin module metadata lives under META-INF/*.kotlin_module.
+			// It is not a .class file, but a Kotlin project cannot work
+			// without it (P2-19): pack it when keepKotlin is set. The
+			// merge into AndroidRuntime.jar applies the same gate.
+			isKotlinModule := bc.keepKotlin && strings.HasPrefix(rel, "META-INF/") && ext == ".kotlin_module"
+			if (ext == ".class" && !strings.Contains(path, "META-INF")) || isKotlinModule {
 				// Fixed timestamp (see utils.ReproducibleTime).
 				hdr := &zip.FileHeader{
 					Name:   rel,
@@ -940,7 +1064,12 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 				continue
 			}
 		}
-		if !strings.HasSuffix(file.Name, ".class") {
+		// .kotlin_module metadata is not a .class file, but a Kotlin
+		// project needs it in the runtime jar (P2-19); the META-INF
+		// gate above already requires a "kotlin" name for META-INF
+		// entries, so this only admits real module metadata.
+		isKotlinModule := bc.keepKotlin && strings.HasSuffix(strings.ToLower(file.Name), ".kotlin_module")
+		if !strings.HasSuffix(file.Name, ".class") && !isKotlinModule {
 			continue
 		}
 
@@ -1052,7 +1181,13 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 						continue
 					}
 				}
-				if !strings.HasSuffix(file.Name, ".class") {
+				// .kotlin_module metadata is not a .class file, but a
+				// Kotlin project needs it in the runtime jar (P2-19);
+				// the META-INF gate above already requires a "kotlin"
+				// name for META-INF entries, so this only admits real
+				// module metadata.
+				isKotlinModule := bc.keepKotlin && strings.HasSuffix(strings.ToLower(file.Name), ".kotlin_module")
+				if !strings.HasSuffix(file.Name, ".class") && !isKotlinModule {
 					continue
 				}
 
@@ -1100,8 +1235,17 @@ func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config)
 	if err := bc.runDesugarer(sourcesJarPath, outputJar, cfg); err != nil {
 		return err
 	}
-	copyFile(outputJar, sourcesJarPath)
-	os.Remove(outputJar)
+	// Install the desugared jar atomically (see replaceJarAtomic): a
+	// failed copy must never ship a corrupt sources jar as success.
+	if err := replaceJarAtomic(outputJar, sourcesJarPath); err != nil {
+		return fmt.Errorf("failed to install desugared jar: %w", err)
+	}
+	// --debug keeps the desugarer's own output for inspection.
+	if !bc.debugBuild {
+		if err := os.Remove(outputJar); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to remove temporary desugar output %s: %w", outputJar, err)
+		}
+	}
 	return nil
 }
 
@@ -1121,8 +1265,14 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 		bootclasspath = path
 	}
 
-	provided, _ := bc.lib.ProvidedDependencies(cfg)
-	extDeps, _ := bc.lib.ExtensionDependencies(cfg, false, true, true)
+	provided, err := bc.lib.ProvidedDependencies(cfg)
+	if err != nil {
+		return fmt.Errorf("failed to list provided dependencies for the desugar classpath: %w", err)
+	}
+	extDeps, err := bc.lib.ExtensionDependencies(cfg, false, true, true)
+	if err != nil {
+		return fmt.Errorf("failed to list extension dependencies for the desugar classpath: %w", err)
+	}
 	allDeps := append(provided, extDeps...)
 
 	var classpathJars []string
@@ -1160,7 +1310,10 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 		return err
 	}
 
-	tempDumpDir, _ := os.MkdirTemp(bc.fs.BuildFilesDir(), "dump")
+	tempDumpDir, err := os.MkdirTemp(bc.fs.BuildFilesDir(), "dump")
+	if err != nil {
+		return fmt.Errorf("failed to create desugar dump dir: %w", err)
+	}
 	defer os.RemoveAll(tempDumpDir)
 
 	desugarJar, err := bc.lib.DesugarJar()
@@ -1169,7 +1322,11 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 	}
 
 	args := []string{}
-	if bc.getJavaMajorVersion() >= 9 {
+	javaMajor, err := bc.getJavaMajorVersionE()
+	if err != nil {
+		return fmt.Errorf("could not determine Java version (needed for --add-opens): %w", err)
+	}
+	if javaMajor >= 9 {
 		args = append(args, "--add-opens", "java.base/java.lang.invoke=ALL-UNNAMED")
 	}
 	args = append(args,
@@ -1239,8 +1396,14 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 
-	copyFile(optimizedJar, artJarPath)
-	os.Remove(optimizedJar)
+	// Install the optimized jar atomically (see replaceJarAtomic): a
+	// failed copy must never ship a corrupt/unshrunk jar as success.
+	if err := replaceJarAtomic(optimizedJar, artJarPath); err != nil {
+		return fmt.Errorf("failed to install ProGuard output: %w", err)
+	}
+	if err := os.Remove(optimizedJar); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove temporary ProGuard output %s: %w", optimizedJar, err)
+	}
 	return nil
 }
 
@@ -1262,11 +1425,31 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		"--lib", getShortPath(androidJar),
 	}
 
+	// --lib takes jars, not raw .aar files: resolve the provided
+	// dependencies to their classpath jars, exactly like R8/ProGuard
+	// do (same dedup, same android.jar overlap filter). A raw .aar
+	// passed as --lib made D8 resolve the wrong classes — or fail.
 	provided, _ := bc.lib.ProvidedDependencies(cfg)
+	var libraryJars []string
+	seen := make(map[string]bool)
+	idx := make(map[string]*resolver.Artifact)
+	for i := range provided {
+		idx[provided[i].Coordinate] = &provided[i]
+	}
 	for _, art := range provided {
-		if art.ArtifactFile != "" {
-			args = append(args, "--lib", getShortPath(art.ArtifactFile))
+		jars := art.ClasspathJars(idx)
+		for _, jar := range jars {
+			if !seen[jar] && jar != "" {
+				seen[jar] = true
+				libraryJars = append(libraryJars, jar)
+			}
 		}
+	}
+	libraryJars = bc.deduplicateClasspathJars(libraryJars)
+	libraryJars = bc.deduplicateStrictClasspathJars(libraryJars)
+	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
+	for _, lib := range libraryJars {
+		args = append(args, "--lib", getShortPath(lib))
 	}
 
 	args = append(args, "--release")
@@ -1374,8 +1557,22 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 
-	copyFile(shrunkJar, artJarPath)
-	os.Remove(shrunkJar)
+	// Install the shrunk jar atomically (temp file + rename, so a
+	// failed copy never ships a corrupt/unshrunk jar as success),
+	// but do NOT normalize it: R8's output is already reproducible
+	// — it preserves the merged jar's pinned 1980-01-01 timestamps,
+	// and two identical baseline builds are byte-identical (PropTest
+	// --r8 twice, AdMob twice, same sha256). Normalizing would only
+	// strip R8's data descriptors/extra fields, which costs ~7 KB in
+	// the final .aix for zero reproducibility gain. ProGuard is the
+	// opposite case and keeps the normalize path (see execProGuard):
+	// its output demonstrably stamps wall-clock entry times (S-1).
+	if err := copyFile(shrunkJar, artJarPath); err != nil {
+		return fmt.Errorf("failed to install R8 output: %w", err)
+	}
+	if err := os.Remove(shrunkJar); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove temporary R8 output %s: %w", shrunkJar, err)
+	}
 	return nil
 }
 
@@ -1443,7 +1640,14 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	aixFile := filepath.Join(outDir, aixName)
 	bc.outputAix = aixFile
 
-	outFile, err := os.Create(aixFile)
+	// Write to a temp file first: os.Create truncates the previous
+	// good .aix immediately, so a failed build used to destroy the
+	// last working artifact. The temp file is renamed into place only
+	// once the whole zip is written and closed successfully, and is
+	// deleted on any failure.
+	tmpAixFile := aixFile + ".tmp"
+	os.Remove(tmpAixFile) // stale temp from a crashed build
+	outFile, err := os.Create(tmpAixFile)
 	if err != nil {
 		return err
 	}
@@ -1492,7 +1696,9 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 			}
 			defer f.Close()
 
-			io.Copy(w, f)
+			if _, err := io.Copy(w, f); err != nil {
+				return fmt.Errorf("failed to write %s into the .aix: %w", rel, err)
+			}
 		}
 		return nil
 	})
@@ -1505,36 +1711,45 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	if closeErr := outFile.Close(); closeErr != nil && err == nil {
 		err = closeErr
 	}
+	if err != nil {
+		os.Remove(tmpAixFile)
+		return err
+	}
 
-	if err == nil {
-		bc.lgr.Info("Generated AIX file at " + color.BlueString(filepath.Base(aixFile)))
+	// Publish atomically: until this rename the previous good .aix
+	// stays in place.
+	if err := os.Rename(tmpAixFile, aixFile); err != nil {
+		os.Remove(tmpAixFile)
+		return fmt.Errorf("failed to publish %s: %w", aixFile, err)
+	}
 
-		// Update documentation.md size placeholder if it exists
-		extTxtFile := filepath.Join(outDir, "documentation.md")
-		if fi, statErr := os.Stat(extTxtFile); statErr == nil && !fi.IsDir() {
-			if docBytes, readErr := os.ReadFile(extTxtFile); readErr == nil {
-				docContent := string(docBytes)
-				if aixFi, aixStatErr := os.Stat(aixFile); aixStatErr == nil {
-					aixSize := aixFi.Size()
-					var sizeStr string
-					aixSizeKB := float64(aixSize) / 1024.0
-					if aixSizeKB >= 1024.0 {
-						sizeStr = fmt.Sprintf("%.2f MB", aixSizeKB/1024.0)
-					} else {
-						sizeStr = fmt.Sprintf("%.2f KB", aixSizeKB)
-					}
-					// Replace placeholder line
-					placeholder := ":aix-size: KB"
-					replacement := sizeStr
-					if strings.Contains(docContent, placeholder) {
-						docContent = strings.Replace(docContent, placeholder, replacement, -1)
-						_ = os.WriteFile(extTxtFile, []byte(docContent), 0644)
-					}
+	bc.lgr.Info("Generated AIX file at " + color.BlueString(filepath.Base(aixFile)))
+
+	// Update documentation.md size placeholder if it exists
+	extTxtFile := filepath.Join(outDir, "documentation.md")
+	if fi, statErr := os.Stat(extTxtFile); statErr == nil && !fi.IsDir() {
+		if docBytes, readErr := os.ReadFile(extTxtFile); readErr == nil {
+			docContent := string(docBytes)
+			if aixFi, aixStatErr := os.Stat(aixFile); aixStatErr == nil {
+				aixSize := aixFi.Size()
+				var sizeStr string
+				aixSizeKB := float64(aixSize) / 1024.0
+				if aixSizeKB >= 1024.0 {
+					sizeStr = fmt.Sprintf("%.2f MB", aixSizeKB/1024.0)
+				} else {
+					sizeStr = fmt.Sprintf("%.2f KB", aixSizeKB)
+				}
+				// Replace placeholder line
+				placeholder := ":aix-size: KB"
+				replacement := sizeStr
+				if strings.Contains(docContent, placeholder) {
+					docContent = strings.Replace(docContent, placeholder, replacement, -1)
+					_ = os.WriteFile(extTxtFile, []byte(docContent), 0644)
 				}
 			}
 		}
 	}
-	return err
+	return nil
 }
 
 func (bc *BuildCommand) javaExe() string {
@@ -1579,14 +1794,58 @@ func copyFile(src, dst string) error {
 	}
 	defer in.Close()
 
-	out, err := os.Create(dst)
+	// Write to a temp file in the destination directory and rename it
+	// into place, so a failed copy never leaves a truncated dst
+	// behind — dst may be the previous good build output, and a
+	// half-written jar shipped as success is worse than a failure.
+	dir := filepath.Dir(dst)
+	tmp, err := os.CreateTemp(dir, ".aixfy-copy-*")
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := io.Copy(tmp, in); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		return err
+	}
+	return nil
+}
 
-	_, err = io.Copy(out, in)
-	return err
+// replaceJarAtomic normalizes src (sorted entries, pinned timestamps —
+// see normalizeJar in aarrename.go) into a temp file next to dst and
+// renames it over dst. The rename is atomic, so a failure anywhere
+// before it leaves the previous good jar untouched, and the result is
+// byte-identical across builds no matter what timestamps the tool
+// (ProGuard, R8, the desugarer, the relocator) stamped on its output.
+func replaceJarAtomic(src, dst string) error {
+	dir := filepath.Dir(dst)
+	tmp, err := os.CreateTemp(dir, ".aixfy-jar-*")
+	if err != nil {
+		return fmt.Errorf("failed to create temp file for %s: %w", dst, err)
+	}
+	tmpName := tmp.Name()
+	tmp.Close()
+	defer os.Remove(tmpName)
+	if err := normalizeJar(src, tmpName); err != nil {
+		return fmt.Errorf("failed to normalize %s: %w", src, err)
+	}
+	if err := os.Chmod(tmpName, 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		return fmt.Errorf("failed to install %s: %w", dst, err)
+	}
+	return nil
 }
 
 func (bc *BuildCommand) copyAssets(cfg *config.Config) error {
@@ -1601,6 +1860,11 @@ func (bc *BuildCommand) copyAssets(cfg *config.Config) error {
 		src := filepath.Join(assetsDir, el)
 		dest := filepath.Join(assetsDestDir, el)
 		if _, err := os.Stat(src); err == nil {
+			// Nested asset paths (e.g. "data/nested/file.json")
+			// need their parent dirs, like copyXmls already does.
+			if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+				return err
+			}
 			if err := copyFile(src, dest); err != nil {
 				return err
 			}
@@ -1648,20 +1912,24 @@ func (bc *BuildCommand) copyXmls(cfg *config.Config) error {
 	return nil
 }
 
-func (bc *BuildCommand) incrementComponentVersions() error {
+// incrementComponentVersions bumps the version of every component in
+// components.json (and component_build_infos.json) by one and returns
+// the new version of the first component ("" when nothing was bumped),
+// so the output filename can use the bumped version.
+func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 	componentsFile := filepath.Join(bc.fs.BuildRawDir(), "components.json")
 	if _, err := os.Stat(componentsFile); os.IsNotExist(err) {
-		return nil
+		return "", nil
 	}
 
 	bytes, err := os.ReadFile(componentsFile)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	var comps []map[string]interface{}
 	if err := json.Unmarshal(bytes, &comps); err != nil {
-		return err
+		return "", err
 	}
 
 	incrVersion := func(v interface{}) interface{} {
@@ -1677,6 +1945,17 @@ func (bc *BuildCommand) incrementComponentVersions() error {
 		}
 		return v
 	}
+	formatVersion := func(v interface{}) string {
+		switch val := v.(type) {
+		case float64:
+			return strconv.FormatFloat(val, 'f', -1, 64)
+		case int:
+			return strconv.Itoa(val)
+		case string:
+			return val
+		}
+		return ""
+	}
 
 	for _, comp := range comps {
 		if v, ok := comp["version"]; ok {
@@ -1686,11 +1965,11 @@ func (bc *BuildCommand) incrementComponentVersions() error {
 
 	updatedBytes, err := json.MarshalIndent(comps, "", "  ")
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if err := os.WriteFile(componentsFile, updatedBytes, 0644); err != nil {
-		return err
+		return "", err
 	}
 
 	buildInfosFile := filepath.Join(bc.fs.BuildRawDir(), "files", "component_build_infos.json")
@@ -1714,7 +1993,12 @@ func (bc *BuildCommand) incrementComponentVersions() error {
 		}
 	}
 
-	return nil
+	if len(comps) > 0 {
+		if v, ok := comps[0]["version"]; ok {
+			return formatVersion(v), nil
+		}
+	}
+	return "", nil
 }
 
 func (bc *BuildCommand) deannotateSources(sourcesJarPath string, cfg *config.Config) error {
@@ -1765,7 +2049,6 @@ public class Deannotate {
 
     public static void main(String[] args) throws Exception {
         Path jarPath = Paths.get(args[0]);
-        boolean kotlinEnabled = Boolean.parseBoolean(args[1]);
 
         Path tempJarPath = jarPath.resolveSibling(jarPath.getFileName().toString().replace(".jar", "_temp.jar"));
 
@@ -1787,7 +2070,7 @@ public class Deannotate {
                         baos.write(buffer, 0, len);
                     }
                     byte[] classBytes = baos.toByteArray();
-                    byte[] modifiedBytes = deannotateClass(classBytes, kotlinEnabled);
+                    byte[] modifiedBytes = deannotateClass(classBytes);
                     zos.write(modifiedBytes);
                 } else {
                     int len;
@@ -1803,15 +2086,18 @@ public class Deannotate {
         Files.move(tempJarPath, jarPath);
     }
 
-    private static byte[] deannotateClass(byte[] classBytes, final boolean kotlinEnabled) {
+    private static byte[] deannotateClass(byte[] classBytes) {
         ClassReader cr = new ClassReader(classBytes);
         ClassWriter cw = new ClassWriter(0);
 
         ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, cw) {
             private boolean shouldStrip(String desc) {
-                if (kotlinEnabled) {
-                    return desc.equals("Lcom/google/appinventor/components/annotations/SimpleObject;");
-                }
+                // The same full set for Java and Kotlin: the
+                // annotation processor already consumed these at
+                // compile time, so keeping them on Kotlin classes
+                // (the old code stripped only @SimpleObject there,
+                // for no documented reason) only leaked designer
+                // metadata into the shipped jar.
                 return STRIP_ANNOTATIONS.contains(desc);
             }
 
@@ -1875,7 +2161,6 @@ public class Deannotate {
 		"-cp", desugarJar + string(filepath.ListSeparator) + asmJar,
 		javaFile,
 		sourcesJarPath,
-		strconv.FormatBool(cfg.Kotlin.Enabled),
 	}
 
 	return pr.RunExecutable(bc.javaExe(), args, env)
@@ -1941,42 +2226,66 @@ func writeArgsFile(path string, args []string) error {
 	return os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0644)
 }
 
-func (bc *BuildCommand) getJavaMajorVersion() int {
+// getJavaMajorVersionE returns the major version of the JDK that
+// compiles this project (8, 11, 17, 21, ...). It FAILS LOUDLY when
+// the version cannot be determined: the old silent fallback to 8
+// skipped the --add-opens flags the Kotlin compiler and the
+// desugarer need on JDK 9+, and the build then failed later with a
+// cryptic module error instead of saying the JDK could not be read.
+func (bc *BuildCommand) getJavaMajorVersionE() (int, error) {
 	cmd := exec.Command(bc.javaExe(), "-version")
 	var out bytes.Buffer
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return 8
+		return 0, fmt.Errorf("failed to run %s -version: %w", bc.javaExe(), err)
 	}
 	output := out.String()
 	idx := strings.Index(output, "version \"")
 	if idx == -1 {
-		return 8
+		return 0, fmt.Errorf("could not parse a version from %s -version output: %q", bc.javaExe(), output)
 	}
 	start := idx + len("version \"")
 	end := strings.Index(output[start:], "\"")
 	if end == -1 {
-		return 8
+		return 0, fmt.Errorf("could not parse a version from %s -version output: %q", bc.javaExe(), output)
 	}
 	verStr := output[start : start+end]
 	if strings.HasPrefix(verStr, "1.") {
 		parts := strings.Split(verStr, ".")
 		if len(parts) > 1 {
 			if v, err := strconv.Atoi(parts[1]); err == nil {
-				return v
+				return v, nil
 			}
 		}
 	} else {
 		parts := strings.Split(verStr, ".")
 		if len(parts) > 0 {
 			if v, err := strconv.Atoi(parts[0]); err == nil {
-				return v
+				return v, nil
 			}
 		}
+	}
+	return 0, fmt.Errorf("could not parse Java version %q from %s -version", verStr, bc.javaExe())
+}
+
+// getJavaMajorVersion is the legacy fallback used by callers outside
+// the build pipeline (aixfy test): 8 when the version cannot be
+// determined. Build code must use getJavaMajorVersionE and fail loudly.
+func (bc *BuildCommand) getJavaMajorVersion() int {
+	if v, err := bc.getJavaMajorVersionE(); err == nil {
+		return v
 	}
 	return 8
 }
 
+// deduplicateClasspathJars drops jars that add nothing new — and ONLY
+// those. The dedup decision is per class, not per jar: a jar is dropped
+// only when every one of its classes is already provided by an earlier
+// jar. The old rule dropped a jar at >90% overlap, silently losing the
+// unique classes in its remaining <10% (and the android.jar filter
+// below did the same at >10% overlap). A dropped jar is logged at
+// warning level with its class count, so the loss is visible — with
+// this rule a dropped jar loses no unique class by construction.
 func (bc *BuildCommand) deduplicateClasspathJars(jarPaths []string) []string {
 	type JarInfo struct {
 		path    string
@@ -2016,9 +2325,8 @@ func (bc *BuildCommand) deduplicateClasspathJars(jarPaths []string) []string {
 			}
 		}
 
-		overlap := float64(dupCount) / float64(len(jar.classes))
-		if overlap > 0.9 {
-			bc.lgr.Dbg(fmt.Sprintf("Filtering out duplicate classpath jar: %s (%.1f%% overlap with existing classpath)", filepath.Base(jar.path), overlap*100))
+		if dupCount == len(jar.classes) {
+			bc.lgr.Warn(fmt.Sprintf("Filtering out duplicate classpath jar: %s (all %d classes already on the classpath)", filepath.Base(jar.path), len(jar.classes)))
 			continue
 		}
 
@@ -2076,9 +2384,11 @@ func (bc *BuildCommand) deduplicateStrictClasspathJars(jarPaths []string) []stri
 	return finalJars
 }
 
-// filterJarsAgainstLibJar removes from jarPaths any jar that contains classes
-// already present in libJar (e.g. android.jar). R8 and ProGuard both reject
-// duplicate class definitions across --lib and --classpath entries.
+// filterJarsAgainstLibJar removes from jarPaths any jar whose classes
+// are ALL already present in libJar (e.g. android.jar) — fully
+// shadowed jars only. R8 and ProGuard both reject duplicate class
+// definitions across --lib and --classpath entries, but a jar with
+// even one unique class must stay, or that class is lost.
 func (bc *BuildCommand) filterJarsAgainstLibJar(jarPaths []string, libJar string) []string {
 	// Build the set of all class names in the lib jar
 	libClasses := make(map[string]bool)
@@ -2113,8 +2423,11 @@ func (bc *BuildCommand) filterJarsAgainstLibJar(jarPaths []string, libJar string
 			}
 		}
 		r.Close()
-		if total > 0 && float64(dupCount)/float64(total) > 0.1 {
-			bc.lgr.Dbg(fmt.Sprintf("Removing classpath jar shadowed by lib jar: %s (%d/%d classes overlap with android.jar)", filepath.Base(path), dupCount, total))
+		// Drop only jars fully shadowed by the lib jar: the old rule
+		// dropped anything with >10% overlap, silently losing the
+		// jar's unique classes (see deduplicateClasspathJars).
+		if total > 0 && dupCount == total {
+			bc.lgr.Warn(fmt.Sprintf("Removing classpath jar shadowed by lib jar: %s (all %d classes overlap with %s)", filepath.Base(path), total, filepath.Base(libJar)))
 			continue
 		}
 		result = append(result, path)
@@ -2130,16 +2443,22 @@ func (bc *BuildCommand) getManifestClasses() []string {
 	}
 
 	type ManifestComponent struct {
-		Name string `xml:"http://schemas.android.com/apk/res/android name,attr"`
+		Name               string `xml:"http://schemas.android.com/apk/res/android name,attr"`
+		ParentActivityName string `xml:"http://schemas.android.com/apk/res/android parentActivityName,attr"`
+		TargetActivity     string `xml:"http://schemas.android.com/apk/res/android targetActivity,attr"`
 	}
 	type ManifestApplication struct {
-		Activities []ManifestComponent `xml:"activity"`
-		Services   []ManifestComponent `xml:"service"`
-		Receivers  []ManifestComponent `xml:"receiver"`
-		Providers  []ManifestComponent `xml:"provider"`
+		Name            string              `xml:"http://schemas.android.com/apk/res/android name,attr"`
+		Activities      []ManifestComponent `xml:"activity"`
+		ActivityAliases []ManifestComponent `xml:"activity-alias"`
+		Services        []ManifestComponent `xml:"service"`
+		Receivers       []ManifestComponent `xml:"receiver"`
+		Providers       []ManifestComponent `xml:"provider"`
 	}
 	type ManifestXML struct {
-		Application ManifestApplication `xml:"application"`
+		Package          string              `xml:"package,attr"`
+		Application      ManifestApplication `xml:"application"`
+		Instrumentations []ManifestComponent `xml:"instrumentation"`
 	}
 
 	var m ManifestXML
@@ -2147,18 +2466,49 @@ func (bc *BuildCommand) getManifestClasses() []string {
 		return nil
 	}
 
-	var classes []string
-	addClasses := func(components []ManifestComponent) {
-		for _, c := range components {
-			if c.Name != "" {
-				classes = append(classes, c.Name)
+	// Manifest class names are usually relative (".Bar", or a bare
+	// "Bar"): expand them against the manifest's package, or the
+	// keep rule becomes the invalid `-keep class .Bar`.
+	resolve := func(name string) string {
+		if name == "" {
+			return ""
+		}
+		if strings.HasPrefix(name, ".") {
+			return m.Package + name
+		}
+		if !strings.Contains(name, ".") {
+			if m.Package == "" {
+				return name
 			}
+			return m.Package + "." + name
+		}
+		return name
+	}
+
+	var classes []string
+	add := func(name string) {
+		if name != "" {
+			classes = append(classes, resolve(name))
 		}
 	}
-	addClasses(m.Application.Activities)
+	addClasses := func(components []ManifestComponent) {
+		for _, c := range components {
+			add(c.Name)
+		}
+	}
+	add(m.Application.Name)
+	for _, c := range m.Application.Activities {
+		add(c.Name)
+		add(c.ParentActivityName)
+	}
+	for _, c := range m.Application.ActivityAliases {
+		add(c.Name)
+		add(c.TargetActivity)
+	}
 	addClasses(m.Application.Services)
 	addClasses(m.Application.Receivers)
 	addClasses(m.Application.Providers)
+	addClasses(m.Instrumentations)
 
 	return classes
 }

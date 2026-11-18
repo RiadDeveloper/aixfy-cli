@@ -28,7 +28,9 @@ func Unzip(src string, dest string) error {
 
 		if f.FileInfo().IsDir() {
 			// Make Folder
-			os.MkdirAll(fpath, os.ModePerm)
+			if err := os.MkdirAll(fpath, os.ModePerm); err != nil {
+				return err
+			}
 			continue
 		}
 
@@ -37,7 +39,12 @@ func Unzip(src string, dest string) error {
 			return err
 		}
 
-		outFile, err := os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
+		// Strip setuid/setgid/sticky bits from the entry's mode: an
+		// archive must never install a setuid binary. Perm() keeps
+		// only the 0777 permission bits (executable scripts stay
+		// executable); the setuid/setgid/sticky flags live outside
+		// Perm() and are dropped.
+		outFile, err := os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode().Perm())
 		if err != nil {
 			return err
 		}

@@ -2,20 +2,38 @@ package utils
 
 import (
 	"bufio"
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"sync"
+	"time"
 )
 
 // ProcessRunner handles executing external commands and forwarding stdout/stderr to a callback.
 type ProcessRunner struct {
 	LogCallback func(string)
+	// Timeout caps a single command. When unset, a generous default
+	// (30 minutes) applies: a hung subprocess must fail the build,
+	// not hang it forever. Set it lower only for commands known to be
+	// quick; javac, R8 and the resolvers can legitimately take minutes.
+	Timeout time.Duration
 }
+
+// defaultProcessTimeout is the cap applied when Timeout is unset.
+const defaultProcessTimeout = 30 * time.Minute
 
 // RunExecutable starts the specified executable with arguments and extra environment variables.
 func (pr *ProcessRunner) RunExecutable(exe string, args []string, extraEnv []string) error {
-	cmd := exec.Command(exe, args...)
+	timeout := pr.Timeout
+	if timeout <= 0 {
+		timeout = defaultProcessTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
 
 	// Configure environment variables
 	cmd.Env = os.Environ()
@@ -52,6 +70,9 @@ func (pr *ProcessRunner) RunExecutable(exe string, args []string, extraEnv []str
 
 	waitErr := cmd.Wait()
 	wg.Wait()
+	if ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("%s timed out after %s: %w", exe, timeout, waitErr)
+	}
 	return waitErr
 }
 
@@ -66,7 +87,29 @@ func (pr *ProcessRunner) streamOutput(r io.Reader) {
 			pr.LogCallback(scanner.Text())
 		}
 	}
-	if err := scanner.Err(); err != nil && pr.LogCallback != nil {
+	err := scanner.Err()
+	if err == nil {
+		return
+	}
+	// A line longer than the cap stops the scanner — but the child may
+	// still be writing. Drain the rest so it never blocks on a full
+	// pipe (which would deadlock cmd.Wait), and say so once instead
+	// of losing the tail silently.
+	if errors.Is(err, bufio.ErrTooLong) {
+		_, _ = io.Copy(io.Discard, r)
+		if pr.LogCallback != nil {
+			pr.LogCallback("Warning: an output line exceeded the 10 MB limit and was truncated.")
+		}
+		return
+	}
+	// A pipe closed by the child exiting (or by the timeout killing
+	// it) is benign, not an error worth logging as one: it used to
+	// print "Error reading stream: read |0: file already closed" in
+	// otherwise successful builds.
+	if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, os.ErrClosed) {
+		return
+	}
+	if pr.LogCallback != nil {
 		pr.LogCallback("Error reading stream: " + err.Error())
 	}
 }

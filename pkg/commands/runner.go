@@ -35,6 +35,23 @@ func getCwd() string {
 	return cwd
 }
 
+// knownLongFlags is every long flag aixfy defines. normalizeArgs only
+// rewrites a single-dash arg when it names one of these — anything else
+// starting with "-" is a positional value or a combined short-flag
+// cluster (-vd), and must be left alone for pflag to handle.
+var knownLongFlags = map[string]bool{
+	"verbose": true, "color": true, "version": true, "dir": true,
+	"debug": true, "proguard": true, "r8": true, "optimize": true,
+	"r8-dex": true, "blocks": true, "dx": true, "gradle": true,
+	"maven": true, "minSdk": true, "kt": true, "keep-manifest": true,
+	"watch": true, "versioned-aix": true, "force": true, "all": true,
+	"package": true, "author": true, "language": true, "ide": true,
+	"dev-deps": true, "project-deps": true, "access-token": true,
+	"in-place": true, "min-sdk": true, "filter": true, "init": true,
+	"no-build": true, "list": true, "robolectric": true,
+	"component": true, "type": true, "print": true,
+}
+
 func normalizeArgs(args []string) []string {
 	if len(args) <= 1 {
 		return args
@@ -42,15 +59,31 @@ func normalizeArgs(args []string) []string {
 	var normalized []string
 	normalized = append(normalized, args[0])
 
+	// Everything after "--" is positional, never a flag.
+	afterDashDash := false
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
-		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
-			name := arg[1:]
-			if len(name) == 1 {
-				normalized = append(normalized, arg)
-				continue
-			}
-			normalized = append(normalized, "--"+name)
+		if afterDashDash {
+			normalized = append(normalized, arg)
+			continue
+		}
+		if arg == "--" {
+			afterDashDash = true
+			normalized = append(normalized, arg)
+			continue
+		}
+		// Only single-dash, multi-char args are candidates, and only
+		// when they name a known long flag (allowing "-flag=value").
+		if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") || len(arg) < 3 {
+			normalized = append(normalized, arg)
+			continue
+		}
+		name := arg[1:]
+		if eq := strings.Index(name, "="); eq >= 0 {
+			name = name[:eq]
+		}
+		if knownLongFlags[name] {
+			normalized = append(normalized, "--"+arg[1:])
 		} else {
 			normalized = append(normalized, arg)
 		}
@@ -95,8 +128,22 @@ func Execute() {
 
 	rootCmd.PersistentFlags().StringVar(&dirFlag, "dir", "", "Pass to manually specify project directory.")
 	rootCmd.PersistentFlags().BoolVarP(&verboseFlag, "verbose", "v", false, "Turns on verbose logging.")
-	rootCmd.Flags().BoolVarP(&colorFlag, "color", "c", true, "Whether output should be colorized or not.")
+	// --color is persistent so every subcommand accepts it. It is
+	// wired in PersistentPreRun below: --color=false forces color off.
+	// When it is on (the default) the color library's own detection
+	// (TTY, NO_COLOR, TERM=dumb) is left alone — forcing color on
+	// would spray ANSI codes into piped logs.
+	rootCmd.PersistentFlags().BoolVarP(&colorFlag, "color", "c", true, "Whether output should be colorized or not (false forces plain output).")
 	rootCmd.Flags().BoolVarP(&versionFlag, "version", "V", false, "Prints the current version name.")
+
+	// PersistentPreRun runs before every command (root and
+	// subcommands): the one place --color can be honored for all of
+	// them.
+	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
+		if !colorFlag {
+			color.NoColor = true
+		}
+	}
 
 	// Register Subcommands
 	registerSubcommands(rootCmd)
@@ -146,6 +193,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			if dxFlag {
 				r8DexFlag = true
 			}
+			// --r8-dex and --dx are deprecated aliases of --r8 (there
+			// is no separate R8-dexer path): fold them into r8Flag so
+			// all three fingerprint and behave identically. Run does
+			// the same fold for direct callers.
+			if r8DexFlag {
+				r8Flag = true
+				r8DexFlag = false
+			}
 
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = forceFlag
@@ -155,18 +210,18 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag))
 		},
 	}
-	buildCmd.Flags().BoolVarP(&debugFlag, "debug", "d", false, "This argument indicates the current build as a debug build. Helpful for debugging the extension.")
+	buildCmd.Flags().BoolVarP(&debugFlag, "debug", "d", false, "Debug build: keeps intermediate files (sources.jar, desugar output) and compiles Java with -g debug info, instead of stripping them.")
 	buildCmd.Flags().BoolVarP(&pgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file.")
 	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file.")
 	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
-	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Generate the DEX Bytecode by the R8 dexer.")
+	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8.")
 	buildCmd.Flags().BoolVarP(&blocksFlag, "blocks", "b", false, "This argument indicates to generate blocks as SVG for each platform.")
-	buildCmd.Flags().BoolVar(&dxFlag, "dx", false, "This argument indicates to generate the DEX Bytecode by the R8 dexer, resulting in smaller classes.jar.")
+	buildCmd.Flags().BoolVar(&dxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8.")
 	buildCmd.Flags().BoolVar(&gradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
 	buildCmd.Flags().BoolVar(&mavenFlag, "maven", false, "This argument indicates to use Maven as resolver.")
 	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level.")
 	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
-	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Pass to keep (activity, service, receiver, provider) classes declared in manifest.")
+	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Compatibility-only: manifest classes are always kept (see the build docs), so this flag no longer changes anything.")
 	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/ and aixfy.yml for changes and rebuild automatically. Stop with Ctrl+C.")
 	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with `versioned_aix: true` in aixfy.yml).")
 	buildCmd.Flags().BoolVar(&forceFlag, "force", false, "Ignore the incremental-build cache and rebuild everything from scratch.")

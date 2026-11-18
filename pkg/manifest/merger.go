@@ -25,6 +25,11 @@ type Node struct {
 	Attrs    []xml.Attr
 	Children []*Node
 	Content  string
+	// fromLib marks a node cloned from a library manifest (as opposed
+	// to the extension's own manifest). processNodeTree rewrites
+	// themes only on library nodes — the main manifest's themes are
+	// the extension author's own and must be left alone.
+	fromLib bool
 }
 
 // GetAttr retrieves the value of the attribute with the given local name.
@@ -94,9 +99,21 @@ func ParseXML(data []byte) (*Node, error) {
 }
 
 // Serialize converts a Node tree back into a formatted XML string.
+// Namespace prefixes declared on the root (xmlns:foo="uri") are
+// preserved: Go's decoder resolves prefixes to URIs, so without the
+// recorded mapping an unknown namespace would serialize as a bare
+// local name and the prefix would be lost.
 func Serialize(node *Node, indent int) string {
 	var buf bytes.Buffer
-	serializeNode(&buf, node, levelIndent(indent), 0)
+	prefixes := map[string]string{}
+	for _, attr := range node.Attrs {
+		if attr.Name.Space == "xmlns" && attr.Name.Local != "" {
+			if _, ok := prefixes[attr.Value]; !ok {
+				prefixes[attr.Value] = attr.Name.Local
+			}
+		}
+	}
+	serializeNode(&buf, node, levelIndent(indent), 0, prefixes)
 	return buf.String()
 }
 
@@ -104,16 +121,16 @@ func levelIndent(spaces int) string {
 	return strings.Repeat(" ", spaces)
 }
 
-func serializeNode(w *bytes.Buffer, node *Node, indentStr string, level int) {
+func serializeNode(w *bytes.Buffer, node *Node, indentStr string, level int, prefixes map[string]string) {
 	currentIndent := strings.Repeat(indentStr, level)
 
 	w.WriteString(currentIndent)
 	w.WriteString("<")
-	w.WriteString(formatName(node.Name))
+	w.WriteString(formatName(node.Name, prefixes))
 
 	for _, attr := range node.Attrs {
 		w.WriteString(" ")
-		w.WriteString(formatName(attr.Name))
+		w.WriteString(formatName(attr.Name, prefixes))
 		w.WriteString("=\"")
 		w.WriteString(escapeAttrValue(attr.Value))
 		w.WriteString("\"")
@@ -132,7 +149,7 @@ func serializeNode(w *bytes.Buffer, node *Node, indentStr string, level int) {
 	if hasChildren {
 		w.WriteString("\n")
 		for _, child := range node.Children {
-			serializeNode(w, child, indentStr, level+1)
+			serializeNode(w, child, indentStr, level+1, prefixes)
 		}
 		w.WriteString(currentIndent)
 	} else if hasContent {
@@ -140,15 +157,22 @@ func serializeNode(w *bytes.Buffer, node *Node, indentStr string, level int) {
 	}
 
 	w.WriteString("</")
-	w.WriteString(formatName(node.Name))
+	w.WriteString(formatName(node.Name, prefixes))
 	w.WriteString(">\n")
 }
 
-func formatName(name xml.Name) string {
+func formatName(name xml.Name, prefixes map[string]string) string {
 	if name.Space == "xmlns" {
 		return "xmlns:" + name.Local
 	}
 	if prefix, ok := namespaceMap[name.Space]; ok {
+		return prefix + ":" + name.Local
+	}
+	// An unknown namespace keeps the prefix it was declared with
+	// (recorded from the root's xmlns declarations by Serialize).
+	// Without a recorded prefix there is nothing to restore, so the
+	// bare local name is the only honest output.
+	if prefix, ok := prefixes[name.Space]; ok {
 		return prefix + ":" + name.Local
 	}
 	if name.Space != "" && !strings.Contains(name.Space, "/") {
@@ -230,6 +254,9 @@ func cloneNode(n *Node) *Node {
 		Name:    n.Name,
 		Content: n.Content,
 		Attrs:   make([]xml.Attr, len(n.Attrs)),
+		// Clones only ever come from library manifests (see Merge),
+		// so every clone is a library node for the theme rewrite.
+		fromLib: true,
 	}
 	copy(clone.Attrs, n.Attrs)
 	clone.Children = make([]*Node, len(n.Children))
@@ -237,6 +264,49 @@ func cloneNode(n *Node) *Node {
 		clone.Children[i] = cloneNode(child)
 	}
 	return clone
+}
+
+// hasAttr reports whether node carries an attribute with the given
+// namespace and local name.
+func hasAttr(node *Node, space, local string) bool {
+	for _, attr := range node.Attrs {
+		if attr.Name.Local == local && (space == "*" || attr.Name.Space == space || attr.Name.Space == "") {
+			return true
+		}
+	}
+	return false
+}
+
+// findChild returns the first direct child with the given local name,
+// or nil.
+func findChild(parent *Node, local string) *Node {
+	for _, child := range parent.Children {
+		if child.Name.Local == local {
+			return child
+		}
+	}
+	return nil
+}
+
+// mergeNamedChild merges one library manifest child into dest: when
+// it carries an android:name it is deduplicated by (element, name);
+// otherwise it is deduplicated by full structural equality. Used for
+// <permission>, <permission-group>, <uses-library>,
+// <instrumentation> and manifest-level <meta-data>.
+func mergeNamedChild(dest *Node, src *Node) {
+	name := src.GetAndroidName()
+	if name != "" {
+		if duplicate := findDuplicateNode(dest.Children, src.Name.Local, name); duplicate == nil {
+			dest.Children = append(dest.Children, cloneNode(src))
+		}
+		return
+	}
+	for _, destChild := range dest.Children {
+		if nodesEqual(destChild, src) {
+			return
+		}
+	}
+	dest.Children = append(dest.Children, cloneNode(src))
 }
 
 func mergeChildren(dest, src *Node) {
@@ -346,6 +416,25 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 			resolveRelativeClassNames(libRoot, libPackage)
 		}
 
+		// Carry the library's namespace declarations onto the merged
+		// root, so elements/attributes in those namespaces keep their
+		// prefix when serialized (see formatName). A URI the main
+		// manifest already declares keeps the main prefix.
+		for _, attr := range libRoot.Attrs {
+			if attr.Name.Space == "xmlns" && attr.Name.Local != "" {
+				declared := false
+				for _, mainAttr := range mainRoot.Attrs {
+					if mainAttr.Name.Space == "xmlns" && mainAttr.Value == attr.Value {
+						declared = true
+						break
+					}
+				}
+				if !declared {
+					mainRoot.Attrs = append(mainRoot.Attrs, attr)
+				}
+			}
+		}
+
 		for _, libChild := range libRoot.Children {
 			switch libChild.Name.Local {
 			case "uses-permission", "uses-permission-sdk-23", "uses-feature":
@@ -368,11 +457,52 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 					}
 				}
 
+			case "permission", "permission-group", "uses-library", "instrumentation":
+				// Custom permissions, permission groups, required
+				// libraries and test instrumentation a library
+				// declares must reach the merged manifest, or the
+				// app build silently loses them.
+				mergeNamedChild(mainRoot, libChild)
+
+			case "meta-data":
+				// Manifest-level <meta-data> (not inside
+				// <application>): same dedup by android:name.
+				mergeNamedChild(mainRoot, libChild)
+
+			case "supports-screens":
+				// At most one: the main manifest's wins when present,
+				// otherwise the library's is taken. Attributes are
+				// not merged — the main manifest is authoritative.
+				if findChild(mainRoot, "supports-screens") == nil {
+					mainRoot.Children = append(mainRoot.Children, cloneNode(libChild))
+				}
+
 			case "queries":
 				mainQueries := findOrCreateChild(mainRoot, "", "queries")
 				mergeQueriesChildren(mainQueries, libChild)
 
 			case "application":
+				// Merge the library's <application> attributes into
+				// the main one: an attribute the main manifest does
+				// not set is copied (e.g. the library's android:name
+				// Application subclass, usesCleartextTraffic,
+				// networkSecurityConfig). Conflict policy: the main
+				// (extension) manifest always wins.
+				for _, a := range libChild.Attrs {
+					if a.Name.Space == "xmlns" {
+						continue
+					}
+					if !hasAttr(mainApp, a.Name.Space, a.Name.Local) {
+						// A library application theme is a library
+						// contribution even though it lands on the
+						// main node: rewrite it here, since
+						// processNodeTree only rewrites library nodes.
+						if a.Name.Local == "theme" && (a.Name.Space == AndroidNS || a.Name.Space == "android" || a.Name.Space == "") && strings.HasPrefix(a.Value, "@style/") {
+							a.Value = "@android:style/Theme.Translucent.NoTitleBar"
+						}
+						mainApp.Attrs = append(mainApp.Attrs, a)
+					}
+				}
 				mergeChildren(mainApp, libChild)
 			}
 		}
@@ -419,7 +549,12 @@ func processNodeTree(node *Node) {
 		if attr.Name.Space == ToolsNS || attr.Name.Space == "tools" || (attr.Name.Space == "xmlns" && attr.Name.Local == "tools") {
 			continue
 		}
-		if attr.Name.Local == "theme" && (attr.Name.Space == AndroidNS || attr.Name.Space == "android" || attr.Name.Space == "") {
+		// Theme rewrite applies ONLY to library-contributed nodes:
+		// the extension's own manifest themes are the author's and
+		// must be left alone (rewriting them all to
+		// Theme.Translucent.NoTitleBar broke extensions that set
+		// their own theme).
+		if node.fromLib && attr.Name.Local == "theme" && (attr.Name.Space == AndroidNS || attr.Name.Space == "android" || attr.Name.Space == "") {
 			if strings.HasPrefix(attr.Value, "@style/") {
 				attr.Value = "@android:style/Theme.Translucent.NoTitleBar"
 			}

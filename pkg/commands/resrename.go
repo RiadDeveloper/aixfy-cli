@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"encoding/xml"
+	"io"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -102,7 +103,13 @@ func rewriteXML(data []byte, visit func(tok xml.Token) xml.Token) ([]byte, error
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			break
+			// Only EOF ends the stream: any other decoder error
+			// (malformed XML) must fail the rewrite, not return the
+			// partial output as success.
+			if err == io.EOF {
+				break
+			}
+			return nil, err
 		}
 		if se, ok := tok.(xml.StartElement); ok {
 			kept := se.Attr[:0]
@@ -299,7 +306,12 @@ func rewritePlainAttrValue(value string, rename func(typ, name string) (string, 
 // package first, then the package is rewritten to
 // <ext>.repacked.<original>, and class names are renamed. Intent
 // action/category values are kept byte-identical (they are names, not
-// classes).
+// classes). A provider's android:authorities and a custom
+// <permission>/<permission-group> (and matching <uses-permission>)
+// android:name are re-rooted under the new package, or two extensions
+// shipping the same AAR collide at install time
+// (INSTALL_FAILED_CONFLICTING_PROVIDER). A <meta-data> android:name
+// is an opaque key string, never a class name, and is never renamed.
 func rewriteManifestXML(data []byte, origPkg, newPkg string, rename func(typ, name string) (string, bool), classRename func(string) (string, bool)) ([]byte, error) {
 	// Component elements whose android:name-style attributes hold
 	// class names, and the attributes to expand/rename in them.
@@ -327,9 +339,29 @@ func rewriteManifestXML(data []byte, origPkg, newPkg string, rename func(typ, na
 				if local == "action" || local == "category" {
 					continue
 				}
+				// A provider's authorities are scoped to the AAR's
+				// package: re-root each ;-separated authority under
+				// the repackaged package.
+				if local == "provider" && a.Name.Local == "authorities" {
+					t.Attr[i].Value = repackageAuthority(a.Value, origPkg, newPkg)
+					continue
+				}
+				// A custom permission's name (and a uses-permission
+				// naming it) is scoped to the AAR's package too.
+				if (local == "permission" || local == "permission-group" || local == "uses-permission") && a.Name.Local == "name" {
+					t.Attr[i].Value = repackagePackagePrefix(a.Value, origPkg, newPkg)
+					continue
+				}
 				// Resource references (android:icon="@mipmap/..." etc).
 				if strings.HasPrefix(a.Value, "@") || strings.HasPrefix(a.Value, "?") {
 					t.Attr[i].Value = renameReference(a.Value, rename)
+					continue
+				}
+				// <meta-data android:name> is an opaque key string,
+				// not a class: never rename it, even when it happens
+				// to equal a relocated class (S-3). The value is
+				// skipped too — it is a string, not a reference.
+				if local == "meta-data" {
 					continue
 				}
 				// Class names in component elements: expand a
@@ -368,6 +400,28 @@ func rewriteManifestXML(data []byte, origPkg, newPkg string, rename func(typ, na
 		}
 		return tok
 	})
+}
+
+// repackagePackagePrefix replaces a leading origPkg (or origPkg + ".")
+// with newPkg; anything else is returned unchanged.
+func repackagePackagePrefix(value, origPkg, newPkg string) string {
+	if value == origPkg {
+		return newPkg
+	}
+	if strings.HasPrefix(value, origPkg+".") {
+		return newPkg + value[len(origPkg):]
+	}
+	return value
+}
+
+// repackageAuthority re-roots every ;-separated authority under the
+// repackaged package.
+func repackageAuthority(value, origPkg, newPkg string) string {
+	parts := strings.Split(value, ";")
+	for i, p := range parts {
+		parts[i] = repackagePackagePrefix(strings.TrimSpace(p), origPkg, newPkg)
+	}
+	return strings.Join(parts, ";")
 }
 
 // renameClassValue renames a value that names a relocated class. A

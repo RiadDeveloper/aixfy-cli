@@ -28,6 +28,15 @@ func (c *CleanCommand) Run(cleanOut bool) int {
 		return 1
 	}
 
+	// Take the same build lock `aixfy build` holds: cleaning under a
+	// running build would delete the dirs it is writing to.
+	unlock, err := acquireBuildLock(c.fs)
+	if err != nil {
+		c.lgr.Err(err.Error())
+		return 1
+	}
+	defer unlock()
+
 	c.lgr.StartTask("Cleaning build files and caches")
 
 	// Delete contents of .AIXFY if it exists
@@ -36,6 +45,11 @@ func (c *CleanCommand) Run(cleanOut bool) int {
 		dir, err := os.ReadDir(dotAixfy)
 		if err == nil {
 			for _, d := range dir {
+				// Never delete the lock file itself while holding
+				// it — release() removes it at the end.
+				if d.Name() == buildLockFileName {
+					continue
+				}
 				path := filepath.Join(dotAixfy, d.Name())
 				if err := os.RemoveAll(path); err != nil {
 					c.lgr.StopTask(false)

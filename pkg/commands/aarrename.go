@@ -96,7 +96,12 @@ func (bc *BuildCommand) repackageAars(cfg *config.Config) error {
 		// Swap the shipped entry for the repacked file.
 		for i, shipped := range bc.shippedAars {
 			if shipped == plan.art.ArtifactFile {
-				bc.shippedAars[i] = filepath.Join(bc.fs.BuildDir(), "repacked-aars", plan.repackedName)
+				repacked := filepath.Join(bc.fs.BuildDir(), "repacked-aars", plan.repackedName)
+				bc.shippedAars[i] = repacked
+				if bc.repackedAarPaths == nil {
+					bc.repackedAarPaths = make(map[string]bool)
+				}
+				bc.repackedAarPaths[repacked] = true
 			}
 		}
 	}
@@ -673,7 +678,13 @@ func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Confi
 		return "", fmt.Errorf("relocation of %s failed: %w", plan.origName, err)
 	}
 	finalJar := relocatedJar
-	if cfg.Desugar {
+	// Desugar the repacked classes only when the sources are desugared
+	// too (min_sdk < 24): at API 24+ lambdas and default methods are
+	// native, and D8 desugars whatever it needs at dex time, so
+	// desugaring here would only rewrite classes the build otherwise
+	// leaves alone (S-4: the old code desugared repacked AARs whenever
+	// desugar was on, while sources skipped the desugarer at min 24+).
+	if cfg.Desugar && cfg.MinSDK < 24 {
 		desugaredJar := filepath.Join(workDir, strings.TrimSuffix(plan.origName, ".aar")+".desugared.jar")
 		if err := bc.runDesugarer(relocatedJar, desugaredJar, cfg); err != nil {
 			return "", fmt.Errorf("desugaring %s failed: %w", plan.origName, err)
@@ -720,21 +731,42 @@ func normalizeJar(inPath, outPath string) error {
 		if strings.HasSuffix(file.Name, "/") {
 			continue
 		}
-		data, err := readZipEntry(file)
+		// Copy the entry's compressed stream verbatim (CreateRaw +
+		// OpenRaw) instead of decompressing and recompressing it:
+		// the upstream Java tools (relocator, R8, ProGuard, the
+		// desugarer) compress with zlib, which beats Go's flate by
+		// ~1% on class files — recompressing a relocated AdMob jar
+		// cost 16 KB. The stream is copied byte-for-byte, so the
+		// output stays reproducible as long as the input is, and
+		// the sort above + the pinned timestamp below are what
+		// actually normalize the jar. Extra fields and comments are
+		// deliberately NOT copied: they can carry wall-clock times.
+		rc, err := file.OpenRaw()
 		if err != nil {
 			zw.Close()
 			outFile.Close()
 			return err
 		}
-		hdr := &zip.FileHeader{Name: file.Name, Method: zip.Deflate}
+		hdr := &zip.FileHeader{
+			Name:               file.Name,
+			Method:             file.Method,
+			CRC32:              file.CRC32,
+			CompressedSize64:   file.CompressedSize64,
+			UncompressedSize64: file.UncompressedSize64,
+			ExternalAttrs:      file.ExternalAttrs,
+			CreatorVersion:     file.CreatorVersion,
+			ReaderVersion:      file.ReaderVersion,
+		}
 		hdr.SetModTime(utils.ReproducibleTime())
-		w, err := zw.CreateHeader(hdr)
+		w, err := zw.CreateRaw(hdr)
 		if err != nil {
 			zw.Close()
 			outFile.Close()
 			return err
 		}
-		if _, err := w.Write(data); err != nil {
+		// OpenRaw returns an io.Reader (no Close): the bytes come
+		// straight from the input zip.
+		if _, err := io.Copy(w, rc); err != nil {
 			zw.Close()
 			outFile.Close()
 			return err
