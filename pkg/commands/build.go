@@ -325,6 +325,13 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			return 1
 		}
 		bc.lgr.StopTask(true)
+
+		bc.lgr.StartTask("Generating DEX bytecode")
+		if err := bc.execD8(cfg, artJarPath); err != nil {
+			bc.catchAndStop(err)
+			return 1
+		}
+		bc.lgr.StopTask(true)
 	} else if runProguard {
 		bc.lgr.StartTask("Optimizing and obfuscating the bytecode using ProGuard")
 		if err := bc.execProGuard(cfg, artJarPath); err != nil {
@@ -1351,13 +1358,24 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	}
 	defer os.Remove(tempRulesFile)
 
-	classesJarOutput := filepath.Join(bc.fs.BuildRawDir(), "classes.jar")
+	// R8 shrinks the merged jar the same way ProGuard does: it writes a
+	// JAR of shrunk classes (a .jar --output means class files, not DEX),
+	// which replaces the merged jar in place. The DEX (classes.jar) is
+	// produced afterwards by D8, exactly like the ProGuard path. Writing
+	// only the DEX here used to leave the unshrunk 14 MB jar in the .aix,
+	// defeating the whole point of shrinking.
+	shrunkJar := filepath.Join(filepath.Dir(artJarPath), "AndroidRuntime.r8.jar")
 
 	// Construct args
 	r8Args := []string{
+		// --classfile is essential: without it R8 writes DEX (a jar
+		// containing classes.dex), and the App Inventor build server
+		// needs .class files in AndroidRuntime.jar for its compile
+		// classpath. With --classfile the output jar holds the shrunk
+		// classes, and D8 dexes them afterwards.
+		"--classfile",
 		"--lib", getShortPath(androidJar),
 		"--release",
-		"--min-api", fmt.Sprintf("%d", cfg.MinSDK),
 	}
 	// R8 desugaring is always on, for the same reason as D8 above:
 	// --no-desugaring breaks modern dependencies below API 26.
@@ -1365,7 +1383,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		r8Args = append(r8Args, "--classpath", getShortPath(cp))
 	}
 	r8Args = append(r8Args,
-		"--output", getShortPath(classesJarOutput),
+		"--output", getShortPath(shrunkJar),
 		"--pg-compat",
 		"--pg-conf", getShortPath(tempRulesFile),
 		getShortPath(artJarPath),
@@ -1384,7 +1402,13 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	return pr.RunExecutable(bc.javaExe(), args, nil)
+	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
+		return err
+	}
+
+	copyFile(shrunkJar, artJarPath)
+	os.Remove(shrunkJar)
+	return nil
 }
 
 // assemble packages the compiled extension into out/<org>.aix — or, when
@@ -2235,6 +2259,13 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) []string {
 	rules = append(rules, "-dontwarn com.google.firebase.**")
 	rules = append(rules, "-dontwarn com.google.api.**")
 	rules = append(rules, "-dontwarn com.google.protobuf.**")
+	// Google's ads SDK internals reference newer-platform APIs that are
+	// not in the compile android.jar (AudioDeviceInfo.
+	// getSpeakerLayoutChannelMask, Spatializer.getSpatializedChannelMasks
+	// — both API 32+; Thread.threadId — Java 19+). The SDK guards those
+	// calls at runtime with API-level checks, so the references are never
+	// executed on devices that lack them. Silence them the same way.
+	rules = append(rules, "-dontwarn com.google.android.gms.internal.ads.**")
 	rules = append(rules, "-dontnote android.net.**,com.google.**,kotlin**,org.apache.**")
 	rules = append(rules, "-dontnote proguard.configuration.ConfigurationLogger")
 	rules = append(rules, "-dontnote com.google.devtools.build.android.desugar.runtime.ThrowableExtension")
