@@ -240,7 +240,13 @@ class MetadataGenerator(
             return permission
         }
 
-        if (node.nodeType != Node.ELEMENT_NODE || node.parentNode?.nodeName != parent) {
+        // The merged manifest writes <android:application> (the manifest
+        // merger namespaces the application element), so the parent's node
+        // name carries a prefix — compare local names, not qualified
+        // names. Without this, every application element stringified to
+        // "" and the built app silently lost all its receivers, services
+        // and activities (push receivers, AdActivity, ...).
+        if (node.nodeType != Node.ELEMENT_NODE || node.parentNode?.nodeName?.substringAfter(":") != parent) {
             return ""
         }
 

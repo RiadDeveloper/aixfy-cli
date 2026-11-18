@@ -2302,13 +2302,17 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) []string {
 		}
 	}
 
-	if bc.keepManifest {
-		manifestClasses := bc.getManifestClasses()
-		if len(manifestClasses) > 0 {
-			rules = append(rules, "# Manifest components kept using -m / --keep-manifest")
-			for _, cls := range manifestClasses {
-				rules = append(rules, fmt.Sprintf("-keep class %s { *; }", cls))
-			}
+	// Manifest-declared components are ALWAYS kept, not only with -m:
+	// the app manifest names activities, services, receivers and
+	// providers by class name, and ProGuard/R8 cannot rewrite those
+	// references. Before this, every AAR-declared component (push
+	// receivers, AdActivity, WorkManager services, ...) was renamed
+	// or removed as unreachable, so the built app silently lost them.
+	manifestClasses := bc.getManifestClasses()
+	if len(manifestClasses) > 0 {
+		rules = append(rules, "# Manifest components are always kept: the app manifest names them")
+		for _, cls := range manifestClasses {
+			rules = append(rules, fmt.Sprintf("-keep class %s { *; }", cls))
 		}
 	}
 
