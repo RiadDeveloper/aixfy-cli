@@ -12,20 +12,54 @@ import (
 // executable's directory, so a system-wide install (C:\Program Files,
 // /usr/local/bin, /opt) still works:
 //
-//	Windows: %APPDATA%\Aixfy
-//	macOS:   ~/Library/Application Support/Aixfy
+//	Windows: %APPDATA%\aixfy
+//	macOS:   ~/Library/Application Support/aixfy
 //	Linux:   ~/.config/aixfy (or $XDG_CONFIG_HOME/aixfy)
+//
+// The name is lowercase "aixfy" on every OS. It was briefly "Aixfy"
+// (capital A) in the UserConfigDir branch while the doc comment and the
+// fallback branch already said lowercase, so on case-sensitive Linux
+// the tool looked in ~/.config/Aixfy while users following the docs
+// put things (e.g. the default icon.png for `aixfy create`) in
+// ~/.config/aixfy — and the lookup missed. On case-insensitive
+// Windows/macOS the spelling is a no-op: the same directory is found
+// either way.
+//
+// First run after the rename migrates a pre-existing "Aixfy"
+// directory once: if the new lowercase dir does not exist yet and the
+// old capital one does, it is renamed in place (cache and Maven
+// repository move with it, so nothing is re-downloaded). If both exist
+// the old one is left alone — never clobber user data. A failed rename
+// is ignored: the caller just uses the new dir and re-downloads what
+// it needs.
 //
 // Returns "" when no home/config directory can be determined; callers
 // must fall back to something else in that case.
 func DefaultAixfyHomeDir() string {
 	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
-		return filepath.Join(dir, "Aixfy")
+		return migrateAixfyHomeDir(dir)
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".config", "aixfy")
+		return migrateAixfyHomeDir(filepath.Join(home, ".config"))
 	}
 	return ""
+}
+
+// migrateAixfyHomeDir returns base/"aixfy", moving a pre-existing
+// base/"Aixfy" there first when the new dir does not exist yet.
+// Best effort: any failure leaves the new path as the answer.
+// On case-insensitive filesystems the Stat of the new name already
+// succeeds when the old dir exists, so the rename never fires there.
+func migrateAixfyHomeDir(base string) string {
+	newDir := filepath.Join(base, "aixfy")
+	if _, err := os.Stat(newDir); err == nil {
+		return newDir
+	}
+	oldDir := filepath.Join(base, "Aixfy")
+	if fi, err := os.Stat(oldDir); err == nil && fi.IsDir() {
+		_ = os.Rename(oldDir, newDir)
+	}
+	return newDir
 }
 
 // ExpandHome expands a leading "~" (or "~/" / "~\") in a user-supplied
