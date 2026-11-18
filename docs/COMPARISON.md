@@ -8,7 +8,7 @@ anyone's word for it.
 
 ## At a glance
 
-| | Aixfy | Rush 2.1.2 | Fast 8.1.1 |
+| | Aixfy | Rush 2.1.2 (main, unreleased) | Fast 8.1.1 |
 |---|---|---|---|
 | CLI written in | Go | Dart | Java (closed source) |
 | License | MIT, free, no license key | GPLv3 | Custom, restrictive; per-device license token for premium |
@@ -22,7 +22,7 @@ anyone's word for it.
 | Library relocation | Yes — opt-in per package (`relocate:`), own ASM relocator | Yes — private libraries relocated by default, own Java relocator | — |
 | AARs with resources | Yes — ship whole under `<package>/aars/`, listed in build infos | Yes — resource AARs repacked and shipped | — |
 | Repackaging resource AARs | Yes — `repackage_aars:` renames classes, resources (prefix `<ext-pkg-with-dots-as-underscores>_repacked_`, e.g. `com_example_ext_repacked_`) and manifest under your own package | Yes — private AARs repacked (`<ext-pkg>_repacked_` resources) | — |
-| Incremental builds | Yes — unchanged projects skip the build in ~0.03s (`--force` rebuilds) | — | — |
+| Incremental builds | Yes — unchanged projects skip the build in ~0.1–0.15s (`--force` rebuilds) | — | — |
 | Unit tests (`aixfy test`) | Yes — JUnit 5 console runner, JUnit 4 tests too, `--init` scaffolds one test file per component | — | — |
 | `deps outdated` | Yes — lists newer stable versions, `-u` updates `aixfy.yml` and re-syncs | — | — |
 | Source analyzer rules | Yes — duplicate blocks, bad block types, version bumps, min-SDK API use, before compiling | — | — |
@@ -34,8 +34,10 @@ anyone's word for it.
 | Migration | `aixfy migrate` reads Rush, Fast, template and AI2-source projects | `rush migrate` (Rush 1.x → 2.x) | `fast migrate` reads Rush, template and AI2-source projects |
 
 Versions checked 2026-11-17: Rush from
-[github.com/shreyashsaitwal/rush-cli](https://github.com/shreyashsaitwal/rush-cli),
-Fast from its wiki and release notes
+[github.com/shreyashsaitwal/rush-cli](https://github.com/shreyashsaitwal/rush-cli)
+— 2.1.2 is the version in Rush's main branch, which is unreleased;
+the latest released Rush is 1.2.5 (Dec 2021). Fast from its wiki and
+release notes
 ([github.com/jewelshkjony/fast-cli](https://github.com/jewelshkjony/fast-cli)).
 
 ## The parts are not the same parts

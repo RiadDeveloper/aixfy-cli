@@ -706,7 +706,16 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	// IDE Command — regenerates the editor files for the current project.
 	var ideCmd = newIdeCmd()
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd)
+	// Version Command — prints the version, same string as --version/-V.
+	var versionCmd = &cobra.Command{
+		Use:   "version",
+		Short: "Prints the current version name.",
+		Run: func(cmd *cobra.Command, args []string) {
+			fmt.Printf("Running on version %s\n", color.CyanString(utils.PackageVersion))
+		},
+	}
+
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, versionCmd)
 }
 
 func printLogo() {

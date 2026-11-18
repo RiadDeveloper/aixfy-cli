@@ -179,3 +179,23 @@ dependencies as resolved right now. Both take
   editor include set exactly (AdMob: 106 == 106).
   Test projects: `~/workspace/aixfy-test-projects/` (PropTest,
   DepTest, KtDeps, MultiTest, ...).
+
+## Config keys the build parses but ignores
+
+`shadow_blocks`, `authors` and `homepage` exist in `pkg/config`
+(`Config` struct) and in the `aixfy create` template, but the build
+never reads them — they change nothing in the built `.aix`. (The
+`authors`/`homepage` fields in `pkg/utils/migrate_rush_util.go` are
+the *Rush* config's own keys, read only while migrating a Rush
+project.) Do not document these three keys as working build options;
+the create template drops them.
+
+## The 4 MB Designer limit is observed behaviour, not MIT source
+
+The 4 MB extension-size limit is what the live Designer enforces
+when an extension is imported — it is NOT stated anywhere in the MIT
+App Inventor source. Do not write in docs that MIT's source imposes
+it, and do not cite a source file for it. (Related: `classes.jar`
+still ships inside the `.aix` even though nothing in MIT reads it;
+removing it needs a live-builder import+build test first — not done
+in this round.)

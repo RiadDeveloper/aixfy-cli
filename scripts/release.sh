@@ -22,6 +22,10 @@
 # Requirements: go, zip, sha256sum (or shasum). Publishing also needs
 # gh (authenticated). --dry-run never touches gh.
 set -euo pipefail
+# Zip entries must carry mode 0755 regardless of the releaser's umask:
+# a permissive umask (e.g. 000/007) otherwise bakes 0770 into the
+# archives. 022 also makes the staged binaries 0755 on disk.
+umask 022
 
 cd "$(dirname "$0")/.."
 
@@ -127,6 +131,9 @@ build_and_zip() {
   mkdir -p "$stage"
   echo "  $goos/$goarch -> $archive"
   CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "-s -w" -o "$stage/$binname" .
+  # Belt and braces with the umask above: the zip entry mode is the
+  # file's mode, so force 0755 even if the build host disagrees.
+  chmod 755 "$stage/$binname"
   (cd "$stage" && zip -q "../$archive" "$binname")
   echo "$(sha256_file "$OUT_DIR/$archive")  $archive" > "$OUT_DIR/$archive.sha256"
   ARCHIVES+=("$archive")

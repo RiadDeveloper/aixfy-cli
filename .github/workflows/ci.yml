@@ -1,5 +1,10 @@
 # CI: build, vet, test and prove a real extension builds on every OS.
 # Runs on every push and pull request to main.
+#
+# NOTE on shells: every `run:` step below forces `shell: bash`. On
+# Windows that means Git Bash, which ships the Unix tools these steps
+# rely on (sed, sha256sum, diff, unzip, jar). Do not drop `shell: bash`
+# from a step, or it silently runs in PowerShell instead.
 name: CI
 
 on:
@@ -7,6 +12,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+
+# One run per branch: a newer push cancels the run still in flight,
+# so stale runs never publish results after the latest commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -41,6 +52,7 @@ jobs:
           # go.mod's minimum (1.26.4): pin it so code using a newer Go
           # feature fails here instead of breaking 1.26.4 users.
           go-version: "1.26.4"
+          cache: true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -49,23 +61,31 @@ jobs:
           java-version: "17"
 
       - name: Build
+        shell: bash
         run: go build ./...
 
       - name: Go modules are tidy
+        shell: bash
         run: |
           go mod tidy
           git diff --exit-code -- go.mod go.sum
 
       - name: Vet
+        shell: bash
         run: go vet ./...
 
       - name: Test
+        shell: bash
         run: go test ./...
 
       - name: Build the CLI binary
-        run: go build -o aixfy .
+        shell: bash
+        # Same flags as scripts/release.sh (-trimpath -ldflags "-s -w"):
+        # the binary CI tests must be the binary users get.
+        run: go build -trimpath -ldflags "-s -w" -o aixfy .
 
       - name: Doctor passes
+        shell: bash
         run: ./aixfy doctor
 
       - name: Build a Java extension
@@ -122,6 +142,13 @@ jobs:
 
       - name: Error messages are clean
         shell: bash
+        # javac's diagnostics are locale-sensitive ("cannot find symbol"
+        # is English only): pin the locale, or this grep fails on a
+        # runner whose default locale is not English. JAVA_TOOL_OPTIONS
+        # is picked up by every JVM the build spawns, javac included.
+        env:
+          LC_ALL: C
+          JAVA_TOOL_OPTIONS: "-Duser.language=en -Duser.country=US"
         run: |
           ./aixfy create BrokenExt --package com.example.broken --author "CI" --language java </dev/null
           cd BrokenExt
@@ -235,3 +262,21 @@ jobs:
             echo "Error: original appcompat AAR still ships in the .aix."
             exit 1
           fi
+
+      # --- Round 7 coverage: -r (ProGuard), -b (block images),
+      # desugaring, and per-project java_home were never exercised ---
+      - name: ProGuard + block images + per-project java_home
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cd RepackProj
+          # -r (ProGuard) and -b (block images) on a project whose dep
+          # (appcompat) needs desugaring — desugar_dex/desugar_deps
+          # were switched on by the repackaging step above.
+          ../aixfy build -b -r --force
+          test -f out/com.example.repack.repackproj-v1.0.aix
+          test -d out/blocks
+          # The same project, pinned to its own JDK via java_home.
+          printf '\njava_home: "%s"\n' "$JAVA_HOME" >> aixfy.yml
+          ../aixfy build --force
+          test -f out/com.example.repack.repackproj-v1.0.aix

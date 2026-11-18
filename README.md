@@ -26,7 +26,7 @@ The main execution flow is implemented in Go. When `aixfy build` is invoked, the
 *   `pkg/blocks/` - Contains the AST and data models for App Inventor components (Methods, Properties, Events) and handles SVG block generation (`blocks_svg.go`).
 
 ### 2. The Annotation Processor (`aixfy-annotation-processor/`)
-Because App Inventor relies heavily on Java annotations (`@SimpleFunction`, `@SimpleEvent`, `@DesignerProperty`), Aixfy bundles a custom annotation processor (plain `javax.annotation.processing`; Kapt is only used for Kotlin sources).
+Because App Inventor relies heavily on Java annotations (`@SimpleFunction`, `@SimpleEvent`, `@DesignerProperty`), Aixfy bundles a custom annotation processor (plain `javax.annotation.processing`). Kotlin sources compile with AixfyC, Aixfy's own Kotlin compiler driver (KaptCli is only the fallback when the AixfyC jar is absent); Java never uses Kapt.
 
 **Evidence of Structure:**
 *   `aixfy-annotation-processor/src/main/kotlin/` - The source code for the custom annotation processor.
@@ -40,7 +40,7 @@ Instead of letting `javac` blindly succeed and producing an `.aix` that crashes 
 For example, the `TypeCompatibilityRule` specifically scans the types in `components.json` for types like `java.util.List` or `java.util.Map` (which bypass the annotation processor's strict checks but cause crashes at runtime) and flags them with a fatal build error.
 
 ### 4. Bundled Toolchain (`lib/`)
-Aixfy is designed to be 100% portable. Instead of relying on system-installed SDKs, it bundles the exact versions of the tools it needs.
+Aixfy bundles most of its own toolchain instead of relying on system-installed SDKs. It ships the exact versions of the tools it needs — except `javac`, which comes from your own JDK (`JAVA_HOME`/PATH), and `aixfy doctor` likewise needs a JDK installed to check against. (Building the CLI itself from source needs Go.)
 
 **Evidence of Structure:**
 *   `lib/tools/` - Contains `d8.jar` (the modern Android dexer), the annotation processor jar, the desugarer, the Jetifier, and the relocator. ProGuard lives separately in `lib/proguard/` (`proguard-7.9.1.jar`).
@@ -63,7 +63,7 @@ Aixfy is designed to be 100% portable. Instead of relying on system-installed SD
 
 ## 📖 Available Commands
 
-The CLI offers 13 main commands. Here is what a user can use:
+The CLI offers 14 main commands. Here is what a user can use:
 
 | Command | Description |
 | :--- | :--- |
@@ -80,6 +80,7 @@ The CLI offers 13 main commands. Here is what a user can use:
 | **`aixfy upgrade`** | Upgrades the CLI to the latest available version on GitHub. |
 | **`aixfy copy`** | Copies a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor (`aixfy copy -c MyExt -t all`, or run it bare and pick from a list; `-p` prints the XML instead). If no clipboard tool is installed (xclip/xsel/wl-copy on Linux, pbcopy on macOS, clip on Windows), it prints the XML so you can copy it by hand. |
 | **`aixfy add [Name]`** | Adds another component to the current project, in the same package and language as the existing one. No config change needed — the new component ships in the same `.aix`. |
+| **`aixfy version`** | Prints the current version (`aixfy --version` / `-V` print the same string). |
 
 ### Editor support
 
@@ -162,7 +163,7 @@ The same project builds to the same `.aix` byte for byte: timestamps inside the 
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` runs on every push and pull request to `main` (Ubuntu, Windows, macOS): Go build, vet and tests, `aixfy doctor`, a real Java extension build, a versioned-output build, a Kotlin extension build, a reproducible-builds check (builds the same extension twice and compares SHA-256), and a broken-extension build that asserts the "What went wrong" summary appears. Every `.aix` is also checked for integrity (`unzip -t`) and for a `component_build_infos.json` with a `libraries` key, and CI fails if the Gradle launcher jar is only a Git LFS pointer. On Ubuntu it additionally covers `aixfy test` (with `--init`), `deps outdated`, `aixfy add`, `aixfy copy`, the incremental-build skip, `--maven` and `--gradle` builds with a real Maven Central dependency, library relocation, and AAR repackaging.
+`.github/workflows/ci.yml` runs on every push and pull request to `main` (Ubuntu, Windows, macOS): Go build, vet and tests, `aixfy doctor`, a real Java extension build, a versioned-output build, a Kotlin extension build, a reproducible-builds check (builds the same extension twice and compares SHA-256), and a broken-extension build that asserts the "What went wrong" summary appears. Every `.aix` is also checked for integrity (`unzip -t`) and for a `component_build_infos.json` with a `libraries` key, and CI fails if the Gradle launcher jar is only a Git LFS pointer. On Ubuntu it additionally covers `aixfy test` (with `--init`), `deps outdated`, `aixfy add`, `aixfy copy`, the incremental-build skip, `--maven` and `--gradle` builds with a real Maven Central dependency, library relocation, AAR repackaging, ProGuard (`-r`) and block-image (`-b`) builds, and a per-project `java_home` build.
 
 ---
 
