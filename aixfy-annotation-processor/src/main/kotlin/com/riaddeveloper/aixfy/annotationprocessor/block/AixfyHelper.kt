@@ -3,11 +3,15 @@ package com.riaddeveloper.aixfy.annotationprocessor.block
 import com.google.appinventor.components.annotations.Asset
 import com.google.appinventor.components.annotations.Options
 import com.google.appinventor.components.common.Default
+import com.riaddeveloper.aixfy.annotationprocessor.util.cleanTypeName
 import shaded.org.json.JSONArray
 import shaded.org.json.JSONObject
+import java.io.File
 import java.lang.reflect.Method
 import java.net.URLClassLoader
 import java.nio.file.Paths
+import javax.lang.model.element.AnnotationMirror
+import javax.lang.model.element.AnnotationValue
 import javax.lang.model.element.Element
 import javax.lang.model.element.ExecutableElement
 import javax.lang.model.element.TypeElement
@@ -20,13 +24,36 @@ enum class AixfyHelperType {
     OPTION_LIST, ASSET;
 
     companion object {
+        /**
+         * Annotation mirrors on [element] itself and, for methods, on its
+         * return type. @Options and @Asset are TYPE_USE annotations, so
+         * when written on a return type (`public @Options(X.class) String
+         * foo()`) they live on the return type, not on the method element
+         * — plain getAnnotation() never sees them. MIT reads the mirrors
+         * the same way (ComponentProcessor.hasOptionListHelper).
+         */
+        private fun mirrorsOf(element: Element): List<AnnotationMirror> {
+            val mirrors = element.annotationMirrors.toMutableList()
+            if (element is ExecutableElement) {
+                mirrors += element.returnType.annotationMirrors
+            }
+            return mirrors
+        }
+
+        fun findMirror(element: Element, simpleName: String): AnnotationMirror? =
+            mirrorsOf(element).firstOrNull {
+                it.annotationType.asElement().simpleName.toString() == simpleName
+            }
+
         fun tryFrom(element: Element): AixfyHelperType? {
+            if (element.getAnnotation(Asset::class.java) != null || findMirror(element, "Asset") != null) {
+                return ASSET
+            }
+            if (element.getAnnotation(Options::class.java) != null || findMirror(element, "Options") != null) {
+                return OPTION_LIST
+            }
             val type = if (element is ExecutableElement) element.returnType else element.asType()
-            return if (element.getAnnotation(Asset::class.java) != null) {
-                ASSET
-            } else if (element.getAnnotation(Options::class.java) != null) {
-                OPTION_LIST
-            } else if (type.kind == TypeKind.DECLARED) {
+            return if (type.kind == TypeKind.DECLARED) {
                 val el = (type as DeclaredType).asElement() as TypeElement
                 val isOptionList = el.interfaces.any {
                     val ty = (it as DeclaredType).asElement() as TypeElement
@@ -34,7 +61,7 @@ enum class AixfyHelperType {
                 }
                 if (isOptionList) OPTION_LIST else null
             } else {
-                return null
+                null
             }
         }
     }
@@ -51,38 +78,69 @@ data class AixfyHelper(
     }
 
     companion object {
+        /**
+         * The enum TypeElement named by an @Options annotation on [element]
+         * — either a declaration annotation (parameters) or a TYPE_USE
+         * annotation on a method's return type. Null when there is none.
+         */
+        private fun optionsEnumElement(element: Element): Element? {
+            element.getAnnotation(Options::class.java)?.let {
+                try {
+                    // This will always throw MirroredTypeException at compile time.
+                    // For more info: https://stackoverflow.com/a/10167558/12401482
+                    it.value
+                } catch (e: MirroredTypeException) {
+                    return (e.typeMirror as DeclaredType).asElement()
+                }
+            }
+            val mirror = AixfyHelperType.findMirror(element, "Options") ?: return null
+            for ((key, value) in mirror.elementValues) {
+                if (key.simpleName.toString() == "value") {
+                    val v = value.value
+                    if (v is DeclaredType) return v.asElement()
+                }
+            }
+            return null
+        }
+
+        /**
+         * The extension filter of an @Asset annotation on [element], from a
+         * declaration annotation or a return-type TYPE_USE annotation.
+         * Empty when there is no annotation or no filter.
+         */
+        private fun assetFilter(element: Element): Array<String> {
+            element.getAnnotation(Asset::class.java)?.let { return it.value }
+            val mirror = AixfyHelperType.findMirror(element, "Asset") ?: return arrayOf()
+            for ((key, value) in mirror.elementValues) {
+                if (key.simpleName.toString() == "value") {
+                    val list = value.value as? List<*> ?: return arrayOf()
+                    return list.map { (it as AnnotationValue).value.toString() }.toTypedArray()
+                }
+            }
+            return arrayOf()
+        }
+
         fun tryFrom(element: Element): AixfyHelper? {
             val helperType = AixfyHelperType.tryFrom(element)
             return when (helperType) {
                 AixfyHelperType.ASSET -> {
-                    val helper = AixfyHelper(
+                    AixfyHelper(
                         type = helperType,
-                        data = AssetData(element.getAnnotation(Asset::class.java).value)
+                        data = AssetData(assetFilter(element))
                     )
-                    helper
                 }
 
                 AixfyHelperType.OPTION_LIST -> {
-                    val optionsAnnotation = element.getAnnotation(Options::class.java)
-
                     // effectiveElement is the enum TypeElement used to resolve options.
                     // When @Options is present, the annotated element's own type may be a
                     // primitive wrapper (String, int, etc.). We must use the enum type from
                     // the annotation instead.
+                    val enumElem = optionsEnumElement(element)
                     val effectiveElement: Element
                     val optionListEnumName: String
 
-                    if (optionsAnnotation != null) {
-                        var enumElem: Element? = null
-                        try {
-                            // This will always throw MirroredTypeException at compile time.
-                            // For more info: https://stackoverflow.com/a/10167558/12401482
-                            optionsAnnotation.value
-                        } catch (e: MirroredTypeException) {
-                            enumElem = (e.typeMirror as DeclaredType).asElement()
-                        }
-                        // enumElem is never null here — the annotation always has a value
-                        effectiveElement = enumElem!!
+                    if (enumElem != null) {
+                        effectiveElement = enumElem
                         optionListEnumName = effectiveElement.asType().toString()
                     } else if (element is ExecutableElement) {
                         // Native enum return type: the method's return type IS the enum
@@ -102,8 +160,7 @@ data class AixfyHelper(
                         }
                     }
 
-                    val helper = AixfyHelper(helperType, data)
-                    helper
+                    AixfyHelper(helperType, data)
                 }
 
                 else -> null
@@ -144,14 +201,27 @@ private object AixfyHelperSingleton {
         val annotationsJar = Paths.get(libDir.toString(), "annotations.jar")
         val runtimeJar = Paths.get(libDir.toString(), "runtime.jar")
 
-        // TODO: Should the external dependencies be added as well?
+        val urls = mutableListOf(
+            classesDir.toUri().toURL(),
+            annotationsJar.toUri().toURL(),
+            runtimeJar.toUri().toURL()
+        )
+
+        // The jars the extension compiles against, passed by the build as
+        // AIXFY_DEPENDENCY_CLASSPATH (OS path-separator joined). An
+        // OptionList enum may come from a dependency instead of the
+        // project's own sources — without these jars it fails to load.
+        val depCp = System.getenv("AIXFY_DEPENDENCY_CLASSPATH")
+        if (!depCp.isNullOrBlank()) {
+            for (part in depCp.split(File.pathSeparator)) {
+                if (part.isNotBlank()) {
+                    urls += Paths.get(part).toUri().toURL()
+                }
+            }
+        }
 
         loader = URLClassLoader(
-            arrayOf(
-                classesDir.toUri().toURL(),
-                annotationsJar.toUri().toURL(),
-                runtimeJar.toUri().toURL()
-            ),
+            urls.toTypedArray(),
             AixfyHelperSingleton::class.java.classLoader
         )
 
@@ -178,7 +248,12 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
         fun asJsonObject(): JSONObject {
             return JSONObject()
                 .put("name", name)
-                .put("deprecated", deprecated)
+                // MIT emits this as a string ("true"/"false") and the
+                // Designer filters on a string comparison
+                // (option.deprecated == "true"). A JSON boolean is never
+                // equal to the string in JS, so a boolean here would make
+                // deprecation silently do nothing in the live editor.
+                .put("deprecated", deprecated.toString())
                 .put("value", value)
                 .put("description", "") // Getting enum consts' description doesn't work (also not in AI2's ap)
         }
@@ -195,14 +270,23 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
     }
 
     private fun options(): List<JSONObject> {
-        val optionListEnumName = elementType.toString()
+        val optionListEnumName = cleanTypeName(elementType)
         val optionListEnum: Class<*>
         val toValueMethod: Method
         try {
             optionListEnum = AixfyHelperSingleton.loader.loadClass(optionListEnumName)
+        } catch (e: ClassNotFoundException) {
+            throw IllegalArgumentException(
+                "OptionList Class: $optionListEnumName is not available. " +
+                "Make sure that it is available to the compiler."
+            )
+        }
+        try {
             toValueMethod = optionListEnum.getDeclaredMethod("toUnderlyingValue")
-        } catch (e: Exception) {
-            throw e
+        } catch (e: NoSuchMethodException) {
+            throw IllegalArgumentException(
+                "Class: $optionListEnumName must have a toUnderlyingValue() method."
+            )
         }
 
         if (!optionListEnum.isEnum) {
@@ -216,8 +300,10 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
         val enclosedElements = (elementType as DeclaredType).asElement().enclosedElements
         val enumElements = enclosedElements.filter { enumConsts.containsKey(it.simpleName.toString()) }
 
-        defaultOption = enumElements.singleOrNull { it.getAnnotation(Default::class.java) != null }
-            ?.simpleName?.toString() ?: enumConsts.keys.first()
+        // MIT: the default is the first option, or the LAST option tagged
+        // with @Default when there is one.
+        defaultOption = enumElements.filter { it.getAnnotation(Default::class.java) != null }
+            .lastOrNull()?.simpleName?.toString() ?: enumConsts.keys.first()
 
         // The typeName property returns name like this: com.google.appinventor.components.common.OptionList<java.lang.String>
         // We only need the generic type's name, ie, the part inside <>.
@@ -242,9 +328,9 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
     }
 
     override fun asJsonObject(): JSONObject {
-        val enumName = elementType.toString().split(".").last()
+        val enumName = cleanTypeName(elementType).split(".").last()
         return JSONObject()
-            .put("className", elementType.toString())
+            .put("className", cleanTypeName(elementType))
             .put("key", enumName)
             .put("tag", enumName)
             .put("options", options())

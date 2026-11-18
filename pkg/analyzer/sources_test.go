@@ -118,3 +118,82 @@ func TestBlockReturnTypeRule_PlainEnumStillRejected(t *testing.T) {
 		t.Fatalf("plain enum must be one ERROR, got %+v", diags)
 	}
 }
+
+// Annotations on return types and parameters (@Options, @Asset) must not
+// break the source scanner: the declared types are what the rule checks,
+// and a @Options/@Asset parameter is still a plain String/int block type.
+func TestScanBlocks_AnnotatedTypes(t *testing.T) {
+	src := "package com.test.helper2;\n\n" +
+		"public class ZooOld extends AndroidNonvisibleComponent {\n" +
+		"    @SimpleProperty(description = \"The favorite animal.\")\n" +
+		"    public @Options(Animal.class) String FavoriteAnimal() {\n" +
+		"        return favoriteAnimal;\n" +
+		"    }\n" +
+		"    @SimpleProperty(description = \"Sets the favorite animal.\")\n" +
+		"    public void FavoriteAnimal(@Options(Animal.class) String animal) {\n" +
+		"        favoriteAnimal = animal;\n" +
+		"    }\n" +
+		"    @SimpleFunction(description = \"Makes the animal run.\")\n" +
+		"    public @Options(Animal.class) String MakeRun(@Options(Animal.class) String animal) {\n" +
+		"        return animal;\n" +
+		"    }\n" +
+		"    @SimpleFunction(description = \"Sets the picture.\")\n" +
+		"    public void SetPicture(@Asset({\".png\", \".jpeg\", \".jpg\"}) String picturePath) {\n" +
+		"    }\n" +
+		"    @SimpleFunction(description = \"Returns the size.\")\n" +
+		"    public int GetFileSize(@Asset String assetPath) {\n" +
+		"        return 0;\n" +
+		"    }\n" +
+		"    @SimpleEvent(description = \"Fired when hungry.\")\n" +
+		"    public void OnHungry(@Options(Animal.class) String animal) {\n" +
+		"    }\n" +
+		"}\n"
+	sf := SourceFile{Path: "ZooOld.java", Lang: "java", Lines: strings.Split(src, "\n")}
+	decls := scanBlocks(sf)
+	want := []blockDecl{
+		{Class: "ZooOld", Kind: "property", Name: "FavoriteAnimal", ReturnType: "String"},
+		{Class: "ZooOld", Kind: "property", Name: "FavoriteAnimal", ReturnType: "void", Params: []string{"String"}},
+		{Class: "ZooOld", Kind: "method", Name: "MakeRun", ReturnType: "String", Params: []string{"String"}},
+		{Class: "ZooOld", Kind: "method", Name: "SetPicture", ReturnType: "void", Params: []string{"String"}},
+		{Class: "ZooOld", Kind: "method", Name: "GetFileSize", ReturnType: "int", Params: []string{"String"}},
+		{Class: "ZooOld", Kind: "event", Name: "OnHungry", ReturnType: "void", Params: []string{"String"}},
+	}
+	if len(decls) != len(want) {
+		t.Fatalf("expected %d decls, got %d: %+v", len(want), len(decls), decls)
+	}
+	for i, w := range want {
+		g := decls[i]
+		if g.Class != w.Class || g.Kind != w.Kind || g.Name != w.Name || g.ReturnType != w.ReturnType {
+			t.Fatalf("decl %d: got %+v, want %+v", i, g, w)
+		}
+		if len(g.Params) != len(w.Params) {
+			t.Fatalf("decl %d (%s): params got %+v, want %+v", i, g.Name, g.Params, w.Params)
+		}
+		for j := range w.Params {
+			if g.Params[j] != w.Params[j] {
+				t.Fatalf("decl %d (%s): param %d got %q, want %q", i, g.Name, j, g.Params[j], w.Params[j])
+			}
+		}
+	}
+}
+
+func TestBlockReturnTypeRule_AnnotatedParams(t *testing.T) {
+	enumFile := SourceFile{Path: "Animal.java", Lang: "java", Lines: strings.Split(
+		"package com.test.helper2;\n\npublic enum Animal implements OptionList<String> {\n    Lion(\"lion\");\n}", "\n")}
+	extFile := SourceFile{Path: "ZooOld.java", Lang: "java", Lines: strings.Split(
+		"package com.test.helper2;\n\npublic class ZooOld extends AndroidNonvisibleComponent {\n"+
+			"    @SimpleProperty(description = \"x\")\n"+
+			"    public @Options(Animal.class) String FavoriteAnimal() { return \"\"; }\n"+
+			"    @SimpleProperty(description = \"x\")\n"+
+			"    public void FavoriteAnimal(@Options(Animal.class) String animal) {}\n"+
+			"    @SimpleFunction(description = \"x\")\n"+
+			"    public void SetPicture(@Asset({\".png\"}) String p) {}\n"+
+			"}", "\n")}
+	ctx := &SourceContext{
+		Files: []SourceFile{enumFile, extFile},
+		Decls: scanBlocks(extFile),
+	}
+	if diags := (&BlockReturnTypeRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("@Options/@Asset members flagged: %+v", diags)
+	}
+}

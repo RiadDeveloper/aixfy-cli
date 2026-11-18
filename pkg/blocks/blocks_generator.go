@@ -107,7 +107,29 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 				}
 			}
 			for _, method := range comp.Methods {
+				// A method's own return-type helper (e.g. @Options on the
+				// return type) also gets a Helper block image.
+				if method.Helper != nil && method.Helper.Type == "OPTION_LIST" && method.Helper.Data != nil {
+					tag := method.Helper.Data.Tag
+					if tag != "" {
+						helpersMap[tag] = method.Helper.Data.DefaultOpt
+					}
+				}
 				for _, param := range method.Params {
+					if param.Helper != nil && param.Helper.Type == "OPTION_LIST" && param.Helper.Data != nil {
+						tag := param.Helper.Data.Tag
+						if tag != "" {
+							helpersMap[tag] = param.Helper.Data.DefaultOpt
+						}
+					}
+				}
+			}
+
+			// Event params can carry helpers too (e.g. @Options on an
+			// event parameter) — without this the docs link a Helper
+			// image that was never rendered.
+			for _, event := range comp.Events {
+				for _, param := range event.Params {
 					if param.Helper != nil && param.Helper.Type == "OPTION_LIST" && param.Helper.Data != nil {
 						tag := param.Helper.Data.Tag
 						if tag != "" {

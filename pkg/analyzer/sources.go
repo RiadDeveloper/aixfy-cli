@@ -139,6 +139,96 @@ var (
 	ktFunRe      = regexp.MustCompile(`^\s*(?:public\s+|private\s+|internal\s+|protected\s+|open\s+|override\s+|suspend\s+)*fun\s+(?:<[^>]+>\s*)?([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?::\s*([A-Za-z_][\w.<>?, ]*))?`)
 )
 
+// stripAnnotations removes @Annotation and @Annotation(...) tokens from
+// a declaration line. Annotations on types and parameters (e.g. @Options,
+// @Asset, @DefaultValue) are noise for the source scanner: their
+// parentheses, commas and braces break the method regex and the parameter
+// splitter, and they never change the underlying Java/Kotlin type. String
+// literals are copied verbatim so a paren or '@' inside one cannot
+// unbalance the scan.
+func stripAnnotations(line string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(line) {
+		c := line[i]
+		if c == '"' {
+			// Copy a string literal verbatim.
+			b.WriteByte(c)
+			i++
+			for i < len(line) && line[i] != '"' {
+				if line[i] == '\\' && i+1 < len(line) {
+					b.WriteByte(line[i])
+					i++
+				}
+				b.WriteByte(line[i])
+				i++
+			}
+			if i < len(line) {
+				b.WriteByte(line[i])
+				i++
+			}
+			continue
+		}
+		if c == '@' && i+1 < len(line) && isIdentStart(line[i+1]) {
+			// Skip the annotation name, including dotted qualification.
+			j := i + 1
+			for j < len(line) && isIdentPart(line[j]) {
+				j++
+			}
+			for j < len(line) && line[j] == '.' {
+				j++
+				for j < len(line) && isIdentPart(line[j]) {
+					j++
+				}
+			}
+			// Skip parenthesized args, balanced and string-aware.
+			if j < len(line) && line[j] == '(' {
+				depth := 0
+				for j < len(line) {
+					d := line[j]
+					if d == '"' {
+						j++
+						for j < len(line) && line[j] != '"' {
+							if line[j] == '\\' {
+								j++
+							}
+							j++
+						}
+						if j < len(line) {
+							j++
+						}
+						continue
+					}
+					if d == '(' {
+						depth++
+					} else if d == ')' {
+						depth--
+						j++
+						if depth == 0 {
+							break
+						}
+						continue
+					}
+					j++
+				}
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+func isIdentStart(c byte) bool {
+	return c == '_' || c == '$' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+func isIdentPart(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
+}
+
 // scanBlocks finds the @SimpleFunction / @SimpleEvent / @SimpleProperty
 // members of one file. An annotation on its own line applies to the next
 // method declaration; an annotation on the same line as the method also
@@ -175,7 +265,12 @@ func scanBlocks(sf SourceFile) []blockDecl {
 		}
 
 		if sf.Lang == "java" {
-			if m := javaMethodRe.FindStringSubmatch(line); m != nil {
+			// Annotations on the return type or parameters (e.g.
+			// @Options(X.class), @Asset({...})) would break the method
+			// regex and the parameter splitter, so they are stripped
+			// before matching. The @Simple* kind was already read from
+			// the original line above.
+			if m := javaMethodRe.FindStringSubmatch(stripAnnotations(line)); m != nil {
 				ret, name, params := m[1], m[2], m[3]
 				if ret == className {
 					pendingKind = ""
@@ -189,7 +284,7 @@ func scanBlocks(sf SourceFile) []blockDecl {
 				pendingKind = ""
 			}
 		} else {
-			if m := ktFunRe.FindStringSubmatch(line); m != nil {
+			if m := ktFunRe.FindStringSubmatch(stripAnnotations(line)); m != nil {
 				ret := strings.TrimSpace(m[3])
 				if ret == "" {
 					ret = "Unit"
@@ -206,17 +301,30 @@ func scanBlocks(sf SourceFile) []blockDecl {
 	return decls
 }
 
-// splitParams splits a parameter list on commas at < > depth 0, so
-// Map<String, Integer> stays one parameter.
+// splitParams splits a parameter list on commas at bracket depth 0, so
+// Map<String, Integer> stays one parameter — and so do annotations with
+// commas in their arguments, e.g. @Asset({".png", ".jpg"}).
 func splitParams(list string) []string {
 	var parts []string
 	depth := 0
 	start := 0
-	for i, ch := range list {
+	for i := 0; i < len(list); i++ {
+		ch := list[i]
+		if ch == '"' {
+			// Skip a string literal so a comma inside one cannot split.
+			i++
+			for i < len(list) && list[i] != '"' {
+				if list[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			continue
+		}
 		switch ch {
-		case '<':
+		case '<', '(', '{':
 			depth++
-		case '>':
+		case '>', ')', '}':
 			if depth > 0 {
 				depth--
 			}
@@ -240,16 +348,22 @@ func javaParamTypes(list string) []string {
 		if p == "" {
 			continue
 		}
-		// "Type name" or "final Type name" or "@Ann Type name": the type
-		// is everything except the last word.
+		// Annotations on a parameter (@Options, @Asset, ...) are not
+		// part of its type. (The declaration line is usually stripped
+		// already; this covers multi-line declarations too.)
+		p = strings.TrimSpace(stripAnnotations(p))
+		if p == "" {
+			continue
+		}
+		// "Type name" or "final Type name": the type is everything
+		// except the last word.
 		fields := strings.Fields(p)
 		if len(fields) < 2 {
 			continue
 		}
 		t := strings.Join(fields[:len(fields)-1], " ")
 		t = strings.TrimPrefix(t, "final ")
-		t = strings.TrimSpace(strings.TrimPrefix(t, "@"))
-		types = append(types, strings.TrimSuffix(t, "..."))
+		types = append(types, strings.TrimSuffix(strings.TrimSpace(t), "..."))
 	}
 	return types
 }
@@ -258,6 +372,11 @@ func kotlinParamTypes(list string) []string {
 	var types []string
 	for _, p := range splitParams(list) {
 		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		// Annotations on a parameter are not part of its type.
+		p = strings.TrimSpace(stripAnnotations(p))
 		if p == "" {
 			continue
 		}
@@ -599,6 +718,12 @@ func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 		case "property":
 			if d.ReturnType != "" && d.ReturnType != "void" {
 				checkOne(fmt.Sprintf("Component '%s', property '%s'", d.Class, d.Name), d.ReturnType, d.File, d.Line)
+			}
+			// Setter parameters are block inputs too — a bad type here
+			// must fail with the same clear error as a method parameter
+			// instead of surfacing later from the processor.
+			for i, pt := range d.Params {
+				checkOne(fmt.Sprintf("Component '%s', property '%s', parameter %d", d.Class, d.Name, i+1), pt, d.File, d.Line)
 			}
 		}
 	}

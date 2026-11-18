@@ -1,6 +1,11 @@
 package com.riaddeveloper.aixfy.annotationprocessor.util
 
 import java.util.regex.Pattern
+import javax.lang.model.element.TypeElement
+import javax.lang.model.type.ArrayType
+import javax.lang.model.type.DeclaredType
+import javax.lang.model.type.TypeKind
+import javax.lang.model.type.TypeMirror
 
 // ─── Naming convention checks ────────────────────────────────────────────────
 
@@ -136,6 +141,25 @@ private val componentTypes = listOf(
     "com.google.appinventor.components.runtime.WebViewer",
     "com.google.appinventor.components.runtime.YandexTranslate"
 )
+
+/**
+ * The plain qualified name of a type, without any TYPE_USE annotations.
+ * Java includes annotations in the type string (e.g. a parameter written
+ * `@Options(X.class) String` has the type `@Options(X.class)
+ * java.lang.String`), which would poison YAIL conversion and make a
+ * getter and its setter look like different types. MIT strips them the
+ * same way in javaTypeToYailType: an annotated declared type becomes its
+ * qualified name, an annotated primitive its kind.
+ */
+fun cleanTypeName(type: TypeMirror): String {
+    if (type.kind == TypeKind.VOID) return "void"
+    if (type.annotationMirrors.isEmpty()) return type.toString()
+    return when (type) {
+        is DeclaredType -> (type.asElement() as TypeElement).qualifiedName.toString()
+        is ArrayType -> cleanTypeName(type.componentType) + "[]"
+        else -> type.kind.toString().lowercase()
+    }
+}
 
 /** Returns a YAIL type from a fully-qualified Java type [name]. */
 @Throws(IllegalStateException::class)

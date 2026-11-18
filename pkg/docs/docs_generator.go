@@ -205,7 +205,12 @@ func Generate(buildRawDir string, cwd string) error {
 				}
 
 				retType := getString(m, "returnType")
-				if retType != "" && retType != "void" {
+				if helperStr := addEnumHelper(m, compName); helperStr != "" {
+					// The method's return type carries a helper (native
+					// enum return, or @Options on the return type) — show
+					// it instead of the raw type.
+					lines = append(lines, fmt.Sprintf("- **Returns**: (%s)", helperStr))
+				} else if retType != "" && retType != "void" {
 					lines = append(lines, fmt.Sprintf("- **Returns**: (%s)", formatType(retType)))
 				}
 

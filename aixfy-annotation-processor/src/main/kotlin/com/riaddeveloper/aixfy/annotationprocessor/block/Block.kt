@@ -1,5 +1,6 @@
 package com.riaddeveloper.aixfy.annotationprocessor.block
 
+import com.riaddeveloper.aixfy.annotationprocessor.util.cleanTypeName
 import com.riaddeveloper.aixfy.annotationprocessor.util.yailTypeOf
 import com.google.appinventor.components.annotations.IsColor
 import com.google.appinventor.components.annotations.Shadow
@@ -9,6 +10,7 @@ import shaded.org.json.JSONObject
 import java.lang.Deprecated
 import javax.lang.model.element.Element
 import javax.lang.model.element.ExecutableElement
+import javax.lang.model.type.TypeKind
 import kotlin.String
 
 abstract class Block(val element: ExecutableElement) {
@@ -23,9 +25,9 @@ abstract class Block(val element: ExecutableElement) {
     /**
      * @return YAIL equivalent of the return type of this block.
      */
-    open val returnType = if (element.returnType.toString() != "void") {
+    open val returnType = if (element.returnType.kind != TypeKind.VOID) {
         try {
-            yailTypeOf(element.returnType.toString(), AixfyHelperType.tryFrom(element) != null)
+            yailTypeOf(cleanTypeName(element.returnType), AixfyHelperType.tryFrom(element) != null)
         } catch (e: Exception) {
             // Turn an opaque "Can't convert type ..." crash into an error
             // naming the block and the type, so the user knows what to fix.
@@ -96,7 +98,7 @@ abstract class ParameterizedBlock(element: ExecutableElement) : Block(element) {
         BlockParam(
             name = param.simpleName.toString(),
             type = try {
-                yailTypeOf(param.asType().toString(), helper != null)
+                yailTypeOf(cleanTypeName(param.asType()), helper != null)
             } catch (e: Exception) {
                 throw IllegalStateException(
                     "Cannot convert parameter \"${param.simpleName}\" of \"${element.simpleName}\" (${param.asType()}) to a YAIL type: ${e.message}. " +

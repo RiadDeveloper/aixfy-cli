@@ -6,13 +6,14 @@ import com.google.appinventor.components.annotations.IsColor
 import com.google.appinventor.components.annotations.Shadow
 import com.google.appinventor.components.annotations.DefaultValue
 import com.google.appinventor.components.common.ShadowType
+import com.riaddeveloper.aixfy.annotationprocessor.util.cleanTypeName
 import com.riaddeveloper.aixfy.annotationprocessor.util.isPascalCase
 import com.riaddeveloper.aixfy.annotationprocessor.util.yailTypeOf
 import shaded.org.json.JSONObject
 import javax.annotation.processing.Messager
 import javax.lang.model.element.Element
 import javax.lang.model.element.ExecutableElement
-import javax.lang.model.type.DeclaredType
+import javax.lang.model.type.TypeKind
 import javax.lang.model.util.Elements
 import javax.tools.Diagnostic
 
@@ -50,10 +51,12 @@ class Property(
             val returnType = this.element.returnType
             val elem = if (returnType.toString() == "void") {
                 this.element.parameters[0]
-            } else if (returnType is DeclaredType) {
-                returnType.asElement()
             } else {
-                element
+                // Getter: resolve the helper from the method itself. Its
+                // return type may be a native OptionList enum, or a plain
+                // type carrying @Options/@Asset as a TYPE_USE annotation —
+                // both live on the method, never on returnType.asElement().
+                this.element
             }
             return AixfyHelper.tryFrom(elem)
         }
@@ -182,20 +185,21 @@ class Property(
             val returnType = this.element.returnType
             // If the property is of setter type, the JSON property "type" is equal to the type of
             // parameter the setter expects.
-            val elem = if (returnType.toString() == "void") {
-                this.element.parameters[0]
-            } else if (returnType is DeclaredType) {
-                returnType.asElement()
+            val (typeMirror, helperElem) = if (returnType.kind == TypeKind.VOID) {
+                val param = this.element.parameters[0]
+                param.asType() to param
             } else {
-                element
+                returnType to this.element
             }
 
-            // Primitive types when converted to string seem to have () in-front of them. This only
-            // happens when `elem` is set using `returnType.asElement()` above.
-            val typeName = elem.asType().toString().replace("()", "")
+            // The type mirror may carry TYPE_USE annotations (@Options,
+            // @Asset); strip them before YAIL conversion, or the getter
+            // and setter of the same property would convert to different
+            // types and the build would fail as "inconsistent types".
+            val typeName = cleanTypeName(typeMirror)
 
             try {
-                AixfyHelperType.tryFrom(elem)?.apply {
+                AixfyHelperType.tryFrom(helperElem)?.apply {
                     return yailTypeOf(typeName, true)
                 }
                 return yailTypeOf(typeName, false)

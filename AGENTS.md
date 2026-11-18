@@ -25,3 +25,29 @@ manifest component from built apps:
    components (build.go). The `-m` flag stays for compatibility.
 Without both fixes, push receivers, AdActivity, WorkManager
 services, etc. never reached the built app's manifest.
+
+## Helper blocks (dropdowns and assets)
+Fixed 2026-11-18 against MIT's official helper-block PDFs. The
+rules a future change must not break:
+- @Options/@Asset are TYPE_USE annotations. On a return type
+  (`public @Options(X.class) String foo()`) they live on the return
+  type, not the method — read them via annotation mirrors
+  (AixfyHelperType.tryFrom), never plain getAnnotation(). The
+  getter helper comes from the method element (Property.kt), not
+  from returnType.asElement().
+- Option `deprecated` in components.json MUST be the string
+  "true"/"false" — the Designer filters on `option.deprecated ==
+  "true"` and a JSON boolean is never equal to that string in JS.
+- Java puts TYPE_USE annotations in the type string, so strip them
+  with cleanTypeName() (Utils.kt) before YAIL conversion, or a
+  getter and its setter convert to different types.
+- The analyzer is regex-based: stripAnnotations() must run before
+  the method regex sees a declaration line, or @Options/@Asset
+  break param parsing (parens, commas, braces).
+- The processor's helper classloader gets the extension's
+  dependency jars through the AIXFY_DEPENDENCY_CLASSPATH env var
+  (set by build.go); without it, an OptionList enum from a
+  dependency jar fails to load. Test projects:
+  ~/workspace/helper-test/HelperTest2 (upgrade + native paths,
+  @Asset, @Deprecated, OptionList<Integer>) and HelperTest3
+  (multiple @Default, dep-jar enum).

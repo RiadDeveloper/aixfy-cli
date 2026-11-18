@@ -1329,6 +1329,7 @@ type ComponentMethod struct {
 	Description string        `json:"description,omitempty"`
 	ReturnType  string        `json:"returnType,omitempty"`
 	Params      []MethodParam `json:"params,omitempty"`
+	Helper      *BlockHelper  `json:"helper,omitempty"`
 }
 
 type MethodParam struct {

@@ -658,6 +658,10 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 		"AIXFY_VERSION=" + utils.PackageVersion,
 		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
 		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
+		// The jars the extension compiles against, so the processor's
+		// helper classloader can also load OptionList enums that come
+		// from a dependency instead of the project's own sources.
+		"AIXFY_DEPENDENCY_CLASSPATH=" + strings.Join(shortPaths(classpath), getCpSeparator()),
 	}
 
 	// Pre-compile pass: compile classes without annotation processing so that custom OptionList enums
