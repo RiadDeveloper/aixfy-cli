@@ -102,6 +102,11 @@ func TestUpdateEclipseClasspathDedupesAndAttachesSources(t *testing.T) {
 	// Same jar twice (provided + extension, as KtDeps had for
 	// kotlin-stdlib) with a sources jar on one copy.
 	jar := "/libs/kotlin-stdlib-1.9.24.jar"
+	// Outside-project jars are written absolute (Abs + forward
+	// slashes) — on Windows that is D:/libs/..., so derive the
+	// expectation instead of hard-coding a Unix path.
+	jarPath := absSlash(jar)
+	srcPath := absSlash("/libs/kotlin-stdlib-1.9.24-sources.jar")
 	provided := []resolver.Artifact{
 		{Coordinate: "org.jetbrains.kotlin:kotlin-stdlib:1.9.24", ArtifactFile: jar, Packaging: "jar", SourcesJar: "/libs/kotlin-stdlib-1.9.24-sources.jar"},
 	}
@@ -115,13 +120,13 @@ func TestUpdateEclipseClasspathDedupesAndAttachesSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(string(out), `path="/libs/kotlin-stdlib-1.9.24.jar"`); n != 1 {
+	if n := strings.Count(string(out), `path="`+jarPath+`"`); n != 1 {
 		t.Errorf("jar emitted %d times, want 1:\n%s", n, out)
 	}
-	if !strings.Contains(string(out), `sourcepath="/libs/kotlin-stdlib-1.9.24-sources.jar"`) {
+	if !strings.Contains(string(out), `sourcepath="`+srcPath+`"`) {
 		t.Errorf("no sourcepath attribute:\n%s", out)
 	}
-	if strings.Contains(string(out), `kind="lib" path="/libs/kotlin-stdlib-1.9.24-sources.jar"`) {
+	if strings.Contains(string(out), `kind="lib" path="`+srcPath+`"`) {
 		t.Errorf("sources jar appears as its own entry:\n%s", out)
 	}
 }
@@ -241,10 +246,13 @@ func TestEnsureEditorFilesCreatesMissing(t *testing.T) {
 	if !strings.Contains(string(classpath), `kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"`) {
 		t.Errorf(".classpath has no JRE_CONTAINER entry:\n%s", classpath)
 	}
-	if !strings.Contains(string(classpath), `path="/libs/prov-1.0.jar" sourcepath="/libs/prov-1.0-sources.jar"`) {
+	// Outside-project jars are written absolute — derive the
+	// expectation from Abs (Windows: D:/libs/...) instead of
+	// hard-coding a Unix path.
+	if !strings.Contains(string(classpath), `path="`+absSlash("/libs/prov-1.0.jar")+`" sourcepath="`+absSlash("/libs/prov-1.0-sources.jar")+`"`) {
 		t.Errorf(".classpath has no sourcepath attribute:\n%s", classpath)
 	}
-	if !strings.Contains(string(classpath), `path="/libs/foo-1.0.0.jar"`) {
+	if !strings.Contains(string(classpath), `path="`+absSlash("/libs/foo-1.0.0.jar")+`"`) {
 		t.Errorf(".classpath is missing the extension jar:\n%s", classpath)
 	}
 
@@ -479,7 +487,9 @@ func TestUpdateEclipseClasspathRelativizesInProjectJars(t *testing.T) {
 	if !strings.Contains(string(out), `kind="lib" path="deps/local-1.0.jar" sourcepath="deps/local-1.0-sources.jar"`) {
 		t.Errorf("in-project jar not relativized:\n%s", out)
 	}
-	if !strings.Contains(string(out), `kind="lib" path="/libs/out-1.0.jar"`) {
+	// Outside the project the jar stays absolute — on Windows Abs
+	// prepends the current drive, so derive the expectation.
+	if !strings.Contains(string(out), `kind="lib" path="`+absSlash("/libs/out-1.0.jar")+`"`) {
 		t.Errorf("outside jar not kept absolute:\n%s", out)
 	}
 }

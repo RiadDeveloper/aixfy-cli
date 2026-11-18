@@ -215,6 +215,16 @@ func TestScaffoldConfigsClasspath(t *testing.T) {
 		t.Fatal(err)
 	}
 	outJar := "/libs/bar-1.0.jar"
+	// The entry for a jar outside the project is its absolute path,
+	// forward-slashed. On Windows filepath.Abs prepends the current
+	// drive (D:/libs/bar-1.0.jar), so derive the expectation from
+	// Abs instead of hard-coding a Unix path — that is what the
+	// product code writes, and a hard-coded expectation fails CI
+	// on windows-latest.
+	outAbs, err := filepath.Abs(outJar)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if err := ScaffoldConfigs(projectDir, "MyExt", []string{"me"}, "1.0", 7, true,
 		nil, nil, []string{inJar, outJar}, []string{inSrc}, nil, nil, nil, nil, ""); err != nil {
@@ -232,7 +242,7 @@ func TestScaffoldConfigsClasspath(t *testing.T) {
 		`<classpathentry kind="src" path="src/" />`,
 		`<classpathentry kind="output" path=".AIXFY/bin"/>`,
 		`<classpathentry kind="lib" path="deps/foo-1.0.jar" sourcepath="deps/foo-1.0-sources.jar"/>`,
-		`<classpathentry kind="lib" path="/libs/bar-1.0.jar"/>`,
+		`<classpathentry kind="lib" path="` + filepath.ToSlash(outAbs) + `"/>`,
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf(".classpath is missing %q:\n%s", want, out)

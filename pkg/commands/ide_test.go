@@ -731,6 +731,13 @@ func TestIdeCommandAbortsBeforePruneOnResolveError(t *testing.T) {
 
 func TestEditorRelPath(t *testing.T) {
 	projectDir := filepath.Join(t.TempDir(), "proj")
+	// An absolute path outside the project stays absolute — on
+	// Windows filepath.Abs prepends the current drive, so derive
+	// the expectation from Abs instead of hard-coding a Unix path.
+	elsewhereAbs, err := filepath.Abs("/elsewhere/x.jar")
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		path string
 		want string
@@ -738,7 +745,7 @@ func TestEditorRelPath(t *testing.T) {
 		{filepath.Join(projectDir, "deps", "x.jar"), "deps/x.jar"},
 		{filepath.Join(projectDir, ".AIXFY", "build", "raw", "classes.jar"), ".AIXFY/build/raw/classes.jar"},
 		{filepath.Join(projectDir, "src"), "src"},
-		{"/elsewhere/x.jar", "/elsewhere/x.jar"},
+		{"/elsewhere/x.jar", filepath.ToSlash(elsewhereAbs)},
 		{filepath.Join(filepath.Dir(projectDir), "other", "y.jar"), filepath.ToSlash(filepath.Join(filepath.Dir(projectDir), "other", "y.jar"))},
 	}
 	for _, c := range cases {
