@@ -4,6 +4,7 @@ import com.google.appinventor.components.annotations.DesignerComponent
 import com.google.appinventor.components.annotations.SimpleEvent
 import com.google.appinventor.components.annotations.SimpleFunction
 import com.google.appinventor.components.annotations.SimpleProperty
+import com.riaddeveloper.aixfy.annotationprocessor.block.AixfyHelperSingleton
 import com.riaddeveloper.aixfy.annotationprocessor.block.DesignerProperty
 import com.riaddeveloper.aixfy.annotationprocessor.block.Event
 import com.riaddeveloper.aixfy.annotationprocessor.block.Function
@@ -40,6 +41,8 @@ class AixfyProcessor : AbstractProcessor() {
         super.init(processingEnv)
         messager = processingEnv.messager
         elementUtils = processingEnv.elementUtils
+        // Lets OptionListData read enum constants' Javadoc comments.
+        AixfyHelperSingleton.elementUtils = processingEnv.elementUtils
     }
 
     override fun process(annotations: Set<TypeElement?>, roundEnv: RoundEnvironment): Boolean {

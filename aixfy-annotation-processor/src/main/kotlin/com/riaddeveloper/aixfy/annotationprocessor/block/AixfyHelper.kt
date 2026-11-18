@@ -19,6 +19,7 @@ import javax.lang.model.type.DeclaredType
 import javax.lang.model.type.MirroredTypeException
 import javax.lang.model.type.TypeKind
 import javax.lang.model.type.TypeMirror
+import javax.lang.model.util.Elements
 
 enum class AixfyHelperType {
     OPTION_LIST, ASSET;
@@ -186,7 +187,14 @@ class AssetData(private val fileExtensions: Array<String> = arrayOf()) : AixfyHe
     }
 }
 
-private object AixfyHelperSingleton {
+internal object AixfyHelperSingleton {
+    /**
+     * Set once per compile from AixfyProcessor.init. Lets OptionListData
+     * read enum constants' Javadoc comments (Elements.getDocComment).
+     * Null until init runs; option descriptions fall back to "" then.
+     */
+    var elementUtils: Elements? = null
+
     /**
      * This stores [OptionListData]s of enums that have already been processed.
      */
@@ -244,6 +252,7 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
         val deprecated: Boolean,
         val name: String,
         val value: String,
+        val description: String,
     ) {
         fun asJsonObject(): JSONObject {
             return JSONObject()
@@ -255,7 +264,10 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
                 // deprecation silently do nothing in the live editor.
                 .put("deprecated", deprecated.toString())
                 .put("value", value)
-                .put("description", "") // Getting enum consts' description doesn't work (also not in AI2's ap)
+                // The constant's Javadoc comment (one line), read from the
+                // annotation-processing Element — reflection on the compiled
+                // class cannot see it. MIT's processor leaves this "".
+                .put("description", description)
         }
     }
 
@@ -318,11 +330,19 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
             it.simpleName.toString() to (it.getAnnotation(java.lang.Deprecated::class.java) != null || it.getAnnotation(Deprecated::class.java) != null)
         }
 
+        // The Javadoc comment on each enum constant, collapsed to one
+        // line. Constants without a comment get "".
+        val descriptionMap = enumElements.associate {
+            it.simpleName.toString() to (AixfyHelperSingleton.elementUtils
+                ?.getDocComment(it)?.replace(Regex("\\s+"), " ")?.trim() ?: "")
+        }
+
         return enumConsts.map {
             Option(
                 deprecated = deprecatedMap[it.key] ?: false,
                 name = it.key,
                 value = it.value,
+                description = descriptionMap[it.key] ?: "",
             ).asJsonObject()
         }
     }
