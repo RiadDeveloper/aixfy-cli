@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"net/http"
 	"os"
@@ -48,6 +50,7 @@ func (d *DoctorCommand) Run() int {
 	}
 	checks = append(checks, d.checkToolJars()...)
 	checks = append(checks, d.checkConfig())
+	checks = append(checks, d.checkEditorFiles())
 	checks = append(checks, d.checkGitLFS())
 	checks = append(checks, d.checkNetwork())
 	checks = append(checks, d.checkWritable())
@@ -244,6 +247,171 @@ func (d *DoctorCommand) checkConfig() doctorCheck {
 		detail = "valid (version " + cfg.Version + ")"
 	}
 	return doctorCheck{"Project config (aixfy.yml)", "ok", detail, ""}
+}
+
+// checkEditorFiles verifies the editor files in the current project dir
+// still point at jars that exist on disk. It stays quiet (ok) when the
+// project has no editor files at all — those are optional. No network,
+// no builds, no dependency resolution.
+func (d *DoctorCommand) checkEditorFiles() doctorCheck {
+	name := "Editor files (.idea, .classpath, .vscode)"
+
+	files := 0
+	settingsPath := filepath.Join(d.fs.Cwd, ".vscode", "settings.json")
+	if _, err := os.Stat(settingsPath); err == nil {
+		files++
+	}
+	classpathPath := filepath.Join(d.fs.Cwd, ".classpath")
+	if _, err := os.Stat(classpathPath); err == nil {
+		files++
+	}
+	libsDir := filepath.Join(d.fs.Cwd, ".idea", "libraries")
+	libFiles, _ := filepath.Glob(filepath.Join(libsDir, "*.xml"))
+	files += len(libFiles)
+
+	if files == 0 {
+		return doctorCheck{name, "ok", "", ""}
+	}
+
+	var missing []string
+	if data, err := os.ReadFile(settingsPath); err == nil {
+		missing = append(missing, d.missingVSCodeLibs(data)...)
+	}
+	missing = append(missing, d.missingEclipseLibs(classpathPath)...)
+	for _, f := range libFiles {
+		missing = append(missing, d.missingIdeaLibs(f)...)
+	}
+
+	if len(missing) == 0 {
+		return doctorCheck{name, "ok", fmt.Sprintf("%d file(s) checked, all paths exist", files), ""}
+	}
+	shown := missing
+	if len(shown) > 3 {
+		shown = shown[:3]
+	}
+	detail := fmt.Sprintf("%d stale path(s): %s", len(missing), strings.Join(shown, ", "))
+	if len(missing) > 3 {
+		detail += fmt.Sprintf(" (+%d more)", len(missing)-3)
+	}
+	return doctorCheck{name, "warn", detail, "Run `aixfy ide` to regenerate the editor files."}
+}
+
+// missingVSCodeLibs returns the entries in
+// java.project.referencedLibraries.include that do not exist on disk.
+// Glob entries count as missing when they match nothing. Unparseable
+// settings are skipped, not reported.
+func (d *DoctorCommand) missingVSCodeLibs(data []byte) []string {
+	var settings map[string]any
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return nil
+	}
+	var includes []any
+	switch libs := settings["java.project.referencedLibraries"].(type) {
+	case map[string]any:
+		includes, _ = libs["include"].([]any)
+	case []any:
+		includes = libs
+	}
+	var missing []string
+	for _, inc := range includes {
+		p, ok := inc.(string)
+		if !ok || p == "" {
+			continue
+		}
+		p = strings.ReplaceAll(p, "${workspaceFolder}", d.fs.Cwd)
+		if strings.ContainsAny(p, "*?[") {
+			matches, _ := filepath.Glob(p)
+			if len(matches) == 0 {
+				missing = append(missing, p)
+			}
+			continue
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(d.fs.Cwd, p)
+		}
+		if _, err := os.Stat(p); err != nil {
+			missing = append(missing, p)
+		}
+	}
+	return missing
+}
+
+// missingEclipseLibs returns the kind="lib" paths in .classpath that do
+// not exist on disk. A missing .classpath is not an error — the project
+// simply has no Eclipse files.
+func (d *DoctorCommand) missingEclipseLibs(path string) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var missing []string
+	dec := xml.NewDecoder(f)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok || se.Name.Local != "classpathentry" {
+			continue
+		}
+		kind, p := "", ""
+		for _, a := range se.Attr {
+			switch a.Name.Local {
+			case "kind":
+				kind = a.Value
+			case "path":
+				p = a.Value
+			}
+		}
+		if kind != "lib" || p == "" {
+			continue
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(d.fs.Cwd, p)
+		}
+		if _, err := os.Stat(p); err != nil {
+			missing = append(missing, p)
+		}
+	}
+	return missing
+}
+
+// missingIdeaLibs returns the jar:// root paths in one
+// .idea/libraries/*.xml file that do not exist on disk.
+func (d *DoctorCommand) missingIdeaLibs(path string) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var missing []string
+	dec := xml.NewDecoder(f)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok || se.Name.Local != "root" {
+			continue
+		}
+		for _, a := range se.Attr {
+			if a.Name.Local != "url" || !strings.HasPrefix(a.Value, "jar://") {
+				continue
+			}
+			p := strings.TrimPrefix(a.Value, "jar://")
+			if i := strings.Index(p, "!/"); i >= 0 {
+				p = p[:i]
+			}
+			p = strings.ReplaceAll(p, "$PROJECT_DIR$", d.fs.Cwd)
+			if _, err := os.Stat(p); err != nil {
+				missing = append(missing, p)
+			}
+		}
+	}
+	return missing
 }
 
 // checkGitLFS only matters when a jar is an LFS pointer, but it is cheap to

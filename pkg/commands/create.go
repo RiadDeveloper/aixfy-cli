@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"aixfy/pkg/config"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
 
@@ -57,19 +58,52 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	}
 	ideaDir := filepath.Join(projectDir, ".idea")
 
-	// Get provided deps for IDE configuration
-	artifacts, err := c.lib.ProvidedDependencies(nil)
+	// Get provided deps for IDE configuration. Kotlin projects declare
+	// kotlin-stdlib as a compile_time dep in aixfy.yml; pass a minimal
+	// config carrying that entry so the stdlib is in the initial IDE
+	// files instead of only after the first sync.
+	isKotlin := strings.ToLower(lang) == "kotlin"
+	var createCfg *config.Config
+	if isKotlin {
+		createCfg = kotlinCreateConfig()
+	}
+	artifacts, err := c.lib.ProvidedDependencies(createCfg)
 	var providedDepJars []string
 	var providedDepSources []string
+	// Binary jar -> its -sources jar, for sourcepath attributes.
+	providedDepSourcesMap := make(map[string]string)
+	var kotlinStdlibJar string
 	if err == nil {
 		for _, art := range artifacts {
 			jar, err := art.ClassesJar()
 			if err == nil {
 				providedDepJars = append(providedDepJars, jar)
+				if art.Coordinate == services.KotlinGroupId+":kotlin-stdlib:"+utils.DefaultKtVersion {
+					kotlinStdlibJar = jar
+				}
+				if art.SourcesJar != "" {
+					providedDepSourcesMap[filepath.ToSlash(jar)] = filepath.ToSlash(art.SourcesJar)
+				}
 			}
 			if art.SourcesJar != "" {
 				providedDepSources = append(providedDepSources, art.SourcesJar)
 			}
+		}
+	}
+	// VS Code lists the exact compile classpath: the provided set
+	// without the processor jar (not on the compile classpath), plus
+	// kotlin-stdlib when Kotlin.
+	vscodeJars := append([]string(nil), providedDepJars...)
+	if isKotlin && kotlinStdlibJar != "" {
+		found := false
+		for _, j := range vscodeJars {
+			if j == kotlinStdlibJar {
+				found = true
+				break
+			}
+		}
+		if !found {
+			vscodeJars = append(vscodeJars, kotlinStdlibJar)
 		}
 	}
 	procJar, errProc := c.lib.ProcessorJar()
@@ -100,22 +134,26 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	for _, s := range providedDepSources {
 		normalizedSources = append(normalizedSources, filepath.ToSlash(s))
 	}
+	var normalizedVSCodeJars []string
+	for _, j := range vscodeJars {
+		normalizedVSCodeJars = append(normalizedVSCodeJars, filepath.ToSlash(j))
+	}
 
 	// IntelliJ IDEA files
-	if editor == 0 || editor == 2 {
+	if editor == 0 || editor == 2 || editor == 4 {
 		paramName := toParamCase(name)
 		filesToCreate[filepath.Join(ideaDir, "misc.xml")] = ijMiscXml
 		filesToCreate[filepath.Join(ideaDir, "libraries", "local-deps.xml")] = ijLocalDepsXml
 		filesToCreate[filepath.Join(ideaDir, "libraries", "provided-deps.xml")] = ijProvidedDepsXml(normalizedJars, normalizedSources)
-		filesToCreate[filepath.Join(ideaDir, paramName+".iml")] = ijImlXml([]string{"provided-deps", "local-deps"})
+		filesToCreate[filepath.Join(ideaDir, paramName+".iml")] = ijImlXml([]string{"provided-deps", "local-deps"}, isKotlin)
 		filesToCreate[filepath.Join(ideaDir, "modules.xml")] = ijModulesXml(paramName)
 	}
 
 	// Eclipse files
-	if editor == 1 || editor == 2 {
+	if editor == 1 || editor == 2 || editor == 4 {
 		paramName := toParamCase(name)
 		filesToCreate[filepath.Join(projectDir, ".project")] = dotProject(paramName)
-		filesToCreate[filepath.Join(projectDir, ".classpath")] = dotClasspath(normalizedJars, []string{})
+		filesToCreate[filepath.Join(projectDir, ".classpath")] = dotClasspath(normalizedJars, providedDepSourcesMap)
 	}
 
 	// Write files
@@ -129,6 +167,25 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 			c.lgr.StopTask(false)
 			c.lgr.Err(fmt.Sprintf("Failed to write file %s: %v", path, err))
 			return 1
+		}
+	}
+
+	// VS Code files (written directly; full dep list arrives at first sync/build)
+	if editor == 3 || editor == 4 {
+		jdkHome, err := c.fs.JavaHomeDir()
+		if err != nil {
+			jdkHome = ""
+		}
+		if err := updateVSCodeSettings(projectDir, normalizedVSCodeJars, providedDepSourcesMap, jdkHome); err != nil {
+			c.lgr.Warn(fmt.Sprintf("Could not write VS Code settings: %v", err))
+		}
+		if err := updateVSCodeExtensions(projectDir, isKotlin); err != nil {
+			c.lgr.Warn(fmt.Sprintf("Could not write VS Code extensions: %v", err))
+		}
+		if isKotlin {
+			if err := updateKotlinWorkspace(projectDir, normalizedVSCodeJars, providedDepSourcesMap, jdkHome); err != nil {
+				c.lgr.Warn(fmt.Sprintf("Could not write VS Code Kotlin workspace: %v", err))
+			}
 		}
 	}
 
@@ -557,6 +614,19 @@ const ijLocalDepsXml = `<component name="libraryTable">
 </component>
 `
 
+// kotlinCreateConfig is the minimal config a fresh Kotlin project gets:
+// Kotlin on, with the same kotlin-stdlib compile_time entry configYml
+// writes, so ProvidedDependencies resolves the stdlib at create time.
+func kotlinCreateConfig() *config.Config {
+	return &config.Config{
+		Kotlin: config.KotlinConfig{
+			Enabled:         true,
+			CompilerVersion: utils.DefaultKtVersion,
+		},
+		CompileTime: []string{services.KotlinGroupId + ":kotlin-stdlib:" + utils.DefaultKtVersion},
+	}
+}
+
 func ijProvidedDepsXml(classesJars []string, sourcesJars []string) string {
 	var classes []string
 	for _, c := range classesJars {
@@ -581,10 +651,24 @@ func ijProvidedDepsXml(classesJars []string, sourcesJars []string) string {
 `
 }
 
-func ijImlXml(libs []string) string {
+func ijImlXml(libs []string, kotlin bool) string {
 	var entries []string
 	for _, l := range libs {
 		entries = append(entries, `        <orderEntry type="library" name="`+l+`" level="project" />`)
+	}
+
+	// Kotlin projects get the standard Kotlin facet; Java projects do not.
+	facet := ""
+	if kotlin {
+		facet = `
+    <component name="FacetManager">
+        <facet type="kotlin-language" name="Kotlin">
+            <configuration version="5" platform="JVM 1.8" useProjectSettings="false">
+                <compilerSettings />
+                <compilerArguments />
+            </configuration>
+        </facet>
+    </component>`
 	}
 
 	return `<?xml version="1.0" encoding="UTF-8"?>
@@ -597,7 +681,7 @@ func ijImlXml(libs []string) string {
         <orderEntry type="inheritedJdk" />
         <orderEntry type="sourceFolder" forTests="false" />
 ` + strings.Join(entries, "\n") + `
-    </component>
+    </component>` + facet + `
 </module>
 `
 }
@@ -633,14 +717,24 @@ func dotProject(name string) string {
 `
 }
 
-func dotClasspath(classesJars []string, sourcesJars []string) string {
-	var classes []string
+// dotClasspath renders the Eclipse .classpath. sources maps a binary jar
+// to its -sources jar: a sources jar is attached as a sourcepath
+// attribute on its binary entry, never as an entry of its own.
+// Duplicate jar paths are emitted once (seen-map, like
+// buildCompileClasspath).
+func dotClasspath(classesJars []string, sources map[string]string) string {
+	var entries []string
+	seen := make(map[string]bool)
 	for _, c := range classesJars {
-		classes = append(classes, `    <classpathentry kind="lib" path="`+c+`"/>`)
-	}
-	var sources []string
-	for _, s := range sourcesJars {
-		sources = append(sources, `    <classpathentry kind="lib" path="`+s+`"/>`)
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		if s, ok := sources[c]; ok && s != "" {
+			entries = append(entries, `    <classpathentry kind="lib" path="`+c+`" sourcepath="`+s+`"/>`)
+		} else {
+			entries = append(entries, `    <classpathentry kind="lib" path="`+c+`"/>`)
+		}
 	}
 
 	return `<?xml version="1.0" encoding="UTF-8"?>
@@ -648,8 +742,7 @@ func dotClasspath(classesJars []string, sourcesJars []string) string {
     <classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>
     <classpathentry kind="src" path="src/" />
 	  <classpathentry kind="output" path=".AIXFY/bin"/>
-` + strings.Join(classes, "\n") + `
-` + strings.Join(sources, "\n") + `
+` + strings.Join(entries, "\n") + `
 </classpath>
 `
 }

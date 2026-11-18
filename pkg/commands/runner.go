@@ -194,12 +194,31 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var packageOpt string
 	var languageOpt string
 	var authorOpt string
+	var ideOpt string
 	var createCmd = &cobra.Command{
 		Use:   "create [name]",
 		Short: "Scaffolds a new extension project in the current working directory.",
 		Args:  cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
 			name := args[0]
+
+			// --ide maps to the editor value CreateCommand.Run expects:
+			// 0=intellij, 1=eclipse, 3=vscode, 4=all three.
+			editor := 4
+			switch strings.ToLower(ideOpt) {
+			case "all":
+				editor = 4
+			case "intellij":
+				editor = 0
+			case "eclipse":
+				editor = 1
+			case "vscode":
+				editor = 3
+			default:
+				fmt.Printf("Invalid --ide value %q: expected intellij, eclipse, vscode or all.\n", ideOpt)
+				os.Exit(1)
+			}
+
 			lgr := services.NewLogger()
 			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
@@ -242,12 +261,13 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			}
 
 			scaffolder := NewCreateCommand(fs, lgr, lib)
-			os.Exit(scaffolder.Run(name, packageOpt, authorOpt, languageOpt, 2)) // default to both Eclipse and IntelliJ configs
+			os.Exit(scaffolder.Run(name, packageOpt, authorOpt, languageOpt, editor))
 		},
 	}
 	createCmd.Flags().StringVarP(&packageOpt, "package", "p", "", "The organization name in reverse domain name notation.")
 	createCmd.Flags().StringVarP(&authorOpt, "author", "a", "", "The name of the extension developer.")
 	createCmd.Flags().StringVarP(&languageOpt, "language", "l", "", "The language for the starter template (Java or Kotlin).")
+	createCmd.Flags().StringVar(&ideOpt, "ide", "all", "Which editor configs to generate: intellij, eclipse, vscode or all.")
 
 	// Deps Command Router
 	var depsCmd = &cobra.Command{
@@ -683,7 +703,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	testCmd.Flags().BoolVar(&testListFlag, "list", false, "List the discovered tests and exit.")
 	testCmd.Flags().BoolVar(&testRobolectricFlag, "robolectric", false, "Run tests under Robolectric (not in this version yet).")
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd, copyCmd, addCmd, testCmd)
+	// IDE Command — regenerates the editor files for the current project.
+	var ideCmd = newIdeCmd()
+
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd)
 }
 
 func printLogo() {

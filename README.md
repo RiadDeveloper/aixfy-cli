@@ -63,13 +63,14 @@ Aixfy is designed to be 100% portable. Instead of relying on system-installed SD
 
 ## 📖 Available Commands
 
-The CLI offers 12 main commands. Here is what a user can use:
+The CLI offers 13 main commands. Here is what a user can use:
 
 | Command | Description |
 | :--- | :--- |
 | **`aixfy build`** | Compiles the extension project in the current directory. `aixfy build -o` applies hard zip compression to `AndroidRuntime.jar` (smaller file, not shrinking); ProGuard is `-r` and R8 is `-s`. Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`. Rebuilds are incremental: if nothing changed since the last build, it finishes in a fraction of a second; pass `--force` to rebuild anyway. |
 | **`aixfy test`** | Runs the extension's unit tests from `test/` with JUnit 5 (JUnit 4 tests work too). Run `aixfy test --init` once to scaffold a test file for each component, then write plain JUnit tests against your component — no phone or emulator needed. `--filter` runs the tests whose class name contains the given text (it can match more than one class), `--list` lists the tests without running them. |
-| **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java` creates the package `com.test.myext` — the extension name is appended to the package you give). Any language other than Java falls through to the Kotlin template, and missing `-p`/`-a`/`-l` flags prompt interactively. New projects have versioned output on by default. |
+| **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java` creates the package `com.test.myext` — the extension name is appended to the package you give). Any language other than Java falls through to the Kotlin template, and missing `-p`/`-a`/`-l` flags prompt interactively. New projects have versioned output on by default. Add `--ide intellij|eclipse|vscode|all` (default `all`) to pick which editor files get generated. |
+| **`aixfy ide`** | Regenerates the IntelliJ, Eclipse, and VS Code editor files for the project in the current directory, from the dependencies as they are resolved right now. Run it after `aixfy sync` or after editing `aixfy.yml` so the editor sees the same libraries the build does. Same `--ide` flag as `create` to pick one editor. |
 | **`aixfy doctor`** | Checks the whole toolchain and tells you what is broken: Go and JDK versions, every bundled tool jar, the Gradle launcher, your `aixfy.yml`, Git LFS, network access to Maven Central / GitHub, and whether the working directory is writable. Exits non-zero only when something actually fails — warnings (like a missing Gradle jar, which falls back to Maven) do not fail the check. |
 | **`aixfy clean`** | Clears the `.AIXFY/` build cache (including the remembered incremental-build state). `aixfy clean --all` (`-x`) also deletes `out/`. |
 | **`aixfy deps`** | Manages dependencies. Subcommands: <br> • `aixfy deps tree`: Prints the full dependency graph of your project. <br> • `aixfy deps outdated`: Lists the project's dependencies that have a newer stable version available. Add `-u` to update `aixfy.yml` to the newest versions and re-sync. |
@@ -79,6 +80,16 @@ The CLI offers 12 main commands. Here is what a user can use:
 | **`aixfy upgrade`** | Upgrades the CLI to the latest available version on GitHub. |
 | **`aixfy copy`** | Copies a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor (`aixfy copy -c MyExt -t all`, or run it bare and pick from a list; `-p` prints the XML instead). If no clipboard tool is installed (xclip/xsel/wl-copy on Linux, pbcopy on macOS, clip on Windows), it prints the XML so you can copy it by hand. |
 | **`aixfy add [Name]`** | Adds another component to the current project, in the same package and language as the existing one. No config change needed — the new component ships in the same `.aix`. |
+
+### Editor support
+
+Open the project folder itself in your editor — not a parent folder — so it picks up the generated files. `aixfy create` writes them for you, and `aixfy ide` regenerates them later when dependencies change.
+
+In VS Code, open the folder in Hybrid or Standard mode, not LightWeight mode: LightWeight mode never starts the Java language server, so there is no dependency completion at all. You also need the Red Hat Java extension and the Java Extension Pack (`vscjava.vscode-java-pack`); for Kotlin, install the free JetBrains Kotlin extension (`JetBrains.kotlin-server`) — not the deprecated `fwcd` server, and not the paid JetBrains IntelliJ server.
+
+The VS Code referenced libraries are exactly the compile classpath: `android.jar`, the App Inventor runtime jars, every resolved dependency, and the Kotlin standard library when the project uses Kotlin. What the editor suggests is what `aixfy build` compiles — nothing extra, nothing missing.
+
+One thing is deliberately not suggested: `R`. There is no `R` class for your extension or for the App Inventor runtime at extension-compile time — `AndroidRuntime.jar` contains no `R.class` at all, and the real `R` is only generated by the App Inventor build server when it builds the app, from the merged resources. (Library `R` classes that do exist on the classpath, like `android.R` and the `androidx.*.R` classes, still show up in completion as normal.) No `R.java` stub is generated either — it would suggest code the build rejects.
 
 ### Better error messages
 

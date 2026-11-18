@@ -601,46 +601,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 // when the project uses Kotlin. Shared with `aixfy test`, which compiles
 // test sources against the same classpath.
 func (bc *BuildCommand) buildCompileClasspath(cfg *config.Config) ([]string, error) {
-	deps, err := bc.lib.ExtensionDependencies(cfg, true, true, true)
-	if err != nil {
-		return nil, err
-	}
-
-	var compileClasspath []string
-	seen := make(map[string]bool)
-	idx := make(map[string]*resolver.Artifact)
-	for i := range deps {
-		idx[deps[i].Coordinate] = &deps[i]
-	}
-
-	for _, art := range deps {
-		if art.Scope == resolver.ScopeCompile || art.Scope == resolver.ScopeProvided {
-			jars := art.ClasspathJars(idx)
-			for _, jar := range jars {
-				if !seen[jar] && jar != "" {
-					seen[jar] = true
-					compileClasspath = append(compileClasspath, jar)
-				}
-			}
-		}
-	}
-	compileClasspath = bc.deduplicateClasspathJars(compileClasspath)
-
-	if cfg.Kotlin.Enabled {
-		ktRuntimeJars, err := bc.lib.KotlinRuntimeJars(cfg.Kotlin.CompilerVersion)
-		if err == nil {
-			for _, jar := range ktRuntimeJars {
-				if !seen[jar] && jar != "" {
-					seen[jar] = true
-					compileClasspath = append(compileClasspath, jar)
-				}
-			}
-		} else {
-			bc.lgr.Warn(fmt.Sprintf("Failed to resolve Kotlin runtime JARs for compilation: %v", err))
-		}
-	}
-
-	return compileClasspath, nil
+	return compileClasspath(bc.lib, cfg, func(msg string) { bc.lgr.Warn(msg) })
 }
 
 func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) error {

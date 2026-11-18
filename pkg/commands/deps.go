@@ -469,6 +469,12 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		return 1
 	}
 
+	if err := refreshIDEFiles(dc.fs, dc.lib, cfg); err != nil {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err(fmt.Sprintf("Failed to update VS Code configuration: %v", err))
+		return 1
+	}
+
 	dc.lgr.StopTask(true)
 
 	// Save sync metadata to .AIXFY/last_sync.json
@@ -631,27 +637,27 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 	}
 
 	var classes []string
-	var sources []string
-
-	for _, art := range provided {
-		jar, err := art.ClassesJar()
-		if err == nil {
-			classes = append(classes, filepath.ToSlash(jar))
+	sources := make(map[string]string)
+	seen := make(map[string]bool)
+	add := func(arts []resolver.Artifact) {
+		for _, art := range arts {
+			jar, err := art.ClassesJar()
+			if err != nil {
+				continue
+			}
+			jar = filepath.ToSlash(jar)
+			if seen[jar] {
+				continue
+			}
+			seen[jar] = true
+			classes = append(classes, jar)
 			if art.SourcesJar != "" {
-				sources = append(sources, filepath.ToSlash(art.SourcesJar))
+				sources[jar] = filepath.ToSlash(art.SourcesJar)
 			}
 		}
 	}
-
-	for _, art := range extension {
-		jar, err := art.ClassesJar()
-		if err == nil {
-			classes = append(classes, filepath.ToSlash(jar))
-			if art.SourcesJar != "" {
-				sources = append(sources, filepath.ToSlash(art.SourcesJar))
-			}
-		}
-	}
+	add(provided)
+	add(extension)
 
 	content := dotClasspath(classes, sources)
 	return os.WriteFile(dotClasspathFile, []byte(content), 0644)
@@ -678,6 +684,16 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 
 	libsDir := filepath.Join(ideaDir, "libraries")
 	os.MkdirAll(libsDir, 0755)
+
+	// Library files this run generates; any other *.xml in the folder
+	// is stale (e.g. a bumped version's old file) and is pruned below.
+	keepLibs := map[string]bool{"provided-deps.xml": true, "local-deps.xml": true}
+
+	// Kotlin facet follows the project config, not the dep list.
+	kotlin := false
+	if cfg, err := config.LoadConfig(dc.fs.ConfigFile()); err == nil && cfg != nil {
+		kotlin = cfg.Kotlin.Enabled
+	}
 
 	provFile := filepath.Join(libsDir, "provided-deps.xml")
 	os.WriteFile(provFile, []byte(ijProvidedDepsXml(providedJars, providedSources)), 0644)
@@ -712,7 +728,19 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 </component>
 `
 		os.WriteFile(xmlFile, []byte(content), 0644)
+		keepLibs[cleanName+".xml"] = true
 		libNames = append(libNames, lib.Coordinate)
+	}
+
+	// Prune library files the tool generated for deps that are gone:
+	// only *.xml files are touched, and only ones outside the current set.
+	if entries, err := os.ReadDir(libsDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".xml") || keepLibs[e.Name()] {
+				continue
+			}
+			os.Remove(filepath.Join(libsDir, e.Name()))
+		}
 	}
 
 	// Update .iml file
@@ -730,7 +758,7 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 	}
 
 	if imlFile != "" {
-		return os.WriteFile(imlFile, []byte(ijImlXml(libNames)), 0644)
+		return os.WriteFile(imlFile, []byte(ijImlXml(libNames, kotlin)), 0644)
 	}
 
 	return nil
