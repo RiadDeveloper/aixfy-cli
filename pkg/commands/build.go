@@ -120,6 +120,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	cfg, err := config.LoadConfig(bc.fs.ConfigFile())
 	if err != nil {
 		bc.lgr.StopTask(false)
+		bc.lgr.Err("Invalid aixfy.yml: " + err.Error())
 		bc.logFinalLine(false)
 		return 1
 	}

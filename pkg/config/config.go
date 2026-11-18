@@ -40,6 +40,14 @@ func (kc *KotlinConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // Config represents the extension builder configuration parsed from aixfy.yaml.
 type Config struct {
+	// Name, Package and Language are accepted for compatibility (other
+	// builders and hand-written configs carry them) but the build never
+	// reads them: the extension name/package come from the source files
+	// and the language from the source file extensions. They exist here
+	// only so strict decoding does not reject a config that carries them.
+	Name             string   `yaml:"name"`
+	Package          string   `yaml:"package"`
+	Language         string   `yaml:"language"`
 	Version          string   `yaml:"version"`
 	Author           string   `yaml:"author"` // Singular fallback for fast-cli
 	Authors          []string `yaml:"authors"`

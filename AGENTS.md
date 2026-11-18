@@ -191,6 +191,15 @@ accepted so old configs keep loading:
 - `authors` (list) and `homepage` (string): accepted for Fast/Rush
   compatibility; the build does not read them. `aixfy create` no
   longer writes either key into new projects' templates.
+- `name`, `package`, `language`: accepted for compatibility (other
+  builders and hand-written configs carry them); the build reads the
+  name/package from the source files and the language from the source
+  file extensions, never from these keys. Strict decoding used to
+  reject them, which broke ErrTest (whose fixture `aixfy.yml` carries
+  all three) — and the rejection was silent, because `build.go` logged
+  nothing on a `LoadConfig` error. Both are fixed: the keys are known
+  fields now, and a config-load failure prints
+  `Invalid aixfy.yml: …` before the build stops.
 (The `authors`/`homepage` fields in `pkg/utils/migrate_rush_util.go`
 are the *Rush* config's own keys, read only while migrating a Rush
 project.) Do not document these three keys as working build options.

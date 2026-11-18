@@ -30,6 +30,26 @@ func TestLoadConfigStrict(t *testing.T) {
 	}
 }
 
+// name/package/language are accepted for compatibility (other builders
+// and hand-written configs carry them) but never read by the build.
+// Strict decoding used to reject them, which broke ErrTest's fixture
+// config — and the rejection was silent in `build` (no error printed).
+func TestLoadConfigNamePackageLanguageAccepted(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "aixfy.yml")
+	yml := "name: ErrTest\npackage: com.example.errtest\nauthor: Test\nversion: '1.0'\nlanguage: java\nmin_sdk: 7\n"
+	if err := os.WriteFile(p, []byte(yml), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(p)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.Name != "ErrTest" || cfg.Package != "com.example.errtest" || cfg.Language != "java" {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+}
+
 // Known-but-ignored keys (shadow_blocks, authors, homepage) must keep
 // parsing for back-compat.
 func TestLoadConfigKnownIgnoredKeys(t *testing.T) {
