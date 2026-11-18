@@ -156,7 +156,12 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	ai2ProvidedToFetch := make(map[resolver.Scope][]string)
 	toolsToFetch := make(map[resolver.Scope][]string)
 
-	providedList, _ := dc.lib.ProvidedDependencies(nil)
+	providedList, err := dc.lib.ProvidedDependencies(nil)
+	if err != nil {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err(fmt.Sprintf("Failed to resolve provided dependencies: %v", err))
+		return 1
+	}
 	buildList, _ := dc.lib.BuildLibArtifacts()
 
 	hasLocalTools := false
@@ -363,7 +368,12 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	}
 
 	// Extract standard AARs
-	providedList, _ = dc.lib.ProvidedDependencies(nil)
+	providedList, err = dc.lib.ProvidedDependencies(nil)
+	if err != nil {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err(fmt.Sprintf("Failed to resolve provided dependencies: %v", err))
+		return 1
+	}
 	var aarFiles []string
 	for _, art := range providedList {
 		if services.HasExtFold(art.ArtifactFile, ".aar") {
@@ -379,7 +389,12 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	}
 
 	// Project Dependencies Sync
-	extDeps, _ := dc.lib.ExtensionDependencies(cfg, false, true, true)
+	extDeps, err := dc.lib.ExtensionDependencies(cfg, false, true, true)
+	if err != nil {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err(fmt.Sprintf("Failed to resolve project dependencies: %v", err))
+		return 1
+	}
 	needProjectSync := dc.doProjectDepsNeedSync(cfg, extDeps)
 
 	if force || (!onlyDev && needProjectSync) {
@@ -438,10 +453,20 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		dc.lgr.StopTask(true)
 	}
 
-	// Update IDE Configuration
+	// Update IDE Configuration. Resolve the dependency lists first and
+	// abort on any resolution failure BEFORE touching the IDE files:
+	// updateIntellijLibIndex prunes stale library files and rewrites
+	// provided-deps.xml, and updateEclipseClasspath rewrites
+	// .classpath, so a half-resolved list would wipe good files and
+	// only fail afterwards.
 	dc.lgr.StartTask("Adding resolved dependencies to your IDE's lib index")
 
-	extDeps, _ = dc.lib.ExtensionDependencies(cfg, false, true, true)
+	extDeps, err = dc.lib.ExtensionDependencies(cfg, false, true, true)
+	if err != nil {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err(fmt.Sprintf("Failed to resolve project dependencies: %v", err))
+		return 1
+	}
 	var projectAars []string
 	for _, art := range extDeps {
 		if services.HasExtFold(art.ArtifactFile, ".aar") {
@@ -456,7 +481,19 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		}
 	}
 
-	providedList, _ = dc.lib.ProvidedDependencies(cfg)
+	providedList, err = dc.lib.ProvidedDependencies(cfg)
+	if err != nil {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err(fmt.Sprintf("Failed to resolve provided dependencies: %v", err))
+		return 1
+	}
+
+	if err := dc.ensureEditorFiles(providedList, extDeps); err != nil {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err(fmt.Sprintf("Failed to create editor files: %v", err))
+		return 1
+	}
+
 	if err := dc.updateIntellijLibIndex(providedList, extDeps); err != nil {
 		dc.lgr.StopTask(false)
 		dc.lgr.Err(fmt.Sprintf("Failed to update IntelliJ library files: %v", err))
@@ -636,6 +673,21 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 		return nil // Not an eclipse project
 	}
 
+	classes, sources := collectEditorJars(provided, extension)
+
+	// .classpath lib entries are project-relative by format: jars
+	// inside the project stay relative, outside ones absolute.
+	// (IntelliJ .idea/libraries/*.xml deliberately stays absolute:
+	// $PROJECT_DIR$-relative roots were not verified against a real
+	// IntelliJ import, so they are not guessed at.)
+	content := dotClasspath(relativizePaths(dc.fs.Cwd, classes), relativizePathMap(dc.fs.Cwd, sources))
+	return os.WriteFile(dotClasspathFile, []byte(content), 0644)
+}
+
+// collectEditorJars gathers the classes jars (deduped, provided first)
+// and the binary-jar -> sources-jar map for the IntelliJ/Eclipse
+// editor files, from the same artifact lists the update* calls take.
+func collectEditorJars(provided, extension []resolver.Artifact) ([]string, map[string]string) {
 	var classes []string
 	sources := make(map[string]string)
 	seen := make(map[string]bool)
@@ -658,14 +710,102 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 	}
 	add(provided)
 	add(extension)
+	return classes, sources
+}
 
-	// .classpath lib entries are project-relative by format: jars
-	// inside the project stay relative, outside ones absolute.
-	// (IntelliJ .idea/libraries/*.xml deliberately stays absolute:
-	// $PROJECT_DIR$-relative roots were not verified against a real
-	// IntelliJ import, so they are not guessed at.)
-	content := dotClasspath(relativizePaths(dc.fs.Cwd, classes), relativizePathMap(dc.fs.Cwd, sources))
-	return os.WriteFile(dotClasspathFile, []byte(content), 0644)
+// editorParamName is the module name for the IntelliJ/Eclipse files:
+// an existing .iml file's name wins (renaming it would break the
+// modules.xml link), otherwise the project directory's param-case name.
+func (dc *DepsCommand) editorParamName() string {
+	if entries, err := os.ReadDir(filepath.Join(dc.fs.Cwd, ".idea")); err == nil {
+		for _, e := range entries {
+			if filepath.Ext(e.Name()) == ".iml" {
+				return strings.TrimSuffix(e.Name(), ".iml")
+			}
+		}
+	}
+	return toParamCase(filepath.Base(filepath.Clean(dc.fs.Cwd)))
+}
+
+// writeEditorFileIfMissing writes content to path only when the file
+// does not exist yet; existing files (possibly user-edited) are left
+// alone. A write error is returned.
+func writeEditorFileIfMissing(path, content string) error {
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(content), 0644)
+}
+
+// ensureEditorFiles creates the IntelliJ/Eclipse editor files a project
+// is missing, so `aixfy ide` and `aixfy sync` never silently skip a
+// project that never had them (or lost one file). Files that already
+// exist are left alone — the update* calls that run right after this
+// rewrite their contents from the resolved dependencies. The Kotlin
+// facet follows the project config.
+func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact) error {
+	projectDir := dc.fs.Cwd
+	paramName := dc.editorParamName()
+
+	kotlin := false
+	if cfg, err := config.LoadConfig(dc.fs.ConfigFile()); err == nil && cfg != nil {
+		kotlin = cfg.Kotlin.Enabled
+	}
+
+	ideaDir := filepath.Join(projectDir, ".idea")
+	libsDir := filepath.Join(ideaDir, "libraries")
+	if err := os.MkdirAll(libsDir, 0755); err != nil {
+		return err
+	}
+
+	// Provided jars/sources for provided-deps.xml.
+	var providedJars []string
+	var providedSources []string
+	for _, art := range provided {
+		jar, err := art.ClassesJar()
+		if err == nil {
+			providedJars = append(providedJars, filepath.ToSlash(jar))
+			if art.SourcesJar != "" {
+				providedSources = append(providedSources, filepath.ToSlash(art.SourcesJar))
+			}
+		}
+	}
+
+	libNames := []string{"provided-deps", "local-deps"}
+	for _, lib := range extension {
+		libNames = append(libNames, lib.Coordinate)
+	}
+
+	if err := writeEditorFileIfMissing(filepath.Join(ideaDir, "misc.xml"), ijMiscXml); err != nil {
+		return err
+	}
+	if err := writeEditorFileIfMissing(filepath.Join(libsDir, "local-deps.xml"), ijLocalDepsXml); err != nil {
+		return err
+	}
+	if err := writeEditorFileIfMissing(filepath.Join(libsDir, "provided-deps.xml"), ijProvidedDepsXml(providedJars, providedSources)); err != nil {
+		return err
+	}
+	if err := writeEditorFileIfMissing(filepath.Join(ideaDir, paramName+".iml"), ijImlXml(libNames, kotlin)); err != nil {
+		return err
+	}
+	if err := writeEditorFileIfMissing(filepath.Join(ideaDir, "modules.xml"), ijModulesXml(paramName)); err != nil {
+		return err
+	}
+
+	// Eclipse files.
+	if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".project"), dotProject(paramName)); err != nil {
+		return err
+	}
+	classes, sources := collectEditorJars(provided, extension)
+	if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".classpath"), dotClasspath(relativizePaths(projectDir, classes), relativizePathMap(projectDir, sources))); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, extension []resolver.Artifact) error {
@@ -688,7 +828,9 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 	}
 
 	libsDir := filepath.Join(ideaDir, "libraries")
-	os.MkdirAll(libsDir, 0755)
+	if err := os.MkdirAll(libsDir, 0755); err != nil {
+		return err
+	}
 
 	// Library files this run generates; any other *.xml in the folder
 	// is stale (e.g. a bumped version's old file) and is pruned below.
@@ -701,9 +843,14 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 	}
 
 	provFile := filepath.Join(libsDir, "provided-deps.xml")
-	os.WriteFile(provFile, []byte(ijProvidedDepsXml(providedJars, providedSources)), 0644)
+	if err := os.WriteFile(provFile, []byte(ijProvidedDepsXml(providedJars, providedSources)), 0644); err != nil {
+		return err
+	}
 
-	libNames := []string{"deps", "provided-deps"}
+	// The local-deps library is named "local-deps" (create.go, and
+	// the library file itself); "deps" named nothing, so the .iml
+	// used to reference a library that did not exist.
+	libNames := []string{"provided-deps", "local-deps"}
 
 	// Create XML for each project dependency
 	for _, lib := range extension {
@@ -732,7 +879,9 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
   </library>
 </component>
 `
-		os.WriteFile(xmlFile, []byte(content), 0644)
+		if err := os.WriteFile(xmlFile, []byte(content), 0644); err != nil {
+			return err
+		}
 		keepLibs[cleanName+".xml"] = true
 		libNames = append(libNames, lib.Coordinate)
 	}
@@ -744,11 +893,15 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".xml") || keepLibs[e.Name()] {
 				continue
 			}
-			os.Remove(filepath.Join(libsDir, e.Name()))
+			if err := os.Remove(filepath.Join(libsDir, e.Name())); err != nil {
+				return err
+			}
 		}
 	}
 
-	// Update .iml file
+	// Update the .iml file, creating it when the project has .idea but
+	// no module file yet (ensureEditorFiles normally creates it first;
+	// this covers direct callers too).
 	files, err := os.ReadDir(ideaDir)
 	if err != nil {
 		return err
@@ -762,11 +915,11 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 		}
 	}
 
-	if imlFile != "" {
-		return os.WriteFile(imlFile, []byte(ijImlXml(libNames, kotlin)), 0644)
+	if imlFile == "" {
+		imlFile = filepath.Join(ideaDir, dc.editorParamName()+".iml")
 	}
 
-	return nil
+	return os.WriteFile(imlFile, []byte(ijImlXml(libNames, kotlin)), 0644)
 }
 
 // Tree connectors

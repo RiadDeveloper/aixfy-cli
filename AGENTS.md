@@ -67,7 +67,11 @@ dependencies as resolved right now. Both take
   generation lives in `pkg/commands/create.go` (templates +
   initial write) and `pkg/commands/deps.go`
   (`updateEclipseClasspath`, `updateIntellijLibIndex` — re-run on
-  sync, and they no-op when the project has no such files).
+  sync; `ensureEditorFiles` creates the whole IntelliJ/Eclipse set
+  when it is missing, so `aixfy ide` and `aixfy sync` never
+  silently skip a project that never had them). The `.iml`
+  references the `local-deps` library by that exact name — the old
+  `deps` name named no library.
 - Paths in the editor files are project-relative when the jar lives
   inside the project (`deps/`, `.AIXFY/`), absolute otherwise
   (tool `lib/`, per-user caches). Per format, all verified live
@@ -107,6 +111,13 @@ dependencies as resolved right now. Both take
   `@DesignerComponent` lives in `AndroidRuntime.jar`.
   `@UsesPermissions` is in NONE of the bundled jars, so it has
   no snippet — permissions go through `src/AndroidManifest.xml`.
+  Prefixes start with `@` (a bare prefix leaves the typed `@` in
+  place and the body inserts a second one, `@@...`); every entry
+  carries a `scope` (`java`, `kotlin`, or `java,kotlin`) so Java
+  bodies never leak into Kotlin files and vice versa; the
+  `@DesignerProperty` body references
+  `PropertyTypeConstants.<NAME>` unquoted. `editor.tabCompletion`
+  is `"on"` in settings.json so snippets accept with Tab.
 - No Gradle build file is generated, deliberately (evidence:
   `~/workspace/aixfy-ide-check/gradle-test/REPORT.md`): the
   free kotlin-lsp cannot see a nested Gradle build (root only);

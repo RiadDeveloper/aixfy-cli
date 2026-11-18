@@ -33,8 +33,8 @@ VS Code (.vscode/settings.json).
 
 Useful for old projects created before VS Code support, or after
 hand-editing the editor files. VS Code files are always created;
-IntelliJ and Eclipse files are refreshed when the project already
-has them.
+IntelliJ and Eclipse files are created when missing and refreshed
+when present.
 
 VS Code notes: open the project folder root in VS Code (not a
 subfolder), and use the Hybrid or Standard Java language server mode —
@@ -77,8 +77,23 @@ func (c *IdeCommand) Run() int {
 
 	c.lgr.StartTask("Adding resolved dependencies to your IDE's lib index")
 
-	providedList, _ := c.lib.ProvidedDependencies(cfg)
-	extDeps, _ := c.lib.ExtensionDependencies(cfg, false, true, true)
+	// Resolve both lists up front and abort on any failure BEFORE
+	// touching the IDE files: updateIntellijLibIndex prunes stale
+	// library files and rewrites provided-deps.xml, and
+	// updateEclipseClasspath rewrites .classpath, so a half-resolved
+	// list would wipe good files and only fail afterwards.
+	providedList, err := c.lib.ProvidedDependencies(cfg)
+	if err != nil {
+		c.lgr.StopTask(false)
+		c.lgr.Err(fmt.Sprintf("Failed to resolve provided dependencies: %v", err))
+		return 1
+	}
+	extDeps, err := c.lib.ExtensionDependencies(cfg, false, true, true)
+	if err != nil {
+		c.lgr.StopTask(false)
+		c.lgr.Err(fmt.Sprintf("Failed to resolve project dependencies: %v", err))
+		return 1
+	}
 
 	var projectAars []string
 	for _, art := range extDeps {
@@ -95,6 +110,12 @@ func (c *IdeCommand) Run() int {
 	}
 
 	deps := NewDepsCommand(c.fs, c.lgr, c.lib)
+	if err := deps.ensureEditorFiles(providedList, extDeps); err != nil {
+		c.lgr.StopTask(false)
+		c.lgr.Err(fmt.Sprintf("Failed to create editor files: %v", err))
+		return 1
+	}
+
 	if err := deps.updateIntellijLibIndex(providedList, extDeps); err != nil {
 		c.lgr.StopTask(false)
 		c.lgr.Err(fmt.Sprintf("Failed to update IntelliJ library files: %v", err))
@@ -114,6 +135,6 @@ func (c *IdeCommand) Run() int {
 	}
 
 	c.lgr.StopTask(true)
-	c.lgr.Log("Editor files regenerated — IntelliJ, Eclipse and VS Code.")
+	c.lgr.Log("Editor files regenerated — IntelliJ, Eclipse and VS Code (created when missing, refreshed when present).")
 	return 0
 }

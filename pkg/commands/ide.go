@@ -398,6 +398,10 @@ func updateVSCodeSettings(projectDir string, jars []string, sources map[string]s
 	// java.awt has no place in an App Inventor extension: hide it from
 	// completion so it never gets imported by accident.
 	settings["java.completion.filteredTypes"] = []string{"java.awt.*"}
+	// Snippet acceptance by Tab: VS Code defaults tabCompletion to
+	// off, so a snippet offered after typing `@` could only be
+	// accepted with Enter — turn it on so Tab works too.
+	settings["editor.tabCompletion"] = "on"
 
 	return writeJSONFile(settingsPath, settings)
 }
@@ -443,9 +447,13 @@ func updateVSCodeExtensions(projectDir string, kotlin bool) error {
 	return writeJSONFile(extPath, ext)
 }
 
-// vscodeSnippet is one entry of a .code-snippets file.
+// vscodeSnippet is one entry of a .code-snippets file. Scope limits
+// the snippet to the listed languages ("java", "kotlin", or both):
+// without it VS Code offers the snippet in every language, and the
+// Java bodies are not valid Kotlin (and vice versa).
 type vscodeSnippet struct {
 	Prefix      string   `json:"prefix"`
+	Scope       string   `json:"scope,omitempty"`
 	Body        []string `json:"body"`
 	Description string   `json:"description"`
 }
@@ -459,9 +467,27 @@ type vscodeSnippet struct {
 // permissions go through src/AndroidManifest.xml — so it has no
 // snippet here. The file is fully generated: overwritten on every
 // `aixfy ide` / sync, like the other VS Code files.
+//
+// Prefixes start with `@`: VS Code only offers a snippet once a word
+// character is typed, and the typed `@` is part of the replace range
+// only when the prefix itself starts with it — a bare prefix leaves
+// the typed `@` in place and the body (which starts with `@`) inserts
+// a second one (`@@SimpleFunction...`). The Java and Kotlin forms are
+// separate entries scoped to their language: the annotation line is
+// identical in both, so @DesignerComponent, @DesignerProperty,
+// @Options and @Asset are single entries scoped "java,kotlin", while
+// the method bodies differ and are split. The Kotlin bodies follow
+// the real Kotlin extension in the test projects (KtDeps.kt: `fun
+// SumAll(...): Int`, class `X(container) :
+// AndroidNonvisibleComponent(container.` + "`$form`" + `())`, same
+// `EventDispatcher.dispatchEvent(this, "...")` call). No Kotlin
+// extension in the workspace uses @SimpleProperty yet, so the Kotlin
+// property snippets are minimal but valid: annotation + `fun`
+// signature only, no `public`, no semicolons.
 var aixfySnippets = map[string]vscodeSnippet{
 	"DesignerComponent annotation": {
-		Prefix: "DesignerComponent",
+		Prefix: "@DesignerComponent",
+		Scope:  "java,kotlin",
 		Body: []string{
 			"@DesignerComponent(",
 			"    version = ${1:1},",
@@ -473,7 +499,8 @@ var aixfySnippets = map[string]vscodeSnippet{
 		Description: "MIT @DesignerComponent annotation for an extension class (component name, version, category).",
 	},
 	"SimpleFunction": {
-		Prefix: "SimpleFunction",
+		Prefix: "@SimpleFunction",
+		Scope:  "java",
 		Body: []string{
 			"@SimpleFunction(description = \"${1:What this block does}\")",
 			"public ${2:void} ${3:DoSomething}(${4}) {",
@@ -482,8 +509,20 @@ var aixfySnippets = map[string]vscodeSnippet{
 		},
 		Description: "MIT @SimpleFunction: a block that runs when called.",
 	},
+	"SimpleFunction (Kotlin)": {
+		Prefix: "@SimpleFunction",
+		Scope:  "kotlin",
+		Body: []string{
+			"@SimpleFunction(description = \"${1:What this block does}\")",
+			"fun ${2:DoSomething}(${3}): ${4:Unit} {",
+			"\t${0}",
+			"}",
+		},
+		Description: "MIT @SimpleFunction: a block that runs when called (Kotlin).",
+	},
 	"SimpleProperty getter": {
-		Prefix: "SimpleProperty",
+		Prefix: "@SimpleProperty",
+		Scope:  "java",
 		Body: []string{
 			"@SimpleProperty(description = \"${1:What this property is}\")",
 			"public ${2:String} ${3:Value}() {",
@@ -492,8 +531,20 @@ var aixfySnippets = map[string]vscodeSnippet{
 		},
 		Description: "MIT @SimpleProperty getter: a readable property block.",
 	},
+	"SimpleProperty getter (Kotlin)": {
+		Prefix: "@SimpleProperty",
+		Scope:  "kotlin",
+		Body: []string{
+			"@SimpleProperty(description = \"${1:What this property is}\")",
+			"fun ${2:Value}(): ${3:String} {",
+			"\treturn ${4:this.value}",
+			"}",
+		},
+		Description: "MIT @SimpleProperty getter: a readable property block (Kotlin).",
+	},
 	"SimpleProperty setter": {
-		Prefix: "SimplePropertySetter",
+		Prefix: "@SimplePropertySetter",
+		Scope:  "java",
 		Body: []string{
 			"@SimpleProperty(description = \"${1:What this property is}\")",
 			"public void ${2:Value}(${3:String} value) {",
@@ -502,8 +553,20 @@ var aixfySnippets = map[string]vscodeSnippet{
 		},
 		Description: "MIT @SimpleProperty setter: a writable property block (same name as the getter).",
 	},
+	"SimpleProperty setter (Kotlin)": {
+		Prefix: "@SimplePropertySetter",
+		Scope:  "kotlin",
+		Body: []string{
+			"@SimpleProperty(description = \"${1:What this property is}\")",
+			"fun ${2:Value}(value: ${3:String}) {",
+			"\t${0}",
+			"}",
+		},
+		Description: "MIT @SimpleProperty setter: a writable property block (same name as the getter) (Kotlin).",
+	},
 	"SimpleEvent": {
-		Prefix: "SimpleEvent",
+		Prefix: "@SimpleEvent",
+		Scope:  "java",
 		Body: []string{
 			"@SimpleEvent(description = \"${1:When this happens}\")",
 			"public void ${2:SomethingHappened}() {",
@@ -512,15 +575,44 @@ var aixfySnippets = map[string]vscodeSnippet{
 		},
 		Description: "MIT @SimpleEvent: an event block, fired with EventDispatcher.",
 	},
-	"DesignerProperty": {
-		Prefix: "DesignerProperty",
+	"SimpleEvent (Kotlin)": {
+		Prefix: "@SimpleEvent",
+		Scope:  "kotlin",
 		Body: []string{
-			"@DesignerProperty(editorType = \"${1:PropertyTypeConstants.PROPERTY_TYPE_STRING}\", defaultValue = \"${2:}\")",
+			"@SimpleEvent(description = \"${1:When this happens}\")",
+			"fun ${2:SomethingHappened}() {",
+			"\tEventDispatcher.dispatchEvent(this, \"${2:SomethingHappened}\")",
+			"}",
+		},
+		Description: "MIT @SimpleEvent: an event block, fired with EventDispatcher (Kotlin).",
+	},
+	"DesignerProperty": {
+		Prefix: "@DesignerProperty",
+		Scope:  "java,kotlin",
+		Body: []string{
+			"@DesignerProperty(editorType = PropertyTypeConstants.${1:PROPERTY_TYPE_STRING}, defaultValue = \"${2:}\")",
 		},
 		Description: "MIT @DesignerProperty: a property settable in the Designer (editor type + default value).",
 	},
+	"Options": {
+		Prefix: "@Options",
+		Scope:  "java,kotlin",
+		Body: []string{
+			"@Options(${1:MyOptions}.class)",
+		},
+		Description: "MIT @Options: restrict a String property/function to an OptionList enum.",
+	},
+	"Asset": {
+		Prefix: "@Asset",
+		Scope:  "java,kotlin",
+		Body: []string{
+			"@Asset(\"${1:…}\")",
+		},
+		Description: "MIT @Asset: a parameter that takes an asset file.",
+	},
 	"Component class skeleton": {
 		Prefix: "aixfy-component",
+		Scope:  "java",
 		Body: []string{
 			"package ${1:com.example}.${2:myext};",
 			"",
@@ -549,6 +641,36 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"}",
 		},
 		Description: "Skeleton of a non-visible MIT App Inventor extension component class.",
+	},
+	"Component class skeleton (Kotlin)": {
+		Prefix: "aixfy-component",
+		Scope:  "kotlin",
+		Body: []string{
+			"package ${1:com.example}.${2:myext}",
+			"",
+			"import com.google.appinventor.components.annotations.DesignerComponent",
+			"import com.google.appinventor.components.annotations.SimpleFunction",
+			"import com.google.appinventor.components.common.ComponentCategory",
+			"import com.google.appinventor.components.runtime.AndroidNonvisibleComponent",
+			"import com.google.appinventor.components.runtime.ComponentContainer",
+			"",
+			"@DesignerComponent(",
+			"    version = 1,",
+			"    description = \"${3:What this extension does}\",",
+			"    category = ComponentCategory.EXTENSION,",
+			"    nonVisible = true,",
+			"    iconName = \"images/extension.png\")",
+			"class ${4:MyExt}(",
+			"    private val container: ComponentContainer",
+			") : AndroidNonvisibleComponent(container.`$form`()) {",
+			"",
+			"  @SimpleFunction(description = \"${5:What this block does}\")",
+			"  fun ${6:DoSomething}() {",
+			"    ${0}",
+			"  }",
+			"}",
+		},
+		Description: "Skeleton of a non-visible MIT App Inventor extension component class (Kotlin).",
 	},
 }
 
@@ -747,7 +869,7 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 		}
 	}
 
-	jars, err := compileClasspath(lib, cfg, nil)
+	jars, err := compileClasspath(lib, cfg, func(msg string) { fs.Warn(msg) })
 	if err != nil {
 		return err
 	}

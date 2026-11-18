@@ -335,6 +335,10 @@ func TestUpdateVSCodeSettings(t *testing.T) {
 	if got := settings["java.completion.filteredTypes"]; len(got.([]any)) != 1 || got.([]any)[0] != "java.awt.*" {
 		t.Fatalf("filteredTypes = %v, want [java.awt.*]", got)
 	}
+	// Snippets are accepted with Tab as well as Enter.
+	if got := settings["editor.tabCompletion"]; got != "on" {
+		t.Fatalf("editor.tabCompletion = %v, want \"on\"", got)
+	}
 	runtimes, ok := settings["java.configuration.runtimes"].([]any)
 	if !ok || len(runtimes) != 1 {
 		t.Fatalf("runtimes = %v, want one entry", settings["java.configuration.runtimes"])
@@ -634,6 +638,75 @@ func TestRefreshIDEFiles(t *testing.T) {
 	}
 }
 
+func TestIdeCommandAbortsBeforePruneOnResolveError(t *testing.T) {
+	// A resolution failure must abort BEFORE any IDE file is touched:
+	// updateIntellijLibIndex prunes stale library files and rewrites
+	// provided-deps.xml, so resolving first and failing late would
+	// wipe good files and only fail afterwards.
+	projectDir := t.TempDir()
+
+	// Fake JDK dir: JavaHomeDir only checks bin/java exists.
+	jdkDir := filepath.Join(t.TempDir(), "jdk-17")
+	if err := os.MkdirAll(filepath.Join(jdkDir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jdkDir, "bin", "java"), []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	yml := "java_home: '" + filepath.ToSlash(jdkDir) + "'\ndependencies:\n  - 'bad.aar'\n"
+	if err := os.WriteFile(filepath.Join(projectDir, "aixfy.yml"), []byte(yml), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// A local .aar that is not a valid zip: ExtensionDependencies
+	// fails extracting it, so resolution errors.
+	depsDir := filepath.Join(projectDir, "deps")
+	if err := os.MkdirAll(depsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(depsDir, "bad.aar"), []byte("not a zip"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-existing IDE files with sentinel contents: the prune step
+	// would delete the per-dep xml and rewrite the other two.
+	sentinels := map[string]string{
+		filepath.Join(projectDir, ".idea", "libraries", "com_example_foo_1_0_0.xml"): "KEEP-ME",
+		filepath.Join(projectDir, ".idea", "libraries", "provided-deps.xml"):         "KEEP-ME",
+		filepath.Join(projectDir, ".classpath"):                                      "KEEP-ME",
+		filepath.Join(projectDir, ".idea", "test.iml"):                               "KEEP-ME",
+	}
+	for p, content := range sentinels {
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fs, err := services.NewFileService(projectDir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ide := NewIdeCommand(fs, services.NewLogger(), lib)
+	if code := ide.Run(); code != 1 {
+		t.Fatalf("ide.Run() = %d, want 1 (resolution failure)", code)
+	}
+	for p, want := range sentinels {
+		got, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("sentinel file %s is gone after the failed run: %v", p, err)
+		}
+		if string(got) != want {
+			t.Errorf("sentinel file %s was rewritten by the failed run: %q", p, got)
+		}
+	}
+}
+
 func TestEditorRelPath(t *testing.T) {
 	projectDir := filepath.Join(t.TempDir(), "proj")
 	cases := []struct {
@@ -758,14 +831,45 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 	if strings.Contains(string(data), "UsesPermissions") {
 		t.Fatal("snippets mention UsesPermissions, which is not in the bundled jars")
 	}
+	// Prefixes start with `@`: VS Code only offers a snippet once a
+	// word character is typed, and the typed `@` is consumed by the
+	// replace range only when the prefix itself starts with it — a
+	// bare prefix leaves the typed `@` in place and the body (which
+	// starts with `@`) inserts a second one (`@@SimpleFunction...`).
+	// The file-level skeleton keeps its bare prefix (no `@` involved).
 	wantPrefixes := map[string]string{
-		"DesignerComponent annotation": "DesignerComponent",
-		"SimpleFunction":               "SimpleFunction",
-		"SimpleProperty getter":        "SimpleProperty",
-		"SimpleProperty setter":        "SimplePropertySetter",
-		"SimpleEvent":                  "SimpleEvent",
-		"DesignerProperty":             "DesignerProperty",
-		"Component class skeleton":     "aixfy-component",
+		"DesignerComponent annotation":      "@DesignerComponent",
+		"SimpleFunction":                    "@SimpleFunction",
+		"SimpleFunction (Kotlin)":           "@SimpleFunction",
+		"SimpleProperty getter":             "@SimpleProperty",
+		"SimpleProperty getter (Kotlin)":    "@SimpleProperty",
+		"SimpleProperty setter":             "@SimplePropertySetter",
+		"SimpleProperty setter (Kotlin)":    "@SimplePropertySetter",
+		"SimpleEvent":                       "@SimpleEvent",
+		"SimpleEvent (Kotlin)":              "@SimpleEvent",
+		"DesignerProperty":                  "@DesignerProperty",
+		"Options":                           "@Options",
+		"Asset":                             "@Asset",
+		"Component class skeleton":          "aixfy-component",
+		"Component class skeleton (Kotlin)": "aixfy-component",
+	}
+	// Java and Kotlin bodies are separate entries scoped to their
+	// language; the single-line annotations are valid in both.
+	wantScopes := map[string]string{
+		"DesignerComponent annotation":      "java,kotlin",
+		"SimpleFunction":                    "java",
+		"SimpleFunction (Kotlin)":           "kotlin",
+		"SimpleProperty getter":             "java",
+		"SimpleProperty getter (Kotlin)":    "kotlin",
+		"SimpleProperty setter":             "java",
+		"SimpleProperty setter (Kotlin)":    "kotlin",
+		"SimpleEvent":                       "java",
+		"SimpleEvent (Kotlin)":              "kotlin",
+		"DesignerProperty":                  "java,kotlin",
+		"Options":                           "java,kotlin",
+		"Asset":                             "java,kotlin",
+		"Component class skeleton":          "java",
+		"Component class skeleton (Kotlin)": "kotlin",
 	}
 	if len(snippets) != len(wantPrefixes) {
 		t.Fatalf("got %d snippets, want %d: %v", len(snippets), len(wantPrefixes), snippets)
@@ -778,8 +882,20 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 		if s.Prefix != prefix {
 			t.Fatalf("snippet %q prefix = %q, want %q", name, s.Prefix, prefix)
 		}
+		if s.Scope != wantScopes[name] {
+			t.Fatalf("snippet %q scope = %q, want %q", name, s.Scope, wantScopes[name])
+		}
 		if len(s.Body) == 0 || s.Description == "" {
 			t.Fatalf("snippet %q has empty body or description", name)
+		}
+		// Every `@`-prefixed snippet's body starts with a single
+		// `@`, and its prefix starts with `@` too, so accepting it
+		// after typing `@` replaces the typed `@` instead of
+		// doubling it — no body may produce `@@`.
+		if strings.HasPrefix(s.Prefix, "@") {
+			if len(s.Body) == 0 || !strings.HasPrefix(s.Body[0], "@") || strings.HasPrefix(s.Body[0], "@@") {
+				t.Fatalf("snippet %q body %q does not start with a single @ — accepting it after typing @ would produce @@", name, s.Body)
+			}
 		}
 	}
 	joined := func(name string) string { return strings.Join(snippets[name].Body, "\n") }
@@ -790,19 +906,57 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 	if !strings.Contains(joined("SimpleFunction"), "@SimpleFunction(description") {
 		t.Error("SimpleFunction snippet body is missing the annotation")
 	}
+	// The Kotlin function body is a `fun` form: no `public`, no
+	// semicolons, return type after the parameter list.
+	ktFun := joined("SimpleFunction (Kotlin)")
+	if !strings.Contains(ktFun, "@SimpleFunction(description") ||
+		!strings.Contains(ktFun, "fun ") ||
+		strings.Contains(ktFun, "public ") || strings.Contains(ktFun, ";") {
+		t.Errorf("Kotlin SimpleFunction snippet body is wrong:\n%s", ktFun)
+	}
 	if !strings.Contains(joined("SimpleProperty getter"), "@SimpleProperty(description") ||
 		!strings.Contains(joined("SimpleProperty getter"), "() {") {
 		t.Error("SimpleProperty getter snippet body is wrong")
+	}
+	ktGet := joined("SimpleProperty getter (Kotlin)")
+	if !strings.Contains(ktGet, "@SimpleProperty(description") ||
+		!strings.Contains(ktGet, "fun ") ||
+		strings.Contains(ktGet, "public ") || strings.Contains(ktGet, ";") {
+		t.Errorf("Kotlin SimpleProperty getter snippet body is wrong:\n%s", ktGet)
 	}
 	if !strings.Contains(joined("SimpleProperty setter"), "@SimpleProperty(description") ||
 		!strings.Contains(joined("SimpleProperty setter"), "value)") {
 		t.Error("SimpleProperty setter snippet body is wrong")
 	}
+	ktSet := joined("SimpleProperty setter (Kotlin)")
+	if !strings.Contains(ktSet, "@SimpleProperty(description") ||
+		!strings.Contains(ktSet, "fun ") || !strings.Contains(ktSet, "value: ") ||
+		strings.Contains(ktSet, "public ") || strings.Contains(ktSet, ";") {
+		t.Errorf("Kotlin SimpleProperty setter snippet body is wrong:\n%s", ktSet)
+	}
 	if !strings.Contains(joined("SimpleEvent"), "EventDispatcher.dispatchEvent") {
 		t.Error("SimpleEvent snippet body is missing the dispatchEvent call")
 	}
-	if !strings.Contains(joined("DesignerProperty"), "@DesignerProperty(editorType") {
-		t.Error("DesignerProperty snippet body is missing the annotation")
+	ktEv := joined("SimpleEvent (Kotlin)")
+	if !strings.Contains(ktEv, "EventDispatcher.dispatchEvent(this,") ||
+		strings.Contains(ktEv, "public ") || strings.Contains(ktEv, ";") {
+		t.Errorf("Kotlin SimpleEvent snippet body is wrong:\n%s", ktEv)
+	}
+	// DesignerProperty must reference the constant, not insert it as
+	// a quoted string literal (which is neither the constant nor its
+	// value): the placeholder sits on the constant name only.
+	dp := joined("DesignerProperty")
+	if strings.Contains(dp, `"PropertyTypeConstants.`) {
+		t.Errorf("DesignerProperty snippet quotes the constant: %s", dp)
+	}
+	if !strings.Contains(dp, "@DesignerProperty(editorType = PropertyTypeConstants.${1:PROPERTY_TYPE_STRING}, defaultValue = \"${2:}\")") {
+		t.Errorf("DesignerProperty snippet body is wrong: %s", dp)
+	}
+	if !strings.Contains(joined("Options"), "@Options(${1:MyOptions}.class)") {
+		t.Errorf("Options snippet body is wrong: %s", joined("Options"))
+	}
+	if !strings.Contains(joined("Asset"), `@Asset("${1:…}")`) {
+		t.Errorf("Asset snippet body is wrong: %s", joined("Asset"))
 	}
 	skel := joined("Component class skeleton")
 	for _, want := range []string{
@@ -812,5 +966,17 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 		if !strings.Contains(skel, want) {
 			t.Errorf("component skeleton is missing %q", want)
 		}
+	}
+	ktSkel := joined("Component class skeleton (Kotlin)")
+	for _, want := range []string{
+		"@DesignerComponent(", "AndroidNonvisibleComponent(container.`$form`())",
+		"@SimpleFunction(description", "fun ",
+	} {
+		if !strings.Contains(ktSkel, want) {
+			t.Errorf("Kotlin component skeleton is missing %q", want)
+		}
+	}
+	if strings.Contains(ktSkel, "public ") || strings.Contains(ktSkel, ";") {
+		t.Errorf("Kotlin component skeleton has Java-only syntax:\n%s", ktSkel)
 	}
 }

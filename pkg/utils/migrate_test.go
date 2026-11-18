@@ -196,3 +196,59 @@ compile_time:
 		t.Errorf("expected provided dependencies to be translated: %s", aixfyContent)
 	}
 }
+
+func TestScaffoldConfigsClasspath(t *testing.T) {
+	projectDir := t.TempDir()
+	// One jar inside the project (with a sources jar), one outside it.
+	inJar := filepath.Join(projectDir, "deps", "foo-1.0.jar")
+	inSrc := filepath.Join(projectDir, "deps", "foo-1.0-sources.jar")
+	if err := os.MkdirAll(filepath.Dir(inJar), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inJar, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inSrc, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	outJar := "/libs/bar-1.0.jar"
+
+	if err := ScaffoldConfigs(projectDir, "MyExt", []string{"me"}, "1.0", 7, true,
+		nil, nil, []string{inJar, outJar}, []string{inSrc}, nil); err != nil {
+		t.Fatalf("ScaffoldConfigs: %v", err)
+	}
+
+	out, err := os.ReadFile(filepath.Join(projectDir, ".classpath"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same shape as create.go's dotClasspath: JRE container, src and
+	// output entries, in-project jars relative, sources as attributes.
+	for _, want := range []string{
+		`<classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>`,
+		`<classpathentry kind="src" path="src/" />`,
+		`<classpathentry kind="output" path=".AIXFY/bin"/>`,
+		`<classpathentry kind="lib" path="deps/foo-1.0.jar" sourcepath="deps/foo-1.0-sources.jar"/>`,
+		`<classpathentry kind="lib" path="/libs/bar-1.0.jar"/>`,
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf(".classpath is missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(string(out), `kind="lib" path="/libs/foo-1.0-sources.jar"`) ||
+		strings.Contains(string(out), `kind="lib" path="deps/foo-1.0-sources.jar"`) {
+		t.Errorf("sources jar appears as its own .classpath entry:\n%s", out)
+	}
+
+	// Kotlin projects get the Kotlin facet in the .iml, like create.
+	iml, err := os.ReadFile(filepath.Join(projectDir, ".idea", "my-ext.iml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(iml), `<facet type="kotlin-language" name="Kotlin">`) {
+		t.Errorf(".iml has no Kotlin facet for a Kotlin migration:\n%s", iml)
+	}
+	if !strings.Contains(string(iml), `name="local-deps"`) {
+		t.Errorf(".iml does not reference local-deps:\n%s", iml)
+	}
+}

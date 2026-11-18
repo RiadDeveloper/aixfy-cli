@@ -250,95 +250,287 @@ func (d *DoctorCommand) checkConfig() doctorCheck {
 }
 
 // checkEditorFiles verifies the editor files in the current project dir
-// still point at jars that exist on disk. It stays quiet (ok) when the
-// project has no editor files at all — those are optional. No network,
-// no builds, no dependency resolution.
+// still point at jars that exist on disk, and that the editor file sets
+// are complete. It stays quiet (ok) when the project has no editor
+// files at all — those are optional. A set that is only partly present
+// (e.g. .idea without misc.xml, or .vscode without the snippets file)
+// is a warning: the missing files mean an editor import is incomplete
+// or stale. No network, no builds, no dependency resolution.
 func (d *DoctorCommand) checkEditorFiles() doctorCheck {
 	name := "Editor files (.idea, .classpath, .vscode)"
 
 	files := 0
-	settingsPath := filepath.Join(d.fs.Cwd, ".vscode", "settings.json")
-	if _, err := os.Stat(settingsPath); err == nil {
-		files++
+	var problems []string
+
+	// VS Code set: settings, extensions, snippets, workspace.json.
+	vscodeDir := filepath.Join(d.fs.Cwd, ".vscode")
+	settingsPath := filepath.Join(vscodeDir, "settings.json")
+	snippetsPath := filepath.Join(vscodeDir, "aixfy.code-snippets")
+	extensionsPath := filepath.Join(vscodeDir, "extensions.json")
+	workspacePath := filepath.Join(d.fs.Cwd, "workspace.json")
+	vscodePresent := false
+	for _, p := range []string{settingsPath, snippetsPath, extensionsPath, workspacePath} {
+		if _, err := os.Stat(p); err == nil {
+			files++
+			vscodePresent = true
+		}
 	}
+	if vscodePresent {
+		if _, err := os.Stat(settingsPath); err != nil {
+			problems = append(problems, "missing .vscode/settings.json (other VS Code files present)")
+		} else if data, err := os.ReadFile(settingsPath); err == nil {
+			if !json.Valid(data) {
+				problems = append(problems, ".vscode/settings.json is not valid JSON")
+			} else {
+				problems = append(problems, d.missingVSCodeLibs(data)...)
+			}
+		}
+		if _, err := os.Stat(snippetsPath); err != nil {
+			problems = append(problems, "missing .vscode/aixfy.code-snippets (other VS Code files present)")
+		}
+		if _, err := os.Stat(extensionsPath); err != nil {
+			problems = append(problems, "missing .vscode/extensions.json (other VS Code files present)")
+		}
+		if _, err := os.Stat(workspacePath); err != nil {
+			problems = append(problems, "missing workspace.json (other VS Code files present)")
+		} else if data, err := os.ReadFile(workspacePath); err == nil {
+			problems = append(problems, d.missingKotlinWorkspace(data)...)
+		}
+	}
+
+	// Eclipse set: .project + .classpath.
 	classpathPath := filepath.Join(d.fs.Cwd, ".classpath")
-	if _, err := os.Stat(classpathPath); err == nil {
-		files++
+	projectPath := filepath.Join(d.fs.Cwd, ".project")
+	eclipsePresent := false
+	for _, p := range []string{classpathPath, projectPath} {
+		if _, err := os.Stat(p); err == nil {
+			files++
+			eclipsePresent = true
+		}
 	}
-	libsDir := filepath.Join(d.fs.Cwd, ".idea", "libraries")
-	libFiles, _ := filepath.Glob(filepath.Join(libsDir, "*.xml"))
-	files += len(libFiles)
+	if eclipsePresent {
+		if _, err := os.Stat(classpathPath); err != nil {
+			problems = append(problems, "missing .classpath (other Eclipse files present)")
+		} else {
+			problems = append(problems, d.missingEclipseLibs(classpathPath)...)
+		}
+		if _, err := os.Stat(projectPath); err != nil {
+			problems = append(problems, "missing .project (other Eclipse files present)")
+		}
+	}
+
+	// IntelliJ set: .idea/misc.xml, modules.xml, *.iml,
+	// libraries/local-deps.xml, libraries/provided-deps.xml and the
+	// per-dependency library files.
+	ideaDir := filepath.Join(d.fs.Cwd, ".idea")
+	if _, err := os.Stat(ideaDir); err == nil {
+		libsDir := filepath.Join(ideaDir, "libraries")
+		libFiles, _ := filepath.Glob(filepath.Join(libsDir, "*.xml"))
+		files += len(libFiles)
+		for _, p := range []string{
+			filepath.Join(ideaDir, "misc.xml"),
+			filepath.Join(ideaDir, "modules.xml"),
+			filepath.Join(libsDir, "local-deps.xml"),
+			filepath.Join(libsDir, "provided-deps.xml"),
+		} {
+			if _, err := os.Stat(p); err == nil {
+				files++
+			} else {
+				problems = append(problems, "missing "+filepath.ToSlash(mustRel(d.fs.Cwd, p))+" (.idea present)")
+			}
+		}
+		imlFiles, _ := filepath.Glob(filepath.Join(ideaDir, "*.iml"))
+		files += len(imlFiles)
+		if len(imlFiles) == 0 {
+			problems = append(problems, "missing .idea/*.iml (.idea present)")
+		}
+		for _, f := range libFiles {
+			problems = append(problems, d.missingIdeaLibs(f)...)
+		}
+	}
 
 	if files == 0 {
 		return doctorCheck{name, "ok", "", ""}
 	}
 
-	var missing []string
-	if data, err := os.ReadFile(settingsPath); err == nil {
-		missing = append(missing, d.missingVSCodeLibs(data)...)
-	}
-	missing = append(missing, d.missingEclipseLibs(classpathPath)...)
-	for _, f := range libFiles {
-		missing = append(missing, d.missingIdeaLibs(f)...)
-	}
-
-	if len(missing) == 0 {
+	if len(problems) == 0 {
 		return doctorCheck{name, "ok", fmt.Sprintf("%d file(s) checked, all paths exist", files), ""}
 	}
-	shown := missing
+	shown := problems
 	if len(shown) > 3 {
 		shown = shown[:3]
 	}
-	detail := fmt.Sprintf("%d stale path(s): %s", len(missing), strings.Join(shown, ", "))
-	if len(missing) > 3 {
-		detail += fmt.Sprintf(" (+%d more)", len(missing)-3)
+	detail := fmt.Sprintf("%d problem(s): %s", len(problems), strings.Join(shown, ", "))
+	if len(problems) > 3 {
+		detail += fmt.Sprintf(" (+%d more)", len(problems)-3)
 	}
 	return doctorCheck{name, "warn", detail, "Run `aixfy ide` to regenerate the editor files."}
 }
 
+// mustRel returns path relative to base, or path itself when that fails.
+func mustRel(base, path string) string {
+	if rel, err := filepath.Rel(base, path); err == nil {
+		return rel
+	}
+	return path
+}
+
 // missingVSCodeLibs returns the entries in
-// java.project.referencedLibraries.include that do not exist on disk.
-// Glob entries count as missing when they match nothing. Unparseable
-// settings are skipped, not reported.
+// java.project.referencedLibraries.include, the sources-map values,
+// and the java.configuration.runtimes paths in settings.json that do
+// not exist on disk. Glob entries count as missing when they match
+// nothing. Unparseable settings are reported by the caller (they are
+// not silently skipped here — a nil return means "nothing missing",
+// which the caller only uses after a json.Valid check).
 func (d *DoctorCommand) missingVSCodeLibs(data []byte) []string {
 	var settings map[string]any
 	if err := json.Unmarshal(data, &settings); err != nil {
-		return nil
-	}
-	var includes []any
-	switch libs := settings["java.project.referencedLibraries"].(type) {
-	case map[string]any:
-		includes, _ = libs["include"].([]any)
-	case []any:
-		includes = libs
+		return []string{".vscode/settings.json is not valid JSON"}
 	}
 	var missing []string
-	for _, inc := range includes {
-		p, ok := inc.(string)
-		if !ok || p == "" {
-			continue
-		}
+	resolve := func(p string) string {
 		p = strings.ReplaceAll(p, "${workspaceFolder}", d.fs.Cwd)
-		if strings.ContainsAny(p, "*?[") {
-			matches, _ := filepath.Glob(p)
-			if len(matches) == 0 {
-				missing = append(missing, p)
-			}
-			continue
-		}
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(d.fs.Cwd, p)
 		}
-		if _, err := os.Stat(p); err != nil {
+		return p
+	}
+	check := func(p string) {
+		if p == "" {
+			return
+		}
+		if strings.ContainsAny(p, "*?[") {
+			matches, _ := filepath.Glob(resolve(p))
+			if len(matches) == 0 {
+				missing = append(missing, p)
+			}
+			return
+		}
+		if _, err := os.Stat(resolve(p)); err != nil {
 			missing = append(missing, p)
+		}
+	}
+	switch libs := settings["java.project.referencedLibraries"].(type) {
+	case map[string]any:
+		if includes, ok := libs["include"].([]any); ok {
+			for _, inc := range includes {
+				if p, ok := inc.(string); ok {
+					check(p)
+				}
+			}
+		}
+		// Sources jars are attached, not listed — but a stale
+		// sources-map value still breaks hover/Javadoc, so check it.
+		if sources, ok := libs["sources"].(map[string]any); ok {
+			for _, src := range sources {
+				if p, ok := src.(string); ok {
+					check(p)
+				}
+			}
+		}
+	case []any:
+		for _, inc := range libs {
+			if p, ok := inc.(string); ok {
+				check(p)
+			}
+		}
+	}
+	// The runtimes path must be a real JDK directory, or JDT LS
+	// starts with no runtime and completion silently degrades.
+	if runtimes, ok := settings["java.configuration.runtimes"].([]any); ok {
+		for _, rt := range runtimes {
+			if m, ok := rt.(map[string]any); ok {
+				if p, ok := m["path"].(string); ok {
+					check(p)
+				}
+			}
 		}
 	}
 	return missing
 }
 
-// missingEclipseLibs returns the kind="lib" paths in .classpath that do
-// not exist on disk. A missing .classpath is not an error — the project
-// simply has no Eclipse files.
+// missingKotlinWorkspace returns the library roots, content roots and
+// SDK home paths in workspace.json that do not exist on disk, plus a
+// report when the file is not valid JSON or not the expected shape.
+func (d *DoctorCommand) missingKotlinWorkspace(data []byte) []string {
+	var ws map[string]any
+	if err := json.Unmarshal(data, &ws); err != nil {
+		return []string{"workspace.json is not valid JSON"}
+	}
+	var missing []string
+	resolve := func(p string) string {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(d.fs.Cwd, p)
+		}
+		return p
+	}
+	check := func(p string) {
+		if p == "" {
+			return
+		}
+		if _, err := os.Stat(resolve(p)); err != nil {
+			missing = append(missing, p)
+		}
+	}
+	if libs, ok := ws["libraries"].([]any); ok {
+		for _, l := range libs {
+			lm, ok := l.(map[string]any)
+			if !ok {
+				continue
+			}
+			if roots, ok := lm["roots"].([]any); ok {
+				for _, r := range roots {
+					if rm, ok := r.(map[string]any); ok {
+						if p, ok := rm["path"].(string); ok {
+							check(p)
+						}
+					}
+				}
+			}
+		}
+	}
+	if mods, ok := ws["modules"].([]any); ok {
+		for _, m := range mods {
+			mm, ok := m.(map[string]any)
+			if !ok {
+				continue
+			}
+			if crs, ok := mm["contentRoots"].([]any); ok {
+				for _, cr := range crs {
+					if crm, ok := cr.(map[string]any); ok {
+						if p, ok := crm["path"].(string); ok {
+							check(p)
+						}
+						if srs, ok := crm["sourceRoots"].([]any); ok {
+							for _, sr := range srs {
+								if srm, ok := sr.(map[string]any); ok {
+									if p, ok := srm["path"].(string); ok {
+										check(p)
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if sdks, ok := ws["sdks"].([]any); ok {
+		for _, s := range sdks {
+			if sm, ok := s.(map[string]any); ok {
+				if p, ok := sm["homePath"].(string); ok {
+					check(p)
+				}
+			}
+		}
+	}
+	return missing
+}
+
+// missingEclipseLibs returns the kind="lib" paths — and their
+// sourcepath attributes — in .classpath that do not exist on disk. A
+// missing .classpath is not an error — the project simply has no
+// Eclipse files.
 func (d *DoctorCommand) missingEclipseLibs(path string) []string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -356,30 +548,40 @@ func (d *DoctorCommand) missingEclipseLibs(path string) []string {
 		if !ok || se.Name.Local != "classpathentry" {
 			continue
 		}
-		kind, p := "", ""
+		kind, p, src := "", "", ""
 		for _, a := range se.Attr {
 			switch a.Name.Local {
 			case "kind":
 				kind = a.Value
 			case "path":
 				p = a.Value
+			case "sourcepath":
+				src = a.Value
 			}
 		}
 		if kind != "lib" || p == "" {
 			continue
 		}
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(d.fs.Cwd, p)
-		}
-		if _, err := os.Stat(p); err != nil {
-			missing = append(missing, p)
+		for _, q := range []string{p, src} {
+			if q == "" {
+				continue
+			}
+			if !filepath.IsAbs(q) {
+				q = filepath.Join(d.fs.Cwd, q)
+			}
+			if _, err := os.Stat(q); err != nil {
+				missing = append(missing, q)
+			}
 		}
 	}
 	return missing
 }
 
-// missingIdeaLibs returns the jar:// root paths in one
-// .idea/libraries/*.xml file that do not exist on disk.
+// missingIdeaLibs returns the jar:// and file:// root paths in one
+// .idea/libraries/*.xml file that do not exist on disk. jar:// roots
+// are jars; file:// roots are directories (local-deps.xml points at
+// deps/) or files. A missing library file is not an error — the
+// project simply has no IntelliJ files.
 func (d *DoctorCommand) missingIdeaLibs(path string) []string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -394,16 +596,24 @@ func (d *DoctorCommand) missingIdeaLibs(path string) []string {
 			break
 		}
 		se, ok := tok.(xml.StartElement)
-		if !ok || se.Name.Local != "root" {
+		if !ok {
 			continue
 		}
 		for _, a := range se.Attr {
-			if a.Name.Local != "url" || !strings.HasPrefix(a.Value, "jar://") {
+			if a.Name.Local != "url" {
 				continue
 			}
-			p := strings.TrimPrefix(a.Value, "jar://")
-			if i := strings.Index(p, "!/"); i >= 0 {
-				p = p[:i]
+			var p string
+			switch {
+			case strings.HasPrefix(a.Value, "jar://"):
+				p = strings.TrimPrefix(a.Value, "jar://")
+				if i := strings.Index(p, "!/"); i >= 0 {
+					p = p[:i]
+				}
+			case strings.HasPrefix(a.Value, "file://"):
+				p = strings.TrimPrefix(a.Value, "file://")
+			default:
+				continue
 			}
 			p = strings.ReplaceAll(p, "$PROJECT_DIR$", d.fs.Cwd)
 			if _, err := os.Stat(p); err != nil {

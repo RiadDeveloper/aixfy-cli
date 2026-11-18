@@ -126,6 +126,237 @@ func TestUpdateEclipseClasspathDedupesAndAttachesSources(t *testing.T) {
 	}
 }
 
+func TestUpdateIntellijLibIndexUsesLocalDeps(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".idea"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	imlPath := filepath.Join(dir, ".idea", "test.iml")
+	if err := os.WriteFile(imlPath, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	dc := testDepsCommand(t, dir)
+	ext := []resolver.Artifact{
+		{Coordinate: "com.example:foo:1.0.0", ArtifactFile: "/libs/foo-1.0.0.jar", Packaging: "jar"},
+	}
+	if err := dc.updateIntellijLibIndex(nil, ext); err != nil {
+		t.Fatalf("updateIntellijLibIndex: %v", err)
+	}
+	iml, err := os.ReadFile(imlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The library is named "local-deps" (create.go, and the library
+	// file itself): the .iml must reference that name, never "deps",
+	// which names no library and breaks IntelliJ's deps/ library.
+	if !strings.Contains(string(iml), `<orderEntry type="library" name="local-deps" level="project" />`) {
+		t.Errorf(".iml does not reference local-deps:\n%s", iml)
+	}
+	if strings.Contains(string(iml), `name="deps"`) {
+		t.Errorf(".iml still references a nonexistent \"deps\" library:\n%s", iml)
+	}
+}
+
+func TestUpdateIntellijLibIndexCreatesMissingIml(t *testing.T) {
+	// .idea exists but no .iml: the index update must create one
+	// instead of silently returning nil.
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".idea", "libraries"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	dc := testDepsCommand(t, dir)
+	if err := dc.updateIntellijLibIndex(nil, nil); err != nil {
+		t.Fatalf("updateIntellijLibIndex: %v", err)
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ".idea", "*.iml"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf(".iml files = %v, err %v, want exactly one", matches, err)
+	}
+	iml, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(iml), `name="local-deps"`) {
+		t.Errorf("created .iml does not reference local-deps:\n%s", iml)
+	}
+}
+
+func TestEnsureEditorFilesCreatesMissing(t *testing.T) {
+	// A project with no IntelliJ/Eclipse files at all gets a
+	// complete set.
+	dir := t.TempDir()
+	dc := testDepsCommand(t, dir)
+
+	provided := []resolver.Artifact{
+		{Coordinate: "com.example:prov:1.0", ArtifactFile: "/libs/prov-1.0.jar", Packaging: "jar", SourcesJar: "/libs/prov-1.0-sources.jar"},
+	}
+	extension := []resolver.Artifact{
+		{Coordinate: "com.example:foo:1.0.0", ArtifactFile: "/libs/foo-1.0.0.jar", Packaging: "jar"},
+	}
+	if err := dc.ensureEditorFiles(provided, extension); err != nil {
+		t.Fatalf("ensureEditorFiles: %v", err)
+	}
+
+	for _, p := range []string{
+		".idea/misc.xml",
+		".idea/modules.xml",
+		".idea/libraries/local-deps.xml",
+		".idea/libraries/provided-deps.xml",
+		".project",
+		".classpath",
+	} {
+		if _, err := os.Stat(filepath.Join(dir, p)); err != nil {
+			t.Errorf("missing %s after ensureEditorFiles: %v", p, err)
+		}
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ".idea", "*.iml"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf(".iml files = %v, err %v, want exactly one", matches, err)
+	}
+	iml, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(iml), `name="local-deps"`) || !strings.Contains(string(iml), `name="provided-deps"`) {
+		t.Errorf(".iml is missing library entries:\n%s", iml)
+	}
+	if !strings.Contains(string(iml), `name="com.example:foo:1.0.0"`) {
+		t.Errorf(".iml is missing the extension library entry:\n%s", iml)
+	}
+
+	providedDeps, err := os.ReadFile(filepath.Join(dir, ".idea", "libraries", "provided-deps.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(providedDeps), "/libs/prov-1.0.jar") {
+		t.Errorf("provided-deps.xml does not list the provided jar:\n%s", providedDeps)
+	}
+
+	classpath, err := os.ReadFile(filepath.Join(dir, ".classpath"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(classpath), `kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"`) {
+		t.Errorf(".classpath has no JRE_CONTAINER entry:\n%s", classpath)
+	}
+	if !strings.Contains(string(classpath), `path="/libs/prov-1.0.jar" sourcepath="/libs/prov-1.0-sources.jar"`) {
+		t.Errorf(".classpath has no sourcepath attribute:\n%s", classpath)
+	}
+	if !strings.Contains(string(classpath), `path="/libs/foo-1.0.0.jar"`) {
+		t.Errorf(".classpath is missing the extension jar:\n%s", classpath)
+	}
+
+	modules, err := os.ReadFile(filepath.Join(dir, ".idea", "modules.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(modules), filepath.Base(matches[0])) {
+		t.Errorf("modules.xml does not point at the .iml:\n%s", modules)
+	}
+
+	// Running it again is a no-op for existing files: a hand-edited
+	// provided-deps.xml must survive (the update* calls, not the
+	// ensure step, own rewrites).
+	sentinel := "hand-edited"
+	if err := os.WriteFile(filepath.Join(dir, ".idea", "libraries", "provided-deps.xml"), []byte(sentinel), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := dc.ensureEditorFiles(provided, extension); err != nil {
+		t.Fatalf("ensureEditorFiles (second run): %v", err)
+	}
+	again, err := os.ReadFile(filepath.Join(dir, ".idea", "libraries", "provided-deps.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again) != sentinel {
+		t.Errorf("ensureEditorFiles overwrote an existing file: %q", again)
+	}
+}
+
+func TestEnsureEditorFilesFillsPartial(t *testing.T) {
+	// .idea exists but misc.xml/modules.xml/local-deps.xml/.iml are
+	// missing, and .project exists without .classpath: each missing
+	// file is filled in, present files are left alone.
+	dir := t.TempDir()
+	libsDir := filepath.Join(dir, ".idea", "libraries")
+	if err := os.MkdirAll(libsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := "keep-me"
+	if err := os.WriteFile(filepath.Join(libsDir, "provided-deps.xml"), []byte(sentinel), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".project"), []byte(sentinel), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	dc := testDepsCommand(t, dir)
+	if err := dc.ensureEditorFiles(nil, nil); err != nil {
+		t.Fatalf("ensureEditorFiles: %v", err)
+	}
+	for _, p := range []string{
+		".idea/misc.xml",
+		".idea/modules.xml",
+		".idea/libraries/local-deps.xml",
+		".classpath",
+	} {
+		if _, err := os.Stat(filepath.Join(dir, p)); err != nil {
+			t.Errorf("missing %s after ensureEditorFiles: %v", p, err)
+		}
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ".idea", "*.iml"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf(".iml files = %v, err %v, want exactly one", matches, err)
+	}
+	for _, p := range []string{
+		filepath.Join(libsDir, "provided-deps.xml"),
+		filepath.Join(dir, ".project"),
+	} {
+		got, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != sentinel {
+			t.Errorf("ensureEditorFiles overwrote existing %s: %q", p, got)
+		}
+	}
+	// The .iml reuses the project directory name when no .iml existed.
+	wantIml := toParamCase(filepath.Base(dir)) + ".iml"
+	if filepath.Base(matches[0]) != wantIml {
+		t.Errorf(".iml = %s, want %s", filepath.Base(matches[0]), wantIml)
+	}
+}
+
+func TestEnsureEditorFilesReusesExistingImlName(t *testing.T) {
+	dir := t.TempDir()
+	ideaDir := filepath.Join(dir, ".idea")
+	if err := os.MkdirAll(ideaDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// A renamed .iml wins over the directory name.
+	if err := os.WriteFile(filepath.Join(ideaDir, "my-module.iml"), []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	dc := testDepsCommand(t, dir)
+	if err := dc.ensureEditorFiles(nil, nil); err != nil {
+		t.Fatalf("ensureEditorFiles: %v", err)
+	}
+	matches, err := filepath.Glob(filepath.Join(ideaDir, "*.iml"))
+	if err != nil || len(matches) != 1 || filepath.Base(matches[0]) != "my-module.iml" {
+		t.Fatalf(".iml files = %v, err %v, want only my-module.iml", matches, err)
+	}
+	modules, err := os.ReadFile(filepath.Join(ideaDir, "modules.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(modules), "my-module.iml") {
+		t.Errorf("modules.xml does not point at the existing .iml:\n%s", modules)
+	}
+}
+
 func TestUpdateEclipseClasspathNoFile(t *testing.T) {
 	// Not an Eclipse project: no .classpath, no error, nothing created.
 	dir := t.TempDir()

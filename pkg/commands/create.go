@@ -106,10 +106,11 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 			vscodeJars = append(vscodeJars, kotlinStdlibJar)
 		}
 	}
-	procJar, errProc := c.lib.ProcessorJar()
-	if errProc == nil && procJar != "" {
-		providedDepJars = append(providedDepJars, procJar)
-	}
+	// The annotation processor jar is a build tool, not a compile
+	// dependency: it is deliberately NOT in any editor list (VS Code
+	// never listed it, and IntelliJ/Eclipse no longer do either —
+	// ProvidedDependencies() never returns it, so a sync would drop
+	// it from the IntelliJ/Eclipse lists anyway).
 
 	filesToCreate := make(map[string]string)
 

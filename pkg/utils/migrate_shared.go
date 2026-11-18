@@ -118,6 +118,24 @@ func TitleCase(s string) string {
 	return string(r)
 }
 
+// relativizeForProject returns path as a project-relative
+// forward-slash path when it lives inside projectDir, absolute
+// otherwise — the same rule the editor files in pkg/commands use.
+func relativizeForProject(projectDir, path string) string {
+	abs := path
+	if a, err := filepath.Abs(path); err == nil {
+		abs = a
+	}
+	projAbs := projectDir
+	if a, err := filepath.Abs(projectDir); err == nil {
+		projAbs = a
+	}
+	if rel, err := filepath.Rel(projAbs, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.ToSlash(abs)
+}
+
 // ScaffoldConfigs creates standard project files (aixfy.yml, .gitignore, README.md, IntelliJ IDEA & Eclipse configurations)
 func ScaffoldConfigs(projectDir string, name string, authors []string, version string, minSdk int, isKotlin bool, deps []string, providedDeps []string, providedJars []string, providedSources []string, proguard *bool) error {
 	paramName := ToParamCase(name)
@@ -266,7 +284,19 @@ authors:
         <orderEntry type="sourceFolder" forTests="false" />
         <orderEntry type="library" name="provided-deps" level="project" />
         <orderEntry type="library" name="local-deps" level="project" />
-    </component>
+    </component>`
+	if isKotlin {
+		ijImlXml += `
+    <component name="FacetManager">
+        <facet type="kotlin-language" name="Kotlin">
+            <configuration version="5" platform="JVM 1.8" useProjectSettings="false">
+                <compilerSettings />
+                <compilerArguments />
+            </configuration>
+        </facet>
+    </component>`
+	}
+	ijImlXml += `
 </module>
 `
 	if err := os.WriteFile(filepath.Join(ideaDir, paramName+".iml"), []byte(ijImlXml), 0644); err != nil {
@@ -307,12 +337,35 @@ authors:
 		return err
 	}
 
+	// .classpath lib entries are project-relative by format (same as
+	// create.go's dotClasspath): jars inside the project stay
+	// relative, outside ones absolute. Sources jars attach as a
+	// sourcepath attribute on their binary entry, never as entries of
+	// their own. The binary for a sources jar is found by stripping
+	// "-sources" from its file name.
+	sourcesByBinary := make(map[string]string)
+	for _, s := range providedSources {
+		bin := strings.TrimSuffix(s, ".jar")
+		bin = strings.TrimSuffix(bin, "-sources") + ".jar"
+		sourcesByBinary[filepath.Base(bin)] = s
+	}
 	var classpathentry []string
+	seenClasspath := make(map[string]bool)
 	for _, c := range providedJars {
-		classpathentry = append(classpathentry, `    <classpathentry kind="lib" path="`+filepath.ToSlash(c)+`"/>`)
+		rel := relativizeForProject(projectDir, c)
+		if seenClasspath[rel] {
+			continue
+		}
+		seenClasspath[rel] = true
+		if s, ok := sourcesByBinary[filepath.Base(c)]; ok && s != "" {
+			classpathentry = append(classpathentry, `    <classpathentry kind="lib" path="`+rel+`" sourcepath="`+relativizeForProject(projectDir, s)+`"/>`)
+		} else {
+			classpathentry = append(classpathentry, `    <classpathentry kind="lib" path="`+rel+`"/>`)
+		}
 	}
 	dotClasspath := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <classpath>
+    <classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>
     <classpathentry kind="src" path="src/" />
 	<classpathentry kind="output" path=".AIXFY/bin"/>
 %s

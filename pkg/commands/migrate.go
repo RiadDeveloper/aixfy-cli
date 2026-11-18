@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"aixfy/pkg/config"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
 
@@ -42,11 +43,52 @@ func (m *MigrateCommand) getProvidedDeps() ([]string, []string) {
 			}
 		}
 	}
-	procJar, errProc := m.lib.ProcessorJar()
-	if errProc == nil && procJar != "" {
-		providedDepJars = append(providedDepJars, procJar)
-	}
+	// The annotation processor jar is a build tool, not a compile
+	// dependency, so it is deliberately NOT in any editor list (same
+	// as `aixfy create`).
 	return providedDepJars, providedDepSources
+}
+
+// refreshMigratedEditorFiles regenerates the editor files for a
+// freshly migrated project: ScaffoldConfigs writes the IntelliJ and
+// Eclipse files but no VS Code files, so run the same create-missing
+// step + VS Code refresh `aixfy ide` runs. An editor-file failure
+// only warns — the migration itself already succeeded.
+func (m *MigrateCommand) refreshMigratedEditorFiles(destDir string) {
+	fs2, err := services.NewFileService(destDir, m.lgr)
+	if err != nil {
+		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
+		return
+	}
+	lib2, err := services.NewLibService(fs2, m.lgr)
+	if err != nil {
+		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
+		return
+	}
+	cfg, err := config.LoadConfig(fs2.ConfigFile())
+	if err != nil {
+		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
+		return
+	}
+	fs2.SetJavaHome(cfg.JavaHome)
+	provided, err := lib2.ProvidedDependencies(cfg)
+	if err != nil {
+		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
+		return
+	}
+	ext, err := lib2.ExtensionDependencies(cfg, false, true, true)
+	if err != nil {
+		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
+		return
+	}
+	deps := NewDepsCommand(fs2, m.lgr, lib2)
+	if err := deps.ensureEditorFiles(provided, ext); err != nil {
+		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
+		return
+	}
+	if err := refreshIDEFiles(fs2, lib2, cfg); err != nil {
+		m.lgr.Warn(fmt.Sprintf("Could not refresh editor files for the migrated project: %v", err))
+	}
 }
 
 // RunRush migrates a Rush project to AIXFY
@@ -70,6 +112,8 @@ func (m *MigrateCommand) RunRush(projectDir string, inPlace bool, minSdkOverride
 		m.lgr.Err(fmt.Sprintf("Migration failed: %v", err))
 		return 1
 	}
+
+	m.refreshMigratedEditorFiles(destDir)
 
 	m.lgr.StopTask(true)
 
@@ -112,6 +156,8 @@ func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, minS
 		return 1
 	}
 
+	m.refreshMigratedEditorFiles(destDir)
+
 	m.lgr.StopTask(true)
 
 	relDir, _ := filepath.Rel(m.fs.Cwd, destDir)
@@ -151,6 +197,8 @@ func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, minSdkOve
 		return 1
 	}
 
+	m.refreshMigratedEditorFiles(destDir)
+
 	m.lgr.StopTask(true)
 
 	relDir, _ := filepath.Rel(m.fs.Cwd, destDir)
@@ -189,6 +237,8 @@ func (m *MigrateCommand) RunFast(projectDir string, inPlace bool, minSdkOverride
 		m.lgr.Err(fmt.Sprintf("Migration failed: %v", err))
 		return 1
 	}
+
+	m.refreshMigratedEditorFiles(destDir)
 
 	m.lgr.StopTask(true)
 

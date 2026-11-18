@@ -22,6 +22,13 @@ type FileService struct {
 // project. Pass "" to clear it (system JDK again). The path may be
 // absolute or relative to the project directory, and a leading "~" is
 // expanded to the user's home directory.
+// Warn logs a warning through the service's logger, if it has one.
+func (fs *FileService) Warn(msg string) {
+	if fs.lgr != nil {
+		fs.lgr.Warn(msg)
+	}
+}
+
 func (fs *FileService) SetJavaHome(path string) {
 	fs.javaHomeOverride = strings.TrimSpace(ExpandHome(path))
 }
