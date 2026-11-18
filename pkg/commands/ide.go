@@ -213,6 +213,47 @@ func absSlash(path string) string {
 	return filepath.ToSlash(path)
 }
 
+// editorRelPath returns the path to write into a generated editor file:
+// a project-relative forward-slash path when the file lives inside the
+// project (deps/, .AIXFY/), an absolute forward-slash path otherwise
+// (tool lib/, per-user caches). Editor files are committed, so a
+// relative path keeps them working on another machine; a path outside
+// the project cannot be made relative, and `aixfy ide` (or a build)
+// refreshes it after a fresh clone.
+func editorRelPath(projectDir, path string) string {
+	abs := path
+	if a, err := filepath.Abs(path); err == nil {
+		abs = a
+	}
+	projAbs := projectDir
+	if a, err := filepath.Abs(projectDir); err == nil {
+		projAbs = a
+	}
+	if rel, err := filepath.Rel(projAbs, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.ToSlash(abs)
+}
+
+// relativizePaths rewrites every entry of paths with editorRelPath.
+func relativizePaths(projectDir string, paths []string) []string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, editorRelPath(projectDir, p))
+	}
+	return out
+}
+
+// relativizePathMap rewrites every key and value of m with
+// editorRelPath, for maps keyed by jar path (sources maps).
+func relativizePathMap(projectDir string, m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[editorRelPath(projectDir, k)] = editorRelPath(projectDir, v)
+	}
+	return out
+}
+
 // jdkMajorVersion runs <jdkHome>/bin/java -version and returns the major
 // version (17 for "17.0.21", 8 for "1.8.x").
 func jdkMajorVersion(jdkHome string) (int, error) {
@@ -291,15 +332,22 @@ func updateVSCodeSettings(projectDir string, jars []string, sources map[string]s
 		return err
 	}
 
+	// Sources are keyed by absolute binary jar path (as
+	// classpathSources returns them); look them up on the absolute
+	// form and emit the editor-relative form for both key and value.
+	srcByBin := make(map[string]string, len(sources))
+	for bin, src := range sources {
+		srcByBin[filepath.Clean(bin)] = src
+	}
 	sourceSet := make(map[string]bool)
 	for _, src := range sources {
-		sourceSet[absSlash(src)] = true
+		sourceSet[editorRelPath(projectDir, src)] = true
 	}
 
 	var include []string
 	seen := make(map[string]bool)
 	for _, jar := range jars {
-		p := absSlash(jar)
+		p := editorRelPath(projectDir, jar)
 		if p == "" || seen[p] || sourceSet[p] {
 			continue
 		}
@@ -314,25 +362,16 @@ func updateVSCodeSettings(projectDir string, jars []string, sources map[string]s
 	seenExclude := make(map[string]bool)
 	sourcesMap := make(map[string]string)
 	for _, jar := range include {
-		if src, ok := sources[jar]; ok {
-			s := absSlash(src)
+		absJar := jar
+		if !filepath.IsAbs(absJar) {
+			absJar = filepath.Join(projectDir, absJar)
+		}
+		if src, ok := srcByBin[filepath.Clean(absJar)]; ok {
+			s := editorRelPath(projectDir, src)
 			sourcesMap[jar] = s
 			if !seenExclude[s] {
 				seenExclude[s] = true
 				exclude = append(exclude, s)
-			}
-			continue
-		}
-		// Sources keys may be un-normalised; match on the absolute form.
-		for bin, src := range sources {
-			if absSlash(bin) == jar {
-				s := absSlash(src)
-				sourcesMap[jar] = s
-				if !seenExclude[s] {
-					seenExclude[s] = true
-					exclude = append(exclude, s)
-				}
-				break
 			}
 		}
 	}
@@ -404,6 +443,125 @@ func updateVSCodeExtensions(projectDir string, kotlin bool) error {
 	return writeJSONFile(extPath, ext)
 }
 
+// vscodeSnippet is one entry of a .code-snippets file.
+type vscodeSnippet struct {
+	Prefix      string   `json:"prefix"`
+	Body        []string `json:"body"`
+	Description string   `json:"description"`
+}
+
+// aixfySnippets is the content of .vscode/aixfy.code-snippets: VS Code
+// snippets for the MIT annotations that actually ship in the bundled
+// jars, verified with javap against lib/appinventor/annotations.jar
+// (Asset, DesignerProperty, Extension, Options, SimpleEvent,
+// SimpleFunction, SimpleProperty) and AndroidRuntime.jar
+// (@DesignerComponent). @UsesPermissions is NOT in any bundled jar —
+// permissions go through src/AndroidManifest.xml — so it has no
+// snippet here. The file is fully generated: overwritten on every
+// `aixfy ide` / sync, like the other VS Code files.
+var aixfySnippets = map[string]vscodeSnippet{
+	"DesignerComponent annotation": {
+		Prefix: "DesignerComponent",
+		Body: []string{
+			"@DesignerComponent(",
+			"    version = ${1:1},",
+			"    description = \"${2:What this extension does}\",",
+			"    category = ComponentCategory.${3:EXTENSION},",
+			"    nonVisible = ${4:true},",
+			"    iconName = \"${5:images/extension.png}\")",
+		},
+		Description: "MIT @DesignerComponent annotation for an extension class (component name, version, category).",
+	},
+	"SimpleFunction": {
+		Prefix: "SimpleFunction",
+		Body: []string{
+			"@SimpleFunction(description = \"${1:What this block does}\")",
+			"public ${2:void} ${3:DoSomething}(${4}) {",
+			"\t${0}",
+			"}",
+		},
+		Description: "MIT @SimpleFunction: a block that runs when called.",
+	},
+	"SimpleProperty getter": {
+		Prefix: "SimpleProperty",
+		Body: []string{
+			"@SimpleProperty(description = \"${1:What this property is}\")",
+			"public ${2:String} ${3:Value}() {",
+			"\treturn ${4:this.value};",
+			"}",
+		},
+		Description: "MIT @SimpleProperty getter: a readable property block.",
+	},
+	"SimpleProperty setter": {
+		Prefix: "SimplePropertySetter",
+		Body: []string{
+			"@SimpleProperty(description = \"${1:What this property is}\")",
+			"public void ${2:Value}(${3:String} value) {",
+			"\t${0}",
+			"}",
+		},
+		Description: "MIT @SimpleProperty setter: a writable property block (same name as the getter).",
+	},
+	"SimpleEvent": {
+		Prefix: "SimpleEvent",
+		Body: []string{
+			"@SimpleEvent(description = \"${1:When this happens}\")",
+			"public void ${2:SomethingHappened}() {",
+			"\tEventDispatcher.dispatchEvent(this, \"${2:SomethingHappened}\");",
+			"}",
+		},
+		Description: "MIT @SimpleEvent: an event block, fired with EventDispatcher.",
+	},
+	"DesignerProperty": {
+		Prefix: "DesignerProperty",
+		Body: []string{
+			"@DesignerProperty(editorType = \"${1:PropertyTypeConstants.PROPERTY_TYPE_STRING}\", defaultValue = \"${2:}\")",
+		},
+		Description: "MIT @DesignerProperty: a property settable in the Designer (editor type + default value).",
+	},
+	"Component class skeleton": {
+		Prefix: "aixfy-component",
+		Body: []string{
+			"package ${1:com.example}.${2:myext};",
+			"",
+			"import com.google.appinventor.components.annotations.DesignerComponent;",
+			"import com.google.appinventor.components.annotations.SimpleFunction;",
+			"import com.google.appinventor.components.common.ComponentCategory;",
+			"import com.google.appinventor.components.runtime.AndroidNonvisibleComponent;",
+			"import com.google.appinventor.components.runtime.ComponentContainer;",
+			"",
+			"@DesignerComponent(",
+			"    version = 1,",
+			"    description = \"${3:What this extension does}\",",
+			"    category = ComponentCategory.EXTENSION,",
+			"    nonVisible = true,",
+			"    iconName = \"images/extension.png\")",
+			"public class ${4:MyExt} extends AndroidNonvisibleComponent {",
+			"",
+			"  public ${4:MyExt}(ComponentContainer container) {",
+			"    super(container.$form());",
+			"  }",
+			"",
+			"  @SimpleFunction(description = \"${5:What this block does}\")",
+			"  public void ${6:DoSomething}() {",
+			"    ${0}",
+			"  }",
+			"}",
+		},
+		Description: "Skeleton of a non-visible MIT App Inventor extension component class.",
+	},
+}
+
+// updateVSCodeSnippets writes .vscode/aixfy.code-snippets. Fully
+// generated: overwritten on every call.
+func updateVSCodeSnippets(projectDir string) error {
+	vscodeDir := filepath.Join(projectDir, ".vscode")
+	if err := os.MkdirAll(vscodeDir, 0755); err != nil {
+		return err
+	}
+	return writeJSONFile(filepath.Join(vscodeDir, "aixfy.code-snippets"), aixfySnippets)
+}
+
 // kotlin workspace.json types (JetBrains kotlin-lsp, undocumented format,
 // community-proven). The file is fully generated — it is overwritten on
 // every call, so no user edits survive a sync.
@@ -411,7 +569,7 @@ type kotlinWorkspace struct {
 	Modules        []kotlinModule  `json:"modules"`
 	Libraries      []kotlinLibrary `json:"libraries"`
 	SDKs           []kotlinSDK     `json:"sdks"`
-	KotlinSettings map[string]any  `json:"kotlinSettings"`
+	KotlinSettings []any           `json:"kotlinSettings"`
 }
 
 type kotlinModule struct {
@@ -439,6 +597,7 @@ type kotlinSourceRoot struct {
 
 type kotlinLibrary struct {
 	Name  string       `json:"name"`
+	Type  *string      `json:"type"`
 	Roots []kotlinRoot `json:"roots"`
 }
 
@@ -448,10 +607,12 @@ type kotlinRoot struct {
 }
 
 type kotlinSDK struct {
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	HomePath string `json:"homePath"`
-	Roots    []any  `json:"roots"`
+	Name           string  `json:"name"`
+	Type           string  `json:"type"`
+	HomePath       string  `json:"homePath"`
+	Roots          []any   `json:"roots"`
+	Version        *string `json:"version"`
+	AdditionalData string  `json:"additionalData"`
 }
 
 // libraryName is the jar file name minus ".jar".
@@ -462,32 +623,50 @@ func libraryName(jarPath string) string {
 // updateKotlinWorkspace writes workspace.json at the project root for the
 // JetBrains kotlin-lsp server (its JSON importer reads workspace.json from
 // the workspace root). Fully generated: overwritten on every call.
+//
+// Format notes, all proven live against kotlin-lsp 271.2085.0 (see
+// ~/workspace/aixfy-ide-check/kotlin-lsp-proof/REPORT.md): dependency
+// scope is lowercase "compile" (the server's DependencyDataScope enum
+// has lowercase @SerialName values); every library carries
+// "type": null (LibraryData.type is required); every SDK carries
+// "version": null and "additionalData": "" (both required);
+// kotlinSettings is a list, not an object ([] suffices); source-root
+// type is "java-source" — the old "JAVA_SOURCE" parsed fine but put
+// the file in no source root, so Kotlin analysis silently never ran.
+// Library and content-root paths are project-relative when the file
+// lives inside the project (the server resolves them against the
+// workspace root — proven live), absolute otherwise.
 func updateKotlinWorkspace(projectDir string, jars []string, sources map[string]string, jdkHome string) error {
-	srcDir := absSlash(filepath.Join(projectDir, "src"))
+	srcDir := editorRelPath(projectDir, filepath.Join(projectDir, "src"))
+
+	// Sources are keyed by absolute binary jar path (as
+	// classpathSources returns them); look them up on the absolute
+	// form and emit the editor-relative form.
+	srcByBin := make(map[string]string, len(sources))
+	for bin, src := range sources {
+		srcByBin[filepath.Clean(bin)] = src
+	}
 
 	var deps []kotlinDependency
 	var libs []kotlinLibrary
 	seen := make(map[string]bool)
 	for _, jar := range jars {
-		p := absSlash(jar)
+		p := editorRelPath(projectDir, jar)
 		if p == "" || seen[p] {
 			continue
 		}
 		seen[p] = true
 		name := libraryName(p)
-		deps = append(deps, kotlinDependency{Type: "library", Name: name, Scope: "COMPILE"})
+		deps = append(deps, kotlinDependency{Type: "library", Name: name, Scope: "compile"})
 		roots := []kotlinRoot{{Path: p, Type: "CLASSES"}}
-		if src, ok := sources[jar]; ok {
-			roots = append(roots, kotlinRoot{Path: absSlash(src), Type: "SOURCES"})
-		} else {
-			for bin, src := range sources {
-				if absSlash(bin) == p {
-					roots = append(roots, kotlinRoot{Path: absSlash(src), Type: "SOURCES"})
-					break
-				}
-			}
+		absJar := jar
+		if !filepath.IsAbs(absJar) {
+			absJar = filepath.Join(projectDir, absJar)
 		}
-		libs = append(libs, kotlinLibrary{Name: name, Roots: roots})
+		if src, ok := srcByBin[filepath.Clean(absJar)]; ok {
+			roots = append(roots, kotlinRoot{Path: editorRelPath(projectDir, src), Type: "SOURCES"})
+		}
+		libs = append(libs, kotlinLibrary{Name: name, Type: nil, Roots: roots})
 	}
 	if deps == nil {
 		deps = []kotlinDependency{}
@@ -500,10 +679,12 @@ func updateKotlinWorkspace(projectDir string, jars []string, sources map[string]
 	sdks := []kotlinSDK{}
 	if jdkHome != "" {
 		sdks = append(sdks, kotlinSDK{
-			Name:     javaRuntimeName(jdkHome),
-			Type:     "JDK",
-			HomePath: absSlash(jdkHome),
-			Roots:    []any{},
+			Name:           javaRuntimeName(jdkHome),
+			Type:           "JDK",
+			HomePath:       editorRelPath(projectDir, jdkHome),
+			Roots:          []any{},
+			Version:        nil,
+			AdditionalData: "",
 		})
 	}
 
@@ -514,12 +695,12 @@ func updateKotlinWorkspace(projectDir string, jars []string, sources map[string]
 			Dependencies: deps,
 			ContentRoots: []kotlinContentRoot{{
 				Path:        srcDir,
-				SourceRoots: []kotlinSourceRoot{{Path: srcDir, Type: "JAVA_SOURCE"}},
+				SourceRoots: []kotlinSourceRoot{{Path: srcDir, Type: "java-source"}},
 			}},
 		}},
 		Libraries:      libs,
 		SDKs:           sdks,
-		KotlinSettings: map[string]any{},
+		KotlinSettings: []any{},
 	}
 
 	return writeJSONFile(filepath.Join(projectDir, "workspace.json"), ws)
@@ -587,6 +768,9 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 		return err
 	}
 	if err := updateVSCodeExtensions(projectDir, kotlin); err != nil {
+		return err
+	}
+	if err := updateVSCodeSnippets(projectDir); err != nil {
 		return err
 	}
 	return updateKotlinWorkspace(projectDir, jars, sources, jdkHome)

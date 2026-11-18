@@ -293,11 +293,20 @@ func TestUpdateVSCodeSettings(t *testing.T) {
 			t.Fatalf("duplicate in include: %s", s)
 		}
 		seen[s] = true
-		if _, err := os.Stat(s); err != nil {
+		// Entries are project-relative when the jar lives inside
+		// the project (here via the lib/ symlink the fixture
+		// creates); resolve them against the project dir.
+		p := s
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(projectDir, p)
+		}
+		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("include entry does not exist: %s", s)
 		}
 	}
-	wantBin := filepath.ToSlash(binJar)
+	// The runtime jar lives under the fixture's lib/ symlink, so it
+	// is emitted project-relative, not absolute.
+	wantBin := editorRelPath(projectDir, binJar)
 	if !seen[wantBin] {
 		t.Fatalf("binary jar %s missing from include", wantBin)
 	}
@@ -309,11 +318,11 @@ func TestUpdateVSCodeSettings(t *testing.T) {
 	if !ok {
 		t.Fatal("referencedLibraries.sources is not an object")
 	}
-	if got := sourcesMap[wantBin]; got != filepath.ToSlash(srcJar) {
+	if got := sourcesMap[wantBin]; got != editorRelPath(projectDir, srcJar) {
 		t.Fatalf("sources[%s] = %v, want %s", wantBin, got, srcJar)
 	}
 	exclude, ok := libs["exclude"].([]any)
-	if !ok || len(exclude) != 1 || exclude[0] != filepath.ToSlash(srcJar) {
+	if !ok || len(exclude) != 1 || exclude[0] != editorRelPath(projectDir, srcJar) {
 		t.Fatalf("exclude = %v, want [%s]", exclude, srcJar)
 	}
 
@@ -464,15 +473,22 @@ func TestUpdateKotlinWorkspace(t *testing.T) {
 		t.Fatalf("last dependency = %+v, want inheritedSdk", last)
 	}
 	for _, d := range mod.Dependencies[:len(mod.Dependencies)-1] {
-		if d.Type != "library" || d.Scope != "COMPILE" || d.Name == "" {
-			t.Fatalf("dependency = %+v, want library/COMPILE", d)
+		// kotlin-lsp 271.2085.0 rejects "COMPILE": its
+		// DependencyDataScope enum has lowercase @SerialName values.
+		if d.Type != "library" || d.Scope != "compile" || d.Name == "" {
+			t.Fatalf("dependency = %+v, want library/compile", d)
 		}
 	}
-	if len(mod.ContentRoots) != 1 || mod.ContentRoots[0].Path != filepath.ToSlash(filepath.Join(projectDir, "src")) {
-		t.Fatalf("contentRoots = %+v", mod.ContentRoots)
+	// Content roots are project-relative: the src dir lives inside
+	// the project, so it is "src", not an absolute path.
+	if len(mod.ContentRoots) != 1 || mod.ContentRoots[0].Path != "src" {
+		t.Fatalf("contentRoots = %+v, want path src", mod.ContentRoots)
 	}
-	if len(mod.ContentRoots[0].SourceRoots) != 1 || mod.ContentRoots[0].SourceRoots[0].Type != "JAVA_SOURCE" {
-		t.Fatalf("sourceRoots = %+v", mod.ContentRoots[0].SourceRoots)
+	// "JAVA_SOURCE" parsed fine but put the file in no source root,
+	// so Kotlin analysis silently never ran; the server wants
+	// "java-source".
+	if len(mod.ContentRoots[0].SourceRoots) != 1 || mod.ContentRoots[0].SourceRoots[0].Type != "java-source" {
+		t.Fatalf("sourceRoots = %+v, want java-source", mod.ContentRoots[0].SourceRoots)
 	}
 	if len(ws.Libraries) != len(jars) {
 		t.Fatalf("libraries = %d, want %d", len(ws.Libraries), len(jars))
@@ -482,7 +498,11 @@ func TestUpdateKotlinWorkspace(t *testing.T) {
 			t.Fatalf("library name = %q, want jar name minus .jar", libEntry.Name)
 		}
 		for _, root := range libEntry.Roots {
-			if _, err := os.Stat(root.Path); err != nil {
+			p := root.Path
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(projectDir, p)
+			}
+			if _, err := os.Stat(p); err != nil {
 				t.Fatalf("library %s root does not exist: %s", libEntry.Name, root.Path)
 			}
 		}
@@ -494,6 +514,47 @@ func TestUpdateKotlinWorkspace(t *testing.T) {
 	}
 	if len(ws.SDKs) != 1 || ws.SDKs[0].Name != "JavaSE-21" || ws.SDKs[0].Type != "JDK" {
 		t.Fatalf("sdks = %+v, want one JavaSE-21 JDK", ws.SDKs)
+	}
+	// The remaining format corrections are only visible in the raw
+	// JSON (a missing key and an explicit null unmarshal the same
+	// into the struct): library "type" must be present-null,
+	// SDK "version" present-null + "additionalData" "", and
+	// kotlinSettings must be [] (a list), not {}.
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	libsRaw, ok := raw["libraries"].([]any)
+	if !ok || len(libsRaw) == 0 {
+		t.Fatal("libraries missing from raw workspace.json")
+	}
+	for i, l := range libsRaw {
+		lm, ok := l.(map[string]any)
+		if !ok {
+			t.Fatalf("libraries[%d] is not an object", i)
+		}
+		v, present := lm["type"]
+		if !present || v != nil {
+			t.Fatalf("libraries[%d].type = %v (present=%v), want present null (LibraryData.type is required)", i, v, present)
+		}
+	}
+	sdksRaw, ok := raw["sdks"].([]any)
+	if !ok || len(sdksRaw) != 1 {
+		t.Fatalf("sdks = %v, want one entry", raw["sdks"])
+	}
+	sdkRaw := sdksRaw[0].(map[string]any)
+	if v, present := sdkRaw["version"]; !present || v != nil {
+		t.Fatalf("sdks[0].version = %v (present=%v), want present null", v, present)
+	}
+	if got := sdkRaw["additionalData"]; got != "" {
+		t.Fatalf("sdks[0].additionalData = %v, want \"\"", got)
+	}
+	ks, ok := raw["kotlinSettings"].([]any)
+	if !ok {
+		t.Fatalf("kotlinSettings = %v (%T), want a list", raw["kotlinSettings"], raw["kotlinSettings"])
+	}
+	if len(ks) != 0 {
+		t.Fatalf("kotlinSettings = %v, want []", ks)
 	}
 	if ws.KotlinSettings == nil {
 		t.Fatal("kotlinSettings missing")
@@ -531,7 +592,11 @@ func TestRefreshIDEFiles(t *testing.T) {
 		t.Fatalf("settings include has %d entries, want the full classpath", len(include))
 	}
 	for _, v := range include {
-		if _, err := os.Stat(v.(string)); err != nil {
+		p := v.(string)
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(projectDir, p)
+		}
+		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("include entry does not exist: %s", v)
 		}
 	}
@@ -544,6 +609,9 @@ func TestRefreshIDEFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(projectDir, "workspace.json")); err != nil {
 		t.Fatalf("workspace.json missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(projectDir, ".vscode", "aixfy.code-snippets")); err != nil {
+		t.Fatalf("aixfy.code-snippets missing: %v", err)
 	}
 
 	// A .kt file under src/ turns Kotlin on.
@@ -563,5 +631,186 @@ func TestRefreshIDEFiles(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("kotlin server not recommended after adding a .kt file: %v", recs)
+	}
+}
+
+func TestEditorRelPath(t *testing.T) {
+	projectDir := filepath.Join(t.TempDir(), "proj")
+	cases := []struct {
+		path string
+		want string
+	}{
+		{filepath.Join(projectDir, "deps", "x.jar"), "deps/x.jar"},
+		{filepath.Join(projectDir, ".AIXFY", "build", "raw", "classes.jar"), ".AIXFY/build/raw/classes.jar"},
+		{filepath.Join(projectDir, "src"), "src"},
+		{"/elsewhere/x.jar", "/elsewhere/x.jar"},
+		{filepath.Join(filepath.Dir(projectDir), "other", "y.jar"), filepath.ToSlash(filepath.Join(filepath.Dir(projectDir), "other", "y.jar"))},
+	}
+	for _, c := range cases {
+		if got := editorRelPath(projectDir, c.path); got != c.want {
+			t.Errorf("editorRelPath(%q) = %q, want %q", c.path, got, c.want)
+		}
+	}
+}
+
+func TestRelativePathsInEditorFiles(t *testing.T) {
+	projectDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(projectDir, "src"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// One jar inside the project (a local dep) with an in-project
+	// sources jar, one jar outside it (the real runtime jar).
+	inJar := filepath.Join(projectDir, "deps", "local-1.0.jar")
+	makeTestJar(t, inJar, "com/example/Local.class")
+	inSrc := filepath.Join(projectDir, "deps", "local-1.0-sources.jar")
+	makeTestJar(t, inSrc, "com/example/Local.java")
+	root := ideRepoRoot(t)
+	outJar := filepath.Join(root, "lib", "appinventor", "AndroidRuntime.jar")
+	jars := []string{inJar, outJar}
+	sources := map[string]string{inJar: inSrc}
+
+	if err := updateVSCodeSettings(projectDir, jars, sources, ""); err != nil {
+		t.Fatal(err)
+	}
+	settings := readJSON(t, filepath.Join(projectDir, ".vscode", "settings.json"))
+	libs := settings["java.project.referencedLibraries"].(map[string]any)
+	include := libs["include"].([]any)
+	if len(include) != 2 || include[0] != "deps/local-1.0.jar" {
+		t.Fatalf("include = %v, want [deps/local-1.0.jar <absolute AndroidRuntime>]", include)
+	}
+	if include[1] != filepath.ToSlash(outJar) {
+		t.Fatalf("outside jar must stay absolute: include[1] = %v", include[1])
+	}
+	sourcesMap := libs["sources"].(map[string]any)
+	if got := sourcesMap["deps/local-1.0.jar"]; got != "deps/local-1.0-sources.jar" {
+		t.Fatalf("sources = %v, want deps/local-1.0.jar -> deps/local-1.0-sources.jar", sourcesMap)
+	}
+	exclude := libs["exclude"].([]any)
+	if len(exclude) != 1 || exclude[0] != "deps/local-1.0-sources.jar" {
+		t.Fatalf("exclude = %v, want [deps/local-1.0-sources.jar]", exclude)
+	}
+	// Every include entry resolves to a real file from the project dir.
+	for _, v := range include {
+		p := v.(string)
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(projectDir, p)
+		}
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("include entry does not resolve: %s", v)
+		}
+	}
+
+	if err := updateKotlinWorkspace(projectDir, jars, sources, ""); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(projectDir, "workspace.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	libsRaw := raw["libraries"].([]any)
+	first := libsRaw[0].(map[string]any)
+	if first["name"] != "local-1.0" {
+		t.Fatalf("first library = %v, want local-1.0", first["name"])
+	}
+	roots := first["roots"].([]any)
+	if len(roots) != 2 {
+		t.Fatalf("local-1.0 roots = %v, want CLASSES + SOURCES", roots)
+	}
+	if roots[0].(map[string]any)["path"] != "deps/local-1.0.jar" || roots[0].(map[string]any)["type"] != "CLASSES" {
+		t.Fatalf("CLASSES root = %v, want deps/local-1.0.jar", roots[0])
+	}
+	if roots[1].(map[string]any)["path"] != "deps/local-1.0-sources.jar" || roots[1].(map[string]any)["type"] != "SOURCES" {
+		t.Fatalf("SOURCES root = %v, want deps/local-1.0-sources.jar", roots[1])
+	}
+	mod := raw["modules"].([]any)[0].(map[string]any)
+	cr := mod["contentRoots"].([]any)[0].(map[string]any)
+	if cr["path"] != "src" {
+		t.Fatalf("contentRoot path = %v, want src", cr["path"])
+	}
+	sr := cr["sourceRoots"].([]any)[0].(map[string]any)
+	if sr["path"] != "src" || sr["type"] != "java-source" {
+		t.Fatalf("sourceRoot = %v, want src/java-source", sr)
+	}
+}
+
+func TestUpdateVSCodeSnippets(t *testing.T) {
+	projectDir := t.TempDir()
+	if err := updateVSCodeSnippets(projectDir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(projectDir, ".vscode", "aixfy.code-snippets")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The file must be legal JSON (VS Code reads it as JSONC, but we
+	// write strict JSON so any JSON reader accepts it).
+	var snippets map[string]vscodeSnippet
+	if err := json.Unmarshal(data, &snippets); err != nil {
+		t.Fatalf("aixfy.code-snippets is not valid JSON: %v", err)
+	}
+	// @UsesPermissions is NOT in any bundled jar (permissions go
+	// through AndroidManifest.xml) — it must never be snippet-ized.
+	if strings.Contains(string(data), "UsesPermissions") {
+		t.Fatal("snippets mention UsesPermissions, which is not in the bundled jars")
+	}
+	wantPrefixes := map[string]string{
+		"DesignerComponent annotation": "DesignerComponent",
+		"SimpleFunction":               "SimpleFunction",
+		"SimpleProperty getter":        "SimpleProperty",
+		"SimpleProperty setter":        "SimplePropertySetter",
+		"SimpleEvent":                  "SimpleEvent",
+		"DesignerProperty":             "DesignerProperty",
+		"Component class skeleton":     "aixfy-component",
+	}
+	if len(snippets) != len(wantPrefixes) {
+		t.Fatalf("got %d snippets, want %d: %v", len(snippets), len(wantPrefixes), snippets)
+	}
+	for name, prefix := range wantPrefixes {
+		s, ok := snippets[name]
+		if !ok {
+			t.Fatalf("missing snippet %q", name)
+		}
+		if s.Prefix != prefix {
+			t.Fatalf("snippet %q prefix = %q, want %q", name, s.Prefix, prefix)
+		}
+		if len(s.Body) == 0 || s.Description == "" {
+			t.Fatalf("snippet %q has empty body or description", name)
+		}
+	}
+	joined := func(name string) string { return strings.Join(snippets[name].Body, "\n") }
+	if !strings.Contains(joined("DesignerComponent annotation"), "@DesignerComponent(") ||
+		!strings.Contains(joined("DesignerComponent annotation"), "ComponentCategory.") {
+		t.Error("DesignerComponent snippet body is missing the annotation or category")
+	}
+	if !strings.Contains(joined("SimpleFunction"), "@SimpleFunction(description") {
+		t.Error("SimpleFunction snippet body is missing the annotation")
+	}
+	if !strings.Contains(joined("SimpleProperty getter"), "@SimpleProperty(description") ||
+		!strings.Contains(joined("SimpleProperty getter"), "() {") {
+		t.Error("SimpleProperty getter snippet body is wrong")
+	}
+	if !strings.Contains(joined("SimpleProperty setter"), "@SimpleProperty(description") ||
+		!strings.Contains(joined("SimpleProperty setter"), "value)") {
+		t.Error("SimpleProperty setter snippet body is wrong")
+	}
+	if !strings.Contains(joined("SimpleEvent"), "EventDispatcher.dispatchEvent") {
+		t.Error("SimpleEvent snippet body is missing the dispatchEvent call")
+	}
+	if !strings.Contains(joined("DesignerProperty"), "@DesignerProperty(editorType") {
+		t.Error("DesignerProperty snippet body is missing the annotation")
+	}
+	skel := joined("Component class skeleton")
+	for _, want := range []string{
+		"@DesignerComponent(", "extends AndroidNonvisibleComponent",
+		"container.$form()", "@SimpleFunction(description",
+	} {
+		if !strings.Contains(skel, want) {
+			t.Errorf("component skeleton is missing %q", want)
+		}
 	}
 }

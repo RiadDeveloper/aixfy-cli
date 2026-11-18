@@ -659,7 +659,12 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 	add(provided)
 	add(extension)
 
-	content := dotClasspath(classes, sources)
+	// .classpath lib entries are project-relative by format: jars
+	// inside the project stay relative, outside ones absolute.
+	// (IntelliJ .idea/libraries/*.xml deliberately stays absolute:
+	// $PROJECT_DIR$-relative roots were not verified against a real
+	// IntelliJ import, so they are not guessed at.)
+	content := dotClasspath(relativizePaths(dc.fs.Cwd, classes), relativizePathMap(dc.fs.Cwd, sources))
 	return os.WriteFile(dotClasspathFile, []byte(content), 0644)
 }
 

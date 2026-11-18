@@ -60,13 +60,66 @@ dependencies as resolved right now. Both take
 `intellij|eclipse|vscode|all` (default `all`).
 
 - Generators: VS Code files (`.vscode/settings.json`,
-  `.vscode/extensions.json`) and `workspace.json` at the project root
-  live in `pkg/commands/ide.go`. IntelliJ (`.idea/`, `*.iml`,
+  `.vscode/extensions.json`, `.vscode/aixfy.code-snippets`) and
+  `workspace.json` at the project root live in
+  `pkg/commands/ide.go`. IntelliJ (`.idea/`, `*.iml`,
   `.idea/libraries/*.xml`) and Eclipse (`.project`, `.classpath`)
   generation lives in `pkg/commands/create.go` (templates +
   initial write) and `pkg/commands/deps.go`
   (`updateEclipseClasspath`, `updateIntellijLibIndex` — re-run on
   sync, and they no-op when the project has no such files).
+- Paths in the editor files are project-relative when the jar lives
+  inside the project (`deps/`, `.AIXFY/`), absolute otherwise
+  (tool `lib/`, per-user caches). Per format, all verified live
+  2026-11-18: VS Code relative entries resolve from the workspace
+  root (JDT LS 1.64.0 re-proof: all 6 probes pass on a regenerated
+  project, gson resolving through relative `deps/gson-2.10.1.jar`);
+  kotlin-lsp accepts relative library and content-root paths too
+  (re-proof: all 5 probes pass on a generated `workspace.json`);
+  `.classpath` lib entries are project-relative by format.
+  IntelliJ `.idea/libraries/*.xml` deliberately stays absolute:
+  `$PROJECT_DIR$`-relative roots were never verified against a
+  real IntelliJ import, so they are not guessed at.
+- `.vscode/` and `workspace.json` are meant to be committed (the
+  create template's `.gitignore` does not ignore them, same
+  convention as the already-committed `.idea/`/`.classpath`).
+  A fresh clone runs `aixfy ide` once to refresh the
+  machine-specific absolute paths; sync/build regenerates the
+  files, so staleness self-heals.
+- `workspace.json` format (JetBrains kotlin-lsp, proven live
+  against server 271.2085.0 — evidence in
+  `~/workspace/aixfy-ide-check/kotlin-lsp-proof/REPORT.md` and
+  the `genfix-run1` re-proof): dependency scope is lowercase
+  `"compile"`; every library carries `"type": null`; every SDK
+  carries `"version": null` and `"additionalData": ""`;
+  `kotlinSettings` is `[]`, not `{}`; source-root type is
+  `"java-source"`, not `"JAVA_SOURCE"` — the old value parsed
+  fine but put the file in no source root, so Kotlin analysis
+  silently never ran. Changing any one of these re-breaks import
+  or silently kills analysis. `aixfy create` writes
+  `workspace.json` for Java projects too (not just Kotlin), so
+  create matches what `aixfy ide` writes.
+- `.vscode/aixfy.code-snippets` is fully generated (overwritten
+  on every `aixfy ide`/sync). It covers only the MIT annotations
+  that actually ship in the bundled jars, verified with javap:
+  `annotations.jar` has Asset, DesignerProperty, Extension,
+  Options, SimpleEvent, SimpleFunction, SimpleProperty;
+  `@DesignerComponent` lives in `AndroidRuntime.jar`.
+  `@UsesPermissions` is in NONE of the bundled jars, so it has
+  no snippet — permissions go through `src/AndroidManifest.xml`.
+- No Gradle build file is generated, deliberately (evidence:
+  `~/workspace/aixfy-ide-check/gradle-test/REPORT.md`): the
+  free kotlin-lsp cannot see a nested Gradle build (root only);
+  a root build.gradle would force a manual build-system chooser
+  (a regression from zero-click import); JDT LS Gradle support
+  is partial/Java-only; a `.aixfy/editor` location would collide
+  with `.AIXFY` on case-insensitive filesystems and `aixfy
+  clean` would wipe it. Same classpath, slower import, no
+  demonstrated benefit — do not add one.
+- Not covered, honestly: Android Studio is Gradle-only, so our
+  files do not apply there; Eclipse has no maintained Kotlin
+  plugin (Java-only there); Neovim/Emacs/Zed get working
+  servers but no generated glue config.
 - Invariants a future change must not break:
   - VS Code `java.project.referencedLibraries.include` IS the exact
     javac compile classpath (`buildCompileClasspath` in build.go:
@@ -108,6 +161,10 @@ dependencies as resolved right now. Both take
 - Verification: `~/workspace/aixfy-ide-check/check_classpath.sh
   <project-dir>` cross-checks the VS Code include list against
   `.classpath` and `.idea/libraries/*.xml` and fails on missing
-  jars, duplicates, or sources jars in the include list.
+  jars, duplicates, or sources jars in the include list. It
+  resolves relative entries against the project dir, and when
+  `.AIXFY/build/files/javac.args` exists it also requires the
+  javac `-cp` set (minus `aixfy-processor.jar`) to EQUAL the
+  editor include set exactly (AdMob: 106 == 106).
   Test projects: `~/workspace/aixfy-test-projects/` (PropTest,
   DepTest, KtDeps, MultiTest, ...).

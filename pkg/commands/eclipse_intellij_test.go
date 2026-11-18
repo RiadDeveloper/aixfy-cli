@@ -219,3 +219,36 @@ func TestUpdateIntellijLibIndexKotlinFacet(t *testing.T) {
 		t.Errorf(".iml missing Kotlin facet for a Kotlin project:\n%s", iml)
 	}
 }
+
+func TestUpdateEclipseClasspathRelativizesInProjectJars(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".classpath"), []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dc := testDepsCommand(t, dir)
+
+	// A jar inside the project (local dep) must be written relative
+	// — .classpath lib entries are project-relative by format —
+	// while a jar outside it stays absolute.
+	inJar := filepath.Join(dir, "deps", "local-1.0.jar")
+	inSrc := filepath.Join(dir, "deps", "local-1.0-sources.jar")
+	provided := []resolver.Artifact{
+		{Coordinate: "com.example:local:1.0", ArtifactFile: inJar, Packaging: "jar", SourcesJar: inSrc},
+	}
+	extension := []resolver.Artifact{
+		{Coordinate: "com.example:out:1.0", ArtifactFile: "/libs/out-1.0.jar", Packaging: "jar"},
+	}
+	if err := dc.updateEclipseClasspath(provided, extension); err != nil {
+		t.Fatalf("updateEclipseClasspath: %v", err)
+	}
+	out, err := os.ReadFile(filepath.Join(dir, ".classpath"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `kind="lib" path="deps/local-1.0.jar" sourcepath="deps/local-1.0-sources.jar"`) {
+		t.Errorf("in-project jar not relativized:\n%s", out)
+	}
+	if !strings.Contains(string(out), `kind="lib" path="/libs/out-1.0.jar"`) {
+		t.Errorf("outside jar not kept absolute:\n%s", out)
+	}
+}

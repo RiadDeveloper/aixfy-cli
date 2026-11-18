@@ -153,7 +153,9 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	if editor == 1 || editor == 2 || editor == 4 {
 		paramName := toParamCase(name)
 		filesToCreate[filepath.Join(projectDir, ".project")] = dotProject(paramName)
-		filesToCreate[filepath.Join(projectDir, ".classpath")] = dotClasspath(normalizedJars, providedDepSourcesMap)
+		// .classpath lib entries are project-relative by format: jars
+		// inside the project stay relative, outside ones absolute.
+		filesToCreate[filepath.Join(projectDir, ".classpath")] = dotClasspath(relativizePaths(projectDir, normalizedJars), relativizePathMap(projectDir, providedDepSourcesMap))
 	}
 
 	// Write files
@@ -182,10 +184,15 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		if err := updateVSCodeExtensions(projectDir, isKotlin); err != nil {
 			c.lgr.Warn(fmt.Sprintf("Could not write VS Code extensions: %v", err))
 		}
-		if isKotlin {
-			if err := updateKotlinWorkspace(projectDir, normalizedVSCodeJars, providedDepSourcesMap, jdkHome); err != nil {
-				c.lgr.Warn(fmt.Sprintf("Could not write VS Code Kotlin workspace: %v", err))
-			}
+		if err := updateVSCodeSnippets(projectDir); err != nil {
+			c.lgr.Warn(fmt.Sprintf("Could not write VS Code snippets: %v", err))
+		}
+		// workspace.json is written for Java projects too, not just
+		// Kotlin: it describes the module for the kotlin-lsp server
+		// whenever Kotlin is added later, and `aixfy ide` writes it
+		// unconditionally — create matches that.
+		if err := updateKotlinWorkspace(projectDir, normalizedVSCodeJars, providedDepSourcesMap, jdkHome); err != nil {
+			c.lgr.Warn(fmt.Sprintf("Could not write VS Code Kotlin workspace: %v", err))
 		}
 	}
 
