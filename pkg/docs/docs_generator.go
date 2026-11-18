@@ -115,16 +115,11 @@ func Generate(buildRawDir string, cwd string) error {
 					for _, optVal := range options {
 						if optMap, ok := optVal.(map[string]interface{}); ok {
 							optName := getString(optMap, "name")
-							desc := getString(optMap, "description")
-							display := optName
-							if desc != "" {
-								display = optName + " (" + desc + ")"
-							}
 							isDeprecated := getBool(optMap, "deprecated")
 							if isDeprecated {
-								optNames = append(optNames, "<del>"+display+"</del>")
+								optNames = append(optNames, "<del>"+optName+"</del>")
 							} else {
-								optNames = append(optNames, display)
+								optNames = append(optNames, optName)
 							}
 						}
 					}

@@ -44,13 +44,6 @@ rules a future change must not break:
 - The analyzer is regex-based: stripAnnotations() must run before
   the method regex sees a declaration line, or @Options/@Asset
   break param parsing (parens, commas, braces).
-- Option descriptions in docs come from the Javadoc comment on each
-  enum constant (AixfyHelper.kt reads it via
-  AixfyHelperSingleton.elementUtils.getDocComment; MIT's processor
-  leaves description "" because reflection cannot see Javadoc).
-  The docs generator renders "`NAME` (description)" when the
-  description is non-empty, plain "`NAME`" otherwise. Constants
-  without Javadoc are unaffected.
 - The processor's helper classloader gets the extension's
   dependency jars through the AIXFY_DEPENDENCY_CLASSPATH env var
   (set by build.go); without it, an OptionList enum from a
