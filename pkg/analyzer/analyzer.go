@@ -28,7 +28,6 @@ var Rules = []Rule{
 	&PropertyAlignmentRule{},
 	&AssetIntegrityRule{},
 	&NamespaceConflictRule{},
-	&TypeCompatibilityRule{},
 }
 
 // Analyze runs all registered rules against the components and build metadata.

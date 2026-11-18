@@ -157,11 +157,13 @@ func (s SoftRequirement) Intersect(other VersionRange) VersionRange {
 		}
 		return oSoft
 	}
-	// Hard requirements beat soft requirements
+	// Hard requirements beat soft requirements, but only when the soft
+	// version is actually contained in the hard range — otherwise the
+	// intersection is empty, not the hard range.
 	if other.Contains(s.Version) {
 		return s
 	}
-	return other
+	return nil
 }
 
 func (s SoftRequirement) SelectBest(available []MavenVersion) *MavenVersion {
@@ -194,7 +196,8 @@ func (h HardRequirement) Intersect(other VersionRange) VersionRange {
 		if h.Contains(o.Version) {
 			return o
 		}
-		return h
+		// The soft version is outside this range: empty intersection.
+		return nil
 	case HardRequirement:
 		intersection := h.Restr.Intersect(o.Restr)
 		if intersection == nil {
@@ -246,7 +249,8 @@ func (m MultiRange) Intersect(other VersionRange) VersionRange {
 		if m.Contains(o.Version) {
 			return o
 		}
-		return m
+		// The soft version is in none of the ranges: empty intersection.
+		return nil
 	case HardRequirement:
 		var intersections []Restriction
 		for _, r := range m.Restrictions {
@@ -322,6 +326,13 @@ func ParseVersionRange(spec string) (VersionRange, error) {
 	remaining := trimmed
 
 	for len(remaining) > 0 {
+		// A space after the comma separating two ranges ("(,1.0],
+		// [1.2,)") used to leak into the next restriction, which was
+		// then misparsed (" [1.2,)" read as "([1.2,)").
+		remaining = strings.TrimSpace(remaining)
+		if len(remaining) == 0 {
+			break
+		}
 		closeBracket := strings.Index(remaining, "]")
 		closeParen := strings.Index(remaining, ")")
 

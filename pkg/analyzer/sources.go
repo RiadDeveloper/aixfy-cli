@@ -4,7 +4,9 @@ import (
 	"aixfy/pkg/buildstate"
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
+	"archive/zip"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -118,25 +120,90 @@ func AnalyzeSources(fs *services.FileService, cfg *config.Config, fingerprint st
 	return diagnostics
 }
 
-var importRe = regexp.MustCompile(`^\s*import\s+([A-Za-z0-9_.]+)`)
+var importRe = regexp.MustCompile(`^\s*import\s+(?:static\s+)?([A-Za-z0-9_.*]+)`)
 
 func extractImports(lines []string) []string {
 	var imports []string
+	inBlock := false
 	for _, line := range lines {
-		if m := importRe.FindStringSubmatch(line); m != nil {
+		code, next := cleanCodeLine(line, inBlock)
+		inBlock = next
+		if m := importRe.FindStringSubmatch(code); m != nil {
 			imports = append(imports, m[1])
 		}
 	}
 	return imports
 }
 
+// cleanCodeLine strips // and /* */ comments from one line and blanks
+// the contents of string and char literals, so annotations inside
+// comments or strings are invisible to the scanner and parens inside
+// strings cannot unbalance multi-line signature joining. inBlock is
+// whether the previous line left us inside a /* */ comment; the
+// returned bool is the state for the next line. String quotes are kept
+// (as "") so the text stays parseable.
+func cleanCodeLine(line string, inBlock bool) (string, bool) {
+	var b strings.Builder
+	i := 0
+	for i < len(line) {
+		if inBlock {
+			if idx := strings.Index(line[i:], "*/"); idx >= 0 {
+				i += idx + 2
+				inBlock = false
+				continue
+			}
+			return b.String(), true // rest of the line is comment
+		}
+		c := line[i]
+		if c == '/' && i+1 < len(line) && line[i+1] == '/' {
+			break // rest of the line is a comment
+		}
+		if c == '/' && i+1 < len(line) && line[i+1] == '*' {
+			inBlock = true
+			i += 2
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote := c
+			b.WriteByte(quote)
+			i++
+			for i < len(line) && line[i] != quote {
+				if line[i] == '\\' && i+1 < len(line) {
+					i++
+				}
+				i++
+			}
+			if i < len(line) {
+				b.WriteByte(quote)
+				i++
+			}
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String(), inBlock
+}
+
 // --- source scanning -------------------------------------------------
 
 var (
-	javaClassRe  = regexp.MustCompile(`^\s*(?:public\s+|final\s+|abstract\s+)*(?:class|interface|enum)\s+(\w+)`)
-	ktClassRe    = regexp.MustCompile(`^\s*(?:open\s+|abstract\s+|sealed\s+|data\s+)*(?:class|object)\s+(\w+)`)
-	javaMethodRe = regexp.MustCompile(`^\s*(?:public|protected)\s+(?:static\s+)?(?:final\s+)?([A-Za-z_$][\w.$<>\[\], ?]*?)\s+([A-Za-z_$]\w*)\s*\(([^)]*)\)`)
-	ktFunRe      = regexp.MustCompile(`^\s*(?:public\s+|private\s+|internal\s+|protected\s+|open\s+|override\s+|suspend\s+)*fun\s+(?:<[^>]+>\s*)?([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?::\s*([A-Za-z_][\w.<>?, ]*))?`)
+	javaClassRe = regexp.MustCompile(`^\s*(?:public\s+|final\s+|abstract\s+)*(?:class|interface|enum)\s+(\w+)`)
+	ktClassRe   = regexp.MustCompile(`^\s*(?:open\s+|abstract\s+|sealed\s+|data\s+)*(?:class|object)\s+(\w+)`)
+	// Java modifiers may appear in any order (final static, synchronized,
+	// ...) and a generic method may declare type parameters (<T>), so the
+	// modifier list is a repeat group instead of "static then final".
+	javaMethodRe = regexp.MustCompile(`^\s*(?:public|protected)\s+(?:(?:static|final|synchronized|abstract|native|strictfp|default)\s+)*(?:<[^>]+>\s*)?([A-Za-z_$][\w.$<>\[\], ?]*?)\s+([A-Za-z_$]\w*)\s*\(([^)]*)\)`)
+	// Kotlin modifiers: inline/operator/actual/tailrec/external/infix in
+	// addition to the visibility and open/override/suspend set. The
+	// parameter group allows one level of nested parens, so a
+	// function-type parameter "(Int) -> Unit" does not cut the list
+	// short. The return type may itself be a function type
+	// "(Int) -> String" instead of defaulting to Unit.
+	ktFunRe = regexp.MustCompile(`^\s*(?:(?:public|private|internal|protected|open|override|suspend|inline|operator|actual|tailrec|external|infix|final|abstract)\s+)*fun\s+(?:<[^>]+>\s*)?([A-Za-z_]\w*)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?::\s*(\([^)]*\)\s*->\s*[A-Za-z_][\w.<>?, ]*|[A-Za-z_][\w.<>?, ]*))?`)
+	// Kotlin var/val property declarations (a @SimpleProperty on a
+	// property, not a fun).
+	ktPropertyRe = regexp.MustCompile(`^\s*(?:(?:public|private|internal|protected|open|override|lateinit|const)\s+)*(?:var|val)\s+([A-Za-z_]\w*)\s*:\s*(.+?)\s*$`)
 )
 
 // stripAnnotations removes @Annotation and @Annotation(...) tokens from
@@ -233,12 +300,77 @@ func isIdentPart(c byte) bool {
 // members of one file. An annotation on its own line applies to the next
 // method declaration; an annotation on the same line as the method also
 // works.
+//
+// The scan works on comment- and string-cleaned lines, so an annotation
+// inside a // comment, a /* */ block or a string literal never sets a
+// pending kind. A pending annotation expires: the declaration lines
+// following it are joined until the parameter list closes (so
+// multi-line signatures are seen), and if the joined declaration is
+// not a matching block method — a private helper, a field, a class
+// declaration — the pending kind is cleared instead of being attributed
+// to the next public method.
 func scanBlocks(sf SourceFile) []blockDecl {
 	var decls []blockDecl
 	className := strings.TrimSuffix(filepath.Base(sf.Path), filepath.Ext(sf.Path))
 	pendingKind := ""
+	var acc strings.Builder
+	accStartLine := 0
+	accLines := 0
+	inBlockComment := false
 
-	for i, line := range sf.Lines {
+	parenDepth := func(s string) int {
+		depth := 0
+		for i := 0; i < len(s); i++ {
+			switch s[i] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+		}
+		return depth
+	}
+	// clearPending drops a pending annotation that did not attach to a
+	// block declaration.
+	clearPending := func() {
+		pendingKind = ""
+		acc.Reset()
+		accLines = 0
+	}
+	// tryMatch runs the declaration regexes on the accumulated text.
+	tryMatch := func(text string, line int) (blockDecl, bool) {
+		if sf.Lang == "java" {
+			if m := javaMethodRe.FindStringSubmatch(text); m != nil {
+				ret, name, params := strings.TrimSpace(m[1]), m[2], m[3]
+				if ret == className {
+					return blockDecl{}, false // constructor, not a block
+				}
+				return blockDecl{
+					Class: className, Kind: pendingKind, Name: name,
+					ReturnType: ret, Params: javaParamTypes(params),
+					File: sf.Path, Line: line,
+				}, true
+			}
+			return blockDecl{}, false
+		}
+		if m := ktFunRe.FindStringSubmatch(text); m != nil {
+			ret := strings.TrimSpace(m[3])
+			if ret == "" {
+				ret = "Unit"
+			}
+			return blockDecl{
+				Class: className, Kind: pendingKind, Name: m[1],
+				ReturnType: ret, Params: kotlinParamTypes(m[2]),
+				File: sf.Path, Line: line,
+			}, true
+		}
+		return blockDecl{}, false
+	}
+
+	for i, rawLine := range sf.Lines {
+		line, nextBlock := cleanCodeLine(rawLine, inBlockComment)
+		inBlockComment = nextBlock
+
 		// Track the enclosing class (one component per file in practice).
 		if sf.Lang == "java" {
 			if m := javaClassRe.FindStringSubmatch(line); m != nil {
@@ -258,45 +390,103 @@ func scanBlocks(sf SourceFile) []blockDecl {
 			kind = "property"
 		}
 		if kind != "" {
+			// A new annotation replaces any pending one and restarts
+			// accumulation (e.g. a @Simple* on a private helper that a
+			// second annotation follows).
 			pendingKind = kind
+			acc.Reset()
+			accLines = 0
 		}
 		if pendingKind == "" {
 			continue
 		}
 
-		if sf.Lang == "java" {
-			// Annotations on the return type or parameters (e.g.
-			// @Options(X.class), @Asset({...})) would break the method
-			// regex and the parameter splitter, so they are stripped
-			// before matching. The @Simple* kind was already read from
-			// the original line above.
-			if m := javaMethodRe.FindStringSubmatch(stripAnnotations(line)); m != nil {
-				ret, name, params := m[1], m[2], m[3]
-				if ret == className {
-					pendingKind = ""
-					continue // constructor, not a block
-				}
-				decls = append(decls, blockDecl{
-					Class: className, Kind: pendingKind, Name: name,
-					ReturnType: strings.TrimSpace(ret), Params: javaParamTypes(params),
-					File: sf.Path, Line: i + 1,
-				})
-				pendingKind = ""
-			}
+		// Annotations on the return type or parameters (e.g.
+		// @Options(X.class), @Asset({...})) would break the method
+		// regex and the parameter splitter, so they are stripped
+		// before matching. The @Simple* kind was already read from
+		// the original line above.
+		declText := strings.TrimSpace(stripAnnotations(line))
+		if declText == "" {
+			continue // annotation-only, blank or comment-only line
+		}
+		if acc.Len() == 0 {
+			accStartLine = i + 1
 		} else {
-			if m := ktFunRe.FindStringSubmatch(stripAnnotations(line)); m != nil {
-				ret := strings.TrimSpace(m[3])
-				if ret == "" {
-					ret = "Unit"
+			acc.WriteString(" ")
+		}
+		acc.WriteString(declText)
+		accLines++
+		text := acc.String()
+
+		// Kotlin var/val property: no parens, complete on its own line.
+		if sf.Lang == "kotlin" {
+			if m := ktPropertyRe.FindStringSubmatch(text); m != nil {
+				typ := strings.TrimSpace(m[2])
+				// Cut off a default value, delegation or a custom
+				// getter/setter — the type is what the rule checks.
+				for _, sep := range []string{" = ", " by ", " get(", " set("} {
+					if idx := strings.Index(typ, sep); idx >= 0 {
+						typ = strings.TrimSpace(typ[:idx])
+					}
 				}
 				decls = append(decls, blockDecl{
 					Class: className, Kind: pendingKind, Name: m[1],
-					ReturnType: ret, Params: kotlinParamTypes(m[2]),
-					File: sf.Path, Line: i + 1,
+					ReturnType: typ, File: sf.Path, Line: accStartLine,
 				})
-				pendingKind = ""
+				clearPending()
+				continue
 			}
 		}
+
+		depth := parenDepth(text)
+		hasParen := strings.Contains(text, "(")
+		complete := false
+		if hasParen && depth == 0 {
+			complete = true
+			if sf.Lang == "kotlin" {
+				// A Kotlin return type may sit on the next line
+				// (": Type"): keep accumulating when the next
+				// non-empty line starts with ':'.
+				inBlock := inBlockComment
+				for j := i + 1; j < len(sf.Lines) && j < i+4; j++ {
+					next, nb := cleanCodeLine(sf.Lines[j], inBlock)
+					inBlock = nb
+					next = strings.TrimSpace(next)
+					if next == "" {
+						continue
+					}
+					if strings.HasPrefix(next, ":") {
+						complete = false
+					}
+					break
+				}
+			}
+		} else if !hasParen {
+			// No parens at all: a field, a class declaration or a
+			// lone brace — not a block method, so the annotation
+			// expires here instead of attaching to the next method.
+			trimmed := strings.TrimSpace(text)
+			if strings.HasSuffix(trimmed, ";") || strings.HasSuffix(trimmed, "{") ||
+				strings.HasSuffix(trimmed, "}") || javaClassRe.MatchString(text) || ktClassRe.MatchString(text) {
+				complete = true
+			}
+		}
+		if accLines > 25 {
+			// Runaway guard: a signature never closes.
+			clearPending()
+			continue
+		}
+		if !complete {
+			continue
+		}
+		if d, ok := tryMatch(text, accStartLine); ok {
+			decls = append(decls, d)
+		}
+		// Matched or not, the annotation is consumed: a non-matching
+		// declaration (private helper, field, constructor) must not
+		// leak onto the next public method.
+		clearPending()
 	}
 	return decls
 }
@@ -454,6 +644,232 @@ func collectOptionListEnums(files []SourceFile) map[string]bool {
 	return found
 }
 
+// collectDepJarOptionEnums finds OptionList enums in dependency jars:
+// every .jar in the project's deps/ directory plus any jar on the
+// AIXFY_DEPENDENCY_CLASSPATH (the classpath build.go hands the
+// annotation processor). A class counts when it is an enum (ACC_ENUM)
+// and implements com.google.appinventor.components.common.OptionList —
+// exactly what the processor checks at runtime when it loads the enum
+// (OptionListData). This is how an enum from a dependency jar, whose
+// name need not end in "Enum" (e.g. HelperTest3's DepEnum), is accepted.
+// It returns both the simple and the fully-qualified name.
+func collectDepJarOptionEnums(fs *services.FileService) map[string]bool {
+	found := make(map[string]bool)
+	var jars []string
+	if cp := os.Getenv("AIXFY_DEPENDENCY_CLASSPATH"); cp != "" {
+		for _, p := range strings.Split(cp, string(filepath.ListSeparator)) {
+			if p != "" {
+				jars = append(jars, p)
+			}
+		}
+	}
+	if fs != nil {
+		if entries, err := filepath.Glob(filepath.Join(fs.LocalDepsDir(), "*.jar")); err == nil {
+			jars = append(jars, entries...)
+		}
+	}
+	for _, jar := range jars {
+		for name := range scanJarOptionEnums(jar) {
+			found[name] = true
+		}
+	}
+	return found
+}
+
+func scanJarOptionEnums(jarPath string) map[string]bool {
+	found := make(map[string]bool)
+	r, err := zip.OpenReader(jarPath)
+	if err != nil {
+		return found
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		if !strings.HasSuffix(f.Name, ".class") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			continue
+		}
+		if name, ok := parseClassOptionEnum(data); ok {
+			found[name] = true
+			if idx := strings.LastIndex(name, "."); idx >= 0 {
+				found[name[idx+1:]] = true
+			}
+		}
+	}
+	return found
+}
+
+// parseClassOptionEnum reports the fully-qualified name of a .class
+// file when it is an enum implementing OptionList, and false otherwise.
+// It parses only the constant pool, access flags and interfaces —
+// enough to answer the question without a JVM.
+func parseClassOptionEnum(data []byte) (string, bool) {
+	const optionListBinary = "com/google/appinventor/components/common/OptionList"
+	rd := &classReader{data: data}
+	if magic, ok := rd.u4(); !ok || magic != 0xCAFEBABE {
+		return "", false
+	}
+	if _, ok := rd.u2(); !ok { // minor version
+		return "", false
+	}
+	if _, ok := rd.u2(); !ok { // major version
+		return "", false
+	}
+	cpCount, ok := rd.u2()
+	if !ok || cpCount < 1 {
+		return "", false
+	}
+	// Constant pool entries: utf8 strings (tag 1) and class refs
+	// (tag 7 -> name index). Everything else is skipped by size.
+	utf8s := make(map[int]string)
+	classNames := make(map[int]int) // cp index -> utf8 cp index
+	for i := 1; i < cpCount; i++ {
+		tag, ok := rd.u1()
+		if !ok {
+			return "", false
+		}
+		switch tag {
+		case 1: // Utf8
+			n, ok := rd.u2()
+			if !ok || rd.pos+n > len(data) {
+				return "", false
+			}
+			utf8s[i] = string(data[rd.pos : rd.pos+n])
+			rd.pos += n
+		case 7: // Class
+			nameIdx, ok := rd.u2()
+			if !ok {
+				return "", false
+			}
+			classNames[i] = nameIdx
+		case 8: // String
+			if _, ok := rd.u2(); !ok {
+				return "", false
+			}
+		case 9, 10, 11, 12: // Field/Method/InterfaceMethod ref, NameAndType
+			if _, ok := rd.u2(); !ok {
+				return "", false
+			}
+			if _, ok := rd.u2(); !ok {
+				return "", false
+			}
+		case 3, 4: // Integer, Float
+			if _, ok := rd.u4(); !ok {
+				return "", false
+			}
+		case 5, 6: // Long, Double: occupy two slots
+			if _, ok := rd.u4(); !ok {
+				return "", false
+			}
+			if _, ok := rd.u4(); !ok {
+				return "", false
+			}
+			i++
+		case 15: // MethodHandle
+			if _, ok := rd.u1(); !ok {
+				return "", false
+			}
+			if _, ok := rd.u2(); !ok {
+				return "", false
+			}
+		case 16: // MethodType
+			if _, ok := rd.u2(); !ok {
+				return "", false
+			}
+		case 17, 18: // Dynamic, InvokeDynamic
+			if _, ok := rd.u2(); !ok {
+				return "", false
+			}
+			if _, ok := rd.u2(); !ok {
+				return "", false
+			}
+		case 19, 20: // Module, Package
+			if _, ok := rd.u2(); !ok {
+				return "", false
+			}
+		default:
+			return "", false
+		}
+	}
+	access, ok := rd.u2()
+	if !ok {
+		return "", false
+	}
+	const accEnum = 0x4000
+	if access&accEnum == 0 {
+		return "", false
+	}
+	thisClass, ok := rd.u2()
+	if !ok {
+		return "", false
+	}
+	if _, ok := rd.u2(); !ok { // super class
+		return "", false
+	}
+	ifaceCount, ok := rd.u2()
+	if !ok {
+		return "", false
+	}
+	implementsOptionList := false
+	for k := 0; k < ifaceCount; k++ {
+		ifaceIdx, ok := rd.u2()
+		if !ok {
+			return "", false
+		}
+		if nameIdx, exists := classNames[ifaceIdx]; exists && utf8s[nameIdx] == optionListBinary {
+			implementsOptionList = true
+		}
+	}
+	if !implementsOptionList {
+		return "", false
+	}
+	nameIdx, exists := classNames[thisClass]
+	if !exists {
+		return "", false
+	}
+	return strings.ReplaceAll(utf8s[nameIdx], "/", "."), true
+}
+
+// classReader reads big-endian values from a .class file.
+type classReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *classReader) u1() (int, bool) {
+	if r.pos+1 > len(r.data) {
+		return 0, false
+	}
+	v := int(r.data[r.pos])
+	r.pos++
+	return v, true
+}
+
+func (r *classReader) u2() (int, bool) {
+	if r.pos+2 > len(r.data) {
+		return 0, false
+	}
+	v := int(r.data[r.pos])<<8 | int(r.data[r.pos+1])
+	r.pos += 2
+	return v, true
+}
+
+func (r *classReader) u4() (uint32, bool) {
+	if r.pos+4 > len(r.data) {
+		return 0, false
+	}
+	v := uint32(r.data[r.pos])<<24 | uint32(r.data[r.pos+1])<<16 | uint32(r.data[r.pos+2])<<8 | uint32(r.data[r.pos+3])
+	r.pos += 4
+	return v, true
+}
+
 var kotlinTypeMap = map[string]string{
 	"Int": "int", "Long": "long", "Float": "float", "Double": "double",
 	"Short": "short", "Byte": "byte", "Boolean": "boolean",
@@ -509,6 +925,7 @@ func yailTypeOK(raw, lang string, imports []string, optionEnums map[string]bool)
 		}
 	}
 
+	knownGood := false
 	switch base {
 	case "void", "boolean", "int", "long", "float", "double", "short", "byte",
 		"String", "java.lang.String", "Object", "java.lang.Object",
@@ -517,36 +934,77 @@ func yailTypeOK(raw, lang string, imports []string, optionEnums map[string]bool)
 		"YailDictionary", "com.google.appinventor.components.runtime.util.YailDictionary",
 		"YailObject", "com.google.appinventor.components.runtime.util.YailObject",
 		"List", "java.util.List":
-		return true, ""
+		// Still check the generic arguments below: List<HashMap<…>>
+		// must fail even though List itself is fine.
+		knownGood = true
 	}
-	// Helper (option) enums: the processor turns them into <Type>Enum.
-	if strings.HasSuffix(base, "Enum") {
-		return true, ""
-	}
-	// Option-list enums declared in the project's own sources (e.g. an
-	// AdSize enum implementing OptionList): the processor turns them
-	// into <Type>Enum block types, so they are valid block types even
-	// though their Java name matches none of the cases above.
-	if optionEnums[base] {
-		return true, ""
-	}
-	if idx := strings.LastIndex(base, "."); idx >= 0 && optionEnums[base[idx+1:]] {
-		return true, ""
-	}
-	// App Inventor component types (e.g. a Button returned by a method)
-	// and option types from components.common.
-	if strings.HasPrefix(base, "com.google.appinventor.components.runtime.") ||
-		strings.HasPrefix(base, "com.google.appinventor.components.common.") {
-		return true, ""
-	}
-	for _, imp := range imports {
-		if strings.HasSuffix(imp, "."+base) &&
-			(strings.HasPrefix(imp, "com.google.appinventor.components.runtime.") ||
-				strings.HasPrefix(imp, "com.google.appinventor.components.common.")) {
-			return true, ""
+	if !knownGood {
+		// Helper (option) enums: the processor accepts an enum only
+		// when it implements OptionList — a bare "Enum" suffix proves
+		// nothing (a plain FooEnum is rejected by the processor), so
+		// the suffix alone no longer passes. Known OptionList enums
+		// come from the project's own sources (collectOptionListEnums)
+		// or from dependency jars (collectDepJarOptionEnums).
+		knownEnum := optionEnums[base]
+		if !knownEnum {
+			if idx := strings.LastIndex(base, "."); idx >= 0 {
+				knownEnum = optionEnums[base[idx+1:]]
+			}
+		}
+		if !knownEnum {
+			// App Inventor component types (e.g. a Button returned
+			// by a method) and option types from components.common.
+			isComponent := strings.HasPrefix(base, "com.google.appinventor.components.runtime.") ||
+				strings.HasPrefix(base, "com.google.appinventor.components.common.")
+			if !isComponent {
+				for _, imp := range imports {
+					if strings.HasSuffix(imp, "."+base) &&
+						(strings.HasPrefix(imp, "com.google.appinventor.components.runtime.") ||
+							strings.HasPrefix(imp, "com.google.appinventor.components.common.")) {
+						isComponent = true
+						break
+					}
+				}
+			}
+			if !isComponent {
+				return checkBadType(base)
+			}
 		}
 	}
-	// Known-bad families, with a specific hint.
+
+	// Generic arguments must each be a usable block type too — only
+	// the base type used to be checked, so List<HashMap<…>> passed
+	// even though the processor rejects the nested HashMap. Array
+	// component types are covered the same way (the recursive call
+	// rejects anything containing "[").
+	if idx := strings.Index(t, "<"); idx >= 0 {
+		if end := strings.LastIndex(t, ">"); end > idx {
+			for _, arg := range splitParams(t[idx+1 : end]) {
+				arg = strings.TrimSpace(arg)
+				if arg == "" {
+					continue
+				}
+				// Wildcard bounds ("? extends Foo") are checked by
+				// their bound.
+				arg = strings.TrimPrefix(arg, "? extends ")
+				arg = strings.TrimPrefix(arg, "? super ")
+				arg = strings.TrimPrefix(arg, "?")
+				arg = strings.TrimSpace(arg)
+				if arg == "" {
+					continue
+				}
+				if ok, reason := yailTypeOK(arg, lang, imports, optionEnums); !ok {
+					return false, fmt.Sprintf("type %s is not usable inside %s — %s", arg, t, reason)
+				}
+			}
+		}
+	}
+	return true, ""
+}
+
+// checkBadType reports the known-bad families with a specific hint, or
+// the generic "cannot turn X into a block type" error.
+func checkBadType(base string) (bool, string) {
 	switch {
 	case base == "char" || base == "Character":
 		return false, "char is not a block type — use a String or an int"
@@ -640,6 +1098,28 @@ func (r *DuplicateBlockRule) Check(ctx *SourceContext) []Diagnostic {
 		}
 	}
 	for _, d := range ctx.Decls {
+		if d.Kind == "property" && !(isGetter(d) || isSetter(d)) {
+			// Neither a valid getter (no parameters, non-void return)
+			// nor a valid setter (one parameter, void return): a
+			// getter + a non-void setter with the same name used to
+			// pass all checks, because the getter was consumed into
+			// propSlot and the setter never entered the seen map.
+			diags = append(diags, Diagnostic{
+				Level:      "ERROR",
+				Message:    fmt.Sprintf("Component '%s', property '%s' is neither a valid getter (no parameters, non-void return) nor a valid setter (one parameter, void return) — check its parameters and return type.", d.Class, d.Name),
+				File:       fmt.Sprintf("%s:%d", d.File, d.Line),
+				Suggestion: "A getter takes no parameters and returns a value; a setter takes one parameter and returns void.",
+			})
+			// It still counts for duplicate detection, like any
+			// other member with this name.
+			key := d.Class + "|" + d.Kind + "|" + strings.ToLower(d.Name)
+			if first, exists := seen[key]; exists {
+				diags = append(diags, dupDiag(first, d))
+			} else {
+				seen[key] = d
+			}
+			continue
+		}
 		if d.Kind == "property" && (isGetter(d) || isSetter(d)) {
 			key := d.Class + "|" + d.Name
 			slot := props[key]
@@ -682,9 +1162,14 @@ type BlockReturnTypeRule struct{}
 
 func (r *BlockReturnTypeRule) Name() string { return "Block Return Type Check" }
 
+func isVoidReturn(t string) bool { return t == "void" || t == "Unit" || t == "" }
+
 func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 	var diags []Diagnostic
 	optionEnums := collectOptionListEnums(ctx.Files)
+	for name := range collectDepJarOptionEnums(ctx.FS) {
+		optionEnums[name] = true
+	}
 	importsByFile := make(map[string][]string)
 	langByFile := make(map[string]string)
 	for _, f := range ctx.Files {
@@ -712,6 +1197,16 @@ func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 				checkOne(fmt.Sprintf("Component '%s', method '%s', parameter %d", d.Class, d.Name, i+1), pt, d.File, d.Line)
 			}
 		case "event":
+			// Events must return void/Unit: a @SimpleEvent returning
+			// a value used to get zero diagnostics.
+			if d.ReturnType != "" && !isVoidReturn(d.ReturnType) {
+				diags = append(diags, Diagnostic{
+					Level:      "ERROR",
+					Message:    fmt.Sprintf("Component '%s', event '%s' returns '%s', but events must return void.", d.Class, d.Name, d.ReturnType),
+					File:       fmt.Sprintf("%s:%d", d.File, d.Line),
+					Suggestion: "Change the event to return void (Unit in Kotlin).",
+				})
+			}
 			for i, pt := range d.Params {
 				checkOne(fmt.Sprintf("Component '%s', event '%s', parameter %d", d.Class, d.Name, i+1), pt, d.File, d.Line)
 			}
@@ -738,20 +1233,24 @@ type MinSdkApiRule struct{}
 
 func (r *MinSdkApiRule) Name() string { return "Min SDK API Check" }
 
-// apisAbove26 lists Java APIs that only exist on Android API 26+.
-// Desugar fixes Java 8 *language* features (lambdas, default methods);
-// it does not add these *classes* to older Android, so using them with
-// a lower min_sdk crashes at runtime on old phones.
-var apisAbove26 = []struct {
+// apisByLevel lists Java APIs that do not exist on older Android, with
+// the API level they arrived in. Desugar fixes Java 8 *language*
+// features (lambdas, default methods); it does not add these *classes*
+// to older Android, so using them with a lower min_sdk crashes at
+// runtime on old phones. java.util.stream, java.util.function and
+// java.util.Optional exist from API 24, not 26 — only java.time,
+// java.nio.file and java.lang.invoke need 26.
+var apisByLevel = []struct {
 	prefix string
 	label  string
+	level  int
 }{
-	{"java.time.", "java.time"},
-	{"java.util.stream.", "java.util.stream"},
-	{"java.util.function.", "java.util.function"},
-	{"java.nio.file.", "java.nio.file"},
-	{"java.lang.invoke.", "java.lang.invoke"},
-	{"java.util.Optional", "java.util.Optional"},
+	{"java.time.", "java.time", 26},
+	{"java.util.stream.", "java.util.stream", 24},
+	{"java.util.function.", "java.util.function", 24},
+	{"java.nio.file.", "java.nio.file", 26},
+	{"java.lang.invoke.", "java.lang.invoke", 26},
+	{"java.util.Optional", "java.util.Optional", 24},
 }
 
 func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
@@ -767,22 +1266,98 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 	}
 	var diags []Diagnostic
 	for _, f := range ctx.Files {
-		flagged := make(map[string]bool)
-		for _, imp := range f.Imports {
-			for _, api := range apisAbove26 {
-				if strings.HasPrefix(imp, api.prefix) {
-					flagged[api.label] = true
-				}
+		// Usage is detected in the file body (comments and strings
+		// stripped, import lines excluded), not from the import list
+		// alone: an unused import must not flag, and a
+		// fully-qualified use (java.time.LocalDate) with no import
+		// must flag.
+		body := codeBodyText(f.Lines)
+		for _, api := range apisByLevel {
+			if minSdk >= api.level {
+				continue
 			}
-		}
-		for label := range flagged {
+			if !apiUsed(f.Imports, body, api.prefix) {
+				continue
+			}
 			diags = append(diags, Diagnostic{
 				Level:      "ERROR",
-				Message:    fmt.Sprintf("This extension uses %s, which only exists on Android API 26+, but min_sdk is %d.", label, minSdk),
+				Message:    fmt.Sprintf("This extension uses %s, which only exists on Android API %d+, but min_sdk is %d.", api.label, api.level, minSdk),
 				File:       f.Path,
-				Suggestion: "Raise `min_sdk:` to 26 in aixfy.yml, or replace the API with an older alternative.",
+				Suggestion: fmt.Sprintf("Raise `min_sdk:` to %d in aixfy.yml, or replace the API with an older alternative.", api.level),
 			})
 		}
 	}
 	return diags
+}
+
+// codeBodyText returns the file's code with comments and string/char
+// contents stripped and import lines dropped, for usage detection.
+func codeBodyText(lines []string) string {
+	var b strings.Builder
+	inBlock := false
+	for _, line := range lines {
+		code, next := cleanCodeLine(line, inBlock)
+		inBlock = next
+		if importRe.MatchString(code) {
+			continue
+		}
+		b.WriteString(code)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// apiUsed reports whether an API is actually used in the body: either
+// through an import whose simple name appears as a word in the body,
+// through a wildcard import (only a qualified use can prove that), or
+// through a fully-qualified reference with no import at all.
+func apiUsed(imports []string, body, prefix string) bool {
+	// Fully-qualified use, with or without an import.
+	if strings.Contains(body, prefix) {
+		return true
+	}
+	for _, imp := range imports {
+		if !strings.HasPrefix(imp, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(imp, prefix)
+		if strings.HasPrefix(rest, "*") {
+			// "import java.time.*": the simple names are unknown,
+			// so only a qualified use counts — already checked above.
+			continue
+		}
+		// Simple name(s) of the imported class: the first segment
+		// after the prefix ("LocalDate" from java.time.LocalDate),
+		// or — when the import IS the API (java.util.Optional) — the
+		// last segment of the prefix itself ("Optional"). A static
+		// import (java.time.LocalDate.now) is used through its last
+		// segment ("now"), so that counts too.
+		var simples []string
+		if rest == "" {
+			trimmed := strings.TrimSuffix(prefix, ".")
+			if idx := strings.LastIndex(trimmed, "."); idx >= 0 {
+				simples = append(simples, trimmed[idx+1:])
+			} else {
+				simples = append(simples, trimmed)
+			}
+		} else {
+			parts := strings.Split(rest, ".")
+			simples = append(simples, parts[0])
+			if len(parts) > 1 {
+				simples = append(simples, parts[len(parts)-1])
+			}
+		}
+		for _, simple := range simples {
+			if simple != "" && wordInText(body, simple) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// wordInText reports whether word appears as a whole word in text.
+func wordInText(text, word string) bool {
+	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)
+	return re.MatchString(text)
 }

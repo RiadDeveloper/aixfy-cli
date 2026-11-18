@@ -91,9 +91,13 @@ func (b *CacheBox) lockPath() string {
 // manual sync/build running at the same time). It creates the lock file
 // exclusively and waits up to ~10s for a holder to finish; a lock older
 // than 30s is treated as stale (its process died holding it) and
-// stolen. Best-effort: if the lock cannot be taken, the write still
-// proceeds — the temp-file + rename in save() keeps the file itself
-// from ever being torn.
+// stolen. Best-effort by design: if the lock cannot be taken, the
+// write still proceeds. Failing here would break legitimate concurrent
+// use (watch mode + a manual build), and that is safe because save()
+// writes to a unique temp file (PID + nanosecond timestamp) and
+// renames it atomically — two interleaved writers can only lose one
+// update, never tear the file. The lock is therefore an optimisation
+// that reduces lost updates, not a correctness requirement.
 func (b *CacheBox) acquireLock() (release func()) {
 	release = func() {}
 	deadline := time.Now().Add(10 * time.Second)
@@ -126,7 +130,9 @@ func (b *CacheBox) save() error {
 	// Windows too.
 	release := b.acquireLock()
 	defer release()
-	tmpFile := b.filepath + ".tmp"
+	// Unique temp name (PID + timestamp): two processes saving at the
+	// same time must not share one ".tmp" file and clobber each other.
+	tmpFile := fmt.Sprintf("%s.tmp.%d.%d", b.filepath, os.Getpid(), time.Now().UnixNano())
 	if err := os.WriteFile(tmpFile, bytes, 0644); err != nil {
 		return err
 	}

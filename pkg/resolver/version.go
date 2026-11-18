@@ -132,10 +132,8 @@ func (s StringItem) CompareTo(other VersionItem) int {
 	case StringItem:
 		return s.Qual.CompareTo(o.Qual)
 	case ListItem:
-		if len(o.Items) == 0 {
-			return 1 // String > empty List
-		}
-		return -1 // String < List
+		// Maven: a string is always less than a list.
+		return -1
 	default:
 		return -1
 	}
@@ -159,12 +157,7 @@ func (l ListItem) CompareTo(other VersionItem) int {
 	case IntItem:
 		return -1 // List < Number
 	case StringItem:
-		if len(l.Items) == 0 {
-			if o.Qual.IsNull() {
-				return 0
-			}
-			return -1
-		}
+		// Maven: a list is always greater than a string.
 		return 1
 	case ListItem:
 		return l.compareLists(o.Items)
@@ -348,6 +341,39 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 			continue
 		}
 
+		// Maven ComparableVersion treats a digit<->letter transition
+		// exactly like a hyphen: it starts a new sublist. Without
+		// this, "1.0-a1" and "1.0-alpha-1" compare as different
+		// versions although Maven considers them equal, and
+		// "1.0-alpha1" compares equal to "1.0-alpha.1" although
+		// Maven orders it before.
+		adjacent := i > 0 && !tokens[i-1].isSep
+		if !t.isDigit && adjacent && tokens[i-1].isDigit {
+			// Digit -> letter: the letters go into a new sublist.
+			sub := &node{isList: true, list: []*node{}}
+			current.list = append(current.list, sub)
+			current = sub
+			stack = append(stack, sub)
+		}
+		if t.isDigit && adjacent && !tokens[i-1].isDigit {
+			// Letter -> digit: the digits go into a new sublist, and
+			// the string itself starts a sublist too when the list
+			// already holds earlier items (the string is the last
+			// child of current at this point, so move it).
+			if len(current.list) > 1 {
+				strNode := current.list[len(current.list)-1]
+				current.list = current.list[:len(current.list)-1]
+				l1 := &node{isList: true, list: []*node{strNode}}
+				current.list = append(current.list, l1)
+				current = l1
+				stack = append(stack, l1)
+			}
+			sub := &node{isList: true, list: []*node{}}
+			current.list = append(current.list, sub)
+			current = sub
+			stack = append(stack, sub)
+		}
+
 		// Determine if followed by a digit
 		followedByDigit := false
 		if !t.isDigit && i+1 < len(tokens) {
@@ -359,6 +385,20 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 
 		item := parseItem(t.isDigit, t.text, followedByDigit)
 		current.list = append(current.list, &node{item: item})
+	}
+
+	// Maven: a version ending in a string segment puts that segment
+	// into a new sublist when the current list already holds items,
+	// so "1.0a" parses the same as "1.0-a" and "1.0.alpha" the same
+	// as "1.0-alpha".
+	if len(tokens) > 0 {
+		last := tokens[len(tokens)-1]
+		if !last.isSep && !last.isDigit && len(current.list) > 1 {
+			strNode := current.list[len(current.list)-1]
+			current.list = current.list[:len(current.list)-1]
+			sub := &node{isList: true, list: []*node{strNode}}
+			current.list = append(current.list, sub)
+		}
 	}
 
 	// Build the final VersionItem list from the node tree
@@ -408,17 +448,20 @@ func stripLeadingZeroes(s string) string {
 }
 
 func normalizeList(list *[]VersionItem) {
+	// Maven's ListItem.normalize: from the end, drop null items; a
+	// (non-null) sublist does NOT stop the scan, so a zero before a
+	// trailing sublist is dropped too ("1.0-a1" normalizes to
+	// [1,[alpha,[1]]], canonical "1-alpha-1").
 	for i := len(*list) - 1; i >= 0; i-- {
 		item := (*list)[i]
 		if item.IsNull() {
 			*list = append((*list)[:i], (*list)[i+1:]...)
-		} else {
-			if _, isList := item.(ListItem); isList {
-				// Recursively normalized, but if it is not a list, we stop
-				break
-			}
-			break
+			continue
 		}
+		if _, isList := item.(ListItem); isList {
+			continue
+		}
+		break
 	}
 }
 

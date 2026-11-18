@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -51,10 +52,29 @@ func (ar *ArtifactResolver) ListVersions(groupId, artifactId string) ([]MavenVer
 	return composite.ListVersions(groupId, artifactId)
 }
 
+// maxParentDepth bounds parent-POM recursion (a cycle used to recurse
+// forever until the stack ran out), and maxRelocations bounds
+// distributionManagement relocation hops.
+const (
+	maxParentDepth = 50
+	maxRelocations = 5
+)
+
 func (ar *ArtifactResolver) resolvePomAndParents(coordinate string) ([]Pom, error) {
-	if coordinate == "" {
-		return nil, nil
+	return ar.resolvePomChain(coordinate, make(map[string]bool), 0, 0)
+}
+
+// resolvePomChain resolves one POM plus its parent chain. visited tracks
+// every coordinate already on this chain (a repeated coordinate is a
+// parent cycle); depth bounds the chain length.
+func (ar *ArtifactResolver) resolvePomChain(coordinate string, visited map[string]bool, depth, relocations int) ([]Pom, error) {
+	if depth > maxParentDepth {
+		return nil, fmt.Errorf("parent POM chain for %s is too deep (>%d) — likely a cycle", coordinate, maxParentDepth)
 	}
+	if visited[coordinate] {
+		return nil, fmt.Errorf("parent POM cycle detected at %s", coordinate)
+	}
+	visited[coordinate] = true
 
 	coord, err := ParseArtifactCoordinate(coordinate)
 	if err != nil {
@@ -62,10 +82,12 @@ func (ar *ArtifactResolver) resolvePomAndParents(coordinate string) ([]Pom, erro
 	}
 
 	var pomFileContent []byte
+	localPomPath := ""
 	// Try local repo first
 	res, err := ar.localRepo.FetchPom(coord)
 	if err == nil && res != nil {
 		pomFileContent = res.Content
+		localPomPath = filepath.Join(ar.localRepo.RepositoryPath, coord.PomPath())
 	} else {
 		// Try remote repos
 		for _, repo := range ar.repos {
@@ -93,10 +115,49 @@ func (ar *ArtifactResolver) resolvePomAndParents(coordinate string) ([]Pom, erro
 		pom.Version = coord.Version
 	}
 
+	return ar.resolvePomChainForPom(pom, localPomPath, visited, depth, relocations)
+}
+
+// resolvePomChainForPom finishes resolving a POM that is already parsed:
+// profiles, relocation, the parent chain and BOM imports.
+func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visited map[string]bool, depth, relocations int) ([]Pom, error) {
+	// Profile-activated dependencies/properties (JDK/OS/property/file).
+	basedir := ""
+	if pomPath != "" {
+		basedir = filepath.Dir(pomPath)
+	}
+	pom.applyActivatedProfiles(basedir)
+
+	// <distributionManagement><relocation>: the artifact moved — the
+	// old coordinates have no jar. Re-resolve at the new coordinates
+	// (fields the relocation leaves empty keep their current value),
+	// with a hop limit so a relocation loop fails loudly.
+	if pom.DistributionManagement != nil && pom.DistributionManagement.Relocation != nil {
+		rel := pom.DistributionManagement.Relocation
+		if relocations >= maxRelocations {
+			return nil, fmt.Errorf("too many relocations resolving %s:%s:%s — likely a relocation loop", pom.GroupID, pom.ArtifactID, pom.Version)
+		}
+		groupID, artifactID, version := pom.GroupID, pom.ArtifactID, pom.Version
+		if rel.GroupID != "" {
+			groupID = rel.GroupID
+		}
+		if rel.ArtifactID != "" {
+			artifactID = rel.ArtifactID
+		}
+		if rel.Version != "" {
+			version = rel.Version
+		}
+		newCoord := groupID + ":" + artifactID + ":" + version
+		if newCoord == pom.GroupID+":"+pom.ArtifactID+":"+pom.Version {
+			return nil, fmt.Errorf("relocation of %s:%s:%s points at itself", pom.GroupID, pom.ArtifactID, pom.Version)
+		}
+		return ar.resolvePomChain(newCoord, visited, depth, relocations+1)
+	}
+
 	var parentChain []Pom
 	if pom.Parent != nil {
 		parentCoord := pom.Parent.GroupID + ":" + pom.Parent.ArtifactID + ":" + pom.Parent.Version
-		chain, err := ar.resolvePomAndParents(parentCoord)
+		chain, err := ar.resolveParentPom(pom, parentCoord, pomPath, visited, depth, relocations)
 		if err != nil {
 			// Fail or warn? We propagate the error.
 			return nil, err
@@ -116,8 +177,14 @@ func (ar *ArtifactResolver) resolvePomAndParents(coordinate string) ([]Pom, erro
 			}
 			dep.Version = resolvedVer
 
-			bomChain, err := ar.resolvePomAndParents(dep.GroupID + ":" + dep.ArtifactID + ":" + dep.Version)
-			if err == nil && len(bomChain) > 0 {
+			bomChain, err := ar.resolvePomChain(dep.GroupID+":"+dep.ArtifactID+":"+dep.Version, make(map[string]bool), depth+1, relocations)
+			if err != nil {
+				// A BOM that cannot be resolved used to be silently
+				// dropped, leaving managed versions unresolved and
+				// the build to fail later with a confusing error.
+				return nil, fmt.Errorf("unable to resolve imported BOM %s:%s:%s: %w", dep.GroupID, dep.ArtifactID, dep.Version, err)
+			}
+			if len(bomChain) > 0 {
 				effectiveBom := interpolator.Interpolate(&bomChain[0], bomChain[1:], nil, "")
 				finalMgmt = append(finalMgmt, effectiveBom.DependencyManagement...)
 			}
@@ -130,6 +197,48 @@ func (ar *ArtifactResolver) resolvePomAndParents(coordinate string) ([]Pom, erro
 	return append([]Pom{*pom}, parentChain...), nil
 }
 
+// resolveParentPom resolves a parent POM, trying the parent's
+// relativePath first when this POM was read from a local file: a parent
+// POM sitting next to the child (../pom.xml, the Maven default) is
+// authoritative and needs no repository round trip. A relativePath that
+// does not exist, does not parse, or names a different artifact falls
+// back to the repository lookup.
+func (ar *ArtifactResolver) resolveParentPom(pom *Pom, parentCoord, pomPath string, visited map[string]bool, depth, relocations int) ([]Pom, error) {
+	if pomPath != "" {
+		relPath := pom.Parent.RelativePath
+		if relPath == "" {
+			relPath = "../pom.xml"
+		}
+		candidate := filepath.Join(filepath.Dir(pomPath), relPath)
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			candidate = filepath.Join(candidate, "pom.xml")
+		}
+		if data, err := os.ReadFile(candidate); err == nil {
+			if pp, err := ParsePom(data); err == nil &&
+				pp.ArtifactID == pom.Parent.ArtifactID &&
+				(pp.GroupID == "" || pp.GroupID == pom.Parent.GroupID) &&
+				(pp.Version == "" || pp.Version == pom.Parent.Version) {
+				if pp.GroupID == "" {
+					pp.GroupID = pom.Parent.GroupID
+				}
+				if pp.Version == "" {
+					pp.Version = pom.Parent.Version
+				}
+				// Mark the parent coordinate visited: a relative
+				// parent that points back at this POM is a cycle,
+				// and the depth guard alone would take 50 hops to
+				// notice it.
+				if visited[parentCoord] {
+					return nil, fmt.Errorf("parent POM cycle detected at %s", parentCoord)
+				}
+				visited[parentCoord] = true
+				return ar.resolvePomChainForPom(pp, candidate, visited, depth+1, relocations)
+			}
+		}
+	}
+	return ar.resolvePomChain(parentCoord, visited, depth+1, relocations)
+}
+
 func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom *Pom, parentsOfDepPom []Pom) (string, error) {
 	coord, err := ParseArtifactCoordinate(coordinate)
 	if err != nil {
@@ -140,11 +249,13 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 	if version == "" || version == "null" {
 		// Look up in dependencyManagement of dependent POM
 		found := false
-		for _, m := range dependentPom.DependencyManagement {
-			if m.GroupID == coord.GroupID && (m.ArtifactID == coord.ArtifactID || m.ArtifactID == coord.ArtifactID+"-bom") {
-				version = m.Version
-				found = true
-				break
+		if dependentPom != nil {
+			for _, m := range dependentPom.DependencyManagement {
+				if m.GroupID == coord.GroupID && (m.ArtifactID == coord.ArtifactID || m.ArtifactID == coord.ArtifactID+"-bom") {
+					version = m.Version
+					found = true
+					break
+				}
 			}
 		}
 
@@ -165,8 +276,17 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 		}
 
 		if version == "" {
-			return "", fmt.Errorf("could not resolve version for coordinate: %s in dependencyManagement of %s", coordinate, dependentPom.ArtifactID)
+			return "", fmt.Errorf("could not resolve version for coordinate: %s in dependencyManagement of %s", coordinate, artifactIDOf(dependentPom))
 		}
+	}
+
+	// Gradle-style dynamic version: "1.+" means the newest 1.x.
+	if strings.HasSuffix(version, "+") {
+		vr, err := plusVersionToRange(version)
+		if err != nil {
+			return "", fmt.Errorf("invalid dynamic version %q for %s: %v", version, coordinate, err)
+		}
+		return ar.resolveRangeVersion(coord, vr), nil
 	}
 
 	// Version range resolution
@@ -185,61 +305,191 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 				}
 			}
 
-			// Fetch versions from local cache first, then the remotes.
-			// The local cache can be stale or incomplete (a directory
-			// scan only sees versions downloaded before), so a miss
-			// there must NOT stop us from asking the remotes — otherwise
-			// a range like [2.5.1] fails even though the version exists.
-			versions, _ := ar.localRepo.ListVersions(coord.GroupID, coord.ArtifactID)
-			if best := vr.SelectBest(versions); best != nil {
-				return best.String(), nil
-			}
-			for _, repo := range ar.repos {
-				remoteVersions, err := repo.ListVersions(coord.GroupID, coord.ArtifactID)
-				if err != nil || len(remoteVersions) == 0 {
-					continue
-				}
-				if best := vr.SelectBest(remoteVersions); best != nil {
-					return best.String(), nil
-				}
-				versions = append(versions, remoteVersions...)
-			}
-			if best := vr.SelectBest(versions); best != nil {
-				return best.String(), nil
-			}
+			return ar.resolveRangeVersion(coord, vr), nil
 		}
-		// Fallback: return the range string itself if we couldn't list versions
+		// Fallback: return the range string itself if we couldn't parse it
 		return version, nil
 	}
 
-	// Property Interpolation
-	if strings.HasPrefix(version, "${") && strings.HasSuffix(version, "}") {
-		variable := version[2 : len(version)-1]
-		if variable == "project.version" || variable == "pom.version" || variable == "version" {
-			if dependentPom.Version != "" {
-				return dependentPom.Version, nil
-			}
-		}
-
-		// Look up in properties
-		props := make(map[string]string)
-		for _, parent := range parentsOfDepPom {
-			for k, v := range parent.Properties {
-				props[k] = v
-			}
-		}
-		for k, v := range dependentPom.Properties {
-			props[k] = v
-		}
-
-		if val, exists := props[variable]; exists {
-			return val, nil
-		}
-
-		return "", fmt.Errorf("could not resolve property variable ${%s} for version in %s", variable, coordinate)
+	// Property interpolation: exact "${x}" and embedded forms such as
+	// "1.0-${rev}" and "${foo:-default}".
+	if strings.Contains(version, "${") {
+		return ar.interpolateVersion(version, dependentPom, parentsOfDepPom)
 	}
 
 	return version, nil
+}
+
+func artifactIDOf(pom *Pom) string {
+	if pom == nil {
+		return "<unknown>"
+	}
+	return pom.ArtifactID
+}
+
+// resolveRangeVersion picks the newest version in range across the
+// local cache AND every remote repository. Versions are collected from
+// all of them first and SelectBest runs once over the union —
+// returning the first repo's best could return a stale local 2.5.0
+// while a remote has 2.5.1. When no version matches anywhere, the
+// range string itself is returned (callers report a clear "unable to
+// find POM" error).
+func (ar *ArtifactResolver) resolveRangeVersion(coord ArtifactCoordinate, vr VersionRange) string {
+	var all []MavenVersion
+	if ar.localRepo != nil {
+		if versions, _ := ar.localRepo.ListVersions(coord.GroupID, coord.ArtifactID); len(versions) > 0 {
+			all = append(all, versions...)
+		}
+	}
+	for _, repo := range ar.repos {
+		remoteVersions, err := repo.ListVersions(coord.GroupID, coord.ArtifactID)
+		if err != nil || len(remoteVersions) == 0 {
+			continue
+		}
+		all = append(all, remoteVersions...)
+	}
+	if best := vr.SelectBest(all); best != nil {
+		return best.String()
+	}
+	return vr.String()
+}
+
+// plusVersionToRange converts a Gradle-style dynamic version ("1.+",
+// "1.2.+") into the equivalent half-open range ("[1.0,2.0)",
+// "[1.2,1.3)").
+func plusVersionToRange(version string) (VersionRange, error) {
+	prefix := strings.TrimSuffix(version, "+")
+	prefix = strings.TrimSuffix(prefix, ".")
+	if prefix == "" {
+		return nil, fmt.Errorf("empty version prefix")
+	}
+	parts := strings.Split(prefix, ".")
+	for _, p := range parts {
+		if p == "" {
+			return nil, fmt.Errorf("empty version segment")
+		}
+		for _, c := range p {
+			if c < '0' || c > '9' {
+				return nil, fmt.Errorf("non-numeric segment %q", p)
+			}
+		}
+	}
+	upperParts := make([]string, len(parts))
+	copy(upperParts, parts)
+	last := upperParts[len(upperParts)-1]
+	n := 0
+	for _, c := range last {
+		n = n*10 + int(c-'0')
+	}
+	upperParts[len(upperParts)-1] = fmt.Sprintf("%d", n+1)
+	lower := ParseMavenVersion(prefix)
+	upper := ParseMavenVersion(strings.Join(upperParts, "."))
+	return HardRequirement{Restr: Restriction{
+		LowerBound:     &lower,
+		LowerInclusive: true,
+		UpperBound:     &upper,
+		UpperInclusive: false,
+	}}, nil
+}
+
+// interpolateVersion resolves "${...}" placeholders inside a version
+// string. It handles the exact form ("${rev}"), embedded forms
+// ("1.0-${rev}") and defaults ("${foo:-default}"). Placeholders are
+// resolved in passes, so a property value that itself contains a
+// placeholder (including the nested form "${a${b}}", which resolves
+// inner-first) also works; a placeholder that cannot be resolved after
+// the passes is an error, as before.
+func (ar *ArtifactResolver) interpolateVersion(version string, dependentPom *Pom, parentsOfDepPom []Pom) (string, error) {
+	props := make(map[string]string)
+	for _, parent := range parentsOfDepPom {
+		for k, v := range parent.Properties {
+			props[k] = v
+		}
+	}
+	if dependentPom != nil {
+		for k, v := range dependentPom.Properties {
+			props[k] = v
+		}
+	}
+
+	result := version
+	for pass := 0; pass < 5; pass++ {
+		if !strings.Contains(result, "${") {
+			return result, nil
+		}
+		next, err := interpolateVersionPass(result, props, dependentPom, parentsOfDepPom)
+		if err != nil {
+			return "", err
+		}
+		if next == result {
+			break
+		}
+		result = next
+	}
+	if strings.Contains(result, "${") {
+		return "", fmt.Errorf("could not resolve version %q (unresolved placeholder remains)", version)
+	}
+	return result, nil
+}
+
+// interpolateVersionPass resolves every ${...} in one left-to-right pass.
+func interpolateVersionPass(value string, props map[string]string, dependentPom *Pom, parentsOfDepPom []Pom) (string, error) {
+	var out strings.Builder
+	rest := value
+	for {
+		start := strings.Index(rest, "${")
+		if start < 0 {
+			out.WriteString(rest)
+			return out.String(), nil
+		}
+		out.WriteString(rest[:start])
+		end := strings.Index(rest[start:], "}")
+		if end < 0 {
+			return "", fmt.Errorf("unclosed placeholder in version %q", value)
+		}
+		inner := rest[start+2 : start+end]
+		name, def, hasDefault := inner, "", false
+		if idx := strings.Index(inner, ":-"); idx >= 0 {
+			name, def, hasDefault = inner[:idx], inner[idx+2:], true
+		}
+		resolved, ok := lookupVersionProperty(name, props, dependentPom, parentsOfDepPom)
+		if !ok {
+			if hasDefault {
+				resolved, ok = def, true
+			} else {
+				return "", fmt.Errorf("could not resolve property variable ${%s} for version in %s", name, value)
+			}
+		}
+		out.WriteString(resolved)
+		rest = rest[start+end+1:]
+	}
+}
+
+func lookupVersionProperty(name string, props map[string]string, dependentPom *Pom, parentsOfDepPom []Pom) (string, bool) {
+	switch name {
+	case "project.version", "pom.version", "version":
+		if dependentPom != nil && dependentPom.Version != "" {
+			return dependentPom.Version, true
+		}
+		for _, parent := range parentsOfDepPom {
+			if parent.Version != "" {
+				return parent.Version, true
+			}
+		}
+		return "", false
+	case "project.groupId", "pom.groupId", "groupId":
+		if dependentPom != nil && dependentPom.GroupID != "" {
+			return dependentPom.GroupID, true
+		}
+	case "project.artifactId", "pom.artifactId", "artifactId":
+		if dependentPom != nil && dependentPom.ArtifactID != "" {
+			return dependentPom.ArtifactID, true
+		}
+	}
+	if val, exists := props[name]; exists {
+		return val, true
+	}
+	return "", false
 }
 
 func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, exclude []string) ([]Artifact, error) {
@@ -254,6 +504,21 @@ func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, excl
 		// either form excludes every version of that artifact.
 		if ex == coordinate || strings.HasPrefix(coordinate, ex+":") {
 			return nil, nil
+		}
+	}
+
+	// A direct dependency written as a version range (e.g.
+	// lib:[1.0,2.0)) used to be passed verbatim into the POM lookup,
+	// where the range became a literal path segment and the lookup
+	// failed outright. Resolve the range to a concrete version first.
+	if coord, err := ParseArtifactCoordinate(coordinate); err == nil {
+		if vr, err := ParseVersionRange(coord.Version); err == nil {
+			if _, isSoft := vr.(SoftRequirement); !isSoft {
+				if resolved, err := ar.resolveCoordVersion(coordinate, nil, nil); err == nil && resolved != coord.Version {
+					coord.Version = resolved
+					coordinate = coord.String()
+				}
+			}
 		}
 	}
 
@@ -281,11 +546,22 @@ func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, excl
 		return nil, fmt.Errorf("artifact %s:%s:%s does not have a valid groupId or version", pom.GroupID, pom.ArtifactID, pom.Version)
 	}
 
+	// Apply dependencyManagement defaults (versions, scope, type,
+	// classifier, exclusions) to this POM's dependencies. The applier
+	// existed but was never called, so managed scopes/types were
+	// ignored entirely and managed versions were only consulted ad-hoc
+	// inside resolveCoordVersion. Parent management applies first;
+	// this POM's own entries win.
+	pom.Dependencies = DependencyManagementApplier{}.Apply(pom.Dependencies, effectiveManagement(pom, parentPoms))
+
 	// Resolve variables in dependencies and filter compile/runtime scopes
 	var filteredDeps []Dependency
 	for _, dep := range pom.Dependencies {
-		if strings.Contains(dep.Version, "+") {
-			continue // Ignore versions containing '+'
+		if strings.Contains(dep.Version, "+") && !strings.HasSuffix(strings.TrimSpace(dep.Version), "+") {
+			// A "+" anywhere but the end is not a Gradle dynamic
+			// version: warn instead of silently dropping the dep.
+			fmt.Fprintf(os.Stderr, "Warning: skipping dependency %s:%s with unresolvable version %q (only trailing '+' dynamic versions like 1.+ are supported).\n", dep.GroupID, dep.ArtifactID, dep.Version)
+			continue
 		}
 		if dep.Optional {
 			continue // Skip optional
@@ -318,13 +594,27 @@ func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, excl
 		dep.Version = resolvedVer
 
 		depCoord := dep.GroupID + ":" + dep.ArtifactID + ":" + dep.Version
-		depCoordinates = append(depCoordinates, depCoord)
+
+		// Exclusions (this dependency's own, plus any merged in from
+		// dependencyManagement by the applier above) apply to its
+		// transitive dependencies: pass them down as extra excludes.
+		// They used to be parsed and then completely ignored.
+		childExclude := append([]string(nil), exclude...)
+		for _, ex := range dep.Exclusions {
+			childExclude = append(childExclude, ex.GroupID+":"+ex.ArtifactID)
+		}
 
 		// Recursively resolve dependency
-		subRes, err := ar.ResolveArtifact(depCoord, Scope(dep.Scope), exclude)
+		subRes, err := ar.ResolveArtifact(depCoord, Scope(dep.Scope), childExclude)
 		if err != nil {
 			return nil, err
 		}
+		// A relocated dependency resolves under its new coordinates;
+		// record those, so the artifact index keys line up.
+		if len(subRes) > 0 {
+			depCoord = subRes[0].Coordinate
+		}
+		depCoordinates = append(depCoordinates, depCoord)
 		results = append(results, subRes...)
 	}
 
@@ -340,10 +630,19 @@ func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, excl
 		}
 	}
 
+	// The POM may have been relocated (or inherited its group/version
+	// from a parent): the artifact lives under the POM's effective
+	// coordinates, not the coordinates it was requested as.
+	effective := coord
+	effective.GroupID = pom.GroupID
+	effective.ArtifactID = pom.ArtifactID
+	effective.Version = pom.Version
+	coordinate = effective.String()
+
 	if pom.Packaging != "pom" {
 		pkgExt := packagingToExtension(pom.Packaging)
-		artifactFile := filepath.Join(ar.localRepo.RepositoryPath, coord.ArtifactFilePath(pkgExt))
-		sourcesFile := filepath.Join(ar.localRepo.RepositoryPath, coord.ArtifactFilePath("jar"))
+		artifactFile := filepath.Join(ar.localRepo.RepositoryPath, effective.ArtifactFilePath(pkgExt))
+		sourcesFile := filepath.Join(ar.localRepo.RepositoryPath, effective.ArtifactFilePath("jar"))
 		// Change the filename extension to -sources.jar for sources
 		sourcesFile = strings.TrimSuffix(sourcesFile, ".jar") + "-sources.jar"
 
@@ -445,6 +744,26 @@ func (ar *ArtifactResolver) resolveSnapshotPath(coord ArtifactCoordinate, extens
 		return coord.PomPath(), nil
 	}
 	return coord.ArtifactFilePath(extension), nil
+}
+
+// effectiveManagement merges dependencyManagement from the parent chain
+// (most distant parent first) and this POM (which wins on conflicts),
+// keyed by group:artifact:type:classifier.
+func effectiveManagement(pom *Pom, parents []Pom) []Dependency {
+	merged := make(map[string]Dependency)
+	for i := len(parents) - 1; i >= 0; i-- {
+		for _, dep := range parents[i].DependencyManagement {
+			merged[dep.ConflictKey()] = dep
+		}
+	}
+	for _, dep := range pom.DependencyManagement {
+		merged[dep.ConflictKey()] = dep
+	}
+	var out []Dependency
+	for _, dep := range merged {
+		out = append(out, dep)
+	}
+	return out
 }
 
 func packagingToExtension(pkg string) string {

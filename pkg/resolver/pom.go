@@ -3,7 +3,11 @@ package resolver
 import (
 	"bytes"
 	"encoding/xml"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -87,7 +91,46 @@ type ParentRef struct {
 	RelativePath string `xml:"relativePath,omitempty"`
 }
 
-// License defines copyright info.
+// ProfileActivation mirrors Maven's <activation>: a profile applies
+// only when all of its conditions hold (an empty activation means the
+// profile is inactive unless activeByDefault).
+type ProfileActivation struct {
+	ActiveByDefault bool             `xml:"activeByDefault,omitempty"`
+	JDK             string           `xml:"jdk,omitempty"`
+	OS              *ProfileOS       `xml:"os,omitempty"`
+	Property        *ProfileProperty `xml:"property,omitempty"`
+	File            *ProfileFile     `xml:"file,omitempty"`
+}
+
+// ProfileOS mirrors Maven's <activation><os>.
+type ProfileOS struct {
+	Name    string `xml:"name,omitempty"`
+	Family  string `xml:"family,omitempty"`
+	Arch    string `xml:"arch,omitempty"`
+	Version string `xml:"version,omitempty"`
+}
+
+// ProfileProperty mirrors Maven's <activation><property>.
+type ProfileProperty struct {
+	Name  string `xml:"name,omitempty"`
+	Value string `xml:"value,omitempty"`
+}
+
+// ProfileFile mirrors Maven's <activation><file>.
+type ProfileFile struct {
+	Exists  string `xml:"exists,omitempty"`
+	Missing string `xml:"missing,omitempty"`
+}
+
+// Profile is one <profile>: dependencies, dependencyManagement and
+// properties that only apply when the profile is activated.
+type Profile struct {
+	ID                   string             `xml:"id"`
+	Activation           *ProfileActivation `xml:"activation,omitempty"`
+	Properties           PropertyMap        `xml:"properties"`
+	Dependencies         []Dependency       `xml:"dependencies>dependency"`
+	DependencyManagement []Dependency       `xml:"dependencyManagement>dependencies>dependency"`
+}
 type License struct {
 	Name         string `xml:"name,omitempty"`
 	URL          string `xml:"url,omitempty"`
@@ -154,6 +197,7 @@ type Pom struct {
 	URL                    string                  `xml:"url"`
 	Parent                 *ParentRef              `xml:"parent"`
 	Properties             PropertyMap             `xml:"properties"`
+	Profiles               []Profile               `xml:"profiles>profile"`
 	Dependencies           []Dependency            `xml:"dependencies>dependency"`
 	DependencyManagement   []Dependency            `xml:"dependencyManagement>dependencies>dependency"`
 	Modules                []string                `xml:"modules>module"`
@@ -191,6 +235,24 @@ func (p *Pom) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 		}
 		dep.ScopeExplicit = dep.ScopeStr != ""
 		dep.Scope = ParseDependencyScope(dep.ScopeStr)
+	}
+	for i := range p.Profiles {
+		for j := range p.Profiles[i].Dependencies {
+			dep := &p.Profiles[i].Dependencies[j]
+			if dep.Type == "" {
+				dep.Type = "jar"
+			}
+			dep.ScopeExplicit = dep.ScopeStr != ""
+			dep.Scope = ParseDependencyScope(dep.ScopeStr)
+		}
+		for j := range p.Profiles[i].DependencyManagement {
+			dep := &p.Profiles[i].DependencyManagement[j]
+			if dep.Type == "" {
+				dep.Type = "jar"
+			}
+			dep.ScopeExplicit = dep.ScopeStr != ""
+			dep.Scope = ParseDependencyScope(dep.ScopeStr)
+		}
 	}
 	return nil
 }
@@ -233,6 +295,264 @@ func (ep *EffectivePom) Packaging() string {
 
 func (ep *EffectivePom) Dependencies() []Dependency {
 	return ep.Pom.Dependencies
+}
+
+// applyActivatedProfiles merges the dependencies, dependencyManagement
+// and properties of every activated <profile> into the POM. Profiles
+// used to be parsed not at all, so profile-activated dependencies were
+// silently dropped. Activation is evaluated for JDK, OS, property and
+// file conditions (all present conditions must hold); a profile whose
+// activation cannot be evaluated — a <jdk> condition when no JDK
+// version is known, or a <file> condition with no basedir — is skipped
+// with a warning on stderr instead of being silently dropped.
+//
+// basedir is the directory holding this POM file ("" when the POM came
+// from a remote repository, where file activation cannot be evaluated).
+func (p *Pom) applyActivatedProfiles(basedir string) {
+	if len(p.Profiles) == 0 {
+		return
+	}
+	for _, prof := range p.Profiles {
+		active, whyNot := profileActive(prof.Activation, p, basedir)
+		if !active {
+			if whyNot != "" {
+				fmt.Fprintf(os.Stderr, "Warning: skipping profile '%s' in %s:%s — %s.\n", prof.ID, p.GroupID, p.ArtifactID, whyNot)
+			}
+			continue
+		}
+		if p.Properties == nil {
+			p.Properties = make(PropertyMap)
+		}
+		for k, v := range prof.Properties {
+			if _, exists := p.Properties[k]; !exists {
+				p.Properties[k] = v
+			}
+		}
+		for _, dep := range prof.Dependencies {
+			if !hasDependency(p.Dependencies, dep) {
+				p.Dependencies = append(p.Dependencies, dep)
+			}
+		}
+		for _, dep := range prof.DependencyManagement {
+			if !hasDependency(p.DependencyManagement, dep) {
+				p.DependencyManagement = append(p.DependencyManagement, dep)
+			}
+		}
+	}
+}
+
+func hasDependency(deps []Dependency, want Dependency) bool {
+	for _, d := range deps {
+		if d.ConflictKey() == want.ConflictKey() {
+			return true
+		}
+	}
+	return false
+}
+
+// profileActive evaluates one <activation>. It returns (false, reason)
+// when the profile is inactive for a reason worth warning about, and
+// (false, "") for a plain non-match.
+func profileActive(act *ProfileActivation, pom *Pom, basedir string) (bool, string) {
+	if act == nil {
+		return false, ""
+	}
+	if act.ActiveByDefault {
+		return true, ""
+	}
+	anyCondition := false
+	if act.JDK != "" {
+		anyCondition = true
+		ver := jdkVersionForActivation()
+		if ver == "" {
+			return false, "its <jdk> activation cannot be evaluated (no JDK version known — set JAVA_VERSION or JAVA_HOME)"
+		}
+		if !jdkMatches(act.JDK, ver) {
+			return false, ""
+		}
+	}
+	if act.OS != nil {
+		anyCondition = true
+		if !osMatches(act.OS) {
+			return false, ""
+		}
+	}
+	if act.Property != nil {
+		anyCondition = true
+		if !propertyMatches(act.Property, pom) {
+			return false, ""
+		}
+	}
+	if act.File != nil {
+		anyCondition = true
+		if basedir == "" {
+			return false, "its <file> activation cannot be evaluated (POM came from a remote repository)"
+		}
+		if act.File.Exists != "" {
+			if _, err := os.Stat(filepath.Join(basedir, act.File.Exists)); err != nil {
+				return false, ""
+			}
+		}
+		if act.File.Missing != "" {
+			if _, err := os.Stat(filepath.Join(basedir, act.File.Missing)); err == nil {
+				return false, ""
+			}
+		}
+	}
+	if !anyCondition {
+		return false, ""
+	}
+	return true, ""
+}
+
+// jdkVersionForActivation finds the JDK version the build runs with:
+// JAVA_VERSION wins, else the version number in JAVA_HOME's directory
+// name (jdk-17, java-21-openjdk, ...). "" means unknown.
+func jdkVersionForActivation() string {
+	if v := strings.TrimSpace(os.Getenv("JAVA_VERSION")); v != "" {
+		return v
+	}
+	home := os.Getenv("JAVA_HOME")
+	if home == "" {
+		return ""
+	}
+	base := home
+	for len(base) > 1 && (base[len(base)-1] == '/' || base[len(base)-1] == '\\') {
+		base = base[:len(base)-1]
+	}
+	if idx := strings.LastIndexAny(base, "/\\"); idx >= 0 {
+		base = base[idx+1:]
+	}
+	// First run of digits (with dots) in the directory name.
+	start := -1
+	for i := 0; i < len(base); i++ {
+		if base[i] >= '0' && base[i] <= '9' {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	end := start
+	for end < len(base) && ((base[end] >= '0' && base[end] <= '9') || base[end] == '.') {
+		end++
+	}
+	return base[start:end]
+}
+
+// jdkMatches implements Maven's <jdk> activation: a plain version
+// matches by prefix ("17" matches "17.0.9", "1.7" matches "1.7.0_80"
+// and the modern "7"), and "[17,21)"-style ranges compare versions.
+func jdkMatches(spec, version string) bool {
+	spec = strings.TrimSpace(spec)
+	version = strings.TrimSpace(version)
+	if spec == "" {
+		return true
+	}
+	if strings.HasPrefix(spec, "[") || strings.HasPrefix(spec, "(") {
+		vr, err := ParseVersionRange(spec)
+		if err != nil {
+			return false
+		}
+		return vr.Contains(ParseMavenVersion(version))
+	}
+	norm := func(v string) string {
+		return strings.TrimPrefix(v, "1.")
+	}
+	if norm(version) == norm(spec) || strings.HasPrefix(norm(version), norm(spec)+".") {
+		return true
+	}
+	// Legacy form: spec "1.7" against a modern version "7".
+	return version == spec || strings.HasPrefix(version, spec+".")
+}
+
+// osMatches implements Maven's <os> activation against this machine
+// (runtime.GOOS/GOARCH): name/arch/version match by case-insensitive
+// prefix, family by the OS family (windows, mac, unix).
+func osMatches(osAct *ProfileOS) bool {
+	sysName, sysArch := runtime.GOOS, runtime.GOARCH
+	switch sysName {
+	case "windows":
+		sysName = "Windows"
+	case "darwin":
+		sysName = "Mac OS X"
+	case "linux":
+		sysName = "Linux"
+	}
+	if osAct.Name != "" && !strings.HasPrefix(strings.ToLower(sysName), strings.ToLower(osAct.Name)) {
+		return false
+	}
+	if osAct.Arch != "" {
+		arch := strings.ToLower(sysArch)
+		want := strings.ToLower(osAct.Arch)
+		// amd64 and x86_64 are the same architecture under two names.
+		if (arch == "amd64" && want == "x86_64") || (arch == "x86_64" && want == "amd64") {
+			// match
+		} else if !strings.HasPrefix(arch, want) && !strings.HasPrefix(want, arch) {
+			return false
+		}
+	}
+	if osAct.Version != "" {
+		// No reliable OS version is available here; only an empty
+		// requirement can be satisfied, so a version condition does
+		// not match.
+		return false
+	}
+	if osAct.Family != "" {
+		family := strings.ToLower(osAct.Family)
+		name := strings.ToLower(sysName)
+		switch family {
+		case "windows":
+			if !strings.Contains(name, "windows") {
+				return false
+			}
+		case "mac":
+			if !strings.Contains(name, "mac") {
+				return false
+			}
+		case "unix":
+			if strings.Contains(name, "windows") || strings.Contains(name, "mac") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// propertyMatches implements Maven's <property> activation: the named
+// property must be defined (in the POM's own properties, a Java system
+// property, or the environment) and, when a value is given, equal it.
+func propertyMatches(prop *ProfileProperty, pom *Pom) bool {
+	if prop.Name == "" {
+		return false
+	}
+	val, ok := "", false
+	if pom != nil {
+		if v, exists := pom.Properties[prop.Name]; exists {
+			val, ok = v, true
+		}
+	}
+	if !ok {
+		if strings.HasPrefix(prop.Name, "env.") {
+			if v, exists := os.LookupEnv(prop.Name[4:]); exists {
+				val, ok = v, true
+			}
+		} else if v := NewJavaSystemProperties().GetProperty(prop.Name); v != "" {
+			val, ok = v, true
+		} else if v, exists := os.LookupEnv(prop.Name); exists {
+			val, ok = v, true
+		}
+	}
+	if !ok {
+		return false
+	}
+	if prop.Value != "" {
+		return val == prop.Value
+	}
+	return true
 }
 
 // ParsePom parses bytes content into Pom struct.

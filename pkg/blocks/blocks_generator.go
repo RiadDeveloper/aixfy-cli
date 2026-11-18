@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -28,32 +29,81 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 
 	platforms := []string{"appinventor", "kodular", "niotron", "androidbuilder"}
 
-	// 2. Generate SVG blocks concurrently using a WaitGroup
+	// Regenerate from a clean slate: a renamed or removed block must
+	// not leave its old PNG behind — the combiner globs *.png, so a
+	// stale file used to stay in blocks.png forever. out/blocks holds
+	// only generated images, so wiping it per platform is safe.
+	for _, platform := range platforms {
+		if err := os.RemoveAll(filepath.Join(projectDir, "out", "blocks", platform)); err != nil {
+			return fmt.Errorf("failed to clear stale block images for %s: %w", platform, err)
+		}
+	}
+
+	// 2. Generate SVG blocks concurrently using a WaitGroup. Block
+	// generation errors used to be swallowed (every WriteBlockPNG call
+	// ignored its return); the first error is now collected and
+	// returned with the file name, so a failed block fails the step
+	// instead of silently shipping a half-generated set.
 	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	var firstErr error
+	fail := func(err error) {
+		if err == nil {
+			return
+		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		errMu.Unlock()
+	}
 
 	// Generate Event, Method, Property, Designer SVGs for each platform
 	for _, platform := range platforms {
 		for _, comp := range comps {
+			// One image per (kind, name): a read-write property
+			// spawns one getter + one setter, and duplicate entries
+			// in components.json must not spawn two goroutines
+			// writing the same file concurrently.
+			seen := make(map[string]bool)
+			once := func(kind, name string) bool {
+				key := kind + "/" + name
+				if seen[key] {
+					return false
+				}
+				seen[key] = true
+				return true
+			}
 
 			// Event SVG blocks
 			for _, event := range comp.Events {
+				if !once("Event", event.Name) {
+					continue
+				}
 				wg.Add(1)
 				go func(p string, cName string, ev ComponentEvent) {
 					defer wg.Done()
 					svg := GenerateEventSVG(p, cName, &ev)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Event", ev.Name+".svg")
-					WriteSVGFile(dest, svg)
+					if err := WriteBlockPNG(dest, svg); err != nil {
+						fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
+					}
 				}(platform, comp.Name, event)
 			}
 
 			// Method SVG blocks
 			for _, method := range comp.Methods {
+				if !once("Method", method.Name) {
+					continue
+				}
 				wg.Add(1)
 				go func(p string, cName string, m ComponentMethod) {
 					defer wg.Done()
 					svg := GenerateMethodSVG(p, cName, &m)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Method", m.Name+".svg")
-					WriteSVGFile(dest, svg)
+					if err := WriteBlockPNG(dest, svg); err != nil {
+						fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
+					}
 				}(platform, comp.Name, method)
 			}
 
@@ -65,34 +115,47 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 				}
 
 				if rw == "read-only" || rw == "read-write" {
-					wg.Add(1)
-					go func(p string, cName string, pr ComponentProperty) {
-						defer wg.Done()
-						svg := GenerateGetterSVG(p, cName, &pr)
-						dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Getter", pr.Name+".svg")
-						WriteSVGFile(dest, svg)
-					}(platform, comp.Name, prop)
+					if once("Getter", prop.Name) {
+						wg.Add(1)
+						go func(p string, cName string, pr ComponentProperty) {
+							defer wg.Done()
+							svg := GenerateGetterSVG(p, cName, &pr)
+							dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Getter", pr.Name+".svg")
+							if err := WriteBlockPNG(dest, svg); err != nil {
+								fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
+							}
+						}(platform, comp.Name, prop)
+					}
 				}
 
 				if rw == "write-only" || rw == "read-write" {
-					wg.Add(1)
-					go func(p string, cName string, pr ComponentProperty, designerProps []ComponentDesignerProperty) {
-						defer wg.Done()
-						svg := GenerateSetterSVG(p, cName, &pr, designerProps)
-						dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Setter", pr.Name+".svg")
-						WriteSVGFile(dest, svg)
-					}(platform, comp.Name, prop, comp.Properties)
+					if once("Setter", prop.Name) {
+						wg.Add(1)
+						go func(p string, cName string, pr ComponentProperty, designerProps []ComponentDesignerProperty) {
+							defer wg.Done()
+							svg := GenerateSetterSVG(p, cName, &pr, designerProps)
+							dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Setter", pr.Name+".svg")
+							if err := WriteBlockPNG(dest, svg); err != nil {
+								fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
+							}
+						}(platform, comp.Name, prop, comp.Properties)
+					}
 				}
 			}
 
 			// Designer property blocks
 			for _, prop := range comp.Properties {
+				if !once("Designer", prop.Name) {
+					continue
+				}
 				wg.Add(1)
 				go func(p string, cName string, dp ComponentDesignerProperty) {
 					defer wg.Done()
 					svg := GenerateDesignerSVG(p, &dp)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Designer", dp.Name+".svg")
-					WriteSVGFile(dest, svg)
+					if err := WriteBlockPNG(dest, svg); err != nil {
+						fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
+					}
 				}(platform, comp.Name, prop)
 			}
 
@@ -140,27 +203,104 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 			}
 
 			for tag, defaultOpt := range helpersMap {
+				if !once("Helper", tag) {
+					continue
+				}
 				wg.Add(1)
 				go func(p string, cName string, t, d string) {
 					defer wg.Done()
 					svg := GenerateHelperSVG(p, t, d)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Helper", t+".svg")
-					WriteSVGFile(dest, svg)
+					if err := WriteBlockPNG(dest, svg); err != nil {
+						fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
+					}
 				}(platform, comp.Name, tag, defaultOpt)
 			}
 		}
 	}
 
 	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
 
 	// One combined image per platform + component: all of the
 	// component's blocks stacked in a single picture (like Fast's
-	// blocks.png), so the whole set can be shared as one file.
+	// blocks.png), so the whole set can be shared as one file. The
+	// blocks are stacked in components.json order, not the combiner's
+	// fixed type order.
 	for _, platform := range platforms {
 		for _, comp := range comps {
 			dir := filepath.Join(projectDir, "out", "blocks", platform, comp.Name)
-			_ = WriteCombinedBlocksImage(dir)
+			ordered := combinedOrder(comp)
+			if err := WriteCombinedBlocksImageOrdered(dir, ordered); err != nil {
+				return fmt.Errorf("failed to write combined blocks image for %s: %w", dir, err)
+			}
 		}
 	}
 	return nil
+}
+
+// combinedOrder lists a component's per-block PNGs in components.json
+// order (events, methods, getters/setters, designer properties,
+// helpers), deduplicated.
+func combinedOrder(comp ComponentMetadata) []string {
+	var ordered []string
+	seen := make(map[string]bool)
+	add := func(rel string) {
+		if !seen[rel] {
+			seen[rel] = true
+			ordered = append(ordered, rel)
+		}
+	}
+	for _, ev := range comp.Events {
+		add(filepath.Join("Event", ev.Name+".png"))
+	}
+	for _, m := range comp.Methods {
+		add(filepath.Join("Method", m.Name+".png"))
+	}
+	for _, prop := range comp.BlockProperties {
+		rw := strings.ToLower(prop.RW)
+		if rw == "invisible" {
+			continue
+		}
+		if rw == "read-only" || rw == "read-write" {
+			add(filepath.Join("Getter", prop.Name+".png"))
+		}
+		if rw == "write-only" || rw == "read-write" {
+			add(filepath.Join("Setter", prop.Name+".png"))
+		}
+	}
+	for _, prop := range comp.Properties {
+		add(filepath.Join("Designer", prop.Name+".png"))
+	}
+	helpers := make(map[string]bool)
+	collectHelper := func(h *BlockHelper) {
+		if h != nil && h.Type == "OPTION_LIST" && h.Data != nil && h.Data.Tag != "" {
+			helpers[h.Data.Tag] = true
+		}
+	}
+	for _, prop := range comp.BlockProperties {
+		collectHelper(prop.Helper)
+	}
+	for _, m := range comp.Methods {
+		collectHelper(m.Helper)
+		for _, p := range m.Params {
+			collectHelper(p.Helper)
+		}
+	}
+	for _, ev := range comp.Events {
+		for _, p := range ev.Params {
+			collectHelper(p.Helper)
+		}
+	}
+	tags := make([]string, 0, len(helpers))
+	for tag := range helpers {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	for _, tag := range tags {
+		add(filepath.Join("Helper", tag+".png"))
+	}
+	return ordered
 }

@@ -44,11 +44,15 @@ func (a *Artifact) ArtifactId() string {
 }
 
 func (a *Artifact) VersionStr() string {
-	parts := strings.Split(a.Coordinate, ":")
-	if len(parts) > 2 {
-		return parts[2]
+	// Coordinates are g:a:v, g:a:packaging:v or
+	// g:a:packaging:classifier:v — the version is always the LAST
+	// segment, never parts[2] (that is the packaging for 4/5-part
+	// coordinates).
+	coord, err := ParseArtifactCoordinate(a.Coordinate)
+	if err != nil {
+		return ""
 	}
-	return ""
+	return coord.Version
 }
 
 // ClassesJar returns the path to the JAR file containing the compiled bytecode.

@@ -7,6 +7,7 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,17 @@ type ArtifactCoordinate struct {
 
 func ParseArtifactCoordinate(coord string) (ArtifactCoordinate, error) {
 	parts := strings.Split(coord, ":")
+	// A property default ("${foo:-default}") contains a colon, which
+	// would otherwise be read as a packaging/classifier separator and
+	// split the version in two. Rejoin a segment that opens a
+	// placeholder ("${...") without closing it.
+	for i := 2; i < len(parts); i++ {
+		if strings.HasPrefix(parts[i], "${") && !strings.Contains(parts[i], "}") {
+			merged := strings.Join(parts[i:], ":")
+			parts = append(parts[:i], merged)
+			break
+		}
+	}
 	switch len(parts) {
 	case 3:
 		return ArtifactCoordinate{
@@ -278,7 +290,16 @@ func (l *LocalRepository) Save(path string, content []byte) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(full, content, 0644); err != nil {
+	// Atomic write (tmp + rename, as CacheBox does): a crash or a
+	// concurrent writer must never leave a half-written jar/pom in the
+	// cache. The temp name is unique per process + timestamp so two
+	// writers never share one.
+	tmp := fmt.Sprintf("%s.tmp.%d.%d", full, os.Getpid(), time.Now().UnixNano())
+	if err := os.WriteFile(tmp, content, 0644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, full); err != nil {
+		os.Remove(tmp)
 		return "", err
 	}
 	return full, nil
@@ -420,7 +441,17 @@ func (r *RemoteRepository) fetchWithCache(path string, verifyChecksum bool) (*Fe
 	if r.LocalCache != nil {
 		cached, err := r.LocalCache.FetchRaw(path)
 		if err == nil && cached != nil {
-			return cached, nil
+			// The local cache used to be trusted blindly: a corrupt
+			// or half-written file was served forever. If a checksum
+			// file sits next to the cached file, verify against it;
+			// on mismatch fall through and re-download. Files with
+			// no checksum on disk are still trusted (hand-placed
+			// files have none).
+			if verr := r.LocalCache.verifyCached(path, cached.Content); verr != nil {
+				fmt.Fprintf(os.Stderr, "Warning: cached %s failed checksum (%v) — re-downloading.\n", path, verr)
+			} else {
+				return cached, nil
+			}
 		}
 	}
 
@@ -446,34 +477,68 @@ func (r *RemoteRepository) fetchWithCache(path string, verifyChecksum bool) (*Fe
 			result.CachedFile = cachedFile
 			result.FromCache = true
 		}
+		// Also cache the checksum files the remote publishes, so a
+		// later cache hit can be verified without a network round
+		// trip. Failures here are non-fatal: the artifact itself is
+		// already verified above.
+		for _, ext := range []string{".sha1", ".sha256"} {
+			if cs, err := r.FetchRaw(path + ext); err == nil && cs != nil {
+				_, _ = r.LocalCache.Save(path+ext, cs.Content)
+			}
+		}
 	}
 
 	return result, nil
 }
 
-func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
-	// Try SHA-1
-	sha1Result, err := r.FetchRaw(path + ".sha1")
-	if err == nil && sha1Result != nil {
-		expected := strings.TrimSpace(strings.Split(string(sha1Result.Content), " ")[0])
-		h := sha1.New()
-		h.Write(content)
-		actual := hex.EncodeToString(h.Sum(nil))
-		if strings.ToLower(expected) != strings.ToLower(actual) {
-			return fmt.Errorf("checksum validation failed (SHA-1) for %s: expected %s, got %s", path, expected, actual)
+// verifyCached checks content against a checksum file cached next to
+// it (.sha1, then .sha256). It returns nil when no checksum file
+// exists (nothing to verify against) or the checksum matches.
+func (l *LocalRepository) verifyCached(path string, content []byte) error {
+	for _, ext := range []string{".sha1", ".sha256"} {
+		data, err := os.ReadFile(filepath.Join(l.RepositoryPath, path+ext))
+		if err != nil {
+			continue
+		}
+		expected := strings.TrimSpace(strings.Split(string(data), " ")[0])
+		var actual string
+		switch ext {
+		case ".sha1":
+			actual = computeSHA1(content)
+		case ".sha256":
+			actual = computeSHA256(content)
+		}
+		if !strings.EqualFold(expected, actual) {
+			return fmt.Errorf("checksum validation failed (%s) for %s: expected %s, got %s", ext, path, expected, actual)
 		}
 		return nil
 	}
+	return nil
+}
 
-	// Try MD5
-	md5Result, err := r.FetchRaw(path + ".md5")
-	if err == nil && md5Result != nil {
-		expected := strings.TrimSpace(strings.Split(string(md5Result.Content), " ")[0])
-		h := md5.New()
-		h.Write(content)
-		actual := hex.EncodeToString(h.Sum(nil))
-		if strings.ToLower(expected) != strings.ToLower(actual) {
-			return fmt.Errorf("checksum validation failed (MD5) for %s: expected %s, got %s", path, expected, actual)
+func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
+	// Try each checksum the remote publishes, strongest first among
+	// the ones actually present: SHA-256, SHA-512, SHA-1, then MD5.
+	// (SHA-256/SHA-512 were never tried even though the helpers exist.)
+	type algo struct {
+		ext  string
+		name string
+		sum  func([]byte) string
+	}
+	for _, a := range []algo{
+		{".sha256", "SHA-256", computeSHA256},
+		{".sha512", "SHA-512", computeSHA512},
+		{".sha1", "SHA-1", computeSHA1},
+		{".md5", "MD5", computeMD5},
+	} {
+		res, err := r.FetchRaw(path + a.ext)
+		if err != nil || res == nil {
+			continue
+		}
+		expected := strings.TrimSpace(strings.Split(string(res.Content), " ")[0])
+		actual := a.sum(content)
+		if !strings.EqualFold(expected, actual) {
+			return fmt.Errorf("checksum validation failed (%s) for %s: expected %s, got %s", a.name, path, expected, actual)
 		}
 		return nil
 	}
@@ -544,33 +609,53 @@ func (c *CompositeRepository) Location() string {
 }
 
 func (c *CompositeRepository) FetchPom(coord ArtifactCoordinate) (*FetchResult, error) {
+	var errs []error
 	for _, repo := range c.Repositories {
 		res, err := repo.FetchPom(coord)
 		if err == nil && res != nil {
 			return res, nil
 		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", repo.ID(), err))
+		}
+	}
+	// Preserve the cause instead of swallowing it: callers that only
+	// probe for existence treat any error as a miss, but a caller that
+	// reports the failure can now say why every repo failed.
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 	return nil, nil
 }
 
 func (c *CompositeRepository) FetchArtifact(coord ArtifactCoordinate, extension string) (*FetchResult, error) {
+	var errs []error
 	for _, repo := range c.Repositories {
 		res, err := repo.FetchArtifact(coord, extension)
 		if err == nil && res != nil {
 			return res, nil
 		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", repo.ID(), err))
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 	return nil, nil
 }
 
 func (c *CompositeRepository) ListVersions(groupId, artifactId string) ([]MavenVersion, error) {
 	versionMap := make(map[string]MavenVersion)
+	var errs []error
 	for _, repo := range c.Repositories {
 		versions, err := repo.ListVersions(groupId, artifactId)
-		if err == nil {
-			for _, v := range versions {
-				versionMap[v.Canonical] = v
-			}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", repo.ID(), err))
+			continue
+		}
+		for _, v := range versions {
+			versionMap[v.Canonical] = v
 		}
 	}
 
@@ -588,15 +673,25 @@ func (c *CompositeRepository) ListVersions(groupId, artifactId string) ([]MavenV
 			}
 		}
 	}
+	if len(list) == 0 && len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
 	return list, nil
 }
 
 func (c *CompositeRepository) FetchRaw(path string) (*FetchResult, error) {
+	var errs []error
 	for _, repo := range c.Repositories {
 		res, err := repo.FetchRaw(path)
 		if err == nil && res != nil {
 			return res, nil
 		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", repo.ID(), err))
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 	return nil, nil
 }

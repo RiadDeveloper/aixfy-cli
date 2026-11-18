@@ -123,8 +123,11 @@ func Generate(buildRawDir string, cwd string) error {
 							}
 						}
 					}
-					enumMap[tag] = optNames
-					enumComp[tag] = compName
+					// Keyed by component + tag: two components with
+					// different option lists under the same tag used
+					// to overwrite each other in enumMap.
+					enumMap[compName+"\x00"+tag] = optNames
+					enumComp[compName+"\x00"+tag] = compName
 					if key == "" {
 						key = formatType(getString(param, "type"))
 					}
@@ -141,7 +144,7 @@ func Generate(buildRawDir string, cwd string) error {
 		return ""
 	}
 
-	trackParamFilter := func(param map[string]interface{}, paramName string) {
+	trackParamFilter := func(param map[string]interface{}, compName, paramName string) {
 		helper := getMap(param, "helper")
 		if helper != nil {
 			data := getMap(helper, "data")
@@ -152,7 +155,7 @@ func Generate(buildRawDir string, cwd string) error {
 					for _, f := range filter {
 						fltNames = append(fltNames, fmt.Sprintf("%v", f))
 					}
-					enumMap[paramName+"-"] = fltNames
+					enumMap[compName+"\x00"+paramName+"-"] = fltNames
 				}
 			}
 		}
@@ -165,7 +168,10 @@ func Generate(buildRawDir string, cwd string) error {
 			lines = append(lines, "### Methods")
 			lines = append(lines, "")
 			for idx, mVal := range methods {
-				m := mVal.(map[string]interface{})
+				m, ok := mVal.(map[string]interface{})
+				if !ok {
+					continue
+				}
 				mName := getString(m, "name")
 				isDep := getBool(m, "deprecated")
 
@@ -189,11 +195,14 @@ func Generate(buildRawDir string, cwd string) error {
 					}
 					lines = append(lines, fmt.Sprintf("- **%s**:", paramLabel))
 					for _, pVal := range params {
-						pMap := pVal.(map[string]interface{})
+						pMap, ok := pVal.(map[string]interface{})
+						if !ok {
+							continue
+						}
 						pName := getString(pMap, "name")
 						pType := formatType(getString(pMap, "type"))
 						helperStr := addEnumHelper(pMap, compName)
-						trackParamFilter(pMap, pName)
+						trackParamFilter(pMap, compName, pName)
 
 						displayType := pType
 						if helperStr != "" {
@@ -228,7 +237,10 @@ func Generate(buildRawDir string, cwd string) error {
 			lines = append(lines, "### Events")
 			lines = append(lines, "")
 			for idx, evVal := range events {
-				ev := evVal.(map[string]interface{})
+				ev, ok := evVal.(map[string]interface{})
+				if !ok {
+					continue
+				}
 				evName := getString(ev, "name")
 				isDep := getBool(ev, "deprecated")
 
@@ -252,11 +264,14 @@ func Generate(buildRawDir string, cwd string) error {
 					}
 					lines = append(lines, fmt.Sprintf("- **%s**:", paramLabel))
 					for _, pVal := range params {
-						pMap := pVal.(map[string]interface{})
+						pMap, ok := pVal.(map[string]interface{})
+						if !ok {
+							continue
+						}
 						pName := getString(pMap, "name")
 						pType := formatType(getString(pMap, "type"))
 						helperStr := addEnumHelper(pMap, compName)
-						trackParamFilter(pMap, pName)
+						trackParamFilter(pMap, compName, pName)
 
 						displayType := pType
 						if helperStr != "" {
@@ -282,7 +297,10 @@ func Generate(buildRawDir string, cwd string) error {
 			lines = append(lines, "")
 			propIdx := 0
 			for _, bpVal := range blockProperties {
-				bp := bpVal.(map[string]interface{})
+				bp, ok := bpVal.(map[string]interface{})
+				if !ok {
+					continue
+				}
 				// An option-list enum used only by a property still gets a
 				// Helper block image (see blocks_generator.go), so it must
 				// also be listed in the Helper section below.
@@ -308,6 +326,18 @@ func Generate(buildRawDir string, cwd string) error {
 					lines = append(lines, "")
 				}
 
+				// Type, access and default used to be missing here even
+				// though components.json carries them.
+				if bpType := getString(bp, "type"); bpType != "" {
+					lines = append(lines, fmt.Sprintf("- **Type**: (%s)", formatType(bpType)))
+				}
+				if rw != "" {
+					lines = append(lines, fmt.Sprintf("- **Read/Write**: %s", rw))
+				}
+				if def := getString(bp, "defaultValue"); def != "" {
+					lines = append(lines, fmt.Sprintf("- **Default**: `%s`", def))
+				}
+
 				blockType := "Getter"
 				if rw == "write-only" || rw == "read-write" {
 					blockType = "Setter"
@@ -319,9 +349,49 @@ func Generate(buildRawDir string, cwd string) error {
 				lines = append(lines, "")
 			}
 		}
+
+		// Designer Properties: comp["properties"] was never read, so
+		// the Designer section was missing entirely although Designer
+		// block images are generated for these properties.
+		designerProps := getList(comp, "properties")
+		if len(designerProps) > 0 {
+			lines = append(lines, "### Designer Properties")
+			lines = append(lines, "")
+			for idx, dpVal := range designerProps {
+				dp, ok := dpVal.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				dpName := getString(dp, "name")
+				lines = append(lines, fmt.Sprintf("#### %d. %s", idx+1, dpName))
+				if editorType := getString(dp, "editorType"); editorType != "" {
+					lines = append(lines, fmt.Sprintf("- **Editor**: %s", editorType))
+				}
+				if def := getString(dp, "defaultValue"); def != "" {
+					lines = append(lines, fmt.Sprintf("- **Default**: `%s`", def))
+				}
+				lines = append(lines, "")
+				lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Designer/%s.png)", dpName, compName, dpName))
+				lines = append(lines, "")
+				lines = append(lines, "---")
+				lines = append(lines, "")
+			}
+		}
+
+		// Block images are generated for all four builders, not just
+		// MIT App Inventor: link the combined image for each platform.
+		lines = append(lines, fmt.Sprintf("All blocks in one image — [MIT App Inventor](blocks/appinventor/%s/blocks.png) · [Kodular](blocks/kodular/%s/blocks.png) · [Niotron](blocks/niotron/%s/blocks.png) · [Android Builder](blocks/androidbuilder/%s/blocks.png)", compName, compName, compName, compName))
+		lines = append(lines, "")
 	}
 
-	comp := comps[0]
+	// primaryComponent picks the component the docs are about: the one
+	// whose name matches the last segment of the package (e.g. PropTest
+	// in com.example.props.proptest), falling back to the first entry.
+	// The header, author and help text used to come from comps[0] even
+	// when that was a helper component, so PropTest docs were titled
+	// "Helper extension".
+	primaryComp, primaryIdx := primaryComponent(comps, packageName)
+	comp := primaryComp
 	compName := getString(comp, "name")
 	versionName := getString(comp, "versionName")
 	if versionName == "" {
@@ -337,7 +407,6 @@ func Generate(buildRawDir string, cwd string) error {
 	lines = append(lines, fmt.Sprintf("**%s** extension, developed by %s for MIT App Inventor. This documentation will guide you through each block's functionality, parameters, and use cases with a clear and concise style.", compName, author))
 	lines = append(lines, "")
 	lines = append(lines, "---")
-	lines = append(lines, "![](upload://edbJwzhquBstmiCVFtvp09qb5II.gif)")
 
 	helpText := getString(comp, "helpString")
 	helpText = strings.TrimSpace(helpText)
@@ -373,27 +442,11 @@ func Generate(buildRawDir string, cwd string) error {
 	if !isMulti {
 		appendComponentDetails(comp, compName)
 	} else {
-		var primaryComp map[string]interface{}
-		primaryIdx := -1
-		pkgParts := strings.Split(packageName, ".")
-		lastPkgPart := pkgParts[len(pkgParts)-1]
-
-		for idx, compVal := range comps {
-			comp := compVal
-			compName := getString(comp, "name")
-			if strings.EqualFold(compName, lastPkgPart) {
-				primaryComp = comp
-				primaryIdx = idx
-				break
-			}
-		}
-
-		if primaryComp == nil {
-			primaryComp = comps[0]
-			primaryIdx = 0
-		}
-
+		// The primary component gets a heading like every other
+		// component (it used to get none).
 		primaryName := getString(primaryComp, "name")
+		lines = append(lines, fmt.Sprintf("## 🧩 %s Component Reference", primaryName))
+		lines = append(lines, "")
 		appendComponentDetails(primaryComp, primaryName)
 
 		for idx, compVal := range comps {
@@ -412,24 +465,27 @@ func Generate(buildRawDir string, cwd string) error {
 		lines = append(lines, "### Helper Enums & Option Lists")
 		lines = append(lines, "")
 
-		var tags []string
-		for tag := range enumMap {
-			tags = append(tags, tag)
+		var keys []string
+		for key := range enumMap {
+			keys = append(keys, key)
 		}
 		// simple sort
-		for i := 0; i < len(tags); i++ {
-			for j := i + 1; j < len(tags); j++ {
-				if tags[i] > tags[j] {
-					tags[i], tags[j] = tags[j], tags[i]
+		for i := 0; i < len(keys); i++ {
+			for j := i + 1; j < len(keys); j++ {
+				if keys[i] > keys[j] {
+					keys[i], keys[j] = keys[j], keys[i]
 				}
 			}
 		}
 
 		enumIdx := 0
-		for _, tag := range tags {
-			if !addedEnums[tag] {
-				addedEnums[tag] = true
-				items := enumMap[tag]
+		for _, key := range keys {
+			if !addedEnums[key] {
+				addedEnums[key] = true
+				// Keys are component + "\x00" + tag (see
+				// addEnumHelper); the tag is what is displayed.
+				_, tag, _ := strings.Cut(key, "\x00")
+				items := enumMap[key]
 				var formattedItems []string
 				for _, item := range items {
 					if strings.HasPrefix(item, "<del>") {
@@ -467,7 +523,7 @@ func Generate(buildRawDir string, cwd string) error {
 
 				if !isFilter {
 					lines = append(lines, "")
-					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Helper/%s.png)", cleanTag, enumComp[tag], cleanTag))
+					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Helper/%s.png)", cleanTag, enumComp[key], cleanTag))
 				}
 
 				lines = append(lines, "")
@@ -486,12 +542,30 @@ func Generate(buildRawDir string, cwd string) error {
 	lines = append(lines, "")
 	lines = append(lines, "")
 
-	downloadUrl := fmt.Sprintf("https://github.com/%s/%s/raw/main/%s.aix", strings.ReplaceAll(author, " ", ""), compName, packageName)
-	lines = append(lines, fmt.Sprintf("<a href=\"%s\" download>", downloadUrl))
-	lines = append(lines, "  <img src=\"upload://3r5lVKfS8pgzwdNv80mICdu6pdH.gif\" alt=\"Click to Download\" style=\"width:200px;height:auto;\">")
-	lines = append(lines, "</a>")
-	lines = append(lines, "")
+	// No download link is emitted here: the old one fabricated a
+	// GitHub raw/main URL from the author name and the package
+	// (github.com/<Author>/<Comp>/raw/main/<package>.aix), which
+	// pointed at a repository that does not exist, and the download
+	// button image was a Discourse upload:// ID that is broken
+	// outside the forum. The .aix is attached to the release / forum
+	// post alongside these docs instead. (Both upload:// GIFs — this
+	// one and the one at the top of the docs — were removed for the
+	// same reason.)
 
 	outputContent := strings.Join(lines, "\n")
 	return os.WriteFile(docFile, []byte(outputContent), 0644)
+}
+
+// primaryComponent selects the component the docs are about: the one
+// whose name matches the last segment of the package, or the first
+// component when none matches.
+func primaryComponent(comps []map[string]interface{}, packageName string) (map[string]interface{}, int) {
+	pkgParts := strings.Split(packageName, ".")
+	lastPkgPart := pkgParts[len(pkgParts)-1]
+	for idx, comp := range comps {
+		if name, _ := comp["name"].(string); strings.EqualFold(name, lastPkgPart) {
+			return comp, idx
+		}
+	}
+	return comps[0], 0
 }

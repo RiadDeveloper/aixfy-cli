@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ==========================================
@@ -27,13 +29,18 @@ func (r *PropertyAlignmentRule) Check(fs *services.FileService, cfg *config.Conf
 	for _, comp := range comps {
 		for _, prop := range comp.BlockProperties {
 			// Validate if property Name is capitalized properly (App Inventor properties should be PascalCase)
-			if len(prop.Name) > 0 && !strings.Contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", string(prop.Name[0])) {
-				diags = append(diags, Diagnostic{
-					Level:      "WARNING",
-					Message:    fmt.Sprintf("Component '%s', Property '%s' should start with an uppercase letter (PascalCase).", comp.Name, prop.Name),
-					File:       comp.Name,
-					Suggestion: "Rename the property to start with a capital letter (e.g. " + utils.TitleCase(prop.Name) + ").",
-				})
+			// First rune, not first byte: string(prop.Name[0]) breaks
+			// on a multi-byte first character.
+			if prop.Name != "" {
+				first, _ := utf8.DecodeRuneInString(prop.Name)
+				if !unicode.IsUpper(first) {
+					diags = append(diags, Diagnostic{
+						Level:      "WARNING",
+						Message:    fmt.Sprintf("Component '%s', Property '%s' should start with an uppercase letter (PascalCase).", comp.Name, prop.Name),
+						File:       comp.Name,
+						Suggestion: "Rename the property to start with a capital letter (e.g. " + utils.TitleCase(prop.Name) + ").",
+					})
+				}
 			}
 
 			// Validate Default Values
@@ -80,8 +87,13 @@ func (r *AssetIntegrityRule) Check(fs *services.FileService, cfg *config.Config,
 			if cleanIcon != "" && !strings.HasSuffix(cleanIcon, "/") {
 				iconPath := filepath.Join(assetsDir, cleanIcon)
 				if _, err := os.Stat(iconPath); os.IsNotExist(err) {
+					// A missing icon is a WARNING, not an ERROR: the
+					// extension compiles and imports fine without
+					// one, so it must not block the build. (No
+					// documented intent for ERROR was found in git
+					// history or AGENTS.md.)
 					diags = append(diags, Diagnostic{
-						Level:      "ERROR",
+						Level:      "WARNING",
 						Message:    fmt.Sprintf("Component '%s' declares icon '%s' in @DesignerComponent but it does not exist in the assets/ directory.", comp.Name, cleanIcon),
 						File:       "assets/" + cleanIcon,
 						Suggestion: fmt.Sprintf("Place '%s' inside the 'assets/' directory of your project.", cleanIcon),
@@ -122,78 +134,42 @@ func (r *NamespaceConflictRule) Name() string {
 func (r *NamespaceConflictRule) Check(fs *services.FileService, cfg *config.Config, comps []blocks.ComponentMetadata, buildInfos []utils.ComponentBuildInfo) []Diagnostic {
 	var diags []Diagnostic
 
-	seen := make(map[string]string) // maps lowercase name to original package type
+	// MIT's ComponentDatabase keys components by exact name
+	// (HashMap<String, ComponentDefinition>, components.get(name)) —
+	// Foo and foo are different components there, so only an exact
+	// duplicate is an error. Names differing only by case are still
+	// confusing in the blocks editor, so they get a warning.
+	seenExact := make(map[string]string) // exact name -> package type
+	seenLower := make(map[string]string) // lowercase name -> first exact name
 	for _, comp := range comps {
-		lowerName := strings.ToLower(comp.Name)
-		if fqcn, exists := seen[lowerName]; exists {
+		if fqcn, exists := seenExact[comp.Name]; exists {
 			diags = append(diags, Diagnostic{
 				Level:      "ERROR",
 				Message:    fmt.Sprintf("Duplicate component name conflict detected! Both '%s' and '%s' use the component name '%s'.", fqcn, comp.Type, comp.Name),
 				File:       comp.Name,
 				Suggestion: "Rename one of the component classes to be unique across your package.",
 			})
+			continue
+		}
+		seenExact[comp.Name] = comp.Type
+		lowerName := strings.ToLower(comp.Name)
+		if first, exists := seenLower[lowerName]; exists && first != comp.Name {
+			diags = append(diags, Diagnostic{
+				Level:      "WARNING",
+				Message:    fmt.Sprintf("Components '%s' and '%s' differ only by case, which is confusing in the blocks editor.", first, comp.Name),
+				File:       comp.Name,
+				Suggestion: "Give them clearly different names.",
+			})
 		} else {
-			seen[lowerName] = comp.Type
+			seenLower[lowerName] = comp.Name
 		}
 	}
 
 	return diags
 }
 
-// ==========================================
-// 4. Type Compatibility Rule
-// ==========================================
-
-type TypeCompatibilityRule struct{}
-
-func (r *TypeCompatibilityRule) Name() string {
-	return "Type Compatibility Check"
-}
-
-func (r *TypeCompatibilityRule) Check(fs *services.FileService, cfg *config.Config, comps []blocks.ComponentMetadata, buildInfos []utils.ComponentBuildInfo) []Diagnostic {
-	var diags []Diagnostic
-
-	checkType := func(typeName, context, file string) {
-		lowerType := strings.ToLower(typeName)
-		if strings.HasSuffix(lowerType, "hashmap") || strings.HasSuffix(lowerType, ".map") {
-			diags = append(diags, Diagnostic{
-				Level:      "ERROR",
-				Message:    fmt.Sprintf("%s uses unsupported type '%s'. App Inventor does not support this type at runtime.", context, typeName),
-				File:       file,
-				Suggestion: "Change it to 'YailDictionary' (or 'com.google.appinventor.components.runtime.util.YailDictionary').",
-			})
-		} else if strings.HasSuffix(lowerType, "arraylist") || strings.HasSuffix(lowerType, ".list") {
-			diags = append(diags, Diagnostic{
-				Level:      "ERROR",
-				Message:    fmt.Sprintf("%s uses unsupported type '%s'. App Inventor does not support this type at runtime.", context, typeName),
-				File:       file,
-				Suggestion: "Change it to 'YailList' (or 'com.google.appinventor.components.runtime.util.YailList').",
-			})
-		}
-	}
-
-	for _, comp := range comps {
-		for _, method := range comp.Methods {
-			if method.ReturnType != "" && method.ReturnType != "void" {
-				checkType(method.ReturnType, fmt.Sprintf("Component '%s', Method '%s' return type", comp.Name, method.Name), comp.Name)
-			}
-			for _, param := range method.Params {
-				checkType(param.Type, fmt.Sprintf("Component '%s', Method '%s', Parameter '%s'", comp.Name, method.Name, param.Name), comp.Name)
-			}
-		}
-
-		for _, event := range comp.Events {
-			for _, param := range event.Params {
-				checkType(param.Type, fmt.Sprintf("Component '%s', Event '%s', Parameter '%s'", comp.Name, event.Name, param.Name), comp.Name)
-			}
-		}
-
-		for _, prop := range comp.BlockProperties {
-			if prop.Type != "" {
-				checkType(prop.Type, fmt.Sprintf("Component '%s', Property '%s'", comp.Name, prop.Name), comp.Name)
-			}
-		}
-	}
-
-	return diags
-}
+// (The old section 4, TypeCompatibilityRule, was removed: it operated
+// on already-YAIL-converted types from components.json, where HashMap /
+// ArrayList can never appear — the annotation processor has already
+// converted or rejected them. The same types are checked on the raw
+// sources by BlockReturnTypeRule in sources.go, so nothing is lost.)

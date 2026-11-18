@@ -1024,7 +1024,7 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 		} else if pType == "number" || sType == "number" {
 			if defaultValue == "" {
 				defaultValue = "0"
-			} else if strings.HasPrefix(defaultValue, "&") {
+			} else if strings.HasPrefix(defaultValue, "&") && len(defaultValue) > 4 {
 				defaultValue = "#" + strings.ToLower(defaultValue[4:])
 			}
 			defaultValue = truncateVal(defaultValue, 25)
@@ -1280,7 +1280,10 @@ func GenerateHelperSVG(platform string, tag string, defaultOpt string) string {
 	return fmt.Sprintf(`<svg width="%f" height="26" xmlns="http://www.w3.org/2000/svg">%s</svg>`, svgWidth, dropdownXML)
 }
 
-func WriteSVGFile(destPath string, content string) error {
+// WriteBlockPNG rasterizes an SVG block to a PNG file. (It used to be
+// called WriteSVGFile, but it never writes an .svg — the destination's
+// .svg suffix is replaced with .png.)
+func WriteBlockPNG(destPath string, content string) error {
 	dir := filepath.Dir(destPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err

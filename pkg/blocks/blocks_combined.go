@@ -16,20 +16,39 @@ import (
 // or posted without sending a dozen files. Blocks are stacked in the
 // order Event, Method, Getter, Setter, Designer, Helper, with an 8px
 // gap, on a white background. The result is written to blocks.png in
-// the same directory. If the directory has no PNGs, nothing is written.
+// the same directory. If the directory has no PNGs, a stale blocks.png
+// from an earlier build is removed instead of being left in place.
 func WriteCombinedBlocksImage(compDir string) error {
-	typeOrder := []string{"Event", "Method", "Getter", "Setter", "Designer", "Helper"}
+	return WriteCombinedBlocksImageOrdered(compDir, nil)
+}
 
+// WriteCombinedBlocksImageOrdered is WriteCombinedBlocksImage with an
+// explicit block order: ordered lists per-block PNGs as paths relative
+// to compDir ("Event/Foo.png", "Method/Bar.png", ...) in components.json
+// order. When ordered is nil, the PNGs are globbed in the fixed
+// Event→Method→Getter→Setter→Designer→Helper order instead.
+func WriteCombinedBlocksImageOrdered(compDir string, ordered []string) error {
 	var paths []string
-	for _, t := range typeOrder {
-		entries, err := filepath.Glob(filepath.Join(compDir, t, "*.png"))
-		if err != nil {
-			continue
+	if ordered != nil {
+		for _, rel := range ordered {
+			paths = append(paths, filepath.Join(compDir, rel))
 		}
-		sort.Strings(entries)
-		paths = append(paths, entries...)
+	} else {
+		typeOrder := []string{"Event", "Method", "Getter", "Setter", "Designer", "Helper"}
+		for _, t := range typeOrder {
+			entries, err := filepath.Glob(filepath.Join(compDir, t, "*.png"))
+			if err != nil {
+				continue
+			}
+			sort.Strings(entries)
+			paths = append(paths, entries...)
+		}
 	}
 	if len(paths) == 0 {
+		// No blocks left (a renamed/removed block, or every block
+		// gone): remove the stale combined image instead of leaving
+		// the old blocks.png in place.
+		_ = os.Remove(filepath.Join(compDir, "blocks.png"))
 		return nil
 	}
 
@@ -54,6 +73,8 @@ func WriteCombinedBlocksImage(compDir string) error {
 		height += img.Bounds().Dy() + gap
 	}
 	if len(imgs) == 0 {
+		// Every PNG was unreadable: same as having no blocks.
+		_ = os.Remove(filepath.Join(compDir, "blocks.png"))
 		return nil
 	}
 	height -= gap // no trailing gap
