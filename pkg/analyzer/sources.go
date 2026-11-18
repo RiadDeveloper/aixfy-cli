@@ -281,6 +281,59 @@ func kotlinParamTypes(list string) []string {
 // Inventor's ComponentProcessor.javaTypeToYailType): these are the raw
 // types that can become a block. Anything else makes the processor
 // throw "Can't convert type X to YAIL type".
+//
+// One case the mirror needs help with: user-defined option-list enums.
+// The processor accepts any enum implementing OptionList (it becomes a
+// <Type>Enum block type with a dropdown helper), but the Java type name
+// (e.g. AdSize) is not a primitive, a component, or an MIT common type,
+// so a plain name check would reject it. collectOptionListEnums recovers
+// those enums from the project's own sources so the rule agrees with
+// the processor instead of blocking exactly the types the helper system
+// is built for.
+
+var (
+	javaEnumRe = regexp.MustCompile(`\benum\s+(\w+)`)
+	ktEnumRe   = regexp.MustCompile(`\benum\s+class\s+(\w+)`)
+	enumPkgRe  = regexp.MustCompile(`(?m)^\s*package\s+([\w.]+)`)
+)
+
+// collectOptionListEnums finds enums declared in the project's own
+// sources whose declaration header mentions OptionList (i.e. they
+// implement com.google.appinventor.components.common.OptionList). It
+// returns both the simple name and the fully-qualified name, so a block
+// type written either way is recognised.
+func collectOptionListEnums(files []SourceFile) map[string]bool {
+	found := make(map[string]bool)
+	for _, f := range files {
+		text := strings.Join(f.Lines, "\n")
+		pkg := ""
+		if m := enumPkgRe.FindStringSubmatch(text); m != nil {
+			pkg = m[1]
+		}
+		re := javaEnumRe
+		if f.Lang == "kotlin" {
+			re = ktEnumRe
+		}
+		for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+			name := text[m[2]:m[3]]
+			// The declaration header runs to the opening brace;
+			// OptionList can only appear there as an implemented
+			// interface, never in the enum body.
+			rest := text[m[1]:]
+			if brace := strings.Index(rest, "{"); brace >= 0 {
+				rest = rest[:brace]
+			}
+			if !strings.Contains(rest, "OptionList") {
+				continue
+			}
+			found[name] = true
+			if pkg != "" {
+				found[pkg+"."+name] = true
+			}
+		}
+	}
+	return found
+}
 
 var kotlinTypeMap = map[string]string{
 	"Int": "int", "Long": "long", "Float": "float", "Double": "double",
@@ -292,8 +345,10 @@ var kotlinTypeMap = map[string]string{
 }
 
 // yailTypeOK reports whether raw is a usable block type. raw is a Java
-// type, or a Kotlin type when lang is "kotlin".
-func yailTypeOK(raw, lang string, imports []string) (bool, string) {
+// type, or a Kotlin type when lang is "kotlin". optionEnums holds the
+// simple and fully-qualified names of the project's own OptionList enums
+// (see collectOptionListEnums).
+func yailTypeOK(raw, lang string, imports []string, optionEnums map[string]bool) (bool, string) {
 	t := strings.TrimSpace(raw)
 	if t == "" {
 		return true, ""
@@ -347,6 +402,16 @@ func yailTypeOK(raw, lang string, imports []string) (bool, string) {
 	}
 	// Helper (option) enums: the processor turns them into <Type>Enum.
 	if strings.HasSuffix(base, "Enum") {
+		return true, ""
+	}
+	// Option-list enums declared in the project's own sources (e.g. an
+	// AdSize enum implementing OptionList): the processor turns them
+	// into <Type>Enum block types, so they are valid block types even
+	// though their Java name matches none of the cases above.
+	if optionEnums[base] {
+		return true, ""
+	}
+	if idx := strings.LastIndex(base, "."); idx >= 0 && optionEnums[base[idx+1:]] {
 		return true, ""
 	}
 	// App Inventor component types (e.g. a Button returned by a method)
@@ -500,6 +565,7 @@ func (r *BlockReturnTypeRule) Name() string { return "Block Return Type Check" }
 
 func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 	var diags []Diagnostic
+	optionEnums := collectOptionListEnums(ctx.Files)
 	importsByFile := make(map[string][]string)
 	langByFile := make(map[string]string)
 	for _, f := range ctx.Files {
@@ -508,7 +574,7 @@ func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 	}
 	checkOne := func(what, typ, file string, line int) {
 		lang := langByFile[file]
-		if ok, reason := yailTypeOK(typ, lang, importsByFile[file]); !ok {
+		if ok, reason := yailTypeOK(typ, lang, importsByFile[file], optionEnums); !ok {
 			diags = append(diags, Diagnostic{
 				Level:      "ERROR",
 				Message:    fmt.Sprintf("%s uses type '%s', which cannot be a block. %s.", what, typ, reason),

@@ -93,9 +93,15 @@ func Generate(buildRawDir string, cwd string) error {
 	}
 
 	enumMap := make(map[string][]string)
+	// enumComp records which component each option-list tag belongs to,
+	// so the Helper section links the block image from the owning
+	// component's directory. (It used to link every helper image from
+	// comps[0]'s directory, which broke the image whenever the enum
+	// lived on another component of a multi-component extension.)
+	enumComp := make(map[string]string)
 	addedEnums := make(map[string]bool)
 
-	addEnumHelper := func(param map[string]interface{}) string {
+	addEnumHelper := func(param map[string]interface{}, compName string) string {
 		helper := getMap(param, "helper")
 		if helper != nil {
 			helperType := getString(helper, "type")
@@ -118,6 +124,7 @@ func Generate(buildRawDir string, cwd string) error {
 						}
 					}
 					enumMap[tag] = optNames
+					enumComp[tag] = compName
 					if key == "" {
 						key = formatType(getString(param, "type"))
 					}
@@ -185,7 +192,7 @@ func Generate(buildRawDir string, cwd string) error {
 						pMap := pVal.(map[string]interface{})
 						pName := getString(pMap, "name")
 						pType := formatType(getString(pMap, "type"))
-						helperStr := addEnumHelper(pMap)
+						helperStr := addEnumHelper(pMap, compName)
 						trackParamFilter(pMap, pName)
 
 						displayType := pType
@@ -243,7 +250,7 @@ func Generate(buildRawDir string, cwd string) error {
 						pMap := pVal.(map[string]interface{})
 						pName := getString(pMap, "name")
 						pType := formatType(getString(pMap, "type"))
-						helperStr := addEnumHelper(pMap)
+						helperStr := addEnumHelper(pMap, compName)
 						trackParamFilter(pMap, pName)
 
 						displayType := pType
@@ -271,6 +278,10 @@ func Generate(buildRawDir string, cwd string) error {
 			propIdx := 0
 			for _, bpVal := range blockProperties {
 				bp := bpVal.(map[string]interface{})
+				// An option-list enum used only by a property still gets a
+				// Helper block image (see blocks_generator.go), so it must
+				// also be listed in the Helper section below.
+				_ = addEnumHelper(bp, compName)
 				rw := getString(bp, "rw")
 				if rw == "invisible" {
 					continue
@@ -451,7 +462,7 @@ func Generate(buildRawDir string, cwd string) error {
 
 				if !isFilter {
 					lines = append(lines, "")
-					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Helper/%s.png)", cleanTag, compName, cleanTag))
+					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Helper/%s.png)", cleanTag, enumComp[tag], cleanTag))
 				}
 
 				lines = append(lines, "")
