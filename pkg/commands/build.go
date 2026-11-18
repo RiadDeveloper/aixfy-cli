@@ -255,7 +255,10 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 	bc.lgr.StopTask(true)
 
-	if bc.blocks {
+	// The docs embed block images (including Helper dropdowns), so a
+	// build that generates docs must generate the block images too —
+	// otherwise the published docs link to images that do not exist.
+	if bc.blocks || cfg.GenDocs {
 		bc.lgr.StartTask("Generating blocks")
 		if err := bc.generateBlocklyImages(); err != nil {
 			bc.catchAndStop(err)
