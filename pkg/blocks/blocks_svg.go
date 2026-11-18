@@ -50,9 +50,7 @@ func init() {
 	})
 }
 
-// MeasureTextWidth calculates text width at the 11px face MIT Blockly uses
-// (FIELD_TEXT_FONTSIZE=11). No scaling: the face, the SVG font-size and
-// the rasterizer all work in the same 11px units.
+// MeasureTextWidth calculates text width using GoRegular font (matching cV.a in Java)
 func MeasureTextWidth(text string) float64 {
 	if text == "" {
 		return 0
@@ -61,37 +59,7 @@ func MeasureTextWidth(text string) float64 {
 	defer measureMu.Unlock()
 	drawer := font.Drawer{Face: regularFace}
 	width := float64(drawer.MeasureString(text) >> 6)
-	return width
-}
-
-// tertiaryColor blends white into a block colour the way Blockly's
-// generateTertiaryColour_ does: 0.3*255 + 0.7*primary per channel.
-// Geras strokes block outlines with the tertiary colour.
-func tertiaryColor(hex string) string {
-	r, g, b := parseHexColor(hex)
-	return fmt.Sprintf("#%02x%02x%02x",
-		uint8(0.3*255+0.7*float64(r)),
-		uint8(0.3*255+0.7*float64(g)),
-		uint8(0.3*255+0.7*float64(b)))
-}
-
-// darkColor is the Geras bottom-edge emboss: 80% primary + 20% black.
-func darkColor(hex string) string {
-	r, g, b := parseHexColor(hex)
-	return fmt.Sprintf("#%02x%02x%02x",
-		uint8(0.8*float64(r)), uint8(0.8*float64(g)), uint8(0.8*float64(b)))
-}
-
-func parseHexColor(hex string) (r, g, b int) {
-	hex = strings.TrimPrefix(hex, "#")
-	if len(hex) == 3 {
-		hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
-	}
-	if len(hex) != 6 {
-		return 0, 0, 0
-	}
-	fmt.Sscanf(hex, "%02x%02x%02x", &r, &g, &b)
-	return r, g, b
+	return width * 1.35
 }
 
 // Helpers from df.java (shadow blocks rendering)
@@ -107,23 +75,23 @@ func truncateVal(val string, limit int) string {
 func drawHelperDropdown(name, defaultValue string, tx, ty, width, labelWidth, valWidth float64, isAsset bool, color, highlightColor string) string {
 	name = html.EscapeString(name)
 	defaultValue = html.EscapeString(defaultValue)
-	path := fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/>`, tx, ty, color, tertiaryColor(color), width)
+	path := fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/>`, tx, ty, color, width)
 	rect := ""
 	if !isAsset {
 		rect = fmt.Sprintf(`<rect transform="translate(%f,%f)" fill="%s" x="%f" rx="4" ry="4" y="5" height="16" width="%f"/>`, tx, ty, highlightColor, labelWidth+17.0, valWidth+26.0)
 	}
 	text := ""
 	if !isAsset {
-		text = fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11"><tspan>%s</tspan><tspan dx="10" fill="black">%s</tspan><tspan dx="4" fill="%s">▾</tspan></text>`, tx, ty, name, defaultValue, color)
+		text = fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan>%s</tspan><tspan dx="10" fill="black">%s</tspan><tspan dx="4" fill="%s">▾</tspan></text>`, tx, ty, name, defaultValue, color)
 	} else {
-		text = fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11"><tspan>%s</tspan></text>`, tx, ty, name)
+		text = fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan>%s</tspan></text>`, tx, ty, name)
 	}
 	return path + rect + text
 }
 
 func drawHelperCheckbox(name string, tx, ty, width, labelWidth float64, platform string) string {
 	name = html.EscapeString(name)
-	color := "#77AB41"
+	color := "#83b84a"
 	highlight := "#c9ddb3"
 	switch platform {
 	case "kodular":
@@ -136,14 +104,14 @@ func drawHelperCheckbox(name string, tx, ty, width, labelWidth float64, platform
 		color = "#87be4c"
 		highlight = "#cbe1b3"
 	}
-	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="5" rx="4" ry="4" y="5" height="16" width="%f"/><text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11"><tspan dx="0" fill="black">%s</tspan><tspan dx="0" fill="%s"> ▾</tspan></text>`,
-		tx, ty, color, tertiaryColor(color), width, tx, ty, highlight, labelWidth+26.0, tx, ty, name, color)
+	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="5" rx="4" ry="4" y="5" height="16" width="%f"/><text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan dx="0" fill="black">%s</tspan><tspan dx="0" fill="%s"> ▾</tspan></text>`,
+		tx, ty, color, width, tx, ty, highlight, labelWidth+26.0, tx, ty, name, color)
 }
 
 func drawHelperChoices(name string, tx, ty, width, labelWidth float64, platform string) string {
 	name = html.EscapeString(name)
-	color := "#439970"
-	highlight := "#B4D6C6"
+	color := "#38855e"
+	highlight := "#A8C2B4"
 	switch platform {
 	case "kodular":
 		color = "#47a84c"
@@ -155,8 +123,8 @@ func drawHelperChoices(name string, tx, ty, width, labelWidth float64, platform 
 		color = "#46a06f"
 		highlight = "#AECDBC"
 	}
-	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="5" rx="4" ry="4" y="5" height="16" width="%f"/><text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11"><tspan dx="0" fill="black">%s</tspan><tspan dx="0" fill="%s"> ▾</tspan></text>`,
-		tx, ty, color, tertiaryColor(color), width, tx, ty, highlight, labelWidth+26.0, tx, ty, name, color)
+	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="5" rx="4" ry="4" y="5" height="16" width="%f"/><text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan dx="0" fill="black">%s</tspan><tspan dx="0" fill="%s"> ▾</tspan></text>`,
+		tx, ty, color, width, tx, ty, highlight, labelWidth+26.0, tx, ty, name, color)
 }
 
 func drawHelperNumber(val string, tx, ty, width, valWidth float64, platform string) string {
@@ -178,8 +146,8 @@ func drawHelperNumber(val string, tx, ty, width, valWidth float64, platform stri
 	if len(val) > 1 {
 		xPos = 8
 	}
-	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="5" rx="4" ry="4" y="5" height="16" width="%f"/><text transform="translate(%f,%f)" fill="white" x="%d" y="18" font-family="Arial" font-size="11"><tspan dx="5" fill="black">%s</tspan></text>`,
-		tx, ty, color, tertiaryColor(color), width, tx, ty, highlight, valWidth+20.0, tx, ty, xPos, val)
+	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="5" rx="4" ry="4" y="5" height="16" width="%f"/><text transform="translate(%f,%f)" fill="white" x="%d" y="18" font-family="Arial" font-size="11pt"><tspan dx="5" fill="black">%s</tspan></text>`,
+		tx, ty, color, width, tx, ty, highlight, valWidth+20.0, tx, ty, xPos, val)
 }
 
 func drawHelperText(val string, tx, ty, width, valWidth float64, platform string) string {
@@ -194,8 +162,8 @@ func drawHelperText(val string, tx, ty, width, valWidth float64, platform string
 		color = "#ff3052"
 		highlight = "#ffacba"
 	}
-	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="18" rx="4" ry="4" y="5" height="16" width="%f"/><text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11">"</text><text transform="translate(%f,%f)" fill="black" x="30" y="18" font-family="Arial" font-size="11">%s</text><text transform="translate(%f,%f)" fill="white" x="%f" y="18" font-family="Arial" font-size="11">"</text>`,
-		tx, ty, color, tertiaryColor(color), width, tx, ty, highlight, valWidth+25.0, tx, ty, tx, ty, val, tx, ty, valWidth+46.0)
+	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="18" rx="4" ry="4" y="5" height="16" width="%f"/><text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11pt">"</text><text transform="translate(%f,%f)" fill="black" x="30" y="18" font-family="Arial" font-size="11pt">%s</text><text transform="translate(%f,%f)" fill="white" x="%f" y="18" font-family="Arial" font-size="11pt">"</text>`,
+		tx, ty, color, width, tx, ty, highlight, valWidth+25.0, tx, ty, tx, ty, val, tx, ty, valWidth+46.0)
 }
 
 func drawHelperList(tx, ty, width float64, platform string) string {
@@ -212,8 +180,8 @@ func drawHelperList(tx, ty, width float64, platform string) string {
 		color = "#00bbf9"
 		stroke = "#004bfd"
 	}
-	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="8" rx="5" ry="4" y="4" height="16" width="20" stroke="white" stroke-width="0.5"/><text transform="translate(%f,%f)" fill="white" x="11" y="18" font-family="Arial" font-size="12">⚙</text><text transform="translate(%f,%f)" fill="white" x="38" y="18" font-family="Arial" font-size="11">create empty list</text>`,
-		tx, ty, color, tertiaryColor(color), width, tx, ty, stroke, tx, ty, tx, ty)
+	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="8" rx="5" ry="4" y="4" height="16" width="20" stroke="white" stroke-width="0.5"/><text transform="translate(%f,%f)" fill="white" x="11" y="18" font-family="Arial" font-size="12pt">⚙</text><text transform="translate(%f,%f)" fill="white" x="38" y="18" font-family="Arial" font-size="11pt">create empty list</text>`,
+		tx, ty, color, width, tx, ty, stroke, tx, ty, tx, ty)
 }
 
 func drawHelperDictionary(tx, ty, width float64, platform string) string {
@@ -230,8 +198,8 @@ func drawHelperDictionary(tx, ty, width float64, platform string) string {
 		color = "#190e4f"
 		stroke = "#0a06b9"
 	}
-	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="8" rx="5" ry="4" y="4" height="16" width="20" stroke="white" stroke-width="0.5"/><text transform="translate(%f,%f)" fill="white" x="11" y="18" font-family="Arial" font-size="12">⚙</text><text transform="translate(%f,%f)" fill="white" x="38" y="18" font-family="Arial" font-size="11">create empty dictionary</text>`,
-		tx, ty, color, tertiaryColor(color), width, tx, ty, stroke, tx, ty, tx, ty)
+	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="8" rx="5" ry="4" y="4" height="16" width="20" stroke="white" stroke-width="0.5"/><text transform="translate(%f,%f)" fill="white" x="11" y="18" font-family="Arial" font-size="12pt">⚙</text><text transform="translate(%f,%f)" fill="white" x="38" y="18" font-family="Arial" font-size="11pt">create empty dictionary</text>`,
+		tx, ty, color, width, tx, ty, stroke, tx, ty, tx, ty)
 }
 
 func drawHelperMakeList(tx, ty float64, items []string, itemType string, platform string) (string, float64) {
@@ -257,7 +225,7 @@ func drawHelperMakeList(tx, ty float64, items []string, itemType string, platfor
 
 	listWidth := 140.0
 	// Build the main list block path
-	path := fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%f`, tx, ty, color, tertiaryColor(color), listWidth)
+	path := fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%f`, tx, ty, color, listWidth)
 	for i := 0; i < count; i++ {
 		path += "v5c0 10-8-8-8 7.5s8-2.5 8 7.5v5"
 	}
@@ -265,8 +233,8 @@ func drawHelperMakeList(tx, ty float64, items []string, itemType string, platfor
 
 	// Draw gear icon and "make a list" text
 	gearXML := fmt.Sprintf(`<rect transform="translate(%f,%f)" fill="%s" x="8" rx="5" ry="4" y="4" height="16" width="20" stroke="white" stroke-width="0.5"/>`, tx, ty, stroke)
-	gearXML += fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="11" y="18" font-family="Arial" font-size="12">⚙</text>`, tx, ty)
-	gearXML += fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="38" y="18" font-family="Arial" font-size="11">make a list</text>`, tx, ty)
+	gearXML += fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="11" y="18" font-family="Arial" font-size="12pt">⚙</text>`, tx, ty)
+	gearXML += fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="38" y="18" font-family="Arial" font-size="11pt">make a list</text>`, tx, ty)
 
 	itemsXML := ""
 	maxItemWidth := 0.0
@@ -393,15 +361,15 @@ func drawHelperMakeDictionary(tx, ty float64, pairs []string, platform string) (
 	}
 
 	// Draw the main left block with sockets
-	path := fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%f`, tx, ty, color, tertiaryColor(color), leftWidth)
+	path := fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%f`, tx, ty, color, leftWidth)
 	for i := 0; i < count; i++ {
 		path += "v5c0 10-8-8-8 7.5s8-2.5 8 7.5v5"
 	}
 	path += `H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/>`
 
 	gearXML := fmt.Sprintf(`<rect transform="translate(%f,%f)" fill="%s" x="8" rx="5" ry="4" y="4" height="16" width="20" stroke="white" stroke-width="0.5"/>`, tx, ty, stroke)
-	gearXML += fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="11" y="18" font-family="Arial" font-size="12">⚙</text>`, tx, ty)
-	gearXML += fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="38" y="18" font-family="Arial" font-size="11">make a dictionary</text>`, tx, ty)
+	gearXML += fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="11" y="18" font-family="Arial" font-size="12pt">⚙</text>`, tx, ty)
+	gearXML += fmt.Sprintf(`<text transform="translate(%f,%f)" fill="white" x="38" y="18" font-family="Arial" font-size="11pt">make a dictionary</text>`, tx, ty)
 
 	elementsXML := ""
 	for i, p := range parsed {
@@ -415,11 +383,11 @@ func drawHelperMakeDictionary(tx, ty float64, pairs []string, platform string) (
 		valBlockX := valLabelX + valLabelW + 15.0
 
 		// 1. Draw the pair block (solid block with left plug and flat right edge)
-		elementsXML += fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/>`,
-			pairX, rowY, color, tertiaryColor(color), p.pairBlockW)
+		elementsXML += fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/>`,
+			pairX, rowY, color, p.pairBlockW)
 
 		// 2. Draw "key" label text
-		elementsXML += fmt.Sprintf(`<text fill="white" x="%f" y="%f" font-family="Arial" font-size="11">key</text>`,
+		elementsXML += fmt.Sprintf(`<text fill="white" x="%f" y="%f" font-family="Arial" font-size="11pt">key</text>`,
 			pairX+keyLabelX, rowY+17.0)
 
 		// 3. Draw inline socket (pocket) for the key block
@@ -430,7 +398,7 @@ func drawHelperMakeDictionary(tx, ty float64, pairs []string, platform string) (
 		elementsXML += drawHelperText(p.key, pairX+keyBlockX, rowY, p.keyBlockW, p.keyBlockW-60.0, platform)
 
 		// 5. Draw "value" label text
-		elementsXML += fmt.Sprintf(`<text fill="white" x="%f" y="%f" font-family="Arial" font-size="11">value</text>`,
+		elementsXML += fmt.Sprintf(`<text fill="white" x="%f" y="%f" font-family="Arial" font-size="11pt">value</text>`,
 			pairX+valLabelX, rowY+17.0)
 
 		// 6. Draw inline socket (pocket) for the value block
@@ -452,8 +420,8 @@ func drawHelperColor(tx, ty, width float64, platform, color string) string {
 	case "niotron":
 		bg = "#8854d0"
 	}
-	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="8" rx="4" ry="4" y="4.5" height="16" width="25"/>`,
-		tx, ty, bg, tertiaryColor(bg), width, tx, ty, color)
+	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="8" rx="4" ry="4" y="4.5" height="16" width="25"/>`,
+		tx, ty, bg, width, tx, ty, color)
 }
 
 func drawHelperVariable(name string, tx, ty, width, nameWidth float64, platform string) string {
@@ -471,15 +439,15 @@ func drawHelperVariable(name string, tx, ty, width, nameWidth float64, platform 
 		color = "#e4572e"
 		highlight = "#f4bcab"
 	}
-	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="35" rx="4" ry="4" y="4" height="17" width="%f"/><text transform="translate(%f,%f)" fill="white" x="9" y="17" font-family="Arial" font-size="11">get</text><text transform="translate(%f,%f)" x="40" y="17" font-family="Arial" font-size="11"><tspan fill="black">%s</tspan><tspan dx="3" fill="%s">▾</tspan></text>`,
-		tx, ty, color, tertiaryColor(color), width, tx, ty, highlight, nameWidth+20.0, tx, ty, tx, ty, name, color)
+	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="35" rx="4" ry="4" y="4" height="17" width="%f"/><text transform="translate(%f,%f)" fill="white" x="9" y="17" font-family="Arial" font-size="11pt">get</text><text transform="translate(%f,%f)" x="40" y="17" font-family="Arial" font-size="11pt"><tspan fill="black">%s</tspan><tspan dx="3" fill="%s">▾</tspan></text>`,
+		tx, ty, color, width, tx, ty, highlight, nameWidth+20.0, tx, ty, tx, ty, name, color)
 }
 
 func drawHelperGetter(component, propName string, tx, ty, width, compWidth, propWidth float64, platform string) string {
 	component = html.EscapeString(component)
 	propName = html.EscapeString(propName)
-	color := "#439970"
-	highlight := "#B4D6C6"
+	color := "#38855e"
+	highlight := "#A8C2B4"
 	switch platform {
 	case "kodular":
 		color = "#47a84c"
@@ -491,14 +459,14 @@ func drawHelperGetter(component, propName string, tx, ty, width, compWidth, prop
 		color = "#46a06f"
 		highlight = "#AECDBC"
 	}
-	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="5" rx="4" ry="4" y="4" height="17" width="%f"/><text transform="translate(%f,%f)" x="9" y="17" font-family="Arial" font-size="11"><tspan fill="black">%s1</tspan><tspan fill="%s">▾</tspan><tspan fill="white" dx="8">.</tspan></text><rect transform="translate(%f,%f)" fill="%s" x="%f" rx="4" ry="4" y="4" height="17" width="%f"/><text transform="translate(%f,%f)" x="%f" y="17" font-family="Arial" font-size="11"><tspan fill="black">%s</tspan><tspan fill="%s">▾</tspan></text>`,
-		tx, ty, color, tertiaryColor(color), width, tx, ty, highlight, compWidth+30.0, tx, ty, component, color, tx, ty, highlight, compWidth+45.0, propWidth+20.0, tx, ty, compWidth+50.0, propName, color)
+	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect transform="translate(%f,%f)" fill="%s" x="5" rx="4" ry="4" y="4" height="17" width="%f"/><text transform="translate(%f,%f)" x="9" y="17" font-family="Arial" font-size="11pt"><tspan fill="black">%s1</tspan><tspan fill="%s">▾</tspan><tspan fill="white" dx="8">.</tspan></text><rect transform="translate(%f,%f)" fill="%s" x="%f" rx="4" ry="4" y="4" height="17" width="%f"/><text transform="translate(%f,%f)" x="%f" y="17" font-family="Arial" font-size="11pt"><tspan fill="black">%s</tspan><tspan fill="%s">▾</tspan></text>`,
+		tx, ty, color, width, tx, ty, highlight, compWidth+30.0, tx, ty, component, color, tx, ty, highlight, compWidth+45.0, propWidth+20.0, tx, ty, compWidth+50.0, propName, color)
 }
 
 func drawHelperMethod(component, methodName string, tx, ty, width, compWidth float64, platform string) string {
 	component = html.EscapeString(component)
 	methodName = html.EscapeString(methodName)
-	color := "#7C5385"
+	color := "#986ea1"
 	highlight := "#CBBACE"
 	switch platform {
 	case "kodular":
@@ -511,8 +479,8 @@ func drawHelperMethod(component, methodName string, tx, ty, width, compWidth flo
 		color = "#ad74ee"
 		highlight = "#D1BBEB"
 	}
-	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11">call</text><rect transform="translate(%f,%f)" fill="%s" x="40" rx="4" ry="4" y="4" height="17" width="%f"/><text transform="translate(%f,%f)" x="45" y="17" font-family="Arial" font-size="11"><tspan fill="black">%s1</tspan><tspan fill="%s">▾</tspan></text><text transform="translate(%f,%f)" fill="white" x="%f" y="17" font-family="Arial" font-size="11">.%s</text>`,
-		tx, ty, color, tertiaryColor(color), width, tx, ty, tx, ty, highlight, compWidth+30.0, tx, ty, component, color, tx, ty, compWidth+75.0, methodName)
+	return fmt.Sprintf(`<path transform="translate(%f,%f)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><text transform="translate(%f,%f)" fill="white" x="10" y="18" font-family="Arial" font-size="11pt">call</text><rect transform="translate(%f,%f)" fill="%s" x="40" rx="4" ry="4" y="4" height="17" width="%f"/><text transform="translate(%f,%f)" x="45" y="17" font-family="Arial" font-size="11pt"><tspan fill="black">%s1</tspan><tspan fill="%s">▾</tspan></text><text transform="translate(%f,%f)" fill="white" x="%f" y="17" font-family="Arial" font-size="11pt">.%s</text>`,
+		tx, ty, color, width, tx, ty, tx, ty, highlight, compWidth+30.0, tx, ty, component, color, tx, ty, compWidth+75.0, methodName)
 }
 
 // Core SVG templates (replacing db, dc, dd, de, di, dk, dl, dh)
@@ -535,49 +503,57 @@ func GenerateEventSVG(platform string, componentName string, event *ComponentEve
 
 	eventName := event.Name
 	eventDotName := "." + eventName
+	eventLabelWidth := MeasureTextWidth(eventDotName)
+	compLabelWidth := MeasureTextWidth(componentName + "1")
+	doLabelWidth := MeasureTextWidth("when▾") // static text size reference
+	baseWidth := 54.0 + doLabelWidth + compLabelWidth + eventLabelWidth
 
-	// Title-row geometry, all measured at the 11px face MIT Blockly uses.
-	// "when" at x=9, the component name 15px after it, the component pill
-	// hugging the name + dropdown arrow, the event name after the pill.
-	whenW := MeasureTextWidth("when")
-	compW := MeasureTextWidth(componentName + "1")
-	eventW := MeasureTextWidth(eventDotName)
-	pillX := 20.0 + whenW
-	pillW := compW + 18.0
-	titleEndX := pillX + pillW + 6.0 + eventW
-
-	// Event parameters sit on the title row in MIT (horizontal by default),
-	// as pills after the event name.
+	paramCount := len(event.Params)
 	paramRects := ""
-	paramText := ""
-	paramX := titleEndX + 8.0
-	for _, p := range event.Params {
-		pw := MeasureTextWidth(p.Name)
-		paramRects += fmt.Sprintf(`<rect fill="%s" x="%f" rx="4" ry="4" y="5" height="16" width="%f"/>`, pillColor, paramX, pw+14.0)
-		paramText += fmt.Sprintf(`<tspan fill="black" x="%f" y="18">%s</tspan>`, paramX+7.0, html.EscapeString(p.Name))
-		paramX += pw + 14.0 + 8.0
+	paramTspans := ""
+
+	if paramCount > 0 {
+		firstParam := event.Params[0].Name
+		paramWidth := MeasureTextWidth(firstParam)
+		paramTspans = fmt.Sprintf(`<tspan fill="black" x="24" dy="25">%s</tspan>`, firstParam)
+		totalParamWidth := 38.0 + paramWidth + 14.0
+		paramRects = fmt.Sprintf(`<rect fill="%s" x="18.0" rx="4" ry="4" y="30" height="16" width="%f"/>`, pillColor, paramWidth+14.0)
+		nextX := 18.0 + paramWidth + 26.0
+
+		for i := 1; i < paramCount; i++ {
+			p := event.Params[i].Name
+			pw := MeasureTextWidth(p)
+			paramRects += fmt.Sprintf(`<rect fill="%s" x="%f" rx="4" ry="4" y="30" height="16" width="%f"/>`, pillColor, nextX, pw+14.0)
+			nextX += pw + 26.0
+			totalParamWidth += pw + 26.0
+			paramTspans += fmt.Sprintf(`<tspan fill="black" dx="26">%s</tspan>`, p)
+		}
+
+		if totalParamWidth >= baseWidth {
+			baseWidth = totalParamWidth
+		}
 	}
 
-	baseWidth := titleEndX + 8.0
-	if paramX > baseWidth {
-		baseWidth = paramX
+	var svg string
+	if paramCount > 0 {
+		svg = fmt.Sprintf(`<svg width="%f" height="85" xmlns="http://www.w3.org/2000/svg"><path fill="%s" d="m0 8A8 8 0 0 1 8 0H%fv50H66.6l-6 4-3 0-6-4h-7a8 8 0 0 0-8 8v8a8 8 0 0 0 8 8H%fv10H8a8 8 0 0 1-8-8z"/><rect fill="%s" x="54" rx="4" ry="4" y="5" height="16" width="%f"/>`,
+			baseWidth, color, baseWidth, baseWidth, tagColor, compLabelWidth+26.0)
+		svg += paramRects
+		svg += fmt.Sprintf(`<text fill="white" x="9" y="18" font-family="Arial" font-size="11pt"><tspan>when</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan>`,
+			componentName, color, eventDotName)
+		svg += paramTspans
+		svg += `<tspan fill="white" x="9" dy="25">do</tspan></text></svg>`
+	} else {
+		svg = fmt.Sprintf(`<svg width="%f" height="60" xmlns="http://www.w3.org/2000/svg"><path fill="%s" d="m0 8A8 8 0 0 1 8 0H%fv25H66.6l-6 4-3 0-6-4h-7a8 8 0 0 0-8 8v8a8 8 0 0 0 8 8H%fv10H8a8 8 0 0 1-8-8z"/><rect fill="%s" x="54" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="9" y="18" font-family="Arial" font-size="11pt"><tspan>when</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan><tspan x="9" dy="25">do</tspan></text></svg>`,
+			baseWidth, color, baseWidth, baseWidth, tagColor, compLabelWidth+26.0, componentName, color, eventDotName)
 	}
-
-	// Geras outline, 54px tall: title row 25 + "do" row 25 + bottom tab 4.
-	// No hat, no top notch, and no recess in the "do" row — MIT's event
-	// block is a solid rounded rectangle; nested blocks draw on top of
-	// the "do" row, indented ~35px. (The old outline cut a recess into
-	// the left edge, which rendered as a transparent hole.)
-	svg := fmt.Sprintf(`<svg width="%f" height="54" xmlns="http://www.w3.org/2000/svg"><path fill="%s" stroke="%s" stroke-width="1" d="m0 8A8 8 0 0 1 8 0H%fA8 8 0 0 1 %f 8V42A8 8 0 0 1 %f 50H27l-6 4-3 0-6-4H8A8 8 0 0 1 0 42z"/><line x1="8" y1="49.5" x2="12" y2="49.5" stroke="%s" stroke-width="1"/><line x1="27" y1="49.5" x2="%f" y2="49.5" stroke="%s" stroke-width="1"/><rect fill="%s" x="%f" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="9" y="18" font-family="Arial" font-size="11"><tspan>when</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="6">%s</tspan><tspan x="9" dy="25">do</tspan>%s</text>`,
-		baseWidth, color, tertiaryColor(color), baseWidth-8.0, baseWidth, baseWidth-8.0, darkColor(color), baseWidth-8.0, darkColor(color), tagColor, pillX, pillW, componentName, color, eventDotName, paramText)
-	svg += paramRects + "</svg>"
 
 	return svg
 }
 
 func GenerateGetterSVG(platform string, componentName string, prop *ComponentProperty) string {
-	color := "#439970"
-	tagColor := "#B4D6C6"
+	color := "#266643"
+	tagColor := "#A8C2B4"
 	switch platform {
 	case "kodular":
 		color = "#388E3C"
@@ -595,8 +571,8 @@ func GenerateGetterSVG(platform string, componentName string, prop *ComponentPro
 	compWidth := MeasureTextWidth(componentName + "1")
 	baseWidth := compWidth + 61.0 + propWidth + MeasureTextWidth("▾▾.")
 
-	return fmt.Sprintf(`<svg width="%f" height="25" xmlns="http://www.w3.org/2000/svg"><path transform="translate(8,0)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect fill="%s" x="13" rx="4" ry="4" y="5" height="16" width="%f"/><rect fill="%s" x="%f" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="black" x="18" y="18" font-family="Arial" font-size="11"><tspan>%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan fill="white" dx="8">.</tspan><tspan dx="10">%s</tspan><tspan dx="4" fill="%s">▾</tspan></text></svg>`,
-		baseWidth, color, tertiaryColor(color), baseWidth, tagColor, compWidth+26.0, tagColor, compWidth+53.0, propWidth+26.0, componentName, color, propName, color)
+	return fmt.Sprintf(`<svg width="%f" height="26" xmlns="http://www.w3.org/2000/svg"><path transform="translate(8,0)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect fill="%s" x="13" rx="4" ry="4" y="5" height="16" width="%f"/><rect fill="%s" x="%f" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="black" x="18" y="18" font-family="Arial" font-size="11pt"><tspan>%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan fill="white" dx="8">.</tspan><tspan dx="10">%s</tspan><tspan dx="4" fill="%s">▾</tspan></text></svg>`,
+		baseWidth, color, baseWidth, tagColor, compWidth+26.0, tagColor, compWidth+53.0, propWidth+26.0, componentName, color, propName, color)
 }
 
 func GenerateMethodSVG(platform string, componentName string, method *ComponentMethod) string {
@@ -859,12 +835,12 @@ func GenerateMethodSVG(platform string, componentName string, method *ComponentM
 	var svg string
 	if hasReturn {
 		if paramCount > 0 {
-			svg = fmt.Sprintf(`<svg width="%f" height="%f" xmlns="http://www.w3.org/2000/svg"><path transform="translate(8,0)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv30c0 10-8-8-8 7.5s8-2.5 8 7.5`,
-				baseWidth+8.0, svgHeight, color, tertiaryColor(color), bodyWidth)
+			svg = fmt.Sprintf(`<svg width="%f" height="%f" xmlns="http://www.w3.org/2000/svg"><path transform="translate(8,0)" fill="%s" d="m0 0H%fv30c0 10-8-8-8 7.5s8-2.5 8 7.5`,
+				baseWidth+8.0, svgHeight, color, bodyWidth)
 			for i := 0; i < paramCount-1; i++ {
 				svg += "v10c0 10-8-8-8 7.5s8-2.5 8 7.5"
 			}
-			svg += fmt.Sprintf(`v%fH0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect fill="%s" x="50" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="18" y="18" font-family="Arial" font-size="11"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan>`,
+			svg += fmt.Sprintf(`v%fH0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect fill="%s" x="50" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="18" y="18" font-family="Arial" font-size="11pt"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan>`,
 				svgHeight-(20.0+float64(paramCount)*25.0), tagColor, compLabelWidth+26.0, componentName, color, methodDotName)
 
 			firstParam := method.Params[0].Name
@@ -877,18 +853,18 @@ func GenerateMethodSVG(platform string, componentName string, method *ComponentM
 			}
 			svg += "</text>" + helpersXML + "</svg>"
 		} else {
-			svg = fmt.Sprintf(`<svg width="%f" height="25" xmlns="http://www.w3.org/2000/svg"><path transform="translate(8,0)" fill="%s" stroke="%s" stroke-width="1" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect fill="%s" x="50" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="18" y="18" font-family="Arial" font-size="11"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan></text></svg>`,
-				baseWidth, color, tertiaryColor(color), bodyWidth, tagColor, compLabelWidth+26.0, componentName, color, methodDotName)
+			svg = fmt.Sprintf(`<svg width="%f" height="26" xmlns="http://www.w3.org/2000/svg"><path transform="translate(8,0)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect fill="%s" x="50" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="18" y="18" font-family="Arial" font-size="11pt"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan></text></svg>`,
+				baseWidth, color, bodyWidth, tagColor, compLabelWidth+26.0, componentName, color, methodDotName)
 		}
 	} else {
 		if paramCount > 0 {
-			svg = fmt.Sprintf(`<svg width="%f" height="%f" xmlns="http://www.w3.org/2000/svg"><path fill="%s" stroke="%s" stroke-width="1" d="m0 8A8 8 0 0 1 8 0H12l6 4 3 0 6-4H%fv25v5c0 10-8-8-8 7.5s8-2.5 8 7.5`,
-				baseWidth, svgHeight, color, tertiaryColor(color), bodyWidth)
+			svg = fmt.Sprintf(`<svg width="%f" height="%f" xmlns="http://www.w3.org/2000/svg"><path fill="%s" d="m0 8A8 8 0 0 1 8 0H15l6 4 3 0 6-4H%fv25v5c0 10-8-8-8 7.5s8-2.5 8 7.5`,
+				baseWidth, svgHeight, color, bodyWidth)
 			for i := 0; i < paramCount-1; i++ {
 				svg += "v10c0 10-8-8-8 7.5s8-2.5 8 7.5"
 			}
-			svg += fmt.Sprintf(`v%fH27l-6 4-3 0-6-4H8a8 8 0 0 1-8-8z"/><line x1="8" y1="%f" x2="12" y2="%f" stroke="%s" stroke-width="1"/><line x1="27" y1="%f" x2="%f" y2="%f" stroke="%s" stroke-width="1"/><rect fill="%s" x="42" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="10" y="18" font-family="Arial" font-size="11"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan>`,
-				svgHeight-(25.0+float64(paramCount)*25.0), svgHeight-5.5, svgHeight-5.5, darkColor(color), svgHeight-5.5, bodyWidth-8.0, svgHeight-5.5, darkColor(color), tagColor, compLabelWidth+26.0, componentName, color, methodDotName)
+			svg += fmt.Sprintf(`v%fH29.5l-6 4-3 0-6-4H8a8 8 0 0 1-8-8z"/><rect fill="%s" x="42" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan>`,
+				svgHeight-(25.0+float64(paramCount)*25.0), tagColor, compLabelWidth+26.0, componentName, color, methodDotName)
 
 			firstParam := method.Params[0].Name
 			paramWidth := MeasureTextWidth(firstParam)
@@ -901,8 +877,8 @@ func GenerateMethodSVG(platform string, componentName string, method *ComponentM
 			svg += "</text>" + helpersXML + "</svg>"
 		} else {
 			baseWidth -= 8.0
-			svg = fmt.Sprintf(`<svg width="%f" height="30" xmlns="http://www.w3.org/2000/svg"><path fill="%s" stroke="%s" stroke-width="1" d="m0 8A8 8 0 0 1 8 0H12l6 4 3 0 6-4H%fv25H27l-6 4-3 0-6-4H8a8 8 0 0 1-8-8z"/><line x1="8" y1="24.5" x2="12" y2="24.5" stroke="%s" stroke-width="1"/><line x1="27" y1="24.5" x2="%f" y2="24.5" stroke="%s" stroke-width="1"/><rect fill="%s" x="42" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="10" y="18" font-family="Arial" font-size="11"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan></text></svg>`,
-				baseWidth, color, tertiaryColor(color), bodyWidth, darkColor(color), bodyWidth-8.0, darkColor(color), tagColor, compLabelWidth+26.0, componentName, color, methodDotName)
+			svg = fmt.Sprintf(`<svg width="%f" height="30" xmlns="http://www.w3.org/2000/svg"><path fill="%s" d="m0 8A8 8 0 0 1 8 0H15l6 4 3 0 6-4H%fv25H29.5l-6 4-3 0-6-4H8a8 8 0 0 1-8-8z"/><rect fill="%s" x="42" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan></text></svg>`,
+				baseWidth, color, bodyWidth, tagColor, compLabelWidth+26.0, componentName, color, methodDotName)
 		}
 	}
 
@@ -1089,8 +1065,8 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 	}
 
 	totalWidth := baseWidth + valWidth
-	svg := fmt.Sprintf(`<svg width="%f" height="%f" xmlns="http://www.w3.org/2000/svg"><path fill="%s" stroke="%s" stroke-width="1" d="m0 8A8 8 0 0 1 8 0H12l6 4 3 0 6-4H%fv5c0 10-8-8-8 7.5s8-2.5 8 7.5v%fH27l-6 4-3 0-6-4H8a8 8 0 0 1-8-8z"/><line x1="8" y1="%f" x2="12" y2="%f" stroke="%s" stroke-width="1"/><line x1="27" y1="%f" x2="%f" y2="%f" stroke="%s" stroke-width="1"/><rect fill="%s" x="39" rx="4" ry="4" y="5" height="16" width="%f"/><rect fill="%s" x="%f" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="10" y="18" font-family="Arial" font-size="11"><tspan>set</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="8">.</tspan><tspan dx="10" fill="black">%s</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="14">to</tspan></text>`,
-		totalWidth, height, color, tertiaryColor(color), baseWidth, height-25.0, height-5.5, height-5.5, darkColor(color), height-5.5, baseWidth-8.0, height-5.5, darkColor(color), tagColor, compWidth+26.0, tagColor, compWidth+79.0, propWidth+26.0, componentName, color, propName, color)
+	svg := fmt.Sprintf(`<svg width="%f" height="%f" xmlns="http://www.w3.org/2000/svg"><path fill="%s" d="m0 8A8 8 0 0 1 8 0H15l6 4 3 0 6-4H%fv5c0 10-8-8-8 7.5s8-2.5 8 7.5v%fH29.5l-6 4-3 0-6-4H8a8 8 0 0 1-8-8z"/><rect fill="%s" x="39" rx="4" ry="4" y="5" height="16" width="%f"/><rect fill="%s" x="%f" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan>set</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="8">.</tspan><tspan dx="10" fill="black">%s</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="14">to</tspan></text>`,
+		totalWidth, height, color, baseWidth, height-25.0, tagColor, compWidth+26.0, tagColor, compWidth+79.0, propWidth+26.0, componentName, color, propName, color)
 	svg += helpersXML + "</svg>"
 
 	return svg
@@ -1301,7 +1277,7 @@ func GenerateHelperSVG(platform string, tag string, defaultOpt string) string {
 
 	dropdownXML := drawHelperDropdown(tag, defaultOpt, 8.0, 0.0, blockWidth, tagWidth, optWidth, false, errorBg, errorHighlight)
 
-	return fmt.Sprintf(`<svg width="%f" height="25" xmlns="http://www.w3.org/2000/svg">%s</svg>`, svgWidth, dropdownXML)
+	return fmt.Sprintf(`<svg width="%f" height="26" xmlns="http://www.w3.org/2000/svg">%s</svg>`, svgWidth, dropdownXML)
 }
 
 func WriteSVGFile(destPath string, content string) error {

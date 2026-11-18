@@ -141,7 +141,7 @@ func drawStringWithTriangle(ctx *gg.Context, text string, x, y, fontSize float64
 			ctx.DrawString(str, currX, y)
 			drawer := font.Drawer{Face: fontFace}
 			wAdvance := float64(drawer.MeasureString(str) >> 6)
-			currX += wAdvance
+			currX += wAdvance * 1.045
 			pending.Reset()
 		}
 	}
@@ -163,7 +163,7 @@ func drawStringWithTriangle(ctx *gg.Context, text string, x, y, fontSize float64
 			ctx.SetHexColor(color)
 			ctx.Fill()
 
-			currX += triW + 3.0
+			currX += (triW + 3.0) * 1.045
 		case '⚙':
 			flushPending()
 			// Draw gear ⚙ manually
@@ -176,7 +176,7 @@ func drawStringWithTriangle(ctx *gg.Context, text string, x, y, fontSize float64
 
 			drawGear(ctx, cx, cy, rVal, color)
 
-			currX += gearW + 4.0
+			currX += (gearW + 4.0) * 1.045
 		default:
 			pending.WriteRune(r)
 		}
@@ -246,13 +246,12 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 		currX := tx + startX
 		currY := ty + startY
 
-		// Resolve font size. MIT Blockly uses 11px (FIELD_TEXT_FONTSIZE=11);
-		// the SVG carries unitless px values. A "pt" suffix, if one ever
-		// appears, is treated as px — never scaled by 96/72.
+		// Resolve font size
 		fontSize := 11.0 // default
 		if textNode.FontSize != "" {
 			if strings.HasSuffix(textNode.FontSize, "pt") {
-				fontSize, _ = strconv.ParseFloat(strings.TrimSuffix(textNode.FontSize, "pt"), 64)
+				pt, _ := strconv.ParseFloat(strings.TrimSuffix(textNode.FontSize, "pt"), 64)
+				fontSize = pt * 1.3333333333333333
 			} else {
 				fontSize, _ = strconv.ParseFloat(strings.TrimSuffix(textNode.FontSize, "px"), 64)
 			}
@@ -285,7 +284,7 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 			}
 			if tspan.Dx != "" {
 				val, _ := strconv.ParseFloat(tspan.Dx, 64)
-				currX += val
+				currX += val * 1.045
 			}
 			if tspan.Dy != "" {
 				val, _ := strconv.ParseFloat(tspan.Dy, 64)
