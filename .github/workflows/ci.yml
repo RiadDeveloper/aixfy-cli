@@ -201,7 +201,7 @@ jobs:
         run: |
           cd DepProj
           ../aixfy test --init
-          test -f test/DepProjTest.java
+          test -f test/com/example/dep/depproj/DepProjTest.java
           ../aixfy test
           # A second component, then a rebuild.
           ../aixfy add Second

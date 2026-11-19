@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -66,6 +67,57 @@ func countPathBlocks(t *testing.T, rcFile string) int {
 	return strings.Count(string(data), "Added by aixfy installer")
 }
 
+// installerRCFile mirrors the bash branch of install.sh's rc-file
+// selection: macOS always uses ~/.bash_profile (login shells read
+// it; .bashrc is not read the way it is on Linux), and so does any
+// home that already has a .bash_profile — otherwise ~/.bashrc.
+// It is a pure function of GOOS so the darwin branch is
+// unit-testable on Linux: a GOOS=darwin test binary cannot execute
+// here, so the CI macOS installer job is the live check for it.
+// install.sh also has fish/zsh branches, but those are selected by
+// $SHELL, not by OS, and the tests below always run bash
+// (runInstallSh sets SHELL=/bin/bash), so they are out of scope
+// here. install.sh has no Windows branch — Windows uses
+// install.ps1 — so there is no windows case to cover.
+func installerRCFile(goos, home string) string {
+	if goos == "darwin" {
+		return filepath.Join(home, ".bash_profile")
+	}
+	if info, err := os.Stat(filepath.Join(home, ".bash_profile")); err == nil && !info.IsDir() {
+		return filepath.Join(home, ".bash_profile")
+	}
+	return filepath.Join(home, ".bashrc")
+}
+
+func TestInstallerRCFile(t *testing.T) {
+	home := t.TempDir()
+
+	// Linux home with no .bash_profile: .bashrc.
+	if got := installerRCFile("linux", home); got != filepath.Join(home, ".bashrc") {
+		t.Errorf("linux without .bash_profile: got %q, want .bashrc", got)
+	}
+	// Linux home that already has a .bash_profile: install.sh's
+	// `-f ~/.bash_profile` check picks it instead.
+	if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte("# existing\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := installerRCFile("linux", home); got != filepath.Join(home, ".bash_profile") {
+		t.Errorf("linux with .bash_profile: got %q, want .bash_profile", got)
+	}
+
+	// macOS always uses .bash_profile, with or without one present.
+	macHome := t.TempDir()
+	if got := installerRCFile("darwin", macHome); got != filepath.Join(macHome, ".bash_profile") {
+		t.Errorf("darwin without .bash_profile: got %q, want .bash_profile", got)
+	}
+	if err := os.WriteFile(filepath.Join(macHome, ".bash_profile"), []byte("# existing\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := installerRCFile("darwin", macHome); got != filepath.Join(macHome, ".bash_profile") {
+		t.Errorf("darwin with .bash_profile: got %q, want .bash_profile", got)
+	}
+}
+
 func TestInstallShFromDistIdempotent(t *testing.T) {
 	home := t.TempDir()
 	dist := fakeDist(t)
@@ -84,9 +136,9 @@ func TestInstallShFromDistIdempotent(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(installDir, "icon.png")); err != nil {
 		t.Errorf("installed icon.png missing: %v", err)
 	}
-	rcFile := filepath.Join(home, ".bashrc")
+	rcFile := installerRCFile(runtime.GOOS, home)
 	if n := countPathBlocks(t, rcFile); n != 1 {
-		t.Errorf(".bashrc has %d aixfy PATH blocks after first install, want 1", n)
+		t.Errorf("%s has %d aixfy PATH blocks after first install, want 1", rcFile, n)
 	}
 	if !strings.Contains(out, "Verified") {
 		t.Errorf("installer output has no verification line:\n%s", out)
@@ -98,7 +150,7 @@ func TestInstallShFromDistIdempotent(t *testing.T) {
 		t.Fatalf("second install.sh failed: %v\n%s", err, out)
 	}
 	if n := countPathBlocks(t, rcFile); n != 1 {
-		t.Errorf(".bashrc has %d aixfy PATH blocks after second install, want 1", n)
+		t.Errorf("%s has %d aixfy PATH blocks after second install, want 1", rcFile, n)
 	}
 }
 
@@ -110,8 +162,9 @@ func TestInstallShNoModifyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install.sh failed: %v\n%s", err, out)
 	}
-	if n := countPathBlocks(t, filepath.Join(home, ".bashrc")); n != 0 {
-		t.Errorf(".bashrc has %d aixfy PATH blocks with --no-modify-path, want 0", n)
+	rcFile := installerRCFile(runtime.GOOS, home)
+	if n := countPathBlocks(t, rcFile); n != 0 {
+		t.Errorf("%s has %d aixfy PATH blocks with --no-modify-path, want 0", rcFile, n)
 	}
 	if !strings.Contains(out, "Skipped PATH setup") {
 		t.Errorf("installer output does not say PATH setup was skipped:\n%s", out)
@@ -127,10 +180,17 @@ func TestInstallShFreshShellFindsAixfy(t *testing.T) {
 	if _, err := runInstallSh(t, home, dist, "-y"); err != nil {
 		t.Fatal(err)
 	}
-	// A fresh interactive shell in an unrelated directory, with the
-	// scratch HOME: `aixfy` must resolve through the edited rc file.
+	// A fresh shell in an unrelated directory, with the scratch
+	// HOME: `aixfy` must resolve through the edited rc file.
+	// .bash_profile is read by login shells, .bashrc by interactive
+	// ones — use the kind that reads the file install.sh edited
+	// (bash -l on macOS, matching the CI job; bash -i on Linux).
 	unrelated := t.TempDir()
-	cmd := exec.Command("bash", "-i", "-c", "command -v aixfy && aixfy --help")
+	shellArgs := []string{"-i", "-c", "command -v aixfy && aixfy --help"}
+	if runtime.GOOS == "darwin" {
+		shellArgs = []string{"-l", "-c", "command -v aixfy && aixfy --help"}
+	}
+	cmd := exec.Command("bash", shellArgs...)
 	cmd.Dir = unrelated
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/local/bin:/usr/bin:/bin", "USER=tester"}
 	cmd.Stdin = nil
