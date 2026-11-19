@@ -67,6 +67,17 @@ test-extensions/
 # Release archives built by scripts/release.sh
 /dist-release/
 
+# Secrets and credentials — never commit these (pre-release hardening,
+# 2026-11-19 secret scan found none in history; this is the safety net).
+.env*
+*.pem
+*.key
+*.jks
+*.keystore
+*credentials*
+*secret*
+id_rsa*
+
 # Local Maven repository cache (downloaded dependencies, machine-local).
 # Never commit — it is rebuilt by `aixfy sync`.
 # The store is lib/dependencies/ (renamed from lib/repository/ in

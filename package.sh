@@ -8,7 +8,7 @@ echo
 
 # 1. Build executable
 echo "==> Compiling Go executable..."
-go build -o aixfy main.go
+go build -trimpath -o aixfy main.go
 
 AIXFY_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST_DIR="$AIXFY_HOME/dist"

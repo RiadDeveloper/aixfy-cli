@@ -8,7 +8,7 @@ echo.
 
 :: 1. Build executable
 echo ==^> Compiling Go executable...
-go build -o aixfy.exe main.go
+go build -trimpath -o aixfy.exe main.go
 if %errorlevel% neq 0 (
     echo [ERROR] Go compilation failed.
     exit /b %errorlevel%
