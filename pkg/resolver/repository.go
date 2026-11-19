@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -583,28 +584,120 @@ func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 	}
 	targetURL := fullURL.ResolveReference(ref).String()
 
-	resp, err := r.client.Get(targetURL)
-	if err != nil {
-		return nil, err
+	// Transient failures (HTTP 429 and 5xx) are retried with bounded
+	// exponential backoff: Maven Central rate-limits bursts from
+	// shared egress IPs, so a POM fetch that trips the limiter
+	// mid-build must wait out the window instead of failing the
+	// whole build. 404 is permanent (no retry), as are transport
+	// errors (a refused connection will not heal in a second) and
+	// checksum mismatches, which are handled by the caller and mean
+	// corrupt data, not a transient failure. Each attempt keeps the
+	// 30s per-request timeout.
+	attempts := 0
+	for attempt := 1; attempt <= maxFetchAttempts; attempt++ {
+		attempts = attempt
+		resp, err := r.client.Get(targetURL)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			return nil, nil
+		}
+		if resp.StatusCode == http.StatusOK {
+			data, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				return nil, err
+			}
+			return &FetchResult{
+				Content:   data,
+				FromCache: false,
+			}, nil
+		}
+		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
+		// Drain the body so the connection can be reused, then close.
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if !retryable || attempt == maxFetchAttempts {
+			if attempts > 1 {
+				return nil, fmt.Errorf("HTTP error %d resolving %s (after %d attempts)", resp.StatusCode, sanitizeURL(targetURL), attempts)
+			}
+			return nil, fmt.Errorf("HTTP error %d resolving %s", resp.StatusCode, sanitizeURL(targetURL))
+		}
+		wait := retryDelay(attempt, retryAfter)
+		time.Sleep(wait)
 	}
-	defer resp.Body.Close()
+	// Unreachable: the loop always returns on the last attempt.
+	return nil, fmt.Errorf("HTTP error resolving %s (after %d attempts)", sanitizeURL(targetURL), attempts)
+}
 
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP error %d resolving %s", resp.StatusCode, targetURL)
-	}
+// maxFetchAttempts bounds retries of transient HTTP failures: 3
+// attempts total. retryBackoff is the wait before attempts 2 and 3;
+// maxRetryAfter caps a server-sent Retry-After so one slow response
+// cannot stall a build for minutes.
+const maxFetchAttempts = 3
 
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
+const maxRetryAfter = 30 * time.Second
 
-	return &FetchResult{
-		Content:   data,
-		FromCache: false,
-	}, nil
+var retryBackoff = []time.Duration{time.Second, 2 * time.Second}
+
+// retryDelay is the wait before the next attempt after attempt n
+// (1-based) failed: exponential backoff, or the server's Retry-After
+// when it asks for longer.
+func retryDelay(attempt int, retryAfter time.Duration) time.Duration {
+	wait := retryBackoff[len(retryBackoff)-1]
+	if idx := attempt - 1; idx >= 0 && idx < len(retryBackoff) {
+		wait = retryBackoff[idx]
+	}
+	if retryAfter > wait {
+		wait = retryAfter
+	}
+	return wait
+}
+
+// parseRetryAfter reads a Retry-After header value: either a delay in
+// seconds or an HTTP-date. It returns the wait, capped at
+// maxRetryAfter; 0 means "no usable value".
+func parseRetryAfter(value string) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(value); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		d := time.Duration(secs) * time.Second
+		if d > maxRetryAfter {
+			return maxRetryAfter
+		}
+		return d
+	}
+	if t, err := time.Parse(http.TimeFormat, value); err == nil {
+		d := time.Until(t)
+		if d <= 0 {
+			return 0
+		}
+		if d > maxRetryAfter {
+			return maxRetryAfter
+		}
+		return d
+	}
+	return 0
+}
+
+// sanitizeURL strips any userinfo (credentials) from a URL before it
+// is put in an error message. Plain paths and credential-free URLs
+// pass through unchanged.
+func sanitizeURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
 }
 
 func (r *RemoteRepository) Close() error {

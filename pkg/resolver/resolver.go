@@ -64,6 +64,26 @@ func (ar *ArtifactResolver) resolvePomAndParents(coordinate string) ([]Pom, erro
 	return ar.resolvePomChain(coordinate, make(map[string]bool), 0, 0)
 }
 
+// localAttempt describes a failed local-cache lookup in one line.
+func localAttempt(err error) string {
+	if err != nil {
+		return "local: " + err.Error()
+	}
+	return "local: not found"
+}
+
+// repoAttempt describes one failed repository fetch in one line: where
+// it looked and why it failed (a miss is a 404; anything else carries
+// the fetch error). The location is sanitized so a repo URL carrying
+// credentials never lands in an error message.
+func repoAttempt(repo Repository, err error) string {
+	loc := strings.TrimSuffix(sanitizeURL(repo.Location()), "/")
+	if err != nil {
+		return loc + ": " + err.Error()
+	}
+	return loc + ": not found (404)"
+}
+
 // resolvePomChain resolves one POM plus its parent chain. visited tracks
 // every coordinate already on this chain (a repeated coordinate is a
 // parent cycle); depth bounds the chain length.
@@ -83,12 +103,17 @@ func (ar *ArtifactResolver) resolvePomChain(coordinate string, visited map[strin
 
 	var pomFileContent []byte
 	localPomPath := ""
+	var attempts []string
 	// Try local repo first
 	res, err := ar.localRepo.FetchPom(coord)
 	if err == nil && res != nil {
 		pomFileContent = res.Content
 		localPomPath = filepath.Join(ar.localRepo.RepositoryPath, coord.PomPath())
 	} else {
+		// Record why every attempt failed: the old bare "in any
+		// repository" hid whether a repo 404'd, 429'd or was
+		// unreachable — exactly the detail a CI failure needs.
+		attempts = append(attempts, localAttempt(err))
 		// Try remote repos
 		for _, repo := range ar.repos {
 			res, err = repo.FetchPom(coord)
@@ -96,11 +121,12 @@ func (ar *ArtifactResolver) resolvePomChain(coordinate string, visited map[strin
 				pomFileContent = res.Content
 				break
 			}
+			attempts = append(attempts, repoAttempt(repo, err))
 		}
 	}
 
 	if len(pomFileContent) == 0 {
-		return nil, fmt.Errorf("unable to find POM file for %s in any repository", coordinate)
+		return nil, fmt.Errorf("unable to find POM file for %s in any repository: %s", coordinate, strings.Join(attempts, "; "))
 	}
 
 	pom, err := ParsePom(pomFileContent)
@@ -677,21 +703,16 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 		return res.CachedFile, nil
 	}
 
-	var lastErr error
+	attempts := []string{localAttempt(err)}
 	for _, repo := range ar.repos {
 		res, err = repo.FetchArtifact(coord, art.Packaging)
 		if err == nil && res != nil {
 			return res.CachedFile, nil
 		}
-		if err != nil {
-			lastErr = err
-		}
+		attempts = append(attempts, repoAttempt(repo, err))
 	}
 
-	if lastErr != nil {
-		return "", fmt.Errorf("unable to find artifact file for %s in any repository: %v", art.Coordinate, lastErr)
-	}
-	return "", fmt.Errorf("unable to find artifact file for %s in any repository", art.Coordinate)
+	return "", fmt.Errorf("unable to find artifact file for %s in any repository: %s", art.Coordinate, strings.Join(attempts, "; "))
 }
 
 func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
@@ -709,17 +730,21 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 		return res.CachedFile, nil
 	}
 
+	attempts := []string{localAttempt(err)}
 	for _, repo := range ar.repos {
 		res, err = repo.FetchRaw(sourcesPath)
 		if err == nil && res != nil {
 			// Save in local cache
-			cachedFile, err := ar.localRepo.Save(sourcesPath, res.Content)
-			if err == nil {
+			if cachedFile, err := ar.localRepo.Save(sourcesPath, res.Content); err == nil {
 				return cachedFile, nil
+			} else {
+				attempts = append(attempts, "local: failed to cache "+sourcesPath+": "+err.Error())
 			}
+			continue
 		}
+		attempts = append(attempts, repoAttempt(repo, err))
 	}
-	return "", fmt.Errorf("sources jar not found for %s", art.Coordinate)
+	return "", fmt.Errorf("sources jar not found for %s: %s", art.Coordinate, strings.Join(attempts, "; "))
 }
 
 func (ar *ArtifactResolver) resolveSnapshotPath(coord ArtifactCoordinate, extension string) (string, error) {

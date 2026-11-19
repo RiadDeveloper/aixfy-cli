@@ -1,0 +1,254 @@
+package resolver
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// failingRepo is a Repository whose fetches always fail with a fixed
+// error (or a 404-style miss when err is nil), so error-detail tests
+// can check that every repo is named in the combined message.
+type failingRepo struct {
+	loc string
+	err error
+}
+
+func (f *failingRepo) ID() string       { return "failing" }
+func (f *failingRepo) Location() string { return f.loc }
+func (f *failingRepo) FetchPom(coord ArtifactCoordinate) (*FetchResult, error) {
+	return nil, f.err
+}
+func (f *failingRepo) FetchArtifact(coord ArtifactCoordinate, extension string) (*FetchResult, error) {
+	return nil, f.err
+}
+func (f *failingRepo) ListVersions(groupId, artifactId string) ([]MavenVersion, error) {
+	return nil, f.err
+}
+func (f *failingRepo) FetchRaw(path string) (*FetchResult, error) { return nil, f.err }
+func (f *failingRepo) Close() error                               { return nil }
+
+// A 429 followed by a 200 must succeed: the retry waits out the
+// rate-limit window instead of failing the fetch.
+func TestFetchRawRetries429ThenSucceeds(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Write([]byte("pom-bytes"))
+	}))
+	defer srv.Close()
+
+	remote := NewRemoteRepository(srv.URL, "test", NewLocalRepository(t.TempDir(), "local"))
+	res, err := remote.FetchRaw("com/example/lib/1.0/lib-1.0.pom")
+	if err != nil {
+		t.Fatalf("429 then 200 must succeed, got err=%v", err)
+	}
+	if res == nil || string(res.Content) != "pom-bytes" {
+		t.Fatalf("expected pom-bytes, got res=%v", res)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 requests, got %d", hits.Load())
+	}
+}
+
+// A 404 is permanent: exactly one request, no retry, (nil, nil).
+func TestFetchRaw404FailsImmediately(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	remote := NewRemoteRepository(srv.URL, "test", NewLocalRepository(t.TempDir(), "local"))
+	res, err := remote.FetchRaw("com/example/lib/1.0/lib-1.0.pom")
+	if err != nil || res != nil {
+		t.Fatalf("404 must return (nil, nil), got res=%v err=%v", res, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("404 must make exactly 1 request, got %d", hits.Load())
+	}
+}
+
+// A persistent 500 must fail after the bounded attempts — no more,
+// and the error must say how many attempts were made.
+func TestFetchRawPersistent500FailsAfterMaxAttempts(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	remote := NewRemoteRepository(srv.URL, "test", NewLocalRepository(t.TempDir(), "local"))
+	_, err := remote.FetchRaw("com/example/lib/1.0/lib-1.0.pom")
+	if err == nil {
+		t.Fatal("persistent 500 must return an error")
+	}
+	if !strings.Contains(err.Error(), "500") {
+		t.Fatalf("error must name the 500 status, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "after 3 attempts") {
+		t.Fatalf("error must say 3 attempts were made, got %v", err)
+	}
+	if hits.Load() != maxFetchAttempts {
+		t.Fatalf("expected %d requests, got %d", maxFetchAttempts, hits.Load())
+	}
+}
+
+// A 403 is not transient: exactly one request, no retry.
+func TestFetchRaw403NotRetried(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	remote := NewRemoteRepository(srv.URL, "test", NewLocalRepository(t.TempDir(), "local"))
+	_, err := remote.FetchRaw("com/example/lib/1.0/lib-1.0.pom")
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("403 must return a 403 error, got %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("403 must make exactly 1 request, got %d", hits.Load())
+	}
+}
+
+// A 429 with Retry-After: 1 must wait (at least ~1s) before the
+// retry, which then succeeds. The bound is deliberately loose
+// (>= 800ms, not exact) — CI runners are slow.
+func TestFetchRawRetryAfterHonored(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Write([]byte("pom-bytes"))
+	}))
+	defer srv.Close()
+
+	remote := NewRemoteRepository(srv.URL, "test", NewLocalRepository(t.TempDir(), "local"))
+	start := time.Now()
+	res, err := remote.FetchRaw("com/example/lib/1.0/lib-1.0.pom")
+	elapsed := time.Since(start)
+	if err != nil || res == nil || string(res.Content) != "pom-bytes" {
+		t.Fatalf("429 with Retry-After then 200 must succeed, got res=%v err=%v", res, err)
+	}
+	if elapsed < 800*time.Millisecond {
+		t.Fatalf("Retry-After: 1 must be honored (wait ~1s), elapsed only %v", elapsed)
+	}
+}
+
+// Retry-After parsing: seconds form, HTTP-date form, garbage, and
+// the cap on absurd values.
+func TestParseRetryAfter(t *testing.T) {
+	if got := parseRetryAfter("1"); got != time.Second {
+		t.Errorf("parseRetryAfter(\"1\") = %v, want 1s", got)
+	}
+	if got := parseRetryAfter("0"); got != 0 {
+		t.Errorf("parseRetryAfter(\"0\") = %v, want 0", got)
+	}
+	if got := parseRetryAfter("-5"); got != 0 {
+		t.Errorf("parseRetryAfter(\"-5\") = %v, want 0", got)
+	}
+	if got := parseRetryAfter("garbage"); got != 0 {
+		t.Errorf("parseRetryAfter(\"garbage\") = %v, want 0", got)
+	}
+	if got := parseRetryAfter(""); got != 0 {
+		t.Errorf("parseRetryAfter(\"\") = %v, want 0", got)
+	}
+	if got := parseRetryAfter("3600"); got != maxRetryAfter {
+		t.Errorf("parseRetryAfter(\"3600\") = %v, want the %v cap", got, maxRetryAfter)
+	}
+	future := time.Now().Add(10 * time.Second).UTC().Format(http.TimeFormat)
+	if got := parseRetryAfter(future); got < 9*time.Second || got > 10*time.Second {
+		t.Errorf("parseRetryAfter(HTTP-date +10s) = %v, want ~10s", got)
+	}
+	past := time.Now().Add(-time.Minute).UTC().Format(http.TimeFormat)
+	if got := parseRetryAfter(past); got != 0 {
+		t.Errorf("parseRetryAfter(past date) = %v, want 0", got)
+	}
+}
+
+// Credentials in a repo URL must never reach an error message.
+func TestSanitizeURLStripsCredentials(t *testing.T) {
+	got := sanitizeURL("https://user:secret@repo.example.com/maven2/path")
+	if strings.Contains(got, "secret") || strings.Contains(got, "user@") {
+		t.Fatalf("sanitizeURL leaked credentials: %q", got)
+	}
+	if got != "https://repo.example.com/maven2/path" {
+		t.Fatalf("sanitizeURL = %q, want https://repo.example.com/maven2/path", got)
+	}
+	if got := sanitizeURL("https://repo1.maven.org/maven2"); got != "https://repo1.maven.org/maven2" {
+		t.Fatalf("sanitizeURL changed a clean URL: %q", got)
+	}
+}
+
+// When every repo fails, the "unable to find POM" error must name
+// each repo and its reason — local miss, 429, 404, refused — instead
+// of the bare "in any repository".
+func TestResolvePomChainErrorNamesEachRepo(t *testing.T) {
+	ar := &ArtifactResolver{
+		repos: []Repository{
+			&failingRepo{loc: "https://repo1.maven.org/maven2", err: errors.New("HTTP error 429 resolving https://repo1.maven.org/maven2/com/example/missing/1.0/missing-1.0.pom (after 3 attempts)")},
+			&failingRepo{loc: "https://dl.google.com/dl/android/maven2", err: nil},
+			&failingRepo{loc: "https://repo.maven.apache.org/maven2", err: errors.New("connection refused")},
+		},
+		localRepo:       NewLocalRepository(t.TempDir(), "local"),
+		alreadyResolved: make(map[string]bool),
+	}
+	_, err := ar.resolvePomAndParents("com.example:missing:1.0")
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"unable to find POM file for com.example:missing:1.0",
+		"local: not found",
+		"https://repo1.maven.org/maven2: HTTP error 429",
+		"https://dl.google.com/dl/android/maven2: not found (404)",
+		"https://repo.maven.apache.org/maven2: connection refused",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q must contain %q", msg, want)
+		}
+	}
+}
+
+// Same per-repo detail for artifact downloads (sibling of the POM
+// error, previously only the last repo's error).
+func TestDownloadArtifactErrorNamesEachRepo(t *testing.T) {
+	ar := &ArtifactResolver{
+		repos: []Repository{
+			&failingRepo{loc: "https://repo1.maven.org/maven2", err: errors.New("HTTP error 429 resolving https://repo1.maven.org/maven2/x (after 3 attempts)")},
+			&failingRepo{loc: "https://dl.google.com/dl/android/maven2", err: nil},
+		},
+		localRepo:       NewLocalRepository(t.TempDir(), "local"),
+		alreadyResolved: make(map[string]bool),
+	}
+	_, err := ar.DownloadArtifact(Artifact{Coordinate: "com.example:missing:1.0", Packaging: "jar"})
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"unable to find artifact file for com.example:missing:1.0",
+		"local: not found",
+		"https://repo1.maven.org/maven2: HTTP error 429",
+		"https://dl.google.com/dl/android/maven2: not found (404)",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q must contain %q", msg, want)
+		}
+	}
+}
