@@ -21,11 +21,15 @@ func NewArtifactResolver(userRepos []string) *ArtifactResolver {
 		repos = append(repos, NewRemoteRepository(repoURL, "custom", local))
 	}
 
-	// Default repos
+	// Default repos. Google's Maven Central mirror is last: Central stays
+	// primary, but when it rate-limits the shared CI egress IP (HTTP 429
+	// from both repo1 and repo.maven.apache.org), the build still succeeds
+	// through the mirror instead of failing outright.
 	defaultRepos := []string{
 		"https://repo1.maven.org/maven2",
 		"https://dl.google.com/dl/android/maven2",
 		"https://repo.maven.apache.org/maven2",
+		"https://maven-central.storage-download.googleapis.com/maven2",
 	}
 	for _, dRepo := range defaultRepos {
 		repos = append(repos, NewRemoteRepository(dRepo, "default", local))

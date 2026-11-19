@@ -252,3 +252,53 @@ func TestDownloadArtifactErrorNamesEachRepo(t *testing.T) {
 		}
 	}
 }
+
+// The Google Maven Central mirror is a default repo, so a Central 429
+// does not fail the build outright: the mirror serves the same POMs and
+// jars, and the resolver falls back to it after the Central mirrors fail.
+func TestDefaultReposIncludeGoogleCentralMirror(t *testing.T) {
+	ar := NewArtifactResolver(nil)
+	want := "https://maven-central.storage-download.googleapis.com/maven2"
+	for _, repo := range ar.repos {
+		if strings.TrimSuffix(repo.Location(), "/") == want {
+			return
+		}
+	}
+	t.Fatalf("default repos must include %s", want)
+}
+
+// A 429 from the first repo must not fail resolution when a later repo
+// serves the POM — this is the Google-mirror fallback that keeps the
+// build green while Maven Central rate-limits the CI egress IP.
+func TestResolvePomFallsBackAfter429(t *testing.T) {
+	pom := []byte(`<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>demo</artifactId><version>1.0</version></project>`)
+	limited := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer limited.Close()
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".pom") {
+			w.Write(pom)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mirror.Close()
+
+	local := NewLocalRepository(t.TempDir(), "local")
+	ar := &ArtifactResolver{
+		repos: []Repository{
+			NewRemoteRepository(limited.URL, "central", local),
+			NewRemoteRepository(mirror.URL, "mirror", local),
+		},
+		localRepo:       local,
+		alreadyResolved: make(map[string]bool),
+	}
+	poms, err := ar.resolvePomAndParents("com.example:demo:1.0")
+	if err != nil {
+		t.Fatalf("resolve with a 429 first repo: %v", err)
+	}
+	if len(poms) != 1 {
+		t.Fatalf("got %d POMs, want 1", len(poms))
+	}
+}
