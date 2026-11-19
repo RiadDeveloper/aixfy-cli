@@ -707,6 +707,21 @@ func (bc *BuildCommand) buildCompileClasspath(cfg *config.Config) ([]string, err
 	return compileClasspath(bc.lib, cfg, func(msg string) { bc.lgr.Warn(msg) })
 }
 
+// processorEnv is the environment for a child process that runs the
+// annotation processor: project root, version, and AIXFY_HOME, plus
+// the resolved annotations.jar path (AIXFY_ANNOTATIONS_JAR) so the
+// processor's helper classloader finds annotations.jar in a
+// non-portable install too, where "$AIXFY_HOME/lib/..." does not
+// exist. See AixfyHelper.kt and FileService.AnnotationsJarEnv.
+func (bc *BuildCommand) processorEnv() []string {
+	return services.AppendAnnotationsJarEnv([]string{
+		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
+		"AIXFY_VERSION=" + utils.PackageVersion,
+		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
+		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
+	}, bc.fs)
+}
+
 func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) error {
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {
@@ -727,6 +742,7 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 		// from a dependency instead of the project's own sources.
 		"AIXFY_DEPENDENCY_CLASSPATH=" + strings.Join(shortPaths(classpath), getCpSeparator()),
 	}
+	env = services.AppendAnnotationsJarEnv(env, bc.fs)
 
 	// Pre-compile pass: compile classes without annotation processing so that custom OptionList enums
 	// are available in the classloader for the annotation processor in the second pass.
@@ -858,12 +874,7 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(aixfycJar string, classpath []s
 	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{
-		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
-		"AIXFY_VERSION=" + utils.PackageVersion,
-		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
-		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
-	})
+	return pr.RunExecutable(bc.javaExe(), javaArgs, bc.processorEnv())
 }
 
 // compileKtFilesWithKaptCli is the original compilation path using JetBrains' KaptCli.
@@ -955,12 +966,7 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(classpath []string, ktVer stri
 	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{
-		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
-		"AIXFY_VERSION=" + utils.PackageVersion,
-		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
-		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
-	})
+	return pr.RunExecutable(bc.javaExe(), javaArgs, bc.processorEnv())
 }
 
 func (bc *BuildCommand) packageSourcesJar() (string, error) {

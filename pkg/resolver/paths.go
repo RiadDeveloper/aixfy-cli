@@ -10,7 +10,7 @@ import (
 // resolver, which cannot import the services package (services imports
 // resolver). See services/paths.go for the per-OS layout — including
 // the one-time migration of a pre-existing capital-"Aixfy" dir to the
-// lowercase "aixfy" dir, mirrored here so the Maven repository path
+// lowercase "aixfy" dir, mirrored here so the dependency store path
 // moves with the rest of the data dir.
 func defaultAixfyHomeDir() string {
 	if dir, err := os.UserConfigDir(); err == nil && dir != "" {

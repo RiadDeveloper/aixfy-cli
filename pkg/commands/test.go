@@ -831,12 +831,12 @@ func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, aixfycJar,
 		"@"+getShortPath(argsFile),
 	)
 	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
-	return pr.RunExecutable(bc.javaExe(), javaArgs, []string{
+	return pr.RunExecutable(bc.javaExe(), javaArgs, services.AppendAnnotationsJarEnv([]string{
 		"AIXFY_PROJECT_ROOT=" + tc.fs.Cwd,
 		"AIXFY_VERSION=" + utils.PackageVersion,
 		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
 		"AIXFY_HOME=" + tc.fs.AIXFYHomeDir,
-	})
+	}, tc.fs))
 }
 
 func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, testCp, files []string, outDir string) error {

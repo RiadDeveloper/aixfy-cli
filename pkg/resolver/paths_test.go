@@ -10,9 +10,9 @@ import (
 
 // The resolver keeps its own copy of the data-dir path (it cannot
 // import services), so the lowercase spelling and the one-time
-// migration are pinned here too — this copy decides where the Maven
-// repository lives (repository.go), i.e. the cache a rename would
-// otherwise orphan.
+// migration are pinned here too — this copy decides where the
+// dependency store lives (repository.go), i.e. the cache a rename
+// would otherwise orphan.
 func TestDefaultAixfyHomeDir(t *testing.T) {
 	dir := defaultAixfyHomeDir()
 	if dir == "" {

@@ -53,10 +53,21 @@ func NewUpgradeCommand(fs *services.FileService, lgr *services.Logger) *UpgradeC
 	}
 }
 
+// upgradeAPIBase is the GitHub API base for releases. It defaults to
+// api.github.com; AIXFY_UPGRADE_API_BASE overrides it (no trailing
+// slash) so the upgrade path can be exercised against a local server
+// in tests. It is not a user-facing setting.
+func upgradeAPIBase() string {
+	if base := strings.TrimSuffix(os.Getenv("AIXFY_UPGRADE_API_BASE"), "/"); base != "" {
+		return base
+	}
+	return "https://api.github.com"
+}
+
 func (u *UpgradeCommand) Run(force bool, token string) int {
 	u.lgr.Info("Checking for new version...")
 
-	req, err := http.NewRequest("GET", "https://api.github.com/repos/"+upgradeRepo+"/releases/latest", nil)
+	req, err := http.NewRequest("GET", upgradeAPIBase()+"/repos/"+upgradeRepo+"/releases/latest", nil)
 	if err != nil {
 		u.lgr.Err(fmt.Sprintf("Failed to build request: %v", err))
 		return 1
@@ -117,13 +128,21 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 		u.lgr.Err(err.Error())
 		return 1
 	}
-	var downloadURL, checksumURL string
+	manifestName := toolsManifestName(latestVersion)
+	toolsName := toolsArchiveName(latestVersion)
+	var downloadURL, checksumURL, manifestURL, toolsURL, toolsChecksumURL string
 	for _, asset := range release.Assets {
-		if asset.Name == archiveName {
+		switch asset.Name {
+		case archiveName:
 			downloadURL = asset.URL
-		}
-		if asset.Name == archiveName+".sha256" {
+		case archiveName + ".sha256":
 			checksumURL = asset.URL
+		case manifestName:
+			manifestURL = asset.URL
+		case toolsName:
+			toolsURL = asset.URL
+		case toolsName + ".sha256":
+			toolsChecksumURL = asset.URL
 		}
 	}
 
@@ -161,11 +180,94 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 		u.lgr.Warn(fmt.Sprintf("No %s checksum found in the release — installing UNVERIFIED because --force was given.", archiveName+".sha256"))
 	}
 
+	// Tool files: the manifest (a few KB) says whether anything under
+	// lib/ changed at all, so the ~300 MB tools archive is only
+	// downloaded when it must be. The tool update runs BEFORE the
+	// binary swap, and every replaced file is backed up first, so a
+	// failure at any point rolls the whole update back — binary and
+	// tools together — instead of leaving a new binary on old tools
+	// (or vice versa).
+	libRoot := installLibRoot(u.fs)
+	toolsBackupDir := filepath.Join(tempDir, "tools-backup")
+	var toolChanges *toolChangeSet
+	var appliedTools []string
+	if manifestURL == "" {
+		// Releases predating the tools manifest carry the binary
+		// only: leave the tool files exactly as they are.
+		u.lgr.Info("This release has no tools manifest — tool files left as-is.")
+	} else {
+		manifest, err := u.downloadToolsManifest(manifestURL, token)
+		if err != nil {
+			u.lgr.Err(fmt.Sprintf("Failed to download tools manifest: %v", err))
+			os.Remove(archivePath)
+			return 1
+		}
+		toolChanges, err = selectToolChanges(libRoot, manifest)
+		if err != nil {
+			u.lgr.Err(fmt.Sprintf("Failed to compare tool files: %v", err))
+			os.Remove(archivePath)
+			return 1
+		}
+		if len(toolChanges.Changed) == 0 && len(toolChanges.Stale) == 0 {
+			u.lgr.Info(fmt.Sprintf("Tool files already up to date (%d file(s) unchanged).", toolChanges.Unchanged))
+		} else {
+			if toolsURL == "" {
+				u.lgr.Err(fmt.Sprintf("Tool files changed in %s but the release has no %s asset — aborting before anything is replaced.", latestVersion, toolsName))
+				os.Remove(archivePath)
+				return 1
+			}
+			u.lgr.Info(fmt.Sprintf("Downloading %s (%d tool file(s) changed)...", toolsName, len(toolChanges.Changed)))
+			toolsPath := filepath.Join(tempDir, toolsName)
+			if err := u.downloadFile(toolsURL, toolsPath, token); err != nil {
+				u.lgr.Err(fmt.Sprintf("Failed to download tool files: %v", err))
+				os.Remove(archivePath)
+				return 1
+			}
+			if toolsChecksumURL != "" {
+				if err := u.verifyChecksum(toolsPath, toolsChecksumURL, token); err != nil {
+					u.lgr.Err(fmt.Sprintf("Tool archive checksum verification failed: %v", err))
+					os.Remove(toolsPath)
+					os.Remove(archivePath)
+					return 1
+				}
+			} else if !force {
+				u.lgr.Err(fmt.Sprintf("No %s checksum found in the release — refusing to install unverified tool files. Re-run with --force to install them anyway.", toolsName+".sha256"))
+				os.Remove(toolsPath)
+				os.Remove(archivePath)
+				return 1
+			} else {
+				u.lgr.Warn(fmt.Sprintf("No %s checksum found in the release — installing UNVERIFIED tool files because --force was given.", toolsName+".sha256"))
+			}
+			toolsExtractDir := filepath.Join(tempDir, "tools-extracted")
+			os.RemoveAll(toolsExtractDir)
+			if err := utils.Unzip(toolsPath, toolsExtractDir); err != nil {
+				u.lgr.Err(fmt.Sprintf("Tool archive extraction failed: %v", err))
+				os.Remove(toolsPath)
+				os.Remove(archivePath)
+				return 1
+			}
+			appliedTools, err = applyToolUpdate(libRoot, toolsExtractDir, toolsBackupDir, manifest, toolChanges)
+			os.Remove(toolsPath)
+			os.RemoveAll(toolsExtractDir)
+			if err != nil {
+				u.lgr.Err(fmt.Sprintf("Tool update failed: %v", err))
+				restoreToolBackup(libRoot, toolsBackupDir, appliedTools)
+				os.RemoveAll(toolsBackupDir)
+				os.Remove(archivePath)
+				return 1
+			}
+		}
+	}
+
 	u.lgr.Info(fmt.Sprintf("Extracting %s...", archiveName))
 	extractDir := filepath.Join(tempDir, "extracted")
 	os.RemoveAll(extractDir)
 	if err := utils.Unzip(archivePath, extractDir); err != nil {
 		u.lgr.Err(fmt.Sprintf("Extraction failed: %v", err))
+		if toolChanges != nil {
+			restoreToolBackup(libRoot, toolsBackupDir, appliedTools)
+			os.RemoveAll(toolsBackupDir)
+		}
 		return 1
 	}
 
@@ -177,12 +279,20 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	newExePath := filepath.Join(extractDir, exeName)
 	if _, err := os.Stat(newExePath); os.IsNotExist(err) {
 		u.lgr.Err(fmt.Sprintf("Could not locate extracted executable %s", exeName))
+		if toolChanges != nil {
+			restoreToolBackup(libRoot, toolsBackupDir, appliedTools)
+			os.RemoveAll(toolsBackupDir)
+		}
 		return 1
 	}
 
 	currentExe, err := os.Executable()
 	if err != nil {
 		u.lgr.Err(fmt.Sprintf("Failed to determine running executable: %v", err))
+		if toolChanges != nil {
+			restoreToolBackup(libRoot, toolsBackupDir, appliedTools)
+			os.RemoveAll(toolsBackupDir)
+		}
 		return 1
 	}
 
@@ -191,6 +301,10 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	_ = os.Remove(oldExePath) // remove previous leftovers if any
 	if err := os.Rename(currentExe, oldExePath); err != nil {
 		u.lgr.Err(fmt.Sprintf("Failed to move active binary: %v", err))
+		if toolChanges != nil {
+			restoreToolBackup(libRoot, toolsBackupDir, appliedTools)
+			os.RemoveAll(toolsBackupDir)
+		}
 		return 1
 	}
 
@@ -199,6 +313,10 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 		u.lgr.Err(fmt.Sprintf("Failed to copy new binary: %v", err))
 		// Attempt rollback
 		_ = os.Rename(oldExePath, currentExe)
+		if toolChanges != nil {
+			restoreToolBackup(libRoot, toolsBackupDir, appliedTools)
+			os.RemoveAll(toolsBackupDir)
+		}
 		return 1
 	}
 
@@ -212,15 +330,47 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	// On Unix, it will succeed immediately.
 	_ = os.Remove(oldExePath)
 
+	// The update succeeded: the tool backup is no longer needed.
+	os.RemoveAll(toolsBackupDir)
+
 	// Clean up
 	os.RemoveAll(extractDir)
 	os.Remove(archivePath)
 
 	fmt.Printf("%s! AIXFY %s has been installed. 🎉\n\n", color.GreenString("Success"), latestVersion)
+	if len(appliedTools) > 0 {
+		fmt.Printf("Updated tool files:\n")
+		for _, name := range appliedTools {
+			fmt.Printf("  - %s\n", name)
+		}
+		fmt.Printf("\n")
+	} else if toolChanges != nil {
+		fmt.Printf("Tool files: already up to date (%d file(s) unchanged).\n\n", toolChanges.Unchanged)
+	}
 	fmt.Printf("Now, run %s to re-sync updated dependencies.\n\n", color.BlueString("aixfy sync"))
 	fmt.Printf("Check out the changelog for this release at: %s\n\n", release.HTMLURL)
 
 	return 0
+}
+
+// downloadToolsManifest fetches and parses a release's tools manifest.
+func (u *UpgradeCommand) downloadToolsManifest(url, token string) (*toolsManifest, error) {
+	resp, err := u.getWithToken(url, token)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("bad status: %s", resp.Status)
+	}
+	var m toolsManifest
+	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
+		return nil, fmt.Errorf("failed to decode tools manifest: %w", err)
+	}
+	if len(m.Files) == 0 {
+		return nil, fmt.Errorf("tools manifest lists no files")
+	}
+	return &m, nil
 }
 
 // getWithToken fetches a URL, sending the GitHub token when one was

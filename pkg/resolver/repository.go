@@ -152,7 +152,10 @@ type Repository interface {
 	Close() error
 }
 
-// LocalRepository maps ~/.m2/repository.
+// LocalRepository is the on-disk dependency store: the Maven-layout
+// directory (group/artifact/version/...) where downloaded artifacts
+// are cached. It is NOT ~/.m2/repository — aixfy keeps its own store
+// so it never shares (or corrupts) the user's Maven cache.
 type LocalRepository struct {
 	id             string
 	RepositoryPath string
@@ -165,6 +168,29 @@ func NewLocalRepository(path string, id string) *LocalRepository {
 	}
 }
 
+// dependencyStorePath returns parent/"dependencies", the dependency
+// store under parent. It migrates a pre-existing parent/"repository"
+// there once: if the new dir does not exist yet and the old one does,
+// it is renamed in place (downloads move with it, so nothing is
+// re-downloaded). If both exist the old one is left alone — never
+// clobber user data — and the new dir wins. A failed rename falls back
+// to the old dir, so an existing install keeps working instead of
+// silently starting with an empty cache.
+func dependencyStorePath(parent string) string {
+	newPath := filepath.Join(parent, "dependencies")
+	if _, err := os.Stat(newPath); err == nil {
+		return newPath
+	}
+	oldPath := filepath.Join(parent, "repository")
+	if fi, err := os.Stat(oldPath); err == nil && fi.IsDir() {
+		if err := os.Rename(oldPath, newPath); err == nil {
+			return newPath
+		}
+		return oldPath
+	}
+	return newPath
+}
+
 func DefaultLocalRepository() *LocalRepository {
 	hasLocalLib := false
 	var localRepoPath string
@@ -173,7 +199,7 @@ func DefaultLocalRepository() *LocalRepository {
 		exeDir := filepath.Dir(exePath)
 		if _, errStat := os.Stat(filepath.Join(exeDir, "lib")); errStat == nil {
 			hasLocalLib = true
-			localRepoPath = filepath.Join(exeDir, "lib", "repository")
+			localRepoPath = dependencyStorePath(filepath.Join(exeDir, "lib"))
 		}
 	}
 	if !hasLocalLib {
@@ -181,7 +207,7 @@ func DefaultLocalRepository() *LocalRepository {
 		if errCwd == nil {
 			if _, errStat := os.Stat(filepath.Join(cwd, "lib")); errStat == nil {
 				hasLocalLib = true
-				localRepoPath = filepath.Join(cwd, "lib", "repository")
+				localRepoPath = dependencyStorePath(filepath.Join(cwd, "lib"))
 			}
 		}
 	}
@@ -197,14 +223,14 @@ func DefaultLocalRepository() *LocalRepository {
 	// We completely avoid any global system maven folders (e.g. ~/.m2).
 	var repoPath string
 	if home := expandHome(os.Getenv("AIXFY_HOME")); home != "" {
-		repoPath = filepath.Join(home, "repository")
+		repoPath = dependencyStorePath(home)
 	} else if home := defaultAixfyHomeDir(); home != "" {
-		repoPath = filepath.Join(home, "repository")
+		repoPath = dependencyStorePath(home)
 	} else if exePath, errExe := os.Executable(); errExe == nil {
-		repoPath = filepath.Join(filepath.Dir(exePath), "repository")
+		repoPath = dependencyStorePath(filepath.Dir(exePath))
 	} else {
 		cwd, _ := os.Getwd()
-		repoPath = filepath.Join(cwd, "repository")
+		repoPath = dependencyStorePath(cwd)
 	}
 
 	return NewLocalRepository(repoPath, "local")

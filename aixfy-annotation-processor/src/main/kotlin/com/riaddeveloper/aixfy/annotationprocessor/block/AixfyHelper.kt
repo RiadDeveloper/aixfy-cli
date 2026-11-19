@@ -219,7 +219,24 @@ private object AixfyHelperSingleton {
         // the runtime.jar entry is dropped, not re-pointed — the
         // runtime classes are already visible through the parent
         // classloader (AndroidRuntime.jar is on javac's classpath).
-        val annotationsJar = Paths.get(aixfyHome, "lib", "appinventor", "annotations.jar")
+        //
+        // The build passes the resolved path as
+        // AIXFY_ANNOTATIONS_JAR. AIXFY_HOME is the per-user DATA dir
+        // in a non-portable install, so "$AIXFY_HOME/lib/..." does
+        // NOT exist there (the tool jars sit at the data dir's top
+        // level instead) — the old lookup silently pointed at a
+        // missing jar. It was harmless: a URLClassLoader tolerates a
+        // missing jar, and every class in annotations.jar is also in
+        // aixfy-processor.jar, which the parent classloader already
+        // provides (the loader below only ever loads OptionList
+        // enums). It is still fixed here, so a future annotations.jar
+        // class that is NOT in the processor jar does not break
+        // non-portable installs. The fallback keeps old builds
+        // working when the env var is unset.
+        val annotationsJar = System.getenv("AIXFY_ANNOTATIONS_JAR")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { Paths.get(it) }
+            ?: Paths.get(aixfyHome, "lib", "appinventor", "annotations.jar")
 
         val urls = mutableListOf(
             classesDir.toUri().toURL(),

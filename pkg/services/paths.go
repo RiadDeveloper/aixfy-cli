@@ -27,8 +27,8 @@ import (
 //
 // First run after the rename migrates a pre-existing "Aixfy"
 // directory once: if the new lowercase dir does not exist yet and the
-// old capital one does, it is renamed in place (cache and Maven
-// repository move with it, so nothing is re-downloaded). If both exist
+// old capital one does, it is renamed in place (cache and dependency
+// store move with it, so nothing is re-downloaded). If both exist
 // the old one is left alone — never clobber user data. A failed rename
 // is ignored: the caller just uses the new dir and re-downloads what
 // it needs.

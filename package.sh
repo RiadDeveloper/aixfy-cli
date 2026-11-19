@@ -83,11 +83,14 @@ if ! ls "$AIXFY_HOME/lib/kotlin-compiler/kotlin-compiler-"*.jar >/dev/null 2>&1;
 fi
 
 # 4. Copy compiler & dependencies from project root.
-# lib/repository/ is the machine-local Maven cache (rebuilt by
+# lib/dependencies/ is the machine-local dependency store (rebuilt by
 # `aixfy sync`) — it must not ship in dist/.
 echo "==> Bundling local compilers and libraries..."
 if [ -d "$AIXFY_HOME/lib" ]; then
     cp -R "$AIXFY_HOME/lib/"* "$DIST_DIR/lib/"
+    rm -rf "$DIST_DIR/lib/dependencies"
+    # Defensive: a working tree synced by an older aixfy still has
+    # the store under its old name.
     rm -rf "$DIST_DIR/lib/repository"
 else
     echo "[WARNING] lib directory not found at $AIXFY_HOME/lib"

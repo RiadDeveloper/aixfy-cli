@@ -280,3 +280,114 @@ jobs:
           printf '\njava_home: "%s"\n' "$JAVA_HOME" >> aixfy.yml
           ../aixfy build --force
           test -f out/com.example.repack.repackproj-v1.0.aix
+
+  # Installer: install.sh (Linux/macOS) and install.ps1 (Windows) from a
+  # local dist/ tree, twice (idempotency), then prove a fresh shell
+  # finds `aixfy`. No release download is involved: the dist/ tree is
+  # assembled here from the checked-out lib/ plus the just-built binary.
+  installer:
+    name: Installer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.4"
+          cache: true
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build the CLI binary
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o aixfy.exe .
+          else
+            go build -trimpath -ldflags "-s -w" -o aixfy .
+          fi
+
+      - name: Assemble a dist/ tree
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            cp aixfy.exe dist/
+          else
+            cp aixfy dist/
+          fi
+          cp -R lib dist/lib
+          cp icon.png dist/ 2>/dev/null || true
+          # Machine-local user data must never ship in dist/.
+          rm -rf dist/lib/dependencies dist/lib/repository dist/lib/cache
+
+      - name: Install from dist/ twice (Unix)
+        if: matrix.os != 'windows-latest'
+        shell: bash
+        run: |
+          TEST_HOME="${{ runner.temp }}/test-home"
+          mkdir -p "$TEST_HOME"
+          # -y: PATH setup without prompting; HOME is the scratch home
+          # so the rc edit lands there, not in the runner's real HOME.
+          HOME="$TEST_HOME" ./install.sh --install-dir "$TEST_HOME/.aixfy" --from-dir dist/ -y
+          HOME="$TEST_HOME" ./install.sh --install-dir "$TEST_HOME/.aixfy" --from-dir dist/ -y
+          # Idempotency: exactly one PATH block, after two runs.
+          RC="$TEST_HOME/.bashrc"
+          [ "${{ matrix.os }}" = "macos-latest" ] && RC="$TEST_HOME/.bash_profile"
+          test "$(grep -c 'Added by aixfy installer' "$RC")" = "1"
+          test -x "$TEST_HOME/.aixfy/aixfy"
+          test -f "$TEST_HOME/.aixfy/lib/tools/aixfy-processor.jar"
+          echo "TEST_HOME=$TEST_HOME" >> "$GITHUB_ENV"
+
+      - name: Fresh shell finds aixfy (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          env -i HOME="$TEST_HOME" bash -i -c 'command -v aixfy && aixfy --help' </dev/null
+
+      - name: Fresh shell finds aixfy (macOS)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          env -i HOME="$TEST_HOME" bash -l -c 'command -v aixfy && aixfy --help' </dev/null
+
+      - name: Doctor passes on the installed binary (Unix)
+        if: matrix.os != 'windows-latest'
+        shell: bash
+        run: |
+          env -i HOME="$TEST_HOME" PATH="$TEST_HOME/.aixfy:/usr/local/bin:/usr/bin:/bin" "$TEST_HOME/.aixfy/aixfy" doctor
+
+      - name: Install from dist/ (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: |
+          # Parse-check first: a syntax error must fail here, not at runtime.
+          $errors = $null
+          $tokens = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }
+          $installDir = Join-Path $env:RUNNER_TEMP "aixfy-install"
+          .\install.ps1 -InstallDir $installDir -FromDir dist\
+          .\install.ps1 -InstallDir $installDir -FromDir dist\
+          # Idempotency: the install dir appears exactly once in User PATH.
+          $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ((($userPath -split ';') | Where-Object { $_ -eq $installDir }).Count -ne 1) {
+            throw "User PATH does not contain $installDir exactly once."
+          }
+          if (-not (Test-Path "$installDir\aixfy.exe")) { throw "Installed aixfy.exe missing." }
+          if (-not (Test-Path "$installDir\lib\tools\aixfy-processor.jar")) { throw "Installed lib\tools missing." }
+          & "$installDir\aixfy.exe" --help
+          & "$installDir\aixfy.exe" doctor

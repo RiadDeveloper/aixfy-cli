@@ -1,0 +1,400 @@
+#!/bin/bash
+# install.sh — install AIXFY (Linux / macOS), per-user, no sudo.
+#
+# What it installs, and where:
+#   $HOME/.aixfy            (or $AIXFY_INSTALL / --install-dir)
+#     aixfy                 the binary (aixfy.exe on Windows — see install.ps1)
+#     icon.png              the default extension icon shipped with aixfy
+#     lib/                  the tool tree (tools/, kotlin-compiler/,
+#                            proguard/, android/, appinventor/)
+#   The binary and lib/ sit side by side in ONE directory, exactly like
+#   the portable dist/ folder (package.sh). That is deliberate: aixfy
+#   locates lib/ next to its own executable, so a bin/ + sibling lib/
+#   layout would not work without changing the resolution. PATH points
+#   at the install root itself.
+#
+# User data lives in the install root too (portable mode: the tool
+# treats the executable's directory as its home), and is never
+# touched here:
+#   <install root>/lib/dependencies/   downloaded extension dependencies
+#   <install root>/cache/              CacheBox indexes
+#   <install root>/icon.png           the user's own default icon — the
+#     installer only writes this file when it does not exist yet
+#   <install root>/temp/              upgrade staging
+#   A legacy non-portable install (binary somewhere else, no lib/
+#   next to it) keeps the same files under the per-user data dir
+#   instead (Linux ~/.config/aixfy, macOS ~/Library/Application
+#   Support/aixfy, Windows %APPDATA%\aixfy).
+#   Gradle keeps its own module cache in ~/.aixfy-gradle.
+#   See docs/INSTALL.md for the full layout.
+#
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/RiadDeveloper/aixfy-cli-go/main/install.sh | bash
+#   ./install.sh [--install-dir DIR] [--version vX.Y.Z] [--from-dir dist/]
+#                [-y|--yes|--setup-path] [--no-modify-path] [--force]
+#
+#   --from-dir DIR   install from a local dist/ tree (binary + lib/) —
+#                    no download. Used for local testing and air-gapped
+#                    installs: ./package.sh && ./install.sh --from-dir dist/
+#   --version vX.Y.Z install that release (default: latest release).
+#   -y / --yes       add the install dir to PATH without asking.
+#   --no-modify-path do not touch shell rc files; print the manual line.
+#   --force          install even if a checksum file is missing.
+#   AIXFY_INSTALL    install location (overrides the default).
+#   GITHUB_TOKEN     token for the private repo (release downloads).
+#
+# PATH handling (follows Deno/Bun/Flyctl): on a TTY it asks before
+# editing your rc file (default yes); with -y, --no-modify-path or a
+# non-TTY it does what the flag says. The edit is an idempotent,
+# clearly-marked block — running the installer twice never duplicates
+# it. bash -> ~/.bashrc (or ~/.bash_profile when that exists / macOS),
+# zsh -> ~/.zshrc, fish -> ~/.config/fish/config.fish.
+#
+# The installer NEVER installs a JDK. If javac is missing it says so
+# and tells you where to get one (Adoptium Temurin 17+); aixfy needs
+# your own JDK to build. Run `aixfy doctor` after installing a JDK.
+set -euo pipefail
+
+REPO="RiadDeveloper/aixfy-cli-go"
+DEFAULT_INSTALL_DIR="${AIXFY_INSTALL:-$HOME/.aixfy}"
+INSTALL_DIR="$DEFAULT_INSTALL_DIR"
+VERSION=""
+FROM_DIR=""
+SETUP_PATH=""   # yes | no | "" (ask on TTY)
+FORCE=false
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --install-dir) INSTALL_DIR="$2"; shift 2 ;;
+    --install-dir=*) INSTALL_DIR="${1#*=}"; shift ;;
+    --version) VERSION="$2"; shift 2 ;;
+    --version=*) VERSION="${1#*=}"; shift ;;
+    --from-dir) FROM_DIR="$2"; shift 2 ;;
+    --from-dir=*) FROM_DIR="${1#*=}"; shift ;;
+    -y|--yes|--setup-path) SETUP_PATH="yes"; shift ;;
+    --no-modify-path) SETUP_PATH="no"; shift ;;
+    --force) FORCE=true; shift ;;
+    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+    *) echo "Error: unknown option '$1' (see --help)."; exit 1 ;;
+  esac
+done
+
+# A leading ~ in --install-dir is the user's home, not a directory
+# literally named ~.
+case "$INSTALL_DIR" in
+  "~"|"~/"*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;;
+esac
+
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+case "$OS" in
+  Linux) OS_NAME="linux" ;;
+  Darwin) OS_NAME="apple-darwin" ;;
+  *) echo "Error: unsupported OS '$OS' — this script installs on Linux and macOS; on Windows use install.ps1."; exit 1 ;;
+esac
+case "$ARCH" in
+  x86_64|amd64) ARCH_NAME="x86_64" ;;
+  arm64|aarch64) ARCH_NAME="arm64" ;;
+  *) echo "Error: unsupported architecture '$ARCH' — no AIXFY release for it."; exit 1 ;;
+esac
+ARCHIVE="AIXFY-$ARCH_NAME-$OS_NAME.zip"
+TOOLS_ARCHIVE=""
+
+need() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "Error: '$1' is required but not installed or not on PATH."
+    exit 1
+  fi
+}
+need unzip
+need mktemp
+if [ -z "$FROM_DIR" ]; then
+  need curl
+fi
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+# verify_checksum <file> <expected-sha256-or-empty> <label>: refuse an
+# unverified download unless --force was given (same rule as
+# `aixfy upgrade`).
+verify_checksum() {
+  local file="$1" expected="$2" label="$3"
+  if [ -z "$expected" ]; then
+    if $FORCE; then
+      echo "Warning: no checksum for $label — installing UNVERIFIED because --force was given."
+      return 0
+    fi
+    echo "Error: no checksum found for $label — refusing to install an unverified download. Re-run with --force to install it anyway."
+    exit 1
+  fi
+  local actual
+  actual=$(sha256_file "$file")
+  if [ "$actual" != "$expected" ]; then
+    echo "Error: SHA-256 mismatch for $label: expected $expected, got $actual."
+    exit 1
+  fi
+}
+
+# github_api <path>: GET the GitHub API, with a token when one is set
+# (the repo is private).
+github_api() {
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    curl -fsSL -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com$1"
+  else
+    curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com$1"
+  fi
+}
+
+# github_asset <api-asset-url> <dest>: download a release asset. The
+# API URL (not browser_download_url) works for private repos with a
+# token; the octet-stream Accept header makes GitHub return the file
+# bytes instead of JSON metadata.
+github_asset() {
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    curl -fsSL -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$2" "$1"
+  else
+    curl -fsSL -H "Accept: application/octet-stream" -o "$2" "$1"
+  fi
+}
+
+# asset_url <release-json-file> <asset-name>: the API URL of an asset,
+# or empty when the release has no such asset.
+asset_url() {
+  python3 -c "import json,sys; d=json.load(open('$1')); print(next((a['url'] for a in d.get('assets',[]) if a['name']=='$2'),''))" 2>/dev/null \
+    || grep -o "\"url\": *\"[^\"]*\"[^}]*\"name\": *\"$2\"" "$1" | head -n 1 | sed -E 's/.*"url": *"([^"]*)".*/\1/'
+}
+
+# Stage next to the install root (same filesystem, so moves are cheap)
+# and remove any leftover stage from an interrupted run.
+STAGE="$INSTALL_DIR.tmp"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+
+if [ -n "$FROM_DIR" ]; then
+  # Local install: the dist/ tree package.sh builds (binary + lib/ +
+  # icon.png). No download, no version to resolve.
+  if [ ! -f "$FROM_DIR/aixfy" ]; then
+    echo "Error: $FROM_DIR/aixfy not found — --from-dir needs a dist/ tree (run ./package.sh first, or point at one)."
+    exit 1
+  fi
+  if [ ! -d "$FROM_DIR/lib" ]; then
+    echo "Error: $FROM_DIR/lib not found — --from-dir needs a dist/ tree with lib/."
+    exit 1
+  fi
+  cp "$FROM_DIR/aixfy" "$STAGE/aixfy"
+  cp -R "$FROM_DIR/lib" "$STAGE/lib"
+  if [ -f "$FROM_DIR/icon.png" ]; then cp "$FROM_DIR/icon.png" "$STAGE/icon.png"; fi
+  VERSION="local"
+else
+  if [ -z "$VERSION" ]; then
+    echo "Finding the latest release ..."
+    RELEASE_JSON="$STAGE/release.json"
+    github_api "/repos/$REPO/releases/latest" > "$RELEASE_JSON"
+    VERSION=$(python3 -c "import json; print(json.load(open('$RELEASE_JSON'))['tag_name'])" 2>/dev/null \
+      || grep -o '"tag_name": *"[^"]*"' "$RELEASE_JSON" | head -n 1 | sed -E 's/.*"([^"]*)"$/\1/')
+    if [ -z "$VERSION" ]; then
+      echo "Error: could not determine the latest release (is the repo private? set GITHUB_TOKEN)."
+      exit 1
+    fi
+  else
+    echo "Installing $VERSION ..."
+    RELEASE_JSON="$STAGE/release.json"
+    github_api "/repos/$REPO/releases/tags/$VERSION" > "$RELEASE_JSON"
+  fi
+  TOOLS_ARCHIVE="AIXFY-tools-$VERSION.zip"
+  echo "Downloading $ARCHIVE ($VERSION) ..."
+  BIN_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE")
+  BIN_SUM_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE.sha256")
+  TOOLS_URL=$(asset_url "$RELEASE_JSON" "$TOOLS_ARCHIVE")
+  TOOLS_SUM_URL=$(asset_url "$RELEASE_JSON" "$TOOLS_ARCHIVE.sha256")
+  if [ -z "$BIN_URL" ]; then
+    echo "Error: release $VERSION has no $ARCHIVE asset."
+    exit 1
+  fi
+  if [ -z "$TOOLS_URL" ]; then
+    echo "Error: release $VERSION has no $TOOLS_ARCHIVE asset — a fresh install needs the full tool tree, not just the binary."
+    exit 1
+  fi
+  github_asset "$BIN_URL" "$STAGE/$ARCHIVE"
+  BIN_SUM=""
+  if [ -n "$BIN_SUM_URL" ]; then
+    github_asset "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256"
+    BIN_SUM=$(awk '{print $1}' "$STAGE/$ARCHIVE.sha256")
+  fi
+  verify_checksum "$STAGE/$ARCHIVE" "$BIN_SUM" "$ARCHIVE"
+  echo "Downloading $TOOLS_ARCHIVE (~300 MB; the full tool tree) ..."
+  github_asset "$TOOLS_URL" "$STAGE/$TOOLS_ARCHIVE"
+  TOOLS_SUM=""
+  if [ -n "$TOOLS_SUM_URL" ]; then
+    github_asset "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256"
+    TOOLS_SUM=$(awk '{print $1}' "$STAGE/$TOOLS_ARCHIVE.sha256")
+  fi
+  verify_checksum "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_SUM" "$TOOLS_ARCHIVE"
+  unzip -q -o "$STAGE/$ARCHIVE" -d "$STAGE/bin-extract"
+  mkdir -p "$STAGE/lib"
+  unzip -q -o "$STAGE/$TOOLS_ARCHIVE" -d "$STAGE/lib"
+  mv "$STAGE/bin-extract/aixfy" "$STAGE/aixfy"
+  rm -rf "$STAGE/bin-extract" "$STAGE/$ARCHIVE" "$STAGE/$TOOLS_ARCHIVE"
+fi
+chmod 755 "$STAGE/aixfy"
+
+# Install into place. Only the distribution's own files are replaced
+# (binary, icon.png, and the managed lib/ dirs); anything else under
+# the install root is left alone — including a legacy portable
+# dependency store (lib/dependencies/ or lib/repository/) and
+# lib/cache/, which are user data.
+mkdir -p "$INSTALL_DIR"
+cp "$STAGE/aixfy" "$INSTALL_DIR/aixfy"
+chmod 755 "$INSTALL_DIR/aixfy"
+# The shipped icon is installed only when there is none yet: in a
+# portable install the user's own default icon lives at this same
+# path (<install root>/icon.png), and reinstalling must not clobber it.
+if [ -f "$STAGE/icon.png" ] && [ ! -f "$INSTALL_DIR/icon.png" ]; then cp "$STAGE/icon.png" "$INSTALL_DIR/icon.png"; fi
+mkdir -p "$INSTALL_DIR/lib"
+for sub in tools kotlin-compiler proguard android appinventor; do
+  rm -rf "$INSTALL_DIR/lib/$sub"
+  if [ -d "$STAGE/lib/$sub" ]; then
+    cp -R "$STAGE/lib/$sub" "$INSTALL_DIR/lib/$sub"
+  fi
+done
+rm -rf "$STAGE"
+
+echo "Installed AIXFY $VERSION to $INSTALL_DIR"
+
+# --- PATH ---
+# Detect the shell the user actually uses, then the rc file that
+# shell reads. fish gets fish syntax; everything else gets sh.
+USER_SHELL="$(basename "${SHELL:-bash}")"
+RC_FILE=""
+PATH_LINE=""
+case "$USER_SHELL" in
+  fish)
+    RC_FILE="$HOME/.config/fish/config.fish"
+    PATH_LINE="set -gx PATH $INSTALL_DIR \$PATH"
+    ;;
+  zsh)
+    RC_FILE="${ZDOTDIR:-$HOME}/.zshrc"
+    PATH_LINE="export PATH=\"$INSTALL_DIR:\$PATH\""
+    ;;
+  *)
+    if [ -f "$HOME/.bash_profile" ] || [ "$OS_NAME" = "apple-darwin" ]; then
+      RC_FILE="$HOME/.bash_profile"
+    else
+      RC_FILE="$HOME/.bashrc"
+    fi
+    PATH_LINE="export PATH=\"$INSTALL_DIR:\$PATH\""
+    ;;
+esac
+
+# A literal $HOME prefix keeps the line valid if the home dir moves.
+case "$INSTALL_DIR" in
+  "$HOME"/*) PATH_LINE="${PATH_LINE//$INSTALL_DIR/\$HOME${INSTALL_DIR#$HOME}}" ;;
+esac
+
+already_on_path() {
+  case ":$PATH:" in
+    *":$INSTALL_DIR:"*) return 0 ;;
+  esac
+  return 1
+}
+
+do_setup="no"
+if already_on_path; then
+  echo "aixfy is already on PATH."
+else
+  if [ "$SETUP_PATH" = "yes" ]; then
+    do_setup="yes"
+  elif [ "$SETUP_PATH" = "no" ]; then
+    do_setup="no"
+  elif [ -t 0 ]; then
+    printf "Add %s to PATH in %s? [Y/n] " "$INSTALL_DIR" "$RC_FILE"
+    read -r answer || answer=""
+    case "$answer" in
+      n|N|no|NO) do_setup="no" ;;
+      *) do_setup="yes" ;;
+    esac
+  else
+    # Non-interactive (piped / CI): do not edit rc files unprompted.
+    do_setup="no"
+  fi
+  if [ "$do_setup" = "yes" ]; then
+    mkdir -p "$(dirname "$RC_FILE")"
+    touch "$RC_FILE"
+    if grep -q "Added by aixfy installer" "$RC_FILE"; then
+      echo "PATH block already present in $RC_FILE — not duplicated."
+    else
+      {
+        echo ""
+        echo "# Added by aixfy installer"
+        echo "$PATH_LINE"
+      } >> "$RC_FILE"
+      echo "Added $INSTALL_DIR to PATH in $RC_FILE"
+    fi
+  else
+    echo "Skipped PATH setup. To add aixfy to PATH yourself, add this line to $RC_FILE:"
+    echo "  $PATH_LINE"
+  fi
+fi
+
+# --- JDK ---
+if command -v javac >/dev/null 2>&1; then
+  echo "JDK found: $(javac -version 2>&1)"
+else
+  echo ""
+  echo "WARNING: no JDK found (javac is not on PATH). aixfy needs a JDK to build extensions."
+  echo "  Install one, e.g. Adoptium Temurin 17+: https://adoptium.net/temurin/releases"
+  echo "  Then run: aixfy doctor"
+fi
+
+# --- Verify: the installed binary, from a fresh shell, in an
+# unrelated directory — so a broken PATH or install shows up now,
+# not at the first build. ---
+echo ""
+if [ -x "$INSTALL_DIR/aixfy" ]; then
+  "$INSTALL_DIR/aixfy" --help >/dev/null && echo "Verified: $INSTALL_DIR/aixfy runs."
+else
+  echo "Error: $INSTALL_DIR/aixfy is not executable after install."
+  exit 1
+fi
+if already_on_path || [ "$do_setup" = "yes" ]; then
+  # Fresh interactive shell, so the edited rc file is actually read.
+  if [ "$USER_SHELL" = "fish" ]; then
+    if env -i HOME="$HOME" fish -ic 'aixfy --help' >/dev/null 2>&1; then
+      echo "Verified: 'aixfy' works from a fresh shell."
+    else
+      echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
+    fi
+  elif [ "$USER_SHELL" = "zsh" ]; then
+    if env -i HOME="$HOME" zsh -i -c 'aixfy --help' >/dev/null 2>&1; then
+      echo "Verified: 'aixfy' works from a fresh shell."
+    else
+      echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
+    fi
+  else
+    # Fresh interactive shell, so the edited rc file is actually read.
+    # .bash_profile is read by LOGIN shells, .bashrc by interactive
+    # ones — verify with the kind that reads the file we edited.
+    if [ "$RC_FILE" = "$HOME/.bash_profile" ]; then
+      if env -i HOME="$HOME" bash -l -c 'aixfy --help' >/dev/null 2>&1; then
+        echo "Verified: 'aixfy' works from a fresh shell."
+      else
+        echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
+      fi
+    elif env -i HOME="$HOME" bash -i -c 'aixfy --help' >/dev/null 2>&1; then
+      echo "Verified: 'aixfy' works from a fresh shell."
+    else
+      echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
+    fi
+  fi
+fi
+
+echo ""
+echo "Done. Restart your terminal (or: source $RC_FILE), then run:"
+echo "  aixfy doctor"
+echo "  aixfy --help"

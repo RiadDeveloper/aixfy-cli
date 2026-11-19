@@ -14,6 +14,8 @@ Aixfy is a hybrid toolchain combining a Go-based orchestration engine (`aixfy-cl
 
 After cloning, run `git lfs pull`. The Gradle launcher jar (`lib/tools/aixfy-gradle-9.9.1.jar`, ~140 MB) is stored with Git LFS; without it, Gradle-based dependency resolving is unavailable and `aixfy sync` falls back to the built-in Maven instead.
 
+For end users (install, update, where everything lives): see [docs/INSTALL.md](docs/INSTALL.md).
+
 ### 1. The Go CLI Pipeline (`aixfy-cli-go/pkg/`)
 The main execution flow is implemented in Go. When `aixfy build` is invoked, the Go engine manages the entire lifecycle.
 
@@ -159,7 +161,7 @@ The same project builds to the same `.aix` byte for byte: timestamps inside the 
 
 ### Releasing a new version
 
-`scripts/release.sh` builds the CLI for Windows, Linux and macOS on both x86_64 and arm64, names the archives exactly the way `aixfy upgrade` expects them (`AIXFY-x86_64-windows.zip`, `AIXFY-x86_64-linux.zip`, `AIXFY-x86_64-apple-darwin.zip`, `AIXFY-arm64-windows.zip`, `AIXFY-arm64-linux.zip`, `AIXFY-arm64-apple-darwin.zip`, each with a `.sha256` file), smoke-tests the zipped archives (unzips each one and runs `--version` on the Linux binary), and publishes a GitHub release. Run `./scripts/release.sh --dry-run` first to check the archives without publishing; `--yes` skips the confirmation prompts for scripted use.
+`scripts/release.sh` builds the CLI for Windows, Linux and macOS on both x86_64 and arm64, names the archives exactly the way `aixfy upgrade` expects them (`AIXFY-x86_64-windows.zip`, `AIXFY-x86_64-linux.zip`, `AIXFY-x86_64-apple-darwin.zip`, `AIXFY-arm64-windows.zip`, `AIXFY-arm64-linux.zip`, `AIXFY-arm64-apple-darwin.zip`, each with a `.sha256` file), plus one platform-independent tools archive (`AIXFY-tools-<version>.zip` + `.sha256` + `.manifest.json`) holding the `lib/` tool tree that `aixfy upgrade` updates, smoke-tests the zipped archives (unzips each one and runs `--version` on the Linux binary), and publishes a GitHub release. Run `./scripts/release.sh --dry-run` first to check the archives without publishing; `--yes` skips the confirmation prompts for scripted use.
 
 ### Continuous integration
 

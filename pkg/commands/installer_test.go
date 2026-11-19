@@ -1,0 +1,144 @@
+package commands
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The Linux installer is tested end to end in a scratch HOME: fake
+// dist/ -> install -> fresh shell finds `aixfy` from an unrelated
+// directory. The Windows installer has no PowerShell on this machine,
+// so it is review-only here plus a CI job on windows-latest
+// (see .github/workflows/ci.yml).
+
+func fakeDist(t *testing.T) string {
+	t.Helper()
+	dist := filepath.Join(t.TempDir(), "dist")
+	if err := os.MkdirAll(filepath.Join(dist, "lib", "tools"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// A stand-in for the real binary: it only needs to run --help.
+	fake := "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo \"aixfy test binary\"; exit 0; fi\necho \"aixfy test binary\"\n"
+	if err := os.WriteFile(filepath.Join(dist, "aixfy"), []byte(fake), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "lib", "tools", "dummy.jar"), []byte("jar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "icon.png"), []byte("png"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return dist
+}
+
+func runInstallSh(t *testing.T, home, dist string, args ...string) (string, error) {
+	t.Helper()
+	// The repo root is two levels up from pkg/commands.
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmdArgs := append([]string{filepath.Join(repoRoot, "install.sh"), "--install-dir", filepath.Join(home, ".aixfy"), "--from-dir", dist}, args...)
+	cmd := exec.Command("bash", cmdArgs...)
+	cmd.Env = []string{
+		"HOME=" + home,
+		"SHELL=/bin/bash",
+		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"USER=tester",
+	}
+	// No TTY: without -y the installer must NOT edit rc files.
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func countPathBlocks(t *testing.T, rcFile string) int {
+	t.Helper()
+	data, err := os.ReadFile(rcFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0
+		}
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), "Added by aixfy installer")
+}
+
+func TestInstallShFromDistIdempotent(t *testing.T) {
+	home := t.TempDir()
+	dist := fakeDist(t)
+
+	out, err := runInstallSh(t, home, dist, "-y")
+	if err != nil {
+		t.Fatalf("install.sh failed: %v\n%s", err, out)
+	}
+	installDir := filepath.Join(home, ".aixfy")
+	if _, err := os.Stat(filepath.Join(installDir, "aixfy")); err != nil {
+		t.Errorf("installed binary missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(installDir, "lib", "tools", "dummy.jar")); err != nil {
+		t.Errorf("installed lib/ missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(installDir, "icon.png")); err != nil {
+		t.Errorf("installed icon.png missing: %v", err)
+	}
+	rcFile := filepath.Join(home, ".bashrc")
+	if n := countPathBlocks(t, rcFile); n != 1 {
+		t.Errorf(".bashrc has %d aixfy PATH blocks after first install, want 1", n)
+	}
+	if !strings.Contains(out, "Verified") {
+		t.Errorf("installer output has no verification line:\n%s", out)
+	}
+
+	// Second run: same result, still exactly one PATH block.
+	out, err = runInstallSh(t, home, dist, "-y")
+	if err != nil {
+		t.Fatalf("second install.sh failed: %v\n%s", err, out)
+	}
+	if n := countPathBlocks(t, rcFile); n != 1 {
+		t.Errorf(".bashrc has %d aixfy PATH blocks after second install, want 1", n)
+	}
+}
+
+func TestInstallShNoModifyPath(t *testing.T) {
+	home := t.TempDir()
+	dist := fakeDist(t)
+
+	out, err := runInstallSh(t, home, dist, "--no-modify-path")
+	if err != nil {
+		t.Fatalf("install.sh failed: %v\n%s", err, out)
+	}
+	if n := countPathBlocks(t, filepath.Join(home, ".bashrc")); n != 0 {
+		t.Errorf(".bashrc has %d aixfy PATH blocks with --no-modify-path, want 0", n)
+	}
+	if !strings.Contains(out, "Skipped PATH setup") {
+		t.Errorf("installer output does not say PATH setup was skipped:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".aixfy", "aixfy")); err != nil {
+		t.Errorf("binary was not installed with --no-modify-path: %v", err)
+	}
+}
+
+func TestInstallShFreshShellFindsAixfy(t *testing.T) {
+	home := t.TempDir()
+	dist := fakeDist(t)
+	if _, err := runInstallSh(t, home, dist, "-y"); err != nil {
+		t.Fatal(err)
+	}
+	// A fresh interactive shell in an unrelated directory, with the
+	// scratch HOME: `aixfy` must resolve through the edited rc file.
+	unrelated := t.TempDir()
+	cmd := exec.Command("bash", "-i", "-c", "command -v aixfy && aixfy --help")
+	cmd.Dir = unrelated
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/local/bin:/usr/bin:/bin", "USER=tester"}
+	cmd.Stdin = nil
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fresh shell could not run aixfy: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), filepath.Join(home, ".aixfy", "aixfy")) {
+		t.Errorf("fresh shell resolved aixfy to %q, want the installed path", string(out))
+	}
+}

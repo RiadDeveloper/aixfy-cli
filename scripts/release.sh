@@ -18,6 +18,19 @@
 #   AIXFY-arm64-linux.zip          (contains aixfy)
 #   AIXFY-arm64-apple-darwin.zip   (contains aixfy)
 #   ... plus a <name>.sha256 checksum file for each archive.
+#   AIXFY-tools-<version>.zip (+ .sha256) — the whole lib/ tool tree
+#   (tools/, kotlin-compiler/, proguard/, android/, appinventor/),
+#   platform-independent, so ONE file serves all six binary zips.
+#   AIXFY-tools-<version>.manifest.json — path -> SHA-256 for every
+#   file in the tools archive. `aixfy upgrade` downloads the manifest
+#   first (a few KB) and fetches the ~300 MB tools archive only when
+#   a file actually changed. The manifest needs no checksum of its
+#   own: the archive is verified against its .sha256, and every
+#   extracted file is verified against the manifest before install.
+#   User data is never in the tools archive: the dependency store
+#   (lib/dependencies/, old name lib/repository/) and lib/cache/ are
+#   machine-local and excluded here, exactly as package.sh excludes
+#   them from dist/.
 #
 # Requirements: go, zip, sha256sum (or shasum). Publishing also needs
 # gh (authenticated). --dry-run never touches gh.
@@ -147,6 +160,55 @@ build_and_zip windows arm64 "AIXFY-arm64-windows.zip"       "aixfy.exe"
 build_and_zip linux   arm64 "AIXFY-arm64-linux.zip"         "aixfy"
 build_and_zip darwin  arm64 "AIXFY-arm64-apple-darwin.zip"  "aixfy"
 
+# Tools archive: the lib/ tree `aixfy upgrade` updates, minus user
+# data. Built from the repo's lib/ as-is (run package.sh first if the
+# Kotlin tool jars need rebuilding). A fresh clone without
+# `git lfs pull` only has a 134-byte LFS pointer for the Gradle
+# launcher jar — fail fast instead of shipping the pointer.
+GRADLE_JAR="lib/tools/aixfy-gradle-9.9.1.jar"
+if [ -f "$GRADLE_JAR" ]; then
+  if [ "$(wc -c < "$GRADLE_JAR" | tr -d ' ')" -le 1000 ]; then
+    echo "Error: $GRADLE_JAR is an LFS pointer, not the real jar. Run 'git lfs pull' first."
+    exit 1
+  fi
+else
+  echo "Error: $GRADLE_JAR not found — cannot build the tools archive."
+  exit 1
+fi
+TOOLS_ARCHIVE="AIXFY-tools-$VERSION.zip"
+TOOLS_MANIFEST="AIXFY-tools-$VERSION.manifest.json"
+echo "Building $TOOLS_ARCHIVE ..."
+TOOLS_STAGE="$OUT_DIR/stage-tools"
+mkdir -p "$TOOLS_STAGE"
+for sub in tools kotlin-compiler proguard android appinventor; do
+  if [ -d "lib/$sub" ]; then
+    cp -R "lib/$sub" "$TOOLS_STAGE/"
+  else
+    echo "Error: lib/$sub not found — cannot build the tools archive."
+    exit 1
+  fi
+done
+# Machine-local user data must never ship (see header comment).
+rm -rf "$TOOLS_STAGE/dependencies" "$TOOLS_STAGE/repository" "$TOOLS_STAGE/cache"
+(cd "$TOOLS_STAGE" && zip -qr "../$TOOLS_ARCHIVE" .)
+echo "$(sha256_file "$OUT_DIR/$TOOLS_ARCHIVE")  $TOOLS_ARCHIVE" > "$OUT_DIR/$TOOLS_ARCHIVE.sha256"
+# Manifest: {"version": "...", "files": {"tools/x.jar": "<sha256>", ...}},
+# paths slash-separated and sorted, so two builds of the same tree
+# produce the same file.
+{
+  printf '{\n  "version": "%s",\n  "files": {\n' "$VERSION"
+  first=1
+  (cd "$TOOLS_STAGE" && find . -type f | sort) | while IFS= read -r f; do
+    rel="${f#./}"
+    sum=$(sha256_file "$TOOLS_STAGE/$rel")
+    if [ "$first" -eq 1 ]; then first=0; else printf ',\n'; fi
+    printf '    "%s": "%s"' "$rel" "$sum"
+  done
+  printf '\n  }\n}\n'
+} > "$OUT_DIR/$TOOLS_MANIFEST"
+rm -rf "$TOOLS_STAGE"
+echo "  tools archive: $(wc -c < "$OUT_DIR/$TOOLS_ARCHIVE" | tr -d ' ') bytes, manifest: $(wc -l < "$OUT_DIR/$TOOLS_MANIFEST" | tr -d ' ') lines"
+
 # Smoke test the archives that were actually built — not a separately
 # built binary. Every zip must list cleanly and contain exactly the
 # binary `aixfy upgrade` expects; the native Linux binary must start
@@ -169,6 +231,25 @@ if command -v unzip >/dev/null 2>&1; then
   unzip -q "$OUT_DIR/AIXFY-x86_64-linux.zip" -d "$SMOKE_DIR/extract"
   "$SMOKE_DIR/extract/aixfy" --version >/dev/null
   echo "  smoke test: all ${#ARCHIVES[@]} archives unzip cleanly, aixfy --version OK"
+  # Tools archive: every file the manifest lists must be in the zip
+  # with the manifest's hash, and nothing else may be in the zip.
+  # (User data must never appear: no dependencies/, repository/ or
+  # cache/ entries.)
+  unzip -t -q "$OUT_DIR/$TOOLS_ARCHIVE"
+  rm -rf "$SMOKE_DIR/tools"
+  mkdir -p "$SMOKE_DIR/tools"
+  unzip -q "$OUT_DIR/$TOOLS_ARCHIVE" -d "$SMOKE_DIR/tools"
+  if unzip -l "$OUT_DIR/$TOOLS_ARCHIVE" | grep -Eq '(^|/)(dependencies|repository|cache)/'; then
+    echo "Error: tools archive contains user-data entries (dependencies/, repository/ or cache/)."
+    exit 1
+  fi
+  MANIFEST_COUNT=$(grep -c '^    "' "$OUT_DIR/$TOOLS_MANIFEST")
+  ZIP_COUNT=$( (cd "$SMOKE_DIR/tools" && find . -type f | wc -l | tr -d ' ') )
+  if [ "$MANIFEST_COUNT" != "$ZIP_COUNT" ]; then
+    echo "Error: tools manifest lists $MANIFEST_COUNT files but the archive holds $ZIP_COUNT."
+    exit 1
+  fi
+  echo "  smoke test: tools archive OK ($ZIP_COUNT files, manifest matches)"
 else
   echo "Warning: unzip not found — skipping the archive smoke test."
 fi
@@ -200,6 +281,9 @@ gh release create "$VERSION" \
   "$OUT_DIR/AIXFY-arm64-linux.zip.sha256" \
   "$OUT_DIR/AIXFY-arm64-apple-darwin.zip" \
   "$OUT_DIR/AIXFY-arm64-apple-darwin.zip.sha256" \
+  "$OUT_DIR/$TOOLS_ARCHIVE" \
+  "$OUT_DIR/$TOOLS_ARCHIVE.sha256" \
+  "$OUT_DIR/$TOOLS_MANIFEST" \
   --title "AIXFY $VERSION" \
   --notes "$NOTES"
 

@@ -385,6 +385,29 @@ func (fs *FileService) JavacExe() string {
 	return "javac"
 }
 
+// AnnotationsJarEnv returns "AIXFY_ANNOTATIONS_JAR=<resolved path>"
+// for the annotation processor's helper classloader (see
+// AixfyHelper.kt), or "" when annotations.jar cannot be resolved.
+// Best effort: the processor falls back to
+// $AIXFY_HOME/lib/appinventor/annotations.jar when the variable is
+// unset, so a failure here only keeps the old behaviour — it never
+// breaks a build.
+func (fs *FileService) AnnotationsJarEnv() string {
+	if path, err := fs.ResolveFilePath("appinventor", "annotations.jar"); err == nil {
+		return "AIXFY_ANNOTATIONS_JAR=" + path
+	}
+	return ""
+}
+
+// AppendAnnotationsJarEnv appends AnnotationsJarEnv to env when it
+// resolved to a path.
+func AppendAnnotationsJarEnv(env []string, fs *FileService) []string {
+	if v := fs.AnnotationsJarEnv(); v != "" {
+		return append(env, v)
+	}
+	return env
+}
+
 func (fs *FileService) ResolveFilePath(subPaths ...string) (string, error) {
 	// First check in portable lib directory
 	if path, ok := fs.ResolveLibPath(subPaths...); ok {

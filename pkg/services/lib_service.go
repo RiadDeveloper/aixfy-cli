@@ -803,8 +803,12 @@ func (ls *LibService) adjustArtifactPaths(art *resolver.Artifact) {
 			return ""
 		}
 
-		// Find folder name like "repository", "libs", "tools", "cache", "appinventor" in the path
-		parts := []string{"repository", "libs", "tools", "cache", "appinventor"}
+		// Find folder name like "dependencies", "repository", "libs",
+		// "tools", "cache", "appinventor" in the path. "repository" is
+		// kept for CacheBox indexes written before the store was
+		// renamed to "dependencies": an old index entry still points
+		// at the old segment and must keep resolving.
+		parts := []string{"dependencies", "repository", "libs", "tools", "cache", "appinventor"}
 		for _, part := range parts {
 			// Check if the path contains "/part/" or "\part\"
 			sepPart := string(filepath.Separator) + part + string(filepath.Separator)
