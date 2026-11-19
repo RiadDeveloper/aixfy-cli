@@ -614,6 +614,26 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 			}
 		}
 	}
+	// Collapse to one version per artifact before anything is stored:
+	// the resolver returns every version any branch declared, and the
+	// App Inventor build server then picks one by hash-order lottery.
+	// Roots are the coordinates this sync was asked for. Downloads of
+	// losing versions above are wasted but harmless — they land in the
+	// local Maven cache, never in the box or the .aix.
+	if len(all) > 0 {
+		var roots []string
+		for _, cList := range coords {
+			roots = append(roots, cList...)
+		}
+		flat := make([]resolver.Artifact, 0, len(all))
+		for _, art := range all {
+			flat = append(flat, art)
+		}
+		all = make(map[string]resolver.Artifact, len(flat))
+		for _, art := range resolver.DeduplicateVersions(flat, roots) {
+			all[art.Coordinate] = art
+		}
+	}
 	if len(all) > 0 {
 		if err := cacheBox.PutAll(all); err != nil {
 			return nil, err
@@ -1228,12 +1248,23 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 	// from aixfy.yml, or excluded): PutAll only merges, so without this
 	// they would linger in the box and keep getting merged into the
 	// build.
-	keep := make(map[string]bool)
-	for k := range provided {
-		keep[k] = true
+	//
+	// The keep set is also collapsed to one version per artifact
+	// across BOTH scopes: provided and compile share the box, and the
+	// same artifact can arrive in each at a different version. The
+	// per-call filter in syncArtifacts cannot see across the two
+	// calls, so the combined set is filtered here.
+	combined := make([]resolver.Artifact, 0, len(provided)+len(compiled))
+	for _, art := range provided {
+		combined = append(combined, art)
 	}
-	for k := range compiled {
-		keep[k] = true
+	for _, art := range compiled {
+		combined = append(combined, art)
+	}
+	roots := append(append([]string(nil), providedCoords...), compileCoords...)
+	keep := make(map[string]bool)
+	for _, art := range resolver.DeduplicateVersions(combined, roots) {
+		keep[art.Coordinate] = true
 	}
 	return dc.lib.ExtensionDepsBox.Retain(keep)
 }

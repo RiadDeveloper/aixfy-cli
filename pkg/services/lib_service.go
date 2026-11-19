@@ -296,17 +296,23 @@ func (ls *LibService) ExtensionDependencies(
 			}
 		}
 	} else {
+		// Collapse to one version per artifact: the box can hold
+		// losers from a sync that ran before conflict resolution
+		// existed, and the build must never see two versions of the
+		// same artifact. The Gradle branch above is left alone —
+		// Gradle resolves conflicts itself and its artifacts do not
+		// carry the Dependencies edges this filter walks.
+		roots := append(append(append([]string(nil), cfg.Dependencies...), cfg.ProvidedDependencies...), cfg.CompileTime...)
+		allExtRemote = resolver.DeduplicateVersions(allExtRemote, roots)
+
 		// Direct dependencies
 		var direct []resolver.Artifact
 		for _, coord := range cfg.Dependencies {
 			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue // skip local
 			}
-			for _, art := range allExtRemote {
-				if art.Coordinate == coord {
-					direct = append(direct, art)
-					break
-				}
+			if art := findArtifactByCoordOrKey(allExtRemote, coord); art != nil {
+				direct = append(direct, *art)
 			}
 		}
 		ls.collectRequiredDeps(allExtRemote, direct, requiredMap)
@@ -317,22 +323,16 @@ func (ls *LibService) ExtensionDependencies(
 			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue
 			}
-			for _, art := range allExtRemote {
-				if art.Coordinate == coord {
-					directProvided = append(directProvided, art)
-					break
-				}
+			if art := findArtifactByCoordOrKey(allExtRemote, coord); art != nil {
+				directProvided = append(directProvided, *art)
 			}
 		}
 		for _, coord := range cfg.CompileTime {
 			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue
 			}
-			for _, art := range allExtRemote {
-				if art.Coordinate == coord {
-					directProvided = append(directProvided, art)
-					break
-				}
+			if art := findArtifactByCoordOrKey(allExtRemote, coord); art != nil {
+				directProvided = append(directProvided, *art)
 			}
 		}
 		ls.collectRequiredDeps(allExtRemote, directProvided, requiredProvidedMap)
@@ -406,6 +406,51 @@ func (ls *LibService) ExtensionDependencies(
 	})
 
 	return results, nil
+}
+
+// findArtifactByCoordOrKey returns the artifact with the exact
+// coordinate, or — when conflict resolution replaced that version
+// with a higher one — the highest-version artifact with the same
+// group:artifact[:classifier]. It returns nil when the key is absent.
+// A direct dependency that loses to a higher transitive version must
+// still resolve (to the winner); an exact-coordinate lookup would
+// silently drop it.
+func findArtifactByCoordOrKey(all []resolver.Artifact, coord string) *resolver.Artifact {
+	var best *resolver.Artifact
+	var bestVer resolver.MavenVersion
+	for i := range all {
+		art := &all[i]
+		if art.Coordinate == coord {
+			return art
+		}
+		if artifactConflictKey(art.Coordinate) != artifactConflictKey(coord) {
+			continue
+		}
+		if v := artifactVersion(art.Coordinate); best == nil || v.GreaterThan(bestVer) {
+			best, bestVer = art, v
+		}
+	}
+	return best
+}
+
+// artifactConflictKey returns the group:artifact[:classifier] of a
+// coordinate, or the raw coordinate when it does not parse.
+func artifactConflictKey(coord string) string {
+	c, err := resolver.ParseArtifactCoordinate(coord)
+	if err != nil {
+		return coord
+	}
+	return c.ConflictKey()
+}
+
+// artifactVersion parses the version out of a coordinate; an
+// unparseable coordinate yields the zero version.
+func artifactVersion(coord string) resolver.MavenVersion {
+	c, err := resolver.ParseArtifactCoordinate(coord)
+	if err != nil {
+		return resolver.MavenVersion{}
+	}
+	return resolver.ParseMavenVersion(c.Version)
 }
 
 func (ls *LibService) collectRequiredDeps(
