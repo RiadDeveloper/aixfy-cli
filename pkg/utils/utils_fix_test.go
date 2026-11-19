@@ -6,8 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -16,11 +16,16 @@ import (
 // bits must extract without them; normal permission bits (including
 // the executable bit) are preserved.
 func TestUnzipStripsSetuid(t *testing.T) {
+	// Exact Unix permission bits have no meaning on Windows
+	// (os.Stat reports 0666/0444 there whatever the zip carries),
+	// so the mode comparison below can only run on Unix.
+	if runtime.GOOS == "windows" {
+		t.Skip("exact Unix permission bits cannot be compared on Windows")
+	}
 	// Neutralize the process umask for this test so the extracted
 	// modes can be compared exactly. (No test in this package runs
 	// in parallel.)
-	oldMask := syscall.Umask(0)
-	defer syscall.Umask(oldMask)
+	defer neutralizeUmask()()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "evil.zip")
 	f, err := os.Create(src)

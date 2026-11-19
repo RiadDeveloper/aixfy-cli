@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -208,23 +209,38 @@ func TestFix_ProfileDepsAppliedWhenJdkKnown(t *testing.T) {
 func TestFix_ProfileOsActivation(t *testing.T) {
 	dir := t.TempDir()
 	local := NewLocalRepository(dir, "local")
-	// A profile for the other OS family must not apply; one for this
-	// OS (linux here, unix family) must.
-	otherFamily := "windows"
-	if os.Getenv("GOOS") == "windows" {
-		otherFamily = "unix"
+	// The family that matches this machine, and one that must not:
+	// linux is unix-family, darwin is its own mac family (real
+	// Maven does NOT count mac as unix), windows is neither unix
+	// nor mac. The pom carries one profile per family so the test
+	// checks both directions at once on every OS.
+	var applies, notApplies string
+	switch runtime.GOOS {
+	case "darwin":
+		applies, notApplies = "mac", "unix"
+	case "windows":
+		applies, notApplies = "windows", "unix"
+	default: // linux and other Unix-likes
+		applies, notApplies = "unix", "windows"
 	}
-	_ = otherFamily
 	writeFixPom(t, local, "com.example:lib:1.5.0", pomDoc("com.example", "lib", "1.5.0",
-		`<profiles><profile><id>unix-only</id><activation><os><family>unix</family></os></activation><dependencies><dependency><groupId>com.example</groupId><artifactId>util</artifactId><version>1.0</version></dependency></dependencies></profile></profiles>`))
+		`<profiles>`+
+			`<profile><id>this-os</id><activation><os><family>`+applies+`</family></os></activation><dependencies><dependency><groupId>com.example</groupId><artifactId>util</artifactId><version>1.0</version></dependency></dependencies></profile>`+
+			`<profile><id>other-os</id><activation><os><family>`+notApplies+`</family></os></activation><dependencies><dependency><groupId>com.example</groupId><artifactId>other</artifactId><version>1.0</version></dependency></dependencies></profile>`+
+			`</profiles>`))
 	writeFixPom(t, local, "com.example:util:1.0", pomDoc("com.example", "util", "1.0", ""))
+	writeFixPom(t, local, "com.example:other:1.0", pomDoc("com.example", "other", "1.0", ""))
 	ar := &ArtifactResolver{repos: nil, localRepo: local, alreadyResolved: make(map[string]bool)}
 	arts, err := ar.ResolveArtifact("com.example:lib:1.5.0", ScopeCompile, nil)
 	if err != nil {
 		t.Fatalf("resolve failed: %v", err)
 	}
-	if len(arts) != 2 {
-		t.Fatalf("unix-family profile must apply on this OS, got %d artifacts: %+v", len(arts), arts)
+	var coords []string
+	for _, a := range arts {
+		coords = append(coords, a.Coordinate)
+	}
+	if len(coords) != 2 || coords[1] != "com.example:util:1.0" {
+		t.Fatalf("only the %q-family profile must apply on %s, got %v", applies, runtime.GOOS, coords)
 	}
 }
 
