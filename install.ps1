@@ -41,7 +41,7 @@
 #   -NoPathUpdate   do not touch the user PATH; print the manual step.
 #   -Force          install even if a checksum file is missing.
 #   $env:AIXFY_INSTALL  install location (overrides the default).
-#   $env:GITHUB_TOKEN   token for the private repo (release downloads).
+#   $env:GITHUB_TOKEN   optional GitHub token (raises API rate limits).
 #
 # PATH handling (follows Deno/Bun/Flyctl): the install dir is appended
 # to the USER PATH (HKCU\Environment, never the machine PATH -- no
@@ -124,7 +124,7 @@ if ($FromDir) {
         Write-Host "Finding the latest release ..."
         $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers (Get-ApiHeaders)
         $Version = $release.tag_name
-        if (-not $Version) { throw "Could not determine the latest release (is the repo private? set `$env:GITHUB_TOKEN)." }
+        if (-not $Version) { throw "Could not determine the latest release (check your connection or set `$env:GITHUB_TOKEN)." }
     } else {
         Write-Host "Installing $Version ..."
         $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Version" -Headers (Get-ApiHeaders)
