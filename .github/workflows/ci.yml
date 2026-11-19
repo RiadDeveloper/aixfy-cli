@@ -333,6 +333,11 @@ jobs:
           cp icon.png dist/ 2>/dev/null || true
           # Machine-local user data must never ship in dist/.
           rm -rf dist/lib/dependencies dist/lib/repository dist/lib/cache
+          # The Gradle launcher jar is an LFS file: if the checkout
+          # never pulled it, dist/ would ship a 134-byte pointer and
+          # the installed tool would silently lose Gradle. Doctor only
+          # warns about a pointer, so assert the real jar here.
+          test "$(wc -c < dist/lib/tools/aixfy-gradle-9.9.1.jar | tr -d ' ')" -gt 1000
 
       - name: Install from dist/ twice (Unix)
         if: matrix.os != 'windows-latest'
@@ -351,6 +356,20 @@ jobs:
           test -x "$TEST_HOME/.aixfy/aixfy"
           test -f "$TEST_HOME/.aixfy/lib/tools/aixfy-processor.jar"
           echo "TEST_HOME=$TEST_HOME" >> "$GITHUB_ENV"
+
+      - name: Build a project with the installed binary (Unix)
+        if: matrix.os != 'windows-latest'
+        shell: bash
+        run: |
+          # Install + doctor never prove the installed lib/ tree can
+          # actually build: exercise the real path (processor jar,
+          # annotations, android.jar) with the installed binary.
+          cd "${{ runner.temp }}"
+          HOME="$TEST_HOME" "$TEST_HOME/.aixfy/aixfy" create InstTest --package com.example.inst --author "CI" --language java </dev/null
+          cd InstTest
+          HOME="$TEST_HOME" "$TEST_HOME/.aixfy/aixfy" build
+          test -f out/com.example.inst.insttest-v1.0.aix
+          unzip -t out/com.example.inst.insttest-v1.0.aix
 
       - name: Fresh shell finds aixfy (Linux)
         if: matrix.os == 'ubuntu-latest'
@@ -396,3 +415,102 @@ jobs:
           if (-not (Test-Path "$installDir\lib\tools\aixfy-processor.jar")) { throw "Installed lib\tools missing." }
           & "$installDir\aixfy.exe" --help
           & "$installDir\aixfy.exe" doctor
+          # Persist for the later steps in this job.
+          echo "AIXFY_INSTALL_DIR=$installDir" >> $env:GITHUB_ENV
+
+      - name: Fresh shell finds aixfy (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: |
+          # install.ps1 updates $env:Path in-session, so `aixfy` working
+          # in the install step proves nothing about a new terminal.
+          # Rebuild PATH from the registry only and let a brand-new
+          # cmd.exe resolve aixfy from it.
+          $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+          $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+          $env:Path = "$userPath;$machinePath"
+          cmd /c "aixfy --help"
+          if ($LASTEXITCODE -ne 0) { throw "Fresh cmd.exe could not find aixfy on the registry PATH." }
+
+      - name: Build a project with the installed binary (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          # Same proof as the Unix step above, with the installed
+          # Windows binary: the installed lib/ tree must really build.
+          cd "${{ runner.temp }}"
+          INST="$(cygpath -u "$AIXFY_INSTALL_DIR")"
+          "$INST/aixfy.exe" create InstTest --package com.example.inst --author "CI" --language java </dev/null
+          cd InstTest
+          "$INST/aixfy.exe" build
+          test -f out/com.example.inst.insttest-v1.0.aix
+          unzip -t out/com.example.inst.insttest-v1.0.aix
+
+  # No-LFS: a fresh clone without `git lfs pull` must still fail
+  # clearly. The Gradle launcher jar is a ~140 MB LFS file; without it
+  # the tool must say so (and point at `git lfs pull`) instead of dying
+  # on a corrupt jar. Cheap: no LFS object is downloaded, and the only
+  # network use is one small Maven fallback fetch (gson).
+  # Ubuntu only: the messages are Go code, identical on every OS.
+  no-lfs:
+    name: No-LFS clone still fails clearly
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out without LFS
+        uses: actions/checkout@v4
+        with:
+          # lfs: false is the default; GIT_LFS_SKIP_SMUDGE=1 is
+          # belt-and-braces so no LFS object is fetched even if the
+          # runner has LFS configured.
+          lfs: false
+        env:
+          GIT_LFS_SKIP_SMUDGE: "1"
+
+      - name: Gradle launcher jar is only an LFS pointer
+        shell: bash
+        run: |
+          JAR=lib/tools/aixfy-gradle-9.9.1.jar
+          test -f "$JAR"
+          head -1 "$JAR" | grep -q "version https://git-lfs.github.com/spec/v1"
+          SIZE=$(wc -c < "$JAR" | tr -d ' ')
+          test "$SIZE" -le 1000
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.4"
+          cache: true
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build the CLI binary
+        shell: bash
+        run: go build -trimpath -ldflags "-s -w" -o aixfy .
+
+      - name: Doctor names the missing LFS file
+        shell: bash
+        run: |
+          # Doctor only warns here (exit 0) — the message is the test,
+          # so grep the output instead of relying on the exit code.
+          ./aixfy doctor > doctor.log 2>&1
+          grep -q "Gradle launcher jar" doctor.log
+          grep -q "is a Git LFS pointer, not the real jar" doctor.log
+          grep -q "git lfs pull" doctor.log
+
+      - name: Gradle build falls back to Maven and says why
+        shell: bash
+        run: |
+          ./aixfy create DepProj --package com.example.dep --author "CI" --language java </dev/null
+          cd DepProj
+          # Same gson setup as the Gradle resolver step in the build job.
+          sed -i.bak "s|^# dependencies:|dependencies:|; s|^#   - 'com.squareup.okhttp3:okhttp:4.10.0'.*|  - 'com.google.code.gson:gson:2.10.1'|" aixfy.yml
+          ../aixfy build --gradle > build.log 2>&1
+          grep -q "Gradle launcher jar is not usable, falling back to the built-in Maven" build.log
+          grep -q "git lfs pull" build.log
+          test -f out/com.example.dep.depproj-v1.0.aix
+          unzip -t out/com.example.dep.depproj-v1.0.aix
