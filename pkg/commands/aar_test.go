@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -260,6 +261,157 @@ func TestNormalizeJarPreservesCompression(t *testing.T) {
 		}
 		if !bytes.Equal(raw, best) {
 			t.Fatalf("%s: raw compressed bytes changed by normalizeJar", f.Name)
+		}
+	}
+}
+
+// readAarEntry returns the raw bytes of one entry in an AAR zip.
+func readAarEntry(t *testing.T, path, name string) []byte {
+	t.Helper()
+	r, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatalf("open AAR %s: %v", path, err)
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		if f.Name == name {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("open entry %s: %v", name, err)
+			}
+			data, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				t.Fatalf("read entry %s: %v", name, err)
+			}
+			return data
+		}
+	}
+	t.Fatalf("entry %s not found in %s", name, path)
+	return nil
+}
+
+const lifeValuesXML = `<?xml version="1.0" encoding="utf-8"?><resources><id name="view_tree_lifecycle_owner"/></resources>`
+
+// TestStripAarFixesShortIds: the optimize path drops classes.jar AND
+// converts a bare <id> in values XML to <item type="id">, so the
+// shipped AAR cannot break App Inventor's aapt. Values files without
+// a bare <id> keep their exact bytes.
+func TestStripAarFixesShortIds(t *testing.T) {
+	src := makeTestAar(t, map[string]string{
+		"classes.jar":            "fake-classes",
+		"AndroidManifest.xml":    "<manifest/>",
+		"res/values/values.xml":  lifeValuesXML,
+		"res/values/strings.xml": `<resources><string name="a">hello</string></resources>`,
+	})
+	dest := filepath.Join(t.TempDir(), "out.aar")
+	if err := stripAar(src, dest); err != nil {
+		t.Fatalf("stripAar: %v", err)
+	}
+	values := string(readAarEntry(t, dest, "res/values/values.xml"))
+	if strings.Contains(values, "<id ") || strings.Contains(values, "<id/>") {
+		t.Fatalf("bare <id> survived stripAar: %q", values)
+	}
+	if !strings.Contains(values, `type="id"`) || !strings.Contains(values, `name="view_tree_lifecycle_owner"`) {
+		t.Fatalf("short id not converted: %q", values)
+	}
+	if got := string(readAarEntry(t, dest, "res/values/strings.xml")); got != `<resources><string name="a">hello</string></resources>` {
+		t.Fatalf("values file without <id> changed: %q", got)
+	}
+	r, err := zip.OpenReader(dest)
+	if err != nil {
+		t.Fatalf("open stripped AAR: %v", err)
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		if f.Name == "classes.jar" {
+			t.Fatalf("classes.jar survived stripAar")
+		}
+	}
+}
+
+// TestFixAarIdsKeepsEveryEntry: the plain-copy path keeps classes.jar
+// and every other entry, fixing only the bare <id>.
+func TestFixAarIdsKeepsEveryEntry(t *testing.T) {
+	src := makeTestAar(t, map[string]string{
+		"classes.jar":           "fake-classes",
+		"AndroidManifest.xml":   "<manifest/>",
+		"res/values/values.xml": lifeValuesXML,
+	})
+	dest := filepath.Join(t.TempDir(), "out.aar")
+	if err := fixAarIds(src, dest); err != nil {
+		t.Fatalf("fixAarIds: %v", err)
+	}
+	if got := readAarEntry(t, dest, "classes.jar"); string(got) != "fake-classes" {
+		t.Fatalf("fixAarIds dropped or changed classes.jar: %q", got)
+	}
+	values := string(readAarEntry(t, dest, "res/values/values.xml"))
+	if strings.Contains(values, "<id ") || strings.Contains(values, "<id/>") {
+		t.Fatalf("bare <id> survived fixAarIds: %q", values)
+	}
+	if !strings.Contains(values, `type="id"`) {
+		t.Fatalf("short id not converted: %q", values)
+	}
+}
+
+// TestAarNeedsIdFix: only an AAR with a bare <id> in a values file
+// needs the rewrite.
+func TestAarNeedsIdFix(t *testing.T) {
+	withId := makeTestAar(t, map[string]string{
+		"res/values/values.xml": lifeValuesXML,
+	})
+	need, err := aarNeedsIdFix(withId)
+	if err != nil {
+		t.Fatalf("aarNeedsIdFix: %v", err)
+	}
+	if !need {
+		t.Fatalf("AAR with a bare <id> reported as not needing the fix")
+	}
+	withoutId := makeTestAar(t, map[string]string{
+		"res/values/strings.xml": `<resources><string name="a">hello</string></resources>`,
+	})
+	need, err = aarNeedsIdFix(withoutId)
+	if err != nil {
+		t.Fatalf("aarNeedsIdFix: %v", err)
+	}
+	if need {
+		t.Fatalf("AAR without a bare <id> reported as needing the fix")
+	}
+	alreadyLong := makeTestAar(t, map[string]string{
+		"res/values/values.xml": `<resources><item type="id" name="x"/></resources>`,
+	})
+	need, err = aarNeedsIdFix(alreadyLong)
+	if err != nil {
+		t.Fatalf("aarNeedsIdFix: %v", err)
+	}
+	if need {
+		t.Fatalf("AAR with an already-long <item type=\"id\"> reported as needing the fix")
+	}
+}
+
+// TestIsValuesXML: only res/values*/**.xml counts.
+func TestIsValuesXML(t *testing.T) {
+	yes := []string{
+		"res/values/values.xml",
+		"res/values-v21/values.xml",
+		"res/values-night/themes.xml",
+		"res/values-en/strings.xml",
+	}
+	for _, p := range yes {
+		if !isValuesXML(p) {
+			t.Errorf("isValuesXML(%q) = false, want true", p)
+		}
+	}
+	no := []string{
+		"res/layout/main.xml",
+		"res/values/strings.txt",
+		"res/drawable/icon.xml",
+		"AndroidManifest.xml",
+		"res/valuesv21/values.xml",
+	}
+	for _, p := range no {
+		if isValuesXML(p) {
+			t.Errorf("isValuesXML(%q) = true, want false", p)
 		}
 	}
 }

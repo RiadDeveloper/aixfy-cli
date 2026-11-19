@@ -2,6 +2,7 @@ package commands
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -116,6 +117,21 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 			bc.lgr.Info(fmt.Sprintf("Optimized AAR (resource-only): %s", filepath.Base(aar)))
 			continue
 		}
+		// Plain copy — but a values XML file carrying a bare <id>
+		// would fail App Inventor's aapt (the merger copies the
+		// node verbatim), so such an AAR goes through the zip-stream
+		// rewrite instead. Every other AAR is copied byte-identical.
+		needsFix, err := aarNeedsIdFix(aar)
+		if err != nil {
+			return fmt.Errorf("failed to inspect AAR %s: %w", aar, err)
+		}
+		if needsFix {
+			if err := fixAarIds(aar, dest); err != nil {
+				return fmt.Errorf("failed to fix short ids in AAR %s: %w", aar, err)
+			}
+			bc.lgr.Info(fmt.Sprintf("Fixed bare <id> in AAR: %s", filepath.Base(aar)))
+			continue
+		}
 		if err := copyFile(aar, dest); err != nil {
 			return fmt.Errorf("failed to stage AAR %s: %w", aar, err)
 		}
@@ -139,12 +155,15 @@ var optimizeAarDrop = map[string]bool{
 	"third_party_licenses.json": true,
 }
 
-// stripAar rewrites an AAR without the optimizeAarDrop entries,
-// preserving entry order, Unix mode bits (minus setuid/setgid/sticky,
-// which must never survive into a shipped artifact) and entry
-// comments, and stamping every entry with the reproducible build
-// time so the output is byte-identical across runs.
-func stripAar(src, dest string) error {
+// copyAarEntries copies an AAR zip to dest, dropping the entries in
+// drop (nil drops nothing) and rewriting bare <id> elements in values
+// XML files to the long <item type="id"> form (see fixShortIds).
+// Entry order, Unix mode bits (minus setuid/setgid/sticky, which must
+// never survive into a shipped artifact) and entry comments are
+// preserved, and every entry is stamped with the reproducible build
+// time, so the output is byte-identical across runs. Entries that
+// carry no bare <id> are copied byte-for-byte.
+func copyAarEntries(src, dest string, drop map[string]bool) error {
 	in, err := zip.OpenReader(src)
 	if err != nil {
 		return err
@@ -156,7 +175,7 @@ func stripAar(src, dest string) error {
 	}
 	zw := zip.NewWriter(out)
 	for _, f := range in.File {
-		if optimizeAarDrop[f.Name] {
+		if drop[f.Name] {
 			continue
 		}
 		hdr := &zip.FileHeader{
@@ -190,7 +209,11 @@ func stripAar(src, dest string) error {
 			out.Close()
 			return err
 		}
-		_, err = io.Copy(w, rc)
+		if isValuesXML(f.Name) {
+			err = copyValuesXML(w, rc)
+		} else {
+			_, err = io.Copy(w, rc)
+		}
 		rc.Close()
 		if err != nil {
 			zw.Close()
@@ -203,6 +226,81 @@ func stripAar(src, dest string) error {
 		return err
 	}
 	return out.Close()
+}
+
+// copyValuesXML copies one values XML entry, rewriting bare <id>
+// elements to the long form only when the entry actually contains
+// one; anything else passes through byte-for-byte.
+func copyValuesXML(w io.Writer, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	if bytes.Contains(data, []byte("<id")) {
+		fixed, err := fixShortIds(data)
+		if err != nil {
+			return err
+		}
+		data = fixed
+	}
+	_, err = w.Write(data)
+	return err
+}
+
+// isValuesXML reports whether an AAR entry path is a values XML file
+// (res/values/, res/values-v21/, res/values-night/, …). Only values
+// files can carry the bare <id> elements App Inventor's aapt rejects.
+func isValuesXML(name string) bool {
+	if !strings.HasPrefix(name, "res/") || !strings.HasSuffix(name, ".xml") {
+		return false
+	}
+	rest := strings.TrimPrefix(name, "res/")
+	dir := strings.SplitN(rest, "/", 2)[0]
+	return strings.SplitN(dir, "-", 2)[0] == "values"
+}
+
+// aarNeedsIdFix reports whether an AAR contains a bare <id> element
+// in any values XML file. Only such AARs need the zip-stream rewrite
+// in the plain-copy staging path; every other AAR ships
+// byte-identical.
+func aarNeedsIdFix(path string) (bool, error) {
+	in, err := zip.OpenReader(path)
+	if err != nil {
+		return false, err
+	}
+	defer in.Close()
+	for _, f := range in.File {
+		if !isValuesXML(f.Name) {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return false, err
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return false, err
+		}
+		if bytes.Contains(data, []byte("<id")) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// stripAar rewrites an AAR without the optimizeAarDrop entries.
+// Values XML files also get the bare-<id> fix (see fixShortIds).
+func stripAar(src, dest string) error {
+	return copyAarEntries(src, dest, optimizeAarDrop)
+}
+
+// fixAarIds rewrites an AAR, keeping every entry, but converting bare
+// <id> elements in values XML files to the long <item type="id">
+// form (see fixShortIds). Used for the plain-copy staging path; the
+// optimize path gets the same treatment inside stripAar.
+func fixAarIds(src, dest string) error {
+	return copyAarEntries(src, dest, nil)
 }
 
 // updateBuildInfosLibraries adds the shipped AAR file names to the

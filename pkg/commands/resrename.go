@@ -234,6 +234,48 @@ func rewriteResourceXML(data []byte, rename func(typ, name string) (string, bool
 	})
 }
 
+// fixShortIds rewrites bare <id .../> elements in a values XML file
+// to the long form <item type="id" .../>. App Inventor's aapt (v1)
+// rejects the bare form — "Found tag id where item is expected" —
+// and the build server's ResourceMerger copies the node verbatim
+// into the merged resources, so a shipped AAR carrying one breaks
+// the app build. This is the same conversion rewriteResourceXML
+// applies for repackaged AARs, extracted as a values-only, id-only
+// pass so staging can apply it to every shipped AAR. Callers should
+// only invoke it when the file actually contains a bare <id> (a
+// cheap bytes.Contains pre-check), so every other values file keeps
+// its exact bytes.
+func fixShortIds(data []byte) ([]byte, error) {
+	inID := false // inside an <id> element being rewritten to <item>
+	return rewriteXML(data, func(tok xml.Token) xml.Token {
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local == "id" {
+				t.Name.Local = "item"
+				hasType := false
+				for _, a := range t.Attr {
+					if a.Name.Local == "type" {
+						hasType = true
+					}
+				}
+				if !hasType {
+					t.Attr = append(t.Attr, xml.Attr{Name: xml.Name{Local: "type"}, Value: "id"})
+				}
+				inID = true
+			}
+			return t
+		case xml.EndElement:
+			if inID && t.Name.Local == "id" {
+				inID = false
+				t.Name.Local = "item"
+			}
+			return t
+		default:
+			return tok
+		}
+	})
+}
+
 // rewriteNameAttr renames the `name` attribute of a values-file
 // element by the element's resource type. `attrs` is the element's
 // full attribute list (needed for <item type="...">); `stack` is the

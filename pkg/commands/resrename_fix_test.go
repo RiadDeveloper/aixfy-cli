@@ -123,3 +123,58 @@ func TestCollectValuesXMLMalformedReturnsError(t *testing.T) {
 		t.Fatalf("well-formed values file did not record its definition")
 	}
 }
+
+// TestFixShortIds: bare <id> elements become <item type="id">, the
+// long form App Inventor's aapt accepts; an already-long <item> and
+// every other element pass through unchanged.
+func TestFixShortIds(t *testing.T) {
+	// The real lifecycle-runtime-2.3.1 values file, verbatim.
+	life := []byte(`<?xml version="1.0" encoding="utf-8"?><resources><id name="view_tree_lifecycle_owner"/></resources>`)
+	out, err := fixShortIds(life)
+	if err != nil {
+		t.Fatalf("fixShortIds: %v", err)
+	}
+	s := string(out)
+	if strings.Contains(s, "<id ") || strings.Contains(s, "<id/>") || strings.Contains(s, "<id>") {
+		t.Fatalf("bare <id> survived the fix: %q", s)
+	}
+	if !strings.Contains(s, `type="id"`) || !strings.Contains(s, `name="view_tree_lifecycle_owner"`) {
+		t.Fatalf("fix lost the id or its name: %q", s)
+	}
+	if !strings.Contains(s, "<item") {
+		t.Fatalf("expected an <item> element after the fix: %q", s)
+	}
+
+	// A paired <id>...</id> is rewritten on both ends.
+	paired := []byte(`<resources><id name="x"></id></resources>`)
+	out, err = fixShortIds(paired)
+	if err != nil {
+		t.Fatalf("fixShortIds paired: %v", err)
+	}
+	if strings.Contains(string(out), "<id") {
+		t.Fatalf("paired <id> survived: %q", out)
+	}
+	if !strings.Contains(string(out), "<item") || !strings.Contains(string(out), "</item>") {
+		t.Fatalf("paired <id> not rewritten both ends: %q", out)
+	}
+
+	// An <id> that already carries a type keeps it (no duplicate).
+	typed := []byte(`<resources><id type="id" name="y"/></resources>`)
+	out, err = fixShortIds(typed)
+	if err != nil {
+		t.Fatalf("fixShortIds typed: %v", err)
+	}
+	if strings.Count(string(out), `type="id"`) != 1 {
+		t.Fatalf("typed <id> gained or lost a type attribute: %q", out)
+	}
+
+	// Everything else in the file is untouched.
+	other := []byte(`<resources><string name="a">hello</string><bool name="b">true</bool></resources>`)
+	out, err = fixShortIds(other)
+	if err != nil {
+		t.Fatalf("fixShortIds other: %v", err)
+	}
+	if !strings.Contains(string(out), "hello") || !strings.Contains(string(out), "true") {
+		t.Fatalf("fix changed unrelated elements: %q", out)
+	}
+}
