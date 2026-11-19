@@ -27,7 +27,7 @@
 #   See docs/INSTALL.md for the full layout.
 #
 # Usage (PowerShell):
-#   irm https://raw.githubusercontent.com/RiadDeveloper/aixfy-cli-go/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/RiadDeveloper/aixfy-cli/main/install.ps1 | iex
 #   .\install.ps1 [-InstallDir DIR] [-Version vX.Y.Z] [-FromDir dist\]
 #                 [-NoPathUpdate] [-Force]
 #   Double-click install.bat instead if PowerShell's execution policy
@@ -63,7 +63,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Repo = "RiadDeveloper/aixfy-cli-go"
+$Repo = "RiadDeveloper/aixfy-cli"
 
 if (-not $InstallDir) {
     if ($env:AIXFY_INSTALL) { $InstallDir = $env:AIXFY_INSTALL }
