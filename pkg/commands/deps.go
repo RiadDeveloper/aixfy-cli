@@ -1238,6 +1238,27 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 	return dc.lib.ExtensionDepsBox.Retain(keep)
 }
 
+// gradleRepositoriesBlock renders the repositories block of the
+// generated Gradle resolver build script. Google's Maven Central mirror
+// is FIRST: Central rate-limits the shared GitHub-runner egress IP
+// (HTTP 429), and Gradle retries a rate-limited repo with long backoffs
+// before falling through, so a Central-first order hung the CI AAR
+// repackaging step for 23+ minutes and hit the 30-minute job timeout.
+// The mirror serves the same Central content; Gradle falls through to
+// mavenCentral() on a 404, so nothing is lost if the mirror lacks an
+// artifact.
+func gradleRepositoriesBlock(customRepos []string) string {
+	var b strings.Builder
+	b.WriteString("\tmaven { url = \"https://maven-central.storage-download.googleapis.com/maven2\" }\n")
+	b.WriteString("\tmavenCentral()\n")
+	b.WriteString("\tgoogle()\n")
+	b.WriteString("\tmavenLocal()\n")
+	for _, r := range customRepos {
+		b.WriteString(fmt.Sprintf("\tmaven { url = %q }\n", r))
+	}
+	return b.String()
+}
+
 func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string) error {
 	resolverDir := filepath.Join(dc.fs.BuildDir(), "gradle-resolver")
 	if err := os.MkdirAll(resolverDir, 0755); err != nil {
@@ -1260,13 +1281,7 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 		return fmt.Errorf("%w: %s is not a valid jar file", errGradleJarUnavailable, gradleJar)
 	}
 
-	var reposBuilder strings.Builder
-	reposBuilder.WriteString("\tmavenCentral()\n")
-	reposBuilder.WriteString("\tgoogle()\n")
-	reposBuilder.WriteString("\tmavenLocal()\n")
-	for _, r := range cfg.Repositories {
-		reposBuilder.WriteString(fmt.Sprintf("\tmaven { url = %q }\n", r))
-	}
+	reposBlock := gradleRepositoriesBlock(cfg.Repositories)
 
 	var excludesBuilder strings.Builder
 	for _, ex := range cfg.Excludes {
@@ -1289,7 +1304,7 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 }
 
 repositories {
-` + reposBuilder.String() + `}
+` + reposBlock + `}
 
 configurations {
     downloadDependencies {
