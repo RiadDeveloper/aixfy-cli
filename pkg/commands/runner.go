@@ -703,7 +703,12 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			os.Exit(copy.Run(copyComponentFlag, copyTypeFlag, copyPrintFlag))
 		},
 	}
-	copyCmd.Flags().StringVarP(&copyComponentFlag, "component", "c", "", "Component to copy blocks for (asks when omitted).")
+	// NOTE: no "-c" shorthand here: the root command already owns "-c" for
+	// its persistent --color flag, and pflag panics when a subcommand
+	// redefines a shorthand its parent already uses (cobra merges the
+	// parent's persistent flags into every subcommand). --component
+	// stays available as a long flag.
+	copyCmd.Flags().StringVar(&copyComponentFlag, "component", "", "Component to copy blocks for (asks when omitted).")
 	copyCmd.Flags().StringVarP(&copyTypeFlag, "type", "t", "", "Block type: event, method, getter, setter or all (asks when omitted).")
 	copyCmd.Flags().BoolVarP(&copyPrintFlag, "print", "p", false, "Print the blocks XML instead of copying it to the clipboard.")
 

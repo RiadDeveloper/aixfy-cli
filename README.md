@@ -80,7 +80,7 @@ The CLI offers 14 main commands. Here is what a user can use:
 | **`aixfy jetify`** | Migrates legacy Android Support dependencies to the newer AndroidX ecosystem using the Jetifier tool. |
 | **`aixfy migrate`** | Migrates a project to the Aixfy layout. Subcommands: `rush`, `fast`, `template` and `ai2` (legacy template / App Inventor source projects); run bare, it auto-detects a `rush.yml` or `fast.yml` in the current directory. |
 | **`aixfy upgrade`** | Upgrades the CLI to the latest available version on GitHub. |
-| **`aixfy copy`** | Copies a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor (`aixfy copy -c MyExt -t all`, or run it bare and pick from a list; `-p` prints the XML instead). If no clipboard tool is installed (xclip/xsel/wl-copy on Linux, pbcopy on macOS, clip on Windows), it prints the XML so you can copy it by hand. |
+| **`aixfy copy`** | Copies a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor (`aixfy copy --component MyExt -t all`, or run it bare and pick from a list; `-p` prints the XML instead). If no clipboard tool is installed (xclip/xsel/wl-copy on Linux, pbcopy on macOS, clip on Windows), it prints the XML so you can copy it by hand. |
 | **`aixfy add [Name]`** | Adds another component to the current project, in the same package and language as the existing one. No config change needed — the new component ships in the same `.aix`. |
 | **`aixfy version`** | Prints the current version (`aixfy --version` / `-V` print the same string). |
 

@@ -208,7 +208,7 @@ jobs:
           ../aixfy build
           test -f out/com.example.dep.depproj-v1.0.aix
           # copy prints the blocks XML for a component.
-          ../aixfy copy -c DepProj -t all -p | grep -q "<xml"
+          ../aixfy copy --component DepProj -t all -p | grep -q "<xml"
           # Nothing changed since the last build: it must skip.
           ../aixfy build > skip.log 2>&1
           grep -q "Nothing changed since the last build" skip.log
