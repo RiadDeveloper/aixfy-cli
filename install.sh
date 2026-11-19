@@ -41,7 +41,7 @@
 #   --no-modify-path do not touch shell rc files; print the manual line.
 #   --force          install even if a checksum file is missing.
 #   AIXFY_INSTALL    install location (overrides the default).
-#   GITHUB_TOKEN     token for the private repo (release downloads).
+#   GITHUB_TOKEN     optional GitHub token (raises API rate limits).
 #
 # PATH handling (follows Deno/Bun/Flyctl): on a TTY it asks before
 # editing your rc file (default yes); with -y, --no-modify-path or a
@@ -142,7 +142,7 @@ verify_checksum() {
 }
 
 # github_api <path>: GET the GitHub API, with a token when one is set
-# (the repo is private).
+# No token is needed for public repos.
 github_api() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
     curl -fsSL -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com$1"
@@ -152,8 +152,8 @@ github_api() {
 }
 
 # github_asset <api-asset-url> <dest>: download a release asset. The
-# API URL (not browser_download_url) works for private repos with a
-# token; the octet-stream Accept header makes GitHub return the file
+# API URL (not browser_download_url) works with a token when one is
+# set; the octet-stream Accept header makes GitHub return the file
 # bytes instead of JSON metadata.
 github_asset() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
@@ -199,7 +199,7 @@ else
     VERSION=$(python3 -c "import json; print(json.load(open('$RELEASE_JSON'))['tag_name'])" 2>/dev/null \
       || grep -o '"tag_name": *"[^"]*"' "$RELEASE_JSON" | head -n 1 | sed -E 's/.*"([^"]*)"$/\1/')
     if [ -z "$VERSION" ]; then
-      echo "Error: could not determine the latest release (is the repo private? set GITHUB_TOKEN)."
+      echo "Error: could not determine the latest release (check your connection or set GITHUB_TOKEN)."
       exit 1
     fi
   else
