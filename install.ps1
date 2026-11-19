@@ -1,0 +1,250 @@
+﻿# install.ps1 -- install AIXFY (Windows), per-user, no admin.
+#
+# What it installs, and where:
+#   $env:USERPROFILE\.aixfy   (or $env:AIXFY_INSTALL / -InstallDir)
+#     aixfy.exe               the binary
+#     icon.png                the default extension icon shipped with aixfy
+#     lib\                    the tool tree (tools\, kotlin-compiler\,
+#                              proguard\, android\, appinventor\)
+#   The binary and lib\ sit side by side in ONE directory, exactly like
+#   the portable dist\ folder (package.bat). That is deliberate: aixfy
+#   locates lib\ next to its own executable, so a bin\ + sibling lib\
+#   layout would not work without changing the resolution. PATH points
+#   at the install root itself.
+#
+# User data lives in the install root too (portable mode: the tool
+# treats the executable's directory as its home), and is never
+# touched here:
+#   <install root>\lib\dependencies\   downloaded extension dependencies
+#   <install root>\cache\              CacheBox indexes
+#   <install root>\icon.png           the user's own default icon -- the
+#     installer only writes this file when it does not exist yet
+#   <install root>\temp\              upgrade staging
+#   A legacy non-portable install (binary somewhere else, no lib\
+#   next to it) keeps the same files under the per-user data dir
+#   instead (%APPDATA%\aixfy).
+#   Gradle keeps its own module cache in $env:USERPROFILE\.aixfy-gradle.
+#   See docs/INSTALL.md for the full layout.
+#
+# Usage (PowerShell):
+#   irm https://raw.githubusercontent.com/RiadDeveloper/aixfy-cli-go/main/install.ps1 | iex
+#   .\install.ps1 [-InstallDir DIR] [-Version vX.Y.Z] [-FromDir dist\]
+#                 [-NoPathUpdate] [-Force]
+#   Double-click install.bat instead if PowerShell's execution policy
+#   blocks running .ps1 files (it runs this script with -ExecutionPolicy
+#   Bypass for this one invocation only).
+#
+#   -FromDir DIR    install from a local dist\ tree (aixfy.exe + lib\) --
+#                   no download. Used for local testing: build with
+#                   package.bat, then .\install.ps1 -FromDir dist\
+#   -Version vX.Y.Z install that release (default: latest release).
+#   -NoPathUpdate   do not touch the user PATH; print the manual step.
+#   -Force          install even if a checksum file is missing.
+#   $env:AIXFY_INSTALL  install location (overrides the default).
+#   $env:GITHUB_TOKEN   token for the private repo (release downloads).
+#
+# PATH handling (follows Deno/Bun/Flyctl): the install dir is appended
+# to the USER PATH (HKCU\Environment, never the machine PATH -- no
+# admin), skipped when already present (case-insensitive), applied to
+# the current session too, and a WM_SETTINGCHANGE broadcast tells
+# other programs. New terminals still need to be opened. No prompt:
+# use -NoPathUpdate to opt out.
+#
+# The installer NEVER installs a JDK. If javac is missing it says so
+# and tells you where to get one (Adoptium Temurin 17+); aixfy needs
+# your own JDK to build. Run `aixfy doctor` after installing a JDK.
+[CmdletBinding()]
+param(
+    [string]$InstallDir = "",
+    [string]$Version = "",
+    [string]$FromDir = "",
+    [switch]$NoPathUpdate,
+    [switch]$Force
+)
+
+$ErrorActionPreference = "Stop"
+$Repo = "RiadDeveloper/aixfy-cli-go"
+
+if (-not $InstallDir) {
+    if ($env:AIXFY_INSTALL) { $InstallDir = $env:AIXFY_INSTALL }
+    else { $InstallDir = Join-Path $env:USERPROFILE ".aixfy" }
+}
+$InstallDir = $InstallDir.TrimEnd('\', '/')
+
+function Get-ApiHeaders {
+    $h = @{ Accept = "application/vnd.github+json" }
+    if ($env:GITHUB_TOKEN) { $h["Authorization"] = "token $($env:GITHUB_TOKEN)" }
+    return $h
+}
+
+function Get-AssetHeaders {
+    $h = @{ Accept = "application/octet-stream" }
+    if ($env:GITHUB_TOKEN) { $h["Authorization"] = "token $($env:GITHUB_TOKEN)" }
+    return $h
+}
+
+function Test-Checksum {
+    param([string]$File, [string]$Expected, [string]$Label)
+    if (-not $Expected) {
+        if ($Force) {
+            Write-Host "Warning: no checksum for $Label -- installing UNVERIFIED because -Force was given."
+            return
+        }
+        throw "No checksum found for $Label -- refusing to install an unverified download. Re-run with -Force to install it anyway."
+    }
+    $actual = (Get-FileHash -Algorithm SHA256 -Path $File).Hash
+    if ($actual -ne $Expected.Trim().ToUpper()) {
+        throw "SHA-256 mismatch for ${Label}: expected $Expected, got $actual."
+    }
+}
+
+# Stage next to the install root (same volume, so moves are cheap)
+# and remove any leftover stage from an interrupted run.
+$Stage = "$InstallDir.tmp"
+if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
+New-Item -ItemType Directory -Path $Stage | Out-Null
+
+if ($FromDir) {
+    # Local install: the dist\ tree package.bat builds (aixfy.exe +
+    # lib\ + icon.png). No download, no version to resolve.
+    $exe = Join-Path $FromDir "aixfy.exe"
+    if (-not (Test-Path $exe)) {
+        throw "$exe not found -- -FromDir needs a dist\ tree (run package.bat first, or point at one)."
+    }
+    if (-not (Test-Path (Join-Path $FromDir "lib"))) {
+        throw "No lib\ under $FromDir -- -FromDir needs a dist\ tree with lib\."
+    }
+    Copy-Item $exe (Join-Path $Stage "aixfy.exe")
+    Copy-Item (Join-Path $FromDir "lib") (Join-Path $Stage "lib") -Recurse
+    $icon = Join-Path $FromDir "icon.png"
+    if (Test-Path $icon) { Copy-Item $icon (Join-Path $Stage "icon.png") }
+    $Version = "local"
+} else {
+    if (-not $Version) {
+        Write-Host "Finding the latest release ..."
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers (Get-ApiHeaders)
+        $Version = $release.tag_name
+        if (-not $Version) { throw "Could not determine the latest release (is the repo private? set `$env:GITHUB_TOKEN)." }
+    } else {
+        Write-Host "Installing $Version ..."
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Version" -Headers (Get-ApiHeaders)
+    }
+    $os = "windows"
+    $arch = if ([Environment]::Is64BitOperatingSystem) {
+        if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x86_64" }
+    } else { throw "32-bit Windows is not supported -- no AIXFY release for it." }
+    $archive = "AIXFY-$arch-$os.zip"
+    $toolsArchive = "AIXFY-tools-$Version.zip"
+    $binAsset = $release.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
+    $binSumAsset = $release.assets | Where-Object { $_.name -eq "$archive.sha256" } | Select-Object -First 1
+    $toolsAsset = $release.assets | Where-Object { $_.name -eq $toolsArchive } | Select-Object -First 1
+    $toolsSumAsset = $release.assets | Where-Object { $_.name -eq "$toolsArchive.sha256" } | Select-Object -First 1
+    if (-not $binAsset) { throw "Release $Version has no $archive asset." }
+    if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset -- a fresh install needs the full tool tree, not just the binary." }
+    Write-Host "Downloading $archive ($Version) ..."
+    Invoke-WebRequest -Uri $binAsset.url -Headers (Get-AssetHeaders) -OutFile (Join-Path $Stage $archive)
+    $binSum = ""
+    if ($binSumAsset) {
+        Invoke-WebRequest -Uri $binSumAsset.url -Headers (Get-AssetHeaders) -OutFile (Join-Path $Stage "$archive.sha256")
+        $binSum = ((Get-Content (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
+    }
+    Test-Checksum -File (Join-Path $Stage $archive) -Expected $binSum -Label $archive
+    Write-Host "Downloading $toolsArchive (~300 MB; the full tool tree) ..."
+    Invoke-WebRequest -Uri $toolsAsset.url -Headers (Get-AssetHeaders) -OutFile (Join-Path $Stage $toolsArchive)
+    $toolsSum = ""
+    if ($toolsSumAsset) {
+        Invoke-WebRequest -Uri $toolsSumAsset.url -Headers (Get-AssetHeaders) -OutFile (Join-Path $Stage "$toolsArchive.sha256")
+        $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
+    }
+    Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
+    Expand-Archive -Path (Join-Path $Stage $archive) -DestinationPath (Join-Path $Stage "bin-extract") -Force
+    New-Item -ItemType Directory -Path (Join-Path $Stage "lib") | Out-Null
+    Expand-Archive -Path (Join-Path $Stage $toolsArchive) -DestinationPath (Join-Path $Stage "lib") -Force
+    Move-Item (Join-Path $Stage "bin-extract\aixfy.exe") (Join-Path $Stage "aixfy.exe")
+    Remove-Item (Join-Path $Stage "bin-extract") -Recurse -Force
+    Remove-Item (Join-Path $Stage $archive), (Join-Path $Stage $toolsArchive) -Force
+}
+
+# Install into place. Only the distribution's own files are replaced
+# (binary, icon.png, and the managed lib\ dirs); anything else under
+# the install root is left alone -- including a legacy portable
+# dependency store (lib\dependencies\ or lib\repository\) and
+# lib\cache\, which are user data.
+if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Path $InstallDir | Out-Null }
+Copy-Item (Join-Path $Stage "aixfy.exe") (Join-Path $InstallDir "aixfy.exe") -Force
+# The shipped icon is installed only when there is none yet: in a
+# portable install the user's own default icon lives at this same
+# path (<install root>\icon.png), and reinstalling must not clobber it.
+$stageIcon = Join-Path $Stage "icon.png"
+if ((Test-Path $stageIcon) -and (-not (Test-Path (Join-Path $InstallDir "icon.png")))) { Copy-Item $stageIcon (Join-Path $InstallDir "icon.png") -Force }
+$libDir = Join-Path $InstallDir "lib"
+if (-not (Test-Path $libDir)) { New-Item -ItemType Directory -Path $libDir | Out-Null }
+foreach ($sub in @("tools", "kotlin-compiler", "proguard", "android", "appinventor")) {
+    $target = Join-Path $libDir $sub
+    if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+    $source = Join-Path $Stage "lib\$sub"
+    if (Test-Path $source) { Copy-Item $source $target -Recurse }
+}
+Remove-Item $Stage -Recurse -Force
+
+Write-Host "Installed AIXFY $Version to $InstallDir"
+
+# --- PATH (user level, no admin) ---
+$exePath = Join-Path $InstallDir "aixfy.exe"
+if (-not $NoPathUpdate) {
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not $userPath) { $userPath = "" }
+    $entries = $userPath -split ';' | Where-Object { $_ }
+    if ($entries -contains $InstallDir) {
+        Write-Host "aixfy is already on PATH."
+    } else {
+        $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
+        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+        # Current session too, so `aixfy` works right away in this shell.
+        if ($env:Path -notlike "*$InstallDir*") { $env:Path = "$env:Path;$InstallDir" }
+        # Tell other programs the environment changed.
+        $sig = @"
+using System;
+using System.Runtime.InteropServices;
+public static class EnvBroadcast {
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+    public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+}
+"@
+        Add-Type -TypeDefinition $sig -ErrorAction SilentlyContinue | Out-Null
+        $HWND_BROADCAST = [IntPtr]0xffff
+        $WM_SETTINGCHANGE = 0x001A
+        $result = [UIntPtr]::Zero
+        [void][EnvBroadcast]::SendMessageTimeout($HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$result)
+        Write-Host "Added $InstallDir to the user PATH (new terminals will pick it up)."
+    }
+} else {
+    Write-Host "Skipped PATH setup. To add aixfy to PATH yourself: Win+R, type sysdm.cpl, Advanced > Environment Variables, edit the User PATH and add:"
+    Write-Host "  $InstallDir"
+}
+
+# --- JDK ---
+$javac = Get-Command javac -ErrorAction SilentlyContinue
+if ($javac) {
+    Write-Host "JDK found: $(javac -version 2>&1)"
+} else {
+    Write-Host ""
+    Write-Host "WARNING: no JDK found (javac is not on PATH). aixfy needs a JDK to build extensions."
+    Write-Host "  Install one, e.g. Adoptium Temurin 17+: https://adoptium.net/temurin/releases"
+    Write-Host "  Then run: aixfy doctor"
+}
+
+# --- Verify: the installed binary runs. ---
+Write-Host ""
+& $exePath --help | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "$exePath --help failed (exit $LASTEXITCODE)." }
+Write-Host "Verified: $exePath runs."
+if ($env:Path -like "*$InstallDir*") {
+    aixfy --help | Out-Null
+    if ($LASTEXITCODE -eq 0) { Write-Host "Verified: 'aixfy' works from this shell." }
+}
+
+Write-Host ""
+Write-Host "Done. Open a new terminal, then run:"
+Write-Host "  aixfy doctor"
+Write-Host "  aixfy --help"
