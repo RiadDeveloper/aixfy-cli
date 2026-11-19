@@ -22,7 +22,7 @@ anyone's word for it.
 | Library relocation | Yes — opt-in per package (`relocate:`), own ASM relocator | Yes — private libraries relocated by default, own Java relocator | — |
 | AARs with resources | Yes — ship whole under `<package>/aars/`, listed in build infos | Yes — resource AARs repacked and shipped | — |
 | Repackaging resource AARs | Yes — `repackage_aars:` renames classes, resources (prefix `<ext-pkg-with-dots-as-underscores>_repacked_`, e.g. `com_example_ext_repacked_`) and manifest under your own package | Yes — private AARs repacked (`<ext-pkg>_repacked_` resources) | — |
-| Incremental builds | Yes — unchanged projects skip the build in ~0.1–0.15s (`--force` rebuilds) | — | — |
+| Incremental builds | Yes — unchanged projects skip in ~0.1s with the built-in Maven resolver, ~3–8s with the Gradle resolver; `--force` rebuilds take ~15–30s (PropTest/DepTest) to ~90s (AdMob) | — | — |
 | Unit tests (`aixfy test`) | Yes — JUnit 5 console runner, JUnit 4 tests too, `--init` scaffolds one test file per component | — | — |
 | `deps outdated` | Yes — lists newer stable versions, `-u` updates `aixfy.yml` and re-syncs | — | — |
 | Source analyzer rules | Yes — duplicate blocks, bad block types, version bumps, min-SDK API use, before compiling | — | — |
@@ -39,6 +39,19 @@ Versions checked 2026-11-17: Rush from
 the latest released Rush is 1.2.5 (Dec 2021). Fast from its wiki and
 release notes
 ([github.com/jewelshkjony/fast-cli](https://github.com/jewelshkjony/fast-cli)).
+
+Build times re-measured 2026-11-19 (binary built from HEAD `c1beb2e`,
+Go 1.27.4 / JDK 17, Linux sandbox, 1.5 shared CPUs): skip timed on
+unchanged projects, 2–5 runs each — Maven resolver 0.07–0.3s, Gradle
+resolver 2.8–7.8s. The old "~0.1–0.15s" figure only holds for the
+Maven resolver; with the Gradle resolver the skip costs seconds,
+because the pre-skip dependency-sync check goes through Gradle.
+`--force` rebuilds with dependencies already cached, 2–5 runs each:
+PropTest 13–28s, DepTest 29–34s, AdMob 86–89s. A first build on a
+cold dependency cache is dominated by downloads, not compiling
+(AdMob took 527s while Maven Central was rate-limiting), and one
+DepTest `--force` run failed after 516s in the same rate-limit storm,
+so cold-cache times are not in those ranges.
 
 ## The parts are not the same parts
 
