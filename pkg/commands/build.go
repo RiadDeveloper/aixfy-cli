@@ -2629,6 +2629,17 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) []string {
 	// calls at runtime with API-level checks, so the references are never
 	// executed on devices that lack them. Silence them the same way.
 	rules = append(rules, "-dontwarn com.google.android.gms.internal.ads.**")
+	// Google's User Messaging Platform (UMP) consent SDK and the
+	// Advertising ID client: R8's tree-shaking drops them even
+	// though extension code calls them directly (verified by the
+	// AdMob extension: with no keep rule the shipped .aix carried
+	// zero com.google.android.ump.* classes and zero
+	// com.google.android.gms.ads.identifier.* classes, so the
+	// Consent component and the auto test-device ID silently did
+	// nothing at runtime). Their AARs ship no keep rule for their
+	// own API, so the tool keeps them here.
+	rules = append(rules, "-keep class com.google.android.ump.** { *; }")
+	rules = append(rules, "-keep class com.google.android.gms.ads.identifier.** { *; }")
 	// OneSignal's own classes reference each other in ways ProGuard
 	// flags as unresolved (optional code paths the SDK never takes
 	// without the missing piece). Silence those, and keep the one

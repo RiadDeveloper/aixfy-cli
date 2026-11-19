@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"aixfy/pkg/config"
 	"aixfy/pkg/services"
 )
 
@@ -263,5 +264,30 @@ func TestCopyFileAtomic(t *testing.T) {
 	}
 	if string(data) != "new-content" {
 		t.Fatalf("successful copy wrote %q", data)
+	}
+}
+
+// TestGatherProguardRulesKeepsUmpAndAdsIdentifier verifies the tool
+// keeps Google's UMP consent SDK and the Advertising ID client: R8
+// drops them even though extension code calls them directly (their
+// AARs ship no keep rule for their own API), so without these rules
+// the Consent component and the auto test-device ID silently do
+// nothing at runtime (AdMob, 2026-11-20).
+func TestGatherProguardRulesKeepsUmpAndAdsIdentifier(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	cfg := &config.Config{CollectRules: false}
+	joined := strings.Join(bc.gatherProguardRules(cfg), "\n")
+	for _, want := range []string{
+		"-keep class com.google.android.ump.** { *; }",
+		"-keep class com.google.android.gms.ads.identifier.** { *; }",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("gatherProguardRules missing %q;\n got:\n%s", want, joined)
+		}
 	}
 }
