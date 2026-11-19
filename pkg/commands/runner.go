@@ -689,6 +689,12 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var copyCmd = &cobra.Command{
 		Use:   "copy",
 		Short: "Copies a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor.",
+		// No positionals: the component comes from --component, never
+		// from an argument. Without this, `copy -c X` silently
+		// mis-parses (-c is the root's persistent --color flag, so X
+		// lands as an ignored positional) and falls through to the
+		// interactive picker. NoArgs makes it a loud error instead.
+		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
