@@ -248,3 +248,73 @@ duplicates — `classes.jar` holds only `classes.dex`, while
 `classes.jar` would break Companion testing to save ~19% of a small
 .aix. Verified 2026-11-19 against appinventor-sources; see the
 comment on the D8 `--output` in `pkg/commands/build.go`.)
+
+## Unmaintained Go dependencies (gg + freetype) — accepted risk, do not swap blindly
+
+`go.mod` pins two unmaintained libraries, both used only by the
+block-image renderer (`pkg/blocks`):
+
+- `github.com/fogleman/gg v1.3.0` (last release 2019) — the 2D drawing
+  context in `blocks_rasterizer.go`: `NewContextForImage`,
+  `DrawCircle`, path ops (`MoveTo`/`LineTo`/`ClosePath`/`Fill`),
+  `SetHexColor`, `SetFontFace`, `DrawString`. It also depends on
+  freetype itself (`freetype/raster` for path filling,
+  `freetype/truetype` in util.go), so freetype stays in the module
+  graph as long as gg does.
+- `github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0`
+  (2017) — only `truetype.Parse` / `truetype.NewFace`, in
+  `blocks_svg.go` (`loadFont`, the face behind `MeasureTextWidth`)
+  and `blocks_rasterizer.go` (`getFontFace`). The faces are created
+  with no `Hinting` set, which freetype treats as `HintingNone`.
+
+Evaluated 2026-11-19 (pre-release round) and rejected — do not redo
+any of these without new evidence:
+
+1. `github.com/gogpu/gg` (active fork, MIT, v0.52.x by Nov 2026) —
+   NOT a drop-in: `SetFontFace` does not exist on its Context,
+   `DrawString` is not a Context method, it pulls a whole GPU
+   ecosystem (`gogpu/wgpu`, `naga`, `go-text/typesetting`) into a CLI
+   that draws a few PNGs, it is pre-1.0 with an explicitly
+   still-evolving API, and its Vello-inspired rasterizer would change
+   every block PNG. Checked against v0.27.1 source in the module
+   cache.
+2. `golang.org/x/image/font/opentype` (maintained, BSD, already a
+   dependency via x/image v0.43.0) in place of `freetype/truetype` —
+   the API is near-identical (`opentype.Parse` /
+   `opentype.NewFace` with `FaceOptions{Size, DPI, Hinting}`), and a
+   swapped build compiles and passes `go vet` / `go test`, BUT it is
+   NOT pixel-compatible. Measured on the real AdMob + HelperTest2
+   `components.json` files (636 PNGs across the 4 platforms): ALL 636
+   changed — 60 changed dimensions (blocks 2–3 px narrower, because
+   opentype advances differ from freetype's) and the other 576 differ
+   in 5–16% of pixels (max channel delta up to 217: different glyph
+   antialiasing). Block widths come from `MeasureTextWidth`, so
+   geometry as well as rendering changes, and every committed docs
+   image (AdMob 139, OneSignal 80) would need regenerating and
+   re-checking by eye. The user already reverted one block-rendering
+   change (the 2026-11-18 SVG rework) for visual mismatch — do not
+   ship a silent re-render.
+3. Vendoring gg + freetype — rejected: the same unmaintained code,
+   just copied in. It buys nothing (the pins + `go.sum` already pin
+   the exact bytes) and adds a maintenance surface nobody owns.
+
+Why keeping them is safe enough for now: both libraries are small,
+stable, pure Go, and only ever parse a local system font file and
+draw the project's own `components.json` SVGs — no network, no
+untrusted input. `govulncheck ./...` on 2026-11-19 (Go 1.27.4):
+0 vulnerabilities affecting this code; the advisories it does list
+are in x/net, x/text, x/image and x/sys — none of them gg or
+freetype, and none of them called by this code.
+
+Revisit when ANY of these happens: a CVE / Go advisory names gg or
+freetype (re-run `govulncheck`); a Go release stops compiling them;
+a maintained fork appears that is API-identical AND regenerates the
+AdMob + HelperTest2 block PNGs byte-identically; or the block
+renderer is rewritten for another reason anyway. The verification
+bar for any future swap: `go vet ./...` clean,
+`go test -count=1 ./...` green, and block PNGs byte-identical for
+AdMob and HelperTest2 (regenerate with a small harness calling
+`blocks.GenerateBlocksImages` on their `components.json` files and
+compare against the PNGs in the AdMob / OneSignal working copies —
+the baseline harness reproduces AdMob's generated PNGs
+byte-identically, so any diff is the swap's fault, not the harness).
