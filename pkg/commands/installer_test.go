@@ -119,6 +119,9 @@ func TestInstallerRCFile(t *testing.T) {
 }
 
 func TestInstallShFromDistIdempotent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
+	}
 	home := t.TempDir()
 	dist := fakeDist(t)
 
@@ -155,6 +158,9 @@ func TestInstallShFromDistIdempotent(t *testing.T) {
 }
 
 func TestInstallShNoModifyPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
+	}
 	home := t.TempDir()
 	dist := fakeDist(t)
 
@@ -175,6 +181,9 @@ func TestInstallShNoModifyPath(t *testing.T) {
 }
 
 func TestInstallShFreshShellFindsAixfy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
+	}
 	home := t.TempDir()
 	dist := fakeDist(t)
 	if _, err := runInstallSh(t, home, dist, "-y"); err != nil {

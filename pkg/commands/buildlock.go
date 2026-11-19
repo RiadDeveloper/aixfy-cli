@@ -1,13 +1,11 @@
 package commands
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"aixfy/pkg/services"
@@ -87,8 +85,8 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 // owner's PID as recorded in it ("" when unreadable). A provably dead
 // owner is stale whatever the age; a provably live owner is never
 // stale, however old the lock is. Only when liveness cannot be
-// determined (a platform where signal 0 is not supported) does the
-// 24h age rule decide.
+// determined (a platform where neither signal 0 nor a native probe
+// works) does the 24h age rule decide.
 func lockIsStale(path string) (bool, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -110,29 +108,4 @@ func lockIsStale(path string) (bool, string) {
 		}
 	}
 	return false, owner
-}
-
-// pidLiveness probes whether a process exists, without delivering a
-// signal. It returns (alive, known): known is false when the platform
-// cannot answer (signal 0 unsupported), in which case the caller must
-// not treat the process as dead — the 24h age rule in lockIsStale
-// still reaps locks from crashed holders. Only "no such process"
-// proves death.
-func pidLiveness(pid int) (alive, known bool) {
-	if pid <= 0 {
-		return false, true
-	}
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return false, true
-	}
-	if err := p.Signal(syscall.Signal(0)); err != nil {
-		// Go reports a finished process as os.ErrProcessDone (the
-		// raw errno surfaces as ESRCH on Unix): either proves death.
-		if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
-			return false, true
-		}
-		return false, false
-	}
-	return true, true
 }

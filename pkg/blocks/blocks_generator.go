@@ -29,6 +29,18 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 
 	platforms := []string{"appinventor", "kodular", "niotron", "androidbuilder"}
 
+	// out/blocks must be a directory when it exists. On Windows,
+	// os.RemoveAll silently succeeds when a path component is a
+	// regular file (ERROR_PATH_NOT_FOUND maps to ENOENT, which
+	// RemoveAll treats as "already gone"), so without this check a
+	// file sitting at out/blocks would make the wipe below a no-op
+	// and generation could still succeed — an empty component set
+	// never touches the filesystem at all. Fail explicitly instead.
+	blocksDir := filepath.Join(projectDir, "out", "blocks")
+	if fi, err := os.Stat(blocksDir); err == nil && !fi.IsDir() {
+		return fmt.Errorf("output directory %s exists and is not a directory", blocksDir)
+	}
+
 	// Regenerate from a clean slate: a renamed or removed block must
 	// not leave its old PNG behind — the combiner globs *.png, so a
 	// stale file used to stay in blocks.png forever. out/blocks holds
