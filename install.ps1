@@ -1,4 +1,4 @@
-﻿# install.ps1 -- install AIXFY (Windows), per-user, no admin.
+# install.ps1 -- install AIXFY (Windows), per-user, no admin.
 #
 # What it installs, and where:
 #   $env:USERPROFILE\.aixfy   (or $env:AIXFY_INSTALL / -InstallDir)
