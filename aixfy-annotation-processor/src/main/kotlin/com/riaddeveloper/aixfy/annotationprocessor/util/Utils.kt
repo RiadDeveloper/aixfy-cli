@@ -161,6 +161,27 @@ fun cleanTypeName(type: TypeMirror): String {
     }
 }
 
+/**
+ * The binary name of a (possibly nested) class, e.g.
+ * `com.example.Outer$Inner` for the canonical `com.example.Outer.Inner`.
+ * The canonical name is what a TypeMirror prints and what MIT emits as
+ * the helper's `className` in components.json, but it is NOT a loadable
+ * class name: ClassLoader.loadClass (and MIT's Class.forName in
+ * ComponentProcessor.tryAddOptionList) only accept the binary name, so
+ * a nested enum failed to load with "OptionList Class: ... is not
+ * available" — in MIT's own processor exactly as in this one. Nested
+ * classes are joined with '$' from the enclosing elements, which is
+ * what the JVM actually names the class file (Outer$Inner.class).
+ */
+fun binaryName(element: TypeElement): String {
+    val enclosing = element.enclosingElement
+    return if (enclosing is TypeElement) {
+        binaryName(enclosing) + "$" + element.simpleName
+    } else {
+        element.qualifiedName.toString()
+    }
+}
+
 /** Returns a YAIL type from a fully-qualified Java type [name]. */
 @Throws(IllegalStateException::class)
 fun yailTypeOf(name: String, isHelper: Boolean): String {

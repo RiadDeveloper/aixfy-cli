@@ -158,6 +158,91 @@ func TestFix_DepJarEnumAccepted(t *testing.T) {
 	}
 }
 
+// A nested OptionList enum declared in the project's own sources
+// (Shapes.Shape) is collected under its simple name, and a block type
+// written Outer.Inner is accepted through the simple-name fallback —
+// the processor loads such enums by binary name (Outer$Inner).
+func TestFix_NestedEnumFromSourcesAccepted(t *testing.T) {
+	files := []SourceFile{{
+		Path: "Shapes.java",
+		Lang: "java",
+		Lines: strings.Split(
+			"package com.test.nested;\n"+
+				"public class Shapes {\n"+
+				"    public enum Shape implements OptionList<String> {\n"+
+				"        Circle(\"circle\"), Square(\"square\");\n"+
+				"        public String toUnderlyingValue() { return \"\"; }\n"+
+				"    }\n"+
+				"}\n", "\n"),
+	}}
+	found := collectOptionListEnums(files)
+	if !found["Shape"] {
+		t.Fatalf("nested enum not collected under its simple name: %v", found)
+	}
+	if ok, _ := yailTypeOK("Shapes.Shape", "java", nil, found); !ok {
+		t.Fatalf("a nested enum type written Outer.Inner must be accepted")
+	}
+	if ok, _ := yailTypeOK("com.test.nested.Shapes.Shape", "java", nil, found); !ok {
+		t.Fatalf("a fully-qualified nested enum type must be accepted")
+	}
+}
+
+// A nested OptionList enum from a dependency jar (binary name
+// com.dep.lib.O$Inner) is collected under the inner simple name, so a
+// block type written O.Inner is accepted. The class bytes are the
+// DepEnum fixture with every "DepEnum" (7 bytes) replaced by "O$Inner"
+// (also 7 bytes), which keeps every length-prefixed constant-pool
+// entry valid while renaming the class to a nested one.
+func TestFix_NestedEnumFromDepJarAccepted(t *testing.T) {
+	raw, err := base64.StdEncoding.DecodeString(depenumClassB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := []byte(strings.ReplaceAll(string(raw), "DepEnum", "O$Inner"))
+	if name, ok := parseClassOptionEnum(renamed); !ok || name != "com.dep.lib.O$Inner" {
+		t.Fatalf("renamed nested enum class did not parse: name=%q ok=%v", name, ok)
+	}
+
+	dir := t.TempDir()
+	depsDir := filepath.Join(dir, "deps")
+	if err := os.MkdirAll(depsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	jarPath := filepath.Join(depsDir, "deplib.jar")
+	zw, err := os.Create(jarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(zw)
+	fw, err := w.Create("com/dep/lib/O$Inner.class")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(renamed); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zw.Close()
+
+	fs := &services.FileService{Cwd: dir}
+	found := collectDepJarOptionEnums(fs)
+	if !found["com.dep.lib.O$Inner"] || !found["Inner"] {
+		t.Fatalf("dep-jar nested enum not found under binary and inner names: %v", found)
+	}
+	ctx := &SourceContext{
+		FS:    fs,
+		Files: []SourceFile{{Path: "BrokenComp.java", Lang: "java"}},
+		Decls: []blockDecl{
+			{Class: "BrokenComp", Kind: "method", Name: "PickNested", ReturnType: "String", Params: []string{"O.Inner"}, File: "BrokenComp.java", Line: 26},
+		},
+	}
+	if diags := (&BlockReturnTypeRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("dep-jar nested OptionList enum flagged: %+v", diags)
+	}
+}
+
 func TestFix_EventReturnTypeChecked(t *testing.T) {
 	ctx := &SourceContext{Decls: []blockDecl{{Class: "M", Kind: "event", Name: "Ev", ReturnType: "String", File: "M.java", Line: 1}}}
 	diags := (&BlockReturnTypeRule{}).Check(ctx)

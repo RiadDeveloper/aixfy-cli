@@ -3,6 +3,7 @@ package com.riaddeveloper.aixfy.annotationprocessor.block
 import com.google.appinventor.components.annotations.Asset
 import com.google.appinventor.components.annotations.Options
 import com.google.appinventor.components.common.Default
+import com.riaddeveloper.aixfy.annotationprocessor.util.binaryName
 import com.riaddeveloper.aixfy.annotationprocessor.util.cleanTypeName
 import shaded.org.json.JSONArray
 import shaded.org.json.JSONObject
@@ -213,6 +214,20 @@ private object AixfyHelperSingleton {
                 "installation directory before running the annotation processor."
             )
         val classesDir = Paths.get(projectRoot, ".AIXFY", "build", "classes")
+        // NOTE (2026-11-19): this loader can only load enums whose
+        // .class files already exist under classesDir when the
+        // processor runs. For Java that holds: javac pre-compiles the
+        // sources first. For Kotlin it does NOT: the processor runs
+        // inside kapt, before kotlinc has written any classes, so even
+        // a top-level Kotlin enum fails here with "OptionList Class:
+        // ... is not available" (verified against the pre-fix jar:
+        // identical failure for a top-level Kotlin enum, so this is
+        // pre-existing, not a nested-enum issue). Fixing that needs a
+        // build-flow change — compile Kotlin first, then run the
+        // processor over the kapt stubs in a second javac pass — not a
+        // loader fix. A Kotlin enum from a dependency jar does work:
+        // it is already compiled, and AIXFY_DEPENDENCY_CLASSPATH
+        // covers it.
         // The jars live in lib/appinventor/, not libs/: there is no
         // libs/ directory anywhere, and no runtime.jar at all, so the
         // old URLs were dead. annotations.jar is the one that exists;
@@ -307,10 +322,18 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
 
     private fun options(): List<JSONObject> {
         val optionListEnumName = cleanTypeName(elementType)
+        // Load by binary name, not by the canonical name above: for a
+        // nested enum the canonical name (com.example.Outer.Inner) is
+        // not loadable — only com.example.Outer$Inner is. The canonical
+        // name is still what the error message and the emitted
+        // components.json className carry, exactly as MIT emits them.
+        val optionListBinaryName =
+            (elementType as? DeclaredType)?.asElement()?.let { binaryName(it as TypeElement) }
+                ?: optionListEnumName
         val optionListEnum: Class<*>
         val toValueMethod: Method
         try {
-            optionListEnum = AixfyHelperSingleton.loader.loadClass(optionListEnumName)
+            optionListEnum = AixfyHelperSingleton.loader.loadClass(optionListBinaryName)
         } catch (e: ClassNotFoundException) {
             throw IllegalArgumentException(
                 "OptionList Class: $optionListEnumName is not available. " +
@@ -395,6 +418,35 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
     }
 
     override fun asJsonObject(): JSONObject {
+        // The emitted className is the canonical (dotted) name, exactly
+        // as MIT emits it (ComponentProcessor.tryAddOptionList uses
+        // optionElem.asType().toString()), and the block type is the
+        // canonical name + "Enum", exactly as MIT's javaTypeToYailType
+        // does. The Designer derives the same string from className
+        // (blocklyeditor utilities.js: optionListKeyToBlocklyType, and
+        // YailTypeToBlocklyType passes any string containing 'Enum'
+        // through untouched), so the two agree.
+        //
+        // KNOWN MIT LIMITATION (not fixable in this tool): for a nested
+        // enum the dotted name cannot be used by MIT's toolchain
+        // downstream. The Designer generates YAIL
+        // `(static-field com.example.Outer.Inner "CONST")` for the
+        // dropdown, and Kawa — the compiler MIT uses to build apps —
+        // cannot resolve a dotted nested-class name there. Verified
+        // against kawa-1.11-modified.jar (2026-11-19): a top-level enum
+        // compiles to a direct GETSTATIC, while a nested enum compiles
+        // to a dynamic variable lookup that fails at runtime ("unbound
+        // location"); the binary name (com.example.Outer$Inner)
+        // resolves to a direct static-field access in both the REPL
+        // and compiled mode. So a nested enum builds and its dropdown
+        // shows in the Designer, but any app that uses the dropdown
+        // value fails MIT's app build. Emitting the binary name instead
+        // would deviate from MIT's components.json format — className
+        // and the block type must change together, since the Designer
+        // derives the type from className — and cannot be verified
+        // without a live Designer import and a live app build, so this
+        // tool keeps MIT's format. Do not "fix" this by emitting '$'
+        // names without those two live tests.
         val enumName = cleanTypeName(elementType).split(".").last()
         // MIT (ComponentProcessor.java:2166): the ButtonShape helper's
         // tag is "Shape", not the enum name.

@@ -701,6 +701,14 @@ func scanJarOptionEnums(jarPath string) map[string]bool {
 			if idx := strings.LastIndex(name, "."); idx >= 0 {
 				found[name[idx+1:]] = true
 			}
+			// A nested enum's binary name carries '$'
+			// (com.example.Outer$Inner): also register the part after
+			// '$' as a simple name, so a source type written
+			// Outer.Inner matches through the same simple-name
+			// fallback yailTypeOK uses for project-source enums.
+			if idx := strings.LastIndex(name, "$"); idx >= 0 {
+				found[name[idx+1:]] = true
+			}
 		}
 	}
 	return found
