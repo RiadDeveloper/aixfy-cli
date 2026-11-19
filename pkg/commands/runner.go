@@ -175,6 +175,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var buildCmd = &cobra.Command{
 		Use:   "build",
 		Short: "Builds the extension project in current working directory.",
+		// No positionals: the build runs on the current directory,
+		// with flags only. NoArgs makes a stray argument a loud
+		// error instead of silently ignoring it.
+		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -231,6 +235,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var cleanCmd = &cobra.Command{
 		Use:   "clean",
 		Short: "Deletes old build files and caches.",
+		// No positionals: clean works on the current directory.
+		// NoArgs makes a stray argument a loud error instead of
+		// silently ignoring it.
+		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -343,6 +351,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var syncCmd = &cobra.Command{
 		Use:   "sync",
 		Short: "Syncs dev and project dependencies.",
+		// No positionals: sync works on the current project, with
+		// flags only. NoArgs makes a stray argument a loud error
+		// instead of silently ignoring it.
+		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -370,6 +382,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var treeCmd = &cobra.Command{
 		Use:   "tree",
 		Short: "Prints the dependency graph of the current extension project.",
+		// No positionals: tree works on the current project. NoArgs
+		// makes a stray argument a loud error instead of silently
+		// ignoring it.
+		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -395,6 +411,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var outdatedCmd = &cobra.Command{
 		Use:   "outdated",
 		Short: "Lists dependencies with newer versions available, and updates them with --update.",
+		// No positionals: outdated works on the current project,
+		// with flags only. NoArgs makes a stray argument a loud
+		// error instead of silently ignoring it.
+		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -422,6 +442,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var upgradeCmd = &cobra.Command{
 		Use:   "upgrade",
 		Short: "Upgrades AIXFY to the latest available version.",
+		// No positionals: upgrade takes flags only. NoArgs makes a
+		// stray argument a loud error instead of silently ignoring it.
+		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -639,6 +662,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var jetifyCmd = &cobra.Command{
 		Use:   "jetify",
 		Short: "Migrates support libraries in dependencies to AndroidX.",
+		// No positionals: jetify works on the current project, with
+		// flags only. NoArgs makes a stray argument a loud error
+		// instead of silently ignoring it.
+		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -664,6 +691,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var doctorCmd = &cobra.Command{
 		Use:   "doctor",
 		Short: "Checks your setup (Go, JDK, jars, config, network) and reports problems with fixes.",
+		// No positionals: doctor checks this machine and install.
+		// NoArgs makes a stray argument a loud error instead of
+		// silently ignoring it.
+		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -781,6 +812,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var versionCmd = &cobra.Command{
 		Use:   "version",
 		Short: "Prints the current version name.",
+		// No positionals: version prints and exits. NoArgs makes a
+		// stray argument a loud error instead of silently ignoring it.
+		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			fmt.Printf("Running on version %s\n", color.CyanString(utils.PackageVersion))
 		},

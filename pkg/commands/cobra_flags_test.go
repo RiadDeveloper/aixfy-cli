@@ -108,3 +108,70 @@ func TestCopyRejectsPositionalArgs(t *testing.T) {
 		t.Fatalf("aixfy copy --help: %v", err)
 	}
 }
+
+// Regression test for pre-release issue #11: build, clean, sync,
+// tree, outdated, upgrade, jetify, doctor, version and ide all take
+// their input from flags or the current project, never from a
+// positional — but a stray argument used to be silently ignored, so
+// a typo ran the command on the wrong thing (or the wrong thing
+// entirely) with no complaint. Each now has Args: cobra.NoArgs, like
+// copy got in round 3, so a stray argument is a loud error naming
+// it. tree/outdated are subcommands of deps, so they are invoked as
+// `aixfy deps tree` / `aixfy deps outdated`.
+//
+// Args validation runs before Run, and --help never runs Run, so
+// this test needs no project, no Java and no TTY.
+func TestNoArgsCommandsRejectPositionalArgs(t *testing.T) {
+	root := &cobra.Command{Use: "aixfy"}
+	root.PersistentFlags().StringVar(&dirFlag, "dir", "", "Pass to manually specify project directory.")
+	root.PersistentFlags().BoolVarP(&verboseFlag, "verbose", "v", false, "Turns on verbose logging.")
+	root.PersistentFlags().BoolVarP(&colorFlag, "color", "c", true, "Whether output should be colorized or not (false forces plain output).")
+
+	registerSubcommands(root)
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	root.SilenceErrors = true
+	root.SilenceUsage = true
+
+	stray := "SomeStrayArg"
+	for _, args := range [][]string{
+		{"build", stray},
+		{"clean", stray},
+		{"sync", stray},
+		{"deps", "tree", stray},
+		{"deps", "outdated", stray},
+		{"upgrade", stray},
+		{"jetify", stray},
+		{"doctor", stray},
+		{"version", stray},
+		{"ide", stray},
+	} {
+		root.SetArgs(args)
+		err := root.Execute()
+		if err == nil {
+			t.Fatalf("aixfy %v: want an error, got none (stray argument swallowed)", args)
+		}
+		if !strings.Contains(err.Error(), stray) {
+			t.Fatalf("aixfy %v: error %q does not name the stray argument", args, err)
+		}
+	}
+
+	// No-argument invocations must still work — NoArgs must not
+	// break them. --help covers every command (it never runs Run);
+	// version is side-effect free, so it also runs for real.
+	helpPaths := [][]string{
+		{"build"}, {"clean"}, {"sync"},
+		{"deps", "tree"}, {"deps", "outdated"},
+		{"upgrade"}, {"jetify"}, {"doctor"}, {"version"}, {"ide"},
+	}
+	for _, path := range helpPaths {
+		root.SetArgs(append(append([]string{}, path...), "--help"))
+		if err := root.Execute(); err != nil {
+			t.Fatalf("aixfy %v --help: %v", path, err)
+		}
+	}
+	root.SetArgs([]string{"version"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("aixfy version: %v", err)
+	}
+}

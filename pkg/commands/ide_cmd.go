@@ -27,6 +27,10 @@ func newIdeCmd() *cobra.Command {
 	var ideCmd = &cobra.Command{
 		Use:   "ide",
 		Short: "Regenerates the IntelliJ, Eclipse and VS Code editor files for this project.",
+		// No positionals: ide works on the current project. NoArgs
+		// makes a stray argument a loud error instead of silently
+		// ignoring it.
+		Args: cobra.NoArgs,
 		Long: `Regenerates all editor files for the current project from the resolved
 dependencies: IntelliJ (.idea/libraries), Eclipse (.classpath) and
 VS Code (.vscode/settings.json).
