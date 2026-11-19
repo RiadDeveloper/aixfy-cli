@@ -105,6 +105,12 @@ func TestHintForError(t *testing.T) {
 	if HintForError(errString("exit status 1")) != "" {
 		t.Fatal("expected no hint for a bare exit status")
 	}
+	// A missing src/AndroidManifest.xml already names the file and
+	// the fix in the error itself; the generic "file missing" hint
+	// would contradict it, so there must be no hint.
+	if h := HintForError(errString("src/AndroidManifest.xml is missing at /tmp/x/src/AndroidManifest.xml: every extension project needs one — run `aixfy create` to scaffold a new project: no such file or directory")); h != "" {
+		t.Fatalf("expected no hint for a missing manifest, got %q", h)
+	}
 }
 
 type errString string

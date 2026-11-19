@@ -506,6 +506,15 @@ func (bc *BuildCommand) printDiagnostics(diagnostics []analyzer.Diagnostic) bool
 }
 
 func (bc *BuildCommand) catchAndStop(err error) {
+	// The raw error used to be logged only at Dbg level, so a failing
+	// build showed nothing useful without -v: the summary below only
+	// covers parsed compiler errors, and a failure with no parsed
+	// errors (missing manifest, missing JDK, a failed later step)
+	// printed just a hint — or nothing at all. When there are no
+	// parsed errors the raw error is the only explanation, so print
+	// it at error level by default. The Dbg line stays: with -v the
+	// raw error still shows as extra detail even when the parsed
+	// summary already covers it.
 	if err != nil && err.Error() != "" {
 		bc.lgr.Dbg(err.Error())
 	}
@@ -527,6 +536,12 @@ func (bc *BuildCommand) catchAndStop(err error) {
 			bc.lgr.Log(fmt.Sprintf("  ... and %d more error(s) — see the full log above.", len(errs)-5))
 		}
 	} else if err != nil {
+		// No parsed compiler errors: show the error itself, not just
+		// a hint about it. A bare "exit status 1" from javac never
+		// reaches here (the summary above covers it); this is for
+		// failures whose only message is the error — a missing file,
+		// a failed tool step, a bad path.
+		bc.lgr.Err(err.Error())
 		// No parsed compiler errors: try to explain the raw error itself
 		// (e.g. a missing JDK).
 		if hint := diagnostics.HintForError(err); hint != "" {
@@ -586,6 +601,23 @@ func (bc *BuildCommand) logFinalLine(success bool) {
 }
 
 func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
+	mainManifest := filepath.Join(bc.fs.SrcDir(), "AndroidManifest.xml")
+	outputManifest := filepath.Join(bc.fs.BuildFilesDir(), "AndroidManifest.xml")
+
+	// The extension's own manifest is required for every build, with
+	// or without dependency manifests to merge — check it first, so
+	// a missing one fails here with its own error instead of far
+	// from the cause (or, with no dependencies, only as a bare
+	// "file missing" hint with no error line). Name the file and
+	// say what to do: `aixfy create` generates one, or copy one
+	// into src/.
+	if _, err := os.Stat(mainManifest); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("src/AndroidManifest.xml is missing at %s: every extension project needs one — run `aixfy create` to scaffold a new project, or copy an AndroidManifest.xml into src/: %w", mainManifest, err)
+		}
+		return fmt.Errorf("cannot check src/AndroidManifest.xml at %s: %w", mainManifest, err)
+	}
+
 	deps, err := bc.lib.ExtensionDependencies(cfg, false, false, true)
 	if err != nil {
 		return err
@@ -603,17 +635,8 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 		}
 	}
 
-	mainManifest := filepath.Join(bc.fs.SrcDir(), "AndroidManifest.xml")
-	outputManifest := filepath.Join(bc.fs.BuildFilesDir(), "AndroidManifest.xml")
-
 	if len(manifests) == 0 {
 		bc.lgr.Dbg("No manifests found in dependencies; skipping manifest merge")
-		// ...but the extension's own manifest must still exist: a
-		// missing src/AndroidManifest.xml used to pass silently here
-		// and only fail later, far from the cause.
-		if _, err := os.Stat(mainManifest); err != nil {
-			return fmt.Errorf("src/AndroidManifest.xml is missing at %s (and no dependency ships a manifest to merge): %w", mainManifest, err)
-		}
 		os.Remove(outputManifest)
 		return nil
 	}

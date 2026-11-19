@@ -199,6 +199,14 @@ func HintForError(err error) string {
 	}
 	msg := err.Error()
 	switch {
+	// A missing src/AndroidManifest.xml already names the file and
+	// the fix in the error itself (`aixfy create` or copy one into
+	// src/) — the generic "file missing" hint below would only
+	// contradict it (`aixfy clean` cannot create the file), so no
+	// hint here. Must come first: the wrapped os error also matches
+	// "no such file or directory".
+	case strings.Contains(msg, "AndroidManifest.xml is missing"):
+		return ""
 	case strings.Contains(msg, "executable file not found") && strings.Contains(msg, "javac"):
 		return "javac was not found — a JDK is not installed or not on PATH. Install a JDK 17+ and run `aixfy doctor`."
 	case strings.Contains(msg, "executable file not found") && strings.Contains(msg, "java"):
