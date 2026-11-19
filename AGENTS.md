@@ -237,6 +237,14 @@ The 4 MB extension-size limit is what the live Designer enforces
 when an extension is imported — it is NOT stated anywhere in the MIT
 App Inventor source. Do not write in docs that MIT's source imposes
 it, and do not cite a source file for it. (Related: `classes.jar`
-still ships inside the `.aix` even though nothing in MIT reads it;
-removing it needs a live-builder import+build test first — not done
-in this round.)
+still ships inside the `.aix` even though the *build server* never
+reads it — the server builds APKs from `files/AndroidRuntime.jar`
+only. But `classes.jar` is the DEX the MIT AI2 Companion loads for
+live testing: `ReplForm.loadComponents` throws "Extension does not
+exist" without it, and `AssetFetcher` special-cases
+`.../external_comps/.../classes.jar`. The two jars are not
+duplicates — `classes.jar` holds only `classes.dex`, while
+`AndroidRuntime.jar` holds the `.class` files — so removing
+`classes.jar` would break Companion testing to save ~19% of a small
+.aix. Verified 2026-11-19 against appinventor-sources; see the
+comment on the D8 `--output` in `pkg/commands/build.go`.)

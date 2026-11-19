@@ -1489,6 +1489,21 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 	// with "Invoke-customs are only supported starting with Android O").
 	// The `desugar` setting only controls the bundled ASM desugarer
 	// on sources, never D8.
+	//
+	// classes.jar is NOT a duplicate of AndroidRuntime.jar, and it
+	// must stay in the .aix even though the build server never reads
+	// it: it is the DEX the MIT AI2 Companion loads for live testing.
+	// The server builds APKs from files/AndroidRuntime.jar only
+	// (GenerateClasses / RunD8 / RunMultidex all read
+	// <extCompDir>/files/AndroidRuntime.jar; the only classes.jar the
+	// buildserver knows is the one inside an .aar). But the Companion
+	// loads <extCompDir>/classes.jar as dex — ReplForm.loadComponents
+	// throws "Extension does not exist" without it, and AssetFetcher
+	// special-cases .../external_comps/.../classes.jar (renaming it to
+	// <extension>.jar on Android 14+). Removing it would save ~19% of
+	// a small .aix and break Companion testing of every extension.
+	// Verified 2026-11-19 against appinventor-sources; do not remove
+	// without a live Companion test proving otherwise.
 	args = append(args,
 		"--output", getShortPath(filepath.Join(bc.fs.BuildRawDir(), "classes.jar")),
 		getShortPath(artJarPath),
