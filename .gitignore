@@ -69,4 +69,7 @@ test-extensions/
 
 # Local Maven repository cache (downloaded dependencies, machine-local).
 # Never commit — it is rebuilt by `aixfy sync`.
+# The store is lib/dependencies/ (renamed from lib/repository/ in
+# 2026-11; the old name stays ignored for older working trees).
+/lib/dependencies/
 /lib/repository/
