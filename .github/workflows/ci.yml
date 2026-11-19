@@ -378,7 +378,12 @@ jobs:
           $errors = $null
           $tokens = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$tokens, [ref]$errors)
-          if ($errors) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }
+          if ($errors) {
+            $errors | ForEach-Object {
+              Write-Error ("Parse error at line {0}, column {1} (to line {2}, column {3}): {4} | extent: '{5}'" -f $_.Extent.StartLineNumber, $_.Extent.StartColumnNumber, $_.Extent.EndLineNumber, $_.Extent.EndColumnNumber, $_.Message, $_.Extent.Text)
+            }
+            exit 1
+          }
           $installDir = Join-Path $env:RUNNER_TEMP "aixfy-install"
           .\install.ps1 -InstallDir $installDir -FromDir dist\
           .\install.ps1 -InstallDir $installDir -FromDir dist\

@@ -1,4 +1,4 @@
-# install.ps1 — install AIXFY (Windows), per-user, no admin.
+﻿# install.ps1 -- install AIXFY (Windows), per-user, no admin.
 #
 # What it installs, and where:
 #   $env:USERPROFILE\.aixfy   (or $env:AIXFY_INSTALL / -InstallDir)
@@ -17,7 +17,7 @@
 # touched here:
 #   <install root>\lib\dependencies\   downloaded extension dependencies
 #   <install root>\cache\              CacheBox indexes
-#   <install root>\icon.png           the user's own default icon — the
+#   <install root>\icon.png           the user's own default icon -- the
 #     installer only writes this file when it does not exist yet
 #   <install root>\temp\              upgrade staging
 #   A legacy non-portable install (binary somewhere else, no lib\
@@ -34,7 +34,7 @@
 #   blocks running .ps1 files (it runs this script with -ExecutionPolicy
 #   Bypass for this one invocation only).
 #
-#   -FromDir DIR    install from a local dist\ tree (aixfy.exe + lib\) —
+#   -FromDir DIR    install from a local dist\ tree (aixfy.exe + lib\) --
 #                   no download. Used for local testing: build with
 #                   package.bat, then .\install.ps1 -FromDir dist\
 #   -Version vX.Y.Z install that release (default: latest release).
@@ -44,7 +44,7 @@
 #   $env:GITHUB_TOKEN   token for the private repo (release downloads).
 #
 # PATH handling (follows Deno/Bun/Flyctl): the install dir is appended
-# to the USER PATH (HKCU\Environment, never the machine PATH — no
+# to the USER PATH (HKCU\Environment, never the machine PATH -- no
 # admin), skipped when already present (case-insensitive), applied to
 # the current session too, and a WM_SETTINGCHANGE broadcast tells
 # other programs. New terminals still need to be opened. No prompt:
@@ -87,10 +87,10 @@ function Test-Checksum {
     param([string]$File, [string]$Expected, [string]$Label)
     if (-not $Expected) {
         if ($Force) {
-            Write-Host "Warning: no checksum for $Label — installing UNVERIFIED because -Force was given."
+            Write-Host "Warning: no checksum for $Label -- installing UNVERIFIED because -Force was given."
             return
         }
-        throw "No checksum found for $Label — refusing to install an unverified download. Re-run with -Force to install it anyway."
+        throw "No checksum found for $Label -- refusing to install an unverified download. Re-run with -Force to install it anyway."
     }
     $actual = (Get-FileHash -Algorithm SHA256 -Path $File).Hash
     if ($actual -ne $Expected.Trim().ToUpper()) {
@@ -109,10 +109,10 @@ if ($FromDir) {
     # lib\ + icon.png). No download, no version to resolve.
     $exe = Join-Path $FromDir "aixfy.exe"
     if (-not (Test-Path $exe)) {
-        throw "$exe not found — -FromDir needs a dist\ tree (run package.bat first, or point at one)."
+        throw "$exe not found -- -FromDir needs a dist\ tree (run package.bat first, or point at one)."
     }
     if (-not (Test-Path (Join-Path $FromDir "lib"))) {
-        throw "No lib\ under $FromDir — -FromDir needs a dist\ tree with lib\."
+        throw "No lib\ under $FromDir -- -FromDir needs a dist\ tree with lib\."
     }
     Copy-Item $exe (Join-Path $Stage "aixfy.exe")
     Copy-Item (Join-Path $FromDir "lib") (Join-Path $Stage "lib") -Recurse
@@ -132,7 +132,7 @@ if ($FromDir) {
     $os = "windows"
     $arch = if ([Environment]::Is64BitOperatingSystem) {
         if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x86_64" }
-    } else { throw "32-bit Windows is not supported — no AIXFY release for it." }
+    } else { throw "32-bit Windows is not supported -- no AIXFY release for it." }
     $archive = "AIXFY-$arch-$os.zip"
     $toolsArchive = "AIXFY-tools-$Version.zip"
     $binAsset = $release.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
@@ -140,7 +140,7 @@ if ($FromDir) {
     $toolsAsset = $release.assets | Where-Object { $_.name -eq $toolsArchive } | Select-Object -First 1
     $toolsSumAsset = $release.assets | Where-Object { $_.name -eq "$toolsArchive.sha256" } | Select-Object -First 1
     if (-not $binAsset) { throw "Release $Version has no $archive asset." }
-    if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset — a fresh install needs the full tool tree, not just the binary." }
+    if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset -- a fresh install needs the full tool tree, not just the binary." }
     Write-Host "Downloading $archive ($Version) ..."
     Invoke-WebRequest -Uri $binAsset.url -Headers (Get-AssetHeaders) -OutFile (Join-Path $Stage $archive)
     $binSum = ""
@@ -167,7 +167,7 @@ if ($FromDir) {
 
 # Install into place. Only the distribution's own files are replaced
 # (binary, icon.png, and the managed lib\ dirs); anything else under
-# the install root is left alone — including a legacy portable
+# the install root is left alone -- including a legacy portable
 # dependency store (lib\dependencies\ or lib\repository\) and
 # lib\cache\, which are user data.
 if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Path $InstallDir | Out-Null }
