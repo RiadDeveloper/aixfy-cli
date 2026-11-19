@@ -1,3 +1,19 @@
+# Large-file policy (2026-11-19, pre-release review):
+# Do NOT migrate history to LFS. The big plain-git blobs
+# (lib/kotlin-compiler/kotlin-compiler-1.9.24.jar 73 MB,
+# lib/tools/rt.jar 63 MB, lib/android + lib/appinventor jars, ...)
+# were introduced in the root commit, so a migration would rewrite
+# every SHA on main and on all v1-v16 snapshot branches, break every
+# existing clone, and invalidate release assets tied to those SHAs —
+# to save ~150 MB of a 162 MB pack on a private repo. Not worth it.
+# Rule for NEW files instead:
+# - If the tool needs the file at runtime (lib/*.jar, lib/android/*),
+#   keep it a plain blob: an LFS pointer there breaks plain clones
+#   (only the Gradle launcher jar is LFS, because `aixfy build`
+#   falls back to Maven without it and `aixfy doctor` says so).
+# - If a file is only needed to rebuild/regenerate something, or only
+#   for docs (e.g. assets/aixfy-logo-4k.png, 8 MB, README-only),
+#   track that path in LFS here instead of adding it as a plain blob.
 aixfy-gradle-package/src/main/resources/gradle-9.9.1-bin.zip filter=lfs diff=lfs merge=lfs -text
 lib/tools/aixfy-gradle-9.9.1.jar filter=lfs diff=lfs merge=lfs -text
 *.jar binary
