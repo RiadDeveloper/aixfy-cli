@@ -1,8 +1,12 @@
 package commands
 
 import (
+	"archive/zip"
+	"encoding/base64"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -29,5 +33,73 @@ func TestRestoreJetified(t *testing.T) {
 	}
 	if string(data) != "original-bytes" {
 		t.Fatalf("restoreJetified left %q, want original bytes", data)
+	}
+}
+
+// modernClass is a minimal class compiled with javac --release 17
+// (class file major version 61), i.e. `public class Modern { public
+// String hello() { return "hi"; } }`. It carries no android.support
+// references: the point is only that Jetifier's ASM must be able to
+// READ it at all.
+const modernClassB64 = "yv66vgAAAD0AEQoAAgADBwAEDAAFAAYBABBqYXZhL2xhbmcvT2JqZWN0AQAGPGluaXQ+AQADKClWCAAIAQACaGkHAAoBAAZNb2Rlcm4BAARDb2RlAQAPTGluZU51bWJlclRhYmxlAQAFaGVsbG8BABQoKUxqYXZhL2xhbmcvU3RyaW5nOwEAClNvdXJjZUZpbGUBAAtNb2Rlcm4uamF2YQAhAAkAAgAAAAAAAgABAAUABgABAAsAAAAdAAEAAQAAAAUqtwABsQAAAAEADAAAAAYAAQAAAAEAAQANAA4AAQALAAAAGwABAAEAAAADEgewAAAAAQAMAAAABgABAAAAAgABAA8AAAACABA="
+
+// TestJetifierReadsModernClassFiles guards the 2026-11-19 Jetifier fix:
+// the jetifier.jar shipped before it bundled ASM 6, whose ClassReader
+// rejected any class file newer than Java 9 (major 53) with
+// IllegalArgumentException at ClassReader.<init>(ClassReader.java:160).
+// Jetifier walks every nested archive, including lint.jar inside an AAR,
+// and androidx.activity:activity:1.6.0 ships lint classes compiled to
+// Java 11 (major 55), so `aixfy jetify` crashed on stock DepTest. The
+// jar now bundles Jetifier 1.0.0-beta10 with ASM 9.7 (reads up to major
+// 67). If this test starts failing, the bundled jar has regressed to an
+// old ASM again — rebuild it with scripts/rebuild-jetifier-jar.sh.
+func TestJetifierReadsModernClassFiles(t *testing.T) {
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("no java on PATH")
+	}
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	jar := filepath.Join(filepath.Dir(thisFile), "..", "..", "lib", "tools", "jetifier.jar")
+	if _, err := os.Stat(jar); err != nil {
+		t.Skipf("bundled jetifier.jar not present: %v", err)
+	}
+
+	classBytes, err := base64.StdEncoding.DecodeString(modernClassB64)
+	if err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
+	if len(classBytes) < 8 || classBytes[6] != 0 || classBytes[7] != 61 {
+		t.Fatalf("fixture is not a Java 17 class file (major 61)")
+	}
+	inJar := filepath.Join(t.TempDir(), "modern.jar")
+	f, err := os.Create(inJar)
+	if err != nil {
+		t.Fatalf("create fixture jar: %v", err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("Modern.class")
+	if err != nil {
+		t.Fatalf("add fixture class: %v", err)
+	}
+	if _, err := w.Write(classBytes); err != nil {
+		t.Fatalf("write fixture class: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close fixture jar: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close fixture jar file: %v", err)
+	}
+
+	outJar := inJar + ".out.jar"
+	cmd := exec.Command(java, "-jar", jar, "-i", inJar, "-o", outJar)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("jetifier failed on a Java 17 class file: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(outJar); err != nil {
+		t.Fatalf("jetifier produced no output jar: %v", err)
 	}
 }
