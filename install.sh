@@ -29,7 +29,7 @@
 #   See docs/INSTALL.md for the full layout.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/RiadDeveloper/aixfy-cli-go/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/RiadDeveloper/aixfy-cli/main/install.sh | bash
 #   ./install.sh [--install-dir DIR] [--version vX.Y.Z] [--from-dir dist/]
 #                [-y|--yes|--setup-path] [--no-modify-path] [--force]
 #
@@ -55,7 +55,7 @@
 # your own JDK to build. Run `aixfy doctor` after installing a JDK.
 set -euo pipefail
 
-REPO="RiadDeveloper/aixfy-cli-go"
+REPO="RiadDeveloper/aixfy-cli"
 DEFAULT_INSTALL_DIR="${AIXFY_INSTALL:-$HOME/.aixfy}"
 INSTALL_DIR="$DEFAULT_INSTALL_DIR"
 VERSION=""
