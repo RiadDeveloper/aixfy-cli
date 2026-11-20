@@ -22,7 +22,7 @@ fun main(rawArgs: Array<String>) {
         exitProcess(0)
     }
 
-    if (rawArgs.any { it == "--version" || it == "-v" }) {
+    if (rawArgs.any { it == "--version" }) {
         println("AixfyC 1.0.0 (Kotlin engine 1.9.24)")
         exitProcess(0)
     }

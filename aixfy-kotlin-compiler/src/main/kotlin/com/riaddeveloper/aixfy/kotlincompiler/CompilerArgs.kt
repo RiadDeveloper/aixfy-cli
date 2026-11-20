@@ -39,6 +39,12 @@ data class CompilerArgs(
          */
         private val BOOLEAN_FLAGS = setOf("verbose")
 
+        /** Every --flag this CLI understands; anything else is warned about, not swallowed. */
+        private val KNOWN_FLAGS = setOf(
+            "src", "out", "cp", "kapt-cp", "kapt-out", "jvm-target",
+            "kotlin-ver", "verbose", "flag"
+        )
+
         fun parse(args: Array<String>): CompilerArgs {
             val expanded = expandArgs(args)
             val map = mutableMapOf<String, MutableList<String>>()
@@ -47,13 +53,27 @@ data class CompilerArgs(
                 val arg = expanded[i]
                 when {
                     arg.startsWith("--") -> {
-                        val key = arg.removePrefix("--")
-                        val value = if (key in BOOLEAN_FLAGS) {
-                            ""
-                        } else if (i + 1 < expanded.size && !expanded[i + 1].startsWith("--")) {
-                            i++
-                            expanded[i]
-                        } else ""
+                        // Split --key=value before the boolean/value
+                        // logic: --verbose=true used to become key
+                        // "verbose=true" and swallow the next argument
+                        // as its value, and --flag=-X... was silently
+                        // ignored (extraFlags only reads key "flag").
+                        val raw = arg.removePrefix("--")
+                        val eqIdx = raw.indexOf('=')
+                        val key = if (eqIdx >= 0) raw.substring(0, eqIdx) else raw
+                        val inlineValue = if (eqIdx >= 0) raw.substring(eqIdx + 1) else null
+                        if (key !in KNOWN_FLAGS) {
+                            System.err.println("warning: unknown option '--$key' ignored")
+                        }
+                        val value = when {
+                            inlineValue != null -> inlineValue
+                            key in BOOLEAN_FLAGS -> ""
+                            i + 1 < expanded.size && !expanded[i + 1].startsWith("--") -> {
+                                i++
+                                expanded[i]
+                            }
+                            else -> ""
+                        }
                         map.getOrPut(key) { mutableListOf() }.add(value)
                     }
                     else -> map.getOrPut("src") { mutableListOf() }.add(arg)
