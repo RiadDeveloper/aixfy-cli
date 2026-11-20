@@ -95,6 +95,12 @@ func ParseXML(data []byte) (*Node, error) {
 			}
 		}
 	}
+	// An empty file, or one holding only a declaration/comments,
+	// used to return (nil, nil) here, and Merge dereferenced the
+	// nil root unchecked — a panic instead of an error.
+	if root == nil {
+		return nil, fmt.Errorf("no root element found: empty manifest")
+	}
 	return root, nil
 }
 
@@ -385,6 +391,9 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 	if err != nil {
 		return fmt.Errorf("failed to parse main manifest: %v", err)
 	}
+	if mainRoot == nil {
+		return fmt.Errorf("failed to parse main manifest: empty manifest")
+	}
 
 	if mainRoot.Name.Local != "manifest" {
 		return fmt.Errorf("invalid manifest root element: %s", mainRoot.Name.Local)
@@ -402,6 +411,9 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 		libRoot, err := ParseXML(libData)
 		if err != nil {
 			return fmt.Errorf("failed to parse library manifest %s: %v", libPath, err)
+		}
+		if libRoot == nil {
+			return fmt.Errorf("failed to parse library manifest %s: empty manifest", libPath)
 		}
 
 		if libRoot.Name.Local != "manifest" {

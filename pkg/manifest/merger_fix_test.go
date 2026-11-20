@@ -153,3 +153,61 @@ func TestMergeUnknownNamespacePrefix(t *testing.T) {
 		t.Errorf("unknown namespace prefix was lost:\n%s", out)
 	}
 }
+
+// TestParseXMLEmptyReturnsError (round 3, R3-P0-2): an empty file, or
+// one holding only a declaration/comments, used to return (nil, nil)
+// and Merge then panicked dereferencing the nil root.
+func TestParseXMLEmptyReturnsError(t *testing.T) {
+	for _, data := range []string{
+		``,
+		`<?xml version="1.0" encoding="utf-8"?>`,
+		`<?xml version="1.0"?><!-- only a comment -->`,
+		"   \n  ",
+	} {
+		if _, err := ParseXML([]byte(data)); err == nil {
+			t.Errorf("ParseXML(%q) must return an error, got (nil, nil)", data)
+		}
+	}
+}
+
+// TestMergeEmptyMainManifestReturnsError: Merge on an empty main
+// manifest must return an error, never panic.
+func TestMergeEmptyMainManifestReturnsError(t *testing.T) {
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "main.xml")
+	outPath := filepath.Join(dir, "out.xml")
+	if err := os.WriteFile(mainPath, []byte(``), 0644); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("Merge panicked on an empty manifest: %v", r)
+		}
+	}()
+	if err := Merge(mainPath, nil, outPath); err == nil {
+		t.Fatalf("Merge on an empty main manifest must return an error")
+	}
+}
+
+// TestMergeEmptyLibraryManifestReturnsError: same for an empty
+// library manifest.
+func TestMergeEmptyLibraryManifestReturnsError(t *testing.T) {
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "main.xml")
+	libPath := filepath.Join(dir, "lib.xml")
+	outPath := filepath.Join(dir, "out.xml")
+	if err := os.WriteFile(mainPath, []byte(mergerTestMain), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(libPath, []byte(`<?xml version="1.0"?>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("Merge panicked on an empty library manifest: %v", r)
+		}
+	}()
+	if err := Merge(mainPath, []string{libPath}, outPath); err == nil {
+		t.Fatalf("Merge on an empty library manifest must return an error")
+	}
+}

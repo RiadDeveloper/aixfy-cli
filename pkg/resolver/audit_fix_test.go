@@ -527,3 +527,59 @@ func TestFix_S46_MavenComparableVersionParity(t *testing.T) {
 			ParseMavenVersion("1.0a").Canonical, ParseMavenVersion("1.0-a").Canonical)
 	}
 }
+
+// TestFix_DependencyCycleDetected (round 3, R3-P0-1): a -> b -> a used
+// to recurse until the process died with a stack overflow, because
+// alreadyResolved is only set after the recursive calls return.
+// It must now fail with a clear cycle error.
+func TestFix_DependencyCycleDetected(t *testing.T) {
+	dir := t.TempDir()
+	local := NewLocalRepository(dir, "local")
+	writeFixPom(t, local, "g:a:1.0", pomDoc("g", "a", "1.0",
+		`<dependencies><dependency><groupId>g</groupId><artifactId>b</artifactId><version>1.0</version></dependency></dependencies>`))
+	writeFixPom(t, local, "g:b:1.0", pomDoc("g", "b", "1.0",
+		`<dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>1.0</version></dependency></dependencies>`))
+	ar := &ArtifactResolver{repos: nil, localRepo: local, alreadyResolved: make(map[string]bool)}
+	_, err := ar.ResolveArtifact("g:a:1.0", ScopeCompile, nil)
+	if err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("cyclic dependencies must fail with a cycle error, got err=%v", err)
+	}
+}
+
+// TestFix_DependencyCycleSelfReference: a direct self-dependency
+// (a -> a) is a cycle too and must fail the same way, not recurse.
+func TestFix_DependencyCycleSelfReference(t *testing.T) {
+	dir := t.TempDir()
+	local := NewLocalRepository(dir, "local")
+	writeFixPom(t, local, "g:a:1.0", pomDoc("g", "a", "1.0",
+		`<dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>1.0</version></dependency></dependencies>`))
+	ar := &ArtifactResolver{repos: nil, localRepo: local, alreadyResolved: make(map[string]bool)}
+	_, err := ar.ResolveArtifact("g:a:1.0", ScopeCompile, nil)
+	if err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("self-dependency must fail with a cycle error, got err=%v", err)
+	}
+}
+
+// TestFix_DiamondStillResolves: the cycle guard must not break the
+// legitimate diamond (a -> b, a -> c -> b) — b resolves once.
+func TestFix_DiamondStillResolves(t *testing.T) {
+	dir := t.TempDir()
+	local := NewLocalRepository(dir, "local")
+	writeFixPom(t, local, "g:a:1.0", pomDoc("g", "a", "1.0",
+		`<dependencies><dependency><groupId>g</groupId><artifactId>b</artifactId><version>1.0</version></dependency><dependency><groupId>g</groupId><artifactId>c</artifactId><version>1.0</version></dependency></dependencies>`))
+	writeFixPom(t, local, "g:b:1.0", pomDoc("g", "b", "1.0", ``))
+	writeFixPom(t, local, "g:c:1.0", pomDoc("g", "c", "1.0",
+		`<dependencies><dependency><groupId>g</groupId><artifactId>b</artifactId><version>1.0</version></dependency></dependencies>`))
+	ar := &ArtifactResolver{repos: nil, localRepo: local, alreadyResolved: make(map[string]bool)}
+	arts, err := ar.ResolveArtifact("g:a:1.0", ScopeCompile, nil)
+	if err != nil {
+		t.Fatalf("diamond must resolve: %v", err)
+	}
+	seen := map[string]int{}
+	for _, a := range arts {
+		seen[a.Coordinate]++
+	}
+	if seen["g:b:1.0"] != 1 || seen["g:c:1.0"] != 1 || seen["g:a:1.0"] != 1 {
+		t.Fatalf("diamond must yield a, b, c exactly once each, got %+v", arts)
+	}
+}

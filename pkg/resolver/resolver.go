@@ -11,6 +11,11 @@ type ArtifactResolver struct {
 	repos           []Repository
 	localRepo       *LocalRepository
 	alreadyResolved map[string]bool
+	// inProgress tracks the coordinates on the current ResolveArtifact
+	// recursion stack. alreadyResolved is only set after the recursive
+	// calls return, so without this a dependency cycle (a -> b -> a)
+	// recursed until the process died with a stack overflow.
+	inProgress map[string]bool
 }
 
 func NewArtifactResolver(userRepos []string) *ArtifactResolver {
@@ -39,6 +44,7 @@ func NewArtifactResolver(userRepos []string) *ArtifactResolver {
 		repos:           repos,
 		localRepo:       local,
 		alreadyResolved: make(map[string]bool),
+		inProgress:      make(map[string]bool),
 	}
 }
 
@@ -536,6 +542,25 @@ func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, excl
 			return nil, nil
 		}
 	}
+
+	// A dependency cycle (a -> b -> a) used to recurse until the
+	// process died with a stack overflow, because alreadyResolved is
+	// only set after the recursive calls below return. Fail loudly
+	// instead: the same coordinate appearing twice on the current
+	// recursion stack is a cycle by definition, whatever scope or
+	// exclusion set the second edge carries, so the in-progress key
+	// is the bare coordinate. (An exclusion that breaks the cycle is
+	// handled by the check above, which returns before this point.)
+	// Lazily initialised: tests build ArtifactResolver literals
+	// directly and may not set the map.
+	if ar.inProgress == nil {
+		ar.inProgress = make(map[string]bool)
+	}
+	if ar.inProgress[coordinate] {
+		return nil, fmt.Errorf("dependency cycle detected at %s", coordinate)
+	}
+	ar.inProgress[coordinate] = true
+	defer delete(ar.inProgress, coordinate)
 
 	// A direct dependency written as a version range (e.g.
 	// lib:[1.0,2.0)) used to be passed verbatim into the POM lookup,
