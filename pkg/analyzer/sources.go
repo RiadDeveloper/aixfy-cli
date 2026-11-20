@@ -644,6 +644,81 @@ func collectOptionListEnums(files []SourceFile) map[string]bool {
 	return found
 }
 
+// MIT component base types that an extension-defined component class
+// extends. The processor (round-3 P1-15) resolves such subclasses
+// dynamically instead of consulting a hardcoded list; without the
+// matching set here the analyzer rejected exactly the types the
+// processor accepts ("type 'MyComp', which cannot be a block").
+var componentBaseNames = map[string]bool{
+	"Component":                  true,
+	"AndroidNonvisibleComponent": true,
+	"AndroidViewComponent":       true,
+	"VisibleComponent":           true,
+}
+
+var (
+	javaClassExtendsRe = regexp.MustCompile(`\bclass\s+(\w+)(?:\s*<[^>]*>)?(?:\s+extends\s+([\w.]+))?`)
+	ktClassExtendsRe   = regexp.MustCompile(`\bclass\s+(\w+)(?:\s*<[^>]*>)?(?:\s*:\s*([\w.]+))?`)
+)
+
+// collectProjectComponentTypes finds classes declared in the project's
+// own sources that extend a MIT component base type, directly or
+// through another project component class, so a block type naming an
+// extension-defined component is recognised. It returns both the simple
+// name and the fully-qualified name, like collectOptionListEnums.
+func collectProjectComponentTypes(files []SourceFile) map[string]bool {
+	type decl struct {
+		name, super, pkg string
+	}
+	var decls []decl
+	for _, f := range files {
+		text := strings.Join(f.Lines, "\n")
+		pkg := ""
+		if m := enumPkgRe.FindStringSubmatch(text); m != nil {
+			pkg = m[1]
+		}
+		re := javaClassExtendsRe
+		if f.Lang == "kotlin" {
+			re = ktClassExtendsRe
+		}
+		for _, m := range re.FindAllStringSubmatch(text, -1) {
+			decls = append(decls, decl{name: m[1], super: m[2], pkg: pkg})
+		}
+	}
+	simple := func(s string) string {
+		if i := strings.LastIndex(s, "."); i >= 0 {
+			return s[i+1:]
+		}
+		return s
+	}
+	isComponent := map[string]bool{}
+	// Fixpoint: a class is a component when its superclass is a MIT
+	// base or an already-known project component class.
+	for changed := true; changed; {
+		changed = false
+		for _, d := range decls {
+			if isComponent[d.name] || d.super == "" {
+				continue
+			}
+			if componentBaseNames[simple(d.super)] || isComponent[simple(d.super)] {
+				isComponent[d.name] = true
+				changed = true
+			}
+		}
+	}
+	found := make(map[string]bool)
+	for _, d := range decls {
+		if !isComponent[d.name] {
+			continue
+		}
+		found[d.name] = true
+		if d.pkg != "" {
+			found[d.pkg+"."+d.name] = true
+		}
+	}
+	return found
+}
+
 // collectDepJarOptionEnums finds OptionList enums in dependency jars:
 // every .jar in the project's deps/ directory plus any jar on the
 // AIXFY_DEPENDENCY_CLASSPATH (the classpath build.go hands the
@@ -890,8 +965,10 @@ var kotlinTypeMap = map[string]string{
 // yailTypeOK reports whether raw is a usable block type. raw is a Java
 // type, or a Kotlin type when lang is "kotlin". optionEnums holds the
 // simple and fully-qualified names of the project's own OptionList enums
-// (see collectOptionListEnums).
-func yailTypeOK(raw, lang string, imports []string, optionEnums map[string]bool) (bool, string) {
+// (see collectOptionListEnums). projectComponents holds the simple and
+// fully-qualified names of the project's own Component subclasses
+// (see collectProjectComponentTypes).
+func yailTypeOK(raw, lang string, imports []string, optionEnums, projectComponents map[string]bool) (bool, string) {
 	t := strings.TrimSpace(raw)
 	if t == "" {
 		return true, ""
@@ -960,6 +1037,18 @@ func yailTypeOK(raw, lang string, imports []string, optionEnums map[string]bool)
 			}
 		}
 		if !knownEnum {
+			// Extension-defined component types from the project's
+			// own sources (round-3 P1-15): a class extending a MIT
+			// component base is a component type, mirroring the
+			// processor's dynamic check. The simple-name fallback
+			// covers a fully-qualified spelling.
+			if projectComponents[base] {
+				knownEnum = true
+			} else if idx := strings.LastIndex(base, "."); idx >= 0 {
+				knownEnum = projectComponents[base[idx+1:]]
+			}
+		}
+		if !knownEnum {
 			// App Inventor component types (e.g. a Button returned
 			// by a method) and option types from components.common.
 			isComponent := strings.HasPrefix(base, "com.google.appinventor.components.runtime.") ||
@@ -1001,7 +1090,7 @@ func yailTypeOK(raw, lang string, imports []string, optionEnums map[string]bool)
 				if arg == "" {
 					continue
 				}
-				if ok, reason := yailTypeOK(arg, lang, imports, optionEnums); !ok {
+				if ok, reason := yailTypeOK(arg, lang, imports, optionEnums, projectComponents); !ok {
 					return false, fmt.Sprintf("type %s is not usable inside %s — %s", arg, t, reason)
 				}
 			}
@@ -1178,6 +1267,7 @@ func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 	for name := range collectDepJarOptionEnums(ctx.FS) {
 		optionEnums[name] = true
 	}
+	projectComponents := collectProjectComponentTypes(ctx.Files)
 	importsByFile := make(map[string][]string)
 	langByFile := make(map[string]string)
 	for _, f := range ctx.Files {
@@ -1186,7 +1276,7 @@ func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 	}
 	checkOne := func(what, typ, file string, line int) {
 		lang := langByFile[file]
-		if ok, reason := yailTypeOK(typ, lang, importsByFile[file], optionEnums); !ok {
+		if ok, reason := yailTypeOK(typ, lang, importsByFile[file], optionEnums, projectComponents); !ok {
 			diags = append(diags, Diagnostic{
 				Level:      "ERROR",
 				Message:    fmt.Sprintf("%s uses type '%s', which cannot be a block. %s.", what, typ, reason),

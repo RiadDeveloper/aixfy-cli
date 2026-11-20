@@ -89,16 +89,16 @@ func TestFix_KotlinVarValAndModifiers(t *testing.T) {
 }
 
 func TestFix_BareEnumSuffixRejectedAndNestedGenerics(t *testing.T) {
-	if ok, _ := yailTypeOK("FooEnum", "java", nil, map[string]bool{}); ok {
+	if ok, _ := yailTypeOK("FooEnum", "java", nil, map[string]bool{}, nil); ok {
 		t.Fatalf("a plain type ending in Enum must be rejected (it does not implement OptionList)")
 	}
-	if ok, _ := yailTypeOK("List<HashMap<String,String>>", "java", nil, map[string]bool{}); ok {
+	if ok, _ := yailTypeOK("List<HashMap<String,String>>", "java", nil, map[string]bool{}, nil); ok {
 		t.Fatalf("a nested HashMap inside a generic must be rejected")
 	}
-	if ok, _ := yailTypeOK("List<String>", "java", nil, map[string]bool{}); !ok {
+	if ok, _ := yailTypeOK("List<String>", "java", nil, map[string]bool{}, nil); !ok {
 		t.Fatalf("List<String> must be accepted")
 	}
-	if ok, _ := yailTypeOK("List<String[]>", "java", nil, map[string]bool{}); ok {
+	if ok, _ := yailTypeOK("List<String[]>", "java", nil, map[string]bool{}, nil); ok {
 		t.Fatalf("an array component type inside a generic must be rejected")
 	}
 }
@@ -179,10 +179,10 @@ func TestFix_NestedEnumFromSourcesAccepted(t *testing.T) {
 	if !found["Shape"] {
 		t.Fatalf("nested enum not collected under its simple name: %v", found)
 	}
-	if ok, _ := yailTypeOK("Shapes.Shape", "java", nil, found); !ok {
+	if ok, _ := yailTypeOK("Shapes.Shape", "java", nil, found, nil); !ok {
 		t.Fatalf("a nested enum type written Outer.Inner must be accepted")
 	}
-	if ok, _ := yailTypeOK("com.test.nested.Shapes.Shape", "java", nil, found); !ok {
+	if ok, _ := yailTypeOK("com.test.nested.Shapes.Shape", "java", nil, found, nil); !ok {
 		t.Fatalf("a fully-qualified nested enum type must be accepted")
 	}
 }
