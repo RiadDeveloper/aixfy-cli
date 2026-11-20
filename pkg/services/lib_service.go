@@ -729,13 +729,20 @@ func (ls *LibService) KotlinRuntimeJars(ktVersion string) ([]string, error) {
 	if libDir, err := ls.getKotlinLibDir(ktVersion); err == nil {
 		stdlib := filepath.Join(libDir, "kotlin-stdlib.jar")
 		annotations := filepath.Join(libDir, "annotations-13.0.jar")
+		stdlibFound := false
 		if _, err := os.Stat(stdlib); err == nil {
 			jars = append(jars, stdlib)
+			stdlibFound = true
 		}
 		if _, err := os.Stat(annotations); err == nil {
 			jars = append(jars, annotations)
 		}
-		if len(jars) > 0 {
+		// The stdlib is the runtime: annotations alone is not a
+		// usable Kotlin runtime. Only return early when the
+		// stdlib was found (annotations are optional); otherwise
+		// fall through to the cache lookup below, which errors
+		// when the stdlib is nowhere to be found.
+		if stdlibFound {
 			return jars, nil
 		}
 	}
@@ -794,13 +801,13 @@ func (ls *LibService) KaptJars(ktVersion string) ([]string, error) {
 		if _, err := os.Stat(kaptPath); err == nil {
 			return []string{kaptPath}, nil
 		}
-		entries, err := os.ReadDir(libDir)
-		if err == nil {
-			for _, entry := range entries {
-				if !entry.IsDir() && strings.Contains(strings.ToLower(entry.Name()), "annotation") && HasExtFold(entry.Name(), ".jar") {
-					return []string{filepath.Join(libDir, entry.Name())}, nil
-				}
-			}
+		// Only the exact embeddable variant is a kapt jar. The
+		// old fallback returned the first jar whose name merely
+		// contained "annotation" — annotations-13.0.jar sorts
+		// first and is not an annotation processor at all.
+		embeddablePath := filepath.Join(libDir, "kotlin-annotation-processing-embeddable.jar")
+		if _, err := os.Stat(embeddablePath); err == nil {
+			return []string{embeddablePath}, nil
 		}
 	}
 

@@ -55,11 +55,10 @@ func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
 	}
 	if !isPortable {
 		if fi, err := os.Stat(filepath.Join(cwd, "lib")); err == nil && fi.IsDir() {
-			if exeDir != "" {
-				homeDir = exeDir
-			} else {
-				homeDir = cwd
-			}
+			// lib/ was found in the cwd, so the cwd IS the home
+			// dir — not the executable dir, which may live
+			// elsewhere entirely.
+			homeDir = cwd
 			isPortable = true
 		}
 	}

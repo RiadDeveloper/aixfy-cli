@@ -119,7 +119,12 @@ func (l *Logger) Log(message string, prefix ...string) {
 
 func (l *Logger) StartTask(title string) {
 	if l.isTaskRunning {
-		panic("A task is already running")
+		// A stray StartTask used to panic and hide the real error,
+		// mirroring the old StopTask behaviour. Like StopTask's
+		// no-op-when-idle, a double start is a warning and a
+		// no-op: the already-running task keeps its title.
+		l.Warn("StartTask called while a task is already running — ignoring")
+		return
 	}
 	l.taskStart = time.Now()
 	l.isTaskRunning = true
