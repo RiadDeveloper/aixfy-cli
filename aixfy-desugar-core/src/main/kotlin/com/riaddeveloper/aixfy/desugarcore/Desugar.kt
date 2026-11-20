@@ -547,42 +547,97 @@ class Desugar(
         }
     }
 
+    // JLS 9.4.1 default-method resolution for bridge generation:
+    //  - a method declared (concrete or abstract) anywhere up the
+    //    class's own superclass chain shadows an interface default
+    //    with the same signature — a class method always takes
+    //    precedence over an interface default, so no bridge may
+    //    override it (e.g. a class extending HashMap must keep
+    //    HashMap's overrides, not Map's defaults). A private
+    //    superclass method does not count: private methods are never
+    //    inherited and never override (JLS 8.4.8), so the default
+    //    still applies.
+    //  - among the inherited defaults for one signature, the most
+    //    specific subinterface's default wins: if B extends A and
+    //    both declare default m, a class implementing A and B gets
+    //    B's m. (Two unrelated defaults for one signature cannot
+    //    occur in valid compiled code — javac rejects the class
+    //    unless it overrides m — so the first candidate wins there.)
     private fun getInheritedDefaultMethods(className: String): List<DefaultMethodInfo> {
+        val shadowed = HashSet<String>()
+        var c: String? = className
+        val seenClasses = HashSet<String>()
+        while (c != null && seenClasses.add(c)) {
+            val ci = getClassInfo(c) ?: break
+            // Only classes in this chain can shadow: when className is
+            // an interface (the INVOKESPECIAL fallback path) the chain
+            // is just the interface itself, and its own defaults must
+            // NOT shadow themselves.
+            if (!ci.isInterface) {
+                for ((key, mn) in ci.methods) {
+                    if ((mn.access and Opcodes.ACC_PRIVATE) == 0) {
+                        shadowed.add(key)
+                    }
+                }
+            }
+            c = ci.superName
+        }
+
+        val candidates = LinkedHashMap<String, MutableList<DefaultMethodInfo>>()
+        collectDefaultMethods(className, candidates, HashSet())
         val list = ArrayList<DefaultMethodInfo>()
-        val visited = HashSet<String>()
-        val addedSignatures = HashSet<String>()
-        collectDefaultMethods(className, list, visited, addedSignatures)
+        for ((sig, defaults) in candidates) {
+            if (!shadowed.contains(sig)) {
+                list.add(mostSpecificDefault(defaults))
+            }
+        }
         return list
     }
 
     private fun collectDefaultMethods(
         className: String,
-        list: ArrayList<DefaultMethodInfo>,
-        visited: HashSet<String>,
-        addedSignatures: HashSet<String>
+        candidates: MutableMap<String, MutableList<DefaultMethodInfo>>,
+        visited: HashSet<String>
     ) {
-        if (visited.contains(className)) return
-        visited.add(className)
-
+        if (!visited.add(className)) return
         val ci = getClassInfo(className) ?: return
 
         if (ci.isInterface) {
             for (mn in ci.defaultMethods.values) {
                 val key = mn.name + mn.desc
-                if (!addedSignatures.contains(key)) {
-                    list.add(DefaultMethodInfo(mn, ci.name))
-                    addedSignatures.add(key)
-                }
+                candidates.getOrPut(key) { ArrayList() }.add(DefaultMethodInfo(mn, ci.name))
             }
         }
 
         for (iface in ci.interfaces) {
-            collectDefaultMethods(iface, list, visited, addedSignatures)
+            collectDefaultMethods(iface, candidates, visited)
         }
 
         ci.superName?.let {
-            collectDefaultMethods(it, list, visited, addedSignatures)
+            collectDefaultMethods(it, candidates, visited)
         }
+    }
+
+    /** The most specific default for one signature: the candidate whose
+     * owner is a subinterface of every other candidate's owner. */
+    private fun mostSpecificDefault(candidates: List<DefaultMethodInfo>): DefaultMethodInfo {
+        var best = candidates[0]
+        for (i in 1 until candidates.size) {
+            if (isSubinterfaceOf(candidates[i].owner, best.owner)) {
+                best = candidates[i]
+            }
+        }
+        return best
+    }
+
+    private fun isSubinterfaceOf(sub: String, superIface: String, visited: HashSet<String> = HashSet()): Boolean {
+        if (sub == superIface) return true
+        if (!visited.add(sub)) return false
+        val ci = getClassInfo(sub) ?: return false
+        for (iface in ci.interfaces) {
+            if (isSubinterfaceOf(iface, superIface, visited)) return true
+        }
+        return false
     }
 
     private fun generateLambdaClass(
