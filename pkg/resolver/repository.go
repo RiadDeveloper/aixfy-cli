@@ -403,38 +403,43 @@ func (r *RemoteRepository) resolveSnapshotPath(coord ArtifactCoordinate, extensi
 	metadataPath := coord.ArtifactPath() + "/maven-metadata.xml"
 	metaResult, err := r.FetchRaw(metadataPath)
 	if err != nil || metaResult == nil {
-		if extension == "pom" {
-			return coord.PomPath(), nil
-		}
-		return coord.ArtifactFilePath(extension), nil
+		// No metadata here: the caller must try the next repo
+		// instead of taking this repo's literal -SNAPSHOT path.
+		return "", errSnapshotMetadataMissing
 	}
 
 	var meta MetadataSnapshot
-	if err := unmarshalXML(metaResult.Content, &meta); err == nil {
-		ext := extension
-		if ext == "" {
-			ext = coord.PackagingToExtension()
-		}
+	if err := unmarshalXML(metaResult.Content, &meta); err != nil {
+		return "", errSnapshotMetadataMissing
+	}
+	ext := extension
+	if ext == "" {
+		ext = coord.PackagingToExtension()
+	}
 
-		// Look for matching snapshotVersion
-		for _, sv := range meta.SnapshotVersions {
-			if sv.Extension == ext && sv.Classifier == coord.Classifier {
-				return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + sv.Value + formatClassifier(coord.Classifier) + "." + ext, nil
-			}
-		}
-
-		if meta.Timestamp != "" && !meta.LocalCopy {
-			base := strings.TrimSuffix(coord.Version, "-SNAPSHOT")
-			resolvedVer := base + "-" + meta.Timestamp + "-" + meta.BuildNumber
-			return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + resolvedVer + formatClassifier(coord.Classifier) + "." + ext, nil
+	// Look for matching snapshotVersion
+	for _, sv := range meta.SnapshotVersions {
+		if sv.Extension == ext && sv.Classifier == coord.Classifier {
+			return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + sv.Value + formatClassifier(coord.Classifier) + "." + ext, nil
 		}
 	}
 
-	if extension == "pom" {
-		return coord.PomPath(), nil
+	if meta.Timestamp != "" && !meta.LocalCopy {
+		base := strings.TrimSuffix(coord.Version, "-SNAPSHOT")
+		resolvedVer := base + "-" + meta.Timestamp + "-" + meta.BuildNumber
+		return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + resolvedVer + formatClassifier(coord.Classifier) + "." + ext, nil
 	}
-	return coord.ArtifactFilePath(extension), nil
+
+	// Metadata exists but names no usable snapshot version for this
+	// extension/classifier: another repo may have it.
+	return "", errSnapshotMetadataMissing
 }
+
+// errSnapshotMetadataMissing marks a snapshot whose version metadata
+// could not be fetched or carried no usable snapshot version. It is a
+// "try the next repository" signal, not a failure: the literal
+// -SNAPSHOT filename is only a last resort after all repos are tried.
+var errSnapshotMetadataMissing = errors.New("snapshot metadata not found")
 
 func formatClassifier(c string) string {
 	if c != "" {
@@ -559,7 +564,16 @@ func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
 		{".md5", "MD5", computeMD5},
 	} {
 		res, err := r.FetchRaw(path + a.ext)
-		if err != nil || res == nil {
+		if err != nil {
+			// A failed fetch is NOT "no checksum published": the
+			// checksum endpoint may be rate-limited (429/5xx
+			// retries already exhausted inside FetchRaw), and
+			// accepting the artifact unverified would defeat the
+			// checksum defence exactly then. Fail loudly.
+			return fmt.Errorf("failed to fetch %s checksum for %s: %w", a.name, path, err)
+		}
+		if res == nil {
+			// 404: this checksum is not published; try the next one.
 			continue
 		}
 		expected := strings.TrimSpace(strings.Split(string(res.Content), " ")[0])

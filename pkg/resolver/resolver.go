@@ -1,9 +1,11 @@
 package resolver
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -287,7 +289,7 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 		found := false
 		if dependentPom != nil {
 			for _, m := range dependentPom.DependencyManagement {
-				if m.GroupID == coord.GroupID && (m.ArtifactID == coord.ArtifactID || m.ArtifactID == coord.ArtifactID+"-bom") {
+				if m.GroupID == coord.GroupID && m.ArtifactID == coord.ArtifactID {
 					version = m.Version
 					found = true
 					break
@@ -299,7 +301,7 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 			// Look up in parents
 			for _, parent := range parentsOfDepPom {
 				for _, m := range parent.DependencyManagement {
-					if m.GroupID == coord.GroupID && (m.ArtifactID == coord.ArtifactID || m.ArtifactID == coord.ArtifactID+"-bom") {
+					if m.GroupID == coord.GroupID && m.ArtifactID == coord.ArtifactID {
 						version = m.Version
 						found = true
 						break
@@ -354,6 +356,62 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 	}
 
 	return version, nil
+}
+
+// exclusionMatches reports whether an exclusion entry excludes the
+// given coordinate. An entry may be "g:a" (every version), a full
+// coordinate ("g:a:v", "g:a:jar:1.0", "g:a:jar:classifier:1.0"), or a
+// classifier form ("g:a:classifier"); each segment matches literally
+// except "*" which matches any value in that segment.
+func exclusionMatches(ex, coordinate string) bool {
+	coord, err := ParseArtifactCoordinate(coordinate)
+	if err != nil {
+		// Unparseable coordinate: fall back to the old plain
+		// equality/prefix check.
+		return ex == coordinate || strings.HasPrefix(coordinate, ex+":")
+	}
+	segs := strings.Split(strings.TrimSpace(ex), ":")
+	seg := func(pattern, value string) bool {
+		return pattern == "*" || pattern == value
+	}
+	if len(segs) == 0 || !seg(segs[0], coord.GroupID) {
+		return false
+	}
+	if len(segs) == 1 {
+		return true
+	}
+	if !seg(segs[1], coord.ArtifactID) {
+		return false
+	}
+	switch len(segs) {
+	case 2:
+		return true
+	case 3:
+		// Third segment is a version ("g:a:1.0") or a classifier
+		// ("g:a:sources"); "*" matches either.
+		return seg(segs[2], coord.Version) ||
+			(coord.Classifier != "" && seg(segs[2], coord.Classifier))
+	case 4:
+		// Either packaging+version ("g:a:jar:1.0") or
+		// classifier+version ("g:a:sources:1.0").
+		return (seg(segs[2], coord.Packaging) && seg(segs[3], coord.Version)) ||
+			(coord.Classifier != "" && seg(segs[2], coord.Classifier) && seg(segs[3], coord.Version))
+	case 5:
+		return seg(segs[2], coord.Packaging) && seg(segs[3], coord.Classifier) && seg(segs[4], coord.Version)
+	default:
+		return ex == coordinate || strings.HasPrefix(coordinate, ex+":")
+	}
+}
+
+// sortedExclude returns a sorted copy of an exclusion list with
+// entries trimmed, for deterministic memo keys.
+func sortedExclude(exclude []string) []string {
+	out := make([]string, 0, len(exclude))
+	for _, ex := range exclude {
+		out = append(out, strings.TrimSpace(ex))
+	}
+	sort.Strings(out)
+	return out
 }
 
 func artifactIDOf(pom *Pom) string {
@@ -529,16 +587,38 @@ func lookupVersionProperty(name string, props map[string]string, dependentPom *P
 }
 
 func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, exclude []string) ([]Artifact, error) {
+	return ar.resolveArtifact(coordinate, scope, exclude, exclude)
+}
+
+// resolveArtifact is the internal worker. exclude governs this
+// artifact's whole subtree; selfExclude governs the artifact itself.
+// They differ by exactly the exclusions declared on the edge that led
+// here: those apply to the dependency's transitive dependencies,
+// never to the dependency itself — so a "*:*" exclusion declared on
+// the edge to lib excludes lib's transitives, not lib. Callers pass
+// the parent's full list as selfExclude and the edge-extended list
+// as exclude.
+func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, exclude, selfExclude []string) ([]Artifact, error) {
+	// The memo key includes both exclusion sets (sorted, so order
+	// does not matter): the same coordinate resolved under different
+	// exclusions yields different transitive artifacts, and a bare
+	// coordinate@scope key would silently drop the second branch's
+	// artifacts. The in-progress cycle key below stays the bare
+	// coordinate on purpose — a coordinate appearing twice on the
+	// recursion stack is a cycle by definition.
 	key := coordinate + "@" + string(scope)
+	if len(exclude) > 0 {
+		key += "@" + strings.Join(sortedExclude(exclude), ",")
+	}
+	if len(selfExclude) > 0 {
+		key += "@self:" + strings.Join(sortedExclude(selfExclude), ",")
+	}
 	if ar.alreadyResolved[key] {
 		return nil, nil
 	}
-	for _, ex := range exclude {
+	for _, ex := range selfExclude {
 		ex = strings.TrimSpace(ex)
-		// An entry may be a full coordinate ("g:a:v", as in the
-		// aixfy.yml template) or just "g:a" (as Gradle writes it):
-		// either form excludes every version of that artifact.
-		if ex == coordinate || strings.HasPrefix(coordinate, ex+":") {
+		if exclusionMatches(ex, coordinate) {
 			return nil, nil
 		}
 	}
@@ -595,6 +675,22 @@ func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, excl
 		if pom.GroupID == "" && len(parentPoms) > 0 {
 			pom.GroupID = parentPoms[0].GroupID
 		}
+	}
+
+	// A POM may declare its own coordinates with placeholders
+	// (CI-friendly ${revision}, ${project.version}): interpolate
+	// group/artifact/version against the merged parent-chain
+	// properties before computing the effective coordinate, or the
+	// artifact path is the literal "g:a:${revision}" and can never
+	// exist. (Interpolate() is only ever run on BOMs, never on the
+	// resolved POM itself.)
+	{
+		interp := NewPomInterpolator()
+		props := interp.buildPropertyMap(pom, parentPoms, nil)
+		ctx := &ProjectContext{Pom: pom, ParentChain: parentPoms}
+		pom.GroupID = interp.interpolateValue(pom.GroupID, props, ctx)
+		pom.ArtifactID = interp.interpolateValue(pom.ArtifactID, props, ctx)
+		pom.Version = interp.interpolateValue(pom.Version, props, ctx)
 	}
 
 	if pom.Version == "" || pom.GroupID == "" {
@@ -660,7 +756,7 @@ func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, excl
 		}
 
 		// Recursively resolve dependency
-		subRes, err := ar.ResolveArtifact(depCoord, Scope(dep.Scope), childExclude)
+		subRes, err := ar.resolveArtifact(depCoord, Scope(dep.Scope), childExclude, exclude)
 		if err != nil {
 			return nil, err
 		}
@@ -784,12 +880,19 @@ func (ar *ArtifactResolver) resolveSnapshotPath(coord ArtifactCoordinate, extens
 		return coord.ArtifactFilePath(extension), nil
 	}
 
-	// Iterate repos
+	// Iterate repos, skipping any whose snapshot metadata is
+	// missing/unusable: the first repo must not dictate the fallback
+	// path when a later repo actually publishes the snapshot. Only
+	// after every repo has been tried does the literal -SNAPSHOT
+	// base path apply (a last resort Maven servers do not serve).
 	for _, repo := range ar.repos {
 		if rRepo, ok := repo.(*RemoteRepository); ok {
 			p, err := rRepo.resolveSnapshotPath(coord, extension)
 			if err == nil {
 				return p, nil
+			}
+			if !errors.Is(err, errSnapshotMetadataMissing) {
+				return "", err
 			}
 		}
 	}

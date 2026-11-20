@@ -3,7 +3,6 @@ package resolver
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 )
@@ -257,37 +256,89 @@ func (pi *PomInterpolator) interpolateValue(val string, props PropertyMap, ctx *
 	return pi.resolveProperties(val, props, ctx, resolving, 0)
 }
 
-var placeholderRegex = regexp.MustCompile(`\$\{([^}]+)\}`)
-
 func (pi *PomInterpolator) resolveProperties(val string, props PropertyMap, ctx *ProjectContext, resolving map[string]bool, depth int) string {
 	if depth > pi.MaxDepth {
 		return val
 	}
 
-	return placeholderRegex.ReplaceAllStringFunc(val, func(match string) string {
-		subMatches := placeholderRegex.FindStringSubmatch(match)
-		if len(subMatches) < 2 {
-			return match
+	var out strings.Builder
+	rest := val
+	for {
+		start := strings.Index(rest, "${")
+		if start < 0 {
+			out.WriteString(rest)
+			return out.String()
 		}
-		propertyName := subMatches[1]
+		out.WriteString(rest[:start])
+		// Find the matching close brace, counting nested ${...}
+		// so a default like ${foo:-${bar}} parses whole instead
+		// of stopping at the inner }.
+		end := -1
+		nest := 0
+		for i := start; i < len(rest); i++ {
+			if strings.HasPrefix(rest[i:], "${") {
+				nest++
+				i++
+				continue
+			}
+			if rest[i] == '}' {
+				nest--
+				if nest == 0 {
+					end = i
+					break
+				}
+			}
+		}
+		if end < 0 {
+			// Unclosed placeholder: leave the rest as-is.
+			out.WriteString(rest[start:])
+			return out.String()
+		}
+		propertyName := rest[start+2 : end]
 
 		if resolving[propertyName] {
-			return match // Circular reference, leave unresolved
+			out.WriteString(rest[start : end+1])
+			rest = rest[end+1:]
+			continue
 		}
 
-		// Mark resolving
 		resolving[propertyName] = true
 		resolved := pi.resolveProperty(propertyName, props, ctx, resolving, depth+1)
 		delete(resolving, propertyName)
 
 		if resolved != "" {
-			return resolved
+			out.WriteString(resolved)
+		} else {
+			out.WriteString(rest[start : end+1])
 		}
-		return match
-	})
+		rest = rest[end+1:]
+	}
 }
 
 func (pi *PomInterpolator) resolveProperty(name string, props PropertyMap, ctx *ProjectContext, resolving map[string]bool, depth int) string {
+	// Maven default syntax ${foo:-default}: the default applies when
+	// foo is absent (mirroring interpolateVersionPass in resolver.go).
+	// Split before any lookup so "foo:-default" is never treated as
+	// a property literally named "foo:-default".
+	def, hasDefault := "", false
+	if idx := strings.Index(name, ":-"); idx >= 0 {
+		name, def, hasDefault = name[:idx], name[idx+2:], true
+	}
+	// A property name may itself contain a placeholder ("${a${b}}"):
+	// resolve the inner one first, as Maven does.
+	if strings.Contains(name, "${") {
+		name = pi.resolveProperties(name, props, ctx, resolving, depth)
+	}
+	defaultValue := func() string {
+		if !hasDefault {
+			return ""
+		}
+		if strings.Contains(def, "$") {
+			return pi.resolveProperties(def, props, ctx, resolving, depth)
+		}
+		return def
+	}
+
 	// 1. Check user-defined properties
 	if val, ok := props[name]; ok {
 		if strings.Contains(val, "$") {
@@ -323,11 +374,13 @@ func (pi *PomInterpolator) resolveProperty(name string, props PropertyMap, ctx *
 
 	// 5. Check env.* properties
 	if strings.HasPrefix(name, "env.") {
-		envVar := name[4:]
-		return os.Getenv(envVar)
+		if val := os.Getenv(name[4:]); val != "" {
+			return val
+		}
+		return defaultValue()
 	}
 
-	return ""
+	return defaultValue()
 }
 
 func (pi *PomInterpolator) resolveProjectProperty(name string, ctx *ProjectContext) string {
