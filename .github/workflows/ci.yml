@@ -5,6 +5,16 @@
 # Windows that means Git Bash, which ships the Unix tools these steps
 # rely on (sed, sha256sum, diff, unzip, jar). Do not drop `shell: bash`
 # from a step, or it silently runs in PowerShell instead.
+#
+# MINUTES POLICY (free plan, private repo: 2,000 Actions minutes/month;
+# Linux 1x, Windows 2x, macOS 10x per wall minute): a full 3-OS run
+# costs ~400 billed minutes, so the expensive runners only run on
+# release tags. Every push runs: Ubuntu + Windows build, Ubuntu
+# installer, No-LFS. macOS build and the Windows/macOS installers run
+# only on tags (refs/tags/*), when a release is actually being cut.
+# The setup job below picks the matrix; the build/installer jobs
+# consume it via fromJson. Do not put macOS back on every push without
+# checking the monthly minutes first.
 name: CI
 
 on:
@@ -20,14 +30,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Picks the OS matrix for this run (see MINUTES POLICY above).
+  # Tags get the full 3-OS matrix; pushes/PRs get the slim one.
+  setup:
+    name: Choose CI matrix
+    runs-on: ubuntu-latest
+    outputs:
+      build-matrix: ${{ steps.set.outputs.build-matrix }}
+      installer-matrix: ${{ steps.set.outputs.installer-matrix }}
+    steps:
+      - id: set
+        shell: bash
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo 'build-matrix={"os":["ubuntu-latest","windows-latest","macos-latest"]}' >> "$GITHUB_OUTPUT"
+            echo 'installer-matrix={"os":["ubuntu-latest","windows-latest","macos-latest"]}' >> "$GITHUB_OUTPUT"
+          else
+            echo 'build-matrix={"os":["ubuntu-latest","windows-latest"]}' >> "$GITHUB_OUTPUT"
+            echo 'installer-matrix={"os":["ubuntu-latest"]}' >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build + test (${{ matrix.os }})
+    needs: setup
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+      matrix: ${{ fromJson(needs.setup.outputs.build-matrix) }}
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -369,12 +399,12 @@ jobs:
   # assembled here from the checked-out lib/ plus the just-built binary.
   installer:
     name: Installer (${{ matrix.os }})
+    needs: setup
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+      matrix: ${{ fromJson(needs.setup.outputs.installer-matrix) }}
     steps:
       - name: Check out
         uses: actions/checkout@v4
