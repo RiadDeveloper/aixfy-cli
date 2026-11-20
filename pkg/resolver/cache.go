@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -101,12 +103,22 @@ func (b *CacheBox) lockPath() string {
 func (b *CacheBox) acquireLock() (release func()) {
 	release = func() {}
 	deadline := time.Now().Add(10 * time.Second)
+	ownPID := strconv.Itoa(os.Getpid())
 	for {
 		f, err := os.OpenFile(b.lockPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if err == nil {
-			fmt.Fprintf(f, "%d", os.Getpid())
+			fmt.Fprintf(f, "%s", ownPID)
 			f.Close()
-			return func() { os.Remove(b.lockPath()) }
+			// Only remove the lock if it is still ours: a slow
+			// holder whose lock was stolen as stale must not
+			// delete the new holder's lock on release, or two
+			// writers proceed at once. The lock file carries
+			// the holder's PID, written at acquire time.
+			return func() {
+				if data, err := os.ReadFile(b.lockPath()); err == nil && strings.TrimSpace(string(data)) == ownPID {
+					os.Remove(b.lockPath())
+				}
+			}
 		}
 		if fi, err := os.Stat(b.lockPath()); err == nil && time.Since(fi.ModTime()) > 30*time.Second {
 			os.Remove(b.lockPath())

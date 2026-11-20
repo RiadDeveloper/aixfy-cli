@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"golang.org/x/net/html/charset"
 )
 
 type DependencyScope string
@@ -65,11 +67,23 @@ type Dependency struct {
 }
 
 func (d *Dependency) ConflictKey() string {
+	// Unified with ArtifactCoordinate.ConflictKey: group:artifact:
+	// type[:classifier]. The audit's type-ignoring option
+	// (g:a:classifier) was NOT taken: Maven matches
+	// dependencyManagement by group:artifact:type:classifier, and
+	// the pinned management-applier test requires a differently
+	// typed (aar) management entry not to apply to a jar
+	// dependency. So the one definition used in both places is
+	// the type-inclusive one (the audit's stated alternative).
 	classifierPart := ""
 	if d.Classifier != "" {
 		classifierPart = ":" + d.Classifier
 	}
-	return d.GroupID + ":" + d.ArtifactID + ":" + d.Type + classifierPart
+	typ := d.Type
+	if typ == "" {
+		typ = "jar"
+	}
+	return d.GroupID + ":" + d.ArtifactID + ":" + typ + classifierPart
 }
 
 func (d *Dependency) IsBomImport() bool {
@@ -83,12 +97,15 @@ func (d *Dependency) CopyWith(scope DependencyScope) Dependency {
 	return copied
 }
 
-// ParentRef points to the parent POM.
+// ParentRef points to the parent POM. RelativePath is a *string so an
+// explicitly empty <relativePath/> (Maven: "do not look on the
+// filesystem") is distinguishable from an absent element (Maven
+// default ../pom.xml): nil means absent, non-nil "" means disabled.
 type ParentRef struct {
-	GroupID      string `xml:"groupId"`
-	ArtifactID   string `xml:"artifactId"`
-	Version      string `xml:"version"`
-	RelativePath string `xml:"relativePath,omitempty"`
+	GroupID      string  `xml:"groupId"`
+	ArtifactID   string  `xml:"artifactId"`
+	Version      string  `xml:"version"`
+	RelativePath *string `xml:"relativePath,omitempty"`
 }
 
 // ProfileActivation mirrors Maven's <activation>: a profile applies
@@ -373,6 +390,20 @@ func profileActive(act *ProfileActivation, pom *Pom, basedir string) (bool, stri
 	}
 	if act.OS != nil {
 		anyCondition = true
+		if act.OS.Version != "" {
+			// Documented limitation (chosen over implementing
+			// OS-version detection: the resolver runs on Linux,
+			// macOS and Windows, and there is no portable,
+			// reliable way to get a Maven-comparable OS version
+			// on all three — uname -r, sw_vers and the registry
+			// all report different version schemes, so any
+			// detection would match on one platform and silently
+			// mis-match on another). A profile gated on
+			// <os><version> therefore never activates, and the
+			// warning says so instead of leaving the profile
+			// silently dead.
+			return false, "its <os><version> activation cannot be evaluated (aixfy does not detect the OS version, so a profile gated on OS version never activates)"
+		}
 		if !osMatches(act.OS) {
 			return false, ""
 		}
@@ -494,9 +525,13 @@ func osMatches(osAct *ProfileOS) bool {
 		}
 	}
 	if osAct.Version != "" {
-		// No reliable OS version is available here; only an empty
-		// requirement can be satisfied, so a version condition does
-		// not match.
+		// No reliable OS version is available here, and detecting
+		// it portably (uname -r / os-release on Linux, sw_vers on
+		// macOS, registry on Windows) is out of scope for this
+		// resolver: only an empty requirement can be satisfied, so
+		// a version condition does not match. profileActive
+		// documents this limitation in its warning instead of
+		// silently skipping the profile.
 		return false
 	}
 	if osAct.Family != "" {
@@ -566,8 +601,12 @@ func ParsePom(data []byte) (*Pom, error) {
 
 func unmarshalXML(data []byte, v interface{}) error {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
-	decoder.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) {
-		return input, nil
+	decoder.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
+		// Transcode non-UTF-8 POMs (e.g. ISO-8859-1) instead of
+		// failing on their non-ASCII bytes. charset.NewReaderLabel
+		// returns an error for an unknown encoding, which surfaces
+		// as a clear parse error naming the encoding.
+		return charset.NewReaderLabel(label, input)
 	}
 	return decoder.Decode(v)
 }

@@ -41,6 +41,18 @@ func ParseArtifactCoordinate(coord string) (ArtifactCoordinate, error) {
 			break
 		}
 	}
+	// Reject path traversal in coordinate segments: group, artifact,
+	// version, packaging and classifier flow unsanitised into
+	// filepath.Join (LocalRepository.FetchRaw/Save) and into URL
+	// paths, so a hostile POM could make the resolver read/write
+	// outside the cache. Maven coordinates never legitimately
+	// contain "/", "\" or ".." — classifiers use "-" and "+" only,
+	// which stay allowed.
+	for _, seg := range parts {
+		if strings.Contains(seg, "/") || strings.Contains(seg, "\\") || strings.Contains(seg, "..") {
+			return ArtifactCoordinate{}, fmt.Errorf("invalid artifact coordinate %q: segments must not contain '/', '\\' or '..'", coord)
+		}
+	}
 	switch len(parts) {
 	case 3:
 		return ArtifactCoordinate{
@@ -119,10 +131,20 @@ func (ac ArtifactCoordinate) PackagingToExtension() string {
 }
 
 func (ac ArtifactCoordinate) ConflictKey() string {
-	if ac.Classifier != "" {
-		return ac.GroupID + ":" + ac.ArtifactID + ":" + ac.Classifier
+	// Unified with Dependency.ConflictKey: group:artifact:type
+	// [:classifier] (type = packaging here; empty means jar).
+	// The old definition omitted the type, so DeduplicateVersions
+	// collapsed a jar and an aar variant of the same g:a into one
+	// winner while dependencyManagement treated them as distinct.
+	pkg := ac.Packaging
+	if pkg == "" {
+		pkg = "jar"
 	}
-	return ac.GroupID + ":" + ac.ArtifactID
+	key := ac.GroupID + ":" + ac.ArtifactID + ":" + pkg
+	if ac.Classifier != "" {
+		key += ":" + ac.Classifier
+	}
+	return key
 }
 
 func (ac ArtifactCoordinate) String() string {
@@ -629,7 +651,7 @@ func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 				FromCache: false,
 			}, nil
 		}
-		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500
 		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
 		// Drain the body so the connection can be reused, then close.
 		_, _ = io.Copy(io.Discard, resp.Body)

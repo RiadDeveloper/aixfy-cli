@@ -243,9 +243,16 @@ func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visi
 // back to the repository lookup.
 func (ar *ArtifactResolver) resolveParentPom(pom *Pom, parentCoord, pomPath string, visited map[string]bool, depth, relocations int) ([]Pom, error) {
 	if pomPath != "" {
-		relPath := pom.Parent.RelativePath
-		if relPath == "" {
-			relPath = "../pom.xml"
+		// An explicitly empty <relativePath/> means "do not look
+		// on the filesystem" (Maven): skip the local lookup and
+		// go straight to the repositories. An absent element
+		// (nil) means the Maven default ../pom.xml.
+		if pom.Parent.RelativePath != nil && *pom.Parent.RelativePath == "" {
+			return ar.resolvePomChain(parentCoord, visited, depth+1, relocations)
+		}
+		relPath := "../pom.xml"
+		if pom.Parent.RelativePath != nil {
+			relPath = *pom.Parent.RelativePath
 		}
 		candidate := filepath.Join(filepath.Dir(pomPath), relPath)
 		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
@@ -345,8 +352,10 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 
 			return ar.resolveRangeVersion(coord, vr), nil
 		}
-		// Fallback: return the range string itself if we couldn't parse it
-		return version, nil
+		// An unparseable range is an error, not a literal version:
+		// returning the range string itself used to surface only
+		// later as a confusing "unable to find POM for …:[1.0,2.0)".
+		return "", fmt.Errorf("invalid version range %q for %s: %w", version, coordinate, err)
 	}
 
 	// Property interpolation: exact "${x}" and embedded forms such as
@@ -490,8 +499,13 @@ func plusVersionToRange(version string) (VersionRange, error) {
 // string. It handles the exact form ("${rev}"), embedded forms
 // ("1.0-${rev}") and defaults ("${foo:-default}"). Placeholders are
 // resolved in passes, so a property value that itself contains a
-// placeholder (including the nested form "${a${b}}", which resolves
-// inner-first) also works; a placeholder that cannot be resolved after
+// placeholder also works. NOTE: nested placeholders such as
+// "${a${b}}" are NOT resolved here — interpolateVersionPass finds the
+// first "}" so the inner name becomes "a${b" and resolution errors.
+// (PomInterpolator does handle nesting, via its brace-counting
+// scanner, for the BOM path; this version-range path deliberately
+// keeps the simpler scanner and documents the gap instead of
+// reimplementing it.) A placeholder that cannot be resolved after
 // the passes is an error, as before.
 func (ar *ArtifactResolver) interpolateVersion(version string, dependentPom *Pom, parentsOfDepPom []Pom) (string, error) {
 	props := make(map[string]string)
