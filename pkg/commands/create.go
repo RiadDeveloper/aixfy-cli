@@ -21,6 +21,26 @@ var (
 	validExtNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 	// validPkgSegmentRe is one lower-case Java package segment.
 	validPkgSegmentRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	// javaKeywords are the reserved words that can never be a
+	// package segment or a class name — `com.class.foo` scaffolds
+	// uncompilable Java.
+	javaKeywords = map[string]bool{
+		"abstract": true, "assert": true, "boolean": true, "break": true,
+		"byte": true, "case": true, "catch": true, "char": true,
+		"class": true, "const": true, "continue": true, "default": true,
+		"do": true, "double": true, "else": true, "enum": true,
+		"extends": true, "false": true, "final": true, "finally": true,
+		"float": true, "for": true, "goto": true, "if": true,
+		"implements": true, "import": true, "instanceof": true,
+		"int": true, "interface": true, "long": true, "native": true,
+		"new": true, "null": true, "package": true, "private": true,
+		"protected": true, "public": true, "return": true, "short": true,
+		"static": true, "strictfp": true, "super": true, "switch": true,
+		"synchronized": true, "this": true, "throw": true, "throws": true,
+		"transient": true, "true": true, "try": true, "void": true,
+		"volatile": true, "while": true, "var": true, "record": true,
+		"sealed": true, "permits": true, "yield": true,
+	}
 )
 
 // validateCreateArgs rejects names/packages that would escape the cwd
@@ -30,7 +50,10 @@ func validateCreateArgs(name, orgName, lang string) error {
 		return fmt.Errorf("invalid extension name %q — use letters, digits, '-' or '_' (no slashes or '..')", name)
 	}
 	if !validExtNameRe.MatchString(toPascalCase(name)) || toPascalCase(name) == "" {
-		return fmt.Errorf("invalid extension name %q — it must start with a letter and contain only letters and digits", name)
+		return fmt.Errorf("invalid extension name %q — it must start with a letter and contain only letters, digits, '-' or '_'", name)
+	}
+	if javaKeywords[strings.ToLower(toPascalCase(name))] {
+		return fmt.Errorf("invalid extension name %q — %q is a Java keyword and cannot be a class name", name, strings.ToLower(toPascalCase(name)))
 	}
 	if orgName == "" {
 		return fmt.Errorf("package name is empty — pass --package com.example")
@@ -38,6 +61,9 @@ func validateCreateArgs(name, orgName, lang string) error {
 	for _, seg := range strings.Split(orgName, ".") {
 		if !validPkgSegmentRe.MatchString(seg) {
 			return fmt.Errorf("invalid package segment %q in %q — each part must start with a lower-case letter and contain only lower-case letters, digits or '_'", seg, orgName)
+		}
+		if javaKeywords[seg] {
+			return fmt.Errorf("invalid package segment %q in %q — %q is a Java keyword", seg, orgName, seg)
 		}
 	}
 	switch strings.ToLower(lang) {
@@ -116,7 +142,11 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	// Binary jar -> its -sources jar, for sourcepath attributes.
 	providedDepSourcesMap := make(map[string]string)
 	var kotlinStdlibJar string
-	if err == nil {
+	if err != nil {
+		// A broken/absent lib/ used to fail silently here and
+		// scaffold editor files with no provided jars at all.
+		c.lgr.Warn(fmt.Sprintf("Could not resolve provided dependencies: %v — editor files will omit provided libraries; run `aixfy ide` after fixing the toolchain.", err))
+	} else {
 		for _, art := range artifacts {
 			jar, err := art.ClassesJar()
 			if err == nil {
@@ -130,6 +160,23 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 			}
 			if art.SourcesJar != "" {
 				providedDepSources = append(providedDepSources, art.SourcesJar)
+			}
+		}
+	}
+	// The stdlib for a fresh Kotlin project's editor files comes
+	// from the local kotlinc install (the same source the build
+	// uses), not from cache state: at create time there is no
+	// aixfy.yml yet, so the per-project cache box is not even open
+	// and ProvidedDependencies only finds the stdlib when it was
+	// already cached by an earlier sync.
+	if isKotlin && kotlinStdlibJar == "" && c.lib != nil {
+		if jars, err := c.lib.KotlinRuntimeJars(utils.DefaultKtVersion); err == nil {
+			for _, j := range jars {
+				if filepath.Base(j) == "kotlin-stdlib.jar" {
+					kotlinStdlibJar = j
+					providedDepJars = append(providedDepJars, j)
+					break
+				}
 			}
 		}
 	}
@@ -204,8 +251,16 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 
 	// Write files into a temp dir first, then rename it into place,
 	// so a failure mid-write never leaves a half-written project.
-	tmpDir := filepath.Join(c.fs.Cwd, ".aixfy-create-"+toParamCase(name)+".tmp")
-	_ = os.RemoveAll(tmpDir)
+	// The temp dir name carries a random suffix: the old fixed
+	// `.aixfy-create-<name>.tmp` name collided between two
+	// concurrent creates for the same name, and the unconditional
+	// RemoveAll below it could delete another run's temp dir.
+	tmpDir, err := os.MkdirTemp(c.fs.Cwd, ".aixfy-create-*")
+	if err != nil {
+		c.lgr.StopTask(false)
+		c.lgr.Err(fmt.Sprintf("Failed to create temp directory: %v", err))
+		return 1
+	}
 	writeErr := func() error {
 		for path, content := range filesToCreate {
 			rel, err := filepath.Rel(projectDir, path)

@@ -87,12 +87,18 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 	var filesToJetify []string
 	depsDir := filepath.Join(j.fs.Cwd, "deps")
 	if _, err := os.Stat(depsDir); err == nil {
-		filepath.Walk(depsDir, func(path string, info os.FileInfo, err error) error {
-			if err == nil && !info.IsDir() && (services.HasExtFold(path, ".jar") || services.HasExtFold(path, ".aar")) {
+		if err := filepath.Walk(depsDir, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() && (services.HasExtFold(path, ".jar") || services.HasExtFold(path, ".aar")) {
 				filesToJetify = append(filesToJetify, path)
 			}
 			return nil
-		})
+		}); err != nil {
+			j.lgr.Err(fmt.Sprintf("Failed to scan deps/ for files to jetify: %v", err))
+			return 1
+		}
 	}
 
 	// 2. Gather files inside the extracted-AARs dir (.AIXFY/build/extracted-aars).
@@ -101,17 +107,28 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 	// FileService.BuildAarsDir) and AARs are extracted there, not under aars/.
 	aarsDir := j.fs.BuildAarsDir()
 	if _, err := os.Stat(aarsDir); err == nil {
-		filepath.Walk(aarsDir, func(path string, info os.FileInfo, err error) error {
-			if err == nil && !info.IsDir() && (services.HasExtFold(path, ".jar") || services.HasExtFold(path, ".aar")) {
+		if err := filepath.Walk(aarsDir, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() && (services.HasExtFold(path, ".jar") || services.HasExtFold(path, ".aar")) {
 				filesToJetify = append(filesToJetify, path)
 			}
 			return nil
-		})
+		}); err != nil {
+			j.lgr.Err(fmt.Sprintf("Failed to scan extracted AARs for files to jetify: %v", err))
+			return 1
+		}
 	}
 
 	// 3. Gather resolved dependencies from cache
 	extDeps, err := j.lib.ExtensionDependencies(cfg, false, true, true)
-	if err == nil {
+	if err != nil {
+		// Only the cache listing failed: deps/ and the extracted
+		// AARs above are still jetified, but say so — the run
+		// covers fewer files than the user asked for.
+		j.lgr.Warn(fmt.Sprintf("Could not list resolved dependencies: %v — only deps/ and extracted AARs will be jetified.", err))
+	} else {
 		for _, art := range extDeps {
 			if art.ArtifactFile != "" {
 				if _, err := os.Stat(art.ArtifactFile); err == nil {
@@ -140,24 +157,24 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 
 	javaExe := j.fs.JavaExe()
 
-	// Files under the project directory (deps/, extracted AARs) are
-	// the project's own copies and are jetified in place. Anything
-	// else lives in the SHARED dependency cache (the Maven/Gradle
-	// repository): jetifying it in place would rewrite jars other
-	// projects — and other versions of this project — depend on. Those
-	// are backed up under .AIXFY/build/jetify-backup/ BEFORE jetifying,
-	// so a failure midway can restore every file this run already
-	// rewrote instead of leaving a half-jetified cache behind.
-	// (A per-project jetified copy instead would be dead weight: the
-	// build resolves dependencies from the cache, so only the cached
-	// file itself is ever read. Backups + restore keep that working
-	// while making a failed run recoverable.)
+	// Every file this run rewrites is backed up under
+	// .AIXFY/build/jetify-backup/ BEFORE jetifying, project-local
+	// files (deps/, extracted AARs) included — files under the
+	// project used to be jetified in place with no backup, so a
+	// failure midway left a half-jetified project the comment
+	// above still promised to restore. Files outside the project
+	// live in the SHARED dependency cache: jetifying them in place
+	// would rewrite jars other projects — and other versions of
+	// this project — depend on. (A per-project jetified copy
+	// instead would be dead weight: the build resolves
+	// dependencies from the cache, so only the cached file itself
+	// is ever read. Backups + restore keep that working while
+	// making a failed run recoverable.)
 	backupDir := filepath.Join(j.fs.BuildDir(), "jetify-backup")
 	if err := os.MkdirAll(backupDir, 0755); err != nil {
 		j.lgr.Err(fmt.Sprintf("Failed to create jetify backup dir: %v", err))
 		return 1
 	}
-	projectRoot := filepath.Clean(j.fs.Cwd) + string(os.PathSeparator)
 
 	var done []jetifiedEntry
 	fail := func(format string, args ...interface{}) int {
@@ -175,14 +192,12 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 
 		beforeSHA, _ := fileSHA256(f)
 		entry := jetifiedEntry{Path: f, BeforeSHA: beforeSHA}
-		if !strings.HasPrefix(filepath.Clean(f), projectRoot) {
-			backupPath := filepath.Join(backupDir, fmt.Sprintf("%d-%s", len(done), filepath.Base(f)))
-			if err := copyFile(f, backupPath); err != nil {
-				return fail("Failed to back up %s before jetifying: %v", f, err)
-			}
-			entry.BackedUp = true
-			entry.BackupPath = backupPath
+		backupPath := filepath.Join(backupDir, fmt.Sprintf("%d-%s", len(done), filepath.Base(f)))
+		if err := copyFile(f, backupPath); err != nil {
+			return fail("Failed to back up %s before jetifying: %v", f, err)
 		}
+		entry.BackedUp = true
+		entry.BackupPath = backupPath
 
 		if err := j.jetifyOne(jetifierJar, javaExe, f); err != nil {
 			return fail("Jetifier execution failed for: %s. Error: %v", f, err)
@@ -199,8 +214,15 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		Files:      done,
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
-	if err == nil {
-		_ = os.WriteFile(filepath.Join(j.fs.BuildDir(), "jetified.json"), append(data, '\n'), 0644)
+	if err != nil {
+		return fail("Failed to encode jetified manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(j.fs.BuildDir(), "jetified.json"), append(data, '\n'), 0644); err != nil {
+		// The build fingerprint hashes this manifest: without it
+		// the next build could wrongly skip rebuilding on
+		// jetified dependencies. Fail (restoring the backups)
+		// instead of reporting success with no record of the run.
+		return fail("Failed to write jetified manifest: %v", err)
 	}
 
 	j.lgr.Info(color.GreenString("JETIFY SUCCESSFUL"))

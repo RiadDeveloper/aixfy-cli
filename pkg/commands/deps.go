@@ -3,6 +3,7 @@ package commands
 import (
 	"archive/zip"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -961,7 +962,7 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 		}
 
 		content := `<component name="libraryTable">
-  <library name="` + lib.Coordinate + `">
+  <library name="` + xmlEscape(lib.Coordinate) + `">
     <CLASSES>
       <root url="jar://` + filepath.ToSlash(cJar) + `!/" />
     </CLASSES>
@@ -1022,7 +1023,19 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 
 // generatedLibXMLRe matches the *.xml names updateIntellijLibIndex
 // generates from a Maven coordinate (':' and '.' become '_').
-var generatedLibXMLRe = regexp.MustCompile(`^[A-Za-z0-9_\-]+\.xml$`)
+// The '+' is part of the alphabet too: a legal Maven version such as
+// 1.0.0+build survives cleanName unchanged, and the old pattern never
+// matched it, so its stale library XML was never pruned.
+var generatedLibXMLRe = regexp.MustCompile(`^[A-Za-z0-9_\-+]+\.xml$`)
+
+// xmlEscape escapes a value for use inside an XML attribute: a
+// coordinate from a hand-written aixfy.yml entry can contain '"' or
+// '<', which would otherwise produce malformed library XML.
+func xmlEscape(s string) string {
+	var buf strings.Builder
+	_ = xml.EscapeText(&buf, []byte(s))
+	return buf.String()
+}
 
 // Tree connectors
 const (

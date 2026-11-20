@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/fatih/color"
@@ -130,18 +131,22 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 	}{
 		{"dependencies", cfg.Dependencies},
 		{"provided_dependencies", cfg.ProvidedDependencies},
+		{"compile_time", cfg.CompileTime},
 	}
 
 	var toUpdate []outdatedEntry
-	outdatedCount, checkedCount := 0, 0
+	outdatedCount, checkedCount, listedCount := 0, 0, 0
+	skippedReasons := make(map[string]int)
 	for _, section := range sections {
 		if len(section.coords) == 0 {
 			continue
 		}
 		dc.lgr.Log(color.New(color.FgCyan, color.Bold).Sprint(section.title))
 		for _, e := range dc.checkOutdated(res, section.coords) {
+			listedCount++
 			switch {
 			case e.note != "":
+				skippedReasons[e.note]++
 				dc.lgr.Log(fmt.Sprintf("  %s  (%s)", e.coord, e.note))
 			case e.latest != "":
 				checkedCount++
@@ -156,8 +161,20 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 		}
 	}
 
-	if checkedCount == 0 {
+	if listedCount == 0 {
 		dc.lgr.Log("No Maven dependencies to check.")
+		return 0
+	}
+	if checkedCount == 0 {
+		// Dependencies exist but every one was skipped (local
+		// file, range, snapshot, unreachable repo) — say so
+		// instead of claiming there was nothing to check.
+		var reasons []string
+		for note, n := range skippedReasons {
+			reasons = append(reasons, fmt.Sprintf("%s (%d)", note, n))
+		}
+		sort.Strings(reasons)
+		dc.lgr.Log(fmt.Sprintf("%d dependencies present, all skipped: %s.", listedCount, strings.Join(reasons, ", ")))
 		return 0
 	}
 	if outdatedCount == 0 {

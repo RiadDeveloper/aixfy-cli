@@ -32,15 +32,20 @@ func (m *MigrateCommand) getProvidedDeps() ([]string, []string) {
 	artifacts, err := m.lib.ProvidedDependencies(nil)
 	var providedDepJars []string
 	var providedDepSources []string
-	if err == nil {
-		for _, art := range artifacts {
-			jar, err := art.ClassesJar()
-			if err == nil {
-				providedDepJars = append(providedDepJars, jar)
-			}
-			if art.SourcesJar != "" {
-				providedDepSources = append(providedDepSources, art.SourcesJar)
-			}
+	if err != nil {
+		// A broken/absent lib/ used to fail silently here and
+		// scaffold editor files with no provided jars at all
+		// behind a "MIGRATED SUCCESSFULLY!" banner.
+		m.lgr.Warn(fmt.Sprintf("Could not resolve provided dependencies: %v — editor files will omit provided libraries; run `aixfy ide` after fixing the toolchain.", err))
+		return providedDepJars, providedDepSources
+	}
+	for _, art := range artifacts {
+		jar, err := art.ClassesJar()
+		if err == nil {
+			providedDepJars = append(providedDepJars, jar)
+		}
+		if art.SourcesJar != "" {
+			providedDepSources = append(providedDepSources, art.SourcesJar)
 		}
 	}
 	// The annotation processor jar is a build tool, not a compile
