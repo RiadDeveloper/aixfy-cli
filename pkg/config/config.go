@@ -45,28 +45,35 @@ type Config struct {
 	// reads them: the extension name/package come from the source files
 	// and the language from the source file extensions. They exist here
 	// only so strict decoding does not reject a config that carries them.
-	Name             string   `yaml:"name"`
-	Package          string   `yaml:"package"`
-	Language         string   `yaml:"language"`
-	Version          string   `yaml:"version"`
-	Author           string   `yaml:"author"` // Singular fallback for fast-cli
-	Authors          []string `yaml:"authors"`
-	MinSDK           int      `yaml:"min_sdk"`
-	Desugar          bool     `yaml:"desugar"`
-	DesugarSources   bool     `yaml:"desugar_sources"`
-	DesugarDeps      bool     `yaml:"desugar_deps"`
-	DesugarDex       bool     `yaml:"desugar_dex"` // fast-cli alias
-	R8               bool     `yaml:"R8"`
-	Proguard         *bool    `yaml:"proguard"`
-	CollectRules     bool     `yaml:"collect_rules"`
-	Resolver         string   `yaml:"resolver"`
-	Repositories     []string `yaml:"repositories"`
-	Dependencies     []string `yaml:"dependencies"`
-	CompileTime      []string `yaml:"compile_time"`
-	Excludes         []string `yaml:"excludes"`
-	Assets           []string `yaml:"assets"`
-	Xmls             []string `yaml:"xmls"`
-	GenDocs          bool     `yaml:"gen_docs"`
+	Name           string   `yaml:"name"`
+	Package        string   `yaml:"package"`
+	Language       string   `yaml:"language"`
+	Version        string   `yaml:"version"`
+	Author         string   `yaml:"author"` // Singular fallback for fast-cli
+	Authors        []string `yaml:"authors"`
+	MinSDK         int      `yaml:"min_sdk"`
+	Desugar        bool     `yaml:"desugar"`
+	DesugarSources bool     `yaml:"desugar_sources"`
+	DesugarDeps    bool     `yaml:"desugar_deps"`
+	DesugarDex     bool     `yaml:"desugar_dex"` // fast-cli alias
+	R8             bool     `yaml:"R8"`
+	Proguard       *bool    `yaml:"proguard"`
+	CollectRules   bool     `yaml:"collect_rules"`
+	Resolver       string   `yaml:"resolver"`
+	Repositories   []string `yaml:"repositories"`
+	Dependencies   []string `yaml:"dependencies"`
+	CompileTime    []string `yaml:"compile_time"`
+	Excludes       []string `yaml:"excludes"`
+	Assets         []string `yaml:"assets"`
+	Xmls           []string `yaml:"xmls"`
+	GenDocs        bool     `yaml:"gen_docs"`
+	// Components lists the component names (the "name" in
+	// components.json, e.g. AdMobSdk) in the order they appear in
+	// the generated documentation, the block images and the .aix's
+	// components.json. Components not listed keep their original
+	// order after the listed ones; unknown names are warned about
+	// and ignored. Empty means the processor's order (alphabetical).
+	Components       []string `yaml:"components"`
 	ShadowBlocks     bool     `yaml:"shadow_blocks"`
 	AutoVersion      bool     `yaml:"auto_version"`
 	VersionedAix     bool     `yaml:"versioned_aix"`
@@ -129,6 +136,7 @@ func NewDefaultConfig() *Config {
 		CollectRules:         false,
 		Resolver:             "gradle",
 		GenDocs:              true,
+		Components:           []string{},
 		ShadowBlocks:         false,
 		AutoVersion:          true,
 		VersionedAix:         false,

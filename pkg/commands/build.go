@@ -244,6 +244,16 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
+	// Apply the configured component order (aixfy.yml `components:`)
+	// to components.json before anything reads it: the docs, the
+	// block images and the .aix all take their order from this file.
+	if err := applyComponentOrder(componentsJson, cfg.Components, bc.lgr.Warn); err != nil {
+		bc.lgr.Err(fmt.Sprintf("Unable to apply component order to %s: %v", componentsJson, err))
+		bc.lgr.StopTask(false)
+		bc.logFinalLine(false)
+		return 1
+	}
+
 	// Parse metadata for analysis. A missing file was already reported
 	// above; a read or parse failure here is a real error and must say
 	// which file broke, not silently analyse zero components.
