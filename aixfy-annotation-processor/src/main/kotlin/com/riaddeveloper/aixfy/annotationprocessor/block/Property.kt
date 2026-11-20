@@ -90,6 +90,13 @@ class Property(
             it.name == name && it !== this
         }
 
+        // Partner fallbacks BEFORE runChecks: the description check
+        // warns when description is blank, and description falls back
+        // to the partner's description — assigning partnerPropDesc
+        // after runChecks made a getter warn even when its setter
+        // documented the property.
+        partnerPropDesc = partnerProp?.description
+
         runChecks(partnerProp)
         accessType = accessType(partnerProp)
 
@@ -104,7 +111,6 @@ class Property(
         category = simpleProp?.category ?: PropertyCategory.UNSET
 
         if (partnerProp != null) {
-            partnerPropDesc = partnerProp.description
             if (isColorVal == null) isColorVal = partnerProp.isColorVal
             if (shadowVal == null) shadowVal = partnerProp.shadowVal
             if (shadowTypeVal == null) shadowTypeVal = partnerProp.shadowTypeVal
@@ -165,12 +171,11 @@ class Property(
             )
         }
 
-        if (description.isBlank()) {
-            messager.printMessage(
-                Diagnostic.Kind.WARNING,
-                "Simple property \"$name\" is missing a description."
-            )
-        }
+        // No description warning here: at construction time the partner
+        // may not exist yet (the getter is usually declared first), so
+        // this check cannot see the partner's description either way.
+        // AixfyProcessor calls warnIfUndescribed() after merging
+        // getter+setter, when the merged description is final.
 
         val isSetter = this.element.returnType.toString() == "void"
         val noOfParams = this.element.parameters.size
@@ -199,6 +204,21 @@ class Property(
 
     override fun runChecks() {
         // Obsolete but required by base class interface
+    }
+
+    /**
+     * Warns when neither this entry nor its merged partner documents
+     * the property. Called by AixfyProcessor after merging getter and
+     * setter, when the merged description is final — a property
+     * documented on only one side must not warn.
+     */
+    fun warnIfUndescribed() {
+        if (description.isBlank()) {
+            messager.printMessage(
+                Diagnostic.Kind.WARNING,
+                "Simple property \"$name\" is missing a description."
+            )
+        }
     }
 
     /**

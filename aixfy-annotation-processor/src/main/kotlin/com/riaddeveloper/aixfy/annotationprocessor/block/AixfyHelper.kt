@@ -321,6 +321,19 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
     }
 
     private fun options(): List<JSONObject> {
+        return cachedOptions
+    }
+
+    /**
+     * The options, computed once and reused: options() reloads the enum
+     * class and re-invokes toUnderlyingValue() on every constant, so
+     * calling it from both isEmpty() and asJsonObject() did the whole
+     * load twice (and repeated any side effects of a non-pure
+     * toUnderlyingValue()).
+     */
+    private val cachedOptions: List<JSONObject> by lazy { computeOptions() }
+
+    private fun computeOptions(): List<JSONObject> {
         val optionListEnumName = cleanTypeName(elementType)
         // Load by binary name, not by the canonical name above: for a
         // nested enum the canonical name (com.example.Outer.Inner) is

@@ -89,7 +89,29 @@ cp -r "$PROJ/src/main/resources/"* . 2>/dev/null || true
 rm -f META-INF/*.SF META-INF/*.DSA META-INF/*.RSA
 find . -name "LICENSE*" -o -name "NOTICE*" -o -name "about.html" -o -name "readme.txt" | xargs -r rm -f
 rm -rf META-INF/maven META-INF/licenses
-"$JAVA_HOME/bin/jar" cf "$WORK/uber.jar" .
+# The shipped jar carries no root module-info.class: asm and other deps
+# ship root module-info files that shadow drops, and the `jar` tool
+# would otherwise synthesize a module descriptor for the whole jar.
+# Drop any that the unzipped deps brought in, like the relocator
+# script does.
+rm -f module-info.class
+# Pack with Python zipfile, NOT `jar cf`: the `jar` tool synthesizes a
+# module-info.class for the whole jar and mangles non-ASCII entry
+# names, so the jar it produces is not what shadow would build.
+python3 - "$WORK/uber" "$WORK/uber.jar" <<'PYEOF'
+import os, sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+    for root, dirs, files in os.walk(src):
+        dirs.sort()
+        for f in sorted(files):
+            path = os.path.join(root, f)
+            arc = os.path.relpath(path, src).replace(os.sep, "/")
+            zi = zipfile.ZipInfo(arc, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o644 << 16
+            z.writestr(zi, open(path, "rb").read())
+PYEOF
 echo "uber jar: $(du -h "$WORK/uber.jar" | cut -f1)"
 
 echo "=== proguard ==="
@@ -116,6 +138,15 @@ echo "services file OK: $(unzip -p "$OUT_JAR" META-INF/services/javax.annotation
 "$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.annotationprocessor.AixfyProcessor >/dev/null \
   || { echo "SMOKE FAIL: AixfyProcessor class not found in rebuilt jar"; exit 1; }
 echo "AixfyProcessor class OK"
+# The shipped jar carries no root module-info.class (the `jar` tool
+# used to synthesize one); assert the layout explicitly, as the
+# relocator script does.
+python3 - "$OUT_JAR" <<'PYEOF'
+import sys, zipfile
+names = zipfile.ZipFile(sys.argv[1]).namelist()
+assert "module-info.class" not in names, "SMOKE FAIL: spurious root module-info.class"
+print("module-info layout OK")
+PYEOF
 # The bundled DesignerComponent default must be MIT's 14, not 7.
 # (The only int-valued defaults in this annotation are version = 1
 # and androidMinSdk = 14, so an Integer 14 constant is the check.)

@@ -242,6 +242,31 @@ fun yailTypeOf(type: TypeMirror, isHelper: Boolean): String {
     return yailTypeOf(name, isHelper)
 }
 
+/**
+ * MIT's boxed-type table (ComponentProcessor.java: BOXED_TYPES) and its
+ * error text (BOXED_TYPE_ERROR): a boxed primitive is an error unless
+ * allowBoxed, and MIT only passes allowBoxed=true for Continuation
+ * underlying types and continuation-method returns — neither of which
+ * reaches this function (Continuation is handled above). So a boxed
+ * type here is always an error, including with a helper: MIT checks
+ * the boxed table before its enum branch, so `@Options(X.class)
+ * Integer p` errors in MIT instead of emitting the invented
+ * "java.lang.IntegerEnum" this function used to produce for any
+ * unknown helper-carrying type. (MIT's table lists "java.lang.Char",
+ * a typo that can never match a real type; the real class is
+ * java.lang.Character, used here.)
+ */
+private val boxedTypes = mapOf(
+    "java.lang.Boolean" to "boolean",
+    "java.lang.Byte" to "byte",
+    "java.lang.Character" to "char",
+    "java.lang.Short" to "short",
+    "java.lang.Integer" to "int",
+    "java.lang.Long" to "long",
+    "java.lang.Float" to "float",
+    "java.lang.Double" to "double",
+)
+
 /** Returns a YAIL type from a fully-qualified Java type [name]. */
 @Throws(IllegalStateException::class)
 fun yailTypeOf(name: String, isHelper: Boolean): String {
@@ -255,6 +280,11 @@ fun yailTypeOf(name: String, isHelper: Boolean): String {
     if (name.startsWith("com.google.appinventor.components.runtime.util.Continuation")) return "continuation"
     if (name.startsWith("com.google.appinventor.components.runtime.DataSource")) return "component"
     if (componentTypes.contains(name))         return "component"
+    // Boxed primitives: MIT's error, before the helper fallback below
+    // can invent a "<Boxed>Enum" type for them.
+    boxedTypes[name]?.let { primitive ->
+        throw Exception("Found use of boxed type $name. Please use the primitive type $primitive instead")
+    }
     return when (name) {
         "boolean"                                                          -> "boolean"
         "java.lang.Object"                                                 -> "any"

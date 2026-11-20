@@ -79,7 +79,7 @@ class AixfyProcessor : AbstractProcessor() {
             uniqueElements.map {
                 processExtensionElement(it, elementUtils)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // A bad block (e.g. an unsupported type on a method) used to
             // kill javac with a bare stack trace. Report it as a compiler
             // error naming the problem instead, and stop without writing
@@ -139,6 +139,10 @@ class AixfyProcessor : AbstractProcessor() {
         // no-category check land on the merged entry, not on the first
         // of two duplicate entries.
         val properties = mergeProperties(rawProperties)
+        // The description warning belongs here, after the merge: only
+        // now is the merged description final, so a property documented
+        // on just one side does not warn spuriously.
+        properties.forEach { it.warnIfUndescribed() }
 
         val designerProperties = element.enclosedElements
             .filter {
@@ -235,8 +239,13 @@ class AixfyProcessor : AbstractProcessor() {
     }
 
     private fun generateInfoFiles(extensions: List<Extension>) {
-        val generator = MetadataGenerator(extensions)
         try {
+            // Constructed inside the try: the constructor throws
+            // IllegalStateException when AIXFY_PROJECT_ROOT is unset
+            // (and createDirectories() can throw IOException), which
+            // used to escape process() as a raw stack trace instead of
+            // a compiler error.
+            val generator = MetadataGenerator(extensions)
             generator.generateComponentsJson()
             generator.generateBuildInfoJson()
         } catch (e: Throwable) {

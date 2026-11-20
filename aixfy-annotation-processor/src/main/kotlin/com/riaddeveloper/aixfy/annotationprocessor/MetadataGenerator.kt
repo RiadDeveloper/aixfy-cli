@@ -90,8 +90,32 @@ class MetadataGenerator(
             } else if (urlPattern.matcher(icon).find()) {
                 extJsonObj.put("iconName", icon)
             } else {
-                val origIcon = Paths.get(projectRoot, "assets", icon).toFile()
-                Paths.get(rawBuildDir.toString(), "aiwebres", icon).toFile().apply {
+                // The icon name comes from the annotation, so validate
+                // it before it is used as a path: an absolute icon, or
+                // one whose normalized form escapes assets/ (or its
+                // aiwebres/ copy destination), would read/write outside
+                // the project (e.g. icon = "../../x").
+                val iconPath = Paths.get(icon)
+                if (iconPath.isAbsolute) {
+                    throw IllegalStateException(
+                        "Icon path \"$icon\" must be relative to the project's assets/ directory, not absolute."
+                    )
+                }
+                val assetsRoot = Paths.get(projectRoot, "assets").toAbsolutePath().normalize()
+                val origIcon = assetsRoot.resolve(icon).normalize().toFile()
+                if (!origIcon.toPath().startsWith(assetsRoot)) {
+                    throw IllegalStateException(
+                        "Icon path \"$icon\" escapes the project's assets/ directory."
+                    )
+                }
+                val aiwebresRoot = Paths.get(rawBuildDir.toString(), "aiwebres").toAbsolutePath().normalize()
+                val destIcon = aiwebresRoot.resolve(icon).normalize().toFile()
+                if (!destIcon.toPath().startsWith(aiwebresRoot)) {
+                    throw IllegalStateException(
+                        "Icon path \"$icon\" escapes the aiwebres/ output directory."
+                    )
+                }
+                destIcon.apply {
                     if (this.exists()) this.delete()
                     origIcon.copyTo(this)
                 }
@@ -318,7 +342,7 @@ class MetadataGenerator(
         
         return if (element.hasChildNodes()) {
             val childrenPart = (0 until element.childNodes.length)
-                .joinToString("") { generateXmlString(element.childNodes.item(it), element.nodeName) }
+                .joinToString("") { generateXmlString(element.childNodes.item(it), element.nodeName.substringAfter(":")) }
             "<$tagName$attrPart >\n$childrenPart</$tagName>\n"
         } else {
             "<$tagName$attrPart />\n"
