@@ -73,6 +73,17 @@ fun main(args: Array<String>) {
         exitProcess(1)
     }
 
+    // The version goes straight into a directory name
+    // ("gradle-$gradleVersion") and, on a missing marker, into
+    // deleteRecursively(): reject anything but a plain version
+    // string, or a value containing '/' or ".." could escape the
+    // Gradle home. (The "gradle-" prefix already confines it to one
+    // path segment, but fail fast on nonsense instead.)
+    if (!gradleVersion.matches(Regex("^[A-Za-z0-9._-]+$"))) {
+        System.err.println("Error: invalid Gradle version '$gradleVersion' (expected a plain version like 9.9.1).")
+        exitProcess(1)
+    }
+
     val homeDir = if (gradleUserHomeStr.isNotBlank()) {
         File(gradleUserHomeStr)
     } else {
@@ -87,9 +98,13 @@ fun main(args: Array<String>) {
     // The lock is held for the whole check-and-extract, so the second
     // build sees the finished marker and skips straight to connecting.
     homeDir.mkdirs()
-    java.io.FileOutputStream(File(homeDir, "gradle-$gradleVersion.lock")).channel.use { channel ->
-        channel.lock().use {
-            extractIfNeeded(installationDir, markerFile, gradleVersion, homeDir)
+    // Close the lock stream itself, not just its channel: the old
+    // code use'd only the channel, leaking the FileOutputStream.
+    java.io.FileOutputStream(File(homeDir, "gradle-$gradleVersion.lock")).use { lockStream ->
+        lockStream.channel.use { channel ->
+            channel.lock().use {
+                extractIfNeeded(installationDir, markerFile, gradleVersion, homeDir)
+            }
         }
     }
 
@@ -115,7 +130,11 @@ fun main(args: Array<String>) {
             // HTTP downloads can be intercepted/reset, failing the build
             // with "Could not receive a message from the daemon" even
             // though plain localhost TCP works fine.
-            build.setJvmArguments("-Djava.net.preferIPv4Stack=true")
+            // setJvmArguments REPLACES the daemon's whole JVM-argument
+            // list (heap settings from gradle.properties / defaults
+            // included), so the IPv4 flag alone dropped them: pass an
+            // explicit heap flag alongside it.
+            build.setJvmArguments("-Djava.net.preferIPv4Stack=true", "-Xmx2g")
             
             // Redirect standard output and error back to the caller
             build.setStandardOutput(System.out)
@@ -217,8 +236,11 @@ fun extractResourceAndUnzip(resourceName: String, destDir: File) {
                 }
                 // Zip entries carry no Unix mode through ZipInputStream, so
                 // the extracted Gradle scripts would not be executable.
-                // Restore the bit for the launcher scripts.
-                if (entry.name.startsWith("bin/") || entry.name.endsWith(".sh")) {
+                // Restore the bit for the launcher scripts. Entries are
+                // prefixed with the distribution dir (gradle-9.9.1/bin/...),
+                // so startsWith("bin/") never matched and the extracted
+                // `gradle` script was left non-executable.
+                if (entry.name.contains("/bin/") || entry.name.endsWith(".bat") || entry.name.endsWith(".sh")) {
                     file.setExecutable(true)
                 }
             }
