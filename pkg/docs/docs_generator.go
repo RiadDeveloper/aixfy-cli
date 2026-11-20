@@ -30,12 +30,19 @@ func Generate(buildRawDir string, cwd string) error {
 		return nil
 	}
 
-	fullType, _ := comps[0]["type"].(string)
-	idx := strings.LastIndex(fullType, ".")
-	if idx == -1 {
-		return fmt.Errorf("invalid package type format")
+	// The package name is only used for primary-component
+	// selection, which already falls back to comps[0] — so a
+	// malformed first entry must not abort the whole docs run.
+	// Scan for the first well-formed type; when none is
+	// well-formed, packageName stays "" and primaryComponent
+	// falls back to comps[0].
+	packageName := ""
+	for _, comp := range comps {
+		if fullType, _ := comp["type"].(string); strings.LastIndex(fullType, ".") != -1 {
+			packageName = fullType[:strings.LastIndex(fullType, ".")]
+			break
+		}
 	}
-	packageName := fullType[:idx]
 
 	outDir := filepath.Join(cwd, "out")
 	os.MkdirAll(outDir, 0755)
@@ -303,8 +310,11 @@ func Generate(buildRawDir string, cwd string) error {
 				}
 				// An option-list enum used only by a property still gets a
 				// Helper block image (see blocks_generator.go), so it must
-				// also be listed in the Helper section below.
-				_ = addEnumHelper(bp, compName)
+				// also be listed in the Helper section below. The
+				// helper string is also the displayed type, as in
+				// the method/event loops — a property restricted
+				// by @Options is an option list, not a plain String.
+				helperStr := addEnumHelper(bp, compName)
 				rw := getString(bp, "rw")
 				if rw == "invisible" {
 					continue
@@ -329,7 +339,11 @@ func Generate(buildRawDir string, cwd string) error {
 				// Type, access and default used to be missing here even
 				// though components.json carries them.
 				if bpType := getString(bp, "type"); bpType != "" {
-					lines = append(lines, fmt.Sprintf("- **Type**: (%s)", formatType(bpType)))
+					displayType := formatType(bpType)
+					if helperStr != "" {
+						displayType = helperStr
+					}
+					lines = append(lines, fmt.Sprintf("- **Type**: (%s)", displayType))
 				}
 				if rw != "" {
 					lines = append(lines, fmt.Sprintf("- **Read/Write**: %s", rw))
@@ -338,12 +352,22 @@ func Generate(buildRawDir string, cwd string) error {
 					lines = append(lines, fmt.Sprintf("- **Default**: `%s`", def))
 				}
 
-				blockType := "Getter"
-				if rw == "write-only" || rw == "read-write" {
-					blockType = "Setter"
-				}
+				// A read-write property has both a getter and a setter
+				// block: link both, matching what blocks/ contains.
+				// Write-only links only the setter, read-only only
+				// the getter.
+				if rw == "read-write" {
+					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Getter/%s.png)", bpName, compName, bpName))
+					lines = append(lines, "")
+					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Setter/%s.png)", bpName, compName, bpName))
+				} else {
+					blockType := "Getter"
+					if rw == "write-only" {
+						blockType = "Setter"
+					}
 
-				lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/%s/%s.png)", bpName, compName, blockType, bpName))
+					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/%s/%s.png)", bpName, compName, blockType, bpName))
+				}
 				lines = append(lines, "")
 				lines = append(lines, "---")
 				lines = append(lines, "")

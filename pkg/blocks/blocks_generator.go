@@ -23,8 +23,15 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 		return fmt.Errorf("failed to parse components.json: %w", err)
 	}
 
-	if len(comps) == 0 {
-		return nil
+	// Duplicate component names would race on the same output
+	// files (the per-component `seen` map below cannot catch them):
+	// fail up front instead of writing corrupt PNGs.
+	seenNames := make(map[string]bool)
+	for _, comp := range comps {
+		if seenNames[comp.Name] {
+			return fmt.Errorf("duplicate component name %q in components.json", comp.Name)
+		}
+		seenNames[comp.Name] = true
 	}
 
 	platforms := []string{"appinventor", "kodular", "niotron", "androidbuilder"}
@@ -49,6 +56,13 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 		if err := os.RemoveAll(filepath.Join(projectDir, "out", "blocks", platform)); err != nil {
 			return fmt.Errorf("failed to clear stale block images for %s: %w", platform, err)
 		}
+	}
+
+	// The wipe runs before the empty check on purpose: a project
+	// whose components all went away must not keep its old PNGs
+	// and combined blocks.png in out/.
+	if len(comps) == 0 {
+		return nil
 	}
 
 	// 2. Generate SVG blocks concurrently using a WaitGroup. Block

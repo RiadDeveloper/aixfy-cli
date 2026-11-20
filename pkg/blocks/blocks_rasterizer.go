@@ -46,16 +46,24 @@ type SVGDoc struct {
 	Texts   []SVGText `xml:"text"`
 }
 
-// Global font cache for different sizes
+// Global font cache for different sizes. Guarded by fontCacheMu;
+// getFontFace is the only writer. Cached faces themselves are NOT
+// safe to draw with concurrently (freetype keeps mutable glyph
+// state with no internal lock), so the draw loop in
+// RasterizeSVGToPNG serialises on textMu below — the cache lock
+// only guards lookup/creation, never drawing.
 var fontFaceCache = make(map[float64]font.Face)
+var fontCacheMu sync.Mutex
+var textMu sync.Mutex
 var parsedTTF *truetype.Font
-var rasterMu sync.Mutex
 
 func init() {
 	parsedTTF = loadFont()
 }
 
 func getFontFace(size float64) font.Face {
+	fontCacheMu.Lock()
+	defer fontCacheMu.Unlock()
 	if face, exists := fontFaceCache[size]; exists {
 		return face
 	}
@@ -208,16 +216,20 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 	icon.SetTarget(0, 0, float64(w), float64(h))
 	icon.Draw(dasher, 1.0)
 
-	// 2. Overlay text using gg
-	rasterMu.Lock()
-	defer rasterMu.Unlock()
-	ctx := gg.NewContextForImage(img)
-
-	// Parse SVG XML for text elements
+	// 2. Overlay text using gg. The SVG text is parsed first
+	// (no shared state), then the draw loop runs under textMu:
+	// cached freetype faces carry mutable glyph state with no
+	// internal lock, so two goroutines must never draw with the
+	// same face at once. The PNG encode and file write in step 3
+	// run outside the lock — the old code held one global mutex
+	// across all three, serialising every block's tail.
 	var doc SVGDoc
 	if err := xml.Unmarshal(svgBytes, &doc); err != nil {
 		return fmt.Errorf("failed to parse SVG XML text: %w", err)
 	}
+
+	textMu.Lock()
+	ctx := gg.NewContextForImage(img)
 
 	for _, textNode := range doc.Texts {
 		// Resolve transform translate(tx, ty)
@@ -299,8 +311,10 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 			currX = drawStringWithTriangle(ctx, tspan.Content, currX, currY, fontSize, tspanColor, fontFace)
 		}
 	}
+	textMu.Unlock()
 
-	// 3. Write out to PNG file
+	// 3. Write out to PNG file (outside the text lock: encode +
+	// disk I/O no longer serialise behind the draw loop).
 	dir := filepath.Dir(destPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("failed to create directory for PNG: %w", err)

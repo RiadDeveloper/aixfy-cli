@@ -5,6 +5,7 @@ import (
 	"html"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -12,6 +13,33 @@ import (
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/goregular"
 )
+
+var designerColorHexRe = regexp.MustCompile(`^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$`)
+
+// sanitizeDesignerColorHex reduces a free-form @DesignerProperty
+// colour default to a validated hex string (no '#'), or "000000"
+// when it is not a colour at all. MIT colour defaults are usually
+// "0xAARRGGBB" / "&HAARRGGBB" (the leading alpha pair is dropped —
+// the Designer swatches are opaque) or a bare RRGGBB. Anything else
+// (a decimal integer, a colour name, a quote) used to be interpolated
+// raw into fill attributes, breaking the SVG and failing the whole
+// docs step, so it falls back to black instead.
+func sanitizeDesignerColorHex(defaultValue string) string {
+	s := strings.TrimSpace(defaultValue)
+	prefixed := false
+	if len(s) > 4 && (strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "&H")) {
+		s = s[4:]
+		prefixed = true
+	}
+	s = strings.TrimPrefix(s, "#")
+	if !designerColorHexRe.MatchString(s) {
+		return "000000"
+	}
+	if prefixed && len(s) == 8 {
+		s = s[2:]
+	}
+	return s
+}
 
 var regularFace font.Face
 var measureMu sync.Mutex
@@ -1083,15 +1111,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 	switch platform {
 	case "appinventor":
 		if editorType == "color" {
-			colorCode := "#" + defaultValue
-			if len(defaultValue) > 4 && strings.HasPrefix(defaultValue, "0x") {
-				colorCode = "#" + defaultValue[4:]
-			} else if len(defaultValue) > 4 && strings.HasPrefix(defaultValue, "&H") {
-				colorCode = "#" + defaultValue[4:]
-			}
-			if defaultValue == "" {
-				colorCode = "#000000"
-			}
+			colorCode := "#" + html.EscapeString(sanitizeDesignerColorHex(defaultValue))
 			svg = fmt.Sprintf(`<svg fill="none" height="50" stroke="none" width="275" xmlns="http://www.w3.org/2000/svg"><rect fill="#f8f9f3" height="50" width="275" x="0" y="0"/> <text fill="#555555" font-family="Arial" font-size="14" x="5" y="18">%s</text><circle cx="%d" cy="8" fill="#ffffff" r="6" stroke="#bbbbb9" stroke-width="1"/><text fill="#808080" font-family="Arial" font-size="9" x="%f" y="12">?</text><circle cx="15" cy="35" r="9" fill="%s" stroke="#000000" stroke-width="1" /><text fill="#555555" font-family="Arial" font-size="12" x="35" y="39">Default</text></svg>`,
 				name, nameWidth, float64(nameWidth)-2.5, colorCode)
 		} else if editorType == "boolean" {
@@ -1126,15 +1146,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 	case "kodular":
 		nameWidth = int(3.0 + MeasureTextWidth(name))
 		if editorType == "color" {
-			colorCode := "#" + defaultValue
-			if len(defaultValue) > 4 && strings.HasPrefix(defaultValue, "0x") {
-				colorCode = "#" + defaultValue[4:]
-			} else if len(defaultValue) > 4 && strings.HasPrefix(defaultValue, "&H") {
-				colorCode = "#" + defaultValue[4:]
-			}
-			if defaultValue == "" {
-				colorCode = "#000000"
-			}
+			colorCode := "#" + html.EscapeString(sanitizeDesignerColorHex(defaultValue))
 			svg = fmt.Sprintf(`<svg width="300" height="70" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="70" width="300" x="0" y="0" /><rect x="10" y="20" width="280" height="40" rx="6" ry="6" fill="#ffffff" stroke="#000000" stroke-width="1" /><rect x="25" y="10" width="%d" height="15" fill="#ffffff" /><text x="30" y="21" font-family="Arial" font-size="12" fill="#000000">%s</text><circle cx="25" cy="40" r="7" fill="%s" stroke="#bbbbb9" stroke-width="1" /><text x="42" y="43" font-family="Arial" font-size="14" fill="#000000">%sFF</text></svg>`,
 				nameWidth, name, colorCode, strings.ToUpper(colorCode))
 		} else if editorType == "asset" {
@@ -1172,16 +1184,12 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 	case "niotron":
 		nameWidth = int(3.0 + MeasureTextWidth(name))
 		if editorType == "color" {
-			colorCode := defaultValue
-			if len(defaultValue) > 4 && strings.HasPrefix(defaultValue, "0x") {
-				colorCode = defaultValue[4:]
-			} else if len(defaultValue) > 4 && strings.HasPrefix(defaultValue, "&H") {
-				colorCode = defaultValue[4:]
-			}
-			if defaultValue == "" {
-				colorCode = "000000"
-			}
-			svg = fmt.Sprintf(`<svg width="310" height="70" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="70" width="310" x="0" y="0" /><rect x="10" y="12" width="280" height="50" rx="2" ry="2" fill="#ffffff" stroke="#e1e1e1" stroke-width="2" /><rect x="25" y="11" width="%d" height="15" fill="#ffffff" /><text x="30" y="16" font-family="Arial" font-size="12" fill="#828282">%s</text><circle cx="299" cy="10" fill="#ffffff" r="5" stroke="#4a4a4a" stroke-width="2"/><text x="298" y="14" fill="#000000" font-family="Arial" font-size="11">i</text><circle cx="33" cy="40" r="8" fill="#%s" stroke="#000000" stroke-width="2" /><text x="53" y="43" font-family="Arial" font-size="14" fill="#000000">#01%s</text></svg>`,
+			// Niotron shows the colour as #RRGGBBFF (full opacity,
+			// exactly like the Kodular and Android Builder
+			// branches): the old "#01%s" read as ARGB with alpha
+			// 01, nearly transparent.
+			colorCode := html.EscapeString(sanitizeDesignerColorHex(defaultValue))
+			svg = fmt.Sprintf(`<svg width="310" height="70" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="70" width="310" x="0" y="0" /><rect x="10" y="12" width="280" height="50" rx="2" ry="2" fill="#ffffff" stroke="#e1e1e1" stroke-width="2" /><rect x="25" y="11" width="%d" height="15" fill="#ffffff" /><text x="30" y="16" font-family="Arial" font-size="12" fill="#828282">%s</text><circle cx="299" cy="10" fill="#ffffff" r="5" stroke="#4a4a4a" stroke-width="2"/><text x="298" y="14" fill="#000000" font-family="Arial" font-size="11">i</text><circle cx="33" cy="40" r="8" fill="#%s" stroke="#000000" stroke-width="2" /><text x="53" y="43" font-family="Arial" font-size="14" fill="#000000">#%sFF</text></svg>`,
 				nameWidth, name, colorCode, strings.ToUpper(colorCode))
 		} else if editorType == "boolean" {
 			isTrue := defaultValue == "True" || defaultValue == "true"
@@ -1217,15 +1225,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 
 	case "androidbuilder":
 		if editorType == "color" {
-			colorCode := defaultValue
-			if len(defaultValue) > 4 && strings.HasPrefix(defaultValue, "0x") {
-				colorCode = defaultValue[4:]
-			} else if len(defaultValue) > 4 && strings.HasPrefix(defaultValue, "&H") {
-				colorCode = defaultValue[4:]
-			}
-			if defaultValue == "" {
-				colorCode = "000000"
-			}
+			colorCode := html.EscapeString(sanitizeDesignerColorHex(defaultValue))
 			svg = fmt.Sprintf(`<svg width="300" height="80" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="80" width="300" x="0" y="0" /><text x="10" y="20" font-family="Arial" font-size="14" fill="#000000">%s</text><rect x="10" y="30" width="280" height="40" rx="1" ry="1" fill="#ffffff" stroke="#000000" stroke-width="0.7" /><rect x="20" y="40" width="20" height="20" rx="1" ry="1" fill="#%s" stroke="#000000" stroke-width="0.3" /><text x="55" y="55" font-family="Arial" font-size="14" fill="#000000">#%sFF</text></svg>`,
 				name, colorCode, strings.ToUpper(colorCode))
 		} else if editorType == "boolean" {

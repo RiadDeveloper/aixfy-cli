@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -59,12 +60,15 @@ func WriteCombinedBlocksImageOrdered(compDir string, ordered []string) error {
 	for _, p := range paths {
 		f, err := os.Open(p)
 		if err != nil {
-			continue
+			return fmt.Errorf("failed to open block image %s: %w", p, err)
 		}
 		img, err := png.Decode(f)
 		f.Close()
 		if err != nil {
-			continue
+			// A corrupt block image used to be silently dropped
+			// from blocks.png with a successful build; fail and
+			// name it instead.
+			return fmt.Errorf("failed to decode block image %s: %w", p, err)
 		}
 		imgs = append(imgs, img)
 		if img.Bounds().Dx() > width {
@@ -87,10 +91,26 @@ func WriteCombinedBlocksImageOrdered(compDir string, ordered []string) error {
 		y += img.Bounds().Dy() + gap
 	}
 
-	f, err := os.Create(filepath.Join(compDir, "blocks.png"))
+	// Atomic write: encode to a temp file in the same directory and
+	// rename into place, so a failure mid-encode never leaves a
+	// corrupt blocks.png behind.
+	tmpFile, err := os.CreateTemp(compDir, "blocks-*.tmp")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return png.Encode(f, out)
+	tmpName := tmpFile.Name()
+	if err := png.Encode(tmpFile, out); err != nil {
+		tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, filepath.Join(compDir, "blocks.png")); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
