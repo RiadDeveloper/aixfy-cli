@@ -281,6 +281,88 @@ jobs:
           ../aixfy build --force
           test -f out/com.example.repack.repackproj-v1.0.aix
 
+      # --- Round-3 P2-E5 coverage: -s (R8), jetify, migrate and watch
+      # were never exercised in CI (only -r ProGuard was). Ubuntu only:
+      # these builds pull real Maven Central artifacts and take minutes.
+      - name: R8 shrink (-s) builds RepackProj
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cd RepackProj
+          ../aixfy build -s --force
+          test -f out/com.example.repack.repackproj-v1.0.aix
+          unzip -t out/com.example.repack.repackproj-v1.0.aix
+          MEMBER=$(jar tf out/com.example.repack.repackproj-v1.0.aix | grep 'component_build_infos.json' | head -n 1)
+          test -n "$MEMBER"
+          unzip -p out/com.example.repack.repackproj-v1.0.aix "$MEMBER" | grep -q '"libraries"'
+
+      - name: jetify runs on a project with dependencies
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cd DepProj
+          # DepProj's only dep is gson (already AndroidX), so this
+          # exercises the jetify command path (resolve, back up,
+          # run the Jetifier, write jetified.json) rather than an
+          # actual support-library rewrite: no such fixture exists
+          # in CI to rewrite.
+          ../aixfy jetify
+          test -f .AIXFY/build/jetified.json
+
+      - name: migrate a small Rush project
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          ./aixfy create RushExt --package com.example.rush --author "CI" --language java </dev/null
+          # Rearrange the created project into the Rush layout:
+          # rush.yml + src/AndroidManifest.xml + the source under its
+          # package path.
+          mkdir -p RushProj/src/com/example/rush/rushext
+          cp RushExt/src/com/example/rush/rushext/RushExt.java RushProj/src/com/example/rush/rushext/
+          cat > RushProj/src/AndroidManifest.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.rush.rushext">
+          </manifest>
+          XML
+          cat > RushProj/rush.yml <<'YAML'
+          name: RushExt
+          description: CI migrate fixture
+          version:
+            number: 1
+            name: 1.0
+          min_sdk: 21
+          YAML
+          cd RushProj
+          ../aixfy migrate rush.yml
+          test -f RushExt/aixfy.yml
+          test -f RushExt/src/com/example/rush/rushext/RushExt.java
+
+      - name: watch mode rebuilds on a source change
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cd TestExt
+          ../aixfy build --watch > watch.log 2>&1 &
+          WATCH_PID=$!
+          trap 'kill $WATCH_PID 2>/dev/null || true' EXIT
+          # Wait for the first build to finish and the watcher to settle.
+          for _ in $(seq 1 60); do grep -q "Watching for changes" watch.log && break; sleep 2; done
+          grep -q "Watching for changes" watch.log
+          echo "// watch probe" >> src/com/example/test/testext/TestExt.java
+          # The watcher polls every 500ms; it must notice the edit.
+          for _ in $(seq 1 60); do grep -q "Change detected" watch.log && break; sleep 2; done
+          grep -q "Change detected" watch.log
+          kill $WATCH_PID
+          wait $WATCH_PID 2>/dev/null || true
+
+      - name: upgrade --help exits 0 (real upgrade needs a release)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          # The real upgrade path downloads a release and cannot run
+          # in CI; at minimum the command must parse and show help.
+          ./aixfy upgrade --help
+
   # Installer: install.sh (Linux/macOS) and install.ps1 (Windows) from a
   # local dist/ tree, twice (idempotency), then prove a fresh shell
   # finds `aixfy`. No release download is involved: the dist/ tree is
@@ -338,6 +420,11 @@ jobs:
           # the installed tool would silently lose Gradle. Doctor only
           # warns about a pointer, so assert the real jar here.
           test "$(wc -c < dist/lib/tools/aixfy-gradle-9.9.1.jar | tr -d ' ')" -gt 1000
+
+      - name: install.sh asset_url parsing (canned release JSON)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: ./scripts/test-install-asset-url.sh
 
       - name: Install from dist/ twice (Unix)
         if: matrix.os != 'windows-latest'

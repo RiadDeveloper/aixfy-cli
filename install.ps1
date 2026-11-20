@@ -1,4 +1,5 @@
 ﻿# install.ps1 -- install AIXFY (Windows), per-user, no admin.
+# NOTE: this file intentionally carries a UTF-8 BOM (PowerShell 5.1/7 read it natively) - do not strip it.
 #
 # What it installs, and where:
 #   $env:USERPROFILE\.aixfy   (or $env:AIXFY_INSTALL / -InstallDir)
