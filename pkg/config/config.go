@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -179,6 +180,15 @@ func LoadConfig(filePath string) (*Config, error) {
 	if err := dec.Decode(cfg); err != nil {
 		return nil, err
 	}
+	// A second YAML document used to be silently ignored — only the
+	// first was ever decoded. Error on a second non-empty document
+	// instead of dropping config the author thought was live.
+	var extra yaml.Node
+	if err := dec.Decode(&extra); err != nil && err != io.EOF {
+		return nil, err
+	} else if err == nil && !isEmptyYAMLDocument(&extra) {
+		return nil, fmt.Errorf("aixfy.yml contains more than one YAML document (only a single document is supported)")
+	}
 
 	// Normalize fast-cli aliases
 	if len(cfg.Authors) == 0 && cfg.Author != "" {
@@ -200,6 +210,22 @@ func LoadConfig(filePath string) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// isEmptyYAMLDocument reports whether a decoded document carries no
+// content: a bare trailing "---" (or trailing blank lines) decodes to
+// a null document, which is not a second config.
+func isEmptyYAMLDocument(n *yaml.Node) bool {
+	if n == nil || n.Kind == 0 {
+		return true
+	}
+	if n.Kind == yaml.DocumentNode {
+		if len(n.Content) == 0 {
+			return true
+		}
+		return isEmptyYAMLDocument(n.Content[0])
+	}
+	return n.Tag == "!!null" && n.Value == ""
 }
 
 // Validate checks the parsed values: min_sdk must be a real Android

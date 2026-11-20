@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // LastBuild records the inputs of the last successful build. It lives in
@@ -105,7 +106,18 @@ func WriteLastBuild(fs *services.FileService, st LastBuild) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(lastBuildPath(fs), data, 0644)
+	// Atomic write (tmp + rename, as LocalRepository.Save does): a
+	// crash mid-write must never leave a torn last-build.json.
+	path := lastBuildPath(fs)
+	tmp := fmt.Sprintf("%s.tmp.%d.%d", path, os.Getpid(), time.Now().UnixNano())
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // FingerprintOptions are the build flags that change the output. They are
@@ -179,16 +191,27 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// under a different epoch are a different build.
 	fmt.Fprintf(h, "source_date_epoch:%s\n", os.Getenv("SOURCE_DATE_EPOCH"))
 
-	// The tool jars: a rebuilt processor, desugarer, R8 (d8.jar) or
-	// relocator changes the output even when every project input is
-	// identical. Missing jars are skipped, not errors — a fresh
-	// install may not have them yet when the fingerprint is first
-	// computed.
-	for _, jar := range []string{"aixfy-processor.jar", "aixfy-desugar.jar", "d8.jar", "aixfy-relocator.jar"} {
+	// The tool jars: a rebuilt processor, desugarer, R8 (d8.jar),
+	// relocator, Gradle launcher or Kotlin compiler changes the
+	// output even when every project input is identical. Missing
+	// jars are skipped, not errors — a fresh install may not have
+	// them yet when the fingerprint is first computed.
+	for _, jar := range []string{"aixfy-processor.jar", "aixfy-desugar.jar", "d8.jar", "aixfy-relocator.jar", "aixfy-gradle-9.9.1.jar"} {
 		if path, err := fs.ResolveFilePath("tools", jar); err == nil {
 			if _, sha, err := HashFile(path); err == nil {
 				fmt.Fprintf(h, "tool:%s:%s\n", jar, sha)
 			}
+		}
+	}
+	// The Kotlin compiler (AixfyC driver jar) is a tool jar too: a
+	// compiler update changes the compiled classes. Try the
+	// versioned name first, then the unversioned fallback name.
+	for _, name := range []string{"kotlin-compiler-" + services.KotlinEngineVersion + ".jar", "kotlin-compiler.jar"} {
+		if path, err := fs.ResolveFilePath("kotlin-compiler", name); err == nil {
+			if _, sha, err := HashFile(path); err == nil {
+				fmt.Fprintf(h, "tool:%s:%s\n", name, sha)
+			}
+			break
 		}
 	}
 
@@ -265,11 +288,14 @@ func hashDir(h io.Writer, dir string) error {
 		if err != nil {
 			rel = path
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
+		// Stream the file through the hasher (HashFile) instead of
+		// slurping it with os.ReadFile: a large deps/ tree used to
+		// spike memory with one whole file per entry.
+		if _, sha, err := HashFile(path); err != nil {
 			return fmt.Errorf("failed to read %s for fingerprint: %w", path, err)
+		} else {
+			fmt.Fprintf(h, "file:%s:%s\n", filepath.ToSlash(rel), sha)
 		}
-		fmt.Fprintf(h, "file:%s:%x\n", filepath.ToSlash(rel), sha256.Sum256(data))
 	}
 	return nil
 }
