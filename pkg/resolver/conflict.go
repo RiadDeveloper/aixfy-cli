@@ -13,7 +13,7 @@ import "sort"
 // order, so which version's resources reached the app was a lottery;
 // an older winner drops resources newer dependents need and AAPT fails
 // ("Error running AAPT"). DeduplicateVersions collapses each
-// groupId:artifactId[:classifier] to a single version before anything
+// groupId:artifactId:type[:classifier] to a single version before anything
 // is downloaded or stored, so the .aix ships exactly one version per
 // artifact.
 //
@@ -38,7 +38,7 @@ import "sort"
 // strictly less wrong than shipping two versions.
 
 // DeduplicateVersions collapses a resolved artifact list to one
-// version per groupId:artifactId[:classifier] (the ConflictKey),
+// version per groupId:artifactId:type[:classifier] (the ConflictKey),
 // keeping the highest version and its transitive closure, and
 // rewriting dependency edges to point at the winning versions.
 //
@@ -189,7 +189,7 @@ func versionOf(coordinate string) MavenVersion {
 	return ParseMavenVersion(coord.Version)
 }
 
-// conflictKeyOf returns the ConflictKey (group:artifact[:classifier])
+// conflictKeyOf returns the ConflictKey (group:artifact:type[:classifier])
 // of a coordinate, or the raw coordinate when it does not parse.
 func conflictKeyOf(coordinate string) string {
 	coord, err := ParseArtifactCoordinate(coordinate)
