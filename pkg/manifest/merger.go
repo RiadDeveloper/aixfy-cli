@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -54,7 +55,14 @@ func (n *Node) GetAndroidName() string {
 	return ""
 }
 
-// ParseXML parses XML bytes into a Node tree.
+// ParseXML parses XML bytes into a Node tree. NOTE on lossy parts:
+// XML comments and processing instructions are dropped — the Node
+// tree has no field to carry them, and manifests do not rely on them.
+// Mixed content (text alongside child elements) IS preserved: CharData
+// accumulates into Content and serializeNode now emits it even when
+// the node also has children (repositioned before the children,
+// since the tree does not record where in the child list the text
+// sat — a faithful-enough round-trip for manifest text nodes).
 func ParseXML(data []byte) (*Node, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	var stack []*Node
@@ -153,6 +161,13 @@ func serializeNode(w *bytes.Buffer, node *Node, indentStr string, level int, pre
 
 	w.WriteString(">")
 
+	if hasContent && hasChildren {
+		// Mixed content: emit the text before the children. Its
+		// original position among the children is not recorded,
+		// so this preserves the text (previously it was dropped
+		// whenever a node had children) at the cost of position.
+		w.WriteString(escapeContent(node.Content))
+	}
 	if hasChildren {
 		w.WriteString("\n")
 		for _, child := range node.Children {
@@ -248,12 +263,55 @@ func nodesEqual(n1, n2 *Node) bool {
 	if len(n1.Children) != len(n2.Children) {
 		return false
 	}
-	for i := range n1.Children {
-		if !nodesEqual(n1.Children[i], n2.Children[i]) {
+	// Children are compared as a set, not in order: structurally
+	// identical children in a different order are the same node,
+	// and order-sensitive comparison duplicated them on merge.
+	used := make([]bool, len(n2.Children))
+	for _, c1 := range n1.Children {
+		matched := false
+		for j, c2 := range n2.Children {
+			if !used[j] && nodesEqual(c1, c2) {
+				used[j] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			return false
 		}
 	}
 	return strings.TrimSpace(n1.Content) == strings.TrimSpace(n2.Content)
+}
+
+// findUsesFeatureDuplicate finds a <uses-feature> with the same
+// android:name AND the same android:required value. android:required
+// defaults to true when absent, so an absent value and "true" are
+// the same — but "false" is different: a library's required="false"
+// entry must not be dropped just because the main manifest declares
+// the same feature as required.
+func findUsesFeatureDuplicate(nodes []*Node, nameAttr, required string) *Node {
+	if required == "" {
+		required = "true"
+	}
+	for _, node := range nodes {
+		if node.Name.Local != "uses-feature" {
+			continue
+		}
+		if node.GetAndroidName() != nameAttr {
+			continue
+		}
+		req := node.GetAttr(AndroidNS, "required")
+		if req == "" {
+			req = node.GetAttr("*", "required")
+		}
+		if req == "" {
+			req = "true"
+		}
+		if req == required {
+			return node
+		}
+	}
+	return nil
 }
 
 func cloneNode(n *Node) *Node {
@@ -500,7 +558,16 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 			case "uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m", "uses-feature":
 				name := libChild.GetAndroidName()
 				if name != "" {
-					duplicate := findDuplicateNode(mainRoot.Children, libChild.Name.Local, name)
+					var duplicate *Node
+					if libChild.Name.Local == "uses-feature" {
+						// <uses-feature> dedup includes
+						// android:required (default true): a
+						// required="false" entry is not a
+						// duplicate of a required one.
+						duplicate = findUsesFeatureDuplicate(mainRoot.Children, name, libChild.GetAttr("*", "required"))
+					} else {
+						duplicate = findDuplicateNode(mainRoot.Children, libChild.Name.Local, name)
+					}
 					if duplicate == nil {
 						mainRoot.Children = append(mainRoot.Children, cloneNode(libChild))
 					}
@@ -613,8 +680,15 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 		}
 	}
 
-	err = os.WriteFile(outputPath, []byte(mergedXML), 0644)
+	// Atomic write (tmp + rename): a kill mid-write must never leave
+	// a torn merged manifest in the build dir.
+	tmpPath := fmt.Sprintf("%s.tmp.%d.%d", outputPath, os.Getpid(), time.Now().UnixNano())
+	err = os.WriteFile(tmpPath, []byte(mergedXML), 0644)
 	if err != nil {
+		return fmt.Errorf("failed to write merged manifest: %v", err)
+	}
+	if err := os.Rename(tmpPath, outputPath); err != nil {
+		os.Remove(tmpPath)
 		return fmt.Errorf("failed to write merged manifest: %v", err)
 	}
 

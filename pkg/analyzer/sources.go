@@ -188,8 +188,8 @@ func cleanCodeLine(line string, inBlock bool) (string, bool) {
 // --- source scanning -------------------------------------------------
 
 var (
-	javaClassRe = regexp.MustCompile(`^\s*(?:public\s+|final\s+|abstract\s+)*(?:class|interface|enum)\s+(\w+)`)
-	ktClassRe   = regexp.MustCompile(`^\s*(?:open\s+|abstract\s+|sealed\s+|data\s+)*(?:class|object)\s+(\w+)`)
+	javaClassRe = regexp.MustCompile(`^\s*(?:public\s+|private\s+|protected\s+|final\s+|abstract\s+|sealed\s+|non-sealed\s+)*(?:class|interface|enum|record)\s+(\w+)`)
+	ktClassRe   = regexp.MustCompile(`^\s*(?:public\s+|private\s+|protected\s+|internal\s+|open\s+|abstract\s+|sealed\s+|data\s+)*(?:class|object)\s+(\w+)`)
 	// Java modifiers may appear in any order (final static, synchronized,
 	// ...) and a generic method may declare type parameters (<T>), so the
 	// modifier list is a repeat group instead of "static then final".
@@ -1349,6 +1349,8 @@ var apisByLevel = []struct {
 	{"java.nio.file.", "java.nio.file", 26},
 	{"java.lang.invoke.", "java.lang.invoke", 26},
 	{"java.util.Optional", "java.util.Optional", 24},
+	{"java.util.Base64", "java.util.Base64", 26},
+	{"java.util.concurrent.CompletableFuture", "java.util.concurrent.CompletableFuture", 24},
 }
 
 func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {

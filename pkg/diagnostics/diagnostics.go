@@ -66,6 +66,18 @@ var javacRe = regexp.MustCompile(`^(.+\.java):(\d+): (error|warning): (.*)$`)
 // kotlinc: e: src/com/example/MyExt.kt: (12, 5): Unresolved reference: foo
 var kotlincRe = regexp.MustCompile(`^([ew]): (.+\.kt): \((\d+), (\d+)\): (.*)$`)
 
+// kotlinc also prints the colon form: e: src/com/example/MyExt.kt:12:5: Unresolved reference: foo
+var kotlincColonRe = regexp.MustCompile(`^([ew]): (.+\.kt):(\d+):(\d+): (.*)$`)
+
+// R8/D8/Gradle failures have no file:line form of their own — they
+// surface as prefixed lines ("R8: ...", "D8: ...") or Gradle's
+// "FAILURE: ..." / "Execution failed for task ..." headers. Match
+// those prefixes so the failure is reported as a structured error
+// instead of falling through to the generic processor-file pattern
+// (or being dropped as noise).
+var toolErrorRe = regexp.MustCompile(`^(?:R8|D8):\s+(.+)$`)
+var gradleErrorRe = regexp.MustCompile(`^(?:FAILURE: Build failed with an exception\.?|Execution failed for task '[^']+'\.?|What went wrong:?)\s*(.*)$`)
+
 // javac context lines that follow an error, e.g. "  symbol:   variable foo"
 var javacContextRe = regexp.MustCompile(`^\s+(symbol|location|reason):\s+(.*)$`)
 
@@ -116,7 +128,7 @@ func (c *Collector) Feed(line string) {
 		}
 		// A new error or the summary line ends the block; anything else
 		// (source snippet, caret line) is part of it.
-		if javacRe.MatchString(line) || kotlincRe.MatchString(line) || errorSummaryRe.MatchString(line) {
+		if javacRe.MatchString(line) || kotlincRe.MatchString(line) || kotlincColonRe.MatchString(line) || errorSummaryRe.MatchString(line) {
 			c.pending = nil
 		} else {
 			c.pendingLines--
@@ -152,6 +164,40 @@ func (c *Collector) Feed(line string) {
 			c.errors = append(c.errors, d)
 		}
 		return
+	}
+
+	// kotlinc colon form: e: file.kt:12:5: message
+	if m := kotlincColonRe.FindStringSubmatch(line); m != nil {
+		ln, _ := strconv.Atoi(m[3])
+		col, _ := strconv.Atoi(m[4])
+		d := Diagnostic{File: m[2], Line: ln, Col: col, Message: strings.TrimSpace(m[5]), Warning: m[1] == "w"}
+		d.Hint = hintFor(d.Message)
+		if d.Warning {
+			c.warnings = append(c.warnings, d)
+		} else {
+			c.errors = append(c.errors, d)
+		}
+		return
+	}
+
+	// R8/D8 and Gradle failures: no file, just a prefixed message.
+	if m := toolErrorRe.FindStringSubmatch(line); m != nil {
+		msg := strings.TrimSpace(m[1])
+		if msg != "" {
+			d := Diagnostic{Message: msg}
+			d.Hint = hintFor(msg)
+			c.errors = append(c.errors, d)
+			return
+		}
+	}
+	if m := gradleErrorRe.FindStringSubmatch(line); m != nil {
+		msg := strings.TrimSpace(m[1])
+		if msg != "" {
+			d := Diagnostic{Message: msg}
+			d.Hint = hintFor(msg)
+			c.errors = append(c.errors, d)
+			return
+		}
 	}
 
 	// Annotation-processor error without a line number: "path: message".
@@ -229,6 +275,9 @@ func Format(d Diagnostic) string {
 	loc := d.File
 	if d.Line > 0 {
 		loc = fmt.Sprintf("%s:%d", d.File, d.Line)
+		if d.Col > 0 {
+			loc = fmt.Sprintf("%s:%d", loc, d.Col)
+		}
 	}
 	out := loc + " — " + d.Message
 	if d.Hint != "" {
