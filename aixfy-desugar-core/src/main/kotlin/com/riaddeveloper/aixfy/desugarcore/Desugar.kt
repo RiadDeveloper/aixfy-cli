@@ -75,24 +75,32 @@ class Desugar(
     }
 
     fun run() {
-        require(inputJar.toAbsolutePath().normalize() != outputJar.toAbsolutePath().normalize()) {
-            "Desugar: input and output must be different files ($inputJar)"
+        try {
+            // Canonical, not absolute+normalized: input and output that
+            // are the same file via a symlink alias would pass the old
+            // check, and writeOutputJar would then truncate the input
+            // while reading it.
+            require(inputJar.toFile().canonicalFile != outputJar.toFile().canonicalFile) {
+                "Desugar: input and output must be different files ($inputJar)"
+            }
+            if (minSdk >= 24) {
+                // Default/static interface methods are natively supported from
+                // API 24, and lambdas are desugared downstream by D8/R8 (which
+                // always runs after this step in the Aixfy build), so there is
+                // nothing left for this tool to do: copy the jar unchanged,
+                // with entry timestamps pinned like the transform path does,
+                // so the output stays reproducible.
+                println("min_sdk_version is $minSdk (>= 24): interface default/static methods are natively supported; copying input jar unchanged.")
+                outputJar.parent?.let { Files.createDirectories(it) }
+                copyJarWithPinnedTimestamps(inputJar, outputJar)
+                return
+            }
+            analyzeInputJar()
+            transformClasses()
+            writeOutputJar()
+        } finally {
+            resolver.close()
         }
-        if (minSdk >= 24) {
-            // Default/static interface methods are natively supported from
-            // API 24, and lambdas are desugared downstream by D8/R8 (which
-            // always runs after this step in the Aixfy build), so there is
-            // nothing left for this tool to do: copy the jar unchanged,
-            // with entry timestamps pinned like the transform path does,
-            // so the output stays reproducible.
-            println("min_sdk_version is $minSdk (>= 24): interface default/static methods are natively supported; copying input jar unchanged.")
-            outputJar.parent?.let { Files.createDirectories(it) }
-            copyJarWithPinnedTimestamps(inputJar, outputJar)
-            return
-        }
-        analyzeInputJar()
-        transformClasses()
-        writeOutputJar()
     }
 
     /**
@@ -109,8 +117,16 @@ class Desugar(
             ZipOutputStream(BufferedOutputStream(Files.newOutputStream(output))).use { zos ->
                 var entry: ZipEntry?
                 val buffer = ByteArray(4096)
+                // writeOutputJar dedupes entries; this copy path used to
+                // copy duplicates verbatim, so the two paths disagreed
+                // on a jar carrying the same entry twice.
+                val writtenEntries = HashSet<String>()
                 while (zis.nextEntry.also { entry = it } != null) {
                     val currentEntry = entry!!
+                    if (!writtenEntries.add(currentEntry.name)) {
+                        System.err.println("warning: duplicate jar entry '${currentEntry.name}' skipped")
+                        continue
+                    }
                     val bytes = ByteArrayOutputStream()
                     var len: Int
                     while (zis.read(buffer).also { len = it } != -1) {
@@ -221,6 +237,19 @@ class Desugar(
         // yet, so synthesise one from the interface's own method bodies.
         generateLibraryCompanions()
 
+        // Generated $$Lambda$ / $-CC classes must never silently
+        // overwrite a user class that happens to carry a
+        // compiler-generated name (e.g. a hand-written class literally
+        // named Foo$$Lambda$0): fail loudly instead of losing it.
+        for (generatedName in generatedLambdaClasses.keys) {
+            if (outputClassBytes.containsKey(generatedName)) {
+                throw IllegalStateException(
+                    "Desugar: generated class $generatedName collides with a class of the same name " +
+                    "in the input jar; rename the input class (its name looks like a " +
+                    "compiler-generated \$\$Lambda\$ or \$-CC class)."
+                )
+            }
+        }
         outputClassBytes.putAll(generatedLambdaClasses)
     }
 
@@ -1260,6 +1289,15 @@ class Desugar(
 class ClassPathResolver {
     private val files = ArrayList<File>()
 
+    /**
+     * Open ZipFiles, one per archive entry: getResourceAsStream used
+     * to open a fresh ZipFile for every lookup (frame computation does
+     * many lookups), and closed it when the returned stream closed.
+     * The cached files are closed by [close] at the end of a run, so
+     * a returned stream must NOT close its zip anymore.
+     */
+    private val openZips = HashMap<File, ZipFile>()
+
     fun addEntry(path: String?) {
         if (!path.isNullOrBlank()) {
             files.add(File(path))
@@ -1276,22 +1314,28 @@ class ClassPathResolver {
                     return FileInputStream(classFile)
                 }
             } else if (file.isFile && (file.name.endsWith(".jar") || file.name.endsWith(".zip") || file.name.endsWith(".jmod"))) {
-                val zip = ZipFile(file)
+                val zip = openZips.getOrPut(file) { ZipFile(file) }
                 val entry = zip.getEntry(classResource)
                     ?: if (file.name.endsWith(".jmod")) zip.getEntry("classes/$classResource") else null
                 if (entry != null) {
-                    return object : FilterInputStream(zip.getInputStream(entry)) {
-                        @Throws(IOException::class)
-                        override fun close() {
-                            super.close()
-                            zip.close()
-                        }
-                    }
+                    return zip.getInputStream(entry)
                 }
-                zip.close()
             }
         }
         return null
+    }
+
+    /** Closes every ZipFile opened by [getResourceAsStream]. */
+    fun close() {
+        for (zip in openZips.values) {
+            try {
+                zip.close()
+            } catch (_: IOException) {
+                // Best effort at shutdown of a run; the run's own
+                // result must not be masked by a close failure.
+            }
+        }
+        openZips.clear()
     }
 }
 
