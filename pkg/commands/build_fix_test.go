@@ -285,6 +285,15 @@ func TestGatherProguardRulesKeepsUmpAndAdsIdentifier(t *testing.T) {
 	for _, want := range []string{
 		"-keep class com.google.android.ump.** { *; }",
 		"-keep class com.google.android.gms.ads.identifier.** { *; }",
+		"-keep class com.google.android.gms.ads.preload.** { *; }",
+		"-keep class com.google.android.gms.ads.interstitial.InterstitialAdPreloader { *; }",
+		"-keep class com.google.android.gms.ads.rewarded.RewardedAdPreloader { *; }",
+		"-keep class com.google.android.gms.ads.appopen.AppOpenAdPreloader { *; }",
+		"-keep class com.google.android.gms.ads.rewarded.ServerSideVerificationOptions { *; }",
+		"-keep class com.google.android.gms.ads.AdValue { *; }",
+		"-keep class com.google.android.gms.ads.OnPaidEventListener { *; }",
+		"-keep class com.google.android.gms.ads.ResponseInfo { *; }",
+		"-keep class com.google.android.gms.ads.AdapterResponseInfo { *; }",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("gatherProguardRules missing %q;\n got:\n%s", want, joined)

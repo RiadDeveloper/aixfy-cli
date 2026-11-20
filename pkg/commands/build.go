@@ -2650,6 +2650,23 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) []string {
 	// own API, so the tool keeps them here.
 	rules = append(rules, "-keep class com.google.android.ump.** { *; }")
 	rules = append(rules, "-keep class com.google.android.gms.ads.identifier.** { *; }")
+	// The ad preloaders, server-side verification options, paid-event
+	// value/listener and response info are called directly from
+	// extension code, but R8's tree-shaking has silently dropped such
+	// library classes before (the UMP consent SDK, 2026-11-20), so
+	// they are kept by name here. Without them, PreloadAd, the SSV
+	// properties, the AdPaid event and GetResponseInfo would do
+	// nothing at runtime.
+	rules = append(rules, "-keep class com.google.android.gms.ads.preload.** { *; }")
+	rules = append(rules, "-keep class com.google.android.gms.ads.interstitial.InterstitialAdPreloader { *; }")
+	rules = append(rules, "-keep class com.google.android.gms.ads.rewarded.RewardedAdPreloader { *; }")
+	rules = append(rules, "-keep class com.google.android.gms.ads.appopen.AppOpenAdPreloader { *; }")
+	rules = append(rules, "-keep class com.google.android.gms.ads.rewarded.ServerSideVerificationOptions { *; }")
+	rules = append(rules, "-keep class com.google.android.gms.ads.rewarded.ServerSideVerificationOptions$* { *; }")
+	rules = append(rules, "-keep class com.google.android.gms.ads.AdValue { *; }")
+	rules = append(rules, "-keep class com.google.android.gms.ads.OnPaidEventListener { *; }")
+	rules = append(rules, "-keep class com.google.android.gms.ads.ResponseInfo { *; }")
+	rules = append(rules, "-keep class com.google.android.gms.ads.AdapterResponseInfo { *; }")
 	// OneSignal's own classes reference each other in ways ProGuard
 	// flags as unresolved (optional code paths the SDK never takes
 	// without the missing piece). Silence those, and keep the one
