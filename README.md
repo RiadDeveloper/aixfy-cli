@@ -34,13 +34,13 @@ cd MyExt
 aixfy build
 ```
 
-Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extension → Import extension). Rebuilds are incremental: if nothing changed since the last build, it finishes in a fraction of a second; pass `--force` to rebuild anyway.
+Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extension → Import extension). Rebuilds are incremental: if nothing changed since the last build, it finishes in a fraction of a second with the Maven resolver (a few seconds with the default Gradle resolver); pass `--force` to rebuild anyway.
 
 ## Commands
 
 | Command | Description |
 | :--- | :--- |
-| **`aixfy build`** | Compiles the extension project in the current directory. `aixfy build -o` applies hard zip compression to `AndroidRuntime.jar` (smaller file, not shrinking); ProGuard is `-r` and R8 is `-s`. Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`. Rebuilds are incremental: if nothing changed since the last build, it finishes in a fraction of a second; pass `--force` to rebuild anyway. |
+| **`aixfy build`** | Compiles the extension project in the current directory. `aixfy build -o` applies hard zip compression to `AndroidRuntime.jar` (smaller file, not shrinking); ProGuard is `-r` and R8 is `-s`. Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`. Rebuilds are incremental: if nothing changed since the last build, it finishes in a fraction of a second with the Maven resolver (a few seconds with the default Gradle resolver); pass `--force` to rebuild anyway. |
 | **`aixfy test`** | Runs the extension's unit tests from `test/` with JUnit 5 (JUnit 4 tests work too). Run `aixfy test --init` once to scaffold a test file for each component, then write plain JUnit tests against your component — no phone or emulator needed. `--filter` runs the tests whose class name contains the given text (it can match more than one class), `--list` lists the tests without running them. |
 | **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java` creates the package `com.test.myext` — the extension name is appended to the package you give). Any language other than Java falls through to the Kotlin template, and missing `-p`/`-a`/`-l` flags prompt interactively. New projects have versioned output on by default. Add `--ide intellij|eclipse|vscode|all` (default `all`) to pick which editor files get generated. |
 | **`aixfy ide`** | Regenerates the IntelliJ, Eclipse, and VS Code editor files for the project in the current directory, from the dependencies as they are resolved right now. Run it after `aixfy sync` or after editing `aixfy.yml` so the editor sees the same libraries the build does. Same `--ide` flag as `create` to pick one editor. |
@@ -123,7 +123,7 @@ original_names:
 
 ### Incremental builds
 
-`aixfy build` remembers the last build's fingerprint — your `aixfy.yml`, sources, assets, dependencies, flags and the CLI binary itself. If nothing changed, it skips the whole build and reports the existing `.aix` in a fraction of a second. Any change rebuilds fully. `aixfy clean` clears the remembered state, and `aixfy build --force` rebuilds no matter what.
+`aixfy build` remembers the last build's fingerprint — your `aixfy.yml`, sources, assets, dependencies, flags and the CLI binary itself. If nothing changed, it skips the whole build and reports the existing `.aix` in a fraction of a second with the Maven resolver (a few seconds with the default Gradle resolver). Any change rebuilds fully. `aixfy clean` clears the remembered state, and `aixfy build --force` rebuilds no matter what.
 
 ### `aixfy test`
 

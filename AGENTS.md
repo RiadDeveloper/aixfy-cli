@@ -249,9 +249,9 @@ duplicates — `classes.jar` holds only `classes.dex`, while
 .aix. Verified 2026-11-19 against appinventor-sources; see the
 comment on the D8 `--output` in `pkg/commands/build.go`.)
 
-## Unmaintained Go dependencies (gg + freetype) — accepted risk, do not swap blindly
+## Unmaintained Go dependencies (gg + freetype + oksvg + rasterx) — accepted risk, do not swap blindly
 
-`go.mod` pins two unmaintained libraries, both used only by the
+`go.mod` pins four unmaintained libraries, all used only by the
 block-image renderer (`pkg/blocks`):
 
 - `github.com/fogleman/gg v1.3.0` (last release 2019) — the 2D drawing
@@ -266,6 +266,16 @@ block-image renderer (`pkg/blocks`):
   `blocks_svg.go` (`loadFont`, the face behind `MeasureTextWidth`)
   and `blocks_rasterizer.go` (`getFontFace`). The faces are created
   with no `Hinting` set, which freetype treats as `HintingNone`.
+- `github.com/srwiley/oksvg v0.0.0-20221011165216-be6e8873101c`
+  (2022) and `github.com/srwiley/rasterx
+  v0.0.0-20220730225603-2ab79fcdd4ef` (2022) — the SVG parser and
+  rasterizer in `blocks_rasterizer.go`: `oksvg.ReadIconStream` parses
+  the generated block SVG, `rasterx.NewScannerGV`/`NewDasher` draw
+  it into the PNG. Same exposure class as gg/freetype below: small,
+  stable, pure Go, and they only ever parse the project's own
+  locally generated `components.json` SVGs and draw block PNGs — no
+  network, no untrusted input — so they are accepted risk on the
+  same terms, not a call to swap them.
 
 Evaluated 2026-11-19 (pre-release round) and rejected — do not redo
 any of these without new evidence:
@@ -298,16 +308,16 @@ any of these without new evidence:
    just copied in. It buys nothing (the pins + `go.sum` already pin
    the exact bytes) and adds a maintenance surface nobody owns.
 
-Why keeping them is safe enough for now: both libraries are small,
-stable, pure Go, and only ever parse a local system font file and
-draw the project's own `components.json` SVGs — no network, no
-untrusted input. `govulncheck ./...` on 2026-11-19 (Go 1.27.4):
+Why keeping them is safe enough for now: all four libraries are small,
+stable, pure Go, and only ever parse a local system font file or the
+project's own locally generated `components.json` SVGs and draw block
+PNGs — no network, no untrusted input. `govulncheck ./...` on 2026-11-19 (Go 1.27.4):
 0 vulnerabilities affecting this code; the advisories it does list
 are in x/net, x/text, x/image and x/sys — none of them gg or
 freetype, and none of them called by this code.
 
-Revisit when ANY of these happens: a CVE / Go advisory names gg or
-freetype (re-run `govulncheck`); a Go release stops compiling them;
+Revisit when ANY of these happens: a CVE / Go advisory names gg,
+freetype, oksvg, or rasterx (re-run `govulncheck`); a Go release stops compiling them;
 a maintained fork appears that is API-identical AND regenerates the
 AdMob + HelperTest2 block PNGs byte-identically; or the block
 renderer is rewritten for another reason anyway. The verification
