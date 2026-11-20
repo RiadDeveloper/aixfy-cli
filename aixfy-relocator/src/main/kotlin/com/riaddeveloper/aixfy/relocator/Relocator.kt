@@ -87,10 +87,25 @@ fun parseSpec(file: File): RelocationSpec {
         }
     }
     require(prefix.isNotEmpty()) { "relocation spec has no prefix line" }
+    require(prefix.endsWith("/")) {
+        "relocation spec line $prefixLine: 'prefix' must end with '/' (got '$prefix'), or relocated names come out mangled (e.g. com/example/repackedcom/foo/Bar)"
+    }
     return RelocationSpec(prefix, classes, fields, keepStrings)
 }
 
 class RelocationRemapper(private val spec: RelocationSpec) : Remapper() {
+    // One precompiled boundary pattern per relocated class, in both
+    // spellings (internal and dotted): replaceOnBoundaries used to
+    // recompile a Pattern on every call — once per string constant
+    // per relocated class, millions of compilations on a large jar.
+    private val stringReplacements: List<Pair<java.util.regex.Pattern, String>> =
+        spec.classes.flatMap { cls ->
+            listOf(
+                boundaryPattern(cls) to spec.prefix + cls,
+                boundaryPattern(cls.replace('/', '.')) to (spec.prefix + cls).replace('/', '.')
+            )
+        }
+
     override fun map(internalName: String): String {
         return if (spec.classes.contains(internalName)) spec.prefix + internalName else internalName
     }
@@ -108,35 +123,33 @@ class RelocationRemapper(private val spec: RelocationSpec) : Remapper() {
         if (spec.keepStrings.contains(value)) return value
         if (!value.contains('/') && !value.contains('.')) return value
         var out: String = value
-        for (cls in spec.classes) {
-            // Replace only on token boundaries: an occurrence that is
-            // part of a longer identifier (com/foo/Barista when
-            // relocating com/foo/Bar) must NOT be rewritten. A match
-            // counts when it is exact, or followed by a separator
-            // ('$', '/', '.', ';', ... — anything that cannot continue
-            // an identifier), and preceded by the start or a separator
-            // (never a letter/digit/_/$/'/'/'.', or the match would be
-            // a suffix of a longer name).
-            out = replaceOnBoundaries(out, cls, spec.prefix + cls)
-            val dotted = cls.replace('/', '.')
-            out = replaceOnBoundaries(out, dotted, (spec.prefix + cls).replace('/', '.'))
+        for ((pattern, replacement) in stringReplacements) {
+            out = replaceOnBoundaries(out, pattern, replacement)
         }
         return out
     }
 }
 
 /**
- * Replaces every occurrence of [from] in [value] with [to] that sits on
- * a token boundary (see [RelocationRemapper.mapValue]): the character
- * before the match (if any) must not be an identifier character, '$',
- * '/' or '.', and the character after it (if any) must not be an
- * identifier character ('$' is allowed after — Bar$Inner is still
- * Bar's inner class, so the prefix applies).
+ * The token-boundary pattern for [from]: a match counts when it is
+ * exact, or followed by a separator ('$', '/', '.', ';', ... — anything
+ * that cannot continue an identifier), and preceded by the start or a
+ * separator (never a letter/digit/_/$/'/'/'.', or the match would be
+ * a suffix of a longer name). An occurrence that is part of a longer
+ * identifier (com/foo/Barista when relocating com/foo/Bar) must NOT
+ * be rewritten.
  */
-private fun replaceOnBoundaries(value: String, from: String, to: String): String {
-    val pattern = java.util.regex.Pattern.compile(
+private fun boundaryPattern(from: String): java.util.regex.Pattern {
+    return java.util.regex.Pattern.compile(
         "(?<![A-Za-z0-9_\$/.])" + java.util.regex.Pattern.quote(from) + "(?![A-Za-z0-9_])"
     )
+}
+
+/**
+ * Replaces every occurrence of a token-boundary match of [pattern] in
+ * [value] with [to] (see [boundaryPattern]).
+ */
+private fun replaceOnBoundaries(value: String, pattern: java.util.regex.Pattern, to: String): String {
     return pattern.matcher(value).replaceAll(java.util.regex.Matcher.quoteReplacement(to))
 }
 
