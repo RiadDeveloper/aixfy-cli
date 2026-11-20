@@ -646,8 +646,23 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 	}
 
 	if len(manifests) == 0 {
-		bc.lgr.Dbg("No manifests found in dependencies; skipping manifest merge")
-		os.Remove(outputManifest)
+		bc.lgr.Dbg("No manifests found in dependencies; copying the extension's own manifest so its components still get keep rules")
+		// The merged manifest is the only thing getManifestClasses
+		// reads: deleting it here used to leave the extension's own
+		// activities/services/receivers/providers with no ProGuard/R8
+		// keep rule, while the processor still listed them in the
+		// build infos (it falls back to src/AndroidManifest.xml).
+		// Copy the main manifest through unchanged instead.
+		mainData, err := os.ReadFile(mainManifest)
+		if err != nil {
+			return fmt.Errorf("cannot read src/AndroidManifest.xml at %s: %w", mainManifest, err)
+		}
+		if err := os.MkdirAll(bc.fs.BuildFilesDir(), 0755); err != nil {
+			return fmt.Errorf("failed to create build files dir: %w", err)
+		}
+		if err := os.WriteFile(outputManifest, mainData, 0644); err != nil {
+			return fmt.Errorf("failed to copy src/AndroidManifest.xml to %s: %w", outputManifest, err)
+		}
 		return nil
 	}
 
@@ -2030,22 +2045,32 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 	buildInfosFile := filepath.Join(bc.fs.BuildRawDir(), "files", "component_build_infos.json")
 	if _, err := os.Stat(buildInfosFile); err == nil {
 		infoBytes, err := os.ReadFile(buildInfosFile)
-		if err == nil {
-			// The processor writes component_build_infos.json as a JSON
-			// array of objects (not a map), so unmarshal into a slice.
-			var buildInfos []map[string]interface{}
-			if err := json.Unmarshal(infoBytes, &buildInfos); err == nil {
-				for _, infoMap := range buildInfos {
-					if v, ok := infoMap["version"]; ok {
-						infoMap["version"] = incrVersion(v)
-					}
-				}
-				updatedInfoBytes, err := json.MarshalIndent(buildInfos, "", "  ")
-				if err == nil {
-					_ = os.WriteFile(buildInfosFile, updatedInfoBytes, 0644)
-				}
+		if err != nil {
+			return "", err
+		}
+		// The processor writes component_build_infos.json as a JSON
+		// array of objects (not a map), so unmarshal into a slice.
+		var buildInfos []map[string]interface{}
+		if err := json.Unmarshal(infoBytes, &buildInfos); err != nil {
+			return "", err
+		}
+		for _, infoMap := range buildInfos {
+			if v, ok := infoMap["version"]; ok {
+				infoMap["version"] = incrVersion(v)
 			}
 		}
+		updatedInfoBytes, err := json.MarshalIndent(buildInfos, "", "  ")
+		if err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(buildInfosFile, updatedInfoBytes, 0644); err != nil {
+			return "", err
+		}
+	} else if !os.IsNotExist(err) {
+		// A stat failure other than "missing" (e.g. permissions) is
+		// a real failure, not "no infos file": report it instead of
+		// silently shipping components.json at N+1 with infos at N.
+		return "", err
 	}
 
 	if len(comps) > 0 {
@@ -2494,7 +2519,14 @@ func (bc *BuildCommand) getManifestClasses() []string {
 	manifestPath := filepath.Join(bc.fs.BuildFilesDir(), "AndroidManifest.xml")
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return nil
+		// Belt and braces beside mergeManifests copying the main
+		// manifest through: a stale build dir (or a build that never
+		// merged) must not silently drop the extension's own
+		// components from the keep rules.
+		data, err = os.ReadFile(filepath.Join(bc.fs.SrcDir(), "AndroidManifest.xml"))
+		if err != nil {
+			return nil
+		}
 	}
 
 	type ManifestComponent struct {
@@ -2503,12 +2535,15 @@ func (bc *BuildCommand) getManifestClasses() []string {
 		TargetActivity     string `xml:"http://schemas.android.com/apk/res/android targetActivity,attr"`
 	}
 	type ManifestApplication struct {
-		Name            string              `xml:"http://schemas.android.com/apk/res/android name,attr"`
-		Activities      []ManifestComponent `xml:"activity"`
-		ActivityAliases []ManifestComponent `xml:"activity-alias"`
-		Services        []ManifestComponent `xml:"service"`
-		Receivers       []ManifestComponent `xml:"receiver"`
-		Providers       []ManifestComponent `xml:"provider"`
+		Name                string              `xml:"http://schemas.android.com/apk/res/android name,attr"`
+		BackupAgent         string              `xml:"http://schemas.android.com/apk/res/android backupAgent,attr"`
+		ManageSpaceActivity string              `xml:"http://schemas.android.com/apk/res/android manageSpaceActivity,attr"`
+		AppComponentFactory string              `xml:"http://schemas.android.com/apk/res/android appComponentFactory,attr"`
+		Activities          []ManifestComponent `xml:"activity"`
+		ActivityAliases     []ManifestComponent `xml:"activity-alias"`
+		Services            []ManifestComponent `xml:"service"`
+		Receivers           []ManifestComponent `xml:"receiver"`
+		Providers           []ManifestComponent `xml:"provider"`
 	}
 	type ManifestXML struct {
 		Package          string              `xml:"package,attr"`
@@ -2552,6 +2587,13 @@ func (bc *BuildCommand) getManifestClasses() []string {
 		}
 	}
 	add(m.Application.Name)
+	// Application-level class attributes (same set rewriteManifestXML
+	// in resrename.go treats as class names): without these, a
+	// backup agent, manage-space activity or app component factory
+	// is renamed/stripped while the manifest still names it.
+	add(m.Application.BackupAgent)
+	add(m.Application.ManageSpaceActivity)
+	add(m.Application.AppComponentFactory)
 	for _, c := range m.Application.Activities {
 		add(c.Name)
 		add(c.ParentActivityName)

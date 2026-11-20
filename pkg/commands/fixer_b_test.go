@@ -69,7 +69,8 @@ func TestIsStableVersionAnchored(t *testing.T) {
 	}
 }
 
-// P2: --update replaces one list-item line, never comments.
+// P2 (fixed by R3-P1-13): --update replaces one list-item line in the
+// caller's own section, never comments and never another section.
 func TestUpdateCoordLine(t *testing.T) {
 	lines := []string{
 		"dependencies:",
@@ -78,7 +79,7 @@ func TestUpdateCoordLine(t *testing.T) {
 		"provided_dependencies:",
 		"  - 'com.example:foo:1.0.0'",
 	}
-	if !updateCoordLine(lines, "com.example:foo:1.0.0", "com.example:foo:2.0.0") {
+	if !updateCoordLine(lines, "dependencies", "com.example:foo:1.0.0", "com.example:foo:2.0.0") {
 		t.Fatal("should have replaced the first list item")
 	}
 	if !strings.Contains(lines[1], "2.0.0") {
@@ -89,6 +90,78 @@ func TestUpdateCoordLine(t *testing.T) {
 	}
 	if strings.Contains(lines[4], "2.0.0") {
 		t.Fatalf("second section must not be rewritten by one call: %q", lines[4])
+	}
+}
+
+// R3-P1-13: the same coordinate in two sections with different
+// versions — only the caller's section is rewritten.
+func TestUpdateCoordLineSameCoordTwoSections(t *testing.T) {
+	lines := []string{
+		"dependencies:",
+		"  - 'com.example:foo:1.0.0'",
+		"provided_dependencies:",
+		"  - 'com.example:foo:1.5.0'",
+	}
+	if !updateCoordLine(lines, "provided_dependencies", "com.example:foo:1.5.0", "com.example:foo:2.0.0") {
+		t.Fatal("should have replaced the provided_dependencies item")
+	}
+	if strings.Contains(lines[1], "2.0.0") {
+		t.Fatalf("dependencies line must not be rewritten: %q", lines[1])
+	}
+	if !strings.Contains(lines[3], "2.0.0") {
+		t.Fatalf("provided_dependencies line not updated: %q", lines[3])
+	}
+}
+
+// R3-P1-13: a coordinate listed in compile_time: before dependencies:
+// must not be rewritten when the update belongs to dependencies:.
+func TestUpdateCoordLineSkipsEarlierSection(t *testing.T) {
+	lines := []string{
+		"compile_time:",
+		"  - 'com.example:foo:1.0.0'",
+		"dependencies:",
+		"  - 'com.example:foo:1.0.0'",
+	}
+	if !updateCoordLine(lines, "dependencies", "com.example:foo:1.0.0", "com.example:foo:2.0.0") {
+		t.Fatal("should have replaced the dependencies item")
+	}
+	if strings.Contains(lines[1], "2.0.0") {
+		t.Fatalf("compile_time line must not be rewritten: %q", lines[1])
+	}
+	if !strings.Contains(lines[3], "2.0.0") {
+		t.Fatalf("dependencies line not updated: %q", lines[3])
+	}
+}
+
+// R3-P1-13: the coordinate must match as a whole token —
+// "com.example:foo:1.0.0" must not match "com.example:foo:1.0.0.1"
+// (the old substring match corrupted it into "2.0.0.1").
+func TestUpdateCoordLineWholeToken(t *testing.T) {
+	lines := []string{
+		"dependencies:",
+		"  - 'com.example:foo:1.0.0.1'",
+	}
+	if updateCoordLine(lines, "dependencies", "com.example:foo:1.0.0", "com.example:foo:2.0.0") {
+		t.Fatal("a longer version must not match")
+	}
+	if !strings.Contains(lines[1], "1.0.0.1") {
+		t.Fatalf("longer version line was corrupted: %q", lines[1])
+	}
+	// ...but the exact version on a later line is still updated,
+	// with the longer one above it left alone.
+	lines = []string{
+		"dependencies:",
+		"  - 'com.example:foo:1.0.0.1'",
+		"  - 'com.example:foo:1.0.0'",
+	}
+	if !updateCoordLine(lines, "dependencies", "com.example:foo:1.0.0", "com.example:foo:2.0.0") {
+		t.Fatal("should have replaced the exact-version item")
+	}
+	if !strings.Contains(lines[1], "1.0.0.1") || strings.Contains(lines[1], "2.0.0") {
+		t.Fatalf("longer version line must be untouched: %q", lines[1])
+	}
+	if !strings.Contains(lines[2], "2.0.0") {
+		t.Fatalf("exact version line not updated: %q", lines[2])
 	}
 }
 

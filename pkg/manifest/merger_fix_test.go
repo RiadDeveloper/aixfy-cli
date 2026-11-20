@@ -211,3 +211,96 @@ func TestMergeEmptyLibraryManifestReturnsError(t *testing.T) {
 		t.Fatalf("Merge on an empty library manifest must return an error")
 	}
 }
+
+// R3-P1-7: a library manifest carrying uses-sdk, uses-native-library,
+// uses-permission-sdk-m, supports-gl-texture, uses-configuration and
+// compatible-screens must not lose them in the merge. uses-sdk bounds
+// widen to satisfy both manifests (lower min, higher target).
+func TestMergeKeepsUsesSdkAndFriends(t *testing.T) {
+	main := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="33" />
+    <application android:name=".MainApp">
+        <activity android:name=".MainActivity" />
+    </application>
+</manifest>`
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+    <uses-native-library android:name="libfoo.so" android:required="false" />
+    <uses-permission-sdk-m android:name="android.permission.POST_NOTIFICATIONS" />
+    <supports-gl-texture android:name="GL_OES_compressed_ETC1_RGB8_texture" />
+    <uses-configuration android:reqFiveWayNav="true" />
+    <compatible-screens>
+        <screen android:screenSize="normal" android:screenDensity="hdpi" />
+    </compatible-screens>
+    <application>
+        <activity android:name=".LibActivity" />
+    </application>
+</manifest>`
+	out := mergeForTest(t, main, lib)
+	for _, want := range []string{
+		`android:minSdkVersion="21"`,
+		`android:targetSdkVersion="34"`,
+		`android:name="libfoo.so"`,
+		`android:name="android.permission.POST_NOTIFICATIONS"`,
+		`android:name="GL_OES_compressed_ETC1_RGB8_texture"`,
+		`android:reqFiveWayNav="true"`,
+		`<compatible-screens>`,
+		`android:screenSize="normal"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s in:\n%s", want, out)
+		}
+	}
+	// The widened bounds must not duplicate the element.
+	if n := strings.Count(out, "<uses-sdk"); n != 1 {
+		t.Errorf("expected exactly one <uses-sdk>, got %d in:\n%s", n, out)
+	}
+}
+
+// R3-P1-7: with no <uses-sdk> in the main manifest, the library's is
+// taken whole.
+func TestMergeUsesSdkFromLibraryWhenMainHasNone(t *testing.T) {
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+    <application>
+        <activity android:name=".LibActivity" />
+    </application>
+</manifest>`
+	out := mergeForTest(t, mergerTestMain, lib)
+	if !strings.Contains(out, `android:minSdkVersion="21"`) || !strings.Contains(out, `android:targetSdkVersion="34"`) {
+		t.Errorf("library <uses-sdk> was not carried over:\n%s", out)
+	}
+}
+
+// R3-P1-8: the merged manifest must write a plain <application>
+// element, never <android:application>.
+func TestMergeApplicationNotNamespaced(t *testing.T) {
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <application android:name=".LibApp">
+        <activity android:name=".LibActivity" />
+    </application>
+</manifest>`
+	out := mergeForTest(t, mergerTestMain, lib)
+	if strings.Contains(out, "android:application") {
+		t.Errorf("merged manifest still has a namespaced <android:application>:\n%s", out)
+	}
+	if !strings.Contains(out, "<application ") || !strings.Contains(out, "</application>") {
+		t.Errorf("merged manifest has no plain <application> element:\n%s", out)
+	}
+	// A main manifest with no <application> at all gets a plain one
+	// created, not a namespaced one either.
+	bareMain := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+</manifest>`
+	out2 := mergeForTest(t, bareMain, lib)
+	if strings.Contains(out2, "android:application") {
+		t.Errorf("created <application> is namespaced:\n%s", out2)
+	}
+	if !strings.Contains(out2, "<application") {
+		t.Errorf("no <application> element created:\n%s", out2)
+	}
+}

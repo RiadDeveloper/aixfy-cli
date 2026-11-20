@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -294,6 +295,54 @@ func findChild(parent *Node, local string) *Node {
 	return nil
 }
 
+// mergeUsesSdk merges a library's <uses-sdk> into the main manifest:
+// with no main <uses-sdk> the library's is taken whole; otherwise the
+// bounds are widened to satisfy both — the lower minSdkVersion, the
+// higher targetSdkVersion, the lower maxSdkVersion. An attribute the
+// main manifest does not set is copied from the library.
+func mergeUsesSdk(dest *Node, src *Node) {
+	main := findChild(dest, "uses-sdk")
+	if main == nil {
+		dest.Children = append(dest.Children, cloneNode(src))
+		return
+	}
+	// minSdkVersion: lower wins; targetSdkVersion: higher wins;
+	// maxSdkVersion: lower wins. "lower"/"higher" only apply to
+	// plain numbers — a codename keeps the main value.
+	mergeSdkAttr := func(local string, pickLower bool) {
+		libVal := src.GetAttr("*", local)
+		if libVal == "" {
+			return
+		}
+		mainVal := main.GetAttr("*", local)
+		if mainVal == "" {
+			main.Attrs = append(main.Attrs, xml.Attr{Name: xml.Name{Space: AndroidNS, Local: local}, Value: libVal})
+			return
+		}
+		libN, libErr := strconv.Atoi(libVal)
+		mainN, mainErr := strconv.Atoi(mainVal)
+		if libErr != nil || mainErr != nil {
+			return
+		}
+		picked := mainN
+		if pickLower {
+			if libN < mainN {
+				picked = libN
+			}
+		} else if libN > mainN {
+			picked = libN
+		}
+		for i, a := range main.Attrs {
+			if a.Name.Local == local {
+				main.Attrs[i].Value = strconv.Itoa(picked)
+			}
+		}
+	}
+	mergeSdkAttr("minSdkVersion", true)
+	mergeSdkAttr("targetSdkVersion", false)
+	mergeSdkAttr("maxSdkVersion", true)
+}
+
 // mergeNamedChild merges one library manifest child into dest: when
 // it carries an android:name it is deduplicated by (element, name);
 // otherwise it is deduplicated by full structural equality. Used for
@@ -399,8 +448,7 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 		return fmt.Errorf("invalid manifest root element: %s", mainRoot.Name.Local)
 	}
 
-	mainApp := findOrCreateChild(mainRoot, AndroidNS, "application")
-	mainApp.Name.Space = AndroidNS
+	mainApp := findOrCreateChild(mainRoot, "", "application")
 
 	for _, libPath := range libPaths {
 		libData, err := os.ReadFile(libPath)
@@ -449,7 +497,7 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 
 		for _, libChild := range libRoot.Children {
 			switch libChild.Name.Local {
-			case "uses-permission", "uses-permission-sdk-23", "uses-feature":
+			case "uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m", "uses-feature":
 				name := libChild.GetAndroidName()
 				if name != "" {
 					duplicate := findDuplicateNode(mainRoot.Children, libChild.Name.Local, name)
@@ -467,6 +515,29 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 					if !found {
 						mainRoot.Children = append(mainRoot.Children, cloneNode(libChild))
 					}
+				}
+
+			case "uses-sdk":
+				// Merge SDK bounds: the merged manifest must satisfy
+				// both manifests, so minSdkVersion is the lower of
+				// the two and targetSdkVersion the higher (and
+				// maxSdkVersion the lower, when both set one). A
+				// non-numeric value (API codename) keeps the main
+				// manifest's value — it cannot be compared.
+				mergeUsesSdk(mainRoot, libChild)
+
+			case "uses-native-library", "supports-gl-texture", "uses-configuration":
+				// Dedup by android:name when present, else by full
+				// structural equality (uses-configuration carries
+				// no name, only requirement attributes).
+				mergeNamedChild(mainRoot, libChild)
+
+			case "compatible-screens":
+				// At most one, like supports-screens: the main
+				// manifest's wins when present, otherwise the
+				// library's is taken.
+				if findChild(mainRoot, "compatible-screens") == nil {
+					mainRoot.Children = append(mainRoot.Children, cloneNode(libChild))
 				}
 
 			case "permission", "permission-group", "uses-library", "instrumentation":
@@ -516,6 +587,13 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 					}
 				}
 				mergeChildren(mainApp, libChild)
+
+			default:
+				// Any other top-level element used to vanish
+				// silently. Say so on stderr (this package has no
+				// logger) so a lost element is visible instead of
+				// a mystery at app-build time.
+				fmt.Fprintf(os.Stderr, "warning: dropping unhandled element <%s> from library manifest %s\n", libChild.Name.Local, libPath)
 			}
 		}
 	}

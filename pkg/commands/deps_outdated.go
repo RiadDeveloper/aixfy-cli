@@ -28,6 +28,7 @@ type outdatedEntry struct {
 	current  string
 	latest   string
 	note     string // why it was skipped, if it was
+	section  string // aixfy.yml section the coordinate came from
 }
 
 // unstableSegmentRe matches one whole version segment (between '.' or
@@ -146,6 +147,7 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 				checkedCount++
 				outdatedCount++
 				dc.lgr.Log(fmt.Sprintf("  %s:%s  %s  →  %s", e.group, e.artifact, e.current, color.GreenString(e.latest)))
+				e.section = section.title
 				toUpdate = append(toUpdate, e)
 			default:
 				checkedCount++
@@ -193,7 +195,7 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 			newCoord += ":" + parsed.Classifier
 		}
 		newCoord += ":" + e.latest
-		if !updateCoordLine(lines, e.coord, newCoord) {
+		if !updateCoordLine(lines, e.section, e.coord, newCoord) {
 			dc.lgr.Warn(fmt.Sprintf("Could not find %s in aixfy.yml — skipped.", e.coord))
 			continue
 		}
@@ -208,18 +210,56 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 	return dc.RunSync(false, false, false, false, false)
 }
 
-// updateCoordLine replaces oldCoord with newCoord on the single list-item
-// line that carries it (a "- ..." line, quoted or not), and reports
-// whether it replaced anything. Comment lines are never touched.
-func updateCoordLine(lines []string, oldCoord, newCoord string) bool {
+// updateCoordLine replaces oldCoord with newCoord on the single
+// list-item line that carries it inside the given top-level section
+// (a "- ..." line, quoted or not), and reports whether it replaced
+// anything. Comment lines are never touched, lines in other sections
+// are never touched, and oldCoord must match as a whole token: a
+// line holding "com.example:foo:1.0.0.1" is not a match for
+// "com.example:foo:1.0.0" (replacing there used to corrupt the
+// version into "com.example:foo:2.0.0.1").
+func updateCoordLine(lines []string, section, oldCoord, newCoord string) bool {
+	// Characters that mean the matched text is part of a longer
+	// token (a longer version, a longer coordinate, a longer name).
+	isTokenChar := func(b byte) bool {
+		return b == '.' || b == '-' || b == '_' || b == ':' ||
+			(b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+	}
+	currentSection := ""
 	for i, line := range lines {
+		// A top-level "name:" line (no leading whitespace) opens a
+		// new section; indented keys belong to the current one.
+		if len(line) > 0 && line[0] != ' ' && line[0] != '\t' && line[0] != '#' {
+			if idx := strings.Index(line, ":"); idx > 0 {
+				name := strings.TrimSpace(line[:idx])
+				rest := strings.TrimSpace(line[idx+1:])
+				if rest == "" || strings.HasPrefix(rest, "#") {
+					currentSection = name
+				}
+			}
+		}
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "#") || !strings.HasPrefix(trimmed, "-") {
 			continue
 		}
-		if strings.Contains(line, oldCoord) {
-			lines[i] = strings.Replace(line, oldCoord, newCoord, 1)
-			return true
+		if currentSection != section {
+			continue
+		}
+		// Find a whole-token occurrence of oldCoord on this line.
+		for start := 0; start < len(line); {
+			idx := strings.Index(line[start:], oldCoord)
+			if idx < 0 {
+				break
+			}
+			pos := start + idx
+			end := pos + len(oldCoord)
+			beforeOK := pos == 0 || !isTokenChar(line[pos-1])
+			afterOK := end >= len(line) || !isTokenChar(line[end])
+			if beforeOK && afterOK {
+				lines[i] = line[:pos] + newCoord + line[end:]
+				return true
+			}
+			start = pos + 1
 		}
 	}
 	return false

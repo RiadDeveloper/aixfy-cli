@@ -440,9 +440,11 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	needProjectSync := dc.doProjectDepsNeedSync(cfg, extDeps)
 
 	if force || (!onlyDev && needProjectSync) {
-		if dc.lib.ExtensionDepsBox != nil {
-			dc.lib.ExtensionDepsBox.Clear()
-		}
+		// No up-front Clear() here: the post-success Retain(keep)
+		// at the end of syncArtifactsWithMaven / the Gradle
+		// equivalent is the only prune. Clearing first destroyed
+		// the last good cache when the sync then failed, forcing
+		// a full re-download (and breaking offline builds).
 		dc.lgr.StartTask("Syncing project dependencies")
 
 		var extCoords []string

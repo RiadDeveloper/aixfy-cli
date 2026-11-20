@@ -300,3 +300,149 @@ func TestGatherProguardRulesKeepsUmpAndAdsIdentifier(t *testing.T) {
 		}
 	}
 }
+
+// R3-P1-1: with no dependency manifests the extension's own manifest
+// components must still get keep rules. getManifestClasses falls back
+// to src/AndroidManifest.xml when no merged manifest exists, and
+// collects the application-level class attributes (backupAgent,
+// manageSpaceActivity, appComponentFactory) that rewriteManifestXML
+// already treats as class names.
+func TestGetManifestClassesFallbackToSrcManifest(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	// Only the extension's own manifest exists: no merged manifest
+	// in the build dir (the no-dependency case).
+	manifest := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <application android:name=".MyApp" android:backupAgent=".MyBackupAgent" android:manageSpaceActivity=".ManageSpace" android:appComponentFactory="com.example.app.MyFactory">
+        <activity android:name=".MainActivity" />
+        <service android:name="com.example.app.MyService" />
+    </application>
+</manifest>`
+	if err := os.MkdirAll(fs.SrcDir(), 0755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.SrcDir(), "AndroidManifest.xml"), []byte(manifest), 0644); err != nil {
+		t.Fatalf("write src manifest: %v", err)
+	}
+	got := bc.getManifestClasses()
+	want := []string{
+		"com.example.app.MyApp",
+		"com.example.app.MyBackupAgent",
+		"com.example.app.ManageSpace",
+		"com.example.app.MyFactory",
+		"com.example.app.MainActivity",
+		"com.example.app.MyService",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("expected %d classes %v, got %v", len(want), want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("class %d: expected %q, got %q", i, want[i], got[i])
+		}
+	}
+	// And the keep rules actually carry them: this is the rule set
+	// ProGuard/R8 runs with.
+	joined := strings.Join(bc.gatherProguardRules(&config.Config{CollectRules: false}), "\n")
+	for _, cls := range want {
+		rule := "-keep class " + cls + " { *; }"
+		if !strings.Contains(joined, rule) {
+			t.Errorf("gatherProguardRules missing %q", rule)
+		}
+	}
+}
+
+// R3-P1-1: the same application-level class attributes are collected
+// from the merged manifest too, not only via the src fallback.
+func TestGetManifestClassesApplicationAttrs(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	manifest := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <application android:backupAgent="BackupAgent" android:appComponentFactory=".Factory">
+        <activity android:name=".MainActivity" />
+    </application>
+</manifest>`
+	if err := os.MkdirAll(fs.BuildFilesDir(), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.BuildFilesDir(), "AndroidManifest.xml"), []byte(manifest), 0644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	got := bc.getManifestClasses()
+	want := []string{
+		"com.example.app.BackupAgent",
+		"com.example.app.Factory",
+		"com.example.app.MainActivity",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("expected %d classes %v, got %v", len(want), want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("class %d: expected %q, got %q", i, want[i], got[i])
+		}
+	}
+}
+
+// R3-P1-2: a corrupt component_build_infos.json must fail the version
+// bump instead of being silently skipped (which shipped components.json
+// at N+1 with the infos still at N).
+func TestIncrementComponentVersionsInfosFailure(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := os.MkdirAll(filepath.Join(fs.BuildRawDir(), "files"), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "components.json"), []byte(`[{"type": "com.example.Foo", "version": 1}]`), 0644); err != nil {
+		t.Fatalf("write components.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "files", "component_build_infos.json"), []byte(`[{"type": "com.example.Foo", "version": 1`), 0644); err != nil {
+		t.Fatalf("write build infos: %v", err)
+	}
+	if _, err := bc.incrementComponentVersions(); err == nil {
+		t.Fatal("corrupt component_build_infos.json must fail the version bump, got nil error")
+	}
+}
+
+// R3-P1-2: the happy path still bumps both files together.
+func TestIncrementComponentVersionsBumpsInfos(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := os.MkdirAll(filepath.Join(fs.BuildRawDir(), "files"), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "components.json"), []byte(`[{"type": "com.example.Foo", "version": 1}]`), 0644); err != nil {
+		t.Fatalf("write components.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "files", "component_build_infos.json"), []byte(`[{"type": "com.example.Foo", "version": 1}]`), 0644); err != nil {
+		t.Fatalf("write build infos: %v", err)
+	}
+	if _, err := bc.incrementComponentVersions(); err != nil {
+		t.Fatalf("incrementComponentVersions: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(fs.BuildRawDir(), "files", "component_build_infos.json"))
+	if err != nil {
+		t.Fatalf("read build infos: %v", err)
+	}
+	if !strings.Contains(string(data), `"version": 2`) {
+		t.Fatalf("component_build_infos.json was not bumped: %s", data)
+	}
+}
