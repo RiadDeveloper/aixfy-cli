@@ -122,7 +122,7 @@ class AixfyProcessor : AbstractProcessor() {
             .mapNotNull { executableOrError(it, "SimpleFunction")?.let { el -> Function(el, messager, elementUtils) } }
 
         val processedProperties = mutableListOf<Property>()
-        val properties = element.enclosedElements
+        val rawProperties = element.enclosedElements
             .filter { 
                 it.getAnnotation(SimpleProperty::class.java) != null && isPublic(it) 
             }
@@ -133,6 +133,12 @@ class AixfyProcessor : AbstractProcessor() {
                     property
                 }
             }
+        // MIT emits one blockProperties entry per property name: merge
+        // each getter with its setter here, before DesignerProperty is
+        // constructed, so its flags (alwaysSend/defaultValue) and its
+        // no-category check land on the merged entry, not on the first
+        // of two duplicate entries.
+        val properties = mergeProperties(rawProperties)
 
         val designerProperties = element.enclosedElements
             .filter {
@@ -207,6 +213,25 @@ class AixfyProcessor : AbstractProcessor() {
             helpDescription,
             categoryString
         )
+    }
+
+    /**
+     * Merges @SimpleProperty entries sharing a name (a getter and its
+     * setter) into one entry per name, keeping first-seen order. A
+     * conflicting non-UNSET category throws, which process() reports
+     * as a compiler error.
+     */
+    private fun mergeProperties(properties: List<Property>): List<Property> {
+        val merged = linkedMapOf<String, Property>()
+        for (property in properties) {
+            val existing = merged[property.name]
+            if (existing == null) {
+                merged[property.name] = property
+            } else {
+                existing.mergeWith(property)
+            }
+        }
+        return merged.values.toList()
     }
 
     private fun generateInfoFiles(extensions: List<Extension>) {

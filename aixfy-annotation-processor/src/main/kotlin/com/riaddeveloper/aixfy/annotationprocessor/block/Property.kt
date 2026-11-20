@@ -30,7 +30,25 @@ class Property(
     private val priorProperties: MutableList<Property>,
     private val elementUtils: Elements,
 ) : Block(element) {
-    private val accessType: String
+    // Mutable: AixfyProcessor merges a getter and its setter into one
+    // entry (MIT: one blockProperties item per name), so the access
+    // type / visibility / deprecation / category / description / helper
+    // of the surviving entry are recomputed by mergeWith().
+    private var accessType: String
+
+    // Direction of this entry on its own; mergeWith() ORs them.
+    private var readable: Boolean = element.returnType.kind != TypeKind.VOID
+    private var writable: Boolean = element.returnType.kind == TypeKind.VOID
+    // MIT ANDs userVisible across getter and setter: the merged entry
+    // is visible only when both are.
+    var userVisible: Boolean = element.getAnnotation(SimpleProperty::class.java)?.userVisible ?: true
+    // MIT ANDs deprecated the same way; null until a merge sets it.
+    private var effectiveDeprecated: Boolean? = null
+    // First non-blank description across the merged partners.
+    private var mergedDescription: String? = null
+    // Helper adopted from the partner when this entry has none.
+    private var helperOverride: AixfyHelper? = null
+    private var helperOverridden = false
 
     var isColorVal: String? = null
     var shadowVal: String? = null
@@ -48,6 +66,7 @@ class Property(
 
     override val helper: AixfyHelper?
         get() {
+            if (helperOverridden) return helperOverride
             val returnType = this.element.returnType
             val elem = if (returnType.toString() == "void") {
                 // A malformed setter (void, 0 params) has no
@@ -126,6 +145,7 @@ class Property(
 
     override val description: String
         get() {
+            mergedDescription?.let { return it }
             val simpleProp = element.getAnnotation(SimpleProperty::class.java)
             var annotationDesc = simpleProp?.value?.ifBlank { simpleProp.description } ?: ""
             if (annotationDesc.isBlank()) {
@@ -213,9 +233,9 @@ class Property(
 
             try {
                 AixfyHelperType.tryFrom(helperElem)?.apply {
-                    return yailTypeOf(typeName, true)
+                    return yailTypeOf(typeMirror, true)
                 }
-                return yailTypeOf(typeName, false)
+                return yailTypeOf(typeMirror, false)
             } catch (e: Exception) {
                 throw IllegalStateException(
                     "Cannot convert the type of simple property \"$name\" ($typeName) to a YAIL type: ${e.message}. " +
@@ -230,7 +250,7 @@ class Property(
     override fun asJsonObject(): JSONObject = JSONObject().apply {
         put("name", name)
         put("description", description)
-        put("deprecated", deprecated.toString())
+        put("deprecated", (effectiveDeprecated ?: deprecated).toString())
         put("type", returnType)
         put("rw", accessType)
         put("category", category.getName())
@@ -280,5 +300,63 @@ class Property(
             priorProperties.remove(partnerProp)
         }
         return accessType
+    }
+
+    /**
+     * Merges [partner] — the getter or setter of this same property
+     * name — into this entry, MIT-style (ComponentProcessor merges
+     * getter+setter into a single Property; ComponentDescriptorGenerator
+     * emits one blockProperties item per name):
+     * readable/writable are ORed, userVisible and deprecated are ANDed,
+     * the partner's category is adopted when this one is UNSET and
+     * conflicting non-UNSET categories are an error, and the first
+     * non-blank description / helper / colour / shadow / default wins.
+     * DesignerProperty flags are applied later, to this merged entry,
+     * because the merge runs before DesignerProperty is constructed.
+     */
+    fun mergeWith(partner: Property) {
+        if (category != PropertyCategory.UNSET &&
+            partner.category != PropertyCategory.UNSET &&
+            category != partner.category
+        ) {
+            throw IllegalStateException(
+                "Conflicting categories for simple property \"$name\": " +
+                "${category.getName()} vs ${partner.category.getName()}."
+            )
+        }
+        if (category == PropertyCategory.UNSET) category = partner.category
+
+        userVisible = userVisible && partner.userVisible
+        val ownDeprecated = effectiveDeprecated ?: deprecated
+        val partnerDeprecated = partner.effectiveDeprecated ?: partner.deprecated
+        effectiveDeprecated = ownDeprecated && partnerDeprecated
+
+        readable = readable || partner.readable
+        writable = writable || partner.writable
+        accessType = when {
+            !userVisible -> PropertyAccessType.INVISIBLE
+            readable && writable -> PropertyAccessType.READ_WRITE
+            readable -> PropertyAccessType.READ
+            writable -> PropertyAccessType.WRITE
+            else -> PropertyAccessType.INVISIBLE
+        }
+
+        val desc = description.ifBlank { partner.description }
+        if (desc.isNotBlank()) mergedDescription = desc
+
+        val ownHelper = if (helperOverridden) helperOverride else helper
+        if (ownHelper == null) {
+            val partnerHelper = partner.helper
+            if (partnerHelper != null) {
+                helperOverride = partnerHelper
+                helperOverridden = true
+            }
+        }
+
+        if (isColorVal == null) isColorVal = partner.isColorVal
+        if (shadowVal == null) shadowVal = partner.shadowVal
+        if (shadowTypeVal == null) shadowTypeVal = partner.shadowTypeVal
+        if (defaultVal == null) defaultVal = partner.defaultVal
+        if (defaultTypeVal == null) defaultTypeVal = partner.defaultTypeVal
     }
 }

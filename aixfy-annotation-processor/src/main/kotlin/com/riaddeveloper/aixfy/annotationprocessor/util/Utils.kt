@@ -182,10 +182,78 @@ fun binaryName(element: TypeElement): String {
     }
 }
 
+private const val COMPONENT_INTERFACE = "com.google.appinventor.components.runtime.Component"
+
+/**
+ * True when [element] is, or extends/implements (directly or
+ * transitively), `com.google.appinventor.components.runtime.Component`.
+ * This mirrors MIT's `ComponentProcessor.updateComponentTypes`, which
+ * walks the classpath and treats any Component subclass as a component
+ * type — so extension-defined Component subclasses and MIT components
+ * missing from the static list below (AbsoluteArrangement, Chart,
+ * CloudDB, Spreadsheet, ...) resolve as components instead of failing
+ * the build with "Can't convert type ... to a YAIL type".
+ */
+private fun isComponentType(element: TypeElement, visited: MutableSet<String> = mutableSetOf()): Boolean {
+    val qualified = element.qualifiedName.toString()
+    if (qualified == COMPONENT_INTERFACE) return true
+    if (!visited.add(qualified)) return false
+    try {
+        val superMirror = element.superclass
+        if (superMirror.kind != TypeKind.NONE) {
+            val superElement = (superMirror as? DeclaredType)?.asElement() as? TypeElement
+            if (superElement != null && isComponentType(superElement, visited)) return true
+        }
+    } catch (_: Exception) {
+        // The superclass is unavailable (e.g. not on the classpath):
+        // fall through to the interfaces, then the static list.
+    }
+    for (iface in element.interfaces) {
+        val ifaceElement = (iface as? DeclaredType)?.asElement() as? TypeElement ?: continue
+        try {
+            if (isComponentType(ifaceElement, visited)) return true
+        } catch (_: Exception) {
+            // Unavailable interface: keep checking the others.
+        }
+    }
+    return false
+}
+
+/**
+ * Returns a YAIL type for a [TypeMirror], resolving component types
+ * dynamically (see [isComponentType]) and falling back to the static
+ * list / string conversion only when the type's element is unavailable.
+ */
+@Throws(IllegalStateException::class)
+fun yailTypeOf(type: TypeMirror, isHelper: Boolean): String {
+    val name = cleanTypeName(type)
+    if (name.startsWith("java.util.List")) return "list"
+    if (name.startsWith("com.google.appinventor.components.runtime.util.Continuation")) return "continuation"
+    if (name.startsWith("com.google.appinventor.components.runtime.DataSource")) return "component"
+    if (componentTypes.contains(name)) return "component"
+    if (type is DeclaredType) {
+        val element = try {
+            type.asElement() as? TypeElement
+        } catch (_: Exception) {
+            null
+        }
+        if (element != null && isComponentType(element)) return "component"
+    }
+    return yailTypeOf(name, isHelper)
+}
+
 /** Returns a YAIL type from a fully-qualified Java type [name]. */
 @Throws(IllegalStateException::class)
 fun yailTypeOf(name: String, isHelper: Boolean): String {
     if (name.startsWith("java.util.List")) return "list"
+    // MIT ComponentProcessor.java: types starting with
+    // ...runtime.util.Continuation are "continuation", and types
+    // starting with ...runtime.DataSource are "component". (MIT's
+    // YailProcedure -> "procedure" branch is deliberately NOT copied:
+    // it compares a TypeMirror with a String, so it is dead code in
+    // MIT itself and lacking it matches MIT behaviour.)
+    if (name.startsWith("com.google.appinventor.components.runtime.util.Continuation")) return "continuation"
+    if (name.startsWith("com.google.appinventor.components.runtime.DataSource")) return "component"
     if (componentTypes.contains(name))         return "component"
     return when (name) {
         "boolean"                                                          -> "boolean"
