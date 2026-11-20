@@ -922,7 +922,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		fmt.Print("Enter selection (1-7): ")
 		input, err := reader.ReadString('\n')
 		if err != nil {
-			os.Exit(0)
+			menuInputError()
 		}
 		input = strings.TrimSpace(input)
 		val, err := strconv.Atoi(input)
@@ -943,7 +943,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			fmt.Print("Enter selection (1-2): ")
 			input, err := reader.ReadString('\n')
 			if err != nil {
-				os.Exit(0)
+				menuInputError()
 			}
 			input = strings.TrimSpace(input)
 			val, err := strconv.Atoi(input)
@@ -961,7 +961,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			fmt.Print("Enter selection (1-2): ")
 			input, err := reader.ReadString('\n')
 			if err != nil {
-				os.Exit(0)
+				menuInputError()
 			}
 			input = strings.TrimSpace(input)
 			val, err := strconv.Atoi(input)
@@ -984,7 +984,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			fmt.Print("Enter selection (1-2): ")
 			input, err := reader.ReadString('\n')
 			if err != nil {
-				os.Exit(0)
+				menuInputError()
 			}
 			input = strings.TrimSpace(input)
 			val, err := strconv.Atoi(input)
@@ -1002,21 +1002,21 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		fmt.Print("\nEnter your extension name: ")
 		nameInput, err := reader.ReadString('\n')
 		if err != nil {
-			os.Exit(0)
+			menuInputError()
 		}
 		name := strings.TrimSpace(nameInput)
 
 		fmt.Print("Package name (e.g. com.example): ")
 		pkgInput, err := reader.ReadString('\n')
 		if err != nil {
-			os.Exit(0)
+			menuInputError()
 		}
 		pkg := strings.TrimSpace(pkgInput)
 
 		fmt.Print("Author name: ")
 		authorInput, err := reader.ReadString('\n')
 		if err != nil {
-			os.Exit(0)
+			menuInputError()
 		}
 		authorName := strings.TrimSpace(authorInput)
 
@@ -1028,7 +1028,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			fmt.Print("Enter selection (1-2): ")
 			input, err := reader.ReadString('\n')
 			if err != nil {
-				os.Exit(0)
+				menuInputError()
 			}
 			input = strings.TrimSpace(input)
 			if input == "1" {
@@ -1052,7 +1052,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			fmt.Print("Enter selection (1-2): ")
 			input, err := reader.ReadString('\n')
 			if err != nil {
-				os.Exit(0)
+				menuInputError()
 			}
 			input = strings.TrimSpace(input)
 			if input == "1" || input == "2" {
@@ -1085,4 +1085,12 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		fmt.Println(color.New(color.FgHiBlack).Sprint("Goodbye!"))
 		os.Exit(0)
 	}
+}
+
+// menuInputError ends the interactive menu when stdin closes or a
+// read fails: the menu did nothing, so it must not report success
+// (exit 0) the way it used to when stdin was piped or closed.
+func menuInputError() {
+	fmt.Fprintln(os.Stderr, "Input closed — exiting.")
+	os.Exit(1)
 }

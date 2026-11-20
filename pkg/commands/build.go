@@ -154,16 +154,13 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	needDevSync := bc.devDepsNeedSync(cfg)
 	var extDeps []resolver.Artifact
 	var needProjectSync bool
-	if cfg != nil {
-		var err error
-		extDeps, err = bc.lib.ExtensionDependencies(cfg, false, true, true)
-		if err != nil {
-			bc.lgr.Warn(fmt.Sprintf("Could not list extension dependencies (%v); assuming a sync is needed.", err))
-			needProjectSync = true
-		} else {
-			dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
-			needProjectSync = dc.doProjectDepsNeedSync(cfg, extDeps)
-		}
+	extDeps, err = bc.lib.ExtensionDependencies(cfg, false, true, true)
+	if err != nil {
+		bc.lgr.Warn(fmt.Sprintf("Could not list extension dependencies (%v); assuming a sync is needed.", err))
+		needProjectSync = true
+	} else {
+		dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
+		needProjectSync = dc.doProjectDepsNeedSync(cfg, extDeps)
 	}
 
 	if needDevSync || needProjectSync {
@@ -182,7 +179,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// is still valid and the whole build can be skipped.
 	fpOpts := buildstate.FingerprintOptions{
 		Debug: debugBuild, Proguard: pgBuild, R8: r8Build,
-		ZipOptimize: zipOptimize, R8Dex: r8Dex, Blocks: blocks,
+		ZipOptimize: zipOptimize, Blocks: blocks,
 		KeepManifest: keepManifest, Kt: kt,
 		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
 	}
@@ -393,13 +390,16 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.StopTask(true)
 	}
 
-	runR8 := r8Build || r8Dex
-	if !pgBuild && !r8Build && !r8Dex && cfg != nil {
+	// --r8-dex was folded into r8Build above, so r8Dex is always
+	// false here; the config fallback below is the only other source
+	// of an R8 build.
+	runR8 := r8Build
+	if !pgBuild && !r8Build {
 		runR8 = cfg.R8
 	}
 
 	runProguard := pgBuild
-	if !pgBuild && !r8Build && !r8Dex && cfg != nil && cfg.Proguard != nil {
+	if !pgBuild && !r8Build && cfg.Proguard != nil {
 		runProguard = *cfg.Proguard
 	}
 
@@ -1060,9 +1060,12 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 				if err != nil {
 					return err
 				}
-				defer f.Close()
 
+				// Close explicitly after the copy: a deferred Close
+				// inside this WalkDir loop would hold every class
+				// file open until the whole jar is packed.
 				_, err = io.Copy(w, f)
+				f.Close()
 				if err != nil {
 					return err
 				}
@@ -1403,7 +1406,10 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 
-	provided, _ := bc.lib.ProvidedDependencies(cfg)
+	provided, err := bc.lib.ProvidedDependencies(cfg)
+	if err != nil {
+		return fmt.Errorf("failed to list provided dependencies for the ProGuard library classpath: %w", err)
+	}
 	var libraryJars []string
 	seen := make(map[string]bool)
 	idx := make(map[string]*resolver.Artifact)
@@ -1430,7 +1436,10 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
 	libraryJars = append([]string{androidJar}, libraryJars...)
 
-	rules := bc.gatherProguardRules(cfg)
+	rules, err := bc.gatherProguardRules(cfg)
+	if err != nil {
+		return err
+	}
 	tempRulesFile := filepath.Join(bc.fs.BuildFilesDir(), "proguard-rules-temp.pro")
 	if err := os.WriteFile(tempRulesFile, []byte(strings.Join(rules, "\n")), 0644); err != nil {
 		return err
@@ -1484,7 +1493,10 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 	// dependencies to their classpath jars, exactly like R8/ProGuard
 	// do (same dedup, same android.jar overlap filter). A raw .aar
 	// passed as --lib made D8 resolve the wrong classes — or fail.
-	provided, _ := bc.lib.ProvidedDependencies(cfg)
+	provided, err := bc.lib.ProvidedDependencies(cfg)
+	if err != nil {
+		return fmt.Errorf("failed to list provided dependencies for the D8 library classpath: %w", err)
+	}
 	var libraryJars []string
 	seen := make(map[string]bool)
 	idx := make(map[string]*resolver.Artifact)
@@ -1549,7 +1561,10 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 
-	provided, _ := bc.lib.ProvidedDependencies(cfg)
+	provided, err := bc.lib.ProvidedDependencies(cfg)
+	if err != nil {
+		return fmt.Errorf("failed to list provided dependencies for the R8 library classpath: %w", err)
+	}
 	var libraryJars []string
 	seen := make(map[string]bool)
 	idx := make(map[string]*resolver.Artifact)
@@ -1570,7 +1585,10 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	libraryJars = bc.deduplicateStrictClasspathJars(libraryJars)
 	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
 
-	rules := bc.gatherProguardRules(cfg)
+	rules, err := bc.gatherProguardRules(cfg)
+	if err != nil {
+		return err
+	}
 
 	// Write rules to a temporary rules file
 	tempRulesFile := filepath.Join(bc.fs.BuildFilesDir(), "r8-rules.pro")
@@ -1764,10 +1782,14 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 			if err != nil {
 				return err
 			}
-			defer f.Close()
 
-			if _, err := io.Copy(w, f); err != nil {
-				return fmt.Errorf("failed to write %s into the .aix: %w", rel, err)
+			// Close explicitly after the copy: a deferred Close
+			// inside this WalkDir loop would hold every raw file
+			// open until the whole .aix is packed.
+			_, copyErr := io.Copy(w, f)
+			f.Close()
+			if copyErr != nil {
+				return fmt.Errorf("failed to write %s into the .aix: %w", rel, copyErr)
 			}
 		}
 		return nil
@@ -2610,7 +2632,12 @@ func (bc *BuildCommand) getManifestClasses() []string {
 	return classes
 }
 
-func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) []string {
+// gatherProguardRules returns the ProGuard/R8 rules for the build.
+// It fails instead of silently dropping rules when the extension
+// dependencies cannot be listed: a resolver failure used to leave
+// AAR proguard.txt rules out of the build, which only surfaced later
+// as a confusing shrinker error.
+func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error) {
 	var rules []string
 	rules = append(rules, "# Default rules provided by AIXFY")
 	rules = append(rules, "-keep class * extends com.google.appinventor.components.runtime.AndroidNonvisibleComponent {")
@@ -2730,7 +2757,10 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) []string {
 
 	// Add collected rules from AARs if collect_rules is enabled
 	if cfg.CollectRules {
-		deps, _ := bc.lib.ExtensionDependencies(cfg, false, false, true)
+		deps, err := bc.lib.ExtensionDependencies(cfg, false, false, true)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list extension dependencies for collected ProGuard rules: %w", err)
+		}
 		for _, art := range deps {
 			if art.Packaging == "aar" {
 				ruleTxt := filepath.Join(filepath.Dir(art.ArtifactFile), strings.TrimSuffix(filepath.Base(art.ArtifactFile), filepath.Ext(art.ArtifactFile)), "proguard.txt")
@@ -2756,5 +2786,5 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) []string {
 		}
 	}
 
-	return rules
+	return rules, nil
 }

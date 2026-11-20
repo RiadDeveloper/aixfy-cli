@@ -153,7 +153,10 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 
 	u.lgr.Info(fmt.Sprintf("Downloading %s...", archiveName))
 	tempDir := filepath.Join(u.fs.AIXFYHomeDir, "temp")
-	os.MkdirAll(tempDir, 0755)
+	if err := os.MkdirAll(tempDir, 0755); err != nil {
+		u.lgr.Err(fmt.Sprintf("Failed to create temp dir %s: %v", tempDir, err))
+		return 1
+	}
 	archivePath := filepath.Join(tempDir, archiveName)
 
 	if err := u.downloadFile(downloadURL, archivePath, token); err != nil {
@@ -405,7 +408,15 @@ func (u *UpgradeCommand) downloadFile(url string, dest string, token string) err
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	// A failed download must not leave a partial archive behind for
+	// a later step to mistake for a good one.
+	failed := true
+	defer func() {
+		out.Close()
+		if failed {
+			_ = os.Remove(dest)
+		}
+	}()
 
 	// Verify the size before the caller installs anything: a
 	// truncated download used to be written and installed as-is.
@@ -416,6 +427,7 @@ func (u *UpgradeCommand) downloadFile(url string, dest string, token string) err
 	if resp.ContentLength > 0 && n != resp.ContentLength {
 		return fmt.Errorf("download is truncated: got %d bytes, expected %d", n, resp.ContentLength)
 	}
+	failed = false
 	return nil
 }
 

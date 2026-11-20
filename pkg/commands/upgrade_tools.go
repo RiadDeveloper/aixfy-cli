@@ -80,6 +80,44 @@ func installLibRoot(fs *services.FileService) string {
 	return fs.AIXFYHomeDir
 }
 
+// confinedToolPath resolves a manifest file key against libRoot and
+// rejects anything that would escape the install root or land outside
+// a managed tool dir: absolute keys, ".." segments, and keys whose
+// first segment is not one of managedToolDirs. The manifest arrives
+// over HTTPS from the project's own release, so exploitation needs a
+// compromised release — but the check is one function, and every
+// manifest-keyed read, write, backup and delete goes through it.
+func confinedToolPath(libRoot, name string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("tool file name is empty")
+	}
+	slashName := filepath.ToSlash(name)
+	if filepath.IsAbs(name) || strings.HasPrefix(slashName, "/") {
+		return "", fmt.Errorf("tool file %q is not a relative path", name)
+	}
+	clean := filepath.Clean(filepath.FromSlash(name))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("tool file %q escapes the install root", name)
+	}
+	first := strings.SplitN(clean, string(filepath.Separator), 2)[0]
+	managed := false
+	for _, dir := range managedToolDirs {
+		if dir == first {
+			managed = true
+			break
+		}
+	}
+	if !managed {
+		return "", fmt.Errorf("tool file %q is outside the managed tool dirs", name)
+	}
+	joined := filepath.Join(libRoot, clean)
+	rel, err := filepath.Rel(libRoot, joined)
+	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("tool file %q escapes the install root", name)
+	}
+	return joined, nil
+}
+
 // hashFile returns the lowercase hex SHA-256 of a file.
 func hashFile(path string) (string, error) {
 	f, err := os.Open(path)
@@ -129,7 +167,11 @@ func selectToolChanges(libRoot string, manifest *toolsManifest) (*toolChangeSet,
 	sort.Strings(names)
 	for _, name := range names {
 		want := strings.ToLower(manifest.Files[name])
-		got, err := hashFile(filepath.Join(libRoot, filepath.FromSlash(name)))
+		p, err := confinedToolPath(libRoot, name)
+		if err != nil {
+			return nil, err
+		}
+		got, err := hashFile(p)
 		if err != nil || got != want {
 			cs.Changed = append(cs.Changed, name)
 		} else {
@@ -175,7 +217,11 @@ func applyToolUpdate(libRoot, extractDir, backupDir string, manifest *toolsManif
 	// anything on disk: a corrupt archive must fail before the
 	// install is half-updated, not after.
 	for _, name := range changes.Changed {
-		got, err := hashFile(filepath.Join(extractDir, filepath.FromSlash(name)))
+		src, err := confinedToolPath(extractDir, name)
+		if err != nil {
+			return applied, err
+		}
+		got, err := hashFile(src)
 		if err != nil {
 			return applied, fmt.Errorf("updated tool file %s missing from the download: %v", name, err)
 		}
@@ -184,7 +230,10 @@ func applyToolUpdate(libRoot, extractDir, backupDir string, manifest *toolsManif
 		}
 	}
 	backup := func(rel string) error {
-		src := filepath.Join(libRoot, filepath.FromSlash(rel))
+		src, err := confinedToolPath(libRoot, rel)
+		if err != nil {
+			return err
+		}
 		dst := filepath.Join(backupDir, filepath.FromSlash(rel))
 		if _, err := os.Stat(src); err != nil {
 			return nil // nothing installed there yet — nothing to back up
@@ -198,8 +247,14 @@ func applyToolUpdate(libRoot, extractDir, backupDir string, manifest *toolsManif
 		if err := backup(name); err != nil {
 			return applied, fmt.Errorf("backing up %s: %w", name, err)
 		}
-		src := filepath.Join(extractDir, filepath.FromSlash(name))
-		dst := filepath.Join(libRoot, filepath.FromSlash(name))
+		src, err := confinedToolPath(extractDir, name)
+		if err != nil {
+			return applied, err
+		}
+		dst, err := confinedToolPath(libRoot, name)
+		if err != nil {
+			return applied, err
+		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 			return applied, err
 		}
@@ -212,7 +267,11 @@ func applyToolUpdate(libRoot, extractDir, backupDir string, manifest *toolsManif
 		if err := backup(name); err != nil {
 			return applied, fmt.Errorf("backing up %s: %w", name, err)
 		}
-		if err := os.Remove(filepath.Join(libRoot, filepath.FromSlash(name))); err != nil && !os.IsNotExist(err) {
+		p, err := confinedToolPath(libRoot, name)
+		if err != nil {
+			return applied, err
+		}
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			return applied, fmt.Errorf("removing stale %s: %w", name, err)
 		}
 		applied = append(applied, name+" (removed)")
@@ -267,7 +326,14 @@ func restoreToolBackup(libRoot, backupDir string, applied []string) {
 		// applied entries for removals carry a " (removed)" suffix.
 		name := strings.TrimSuffix(entry, " (removed)")
 		if !backedUp[name] {
-			_ = os.Remove(filepath.Join(libRoot, filepath.FromSlash(name)))
+			// Only ever remove a confined tool path: applied names
+			// come from the manifest, so a hostile key must not
+			// turn the rollback into a delete outside lib/.
+			p, err := confinedToolPath(libRoot, name)
+			if err != nil {
+				continue
+			}
+			_ = os.Remove(p)
 		}
 	}
 }

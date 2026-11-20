@@ -78,7 +78,14 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 
 	cfg, err := config.LoadConfig(tc.fs.ConfigFile())
 	if err != nil {
-		tc.lgr.Err("Not an aixfy project — no aixfy.yml here.")
+		// A missing file and a broken file are different problems:
+		// don't tell the user there is no aixfy.yml when one exists
+		// but fails to parse (e.g. an unknown key).
+		if os.IsNotExist(err) {
+			tc.lgr.Err("Not an aixfy project — no aixfy.yml here.")
+		} else {
+			tc.lgr.Err("Invalid aixfy.yml: " + err.Error())
+		}
 		return 1
 	}
 	tc.fs.SetJavaHome(cfg.JavaHome)
@@ -806,7 +813,7 @@ func (tc *TestCommand) compileKotlinTests(bc *BuildCommand, testCp []string, tes
 			return tc.compileKotlinTestsWithAixfyC(bc, aixfycJar, procClasspath, testCp, files, outDir, ktVer)
 		}
 	}
-	return tc.compileKotlinTestsWithKotlinc(bc, testCp, files, outDir)
+	return tc.compileKotlinTestsWithKotlinc(bc, testCp, files, outDir, ktVer)
 }
 
 func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, aixfycJar, procClasspath string, testCp, files []string, outDir, ktVer string) error {
@@ -839,8 +846,8 @@ func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, aixfycJar,
 	}, tc.fs))
 }
 
-func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, testCp, files []string, outDir string) error {
-	kotlincJars, err := tc.lib.KotlincJars(utils.DefaultKtVersion)
+func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, testCp, files []string, outDir, ktVer string) error {
+	kotlincJars, err := tc.lib.KotlincJars(ktVer)
 	if err != nil || len(kotlincJars) == 0 {
 		return fmt.Errorf("kotlin compiler jars not found: %v", err)
 	}

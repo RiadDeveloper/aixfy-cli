@@ -119,11 +119,36 @@ func (bc *BuildCommand) repackageAars(cfg *config.Config) error {
 // original_names are hard errors.
 func (bc *BuildCommand) planRepackage(cfg *config.Config) ([]repackagePlan, error) {
 	// Map the shipped resource AARs by coordinate and by file name.
+	// The file-name map is keyed by base name only, so two shipped
+	// AARs sharing a file name (e.g. a local and a remote one) are
+	// ambiguous by name — record that instead of letting the later
+	// one silently win the lookup.
 	byCoord := make(map[string]resolver.Artifact)
 	byFile := make(map[string]resolver.Artifact)
+	ambiguousFile := make(map[string][]string)
 	for _, art := range bc.shippedArtifacts() {
 		byCoord[art.GroupId()+":"+art.ArtifactId()] = art
-		byFile[filepath.Base(art.ArtifactFile)] = art
+		base := filepath.Base(art.ArtifactFile)
+		if _, ambiguous := ambiguousFile[base]; ambiguous {
+			coord := art.GroupId() + ":" + art.ArtifactId()
+			seen := false
+			for _, c := range ambiguousFile[base] {
+				if c == coord {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				ambiguousFile[base] = append(ambiguousFile[base], coord)
+			}
+			continue
+		}
+		if prev, ok := byFile[base]; ok && prev.ArtifactFile != art.ArtifactFile {
+			ambiguousFile[base] = []string{prev.GroupId() + ":" + prev.ArtifactId(), art.GroupId() + ":" + art.ArtifactId()}
+			delete(byFile, base)
+			continue
+		}
+		byFile[base] = art
 	}
 	var plans []repackagePlan
 	for _, entry := range cfg.RepackageAars {
@@ -136,6 +161,9 @@ func (bc *BuildCommand) planRepackage(cfg *config.Config) ([]repackagePlan, erro
 		if strings.Contains(entry, ":") {
 			art, ok = byCoord[entry]
 		} else {
+			if coords, ambiguous := ambiguousFile[entry]; ambiguous {
+				return nil, fmt.Errorf("repackage_aars: %q matches more than one shipped AAR (%s) — use the group:artifact coordinate instead of the file name", entry, strings.Join(coords, ", "))
+			}
 			art, ok = byFile[entry]
 		}
 		if !ok {
@@ -380,6 +408,15 @@ func (bc *BuildCommand) repackageOneAar(plan repackagePlan, cfg *config.Config, 
 	if err != nil {
 		return nil, err
 	}
+	// A failure after this point must not leave a partial repacked
+	// AAR in repacked-aars/: the shipped entry is only swapped on
+	// success, but stale partial files would accumulate.
+	repacked := false
+	defer func() {
+		if !repacked {
+			_ = os.Remove(outPath)
+		}
+	}()
 	zw := zip.NewWriter(outFile)
 
 	// Sorted entries + pinned timestamps: the repacked AAR must be
@@ -469,6 +506,7 @@ func (bc *BuildCommand) repackageOneAar(plan repackagePlan, cfg *config.Config, 
 	if err := outFile.Close(); err != nil {
 		return nil, err
 	}
+	repacked = true
 	bc.lgr.Info(fmt.Sprintf("Repackaged %s as %s (%d resources renamed, %d classes relocated).", plan.origName, plan.repackedName, len(renameTable), len(relocated)))
 	return classMap, nil
 }
@@ -753,9 +791,13 @@ func normalizeJar(inPath, outPath string) error {
 			CRC32:              file.CRC32,
 			CompressedSize64:   file.CompressedSize64,
 			UncompressedSize64: file.UncompressedSize64,
-			ExternalAttrs:      file.ExternalAttrs,
-			CreatorVersion:     file.CreatorVersion,
-			ReaderVersion:      file.ReaderVersion,
+			// Strip setuid/setgid/sticky (0o7000) like copyAarEntries
+			// does: those bits must never survive into a shipped
+			// artifact (this jar feeds ProGuard/R8/desugar and
+			// repacked AAR classes.jar).
+			ExternalAttrs:  file.ExternalAttrs &^ (0o7000 << 16),
+			CreatorVersion: file.CreatorVersion,
+			ReaderVersion:  file.ReaderVersion,
 		}
 		hdr.SetModTime(utils.ReproducibleTime())
 		w, err := zw.CreateRaw(hdr)

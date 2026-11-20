@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -72,5 +73,26 @@ func applyComponentOrder(path string, order []string, warn func(string)) error {
 		b.Write(e)
 	}
 	b.WriteString("\n]\n")
-	return os.WriteFile(path, []byte(b.String()), 0644)
+	// Write to a temp file in the same directory and rename it into
+	// place: a kill mid-write must never leave a corrupt
+	// components.json in the build dir (same pattern as copyFile in
+	// build.go).
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".components-order-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write([]byte(b.String())); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }

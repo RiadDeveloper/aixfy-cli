@@ -61,7 +61,6 @@ func compileClasspath(lib *services.LibService, cfg *config.Config, warn func(st
 			}
 		}
 	}
-	compileClasspath = dedupeClasspathJars(compileClasspath)
 
 	if cfg.Kotlin.Enabled {
 		ktRuntimeJars, err := lib.KotlinRuntimeJars(cfg.Kotlin.CompilerVersion)
@@ -76,6 +75,15 @@ func compileClasspath(lib *services.LibService, cfg *config.Config, warn func(st
 			warn(fmt.Sprintf("Failed to resolve Kotlin runtime JARs for compilation: %v", err))
 		}
 	}
+
+	// Dedupe once, AFTER the stdlib is appended — not before. The
+	// per-class dedup drops a jar only when every class it carries is
+	// already covered, so a stdlib jar overlapping another jar must be
+	// judged against the full list; deduping first and appending the
+	// stdlib after let the editor list and the javac list (this
+	// function backs both, via BuildCommand.buildCompileClasspath)
+	// diverge on overlapping jars.
+	compileClasspath = dedupeClasspathJars(compileClasspath)
 
 	return compileClasspath, nil
 }

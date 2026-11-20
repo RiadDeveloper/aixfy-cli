@@ -58,7 +58,18 @@ func collectResDefs(aarDir string) (*resourceDefs, error) {
 	}
 	resDir := filepath.Join(aarDir, "res")
 	err := filepath.WalkDir(resDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
+			// A missing res/ dir just means the AAR defines no
+			// resources — that is normal, not an error. Any other
+			// walk error (e.g. an unreadable subdirectory) must
+			// fail: swallowing it would build an incomplete rename
+			// table and rename only part of the AAR.
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() {
 			return nil
 		}
 		rel, err := filepath.Rel(resDir, path)

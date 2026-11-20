@@ -162,7 +162,11 @@ var optimizeAarDrop = map[string]bool{
 // never survive into a shipped artifact) and entry comments are
 // preserved, and every entry is stamped with the reproducible build
 // time, so the output is byte-identical across runs. Entries that
-// carry no bare <id> are copied byte-for-byte.
+// carry no bare <id> are copied byte-for-byte — original compression
+// method, extra fields and compressed stream — so Stored entries
+// (typically .so files under jni/, often with alignment extras) stay
+// Stored with their extras; only values-XML entries that actually
+// changed are re-deflated.
 func copyAarEntries(src, dest string, drop map[string]bool) error {
 	in, err := zip.OpenReader(src)
 	if err != nil {
@@ -178,24 +182,91 @@ func copyAarEntries(src, dest string, drop map[string]bool) error {
 		if drop[f.Name] {
 			continue
 		}
-		hdr := &zip.FileHeader{
-			Name:    f.Name,
-			Method:  zip.Deflate,
-			Comment: f.Comment,
-		}
 		// Preserve the entry's Unix mode (executable scripts,
 		// read-only files) from the high 16 bits of ExternalAttrs,
 		// minus setuid/setgid/sticky (0o7000). The entry must also be
 		// marked Unix-created (CreatorVersion high byte 3), or
 		// readers ignore ExternalAttrs entirely and report 0666.
-		hdr.ExternalAttrs = f.ExternalAttrs &^ (0o7000 << 16)
+		mode := f.ExternalAttrs &^ (0o7000 << 16)
 		ver := f.CreatorVersion & 0xff
 		if ver == 0 {
 			ver = 20
 		}
-		hdr.CreatorVersion = ver | 3<<8
+		creator := ver | 3<<8
 		// Fixed timestamp, not f.Modified: a build must be
 		// byte-identical no matter when it runs.
+		var data []byte
+		changed := false
+		if isValuesXML(f.Name) {
+			// Only values XML can carry a bare <id>; read it to
+			// find out whether it actually changes.
+			rc, err := f.Open()
+			if err != nil {
+				zw.Close()
+				out.Close()
+				return err
+			}
+			data, err = io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				zw.Close()
+				out.Close()
+				return err
+			}
+			if bytes.Contains(data, []byte("<id")) {
+				data, err = fixShortIds(data)
+				if err != nil {
+					zw.Close()
+					out.Close()
+					return err
+				}
+				changed = true
+			}
+		}
+		if !changed {
+			// Copy the entry's compressed stream verbatim (CreateRaw
+			// + OpenRaw): the method, extra fields and compressed
+			// bytes survive untouched. The header's ZIP64 extra is
+			// dropped — it carries sizes the writer recomputes, and
+			// a stale copy would corrupt the entry.
+			raw, err := f.OpenRaw()
+			if err != nil {
+				zw.Close()
+				out.Close()
+				return err
+			}
+			hdr := &zip.FileHeader{
+				Name:               f.Name,
+				Method:             f.Method,
+				CRC32:              f.CRC32,
+				CompressedSize64:   f.CompressedSize64,
+				UncompressedSize64: f.UncompressedSize64,
+				ExternalAttrs:      mode,
+				CreatorVersion:     creator,
+				Comment:            f.Comment,
+				Extra:              stripZip64Extra(f.Extra),
+			}
+			hdr.SetModTime(utils.ReproducibleTime())
+			w, err := zw.CreateRaw(hdr)
+			if err != nil {
+				zw.Close()
+				out.Close()
+				return err
+			}
+			if _, err := io.Copy(w, raw); err != nil {
+				zw.Close()
+				out.Close()
+				return err
+			}
+			continue
+		}
+		hdr := &zip.FileHeader{
+			Name:          f.Name,
+			Method:        zip.Deflate,
+			Comment:       f.Comment,
+			ExternalAttrs: mode,
+		}
+		hdr.CreatorVersion = creator
 		hdr.SetModTime(utils.ReproducibleTime())
 		w, err := zw.CreateHeader(hdr)
 		if err != nil {
@@ -203,19 +274,7 @@ func copyAarEntries(src, dest string, drop map[string]bool) error {
 			out.Close()
 			return err
 		}
-		rc, err := f.Open()
-		if err != nil {
-			zw.Close()
-			out.Close()
-			return err
-		}
-		if isValuesXML(f.Name) {
-			err = copyValuesXML(w, rc)
-		} else {
-			_, err = io.Copy(w, rc)
-		}
-		rc.Close()
-		if err != nil {
+		if _, err := w.Write(data); err != nil {
 			zw.Close()
 			out.Close()
 			return err
@@ -228,23 +287,45 @@ func copyAarEntries(src, dest string, drop map[string]bool) error {
 	return out.Close()
 }
 
-// copyValuesXML copies one values XML entry, rewriting bare <id>
-// elements to the long form only when the entry actually contains
-// one; anything else passes through byte-for-byte.
-func copyValuesXML(w io.Writer, r io.Reader) error {
-	data, err := io.ReadAll(r)
-	if err != nil {
-		return err
+// stripZip64Extra drops ZIP64 extra fields (tag 0x0001) from a zip
+// entry's extra block, keeping every other field (e.g. the alignment
+// extra on .so entries). A ZIP64 field carries sizes the writer
+// recomputes when the entry is copied raw, so a stale copy would
+// corrupt the entry.
+func stripZip64Extra(extra []byte) []byte {
+	if len(extra) < 4 {
+		return extra
 	}
-	if bytes.Contains(data, []byte("<id")) {
-		fixed, err := fixShortIds(data)
-		if err != nil {
-			return err
+	// Fast path: no ZIP64 field present, keep the block as-is.
+	hasZip64 := false
+	for rest := extra; len(rest) >= 4; {
+		tag := uint16(rest[0]) | uint16(rest[1])<<8
+		size := int(uint16(rest[2]) | uint16(rest[3])<<8)
+		if len(rest) < 4+size {
+			break
 		}
-		data = fixed
+		if tag == 0x0001 {
+			hasZip64 = true
+			break
+		}
+		rest = rest[4+size:]
 	}
-	_, err = w.Write(data)
-	return err
+	if !hasZip64 {
+		return extra
+	}
+	out := make([]byte, 0, len(extra))
+	for rest := extra; len(rest) >= 4; {
+		tag := uint16(rest[0]) | uint16(rest[1])<<8
+		size := int(uint16(rest[2]) | uint16(rest[3])<<8)
+		if len(rest) < 4+size {
+			break
+		}
+		if tag != 0x0001 {
+			out = append(out, rest[:4+size]...)
+		}
+		rest = rest[4+size:]
+	}
+	return out
 }
 
 // isValuesXML reports whether an AAR entry path is a values XML file

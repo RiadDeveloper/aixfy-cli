@@ -281,7 +281,11 @@ func TestGatherProguardRulesKeepsUmpAndAdsIdentifier(t *testing.T) {
 	}
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	cfg := &config.Config{CollectRules: false}
-	joined := strings.Join(bc.gatherProguardRules(cfg), "\n")
+	rules, err := bc.gatherProguardRules(cfg)
+	if err != nil {
+		t.Fatalf("gatherProguardRules: %v", err)
+	}
+	joined := strings.Join(rules, "\n")
 	for _, want := range []string{
 		"-keep class com.google.android.ump.** { *; }",
 		"-keep class com.google.android.gms.ads.identifier.** { *; }",
@@ -348,7 +352,11 @@ func TestGetManifestClassesFallbackToSrcManifest(t *testing.T) {
 	}
 	// And the keep rules actually carry them: this is the rule set
 	// ProGuard/R8 runs with.
-	joined := strings.Join(bc.gatherProguardRules(&config.Config{CollectRules: false}), "\n")
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false})
+	if err != nil {
+		t.Fatalf("gatherProguardRules: %v", err)
+	}
+	joined := strings.Join(rules, "\n")
 	for _, cls := range want {
 		rule := "-keep class " + cls + " { *; }"
 		if !strings.Contains(joined, rule) {

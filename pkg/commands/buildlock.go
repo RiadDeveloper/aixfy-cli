@@ -59,53 +59,67 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 					return
 				}
 				released = true
-				// Only remove our own lock: another process may have
-				// taken it after we released... (release is called
-				// once, at the end of our run, so the file is still
-				// ours unless clean deleted .AIXFY under us — in
-				// which case it is already gone and Remove is a
-				// no-op.)
+				// Only remove the lock if it is still ours: a
+				// stale-removal by another process (or a clean)
+				// may have replaced it with a fresh lock since we
+				// acquired it, and deleting that would let two
+				// builds run at once. A missing file is already
+				// gone, so Remove stays a no-op then.
+				if cur, err := os.ReadFile(path); err == nil && string(cur) != content {
+					return
+				}
 				_ = os.Remove(path)
 			}, nil
 		}
 		if !os.IsExist(err) {
 			return nil, fmt.Errorf("could not create build lock %s: %w", path, err)
 		}
-		stale, owner := lockIsStale(path)
+		stale, owner, seen := lockIsStale(path)
 		if !stale {
 			return nil, fmt.Errorf("another aixfy build or clean is already running (lock %s, owner PID %s); wait for it to finish, or delete %s if that process crashed", path, owner, path)
 		}
-		// Stale lock: remove it and retry once.
+		// Stale lock: re-read it immediately before removing, and
+		// only remove the exact content just checked. Another
+		// process may have replaced the stale lock with a fresh one
+		// between the check and the remove — deleting that would
+		// let two builds run at once. If the content changed, retry
+		// the acquire (the next attempt re-checks staleness).
+		if cur, err := os.ReadFile(path); err == nil && string(cur) != seen {
+			continue
+		}
 		_ = os.Remove(path)
 	}
 	return nil, fmt.Errorf("could not acquire build lock %s: still held after removing a stale lock", path)
 }
 
 // lockIsStale reports whether the lock file at path is stale, and the
-// owner's PID as recorded in it ("" when unreadable). A provably dead
-// owner is stale whatever the age; a provably live owner is never
-// stale, however old the lock is. Only when liveness cannot be
-// determined (a platform where neither signal 0 nor a native probe
-// works) does the 24h age rule decide.
-func lockIsStale(path string) (bool, string) {
+// owner's PID as recorded in it ("" when unreadable). It also returns
+// the raw file content, so the caller can re-check that the file it
+// is about to remove is still the stale one it just inspected.
+// A provably dead owner is stale whatever the age; a provably live
+// owner is never stale, however old the lock is. Only when liveness
+// cannot be determined (a platform where neither signal 0 nor a
+// native probe works) does the 24h age rule decide.
+func lockIsStale(path string) (bool, string, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return true, ""
+		return true, "", ""
 	}
-	lines := strings.Split(string(data), "\n")
+	content := string(data)
+	lines := strings.Split(content, "\n")
 	owner := strings.TrimSpace(lines[0])
 	pid, _ := strconv.Atoi(owner)
 	if pid > 0 {
 		if alive, known := pidLiveness(pid); known {
-			return !alive, owner
+			return !alive, owner, content
 		}
 	}
 	if len(lines) > 1 {
 		if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(lines[1])); err == nil {
 			if time.Since(ts) > staleLockAge {
-				return true, owner
+				return true, owner, content
 			}
 		}
 	}
-	return false, owner
+	return false, owner, content
 }
