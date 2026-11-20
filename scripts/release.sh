@@ -110,10 +110,13 @@ if ! $DRY_RUN; then
 fi
 
 sha256_file() {
+  # Hash via stdin, not via the filename: sha256sum prefixes its line
+  # with a backslash when the filename contains one, which would leak
+  # into the hash (and break the tools manifest as invalid JSON).
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
+    sha256sum < "$1" | awk '{print $1}'
   else
-    shasum -a 256 "$1" | awk '{print $1}'
+    shasum -a 256 < "$1" | awk '{print $1}'
   fi
 }
 
@@ -202,7 +205,11 @@ echo "$(sha256_file "$OUT_DIR/$TOOLS_ARCHIVE")  $TOOLS_ARCHIVE" > "$OUT_DIR/$TOO
     rel="${f#./}"
     sum=$(sha256_file "$TOOLS_STAGE/$rel")
     if [ "$first" -eq 1 ]; then first=0; else printf ',\n'; fi
-    printf '    "%s": "%s"' "$rel" "$sum"
+    # JSON-escape the path (a quote or backslash in a filename would
+    # otherwise produce invalid JSON and break `aixfy upgrade`).
+    esc="${rel//\\/\\\\}"
+    esc="${esc//\"/\\\"}"
+    printf '    "%s": "%s"' "$esc" "$sum"
   done
   printf '\n  }\n}\n'
 } > "$OUT_DIR/$TOOLS_MANIFEST"

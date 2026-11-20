@@ -8,7 +8,7 @@ echo
 
 # 1. Build executable
 echo "==> Compiling Go executable..."
-go build -trimpath -o aixfy main.go
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o aixfy main.go
 
 AIXFY_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST_DIR="$AIXFY_HOME/dist"
@@ -82,6 +82,20 @@ if ! ls "$AIXFY_HOME/lib/kotlin-compiler/kotlin-compiler-"*.jar >/dev/null 2>&1;
     exit 1
 fi
 
+# The Gradle launcher jar is a Git LFS file: a fresh clone without
+# `git lfs pull` only has a 134-byte pointer for it — fail fast instead
+# of shipping the pointer in dist/ (same guard as scripts/release.sh).
+GRADLE_JAR="$AIXFY_HOME/lib/tools/aixfy-gradle-9.9.1.jar"
+if [ -f "$GRADLE_JAR" ]; then
+    if [ "$(wc -c < "$GRADLE_JAR" | tr -d ' ')" -le 1000 ]; then
+        echo "Error: $GRADLE_JAR is an LFS pointer, not the real jar. Run 'git lfs pull' first."
+        exit 1
+    fi
+else
+    echo "Error: $GRADLE_JAR not found — cannot package. Run 'git lfs pull' first."
+    exit 1
+fi
+
 # 4. Copy compiler & dependencies from project root.
 # lib/dependencies/ is the machine-local dependency store (rebuilt by
 # `aixfy sync`) — it must not ship in dist/.
@@ -92,6 +106,8 @@ if [ -d "$AIXFY_HOME/lib" ]; then
     # Defensive: a working tree synced by an older aixfy still has
     # the store under its old name.
     rm -rf "$DIST_DIR/lib/repository"
+    # Machine-local user data must never ship in dist/.
+    rm -rf "$DIST_DIR/lib/cache"
 else
     echo "[WARNING] lib directory not found at $AIXFY_HOME/lib"
 fi

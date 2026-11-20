@@ -8,7 +8,8 @@ echo.
 
 :: 1. Build executable
 echo ==^> Compiling Go executable...
-go build -trimpath -o aixfy.exe main.go
+set "CGO_ENABLED=0"
+go build -trimpath -ldflags "-s -w" -o aixfy.exe main.go
 if %errorlevel% neq 0 (
     echo [ERROR] Go compilation failed.
     exit /b %errorlevel%
@@ -108,7 +109,7 @@ if exist "%AIXFY_HOME%\aixfy-gradle-package\gradlew.bat" (
 :: 4. Build AixfyC compiler driver
 echo ==^> Compiling and packaging custom AixfyC compiler driver...
 pushd "%AIXFY_HOME%\aixfy-kotlin-compiler"
-call gradlew.bat clean shadowJar
+call gradlew.bat clean shadowJar --no-daemon -q
 set "GRADLE_ERR=!errorlevel!"
 popd
 if %GRADLE_ERR% neq 0 (
@@ -129,6 +130,19 @@ if not exist "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" (
     exit /b 1
 )
 
+:: The Gradle launcher jar is a Git LFS file: a fresh clone without
+:: `git lfs pull` only has a 134-byte pointer for it — fail fast instead
+:: of shipping the pointer in dist/ (same guard as scripts/release.sh).
+if not exist "%AIXFY_HOME%\lib\tools\aixfy-gradle-9.9.1.jar" (
+    echo [ERROR] lib\tools\aixfy-gradle-9.9.1.jar not found — cannot package. Run 'git lfs pull' first.
+    exit /b 1
+)
+for %%F in ("%AIXFY_HOME%\lib\tools\aixfy-gradle-9.9.1.jar") do set "GRADLE_JAR_SIZE=%%~zF"
+if !GRADLE_JAR_SIZE! LEQ 1000 (
+    echo [ERROR] lib\tools\aixfy-gradle-9.9.1.jar is only !GRADLE_JAR_SIZE! bytes — it is an LFS pointer, not the real jar. Run 'git lfs pull' first.
+    exit /b 1
+)
+
 :: 5. Copy compiler & dependencies from project root.
 :: lib\dependencies\ is the machine-local dependency store (rebuilt by
 :: `aixfy sync`) — it must not ship in dist/.
@@ -138,6 +152,8 @@ if exist "%DIST_DIR%\lib\dependencies" rd /s /q "%DIST_DIR%\lib\dependencies"
 :: Defensive: a working tree synced by an older aixfy still has
 :: the store under its old name.
 if exist "%DIST_DIR%\lib\repository" rd /s /q "%DIST_DIR%\lib\repository"
+:: Machine-local user data must never ship in dist/.
+if exist "%DIST_DIR%\lib\cache" rd /s /q "%DIST_DIR%\lib\cache"
 
 :: 6. Smoke test: the built executable and every jar the Go code
 :: resolves must exist in dist/ (the executable used to be missing
