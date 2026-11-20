@@ -5,7 +5,10 @@ package commands
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -340,5 +343,163 @@ func TestPlanRepackageAmbiguousFileName(t *testing.T) {
 	_, err = bc.planRepackage(cfg)
 	if err == nil || !strings.Contains(err.Error(), "could not find the extracted AAR") {
 		t.Errorf("coordinate lookup should reach the extracted-AAR check, got: %v", err)
+	}
+}
+
+// A5 follow-up: real Gradle-built AARs carry directory entries (META-INF/,
+// res/, ...) whose Deflate stream is the 2-byte empty-stream marker
+// (compress_size 2, file_size 0). The raw copy (CreateRaw + OpenRaw)
+// handed those 2 bytes to a dirWriter and failed with
+// "zip: write to directory", breaking every optimize_aars build
+// (DepTest failed on androidx.activity:activity:1.6.0). Go's zip.Writer
+// cannot produce such an entry (CreateHeader forces Store for directory
+// names), so the fixture zip is written by hand below.
+func TestCopyAarEntriesDeflatedDirectoryEntry(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "lib.aar")
+	dst := filepath.Join(dir, "out.aar")
+	soBytes := bytes.Repeat([]byte{0x7f, 'E', 'L', 'F'}, 64)
+	extra := []byte{0x1e, 0xa1, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00}
+	plainValues := `<?xml version="1.0" encoding="utf-8"?><resources><string name="a">b</string></resources>`
+
+	deflate := func(data []byte) []byte {
+		var buf bytes.Buffer
+		w, err := flate.NewWriter(&buf, flate.DefaultCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	type rawEntry struct {
+		name    string
+		method  uint16
+		extra   []byte
+		extAttr uint32
+		data    []byte // compressed bytes
+		usize   uint32
+	}
+	entries := []rawEntry{
+		{name: "META-INF/", method: zip.Deflate, extAttr: 0o40755 << 16, data: deflate(nil), usize: 0},
+		{name: "res/values/strings.xml", method: zip.Deflate, extAttr: 0o100644 << 16, data: deflate([]byte(plainValues)), usize: uint32(len(plainValues))},
+		{name: "jni/arm64-v8a/libfoo.so", method: zip.Store, extra: extra, extAttr: 0o100644 << 16, data: soBytes, usize: uint32(len(soBytes))},
+	}
+	var buf bytes.Buffer
+	var central bytes.Buffer
+	for _, e := range entries {
+		offset := uint32(buf.Len())
+		crc := crc32.ChecksumIEEE(nil)
+		if e.usize > 0 {
+			// CRC is over the uncompressed bytes: decompress the
+			// deflated entries, take Stored bytes as-is.
+			raw := e.data
+			if e.method == zip.Deflate {
+				r := flate.NewReader(bytes.NewReader(e.data))
+				var err error
+				raw, err = io.ReadAll(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.Close()
+			}
+			crc = crc32.ChecksumIEEE(raw)
+		}
+		hdr := make([]byte, 30)
+		binary.LittleEndian.PutUint32(hdr[0:], 0x04034b50)
+		binary.LittleEndian.PutUint16(hdr[4:], 20)
+		binary.LittleEndian.PutUint16(hdr[8:], e.method)
+		binary.LittleEndian.PutUint32(hdr[14:], crc)
+		binary.LittleEndian.PutUint32(hdr[18:], uint32(len(e.data)))
+		binary.LittleEndian.PutUint32(hdr[22:], e.usize)
+		binary.LittleEndian.PutUint16(hdr[26:], uint16(len(e.name)))
+		binary.LittleEndian.PutUint16(hdr[28:], uint16(len(e.extra)))
+		buf.Write(hdr)
+		buf.WriteString(e.name)
+		buf.Write(e.extra)
+		buf.Write(e.data)
+		cent := make([]byte, 46)
+		binary.LittleEndian.PutUint32(cent[0:], 0x02014b50)
+		binary.LittleEndian.PutUint16(cent[4:], 3<<8|20)
+		binary.LittleEndian.PutUint16(cent[6:], 20)
+		binary.LittleEndian.PutUint16(cent[10:], e.method)
+		binary.LittleEndian.PutUint32(cent[16:], crc)
+		binary.LittleEndian.PutUint32(cent[20:], uint32(len(e.data)))
+		binary.LittleEndian.PutUint32(cent[24:], e.usize)
+		binary.LittleEndian.PutUint16(cent[28:], uint16(len(e.name)))
+		binary.LittleEndian.PutUint16(cent[30:], uint16(len(e.extra)))
+		binary.LittleEndian.PutUint32(cent[38:], e.extAttr)
+		binary.LittleEndian.PutUint32(cent[42:], offset)
+		central.Write(cent)
+		central.WriteString(e.name)
+		central.Write(e.extra)
+	}
+	cdOffset := uint32(buf.Len())
+	buf.Write(central.Bytes())
+	eocd := make([]byte, 22)
+	binary.LittleEndian.PutUint32(eocd[0:], 0x06054b50)
+	binary.LittleEndian.PutUint16(eocd[8:], uint16(len(entries)))
+	binary.LittleEndian.PutUint16(eocd[10:], uint16(len(entries)))
+	binary.LittleEndian.PutUint32(eocd[12:], uint32(central.Len()))
+	binary.LittleEndian.PutUint32(eocd[16:], cdOffset)
+	buf.Write(eocd)
+	if err := os.WriteFile(src, buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Sanity: the fixture really has a deflated directory entry with
+	// a non-empty compressed stream, like a real AAR.
+	zr0, err := zip.OpenReader(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirEntry := zr0.File[0]
+	if dirEntry.Name != "META-INF/" || dirEntry.Method != zip.Deflate || dirEntry.CompressedSize64 != 2 {
+		t.Fatalf("fixture dir entry = %s method %v csize %d, want META-INF/ Deflate 2",
+			dirEntry.Name, dirEntry.Method, dirEntry.CompressedSize64)
+	}
+	zr0.Close()
+
+	if err := copyAarEntries(src, dst, nil); err != nil {
+		t.Fatalf("copyAarEntries: %v", err)
+	}
+	zr, err := zip.OpenReader(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	byName := map[string]*zip.File{}
+	for _, e := range zr.File {
+		byName[e.Name] = e
+	}
+	if byName["META-INF/"] == nil {
+		t.Errorf("directory entry META-INF/ lost")
+	}
+	so := byName["jni/arm64-v8a/libfoo.so"]
+	if so == nil {
+		t.Fatal("missing .so entry")
+	}
+	if so.Method != zip.Store || !bytes.Equal(so.Extra, extra) {
+		t.Errorf(".so method/extra = %v %x, want Stored + alignment extra", so.Method, so.Extra)
+	}
+	plain := byName["res/values/strings.xml"]
+	if plain == nil {
+		t.Fatal("missing strings.xml entry")
+	}
+	rc, err := plain.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, []byte(plainValues)) {
+		t.Errorf("values XML changed: %s", got)
 	}
 }

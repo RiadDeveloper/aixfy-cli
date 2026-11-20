@@ -195,6 +195,28 @@ func copyAarEntries(src, dest string, drop map[string]bool) error {
 		creator := ver | 3<<8
 		// Fixed timestamp, not f.Modified: a build must be
 		// byte-identical no matter when it runs.
+		if strings.HasSuffix(f.Name, "/") {
+			// Directory entries carry no data: the 2-byte Deflate
+			// stream in the source is just the empty-stream marker,
+			// and CreateRaw hands back a dirWriter that rejects any
+			// write ("zip: write to directory"). Emit them as empty
+			// entries via CreateHeader (which forces Store and clears
+			// the sizes), as the pre-A5 code did.
+			hdr := &zip.FileHeader{
+				Name:          f.Name,
+				Method:        zip.Deflate,
+				Comment:       f.Comment,
+				ExternalAttrs: mode,
+			}
+			hdr.CreatorVersion = creator
+			hdr.SetModTime(utils.ReproducibleTime())
+			if _, err := zw.CreateHeader(hdr); err != nil {
+				zw.Close()
+				out.Close()
+				return err
+			}
+			continue
+		}
 		var data []byte
 		changed := false
 		if isValuesXML(f.Name) {
