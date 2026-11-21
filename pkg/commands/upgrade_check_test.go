@@ -147,3 +147,82 @@ func TestSyncCommandsHaveNoUpgradeCheckFlag(t *testing.T) {
 		}
 	}
 }
+
+// P2 T1 R F3: in -v mode the sync-time version check logs its
+// outcome, so up-to-date and check-failed stop looking identical.
+func TestSyncUpgradeCheckVerboseLogsOutcome(t *testing.T) {
+	collectLog := func() (*[]string, func(string)) {
+		var lines []string
+		return &lines, func(s string) { lines = append(lines, s) }
+	}
+
+	// Up to date: no notice, one "up to date" log line.
+	api := newFakeReleaseAPIServer(t)
+	api.releases["latest"] = api.release("v"+utils.PackageVersion, api.server.URL+"/v"+utils.PackageVersion)
+	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	logs, log := collectLog()
+	var out bytes.Buffer
+	notifyNewerVersionAvailableVerbose(&out, log)
+	if out.Len() != 0 {
+		t.Errorf("up to date: want no notice, got %q", out.String())
+	}
+	if len(*logs) != 1 || !strings.Contains((*logs)[0], "up to date") {
+		t.Errorf("up to date: want one 'up to date' log line, got %v", *logs)
+	}
+
+	// Newer: the notice AND a log line.
+	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
+	logs, log = collectLog()
+	out.Reset()
+	notifyNewerVersionAvailableVerbose(&out, log)
+	if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
+		t.Errorf("newer: want upgrade notice, got %q", out.String())
+	}
+	if len(*logs) != 1 || !strings.Contains((*logs)[0], "v9.9.9") {
+		t.Errorf("newer: want one log line naming v9.9.9, got %v", *logs)
+	}
+
+	// API failure: no notice, one "skipped" log line naming the cause.
+	api2 := newFakeReleaseAPIServer(t)
+	t.Setenv("AIXFY_UPGRADE_API_BASE", api2.server.URL)
+	logs, log = collectLog()
+	out.Reset()
+	notifyNewerVersionAvailableVerbose(&out, log)
+	if out.Len() != 0 {
+		t.Errorf("API failure: want no notice, got %q", out.String())
+	}
+	if len(*logs) != 1 || !strings.Contains((*logs)[0], "skipped") {
+		t.Errorf("API failure: want one 'skipped' log line, got %v", *logs)
+	}
+
+	// Env opt-out: skipped, no API call.
+	t.Setenv("AIXFY_NO_UPGRADE_CHECK", "1")
+	logs, log = collectLog()
+	out.Reset()
+	notifyNewerVersionAvailableVerbose(&out, log)
+	if len(*logs) != 1 || !strings.Contains((*logs)[0], "skipped") || !strings.Contains((*logs)[0], "disabled") {
+		t.Errorf("opted out: want one 'skipped ... disabled' log line, got %v", *logs)
+	}
+}
+
+// The --no-upgrade-check opt-out is silent without -v, and a single
+// log line with -v — and never hits the API either way.
+func TestNotifyUpgradeCheckFlagSkip(t *testing.T) {
+	api := newFakeReleaseAPIServer(t)
+	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
+	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+
+	var out bytes.Buffer
+	var logs []string
+	notifyUpgradeCheck(&out, false, true, func(s string) { logs = append(logs, s) })
+	if out.Len() != 0 || len(logs) != 0 {
+		t.Errorf("flag skip without -v: want silence, got out %q logs %v", out.String(), logs)
+	}
+	notifyUpgradeCheck(&out, true, true, func(s string) { logs = append(logs, s) })
+	if out.Len() != 0 || len(logs) != 1 || !strings.Contains(logs[0], "skipped") {
+		t.Errorf("flag skip with -v: want one 'skipped' log line, got out %q logs %v", out.String(), logs)
+	}
+	if api.pathCount() != 0 {
+		t.Errorf("flag skip hit the API; paths seen: %v", api.pathsSnapshot())
+	}
+}

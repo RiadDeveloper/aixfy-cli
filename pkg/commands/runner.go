@@ -412,6 +412,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
 			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
@@ -433,9 +434,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// After a successful sync, quietly say when a newer
 			// AIXFY version is out. The check never fails the sync
 			// and never downloads anything; --no-upgrade-check (or
-			// AIXFY_NO_UPGRADE_CHECK=1) skips it.
-			if code == 0 && !noUpgradeCheckFlag {
-				notifyNewerVersionAvailable(os.Stdout)
+			// AIXFY_NO_UPGRADE_CHECK=1) skips it. In -v mode the
+			// outcome is logged, so up-to-date and check-failed
+			// stop looking identical.
+			if code == 0 {
+				notifyUpgradeCheck(os.Stdout, verboseFlag, noUpgradeCheckFlag, lgr.Dbg)
 			}
 			os.Exit(code)
 		},
@@ -519,8 +522,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 					// Same upgrade notice as `aixfy sync`: only
 					// after the sync itself succeeded, never
 					// failing the sync or the build that follows.
-					if code == 0 && !sbNoUpgradeCheckFlag {
-						notifyNewerVersionAvailable(os.Stdout)
+					if code == 0 {
+						notifyUpgradeCheck(os.Stdout, verboseFlag, sbNoUpgradeCheckFlag, lgr.Dbg)
 					}
 					return code
 				},

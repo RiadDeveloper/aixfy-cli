@@ -32,6 +32,33 @@ func upgradeCheckDisabled() bool {
 	}
 }
 
+// checkForNewerVersion asks the releases API for the latest
+// version and classifies the outcome. It returns the latest version
+// and whether it is newer than the running one, or a short reason
+// the check was skipped (disabled, unreachable, API error, timeout,
+// empty tag) when it could not tell. It never fails the caller:
+// no network, a private repo without a token, an API error or a
+// timeout all come back as a skipped reason.
+func checkForNewerVersion() (latest string, newer bool, skipped string) {
+	if upgradeCheckDisabled() {
+		return "", false, "upgrade check disabled (AIXFY_NO_UPGRADE_CHECK=1)"
+	}
+	client := &http.Client{Timeout: upgradeCheckTimeout}
+	release, err := fetchRelease(upgradeAPIBase()+"/repos/"+upgradeRepo+"/releases/latest", "", client)
+	if err != nil {
+		return "", false, err.Error()
+	}
+	latest = strings.TrimPrefix(strings.TrimSpace(release.TagName), "v")
+	latest = strings.TrimPrefix(latest, "V")
+	if latest == "" {
+		return "", false, "latest release has an empty tag"
+	}
+	if resolver.ParseMavenVersion(latest).GreaterThan(resolver.ParseMavenVersion(utils.PackageVersion)) {
+		return latest, true, ""
+	}
+	return latest, false, ""
+}
+
 // notifyNewerVersionAvailable checks the latest release and, only
 // when it is newer than the running version, prints one line telling
 // the user to run `aixfy upgrade`. It reuses the upgrade path's
@@ -44,20 +71,43 @@ func upgradeCheckDisabled() bool {
 // ComparableVersion logic (resolver.ParseMavenVersion) — no new
 // semver comparator.
 func notifyNewerVersionAvailable(w io.Writer) {
-	if upgradeCheckDisabled() {
-		return
-	}
-	client := &http.Client{Timeout: upgradeCheckTimeout}
-	release, err := fetchRelease(upgradeAPIBase()+"/repos/"+upgradeRepo+"/releases/latest", "", client)
-	if err != nil {
-		return
-	}
-	latest := strings.TrimPrefix(strings.TrimSpace(release.TagName), "v")
-	latest = strings.TrimPrefix(latest, "V")
-	if latest == "" {
-		return
-	}
-	if resolver.ParseMavenVersion(latest).GreaterThan(resolver.ParseMavenVersion(utils.PackageVersion)) {
+	latest, newer, _ := checkForNewerVersion()
+	if newer {
 		fmt.Fprintf(w, "A newer version v%s is available — run 'aixfy upgrade' to update.\n", latest)
 	}
+}
+
+// notifyNewerVersionAvailableVerbose is notifyNewerVersionAvailable
+// for -v mode: it also logs the outcome, so a silent sync can tell
+// up-to-date apart from a check that failed (offline, rate-limited).
+func notifyNewerVersionAvailableVerbose(w io.Writer, log func(string)) {
+	latest, newer, skipped := checkForNewerVersion()
+	switch {
+	case newer:
+		fmt.Fprintf(w, "A newer version v%s is available — run 'aixfy upgrade' to update.\n", latest)
+		log(fmt.Sprintf("version check: newer version v%s available", latest))
+	case skipped != "":
+		log(fmt.Sprintf("version check skipped: %s", skipped))
+	default:
+		log(fmt.Sprintf("version check: up to date (latest v%s)", latest))
+	}
+}
+
+// notifyUpgradeCheck runs the sync-time version check the way the
+// caller asked: silent unless a newer version is out, or verbose
+// (outcome logged) in -v mode. skip is the --no-upgrade-check
+// opt-out: logged in verbose mode, silent otherwise, and the API is
+// never hit either way.
+func notifyUpgradeCheck(w io.Writer, verbose, skip bool, log func(string)) {
+	if skip {
+		if verbose {
+			log("version check skipped: --no-upgrade-check given")
+		}
+		return
+	}
+	if verbose {
+		notifyNewerVersionAvailableVerbose(w, log)
+		return
+	}
+	notifyNewerVersionAvailable(w)
 }
