@@ -1084,11 +1084,29 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 				for _, cp := range target.Copies {
 					toFileFilename := filepath.Base(strings.ReplaceAll(cp.ToFile, "\\", "/"))
 					sourceRelPath := strings.ReplaceAll(cp.File, "\\", "/")
-					sourceRelPath = strings.ReplaceAll(sourceRelPath, "${public.deps.dir}/", "")
-					sourceRelPath = strings.ReplaceAll(sourceRelPath, "${lib.dir}/", "")
+					// Only a LEADING known property is stripped:
+					// ReplaceAll also cut it out of the middle of
+					// a path. Anything else in ${...} form is an
+					// unknown property — reject it here instead of
+					// failing later with a misleading "library
+					// absent at <path with ${...} in it>".
+					sourceRelPath = strings.TrimPrefix(sourceRelPath, "${public.deps.dir}/")
+					sourceRelPath = strings.TrimPrefix(sourceRelPath, "${lib.dir}/")
+					if strings.Contains(sourceRelPath, "${") {
+						return "", fmt.Errorf("copy entry for %q in build.xml uses unknown property in %q (known: ${public.deps.dir}, ${lib.dir})", toFileFilename, cp.File)
+					}
 
 					if toFileFilename != "" && sourceRelPath != "" {
-						copyMap[strings.ToLower(toFileFilename)] = sourceRelPath
+						key := strings.ToLower(toFileFilename)
+						// Two entries mapping different sources to
+						// the same toFile (case-insensitively) used
+						// to collapse silently — the last one won
+						// and the first library never reached the
+						// migrated project.
+						if prev, ok := copyMap[key]; ok && prev != sourceRelPath {
+							return "", fmt.Errorf("duplicate toFile %q in build.xml CopyComponentLibraries: mapped from both %q and %q", toFileFilename, prev, sourceRelPath)
+						}
+						copyMap[key] = sourceRelPath
 					}
 				}
 			}

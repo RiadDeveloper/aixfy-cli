@@ -835,3 +835,106 @@ func TestP2_D_ReadAixMetadataNoComponentsJson(t *testing.T) {
 		t.Errorf("error does not name components.json: %v", err)
 	}
 }
+
+// ai2Fixture builds a minimal AI2 template project: a component
+// with @UsesLibraries(libraries = "dup.jar"), a build.xml with the
+// given CopyComponentLibraries entries, and the given lib files.
+func ai2Fixture(t *testing.T, copies, libs map[string]string) (buildXmlPath, aixPath, cwd string) {
+	t.Helper()
+	tmpDir := t.TempDir()
+	tmpl := filepath.Join(tmpDir, "tmpl")
+	comp := strings.Replace(auditTestExtJava,
+		"@DesignerComponent(version = 1, description = \"Test\")",
+		"@DesignerComponent(version = 1, description = \"Test\")\n@UsesLibraries(libraries = \"dup.jar\")", 1)
+	comp = strings.Replace(comp,
+		"import com.google.appinventor.components.annotations.DesignerComponent;",
+		"import com.google.appinventor.components.annotations.DesignerComponent;\nimport com.google.appinventor.components.annotations.UsesLibraries;", 1)
+	compDir := filepath.Join(tmpl, "components", "src", "com", "example")
+	if err := os.MkdirAll(compDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(compDir, "TestExt.java"), []byte(comp), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var copyLines []string
+	for file, tofile := range copies {
+		copyLines = append(copyLines, "    <copy file=\""+file+"\" tofile=\""+tofile+"\"/>")
+	}
+	buildXml := "<project name=\"TestExt\" default=\"all\">\n  <target name=\"CopyComponentLibraries\">\n" +
+		strings.Join(copyLines, "\n") + "\n  </target>\n</project>"
+	buildXmlPath = filepath.Join(tmpl, "build.xml")
+	if err := os.WriteFile(buildXmlPath, []byte(buildXml), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range libs {
+		p := filepath.Join(tmpl, "lib", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aixPath = filepath.Join(tmpDir, "TestExt.aix")
+	writeAuditAix(t, aixPath, nil)
+	cwd = filepath.Join(tmpDir, "out")
+	if err := os.MkdirAll(cwd, 0755); err != nil {
+		t.Fatal(err)
+	}
+	return buildXmlPath, aixPath, cwd
+}
+
+// P2 T3 (migrate): two CopyComponentLibraries entries mapping
+// different sources to the same toFile (case-insensitively) were
+// silently collapsed — the last one won and the first library never
+// reached the migrated project.
+func TestP2_D_AI2DuplicateTofileFailsLoudly(t *testing.T) {
+	buildXmlPath, aixPath, cwd := ai2Fixture(t,
+		map[string]string{
+			"${lib.dir}/foo.jar": "dup.jar",
+			"${lib.dir}/bar.jar": "DUP.jar",
+		},
+		map[string]string{"foo.jar": "foo-bytes", "bar.jar": "bar-bytes"},
+	)
+	_, err := MigrateTemplateAI2(buildXmlPath, aixPath, 0, cwd, nil, nil)
+	if err == nil {
+		t.Fatal("AI2 migration succeeded with two sources mapped to the same toFile — expected a loud error naming the duplicate")
+	}
+	if !strings.Contains(err.Error(), "dup.jar") && !strings.Contains(err.Error(), "DUP.jar") {
+		t.Errorf("error does not name the duplicated toFile: %v", err)
+	}
+}
+
+// P2 T3 (migrate): a copy entry using an unknown ${...} property
+// passed through ReplaceAll untouched and failed later as a
+// misleading 'library absent at <path with ${...} in it>' error.
+// Unknown properties are rejected up front now.
+func TestP2_D_AI2UnknownPropertyFailsLoudly(t *testing.T) {
+	buildXmlPath, aixPath, cwd := ai2Fixture(t,
+		map[string]string{"${unknown.dir}/dup.jar": "dup.jar"},
+		map[string]string{"dup.jar": "dup-bytes"},
+	)
+	_, err := MigrateTemplateAI2(buildXmlPath, aixPath, 0, cwd, nil, nil)
+	if err == nil {
+		t.Fatal("AI2 migration succeeded with an unknown ${...} property in build.xml — expected a loud error")
+	}
+	if !strings.Contains(err.Error(), "unknown property") || !strings.Contains(err.Error(), "${unknown.dir}") {
+		t.Errorf("error does not name the unknown property: %v", err)
+	}
+}
+
+// The other known prefix still resolves: ${public.deps.dir} maps
+// into the template's lib dir like ${lib.dir} does.
+func TestP2_D_AI2PublicDepsDirResolves(t *testing.T) {
+	buildXmlPath, aixPath, cwd := ai2Fixture(t,
+		map[string]string{"${public.deps.dir}/dup.jar": "dup.jar"},
+		map[string]string{"dup.jar": "dup-bytes"},
+	)
+	dest, err := MigrateTemplateAI2(buildXmlPath, aixPath, 0, cwd, nil, nil)
+	if err != nil {
+		t.Fatalf("migration with ${public.deps.dir} failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "deps", "dup.jar")); err != nil {
+		t.Fatalf("dup.jar was not copied to deps/: %v", err)
+	}
+}
