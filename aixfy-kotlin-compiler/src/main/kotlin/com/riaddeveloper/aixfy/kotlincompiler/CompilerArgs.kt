@@ -25,6 +25,8 @@ data class CompilerArgs(
     val kotlinVersion: String,
     /** Enable verbose output. */
     val verbose: Boolean,
+    /** Print the version and exit. */
+    val version: Boolean,
     /** Additional raw kotlinc flags passed through as-is. */
     val extraFlags: List<String>,
 ) {
@@ -37,12 +39,12 @@ data class CompilerArgs(
          * (--verbose Hi.kt ate Hi.kt as verbose's value, and the build
          * then failed with "no source files").
          */
-        private val BOOLEAN_FLAGS = setOf("verbose")
+        private val BOOLEAN_FLAGS = setOf("verbose", "version")
 
         /** Every --flag this CLI understands; anything else is warned about, not swallowed. */
         private val KNOWN_FLAGS = setOf(
             "src", "out", "cp", "kapt-cp", "kapt-out", "jvm-target",
-            "kotlin-ver", "verbose", "flag"
+            "kotlin-ver", "verbose", "flag", "version"
         )
 
         fun parse(args: Array<String>): CompilerArgs {
@@ -93,6 +95,7 @@ data class CompilerArgs(
                 jvmTarget = get("jvm-target").ifBlank { "1.8" },
                 kotlinVersion = get("kotlin-ver").ifBlank { "1.9.24" },
                 verbose = map.containsKey("verbose"),
+                version = map.containsKey("version"),
                 extraFlags = map["flag"] ?: emptyList(),
             )
         }
@@ -135,6 +138,7 @@ data class CompilerArgs(
               --jvm-target <ver>  JVM bytecode target (default: 1.8)
               --kotlin-ver <ver>  Kotlin engine version (informational, default: 1.9.24)
               --verbose           Enable verbose output
+              --version           Print the version and exit
               --flag <flag>       Pass an extra raw flag to the underlying compiler
 
             Examples:

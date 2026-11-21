@@ -22,12 +22,17 @@ fun main(rawArgs: Array<String>) {
         exitProcess(0)
     }
 
-    if (rawArgs.any { it == "--version" }) {
-        println("AixfyC 1.0.0 (Kotlin engine 1.9.24)")
+    val args = CompilerArgs.parse(rawArgs)
+
+    // --version used to print a hardcoded engine version before the
+    // args were even parsed, so `--version --kotlin-ver 2.0.0` still
+    // claimed 1.9.24. Parse first, then report the engine version
+    // the caller actually asked for.
+    if (args.version) {
+        println("AixfyC 1.0.0 (Kotlin engine ${args.kotlinVersion})")
         exitProcess(0)
     }
 
-    val args = CompilerArgs.parse(rawArgs)
     AixfyLogger.verbose = args.verbose
 
     AixfyLogger.dbg("AixfyC 1.0.0 starting")
