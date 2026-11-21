@@ -353,9 +353,13 @@ func scanBlocks(sf SourceFile) []blockDecl {
 		if sf.Lang == "java" {
 			if m := javaMethodRe.FindStringSubmatch(text); m != nil {
 				ret, name, params := strings.TrimSpace(m[1]), m[2], m[3]
-				if ret == className {
-					return blockDecl{}, false // constructor, not a block
-				}
+				// No constructor check here: javaMethodRe requires
+				// a return type AND a method name, so a real
+				// constructor ("public Widget(...)") can never
+				// match it. Dropping ret == className used to
+				// also drop real methods returning the own type
+				// (factory methods like "public static Widget
+				// create(...)"), hiding them from every rule.
 				return blockDecl{
 					Class: className, Kind: pendingKind, Name: name,
 					ReturnType: ret, Params: javaParamTypes(params),
