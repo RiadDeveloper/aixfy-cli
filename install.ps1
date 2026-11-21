@@ -182,9 +182,33 @@ $libDir = Join-Path $InstallDir "lib"
 if (-not (Test-Path $libDir)) { New-Item -ItemType Directory -Path $libDir | Out-Null }
 foreach ($sub in @("tools", "kotlin-compiler", "proguard", "android", "appinventor")) {
     $target = Join-Path $libDir $sub
-    if (Test-Path $target) { Remove-Item $target -Recurse -Force }
     $source = Join-Path $Stage "lib\$sub"
-    if (Test-Path $source) { Copy-Item $source $target -Recurse }
+    if (Test-Path $source) {
+        # Copy to a temp name first and only then swap it in: the old
+        # code deleted the installed dir BEFORE copying, so a failed
+        # copy (disk full, I/O error) left the install broken with no
+        # way back. A failed copy now aborts (ErrorActionPreference
+        # is Stop) with the old dir untouched (same pattern as
+        # install.sh).
+        $newTarget = "$target.new"
+        $oldTarget = "$target.old"
+        if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
+        if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
+        try {
+            Copy-Item $source $newTarget -Recurse
+        } catch {
+            if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
+            throw
+        }
+        if (Test-Path $target) { Move-Item $target $oldTarget }
+        try {
+            Move-Item $newTarget $target
+        } catch {
+            if (Test-Path $oldTarget) { Move-Item $oldTarget $target }
+            throw
+        }
+        if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
+    }
 }
 Remove-Item $Stage -Recurse -Force
 
