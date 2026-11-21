@@ -362,8 +362,12 @@ else
   if [ "$do_setup" = "yes" ]; then
     mkdir -p "$(dirname "$RC_FILE")"
     touch "$RC_FILE"
-    if grep -q "Added by aixfy installer" "$RC_FILE"; then
-      echo "PATH block already present in $RC_FILE — not duplicated."
+    # The old check only looked for the marker comment, so reinstalling
+    # to a different location found the marker from the first install
+    # and never added the new dir to PATH. Check for this install
+    # dir's own line instead.
+    if grep -qF "$PATH_LINE" "$RC_FILE"; then
+      echo "PATH already includes $INSTALL_DIR in $RC_FILE — not duplicated."
     else
       {
         echo ""
