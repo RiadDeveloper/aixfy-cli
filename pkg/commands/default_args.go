@@ -106,8 +106,10 @@ func applyDefaultArgs(path string, defaults map[string]map[string]interface{}) e
 
 	// Same rewrite as incrementComponentVersions in build.go:
 	// unmarshal into generic maps and re-marshal indented, so no
-	// field the processor wrote is dropped.
-	updated, err := json.MarshalIndent(comps, "", "  ")
+	// field the processor wrote is dropped. No HTML escaping
+	// (marshalMetadataJSON): MarshalIndent would turn the literal
+	// "<" in e.g. a text default into \u003c.
+	updated, err := marshalMetadataJSON(comps)
 	if err != nil {
 		return fmt.Errorf("default_args: encode components.json: %w", err)
 	}
@@ -247,6 +249,13 @@ func encodeParamDefault(compName, methodName string, param map[string]interface{
 		if !ok {
 			return "", "", fmt.Errorf("default_args: %s: parameter %q is a list but the default is %s", where, paramName, describeYAMLValue(value))
 		}
+		// An empty list encodes to "" — and the block renderer
+		// splits "" on "," into ONE empty item, so an empty default
+		// would render as a list with one empty item instead of an
+		// empty list. Fail loudly instead.
+		if len(items) == 0 {
+			return "", "", fmt.Errorf("default_args: %s: parameter %q: an empty list is not a valid default — the block renderer would show one empty item instead of an empty list", where, paramName)
+		}
 		// The block renderer splits a list default on "," to draw
 		// the make-a-list shadow block, so the encoding is the
 		// comma-joined items — and an item holding a comma would
@@ -267,6 +276,13 @@ func encodeParamDefault(compName, methodName string, param map[string]interface{
 		m, ok := value.(map[string]interface{})
 		if !ok {
 			return "", "", fmt.Errorf("default_args: %s: parameter %q is a dictionary but the default is %s", where, paramName, describeYAMLValue(value))
+		}
+		// An empty dictionary encodes to "" — and the renderer
+		// splits "" on "," into ONE empty pair, so an empty default
+		// would render as a dictionary with one empty pair instead
+		// of an empty dictionary. Fail loudly instead.
+		if len(m) == 0 {
+			return "", "", fmt.Errorf("default_args: %s: parameter %q: an empty dictionary is not a valid default — the block renderer would show one empty pair instead of an empty dictionary", where, paramName)
 		}
 		// Same "," split as lists (the renderer splits pairs on
 		// ","), plus ":" splits each pair — so neither may appear
