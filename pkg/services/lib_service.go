@@ -314,6 +314,18 @@ func (ls *LibService) ExtensionDependencies(
 				requiredMap[art.Coordinate] = art
 			}
 		}
+		// The box can still hold a loser version of an artifact —
+		// from a sync that ran before Retain existed, from a
+		// resolver switch, or from a hand edit — and the maps
+		// above are keyed by full coordinate, so both versions
+		// reached the build and the same classes were compiled
+		// twice. Collapse each map by conflict key keeping the
+		// highest version, Gradle's own rule (and the Maven
+		// branch's). DeduplicateVersions is not used here: its
+		// BFS closure walks Dependencies edges, which Gradle-box
+		// artifacts do not carry, so it would drop transitives.
+		requiredMap = collapseByConflictKey(requiredMap)
+		requiredProvidedMap = collapseByConflictKey(requiredProvidedMap)
 	} else {
 		// Collapse to one version per artifact: the box can hold
 		// losers from a sync that ran before conflict resolution
@@ -467,6 +479,25 @@ func findArtifactByCoordOrKey(all []resolver.Artifact, coord string) *resolver.A
 		}
 	}
 	return best
+}
+
+// collapseByConflictKey keeps one artifact per conflict key
+// (group:artifact:type[:classifier]) — the highest version — and
+// drops the rest. The result is keyed by the winning coordinate,
+// like the maps it collapses.
+func collapseByConflictKey(m map[string]resolver.Artifact) map[string]resolver.Artifact {
+	best := make(map[string]resolver.Artifact)
+	for _, art := range m {
+		key := artifactConflictKey(art.Coordinate)
+		if cur, ok := best[key]; !ok || artifactVersion(art.Coordinate).GreaterThan(artifactVersion(cur.Coordinate)) {
+			best[key] = art
+		}
+	}
+	out := make(map[string]resolver.Artifact, len(best))
+	for _, art := range best {
+		out[art.Coordinate] = art
+	}
+	return out
 }
 
 // artifactConflictKey returns the group:artifact[:classifier] of a
