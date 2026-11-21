@@ -539,6 +539,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			return 1
 		}
 		bc.lgr.StopTask(true)
+	} else if err := removeStaleBlockImages(bc.fs.Cwd); err != nil {
+		bc.catchAndStop(err)
+		return 1
 	}
 
 	if cfg.Deannonate {
@@ -2717,6 +2720,20 @@ public class Deannotate {
 	}
 
 	return pr.RunExecutable(bc.javaExe(), args, env)
+}
+
+// removeStaleBlockImages deletes the generated out/blocks tree
+// when a build does not generate block images. GenerateBlocksImages
+// wipes the tree when it runs, but a build without -b and without
+// docs used to leave the previous build's PNGs behind — stale block
+// images that shipped as if they were current. out/blocks holds only
+// generated images, so removing the whole tree is safe.
+func removeStaleBlockImages(projectDir string) error {
+	blocksDir := filepath.Join(projectDir, "out", "blocks")
+	if err := os.RemoveAll(blocksDir); err != nil {
+		return fmt.Errorf("failed to clear stale block images: %w", err)
+	}
+	return nil
 }
 
 func (bc *BuildCommand) generateBlocklyImages() error {
