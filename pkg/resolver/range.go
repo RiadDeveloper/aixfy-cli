@@ -385,6 +385,10 @@ func parseRestriction(rangeStr string, original string) (*Restriction, error) {
 		if !lowerInclusive || !upperInclusive {
 			return nil, fmt.Errorf("exact version must use [] brackets: %s in %s", rangeStr, original)
 		}
+		// "[]" is not an exact range over an empty version.
+		if strings.TrimSpace(inner) == "" {
+			return nil, fmt.Errorf("empty version in exact range: %s in %s", rangeStr, original)
+		}
 		version := ParseMavenVersion(inner)
 		return &Restriction{
 			LowerBound:     &version,
@@ -397,6 +401,12 @@ func parseRestriction(rangeStr string, original string) (*Restriction, error) {
 	commaIdx := strings.Index(inner, ",")
 	lowerStr := strings.TrimSpace(inner[:commaIdx])
 	upperStr := strings.TrimSpace(inner[commaIdx+1:])
+
+	// "[,]" (or "(,)") has no bound at all: an unbounded restriction
+	// whose Contains is true for every version.
+	if lowerStr == "" && upperStr == "" {
+		return nil, fmt.Errorf("range with no bounds: %s in %s", rangeStr, original)
+	}
 
 	var lowerBound *MavenVersion
 	if len(lowerStr) > 0 {
