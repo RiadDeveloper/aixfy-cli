@@ -617,7 +617,15 @@ func GenerateGetterSVG(platform string, componentName string, prop *ComponentPro
 		baseWidth, color, baseWidth, tagColor, compWidth+26.0, tagColor, compWidth+53.0, propWidth+26.0, componentName, color, propName, color)
 }
 
-func GenerateMethodSVG(platform string, componentName string, method *ComponentMethod) string {
+// GenerateMethodSVG renders a method call block. When shadow is on,
+// a parameter with no helper and no default value still gets a
+// type-based placeholder in its socket (number 0, boolean true,
+// color swatch, text "text", list/dictionary empty makers) instead
+// of an empty socket; a parameter WITH a default keeps drawing that
+// default, exactly as before. When shadow is off, only parameters
+// with a default draw anything — the historical behaviour, kept
+// byte-identical.
+func GenerateMethodSVG(platform string, componentName string, method *ComponentMethod, shadow bool) string {
 	color := "#7C5385"
 	tagColor := "#CBBACE"
 	errorBg := "#BF4343"
@@ -701,9 +709,10 @@ func GenerateMethodSVG(platform string, componentName string, method *ComponentM
 					maxHelperWidth = hWidth
 				}
 				helpersXML += drawHelperDropdown(helperText, defaultOpt, tspanOffsetWidth, currY, hWidth, hTextWidth, defOptWidth, isAsset, errorBg, errorHighlight)
-			} else if p.DefaultValue != "" {
+			} else if p.DefaultValue != "" || shadow {
 				// With shadow blocks
-				isColorParam := p.IsColor || strings.HasPrefix(p.DefaultValue, "#")
+				isColorParam := p.IsColor || strings.HasPrefix(p.DefaultValue, "#") ||
+					(shadow && (pType == "color" || sType == "color"))
 
 				if pType == "list" || sType == "list" {
 					val := ""
@@ -793,6 +802,8 @@ func GenerateMethodSVG(platform string, componentName string, method *ComponentM
 					val := ""
 					if p.DefaultValue != "" {
 						val = p.DefaultValue
+					} else if shadow {
+						val = "text"
 					}
 					val = truncateVal(val, 25)
 					hWidth := MeasureTextWidth(val) + 60.0
@@ -924,7 +935,12 @@ func GenerateMethodSVG(platform string, componentName string, method *ComponentM
 	return svg
 }
 
-func GenerateSetterSVG(platform string, componentName string, prop *ComponentProperty, compProps []ComponentDesignerProperty) string {
+// GenerateSetterSVG renders a property setter block. The shadow
+// flag works like GenerateMethodSVG's: with it on, a property with
+// no helper and no default value (from its Designer property or its
+// own DefaultValue) still gets a type-based placeholder in its
+// socket; with it off, only properties with a default draw one.
+func GenerateSetterSVG(platform string, componentName string, prop *ComponentProperty, compProps []ComponentDesignerProperty, shadow bool) string {
 	color := "#266643"
 	tagColor := "#A8C2B4"
 	errorBg := "#BF4343"
@@ -1015,7 +1031,7 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 			valWidth = hTextWidth + defOptWidth + arrowWidth + 41.0
 		}
 		helpersXML = drawHelperDropdown(helperText, defaultOpt, baseWidth, 0.0, valWidth, hTextWidth, defOptWidth, isAsset, errorBg, errorHighlight)
-	} else if defaultValue != "" {
+	} else if defaultValue != "" || shadow {
 		if pType == "list" || sType == "list" {
 			if defaultValue != "" {
 				items := strings.Split(defaultValue, ",")
@@ -1052,7 +1068,7 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 			defaultValue = truncateVal(strings.ToLower(defaultValue), 5)
 			valWidth = MeasureTextWidth(defaultValue) + 30.0 + arrowWidth
 			helpersXML = drawHelperCheckbox(defaultValue, baseWidth, 0.0, valWidth, MeasureTextWidth(defaultValue), platform)
-		} else if isColor || prop.IsColor {
+		} else if isColor || prop.IsColor || (shadow && (pType == "color" || sType == "color")) {
 			if defaultValue == "" {
 				defaultValue = "white"
 			} else {
@@ -1070,6 +1086,9 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 			valWidth = MeasureTextWidth(defaultValue) + 30.0
 			helpersXML = drawHelperNumber(defaultValue, baseWidth, 0.0, valWidth, MeasureTextWidth(defaultValue), platform)
 		} else if pType == "text" || sType == "text" {
+			if shadow && defaultValue == "" {
+				defaultValue = "text"
+			}
 			defaultValue = truncateVal(defaultValue, 25)
 			valWidth = MeasureTextWidth(defaultValue) + 60.0
 			helpersXML = drawHelperText(defaultValue, baseWidth, 0.0, valWidth, MeasureTextWidth(defaultValue), platform)

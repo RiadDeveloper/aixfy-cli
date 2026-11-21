@@ -649,3 +649,35 @@ func TestFix_IndirectEnumFromDepJar(t *testing.T) {
 		t.Fatalf("only the foreign-OptionList enum must be flagged, got %+v", diags)
 	}
 }
+
+// desugar_jdk_libs rewrites java.time / java.util.stream /
+// java.util.function / java.util.Optional to j$.* at the D8 step, so
+// the Min-SDK rule must not flag them when the flag is on — but APIs
+// the desugar config does not cover (Base64, CompletableFuture,
+// java.nio.file, java.lang.invoke) still flag.
+func TestFix_MinSdkDesugarJdkLibs(t *testing.T) {
+	cfg := &config.Config{MinSDK: 21, DesugarJdkLibs: true}
+	ctx := &SourceContext{Cfg: cfg, Files: []SourceFile{
+		{Path: "A.java", Lang: "java", Lines: []string{"package x;", "public class A { java.time.LocalDate d; java.util.stream.Stream<String> s; }"}},
+		{Path: "B.java", Lang: "java", Lines: []string{"package x;", "import java.util.Base64;", "public class B { Base64.Encoder e; }"}, Imports: []string{"java.util.Base64"}},
+		{Path: "C.java", Lang: "java", Lines: []string{"package x;", "import java.util.concurrent.CompletableFuture;", "public class C { CompletableFuture<String> f; }"}, Imports: []string{"java.util.concurrent.CompletableFuture"}},
+	}}
+	diags := (&MinSdkApiRule{}).Check(ctx)
+	for _, d := range diags {
+		if strings.Contains(d.Message, "java.time") || strings.Contains(d.Message, "java.util.stream") {
+			t.Fatalf("desugar_jdk_libs covers %s — must not flag, got %+v", d.Message, diags)
+		}
+	}
+	var got26, got24 bool
+	for _, d := range diags {
+		if strings.Contains(d.Message, "java.util.Base64") {
+			got26 = true
+		}
+		if strings.Contains(d.Message, "CompletableFuture") {
+			got24 = true
+		}
+	}
+	if !got26 || !got24 {
+		t.Fatalf("Base64 and CompletableFuture are NOT desugared and must still flag, got %+v", diags)
+	}
+}

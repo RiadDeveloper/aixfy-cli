@@ -1,0 +1,279 @@
+// override: — replace a provided library (aixfy.yml `override:`).
+//
+// A provided library is one the extension compiles against but does
+// not ship: the jars bundled in lib/appinventor/ and anything listed
+// under provided_dependencies:/compile_time:. An override entry names
+// its replacement — a Maven coordinate (group:artifact:version) or a
+// local .jar/.aar file in deps/ — and the replacement takes the
+// provided artifact's place in BOTH the compile classpath AND the
+// shipped runtime-jar merge, so a library that is also a compile
+// dependency is merged at the override version, not the declared
+// one.
+//
+// Two gates keep this loud instead of silent:
+//   - ValidateOverrides (build + sync) resolves every replacement
+//     and checks the named provided library exists; a missing
+//     target or an unresolvable replacement fails the build.
+//   - applyOverrides (lenient) does the actual substitution inside
+//     ProvidedDependencies and ExtensionDependencies, so every
+//     consumer — javac classpath, D8/R8 library jars, the desugar
+//     classpath, the merge, the IDE files — sees the override.
+//     It skips entries it cannot resolve: before the first sync the
+//     box does not hold the replacement yet, and the strict gate
+//     above is what reports that instead of this helper failing
+//     every read-only command that lists dependencies.
+//
+// Gradle caveat: the Gradle resolver puts every coordinate into one
+// configuration and keeps the newest version of a library, so an
+// override to an OLDER version than the declared one can never win
+// there — the replacement is simply not in the box, and the strict
+// gate reports exactly that (naming the version Gradle kept).
+
+package services
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/resolver"
+)
+
+// overridePair is one resolved `override:` entry: the replacement
+// artifact plus what it replaces — a group:artifact key for a Maven
+// coordinate, or a file basename for a local .jar/.aar.
+type overridePair struct {
+	entry       string // the aixfy.yml entry, for error messages
+	isFile      bool
+	coord       resolver.ArtifactCoordinate // coord entries only
+	basename    string                      // file entries only
+	replacement resolver.Artifact
+}
+
+// isOverrideFile reports whether an `override:` entry names a local
+// file (ends .jar/.aar) rather than a Maven coordinate.
+func isOverrideFile(entry string) bool {
+	return HasExtFold(entry, ".jar") || HasExtFold(entry, ".aar")
+}
+
+// resolveOverrideReplacements resolves every `override:` entry to
+// its replacement artifact. A remote coordinate must already be in
+// the extension dependency box (a sync downloads it — `override:`
+// coordinates are sync roots, see DepsCommand.RunSync); a local file
+// must exist in deps/. The error names the entry and says what to
+// do — it never silently falls back to the un-overridden library.
+func (ls *LibService) resolveOverrideReplacements(cfg *config.Config) ([]overridePair, error) {
+	var pairs []overridePair
+	for _, entry := range cfg.Override {
+		if isOverrideFile(entry) {
+			path := filepath.Join(ls.fs.LocalDepsDir(), entry)
+			if _, err := os.Stat(path); err != nil {
+				return nil, fmt.Errorf("override: replacement file %q not found in deps/ (%s)", entry, path)
+			}
+			ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(entry), "."))
+			pairs = append(pairs, overridePair{
+				entry:    entry,
+				isFile:   true,
+				basename: filepath.Base(entry),
+				replacement: resolver.Artifact{
+					Coordinate:   entry,
+					Scope:        resolver.ScopeProvided,
+					ArtifactFile: path,
+					Packaging:    ext,
+				},
+			})
+			continue
+		}
+		coord, err := resolver.ParseArtifactCoordinate(entry)
+		if err != nil {
+			return nil, fmt.Errorf("override: %q is not a valid Maven coordinate: %v", entry, err)
+		}
+		if ls.ExtensionDepsBox == nil {
+			return nil, fmt.Errorf("override: %q has not been downloaded yet — run `aixfy sync`", entry)
+		}
+		art, err := ls.ExtensionDepsBox.Get(entry)
+		if err != nil || art == nil {
+			// The resolver may have kept a different version of
+			// the same library instead: Gradle resolves one
+			// configuration and keeps the newest version, and the
+			// Maven sync collapses to the highest version too —
+			// so an override to an older version than the
+			// declared one never reaches the box. Say which
+			// version won, instead of a bare "not found".
+			if winner := ls.findBoxArtifact(coord.GroupID, coord.ArtifactID); winner != nil {
+				return nil, fmt.Errorf("override: %q was not downloaded — the resolver kept %s instead (an override must name a version at least as new as the declared one; with the Gradle resolver an override to an older version can never win)", entry, winner.Coordinate)
+			}
+			return nil, fmt.Errorf("override: %q has not been downloaded yet — run `aixfy sync`", entry)
+		}
+		ls.adjustArtifactPaths(art)
+		pairs = append(pairs, overridePair{
+			entry:       entry,
+			coord:       coord,
+			replacement: *art,
+		})
+	}
+	return pairs, nil
+}
+
+// findBoxArtifact returns the box artifact with the given
+// group:artifact (any version), or nil. Only the exact-coordinate
+// lookup above may pick a replacement; this is just for the
+// "a different version won" error.
+func (ls *LibService) findBoxArtifact(groupID, artifactID string) *resolver.Artifact {
+	if ls.ExtensionDepsBox == nil {
+		return nil
+	}
+	for _, key := range ls.ExtensionDepsBox.Keys() {
+		art, err := ls.ExtensionDepsBox.Get(key)
+		if err != nil || art == nil {
+			continue
+		}
+		if c, err := resolver.ParseArtifactCoordinate(art.Coordinate); err == nil && c.GroupID == groupID && c.ArtifactID == artifactID {
+			return art
+		}
+	}
+	return nil
+}
+
+// providedTargetKeys lists what an override may replace: the
+// group:artifact of every remote provided/compile-time entry, and
+// the basename of every provided file (bundled lib/appinventor/
+// jars and local .jar/.aar files named under
+// provided_dependencies:/compile_time:).
+func (ls *LibService) providedTargetKeys(cfg *config.Config) (coords map[string]bool, basenames map[string]bool) {
+	coords = make(map[string]bool)
+	basenames = make(map[string]bool)
+	for _, dep := range append(append([]string(nil), cfg.ProvidedDependencies...), cfg.CompileTime...) {
+		if isOverrideFile(dep) {
+			basenames[filepath.Base(dep)] = true
+			continue
+		}
+		if c, err := resolver.ParseArtifactCoordinate(dep); err == nil {
+			coords[c.GroupID+":"+c.ArtifactID] = true
+		}
+	}
+	// The bundled provided jars: lib/appinventor/*.jar|aar.
+	if dir, err := ls.fs.ResolveFilePath("appinventor"); err == nil {
+		if entries, err := os.ReadDir(dir); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				ext := strings.ToLower(filepath.Ext(e.Name()))
+				if ext == ".jar" || ext == ".aar" {
+					basenames[e.Name()] = true
+				}
+			}
+		}
+	}
+	return coords, basenames
+}
+
+// ValidateOverrides is the loud gate for `override:`: every entry
+// must resolve to a downloadable replacement, and the provided
+// library it names must exist. Called by the build (after sync) and
+// by `aixfy sync` (after the project sync), so a bad override fails
+// before anything compiles. A project with no `override:` entries
+// returns nil without touching the box.
+func (ls *LibService) ValidateOverrides(cfg *config.Config) error {
+	if cfg == nil || len(cfg.Override) == 0 {
+		return nil
+	}
+	pairs, err := ls.resolveOverrideReplacements(cfg)
+	if err != nil {
+		return err
+	}
+	coordTargets, fileTargets := ls.providedTargetKeys(cfg)
+	seen := make(map[string]bool)
+	for _, p := range pairs {
+		var key string
+		if p.isFile {
+			key = "file:" + p.basename
+			if !fileTargets[p.basename] {
+				return fmt.Errorf("override: %q names no provided library — no bundled jar and no provided_dependencies:/compile_time: file is called %q (declare the library under provided_dependencies: first, or check the file name)", p.entry, p.basename)
+			}
+		} else {
+			key = "coord:" + p.coord.GroupID + ":" + p.coord.ArtifactID
+			if !coordTargets[p.coord.GroupID+":"+p.coord.ArtifactID] {
+				return fmt.Errorf("override: %q names no provided library — no provided_dependencies:/compile_time: entry is %s:%s (declare the library under provided_dependencies: first, or check the group and artifact)", p.entry, p.coord.GroupID, p.coord.ArtifactID)
+			}
+		}
+		if seen[key] {
+			return fmt.Errorf("override: %q and another entry replace the same provided library (%s) — list each library once", p.entry, key)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// applyOverrides substitutes resolved overrides into an artifact
+// list, preserving each replaced artifact's scope (a provided
+// library stays provided, a compile dependency stays compile). It
+// is lenient by design: an entry whose replacement cannot be
+// resolved yet (no sync yet, box missing) is skipped, and the
+// strict ValidateOverrides gate — not this helper — is what fails
+// the build loudly in that case.
+func (ls *LibService) applyOverrides(cfg *config.Config, arts []resolver.Artifact) []resolver.Artifact {
+	if cfg == nil || len(cfg.Override) == 0 || len(arts) == 0 {
+		return arts
+	}
+	pairs, err := ls.resolveOverrideReplacements(cfg)
+	if err != nil {
+		return arts
+	}
+	// A local .aar replacement must be extracted before anything
+	// reads its classes.jar (Artifact.ClassesJar points at the
+	// extraction dir). Extraction is best-effort here: a failure
+	// surfaces loudly later, at compile/merge time, when the
+	// classes jar is missing.
+	for _, p := range pairs {
+		if p.isFile && strings.EqualFold(filepath.Ext(p.replacement.ArtifactFile), ".aar") {
+			_ = ls.ExtractAars([]string{p.replacement.ArtifactFile})
+		}
+	}
+	return substituteOverrides(arts, pairs)
+}
+
+// substituteOverrides is the pure substitution: every artifact
+// whose group:artifact (coordinate entries) or file basename (file
+// entries) matches an override pair is replaced by that pair's
+// replacement, keeping the original scope. It takes no service
+// state, so unit tests can exercise it directly.
+func substituteOverrides(arts []resolver.Artifact, pairs []overridePair) []resolver.Artifact {
+	if len(pairs) == 0 {
+		return arts
+	}
+	out := make([]resolver.Artifact, len(arts))
+	copy(out, arts)
+	for i, art := range out {
+		for _, p := range pairs {
+			if p.matches(art) {
+				repl := p.replacement
+				repl.Scope = art.Scope
+				out[i] = repl
+				break
+			}
+		}
+	}
+	return out
+}
+
+// matches reports whether art is the provided library this override
+// pair replaces: same group:artifact for a coordinate entry, same
+// file basename for a file entry.
+func (p overridePair) matches(art resolver.Artifact) bool {
+	if p.isFile {
+		base := filepath.Base(art.ArtifactFile)
+		if base == "" || base == "." {
+			base = filepath.Base(art.Coordinate)
+		}
+		return base == p.basename || filepath.Base(art.Coordinate) == p.basename
+	}
+	c, err := resolver.ParseArtifactCoordinate(art.Coordinate)
+	if err != nil {
+		return false
+	}
+	return c.GroupID == p.coord.GroupID && c.ArtifactID == p.coord.ArtifactID
+}

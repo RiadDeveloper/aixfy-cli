@@ -3,6 +3,7 @@ package services
 import (
 	"archive/zip"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,10 +18,12 @@ import (
 )
 
 const (
-	AIXFYApCoord = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
-	R8Coord      = "com.android.tools:r8:8.2.42"
-	PgCoord      = "com.guardsquare:proguard-base:7.9.1"
-	DesugarCoord = "io.github.RiadDeveloper:desugar:1.0.0"
+	AIXFYApCoord              = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
+	R8Coord                   = "com.android.tools:r8:8.2.42"
+	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:1.1.5"
+	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:1.1.5"
+	PgCoord                   = "com.guardsquare:proguard-base:7.9.1"
+	DesugarCoord              = "io.github.RiadDeveloper:desugar:1.0.0"
 
 	// AixfyC — our custom Kotlin compiler driver.
 	// Update AixfycVersion to ship a new driver build.
@@ -267,7 +270,10 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 	if len(deduped) == 0 && appinventorDir == "" && androidErr != nil {
 		return nil, fmt.Errorf("no appinventor libraries found and no android.jar: %v (is lib/ present next to the aixfy binary? run `aixfy doctor`)", androidErr)
 	}
-	return deduped, nil
+	// An `override:` entry replaces its provided library here too,
+	// so the compile classpath, D8/R8 library jars and the desugar
+	// classpath all see the replacement, not the original.
+	return ls.applyOverrides(cfg, deduped), nil
 }
 
 func (ls *LibService) ExtensionDependencies(
@@ -306,9 +312,35 @@ func (ls *LibService) ExtensionDependencies(
 	requiredMap := make(map[string]resolver.Artifact)
 	requiredProvidedMap := make(map[string]resolver.Artifact)
 
+	// A library listed under `dependencies:`/`shared_deps:` is a
+	// direct compile root: the build ships it. The box scope of the
+	// winning version can say otherwise — an `override:` to a newer
+	// version resolves that version as provided (it is a provided
+	// root too), and a library listed under both `dependencies:`
+	// and `provided_dependencies:` collapses to one box artifact
+	// whose scope is whatever the sync stored. Either way the
+	// merge loop (which only merges compile/runtime scope) would
+	// silently skip a library the author asked to ship. A direct
+	// compile root therefore forces compile scope here; a library
+	// listed ONLY as provided is untouched by this set.
+	compileRootKeys := make(map[string]bool)
+	for _, dep := range append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...) {
+		if HasExtFold(dep, ".jar") || HasExtFold(dep, ".aar") {
+			continue // local files are compile scope already
+		}
+		compileRootKeys[artifactConflictKey(dep)] = true
+	}
+
 	if cfg != nil && cfg.Resolver == "gradle" {
 		for _, art := range allExtRemote {
-			if art.Scope == resolver.ScopeProvided {
+			if compileRootKeys[artifactConflictKey(art.Coordinate)] {
+				// Clone: the artifact object is shared with
+				// allExtRemote, and only this map's copy changes
+				// scope.
+				c := art
+				c.Scope = resolver.ScopeCompile
+				requiredMap[c.Coordinate] = c
+			} else if art.Scope == resolver.ScopeProvided {
 				requiredProvidedMap[art.Coordinate] = art
 			} else {
 				requiredMap[art.Coordinate] = art
@@ -345,26 +377,39 @@ func (ls *LibService) ExtensionDependencies(
 		roots := append(append(append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...)
 		allExtRemote = resolver.DeduplicateVersions(allExtRemote, roots)
 
-		// Direct dependencies
+		// Direct dependencies. The scope is forced, not taken from
+		// the box: DeduplicateVersions above collapses every
+		// version of a library to the highest one, and the winner
+		// can carry provided scope (an `override:` to a newer
+		// version resolves as provided) — the merge loop would
+		// then silently skip a library the author asked to ship.
+		// Clone: the artifact object is shared with allExtRemote.
 		var direct []resolver.Artifact
 		for _, coord := range append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...) {
 			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue // skip local
 			}
 			if art := findArtifactByCoordOrKey(allExtRemote, coord); art != nil {
-				direct = append(direct, *art)
+				c := *art
+				c.Scope = resolver.ScopeCompile
+				direct = append(direct, c)
 			}
 		}
 		ls.collectRequiredDeps(allExtRemote, direct, requiredMap)
 
-		// Direct project provided dependencies
+		// Direct project provided dependencies. Same forcing in
+		// the other direction: a library the author listed as
+		// provided stays provided even when the box's winning
+		// version was stored as compile (dual-listed libraries).
 		var directProvided []resolver.Artifact
 		for _, coord := range cfg.ProvidedDependencies {
 			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue
 			}
 			if art := findArtifactByCoordOrKey(allExtRemote, coord); art != nil {
-				directProvided = append(directProvided, *art)
+				c := *art
+				c.Scope = resolver.ScopeProvided
+				directProvided = append(directProvided, c)
 			}
 		}
 		for _, coord := range cfg.CompileTime {
@@ -372,7 +417,9 @@ func (ls *LibService) ExtensionDependencies(
 				continue
 			}
 			if art := findArtifactByCoordOrKey(allExtRemote, coord); art != nil {
-				directProvided = append(directProvided, *art)
+				c := *art
+				c.Scope = resolver.ScopeProvided
+				directProvided = append(directProvided, c)
 			}
 		}
 		ls.collectRequiredDeps(allExtRemote, directProvided, requiredProvidedMap)
@@ -439,6 +486,13 @@ func (ls *LibService) ExtensionDependencies(
 	if includeProjectProvidedDeps {
 		results = append(results, requiredProjectProvided...)
 	}
+
+	// An `override:` entry replaces its provided library here too:
+	// a compile/runtime dependency with the same group:artifact as
+	// an override is merged at the override version, not the
+	// declared one (see applyOverrides). Applied before the sort
+	// so the result order stays deterministic.
+	results = ls.applyOverrides(cfg, results)
 
 	// The required maps above iterate in Go's random map order, so
 	// the result order changed on every run — and with it the merge
@@ -761,6 +815,78 @@ func (ls *LibService) DesugarJar() (string, error) {
 		return "", err
 	}
 	return art.ClassesJar()
+}
+
+// DesugarJdkLibsJar returns the desugared JDK library implementations
+// jar (com.android.tools:desugar_jdk_libs:1.1.5): the java.time /
+// List.of / streams classes D8 rewrites program references to.
+// Primary: lib/tools/desugar_jdk_libs-1.1.5.jar, shipped with the CLI
+// like d8.jar. Fallback: the same coordinate in the build-libs box,
+// for a CLI installed without the bundled jar.
+func (ls *LibService) DesugarJdkLibsJar() (string, error) {
+	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs-1.1.5.jar"); err == nil {
+		return path, nil
+	}
+	art, err := ls.findArtifact(ls.BuildLibsBox, DesugarJdkLibsCoord)
+	if err != nil {
+		return "", err
+	}
+	return art.ClassesJar()
+}
+
+// DesugarJdkLibsConfig returns the path to the desugared-library
+// configuration JSON D8 needs (--desugared-lib): the rewrite rules
+// that map java.time.* / java.util.stream.* calls to their j$.*
+// implementations. The JSON lives inside the configuration jar
+// (META-INF/desugar/d8/desugar.json) and is extracted into the
+// project's build files dir, so the path is stable for the D8
+// invocation and cleaned with the build. Primary: the bundled
+// lib/tools/desugar_jdk_libs_configuration-1.1.5.jar; fallback: the
+// same coordinate in the build-libs box.
+func (ls *LibService) DesugarJdkLibsConfig() (string, error) {
+	configJar := ""
+	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-1.1.5.jar"); err == nil {
+		configJar = path
+	} else {
+		art, err := ls.findArtifact(ls.BuildLibsBox, DesugarJdkLibsConfigCoord)
+		if err != nil {
+			return "", err
+		}
+		jar, err := art.ClassesJar()
+		if err != nil {
+			return "", err
+		}
+		configJar = jar
+	}
+	outDir := ls.fs.BuildFilesDir()
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		return "", fmt.Errorf("could not create %s: %w", outDir, err)
+	}
+	outPath := filepath.Join(outDir, "desugar-jdk-libs-config.json")
+	zr, err := zip.OpenReader(configJar)
+	if err != nil {
+		return "", fmt.Errorf("could not open %s: %w", configJar, err)
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.Name != "META-INF/desugar/d8/desugar.json" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", fmt.Errorf("could not read %s from %s: %w", f.Name, configJar, err)
+		}
+		defer rc.Close()
+		data, err := io.ReadAll(rc)
+		if err != nil {
+			return "", fmt.Errorf("could not read %s from %s: %w", f.Name, configJar, err)
+		}
+		if err := os.WriteFile(outPath, data, 0644); err != nil {
+			return "", fmt.Errorf("could not write %s: %w", outPath, err)
+		}
+		return outPath, nil
+	}
+	return "", fmt.Errorf("%s has no META-INF/desugar/d8/desugar.json (expected the com.android.tools:desugar_jdk_libs_configuration jar)", configJar)
 }
 
 func (ls *LibService) RelocatorJar() (string, error) {

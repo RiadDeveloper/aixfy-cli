@@ -119,6 +119,50 @@ shared_deps:
 
 An AAR ships whole at `<package>/aars/<file>.aar`; a plain JAR ships whole at `<package>/files/<file>.jar`. Both file names go into the `libraries` field of `component_build_infos.json` — that split is what MIT's build server actually reads: its `AttachAarLibs` task only handles `.aar` entries (from `<package>/aars/`), while `GenerateClasses` reads the remaining `libraries` entries from `<package>/files/` onto the app-build classpath. The shared library's classes never merge into `AndroidRuntime.jar`, so R8/ProGuard shrinking never touches them, and `optimize_aars` never strips a shared AAR's classes either. A dependency listed in both `dependencies:` and `shared_deps:` is the same dep, just shipped whole. An entry that cannot be resolved, or that duplicates another shared entry or an already-shipped AAR (same `group:artifact`, even at a different version), fails the build loudly with the entry named. One honest limit: sharing only avoids the duplicate when every extension in the app shares the *same* library — if another extension merges its own copy into its `AndroidRuntime.jar`, the clash is back, and only relocation fixes that side.
 
+### String obfuscation (`obfuscate_strings`)
+
+String constants in your extension — API keys, endpoint URLs, secret markers — sit in plain text in the shipped DEX, readable with `strings`. Opt in and an ASM pass after compiling replaces every LDC string constant in your own classes with a decryptor call (char-level XOR, key per class from the class name) and injects a tiny decryptor helper into the merged jar, so the values only exist decrypted at runtime:
+
+```yaml
+obfuscate_strings: true
+```
+
+Only your own classes are touched — the pass runs on the sources jar before the merge, so dependencies are never obfuscated, and annotation values are untouched (they live in annotations, not method code). The keys are deterministic, so two builds of the same sources are byte-identical. Honest limits: reflection on a string class name (`Class.forName("com.foo.Bar")`) breaks, because the literal is no longer in the constant pool; a `static final String` constant keeps its value in the field's `ConstantValue` attribute (its use sites are still hidden, but the field declaration itself is not); and with `java_version: 11+`, string concatenation compiles to `invokedynamic` and the literal parts live in the bootstrap recipe, not an LDC — those stay visible (the plain LDC strings still hide). This is obfuscation, not encryption: anyone who reads the decryptor can reverse it — it stops casual inspection, not a determined reader.
+
+### JDK library desugaring (`desugar_jdk_libs`)
+
+On old devices the platform itself lacks `java.time`, `List.of`, streams and friends — `java.time` needs API 26, streams need API 24 — and the analyzer stops the build if you use them below that. Opt in and the D8 step rewrites those calls to bundled implementations that run on API 21+:
+
+```yaml
+min_sdk: 21
+desugar_jdk_libs: true
+```
+
+It wires `com.android.tools:desugar_jdk_libs:1.1.5` into D8 (`--lib` the implementations jar, `--desugared-lib` its configuration). The version is deliberate, not stale: 2.0.1's config uses a format the bundled R8 3.3.75 cannot parse, so 2.0.1 waits for the R8 upgrade; 1.1.5 is the last 1.x and works today. Measured cost is small — a project that uses `java.time` + streams costs about 180 B more in the `.aix` than the same code at `min_sdk: 26` without the flag, and a project that does not use those APIs costs about 60 B. Two honest limits: only `java.time`, `java.util.stream`, `java.util.function` and `java.util.Optional` are rewritten — `java.nio.file`, `java.lang.invoke`, `java.util.Base64` and `CompletableFuture` are not in the desugar config, so the analyzer still stops the build for those below their API level.
+
+### Java version (`java_version`)
+
+The default never changes: extensions compile as Java 1.8 unless you ask for more. When you need newer language features or APIs, opt in:
+
+```yaml
+java_version: 17
+```
+
+Allowed values are `11`, `17` and `21`. It wires `javac --release <v>` (which also pins the bootclasspath to that release, so you cannot accidentally use APIs the device does not have) and Kotlin `--jvm-target <v>`. Anything else — `8` (just omit the key), `25`, a float like `17.5` — fails at config load with the allowed list named. Two honest limits: `java_version: 21` needs a JDK 21+ to compile, and it needs R8 8.x or newer to dex — the bundled R8 3.3.75 rejects Java 21 class files, so a 21 build with it fails fast with that reason named instead of dying in D8. `11` and `17` work with the bundled R8 today.
+
+### Overriding a provided library (`override`)
+
+A *provided* library is one the extension compiles against but does not ship — the jars bundled in `lib/appinventor/` and anything under `provided_dependencies:` / `compile_time:`. When the runtime ships an old version and you need a newer one, list the replacement under `override:`:
+
+```yaml
+provided_dependencies:
+  - 'com.google.code.gson:gson:2.10.1'
+override:
+  - 'com.google.code.gson:gson:2.11.0'
+```
+
+Each entry is a Maven coordinate (`group:artifact:version`) or a local `.jar` / `.aar` file in `deps/`. The replacement takes the provided library's place in both the compile classpath *and* the shipped runtime-jar merge — so a library that is also listed under `dependencies:` is merged at the override version, not the declared one. Two loud failures instead of silent surprises: the build stops if the named provided library does not exist (declare it under `provided_dependencies:` first), or if the replacement cannot be resolved (run `aixfy sync` for a remote coordinate, or put the file in `deps/`). One honest limit, from how the Gradle resolver works: it keeps the newest version of a library, so an override to an *older* version than the declared one can never win there — the build fails loudly and names the version that won. Pick a newer version, or switch that project to the Maven resolver.
+
 ### Repackaging resource AARs (`repackage_aars`)
 
 Two extensions shipping different versions of the same resource AAR clash at app build time — App Inventor attaches AARs by package name, first one wins. To make an extension self-contained, Aixfy can repackage a resource AAR under your own package so it never collides with anyone else's copy:
@@ -196,6 +240,14 @@ It selects which builder the generated docs are written for: the per-block image
 ### Block images and `aixfy copy`
 
 `aixfy build --blocks` (or `-b`) renders your extension's own blocks as PNGs into `out/blocks/<platform>/<Component>/…`, one image per block, plus a combined `blocks.png` per platform and component (one for each of `appinventor`, `kodular`, `niotron` and `androidbuilder`) with all its blocks stacked in order, and a `components.png` per platform (`out/blocks/<platform>/components.png`) with the whole extension's blocks — every component, in `components.json` order — stacked in a single image. `aixfy copy` puts a component's blocks on the clipboard as Blockly XML, so you can paste them straight into the Blocks editor with Ctrl+V.
+
+### Shadow blocks (`shadow_blocks`)
+
+```yaml
+shadow_blocks: true
+```
+
+Off by default. When on, every method-parameter and setter socket in the generated block images gets a value drawn into it: the parameter's existing default when it has one (`@DesignerProperty defaultValue` / `default_args`), otherwise a placeholder for the parameter's type — sample text for text, `0` for numbers, `true` for booleans, a colour swatch for colours, and the empty list / empty dictionary makers for those types. Sockets that already draw something — helper dropdowns for `@Options` / `@Asset` parameters, for example — are left alone, and event blocks are unchanged (their parameters are outputs, not inputs). PNG-only: MIT's `components.json` has no way to carry Designer shadows — the Designer never pre-fills an extension method's sockets — so the flag changes the block images, not the Designer. With the flag off the images are byte-identical to before.
 
 ### Default method arguments (`default_args`)
 

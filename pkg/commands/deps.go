@@ -26,6 +26,7 @@ type SyncMetadata struct {
 	SharedDeps           []string `json:"shared_deps"`
 	ProvidedDependencies []string `json:"provided_dependencies"`
 	CompileTime          []string `json:"compile_time"`
+	Overrides            []string `json:"overrides"`
 	Excludes             []string `json:"excludes"`
 	KotlinEnabled        bool     `json:"kotlin_enabled"`
 	KotlinVersion        string   `json:"kotlin_version"`
@@ -477,6 +478,16 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 				extProvidedCoords = append(extProvidedCoords, dep)
 			}
 		}
+		// Override replacements resolve through the same resolver
+		// as provided deps — they are provided-scope roots, so a
+		// remote replacement is downloaded here and the box holds
+		// it for the build to substitute in. (A local .jar/.aar
+		// override needs no download.)
+		for _, dep := range cfg.Override {
+			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
+				extProvidedCoords = append(extProvidedCoords, dep)
+			}
+		}
 
 		if cfg.Resolver == "gradle" {
 			if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, extProvidedCoords, extCoords); err != nil {
@@ -508,6 +519,17 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	} else if !onlyDev {
 		dc.lgr.StartTask("Syncing project dependencies")
 		dc.lgr.StopTask(true)
+	}
+
+	// A bad `override:` (unknown provided library, unresolvable
+	// replacement) must fail the sync, not the build that runs
+	// after it — the replacement was just downloaded (or not), so
+	// this is the first moment the check can pass.
+	if !onlyDev {
+		if err := dc.lib.ValidateOverrides(cfg); err != nil {
+			dc.lgr.Err(err.Error())
+			return 1
+		}
 	}
 
 	// Update IDE Configuration. Resolve the dependency lists first and
@@ -577,6 +599,7 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		SharedDeps:           cfg.SharedDeps,
 		ProvidedDependencies: cfg.ProvidedDependencies,
 		CompileTime:          cfg.CompileTime,
+		Overrides:            cfg.Override,
 		Excludes:             cfg.Excludes,
 		KotlinEnabled:        cfg.Kotlin.Enabled,
 		KotlinVersion:        cfg.Kotlin.CompilerVersion,
@@ -708,6 +731,7 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 				!slicesEqual(cfg.SharedDeps, lastMeta.SharedDeps) ||
 				!slicesEqual(cfg.ProvidedDependencies, lastMeta.ProvidedDependencies) ||
 				!slicesEqual(cfg.CompileTime, lastMeta.CompileTime) ||
+				!slicesEqual(cfg.Override, lastMeta.Overrides) ||
 				!slicesEqual(cfg.Excludes, lastMeta.Excludes) ||
 				!slicesEqual(cfg.Repositories, lastMeta.Repositories) ||
 				cfg.Kotlin.Enabled != lastMeta.KotlinEnabled ||
@@ -749,6 +773,14 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 			}
 		}
 		for _, coord := range cfg.SharedDeps {
+			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
+				continue
+			}
+			if !dc.boxHasCoord(dc.lib.ExtensionDepsBox, coord) {
+				return true // missing from cache!
+			}
+		}
+		for _, coord := range cfg.Override {
 			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
 				continue
 			}

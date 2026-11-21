@@ -123,3 +123,152 @@ func TestLoadConfigKnownIgnoredKeys(t *testing.T) {
 		t.Fatalf("homepage = %q", cfg.Homepage)
 	}
 }
+
+// override: — a Maven coordinate or a local .jar/.aar file; anything
+// else fails at load time, before the build starts.
+func TestLoadConfigOverride(t *testing.T) {
+	valid := []string{
+		"override:\n  - 'com.google.code.gson:gson:2.11.0'\n",
+		"override:\n  - 'my-fixed-lib.jar'\n  - 'other.aar'\n",
+	}
+	for _, yml := range valid {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil {
+			t.Errorf("LoadConfig(%q) failed: %v", yml, err)
+		} else if len(cfg.Override) == 0 {
+			t.Errorf("LoadConfig(%q) lost the override entries", yml)
+		}
+	}
+
+	invalid := []struct {
+		name string
+		yml  string
+	}{
+		{"empty entry", "override:\n  - ''\n"},
+		{"bare group", "override:\n  - 'com.google.code.gson'\n"},
+		{"empty part", "override:\n  - 'com.google.code.gson::2.11.0'\n"},
+		{"absolute file", "override:\n  - '/tmp/evil.jar'\n"},
+		{"traversal", "override:\n  - '../evil.jar'\n"},
+	}
+	for _, tc := range invalid {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(p); err == nil {
+			t.Errorf("%s: LoadConfig should have failed", tc.name)
+		}
+	}
+}
+
+// java_version: — 11, 17, 21 only; unset means the 1.8 default.
+// Non-integer YAML scalars (17.5, "17") are rejected at decode time,
+// like compile_sdk.
+func TestLoadConfigJavaVersion(t *testing.T) {
+	valid := []struct {
+		yml     string
+		release int
+		target  string
+	}{
+		{"java_version: 11\n", 11, "11"},
+		{"java_version: 17\n", 17, "17"},
+		{"java_version: 21\n", 21, "21"},
+		{"min_sdk: 7\n", 8, "1.8"},
+	}
+	for _, tc := range valid {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil {
+			t.Errorf("LoadConfig(%q) failed: %v", tc.yml, err)
+			continue
+		}
+		if cfg.JavaRelease() != tc.release {
+			t.Errorf("LoadConfig(%q): JavaRelease() = %d, want %d", tc.yml, cfg.JavaRelease(), tc.release)
+		}
+		if cfg.JvmTarget() != tc.target {
+			t.Errorf("LoadConfig(%q): JvmTarget() = %q, want %q", tc.yml, cfg.JvmTarget(), tc.target)
+		}
+	}
+
+	invalid := []struct {
+		name string
+		yml  string
+	}{
+		{"8 is the default, not a value", "java_version: 8\n"},
+		{"25 never", "java_version: 25\n"},
+		{"float", "java_version: 17.5\n"},
+		{"quoted", "java_version: \"17\"\n"},
+	}
+	for _, tc := range invalid {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(p); err == nil {
+			t.Errorf("%s: LoadConfig should have failed", tc.name)
+		}
+	}
+}
+
+// desugar_jdk_libs: off by default; true only when asked.
+func TestLoadConfigDesugarJdkLibs(t *testing.T) {
+	for _, tc := range []struct {
+		yml  string
+		want bool
+	}{
+		{"min_sdk: 7\n", false},
+		{"desugar_jdk_libs: true\n", true},
+		{"desugar_jdk_libs: false\n", false},
+	} {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil {
+			t.Errorf("LoadConfig(%q) failed: %v", tc.yml, err)
+			continue
+		}
+		if cfg.DesugarJdkLibs != tc.want {
+			t.Errorf("LoadConfig(%q): DesugarJdkLibs = %v, want %v", tc.yml, cfg.DesugarJdkLibs, tc.want)
+		}
+	}
+}
+
+// obfuscate_strings: off by default; true only when asked.
+func TestLoadConfigObfuscateStrings(t *testing.T) {
+	for _, tc := range []struct {
+		yml  string
+		want bool
+	}{
+		{"min_sdk: 7\n", false},
+		{"obfuscate_strings: true\n", true},
+		{"obfuscate_strings: false\n", false},
+	} {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil {
+			t.Errorf("LoadConfig(%q) failed: %v", tc.yml, err)
+			continue
+		}
+		if cfg.ObfuscateStrings != tc.want {
+			t.Errorf("LoadConfig(%q): ObfuscateStrings = %v, want %v", tc.yml, cfg.ObfuscateStrings, tc.want)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"aixfy/pkg/utils"
@@ -58,7 +59,45 @@ func (a *apiLevel) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-// Config represents the extension builder configuration parsed from aixfy.yaml.
+// javaVersion is an integer Java release that rejects non-integer
+// YAML scalars at decode time, like apiLevel above: yaml.v3
+// silently truncates a float scalar (17.5) into an int and coerces
+// a quoted "17", so a plain int field would accept
+// `java_version: 17.5` as 17 without a word. Only a plain integer
+// scalar decodes.
+type javaVersion int
+
+func (j *javaVersion) UnmarshalYAML(value *yaml.Node) error {
+	if value.Tag != "!!int" {
+		return fmt.Errorf("java_version must be an integer Java release, got %q", value.Value)
+	}
+	var n int
+	if err := value.Decode(&n); err != nil {
+		return err
+	}
+	*j = javaVersion(n)
+	return nil
+}
+
+// JavaRelease returns the --release level the build compiles with:
+// 8 when java_version is unset (the default, forever), else 11, 17
+// or 21.
+func (c *Config) JavaRelease() int {
+	if c.JavaVersion == 0 {
+		return 8
+	}
+	return int(c.JavaVersion)
+}
+
+// JvmTarget returns the Kotlin --jvm-target string for the same
+// level: "1.8" for the default, else "11", "17" or "21".
+func (c *Config) JvmTarget() string {
+	if c.JavaVersion == 0 {
+		return "1.8"
+	}
+	return strconv.Itoa(int(c.JavaVersion))
+}
+
 type Config struct {
 	// Name, Package and Language are accepted for compatibility (other
 	// builders and hand-written configs carry them) but the build never
@@ -72,6 +111,36 @@ type Config struct {
 	Author   string   `yaml:"author"` // Singular fallback for fast-cli
 	Authors  []string `yaml:"authors"`
 	MinSDK   int      `yaml:"min_sdk"`
+	// ObfuscateStrings runs an ASM pass over the extension's OWN
+	// classes after compiling (post-compile, pre-D8) that replaces
+	// LDC string constants with a decryptor call (char-level XOR,
+	// key per class from the class name) and injects a tiny
+	// decryptor helper into the merged jar. Dependencies are never
+	// touched — the pass runs on the sources jar, which holds only
+	// the extension's classes. Annotation values are untouched
+	// (they live in annotations, not method code, and the processor
+	// already extracted them). Honest limits: reflection on a
+	// string class name (Class.forName("com.foo.Bar")) breaks,
+	// because the literal is no longer in the constant pool; and a
+	// `static final String` constant keeps its value in the field's
+	// ConstantValue attribute (its use sites are still hidden, but
+	// the field declaration itself is not).
+	ObfuscateStrings bool `yaml:"obfuscate_strings"`
+	// java.time, List.of, streams and friends work on minSdk 21/24
+	// devices, where the platform does not have them. Off by default
+	// (false) — it pulls the desugared implementations into the DEX,
+	// which costs .aix size. Wired as desugar_jdk_libs 1.1.5, not
+	// 2.0.1: the bundled R8 3.3.75 cannot parse 2.0.1's config
+	// (format version 200 vs its expected 100), so 2.0.1 waits for
+	// the R8 upgrade; 1.1.5 is the last 1.x and works today.
+	DesugarJdkLibs bool `yaml:"desugar_jdk_libs"`
+	// with: 11, 17 or 21. Unset (0) means the default 1.8, forever
+	// — never change the default. It wires `javac --release <v>`
+	// and Kotlin `--jvm-target <v>`; java_version 21 needs a JDK
+	// 21+ to compile and an R8 8.x or newer to dex (the bundled
+	// R8 3.3.75 rejects Java 21 class files — the build fails
+	// loudly in that case until the R8 upgrade lands).
+	JavaVersion javaVersion `yaml:"java_version"`
 	// CompileSDK selects the Android API level (android.jar) the
 	// extension compiles against. 0 (absent) means the bundled
 	// android.jar, exactly as before. Any other value must be a real
@@ -154,12 +223,22 @@ type Config struct {
 	// documentation.md lists it next to the parameter. The Java
 	// method itself is unchanged — the default is metadata, not a
 	// runtime fallback.
-	DefaultArgs      map[string]map[string]interface{} `yaml:"default_args"`
-	ShadowBlocks     bool                              `yaml:"shadow_blocks"`
-	AutoVersion      bool                              `yaml:"auto_version"`
-	VersionedAix     bool                              `yaml:"versioned_aix"`
-	Deannonate       bool                              `yaml:"deannonate"`
-	FilterMitClasses bool                              `yaml:"filter_mit_classes"`
+	DefaultArgs map[string]map[string]interface{} `yaml:"default_args"`
+	// ShadowBlocks draws a value into every method-parameter and
+	// setter socket in the generated block images: the parameter's
+	// existing default value when it has one (@DesignerProperty
+	// defaultValue / default_args), else a type-based placeholder
+	// (text "text", number 0, boolean true, color swatch, empty
+	// list/dictionary makers). Off by default. PNG-only: MIT's
+	// components.json has no Designer shadow support (checked
+	// against appinventor-sources — the Designer never pre-fills
+	// an extension method's sockets), so the flag changes the
+	// images, not the Designer.
+	ShadowBlocks     bool `yaml:"shadow_blocks"`
+	AutoVersion      bool `yaml:"auto_version"`
+	VersionedAix     bool `yaml:"versioned_aix"`
+	Deannonate       bool `yaml:"deannonate"`
+	FilterMitClasses bool `yaml:"filter_mit_classes"`
 	// OptimizeAars strips the classes (and other build-only files) out of
 	// shipped AARs: their classes join AndroidRuntime.jar instead, so the
 	// .aix carries each class once instead of twice. App Inventor already
@@ -171,6 +250,30 @@ type Config struct {
 	Homepage             string   `yaml:"homepage"`
 	License              string   `yaml:"license"`
 	ProvidedDependencies []string `yaml:"provided_dependencies"`
+	// Override replaces a provided library with another version (or
+	// a local file) — e.g. to use a newer gson than the one the
+	// App Inventor runtime ships:
+	//
+	//	override:
+	//	  - 'com.google.code.gson:gson:2.11.0'
+	//	  - 'my-fixed-lib.jar'
+	//
+	// Each entry is a Maven coordinate (group:artifact:version) or
+	// a local .jar/.aar file in deps/. An override replaces the
+	// provided artifact with the same group:artifact (coordinate)
+	// or the same basename (file) in BOTH the compile classpath
+	// AND the shipped runtime-jar merge — so a library that is
+	// also a compile dependency is merged at the override version,
+	// not the declared one. The named provided library must exist
+	// (declare it under provided_dependencies:, or override a jar
+	// bundled in lib/appinventor/) and the replacement must
+	// resolve (run `aixfy sync` for a remote coordinate, or put
+	// the file in deps/) — otherwise the build fails loudly.
+	// With the Gradle resolver, an override to an OLDER version
+	// than the declared one cannot win (Gradle keeps the newest
+	// version of a library); that also fails loudly — pick a newer
+	// version, or switch the project to the Maven resolver.
+	Override []string `yaml:"override"`
 	// Relocate lists the library packages to rename ("shade") under this
 	// extension's own package at build time, e.g. ['com.google.gson'].
 	// Every class of a listed package is moved to
@@ -243,6 +346,7 @@ func NewDefaultConfig() *Config {
 		Excludes:             []string{},
 		Xmls:                 []string{},
 		ProvidedDependencies: []string{},
+		Override:             []string{},
 		Relocate:             []string{},
 		RepackageAars:        []string{},
 		OriginalNames:        []string{},
@@ -415,6 +519,43 @@ func (c *Config) Validate() error {
 			}
 			if value == nil {
 				return fmt.Errorf("default_args: %s: parameter %q needs a value", key, param)
+			}
+		}
+	}
+	// java_version: only 11, 17 and 21 are offered (0 = unset =
+	// the 1.8 default). Anything else — 8 (just omit the key),
+	// 25, preview releases — fails here with the allowed list
+	// named, instead of dying halfway through compilation with a
+	// javac error.
+	switch c.JavaVersion {
+	case 0, 11, 17, 21:
+	default:
+		return fmt.Errorf("java_version %d is not supported (want 11, 17 or 21; omit it for the 1.8 default)", c.JavaVersion)
+	}
+	// Shape checks for override: each entry is a Maven coordinate
+	// (group:artifact:version, at least three colon-separated
+	// non-empty parts) or a local .jar/.aar file in deps/. Whether
+	// the named provided library exists and the replacement
+	// resolves is checked at build/sync time (ValidateOverrides),
+	// where the error can name the entry and say what to do.
+	for _, entry := range c.Override {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return fmt.Errorf("override: an entry is empty (want a Maven coordinate like \"group:artifact:version\" or a local file like \"my-lib.jar\")")
+		}
+		if strings.HasSuffix(strings.ToLower(entry), ".jar") || strings.HasSuffix(strings.ToLower(entry), ".aar") {
+			if strings.HasPrefix(entry, "/") || strings.Contains(entry, "..") {
+				return fmt.Errorf("override: %q must be a file inside deps/ (no absolute paths, no \"..\")", entry)
+			}
+			continue
+		}
+		parts := strings.Split(entry, ":")
+		if len(parts) < 3 {
+			return fmt.Errorf("override: %q is neither a Maven coordinate (\"group:artifact:version\") nor a .jar/.aar file", entry)
+		}
+		for _, part := range parts {
+			if strings.TrimSpace(part) == "" {
+				return fmt.Errorf("override: %q has an empty part (want \"group:artifact:version\")", entry)
 			}
 		}
 	}
