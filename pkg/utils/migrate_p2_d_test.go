@@ -751,3 +751,87 @@ func writeTestAixWithBadAsset(t *testing.T, aixPath string) error {
 	data[at] ^= 0xff
 	return os.WriteFile(aixPath, data, 0644)
 }
+
+// P2 T3 (migrate): ReadAixMetadata took the root directory from
+// the FIRST zip entry, and its len(firstParts)==0 guard can never
+// trigger (strings.Split always returns at least one element). A
+// .aix whose first entry is a stray file looked up metadata under
+// a bogus root and reported "no components found" although the
+// metadata was right there. The root is now the directory holding
+// components.json. ExtractAixAssets had the same first-entry
+// assumption and silently extracted nothing in that case.
+func TestP2_D_ReadAixMetadataStrayFirstEntry(t *testing.T) {
+	dir := t.TempDir()
+	aixPath := filepath.Join(dir, "test.aix")
+	f, err := os.Create(aixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(f)
+	for _, e := range []struct{ name, data string }{
+		{"README.txt", "stray first entry"},
+		{"TestExt/components.json", `[{"name":"TestExt","version":1,"versionName":"1.0"}]`},
+		{"TestExt/files/component_build_infos.json", `[{"type":"com.example.TestExt"}]`},
+		{"TestExt/assets/icon.png", "ICON"},
+	} {
+		cw, err := w.Create(e.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cw.Write([]byte(e.data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	comps, infos, err := ReadAixMetadata(aixPath)
+	if err != nil {
+		t.Fatalf("ReadAixMetadata with a stray first entry: %v", err)
+	}
+	if len(comps) != 1 || comps[0].Name != "TestExt" {
+		t.Errorf("components = %+v, want one TestExt", comps)
+	}
+	if len(infos) != 1 || infos[0].Type != "com.example.TestExt" {
+		t.Errorf("buildInfos = %+v, want one com.example.TestExt", infos)
+	}
+
+	dest := filepath.Join(dir, "assets")
+	if err := ExtractAixAssets(aixPath, dest); err != nil {
+		t.Fatalf("ExtractAixAssets: %v", err)
+	}
+	icon, err := os.ReadFile(filepath.Join(dest, "icon.png"))
+	if err != nil || string(icon) != "ICON" {
+		t.Errorf("icon.png missing or wrong after extraction: %q, %v", icon, err)
+	}
+}
+
+// A .aix with no components.json at all is a clear error, not a
+// confusing "no components found" downstream.
+func TestP2_D_ReadAixMetadataNoComponentsJson(t *testing.T) {
+	dir := t.TempDir()
+	aixPath := filepath.Join(dir, "nometa.aix")
+	f, err := os.Create(aixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(f)
+	cw, err := w.Create("TestExt/assets/icon.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cw.Write([]byte("ICON")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if _, _, err := ReadAixMetadata(aixPath); err == nil {
+		t.Error("ReadAixMetadata on a .aix with no components.json returned no error")
+	} else if !strings.Contains(err.Error(), "components.json") {
+		t.Errorf("error does not name components.json: %v", err)
+	}
+}

@@ -134,18 +134,42 @@ func ReadAixMetadata(aixPath string) ([]ComponentMetadata, []ComponentBuildInfo,
 		return nil, nil, fmt.Errorf("empty aix zip file")
 	}
 
-	// Get root directory from the first entry
-	firstParts := strings.Split(r.File[0].Name, "/")
-	if len(firstParts) == 0 {
-		return nil, nil, fmt.Errorf("invalid entry in aix zip")
+	// The root directory is the directory holding components.json,
+	// not the first zip entry: a zip whose first entry is a stray
+	// file used to look metadata up under a bogus root and report
+	// "no components found" although the metadata was right there.
+	// (The old len(firstParts)==0 guard could never trigger —
+	// strings.Split always returns at least one element.)
+	rootDir := ""
+	foundComponents := false
+	for _, f := range r.File {
+		if f.Name == "components.json" {
+			rootDir = ""
+			foundComponents = true
+			break
+		}
+		if strings.HasSuffix(f.Name, "/components.json") {
+			rootDir = strings.TrimSuffix(f.Name, "/components.json")
+			foundComponents = true
+			break
+		}
 	}
-	rootDir := firstParts[0]
+	if !foundComponents {
+		return nil, nil, fmt.Errorf("no components.json in .aix file %s", aixPath)
+	}
+
+	compPath := "components.json"
+	infosPath := "files/component_build_infos.json"
+	if rootDir != "" {
+		compPath = rootDir + "/" + compPath
+		infosPath = rootDir + "/" + infosPath
+	}
 
 	var components []ComponentMetadata
 	var buildInfos []ComponentBuildInfo
 
 	for _, f := range r.File {
-		if f.Name == rootDir+"/components.json" {
+		if f.Name == compPath {
 			rc, err := f.Open()
 			if err != nil {
 				return nil, nil, err
@@ -160,7 +184,7 @@ func ReadAixMetadata(aixPath string) ([]ComponentMetadata, []ComponentBuildInfo,
 			}
 		}
 
-		if f.Name == rootDir+"/files/component_build_infos.json" {
+		if f.Name == infosPath {
 			rc, err := f.Open()
 			if err != nil {
 				return nil, nil, err
@@ -202,11 +226,40 @@ func ExtractAixAssets(aixPath string, destAssetsDir string) error {
 	if len(r.File) == 0 {
 		return fmt.Errorf("empty aix zip file")
 	}
-	firstParts := strings.Split(r.File[0].Name, "/")
-	rootDir := firstParts[0]
+	// The root directory is the directory holding the assets/ or
+	// aiwebres/ tree, not the first zip entry: a zip whose first
+	// entry is a stray file used to extract nothing at all, silently.
+	// A flat .aix (assets/ at the top level) has an empty root. When
+	// several entries match, the shallowest root wins, so a nested
+	// sub/assets/ tree cannot shadow the real one.
+	rootDir := ""
+	foundAssets := false
+	for _, f := range r.File {
+		cand := ""
+		candOK := false
+		for _, marker := range []string{"/assets/", "/aiwebres/"} {
+			if idx := strings.Index(f.Name, marker); idx >= 0 {
+				cand, candOK = f.Name[:idx], true
+				break
+			}
+		}
+		if !candOK && (strings.HasPrefix(f.Name, "assets/") || strings.HasPrefix(f.Name, "aiwebres/")) {
+			cand, candOK = "", true
+		}
+		if candOK && (!foundAssets || len(cand) < len(rootDir)) {
+			rootDir, foundAssets = cand, true
+		}
+	}
+	if !foundAssets {
+		return nil
+	}
 
 	assetsPrefix := rootDir + "/assets/"
 	aiwebresPrefix := rootDir + "/aiwebres/"
+	if rootDir == "" {
+		assetsPrefix = "assets/"
+		aiwebresPrefix = "aiwebres/"
+	}
 
 	for _, f := range r.File {
 		if f.FileInfo().IsDir() {
