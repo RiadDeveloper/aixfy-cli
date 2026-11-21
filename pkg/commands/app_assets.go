@@ -55,12 +55,14 @@ func ValidateAppAssets(projectDir string, entries []string, assets []string) ([]
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	// The `assets:` names, normalized the same way ValidateXmls
-	// normalizes its entries, for the collision check below.
+	// The `assets:` names for the collision check below. Basenames,
+	// not full paths: every asset stages as assets/<basename>, so a
+	// nested entry like img/logo.png collides with app asset logo.png
+	// — the full-path form never matched and let the collision through.
 	assetNames := make(map[string]bool, len(assets))
 	for _, a := range assets {
 		rel := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(a, "\\", "/")))
-		assetNames[rel] = true
+		assetNames[filepath.Base(rel)] = true
 	}
 	seenEntry := make(map[string]bool, len(entries))
 	seenName := make(map[string]string, len(entries))
