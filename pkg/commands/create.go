@@ -967,7 +967,7 @@ func dotClasspath(classesJars []string, sources map[string]string) string {
 <classpath>
     <classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>
     <classpathentry kind="src" path="src/" />
-	  <classpathentry kind="output" path=".AIXFY/bin"/>
+	  <classpathentry kind="output" path=".AIXFY/build/classes"/>
 ` + strings.Join(entries, "\n") + `
 </classpath>
 `

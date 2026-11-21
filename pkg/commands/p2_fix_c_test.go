@@ -8,6 +8,28 @@ import (
 	"testing"
 )
 
+// P2 T2 (commands/UX): the Eclipse .classpath and the VS Code
+// java.project.outputPath pointed at ".AIXFY/bin", but the build
+// compiles classes to .AIXFY/build/classes (BuildClassesDir,
+// the javac/kotlinc -d target). Editor-compiled classes went to a
+// directory the build never reads, so the editor's output was dead.
+func TestP2C_EditorOutputPathIsBuildClassesDir(t *testing.T) {
+	if out := dotClasspath(nil, nil); !strings.Contains(out, `<classpathentry kind="output" path=".AIXFY/build/classes"/>`) {
+		t.Fatalf("dotClasspath output path is not .AIXFY/build/classes:\n%s", out)
+	}
+	if out := dotClasspath(nil, nil); strings.Contains(out, ".AIXFY/bin") {
+		t.Fatalf("dotClasspath still references dead .AIXFY/bin:\n%s", out)
+	}
+	projectDir := t.TempDir()
+	if err := updateVSCodeSettings(projectDir, nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	settings := readJSON(t, filepath.Join(projectDir, ".vscode", "settings.json"))
+	if got := settings["java.project.outputPath"]; got != ".AIXFY/build/classes" {
+		t.Fatalf("java.project.outputPath = %v, want .AIXFY/build/classes", got)
+	}
+}
+
 // P2 T2 (commands/UX): updateVSCodeSettings overwrote the user's
 // own java.completion.filteredTypes and editor.tabCompletion on
 // every `aixfy ide`/sync, even though the function promises to

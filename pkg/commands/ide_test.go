@@ -336,8 +336,8 @@ func TestUpdateVSCodeSettings(t *testing.T) {
 	if got := settings["java.project.sourcePaths"]; len(got.([]any)) != 2 || got.([]any)[0] != "other" || got.([]any)[1] != "src" {
 		t.Fatalf("sourcePaths = %v, want [other src]", got)
 	}
-	if got := settings["java.project.outputPath"]; got != ".AIXFY/bin" {
-		t.Fatalf("outputPath = %v, want .AIXFY/bin", got)
+	if got := settings["java.project.outputPath"]; got != ".AIXFY/build/classes" {
+		t.Fatalf("outputPath = %v, want .AIXFY/build/classes", got)
 	}
 	if got := settings["java.completion.filteredTypes"]; len(got.([]any)) != 1 || got.([]any)[0] != "java.awt.*" {
 		t.Fatalf("filteredTypes = %v, want [java.awt.*]", got)

@@ -435,7 +435,7 @@ func updateVSCodeSettings(projectDir string, jars []string, sources map[string]s
 		ensurePath("test")
 	}
 	settings["java.project.sourcePaths"] = sourcePaths
-	settings["java.project.outputPath"] = ".AIXFY/bin"
+	settings["java.project.outputPath"] = ".AIXFY/build/classes"
 	if jdkHome != "" {
 		settings["java.configuration.runtimes"] = []any{
 			map[string]any{
