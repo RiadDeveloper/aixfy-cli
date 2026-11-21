@@ -157,6 +157,17 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		}
 	}
 
+	// One upgrade at a time: the swap below renames the running
+	// binary, so a second upgrade must fail loudly instead of
+	// racing it. The lock is taken after the same-version refusal
+	// above, so a refused reinstall never blocks anyone.
+	releaseLock, err := u.acquireUpgradeLock()
+	if err != nil {
+		u.lgr.Err(err.Error())
+		return 1
+	}
+	defer releaseLock()
+
 	if targetTag != "" {
 		u.lgr.Info(fmt.Sprintf("Checking for version %s...", targetTag))
 	} else {

@@ -113,6 +113,14 @@ func normalizeArgs(args []string) []string {
 func Execute() {
 	os.Args = normalizeArgs(os.Args)
 
+	// A previous upgrade leaves its predecessor as <exe>.old (on
+	// Windows the running binary cannot be deleted, so the cleanup
+	// at the end of that upgrade silently fails). Remove it now, on
+	// every run, so it never piles up between upgrades.
+	if exe, err := os.Executable(); err == nil {
+		removeStaleOldBinary(exe)
+	}
+
 	var rootCmd = &cobra.Command{
 		Use:   "aixfy",
 		Short: "Aixfy is a fast and feature rich extension builder for MIT App Inventor 2. Developed by Riad.",
