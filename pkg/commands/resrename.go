@@ -346,7 +346,10 @@ func rewritePlainAttrValue(value string, rename func(typ, name string) (string, 
 // rewriteManifestXML rewrites an AAR's AndroidManifest.xml for
 // repackaging: relative class names are expanded against the original
 // package first, then the package is rewritten to
-// <ext>.repacked.<original>, and class names are renamed. Intent
+// <ext>.repacked.<original>, and class names are renamed. Bare class
+// names ("MyReceiver") expand against the manifest's package first,
+// exactly like ".MyReceiver" — both are relative names by Android's
+// rule. Intent
 // action/category values are kept byte-identical (they are names, not
 // classes). A provider's android:authorities and a custom
 // <permission>/<permission-group> (and matching <uses-permission>)
@@ -407,11 +410,20 @@ func rewriteManifestXML(data []byte, origPkg, newPkg string, rename func(typ, na
 					continue
 				}
 				// Class names in component elements: expand a
-				// relative name first, then rename.
+				// relative name first, then rename. A leading "."
+				// is relative to the manifest's package, and so is
+				// a bare name with no dot at all ("MyReceiver" in
+				// a manifest means <package>.MyReceiver by
+				// Android's own rule) — both must expand before
+				// the rename lookup, or the bare name matches no
+				// relocated class and ships unchanged while the
+				// class itself moves.
 				if componentElems[local] && componentAttrs[a.Name.Local] {
 					v := a.Value
 					if strings.HasPrefix(v, ".") {
 						v = origPkg + v
+					} else if v != "" && !strings.Contains(v, ".") {
+						v = origPkg + "." + v
 					}
 					if renamed, ok := classRename(v); ok {
 						t.Attr[i].Value = renamed
