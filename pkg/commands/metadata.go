@@ -30,7 +30,22 @@ func appendToMetadataArrays(file, field string, values []string) error {
 		return fmt.Errorf("unable to parse %s: %v", file, err)
 	}
 	for i := range arr {
-		cur, _ := arr[i][field].([]interface{})
+		// A field that exists but is not an array must fail, not
+		// be silently replaced by the new array: the old value
+		// (e.g. a string the processor wrote) would be lost and
+		// the build would ship a different shape than the input.
+		var cur []interface{}
+		if raw, ok := arr[i][field]; ok {
+			var isArr bool
+			cur, isArr = raw.([]interface{})
+			if !isArr {
+				name, _ := arr[i]["name"].(string)
+				if name == "" {
+					name = fmt.Sprintf("component %d", i)
+				}
+				return fmt.Errorf("unable to append to %s: field %q of %s is not an array — refusing to overwrite it", file, field, name)
+			}
+		}
 		have := make(map[string]bool, len(cur))
 		for _, v := range cur {
 			if s, ok := v.(string); ok {
