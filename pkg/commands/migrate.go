@@ -43,6 +43,11 @@ func (m *MigrateCommand) getProvidedDeps() ([]string, []string) {
 		jar, err := art.ClassesJar()
 		if err == nil {
 			providedDepJars = append(providedDepJars, jar)
+		} else {
+			// A provided artifact whose classes jar cannot be
+			// resolved used to be skipped silently, so the editor
+			// files quietly omitted a library the build expects.
+			m.lgr.Warn(fmt.Sprintf("Could not resolve classes jar for provided dependency %s: %v — editor files will omit it.", art.Coordinate, err))
 		}
 		if art.SourcesJar != "" {
 			providedDepSources = append(providedDepSources, art.SourcesJar)
@@ -97,6 +102,17 @@ func (m *MigrateCommand) refreshMigratedEditorFiles(destDir string) bool {
 	return true
 }
 
+// relOrAbs returns destDir relative to cwd when possible, otherwise
+// the path itself: filepath.Rel fails cross-volume (e.g. different
+// Windows drives) and the old code ignored that error, so the
+// success banner printed an empty directory.
+func relOrAbs(cwd, destDir string) string {
+	if rel, err := filepath.Rel(cwd, destDir); err == nil && rel != "" {
+		return rel
+	}
+	return destDir
+}
+
 // editorFilesNote prints the banner footnote used when the migration
 // succeeded but its editor files did not refresh.
 func editorFilesNote() {
@@ -130,7 +146,7 @@ func (m *MigrateCommand) RunRush(projectDir string, inPlace bool, minSdkOverride
 
 	m.lgr.StopTask(true)
 
-	relDir, _ := filepath.Rel(m.fs.Cwd, destDir)
+	relDir := relOrAbs(m.fs.Cwd, destDir)
 	fmt.Println()
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
 	fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint("RUSH PROJECT MIGRATED SUCCESSFULLY!"))
@@ -176,7 +192,7 @@ func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, minS
 
 	m.lgr.StopTask(true)
 
-	relDir, _ := filepath.Rel(m.fs.Cwd, destDir)
+	relDir := relOrAbs(m.fs.Cwd, destDir)
 	fmt.Println()
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
 	fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint("TEMPLATE PROJECT MIGRATED SUCCESSFULLY!"))
@@ -220,7 +236,7 @@ func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, minSdkOve
 
 	m.lgr.StopTask(true)
 
-	relDir, _ := filepath.Rel(m.fs.Cwd, destDir)
+	relDir := relOrAbs(m.fs.Cwd, destDir)
 	fmt.Println()
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
 	fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint("AI2 SOURCE PROJECT MIGRATED SUCCESSFULLY!"))
@@ -264,7 +280,7 @@ func (m *MigrateCommand) RunFast(projectDir string, inPlace bool, minSdkOverride
 
 	m.lgr.StopTask(true)
 
-	relDir, _ := filepath.Rel(m.fs.Cwd, destDir)
+	relDir := relOrAbs(m.fs.Cwd, destDir)
 	fmt.Println()
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
 	fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint("FAST PROJECT MIGRATED SUCCESSFULLY!"))
