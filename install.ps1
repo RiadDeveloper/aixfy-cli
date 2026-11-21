@@ -220,7 +220,12 @@ if (-not $NoPathUpdate) {
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if (-not $userPath) { $userPath = "" }
     $entries = $userPath -split ';' | Where-Object { $_ }
-    if ($entries -contains $InstallDir) {
+    # -contains is case-insensitive, but a trailing '\' still differs:
+    # an existing entry like C:\tools\aixfy\ would not match
+    # C:\tools\aixfy and the dir would be appended a second time.
+    # ($InstallDir itself is already TrimEnd'd at the top of the file.)
+    $normEntries = $entries | ForEach-Object { $_.TrimEnd('\', '/') }
+    if ($normEntries -contains $InstallDir) {
         Write-Host "aixfy is already on PATH."
     } else {
         $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
