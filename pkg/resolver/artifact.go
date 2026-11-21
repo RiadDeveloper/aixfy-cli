@@ -83,6 +83,30 @@ func LocalAarExtractName(rel string) string {
 	return stem + "-" + flat + "-" + hex.EncodeToString(sum[:4])
 }
 
+// localAarExtractDir returns the extraction directory for a local
+// AAR artifact — one whose coordinate is its deps/-relative file
+// path (as LibService builds local artifacts) — and whether this
+// artifact is one. Remote artifacts (Maven coordinates) return
+// false and keep the sibling-directory layout.
+func (a *Artifact) localAarExtractDir() (string, bool) {
+	if a.Packaging != "aar" && !hasExtFold(a.ArtifactFile, ".aar") {
+		return "", false
+	}
+	rel := filepath.ToSlash(filepath.Clean(a.Coordinate))
+	if !strings.HasSuffix(strings.ToLower(rel), ".aar") {
+		return "", false
+	}
+	file := filepath.ToSlash(a.ArtifactFile)
+	if !strings.HasSuffix(file, "/"+rel) {
+		return "", false
+	}
+	// file is <project>/deps/<rel>: strip the relative path to get
+	// <project>/deps, then step up to the project root.
+	depsDir := strings.TrimSuffix(file, "/"+rel)
+	projectRoot := filepath.Dir(depsDir)
+	return filepath.Join(projectRoot, ".AIXFY", "build", "extracted-aars", LocalAarExtractName(rel)), true
+}
+
 // ClassesJar returns the path to the JAR file containing the compiled bytecode.
 // For AAR files, it refers to the classes.jar inside the extracted folder.
 func (a *Artifact) ClassesJar() (string, error) {
@@ -90,6 +114,14 @@ func (a *Artifact) ClassesJar() (string, error) {
 		return a.ArtifactFile, nil
 	}
 	if a.Packaging == "aar" || hasExtFold(a.ArtifactFile, ".aar") {
+		// Local AARs extract under .AIXFY/build/extracted-aars,
+		// not next to the AAR file under deps/ — the old
+		// sibling-directory computation pointed at a
+		// classes.jar that never exists for them, so their
+		// classes never reached the .aix.
+		if dir, ok := a.localAarExtractDir(); ok {
+			return filepath.Join(dir, "classes.jar"), nil
+		}
 		dir := filepath.Dir(a.ArtifactFile)
 		nameWithoutExt := strings.TrimSuffix(filepath.Base(a.ArtifactFile), filepath.Ext(a.ArtifactFile))
 		extractedDir := filepath.Join(dir, nameWithoutExt)
