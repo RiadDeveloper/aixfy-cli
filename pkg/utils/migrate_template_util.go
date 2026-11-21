@@ -238,16 +238,37 @@ func ExtractAixAssets(aixPath string, destAssetsDir string) error {
 			return err
 		}
 
-		out, err := os.Create(destPath)
+		// Atomic copy (temp file in the destination directory,
+		// renamed into place, same pattern as CopyFile): a failed
+		// copy used to leave a truncated asset behind and the
+		// migration carried on with it.
+		tmp, err := os.CreateTemp(filepath.Dir(destPath), ".aixfy-copy-*")
 		if err != nil {
 			rc.Close()
 			return err
 		}
-
-		_, err = io.Copy(out, rc)
+		tmpName := tmp.Name()
+		_, err = io.Copy(tmp, rc)
 		rc.Close()
-		out.Close()
 		if err != nil {
+			tmp.Close()
+			os.Remove(tmpName)
+			return err
+		}
+		if mode := f.Mode().Perm(); mode != 0 {
+			tmp.Chmod(mode)
+		}
+		if err := tmp.Sync(); err != nil {
+			tmp.Close()
+			os.Remove(tmpName)
+			return err
+		}
+		if err := tmp.Close(); err != nil {
+			os.Remove(tmpName)
+			return err
+		}
+		if err := os.Rename(tmpName, destPath); err != nil {
+			os.Remove(tmpName)
 			return err
 		}
 	}

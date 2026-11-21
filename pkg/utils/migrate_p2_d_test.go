@@ -1,6 +1,9 @@
 package utils
 
 import (
+	"archive/zip"
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -679,4 +682,72 @@ func TestP2_D_InjectDesignerComponentCommentImport(t *testing.T) {
 	if !strings.Contains(string(got), "import com.google.appinventor.components.annotations.DesignerComponent;") {
 		t.Errorf("comment mention skipped the DesignerComponent import:\n%s", got)
 	}
+}
+
+// P2 T3 (migrate): ExtractAixAssets wrote straight to the
+// destination file, so a failed copy (e.g. a CRC error mid-entry)
+// left a truncated/corrupt asset behind and the migration carried
+// on with it. The copy is atomic now: a failure leaves no file.
+func TestP2_D_ExtractAixAssetsAtomic(t *testing.T) {
+	dir := t.TempDir()
+	aixPath := filepath.Join(dir, "test.aix")
+	if err := writeTestAixWithBadAsset(t, aixPath); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(dir, "assets")
+	err := ExtractAixAssets(aixPath, dest)
+	if err == nil {
+		t.Fatal("ExtractAixAssets succeeded on a CRC-corrupt entry — expected an error")
+	}
+	good, err := os.ReadFile(filepath.Join(dest, "good.png"))
+	if err != nil || string(good) != "GOOD-CONTENT" {
+		t.Errorf("good asset missing or wrong after extraction: %q, %v", good, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "bad.png")); !os.IsNotExist(err) {
+		t.Errorf("corrupt asset left a partial file behind (or the stat failed oddly): %v", err)
+	}
+	// No temp files left behind either.
+	entries, err := os.ReadDir(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".aixfy-copy-") {
+			t.Errorf("temp file left behind: %s", e.Name())
+		}
+	}
+}
+
+// writeTestAixWithBadAsset builds a minimal .aix with one good
+// asset and one asset whose data byte is flipped, so reading it
+// fails its stored CRC.
+func writeTestAixWithBadAsset(t *testing.T, aixPath string) error {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for _, f := range []struct {
+		name, content string
+	}{
+		{"TestExt/assets/good.png", "GOOD-CONTENT"},
+		{"TestExt/assets/bad.png", "BAD-CONTENT-1234"},
+	} {
+		fw, err := w.CreateHeader(&zip.FileHeader{Name: f.name, Method: zip.Store})
+		if err != nil {
+			return err
+		}
+		if _, err := fw.Write([]byte(f.content)); err != nil {
+			return err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	data := buf.Bytes()
+	// Flip one byte of the bad asset's stored content.
+	at := bytes.Index(data, []byte("BAD-CONTENT-1234"))
+	if at < 0 {
+		return fmt.Errorf("bad asset content not found in zip bytes")
+	}
+	data[at] ^= 0xff
+	return os.WriteFile(aixPath, data, 0644)
 }
