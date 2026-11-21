@@ -38,12 +38,15 @@ var fileResourceTypes = map[string]bool{
 }
 
 // valuesTagTypes maps a values-XML child tag to its resource type.
+// <macro> is an API 31 values tag; without it a macro definition was
+// never collected, so a repacked AAR's macro resource kept its old
+// name while every reference to it was renamed.
 var valuesTagTypes = map[string]string{
 	"array": "array", "bool": "bool", "color": "color",
 	"dimen": "dimen", "drawable": "drawable", "fraction": "fraction",
 	"id": "id", "integer": "integer", "integer-array": "array",
-	"plurals": "plurals", "string": "string", "string-array": "array",
-	"style": "style",
+	"macro": "macro", "plurals": "plurals", "string": "string",
+	"string-array": "array", "style": "style",
 }
 
 var plusIDRe = regexp.MustCompile(`@\+id/([A-Za-z0-9_.]+)`)
