@@ -306,19 +306,11 @@ func (bc *BuildCommand) keptByOriginalNames(cfg *config.Config, internal string)
 	return false
 }
 
-func (bc *BuildCommand) repackageOneAar(plan repackagePlan, cfg *config.Config, extPath, extPkg string, allClasses map[string]bool) (map[string]string, error) {
-	// Resource definitions, minus the ones App Inventor's own
-	// runtime AARs already define (those stay shared — renaming
-	// them in one library would split one shared resource into two).
-	defs, err := collectResDefs(plan.extracted)
-	if err != nil {
-		return nil, fmt.Errorf("could not collect resource definitions for %s: %w", plan.origName, err)
-	}
-	if excluded, err := bc.providedResDefs(cfg); err == nil {
-		defs.subtract(excluded)
-	}
-
-	prefix := strings.ReplaceAll(extPkg, ".", "_") + "_repacked_"
+// buildResourceRenameTable maps every defined resource of an AAR to
+// its repacked name (<prefix><name>), plus the R.txt field form of
+// each name (dots and colons become underscores) and every styleable
+// composite field (S_A, see styleableCompositeRenames).
+func buildResourceRenameTable(defs *resourceDefs, prefix string) map[resDef]string {
 	renameTable := make(map[resDef]string)
 	for d := range defs.defined {
 		if d.typ == "id" {
@@ -337,28 +329,117 @@ func (bc *BuildCommand) repackageOneAar(plan repackagePlan, cfg *config.Config, 
 			renameTable[resDef{typ: d.typ, name: field}] = prefix + field
 		}
 	}
-	rename := func(typ, name string) (string, bool) {
-		if n, ok := renameTable[resDef{typ: typ, name: name}]; ok {
-			return n, ok
+	// Styleable composite fields (S_A): R.txt has one row per
+	// composite, and the R.txt rewrite looks the whole composite
+	// name up in this table — so the composites must be in it. The
+	// classes.jar side renames the same fields from the same helper
+	// (styleableCompositeRenames in relocateAarClasses), so the two
+	// sides can never diverge again: a styleable whose name contains
+	// "_" (e.g. ConstraintLayout_Layout) used to be missed here
+	// because the lookupResRename fallback splits at the FIRST
+	// underscore and looked up styleable "ConstraintLayout", which
+	// is not defined — while the class side renamed the field, so
+	// MIT's R class (built from R.txt) lacked it at runtime
+	// (NoSuchFieldError).
+	for _, pair := range styleableCompositeRenames(defs.styleables, renameTable) {
+		key := resDef{typ: "styleable", name: pair[0]}
+		// Never overwrite a defined entry: a styleable genuinely
+		// named like another styleable's composite (S_A) owns that
+		// R.txt row as its array row, and the two cannot coexist as
+		// distinct R$styleable fields anyway.
+		if _, ok := renameTable[key]; !ok {
+			renameTable[key] = pair[1]
 		}
-		// Styleable rows in R.txt are composites, S_A (or
-		// S_android_A): the styleable and the attr are renamed
-		// separately. android: attrs keep their name.
-		if typ == "styleable" {
-			if i := strings.Index(name, "_"); i > 0 {
-				s, a := name[:i], name[i+1:]
-				if rs, ok := renameTable[resDef{typ: "styleable", name: s}]; ok {
-					if strings.HasPrefix(a, "android_") {
-						return rs + "_" + a, true
-					}
-					if ra, ok := renameTable[resDef{typ: "attr", name: a}]; ok {
-						return rs + "_" + ra, true
-					}
+	}
+	return renameTable
+}
+
+// styleableCompositeRenames returns the (from, to) renames of every
+// composite R$styleable field declared by the AAR: for each declared
+// styleable S and each of its attrs A, the field S_A renames to
+// renamedS_renamedA (android: attrs keep their android_ prefix).
+// Pairs where neither side is renamed are skipped (from == to).
+// This is the single source of truth for both the R.txt side
+// (buildResourceRenameTable) and the classes.jar side
+// (relocateAarClasses) — they must rename the same fields to the
+// same names.
+func styleableCompositeRenames(styleables map[string][]string, renameTable map[resDef]string) [][2]string {
+	var out [][2]string
+	for styleable, attrs := range styleables {
+		renamedS, sOk := renameTable[resDef{typ: "styleable", name: styleable}]
+		for _, attr := range attrs {
+			isAndroid := strings.HasPrefix(attr, "android:")
+			plain := strings.TrimPrefix(attr, "android:")
+			renamedA, aOk := renameTable[resDef{typ: "attr", name: plain}]
+			if !sOk && !aOk {
+				continue
+			}
+			from := resourceField(styleable) + "_"
+			to := resourceField(styleable) + "_"
+			if sOk {
+				to = resourceField(renamedS) + "_"
+			}
+			if isAndroid {
+				from += "android_" + resourceField(plain)
+				to += "android_" + resourceField(plain)
+			} else if aOk {
+				from += resourceField(plain)
+				to += resourceField(renamedA)
+			} else {
+				from += resourceField(plain)
+				to += resourceField(plain)
+			}
+			out = append(out, [2]string{from, to})
+		}
+	}
+	return out
+}
+
+// lookupResRename is the R.txt / resource-XML rename lookup: the
+// table first, then the styleable-composite fallback.
+func lookupResRename(renameTable map[resDef]string, typ, name string) (string, bool) {
+	if n, ok := renameTable[resDef{typ: typ, name: name}]; ok {
+		return n, ok
+	}
+	// Styleable rows in R.txt are composites, S_A (or S_android_A):
+	// the styleable and the attr are renamed separately. android:
+	// attrs keep their name. This only runs for composites the table
+	// does not already hold (e.g. a styleable the AAR's values XML
+	// never declared) — buildResourceRenameTable covers every
+	// declared one.
+	if typ == "styleable" {
+		if i := strings.Index(name, "_"); i > 0 {
+			s, a := name[:i], name[i+1:]
+			if rs, ok := renameTable[resDef{typ: "styleable", name: s}]; ok {
+				if strings.HasPrefix(a, "android_") {
 					return rs + "_" + a, true
 				}
+				if ra, ok := renameTable[resDef{typ: "attr", name: a}]; ok {
+					return rs + "_" + ra, true
+				}
+				return rs + "_" + a, true
 			}
 		}
-		return "", false
+	}
+	return "", false
+}
+
+func (bc *BuildCommand) repackageOneAar(plan repackagePlan, cfg *config.Config, extPath, extPkg string, allClasses map[string]bool) (map[string]string, error) {
+	// Resource definitions, minus the ones App Inventor's own
+	// runtime AARs already define (those stay shared — renaming
+	// them in one library would split one shared resource into two).
+	defs, err := collectResDefs(plan.extracted)
+	if err != nil {
+		return nil, fmt.Errorf("could not collect resource definitions for %s: %w", plan.origName, err)
+	}
+	if excluded, err := bc.providedResDefs(cfg); err == nil {
+		defs.subtract(excluded)
+	}
+
+	prefix := strings.ReplaceAll(extPkg, ".", "_") + "_repacked_"
+	renameTable := buildResourceRenameTable(defs, prefix)
+	rename := func(typ, name string) (string, bool) {
+		return lookupResRename(renameTable, typ, name)
 	}
 
 	// Classes of this AAR, minus original_names packages (those keep
@@ -651,7 +732,15 @@ func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Confi
 		owner, from, to string
 	}
 	var fields []fieldRename
-	for d, newName := range renameTable {
+	// One field rename per defined resource. (Iterate defs.defined,
+	// not renameTable: the table also holds the R.txt field forms
+	// and the styleable composites, which would emit the same
+	// (owner, from, to) lines a second time.)
+	for d := range defs.defined {
+		newName, ok := renameTable[d]
+		if !ok {
+			continue // ids and already-prefixed names are never renamed
+		}
 		fields = append(fields, fieldRename{
 			owner: libPkgPath + "/R$" + d.typ,
 			from:  resourceField(d.name),
@@ -661,36 +750,14 @@ func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Confi
 	// Styleable composite fields: S_A -> renamedS_renamedA, added
 	// when either side is defined. android: attrs keep their
 	// android_ prefix: S_android_A -> renamedS_android_A.
-	for styleable, attrs := range defs.styleables {
-		renamedS, sOk := renameTable[resDef{typ: "styleable", name: styleable}]
-		for _, attr := range attrs {
-			isAndroid := strings.HasPrefix(attr, "android:")
-			plain := strings.TrimPrefix(attr, "android:")
-			renamedA, aOk := renameTable[resDef{typ: "attr", name: plain}]
-			if !sOk && !aOk {
-				continue
-			}
-			from := resourceField(styleable) + "_"
-			to := resourceField(styleable) + "_"
-			if sOk {
-				to = resourceField(renamedS) + "_"
-			}
-			if isAndroid {
-				from += "android_" + resourceField(plain)
-				to += "android_" + resourceField(plain)
-			} else if aOk {
-				from += resourceField(plain)
-				to += resourceField(renamedA)
-			} else {
-				from += resourceField(plain)
-				to += resourceField(plain)
-			}
-			fields = append(fields, fieldRename{
-				owner: libPkgPath + "/R$styleable",
-				from:  from,
-				to:    to,
-			})
-		}
+	// Same helper as the R.txt side (buildResourceRenameTable), so
+	// both sides rename the same fields to the same names.
+	for _, pair := range styleableCompositeRenames(defs.styleables, renameTable) {
+		fields = append(fields, fieldRename{
+			owner: libPkgPath + "/R$styleable",
+			from:  pair[0],
+			to:    pair[1],
+		})
 	}
 	sort.Slice(fields, func(i, j int) bool {
 		if fields[i].owner != fields[j].owner {
