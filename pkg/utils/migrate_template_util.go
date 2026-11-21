@@ -507,28 +507,52 @@ func InjectDesignerComponent(filePath string, designerComponent string) error {
 		return err
 	}
 	lines := strings.Split(string(data), "\n")
-	var newLines []string
-	injected := false
+	codeLines := strings.Split(stripJavaComments(string(data)), "\n")
 
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if !injected && classLineRe.MatchString(trimmed) {
-			newLines = append(newLines, designerComponent)
-			injected = true
+	// The annotation belongs on the component class, which is named
+	// after the file — not on the first class line, which may be a
+	// helper declared above it. Fall back to the first class
+	// declaration when the file's class is not found by name.
+	className := strings.TrimSuffix(filepath.Base(filePath), filepath.Ext(filePath))
+	target := -1
+	nameRe := regexp.MustCompile(`\bclass\s+` + regexp.QuoteMeta(className) + `\b`)
+	for i, line := range codeLines {
+		if nameRe.MatchString(line) {
+			target = i
+			break
 		}
-		newLines = append(newLines, line)
 	}
-	if !injected {
+	if target == -1 {
+		for i, line := range codeLines {
+			if classLineRe.MatchString(strings.TrimSpace(line)) {
+				target = i
+				break
+			}
+		}
+	}
+	if target == -1 {
 		return fmt.Errorf("no class declaration found in %s — cannot inject @DesignerComponent", filePath)
 	}
 
+	var newLines []string
+	for i, line := range lines {
+		if i == target {
+			newLines = append(newLines, designerComponent)
+		}
+		newLines = append(newLines, line)
+	}
+
 	srcContent := strings.Join(newLines, "\n")
-	if !strings.Contains(srcContent, "annotations.DesignerComponent") {
+	// A comment mentioning the import used to count as the import,
+	// so no import was added and the annotation failed to compile.
+	if !strings.Contains(stripJavaComments(srcContent), "annotations.DesignerComponent") {
 		importStr := "import com.google.appinventor.components.annotations.DesignerComponent;"
 		if hasExtFold(filePath, ".kt") {
 			importStr = "import com.google.appinventor.components.annotations.DesignerComponent"
 		}
-		// Insert after package
+		// Insert after the package line — or at the top of the
+		// file when there is none (a default-package file). The
+		// old code silently added no import in that case.
 		lines = strings.Split(srcContent, "\n")
 		var finalLines []string
 		importAdded := false
@@ -538,6 +562,9 @@ func InjectDesignerComponent(filePath string, designerComponent string) error {
 				finalLines = append(finalLines, "", importStr)
 				importAdded = true
 			}
+		}
+		if !importAdded {
+			finalLines = append([]string{importStr, ""}, finalLines...)
 		}
 		srcContent = strings.Join(finalLines, "\n")
 	}

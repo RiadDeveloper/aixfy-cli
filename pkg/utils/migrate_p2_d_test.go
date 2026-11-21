@@ -598,3 +598,85 @@ func TestP2_D_BuildDesignerComponentIconPrefix(t *testing.T) {
 		t.Errorf("empty icon did not default to icon.png:\n%s", got)
 	}
 }
+
+// P2 T3 (migrate): InjectDesignerComponent put the annotation on
+// the FIRST class line, so a helper class above the component got
+// it; and when the file had no package line it returned success
+// with no import at all, so the injected annotation failed to
+// compile. It now targets the class named after the file (the
+// component), falls back to the first class line, and prepends the
+// import at the top when there is no package line. A comment
+// mentioning the import no longer counts as the import.
+func TestP2_D_InjectDesignerComponentNamedClass(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "Foo.java")
+	src := "package com.example;\n\n" +
+		"public class Helper {\n" +
+		"}\n\n" +
+		"public class Foo {\n" +
+		"}\n"
+	if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InjectDesignerComponent(p, "@DesignerComponent(version = 1)"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	annot := strings.Index(string(got), "@DesignerComponent(version = 1)")
+	helper := strings.Index(string(got), "class Helper")
+	comp := strings.Index(string(got), "class Foo")
+	if annot == -1 {
+		t.Fatalf("no annotation injected:\n%s", got)
+	}
+	if !(helper < annot && annot < comp) {
+		t.Errorf("annotation landed at %d, want between Helper (%d) and Foo (%d):\n%s", annot, helper, comp, got)
+	}
+}
+
+func TestP2_D_InjectDesignerComponentNoPackage(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "Foo.java")
+	src := "public class Foo {\n" +
+		"}\n"
+	if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InjectDesignerComponent(p, "@DesignerComponent(version = 1)"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "import com.google.appinventor.components.annotations.DesignerComponent;") {
+		t.Errorf("no DesignerComponent import in a package-less file:\n%s", got)
+	}
+	if !strings.Contains(string(got), "@DesignerComponent(version = 1)") {
+		t.Errorf("no annotation injected:\n%s", got)
+	}
+}
+
+func TestP2_D_InjectDesignerComponentCommentImport(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "Foo.java")
+	src := "package com.example;\n\n" +
+		"// see com.google.appinventor.components.annotations.DesignerComponent\n" +
+		"public class Foo {\n" +
+		"}\n"
+	if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InjectDesignerComponent(p, "@DesignerComponent(version = 1)"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "import com.google.appinventor.components.annotations.DesignerComponent;") {
+		t.Errorf("comment mention skipped the DesignerComponent import:\n%s", got)
+	}
+}
