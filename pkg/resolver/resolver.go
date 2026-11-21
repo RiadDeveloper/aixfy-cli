@@ -3,9 +3,11 @@ package resolver
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -480,11 +482,18 @@ func plusVersionToRange(version string) (VersionRange, error) {
 	upperParts := make([]string, len(parts))
 	copy(upperParts, parts)
 	last := upperParts[len(upperParts)-1]
-	n := 0
-	for _, c := range last {
-		n = n*10 + int(c-'0')
+	// Parse the last segment with bounds checking: the old loop
+	// (n = n*10 + digit) wrapped silently on huge segments like
+	// "99999999999999999999", producing a nonsense (possibly
+	// negative) upper bound instead of an error.
+	n, err := strconv.ParseInt(last, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("version segment %q is too large", last)
 	}
-	upperParts[len(upperParts)-1] = fmt.Sprintf("%d", n+1)
+	if n == math.MaxInt64 {
+		return nil, fmt.Errorf("version segment %q is too large", last)
+	}
+	upperParts[len(upperParts)-1] = strconv.FormatInt(n+1, 10)
 	lower := ParseMavenVersion(prefix)
 	upper := ParseMavenVersion(strings.Join(upperParts, "."))
 	return HardRequirement{Restr: Restriction{
