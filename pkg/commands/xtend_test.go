@@ -1,0 +1,156 @@
+package commands
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/services"
+)
+
+// xtendTestLibs returns the Xtend compiler jars resolved earlier in
+// the sandbox (/tmp/xtend-libs, Maven layout) and the project
+// classpath jars a .xtend compile needs, or skips the test when
+// they are not there. This is the same shape as the AIDL real-tool
+// tests: the compiler only exists where the sandbox fetched it.
+func xtendTestLibs(t *testing.T) (compilerJars []string, projectCp []string) {
+	t.Helper()
+	cpFile := "/tmp/xtend-libs/classpath.txt"
+	data, err := os.ReadFile(cpFile)
+	if err != nil {
+		t.Skip("no Xtend compiler jars in the sandbox (/tmp/xtend-libs), skipping real-compiler test")
+	}
+	compilerJars = strings.Split(strings.TrimSpace(string(data)), ":")
+	if len(compilerJars) < 10 {
+		t.Skip("Xtend compiler classpath looks incomplete, skipping real-compiler test")
+	}
+	xbase := "/tmp/xtend-libs/org/eclipse/xtext/org.eclipse.xtext.xbase.lib/2.38.0/org.eclipse.xtext.xbase.lib-2.38.0.jar"
+	xlib := "/tmp/xtend-libs/org/eclipse/xtend/org.eclipse.xtend.lib/2.38.0/org.eclipse.xtend.lib-2.38.0.jar"
+	for _, j := range []string{xbase, xlib} {
+		if _, err := os.Stat(j); err != nil {
+			t.Skip("Xtend runtime lib missing from /tmp/xtend-libs, skipping real-compiler test")
+		}
+	}
+	projectCp = []string{xbase, xlib}
+	return compilerJars, projectCp
+}
+
+// TestRunXtendCompiler runs the real batch compiler over a good
+// .xtend file (Java comes out, annotations intact) and over a
+// broken one (non-zero exit, error naming the problem). The good
+// case uses plain Xtend — no Android classes — so the project
+// classpath is just the two runtime libraries.
+func TestRunXtendCompiler(t *testing.T) {
+	compilerJars, projectCp := xtendTestLibs(t)
+	javaExe := "/home/hatch/workspace/tools/jdk-17/bin/java"
+	if _, err := os.Stat(javaExe); err != nil {
+		t.Skip("no JDK 17 in the sandbox, skipping real-compiler test")
+	}
+
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src", "com", "example", "xtendtest")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	good := filepath.Join(srcDir, "Greeter.xtend")
+	if err := os.WriteFile(good, []byte("package com.example.xtendtest\n\nclass Greeter {\n  def String greet(String name) {\n    return \"Hello, \" + name\n  }\n}\n"), 0644); err != nil {
+		t.Fatalf("write .xtend: %v", err)
+	}
+	// A string template: the « » interpolation must survive the
+	// compiler — with the wrong source encoding it degrades to
+	// U+FFFD and the template compiles to a literal string.
+	templater := filepath.Join(srcDir, "Templater.xtend")
+	if err := os.WriteFile(templater, []byte("package com.example.xtendtest\n\nclass Templater {\n  def String greet(String name) {\n    return '''Hello «name»'''\n  }\n}\n"), 0644); err != nil {
+		t.Fatalf("write template .xtend: %v", err)
+	}
+	genDir := filepath.Join(dir, "gen")
+	if _, err := runXtendCompiler(compilerJars, projectCp, filepath.Join(dir, "src"), genDir, javaExe, nil); err != nil {
+		t.Fatalf("runXtendCompiler (good file): %v", err)
+	}
+	generated := filepath.Join(genDir, "com", "example", "xtendtest", "Greeter.java")
+	data, err := os.ReadFile(generated)
+	if err != nil {
+		t.Fatalf("read generated Java: %v", err)
+	}
+	if !strings.Contains(string(data), "public String greet(final String name)") {
+		t.Fatalf("generated Java is missing the greet method:\n%s", string(data))
+	}
+	templateGen := filepath.Join(genDir, "com", "example", "xtendtest", "Templater.java")
+	templateData, err := os.ReadFile(templateGen)
+	if err != nil {
+		t.Fatalf("read generated template Java: %v", err)
+	}
+	if strings.Contains(string(templateData), "\uFFFD") {
+		t.Fatalf("generated template Java has U+FFFD — the « » interpolation was lost to a wrong source encoding:\n%s", string(templateData))
+	}
+	if !strings.Contains(string(templateData), "_builder.append(name)") {
+		t.Fatalf("generated template Java must interpolate the name variable:\n%s", string(templateData))
+	}
+
+	// Broken file: undefined variable — the compiler must fail
+	// (exit 1) and the error must name the problem.
+	brokenDir := filepath.Join(dir, "broken-src", "com", "example", "broken")
+	if err := os.MkdirAll(brokenDir, 0755); err != nil {
+		t.Fatalf("mkdir broken src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(brokenDir, "Broken.xtend"), []byte("package com.example.broken\n\nclass Broken {\n  def String greet(String name) {\n    return \"Hello, \" + name + unknownVariable\n  }\n}\n"), 0644); err != nil {
+		t.Fatalf("write broken .xtend: %v", err)
+	}
+	brokenGen := filepath.Join(dir, "broken-gen")
+	if _, err := runXtendCompiler(compilerJars, projectCp, filepath.Join(dir, "broken-src"), brokenGen, javaExe, nil); err == nil {
+		t.Fatal("expected the compiler to fail on a broken .xtend file, got nil error")
+	} else if !strings.Contains(err.Error(), "unknownVariable") {
+		t.Fatalf("compiler error must name the problem, got: %v", err)
+	}
+}
+
+// TestCompileXtendFilesMissingCompiler: with no compiler in the
+// build-libs box the build step must fail loudly with the sync
+// hint — never a silent skip, and never a bare "not found".
+func TestCompileXtendFilesMissingCompiler(t *testing.T) {
+	t.Setenv("AIXFY_HOME", t.TempDir())
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	srcDir := filepath.Join(dir, "src", "com", "example", "xtendtest")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	xtendFile := filepath.Join(srcDir, "Greeter.xtend")
+	if err := os.WriteFile(xtendFile, []byte("package com.example.xtendtest\n\nclass Greeter {\n  def String greet(String name) {\n    return \"Hello, \" + name\n  }\n}\n"), 0644); err != nil {
+		t.Fatalf("write .xtend: %v", err)
+	}
+
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger(), lib: lib}
+	cfg := &config.Config{MinSDK: 7, Xtend: true}
+	if _, err := bc.compileXtendFiles(cfg, []string{xtendFile}, nil); err == nil {
+		t.Fatal("expected a loud error with no Xtend compiler synced, got nil")
+	} else if !strings.Contains(err.Error(), "aixfy sync") {
+		t.Fatalf("missing-compiler error must tell the user to run `aixfy sync`, got: %v", err)
+	}
+}
+
+// TestXtendRuntimeLibCoords: the two runtime libraries, pinned to
+// the same version as the compiler.
+func TestXtendRuntimeLibCoords(t *testing.T) {
+	coords := services.XtendRuntimeLibCoords()
+	if len(coords) != 2 {
+		t.Fatalf("expected 2 Xtend runtime lib coords, got %v", coords)
+	}
+	for _, c := range coords {
+		if !strings.HasSuffix(c, ":2.38.0") {
+			t.Fatalf("runtime lib coord %q must pin the compiler version 2.38.0", c)
+		}
+	}
+	if services.XtendCoreCoord != "org.eclipse.xtend:org.eclipse.xtend.core:2.38.0" {
+		t.Fatalf("compiler coord changed: %q", services.XtendCoreCoord)
+	}
+}

@@ -272,3 +272,29 @@ func TestLoadConfigObfuscateStrings(t *testing.T) {
 		}
 	}
 }
+
+// xtend: off by default; true only when asked.
+func TestLoadConfigXtend(t *testing.T) {
+	for _, tc := range []struct {
+		yml  string
+		want bool
+	}{
+		{"min_sdk: 7\n", false},
+		{"xtend: true\n", true},
+		{"xtend: false\n", false},
+	} {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil {
+			t.Errorf("LoadConfig(%q) failed: %v", tc.yml, err)
+			continue
+		}
+		if cfg.Xtend != tc.want {
+			t.Errorf("LoadConfig(%q): Xtend = %v, want %v", tc.yml, cfg.Xtend, tc.want)
+		}
+	}
+}

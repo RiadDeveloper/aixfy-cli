@@ -632,6 +632,10 @@ func (u *UpgradeCommand) getArchiveName() (string, error) {
 	case "darwin":
 		// Standard Mac release format
 		return "AIXFY-" + archName + "-apple-darwin.zip", nil
+	case "android":
+		// Termux on Android (arm64): the release script builds
+		// AIXFY-arm64-android.zip with GOOS=android for it.
+		return "AIXFY-" + archName + "-android.zip", nil
 	default:
 		return "", fmt.Errorf("no AIXFY release for your operating system (%s/%s) — download one from https://github.com/%s/releases", runtime.GOOS, runtime.GOARCH, upgradeRepo)
 	}

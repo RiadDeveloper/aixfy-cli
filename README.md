@@ -4,7 +4,7 @@
 
 # Aixfy
 
-Aixfy is a fast, feature-rich CLI for building MIT App Inventor extensions, written in Go. It replaces Ant for extension development: create a project, write your component in Java or Kotlin, and `aixfy build` hands you a `.aix` ready to import into the App Inventor Designer.
+Aixfy is a fast, feature-rich CLI for building MIT App Inventor extensions, written in Go. It replaces Ant for extension development: create a project, write your component in Java, Kotlin, or Xtend, and `aixfy build` hands you a `.aix` ready to import into the App Inventor Designer.
 
 ## Install
 
@@ -23,6 +23,17 @@ irm https://raw.githubusercontent.com/RiadDeveloper/aixfy-cli-go/main/install.ps
 ```
 
 The installer puts the binary and its tool files in `~/.aixfy` (or `%USERPROFILE%\.aixfy`), adds that folder to your PATH, and verifies itself from a fresh shell. It never installs a JDK — Aixfy needs your own JDK 17+ to build (`javac` comes from `JAVA_HOME`/PATH). Full details, options and updating: [docs/INSTALL.md](docs/INSTALL.md).
+
+**Termux (Android, arm64)** — Aixfy ships an `AIXFY-arm64-android.zip` release asset (`GOOS=android GOARCH=arm64`) for phones:
+
+```sh
+pkg install openjdk-17
+# download AIXFY-arm64-android.zip from the releases page, unzip it,
+# and put the `aixfy` binary on your PATH
+aixfy doctor   # tells you if the JDK is missing, in Termux terms
+```
+
+`aixfy upgrade` on Termux picks the android archive up by itself. Honest limit: **Termux was never live-tested** — the binary is cross-compiled from Linux and only verified to build and (for the Linux target) run; if it misbehaves on your phone, report the exact error. No Termux-specific feature limits are claimed: the same build runs, with the same JDK 17+ requirement.
 
 Building from source instead: clone the repo, run `git lfs pull` (the Gradle launcher jar, ~140 MB, is stored with Git LFS), then `go build`. Building the CLI itself needs Go.
 
@@ -316,6 +327,49 @@ app_assets:
 
 Each entry must exist and be a file; a missing file, a directory, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named. One honest limit, verified against MIT's source: **MIT has no mechanism for an extension to add a top-level app asset** — the APK's `assets/<name>` files come only from the project's own `assets/` directory in the `.aia`. What an extension *can* do is declare names in the `"assets"` array of `component_build_infos.json`, and the build server then copies the `.aix`'s `<package>/assets/<name>` into the APK at `assets/<package>/<name>`. So `app_assets:` maps onto that: each file is staged in the `.aix` at `<package>/assets/<basename>` and its base name is appended to the `"assets"` arrays of `components.json` and `component_build_infos.json`, exactly like an `assets:` entry — at runtime the file is the app's asset under the extension's package directory, `assets/<package>/<basename>`, not a top-level `assets/<basename>`. The staged name is the base name because MIT copies extension assets into a flat directory; two entries with the same base name, or a base name already provided by `assets:`, fail the build (they would stage to the same `<package>/assets/<name>`). An empty or absent `app_assets:` key changes nothing.
 
+### AIDL sources (`.aidl` under `src/`)
+
+Put an Android Interface Definition Language file under `src/`, next to the Java sources, with its package matching its directory — `src/com/example/myext/IMyService.aidl` with `package com.example.myext;`. At build time Aixfy compiles it with the `aidl` tool from the Android SDK build-tools (`--lang=java`) to generated Java, which then goes through the normal javac pipeline — pre-compile pass, annotation processor, D8 — exactly like a hand-written `.java` file. The generated stub is called the usual way:
+
+```java
+IMyService service = new IMyService.Stub() {
+    @Override public String greet(String name) {
+        return "Hello, " + name;
+    }
+};
+```
+
+The generated Java lives in `.AIXFY/build/gen/aidl/` (a build intermediate, never in `src/`), and editing a `.aidl` file triggers a rebuild — the fingerprint hashes the whole `src/` tree. A broken `.aidl` file, or a missing `aidl` tool, fails the build loudly with the file named. The tool is **not bundled** with Aixfy: install the Android SDK build-tools (`sdkmanager "build-tools;36.0.0"`, or Android Studio's SDK Manager) and set `ANDROID_HOME` to the SDK root, or put `aidl` on PATH. MIT's own build server has no AIDL step — this is Aixfy's own support, matching what Fast and Bolt advertise. Test project: `AidlTest` (`~/workspace/aixfy-test-projects/AidlTest/`).
+
+### Xtend sources (`.xtend` under `src/`, `xtend: true`)
+
+Write the component in [Xtend](https://eclipse.dev/Xtend/) — a Java dialect with type inference, string templates (`'''Hello «name»'''`), collection literals (`#["one", "two"]`), and extension methods — and set `xtend: true` in `aixfy.yml` (then run `aixfy sync` once to fetch the compiler). A `.xtend` file under `src/`, next to the Java sources, compiles with the Xtend batch compiler (org.eclipse.xtend.core 2.38.0, from Maven Central) to generated Java, which then goes through the normal javac pipeline — pre-compile pass, annotation processor, D8 — exactly like a hand-written `.java` file. The generated Java keeps the source annotations (`@DesignerComponent`, `@SimpleFunction`, …), so the processor sees the component exactly as if it had been written in Java:
+
+```xtend
+package com.example.myext
+
+import com.google.appinventor.components.annotations.DesignerComponent
+import com.google.appinventor.components.annotations.SimpleFunction
+import com.google.appinventor.components.runtime.AndroidNonvisibleComponent
+import com.google.appinventor.components.runtime.ComponentContainer
+
+@DesignerComponent(version=1, description="Greets, written in Xtend.", iconName="icon.png")
+class MyExt extends AndroidNonvisibleComponent {
+  new(ComponentContainer container) {
+    super(container.$form())
+  }
+
+  @SimpleFunction(description="Greets a name, through Xtend.")
+  def String greet(String name) {
+    '''Hello «name»'''
+  }
+}
+```
+
+Why 2.38.0: it is the newest Xtend with a compiler jar on Maven Central — 2.40.0 and later publish the core artifact as a `pom` only, so there is no compiler jar to fetch. The two small runtime libraries the generated code may need (`org.eclipse.xtend.lib`, `org.eclipse.xtext.xbase.lib`) resolve as ordinary compile-scope project dependencies, so they land on the compile classpath and merge into `AndroidRuntime.jar` — MIT's runtime does not provide them, unlike the Kotlin stdlib.
+
+Two things the build does for you, because the Xtend runtime tree is heavy: **shrinking is forced on** — an unshrunk `.aix` blows past the 4 MB Designer limit (measured 4.17 MB for a two-method probe), so with `xtend: true` the build runs R8 unless you already shrink with ProGuard, and says so in the log; and the merge drops three classes that the bundled R8 3.3.75 cannot dex (error_prone_annotations' `Modifier` enum, which NPE-crashes it, and Guava's two `MethodHandle.invokeExact` hashing classes, which D8 refuses below API 26) — each drop is logged, and none of them is loadable at runtime. The generated Java lives in `.AIXFY/build/gen/xtend/` (a build intermediate, never in `src/`), and editing a `.xtend` file or toggling the flag triggers a rebuild. A `.xtend` file without `xtend: true`, a missing compiler (run `aixfy sync` first), or a broken `.xtend` file all fail the build loudly with the file named. Honest limits: the static analyzer only reads `.java`/`.kt` sources, so its pre-build diagnostics do not apply to Xtend components (the processor still generates the real metadata from the compiled classes), and `aixfy ide` writes no Xtend editor glue — editors see the generated Java, not the `.xtend` sources. Test project: `XtendTest` (`~/workspace/aixfy-test-projects/XtendTest/`).
+
 ### Reproducible builds
 
 The same project builds to the same `.aix` byte for byte: timestamps inside the archive, `components.json`, and the merged jar are all pinned (to `SOURCE_DATE_EPOCH` when it is set, otherwise to 1980-01-01). Rebuild twice and the SHA-256 matches. CI checks this on every run.
@@ -326,7 +380,7 @@ Aixfy is a Go orchestration engine driving a custom Kotlin annotation processor,
 
 ## Releasing a new version
 
-`scripts/release.sh` builds the CLI for Windows, Linux and macOS on both x86_64 and arm64, names the archives exactly the way `aixfy upgrade` expects them (`AIXFY-x86_64-windows.zip`, `AIXFY-x86_64-linux.zip`, `AIXFY-x86_64-apple-darwin.zip`, `AIXFY-arm64-windows.zip`, `AIXFY-arm64-linux.zip`, `AIXFY-arm64-apple-darwin.zip`, each with a `.sha256` file), plus one platform-independent tools archive (`AIXFY-tools-<version>.zip` + `.sha256` + `.manifest.json`) holding the `lib/` tool tree that `aixfy upgrade` updates, smoke-tests the zipped archives (unzips each one and runs `--version` on the Linux binary), and publishes a GitHub release. Run `./scripts/release.sh --dry-run` first to check the archives without publishing; `--yes` skips the confirmation prompts for scripted use.
+`scripts/release.sh` builds the CLI for Windows, Linux and macOS on both x86_64 and arm64, plus an `AIXFY-arm64-android.zip` for Termux on Android phones, names the archives exactly the way `aixfy upgrade` expects them (`AIXFY-x86_64-windows.zip`, `AIXFY-x86_64-linux.zip`, `AIXFY-x86_64-apple-darwin.zip`, `AIXFY-arm64-windows.zip`, `AIXFY-arm64-linux.zip`, `AIXFY-arm64-apple-darwin.zip`, `AIXFY-arm64-android.zip`, each with a `.sha256` file), plus one platform-independent tools archive (`AIXFY-tools-<version>.zip` + `.sha256` + `.manifest.json`) holding the `lib/` tool tree that `aixfy upgrade` updates, smoke-tests the zipped archives (unzips each one and runs `--version` on the Linux binary), and publishes a GitHub release. Run `./scripts/release.sh --dry-run` first to check the archives without publishing; `--yes` skips the confirmation prompts for scripted use.
 
 ## Continuous integration
 

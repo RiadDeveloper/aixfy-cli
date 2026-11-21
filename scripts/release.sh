@@ -17,6 +17,7 @@
 #   AIXFY-arm64-windows.zip        (contains aixfy.exe)
 #   AIXFY-arm64-linux.zip          (contains aixfy)
 #   AIXFY-arm64-apple-darwin.zip   (contains aixfy)
+#   AIXFY-arm64-android.zip        (contains aixfy; Termux on Android)
 #   ... plus a <name>.sha256 checksum file for each archive.
 #   AIXFY-tools-<version>.zip (+ .sha256) — the whole lib/ tool tree
 #   (tools/, kotlin-compiler/, proguard/, android/, appinventor/),
@@ -162,6 +163,11 @@ build_and_zip darwin  amd64 "AIXFY-x86_64-apple-darwin.zip" "aixfy"
 build_and_zip windows arm64 "AIXFY-arm64-windows.zip"       "aixfy.exe"
 build_and_zip linux   arm64 "AIXFY-arm64-linux.zip"         "aixfy"
 build_and_zip darwin  arm64 "AIXFY-arm64-apple-darwin.zip"  "aixfy"
+# Termux on Android (arm64): GOOS=android, so `aixfy upgrade` on a
+# phone picks this archive up (see getArchiveName). The smoke test
+# below can only unzip it — an android binary cannot run on the
+# release host, same as the Windows/macOS/arm64 archives.
+build_and_zip android arm64 "AIXFY-arm64-android.zip"       "aixfy"
 
 # Tools archive: the lib/ tree `aixfy upgrade` updates, minus user
 # data. Built from the repo's lib/ as-is (run package.sh first if the
@@ -319,6 +325,8 @@ gh release create "$VERSION" \
   "$OUT_DIR/AIXFY-arm64-linux.zip.sha256" \
   "$OUT_DIR/AIXFY-arm64-apple-darwin.zip" \
   "$OUT_DIR/AIXFY-arm64-apple-darwin.zip.sha256" \
+  "$OUT_DIR/AIXFY-arm64-android.zip" \
+  "$OUT_DIR/AIXFY-arm64-android.zip.sha256" \
   "$OUT_DIR/$TOOLS_ARCHIVE" \
   "$OUT_DIR/$TOOLS_ARCHIVE.sha256" \
   "$OUT_DIR/$TOOLS_MANIFEST" \

@@ -299,6 +299,21 @@ type Config struct {
 	OriginalNames []string     `yaml:"original_names"`
 	Kotlin        KotlinConfig `yaml:"kotlin"`
 	KotlinVersion string       `yaml:"kotlin_version"`
+	// Xtend enables Xtend sources: `.xtend` files under `src/`
+	// (same layout as the Java sources) are compiled with the
+	// Xtend compiler (org.eclipse.xtend 2.38.0, from Maven
+	// Central) to generated Java, which then feeds the normal
+	// javac pipeline — pre-compile pass, annotation processor,
+	// D8 — exactly like a hand-written .java file. Off by
+	// default: with it on, `aixfy sync` also fetches the compiler
+	// (a build tool, like kotlinc) and the two runtime libraries
+	// the generated code may need (org.eclipse.xtend.lib and
+	// org.eclipse.xtext.xbase.lib), which ship merged into
+	// AndroidRuntime.jar like any other compile dependency —
+	// MIT's runtime does not provide them, unlike the Kotlin
+	// stdlib. A `.xtend` file with the flag off fails the build
+	// loudly instead of being silently skipped.
+	Xtend bool `yaml:"xtend"`
 	// JavaHome pins the JDK used to compile this project (javac, kotlinc,
 	// desugar, D8/R8). Empty means JAVA_HOME or the JDK on PATH. The
 	// Gradle daemon that resolves dependencies always uses the system

@@ -30,6 +30,7 @@ type SyncMetadata struct {
 	Excludes             []string `json:"excludes"`
 	KotlinEnabled        bool     `json:"kotlin_enabled"`
 	KotlinVersion        string   `json:"kotlin_version"`
+	XtendEnabled         bool     `json:"xtend_enabled"`
 	Resolver             string   `json:"resolver"`
 	Repositories         []string `json:"repositories"`
 }
@@ -157,6 +158,11 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 			services.KotlinGroupId+":kotlin-compiler-embeddable:"+ktVer,
 			services.KotlinGroupId+":kotlin-annotation-processing-embeddable:"+ktVer,
 		)
+	}
+	// Same for Xtend: without local tools the compiler has to come
+	// from the resolver, so it joins the dev coordinates.
+	if cfg != nil && cfg.Xtend {
+		toolsCoord = append(toolsCoord, services.XtendCoreCoord)
 	}
 
 	// Scan missing files to fetch
@@ -348,6 +354,31 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		}
 	}
 
+	// Same deal for Xtend: with `xtend: true` the build needs the
+	// Xtend batch compiler, a build tool like kotlinc — fetch it
+	// into the build-libs box. (The two small runtime libraries
+	// are project dependencies instead; they sync with the
+	// project deps below, not here.)
+	if hasLocalTools && cfg != nil && cfg.Xtend {
+		xtendCoord := services.XtendCoreCoord
+		found := false
+		var xtendArt *resolver.Artifact
+		for i := range buildList {
+			if buildList[i].Coordinate == xtendCoord {
+				found = true
+				xtendArt = &buildList[i]
+				break
+			}
+		}
+		if !found {
+			toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], xtendCoord)
+		} else if xtendArt != nil {
+			if _, err := os.Stat(xtendArt.ArtifactFile); os.IsNotExist(err) {
+				toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], xtendCoord)
+			}
+		}
+	}
+
 	dc.lgr.StopTask(true)
 
 	// Fetch dev dependencies
@@ -457,6 +488,17 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
 				extCoords = append(extCoords, dep)
 			}
+		}
+		// With `xtend: true` the two runtime libraries the
+		// generated code may need resolve as ordinary compile
+		// deps, so they land on the compile classpath and merge
+		// into AndroidRuntime.jar (MIT's runtime does not provide
+		// them). They are injected here — not written into
+		// aixfy.yml — so the user never has to list them, and a
+		// project that already declares one of them keeps its own
+		// version (the sync dedupes by coordinate).
+		if cfg.Xtend {
+			extCoords = append(extCoords, services.XtendRuntimeLibCoords()...)
 		}
 		// Shared dependencies resolve through the same resolver as
 		// `dependencies:` — they are runtime deps, just shipped
@@ -603,6 +645,7 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		Excludes:             cfg.Excludes,
 		KotlinEnabled:        cfg.Kotlin.Enabled,
 		KotlinVersion:        cfg.Kotlin.CompilerVersion,
+		XtendEnabled:         cfg.Xtend,
 		Resolver:             cfg.Resolver,
 		Repositories:         cfg.Repositories,
 	}
@@ -736,6 +779,7 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 				!slicesEqual(cfg.Repositories, lastMeta.Repositories) ||
 				cfg.Kotlin.Enabled != lastMeta.KotlinEnabled ||
 				cfg.Kotlin.CompilerVersion != lastMeta.KotlinVersion ||
+				cfg.Xtend != lastMeta.XtendEnabled ||
 				cfg.Resolver != lastMeta.Resolver {
 				return true // Something changed!
 			}

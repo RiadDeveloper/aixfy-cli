@@ -48,6 +48,14 @@ func (d *DoctorCommand) Run() int {
 	checks := []doctorCheck{
 		d.checkJava(),
 	}
+	if isTermux() {
+		// Termux ships no JDK: `aixfy doctor` on a phone must say
+		// so in Termux terms (`pkg install openjdk-17`), not point
+		// at a desktop Temurin download the user cannot use. The
+		// generic JDK check above still runs — this one only adds
+		// the Termux-specific diagnosis and fix.
+		checks = append(checks, d.checkTermux())
+	}
 	checks = append(checks, d.checkToolJars()...)
 	checks = append(checks, d.checkConfig())
 	checks = append(checks, d.checkCompileSDK())
@@ -169,6 +177,46 @@ func (d *DoctorCommand) checkJava() doctorCheck {
 		return doctorCheck{name, "warn", ver + " but `java` is missing", "Your JDK install looks incomplete — reinstall it."}
 	}
 	return doctorCheck{name, "ok", ver, ""}
+}
+
+// isTermux reports whether Aixfy is running inside Termux (Android):
+// Termux sets TERMUX_VERSION, and its $PREFIX is
+// /data/data/com.termux/files/usr. Either signal is enough — a user
+// who cleared one env var still has the other.
+func isTermux() bool {
+	if strings.TrimSpace(os.Getenv("TERMUX_VERSION")) != "" {
+		return true
+	}
+	return strings.Contains(os.Getenv("PREFIX"), "com.termux")
+}
+
+// checkTermux runs only under Termux (see Run): a phone has no JDK
+// until the user installs one, and the desktop JDK advice from
+// checkJava does not apply there. A missing JDK is a fail with the
+// Termux install command; a present JDK is an ok with its version.
+func (d *DoctorCommand) checkTermux() doctorCheck {
+	name := "Termux (Android)"
+	javacPath, err := exec.LookPath("javac")
+	if err != nil {
+		return doctorCheck{name, "fail", "no JDK installed", "Install OpenJDK 17 in Termux: `pkg install openjdk-17`, then run `aixfy doctor` again."}
+	}
+	out, err := exec.Command(javacPath, "-version").CombinedOutput()
+	if err != nil {
+		return doctorCheck{name, "fail", "could not run `javac -version`", "Reinstall the JDK in Termux: `pkg install openjdk-17`."}
+	}
+	m := javacVersionRe.FindStringSubmatch(string(out))
+	ver := ""
+	if m != nil {
+		major, _ := strconv.Atoi(m[1])
+		if major == 1 && m[2] != "" {
+			major, _ = strconv.Atoi(m[2])
+		}
+		ver = "javac " + strconv.Itoa(major)
+	}
+	if ver == "" {
+		ver = strings.TrimSpace(string(out))
+	}
+	return doctorCheck{name, "ok", "JDK found (" + ver + ")", ""}
 }
 
 // checkToolJars verifies every bundled jar the build pipeline needs: it
