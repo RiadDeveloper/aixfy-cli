@@ -1448,9 +1448,9 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	}
 	defer os.RemoveAll(resolverDir)
 
-	gradleJar, err := dc.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.1.jar")
+	gradleJar, err := dc.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.2.jar")
 	if err != nil {
-		return fmt.Errorf("%w: aixfy-gradle-9.9.1.jar not found in tools: %v", errGradleJarUnavailable, err)
+		return fmt.Errorf("%w: aixfy-gradle-9.9.2.jar not found in tools: %v", errGradleJarUnavailable, err)
 	}
 	// A fresh clone without `git lfs pull` only has the 134-byte LFS pointer
 	// here, not the real ~140 MB jar — java would fail with "corrupt jarfile".

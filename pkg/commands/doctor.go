@@ -219,7 +219,7 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 	// Gradle launcher jar: the one file that is a Git LFS pointer in a
 	// fresh clone. Maven covers sync without it, so this is a
 	// warning, not a failure.
-	if gradleJar, err := d.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.1.jar"); err != nil {
+	if gradleJar, err := d.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.2.jar"); err != nil {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "not found", "Run `git lfs pull` to download it, or keep using Maven (the default fallback)."})
 	} else if isLFSpointerFile(gradleJar) {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "is a Git LFS pointer, not the real jar", "Run `git lfs pull` to download it, or keep using Maven (the default fallback)."})
@@ -692,7 +692,7 @@ func (d *DoctorCommand) missingIdeaLibs(path string) []string {
 // pointer, or not a valid jar. With a good jar already present,
 // Git LFS is irrelevant to this install.
 func (d *DoctorCommand) gradleLauncherNeedsLFS() bool {
-	gradleJar, err := d.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.1.jar")
+	gradleJar, err := d.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.2.jar")
 	if err != nil {
 		return true
 	}

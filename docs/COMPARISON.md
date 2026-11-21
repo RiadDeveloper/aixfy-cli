@@ -12,7 +12,7 @@ anyone's word for it.
 |---|---|---|---|
 | CLI written in | Go | Dart | Java (closed source) |
 | License | MIT, free, no license key | GPLv3 | Custom, restrictive; per-device license token for premium |
-| Dependency engine | Gradle 9.9.1 **or** built-in Maven (Go client) | Own Dart Maven resolver; no Gradle | Gradle 8.14.7 **or** Maven (premium-gated) |
+| Dependency engine | Gradle 9.9.2 **or** built-in Maven (Go client) | Own Dart Maven resolver; no Gradle | Gradle 8.14.7 **or** Maven (premium-gated) |
 | Config | `aixfy.yml` | `rush.yml` | `fast.yml` |
 | Metadata | `@DesignerComponent` in your code (App Inventor's own annotations) | `rush.yml` + own `@Extension` annotation | `@DesignerComponent` in your code |
 | `aixfy doctor` / diagnostics | Yes — `doctor` checks the whole toolchain; build errors come with "what went wrong" + a fix hint | No doctor command | No doctor command |
@@ -80,7 +80,7 @@ so cold-cache times are not in those ranges.
   checksums). Rush has its own Dart resolver package. Fast uses the
   Apache Maven Artifact Resolver. Different implementations of the same
   public protocol.
-- **Gradle.** Aixfy drives Gradle 9.9.1 through the Gradle Tooling API
+- **Gradle.** Aixfy drives Gradle 9.9.2 through the Gradle Tooling API
   from a Kotlin launcher jar. Rush does not use Gradle at all. Fast's
   Gradle side is on the 8.14.x line.
 - **Desugarer and compiler driver.** Aixfy's desugarer is a clean-room

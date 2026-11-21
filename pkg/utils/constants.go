@@ -20,6 +20,6 @@ const (
 	// Fallback platform SDK version, used only when the install ships
 	// no bundled android.jar at all (so there is no level to derive).
 	// The build otherwise compiles against the highest bundled level
-	// (see LibService.bundledDefaultLevel) — today that is API 35.
-	AndroidPlatformSdkVersion = "35"
+	// (see LibService.bundledDefaultLevel) — today that is API 36.
+	AndroidPlatformSdkVersion = "36"
 )

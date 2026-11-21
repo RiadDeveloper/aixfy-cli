@@ -286,7 +286,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// output even when every project input is identical. Missing
 	// jars are skipped, not errors — a fresh install may not have
 	// them yet when the fingerprint is first computed.
-	for _, jar := range []string{"aixfy-processor.jar", "aixfy-desugar.jar", "d8.jar", "aixfy-relocator.jar", "aixfy-gradle-9.9.1.jar"} {
+	for _, jar := range []string{"aixfy-processor.jar", "aixfy-desugar.jar", "d8.jar", "aixfy-relocator.jar", "aixfy-gradle-9.9.2.jar"} {
 		if path, err := fs.ResolveFilePath("tools", jar); err == nil {
 			if _, sha, err := HashFile(path); err == nil {
 				fmt.Fprintf(h, "tool:%s:%s\n", jar, sha)

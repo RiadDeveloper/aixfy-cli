@@ -18,7 +18,7 @@ repositories {
 }
 
 dependencies {
-    implementation("org.gradle:gradle-tooling-api:9.9.1")
+    implementation("org.gradle:gradle-tooling-api:9.9.2")
     implementation("org.slf4j:slf4j-simple:1.7.36")
     implementation("org.jetbrains.kotlin:kotlin-stdlib:1.9.24")
 }
@@ -28,19 +28,19 @@ application {
 }
 
 val downloadGradleZip by tasks.creating {
-    val destFile = file("src/main/resources/gradle-9.9.1-bin.zip")
-    inputs.property("url", "https://services.gradle.org/distributions/gradle-9.9.1-bin.zip")
+    val destFile = file("src/main/resources/gradle-9.9.2-bin.zip")
+    inputs.property("url", "https://services.gradle.org/distributions/gradle-9.9.2-bin.zip")
     outputs.file(destFile)
     doLast {
         if (!destFile.exists()) {
             destFile.parentFile.mkdirs()
-            println("Downloading Gradle 9.9.1 zip for bundling...")
-            URL("https://services.gradle.org/distributions/gradle-9.9.1-bin.zip").openStream().use { input ->
+            println("Downloading Gradle 9.9.2 zip for bundling...")
+            URL("https://services.gradle.org/distributions/gradle-9.9.2-bin.zip").openStream().use { input ->
                 destFile.outputStream().use { output ->
                     input.copyTo(output)
                 }
             }
-            println("Gradle 9.9.1 zip downloaded successfully.")
+            println("Gradle 9.9.2 zip downloaded successfully.")
         }
     }
 }
@@ -51,7 +51,7 @@ tasks.processResources {
 
 tasks.named<ShadowJar>("shadowJar") {
     configurations = listOf(project.configurations.runtimeClasspath.get())
-    archiveBaseName.set("aixfy-gradle-9.9.1")
+    archiveBaseName.set("aixfy-gradle-9.9.2")
     archiveClassifier.set("")
     archiveVersion.set("")
     
