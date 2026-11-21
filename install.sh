@@ -357,7 +357,13 @@ fi
 # not at the first build. ---
 echo ""
 if [ -x "$INSTALL_DIR/aixfy" ]; then
-  "$INSTALL_DIR/aixfy" --help >/dev/null && echo "Verified: $INSTALL_DIR/aixfy runs."
+  if "$INSTALL_DIR/aixfy" --help >/dev/null; then
+    echo "Verified: $INSTALL_DIR/aixfy runs."
+  else
+    code=$?
+    echo "Error: $INSTALL_DIR/aixfy --help failed (exit $code) — the installed binary does not run. Remove $INSTALL_DIR and re-run the installer."
+    exit 1
+  fi
 else
   echo "Error: $INSTALL_DIR/aixfy is not executable after install."
   exit 1
