@@ -580,7 +580,7 @@ func (bc *BuildCommand) repackageOneAar(plan repackagePlan, cfg *config.Config, 
 	// byte-identical across builds.
 	entries := make([]*zip.File, 0, len(origAar.File))
 	entries = append(entries, origAar.File...)
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	sortZipEntries(entries)
 
 	for _, file := range entries {
 		name := file.Name
@@ -707,6 +707,14 @@ func repackedEntryHeader(file *zip.File, name string) *zip.FileHeader {
 // carry wall-clock times, and a zip64 extra (0x0001) holds the old
 // sizes — Go's writer recomputes sizes itself, so a stale zip64
 // extra would be wrong. Malformed trailing bytes are dropped.
+// sortZipEntries orders AAR/jar entries by name for reproducible
+// output. It must be a STABLE sort: two entries with the same name
+// (legal in a zip) keep their input order, or the repacked artifact
+// is not reproducible — sort.Slice reordered equal names.
+func sortZipEntries(entries []*zip.File) {
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+}
+
 func preservedZipExtra(extra []byte) []byte {
 	var out []byte
 	for len(extra) >= 4 {
@@ -961,7 +969,7 @@ func normalizeJar(inPath, outPath string) error {
 	defer zr.Close()
 	entries := make([]*zip.File, 0, len(zr.File))
 	entries = append(entries, zr.File...)
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	sortZipEntries(entries)
 	outFile, err := os.Create(outPath)
 	if err != nil {
 		return err
