@@ -271,9 +271,26 @@ chmod 755 "$INSTALL_DIR/aixfy"
 if [ -f "$STAGE/icon.png" ] && [ ! -f "$INSTALL_DIR/icon.png" ]; then cp "$STAGE/icon.png" "$INSTALL_DIR/icon.png"; fi
 mkdir -p "$INSTALL_DIR/lib"
 for sub in tools kotlin-compiler proguard android appinventor; do
-  rm -rf "$INSTALL_DIR/lib/$sub"
   if [ -d "$STAGE/lib/$sub" ]; then
-    cp -R "$STAGE/lib/$sub" "$INSTALL_DIR/lib/$sub"
+    # Copy to a temp name first and only then swap it in: the old
+    # code deleted the installed dir BEFORE copying, so a failed
+    # copy (disk full, I/O error) left the install broken with no
+    # way back. A failed copy now aborts with the old dir untouched.
+    rm -rf "$INSTALL_DIR/lib/$sub.new" "$INSTALL_DIR/lib/$sub.old"
+    if ! cp -R "$STAGE/lib/$sub" "$INSTALL_DIR/lib/$sub.new"; then
+      echo "Error: failed to install lib/$sub."
+      rm -rf "$INSTALL_DIR/lib/$sub.new"
+      exit 1
+    fi
+    if [ -d "$INSTALL_DIR/lib/$sub" ]; then
+      mv "$INSTALL_DIR/lib/$sub" "$INSTALL_DIR/lib/$sub.old"
+    fi
+    if ! mv "$INSTALL_DIR/lib/$sub.new" "$INSTALL_DIR/lib/$sub"; then
+      echo "Error: failed to install lib/$sub."
+      mv "$INSTALL_DIR/lib/$sub.old" "$INSTALL_DIR/lib/$sub" 2>/dev/null
+      exit 1
+    fi
+    rm -rf "$INSTALL_DIR/lib/$sub.old"
   fi
 done
 rm -rf "$STAGE"
