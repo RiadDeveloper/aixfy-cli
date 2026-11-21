@@ -362,7 +362,8 @@ func methodParams(src string, i int) (string, int) {
 }
 
 // findComponents returns every source file under src/ that carries
-// @DesignerComponent, with its @SimpleFunction methods.
+// @DesignerComponent (or its short alias @Component), with its
+// @SimpleFunction methods.
 func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 	var comps []*componentInfo
 	err := filepath.WalkDir(tc.fs.SrcDir(), func(path string, d os.DirEntry, err error) error {
@@ -374,7 +375,8 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 			return nil
 		}
 		data, err := os.ReadFile(path)
-		if err != nil || !strings.Contains(string(data), "@DesignerComponent") {
+		if err != nil || (!strings.Contains(string(data), "@DesignerComponent") &&
+			!strings.Contains(string(data), "@Component")) {
 			return nil
 		}
 		lang := "java"
@@ -407,7 +409,7 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 		return nil, err
 	}
 	if len(comps) == 0 {
-		return nil, fmt.Errorf("no component found under src/ — add a @DesignerComponent class first")
+		return nil, fmt.Errorf("no component found under src/ — add a @DesignerComponent or @Component class first")
 	}
 	return comps, nil
 }

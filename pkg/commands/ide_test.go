@@ -877,15 +877,25 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 	// The file-level skeleton keeps its bare prefix (no `@` involved).
 	wantPrefixes := map[string]string{
 		"DesignerComponent annotation":      "@DesignerComponent",
+		"Component annotation":              "@Component",
 		"SimpleFunction":                    "@SimpleFunction",
+		"Function":                          "@Function",
 		"SimpleFunction (Kotlin)":           "@SimpleFunction",
+		"Function (Kotlin)":                 "@Function",
 		"SimpleProperty getter":             "@SimpleProperty",
+		"Property getter":                   "@Property",
 		"SimpleProperty getter (Kotlin)":    "@SimpleProperty",
+		"Property getter (Kotlin)":          "@Property",
 		"SimpleProperty setter":             "@SimplePropertySetter",
+		"Property setter":                   "@PropertySetter",
 		"SimpleProperty setter (Kotlin)":    "@SimplePropertySetter",
+		"Property setter (Kotlin)":          "@PropertySetter",
 		"SimpleEvent":                       "@SimpleEvent",
+		"Event":                             "@Event",
 		"SimpleEvent (Kotlin)":              "@SimpleEvent",
+		"Event (Kotlin)":                    "@Event",
 		"DesignerProperty":                  "@DesignerProperty",
+		"Designer":                          "@Designer",
 		"Options":                           "@Options",
 		"Options (Kotlin)":                  "@Options",
 		"Asset":                             "@Asset",
@@ -896,15 +906,25 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 	// language; the single-line annotations are valid in both.
 	wantScopes := map[string]string{
 		"DesignerComponent annotation":      "java,kotlin",
+		"Component annotation":              "java,kotlin",
 		"SimpleFunction":                    "java",
+		"Function":                          "java",
 		"SimpleFunction (Kotlin)":           "kotlin",
+		"Function (Kotlin)":                 "kotlin",
 		"SimpleProperty getter":             "java",
+		"Property getter":                   "java",
 		"SimpleProperty getter (Kotlin)":    "kotlin",
+		"Property getter (Kotlin)":          "kotlin",
 		"SimpleProperty setter":             "java",
+		"Property setter":                   "java",
 		"SimpleProperty setter (Kotlin)":    "kotlin",
+		"Property setter (Kotlin)":          "kotlin",
 		"SimpleEvent":                       "java",
+		"Event":                             "java",
 		"SimpleEvent (Kotlin)":              "kotlin",
+		"Event (Kotlin)":                    "kotlin",
 		"DesignerProperty":                  "java,kotlin",
+		"Designer":                          "java,kotlin",
 		"Options":                           "java",
 		"Options (Kotlin)":                  "kotlin",
 		"Asset":                             "java,kotlin",
@@ -1015,6 +1035,36 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 		if !strings.Contains(ktSkel, want) {
 			t.Errorf("Kotlin component skeleton is missing %q", want)
 		}
+	}
+	// Short aliases: same bodies as the long forms, with the short
+	// annotation name — and the Kotlin ones stay Kotlin-only syntax.
+	if !strings.Contains(joined("Component annotation"), "@Component(") ||
+		!strings.Contains(joined("Component annotation"), "ComponentCategory.") {
+		t.Error("Component snippet body is missing the annotation or category")
+	}
+	if !strings.Contains(joined("Function"), "@Function(description") {
+		t.Error("Function snippet body is missing the annotation")
+	}
+	ktShortFun := joined("Function (Kotlin)")
+	if !strings.Contains(ktShortFun, "@Function(description") ||
+		!strings.Contains(ktShortFun, "fun ") ||
+		strings.Contains(ktShortFun, "public ") || strings.Contains(ktShortFun, ";") {
+		t.Errorf("Kotlin Function snippet body is wrong:\n%s", ktShortFun)
+	}
+	if !strings.Contains(joined("Property getter"), "@Property(description") ||
+		!strings.Contains(joined("Property getter"), "() {") {
+		t.Error("Property getter snippet body is wrong")
+	}
+	if !strings.Contains(joined("Property setter"), "@Property(description") ||
+		!strings.Contains(joined("Property setter"), "value)") {
+		t.Error("Property setter snippet body is wrong")
+	}
+	if !strings.Contains(joined("Event"), "EventDispatcher.dispatchEvent") {
+		t.Error("Event snippet body is missing the dispatchEvent call")
+	}
+	dsg := joined("Designer")
+	if !strings.Contains(dsg, "@Designer(editorType = PropertyTypeConstants.${1:PROPERTY_TYPE_STRING}, defaultValue = \"${2:}\")") {
+		t.Errorf("Designer snippet body is wrong: %s", dsg)
 	}
 	if strings.Contains(ktSkel, "public ") || strings.Contains(ktSkel, ";") {
 		t.Errorf("Kotlin component skeleton has Java-only syntax:\n%s", ktSkel)

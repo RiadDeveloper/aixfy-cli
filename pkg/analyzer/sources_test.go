@@ -177,6 +177,94 @@ func TestScanBlocks_AnnotatedTypes(t *testing.T) {
 	}
 }
 
+func TestScanBlocks_ShortAnnotations(t *testing.T) {
+	// Same members as TestScanBlocks_AnnotatedTypes, written with the
+	// short aliases (@Component, @Property, @Function, @Event,
+	// @Designer) — the scanner must read exactly the same blocks.
+	src := "package com.test.helper2;\n\n" +
+		"@Component(description = \"Short-annotation zoo.\", version = 1)\n" +
+		"public class ZooShort extends AndroidNonvisibleComponent {\n" +
+		"    @Property(description = \"The favorite animal.\")\n" +
+		"    public @Options(Animal.class) String FavoriteAnimal() {\n" +
+		"        return favoriteAnimal;\n" +
+		"    }\n" +
+		"    @Property(description = \"Sets the favorite animal.\")\n" +
+		"    @Designer(editorType = PropertyTypeConstants.PROPERTY_TYPE_STRING, defaultValue = \"Lion\")\n" +
+		"    public void FavoriteAnimal(@Options(Animal.class) String animal) {\n" +
+		"        favoriteAnimal = animal;\n" +
+		"    }\n" +
+		"    @Function(description = \"Makes the animal run.\")\n" +
+		"    public @Options(Animal.class) String MakeRun(@Options(Animal.class) String animal) {\n" +
+		"        return animal;\n" +
+		"    }\n" +
+		"    @Event(description = \"Fired when hungry.\")\n" +
+		"    public void OnHungry(@Options(Animal.class) String animal) {\n" +
+		"    }\n" +
+		"}\n"
+	sf := SourceFile{Path: "ZooShort.java", Lang: "java", Lines: strings.Split(src, "\n")}
+	decls := scanBlocks(sf)
+	want := []blockDecl{
+		{Class: "ZooShort", Kind: "property", Name: "FavoriteAnimal", ReturnType: "String"},
+		{Class: "ZooShort", Kind: "property", Name: "FavoriteAnimal", ReturnType: "void", Params: []string{"String"}},
+		{Class: "ZooShort", Kind: "method", Name: "MakeRun", ReturnType: "String", Params: []string{"String"}},
+		{Class: "ZooShort", Kind: "event", Name: "OnHungry", ReturnType: "void", Params: []string{"String"}},
+	}
+	if len(decls) != len(want) {
+		t.Fatalf("expected %d decls, got %d: %+v", len(want), len(decls), decls)
+	}
+	for i, w := range want {
+		g := decls[i]
+		if g.Class != w.Class || g.Kind != w.Kind || g.Name != w.Name || g.ReturnType != w.ReturnType {
+			t.Fatalf("decl %d: got %+v, want %+v", i, g, w)
+		}
+		if len(g.Params) != len(w.Params) {
+			t.Fatalf("decl %d (%s): params got %+v, want %+v", i, g.Name, g.Params, w.Params)
+		}
+		for j := range w.Params {
+			if g.Params[j] != w.Params[j] {
+				t.Fatalf("decl %d (%s): param %d got %q, want %q", i, g.Name, j, g.Params[j], w.Params[j])
+			}
+		}
+	}
+}
+
+func TestScanBlocks_ShortAnnotationsKotlin(t *testing.T) {
+	src := "package com.test.helper2\n\n" +
+		"@Component(description = \"Short-annotation zoo.\", version = 1)\n" +
+		"class ZooShortKt(container: ComponentContainer) : AndroidNonvisibleComponent(container.`$form`()) {\n" +
+		"    @Property(description = \"The favorite animal.\")\n" +
+		"    fun FavoriteAnimal(): String {\n" +
+		"        return favoriteAnimal\n" +
+		"    }\n" +
+		"    @Function(description = \"Makes the animal run.\")\n" +
+		"    fun MakeRun(animal: String): String {\n" +
+		"        return animal\n" +
+		"    }\n" +
+		"    @Event(description = \"Fired when hungry.\")\n" +
+		"    fun OnHungry() {\n" +
+		"    }\n" +
+		"}\n"
+	sf := SourceFile{Path: "ZooShortKt.kt", Lang: "kotlin", Lines: strings.Split(src, "\n")}
+	decls := scanBlocks(sf)
+	want := []blockDecl{
+		{Class: "ZooShortKt", Kind: "property", Name: "FavoriteAnimal", ReturnType: "String"},
+		{Class: "ZooShortKt", Kind: "method", Name: "MakeRun", ReturnType: "String", Params: []string{"String"}},
+		{Class: "ZooShortKt", Kind: "event", Name: "OnHungry", ReturnType: "Unit"},
+	}
+	if len(decls) != len(want) {
+		t.Fatalf("expected %d decls, got %d: %+v", len(want), len(decls), decls)
+	}
+	for i, w := range want {
+		g := decls[i]
+		if g.Class != w.Class || g.Kind != w.Kind || g.Name != w.Name || g.ReturnType != w.ReturnType {
+			t.Fatalf("decl %d: got %+v, want %+v", i, g, w)
+		}
+		if len(g.Params) != len(w.Params) {
+			t.Fatalf("decl %d (%s): params got %+v, want %+v", i, g.Name, g.Params, w.Params)
+		}
+	}
+}
+
 func TestBlockReturnTypeRule_AnnotatedParams(t *testing.T) {
 	enumFile := SourceFile{Path: "Animal.java", Lang: "java", Lines: strings.Split(
 		"package com.test.helper2;\n\npublic enum Animal implements OptionList<String> {\n    Lion(\"lion\");\n}", "\n")}

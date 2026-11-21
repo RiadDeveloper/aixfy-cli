@@ -514,8 +514,11 @@ func androidManifestXml(org string) string {
 }
 
 func pgRules(org string) string {
-	return `# Prevents extension classes (annotated with @DesignerComponent) from being removed, renamed or repackged.
+	return `# Prevents extension classes (annotated with @DesignerComponent or its short alias @Component) from being removed, renamed or repackged.
 -keep @com.google.appinventor.components.annotations.DesignerComponent public class * {
+  public *;
+}
+-keep @com.google.appinventor.components.annotations.Component public class * {
   public *;
 }
 

@@ -518,11 +518,13 @@ type vscodeSnippet struct {
 // snippets for the MIT annotations that actually ship in the bundled
 // jars, verified with javap against lib/appinventor/annotations.jar
 // (Asset, DesignerProperty, Extension, Options, SimpleEvent,
-// SimpleFunction, SimpleProperty) and AndroidRuntime.jar
-// (@DesignerComponent). @UsesPermissions is NOT in any bundled jar —
-// permissions go through src/AndroidManifest.xml — so it has no
-// snippet here. The file is fully generated: overwritten on every
-// `aixfy ide` / sync, like the other VS Code files.
+// SimpleFunction, SimpleProperty — plus the short aliases Component,
+// Designer, Property, Function, Event, which ship in the same jar)
+// and AndroidRuntime.jar (@DesignerComponent). @UsesPermissions is NOT
+// in any bundled jar — permissions go through src/AndroidManifest.xml
+// — so it has no snippet here. The file is fully generated:
+// overwritten on every `aixfy ide` / sync, like the other VS Code
+// files.
 //
 // Prefixes start with `@`: VS Code only offers a snippet once a word
 // character is typed, and the typed `@` is part of the replace range
@@ -554,6 +556,19 @@ var aixfySnippets = map[string]vscodeSnippet{
 		},
 		Description: "MIT @DesignerComponent annotation for an extension class (component name, version, category).",
 	},
+	"Component annotation": {
+		Prefix: "@Component",
+		Scope:  "java,kotlin",
+		Body: []string{
+			"@Component(",
+			"    version = ${1:1},",
+			"    description = \"${2:What this extension does}\",",
+			"    category = ComponentCategory.${3:EXTENSION},",
+			"    nonVisible = ${4:true},",
+			"    iconName = \"${5:images/extension.png}\")",
+		},
+		Description: "Short @Component: alias for @DesignerComponent, same attributes, for an extension class.",
+	},
 	"SimpleFunction": {
 		Prefix: "@SimpleFunction",
 		Scope:  "java",
@@ -564,6 +579,17 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"}",
 		},
 		Description: "MIT @SimpleFunction: a block that runs when called.",
+	},
+	"Function": {
+		Prefix: "@Function",
+		Scope:  "java",
+		Body: []string{
+			"@Function(description = \"${1:What this block does}\")",
+			"public ${2:void} ${3:DoSomething}(${4}) {",
+			"\t${0}",
+			"}",
+		},
+		Description: "Short @Function: alias for @SimpleFunction, a block that runs when called.",
 	},
 	"SimpleFunction (Kotlin)": {
 		Prefix: "@SimpleFunction",
@@ -576,6 +602,17 @@ var aixfySnippets = map[string]vscodeSnippet{
 		},
 		Description: "MIT @SimpleFunction: a block that runs when called (Kotlin).",
 	},
+	"Function (Kotlin)": {
+		Prefix: "@Function",
+		Scope:  "kotlin",
+		Body: []string{
+			"@Function(description = \"${1:What this block does}\")",
+			"fun ${2:DoSomething}(${3}): ${4:Unit} {",
+			"\t${0}",
+			"}",
+		},
+		Description: "Short @Function: alias for @SimpleFunction, a block that runs when called (Kotlin).",
+	},
 	"SimpleProperty getter": {
 		Prefix: "@SimpleProperty",
 		Scope:  "java",
@@ -586,6 +623,17 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"}",
 		},
 		Description: "MIT @SimpleProperty getter: a readable property block.",
+	},
+	"Property getter": {
+		Prefix: "@Property",
+		Scope:  "java",
+		Body: []string{
+			"@Property(description = \"${1:What this property is}\")",
+			"public ${2:String} ${3:Value}() {",
+			"\treturn ${4:this.value};",
+			"}",
+		},
+		Description: "Short @Property getter: alias for @SimpleProperty, a readable property block.",
 	},
 	"SimpleProperty getter (Kotlin)": {
 		Prefix: "@SimpleProperty",
@@ -598,6 +646,17 @@ var aixfySnippets = map[string]vscodeSnippet{
 		},
 		Description: "MIT @SimpleProperty getter: a readable property block (Kotlin).",
 	},
+	"Property getter (Kotlin)": {
+		Prefix: "@Property",
+		Scope:  "kotlin",
+		Body: []string{
+			"@Property(description = \"${1:What this property is}\")",
+			"fun ${2:Value}(): ${3:String} {",
+			"\treturn ${4:this.value}",
+			"}",
+		},
+		Description: "Short @Property getter: alias for @SimpleProperty, a readable property block (Kotlin).",
+	},
 	"SimpleProperty setter": {
 		Prefix: "@SimplePropertySetter",
 		Scope:  "java",
@@ -608,6 +667,17 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"}",
 		},
 		Description: "MIT @SimpleProperty setter: a writable property block (same name as the getter).",
+	},
+	"Property setter": {
+		Prefix: "@PropertySetter",
+		Scope:  "java",
+		Body: []string{
+			"@Property(description = \"${1:What this property is}\")",
+			"public void ${2:Value}(${3:String} value) {",
+			"\t${0}",
+			"}",
+		},
+		Description: "Short @Property setter: alias for @SimpleProperty, a writable property block (same name as the getter).",
 	},
 	"SimpleProperty setter (Kotlin)": {
 		Prefix: "@SimplePropertySetter",
@@ -620,6 +690,17 @@ var aixfySnippets = map[string]vscodeSnippet{
 		},
 		Description: "MIT @SimpleProperty setter: a writable property block (same name as the getter) (Kotlin).",
 	},
+	"Property setter (Kotlin)": {
+		Prefix: "@PropertySetter",
+		Scope:  "kotlin",
+		Body: []string{
+			"@Property(description = \"${1:What this property is}\")",
+			"fun ${2:Value}(value: ${3:String}) {",
+			"\t${0}",
+			"}",
+		},
+		Description: "Short @Property setter: alias for @SimpleProperty, a writable property block (same name as the getter) (Kotlin).",
+	},
 	"SimpleEvent": {
 		Prefix: "@SimpleEvent",
 		Scope:  "java",
@@ -630,6 +711,17 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"}",
 		},
 		Description: "MIT @SimpleEvent: an event block, fired with EventDispatcher.",
+	},
+	"Event": {
+		Prefix: "@Event",
+		Scope:  "java",
+		Body: []string{
+			"@Event(description = \"${1:When this happens}\")",
+			"public void ${2:SomethingHappened}() {",
+			"\tEventDispatcher.dispatchEvent(this, \"${2:SomethingHappened}\");",
+			"}",
+		},
+		Description: "Short @Event: alias for @SimpleEvent, an event block, fired with EventDispatcher.",
 	},
 	"SimpleEvent (Kotlin)": {
 		Prefix: "@SimpleEvent",
@@ -642,6 +734,17 @@ var aixfySnippets = map[string]vscodeSnippet{
 		},
 		Description: "MIT @SimpleEvent: an event block, fired with EventDispatcher (Kotlin).",
 	},
+	"Event (Kotlin)": {
+		Prefix: "@Event",
+		Scope:  "kotlin",
+		Body: []string{
+			"@Event(description = \"${1:When this happens}\")",
+			"fun ${2:SomethingHappened}() {",
+			"\tEventDispatcher.dispatchEvent(this, \"${2:SomethingHappened}\")",
+			"}",
+		},
+		Description: "Short @Event: alias for @SimpleEvent, an event block, fired with EventDispatcher (Kotlin).",
+	},
 	"DesignerProperty": {
 		Prefix: "@DesignerProperty",
 		Scope:  "java,kotlin",
@@ -649,6 +752,14 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"@DesignerProperty(editorType = PropertyTypeConstants.${1:PROPERTY_TYPE_STRING}, defaultValue = \"${2:}\")",
 		},
 		Description: "MIT @DesignerProperty: a property settable in the Designer (editor type + default value).",
+	},
+	"Designer": {
+		Prefix: "@Designer",
+		Scope:  "java,kotlin",
+		Body: []string{
+			"@Designer(editorType = PropertyTypeConstants.${1:PROPERTY_TYPE_STRING}, defaultValue = \"${2:}\")",
+		},
+		Description: "Short @Designer: alias for @DesignerProperty, a property settable in the Designer (editor type + default value).",
 	},
 	"Options": {
 		Prefix: "@Options",

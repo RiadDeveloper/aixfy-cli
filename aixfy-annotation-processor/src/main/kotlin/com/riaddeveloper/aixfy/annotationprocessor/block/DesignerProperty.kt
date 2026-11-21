@@ -1,7 +1,7 @@
 package com.riaddeveloper.aixfy.annotationprocessor.block
 
-import com.google.appinventor.components.annotations.DesignerProperty
 import com.google.appinventor.components.annotations.PropertyCategory
+import com.riaddeveloper.aixfy.annotationprocessor.util.designerPropertyInfo
 import shaded.org.json.JSONObject
 import javax.annotation.processing.Messager
 import javax.lang.model.element.Element
@@ -25,7 +25,7 @@ class DesignerProperty(
         if (!setterExist) {
             messager.printMessage(
                 Diagnostic.Kind.ERROR,
-                "Unable to find corresponding @SimpleProperty annotation for designer property '$name'."
+                "Unable to find corresponding @SimpleProperty/@Property annotation for designer property '$name'."
             )
         }
         // MIT (ComponentDescriptorGenerator.outputBlockProperty): a
@@ -52,7 +52,7 @@ class DesignerProperty(
      * order (serialising blockProperties first used to silently drop them).
      */
     fun applyToProperty() {
-        val dp = element.getAnnotation(DesignerProperty::class.java)
+        val dp = element.designerPropertyInfo()
         val alwaysSend = dp?.alwaysSend ?: false
         val value = dp?.value ?: ""
         val defaultValue = dp?.defaultValue ?: ""
@@ -70,7 +70,7 @@ class DesignerProperty(
      * @return JSON representation of this designer property.
      */
     override fun asJsonObject(): JSONObject {
-        val dp = element.getAnnotation(DesignerProperty::class.java)
+        val dp = element.designerPropertyInfo()
 
         val editorType = dp?.editorType ?: "text"
         val editorArgs = dp?.editorArgs ?: emptyArray()

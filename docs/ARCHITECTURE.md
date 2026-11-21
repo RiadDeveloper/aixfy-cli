@@ -19,7 +19,7 @@ The main execution flow is implemented in Go. When `aixfy build` is invoked, the
 
 ### 2. The annotation processor (`aixfy-annotation-processor/`)
 
-Because App Inventor relies heavily on Java annotations (`@SimpleFunction`, `@SimpleEvent`, `@DesignerProperty`), Aixfy bundles a custom annotation processor (plain `javax.annotation.processing`). Kotlin sources compile with AixfyC, Aixfy's own Kotlin compiler driver (KaptCli is only the fallback when the AixfyC jar is absent); Java never uses Kapt.
+Because App Inventor relies heavily on Java annotations (`@SimpleFunction`, `@SimpleEvent`, `@DesignerProperty`), Aixfy bundles a custom annotation processor (plain `javax.annotation.processing`). Kotlin sources compile with AixfyC, Aixfy's own Kotlin compiler driver (KaptCli is only the fallback when the AixfyC jar is absent); Java never uses Kapt. The processor also accepts Aixfy's short aliases for the MIT annotations (`@Component`, `@Designer`, `@Property`, `@Function`, `@Event` — same package, same attributes, same output); both spellings of one annotation on the same element is a build error. The short annotation classes live in the processor sources and are also added to `lib/appinventor/annotations.jar`, so they resolve on the extension compile classpath and in the editor exactly like the MIT ones.
 
 - `aixfy-annotation-processor/src/main/kotlin/` — the source code for the custom annotation processor.
 - How it works: during the `javac` or `kotlinc` phase, this processor reads the AST of the user's extension code and writes its definitions into `components.json`. Types that crash at runtime (like `java.util.List`/`Map` in block signatures) are caught before compiling by the Go analyzer's `BlockReturnTypeRule`, not by the processor itself.

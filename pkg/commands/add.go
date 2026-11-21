@@ -43,8 +43,9 @@ var packageLine = regexp.MustCompile(`(?m)^\s*package\s+([\w.]+)\s*;?`)
 // findComponentPackage reads the package (and language) of the
 // project's component source under src/. It is the package every new
 // component in this project belongs to. The package is taken from the
-// file carrying @DesignerComponent — not from the lexically-first
-// source file, which may be a helper in a different package.
+// file carrying @DesignerComponent (or its short alias @Component) —
+// not from the lexically-first source file, which may be a helper in
+// a different package.
 func (c *AddCommand) findComponentPackage() (string, string, error) {
 	srcDir := filepath.Join(c.fs.Cwd, "src")
 	var found, foundLang string
@@ -73,7 +74,8 @@ func (c *AddCommand) findComponentPackage() (string, string, error) {
 		if first == "" {
 			first, firstLang = pkg, lang
 		}
-		if strings.Contains(string(data), "@DesignerComponent") {
+		if strings.Contains(string(data), "@DesignerComponent") ||
+			strings.Contains(string(data), "@Component") {
 			found, foundLang = pkg, lang
 		}
 		return nil

@@ -62,6 +62,8 @@ type SourceFile struct {
 }
 
 // blockDecl is one @SimpleFunction / @SimpleEvent / @SimpleProperty
+// member — or the same member written with the short aliases
+// @Function / @Event / @Property.
 // member found in a source file.
 type blockDecl struct {
 	Class      string
@@ -297,7 +299,8 @@ func isIdentPart(c byte) bool {
 }
 
 // scanBlocks finds the @SimpleFunction / @SimpleEvent / @SimpleProperty
-// members of one file. An annotation on its own line applies to the next
+// members of one file (or their short aliases @Function / @Event /
+// @Property). An annotation on its own line applies to the next
 // method declaration; an annotation on the same line as the method also
 // works.
 //
@@ -387,6 +390,17 @@ func scanBlocks(sf SourceFile) []blockDecl {
 		case strings.Contains(line, "@SimpleEvent"):
 			kind = "event"
 		case strings.Contains(line, "@SimpleProperty"):
+			kind = "property"
+		// Short aliases for the same annotations (@Function,
+		// @Event, @Property). The long forms are checked first;
+		// "@SimpleProperty" does not contain "@Property" (the
+		// '@' is not adjacent to the 'P'), so the order is
+		// only for readability, not correctness.
+		case strings.Contains(line, "@Function"):
+			kind = "method"
+		case strings.Contains(line, "@Event"):
+			kind = "event"
+		case strings.Contains(line, "@Property"):
 			kind = "property"
 		}
 		if kind != "" {

@@ -229,14 +229,14 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	buildInfosJson := filepath.Join(bc.fs.BuildRawDir(), "files", "component_build_infos.json")
 	if _, errC := os.Stat(componentsJson); os.IsNotExist(errC) {
 		bc.lgr.Err(fmt.Sprintf("Unable to find components.json at %s", componentsJson))
-		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent annotation", color.GreenString("help "))
+		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent (or @Component)", color.GreenString("help "))
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
 		return 1
 	}
 	if _, errB := os.Stat(buildInfosJson); os.IsNotExist(errB) {
 		bc.lgr.Err(fmt.Sprintf("Unable to find component_build_infos.json at %s", buildInfosJson))
-		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent annotation", color.GreenString("help "))
+		bc.lgr.Log("Make sure you have annotated your extension with @DesignerComponent (or @Component)", color.GreenString("help "))
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
 		return 1

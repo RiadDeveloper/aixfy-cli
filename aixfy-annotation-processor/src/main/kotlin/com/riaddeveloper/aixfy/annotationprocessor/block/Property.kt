@@ -1,6 +1,5 @@
 package com.riaddeveloper.aixfy.annotationprocessor.block
 
-import com.google.appinventor.components.annotations.SimpleProperty
 import com.google.appinventor.components.annotations.PropertyCategory
 import com.google.appinventor.components.annotations.IsColor
 import com.google.appinventor.components.annotations.Shadow
@@ -8,6 +7,7 @@ import com.google.appinventor.components.annotations.DefaultValue
 import com.google.appinventor.components.common.ShadowType
 import com.riaddeveloper.aixfy.annotationprocessor.util.cleanTypeName
 import com.riaddeveloper.aixfy.annotationprocessor.util.isPascalCase
+import com.riaddeveloper.aixfy.annotationprocessor.util.simplePropertyInfo
 import com.riaddeveloper.aixfy.annotationprocessor.util.yailTypeOf
 import shaded.org.json.JSONObject
 import javax.annotation.processing.Messager
@@ -41,7 +41,7 @@ class Property(
     private var writable: Boolean = element.returnType.kind == TypeKind.VOID
     // MIT ANDs userVisible across getter and setter: the merged entry
     // is visible only when both are.
-    var userVisible: Boolean = element.getAnnotation(SimpleProperty::class.java)?.userVisible ?: true
+    var userVisible: Boolean = element.simplePropertyInfo()?.userVisible ?: true
     // MIT ANDs deprecated the same way; null until a merge sets it.
     private var effectiveDeprecated: Boolean? = null
     // First non-blank description across the merged partners.
@@ -107,7 +107,7 @@ class Property(
         }
         parseAnnotations(element)
         
-        val simpleProp = element.getAnnotation(SimpleProperty::class.java)
+        val simpleProp = element.simplePropertyInfo()
         category = simpleProp?.category ?: PropertyCategory.UNSET
 
         if (partnerProp != null) {
@@ -152,7 +152,7 @@ class Property(
     override val description: String
         get() {
             mergedDescription?.let { return it }
-            val simpleProp = element.getAnnotation(SimpleProperty::class.java)
+            val simpleProp = element.simplePropertyInfo()
             var annotationDesc = simpleProp?.value?.ifBlank { simpleProp.description } ?: ""
             if (annotationDesc.isBlank()) {
                 annotationDesc = elementUtils.getDocComment(element) ?: ""
@@ -295,7 +295,7 @@ class Property(
      * @return The access type of the current property.
      */
     private fun accessType(partnerProp: Property?): String {
-        val invisible = !(this.element.getAnnotation(SimpleProperty::class.java)?.userVisible ?: true)
+        val invisible = !(this.element.simplePropertyInfo()?.userVisible ?: true)
         if (invisible) {
             if (partnerProp != null) {
                 priorProperties.remove(partnerProp)

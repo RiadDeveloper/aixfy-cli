@@ -1,14 +1,18 @@
 package com.riaddeveloper.aixfy.annotationprocessor
 
+import com.google.appinventor.components.annotations.Component
 import com.google.appinventor.components.annotations.DesignerComponent
-import com.google.appinventor.components.annotations.SimpleEvent
-import com.google.appinventor.components.annotations.SimpleFunction
-import com.google.appinventor.components.annotations.SimpleProperty
 import com.riaddeveloper.aixfy.annotationprocessor.block.DesignerProperty
 import com.riaddeveloper.aixfy.annotationprocessor.block.Event
 import com.riaddeveloper.aixfy.annotationprocessor.block.Function
 import com.riaddeveloper.aixfy.annotationprocessor.block.Property
 import com.riaddeveloper.aixfy.annotationprocessor.model.Extension
+import com.riaddeveloper.aixfy.annotationprocessor.util.designerComponentInfo
+import com.riaddeveloper.aixfy.annotationprocessor.util.designerPropertyInfo
+import com.riaddeveloper.aixfy.annotationprocessor.util.reportDuplicateAnnotations
+import com.riaddeveloper.aixfy.annotationprocessor.util.simpleEventInfo
+import com.riaddeveloper.aixfy.annotationprocessor.util.simpleFunctionInfo
+import com.riaddeveloper.aixfy.annotationprocessor.util.simplePropertyInfo
 import javax.annotation.processing.*
 import javax.lang.model.SourceVersion
 import javax.lang.model.element.Element
@@ -21,10 +25,15 @@ import javax.tools.Diagnostic
 @SupportedSourceVersion(SourceVersion.RELEASE_8)
 @SupportedAnnotationTypes(
     "com.google.appinventor.components.annotations.DesignerComponent",
+    "com.google.appinventor.components.annotations.Component",
     "com.google.appinventor.components.annotations.SimpleEvent",
+    "com.google.appinventor.components.annotations.Event",
     "com.google.appinventor.components.annotations.SimpleFunction",
+    "com.google.appinventor.components.annotations.Function",
     "com.google.appinventor.components.annotations.SimpleProperty",
+    "com.google.appinventor.components.annotations.Property",
     "com.google.appinventor.components.annotations.DesignerProperty",
+    "com.google.appinventor.components.annotations.Designer",
     "com.google.appinventor.components.annotations.Asset",
     "com.google.appinventor.components.annotations.Options",
     "com.google.appinventor.components.common.Default",
@@ -48,7 +57,10 @@ class AixfyProcessor : AbstractProcessor() {
         }
         isFirstRound = false
 
-        val elements = roundEnv.getElementsAnnotatedWith(DesignerComponent::class.java)
+        // A component may be declared with @DesignerComponent or its
+        // short alias @Component; both spellings are collected here.
+        val elements = (roundEnv.getElementsAnnotatedWith(DesignerComponent::class.java) +
+            roundEnv.getElementsAnnotatedWith(Component::class.java))
         val uniqueElements = elements.distinct()
 
         uniqueElements
@@ -109,22 +121,28 @@ class AixfyProcessor : AbstractProcessor() {
     }
 
     private fun processExtensionElement(element: Element, elementUtils: Elements): Extension {
+        // Using both spellings of the same annotation on one element
+        // is a build error (see Annotations.kt); check the class and
+        // every member before any block is read.
+        reportDuplicateAnnotations(element, messager)
+        element.enclosedElements.forEach { reportDuplicateAnnotations(it, messager) }
+
         val events = element.enclosedElements
-            .filter { 
-                it.getAnnotation(SimpleEvent::class.java) != null && isPublic(it) 
+            .filter {
+                it.simpleEventInfo() != null && isPublic(it)
             }
             .mapNotNull { executableOrError(it, "SimpleEvent")?.let { el -> Event(el, messager, elementUtils) } }
 
         val functions = element.enclosedElements
-            .filter { 
-                it.getAnnotation(SimpleFunction::class.java) != null && isPublic(it) 
+            .filter {
+                it.simpleFunctionInfo() != null && isPublic(it)
             }
             .mapNotNull { executableOrError(it, "SimpleFunction")?.let { el -> Function(el, messager, elementUtils) } }
 
         val processedProperties = mutableListOf<Property>()
         val rawProperties = element.enclosedElements
-            .filter { 
-                it.getAnnotation(SimpleProperty::class.java) != null && isPublic(it) 
+            .filter {
+                it.simplePropertyInfo() != null && isPublic(it)
             }
             .mapNotNull {
                 executableOrError(it, "SimpleProperty")?.let { el ->
@@ -146,7 +164,7 @@ class AixfyProcessor : AbstractProcessor() {
 
         val designerProperties = element.enclosedElements
             .filter {
-                it.getAnnotation(com.google.appinventor.components.annotations.DesignerProperty::class.java) != null &&
+                it.designerPropertyInfo() != null &&
                 isPublic(it)
             }.mapNotNull { executableOrError(it, "DesignerProperty")?.let { el -> DesignerProperty(el, messager, properties) } }
 
@@ -171,7 +189,7 @@ class AixfyProcessor : AbstractProcessor() {
         // overwrote it.
         var androidMinSdk: Int
 
-        val designerComp = element.getAnnotation(DesignerComponent::class.java)
+        val designerComp = element.designerComponentInfo()
         if (designerComp != null) {
             name = className
             description = designerComp.description
@@ -192,8 +210,9 @@ class AixfyProcessor : AbstractProcessor() {
             androidMinSdk = designerComp.androidMinSdk
         } else {
             // Unreachable in practice: processExtensionElement is only
-            // called for @DesignerComponent elements. Fall back to the
-            // annotation's own defaults rather than a stale local 7.
+            // called for @DesignerComponent / @Component elements.
+            // Fall back to the annotation's own defaults rather than
+            // a stale local 7.
             helpDescription = description
             androidMinSdk = 14
         }

@@ -1,9 +1,9 @@
 package com.riaddeveloper.aixfy.annotationprocessor.block
 
-import com.google.appinventor.components.annotations.SimpleEvent
-import com.google.appinventor.components.annotations.SimpleFunction
 import com.riaddeveloper.aixfy.annotationprocessor.util.isCamelCase
 import com.riaddeveloper.aixfy.annotationprocessor.util.isPascalCase
+import com.riaddeveloper.aixfy.annotationprocessor.util.simpleEventInfo
+import com.riaddeveloper.aixfy.annotationprocessor.util.simpleFunctionInfo
 import shaded.org.json.JSONObject
 import javax.annotation.processing.Messager
 import javax.lang.model.element.ExecutableElement
@@ -19,7 +19,7 @@ class Event(
 
     override val description: String
         get() {
-            val simpleEvent = element.getAnnotation(SimpleEvent::class.java)
+            val simpleEvent = element.simpleEventInfo()
             val desc = simpleEvent?.value?.ifBlank { simpleEvent.description } ?: ""
             return desc.ifBlank { elementUtils.getDocComment(element) ?: "" }
         }
@@ -51,7 +51,7 @@ class Function(
 
     override val description: String
         get() {
-            val simpleFunction = element.getAnnotation(SimpleFunction::class.java)
+            val simpleFunction = element.simpleFunctionInfo()
             val desc = simpleFunction?.value?.ifBlank { simpleFunction.description } ?: ""
             return desc.ifBlank { elementUtils.getDocComment(element) ?: "" }
         }
