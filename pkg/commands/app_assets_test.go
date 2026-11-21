@@ -135,9 +135,17 @@ func TestValidateAppAssetsCollisionWithAssets(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "already provided by assets:") {
 		t.Fatalf("error must say the name is already provided by assets:: %v", err)
 	}
-	// A nested assets: entry stages elsewhere, so no collision.
-	if _, err := ValidateAppAssets(dir, []string{"media/logo.png"}, []string{"data/logo.png"}); err != nil {
-		t.Fatalf("a nested assets: entry must not collide: %v", err)
+	// A nested assets: entry with the same base name collides too:
+	// every asset stages as assets/<basename>, so data/logo.png and
+	// media/logo.png would both land at assets/logo.png. (In a real
+	// build ValidateAssets rejects nested assets: entries before this
+	// check even runs — the basename comparison is the backstop.)
+	if _, err := ValidateAppAssets(dir, []string{"media/logo.png"}, []string{"data/logo.png"}); err == nil {
+		t.Fatal("a nested assets: entry with the same base name must collide, got nil")
+	}
+	// A different base name does not collide.
+	if _, err := ValidateAppAssets(dir, []string{"media/logo.png"}, []string{"data/other.png"}); err != nil {
+		t.Fatalf("a different base name must not collide: %v", err)
 	}
 }
 
