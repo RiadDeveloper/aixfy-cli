@@ -432,9 +432,15 @@ func (bc *BuildCommand) repackageOneAar(plan repackagePlan, cfg *config.Config, 
 	if err != nil {
 		return nil, fmt.Errorf("could not collect resource definitions for %s: %w", plan.origName, err)
 	}
-	if excluded, err := bc.providedResDefs(cfg); err == nil {
-		defs.subtract(excluded)
+	// The exclusion set must be complete: if the provided
+	// definitions cannot be collected, fail the build instead of
+	// renaming resources the provided AARs define — that would
+	// split one shared resource into two (D7).
+	excluded, err := bc.providedResDefs(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("could not collect provided resource definitions for %s: %w", plan.origName, err)
 	}
+	defs.subtract(excluded)
 
 	prefix := strings.ReplaceAll(extPkg, ".", "_") + "_repacked_"
 	renameTable := buildResourceRenameTable(defs, prefix)
@@ -632,14 +638,19 @@ func (bc *BuildCommand) providedResDefs(cfg *config.Config) (*resourceDefs, erro
 			// one under the build dir (never into the repo tree).
 			dir = filepath.Join(bc.fs.BuildDir(), "provided-aars", strings.TrimSuffix(filepath.Base(art.ArtifactFile), filepath.Ext(art.ArtifactFile)))
 			if _, err := os.Stat(filepath.Join(dir, "AndroidManifest.xml")); err != nil {
+				// An unextractable provided AAR must fail the
+				// build: silently skipping it would leave its
+				// resources out of the exclusion set (D7).
 				if err := utils.Unzip(art.ArtifactFile, dir); err != nil {
-					continue
+					return nil, fmt.Errorf("could not extract provided AAR %s: %w", art.ArtifactFile, err)
 				}
 			}
 		}
 		defs, err := collectResDefs(dir)
 		if err != nil {
-			continue
+			// Same: an uncollectable provided AAR must fail the
+			// build, not silently drop out of the exclusion set.
+			return nil, fmt.Errorf("could not collect resource definitions of provided AAR %s: %w", art.ArtifactFile, err)
 		}
 		for d := range defs.defined {
 			out.defined[d] = true
