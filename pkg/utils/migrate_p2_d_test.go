@@ -210,6 +210,18 @@ func rushFixture(t *testing.T) (tmpDir, projectDir, rushYmlPath string) {
 }
 
 func rushFixtureWithYml(t *testing.T, yml string) (tmpDir, projectDir, rushYmlPath string) {
+	mainSrc := "package com.example.myrush;\n\n" +
+		"import com.google.appinventor.components.runtime.AndroidNonvisibleComponent;\n" +
+		"import com.google.appinventor.components.runtime.ComponentContainer;\n\n" +
+		"public class MyRushExt extends AndroidNonvisibleComponent {\n" +
+		"  public MyRushExt(ComponentContainer container) { super(container); }\n" +
+		"}\n"
+	return rushFixtureWithSrc(t, yml, mainSrc)
+}
+
+// rushFixtureWithSrc is rushFixtureWithYml with a custom main source
+// file (for comment/annotation placement tests).
+func rushFixtureWithSrc(t *testing.T, yml, mainSrc string) (tmpDir, projectDir, rushYmlPath string) {
 	t.Helper()
 	tmpDir = t.TempDir()
 	projectDir = filepath.Join(tmpDir, "MyRushExt")
@@ -221,12 +233,6 @@ func rushFixtureWithYml(t *testing.T, yml string) (tmpDir, projectDir, rushYmlPa
 		[]byte("<manifest package=\"com.example.myrush\"></manifest>\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	mainSrc := "package com.example.myrush;\n\n" +
-		"import com.google.appinventor.components.runtime.AndroidNonvisibleComponent;\n" +
-		"import com.google.appinventor.components.runtime.ComponentContainer;\n\n" +
-		"public class MyRushExt extends AndroidNonvisibleComponent {\n" +
-		"  public MyRushExt(ComponentContainer container) { super(container); }\n" +
-		"}\n"
 	if err := os.WriteFile(filepath.Join(srcPkg, "MyRushExt.java"), []byte(mainSrc), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +241,17 @@ func rushFixtureWithYml(t *testing.T, yml string) (tmpDir, projectDir, rushYmlPa
 		t.Fatal(err)
 	}
 	return tmpDir, projectDir, rushYmlPath
+}
+
+const rushYmlV1 = "name: MyRushExt\nmin_sdk: 19\nversion:\n  number: 1\n  name: \"1.0.0\"\n"
+
+func rushMigratedMain(t *testing.T, projectDir string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(projectDir, "src", "com", "example", "myrush", "MyRushExt.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // P2 T3 (migrate): MigrateRush's in-place backup of rush.yml
@@ -308,11 +325,121 @@ func TestP2_D_RushWholeFloatVersionMigrates(t *testing.T) {
 	if _, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil); err != nil {
 		t.Fatalf("MigrateRush with version 2.0: %v", err)
 	}
-	mainSrc, err := os.ReadFile(filepath.Join(projectDir, "src", "com", "example", "myrush", "MyRushExt.java"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(mainSrc), "version = 2,") {
+	mainSrc := rushMigratedMain(t, projectDir)
+	if !strings.Contains(mainSrc, "version = 2,") {
 		t.Errorf("migrated source has no 'version = 2':\n%s", mainSrc)
+	}
+}
+
+// P2 T3 (migrate): the @DesignerComponent/import presence checks
+// were whole-file substring searches, so a comment mentioning either
+// one skipped the injection — the migrated extension then had no
+// @DesignerComponent at all and failed to compile.
+func TestP2_D_RushCommentMentionDoesNotSkipInjection(t *testing.T) {
+	mainSrc := "// See @DesignerComponent docs; the import is\n" +
+		"// com.google.appinventor.components.annotations.DesignerComponent\n" +
+		"package com.example.myrush;\n\n" +
+		"import com.google.appinventor.components.runtime.AndroidNonvisibleComponent;\n" +
+		"import com.google.appinventor.components.runtime.ComponentContainer;\n\n" +
+		"public class MyRushExt extends AndroidNonvisibleComponent {\n" +
+		"  public MyRushExt(ComponentContainer container) { super(container); }\n" +
+		"}\n"
+	tmpDir, projectDir, rushYmlPath := rushFixtureWithSrc(t, rushYmlV1, mainSrc)
+	if _, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil); err != nil {
+		t.Fatalf("MigrateRush: %v", err)
+	}
+	got := rushMigratedMain(t, projectDir)
+	if !strings.Contains(got, "@DesignerComponent(") {
+		t.Errorf("comment mention skipped the @DesignerComponent injection:\n%s", got)
+	}
+	if !strings.Contains(got, "import com.google.appinventor.components.annotations.DesignerComponent;") {
+		t.Errorf("comment mention skipped the DesignerComponent import:\n%s", got)
+	}
+}
+
+// P2 T3 (migrate): the annotation was inserted before the FIRST
+// class-like line, so a helper class declared above the component
+// got @DesignerComponent and the component itself got none.
+func TestP2_D_RushAnnotationLandsOnNamedClass(t *testing.T) {
+	mainSrc := "package com.example.myrush;\n\n" +
+		"import com.google.appinventor.components.runtime.AndroidNonvisibleComponent;\n" +
+		"import com.google.appinventor.components.runtime.ComponentContainer;\n\n" +
+		"public class Helper {\n" +
+		"  public void help() {}\n" +
+		"}\n\n" +
+		"public class MyRushExt extends AndroidNonvisibleComponent {\n" +
+		"  public MyRushExt(ComponentContainer container) { super(container); }\n" +
+		"}\n"
+	tmpDir, projectDir, rushYmlPath := rushFixtureWithSrc(t, rushYmlV1, mainSrc)
+	if _, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil); err != nil {
+		t.Fatalf("MigrateRush: %v", err)
+	}
+	got := rushMigratedMain(t, projectDir)
+	annot := strings.Index(got, "@DesignerComponent(")
+	helper := strings.Index(got, "class Helper")
+	comp := strings.Index(got, "class MyRushExt")
+	if annot == -1 {
+		t.Fatalf("no @DesignerComponent injected:\n%s", got)
+	}
+	if !(helper < annot && annot < comp) {
+		t.Errorf("@DesignerComponent landed at %d, want between Helper (%d) and MyRushExt (%d):\n%s", annot, helper, comp, got)
+	}
+}
+
+// P2 T3 (migrate): when the main file had no package line and no
+// com.google.appinventor import at all, the import fallback
+// silently added nothing — the injected annotation then failed to
+// compile for a missing import.
+func TestP2_D_RushImportAddedWithoutPackageLine(t *testing.T) {
+	mainSrc := "import java.util.List;\n\n" +
+		"public class MyRushExt {\n" +
+		"  public List<String> items;\n" +
+		"}\n"
+	tmpDir, projectDir, rushYmlPath := rushFixtureWithSrc(t, rushYmlV1, mainSrc)
+	if _, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil); err != nil {
+		t.Fatalf("MigrateRush: %v", err)
+	}
+	got := rushMigratedMain(t, projectDir)
+	if !strings.Contains(got, "import com.google.appinventor.components.annotations.DesignerComponent;") {
+		t.Errorf("no DesignerComponent import in a package-less file:\n%s", got)
+	}
+}
+
+// P2 T3 (migrate): a main file with no class declaration at all
+// used to migrate 'successfully' with no @DesignerComponent — the
+// build then failed much later. It is an error now.
+func TestP2_D_RushNoClassDeclarationFailsLoudly(t *testing.T) {
+	mainSrc := "package com.example.myrush;\n\n// nothing here but a comment\n"
+	tmpDir, _, rushYmlPath := rushFixtureWithSrc(t, rushYmlV1, mainSrc)
+	_, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil)
+	if err == nil {
+		t.Fatal("MigrateRush succeeded on a main file with no class declaration — expected a loud error")
+	}
+}
+
+// stripJavaComments keeps string literals (a URL is not a comment),
+// blanks line/block comments, and preserves line breaks.
+func TestP2_D_StripJavaComments(t *testing.T) {
+	src := "package p; // trailing @DesignerComponent\n" +
+		"String url = \"https://example.com/a//b\"; /* block\n" +
+		"  @DesignerComponent inside */\n" +
+		"String s = \"escaped \\\" // not a comment\";\n" +
+		"// @DesignerComponent\n" +
+		"class Foo {}\n"
+	got := stripJavaComments(src)
+	if strings.Contains(got, "@DesignerComponent") {
+		t.Errorf("comment mentions survived stripping:\n%s", got)
+	}
+	if !strings.Contains(got, `"https://example.com/a//b"`) {
+		t.Errorf("URL inside a string was treated as a comment:\n%s", got)
+	}
+	if !strings.Contains(got, `"escaped \" // not a comment"`) {
+		t.Errorf("escaped quote broke string handling:\n%s", got)
+	}
+	if strings.Count(got, "\n") != strings.Count(src, "\n") {
+		t.Errorf("line count changed: got %d newlines, want %d", strings.Count(got, "\n"), strings.Count(src, "\n"))
+	}
+	if !strings.Contains(got, "class Foo {}") {
+		t.Errorf("code line lost:\n%s", got)
 	}
 }

@@ -221,6 +221,69 @@ func collectLocalDeps(depsDir string) ([]string, error) {
 	return deps, nil
 }
 
+// stripJavaComments blanks out // line comments and /* */ block
+// comments in Java/Kotlin source, keeping newlines (so line numbers
+// and the line count are unchanged) and leaving string/char literals
+// untouched — a URL in a string ("https://…") is not a comment.
+// Used when testing whether source really contains an import or
+// annotation: a mention inside a comment must not count.
+func stripJavaComments(src string) string {
+	out := []byte(src)
+	const (
+		code = iota
+		lineComment
+		blockComment
+		str
+		charLit
+	)
+	state := code
+	for i := 0; i < len(out); i++ {
+		c := out[i]
+		switch state {
+		case code:
+			switch {
+			case c == '/' && i+1 < len(out) && out[i+1] == '/':
+				out[i], out[i+1] = ' ', ' '
+				i++
+				state = lineComment
+			case c == '/' && i+1 < len(out) && out[i+1] == '*':
+				out[i], out[i+1] = ' ', ' '
+				i++
+				state = blockComment
+			case c == '"':
+				state = str
+			case c == '\'':
+				state = charLit
+			}
+		case lineComment:
+			if c == '\n' {
+				state = code
+			} else {
+				out[i] = ' '
+			}
+		case blockComment:
+			if c == '*' && i+1 < len(out) && out[i+1] == '/' {
+				out[i], out[i+1] = ' ', ' '
+				i++
+				state = code
+			} else if c != '\n' {
+				out[i] = ' '
+			}
+		case str, charLit:
+			quote := byte('"')
+			if state == charLit {
+				quote = '\''
+			}
+			if c == '\\' && i+1 < len(out) {
+				i++
+			} else if c == quote {
+				state = code
+			}
+		}
+	}
+	return string(out)
+}
+
 // Helper to check if string contains case-insensitive substring
 func ContainsIgnoreCase(s, substr string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(substr))

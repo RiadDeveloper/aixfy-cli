@@ -274,43 +274,69 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	}
 
 	lines := strings.Split(srcContent, "\n")
+	// Presence checks run on comment-stripped source: a comment
+	// mentioning @DesignerComponent or its import used to count as
+	// the real thing, so the injection was skipped and the migrated
+	// extension had no annotation at all.
+	codeLines := strings.Split(stripJavaComments(srcContent), "\n")
+	codeContent := strings.Join(codeLines, "\n")
+	importAdded := strings.Contains(codeContent, "annotations.DesignerComponent")
+	componentAdded := strings.Contains(codeContent, "@DesignerComponent")
+
+	// The annotation belongs on the component class itself, not on
+	// the first class-like line: a helper/inner class declared above
+	// it used to get @DesignerComponent while the component got
+	// none. Prefer the class named after the extension; fall back to
+	// the first class declaration.
+	target := -1
+	if !componentAdded {
+		nameRe := regexp.MustCompile(`\bclass\s+` + regexp.QuoteMeta(rushCfg.Name) + `\b`)
+		for i, line := range codeLines {
+			if nameRe.MatchString(line) {
+				target = i
+				break
+			}
+		}
+		if target == -1 {
+			for i, line := range codeLines {
+				if classLineRe.MatchString(strings.TrimSpace(line)) {
+					target = i
+					break
+				}
+			}
+		}
+		if target == -1 {
+			return "", fmt.Errorf("no class declaration found in %s — cannot inject @DesignerComponent", mainSrcPath)
+		}
+	}
+
 	var newLines []string
-	importAdded := false
-	componentAdded := false
-
-	// If the file already has DesignerComponent import, skip adding it
-	if strings.Contains(srcContent, "annotations.DesignerComponent") {
-		importAdded = true
-	}
-	// If the file already has @DesignerComponent, skip adding it
-	if strings.Contains(srcContent, "@DesignerComponent") {
-		componentAdded = true
-	}
-
-	for _, line := range lines {
-		trimmedLine := strings.TrimSpace(line)
-
-		if !importAdded && strings.HasPrefix(trimmedLine, "import com.google.appinventor.components") {
+	for i, line := range lines {
+		if !importAdded && strings.HasPrefix(strings.TrimSpace(codeLines[i]), "import com.google.appinventor.components") {
 			newLines = append(newLines, importStr)
 			importAdded = true
 		}
-
-		if !componentAdded && (strings.HasPrefix(trimmedLine, "public class ") || strings.HasPrefix(trimmedLine, "class ") || strings.Contains(trimmedLine, "class "+rushCfg.Name)) {
+		if i == target {
 			newLines = append(newLines, designerComponent)
-			componentAdded = true
 		}
-
 		newLines = append(newLines, line)
 	}
 
-	// Fallback if no import block or class match was found
+	// Fallback if no import block was found: insert after the package
+	// declaration, or at the top of the file when there is none (a
+	// default-package file) — the old code silently added no import
+	// in that case, so the injected annotation failed to compile.
 	if !importAdded {
-		// Insert after package declaration
+		inserted := false
 		for i, line := range newLines {
 			if strings.HasPrefix(strings.TrimSpace(line), "package ") {
 				newLines = append(newLines[:i+1], append([]string{"", importStr}, newLines[i+1:]...)...)
+				inserted = true
 				break
 			}
+		}
+		if !inserted {
+			newLines = append([]string{importStr, ""}, newLines...)
 		}
 	}
 
