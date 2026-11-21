@@ -560,6 +560,14 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// because any modern dependency (Kotlin, Java 8+ bytecode) needs
 	// it below API 26, and it is a no-op at API 26+.
 	if cfg.Desugar && cfg.MinSDK < 24 {
+		// The desugarer was written and tested for API 19 and up
+		// (its own floor — see Desugar.kt main): below 19 it still
+		// runs, but the output is untested there, so say so once
+		// per build instead of passing min_sdk straight through
+		// in silence.
+		if cfg.MinSDK < 19 {
+			bc.lgr.Warn(fmt.Sprintf("min_sdk %d is below 19, the lowest API level the bundled desugarer was written and tested for; builds below 19 are untested — raise min_sdk to 19 if the app misbehaves on old devices", cfg.MinSDK))
+		}
 		bc.lgr.StartTask("Desugaring Java 8 language features")
 		if err := bc.execDesugarer(sourcesJarPath, cfg); err != nil {
 			bc.catchAndStop(err)
