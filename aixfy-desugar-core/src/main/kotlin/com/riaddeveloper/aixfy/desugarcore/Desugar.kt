@@ -1352,7 +1352,16 @@ fun main(args: Array<String>) {
         if (arg.startsWith("@")) {
             val argFile = Paths.get(arg.substring(1))
             try {
-                expandedArgs.addAll(Files.readAllLines(argFile))
+                // Blank lines (including whitespace-only ones) are
+                // skipped: an empty line used to become an empty arg,
+                // which the flag parser below rejected as
+                // "unknown flag ''" — a trailing blank line in the
+                // argfile failed the whole desugar run for no reason.
+                // (The Go caller never writes blank lines, but the
+                // tool must not die on them either.)
+                for (line in Files.readAllLines(argFile)) {
+                    if (line.isNotBlank()) expandedArgs.add(line)
+                }
             } catch (e: IOException) {
                 System.err.println("Failed to read args file: $argFile")
                 e.printStackTrace()
