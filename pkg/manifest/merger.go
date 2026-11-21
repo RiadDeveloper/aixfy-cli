@@ -752,6 +752,14 @@ func processNodeTree(node *Node) {
 		if child.Name.Space == ToolsNS || child.Name.Space == "tools" {
 			continue
 		}
+		// tools:node="remove" (Android manifest merger): the
+		// element is dropped from the merged output. Only
+		// "remove" is honoured here — "replace"/"merge"/"strict"
+		// need full manifest-merger conflict semantics, which
+		// this merger does not implement.
+		if child.GetAttr(ToolsNS, "node") == "remove" || child.GetAttr("tools", "node") == "remove" {
+			continue
+		}
 		processNodeTree(child)
 		cleanChildren = append(cleanChildren, child)
 	}
