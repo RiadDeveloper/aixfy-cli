@@ -583,8 +583,8 @@ func TestP2C_DoctorShowsCompileSDK(t *testing.T) {
 	if check.status != "ok" {
 		t.Fatalf("compile_sdk check = %q %q, want ok", check.status, check.detail)
 	}
-	if !strings.Contains(check.detail, "35") || !strings.Contains(check.detail, "android.jar") {
-		t.Fatalf("compile_sdk detail = %q, want the bundled level (35) and the jar", check.detail)
+	if !strings.Contains(check.detail, "36") || !strings.Contains(check.detail, "android.jar") {
+		t.Fatalf("compile_sdk detail = %q, want the bundled level (36) and the jar", check.detail)
 	}
 	// An explicit bundled level is reported as-is.
 	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\ncompile_sdk: 35\n"), 0644); err != nil {

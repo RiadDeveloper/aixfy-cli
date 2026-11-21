@@ -87,8 +87,8 @@ func TestBundledDefaultLevel(t *testing.T) {
 	if got := compileSDKFixture(t, 33).bundledDefaultLevel(); got != 33 {
 		t.Errorf("bundledDefaultLevel() = %d, want 33", got)
 	}
-	if got := compileSDKFixture(t).bundledDefaultLevel(); got != 35 {
-		t.Errorf("bundledDefaultLevel() = %d, want 35 (constant fallback)", got)
+	if got := compileSDKFixture(t).bundledDefaultLevel(); got != 36 {
+		t.Errorf("bundledDefaultLevel() = %d, want 36 (constant fallback)", got)
 	}
 }
 

@@ -199,7 +199,7 @@ func (ls *LibService) AndroidJarForConfig(cfg *config.Config) (string, error) {
 }
 
 // androidJarLevel reads the API level back out of an android.jar path
-// (".../android-35/android.jar" or ".../android-35.jar"), for the
+// (".../android-36/android.jar" or ".../android-36.jar"), for the
 // build log when the level was not set explicitly.
 func androidJarLevel(jarPath string) (int, bool) {
 	if dir := filepath.Base(filepath.Dir(jarPath)); strings.HasPrefix(dir, "android-") {
