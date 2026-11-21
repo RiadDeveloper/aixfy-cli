@@ -579,7 +579,11 @@ const javaStubContainer = `    // The component's constructor needs a ComponentC
 
 func scaffoldJavaTest(comp *componentInfo) string {
 	var b strings.Builder
-	b.WriteString("package " + comp.pkg + ";\n\n")
+	// A component with no package line lives in the default package —
+	// its test does too ("package ;" would not compile).
+	if comp.pkg != "" {
+		b.WriteString("package " + comp.pkg + ";\n\n")
+	}
 	b.WriteString(`import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 import com.google.appinventor.components.runtime.AndroidViewComponent;
@@ -641,7 +645,11 @@ const kotlinStubContainer = `    // The component's constructor needs a Componen
 
 func scaffoldKotlinTest(comp *componentInfo) string {
 	var b strings.Builder
-	b.WriteString("package " + comp.pkg + "\n\n")
+	// A component with no package line lives in the default package —
+	// its test does too ("package " on its own would not compile).
+	if comp.pkg != "" {
+		b.WriteString("package " + comp.pkg + "\n\n")
+	}
 	b.WriteString(`import com.google.appinventor.components.runtime.AndroidViewComponent
 import com.google.appinventor.components.runtime.Component
 import com.google.appinventor.components.runtime.ComponentContainer
