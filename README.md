@@ -24,6 +24,17 @@ irm https://raw.githubusercontent.com/RiadDeveloper/aixfy-cli-go/main/install.ps
 
 The installer puts the binary and its tool files in `~/.aixfy` (or `%USERPROFILE%\.aixfy`), adds that folder to your PATH, and verifies itself from a fresh shell. It never installs a JDK — Aixfy needs your own JDK 17+ to build (`javac` comes from `JAVA_HOME`/PATH). Full details, options and updating: [docs/INSTALL.md](docs/INSTALL.md).
 
+**Termux (Android, arm64)** — Aixfy ships an `AIXFY-arm64-android.zip` release asset (`GOOS=android GOARCH=arm64`) for phones:
+
+```sh
+pkg install openjdk-17
+# download AIXFY-arm64-android.zip from the releases page, unzip it,
+# and put the `aixfy` binary on your PATH
+aixfy doctor   # tells you if the JDK is missing, in Termux terms
+```
+
+`aixfy upgrade` on Termux picks the android archive up by itself. Honest limit: **Termux was never live-tested** — the binary is cross-compiled from Linux and only verified to build and (for the Linux target) run; if it misbehaves on your phone, report the exact error. No Termux-specific feature limits are claimed: the same build runs, with the same JDK 17+ requirement.
+
 Building from source instead: clone the repo, run `git lfs pull` (the Gradle launcher jar, ~140 MB, is stored with Git LFS), then `go build`. Building the CLI itself needs Go.
 
 ## Quick start
@@ -340,7 +351,7 @@ Aixfy is a Go orchestration engine driving a custom Kotlin annotation processor,
 
 ## Releasing a new version
 
-`scripts/release.sh` builds the CLI for Windows, Linux and macOS on both x86_64 and arm64, names the archives exactly the way `aixfy upgrade` expects them (`AIXFY-x86_64-windows.zip`, `AIXFY-x86_64-linux.zip`, `AIXFY-x86_64-apple-darwin.zip`, `AIXFY-arm64-windows.zip`, `AIXFY-arm64-linux.zip`, `AIXFY-arm64-apple-darwin.zip`, each with a `.sha256` file), plus one platform-independent tools archive (`AIXFY-tools-<version>.zip` + `.sha256` + `.manifest.json`) holding the `lib/` tool tree that `aixfy upgrade` updates, smoke-tests the zipped archives (unzips each one and runs `--version` on the Linux binary), and publishes a GitHub release. Run `./scripts/release.sh --dry-run` first to check the archives without publishing; `--yes` skips the confirmation prompts for scripted use.
+`scripts/release.sh` builds the CLI for Windows, Linux and macOS on both x86_64 and arm64, plus an `AIXFY-arm64-android.zip` for Termux on Android phones, names the archives exactly the way `aixfy upgrade` expects them (`AIXFY-x86_64-windows.zip`, `AIXFY-x86_64-linux.zip`, `AIXFY-x86_64-apple-darwin.zip`, `AIXFY-arm64-windows.zip`, `AIXFY-arm64-linux.zip`, `AIXFY-arm64-apple-darwin.zip`, `AIXFY-arm64-android.zip`, each with a `.sha256` file), plus one platform-independent tools archive (`AIXFY-tools-<version>.zip` + `.sha256` + `.manifest.json`) holding the `lib/` tool tree that `aixfy upgrade` updates, smoke-tests the zipped archives (unzips each one and runs `--version` on the Linux binary), and publishes a GitHub release. Run `./scripts/release.sh --dry-run` first to check the archives without publishing; `--yes` skips the confirmation prompts for scripted use.
 
 ## Continuous integration
 
