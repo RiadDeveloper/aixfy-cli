@@ -552,7 +552,7 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"    description = \"${2:What this extension does}\",",
 			"    category = ComponentCategory.${3:EXTENSION},",
 			"    nonVisible = ${4:true},",
-			"    iconName = \"${5:images/extension.png}\")",
+			"    iconName = \"${5:icon.png}\")",
 		},
 		Description: "MIT @DesignerComponent annotation for an extension class (component name, version, category).",
 	},
@@ -565,7 +565,7 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"    description = \"${2:What this extension does}\",",
 			"    category = ComponentCategory.${3:EXTENSION},",
 			"    nonVisible = ${4:true},",
-			"    iconName = \"${5:images/extension.png}\")",
+			"    iconName = \"${5:icon.png}\")",
 		},
 		Description: "Short @Component: alias for @DesignerComponent, same attributes, for an extension class.",
 	},
@@ -658,7 +658,7 @@ var aixfySnippets = map[string]vscodeSnippet{
 		Description: "Short @Property getter: alias for @SimpleProperty, a readable property block (Kotlin).",
 	},
 	"SimpleProperty setter": {
-		Prefix: "@SimplePropertySetter",
+		Prefix: "@SimpleProperty setter",
 		Scope:  "java",
 		Body: []string{
 			"@SimpleProperty(description = \"${1:What this property is}\")",
@@ -669,7 +669,7 @@ var aixfySnippets = map[string]vscodeSnippet{
 		Description: "MIT @SimpleProperty setter: a writable property block (same name as the getter).",
 	},
 	"Property setter": {
-		Prefix: "@PropertySetter",
+		Prefix: "@Property setter",
 		Scope:  "java",
 		Body: []string{
 			"@Property(description = \"${1:What this property is}\")",
@@ -680,7 +680,7 @@ var aixfySnippets = map[string]vscodeSnippet{
 		Description: "Short @Property setter: alias for @SimpleProperty, a writable property block (same name as the getter).",
 	},
 	"SimpleProperty setter (Kotlin)": {
-		Prefix: "@SimplePropertySetter",
+		Prefix: "@SimpleProperty setter",
 		Scope:  "kotlin",
 		Body: []string{
 			"@SimpleProperty(description = \"${1:What this property is}\")",
@@ -691,7 +691,7 @@ var aixfySnippets = map[string]vscodeSnippet{
 		Description: "MIT @SimpleProperty setter: a writable property block (same name as the getter) (Kotlin).",
 	},
 	"Property setter (Kotlin)": {
-		Prefix: "@PropertySetter",
+		Prefix: "@Property setter",
 		Scope:  "kotlin",
 		Body: []string{
 			"@Property(description = \"${1:What this property is}\")",
@@ -802,7 +802,7 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"    description = \"${3:What this extension does}\",",
 			"    category = ComponentCategory.EXTENSION,",
 			"    nonVisible = true,",
-			"    iconName = \"images/extension.png\")",
+			"    iconName = \"icon.png\")",
 			"public class ${4:MyExt} extends AndroidNonvisibleComponent {",
 			"",
 			"  public ${4:MyExt}(ComponentContainer container) {",
@@ -834,7 +834,7 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"    description = \"${3:What this extension does}\",",
 			"    category = ComponentCategory.EXTENSION,",
 			"    nonVisible = true,",
-			"    iconName = \"images/extension.png\")",
+			"    iconName = \"icon.png\")",
 			"class ${4:MyExt}(",
 			"    private val container: ComponentContainer",
 			") : AndroidNonvisibleComponent(container.`$form`()) {",
