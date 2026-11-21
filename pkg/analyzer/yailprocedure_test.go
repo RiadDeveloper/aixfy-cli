@@ -72,3 +72,50 @@ func TestYailProcedure_MethodPassesBlockTypeRule(t *testing.T) {
 		t.Fatalf("HashMap parameter must still be rejected next to a YailProcedure change")
 	}
 }
+
+// A @SimpleProperty of type YailProcedure — a getter returning it and
+// a setter taking it — must pass the block-type rule too: the
+// property path in the processor (Property.kt) maps the type through
+// the same yailTypeOf as method parameters, and the analyzer checks
+// property getters/setters through the same yailTypeOK.
+func TestYailProcedure_PropertyPassesBlockTypeRule(t *testing.T) {
+	decls := scanSrc(t, "YailProp.java", "java",
+		"package com.x;\nimport com.google.appinventor.components.runtime.util.YailProcedure;\n"+
+			"public class YailProp extends AndroidNonvisibleComponent {\n"+
+			"    @SimpleProperty(description = \"x\")\n"+
+			"    public YailProcedure OnDone() { return null; }\n"+
+			"    @SimpleProperty(description = \"x\")\n"+
+			"    public void OnDone(YailProcedure callback) {}\n"+
+			"}\n")
+	if len(decls) != 2 {
+		t.Fatalf("expected 2 property decls (getter + setter), got %+v", decls)
+	}
+	for _, d := range decls {
+		if d.Kind != "property" {
+			t.Fatalf("expected property decls, got kind %q: %+v", d.Kind, d)
+		}
+	}
+	ctx := &SourceContext{
+		Files: []SourceFile{{Path: "YailProp.java", Lang: "java",
+			Imports: []string{"com.google.appinventor.components.runtime.util.YailProcedure"},
+			Lines:   strings.Split("package com.x;\n", "\n")}},
+		Decls: decls,
+	}
+	if diags := (&BlockReturnTypeRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("YailProcedure property flagged: %+v", diags)
+	}
+
+	// Same property, but with a HashMap type instead: still rejected.
+	bad := scanSrc(t, "BadProp.java", "java",
+		"package com.x;\npublic class BadProp extends AndroidNonvisibleComponent {\n"+
+			"    @SimpleProperty(description = \"x\")\n"+
+			"    public java.util.HashMap<String,String> Data() { return null; }\n"+
+			"}\n")
+	ctxBad := &SourceContext{
+		Files: []SourceFile{{Path: "BadProp.java", Lang: "java"}},
+		Decls: bad,
+	}
+	if diags := (&BlockReturnTypeRule{}).Check(ctxBad); len(diags) == 0 {
+		t.Fatalf("HashMap property must still be rejected next to a YailProcedure change")
+	}
+}

@@ -37,6 +37,61 @@ func compileSDKFixture(t *testing.T, levels ...int) *LibService {
 	return &LibService{fs: fs, lgr: lgr}
 }
 
+// The bundled default is the HIGHEST bundled level, not the stale
+// platform constant: an install shipping android-33 (legacy) and
+// android-35 must compile against 35.
+func TestAndroidJarPathPrefersHighestBundledLevel(t *testing.T) {
+	ls := compileSDKFixture(t, 33, 35)
+	path, err := ls.AndroidJarPath()
+	if err != nil {
+		t.Fatalf("AndroidJarPath() failed: %v", err)
+	}
+	if !strings.HasSuffix(path, filepath.Join("android-35", "android.jar")) {
+		t.Errorf("AndroidJarPath() = %s, want the android-35 jar", path)
+	}
+
+	// With only 33 bundled, 33 is still the default.
+	ls33 := compileSDKFixture(t, 33)
+	path, err = ls33.AndroidJarPath()
+	if err != nil {
+		t.Fatalf("AndroidJarPath() failed: %v", err)
+	}
+	if !strings.HasSuffix(path, filepath.Join("android-33", "android.jar")) {
+		t.Errorf("AndroidJarPath() = %s, want the android-33 jar", path)
+	}
+}
+
+// With no bundled android.jar at all, the error must name the
+// levels that ARE bundled (none) instead of the stale "tried SDK 33".
+func TestAndroidJarPathNoBundledJarError(t *testing.T) {
+	ls := compileSDKFixture(t)
+	_, err := ls.AndroidJarPath()
+	if err == nil {
+		t.Fatal("AndroidJarPath() should have failed with no bundled jar")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "tried SDK 33") {
+		t.Errorf("error still names the stale SDK 33: %q", msg)
+	}
+	if !strings.Contains(msg, "bundled levels: none") {
+		t.Errorf("error should list the bundled levels: %q", msg)
+	}
+}
+
+// bundledDefaultLevel: highest bundled level, else the platform
+// constant as a last resort.
+func TestBundledDefaultLevel(t *testing.T) {
+	if got := compileSDKFixture(t, 33, 35).bundledDefaultLevel(); got != 35 {
+		t.Errorf("bundledDefaultLevel() = %d, want 35", got)
+	}
+	if got := compileSDKFixture(t, 33).bundledDefaultLevel(); got != 33 {
+		t.Errorf("bundledDefaultLevel() = %d, want 33", got)
+	}
+	if got := compileSDKFixture(t).bundledDefaultLevel(); got != 35 {
+		t.Errorf("bundledDefaultLevel() = %d, want 35 (constant fallback)", got)
+	}
+}
+
 // Bundled levels win: an exact lib/android/android-<level>/android.jar
 // is used, and 0 (unset) keeps the old bundled-default behaviour.
 func TestAndroidJarPathForBundled(t *testing.T) {

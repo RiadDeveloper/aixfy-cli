@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"aixfy/pkg/config"
@@ -72,9 +73,25 @@ func NewLibService(fs *FileService, lgr *Logger) (*LibService, error) {
 	}, nil
 }
 
+// bundledDefaultLevel is the API level the build compiles against
+// when compile_sdk is unset: the highest level the install ships a
+// bundled android.jar for. It falls back to the platform constant
+// only when no bundled jar exists at all, so the error in
+// AndroidJarPath still names a level.
+func (ls *LibService) bundledDefaultLevel() int {
+	if levels := ls.BundledAndroidLevels(); len(levels) > 0 {
+		return levels[len(levels)-1]
+	}
+	if n, err := strconv.Atoi(utils.AndroidPlatformSdkVersion); err == nil {
+		return n
+	}
+	return 0
+}
+
 func (ls *LibService) AndroidJarPath() (string, error) {
-	// 1. Try to find the exact SDK version folder (e.g. android/android-33/android.jar)
-	exactPath := filepath.Join("android", "android-"+utils.AndroidPlatformSdkVersion, "android.jar")
+	// 1. Try the highest bundled SDK version folder (e.g. android/android-35/android.jar)
+	defaultLevel := ls.bundledDefaultLevel()
+	exactPath := filepath.Join("android", "android-"+strconv.Itoa(defaultLevel), "android.jar")
 	if path, err := ls.fs.ResolveFilePath(exactPath); err == nil {
 		return path, nil
 	}
@@ -95,17 +112,17 @@ func (ls *LibService) AndroidJarPath() (string, error) {
 		}
 	}
 
-	// 3. Fallback: check legacy path libs/android-33.jar
-	if path, err := ls.fs.ResolveFilePath("libs", "android-"+utils.AndroidPlatformSdkVersion+".jar"); err == nil {
+	// 3. Fallback: check legacy path libs/android-<level>.jar
+	if path, err := ls.fs.ResolveFilePath("libs", "android-"+strconv.Itoa(defaultLevel)+".jar"); err == nil {
 		return path, nil
 	}
 
-	// 4. Fallback: check appinventor/android-33.jar (or libs/)
-	if path, err := ls.fs.ResolveFilePath("appinventor", "android-"+utils.AndroidPlatformSdkVersion+".jar"); err == nil {
+	// 4. Fallback: check appinventor/android-<level>.jar (or libs/)
+	if path, err := ls.fs.ResolveFilePath("appinventor", "android-"+strconv.Itoa(defaultLevel)+".jar"); err == nil {
 		return path, nil
 	}
 
-	return "", fmt.Errorf("unable to locate android.jar (tried SDK %s)", utils.AndroidPlatformSdkVersion)
+	return "", fmt.Errorf("unable to locate android.jar (tried SDK %d; bundled levels: %s)", defaultLevel, formatLevels(ls.BundledAndroidLevels()))
 }
 
 func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artifact, error) {

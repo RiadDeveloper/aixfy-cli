@@ -149,7 +149,7 @@ Besides the post-compile checks, the analyzer reads your sources before compilin
 
 ### Procedures as parameters (`YailProcedure`)
 
-A method can take a blocks procedure as a callback: declare the parameter as `com.google.appinventor.components.runtime.util.YailProcedure` and invoke it with `procedure.call(...)` (the result is never null — a procedure with no return gives `false`). In `components.json` the parameter has the YAIL type `procedure`, so the Designer shows a procedure socket for it. One honest note: MIT's own `ComponentProcessor` has a `YailProcedure` → `procedure` branch, but it compares the type object with a string, so it never fires there and MIT's processor rejects the parameter — Aixfy implements the mapping MIT intended, by comparing the type name.
+A method can take a blocks procedure as a callback: declare the parameter as `com.google.appinventor.components.runtime.util.YailProcedure` and invoke it with `procedure.call(...)` (the result is never null — a procedure with no return gives `false`). In `components.json` the parameter has the YAIL type `procedure`, so the Designer shows a procedure socket for it. One honest note: MIT's own `ComponentProcessor` has a `YailProcedure` → `procedure` branch, but it compares the type object with a string, so it never fires there and MIT's processor rejects the parameter — Aixfy implements the mapping MIT intended, by comparing the type name. That mapping is verified in Aixfy's own builds, but not yet verified in a live MIT Designer/app build.
 
 ```java
 import com.google.appinventor.components.runtime.util.YailProcedure;
@@ -168,10 +168,10 @@ By default the extension compiles against the bundled `android.jar` (`lib/androi
 
 ```yaml
 min_sdk: 7
-compile_sdk: 34
+compile_sdk: 35
 ```
 
-The level must be a real API level (1–36) and at least `min_sdk`, or the build fails at load time with the reason named. A level with a bundled jar uses that jar; otherwise Aixfy downloads `com.google.android:android` for the level through the normal Maven resolver (same repositories, same checksum verification, cached in the per-user dependency store). One honest limit: Google only ever published that artifact for old Android releases (up to 4.1.1.4, API 16), so API 17+ has no downloadable `android.jar` on Maven Central or the Google Maven repo — a level with no bundled jar and no published artifact fails the build loudly, listing the levels that are available. To use such a level, copy that platform's `android.jar` from an Android SDK into `lib/android/android-<level>/android.jar`. The build logs the level it used (`compile_sdk: 34`), and the same jar flows into the editor classpath, so `aixfy ide` and `aixfy sync` suggest exactly what the build compiles against.
+The level must be a real API level (1–36) and at least `min_sdk`, or the build fails at load time with the reason named. A level with a bundled jar uses that jar; otherwise Aixfy downloads `com.google.android:android` for the level through the normal Maven resolver (same repositories, same checksum verification, cached in the per-user dependency store). One honest limit: Google only ever published that artifact for old Android releases (up to 4.1.1.4, API 16), so API 17+ has no downloadable `android.jar` on Maven Central or the Google Maven repo — a level with no bundled jar and no published artifact fails the build loudly, listing the levels that are available. To use such a level, copy that platform's `android.jar` from an Android SDK into `lib/android/android-<level>/android.jar`. The build logs the level it used (`compile_sdk: 35`), and the same jar flows into the editor classpath, so `aixfy ide` and `aixfy sync` suggest exactly what the build compiles against.
 
 ### Block images and `aixfy copy`
 
@@ -185,8 +185,6 @@ Give a method's parameters default values in `aixfy.yml`, keyed by `Component.Me
 default_args:
   PropTest.TriggerEvent:
     message: "Hello"
-  PropTest.SetCount:
-    count: 42
 ```
 
 At build time each entry is checked against the real method signature — an unknown component, method or parameter, or a value of the wrong type for the parameter (a string where the method takes a number, for example), fails the build with the method and parameter named. Supported types are `text`, `number`, `boolean`, `list` and `dictionary` (plus option-list and asset parameters, where the value must be one of the options or an asset path). The defaults are written into `components.json` as the parameter's `defaultValue` — the same field MIT's own processor writes for a parameter annotated with `@DefaultValue` — so they show up in the generated block images (the default sits in the socket) and in `documentation.md` next to the parameter. One honest limit: App Inventor has no "call with fewer arguments", and the live Designer does not pre-fill an extension method's sockets from `components.json` (MIT hardcodes socket defaults for its built-in components only), so the default is documentation for the person using the block, not a runtime fallback — the Java method still receives whatever the blocks pass.
@@ -244,7 +242,7 @@ app_assets:
   - 'media/config.json'
 ```
 
-Each entry must exist and be a file; a missing file, a directory, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named. One honest limit, verified against MIT's source: **MIT has no mechanism for an extension to add a top-level app asset** — the APK's `assets/<name>` files come only from the project's own `assets/` directory in the `.aia`. What an extension *can* do is declare names in the `"assets"` array of `component_build_infos.json`, and the build server then copies the `.aix`'s `assets/<name>` into the APK at `assets/<package>/<name>`. So `app_assets:` maps onto that: each file is staged in the `.aix` at `assets/<basename>` and its base name is appended to the `"assets"` arrays of `components.json` and `component_build_infos.json`, exactly like an `assets:` entry — at runtime the file is the app's asset under the extension's package directory, `assets/<package>/<basename>`, not a top-level `assets/<basename>`. The staged name is the base name because MIT copies extension assets into a flat directory; two entries with the same base name, or a base name already provided by `assets:`, fail the build (they would stage to the same `assets/<name>`). An empty or absent `app_assets:` key changes nothing.
+Each entry must exist and be a file; a missing file, a directory, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named. One honest limit, verified against MIT's source: **MIT has no mechanism for an extension to add a top-level app asset** — the APK's `assets/<name>` files come only from the project's own `assets/` directory in the `.aia`. What an extension *can* do is declare names in the `"assets"` array of `component_build_infos.json`, and the build server then copies the `.aix`'s `<package>/assets/<name>` into the APK at `assets/<package>/<name>`. So `app_assets:` maps onto that: each file is staged in the `.aix` at `<package>/assets/<basename>` and its base name is appended to the `"assets"` arrays of `components.json` and `component_build_infos.json`, exactly like an `assets:` entry — at runtime the file is the app's asset under the extension's package directory, `assets/<package>/<basename>`, not a top-level `assets/<basename>`. The staged name is the base name because MIT copies extension assets into a flat directory; two entries with the same base name, or a base name already provided by `assets:`, fail the build (they would stage to the same `<package>/assets/<name>`). An empty or absent `app_assets:` key changes nothing.
 
 ### Reproducible builds
 

@@ -52,11 +52,19 @@ func (l *Logger) Err(msg string) {
 }
 
 var (
+	// warnRegex/errRegex stay unanchored on purpose: javac reports
+	// "path:line: error: ..." / "path:line: warning: ...", with the
+	// severity mid-line, and those must still show as errors/warnings.
 	warnRegex      = regexp.MustCompile(`(?i)(warning:?\s+){1,2}`)
 	errRegex       = regexp.MustCompile(`(?i)(error:?\s+){1,2}`)
 	exceptionRegex = regexp.MustCompile(`(?i)(exception:?\s+)`)
 	dbgRegex       = regexp.MustCompile(`(?i)((note:?\s+)|(debug:?\s+)){1,2}`)
-	infoRegex      = regexp.MustCompile(`(?i)(info:?\s+){1,2}`)
+	// infoRegex is anchored to the line start on purpose: D8/R8 put
+	// the severity first ("Info: ..."), but the message itself can
+	// contain the word "error" ("Info: Unexpected error while
+	// reading ..."), which must NOT be mistaken for an error line.
+	// It is also checked before errRegex below, for the same reason.
+	infoRegex = regexp.MustCompile(`^(?i)(info:?\s+){1,2}`)
 )
 
 func (l *Logger) ParseAndLog(chunk string) {
@@ -73,15 +81,18 @@ func (l *Logger) ParseAndLog(chunk string) {
 		if warnRegex.MatchString(trimmed) {
 			prefix = color.YellowString("⚠ warn  ")
 			msg = warnRegex.ReplaceAllString(trimmed, "")
+		} else if infoRegex.MatchString(trimmed) {
+			// Checked before errRegex: a D8 "Info: Unexpected error
+			// while reading ..." line is info, not an error — the
+			// word "error" inside it must survive untouched.
+			prefix = color.CyanString("ℹ info  ")
+			msg = infoRegex.ReplaceAllString(trimmed, "")
 		} else if errRegex.MatchString(trimmed) {
 			prefix = color.RedString("✗ error ")
 			msg = errRegex.ReplaceAllString(trimmed, "")
 		} else if exceptionRegex.MatchString(trimmed) {
 			prefix = color.RedString("✗ error ")
 			msg = trimmed
-		} else if infoRegex.MatchString(trimmed) {
-			prefix = color.CyanString("ℹ info  ")
-			msg = infoRegex.ReplaceAllString(trimmed, "")
 		} else if dbgRegex.MatchString(trimmed) {
 			if !l.Debug {
 				continue

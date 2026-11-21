@@ -262,7 +262,7 @@ onto these three reads, and nothing else:
 - `app_assets:`: a list of project-relative paths in aixfy.yml
   (`AppAssets` in `pkg/config`, `ValidateAppAssets` in
   `pkg/commands/app_assets.go`), staged at
-  `assets/<basename>` in the .aix, base names appended to the
+  `<package>/assets/<basename>` in the .aix, base names appended to the
   `"assets"` arrays of BOTH components.json and
   component_build_infos.json (the processor writes `yaml.assets`
   into both; Go appends the app_assets names after it, before

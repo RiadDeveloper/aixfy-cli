@@ -34,22 +34,23 @@ type AppAsset struct {
 //     copies them verbatim); no build-info key can add one.
 //   - What an extension CAN do is declare names in the "assets"
 //     array of component_build_infos.json: AttachCompAssets then
-//     copies <extCompDir>/assets/<name> — i.e. the .aix's assets/
-//     directory — into the APK at assets/<package>/<name>, the
-//     extension-private area. That is the closest real destination,
-//     so `app_assets:` maps onto it: each file is staged in the
-//     .aix at assets/<basename> and its base name is appended to
-//     the "assets" arrays of components.json and
-//     component_build_infos.json, exactly like an `assets:` entry.
-//     At runtime the file is the app's asset under the extension's
-//     package directory — assets/<package>/<basename> — not a
-//     top-level assets/<basename>.
+//     copies <extCompDir>/assets/<name> — i.e. the .aix's
+//     <package>/assets/ directory — into the APK at
+//     assets/<package>/<name>, the extension-private area. That is
+//     the closest real destination, so `app_assets:` maps onto it:
+//     each file is staged in the .aix at <package>/assets/<basename>
+//     and its base name is appended to the "assets" arrays of
+//     components.json and component_build_infos.json, exactly like
+//     an `assets:` entry. At runtime the file is the app's asset
+//     under the extension's package directory —
+//     assets/<package>/<basename> — not a top-level
+//     assets/<basename>.
 //   - The staged name is the base name, not the listed path: MIT's
 //     AttachCompAssets copies into a flat target directory (Guava
 //     Files.copy creates no parent directories), so a nested name
 //     would fail the app build. Two entries with the same base
 //     name, or a base name already provided by `assets:`, would
-//     stage to the same assets/<name> — both fail loudly here.
+//     stage to the same <package>/assets/<name> — both fail loudly here.
 func ValidateAppAssets(projectDir string, entries []string, assets []string) ([]AppAsset, error) {
 	if len(entries) == 0 {
 		return nil, nil

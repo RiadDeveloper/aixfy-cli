@@ -232,6 +232,11 @@ func (ls *LibService) ResolveCompileSDK(cfg *config.Config) (int, string, error)
 	if level, ok := androidJarLevel(jar); ok {
 		return level, jar, nil
 	}
+	// The jar path carries no level (e.g. a user-supplied jar): fall
+	// back to the highest bundled level, then the platform constant.
+	if levels := ls.BundledAndroidLevels(); len(levels) > 0 {
+		return levels[len(levels)-1], jar, nil
+	}
 	if n, err := strconv.Atoi(utils.AndroidPlatformSdkVersion); err == nil {
 		return n, jar, nil
 	}

@@ -17,5 +17,9 @@ const (
 	Ai2RuntimeVersion     = "nb190b.1"
 	Ai2AnnotationVersion  = "1.0.0"
 
-	AndroidPlatformSdkVersion = "33"
+	// Fallback platform SDK version, used only when the install ships
+	// no bundled android.jar at all (so there is no level to derive).
+	// The build otherwise compiles against the highest bundled level
+	// (see LibService.bundledDefaultLevel) — today that is API 35.
+	AndroidPlatformSdkVersion = "35"
 )
