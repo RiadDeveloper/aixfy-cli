@@ -19,6 +19,11 @@ type FileService struct {
 	// configWarnedOnce keeps ConfigFile's multiple-candidates warning
 	// to one per process: ConfigFile is called on nearly every command.
 	configWarnedOnce bool
+	// configFileOverride is the --yml value (build/sync/sync build):
+	// when set, ConfigFile returns it instead of searching for
+	// aixfy.yml / aixfy.yaml / AIXFY.yml / AIXFY.yaml. Empty means
+	// the default search. Stored absolute (resolved against Cwd).
+	configFileOverride string
 }
 
 // SetJavaHome pins the JDK used by JavaExe/JavacExe/JavaHomeDir for this
@@ -34,6 +39,25 @@ func (fs *FileService) Warn(msg string) {
 
 func (fs *FileService) SetJavaHome(path string) {
 	fs.javaHomeOverride = strings.TrimSpace(ExpandHome(path))
+}
+
+// SetConfigFile pins the config file ConfigFile returns, for the
+// --yml flag on build/sync/sync build. A relative path is resolved
+// against the project directory; an absolute path is used as-is.
+// Pass "" to clear the override and go back to the default search
+// (aixfy.yml, aixfy.yaml, AIXFY.yml, AIXFY.yaml, in that order).
+// It does not check the file exists — callers fail loudly on a
+// missing file before running, and LoadConfig errors on it anyway.
+func (fs *FileService) SetConfigFile(path string) {
+	path = strings.TrimSpace(ExpandHome(path))
+	if path == "" {
+		fs.configFileOverride = ""
+		return
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(fs.Cwd, path)
+	}
+	fs.configFileOverride = filepath.Clean(path)
 }
 
 func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
@@ -187,6 +211,11 @@ func (fs *FileService) LibsDir() string {
 }
 
 func (fs *FileService) ConfigFile() string {
+	// --yml wins over the default search entirely: the caller asked
+	// for exactly this file, so no other candidate is considered.
+	if fs.configFileOverride != "" {
+		return fs.configFileOverride
+	}
 	candidates := []string{
 		"aixfy.yml",
 		"aixfy.yaml",

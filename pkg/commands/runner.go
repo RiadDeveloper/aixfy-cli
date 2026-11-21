@@ -35,6 +35,23 @@ func getCwd() string {
 	return cwd
 }
 
+// applyYmlFlag applies a --yml value to the file service: with it,
+// build/sync/sync build load that config file instead of the default
+// aixfy.yml search. Empty means no override (default search, exactly
+// as before). A missing file fails loudly here, naming the path as
+// given — before sync can shrug and carry on with dev-deps only, or
+// the build can bury it under a generic "invalid config" error.
+func applyYmlFlag(fs *services.FileService, yml string) error {
+	if strings.TrimSpace(yml) == "" {
+		return nil
+	}
+	fs.SetConfigFile(yml)
+	if _, err := os.Stat(fs.ConfigFile()); err != nil {
+		return fmt.Errorf("Config file not found: %s", yml)
+	}
+	return nil
+}
+
 // knownLongFlags is every long flag aixfy defines. normalizeArgs only
 // rewrites a single-dash arg when it names one of these — anything else
 // starting with "-" is a positional value or a combined short-flag
@@ -51,6 +68,7 @@ var knownLongFlags = map[string]bool{
 	"in-place": true, "min-sdk": true, "filter": true, "init": true,
 	"no-build": true, "list": true, "robolectric": true,
 	"component": true, "type": true, "print": true, "to": true,
+	"yml": true,
 }
 
 func normalizeArgs(args []string) []string {
@@ -173,6 +191,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var versionedAixFlag bool
 	var forceFlag bool
 	var alphabeticalFlag bool
+	var ymlFlag string
 
 	var buildCmd = &cobra.Command{
 		Use:   "build",
@@ -187,6 +206,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			if err := applyYmlFlag(fs, ymlFlag); err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
@@ -232,6 +255,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with `versioned_aix: true` in aixfy.yml).")
 	buildCmd.Flags().BoolVar(&forceFlag, "force", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
 	buildCmd.Flags().BoolVarP(&alphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
+	buildCmd.Flags().StringVar(&ymlFlag, "yml", "", "Load the build config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// Clean Command
 	var cleanAllFlag bool
@@ -352,6 +376,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var gradleSyncFlag bool
 	var mavenSyncFlag bool
 	var noUpgradeCheckFlag bool
+	var syncYmlFlag string
 	var syncCmd = &cobra.Command{
 		Use:   "sync",
 		Short: "Syncs dev and project dependencies.",
@@ -364,6 +389,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			if err := applyYmlFlag(fs, syncYmlFlag); err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
@@ -391,6 +420,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
 	syncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "This argument indicates to use Maven as resolver.")
 	syncCmd.Flags().BoolVar(&noUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
+	syncCmd.Flags().StringVar(&syncYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// `aixfy sync build` — the combined command: exactly `aixfy sync`
 	// followed by `aixfy build`, in one invocation. It carries the
@@ -417,6 +447,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var sbForceFlag bool
 	var sbAlphabeticalFlag bool
 	var sbNoUpgradeCheckFlag bool
+	var sbYmlFlag string
 	var syncBuildCmd = &cobra.Command{
 		Use:   "build",
 		Short: "Syncs dependencies, then builds the extension project in the current working directory.",
@@ -430,6 +461,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			if err := applyYmlFlag(fs, sbYmlFlag); err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
@@ -485,6 +520,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVarP(&sbForceFlag, "force", "f", false, "Forcefully re-syncs all the dependencies and rebuilds ignoring the incremental-build cache.")
 	syncBuildCmd.Flags().BoolVarP(&sbAlphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
+	syncBuildCmd.Flags().StringVar(&sbYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml, for both the sync and the build (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 	syncCmd.AddCommand(syncBuildCmd)
 
 	var treeCmd = &cobra.Command{
