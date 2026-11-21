@@ -483,3 +483,42 @@ func TestP2_D_EscapeJavaStringControlChars(t *testing.T) {
 		}
 	}
 }
+
+// P2 T3 (migrate): parenDelta treated a quote after an escaped
+// backslash (\\") as an escaped quote, so the string state flipped
+// and the paren depth of a multi-line legacy annotation came out
+// wrong — StripLegacyAnnotations then deleted the lines after the
+// annotation (a real @SimpleFunction and its method) instead of
+// stopping at the annotation's closing paren.
+func TestP2_D_ParenDeltaEscapedBackslash(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "Foo.java")
+	src := "package com.example;\n" +
+		"@UsesLibraries(libraries = \"a\\\\\" , \"b (c\")\n" +
+		"@SimpleFunction\n" +
+		"public void foo() {}\n" +
+		"public class Foo {\n" +
+		"}\n"
+	if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := StripLegacyAnnotations(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "@SimpleFunction") {
+		t.Errorf("StripLegacyAnnotations deleted @SimpleFunction after a \\\\\" annotation:\n%s", got)
+	}
+	if !strings.Contains(string(got), "public void foo() {}") {
+		t.Errorf("StripLegacyAnnotations deleted the method after a \\\\\" annotation:\n%s", got)
+	}
+	if strings.Contains(string(got), "@UsesLibraries") {
+		t.Errorf("legacy annotation was not stripped:\n%s", got)
+	}
+	if !strings.Contains(string(got), "public class Foo {") {
+		t.Errorf("class line lost:\n%s", got)
+	}
+}

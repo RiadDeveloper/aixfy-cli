@@ -386,13 +386,24 @@ func StripLegacyAnnotations(filePath string) error {
 	parenDepth := 0
 
 	// parenDelta counts unquoted '(' minus ')' on one line.
+	// A quote is escaped only when preceded by an ODD run of
+	// backslashes: in `"a\\"` the two backslashes escape each
+	// other, so the quote closes the string — the old check
+	// (previous char is a backslash) treated it as escaped, flipped
+	// the string state, and miscounted every paren after it.
 	parenDelta := func(line string) int {
 		depth := 0
 		inStr := false
 		for i := 0; i < len(line); i++ {
 			c := line[i]
-			if c == '"' && (i == 0 || line[i-1] != '\\') {
-				inStr = !inStr
+			if c == '"' {
+				slashes := 0
+				for j := i - 1; j >= 0 && line[j] == '\\'; j-- {
+					slashes++
+				}
+				if slashes%2 == 0 {
+					inStr = !inStr
+				}
 			}
 			if inStr {
 				continue
