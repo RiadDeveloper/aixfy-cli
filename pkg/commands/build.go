@@ -1869,6 +1869,25 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		args = append(args, "--lib", getShortPath(lib))
 	}
 
+	// desugar_jdk_libs: the --lib jar and the --desugared-lib config
+	// are appended AFTER the android.jar overlap filter above, on
+	// purpose — the implementations jar legitimately overlaps
+	// android.jar (it ships java/time/* under their real names; D8
+	// rewrites program references to j$/*), so the filter would
+	// throw it out and the rewrite would have nothing to resolve
+	// against.
+	if cfg.DesugarJdkLibs {
+		desugarLibJar, err := bc.lib.DesugarJdkLibsJar()
+		if err != nil {
+			return fmt.Errorf("desugar_jdk_libs is on but the desugared JDK library jar is missing: %w", err)
+		}
+		desugarConfig, err := bc.lib.DesugarJdkLibsConfig()
+		if err != nil {
+			return fmt.Errorf("desugar_jdk_libs is on but the desugared-library configuration is missing: %w", err)
+		}
+		args = append(args, "--lib", getShortPath(desugarLibJar), "--desugared-lib", getShortPath(desugarConfig))
+	}
+
 	args = append(args, "--release")
 	// D8 desugaring is always on. Passing --no-desugaring breaks any
 	// input with lambdas or method references below API 26, and every

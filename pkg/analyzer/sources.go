@@ -1950,22 +1950,29 @@ func (r *MinSdkApiRule) Name() string { return "Min SDK API Check" }
 // the API level they arrived in. Desugar fixes Java 8 *language*
 // features (lambdas, default methods); it does not add these *classes*
 // to older Android, so using them with a lower min_sdk crashes at
-// runtime on old phones. java.util.stream, java.util.function and
-// java.util.Optional exist from API 24, not 26 — only java.time,
-// java.nio.file and java.lang.invoke need 26.
+// runtime on old phones — UNLESS desugar_jdk_libs is on, which rewrites
+// the covered ones (desugared=true) to their j$.* implementations at
+// the D8 step. Coverage is read off the bundled 1.1.5 config
+// (META-INF/desugar/d8/desugar.json): java.time, java.util.stream,
+// java.util.function and java.util.Optional are rewritten; java.nio.file,
+// java.lang.invoke, java.util.Base64 and CompletableFuture are NOT in
+// the config or the jar, so they still error. java.util.stream,
+// java.util.function and java.util.Optional exist from API 24, not 26
+// — only java.time, java.nio.file and java.lang.invoke need 26.
 var apisByLevel = []struct {
-	prefix string
-	label  string
-	level  int
+	prefix    string
+	label     string
+	level     int
+	desugared bool
 }{
-	{"java.time.", "java.time", 26},
-	{"java.util.stream.", "java.util.stream", 24},
-	{"java.util.function.", "java.util.function", 24},
-	{"java.nio.file.", "java.nio.file", 26},
-	{"java.lang.invoke.", "java.lang.invoke", 26},
-	{"java.util.Optional", "java.util.Optional", 24},
-	{"java.util.Base64", "java.util.Base64", 26},
-	{"java.util.concurrent.CompletableFuture", "java.util.concurrent.CompletableFuture", 24},
+	{"java.time.", "java.time", 26, true},
+	{"java.util.stream.", "java.util.stream", 24, true},
+	{"java.util.function.", "java.util.function", 24, true},
+	{"java.nio.file.", "java.nio.file", 26, false},
+	{"java.lang.invoke.", "java.lang.invoke", 26, false},
+	{"java.util.Optional", "java.util.Optional", 24, true},
+	{"java.util.Base64", "java.util.Base64", 26, false},
+	{"java.util.concurrent.CompletableFuture", "java.util.concurrent.CompletableFuture", 24, false},
 }
 
 func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
@@ -1991,14 +1998,25 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 			if minSdk >= api.level {
 				continue
 			}
+			// desugar_jdk_libs rewrites this API to its j$.*
+			// implementation at the D8 step, so it runs on the
+			// low min_sdk after all — no error. APIs the config
+			// does not cover still error below.
+			if api.desugared && ctx.Cfg.DesugarJdkLibs {
+				continue
+			}
 			if !apiUsed(f.Imports, body, api.prefix) {
 				continue
+			}
+			suggestion := fmt.Sprintf("Raise `min_sdk:` to %d in aixfy.yml, or replace the API with an older alternative.", api.level)
+			if api.desugared {
+				suggestion = fmt.Sprintf("Raise `min_sdk:` to %d in aixfy.yml, replace the API with an older alternative, or set `desugar_jdk_libs: true` — it rewrites %s to its bundled implementation for old devices.", api.level, api.label)
 			}
 			diags = append(diags, Diagnostic{
 				Level:      "ERROR",
 				Message:    fmt.Sprintf("This extension uses %s, which only exists on Android API %d+, but min_sdk is %d.", api.label, api.level, minSdk),
 				File:       f.Path,
-				Suggestion: fmt.Sprintf("Raise `min_sdk:` to %d in aixfy.yml, or replace the API with an older alternative.", api.level),
+				Suggestion: suggestion,
 			})
 		}
 	}

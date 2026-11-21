@@ -111,7 +111,15 @@ type Config struct {
 	Author   string   `yaml:"author"` // Singular fallback for fast-cli
 	Authors  []string `yaml:"authors"`
 	MinSDK   int      `yaml:"min_sdk"`
-	// JavaVersion is the opt-in Java release the extension compiles
+	// DesugarJdkLibs enables JDK-library desugaring in the D8 step:
+	// java.time, List.of, streams and friends work on minSdk 21/24
+	// devices, where the platform does not have them. Off by default
+	// (false) — it pulls the desugared implementations into the DEX,
+	// which costs .aix size. Wired as desugar_jdk_libs 1.1.5, not
+	// 2.0.1: the bundled R8 3.3.75 cannot parse 2.0.1's config
+	// (format version 200 vs its expected 100), so 2.0.1 waits for
+	// the R8 upgrade; 1.1.5 is the last 1.x and works today.
+	DesugarJdkLibs bool `yaml:"desugar_jdk_libs"`
 	// with: 11, 17 or 21. Unset (0) means the default 1.8, forever
 	// — never change the default. It wires `javac --release <v>`
 	// and Kotlin `--jvm-target <v>`; java_version 21 needs a JDK

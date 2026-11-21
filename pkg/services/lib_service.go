@@ -3,6 +3,7 @@ package services
 import (
 	"archive/zip"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,10 +18,12 @@ import (
 )
 
 const (
-	AIXFYApCoord = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
-	R8Coord      = "com.android.tools:r8:8.2.42"
-	PgCoord      = "com.guardsquare:proguard-base:7.2.2"
-	DesugarCoord = "io.github.RiadDeveloper:desugar:1.0.0"
+	AIXFYApCoord              = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
+	R8Coord                   = "com.android.tools:r8:8.2.42"
+	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:1.1.5"
+	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:1.1.5"
+	PgCoord                   = "com.guardsquare:proguard-base:7.2.2"
+	DesugarCoord              = "io.github.RiadDeveloper:desugar:1.0.0"
 
 	// AixfyC — our custom Kotlin compiler driver.
 	// Update AixfycVersion to ship a new driver build.
@@ -812,6 +815,78 @@ func (ls *LibService) DesugarJar() (string, error) {
 		return "", err
 	}
 	return art.ClassesJar()
+}
+
+// DesugarJdkLibsJar returns the desugared JDK library implementations
+// jar (com.android.tools:desugar_jdk_libs:1.1.5): the java.time /
+// List.of / streams classes D8 rewrites program references to.
+// Primary: lib/tools/desugar_jdk_libs-1.1.5.jar, shipped with the CLI
+// like d8.jar. Fallback: the same coordinate in the build-libs box,
+// for a CLI installed without the bundled jar.
+func (ls *LibService) DesugarJdkLibsJar() (string, error) {
+	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs-1.1.5.jar"); err == nil {
+		return path, nil
+	}
+	art, err := ls.findArtifact(ls.BuildLibsBox, DesugarJdkLibsCoord)
+	if err != nil {
+		return "", err
+	}
+	return art.ClassesJar()
+}
+
+// DesugarJdkLibsConfig returns the path to the desugared-library
+// configuration JSON D8 needs (--desugared-lib): the rewrite rules
+// that map java.time.* / java.util.stream.* calls to their j$.*
+// implementations. The JSON lives inside the configuration jar
+// (META-INF/desugar/d8/desugar.json) and is extracted into the
+// project's build files dir, so the path is stable for the D8
+// invocation and cleaned with the build. Primary: the bundled
+// lib/tools/desugar_jdk_libs_configuration-1.1.5.jar; fallback: the
+// same coordinate in the build-libs box.
+func (ls *LibService) DesugarJdkLibsConfig() (string, error) {
+	configJar := ""
+	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-1.1.5.jar"); err == nil {
+		configJar = path
+	} else {
+		art, err := ls.findArtifact(ls.BuildLibsBox, DesugarJdkLibsConfigCoord)
+		if err != nil {
+			return "", err
+		}
+		jar, err := art.ClassesJar()
+		if err != nil {
+			return "", err
+		}
+		configJar = jar
+	}
+	outDir := ls.fs.BuildFilesDir()
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		return "", fmt.Errorf("could not create %s: %w", outDir, err)
+	}
+	outPath := filepath.Join(outDir, "desugar-jdk-libs-config.json")
+	zr, err := zip.OpenReader(configJar)
+	if err != nil {
+		return "", fmt.Errorf("could not open %s: %w", configJar, err)
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.Name != "META-INF/desugar/d8/desugar.json" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", fmt.Errorf("could not read %s from %s: %w", f.Name, configJar, err)
+		}
+		defer rc.Close()
+		data, err := io.ReadAll(rc)
+		if err != nil {
+			return "", fmt.Errorf("could not read %s from %s: %w", f.Name, configJar, err)
+		}
+		if err := os.WriteFile(outPath, data, 0644); err != nil {
+			return "", fmt.Errorf("could not write %s: %w", outPath, err)
+		}
+		return outPath, nil
+	}
+	return "", fmt.Errorf("%s has no META-INF/desugar/d8/desugar.json (expected the com.android.tools:desugar_jdk_libs_configuration jar)", configJar)
 }
 
 func (ls *LibService) RelocatorJar() (string, error) {

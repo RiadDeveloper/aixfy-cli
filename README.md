@@ -119,6 +119,17 @@ shared_deps:
 
 An AAR ships whole at `<package>/aars/<file>.aar`; a plain JAR ships whole at `<package>/files/<file>.jar`. Both file names go into the `libraries` field of `component_build_infos.json` — that split is what MIT's build server actually reads: its `AttachAarLibs` task only handles `.aar` entries (from `<package>/aars/`), while `GenerateClasses` reads the remaining `libraries` entries from `<package>/files/` onto the app-build classpath. The shared library's classes never merge into `AndroidRuntime.jar`, so R8/ProGuard shrinking never touches them, and `optimize_aars` never strips a shared AAR's classes either. A dependency listed in both `dependencies:` and `shared_deps:` is the same dep, just shipped whole. An entry that cannot be resolved, or that duplicates another shared entry or an already-shipped AAR (same `group:artifact`, even at a different version), fails the build loudly with the entry named. One honest limit: sharing only avoids the duplicate when every extension in the app shares the *same* library — if another extension merges its own copy into its `AndroidRuntime.jar`, the clash is back, and only relocation fixes that side.
 
+### JDK library desugaring (`desugar_jdk_libs`)
+
+On old devices the platform itself lacks `java.time`, `List.of`, streams and friends — `java.time` needs API 26, streams need API 24 — and the analyzer stops the build if you use them below that. Opt in and the D8 step rewrites those calls to bundled implementations that run on API 21+:
+
+```yaml
+min_sdk: 21
+desugar_jdk_libs: true
+```
+
+It wires `com.android.tools:desugar_jdk_libs:1.1.5` into D8 (`--lib` the implementations jar, `--desugared-lib` its configuration). The version is deliberate, not stale: 2.0.1's config uses a format the bundled R8 3.3.75 cannot parse, so 2.0.1 waits for the R8 upgrade; 1.1.5 is the last 1.x and works today. Measured cost is small — a project that uses `java.time` + streams costs about 180 B more in the `.aix` than the same code at `min_sdk: 26` without the flag, and a project that does not use those APIs costs about 60 B. Two honest limits: only `java.time`, `java.util.stream`, `java.util.function` and `java.util.Optional` are rewritten — `java.nio.file`, `java.lang.invoke`, `java.util.Base64` and `CompletableFuture` are not in the desugar config, so the analyzer still stops the build for those below their API level.
+
 ### Java version (`java_version`)
 
 The default never changes: extensions compile as Java 1.8 unless you ask for more. When you need newer language features or APIs, opt in:

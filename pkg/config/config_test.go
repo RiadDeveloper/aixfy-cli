@@ -220,3 +220,29 @@ func TestLoadConfigJavaVersion(t *testing.T) {
 		}
 	}
 }
+
+// desugar_jdk_libs: off by default; true only when asked.
+func TestLoadConfigDesugarJdkLibs(t *testing.T) {
+	for _, tc := range []struct {
+		yml  string
+		want bool
+	}{
+		{"min_sdk: 7\n", false},
+		{"desugar_jdk_libs: true\n", true},
+		{"desugar_jdk_libs: false\n", false},
+	} {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil {
+			t.Errorf("LoadConfig(%q) failed: %v", tc.yml, err)
+			continue
+		}
+		if cfg.DesugarJdkLibs != tc.want {
+			t.Errorf("LoadConfig(%q): DesugarJdkLibs = %v, want %v", tc.yml, cfg.DesugarJdkLibs, tc.want)
+		}
+	}
+}
