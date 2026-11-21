@@ -173,6 +173,15 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
+	// java_version 21 needs an R8 that can read Java 21 class files.
+	// Fail fast here, before the sync and compile, with the reason
+	// named — instead of compiling for a minute and then dying in D8.
+	if err := bc.checkJavaVersionR8(cfg); err != nil {
+		bc.lgr.StopTask(false)
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
 	bc.lgr.StopTask(true)
 
 	// Validate `xmls:` up front: a missing, malformed, duplicate or
@@ -995,18 +1004,73 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	}
 
 	if len(ktFiles) > 0 {
-		if err := bc.compileKtFiles(compileClasspath, cfg.Kotlin.CompilerVersion, ktFiles); err != nil {
+		if err := bc.compileKtFiles(cfg, compileClasspath, cfg.Kotlin.CompilerVersion, ktFiles); err != nil {
 			return err
 		}
 	}
 
 	if len(javaFiles) > 0 {
-		if err := bc.compileJavaFiles(compileClasspath, javaFiles); err != nil {
+		if err := bc.compileJavaFiles(cfg, compileClasspath, javaFiles); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// checkJavaVersionR8 is the fail-fast gate for `java_version: 21`:
+// the bundled R8 3.3.75 rejects Java 21 class files ("Unsupported
+// class file major version 65"), so a 21 build with that R8 can only
+// die in D8 after a full compile. Probe the R8 the build would
+// actually use (`R8 --version` prints "R8 3.3.75 (build …)" or
+// "R8 8.6.2-dev (…)") and refuse 21 while the major version is
+// below 8. Probing the real jar means the gate opens by itself the
+// day the bundled R8 is upgraded — no version constant to update.
+// Anything else (21 with a new R8, or 11/17) returns nil. A probe
+// that cannot run at all only warns: D8 will still fail loudly
+// below with its own error, so a broken probe must never block a
+// build that might have worked.
+func (bc *BuildCommand) checkJavaVersionR8(cfg *config.Config) error {
+	if cfg.JavaRelease() != 21 {
+		return nil
+	}
+	r8Jar, err := bc.lib.R8Jar()
+	if err != nil {
+		return err
+	}
+	out, err := exec.Command(bc.javaExe(), "-cp", r8Jar, "com.android.tools.r8.R8", "--version").Output()
+	if err != nil {
+		bc.lgr.Warn(fmt.Sprintf("Could not check the bundled R8 version (%v); java_version: 21 needs R8 8.x or newer to dex — the build will fail at the D8 step if this R8 is too old.", err))
+		return nil
+	}
+	ver := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(ver, "R8 ") {
+		return nil
+	}
+	rest := strings.TrimPrefix(ver, "R8 ")
+	majorStr, _, _ := strings.Cut(rest, ".")
+	major, err := strconv.Atoi(majorStr)
+	if err != nil {
+		return nil
+	}
+	if major < 8 {
+		return fmt.Errorf("java_version: 21 needs R8 8.x or newer to dex, but the bundled R8 is %s (R8 3.3.75 rejects Java 21 class files with \"Unsupported class file major version 65\"); use java_version: 17 until the R8 upgrade lands", strings.Fields(rest)[0])
+	}
+	return nil
+}
+
+// javaLangArgs returns the javac language-level flags for the
+// project's java_version: the 1.8 default keeps the historical
+// -source/-target pair (byte-identical output), while an opt-in
+// 11/17/21 uses --release, which also pins the bootclasspath to
+// that release (compiling against a newer JDK's APIs without
+// --release would silently let the extension use APIs the device
+// does not have).
+func (bc *BuildCommand) javaLangArgs(cfg *config.Config) []string {
+	if cfg.JavaRelease() == 8 {
+		return []string{"-source", "1.8", "-target", "1.8"}
+	}
+	return []string{"--release", strconv.Itoa(cfg.JavaRelease())}
 }
 
 // buildCompileClasspath returns the jars the extension compiles against:
@@ -1032,15 +1096,16 @@ func (bc *BuildCommand) processorEnv() []string {
 	}, bc.fs)
 }
 
-func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) error {
+func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string, files []string) error {
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {
 		return err
 	}
 
 	// Java 8 is the floor: -source 1.7 was removed in JDK 20 (JDK 21 minimum
-	// is 8), so 1.7 fails on any current JDK.
-	javaVer := "1.8"
+	// is 8), so 1.7 fails on any current JDK. An opt-in java_version
+	// switches both passes to --release (see javaLangArgs).
+	langArgs := bc.javaLangArgs(cfg)
 
 	env := []string{
 		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
@@ -1056,15 +1121,15 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 
 	// Pre-compile pass: compile classes without annotation processing so that custom OptionList enums
 	// are available in the classloader for the annotation processor in the second pass.
-	preArgsList := []string{
-		"-source", javaVer,
-		"-target", javaVer,
+	preArgsList := []string{}
+	preArgsList = append(preArgsList, langArgs...)
+	preArgsList = append(preArgsList,
 		"-encoding", "UTF8",
 		"-d", getShortPath(bc.fs.BuildClassesDir()),
 		"-cp", strings.Join(shortPaths(append(classpath, procClasspath)), getCpSeparator()),
 		"-proc:none",
 		"-nowarn",
-	}
+	)
 	// --debug compiles with -g (all debug info: lines, variables,
 	// source file), so the classes can actually be debugged.
 	if bc.debugBuild {
@@ -1082,14 +1147,14 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 		return err
 	}
 
-	argsList := []string{
-		"-source", javaVer,
-		"-target", javaVer,
+	argsList := []string{}
+	argsList = append(argsList, langArgs...)
+	argsList = append(argsList,
 		"-encoding", "UTF8",
 		"-d", getShortPath(bc.fs.BuildClassesDir()),
 		"-cp", strings.Join(shortPaths(append(classpath, procClasspath)), getCpSeparator()),
 		"-processorpath", getShortPath(procClasspath),
-	}
+	)
 	if bc.debugBuild {
 		argsList = append(argsList, "-g")
 	}
@@ -1104,21 +1169,21 @@ func (bc *BuildCommand) compileJavaFiles(classpath []string, files []string) err
 	return pr.RunExecutable(bc.javacExe(), []string{"@" + getShortPath(bc.fs.JavacArgsFile())}, env)
 }
 
-func (bc *BuildCommand) compileKtFiles(classpath []string, ktVer string, files []string) error {
+func (bc *BuildCommand) compileKtFiles(cfg *config.Config, classpath []string, ktVer string, files []string) error {
 	// Try AixfyC first — our own Kotlin compiler driver.
 	// If aixfyc.jar is present in dist/lib/compilers/aixfyc/VERSION/, use it.
 	// Otherwise fall back to the KaptCli path (used before AixfyC was built).
 	aixfycJar, err := bc.lib.AixfycJar()
 	if err == nil && aixfycJar != "" {
-		return bc.compileKtFilesWithAixfyC(aixfycJar, classpath, ktVer, files)
+		return bc.compileKtFilesWithAixfyC(cfg, aixfycJar, classpath, ktVer, files)
 	}
 	// Fallback: KaptCli (pre-AixfyC path)
-	return bc.compileKtFilesWithKaptCli(classpath, ktVer, files)
+	return bc.compileKtFilesWithKaptCli(cfg, classpath, ktVer, files)
 }
 
 // compileKtFilesWithAixfyC invokes our custom AixfyC compiler driver.
 // AixfyC uses the Kotlin compiler programmatic API with a clean interface we designed.
-func (bc *BuildCommand) compileKtFilesWithAixfyC(aixfycJar string, classpath []string, ktVer string, files []string) error {
+func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar string, classpath []string, ktVer string, files []string) error {
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {
 		return err
@@ -1146,7 +1211,7 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(aixfycJar string, classpath []s
 		"--cp", strings.Join(shortPaths(append(classpath, procClasspath)), osSep),
 		"--kapt-cp", getShortPath(procClasspath),
 		"--kapt-out", getShortPath(bc.fs.BuildKaptDir()),
-		"--jvm-target", "1.8",
+		"--jvm-target", cfg.JvmTarget(),
 		"--kotlin-ver", ktVer,
 		"--src",
 	}
@@ -1189,7 +1254,7 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(aixfycJar string, classpath []s
 
 // compileKtFilesWithKaptCli is the original compilation path using JetBrains' KaptCli.
 // This is used as a fallback when aixfyc.jar has not been built yet.
-func (bc *BuildCommand) compileKtFilesWithKaptCli(classpath []string, ktVer string, files []string) error {
+func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath []string, ktVer string, files []string) error {
 	// Kapt compiler workaround
 	kaptJars, err := bc.lib.KaptJars(ktVer)
 	if err != nil || len(kaptJars) == 0 {
@@ -1239,8 +1304,8 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(classpath []string, ktVer stri
 		"-Kapt-use-light-analysis=true",
 		"-no-stdlib",
 		"-d", getShortPath(bc.fs.BuildClassesDir()),
-		"-Kapt-javac-option:-source=8",
-		"-jvm-target", "1.8",
+		"-Kapt-javac-option:-source=" + strconv.Itoa(cfg.JavaRelease()),
+		"-jvm-target", cfg.JvmTarget(),
 	}
 	kotlincArgs = append(kotlincArgs, shortPaths(files)...)
 

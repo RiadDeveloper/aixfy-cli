@@ -119,6 +119,16 @@ shared_deps:
 
 An AAR ships whole at `<package>/aars/<file>.aar`; a plain JAR ships whole at `<package>/files/<file>.jar`. Both file names go into the `libraries` field of `component_build_infos.json` — that split is what MIT's build server actually reads: its `AttachAarLibs` task only handles `.aar` entries (from `<package>/aars/`), while `GenerateClasses` reads the remaining `libraries` entries from `<package>/files/` onto the app-build classpath. The shared library's classes never merge into `AndroidRuntime.jar`, so R8/ProGuard shrinking never touches them, and `optimize_aars` never strips a shared AAR's classes either. A dependency listed in both `dependencies:` and `shared_deps:` is the same dep, just shipped whole. An entry that cannot be resolved, or that duplicates another shared entry or an already-shipped AAR (same `group:artifact`, even at a different version), fails the build loudly with the entry named. One honest limit: sharing only avoids the duplicate when every extension in the app shares the *same* library — if another extension merges its own copy into its `AndroidRuntime.jar`, the clash is back, and only relocation fixes that side.
 
+### Java version (`java_version`)
+
+The default never changes: extensions compile as Java 1.8 unless you ask for more. When you need newer language features or APIs, opt in:
+
+```yaml
+java_version: 17
+```
+
+Allowed values are `11`, `17` and `21`. It wires `javac --release <v>` (which also pins the bootclasspath to that release, so you cannot accidentally use APIs the device does not have) and Kotlin `--jvm-target <v>`. Anything else — `8` (just omit the key), `25`, a float like `17.5` — fails at config load with the allowed list named. Two honest limits: `java_version: 21` needs a JDK 21+ to compile, and it needs R8 8.x or newer to dex — the bundled R8 3.3.75 rejects Java 21 class files, so a 21 build with it fails fast with that reason named instead of dying in D8. `11` and `17` work with the bundled R8 today.
+
 ### Overriding a provided library (`override`)
 
 A *provided* library is one the extension compiles against but does not ship — the jars bundled in `lib/appinventor/` and anything under `provided_dependencies:` / `compile_time:`. When the runtime ships an old version and you need a newer one, list the replacement under `override:`:

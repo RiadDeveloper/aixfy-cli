@@ -166,3 +166,57 @@ func TestLoadConfigOverride(t *testing.T) {
 		}
 	}
 }
+
+// java_version: — 11, 17, 21 only; unset means the 1.8 default.
+// Non-integer YAML scalars (17.5, "17") are rejected at decode time,
+// like compile_sdk.
+func TestLoadConfigJavaVersion(t *testing.T) {
+	valid := []struct {
+		yml     string
+		release int
+		target  string
+	}{
+		{"java_version: 11\n", 11, "11"},
+		{"java_version: 17\n", 17, "17"},
+		{"java_version: 21\n", 21, "21"},
+		{"min_sdk: 7\n", 8, "1.8"},
+	}
+	for _, tc := range valid {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil {
+			t.Errorf("LoadConfig(%q) failed: %v", tc.yml, err)
+			continue
+		}
+		if cfg.JavaRelease() != tc.release {
+			t.Errorf("LoadConfig(%q): JavaRelease() = %d, want %d", tc.yml, cfg.JavaRelease(), tc.release)
+		}
+		if cfg.JvmTarget() != tc.target {
+			t.Errorf("LoadConfig(%q): JvmTarget() = %q, want %q", tc.yml, cfg.JvmTarget(), tc.target)
+		}
+	}
+
+	invalid := []struct {
+		name string
+		yml  string
+	}{
+		{"8 is the default, not a value", "java_version: 8\n"},
+		{"25 never", "java_version: 25\n"},
+		{"float", "java_version: 17.5\n"},
+		{"quoted", "java_version: \"17\"\n"},
+	}
+	for _, tc := range invalid {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(p); err == nil {
+			t.Errorf("%s: LoadConfig should have failed", tc.name)
+		}
+	}
+}
