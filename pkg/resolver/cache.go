@@ -146,9 +146,16 @@ func (b *CacheBox) save() error {
 	// same time must not share one ".tmp" file and clobber each other.
 	tmpFile := fmt.Sprintf("%s.tmp.%d.%d", b.filepath, os.Getpid(), time.Now().UnixNano())
 	if err := os.WriteFile(tmpFile, bytes, 0644); err != nil {
+		_ = os.Remove(tmpFile)
 		return err
 	}
-	return os.Rename(tmpFile, b.filepath)
+	// A failed rename used to leave the temp file behind, littering
+	// the cache dir with orphaned .tmp files on every retry.
+	if err := os.Rename(tmpFile, b.filepath); err != nil {
+		_ = os.Remove(tmpFile)
+		return err
+	}
+	return nil
 }
 
 func (b *CacheBox) Keys() []string {
