@@ -179,11 +179,16 @@ func Generate(buildRawDir string, cwd string) error {
 		if len(methods) > 0 {
 			lines = append(lines, "### Methods")
 			lines = append(lines, "")
-			for idx, mVal := range methods {
+			// A running counter, not the raw index: a skipped malformed
+			// entry used to leave a gap in the numbering (1., 3., ...).
+			// Properties already count this way (propIdx below).
+			methodIdx := 0
+			for _, mVal := range methods {
 				m, ok := mVal.(map[string]interface{})
 				if !ok {
 					continue
 				}
+				methodIdx++
 				mName := getString(m, "name")
 				isDep := getBool(m, "deprecated")
 
@@ -191,7 +196,7 @@ func Generate(buildRawDir string, cwd string) error {
 				if isDep {
 					nameStr = "<del>" + mName + "</del>"
 				}
-				lines = append(lines, fmt.Sprintf("#### %d. %s", idx+1, nameStr))
+				lines = append(lines, fmt.Sprintf("#### %d. %s", methodIdx, nameStr))
 
 				desc := getString(m, "description")
 				if desc != "" {
@@ -256,11 +261,15 @@ func Generate(buildRawDir string, cwd string) error {
 		if len(events) > 0 {
 			lines = append(lines, "### Events")
 			lines = append(lines, "")
-			for idx, evVal := range events {
+			// Running counter, not the raw index — same gap problem as
+			// methods above.
+			eventIdx := 0
+			for _, evVal := range events {
 				ev, ok := evVal.(map[string]interface{})
 				if !ok {
 					continue
 				}
+				eventIdx++
 				evName := getString(ev, "name")
 				isDep := getBool(ev, "deprecated")
 
@@ -268,7 +277,7 @@ func Generate(buildRawDir string, cwd string) error {
 				if isDep {
 					nameStr = "<del>" + evName + "</del>"
 				}
-				lines = append(lines, fmt.Sprintf("#### %d. %s", idx+1, nameStr))
+				lines = append(lines, fmt.Sprintf("#### %d. %s", eventIdx, nameStr))
 
 				desc := getString(ev, "description")
 				if desc != "" {
@@ -394,13 +403,17 @@ func Generate(buildRawDir string, cwd string) error {
 		if len(designerProps) > 0 {
 			lines = append(lines, "### Designer Properties")
 			lines = append(lines, "")
-			for idx, dpVal := range designerProps {
+			// Running counter, not the raw index — same gap problem as
+			// methods and events above.
+			designerIdx := 0
+			for _, dpVal := range designerProps {
 				dp, ok := dpVal.(map[string]interface{})
 				if !ok {
 					continue
 				}
+				designerIdx++
 				dpName := getString(dp, "name")
-				lines = append(lines, fmt.Sprintf("#### %d. %s", idx+1, dpName))
+				lines = append(lines, fmt.Sprintf("#### %d. %s", designerIdx, dpName))
 				if editorType := getString(dp, "editorType"); editorType != "" {
 					lines = append(lines, fmt.Sprintf("- **Editor**: %s", editorType))
 				}
