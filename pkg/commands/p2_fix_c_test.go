@@ -15,6 +15,48 @@ import (
 	pkgblocks "aixfy/pkg/blocks"
 )
 
+// P2 T2 (commands/UX): watch mode did one catch-up rebuild when
+// files changed during a build — but edits made during THAT second
+// rebuild were swallowed (they became the new baseline without
+// ever building). The catch-up now loops until a rebuild leaves
+// the sources unchanged.
+func TestP2C_WatchCatchUpLoopsUntilStable(t *testing.T) {
+	state := func(n int64) map[string]fileState {
+		return map[string]fileState{"src/Foo.java": {size: n}}
+	}
+	// Snapshots in order: after rebuild 1 (edit A landed), after
+	// rebuild 2 (edit B landed during it), after rebuild 3 (stable).
+	snaps := []map[string]fileState{state(2), state(3), state(3)}
+	calls := 0
+	snapshot := func() map[string]fileState {
+		s := snaps[calls]
+		calls++
+		return s
+	}
+	rebuilds := 0
+	rebuild := func() int {
+		rebuilds++
+		return 0
+	}
+	lgr := services.NewLogger()
+	got := rebuildUntilStable(state(1), rebuild, snapshot, lgr)
+	if rebuilds != 2 {
+		t.Fatalf("rebuilds = %d, want 2 (one per batch of edits during a build)", rebuilds)
+	}
+	if calls != 3 {
+		t.Fatalf("snapshots taken = %d, want 3", calls)
+	}
+	if !snapshotsEqual(got, state(3)) {
+		t.Fatalf("final snapshot = %v, want the stable state", got)
+	}
+	// Stable immediately: no extra rebuild.
+	rebuilds2 := 0
+	rebuildUntilStable(state(1), func() int { rebuilds2++; return 0 }, func() map[string]fileState { return state(1) }, lgr)
+	if rebuilds2 != 0 {
+		t.Fatal("stable sources triggered a needless rebuild")
+	}
+}
+
 // P2 T2 (commands/UX): `aixfy copy --component` only matched
 // the short component name — the fully-qualified type from
 // components.json (what the Designer shows) was rejected. Both

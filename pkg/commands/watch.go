@@ -181,19 +181,30 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 			// Rebuilds write build output; re-snapshot so our own output
 			// is never mistaken for a source change — but only after
 			// checking whether the sources moved during the build.
-			after := snapshotProject(fs)
-			if !snapshotsEqual(beforeRebuild, after) {
-				lgr.Log(color.CyanString("🔄 Files changed during the rebuild — rebuilding again."))
-				code = rebuild()
-				if code == 0 {
-					lgr.Log(color.GreenString("  ✓ Watching for changes..."))
-				} else {
-					lgr.Log(color.YellowString("  ⚠ Last build failed — fix the error, save, and it will rebuild."))
-				}
-				prev = snapshotProject(fs)
-			} else {
-				prev = after
-			}
+			prev = rebuildUntilStable(beforeRebuild, rebuild, func() map[string]fileState { return snapshotProject(fs) }, lgr)
+		}
+	}
+}
+
+// rebuildUntilStable runs one more rebuild for edits that landed
+// while the previous build was running, and returns the final
+// snapshot. A single catch-up rebuild used to swallow edits made
+// during that second rebuild (they became the new baseline without
+// ever building); looping until the sources stop moving closes
+// that hole.
+func rebuildUntilStable(beforeRebuild map[string]fileState, rebuild func() int, snapshot func() map[string]fileState, lgr *services.Logger) map[string]fileState {
+	for {
+		after := snapshot()
+		if snapshotsEqual(beforeRebuild, after) {
+			return after
+		}
+		lgr.Log(color.CyanString("🔄 Files changed during the rebuild — rebuilding again."))
+		beforeRebuild = after
+		code := rebuild()
+		if code == 0 {
+			lgr.Log(color.GreenString("  ✓ Watching for changes..."))
+		} else {
+			lgr.Log(color.YellowString("  ⚠ Last build failed — fix the error, save, and it will rebuild."))
 		}
 	}
 }
