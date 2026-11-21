@@ -12,7 +12,23 @@ import (
 )
 
 // CopyFile copies a file from src to dst.
+//
+// Only regular files are copied: src is stat'ed first and a FIFO,
+// socket, device or anything else that is not a regular file is
+// refused outright — opening one for reading would block forever (a
+// FIFO with no writer) or fail with a cryptic error. The copy is
+// atomic (temp file in the destination directory, renamed into
+// place) and preserves the source permission bits, so an executable
+// stays executable.
 func CopyFile(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to copy %s: not a regular file (mode %s)", src, info.Mode())
+	}
+
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -24,26 +40,57 @@ func CopyFile(src, dst string) error {
 		return err
 	}
 
-	out, err := os.Create(dst)
+	// Write to a temp file in the destination directory and rename
+	// it into place, so a failed copy never leaves a truncated dst
+	// behind (same pattern as commands.copyFile).
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".aixfy-copy-*")
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
 
-	_, err = io.Copy(out, in)
-	if err != nil {
+	if _, err := io.Copy(tmp, in); err != nil {
+		tmp.Close()
 		return err
 	}
-	return out.Sync()
+	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, dst)
 }
 
 // CopyDir copies a directory recursively.
+//
+// Every entry is lstat'ed, never followed blindly: a FIFO, socket or
+// device is refused with a clear error instead of being opened (an
+// open-for-read on a FIFO with no writer blocks forever — `aixfy
+// migrate` used to hang indefinitely on one), a symlink is recreated
+// as a symlink, and only regular files are copied. A symlink whose
+// target is absolute or escapes the copied tree is refused: following
+// it would copy files from outside the project (or write them
+// outside the destination) during a migration.
 func CopyDir(src, dst string) error {
 	srcInfo, err := os.Stat(src)
 	if err != nil {
 		return err
 	}
+	absRoot, err := filepath.Abs(src)
+	if err != nil {
+		return err
+	}
+	return copyDir(filepath.Clean(absRoot), srcInfo, src, dst)
+}
 
+func copyDir(root string, srcInfo os.FileInfo, src, dst string) error {
 	if err := os.MkdirAll(dst, srcInfo.Mode()); err != nil {
 		return err
 	}
@@ -57,21 +104,86 @@ func CopyDir(src, dst string) error {
 		srcPath := filepath.Join(src, entry.Name())
 		dstPath := filepath.Join(dst, entry.Name())
 
-		if entry.IsDir() {
+		info, err := os.Lstat(srcPath)
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			if err := copySymlink(root, srcPath, dstPath); err != nil {
+				return err
+			}
+		case info.IsDir():
 			// Skip self-referential or backup directories to avoid infinite loop
 			if entry.Name() == "Rush-LegacySource" || entry.Name() == "Fast-LegacySource" || entry.Name() == "LegacySource" || entry.Name() == "RushBackup" || entry.Name() == "FastBackup" || entry.Name() == "LegacyBackup" || entry.Name() == ".git" {
 				continue
 			}
-			if err := CopyDir(srcPath, dstPath); err != nil {
+			subInfo, err := os.Stat(srcPath)
+			if err != nil {
 				return err
 			}
-		} else {
+			if err := copyDir(root, subInfo, srcPath, dstPath); err != nil {
+				return err
+			}
+		case info.Mode().IsRegular():
 			if err := CopyFile(srcPath, dstPath); err != nil {
 				return err
 			}
+		default:
+			return fmt.Errorf("refusing to copy %s: not a regular file, directory or symlink (mode %s)", srcPath, describeMode(info.Mode()))
 		}
 	}
 	return nil
+}
+
+// describeMode names the non-regular file type for an error message
+// (named pipe, socket, device, ...).
+func describeMode(m os.FileMode) string {
+	switch {
+	case m&os.ModeNamedPipe != 0:
+		return "named pipe (FIFO)"
+	case m&os.ModeSocket != 0:
+		return "socket"
+	case m&os.ModeCharDevice != 0:
+		return "character device"
+	case m&os.ModeDevice != 0:
+		return "device"
+	default:
+		return m.String()
+	}
+}
+
+// copySymlink recreates the symlink at srcPath as a symlink at
+// dstPath with the same target text. Absolute targets and targets
+// that resolve outside the copied tree (root) are refused: a
+// migration must never pull files in from outside the project.
+func copySymlink(root, srcPath, dstPath string) error {
+	target, err := os.Readlink(srcPath)
+	if err != nil {
+		return err
+	}
+	if filepath.IsAbs(target) {
+		return fmt.Errorf("refusing to copy symlink %s: absolute target %q", srcPath, target)
+	}
+	resolved := filepath.Join(filepath.Dir(srcPath), target)
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return fmt.Errorf("refusing to copy symlink %s: cannot resolve target %q: %v", srcPath, target, err)
+	}
+	if abs != root && !strings.HasPrefix(abs, root+string(filepath.Separator)) {
+		return fmt.Errorf("refusing to copy symlink %s: target %q escapes the copied tree", srcPath, target)
+	}
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
+		return err
+	}
+	// A previous run may have left a file at dstPath; remove it so
+	// the symlink lands instead of failing with EEXIST.
+	if _, err := os.Lstat(dstPath); err == nil {
+		if err := os.Remove(dstPath); err != nil {
+			return err
+		}
+	}
+	return os.Symlink(target, dstPath)
 }
 
 // Helper to check if string contains case-insensitive substring
