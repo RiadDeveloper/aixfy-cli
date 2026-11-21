@@ -352,7 +352,8 @@ func rewritePlainAttrValue(value string, rename func(typ, name string) (string, 
 // rule. Intent
 // action/category values are kept byte-identical (they are names, not
 // classes). A provider's android:authorities and a custom
-// <permission>/<permission-group> (and matching <uses-permission>)
+// <permission>/<permission-group> (and matching <uses-permission>,
+// <uses-permission-sdk-23> and <uses-permission-sdk-m>)
 // android:name are re-rooted under the new package, or two extensions
 // shipping the same AAR collide at install time
 // (INSTALL_FAILED_CONFLICTING_PROVIDER). A <meta-data> android:name
@@ -393,7 +394,12 @@ func rewriteManifestXML(data []byte, origPkg, newPkg string, rename func(typ, na
 				}
 				// A custom permission's name (and a uses-permission
 				// naming it) is scoped to the AAR's package too.
-				if (local == "permission" || local == "permission-group" || local == "uses-permission") && a.Name.Local == "name" {
+				// <uses-permission-sdk-23> and
+				// <uses-permission-sdk-m> name the same permission
+				// for Android 6.0+ (API 23+), so they are re-rooted
+				// exactly like <uses-permission> — dropping them
+				// would request the permission under the wrong name.
+				if (local == "permission" || local == "permission-group" || local == "uses-permission" || local == "uses-permission-sdk-23" || local == "uses-permission-sdk-m") && a.Name.Local == "name" {
 					t.Attr[i].Value = repackagePackagePrefix(a.Value, origPkg, newPkg)
 					continue
 				}
