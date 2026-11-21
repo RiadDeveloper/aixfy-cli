@@ -7,6 +7,7 @@ import (
 	"syscall"
 	"time"
 
+	"aixfy/pkg/config"
 	"aixfy/pkg/services"
 
 	"github.com/fatih/color"
@@ -20,9 +21,12 @@ type fileState struct {
 
 // snapshotProject records the current state of every source file and the
 // project config, so a later snapshot can tell whether anything changed.
-// src/, deps/, assets/ and aixfy.yml are watched — build output
+// src/, deps/, assets/, res/ and aixfy.yml are watched — build output
 // (.AIXFY/, out/) never triggers a rebuild. deps/ and assets/ used to
-// be unwatched, so changing a dependency or an asset never rebuilt.
+// be unwatched, so changing a dependency or an asset never rebuilt;
+// res/ files and the xmls:/app_assets: entries listed in aixfy.yml
+// were unwatched too (D19), so editing one never rebuilt either even
+// though it changes the .aix.
 func snapshotProject(fs *services.FileService) map[string]fileState {
 	snap := map[string]fileState{}
 
@@ -30,7 +34,7 @@ func snapshotProject(fs *services.FileService) map[string]fileState {
 		snap[fs.ConfigFile()] = fileState{info.ModTime(), info.Size()}
 	}
 
-	for _, dir := range []string{fs.SrcDir(), fs.LocalDepsDir(), filepath.Join(fs.Cwd, "assets")} {
+	for _, dir := range []string{fs.SrcDir(), fs.LocalDepsDir(), filepath.Join(fs.Cwd, "assets"), filepath.Join(fs.Cwd, "res")} {
 		_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return nil
@@ -40,6 +44,26 @@ func snapshotProject(fs *services.FileService) map[string]fileState {
 			}
 			return nil
 		})
+	}
+
+	// xmls: and app_assets: entries live outside the watched dirs
+	// (e.g. xml/foo.xml, data/config.json), so add each listed file
+	// explicitly. The config is re-read on every snapshot so an entry
+	// added to aixfy.yml is picked up without restarting watch mode;
+	// if the config cannot be parsed the change to aixfy.yml itself
+	// still triggers a rebuild, and the build then fails loudly on it.
+	// Entries that resolve outside the project are skipped (the build
+	// rejects them anyway).
+	if cfg, err := config.LoadConfig(fs.ConfigFile()); err == nil {
+		for _, rel := range append(append([]string{}, cfg.Xmls...), cfg.AppAssets...) {
+			path := filepath.Join(fs.Cwd, filepath.FromSlash(rel))
+			if !pathInsideDir(fs.Cwd, path) {
+				continue
+			}
+			if info, err := os.Stat(path); err == nil && !info.IsDir() {
+				snap[path] = fileState{info.ModTime(), info.Size()}
+			}
+		}
 	}
 
 	return snap
@@ -75,7 +99,8 @@ func changedFiles(old, new map[string]fileState) []string {
 	return changed
 }
 
-// watchAndBuild runs one build, then watches src/ and aixfy.yml and rebuilds
+// watchAndBuild runs one build, then watches src/, res/, deps/, assets/,
+// aixfy.yml and the xmls:/app_assets: files listed in it, and rebuilds
 // on every change until the user stops it with Ctrl+C. It uses plain polling
 // (no extra dependency), so it works the same on Windows, macOS and Linux.
 // A failed build does not stop the watcher — fix the error, save, and it

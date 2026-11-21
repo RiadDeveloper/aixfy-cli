@@ -1,0 +1,68 @@
+package commands
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"aixfy/pkg/services"
+)
+
+// TestAuditWatchWatchesResXmlsAppAssets (D19): res/ files and the
+// xmls:/app_assets: entries listed in aixfy.yml must be in the watch
+// snapshot, so editing one triggers a rebuild. Before the fix the
+// snapshot held only src/, deps/, assets/ and aixfy.yml, and none of
+// these three edits rebuilt.
+func TestAuditWatchWatchesResXmlsAppAssets(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"src", "res/values", "xml", "data"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(rel, content string) {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("src/Foo.java", "class Foo {}")
+	write("res/values/strings.xml", "<resources/>")
+	write("xml/sample.xml", "<root/>")
+	write("data/config.json", "{}")
+	write("aixfy.yml", "xmls:\n  - 'xml/sample.xml'\napp_assets:\n  - 'data/config.json'\n")
+
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := snapshotProject(fs)
+	for _, rel := range []string{
+		"src/Foo.java",
+		"res/values/strings.xml",
+		"xml/sample.xml",
+		"data/config.json",
+		"aixfy.yml",
+	} {
+		if _, ok := snap[filepath.Join(dir, rel)]; !ok {
+			t.Errorf("snapshot missing %s (D19: file not watched)", rel)
+		}
+	}
+
+	// Editing a watched file must change the snapshot (each edit
+	// changes the file size, so equal mtimes cannot hide it).
+	write("res/values/strings.xml", "<resources><string name=\"x\">y</string></resources>")
+	after := snapshotProject(fs)
+	if snapshotsEqual(snap, after) {
+		t.Error("editing res/values/strings.xml did not change the snapshot")
+	}
+	write("data/config.json", `{"a":1}`)
+	after2 := snapshotProject(fs)
+	if snapshotsEqual(after, after2) {
+		t.Error("editing data/config.json (app_assets) did not change the snapshot")
+	}
+	write("xml/sample.xml", "<root><a/></root>")
+	after3 := snapshotProject(fs)
+	if snapshotsEqual(after2, after3) {
+		t.Error("editing xml/sample.xml (xmls) did not change the snapshot")
+	}
+}
