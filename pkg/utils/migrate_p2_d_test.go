@@ -522,3 +522,56 @@ func TestP2_D_ParenDeltaEscapedBackslash(t *testing.T) {
 		t.Errorf("class line lost:\n%s", got)
 	}
 }
+
+// P2 T3 (migrate) — ledger item NOT REPRODUCIBLE, pinned here:
+// the audit claimed the four Contains-based isLegacyAnnotation
+// checks delete comment lines mentioning a legacy annotation. They
+// cannot: the whole expression is guarded by
+// strings.HasPrefix(trimmed, "@"), so a `//` or `/*` comment line
+// never matches. Verified against current HEAD — all four comment
+// lines survive, and a real @UsesFeatures annotation is still
+// stripped. (Adjacent edge cases observed, not changed: a legacy
+// annotation sharing a line with another annotation, e.g.
+// `@SimpleFunction @UsesLibraries(...)`, is NOT stripped — the
+// HasPrefix checks miss it — and a longer annotation name merely
+// containing a legacy name, e.g. `@UsesFeaturesExtra`, IS deleted.
+// Both need a word-boundary annotation parser, not a HasPrefix
+// swap — swapping in HasPrefix would regress the shared-line case
+// from 'line deleted' to 'legacy annotation left in the file'.)
+func TestP2_D_LegacyAnnotationCheckKeepsComments(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "Foo.java")
+	src := "package com.example;\n" +
+		"// see @UsesFeatures for the feature list\n" +
+		"// @UsesInfoMetaData is documented in the wiki\n" +
+		"/* @UsesCoreLibraryDesugaring needs desugar */\n" +
+		"// @UsesApplicationAttributes go in the manifest\n" +
+		"@UsesFeatures(@UsesFeature(name = \"x\"))\n" +
+		"public class Foo {\n" +
+		"}\n"
+	if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := StripLegacyAnnotations(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"// see @UsesFeatures for the feature list",
+		"// @UsesInfoMetaData is documented in the wiki",
+		"/* @UsesCoreLibraryDesugaring needs desugar */",
+		"// @UsesApplicationAttributes go in the manifest",
+		"public class Foo {",
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("comment/code line was deleted:\n%s", got)
+			break
+		}
+	}
+	if strings.Contains(string(got), "@UsesFeatures(@UsesFeature") {
+		t.Errorf("real @UsesFeatures annotation was not stripped:\n%s", got)
+	}
+}
