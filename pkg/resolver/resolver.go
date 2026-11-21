@@ -331,7 +331,7 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 		if err != nil {
 			return "", fmt.Errorf("invalid dynamic version %q for %s: %v", version, coordinate, err)
 		}
-		return ar.resolveRangeVersion(coord, vr), nil
+		return ar.resolveRangeVersion(coord, vr)
 	}
 
 	// Version range resolution
@@ -350,7 +350,7 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 				}
 			}
 
-			return ar.resolveRangeVersion(coord, vr), nil
+			return ar.resolveRangeVersion(coord, vr)
 		}
 		// An unparseable range is an error, not a literal version:
 		// returning the range string itself used to surface only
@@ -434,10 +434,10 @@ func artifactIDOf(pom *Pom) string {
 // local cache AND every remote repository. Versions are collected from
 // all of them first and SelectBest runs once over the union —
 // returning the first repo's best could return a stale local 2.5.0
-// while a remote has 2.5.1. When no version matches anywhere, the
-// range string itself is returned (callers report a clear "unable to
-// find POM" error).
-func (ar *ArtifactResolver) resolveRangeVersion(coord ArtifactCoordinate, vr VersionRange) string {
+// while a remote has 2.5.1. When no version matches anywhere it is an
+// error: returning the range string itself as the "version" used to
+// surface only later as a confusing "unable to find POM for …:[1.0,2.0)".
+func (ar *ArtifactResolver) resolveRangeVersion(coord ArtifactCoordinate, vr VersionRange) (string, error) {
 	var all []MavenVersion
 	if ar.localRepo != nil {
 		if versions, _ := ar.localRepo.ListVersions(coord.GroupID, coord.ArtifactID); len(versions) > 0 {
@@ -452,9 +452,9 @@ func (ar *ArtifactResolver) resolveRangeVersion(coord ArtifactCoordinate, vr Ver
 		all = append(all, remoteVersions...)
 	}
 	if best := vr.SelectBest(all); best != nil {
-		return best.String()
+		return best.String(), nil
 	}
-	return vr.String()
+	return "", fmt.Errorf("no version of %s:%s matches %s", coord.GroupID, coord.ArtifactID, vr.String())
 }
 
 // plusVersionToRange converts a Gradle-style dynamic version ("1.+",
@@ -663,7 +663,16 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 	if coord, err := ParseArtifactCoordinate(coordinate); err == nil {
 		if vr, err := ParseVersionRange(coord.Version); err == nil {
 			if _, isSoft := vr.(SoftRequirement); !isSoft {
-				if resolved, err := ar.resolveCoordVersion(coordinate, nil, nil); err == nil && resolved != coord.Version {
+				// A range no version satisfies is an error here,
+				// not a literal version: swallowing it used to let
+				// the raw range reach the POM lookup, which failed
+				// with a confusing "unable to find POM for
+				// …:[9.0,10.0)".
+				resolved, err := ar.resolveCoordVersion(coordinate, nil, nil)
+				if err != nil {
+					return nil, err
+				}
+				if resolved != coord.Version {
 					coord.Version = resolved
 					coordinate = coord.String()
 				}

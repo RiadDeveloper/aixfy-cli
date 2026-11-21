@@ -79,9 +79,10 @@ func TestResolveCoordVersionStaleLocalCacheFallsBackToRemote(t *testing.T) {
 	}
 }
 
-// When no version matches anywhere, the raw range string is returned
-// (graceful fallback — callers report a clear "unable to find POM" error).
-func TestResolveCoordVersionNoMatchReturnsRange(t *testing.T) {
+// When no version matches anywhere, resolving the range is an error
+// (P2 3f): returning the raw range string as the "version" only
+// surfaced later as a confusing "unable to find POM for …:[2.0,3.0)".
+func TestResolveCoordVersionNoMatchErrors(t *testing.T) {
 	ar := &ArtifactResolver{
 		repos: []Repository{
 			&fakeRepo{versions: map[string][]string{
@@ -92,10 +93,10 @@ func TestResolveCoordVersionNoMatchReturnsRange(t *testing.T) {
 		alreadyResolved: make(map[string]bool),
 	}
 	got, err := ar.resolveCoordVersion("com.example:lib:[2.0,3.0)", nil, nil)
-	if err != nil {
-		t.Fatalf("resolveCoordVersion returned error: %v", err)
+	if err == nil {
+		t.Fatalf("expected error, got version %q", got)
 	}
-	if got != "[2.0,3.0)" {
-		t.Fatalf("expected raw range [2.0,3.0), got %q", got)
+	if got != "" {
+		t.Fatalf("expected empty version on error, got %q", got)
 	}
 }
