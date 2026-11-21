@@ -21,6 +21,40 @@ import javax.lang.model.type.MirroredTypeException
 import javax.lang.model.type.TypeKind
 import javax.lang.model.type.TypeMirror
 
+/**
+ * MIT's OptionList, the only interface that makes an enum a helper-block
+ * dropdown: com.google.appinventor.components.common.OptionList (verified
+ * against appinventor-sources). Any other package's OptionList must not
+ * count.
+ */
+private const val OPTION_LIST_QUALIFIED_NAME =
+    "com.google.appinventor.components.common.OptionList"
+
+/**
+ * The OptionList interface in [el]'s hierarchy, or null. The walk
+ * follows super-interfaces recursively, so an enum that implements an
+ * intermediate interface (e.g. `interface MyOptions :
+ * OptionList<String>`) is found, and the match is on the qualified
+ * name, so a different package's OptionList never counts. Null when no
+ * super-interface is MIT's OptionList.
+ */
+private fun findOptionListInterface(
+    el: TypeElement,
+    visited: MutableSet<String> = mutableSetOf(),
+): DeclaredType? {
+    val qualifiedName = el.qualifiedName.toString()
+    if (!visited.add(qualifiedName)) return null
+    for (iface in el.interfaces) {
+        val dt = iface as? DeclaredType ?: continue
+        val ifaceElement = dt.asElement() as? TypeElement ?: continue
+        if (ifaceElement.qualifiedName.toString() == OPTION_LIST_QUALIFIED_NAME) {
+            return dt
+        }
+        findOptionListInterface(ifaceElement, visited)?.let { return it }
+    }
+    return null
+}
+
 enum class AixfyHelperType {
     OPTION_LIST, ASSET;
 
@@ -56,11 +90,7 @@ enum class AixfyHelperType {
             val type = if (element is ExecutableElement) element.returnType else element.asType()
             return if (type.kind == TypeKind.DECLARED) {
                 val el = (type as DeclaredType).asElement() as TypeElement
-                val isOptionList = el.interfaces.any {
-                    val ty = (it as DeclaredType).asElement() as TypeElement
-                    ty.simpleName.toString() == "OptionList"
-                }
-                if (isOptionList) OPTION_LIST else null
+                if (findOptionListInterface(el) != null) OPTION_LIST else null
             } else {
                 null
             }
@@ -389,14 +419,19 @@ class OptionListData(private val element: Element) : AixfyHelperData() {
         // getInterfaces().get(0).getTypeArguments().get(0)). The old
         // code string-split the generic type name on [<>], so
         // OptionList<List<String>> came out as "java.util.List".
+        // The walk finds OptionList through an intermediate interface
+        // too (e.g. `interface MyOptions : OptionList<Integer>` +
+        // `enum Foo : MyOptions` reads Integer, not String). A bare
+        // type variable (a generic intermediate such as
+        // `interface MyOptions<T> : OptionList<T>`) falls back to
+        // String, as before — a type variable is never a usable
+        // underlying type name.
         underlyingType = run {
             val enumTypeElement = (elementType as? DeclaredType)?.asElement() as? TypeElement
-            val optionListInterface = enumTypeElement?.interfaces?.firstOrNull {
-                val ifaceElement = (it as? DeclaredType)?.asElement() as? TypeElement
-                ifaceElement?.simpleName?.toString() == "OptionList"
-            } as? DeclaredType
+            val optionListInterface = enumTypeElement?.let { findOptionListInterface(it) }
                 ?: enumTypeElement?.interfaces?.firstOrNull() as? DeclaredType
-            optionListInterface?.typeArguments?.getOrNull(0)?.toString() ?: "java.lang.String"
+            val arg = optionListInterface?.typeArguments?.getOrNull(0)
+            if (arg != null && arg.kind != TypeKind.TYPEVAR) arg.toString() else "java.lang.String"
         }
 
         // An enum with no constants (or none surviving the invoke

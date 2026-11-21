@@ -628,42 +628,348 @@ var (
 	enumPkgRe  = regexp.MustCompile(`(?m)^\s*package\s+([\w.]+)`)
 )
 
+// MIT OptionList, the only interface that makes an enum a helper-block
+// dropdown: com.google.appinventor.components.common.OptionList
+// (verified against appinventor-sources). Any other package's OptionList
+// must not count — a bare "OptionList" is MIT's when the file imports
+// it (directly or via the package wildcard), or when no import says
+// otherwise; see isMITOptionListRef.
+const mitOptionListName = "com.google.appinventor.components.common.OptionList"
+
+var (
+	// An interface declaration: the name is group 1, the header after
+	// it (generics, extends/: list) runs to the opening brace.
+	javaInterfaceRe = regexp.MustCompile(`\binterface\s+(\w+)`)
+	ktInterfaceRe   = regexp.MustCompile(`\binterface\s+(\w+)`)
+)
+
+// sourceIface is one interface declared in the project's own sources:
+// its name, its package, the file that declares it (for resolving what
+// a bare name in its extends list means) and its super-interfaces as
+// written.
+type sourceIface struct {
+	name   string
+	fq     string
+	supers []string
+	file   *sourceFileInfo
+}
+
+// sourceFileInfo is one project source file reduced to what the
+// OptionList walk needs: its package, its imports and the interfaces
+// it declares.
+type sourceFileInfo struct {
+	pkg     string
+	imports []string
+}
+
 // collectOptionListEnums finds enums declared in the project's own
-// sources whose declaration header mentions OptionList (i.e. they
-// implement com.google.appinventor.components.common.OptionList). It
-// returns both the simple name and the fully-qualified name, so a block
-// type written either way is recognised.
-func collectOptionListEnums(files []SourceFile) map[string]bool {
+// sources that implement MIT's OptionList, directly or through an
+// intermediate interface (e.g. `interface MyOptions extends
+// OptionList<String>` + `enum Foo implements MyOptions`). It walks the
+// interface hierarchy recursively — a direct-only check missed exactly
+// those enums. depOptionIfaces holds the simple and fully-qualified
+// names of interfaces from dependency jars that extend OptionList (see
+// collectDepJarOptionEnums), so an enum implementing a dep-jar
+// intermediate interface is recognised too. It returns both the simple
+// name and the fully-qualified name, so a block type written either way
+// is recognised.
+func collectOptionListEnums(files []SourceFile, depOptionIfaces map[string]bool) map[string]bool {
 	found := make(map[string]bool)
-	for _, f := range files {
+	infos := make([]*sourceFileInfo, len(files))
+	ifacesByFQ := make(map[string]*sourceIface)
+	var ifacesBySimple map[string][]*sourceIface = make(map[string][]*sourceIface)
+	type enumDecl struct {
+		name string
+		pkg  string
+		impl []string
+		file *sourceFileInfo
+	}
+	var enums []enumDecl
+	for i, f := range files {
 		text := strings.Join(f.Lines, "\n")
-		pkg := ""
+		info := &sourceFileInfo{pkg: "", imports: f.Imports}
 		if m := enumPkgRe.FindStringSubmatch(text); m != nil {
-			pkg = m[1]
+			info.pkg = m[1]
 		}
-		re := javaEnumRe
+		infos[i] = info
+		ifaceRe := javaInterfaceRe
 		if f.Lang == "kotlin" {
-			re = ktEnumRe
+			ifaceRe = ktInterfaceRe
 		}
-		for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+		for _, m := range ifaceRe.FindAllStringSubmatchIndex(text, -1) {
 			name := text[m[2]:m[3]]
-			// The declaration header runs to the opening brace;
-			// OptionList can only appear there as an implemented
-			// interface, never in the enum body.
 			rest := text[m[1]:]
 			if brace := strings.Index(rest, "{"); brace >= 0 {
 				rest = rest[:brace]
 			}
-			if !strings.Contains(rest, "OptionList") {
+			d := &sourceIface{name: name, fq: name, supers: superList(rest, f.Lang, "extends"), file: info}
+			if info.pkg != "" {
+				d.fq = info.pkg + "." + name
+			}
+			ifacesByFQ[d.fq] = d
+			ifacesBySimple[name] = append(ifacesBySimple[name], d)
+		}
+		enumRe := javaEnumRe
+		if f.Lang == "kotlin" {
+			enumRe = ktEnumRe
+		}
+		for _, m := range enumRe.FindAllStringSubmatchIndex(text, -1) {
+			name := text[m[2]:m[3]]
+			// The declaration header runs to the opening brace; the
+			// implemented interfaces can only appear there, never in
+			// the enum body.
+			rest := text[m[1]:]
+			if brace := strings.Index(rest, "{"); brace >= 0 {
+				rest = rest[:brace]
+			}
+			keyword := "implements"
+			if f.Lang == "kotlin" {
+				keyword = ""
+			}
+			enums = append(enums, enumDecl{name: name, pkg: info.pkg, impl: superList(rest, f.Lang, keyword), file: info})
+		}
+	}
+	// Fixpoint: an interface is an OptionList interface when it extends
+	// MIT's OptionList, or extends another OptionList interface, or is
+	// one from a dependency jar.
+	isOptionListIface := map[string]bool{}
+	resolvesToOptionList := func(ref string, file *sourceFileInfo) bool {
+		if isMITOptionListRef(ref, file) {
+			return true
+		}
+		for _, cand := range resolveIfaceRef(ref, file, ifacesByFQ, ifacesBySimple) {
+			if isOptionListIface[cand.fq] {
+				return true
+			}
+		}
+		if depOptionIfaces[ref] {
+			return true
+		}
+		return false
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, d := range ifacesByFQ {
+			if isOptionListIface[d.fq] {
 				continue
 			}
-			found[name] = true
-			if pkg != "" {
-				found[pkg+"."+name] = true
+			for _, sup := range d.supers {
+				if resolvesToOptionList(sup, d.file) {
+					isOptionListIface[d.fq] = true
+					changed = true
+					break
+				}
 			}
 		}
 	}
+	for _, e := range enums {
+		isOption := false
+		for _, ref := range e.impl {
+			if resolvesToOptionList(ref, e.file) {
+				isOption = true
+				break
+			}
+		}
+		if !isOption {
+			continue
+		}
+		found[e.name] = true
+		if e.pkg != "" {
+			found[e.pkg+"."+e.name] = true
+		}
+	}
 	return found
+}
+
+// isMITOptionListRef reports whether a type reference as written in
+// source names MIT's OptionList. A fully-qualified reference must be
+// exactly com.google.appinventor.components.common.OptionList; a bare
+// "OptionList" is MIT's when the file imports it (directly or via the
+// package wildcard), or when no import says otherwise — real code that
+// writes a bare OptionList without importing MIT's does not compile,
+// so there is no real program to false-positive on. A bare
+// "OptionList" with a different package's OptionList imported is NOT
+// MIT's.
+func isMITOptionListRef(ref string, file *sourceFileInfo) bool {
+	base := cleanTypeRef(ref)
+	if base == mitOptionListName {
+		return true
+	}
+	if base != "OptionList" {
+		return false
+	}
+	for _, imp := range file.imports {
+		if imp == mitOptionListName || imp == "com.google.appinventor.components.common.*" {
+			return true
+		}
+	}
+	for _, imp := range file.imports {
+		if strings.HasSuffix(imp, ".OptionList") {
+			return false
+		}
+	}
+	// No import says otherwise: lenient, as before — real code that
+	// writes a bare OptionList without importing MIT's does not
+	// compile, so there is no real program to false-positive on.
+	return true
+}
+
+// resolveIfaceRef finds the project interfaces a reference as written
+// in source could mean, in the file that writes it: a fully-qualified
+// name looks up directly; a simple name follows the file's import, then
+// the file's own package, then a unique project-wide match. An empty
+// result means the interface is not declared in the project's sources
+// (it may come from a dependency jar — the caller checks that set).
+func resolveIfaceRef(ref string, file *sourceFileInfo, byFQ map[string]*sourceIface, bySimple map[string][]*sourceIface) []*sourceIface {
+	base := cleanTypeRef(ref)
+	if base == "" {
+		return nil
+	}
+	if strings.Contains(base, ".") {
+		if d, ok := byFQ[base]; ok {
+			return []*sourceIface{d}
+		}
+		return nil
+	}
+	for _, imp := range file.imports {
+		if strings.HasSuffix(imp, "."+base) {
+			if d, ok := byFQ[imp]; ok {
+				return []*sourceIface{d}
+			}
+			return nil
+		}
+	}
+	if file.pkg != "" {
+		if d, ok := byFQ[file.pkg+"."+base]; ok {
+			return []*sourceIface{d}
+		}
+	}
+	return bySimple[base]
+}
+
+// superList returns the interface refs in a declaration header (the
+// text between the type name and the opening brace). Java uses
+// "implements" (enums) or "extends" (interfaces), Kotlin a ':'
+// supertype list; keyword is "" for Kotlin. An empty result means the
+// type declares no super-interfaces.
+func superList(header, lang, keyword string) []string {
+	rest := header
+	if lang == "kotlin" {
+		// The first ':' at nesting depth 0 starts the supertype list;
+		// anything before it is the primary constructor (whose
+		// parameters may themselves contain ':').
+		if idx := topLevelColon(rest); idx < 0 {
+			return nil
+		} else {
+			rest = rest[idx+1:]
+		}
+	} else {
+		if idx := keywordIndex(rest, keyword); idx < 0 {
+			return nil
+		} else {
+			rest = rest[idx+len(keyword):]
+		}
+	}
+	var refs []string
+	for _, p := range splitTopLevel(rest, ',') {
+		if name := cleanTypeRef(p); name != "" {
+			refs = append(refs, name)
+		}
+	}
+	return refs
+}
+
+// topLevelColon returns the index of the first ':' in s that is not
+// nested inside <...>, (...) or [...], or -1.
+func topLevelColon(s string) int {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<', '(', '[':
+			depth++
+		case '>', ')', ']':
+			if depth > 0 {
+				depth--
+			}
+		case ':':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// keywordIndex returns the index of keyword as a whole word in s, or -1.
+func keywordIndex(s, keyword string) int {
+	for i := 0; i+len(keyword) <= len(s); i++ {
+		if s[i:i+len(keyword)] != keyword {
+			continue
+		}
+		beforeOK := i == 0 || !isIdentChar(s[i-1])
+		afterOK := i+len(keyword) == len(s) || !isIdentChar(s[i+len(keyword)])
+		if beforeOK && afterOK {
+			return i
+		}
+	}
+	return -1
+}
+
+func isIdentChar(c byte) bool {
+	return c == '_' || c == '$' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// splitTopLevel splits s on sep, ignoring separators nested inside
+// <...>, (...) or [...] — so a generic like Map<String, Integer> stays
+// one piece.
+func splitTopLevel(s string, sep byte) []string {
+	var parts []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<', '(', '[':
+			depth++
+		case '>', ')', ']':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if s[i] == sep && depth == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
+}
+
+// cleanTypeRef reduces a type reference as written in source to its
+// base name: leading annotations and generic arguments are stripped,
+// so "MyOptions<String>" becomes "MyOptions" and "@Foo
+// com.other.OptionList" becomes "com.other.OptionList".
+func cleanTypeRef(s string) string {
+	s = strings.TrimSpace(s)
+	for strings.HasPrefix(s, "@") {
+		s = strings.TrimSpace(s[1:])
+		i := 0
+		for i < len(s) && isIdentChar(s[i]) {
+			i++
+		}
+		s = strings.TrimSpace(s[i:])
+		if strings.HasPrefix(s, "(") {
+			if end := strings.Index(s, ")"); end >= 0 {
+				s = strings.TrimSpace(s[end+1:])
+			} else {
+				break
+			}
+		}
+	}
+	if i := strings.IndexAny(s, "<( \t"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
 }
 
 // MIT component base types that an extension-defined component class
@@ -749,15 +1055,19 @@ func collectProjectComponentTypes(files []SourceFile) map[string]bool {
 // analyzer time (which runs before compilation) it is empty unless the
 // user exported it in their shell, and dep-jar enums were never seen.
 // extraJars is the fix for that: the build computes the classpath from
-// the sync state and hands it over directly. A class counts when it is
-// an enum (ACC_ENUM) and implements
-// com.google.appinventor.components.common.OptionList — exactly what the
-// processor checks at runtime when it loads the enum (OptionListData).
-// This is how an enum from a dependency jar, whose name need not end in
-// "Enum" (e.g. HelperTest3's DepEnum), is accepted. It returns both the
-// simple and the fully-qualified name.
-func collectDepJarOptionEnums(fs *services.FileService, extraJars []string) map[string]bool {
-	found := make(map[string]bool)
+// the sync state and hands it over directly. It returns two sets: the
+// OptionList enums, and the interfaces that extend OptionList (an enum
+// may implement one of those instead of OptionList itself — see
+// collectOptionListEnums). A class counts when it is an enum (ACC_ENUM)
+// and implements com.google.appinventor.components.common.OptionList,
+// directly or through super-interfaces — exactly what the processor
+// checks at runtime when it loads the enum (OptionListData). This is
+// how an enum from a dependency jar, whose name need not end in "Enum"
+// (e.g. HelperTest3's DepEnum), is accepted. Both sets hold the simple
+// and the fully-qualified name.
+func collectDepJarOptionEnums(fs *services.FileService, extraJars []string) (map[string]bool, map[string]bool) {
+	enums := make(map[string]bool)
+	ifaces := make(map[string]bool)
 	var jars []string
 	seen := make(map[string]bool)
 	addJar := func(p string) {
@@ -781,71 +1091,164 @@ func collectDepJarOptionEnums(fs *services.FileService, extraJars []string) map[
 	for _, p := range extraJars {
 		addJar(p)
 	}
-	for _, jar := range jars {
-		for name := range scanJarOptionEnums(jar) {
-			found[name] = true
+	if len(jars) == 0 {
+		return enums, ifaces
+	}
+	set := scanDepJars(jars)
+	resolve := func(name string) (classInfo, bool) {
+		ci, ok := set.byName[name]
+		return ci, ok
+	}
+	for _, ci := range set.byName {
+		if ci.isEnum {
+			if name, ok := parseClassOptionEnumFromInfo(ci, resolve); ok {
+				registerClassNames(enums, name)
+			}
+		} else if ci.isInterface {
+			if classImplementsOptionList(ci, resolve, map[string]bool{}) {
+				registerClassNames(ifaces, strings.ReplaceAll(ci.name, "/", "."))
+			}
 		}
 	}
-	return found
+	return enums, ifaces
 }
 
-func scanJarOptionEnums(jarPath string) map[string]bool {
-	found := make(map[string]bool)
-	r, err := zip.OpenReader(jarPath)
-	if err != nil {
-		return found
+// registerClassNames records a dotted class name under its simple
+// forms: the part after the last '.', and — for a nested class, whose
+// binary name carries '$' (com.example.Outer$Inner) — the part after
+// '$', so a source type written Outer.Inner matches through the same
+// simple-name fallback yailTypeOK uses for project-source enums.
+func registerClassNames(found map[string]bool, name string) {
+	found[name] = true
+	if idx := strings.LastIndex(name, "."); idx >= 0 {
+		found[name[idx+1:]] = true
 	}
-	defer r.Close()
-	for _, f := range r.File {
-		if !strings.HasSuffix(f.Name, ".class") {
-			continue
-		}
-		rc, err := f.Open()
+	if idx := strings.LastIndex(name, "$"); idx >= 0 {
+		found[name[idx+1:]] = true
+	}
+}
+
+// jarClassSet is the parsed header of every class in the scanned jars,
+// keyed by binary name, so interface hierarchies can be walked across
+// jars without re-reading anything.
+type jarClassSet struct {
+	byName map[string]classInfo
+}
+
+// scanDepJars parses the header of every .class file in every jar. A
+// class that appears in more than one jar keeps the first jar's copy,
+// like a classpath: the earlier jar shadows the later one.
+func scanDepJars(jars []string) *jarClassSet {
+	set := &jarClassSet{byName: make(map[string]classInfo)}
+	for _, jarPath := range jars {
+		r, err := zip.OpenReader(jarPath)
 		if err != nil {
 			continue
 		}
-		data, err := io.ReadAll(rc)
-		rc.Close()
-		if err != nil {
-			continue
-		}
-		if name, ok := parseClassOptionEnum(data); ok {
-			found[name] = true
-			if idx := strings.LastIndex(name, "."); idx >= 0 {
-				found[name[idx+1:]] = true
+		for _, f := range r.File {
+			if !strings.HasSuffix(f.Name, ".class") {
+				continue
 			}
-			// A nested enum's binary name carries '$'
-			// (com.example.Outer$Inner): also register the part after
-			// '$' as a simple name, so a source type written
-			// Outer.Inner matches through the same simple-name
-			// fallback yailTypeOK uses for project-source enums.
-			if idx := strings.LastIndex(name, "$"); idx >= 0 {
-				found[name[idx+1:]] = true
+			rc, err := f.Open()
+			if err != nil {
+				continue
+			}
+			data, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				continue
+			}
+			if ci, ok := parseClassInfo(data); ok {
+				if _, exists := set.byName[ci.name]; !exists {
+					set.byName[ci.name] = ci
+				}
 			}
 		}
+		r.Close()
 	}
-	return found
+	return set
 }
 
 // parseClassOptionEnum reports the fully-qualified name of a .class
 // file when it is an enum implementing OptionList, and false otherwise.
-// It parses only the constant pool, access flags and interfaces —
-// enough to answer the question without a JVM.
-func parseClassOptionEnum(data []byte) (string, bool) {
+// resolve loads the parsed header of a class by binary name (e.g. from
+// the same jar) so super-interfaces can be walked: an enum that
+// implements an intermediate interface which itself extends OptionList
+// counts. With a nil resolve only direct interfaces are checked.
+func parseClassOptionEnum(data []byte, resolve func(string) (classInfo, bool)) (string, bool) {
+	ci, ok := parseClassInfo(data)
+	if !ok || !ci.isEnum {
+		return "", false
+	}
+	return parseClassOptionEnumFromInfo(ci, resolve)
+}
+
+// parseClassOptionEnumFromInfo is parseClassOptionEnum for an already
+// parsed class header.
+func parseClassOptionEnumFromInfo(ci classInfo, resolve func(string) (classInfo, bool)) (string, bool) {
+	if !ci.isEnum {
+		return "", false
+	}
+	if !classImplementsOptionList(ci, resolve, map[string]bool{}) {
+		return "", false
+	}
+	return strings.ReplaceAll(ci.name, "/", "."), true
+}
+
+// classImplementsOptionList walks the interface hierarchy of ci: true
+// when MIT's OptionList appears among its direct or transitive
+// super-interfaces. resolve loads a super-interface's parsed header by
+// binary name; a nil resolve means direct interfaces only. visited
+// guards against cyclic hierarchies.
+func classImplementsOptionList(ci classInfo, resolve func(string) (classInfo, bool), visited map[string]bool) bool {
 	const optionListBinary = "com/google/appinventor/components/common/OptionList"
+	for _, iface := range ci.ifaces {
+		if iface == optionListBinary {
+			return true
+		}
+		if resolve == nil || visited[iface] {
+			continue
+		}
+		visited[iface] = true
+		super, ok := resolve(iface)
+		if !ok {
+			continue
+		}
+		if classImplementsOptionList(super, resolve, visited) {
+			return true
+		}
+	}
+	return false
+}
+
+// classInfo is the parsed header of a .class file: its binary name,
+// whether it is an enum or an interface, and its direct interfaces
+// (binary names).
+type classInfo struct {
+	name        string
+	isEnum      bool
+	isInterface bool
+	ifaces      []string
+}
+
+// parseClassInfo parses only the constant pool, access flags and
+// interfaces of a .class file — enough to answer the OptionList
+// question without a JVM.
+func parseClassInfo(data []byte) (classInfo, bool) {
+	var ci classInfo
 	rd := &classReader{data: data}
 	if magic, ok := rd.u4(); !ok || magic != 0xCAFEBABE {
-		return "", false
+		return ci, false
 	}
 	if _, ok := rd.u2(); !ok { // minor version
-		return "", false
+		return ci, false
 	}
 	if _, ok := rd.u2(); !ok { // major version
-		return "", false
+		return ci, false
 	}
 	cpCount, ok := rd.u2()
 	if !ok || cpCount < 1 {
-		return "", false
+		return ci, false
 	}
 	// Constant pool entries: utf8 strings (tag 1) and class refs
 	// (tag 7 -> name index). Everything else is skipped by size.
@@ -854,108 +1257,107 @@ func parseClassOptionEnum(data []byte) (string, bool) {
 	for i := 1; i < cpCount; i++ {
 		tag, ok := rd.u1()
 		if !ok {
-			return "", false
+			return ci, false
 		}
 		switch tag {
 		case 1: // Utf8
 			n, ok := rd.u2()
 			if !ok || rd.pos+n > len(data) {
-				return "", false
+				return ci, false
 			}
 			utf8s[i] = string(data[rd.pos : rd.pos+n])
 			rd.pos += n
 		case 7: // Class
 			nameIdx, ok := rd.u2()
 			if !ok {
-				return "", false
+				return ci, false
 			}
 			classNames[i] = nameIdx
 		case 8: // String
 			if _, ok := rd.u2(); !ok {
-				return "", false
+				return ci, false
 			}
 		case 9, 10, 11, 12: // Field/Method/InterfaceMethod ref, NameAndType
 			if _, ok := rd.u2(); !ok {
-				return "", false
+				return ci, false
 			}
 			if _, ok := rd.u2(); !ok {
-				return "", false
+				return ci, false
 			}
 		case 3, 4: // Integer, Float
 			if _, ok := rd.u4(); !ok {
-				return "", false
+				return ci, false
 			}
 		case 5, 6: // Long, Double: occupy two slots
 			if _, ok := rd.u4(); !ok {
-				return "", false
+				return ci, false
 			}
 			if _, ok := rd.u4(); !ok {
-				return "", false
+				return ci, false
 			}
 			i++
 		case 15: // MethodHandle
 			if _, ok := rd.u1(); !ok {
-				return "", false
+				return ci, false
 			}
 			if _, ok := rd.u2(); !ok {
-				return "", false
+				return ci, false
 			}
 		case 16: // MethodType
 			if _, ok := rd.u2(); !ok {
-				return "", false
+				return ci, false
 			}
 		case 17, 18: // Dynamic, InvokeDynamic
 			if _, ok := rd.u2(); !ok {
-				return "", false
+				return ci, false
 			}
 			if _, ok := rd.u2(); !ok {
-				return "", false
+				return ci, false
 			}
 		case 19, 20: // Module, Package
 			if _, ok := rd.u2(); !ok {
-				return "", false
+				return ci, false
 			}
 		default:
-			return "", false
+			return ci, false
 		}
 	}
 	access, ok := rd.u2()
 	if !ok {
-		return "", false
+		return ci, false
 	}
-	const accEnum = 0x4000
-	if access&accEnum == 0 {
-		return "", false
-	}
+	const (
+		accEnum      = 0x4000
+		accInterface = 0x0200
+	)
+	ci.isEnum = access&accEnum != 0
+	ci.isInterface = access&accInterface != 0
 	thisClass, ok := rd.u2()
 	if !ok {
-		return "", false
+		return ci, false
 	}
 	if _, ok := rd.u2(); !ok { // super class
-		return "", false
+		return ci, false
 	}
 	ifaceCount, ok := rd.u2()
 	if !ok {
-		return "", false
+		return ci, false
 	}
-	implementsOptionList := false
 	for k := 0; k < ifaceCount; k++ {
 		ifaceIdx, ok := rd.u2()
 		if !ok {
-			return "", false
+			return ci, false
 		}
-		if nameIdx, exists := classNames[ifaceIdx]; exists && utf8s[nameIdx] == optionListBinary {
-			implementsOptionList = true
+		if nameIdx, exists := classNames[ifaceIdx]; exists {
+			ci.ifaces = append(ci.ifaces, utf8s[nameIdx])
 		}
-	}
-	if !implementsOptionList {
-		return "", false
 	}
 	nameIdx, exists := classNames[thisClass]
 	if !exists {
-		return "", false
+		return ci, false
 	}
-	return strings.ReplaceAll(utf8s[nameIdx], "/", "."), true
+	ci.name = utf8s[nameIdx]
+	return ci, true
 }
 
 // classReader reads big-endian values from a .class file.
@@ -1309,8 +1711,9 @@ func isVoidReturn(t string) bool { return t == "void" || t == "Unit" || t == "" 
 
 func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 	var diags []Diagnostic
-	optionEnums := collectOptionListEnums(ctx.Files)
-	for name := range collectDepJarOptionEnums(ctx.FS, ctx.DepClasspath) {
+	depEnums, depOptionIfaces := collectDepJarOptionEnums(ctx.FS, ctx.DepClasspath)
+	optionEnums := collectOptionListEnums(ctx.Files, depOptionIfaces)
+	for name := range depEnums {
 		optionEnums[name] = true
 	}
 	projectComponents := collectProjectComponentTypes(ctx.Files)

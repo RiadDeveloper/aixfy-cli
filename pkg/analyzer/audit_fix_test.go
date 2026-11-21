@@ -137,7 +137,7 @@ func TestFix_DepJarEnumAccepted(t *testing.T) {
 	zw.Close()
 
 	fs := &services.FileService{Cwd: dir}
-	found := collectDepJarOptionEnums(fs, nil)
+	found, _ := collectDepJarOptionEnums(fs, nil)
 	if !found["com.dep.lib.DepEnum"] || !found["DepEnum"] {
 		t.Fatalf("dep-jar enum not found: %v", found)
 	}
@@ -153,7 +153,7 @@ func TestFix_DepJarEnumAccepted(t *testing.T) {
 		t.Fatalf("dep-jar OptionList enum flagged: %+v", diags)
 	}
 	// A class in the same jar that is not an enum is not accepted.
-	if _, ok := parseClassOptionEnum([]byte("not a class file")); ok {
+	if _, ok := parseClassOptionEnum([]byte("not a class file"), nil); ok {
 		t.Fatalf("garbage must not parse as an OptionList enum")
 	}
 }
@@ -175,7 +175,7 @@ func TestFix_NestedEnumFromSourcesAccepted(t *testing.T) {
 				"    }\n"+
 				"}\n", "\n"),
 	}}
-	found := collectOptionListEnums(files)
+	found := collectOptionListEnums(files, nil)
 	if !found["Shape"] {
 		t.Fatalf("nested enum not collected under its simple name: %v", found)
 	}
@@ -199,7 +199,7 @@ func TestFix_NestedEnumFromDepJarAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 	renamed := []byte(strings.ReplaceAll(string(raw), "DepEnum", "O$Inner"))
-	if name, ok := parseClassOptionEnum(renamed); !ok || name != "com.dep.lib.O$Inner" {
+	if name, ok := parseClassOptionEnum(renamed, nil); !ok || name != "com.dep.lib.O$Inner" {
 		t.Fatalf("renamed nested enum class did not parse: name=%q ok=%v", name, ok)
 	}
 
@@ -227,7 +227,7 @@ func TestFix_NestedEnumFromDepJarAccepted(t *testing.T) {
 	zw.Close()
 
 	fs := &services.FileService{Cwd: dir}
-	found := collectDepJarOptionEnums(fs, nil)
+	found, _ := collectDepJarOptionEnums(fs, nil)
 	if !found["com.dep.lib.O$Inner"] || !found["Inner"] {
 		t.Fatalf("dep-jar nested enum not found under binary and inner names: %v", found)
 	}
@@ -392,11 +392,11 @@ func TestFix_DepClasspathJarEnumAccepted(t *testing.T) {
 	fs := &services.FileService{Cwd: t.TempDir()}
 	// Without the passed classpath (and no env, no deps/) the enum is
 	// invisible — the pre-fix behaviour.
-	if found := collectDepJarOptionEnums(fs, nil); found["com.dep.lib.DepEnum"] || found["DepEnum"] {
+	if found, _ := collectDepJarOptionEnums(fs, nil); found["com.dep.lib.DepEnum"] || found["DepEnum"] {
 		t.Fatalf("dep-jar enum must not be found without a classpath: %v", found)
 	}
 	// With the resolved compile classpath passed in, it is found.
-	found := collectDepJarOptionEnums(fs, []string{jarPath})
+	found, _ := collectDepJarOptionEnums(fs, []string{jarPath})
 	if !found["com.dep.lib.DepEnum"] || !found["DepEnum"] {
 		t.Fatalf("dep-jar enum on the passed classpath not found: %v", found)
 	}
@@ -411,5 +411,241 @@ func TestFix_DepClasspathJarEnumAccepted(t *testing.T) {
 	}
 	if diags := (&BlockReturnTypeRule{}).Check(ctx); len(diags) != 0 {
 		t.Fatalf("dep-jar OptionList enum on the passed classpath flagged: %+v", diags)
+	}
+}
+
+// D18: an enum that implements OptionList through an intermediate
+// interface must be recognised — in the project's own sources (Java
+// and Kotlin), in a dependency jar, and across the two (a source enum
+// implementing a dep-jar intermediate interface). And an enum
+// implementing a DIFFERENT package's OptionList must be rejected.
+func TestFix_IntermediateInterfaceFromSources(t *testing.T) {
+	files := []SourceFile{
+		{
+			Path: "MyOptions.java",
+			Lang: "java",
+			Lines: strings.Split(
+				"package com.test.d18;\n"+
+					"import com.google.appinventor.components.common.OptionList;\n"+
+					"public interface MyOptions extends OptionList<String> {\n"+
+					"}\n", "\n"),
+			Imports: []string{"com.google.appinventor.components.common.OptionList"},
+		},
+		{
+			Path: "Foo.java",
+			Lang: "java",
+			Lines: strings.Split(
+				"package com.test.d18;\n"+
+					"public enum Foo implements MyOptions {\n"+
+					"    ALPHA(\"alpha\"), BETA(\"beta\");\n"+
+					"    public String toUnderlyingValue() { return \"\"; }\n"+
+					"}\n", "\n"),
+		},
+	}
+	found := collectOptionListEnums(files, nil)
+	if !found["Foo"] || !found["com.test.d18.Foo"] {
+		t.Fatalf("enum via intermediate interface not collected: %v", found)
+	}
+	ctx := &SourceContext{
+		Files: files,
+		Decls: []blockDecl{
+			{Class: "D18Comp", Kind: "method", Name: "PickFoo", ReturnType: "String", Params: []string{"Foo"}, File: "Foo.java", Line: 10},
+		},
+	}
+	if diags := (&BlockReturnTypeRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("enum via intermediate interface flagged: %+v", diags)
+	}
+}
+
+func TestFix_IntermediateInterfaceFromSourcesKotlin(t *testing.T) {
+	files := []SourceFile{
+		{
+			Path: "MyOptions.kt",
+			Lang: "kotlin",
+			Lines: strings.Split(
+				"package com.test.d18\n"+
+					"import com.google.appinventor.components.common.OptionList\n"+
+					"interface MyOptions : OptionList<String>\n", "\n"),
+			Imports: []string{"com.google.appinventor.components.common.OptionList"},
+		},
+		{
+			Path: "Foo.kt",
+			Lang: "kotlin",
+			Lines: strings.Split(
+				"package com.test.d18\n"+
+					"enum class Foo : MyOptions {\n"+
+					"    ALPHA, BETA\n"+
+					"}\n", "\n"),
+		},
+	}
+	found := collectOptionListEnums(files, nil)
+	if !found["Foo"] || !found["com.test.d18.Foo"] {
+		t.Fatalf("Kotlin enum via intermediate interface not collected: %v", found)
+	}
+}
+
+// A different package's OptionList must not count — neither written
+// fully-qualified nor imported.
+func TestFix_ForeignOptionListRejected(t *testing.T) {
+	files := []SourceFile{
+		{
+			Path: "Bar.java",
+			Lang: "java",
+			Lines: strings.Split(
+				"package com.test.fp;\n"+
+					"public enum Bar implements com.other.OptionList<String> {\n"+
+					"    ONE(\"one\"), TWO(\"two\");\n"+
+					"    public String toUnderlyingValue() { return \"\"; }\n"+
+					"}\n", "\n"),
+		},
+		{
+			Path: "Baz.java",
+			Lang: "java",
+			Lines: strings.Split(
+				"package com.test.fp;\n"+
+					"import com.other.OptionList;\n"+
+					"public enum Baz implements OptionList<String> {\n"+
+					"    ONE(\"one\");\n"+
+					"    public String toUnderlyingValue() { return \"\"; }\n"+
+					"}\n", "\n"),
+			Imports: []string{"com.other.OptionList"},
+		},
+	}
+	if found := collectOptionListEnums(files, nil); found["Bar"] || found["Baz"] {
+		t.Fatalf("enum implementing a foreign OptionList must not be collected: %v", found)
+	}
+	ctx := &SourceContext{
+		Files: files,
+		Decls: []blockDecl{
+			{Class: "FpComp", Kind: "method", Name: "PickBar", ReturnType: "String", Params: []string{"Bar"}, File: "Bar.java", Line: 10},
+			{Class: "FpComp", Kind: "method", Name: "PickBaz", ReturnType: "String", Params: []string{"Baz"}, File: "Baz.java", Line: 10},
+		},
+	}
+	diags := (&BlockReturnTypeRule{}).Check(ctx)
+	if len(diags) != 2 {
+		t.Fatalf("both foreign-OptionList enums must be flagged, got %+v", diags)
+	}
+}
+
+// Class fixtures for the dep-jar walk, compiled with javac against
+// AndroidRuntime.jar: com.dep3.lib.MyOpts (an interface extending MIT's
+// OptionList) and com.dep3.lib.IndirectEnum (an enum implementing
+// MyOpts); com.other.OptionList (a different package's OptionList) and
+// com.fp.Bar (an enum implementing it).
+const indirectMyOptsClassB64 = "yv66vgAAAD0ACwcAAgEAE2NvbS9kZXAzL2xpYi9NeU9wdHMHAAQBABBqYXZhL2xhbmcvT2JqZWN0BwAGAQAzY29tL2dvb2dsZS9hcHBpbnZlbnRvci9jb21wb25lbnRzL2NvbW1vbi9PcHRpb25MaXN0AQAJU2lnbmF0dXJlAQBbTGphdmEvbGFuZy9PYmplY3Q7TGNvbS9nb29nbGUvYXBwaW52ZW50b3IvY29tcG9uZW50cy9jb21tb24vT3B0aW9uTGlzdDxMamF2YS9sYW5nL1N0cmluZzs+OwEAClNvdXJjZUZpbGUBAAtNeU9wdHMuamF2YQYBAAEAAwABAAUAAAAAAAIABwAAAAIACAAJAAAAAgAK"
+
+const indirectEnumClassB64 = "yv66vgAAAD0APwcAAgEAGWNvbS9kZXAzL2xpYi9JbmRpcmVjdEVudW0JAAEABAwABQAGAQAFQUxQSEEBABtMY29tL2RlcDMvbGliL0luZGlyZWN0RW51bTsJAAEACAwACQAGAQAEQkVUQQkAAQALDAAMAA0BAAckVkFMVUVTAQAcW0xjb20vZGVwMy9saWIvSW5kaXJlY3RFbnVtOwoADwAQBwANDAARABIBAAVjbG9uZQEAFCgpTGphdmEvbGFuZy9PYmplY3Q7CgAUABUHABYMABcAGAEADmphdmEvbGFuZy9FbnVtAQAHdmFsdWVPZgEANShMamF2YS9sYW5nL0NsYXNzO0xqYXZhL2xhbmcvU3RyaW5nOylMamF2YS9sYW5nL0VudW07CgAUABoMABsAHAEABjxpbml0PgEAFihMamF2YS9sYW5nL1N0cmluZztJKVYJAAEAHgwAHwAgAQAFdmFsdWUBABJMamF2YS9sYW5nL1N0cmluZzsKAAEAIgwAIwAkAQARdG9VbmRlcmx5aW5nVmFsdWUBABQoKUxqYXZhL2xhbmcvU3RyaW5nOwgABQgAJwEABWFscGhhCgABACkMABsAKgEAKChMamF2YS9sYW5nL1N0cmluZztJTGphdmEvbGFuZy9TdHJpbmc7KVYIAAkIAC0BAARiZXRhCgABAC8MADAAMQEAByR2YWx1ZXMBAB4oKVtMY29tL2RlcDMvbGliL0luZGlyZWN0RW51bTsHADMBABNjb20vZGVwMy9saWIvTXlPcHRzAQAGdmFsdWVzAQAEQ29kZQEAD0xpbmVOdW1iZXJUYWJsZQEALyhMamF2YS9sYW5nL1N0cmluZzspTGNvbS9kZXAzL2xpYi9JbmRpcmVjdEVudW07AQAJU2lnbmF0dXJlAQAVKExqYXZhL2xhbmcvU3RyaW5nOylWAQAIPGNsaW5pdD4BAAMoKVYBAEJMamF2YS9sYW5nL0VudW08TGNvbS9kZXAzL2xpYi9JbmRpcmVjdEVudW07PjtMY29tL2RlcDMvbGliL015T3B0czsBAApTb3VyY2VGaWxlAQARSW5kaXJlY3RFbnVtLmphdmFAMQABABQAAQAyAARAGQAFAAYAAEAZAAkABgAAABIAHwAgAAAQGgAMAA0AAAAHAAkANAAxAAEANQAAACIAAQAAAAAACrIACrYADsAAD7AAAAABADYAAAAGAAEAAAADAAkAFwA3AAEANQAAACIAAgABAAAAChIBKrgAE8AAAbAAAAABADYAAAAGAAEAAAADAAIAGwAqAAIANQAAACwAAwAEAAAADCorHLcAGSottQAdsQAAAAEANgAAAA4AAwAAAAkABgAKAAsACwA4AAAAAgA5AAEAIwAkAAEANQAAAB0AAQABAAAABSq0AB2wAAAAAQA2AAAABgABAAAADhBBACMAEgABADUAAAAdAAEAAQAAAAUqtgAhsAAAAAEANgAAAAYAAQAAAAMQCgAwADEAAQA1AAAAKQAEAAAAAAARBb0AAVkDsgADU1kEsgAHU7AAAAABADYAAAAGAAEAAAADAAgAOgA7AAEANQAAAEUABQAAAAAAJbsAAVkSJQMSJrcAKLMAA7sAAVkSKwQSLLcAKLMAB7gALrMACrEAAAABADYAAAAOAAMAAAAEAA8ABQAeAAMAAgA4AAAAAgA8AD0AAAACAD4="
+
+const foreignOptionListClassB64 = "yv66vgAAAD0ADAcAAgEAFGNvbS9vdGhlci9PcHRpb25MaXN0BwAEAQAQamF2YS9sYW5nL09iamVjdAEAEXRvVW5kZXJseWluZ1ZhbHVlAQAUKClMamF2YS9sYW5nL09iamVjdDsBAAlTaWduYXR1cmUBAAUoKVRUOwEAKDxUOkxqYXZhL2xhbmcvT2JqZWN0Oz5MamF2YS9sYW5nL09iamVjdDsBAApTb3VyY2VGaWxlAQAPT3B0aW9uTGlzdC5qYXZhBgEAAQADAAAAAAABBAEABQAGAAEABwAAAAIACAACAAcAAAACAAkACgAAAAIACw=="
+
+const foreignBarClassB64 = "yv66vgAAAD0APwcAAgEACmNvbS9mcC9CYXIJAAEABAwABQAGAQADT05FAQAMTGNvbS9mcC9CYXI7CQABAAgMAAkABgEAA1RXTwkAAQALDAAMAA0BAAckVkFMVUVTAQANW0xjb20vZnAvQmFyOwoADwAQBwANDAARABIBAAVjbG9uZQEAFCgpTGphdmEvbGFuZy9PYmplY3Q7CgAUABUHABYMABcAGAEADmphdmEvbGFuZy9FbnVtAQAHdmFsdWVPZgEANShMamF2YS9sYW5nL0NsYXNzO0xqYXZhL2xhbmcvU3RyaW5nOylMamF2YS9sYW5nL0VudW07CgAUABoMABsAHAEABjxpbml0PgEAFihMamF2YS9sYW5nL1N0cmluZztJKVYJAAEAHgwAHwAgAQAFdmFsdWUBABJMamF2YS9sYW5nL1N0cmluZzsKAAEAIgwAIwAkAQARdG9VbmRlcmx5aW5nVmFsdWUBABQoKUxqYXZhL2xhbmcvU3RyaW5nOwgABQgAJwEAA29uZQoAAQApDAAbACoBACgoTGphdmEvbGFuZy9TdHJpbmc7SUxqYXZhL2xhbmcvU3RyaW5nOylWCAAJCAAtAQADdHdvCgABAC8MADAAMQEAByR2YWx1ZXMBAA8oKVtMY29tL2ZwL0JhcjsHADMBABRjb20vb3RoZXIvT3B0aW9uTGlzdAEABnZhbHVlcwEABENvZGUBAA9MaW5lTnVtYmVyVGFibGUBACAoTGphdmEvbGFuZy9TdHJpbmc7KUxjb20vZnAvQmFyOwEACVNpZ25hdHVyZQEAFShMamF2YS9sYW5nL1N0cmluZzspVgEACDxjbGluaXQ+AQADKClWAQBITGphdmEvbGFuZy9FbnVtPExjb20vZnAvQmFyOz47TGNvbS9vdGhlci9PcHRpb25MaXN0PExqYXZhL2xhbmcvU3RyaW5nOz47AQAKU291cmNlRmlsZQEACEJhci5qYXZhQDEAAQAUAAEAMgAEQBkABQAGAABAGQAJAAYAAAASAB8AIAAAEBoADAANAAAABwAJADQAMQABADUAAAAiAAEAAAAAAAqyAAq2AA7AAA+wAAAAAQA2AAAABgABAAAAAwAJABcANwABADUAAAAiAAIAAQAAAAoSASq4ABPAAAGwAAAAAQA2AAAABgABAAAAAwACABsAKgACADUAAAAsAAMABAAAAAwqKxy3ABkqLbUAHbEAAAABADYAAAAOAAMAAAAJAAYACgALAAsAOAAAAAIAOQABACMAJAABADUAAAAdAAEAAQAAAAUqtAAdsAAAAAEANgAAAAYAAQAAAA4QQQAjABIAAQA1AAAAHQABAAEAAAAFKrYAIbAAAAABADYAAAAGAAEAAAADEAoAMAAxAAEANQAAACkABAAAAAAAEQW9AAFZA7IAA1NZBLIAB1OwAAAAAQA2AAAABgABAAAAAwAIADoAOwABADUAAABFAAUAAAAAACW7AAFZEiUDEia3ACizAAO7AAFZEisEEiy3ACizAAe4AC6zAAqxAAAAAQA2AAAADgADAAAABAAPAAUAHgADAAIAOAAAAAIAPAA9AAAAAgA+"
+
+func writeJarClasses(t *testing.T, jarPath string, entries map[string]string) {
+	t.Helper()
+	zw, err := os.Create(jarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(zw)
+	for name, b64 := range entries {
+		raw, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fw, err := w.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write(raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zw.Close()
+}
+
+func TestFix_IndirectEnumFromDepJar(t *testing.T) {
+	t.Setenv("AIXFY_DEPENDENCY_CLASSPATH", "")
+	dir := t.TempDir()
+	jarPath := filepath.Join(dir, "dep3.jar")
+	writeJarClasses(t, jarPath, map[string]string{
+		"com/dep3/lib/MyOpts.class":       indirectMyOptsClassB64,
+		"com/dep3/lib/IndirectEnum.class": indirectEnumClassB64,
+		"com/other/OptionList.class":      foreignOptionListClassB64,
+		"com/fp/Bar.class":                foreignBarClassB64,
+	})
+
+	fs := &services.FileService{Cwd: t.TempDir()}
+	enums, ifaces := collectDepJarOptionEnums(fs, []string{jarPath})
+	if !enums["com.dep3.lib.IndirectEnum"] || !enums["IndirectEnum"] {
+		t.Fatalf("indirect dep-jar enum not found: %v", enums)
+	}
+	if !ifaces["com.dep3.lib.MyOpts"] || !ifaces["MyOpts"] {
+		t.Fatalf("intermediate dep-jar interface not found: %v", ifaces)
+	}
+	if enums["com.fp.Bar"] || enums["Bar"] {
+		t.Fatalf("enum implementing a foreign OptionList must not be found: %v", enums)
+	}
+	if ifaces["com.other.OptionList"] || ifaces["OptionList"] {
+		t.Fatalf("a foreign OptionList interface must not be found: %v", ifaces)
+	}
+
+	// The same walk, one class at a time: the indirect enum parses
+	// through its intermediate interface, the foreign one does not.
+	raw, err := base64.StdEncoding.DecodeString(indirectEnumClassB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := scanDepJars([]string{jarPath})
+	resolve := func(name string) (classInfo, bool) {
+		ci, ok := set.byName[name]
+		return ci, ok
+	}
+	if name, ok := parseClassOptionEnum(raw, resolve); !ok || name != "com.dep3.lib.IndirectEnum" {
+		t.Fatalf("indirect enum class did not parse: name=%q ok=%v", name, ok)
+	}
+	barRaw, err := base64.StdEncoding.DecodeString(foreignBarClassB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := parseClassOptionEnum(barRaw, resolve); ok {
+		t.Fatalf("enum implementing a foreign OptionList must not parse as an OptionList enum")
+	}
+	// Without a resolver only direct interfaces are checked, so the
+	// indirect enum is missed — the pre-fix behaviour.
+	if _, ok := parseClassOptionEnum(raw, nil); ok {
+		t.Fatalf("indirect enum must not parse without a resolver (direct-only check)")
+	}
+
+	// Mixed case: a source enum implementing the dep-jar intermediate
+	// interface is recognised through the dep interface set.
+	files := []SourceFile{{
+		Path: "Mix.java",
+		Lang: "java",
+		Lines: strings.Split(
+			"package com.test.mix;\n"+
+				"public enum Mix implements MyOpts {\n"+
+				"    ONE(\"one\");\n"+
+				"    public String toUnderlyingValue() { return \"\"; }\n"+
+				"}\n", "\n"),
+	}}
+	if found := collectOptionListEnums(files, ifaces); !found["Mix"] {
+		t.Fatalf("source enum implementing a dep-jar intermediate interface not collected: %v", found)
+	}
+	ctx := &SourceContext{
+		FS:           fs,
+		DepClasspath: []string{jarPath},
+		Files:        files,
+		Decls: []blockDecl{
+			{Class: "MixComp", Kind: "method", Name: "PickMix", ReturnType: "String", Params: []string{"Mix"}, File: "Mix.java", Line: 10},
+			{Class: "MixComp", Kind: "method", Name: "PickIndirect", ReturnType: "String", Params: []string{"IndirectEnum"}, File: "Mix.java", Line: 11},
+			{Class: "MixComp", Kind: "method", Name: "PickBar", ReturnType: "String", Params: []string{"Bar"}, File: "Mix.java", Line: 12},
+		},
+	}
+	diags := (&BlockReturnTypeRule{}).Check(ctx)
+	if len(diags) != 1 || !strings.Contains(diags[0].Message, "Bar") {
+		t.Fatalf("only the foreign-OptionList enum must be flagged, got %+v", diags)
 	}
 }
