@@ -35,8 +35,33 @@ type outdatedEntry struct {
 // unstableSegmentRe matches one whole version segment (between '.' or
 // '-'). The old unanchored regex called e.g. "1.0-devtools" or a
 // version containing "dev" anywhere unstable; anchoring to segments
-// keeps that to real pre-release markers.
-var unstableSegmentRe = regexp.MustCompile(`(?i)^(snapshot|alpha|beta|rc[0-9]*|m[0-9]+|milestone|preview|dev|nightly)$`)
+// keeps that to real pre-release markers. Digit affixes are allowed
+// around the marker, so a separator-less "1.0alpha1" (one segment,
+// "0alpha1") counts as a pre-release too — while "devtools" still
+// does not, because the marker must be followed only by digits.
+var unstableSegmentRe = regexp.MustCompile(`(?i)^[0-9]*(snapshot|alpha|beta|rc[0-9]*|cr[0-9]*|m[0-9]+|milestone|preview|dev|nightly)[0-9]*$`)
+
+// isSnapshotVersion reports whether v is a snapshot version, in
+// either spelling: "1.0-SNAPSHOT" or "1.0.SNAPSHOT".
+func isSnapshotVersion(v string) bool {
+	lower := strings.ToLower(v)
+	return strings.HasSuffix(lower, "-snapshot") || strings.HasSuffix(lower, ".snapshot")
+}
+
+// versionsNote classifies a ListVersions outcome for the outdated
+// report: an error means the repository could not be reached, while
+// an empty list with no error means the artifact simply is not
+// there. The two used to share one note ("could not reach the
+// repository"), which blamed the network for a missing artifact.
+func versionsNote(versions []resolver.MavenVersion, err error) string {
+	if err != nil {
+		return "could not reach the repository — not checked"
+	}
+	if len(versions) == 0 {
+		return "not found in the repository — not checked"
+	}
+	return ""
+}
 
 func isStableVersion(v string) bool {
 	for _, seg := range strings.FieldsFunc(v, func(r rune) bool { return r == '.' || r == '-' || r == '_' }) {
@@ -77,7 +102,7 @@ func (dc *DepsCommand) checkOutdated(res *resolver.ArtifactResolver, coords []st
 			out = append(out, entry)
 			continue
 		}
-		if strings.HasSuffix(strings.ToLower(parsed.Version), "-snapshot") {
+		if isSnapshotVersion(parsed.Version) {
 			entry.note = "snapshot — not checked"
 			out = append(out, entry)
 			continue
@@ -85,8 +110,8 @@ func (dc *DepsCommand) checkOutdated(res *resolver.ArtifactResolver, coords []st
 		entry.group, entry.artifact, entry.current = parsed.GroupID, parsed.ArtifactID, parsed.Version
 
 		versions, err := res.ListVersions(parsed.GroupID, parsed.ArtifactID)
-		if err != nil || len(versions) == 0 {
-			entry.note = "could not reach the repository — not checked"
+		if note := versionsNote(versions, err); note != "" {
+			entry.note = note
 			out = append(out, entry)
 			continue
 		}
@@ -118,7 +143,7 @@ func (dc *DepsCommand) checkOutdated(res *resolver.ArtifactResolver, coords []st
 func (dc *DepsCommand) RunOutdated(update bool) int {
 	cfg, err := config.LoadConfig(dc.fs.ConfigFile())
 	if err != nil {
-		dc.lgr.Err("Failed to load the config file aixfy.yml")
+		dc.lgr.Err(fmt.Sprintf("Failed to load the config file aixfy.yml: %v", err))
 		return 1
 	}
 
@@ -132,6 +157,7 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 		{"dependencies", cfg.Dependencies},
 		{"provided_dependencies", cfg.ProvidedDependencies},
 		{"compile_time", cfg.CompileTime},
+		{"shared_deps", cfg.SharedDeps},
 	}
 
 	var toUpdate []outdatedEntry
@@ -240,20 +266,15 @@ func updatedCoordinate(parsed resolver.ArtifactCoordinate, latest string) string
 
 // updateCoordLine replaces oldCoord with newCoord on the single
 // list-item line that carries it inside the given top-level section
-// (a "- ..." line, quoted or not), and reports whether it replaced
-// anything. Comment lines are never touched, lines in other sections
-// are never touched, and oldCoord must match as a whole token: a
-// line holding "com.example:foo:1.0.0.1" is not a match for
-// "com.example:foo:1.0.0" (replacing there used to corrupt the
-// version into "com.example:foo:2.0.0.1").
+// (a "- ..." line, quoted or not, or a flow-style "[...]" list),
+// and reports whether it replaced anything. Comment lines are never
+// touched, lines in other sections are never touched, and oldCoord
+// must match as a whole token: a line holding "com.example:foo:1.0.0.1"
+// is not a match for "com.example:foo:1.0.0" (replacing there used to
+// corrupt the version into "com.example:foo:2.0.0.1").
 func updateCoordLine(lines []string, section, oldCoord, newCoord string) bool {
-	// Characters that mean the matched text is part of a longer
-	// token (a longer version, a longer coordinate, a longer name).
-	isTokenChar := func(b byte) bool {
-		return b == '.' || b == '-' || b == '_' || b == ':' ||
-			(b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-	}
 	currentSection := ""
+	inFlowList := false
 	for i, line := range lines {
 		// A top-level "name:" line (no leading whitespace) opens a
 		// new section; indented keys belong to the current one.
@@ -263,8 +284,32 @@ func updateCoordLine(lines []string, section, oldCoord, newCoord string) bool {
 				rest := strings.TrimSpace(line[idx+1:])
 				if rest == "" || strings.HasPrefix(rest, "#") {
 					currentSection = name
+					inFlowList = false
+				} else if name == section && strings.HasPrefix(rest, "[") {
+					// Flow-style list on the section's own line:
+					// `dependencies: [com.example:foo:1.0, ...]`.
+					// It used to be skipped with a warning.
+					currentSection = name
+					inFlowList = !strings.Contains(rest, "]")
+					if replaceCoordToken(&lines[i], oldCoord, newCoord) {
+						return true
+					}
+					continue
+				} else {
+					inFlowList = false
 				}
 			}
+		}
+		// Continuation lines of a multi-line flow list belong to
+		// the section until the closing bracket.
+		if inFlowList && currentSection == section {
+			if replaceCoordToken(&lines[i], oldCoord, newCoord) {
+				return true
+			}
+			if strings.Contains(line, "]") {
+				inFlowList = false
+			}
+			continue
 		}
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "#") || !strings.HasPrefix(trimmed, "-") {
@@ -274,21 +319,37 @@ func updateCoordLine(lines []string, section, oldCoord, newCoord string) bool {
 			continue
 		}
 		// Find a whole-token occurrence of oldCoord on this line.
-		for start := 0; start < len(line); {
-			idx := strings.Index(line[start:], oldCoord)
-			if idx < 0 {
-				break
-			}
-			pos := start + idx
-			end := pos + len(oldCoord)
-			beforeOK := pos == 0 || !isTokenChar(line[pos-1])
-			afterOK := end >= len(line) || !isTokenChar(line[end])
-			if beforeOK && afterOK {
-				lines[i] = line[:pos] + newCoord + line[end:]
-				return true
-			}
-			start = pos + 1
+		if replaceCoordToken(&lines[i], oldCoord, newCoord) {
+			return true
 		}
+	}
+	return false
+}
+
+// replaceCoordToken replaces oldCoord with newCoord in *line when it
+// occurs as a whole token, and reports whether it replaced anything.
+func replaceCoordToken(line *string, oldCoord, newCoord string) bool {
+	// Characters that mean the matched text is part of a longer
+	// token (a longer version, a longer coordinate, a longer name).
+	isTokenChar := func(b byte) bool {
+		return b == '.' || b == '-' || b == '_' || b == ':' ||
+			(b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+	}
+	s := *line
+	for start := 0; start < len(s); {
+		idx := strings.Index(s[start:], oldCoord)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(oldCoord)
+		beforeOK := pos == 0 || !isTokenChar(s[pos-1])
+		afterOK := end >= len(s) || !isTokenChar(s[end])
+		if beforeOK && afterOK {
+			*line = s[:pos] + newCoord + s[end:]
+			return true
+		}
+		start = pos + 1
 	}
 	return false
 }

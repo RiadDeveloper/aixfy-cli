@@ -1,8 +1,14 @@
 package commands
 
 import (
-	"aixfy/pkg/resolver"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"aixfy/pkg/resolver"
+	"aixfy/pkg/services"
 )
 
 // Repro (D3): "g:a:jar:tests:1.0" updated to 2.0 must stay
@@ -43,5 +49,134 @@ func TestAuditDepsOutdatedUpdatedCoordinateShapes(t *testing.T) {
 		if got := updatedCoordinate(parsed, c.latest); got != c.want {
 			t.Errorf("updatedCoordinate(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// P2 T1 11a: "cr"/"cr1" are pre-release markers, not stable versions.
+func TestAuditDepsOutdatedCrIsUnstable(t *testing.T) {
+	for _, v := range []string{"1.0-cr1", "1.0cr1", "1.0-CR1", "1.0-cr"} {
+		if isStableVersion(v) {
+			t.Errorf("isStableVersion(%q) = true, want false", v)
+		}
+	}
+}
+
+// P2 T1 11b: a pre-release marker glued to the version without a
+// separator ("1.0alpha1") is still a pre-release.
+func TestAuditDepsOutdatedSeparatorlessPrereleaseIsUnstable(t *testing.T) {
+	for _, v := range []string{"1.0alpha1", "1.0beta2", "1.0rc1", "1.0RC1", "1.0preview1", "1.0m1", "1.0dev1", "1.0-SNAPSHOT", "1.0.SNAPSHOT"} {
+		if isStableVersion(v) {
+			t.Errorf("isStableVersion(%q) = true, want false", v)
+		}
+	}
+	// ...but a marker as a substring of a longer word is not one:
+	// "devtools" is a name, not a pre-release.
+	for _, v := range []string{"1.0", "2.0", "1.0-devtools", "1.0.20240101", "1.0-final"} {
+		if !isStableVersion(v) {
+			t.Errorf("isStableVersion(%q) = false, want true", v)
+		}
+	}
+}
+
+// P2 T1 11c: snapshots come in both spellings.
+func TestAuditDepsOutdatedSnapshotSpellings(t *testing.T) {
+	for _, v := range []string{"1.0-SNAPSHOT", "1.0-snapshot", "1.0.SNAPSHOT", "1.0.snapshot"} {
+		if !isSnapshotVersion(v) {
+			t.Errorf("isSnapshotVersion(%q) = false, want true", v)
+		}
+	}
+	for _, v := range []string{"1.0", "1.0-alpha1", "1.0-snapshots"} {
+		if isSnapshotVersion(v) {
+			t.Errorf("isSnapshotVersion(%q) = true, want false", v)
+		}
+	}
+}
+
+// P2 T1 11d: a missing artifact is not a network failure — the
+// note must say so.
+func TestAuditDepsOutdatedVersionsNote(t *testing.T) {
+	if got := versionsNote(nil, nil); got != "not found in the repository — not checked" {
+		t.Errorf("versionsNote(nil, nil) = %q", got)
+	}
+	if got := versionsNote(nil, errors.New("unreachable")); got != "could not reach the repository — not checked" {
+		t.Errorf("versionsNote(nil, err) = %q", got)
+	}
+	if got := versionsNote([]resolver.MavenVersion{{Original: "1.0"}}, nil); got != "" {
+		t.Errorf("versionsNote(versions, nil) = %q, want empty", got)
+	}
+}
+
+// P2 T1 11e: a broken aixfy.yml must name the problem, not just say
+// the load failed.
+func TestAuditDepsOutdatedLoadConfigErrorHasDetail(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("dependencies: [unclosed\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), nil)
+	out := captureStdout(t, func() {
+		if code := dc.RunOutdated(false); code != 1 {
+			t.Errorf("RunOutdated(broken config) = %d, want 1", code)
+		}
+	})
+	if !strings.Contains(out, "Failed to load the config file aixfy.yml:") {
+		t.Errorf("RunOutdated(broken config) did not include the load error detail: %q", out)
+	}
+}
+
+// P2 T1 11g: flow-style lists must update in place, not warn-skipped.
+func TestAuditDepsOutdatedFlowStyleUpdate(t *testing.T) {
+	cases := []struct {
+		name     string
+		lines    []string
+		section  string
+		old, new string
+		want     []string
+	}{
+		{
+			"single-line flow",
+			[]string{"dependencies: [com.example:foo:1.0, com.example:bar:1.0]", "version: '1.0'"},
+			"dependencies", "com.example:foo:1.0", "com.example:foo:2.0",
+			[]string{"dependencies: [com.example:foo:2.0, com.example:bar:1.0]", "version: '1.0'"},
+		},
+		{
+			"quoted single-line flow",
+			[]string{"dependencies: ['com.example:foo:1.0']"},
+			"dependencies", "com.example:foo:1.0", "com.example:foo:2.0",
+			[]string{"dependencies: ['com.example:foo:2.0']"},
+		},
+		{
+			"multi-line flow",
+			[]string{"dependencies: [", "  'com.example:foo:1.0',", "  'com.example:bar:1.0',", "]"},
+			"dependencies", "com.example:foo:1.0", "com.example:foo:2.0",
+			[]string{"dependencies: [", "  'com.example:foo:2.0',", "  'com.example:bar:1.0',", "]"},
+		},
+		{
+			"block list still works",
+			[]string{"dependencies:", "  - 'com.example:foo:1.0'", "  - 'com.example:bar:1.0'"},
+			"dependencies", "com.example:foo:1.0", "com.example:foo:2.0",
+			[]string{"dependencies:", "  - 'com.example:foo:2.0'", "  - 'com.example:bar:1.0'"},
+		},
+	}
+	for _, c := range cases {
+		lines := append([]string{}, c.lines...)
+		if !updateCoordLine(lines, c.section, c.old, c.new) {
+			t.Errorf("%s: updateCoordLine returned false, want true", c.name)
+			continue
+		}
+		for i := range c.want {
+			if lines[i] != c.want[i] {
+				t.Errorf("%s: line %d = %q, want %q", c.name, i, lines[i], c.want[i])
+			}
+		}
+	}
+	// A flow list under another section is never touched.
+	lines := []string{"compile_time: [com.example:foo:1.0]"}
+	if updateCoordLine(lines, "dependencies", "com.example:foo:1.0", "com.example:foo:2.0") {
+		t.Errorf("flow list under compile_time was updated for section dependencies: %v", lines)
 	}
 }
