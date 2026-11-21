@@ -74,10 +74,11 @@ func (c *CopyCommand) Run(component, blockType string, printOnly bool) int {
 	}
 
 	if err := copyToClipboard(xmlDoc); err != nil {
-		// No clipboard tool on this machine — print the XML so the
-		// user can copy it by hand instead of failing outright.
+		// No clipboard tool on this machine, or the tool failed —
+		// print the XML so the user can copy it by hand instead
+		// of failing outright. The error says which it was.
 		fmt.Print(xmlDoc)
-		c.lgr.Warn("No clipboard tool found (xclip, xsel, wl-copy, pbcopy or clip) — the blocks XML is printed above, copy it by hand.")
+		c.lgr.Warn(fmt.Sprintf("Could not copy to the clipboard (%v) — the blocks XML is printed above, copy it by hand.", err))
 		return 0
 	}
 
@@ -92,7 +93,11 @@ func (c *CopyCommand) Run(component, blockType string, printOnly bool) int {
 func (c *CopyCommand) pickComponent(comps []pkgblocks.ComponentMetadata, name string) (pkgblocks.ComponentMetadata, bool) {
 	if name != "" {
 		for _, comp := range comps {
-			if strings.EqualFold(comp.Name, name) {
+			// The short name (PropTest) or the fully-qualified
+			// type (com.example.props.proptest.PropTest) — the
+			// latter is what the Designer shows, and it used to
+			// be rejected even though it names the same component.
+			if strings.EqualFold(comp.Name, name) || strings.EqualFold(comp.Type, name) {
 				return comp, true
 			}
 		}
@@ -217,42 +222,68 @@ func readChoice(max int) (int, bool) {
 // tool available on this machine. It returns an error when no tool is
 // found (the caller falls back to printing the text).
 func copyToClipboard(text string) error {
-	type candidate struct {
-		name   string
-		args   []string
-		viaCmd bool // run through cmd.exe — needed for builtins like clip
-	}
-	var candidates []candidate
-	switch runtime.GOOS {
-	case "darwin":
-		candidates = []candidate{{"pbcopy", nil, false}}
-	case "windows":
-		// clip is a cmd.exe builtin, not an executable on PATH, so
-		// exec.LookPath("clip") always fails — invoke it via cmd.exe.
-		candidates = []candidate{{"clip", nil, true}}
-	default: // linux and the rest
-		candidates = []candidate{
-			{"xclip", []string{"-selection", "clipboard"}, false},
-			{"xsel", []string{"--clipboard", "--input"}, false},
-			{"wl-copy", nil, false},
-		}
-	}
+	candidates := clipboardCandidates(runtime.GOOS)
 
+	foundTool := false
+	var lastErr error
 	for _, cand := range candidates {
 		var cmd *exec.Cmd
 		if cand.viaCmd {
+			foundTool = true
 			cmd = exec.Command("cmd.exe", "/c", cand.name)
 		} else {
 			path, err := exec.LookPath(cand.name)
 			if err != nil {
 				continue
 			}
+			foundTool = true
 			cmd = exec.Command(path, cand.args...)
 		}
 		cmd.Stdin = bytes.NewReader([]byte(text))
 		if err := cmd.Run(); err == nil {
 			return nil
+		} else {
+			lastErr = fmt.Errorf("clipboard tool %s failed: %w", cand.name, err)
 		}
 	}
+	if foundTool {
+		// A tool existed but failed to run: say so, with the
+		// failure — the old code reported "no clipboard tool
+		// found" here and hid the real error.
+		return lastErr
+	}
 	return fmt.Errorf("no clipboard tool found")
+}
+
+// clipboardCandidate is one way to reach the system clipboard.
+type clipboardCandidate struct {
+	name   string
+	args   []string
+	viaCmd bool // run through cmd.exe — needed for builtins like clip
+}
+
+// clipboardCandidates lists the clipboard tools for an OS, in
+// preference order.
+func clipboardCandidates(goos string) []clipboardCandidate {
+	switch goos {
+	case "darwin":
+		return []clipboardCandidate{{"pbcopy", nil, false}}
+	case "windows":
+		// clip is a cmd.exe builtin, not an executable on PATH, so
+		// exec.LookPath("clip") always fails — invoke it via cmd.exe.
+		// It reads the OEM/ANSI codepage, so non-ASCII block XML
+		// can come out mangled; PowerShell Set-Clipboard takes
+		// UTF-8 from stdin instead, so it goes first and clip
+		// stays as the fallback.
+		return []clipboardCandidate{
+			{"powershell", []string{"-NoProfile", "-Command", "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::In.ReadToEnd() | Set-Clipboard"}, false},
+			{"clip", nil, true},
+		}
+	default: // linux and the rest
+		return []clipboardCandidate{
+			{"xclip", []string{"-selection", "clipboard"}, false},
+			{"xsel", []string{"--clipboard", "--input"}, false},
+			{"wl-copy", nil, false},
+		}
+	}
 }

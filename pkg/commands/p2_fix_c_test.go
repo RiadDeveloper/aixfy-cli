@@ -11,7 +11,77 @@ import (
 	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
+
+	pkgblocks "aixfy/pkg/blocks"
 )
+
+// P2 T2 (commands/UX): `aixfy copy --component` only matched
+// the short component name — the fully-qualified type from
+// components.json (what the Designer shows) was rejected. Both
+// now match.
+func TestP2C_CopyComponentAcceptsFullyQualifiedType(t *testing.T) {
+	c := &CopyCommand{lgr: services.NewLogger()}
+	comps := []pkgblocks.ComponentMetadata{
+		{Name: "PropTest", Type: "com.example.props.proptest.PropTest"},
+		{Name: "Helper", Type: "com.example.props.proptest.Helper"},
+	}
+	if _, ok := c.pickComponent(comps, "com.example.props.proptest.PropTest"); !ok {
+		t.Fatal("pickComponent(fully-qualified type) failed")
+	}
+	if _, ok := c.pickComponent(comps, "proptest"); !ok {
+		t.Fatal("pickComponent(short name, case-insensitive) failed")
+	}
+	if _, ok := c.pickComponent(comps, "com.example.Nope"); ok {
+		t.Fatal("pickComponent(unknown type) succeeded")
+	}
+}
+
+// P2 T2 (commands/UX): copyToClipboard reported "no clipboard
+// tool found" even when a tool existed but failed to run —
+// hiding the real error. It now distinguishes the two.
+func TestP2C_CopyToClipboardReportsToolFailure(t *testing.T) {
+	dir := t.TempDir()
+	// A fake xclip that exists but fails.
+	fake := filepath.Join(dir, "xclip")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	err := copyToClipboard("hello")
+	if err == nil {
+		t.Fatal("copyToClipboard with a failing xclip: want an error, got none")
+	}
+	if strings.Contains(err.Error(), "no clipboard tool found") {
+		t.Fatalf("copyToClipboard with a failing xclip: %q — the tool exists, it failed", err.Error())
+	}
+	if !strings.Contains(err.Error(), "xclip") {
+		t.Fatalf("copyToClipboard error %q does not name the failing tool", err.Error())
+	}
+	// Positive control: with no tool at all, the message still
+	// says so.
+	empty := t.TempDir()
+	t.Setenv("PATH", empty)
+	if err := copyToClipboard("hello"); err == nil || !strings.Contains(err.Error(), "no clipboard tool found") {
+		t.Fatalf("copyToClipboard with no tool: %v, want 'no clipboard tool found'", err)
+	}
+}
+
+// P2 T2 (commands/UX, OS P2-6): on Windows `clip` reads the
+// OEM/ANSI codepage, so non-ASCII block XML could come out
+// mangled. PowerShell Set-Clipboard (UTF-8 from stdin) is now
+// tried first, with clip as the fallback.
+func TestP2C_WindowsClipboardPrefersPowerShell(t *testing.T) {
+	cands := clipboardCandidates("windows")
+	if len(cands) < 2 {
+		t.Fatalf("windows clipboard candidates = %v, want powershell first, clip second", cands)
+	}
+	if cands[0].name != "powershell" || !strings.Contains(strings.Join(cands[0].args, " "), "Set-Clipboard") {
+		t.Fatalf("first windows clipboard candidate = %+v, want powershell Set-Clipboard", cands[0])
+	}
+	if cands[1].name != "clip" {
+		t.Fatalf("second windows clipboard candidate = %+v, want clip as fallback", cands[1])
+	}
+}
 
 // P2 T2 (commands/UX): `aixfy clean` ignored a .AIXFY it could
 // not read and reported success — nothing was cleaned, but the
