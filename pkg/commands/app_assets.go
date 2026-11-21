@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -88,6 +89,16 @@ func ValidateAppAssets(projectDir string, entries []string, assets []string) ([]
 		}
 		if info.IsDir() {
 			return nil, fmt.Errorf("app asset %q is a directory, not a file", entry)
+		}
+		// A symlink inside the project could point outside it —
+		// Stat follows it silently, so the outside file would
+		// ship as assets/<basename>. Resolve and verify it stays
+		// inside the project (see resolveInsideProject).
+		if _, err := resolveInsideProject(projectDir, abs); err != nil {
+			if errors.Is(err, errEscapesProject) {
+				return nil, fmt.Errorf("app asset %q escapes the project directory", entry)
+			}
+			return nil, fmt.Errorf("app asset %q cannot be resolved: %v", entry, err)
 		}
 		name := filepath.ToSlash(filepath.Base(rel))
 		if prev, ok := seenName[name]; ok {

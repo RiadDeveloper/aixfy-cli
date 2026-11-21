@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"aixfy/pkg/services"
 )
 
 // ResFile is one validated file under the project's `res/`
@@ -28,8 +31,11 @@ type ResFile struct {
 // values, drawable, mipmap, xml, color, menu, animator, anim (with
 // an optional qualifier such as values-v21), and the file name must
 // start with a lowercase letter and contain only letters, digits,
-// '-', '+' and '_', followed by a dot and an extension.
-var resFilePathPattern = regexp.MustCompile(`^(?:(layout|values|drawable|mipmap|xml|color|menu|animator|anim)[a-zA-Z0-9-+_]*/)?[a-z][a-zA-Z0-9-+_]*\.[a-zA-Z0-9]+$`)
+// '-', '+' and '_', followed by a dot and an extension. The
+// directory is required, like in xmls: a bare file name would make
+// MIT's XmlConfig.createXmls throw a NullPointerException at
+// app-build time (see xmlResPathPattern).
+var resFilePathPattern = regexp.MustCompile(`^(layout|values|drawable|mipmap|xml|color|menu|animator|anim)[a-zA-Z0-9-+_]*/[a-z][a-zA-Z0-9-+_]*\.[a-zA-Z0-9]+$`)
 
 // ValidateResDir walks the project's `res/` directory and validates
 // every file in it. A missing or empty `res/` returns (nil, nil)
@@ -95,13 +101,11 @@ func ValidateResDir(projectDir string, xmls []string) ([]ResFile, error) {
 
 	// The walk itself cannot escape res/ — but a symlink inside
 	// res/ could point outside the project, so a linked file must
-	// resolve to a real file inside the project directory.
-	projAbs, err := filepath.Abs(projectDir)
-	if err != nil {
-		return nil, fmt.Errorf("res: cannot resolve the project directory: %v", err)
-	}
-	projAbs = filepath.Clean(projAbs)
-
+	// resolve to a real file inside the project directory. The
+	// comparison is case-insensitive on Windows/macOS, whose
+	// filesystems are case-insensitive — a resolved path differing
+	// from the project dir only by case is still inside it (see
+	// resolveInsideProject).
 	var out []ResFile
 	walkErr := filepath.WalkDir(resDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -116,13 +120,12 @@ func ValidateResDir(projectDir string, xmls []string) ([]ResFile, error) {
 		}
 		rel = filepath.ToSlash(rel)
 		if d.Type()&fs.ModeSymlink != 0 {
-			resolved, err := filepath.EvalSymlinks(path)
+			resolved, err := resolveInsideProject(projectDir, path)
 			if err != nil {
+				if errors.Is(err, errEscapesProject) {
+					return fmt.Errorf("res file %q escapes the project directory", rel)
+				}
 				return fmt.Errorf("res file %q cannot be resolved: %v", rel, err)
-			}
-			resolved = filepath.Clean(resolved)
-			if resolved != projAbs && !strings.HasPrefix(resolved, projAbs+string(os.PathSeparator)) {
-				return fmt.Errorf("res file %q escapes the project directory", rel)
 			}
 			fi, err := os.Stat(resolved)
 			if err != nil || fi.IsDir() {
@@ -130,7 +133,7 @@ func ValidateResDir(projectDir string, xmls []string) ([]ResFile, error) {
 			}
 		}
 		if !resFilePathPattern.MatchString(rel) {
-			return fmt.Errorf("res file %q is not a valid Android resource path: the directory must be one of layout, values, drawable, mipmap, xml, color, menu, animator, anim (with an optional qualifier such as values-v21), and the file name must start with a lowercase letter and contain only letters, digits, '-', '+' and '_'", rel)
+			return fmt.Errorf("res file %q is not a valid Android resource path: the path must start with a resource directory — one of layout, values, drawable, mipmap, xml, color, menu, animator, anim (with an optional qualifier such as values-v21) — and the file name must start with a lowercase letter and contain only letters, digits, '-', '+' and '_'", rel)
 		}
 		if xmlsPaths[rel] {
 			return fmt.Errorf("res file %q is also listed in xmls: — it would be staged twice; keep it in one place", rel)
@@ -139,7 +142,19 @@ func ValidateResDir(projectDir string, xmls []string) ([]ResFile, error) {
 		if err != nil {
 			return fmt.Errorf("res file %q cannot be read: %v", rel, err)
 		}
-		isXML := strings.HasSuffix(rel, ".xml")
+		// The extension check is case-insensitive on purpose:
+		// a file ending in .XML is an XML file, and silently
+		// treating it as a non-XML file would drop it from the
+		// "xmls" array while the build warns — wrongly — that
+		// it is not XML. MIT's build server only accepts
+		// lowercase .xml (its XmlConfig regex requires it), so
+		// an uppercase variant cannot reach the app as-is: fail
+		// loudly and tell the author to rename it, instead of
+		// shipping a .aix that quietly loses the file.
+		isXML := services.HasExtFold(rel, ".xml")
+		if isXML && !strings.HasSuffix(rel, ".xml") {
+			return fmt.Errorf("res file %q has an uppercase .XML extension — MIT's build server only accepts lowercase .xml; rename it to %q", rel, rel[:len(rel)-len(".XML")]+".xml")
+		}
 		if isXML {
 			if err := checkWellFormedXML(data); err != nil {
 				return fmt.Errorf("res file %q is not well-formed XML: %v", rel, err)

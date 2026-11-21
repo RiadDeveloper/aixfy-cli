@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -216,6 +217,15 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 	bc.validatedAppAssets = appAssets
+
+	// Validate `assets:` up front, same as `xmls:`/`app_assets:`:
+	// a missing file, a nested path, or a symlink escaping the
+	// project must fail the build here with the entry named.
+	if err := ValidateAssets(bc.fs.Cwd, cfg.Assets); err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
 
 	// Apply command line overrides
 	if useGradle {
@@ -2131,6 +2141,11 @@ func (bc *BuildCommand) copyAssets(cfg *config.Config) error {
 	if len(cfg.Assets) == 0 {
 		return nil
 	}
+	// Defensive: Run validates up front, but never stage
+	// unvalidated entries if this is ever called directly.
+	if err := ValidateAssets(bc.fs.Cwd, cfg.Assets); err != nil {
+		return err
+	}
 	assetsDir := filepath.Join(bc.fs.Cwd, "assets")
 	assetsDestDir := filepath.Join(bc.fs.BuildRawDir(), "assets")
 	os.MkdirAll(assetsDestDir, 0755)
@@ -2139,8 +2154,8 @@ func (bc *BuildCommand) copyAssets(cfg *config.Config) error {
 		src := filepath.Join(assetsDir, el)
 		dest := filepath.Join(assetsDestDir, el)
 		if _, err := os.Stat(src); err == nil {
-			// Nested asset paths (e.g. "data/nested/file.json")
-			// need their parent dirs, like copyXmls already does.
+			// Nested asset paths are rejected by ValidateAssets
+			// above, so dest is always a top-level file here.
 			if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 				return err
 			}
@@ -2149,6 +2164,73 @@ func (bc *BuildCommand) copyAssets(cfg *config.Config) error {
 			}
 		} else {
 			return fmt.Errorf("asset %s does not exist", el)
+		}
+	}
+	return nil
+}
+
+// ValidateAssets resolves and validates the `assets:` entries from
+// aixfy.yml. Each entry is a path relative to the project's
+// `assets/` directory; every failure names the entry and the
+// problem — a missing file, a directory, a duplicate, an absolute
+// path, a symlink escaping the project, or a nested path fails the
+// build loudly here, never silently skipped. An empty list returns
+// nil and changes nothing.
+//
+// A nested path (e.g. "data/nested/file.json") is rejected, not
+// flattened: MIT's AttachCompAssets copies each listed asset from
+// <extCompDir>/assets/<name> into the APK with Guava Files.copy,
+// which creates no parent directories — so a nested name fails the
+// app build. Flattening would silently change the runtime path the
+// extension reads, so rejecting loudly is the honest fix.
+func ValidateAssets(projectDir string, assets []string) error {
+	if len(assets) == 0 {
+		return nil
+	}
+	assetsDir := filepath.Join(projectDir, "assets")
+	for _, entry := range assets {
+		if entry == "" {
+			return fmt.Errorf("assets: entry must not be empty")
+		}
+		if filepath.IsAbs(entry) || (len(entry) >= 2 && entry[1] == ':') {
+			return fmt.Errorf("asset %q must be a path relative to the assets/ directory, not absolute", entry)
+		}
+		// A `..` segment is a traversal attempt even when Clean
+		// would neutralise it — flag it before Clean runs.
+		slashed := strings.ReplaceAll(entry, "\\", "/")
+		for _, seg := range strings.Split(slashed, "/") {
+			if seg == ".." {
+				return fmt.Errorf("asset %q contains a \"..\" segment and escapes the project directory", entry)
+			}
+		}
+		rel := filepath.ToSlash(filepath.Clean(slashed))
+		if strings.HasPrefix(rel, "/") {
+			return fmt.Errorf("asset %q must be a path relative to the assets/ directory, not absolute", entry)
+		}
+		if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+			return fmt.Errorf("asset %q escapes the project directory", entry)
+		}
+		if strings.Contains(rel, "/") {
+			return fmt.Errorf("asset %q is a nested path under assets/ — MIT's build server cannot create parent directories for extension assets, so only top-level files under assets/ are allowed; flatten the file to assets/%s or list it under app_assets: instead", entry, filepath.Base(rel))
+		}
+		abs := filepath.Join(assetsDir, filepath.FromSlash(rel))
+		info, err := os.Stat(abs)
+		if err != nil {
+			return fmt.Errorf("asset %q does not exist", entry)
+		}
+		if info.IsDir() {
+			return fmt.Errorf("asset %q is a directory, not a file", entry)
+		}
+		// A symlink inside assets/ could point outside the
+		// project — Stat/copyFile follow it silently, so the
+		// outside file would ship in the .aix. Resolve and
+		// verify it stays inside the project (see
+		// resolveInsideProject).
+		if _, err := resolveInsideProject(projectDir, abs); err != nil {
+			if errors.Is(err, errEscapesProject) {
+				return fmt.Errorf("asset %q escapes the project directory", entry)
+			}
+			return fmt.Errorf("asset %q cannot be resolved: %v", entry, err)
 		}
 	}
 	return nil

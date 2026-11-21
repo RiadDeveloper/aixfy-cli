@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,15 +22,22 @@ type XmlFile struct {
 
 // xmlResPathPattern is MIT's own rule for a custom-XML path, copied
 // from XmlConfig.createXmls in appinventor-sources
-// (buildserver/.../tasks/android/XmlConfig.java): an optional
-// resource directory — one of layout, values, drawable, mipmap,
-// xml, color, menu, animator, anim, with an optional qualifier
-// suffix such as values-v21 — and a file name starting with a
-// lowercase letter, containing only letters, digits, '-', '+' and
-// '_', ending in .xml. The build server rejects anything else at
-// app-build time with "invalid path or name", so the extension
-// build rejects it here instead, with the file named.
-var xmlResPathPattern = regexp.MustCompile(`^(?:(layout|values|drawable|mipmap|xml|color|menu|animator|anim)[a-zA-Z0-9-+_]*/)?[a-z][a-zA-Z0-9-+_]*\.xml$`)
+// (buildserver/.../tasks/android/XmlConfig.java): a resource
+// directory — one of layout, values, drawable, mipmap, xml, color,
+// menu, animator, anim, with an optional qualifier suffix such as
+// values-v21 — and a file name starting with a lowercase letter,
+// containing only letters, digits, '-', '+' and '_', ending in
+// .xml. The build server rejects anything else at app-build time
+// with "invalid path or name", so the extension build rejects it
+// here instead, with the file named.
+//
+// The directory is REQUIRED here even though MIT's regex makes it
+// optional: with a bare file name ("foo.xml") XmlConfig.createXmls
+// calls new File(parts[0]).getParent(), which is null, and
+// createDir(resDir, null) throws a NullPointerException — the app
+// build dies. A bare name passes MIT's regex but can never build,
+// so it fails here instead.
+var xmlResPathPattern = regexp.MustCompile(`^(layout|values|drawable|mipmap|xml|color|menu|animator|anim)[a-zA-Z0-9-+_]*/[a-z][a-zA-Z0-9-+_]*\.xml$`)
 
 // ValidateXmls resolves and validates the `xmls:` entries from
 // aixfy.yml. Each entry is a path relative to the project directory
@@ -60,7 +68,18 @@ func ValidateXmls(projectDir string, xmls []string) ([]XmlFile, error) {
 		// is a traversal on Windows even though `\` is a legal
 		// filename character on Linux, and this tool builds for
 		// Windows too.
-		rel := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(entry, "\\", "/")))
+		slashed := strings.ReplaceAll(entry, "\\", "/")
+		// A `..` segment is a traversal attempt even when Clean
+		// would neutralise it: `xml\..\evil.xml` cleans to
+		// `evil.xml`, which would otherwise be reported as a
+		// missing file (or silently embedded when it exists at
+		// the project root). Flag it before Clean runs.
+		for _, seg := range strings.Split(slashed, "/") {
+			if seg == ".." {
+				return nil, fmt.Errorf("xml file %q contains a \"..\" segment and escapes the project directory", entry)
+			}
+		}
+		rel := filepath.ToSlash(filepath.Clean(slashed))
 		if strings.HasPrefix(rel, "/") {
 			return nil, fmt.Errorf("xml file %q must be a path relative to the project directory, not absolute", entry)
 		}
@@ -75,7 +94,7 @@ func ValidateXmls(projectDir string, xmls []string) ([]XmlFile, error) {
 			return nil, fmt.Errorf("xml file %q must end in .xml", entry)
 		}
 		if !xmlResPathPattern.MatchString(rel) {
-			return nil, fmt.Errorf("xml file %q is not a valid Android resource path: the directory must be one of layout, values, drawable, mipmap, xml, color, menu, animator, anim (with an optional qualifier such as values-v21), and the file name must start with a lowercase letter and contain only letters, digits, '-', '+' and '_'", entry)
+			return nil, fmt.Errorf("xml file %q is not a valid Android resource path: the path must start with a resource directory — one of layout, values, drawable, mipmap, xml, color, menu, animator, anim (with an optional qualifier such as values-v21) — and the file name must start with a lowercase letter and contain only letters, digits, '-', '+' and '_'", entry)
 		}
 		abs := filepath.Join(projectDir, filepath.FromSlash(rel))
 		info, err := os.Stat(abs)
@@ -84,6 +103,18 @@ func ValidateXmls(projectDir string, xmls []string) ([]XmlFile, error) {
 		}
 		if info.IsDir() {
 			return nil, fmt.Errorf("xml file %q is a directory, not a file", entry)
+		}
+		// A symlink inside the project could point outside it —
+		// Stat/ReadFile follow it silently, so the outside file's
+		// contents would land in component_build_infos.json.
+		// Resolve and verify it stays inside the project, the
+		// same check ValidateResDir applies (see
+		// resolveInsideProject).
+		if _, err := resolveInsideProject(projectDir, abs); err != nil {
+			if errors.Is(err, errEscapesProject) {
+				return nil, fmt.Errorf("xml file %q escapes the project directory", entry)
+			}
+			return nil, fmt.Errorf("xml file %q cannot be resolved: %v", entry, err)
 		}
 		data, err := os.ReadFile(abs)
 		if err != nil {
