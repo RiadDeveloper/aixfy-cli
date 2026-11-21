@@ -1,0 +1,169 @@
+package commands
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
+)
+
+// Xtend support (`xtend: true` in aixfy.yml).
+//
+// A `.xtend` file under `src/` (same layout as the Java sources)
+// is compiled with the Xtend batch compiler
+// (org.eclipse.xtend.core 2.38.0, from Maven Central) to generated
+// Java, which then feeds the normal javac pipeline — pre-compile
+// pass, annotation processor, D8 — exactly like a hand-written
+// .java file. The generated Java keeps the source annotations
+// (@DesignerComponent, @SimpleFunction, …), so the processor sees
+// the component exactly as if it had been written in Java (verified
+// live: an Xtend-written component builds a valid .aix with its
+// methods in components.json).
+//
+// The compiler is a build tool, like kotlinc: `aixfy sync` fetches
+// it into the build-libs box when a project sets `xtend: true`
+// (42 artifacts, ~27 MB — Xtext, EMF, Guice, ECJ), and the build
+// fails loudly with the sync hint when it is not there yet. The
+// two small runtime libraries the generated code may need
+// (org.eclipse.xtend.lib, org.eclipse.xtext.xbase.lib) resolve as
+// ordinary compile-scope project dependencies instead, so they land
+// on the compile classpath and merge into AndroidRuntime.jar —
+// MIT's runtime does not provide them, unlike the Kotlin stdlib.
+//
+// Why 2.38.0: it is the newest Xtend with a compiler jar on Maven
+// Central. 2.40.0 and later publish org.eclipse.xtend.core as
+// packaging "pom" only (the bundles moved under the relocated
+// parent), so there is no compiler jar to fetch under that
+// coordinate. Pinning the version here means a newer Xtend needs a
+// deliberate change, not a silent drift.
+//
+// The generated Java lives in `.AIXFY/build/gen/xtend/` (build
+// intermediates only, never in `src/`), and the fingerprint already
+// hashes the whole `src/` tree plus aixfy.yml, so editing a .xtend
+// file or toggling the flag triggers a rebuild.
+//
+// Honest limits (also in README): the static analyzer only reads
+// .java/.kt sources, so it never sees Xtend components (its
+// pre-build diagnostics simply do not apply to them — the
+// processor still generates the real metadata from the compiled
+// classes); and `aixfy ide` writes no Xtend editor glue — VS
+// Code/IntelliJ/Eclipse see the generated Java, not the .xtend
+// sources.
+
+// xtendBatchMain is the batch compiler's CLI entry point. (The
+// XtendBatchCompiler class itself has no main method.)
+const xtendBatchMain = "org.eclipse.xtend.core.compiler.batch.Main"
+
+// runXtendCompiler runs the Xtend batch compiler over a project's
+// src/ directory: compilerJars is the compiler classpath
+// (XtendCompilerJars), projectCp the classpath the generated code
+// compiles against (the extension's normal compile classpath —
+// android.jar, runtime jars, dependencies, plus the two Xtend
+// runtime libraries), srcDir the directory holding the .xtend
+// files, genDir where the generated Java goes. logFn receives the
+// compiler's output lines for the build log.
+//
+// The compiler's exit code alone cannot be trusted: a missing
+// xtext.xbase.lib on the project classpath logs errors yet exits
+// 0 with no output. So the caller also passes the expected
+// outputs, and a missing one fails loudly with the compiler log
+// attached — a half-generated tree must never reach javac, where
+// it would die as a confusing "cannot find symbol".
+func runXtendCompiler(compilerJars, projectCp []string, srcDir, genDir string, javaExe string, logFn func(string)) ([]string, error) {
+	args := []string{
+		"-cp", strings.Join(compilerJars, getCpSeparator()),
+		xtendBatchMain,
+		"-cp", strings.Join(projectCp, getCpSeparator()),
+		// UTF-8, always: string templates use « » for interpolation,
+		// and the platform default encoding reads them as invalid
+		// bytes (U+FFFD) — the template then compiles to a literal
+		// string with the interpolation silently lost.
+		"-encoding", "UTF-8",
+		"-d", getShortPath(genDir),
+		getShortPath(srcDir),
+	}
+	var output []string
+	collecting := func(line string) {
+		output = append(output, line)
+		if logFn != nil {
+			logFn(line)
+		}
+	}
+	pr := &utils.ProcessRunner{LogCallback: collecting}
+	if err := pr.RunExecutable(javaExe, args, nil); err != nil {
+		return nil, fmt.Errorf("Xtend compiler failed: %w\ncompiler output:\n%s", err, strings.Join(output, "\n"))
+	}
+	return output, nil
+}
+
+// compileXtendFiles runs the Xtend batch compiler over every .xtend
+// file and returns the generated .java files, which the caller feeds
+// into the normal javac pipeline. A missing compiler (no `aixfy
+// sync` yet) fails loudly with the sync hint; a .xtend file that
+// produces no Java fails loudly with the file named and the compiler
+// log attached.
+func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []string, compileClasspath []string) ([]string, error) {
+	compilerJars, err := bc.lib.XtendCompilerJars()
+	if err != nil {
+		return nil, fmt.Errorf("Xtend compiler not found (%v) — run `aixfy sync` first: with `xtend: true` it fetches %s from Maven Central", err, services.XtendCoreCoord)
+	}
+
+	genDir := bc.fs.BuildGenXtendDir()
+	if err := os.RemoveAll(genDir); err != nil {
+		return nil, fmt.Errorf("failed to clean Xtend output dir %s: %w", genDir, err)
+	}
+	if err := os.MkdirAll(genDir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create Xtend output dir %s: %w", genDir, err)
+	}
+
+	// Expected outputs, computed from the sources before running:
+	// src/com/example/Foo.xtend -> gen/com/example/Foo.java.
+	// The compiler is expected to produce exactly these; a missing
+	// one means the file failed to compile, even when the process
+	// exits 0 (see runXtendCompiler).
+	expected := make([]string, 0, len(xtendFiles))
+	for _, f := range xtendFiles {
+		rel, err := filepath.Rel(bc.fs.SrcDir(), f)
+		if err != nil {
+			return nil, fmt.Errorf("Xtend source %s is not under src/ (%s): %w", f, bc.fs.SrcDir(), err)
+		}
+		expected = append(expected, filepath.Join(genDir, strings.TrimSuffix(rel, filepath.Ext(rel))+".java"))
+	}
+
+	output, err := runXtendCompiler(compilerJars, compileClasspath, bc.fs.SrcDir(), genDir, bc.javaExe(), bc.logLine)
+	if err != nil {
+		return nil, err
+	}
+
+	var missing []string
+	for _, want := range expected {
+		if _, err := os.Stat(want); err != nil {
+			missing = append(missing, want)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("Xtend compiler produced no Java for %d .xtend file(s) (missing: %s) — the .xtend sources have errors; compiler output:\n%s", len(missing), strings.Join(missing, ", "), strings.Join(output, "\n"))
+	}
+
+	var generated []string
+	walkErr := filepath.WalkDir(genDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.EqualFold(filepath.Ext(path), ".java") {
+			generated = append(generated, path)
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return nil, fmt.Errorf("failed to list generated Xtend sources in %s: %w", genDir, walkErr)
+	}
+	sort.Strings(generated)
+	bc.lgr.Info(fmt.Sprintf("Compiled %d Xtend file(s) -> %d generated Java file(s)", len(xtendFiles), len(generated)))
+	return generated, nil
+}

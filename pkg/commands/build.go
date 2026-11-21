@@ -646,6 +646,19 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		runProguard = *cfg.Proguard
 	}
 
+	// Xtend needs shrinking: the Xtend runtime libraries pull in
+	// Guava (several MB), so an unshrunk .aix blows past the 4 MB
+	// Designer limit — measured 4.17 MB for a two-method probe.
+	// R8 strips the uncalled library classes and the same probe
+	// ships at ~5 KB. Force it on unless the user already shrinks
+	// with ProGuard, and say so. (A user who set R8: false
+	// explicitly gets the same treatment: with Xtend on,
+	// no-shrinking is not a working build.)
+	if cfg.Xtend && !runR8 && !runProguard {
+		runR8 = true
+		bc.lgr.Info("Xtend enabled: shrinking with R8 (required — the Xtend runtime libraries are too large to ship unshrunk)")
+	}
+
 	if runR8 {
 		bc.lgr.StartTask("Optimizing and obfuscating the bytecode using R8")
 		if err := bc.execR8(cfg, artJarPath); err != nil {
@@ -971,8 +984,8 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 
 	// Stale .class files from a previous build (e.g. a deleted source
 	// file) must not survive into the new build: clear the classes,
-	// kapt and AIDL-gen dirs first, then recreate them.
-	for _, dir := range []string{bc.fs.BuildClassesDir(), bc.fs.BuildKaptDir(), bc.fs.BuildGenAidlDir()} {
+	// kapt and AIDL/Xtend-gen dirs first, then recreate them.
+	for _, dir := range []string{bc.fs.BuildClassesDir(), bc.fs.BuildKaptDir(), bc.fs.BuildGenAidlDir(), bc.fs.BuildGenXtendDir()} {
 		if err := os.RemoveAll(dir); err != nil {
 			return fmt.Errorf("failed to clean build dir %s: %w", dir, err)
 		}
@@ -984,6 +997,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	var javaFiles []string
 	var ktFiles []string
 	var aidlFiles []string
+	var xtendFiles []string
 
 	walkErr := filepath.WalkDir(bc.fs.SrcDir(), func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -1000,6 +1014,8 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 				ktFiles = append(ktFiles, path)
 			case ".aidl":
 				aidlFiles = append(aidlFiles, path)
+			case ".xtend":
+				xtendFiles = append(xtendFiles, path)
 			}
 		}
 		return nil
@@ -1021,7 +1037,19 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		javaFiles = append(javaFiles, generated...)
 	}
 
-	fileCount := len(javaFiles) + len(ktFiles)
+	// Xtend next, same deal: the generated Java joins javaFiles
+	// and goes through both javac passes. The flag gates it — a
+	// .xtend file without `xtend: true` fails here, loudly,
+	// instead of being silently skipped (the compiler is only
+	// fetched by `aixfy sync` when the flag is on, so compiling
+	// without it would die confusingly later).
+	if len(xtendFiles) > 0 {
+		if !cfg.Xtend {
+			return fmt.Errorf("found %d .xtend file(s) in %s but `xtend: true` is not set in aixfy.yml — set it (and run `aixfy sync` once to fetch the Xtend compiler), or remove the .xtend files", len(xtendFiles), bc.fs.SrcDir())
+		}
+	}
+
+	fileCount := len(javaFiles) + len(ktFiles) + len(xtendFiles)
 	if fileCount == 0 {
 		return fmt.Errorf("no source files found in %s", bc.fs.SrcDir())
 	}
@@ -1030,6 +1058,18 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	compileClasspath, err := bc.buildCompileClasspath(cfg)
 	if err != nil {
 		return err
+	}
+
+	// Xtend runs on the compile classpath (the batch compiler needs
+	// android.jar, the runtime jars and the two Xtend runtime
+	// libraries on its project classpath), and its generated Java
+	// joins javaFiles for the javac passes below.
+	if len(xtendFiles) > 0 {
+		generated, err := bc.compileXtendFiles(cfg, xtendFiles, compileClasspath)
+		if err != nil {
+			return err
+		}
+		javaFiles = append(javaFiles, generated...)
 	}
 
 	if len(ktFiles) > 0 {
@@ -1435,6 +1475,25 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 	return sourcesJarPath, nil
 }
 
+// mergeSkippedClassEntry reports whether a single class entry must
+// never merge into AndroidRuntime.jar (and therefore never reach
+// D8), even though its jar merges otherwise.
+//
+// The one entry today is com/google/errorprone/annotations/
+// Modifier.class: the bundled R8 3.3.75 NPE-crashes parsing it
+// ("Cannot invoke String.length() because <parameter1> is null",
+// reproduced against the error_prone_annotations jar alone;
+// removing just this class makes D8 pass). Modifier is referenced
+// only by the RequiredModifiers annotation (CLASS retention), so
+// no code at runtime ever loads it — and the rest of the jar MUST
+// merge: R8 fails the build on a missing CanIgnoreReturnValue when
+// a kept Guava class references it, so dropping the whole jar
+// breaks every R8 build that actually uses Guava. Revisit when the
+// bundled R8 is upgraded.
+func mergeSkippedClassEntry(name string) bool {
+	return name == "com/google/errorprone/annotations/Modifier.class"
+}
+
 func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *config.Config, zipOptimize bool) (string, error) {
 	artJarPath := filepath.Join(bc.fs.BuildRawDir(), "files", "AndroidRuntime.jar")
 	os.MkdirAll(filepath.Dir(artJarPath), 0755)
@@ -1635,6 +1694,43 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 					bc.lgr.Dbg(fmt.Sprintf("Filtering out class already provided by AI2: %s", file.Name))
 					continue
 				}
+				// One class crashes the bundled R8 3.3.75 (see
+				// mergeSkippedClassEntry); drop just it, never
+				// the whole jar — R8 needs the rest.
+				if mergeSkippedClassEntry(file.Name) {
+					bc.lgr.Warn(fmt.Sprintf("Dropping %s from %s: it crashes the bundled R8 3.3.75 (NPE parsing the class); it is only referenced by a CLASS-retention annotation, so nothing at runtime needs it", file.Name, filepath.Base(jarPath)))
+					continue
+				}
+				rc, err := file.Open()
+				if err != nil {
+					depZr.Close()
+					return "", err
+				}
+				data, err := io.ReadAll(rc)
+				rc.Close()
+				if err != nil {
+					depZr.Close()
+					return "", err
+				}
+				// D8 refuses MethodHandle.invoke/invokeExact below
+				// Android O (API 26), so one dependency class that
+				// calls either breaks the whole build even when
+				// nothing ever calls that class — Guava's hashing
+				// internals are the real case (two classes in the
+				// whole guava-jre tree, which Xtend's runtime libs
+				// pull in). Below API 26 those classes cannot run
+				// on the target device anyway, so drop them from
+				// the merged jar instead of failing the build —
+				// and say so, naming each one. Only dependency
+				// jars are filtered: the extension's own classes
+				// merge in step 1 above, so user code calling
+				// MethodHandle.invoke still fails loudly at D8,
+				// as it should. At min-api 26+ D8 accepts them,
+				// so no filtering runs at all.
+				if cfg.MinSDK < 26 && strings.HasSuffix(file.Name, ".class") && classUsesMethodHandleInvoke(data) {
+					bc.lgr.Warn(fmt.Sprintf("Dropping %s from %s: it calls MethodHandle.invoke/invokeExact, which needs Android O (API 26); this project targets API %d", file.Name, filepath.Base(jarPath), cfg.MinSDK))
+					continue
+				}
 				addedPaths[file.Name] = true
 
 				hdr := &zip.FileHeader{
@@ -1648,14 +1744,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 					depZr.Close()
 					return "", err
 				}
-				rc, err := file.Open()
-				if err != nil {
-					depZr.Close()
-					return "", err
-				}
-				_, err = io.Copy(w, rc)
-				rc.Close()
-				if err != nil {
+				if _, err := w.Write(data); err != nil {
 					depZr.Close()
 					return "", err
 				}

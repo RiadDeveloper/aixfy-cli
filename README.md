@@ -4,7 +4,7 @@
 
 # Aixfy
 
-Aixfy is a fast, feature-rich CLI for building MIT App Inventor extensions, written in Go. It replaces Ant for extension development: create a project, write your component in Java or Kotlin, and `aixfy build` hands you a `.aix` ready to import into the App Inventor Designer.
+Aixfy is a fast, feature-rich CLI for building MIT App Inventor extensions, written in Go. It replaces Ant for extension development: create a project, write your component in Java, Kotlin, or Xtend, and `aixfy build` hands you a `.aix` ready to import into the App Inventor Designer.
 
 ## Install
 
@@ -340,6 +340,35 @@ IMyService service = new IMyService.Stub() {
 ```
 
 The generated Java lives in `.AIXFY/build/gen/aidl/` (a build intermediate, never in `src/`), and editing a `.aidl` file triggers a rebuild — the fingerprint hashes the whole `src/` tree. A broken `.aidl` file, or a missing `aidl` tool, fails the build loudly with the file named. The tool is **not bundled** with Aixfy: install the Android SDK build-tools (`sdkmanager "build-tools;36.0.0"`, or Android Studio's SDK Manager) and set `ANDROID_HOME` to the SDK root, or put `aidl` on PATH. MIT's own build server has no AIDL step — this is Aixfy's own support, matching what Fast and Bolt advertise. Test project: `AidlTest` (`~/workspace/aixfy-test-projects/AidlTest/`).
+
+### Xtend sources (`.xtend` under `src/`, `xtend: true`)
+
+Write the component in [Xtend](https://eclipse.dev/Xtend/) — a Java dialect with type inference, string templates (`'''Hello «name»'''`), collection literals (`#["one", "two"]`), and extension methods — and set `xtend: true` in `aixfy.yml` (then run `aixfy sync` once to fetch the compiler). A `.xtend` file under `src/`, next to the Java sources, compiles with the Xtend batch compiler (org.eclipse.xtend.core 2.38.0, from Maven Central) to generated Java, which then goes through the normal javac pipeline — pre-compile pass, annotation processor, D8 — exactly like a hand-written `.java` file. The generated Java keeps the source annotations (`@DesignerComponent`, `@SimpleFunction`, …), so the processor sees the component exactly as if it had been written in Java:
+
+```xtend
+package com.example.myext
+
+import com.google.appinventor.components.annotations.DesignerComponent
+import com.google.appinventor.components.annotations.SimpleFunction
+import com.google.appinventor.components.runtime.AndroidNonvisibleComponent
+import com.google.appinventor.components.runtime.ComponentContainer
+
+@DesignerComponent(version=1, description="Greets, written in Xtend.", iconName="icon.png")
+class MyExt extends AndroidNonvisibleComponent {
+  new(ComponentContainer container) {
+    super(container.$form())
+  }
+
+  @SimpleFunction(description="Greets a name, through Xtend.")
+  def String greet(String name) {
+    '''Hello «name»'''
+  }
+}
+```
+
+Why 2.38.0: it is the newest Xtend with a compiler jar on Maven Central — 2.40.0 and later publish the core artifact as a `pom` only, so there is no compiler jar to fetch. The two small runtime libraries the generated code may need (`org.eclipse.xtend.lib`, `org.eclipse.xtext.xbase.lib`) resolve as ordinary compile-scope project dependencies, so they land on the compile classpath and merge into `AndroidRuntime.jar` — MIT's runtime does not provide them, unlike the Kotlin stdlib.
+
+Two things the build does for you, because the Xtend runtime tree is heavy: **shrinking is forced on** — an unshrunk `.aix` blows past the 4 MB Designer limit (measured 4.17 MB for a two-method probe), so with `xtend: true` the build runs R8 unless you already shrink with ProGuard, and says so in the log; and the merge drops three classes that the bundled R8 3.3.75 cannot dex (error_prone_annotations' `Modifier` enum, which NPE-crashes it, and Guava's two `MethodHandle.invokeExact` hashing classes, which D8 refuses below API 26) — each drop is logged, and none of them is loadable at runtime. The generated Java lives in `.AIXFY/build/gen/xtend/` (a build intermediate, never in `src/`), and editing a `.xtend` file or toggling the flag triggers a rebuild. A `.xtend` file without `xtend: true`, a missing compiler (run `aixfy sync` first), or a broken `.xtend` file all fail the build loudly with the file named. Honest limits: the static analyzer only reads `.java`/`.kt` sources, so its pre-build diagnostics do not apply to Xtend components (the processor still generates the real metadata from the compiled classes), and `aixfy ide` writes no Xtend editor glue — editors see the generated Java, not the `.xtend` sources. Test project: `XtendTest` (`~/workspace/aixfy-test-projects/XtendTest/`).
 
 ### Reproducible builds
 

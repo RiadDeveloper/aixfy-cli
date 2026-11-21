@@ -31,6 +31,20 @@ const (
 	// Both versions are fully independent of each other.
 	AixfycVersion       = "1.0.0"
 	KotlinEngineVersion = "1.9.24"
+
+	// Xtend — the compiler version Aixfy pins, and the two
+	// runtime libraries generated Xtend code may need. 2.38.0 is
+	// the newest Xtend with a compiler jar on Maven Central:
+	// 2.40.0 and later publish org.eclipse.xtend.core as
+	// packaging "pom" only (the bundles moved under the
+	// relocated parent), so there is no compiler jar to fetch
+	// under that coordinate. The runtime libraries are small
+	// (xtend.lib ~137 KB, xbase.lib ~170 KB) and merge into
+	// AndroidRuntime.jar like any compile dependency.
+	XtendVersion   = "2.38.0"
+	XtendCoreCoord = "org.eclipse.xtend:org.eclipse.xtend.core:2.38.0"
+	XtendLibCoord  = "org.eclipse.xtend:org.eclipse.xtend.lib:2.38.0"
+	XbaseLibCoord  = "org.eclipse.xtext:org.eclipse.xtext.xbase.lib:2.38.0"
 )
 
 const KotlinGroupId = "org.jetbrains.kotlin"
@@ -312,6 +326,18 @@ func (ls *LibService) ExtensionDependencies(
 	requiredMap := make(map[string]resolver.Artifact)
 	requiredProvidedMap := make(map[string]resolver.Artifact)
 
+	// With `xtend: true` the two runtime libraries are compile
+	// roots exactly as if the author had listed them under
+	// `dependencies:` (the sync injects them there too) — this
+	// function recomputes reachability from the config, so the
+	// flag has to be the source of truth here as well, or the
+	// libs resolve at sync and then get dropped before the compile
+	// classpath is built.
+	compileDeps := cfg.Dependencies
+	if cfg.Xtend {
+		compileDeps = append(append([]string(nil), cfg.Dependencies...), XtendRuntimeLibCoords()...)
+	}
+
 	// A library listed under `dependencies:`/`shared_deps:` is a
 	// direct compile root: the build ships it. The box scope of the
 	// winning version can say otherwise — an `override:` to a newer
@@ -324,7 +350,7 @@ func (ls *LibService) ExtensionDependencies(
 	// compile root therefore forces compile scope here; a library
 	// listed ONLY as provided is untouched by this set.
 	compileRootKeys := make(map[string]bool)
-	for _, dep := range append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...) {
+	for _, dep := range append(append([]string(nil), compileDeps...), cfg.SharedDeps...) {
 		if HasExtFold(dep, ".jar") || HasExtFold(dep, ".aar") {
 			continue // local files are compile scope already
 		}
@@ -374,7 +400,7 @@ func (ls *LibService) ExtensionDependencies(
 		// merging it. A shared dep that is also in `dependencies:`
 		// is the same root twice — collectRequiredDeps dedupes by
 		// coordinate, so it is collected once.
-		roots := append(append(append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...)
+		roots := append(append(append(append([]string(nil), compileDeps...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...)
 		allExtRemote = resolver.DeduplicateVersions(allExtRemote, roots)
 
 		// Direct dependencies. The scope is forced, not taken from
@@ -385,7 +411,7 @@ func (ls *LibService) ExtensionDependencies(
 		// then silently skip a library the author asked to ship.
 		// Clone: the artifact object is shared with allExtRemote.
 		var direct []resolver.Artifact
-		for _, coord := range append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...) {
+		for _, coord := range append(append([]string(nil), compileDeps...), cfg.SharedDeps...) {
 			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue // skip local
 			}
@@ -1048,6 +1074,37 @@ func (ls *LibService) KaptJars(ktVersion string) ([]string, error) {
 	all, _ := ls.BuildLibArtifacts()
 	idx := ls.buildClasspathIndex(all)
 	return art.ClasspathJars(idx), nil
+}
+
+// XtendCompilerJars returns the jars the Xtend batch compiler runs
+// on: org.eclipse.xtend.core plus its whole transitive tree
+// (Xtext, EMF, Guice, ECJ — 42 artifacts), resolved through the
+// build-libs box that `aixfy sync` fills when a project sets
+// `xtend: true`. Like KotlincJars above, the artifact's own
+// ClasspathJars call walks the resolved tree; the compiler jars
+// never land on the extension's compile classpath or in the .aix
+// — only the two small runtime libraries do (see
+// XtendRuntimeLibCoords), which resolve as ordinary project
+// dependencies instead.
+func (ls *LibService) XtendCompilerJars() ([]string, error) {
+	art, err := ls.findArtifact(ls.BuildLibsBox, XtendCoreCoord)
+	if err != nil {
+		return nil, err
+	}
+	all, _ := ls.BuildLibArtifacts()
+	idx := ls.buildClasspathIndex(all)
+	return art.ClasspathJars(idx), nil
+}
+
+// XtendRuntimeLibCoords are the two libraries generated Xtend code
+// may reference (string templates, list literals, extension
+// methods, …): they resolve as ordinary compile-scope project
+// dependencies when `xtend: true`, so they land on the compile
+// classpath and merge into AndroidRuntime.jar like any other
+// dependency. MIT's runtime does not provide them, so unlike the
+// Kotlin stdlib they cannot stay provided-scope.
+func XtendRuntimeLibCoords() []string {
+	return []string{XtendLibCoord, XbaseLibCoord}
 }
 
 func (ls *LibService) buildClasspathIndex(all []resolver.Artifact) map[string]*resolver.Artifact {
