@@ -204,14 +204,7 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 		if err != nil {
 			continue
 		}
-		newCoord := parsed.GroupID + ":" + parsed.ArtifactID
-		if parsed.Packaging != "" && parsed.Packaging != "jar" {
-			newCoord += ":" + parsed.Packaging
-		}
-		if parsed.Classifier != "" {
-			newCoord += ":" + parsed.Classifier
-		}
-		newCoord += ":" + e.latest
+		newCoord := updatedCoordinate(parsed, e.latest)
 		if !updateCoordLine(lines, e.section, e.coord, newCoord) {
 			dc.lgr.Warn(fmt.Sprintf("Could not find %s in aixfy.yml — skipped.", e.coord))
 			continue
@@ -225,6 +218,24 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 
 	// Download the new versions.
 	return dc.RunSync(false, false, false, false, false)
+}
+
+// updatedCoordinate rebuilds a parsed coordinate with a new version,
+// keeping the packaging and classifier segments so the result
+// re-parses to the same artifact. The packaging segment must stay
+// whenever a classifier is present — even when it is "jar": dropping
+// it turns "g:a:jar:tests:1.0" into "g:a:tests:2.0", which re-parses
+// with "tests" as the packaging instead of the classifier.
+func updatedCoordinate(parsed resolver.ArtifactCoordinate, latest string) string {
+	newCoord := parsed.GroupID + ":" + parsed.ArtifactID
+	if parsed.Packaging != "" && (parsed.Packaging != "jar" || parsed.Classifier != "") {
+		newCoord += ":" + parsed.Packaging
+	}
+	if parsed.Classifier != "" {
+		newCoord += ":" + parsed.Classifier
+	}
+	newCoord += ":" + latest
+	return newCoord
 }
 
 // updateCoordLine replaces oldCoord with newCoord on the single
