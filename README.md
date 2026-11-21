@@ -316,6 +316,20 @@ app_assets:
 
 Each entry must exist and be a file; a missing file, a directory, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named. One honest limit, verified against MIT's source: **MIT has no mechanism for an extension to add a top-level app asset** — the APK's `assets/<name>` files come only from the project's own `assets/` directory in the `.aia`. What an extension *can* do is declare names in the `"assets"` array of `component_build_infos.json`, and the build server then copies the `.aix`'s `<package>/assets/<name>` into the APK at `assets/<package>/<name>`. So `app_assets:` maps onto that: each file is staged in the `.aix` at `<package>/assets/<basename>` and its base name is appended to the `"assets"` arrays of `components.json` and `component_build_infos.json`, exactly like an `assets:` entry — at runtime the file is the app's asset under the extension's package directory, `assets/<package>/<basename>`, not a top-level `assets/<basename>`. The staged name is the base name because MIT copies extension assets into a flat directory; two entries with the same base name, or a base name already provided by `assets:`, fail the build (they would stage to the same `<package>/assets/<name>`). An empty or absent `app_assets:` key changes nothing.
 
+### AIDL sources (`.aidl` under `src/`)
+
+Put an Android Interface Definition Language file under `src/`, next to the Java sources, with its package matching its directory — `src/com/example/myext/IMyService.aidl` with `package com.example.myext;`. At build time Aixfy compiles it with the `aidl` tool from the Android SDK build-tools (`--lang=java`) to generated Java, which then goes through the normal javac pipeline — pre-compile pass, annotation processor, D8 — exactly like a hand-written `.java` file. The generated stub is called the usual way:
+
+```java
+IMyService service = new IMyService.Stub() {
+    @Override public String greet(String name) {
+        return "Hello, " + name;
+    }
+};
+```
+
+The generated Java lives in `.AIXFY/build/gen/aidl/` (a build intermediate, never in `src/`), and editing a `.aidl` file triggers a rebuild — the fingerprint hashes the whole `src/` tree. A broken `.aidl` file, or a missing `aidl` tool, fails the build loudly with the file named. The tool is **not bundled** with Aixfy: install the Android SDK build-tools (`sdkmanager "build-tools;36.0.0"`, or Android Studio's SDK Manager) and set `ANDROID_HOME` to the SDK root, or put `aidl` on PATH. MIT's own build server has no AIDL step — this is Aixfy's own support, matching what Fast and Bolt advertise. Test project: `AidlTest` (`~/workspace/aixfy-test-projects/AidlTest/`).
+
 ### Reproducible builds
 
 The same project builds to the same `.aix` byte for byte: timestamps inside the archive, `components.json`, and the merged jar are all pinned (to `SOURCE_DATE_EPOCH` when it is set, otherwise to 1980-01-01). Rebuild twice and the SHA-256 matches. CI checks this on every run.

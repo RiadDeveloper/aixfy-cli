@@ -168,6 +168,15 @@ func (fs *FileService) BuildKaptDir() string {
 	return fs.ensureDir(filepath.Join(fs.BuildDir(), "kapt"))
 }
 
+// BuildGenAidlDir is where the `aidl` tool writes the Java it
+// generates from a project's .aidl files (one .java per interface,
+// under its package path). Generated files are build intermediates
+// only: they are compiled by javac from here and never copied into
+// src/, so editing a .aidl file is the only way to change them.
+func (fs *FileService) BuildGenAidlDir() string {
+	return fs.ensureDir(filepath.Join(fs.BuildDir(), "gen", "aidl"))
+}
+
 func (fs *FileService) BuildAarsDir() string {
 	return fs.ensureDir(filepath.Join(fs.BuildDir(), "extracted-aars"))
 }

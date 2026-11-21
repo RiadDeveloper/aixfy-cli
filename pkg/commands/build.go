@@ -970,9 +970,9 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	}
 
 	// Stale .class files from a previous build (e.g. a deleted source
-	// file) must not survive into the new build: clear the classes
-	// and kapt dirs first, then recreate them.
-	for _, dir := range []string{bc.fs.BuildClassesDir(), bc.fs.BuildKaptDir()} {
+	// file) must not survive into the new build: clear the classes,
+	// kapt and AIDL-gen dirs first, then recreate them.
+	for _, dir := range []string{bc.fs.BuildClassesDir(), bc.fs.BuildKaptDir(), bc.fs.BuildGenAidlDir()} {
 		if err := os.RemoveAll(dir); err != nil {
 			return fmt.Errorf("failed to clean build dir %s: %w", dir, err)
 		}
@@ -983,6 +983,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 
 	var javaFiles []string
 	var ktFiles []string
+	var aidlFiles []string
 
 	walkErr := filepath.WalkDir(bc.fs.SrcDir(), func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -997,12 +998,27 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 				javaFiles = append(javaFiles, path)
 			case ".kt":
 				ktFiles = append(ktFiles, path)
+			case ".aidl":
+				aidlFiles = append(aidlFiles, path)
 			}
 		}
 		return nil
 	})
 	if walkErr != nil {
 		return fmt.Errorf("failed to list sources in %s: %w", bc.fs.SrcDir(), walkErr)
+	}
+
+	// AIDL first: the generated Java joins javaFiles below, so it
+	// goes through both javac passes (pre-compile + processor)
+	// exactly like a hand-written .java file. A missing `aidl`
+	// tool or a bad .aidl file fails here, loudly, before any
+	// compilation starts.
+	if len(aidlFiles) > 0 {
+		generated, err := bc.compileAidlFiles(aidlFiles)
+		if err != nil {
+			return err
+		}
+		javaFiles = append(javaFiles, generated...)
 	}
 
 	fileCount := len(javaFiles) + len(ktFiles)

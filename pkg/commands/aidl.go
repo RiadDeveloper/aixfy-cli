@@ -1,0 +1,226 @@
+package commands
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+
+	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
+)
+
+// AIDL support.
+//
+// A `.aidl` file under `src/` (same layout as the Java sources — the
+// file's package must match its directory under `src/`, e.g.
+// `src/com/example/myext/IMyService.aidl` with
+// `package com.example.myext;`) is compiled with the `aidl` tool
+// from the Android SDK build-tools to generated Java, which then
+// feeds the normal javac pipeline — pre-compile pass, annotation
+// processor, D8 — exactly like a hand-written .java file. MIT's own
+// build server has no AIDL step; Fast and Bolt advertise it, and
+// this is Aixfy's version of it.
+//
+// The generated Java lives in `.AIXFY/build/gen/aidl/` (a build
+// intermediate, never in `src/`), so the extension code calls the
+// generated stub the usual way (`IMyService.Stub`) and the
+// fingerprint already covers the change: it hashes the whole `src/`
+// tree, .aidl files included.
+//
+// The `aidl` tool is NOT bundled with Aixfy — it ships with the
+// Android SDK build-tools, which most Android developers already
+// have. findAidlTool looks in ANDROID_HOME/ANDROID_SDK_ROOT, then
+// on PATH, then in a bundled `lib/build-tools/` (for a future
+// release that ships one), and fails loudly — naming every place
+// checked and how to install it — when no tool is found. A project
+// with no .aidl files never looks for the tool at all.
+
+// aidlExeName is the tool's file name on this OS.
+func aidlExeName() string {
+	if runtime.GOOS == "windows" {
+		return "aidl.exe"
+	}
+	return "aidl"
+}
+
+// findAidlTool locates the `aidl` binary from the Android SDK
+// build-tools: $ANDROID_HOME (or $ANDROID_SDK_ROOT) /build-tools/<highest
+// version with an aidl executable>, then `aidl` on PATH, then a
+// bundled lib/build-tools/ copy. The highest build-tools version
+// wins — newer aidl understands newer AIDL syntax, and the tool is
+// backwards compatible with older .aidl files.
+func findAidlTool(fs *services.FileService) (string, error) {
+	checked := []string{}
+
+	// 1. Android SDK from the environment.
+	for _, envName := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
+		if sdkRoot := strings.TrimSpace(os.Getenv(envName)); sdkRoot != "" {
+			checked = append(checked, envName+"="+sdkRoot)
+			if tool := findAidlInBuildTools(filepath.Join(sdkRoot, "build-tools")); tool != "" {
+				return tool, nil
+			}
+		}
+	}
+
+	// 2. On PATH (e.g. a build-tools dir the user added themselves).
+	if tool, err := exec.LookPath(aidlExeName()); err == nil {
+		return tool, nil
+	}
+	checked = append(checked, "PATH")
+
+	// 3. Bundled with the Aixfy install (a future release may ship
+	// build-tools under lib/; today this directory does not exist
+	// and the check simply misses).
+	if bundled, ok := fs.ResolveLibPath("build-tools"); ok {
+		checked = append(checked, bundled)
+		if tool := findAidlInBuildTools(bundled); tool != "" {
+			return tool, nil
+		}
+	}
+
+	return "", fmt.Errorf("the `aidl` tool was not found (checked: %s) — AIDL sources need the Android SDK build-tools: install them with `sdkmanager \"build-tools;36.0.0\"` (or Android Studio's SDK Manager) and set ANDROID_HOME to the SDK root, or put `aidl` on PATH", strings.Join(checked, ", "))
+}
+
+// findAidlInBuildTools returns the aidl executable from the highest
+// versioned directory under a build-tools root, or "" when none of
+// the directories holds one. Version directories sort numerically
+// ("36.0.0" beats "35.0.0" beats "34.0.0"), not lexically.
+func findAidlInBuildTools(buildToolsDir string) string {
+	entries, err := os.ReadDir(buildToolsDir)
+	if err != nil {
+		return ""
+	}
+	var versions []string
+	for _, e := range entries {
+		if e.IsDir() {
+			versions = append(versions, e.Name())
+		}
+	}
+	sort.Slice(versions, func(i, j int) bool {
+		return compareBuildToolsVersion(versions[i], versions[j]) > 0
+	})
+	for _, v := range versions {
+		candidate := filepath.Join(buildToolsDir, v, aidlExeName())
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// compareBuildToolsVersion orders dotted numeric versions ("36.0.0"
+// > "35.0.0", "36.0.0" > "36.0.0-rc1"): split on ".", compare each
+// numeric component, and a non-numeric tail sorts below the same
+// numeric prefix. Unparseable names sort below parseable ones, so a
+// stray directory never wins over a real version.
+func compareBuildToolsVersion(a, b string) int {
+	parse := func(v string) ([]int, bool) {
+		parts := strings.Split(v, ".")
+		nums := make([]int, 0, len(parts))
+		for _, p := range parts {
+			digits := p
+			for i, r := range p {
+				if r < '0' || r > '9' {
+					digits = p[:i]
+					break
+				}
+			}
+			if digits == "" {
+				return nil, false
+			}
+			n, err := strconv.Atoi(digits)
+			if err != nil {
+				return nil, false
+			}
+			nums = append(nums, n)
+		}
+		return nums, true
+	}
+	an, aOK := parse(a)
+	bn, bOK := parse(b)
+	switch {
+	case aOK && !bOK:
+		return 1
+	case !aOK && bOK:
+		return -1
+	case !aOK && !bOK:
+		return strings.Compare(a, b)
+	}
+	for i := 0; i < len(an) && i < len(bn); i++ {
+		if an[i] != bn[i] {
+			if an[i] < bn[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case len(an) < len(bn):
+		return -1
+	case len(an) > len(bn):
+		return 1
+	default:
+		return strings.Compare(a, b)
+	}
+}
+
+// compileAidlFiles runs the `aidl` tool over every .aidl file and
+// returns the generated .java files, which the caller feeds into the
+// normal javac pipeline. Each file is compiled with `-I <src/>` so
+// imports of other .aidl files in the project resolve, and the
+// generated Java lands under the gen dir by package path. A missing
+// tool or a bad .aidl file fails loudly with the file named — never
+// a silent skip, because a missing generated stub would only die
+// later in javac with a confusing "cannot find symbol".
+func (bc *BuildCommand) compileAidlFiles(aidlFiles []string) ([]string, error) {
+	tool, err := findAidlTool(bc.fs)
+	if err != nil {
+		return nil, err
+	}
+
+	genDir := bc.fs.BuildGenAidlDir()
+	if err := os.RemoveAll(genDir); err != nil {
+		return nil, fmt.Errorf("failed to clean AIDL output dir %s: %w", genDir, err)
+	}
+	if err := os.MkdirAll(genDir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create AIDL output dir %s: %w", genDir, err)
+	}
+
+	for _, aidlFile := range aidlFiles {
+		args := []string{
+			"--lang=java",
+			"-I" + getShortPath(bc.fs.SrcDir()),
+			"-o" + getShortPath(genDir),
+			getShortPath(aidlFile),
+		}
+		pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+		if err := pr.RunExecutable(tool, args, nil); err != nil {
+			return nil, fmt.Errorf("aidl failed on %s: %w (the .aidl file's package must match its directory under src/, e.g. src/com/example/myext/IMyService.aidl with \"package com.example.myext;\")", aidlFile, err)
+		}
+	}
+
+	var generated []string
+	walkErr := filepath.WalkDir(genDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.EqualFold(filepath.Ext(path), ".java") {
+			generated = append(generated, path)
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return nil, fmt.Errorf("failed to list generated AIDL sources in %s: %w", genDir, walkErr)
+	}
+	if len(generated) == 0 {
+		return nil, fmt.Errorf("aidl produced no Java for %d .aidl file(s) — check that each file declares an interface with a package matching its directory under src/", len(aidlFiles))
+	}
+	sort.Strings(generated)
+	bc.lgr.Info(fmt.Sprintf("Compiled %d AIDL file(s) -> %d generated Java file(s)", len(aidlFiles), len(generated)))
+	return generated, nil
+}
