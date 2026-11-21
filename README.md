@@ -136,6 +136,17 @@ Extensions are plain Java/Kotlin classes on the JVM, so they can be unit-tested 
 
 Besides the post-compile checks, the analyzer reads your sources before compiling and catches four mistakes that only show up at runtime otherwise: a duplicate block name in one component, a block returning or taking a type App Inventor cannot represent (with the fix — for example `HashMap` → `YailDictionary`), a version number that was not bumped after a change (warning), and a Java API call that needs a higher `min_sdk` than the project sets (for example `java.time.*` below SDK 26).
 
+### Compile SDK (`compile_sdk`)
+
+By default the extension compiles against the bundled `android.jar` (`lib/android/android-*/android.jar` — API 35 in this install). Set `compile_sdk:` in `aixfy.yml` to compile against another Android API level instead:
+
+```yaml
+min_sdk: 7
+compile_sdk: 34
+```
+
+The level must be a real API level (1–36) and at least `min_sdk`, or the build fails at load time with the reason named. A level with a bundled jar uses that jar; otherwise Aixfy downloads `com.google.android:android` for the level through the normal Maven resolver (same repositories, same checksum verification, cached in the per-user dependency store). One honest limit: Google only ever published that artifact for old Android releases (up to 4.1.1.4, API 16), so API 17+ has no downloadable `android.jar` on Maven Central or the Google Maven repo — a level with no bundled jar and no published artifact fails the build loudly, listing the levels that are available. To use such a level, copy that platform's `android.jar` from an Android SDK into `lib/android/android-<level>/android.jar`. The build logs the level it used (`compile_sdk: 34`), and the same jar flows into the editor classpath, so `aixfy ide` and `aixfy sync` suggest exactly what the build compiles against.
+
 ### Block images and `aixfy copy`
 
 `aixfy build --blocks` (or `-b`) renders your extension's own blocks as PNGs into `out/blocks/<platform>/<Component>/…`, one image per block, plus a combined `blocks.png` per platform and component (one for each of `appinventor`, `kodular`, `niotron` and `androidbuilder`) with all its blocks stacked in order. `aixfy copy` puts a component's blocks on the clipboard as Blockly XML, so you can paste them straight into the Blocks editor with Ctrl+V.

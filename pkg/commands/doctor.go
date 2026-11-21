@@ -259,7 +259,7 @@ func (d *DoctorCommand) checkConfig() doctorCheck {
 	// accepted and reported as "valid".
 	cfg, err := config.LoadConfig(cfgFile)
 	if err != nil {
-		return doctorCheck{"Project config (aixfy.yml)", "fail", "invalid: " + err.Error(), "Fix aixfy.yml — check for typos in key names, a min_sdk in 1-36, and resolver gradle or maven."}
+		return doctorCheck{"Project config (aixfy.yml)", "fail", "invalid: " + err.Error(), "Fix aixfy.yml — check for typos in key names, a min_sdk in 1-36, a compile_sdk in 1-36 and at least min_sdk, and resolver gradle or maven."}
 	}
 	detail := "valid"
 	if cfg.Version != "" {

@@ -39,6 +39,25 @@ func (kc *KotlinConfig) UnmarshalYAML(value *yaml.Node) error {
 	}
 }
 
+// apiLevel is an integer API level that rejects non-integer YAML
+// scalars at decode time. yaml.v3 silently truncates a float scalar
+// (34.5) into an int and coerces a quoted "34", so a plain int field
+// would accept `compile_sdk: 34.5` as 34 without a word — a silent
+// misconfiguration. Only a plain integer scalar decodes.
+type apiLevel int
+
+func (a *apiLevel) UnmarshalYAML(value *yaml.Node) error {
+	if value.Tag != "!!int" {
+		return fmt.Errorf("compile_sdk must be an integer API level, got %q", value.Value)
+	}
+	var n int
+	if err := value.Decode(&n); err != nil {
+		return err
+	}
+	*a = apiLevel(n)
+	return nil
+}
+
 // Config represents the extension builder configuration parsed from aixfy.yaml.
 type Config struct {
 	// Name, Package and Language are accepted for compatibility (other
@@ -46,13 +65,22 @@ type Config struct {
 	// reads them: the extension name/package come from the source files
 	// and the language from the source file extensions. They exist here
 	// only so strict decoding does not reject a config that carries them.
-	Name           string   `yaml:"name"`
-	Package        string   `yaml:"package"`
-	Language       string   `yaml:"language"`
-	Version        string   `yaml:"version"`
-	Author         string   `yaml:"author"` // Singular fallback for fast-cli
-	Authors        []string `yaml:"authors"`
-	MinSDK         int      `yaml:"min_sdk"`
+	Name     string   `yaml:"name"`
+	Package  string   `yaml:"package"`
+	Language string   `yaml:"language"`
+	Version  string   `yaml:"version"`
+	Author   string   `yaml:"author"` // Singular fallback for fast-cli
+	Authors  []string `yaml:"authors"`
+	MinSDK   int      `yaml:"min_sdk"`
+	// CompileSDK selects the Android API level (android.jar) the
+	// extension compiles against. 0 (absent) means the bundled
+	// android.jar, exactly as before. Any other value must be a real
+	// API level (1-36) at least min_sdk; a level with a bundled jar
+	// (lib/android/android-<level>/) uses that jar, otherwise the jar
+	// is downloaded through the resolver (see
+	// LibService.AndroidJarPathFor) and the build fails loudly when
+	// the level cannot be obtained.
+	CompileSDK     apiLevel `yaml:"compile_sdk"`
 	Desugar        bool     `yaml:"desugar"`
 	DesugarSources bool     `yaml:"desugar_sources"`
 	DesugarDeps    bool     `yaml:"desugar_deps"`
@@ -260,6 +288,15 @@ func isEmptyYAMLDocument(n *yaml.Node) bool {
 func (c *Config) Validate() error {
 	if c.MinSDK < 1 || c.MinSDK > 36 {
 		return fmt.Errorf("min_sdk %d is out of range (1-36)", c.MinSDK)
+	}
+	if c.CompileSDK < 0 || c.CompileSDK > 36 {
+		return fmt.Errorf("compile_sdk %d is out of range (1-36)", c.CompileSDK)
+	}
+	// 0 means "not set" (use the bundled android.jar). Any real level
+	// must be at least min_sdk: compiling against an older API than
+	// the extension claims to support makes no sense.
+	if c.CompileSDK != 0 && int(c.CompileSDK) < c.MinSDK {
+		return fmt.Errorf("compile_sdk %d is below min_sdk %d (compile_sdk must be at least min_sdk)", c.CompileSDK, c.MinSDK)
 	}
 	switch c.Resolver {
 	case "", "gradle", "maven":

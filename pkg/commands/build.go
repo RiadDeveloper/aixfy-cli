@@ -150,6 +150,19 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		cfg.MinSDK = minSdk
 	}
 
+	// Resolve compile_sdk up front: a level that cannot be obtained
+	// must fail the build here, loudly, instead of dying halfway
+	// through compilation with a confusing javac error. (No task is
+	// running here, so a failure must not call StopTask — it panics
+	// with no active task.)
+	compileSDK, androidJar, err := bc.lib.ResolveCompileSDK(cfg)
+	if err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+	bc.lgr.Log(fmt.Sprintf("compile_sdk: %d (%s)", compileSDK, androidJar))
+
 	// Check if dependencies need sync
 	needDevSync := bc.devDepsNeedSync(cfg)
 	var extDeps []resolver.Artifact
@@ -1456,7 +1469,7 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	libraryJars = bc.deduplicateClasspathJars(libraryJars)
 	libraryJars = bc.deduplicateStrictClasspathJars(libraryJars)
 
-	androidJar, err := bc.lib.AndroidJarPath()
+	androidJar, err := bc.lib.AndroidJarForConfig(cfg)
 	if err != nil {
 		return err
 	}
@@ -1504,7 +1517,7 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 
-	androidJar, err := bc.lib.AndroidJarPath()
+	androidJar, err := bc.lib.AndroidJarForConfig(cfg)
 	if err != nil {
 		return err
 	}
@@ -1583,7 +1596,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 
-	androidJar, err := bc.lib.AndroidJarPath()
+	androidJar, err := bc.lib.AndroidJarForConfig(cfg)
 	if err != nil {
 		return err
 	}

@@ -144,8 +144,9 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 		})
 	}
 
-	// Resolve the Android.jar file
-	androidJar, androidErr := ls.AndroidJarPath()
+	// Resolve the Android.jar file (the compile_sdk level when the
+	// project sets one, else the bundled default).
+	androidJar, androidErr := ls.AndroidJarForConfig(cfg)
 	if androidErr == nil && androidJar != "" {
 		local = append(local, resolver.Artifact{
 			Coordinate:   filepath.Base(androidJar),

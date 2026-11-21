@@ -1,0 +1,203 @@
+package services
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"aixfy/pkg/config"
+)
+
+// compileSDKFixture builds a LibService whose project dir ships a
+// fake lib/ with a bundled android.jar for each listed level.
+func compileSDKFixture(t *testing.T, levels ...int) *LibService {
+	t.Helper()
+	tmpDir := t.TempDir()
+	for _, level := range levels {
+		dir := filepath.Join(tmpDir, "lib", "android", fmt.Sprintf("android-%d", level))
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "android.jar"), []byte("fake-android-jar"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lgr := NewLogger()
+	fs, err := NewFileService(tmpDir, lgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &LibService{fs: fs, lgr: lgr}
+}
+
+// Bundled levels win: an exact lib/android/android-<level>/android.jar
+// is used, and 0 (unset) keeps the old bundled-default behaviour.
+func TestAndroidJarPathForBundled(t *testing.T) {
+	ls := compileSDKFixture(t, 34, 35)
+
+	for _, level := range []int{34, 35} {
+		path, err := ls.AndroidJarPathFor(level, nil)
+		if err != nil {
+			t.Fatalf("AndroidJarPathFor(%d) failed: %v", level, err)
+		}
+		want := filepath.Join("android", fmt.Sprintf("android-%d", level), "android.jar")
+		if !strings.HasSuffix(path, want) {
+			t.Errorf("AndroidJarPathFor(%d) = %s, want suffix %s", level, path, want)
+		}
+	}
+
+	def, err := ls.AndroidJarPathFor(0, nil)
+	if err != nil {
+		t.Fatalf("AndroidJarPathFor(0) failed: %v", err)
+	}
+	bundled, err := ls.AndroidJarPath()
+	if err != nil {
+		t.Fatalf("AndroidJarPath() failed: %v", err)
+	}
+	if def != bundled {
+		t.Errorf("AndroidJarPathFor(0) = %s, want the bundled default %s", def, bundled)
+	}
+}
+
+// BundledAndroidLevels only lists levels that actually ship a jar.
+func TestBundledAndroidLevels(t *testing.T) {
+	ls := compileSDKFixture(t, 34, 35)
+	// A folder with no android.jar inside, and a non-numeric name,
+	// must not be listed.
+	tmpDir := ls.fs.Cwd
+	if err := os.MkdirAll(filepath.Join(tmpDir, "lib", "android", "android-36"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmpDir, "lib", "android", "android-x"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	levels := ls.BundledAndroidLevels()
+	if len(levels) != 2 || levels[0] != 34 || levels[1] != 35 {
+		t.Fatalf("BundledAndroidLevels() = %v, want [34 35]", levels)
+	}
+}
+
+// A level with no bundled jar and no published artifact fails loudly,
+// naming the level and the levels that ARE available — and it fails
+// before any network is involved (no artifact version exists for it).
+func TestAndroidJarPathForUnavailable(t *testing.T) {
+	ls := compileSDKFixture(t, 35)
+	for _, level := range []int{34, 99} {
+		_, err := ls.AndroidJarPathFor(level, nil)
+		if err == nil {
+			t.Fatalf("AndroidJarPathFor(%d) should have failed", level)
+			continue
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, fmt.Sprintf("compile_sdk %d is not available", level)) {
+			t.Errorf("AndroidJarPathFor(%d) error %q should name the level", level, msg)
+		}
+		if !strings.Contains(msg, "35") {
+			t.Errorf("AndroidJarPathFor(%d) error %q should list the bundled level 35", level, msg)
+		}
+		if !strings.Contains(msg, "16") {
+			t.Errorf("AndroidJarPathFor(%d) error %q should list the downloadable levels", level, msg)
+		}
+	}
+}
+
+// A downloadable level resolves through the existing resolver: the
+// jar is fetched (with checksum verification) from the configured
+// repositories and cached in the per-user dependency store, so a
+// second build reuses it without any network. The fake repo is an
+// httptest server — no real network is involved.
+func TestAndroidJarPathForDownload(t *testing.T) {
+	jarBytes := []byte("fake-android-16-jar")
+	sum := sha256.Sum256(jarBytes)
+	shaHex := hex.EncodeToString(sum[:])
+
+	var jarHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/com/google/android/android/4.1.1.4/android-4.1.1.4.jar":
+			jarHits.Add(1)
+			w.Write(jarBytes)
+		case "/com/google/android/android/4.1.1.4/android-4.1.1.4.jar.sha256":
+			fmt.Fprint(w, shaHex)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	t.Setenv("AIXFY_HOME", home)
+	ls := compileSDKFixture(t, 35)
+
+	path, err := ls.AndroidJarPathFor(16, []string{srv.URL})
+	if err != nil {
+		t.Fatalf("AndroidJarPathFor(16) failed: %v", err)
+	}
+	wantSuffix := filepath.Join("dependencies", "com", "google", "android", "android", "4.1.1.4", "android-4.1.1.4.jar")
+	if !strings.HasSuffix(path, wantSuffix) {
+		t.Fatalf("downloaded jar = %s, want suffix %s", path, wantSuffix)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(jarBytes) {
+		t.Fatalf("downloaded jar holds %q, want %q", got, jarBytes)
+	}
+	if jarHits.Load() != 1 {
+		t.Fatalf("expected exactly 1 jar download, got %d", jarHits.Load())
+	}
+
+	// Second call: the cached jar is reused with no further request,
+	// even with the server gone.
+	srv.Close()
+	path2, err := ls.AndroidJarPathFor(16, []string{srv.URL})
+	if err != nil {
+		t.Fatalf("cached AndroidJarPathFor(16) failed: %v", err)
+	}
+	if path2 != path {
+		t.Fatalf("cached jar = %s, want %s", path2, path)
+	}
+	if jarHits.Load() != 1 {
+		t.Fatalf("cached call must not re-download, jar hits = %d", jarHits.Load())
+	}
+}
+
+// ResolveCompileSDK: the configured level wins; unset means the level
+// of the bundled jar actually used; an unobtainable level errors.
+func TestResolveCompileSDK(t *testing.T) {
+	ls := compileSDKFixture(t, 35)
+
+	level, jar, err := ls.ResolveCompileSDK(nil)
+	if err != nil {
+		t.Fatalf("ResolveCompileSDK(nil) failed: %v", err)
+	}
+	if level != 35 {
+		t.Errorf("ResolveCompileSDK(nil) level = %d, want 35", level)
+	}
+	if !strings.HasSuffix(jar, filepath.Join("android-35", "android.jar")) {
+		t.Errorf("ResolveCompileSDK(nil) jar = %s", jar)
+	}
+
+	cfg := config.NewDefaultConfig()
+	cfg.CompileSDK = 35
+	level, jar, err = ls.ResolveCompileSDK(cfg)
+	if err != nil {
+		t.Fatalf("ResolveCompileSDK(35) failed: %v", err)
+	}
+	if level != 35 || !strings.HasSuffix(jar, filepath.Join("android-35", "android.jar")) {
+		t.Errorf("ResolveCompileSDK(35) = (%d, %s)", level, jar)
+	}
+
+	cfg.CompileSDK = 34
+	if _, _, err := ls.ResolveCompileSDK(cfg); err == nil {
+		t.Errorf("ResolveCompileSDK(34) should have failed (no bundled jar, no artifact)")
+	}
+}

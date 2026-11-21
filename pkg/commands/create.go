@@ -601,6 +601,16 @@ version: '1.0'
 # The minimum Android SDK API level your extension supports.
 min_sdk: 7
 
+# The Android API level to compile against (which android.jar javac
+# sees). Leave it out to use the bundled android.jar. Set e.g.
+# compile_sdk: 34 to use another level: a level with a bundled jar
+# (lib/android/android-<level>/) uses that jar; otherwise Aixfy
+# downloads com.google.android:android for the level from Maven
+# Central when one is published there (only old levels, up to API 16)
+# and the build fails loudly with the available levels when there is
+# none. Must be at least min_sdk.
+# compile_sdk: 35
+
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
