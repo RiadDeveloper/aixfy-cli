@@ -267,7 +267,10 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 	if len(deduped) == 0 && appinventorDir == "" && androidErr != nil {
 		return nil, fmt.Errorf("no appinventor libraries found and no android.jar: %v (is lib/ present next to the aixfy binary? run `aixfy doctor`)", androidErr)
 	}
-	return deduped, nil
+	// An `override:` entry replaces its provided library here too,
+	// so the compile classpath, D8/R8 library jars and the desugar
+	// classpath all see the replacement, not the original.
+	return ls.applyOverrides(cfg, deduped), nil
 }
 
 func (ls *LibService) ExtensionDependencies(
@@ -306,9 +309,35 @@ func (ls *LibService) ExtensionDependencies(
 	requiredMap := make(map[string]resolver.Artifact)
 	requiredProvidedMap := make(map[string]resolver.Artifact)
 
+	// A library listed under `dependencies:`/`shared_deps:` is a
+	// direct compile root: the build ships it. The box scope of the
+	// winning version can say otherwise — an `override:` to a newer
+	// version resolves that version as provided (it is a provided
+	// root too), and a library listed under both `dependencies:`
+	// and `provided_dependencies:` collapses to one box artifact
+	// whose scope is whatever the sync stored. Either way the
+	// merge loop (which only merges compile/runtime scope) would
+	// silently skip a library the author asked to ship. A direct
+	// compile root therefore forces compile scope here; a library
+	// listed ONLY as provided is untouched by this set.
+	compileRootKeys := make(map[string]bool)
+	for _, dep := range append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...) {
+		if HasExtFold(dep, ".jar") || HasExtFold(dep, ".aar") {
+			continue // local files are compile scope already
+		}
+		compileRootKeys[artifactConflictKey(dep)] = true
+	}
+
 	if cfg != nil && cfg.Resolver == "gradle" {
 		for _, art := range allExtRemote {
-			if art.Scope == resolver.ScopeProvided {
+			if compileRootKeys[artifactConflictKey(art.Coordinate)] {
+				// Clone: the artifact object is shared with
+				// allExtRemote, and only this map's copy changes
+				// scope.
+				c := art
+				c.Scope = resolver.ScopeCompile
+				requiredMap[c.Coordinate] = c
+			} else if art.Scope == resolver.ScopeProvided {
 				requiredProvidedMap[art.Coordinate] = art
 			} else {
 				requiredMap[art.Coordinate] = art
@@ -345,26 +374,39 @@ func (ls *LibService) ExtensionDependencies(
 		roots := append(append(append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...)
 		allExtRemote = resolver.DeduplicateVersions(allExtRemote, roots)
 
-		// Direct dependencies
+		// Direct dependencies. The scope is forced, not taken from
+		// the box: DeduplicateVersions above collapses every
+		// version of a library to the highest one, and the winner
+		// can carry provided scope (an `override:` to a newer
+		// version resolves as provided) — the merge loop would
+		// then silently skip a library the author asked to ship.
+		// Clone: the artifact object is shared with allExtRemote.
 		var direct []resolver.Artifact
 		for _, coord := range append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...) {
 			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue // skip local
 			}
 			if art := findArtifactByCoordOrKey(allExtRemote, coord); art != nil {
-				direct = append(direct, *art)
+				c := *art
+				c.Scope = resolver.ScopeCompile
+				direct = append(direct, c)
 			}
 		}
 		ls.collectRequiredDeps(allExtRemote, direct, requiredMap)
 
-		// Direct project provided dependencies
+		// Direct project provided dependencies. Same forcing in
+		// the other direction: a library the author listed as
+		// provided stays provided even when the box's winning
+		// version was stored as compile (dual-listed libraries).
 		var directProvided []resolver.Artifact
 		for _, coord := range cfg.ProvidedDependencies {
 			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue
 			}
 			if art := findArtifactByCoordOrKey(allExtRemote, coord); art != nil {
-				directProvided = append(directProvided, *art)
+				c := *art
+				c.Scope = resolver.ScopeProvided
+				directProvided = append(directProvided, c)
 			}
 		}
 		for _, coord := range cfg.CompileTime {
@@ -372,7 +414,9 @@ func (ls *LibService) ExtensionDependencies(
 				continue
 			}
 			if art := findArtifactByCoordOrKey(allExtRemote, coord); art != nil {
-				directProvided = append(directProvided, *art)
+				c := *art
+				c.Scope = resolver.ScopeProvided
+				directProvided = append(directProvided, c)
 			}
 		}
 		ls.collectRequiredDeps(allExtRemote, directProvided, requiredProvidedMap)
@@ -439,6 +483,13 @@ func (ls *LibService) ExtensionDependencies(
 	if includeProjectProvidedDeps {
 		results = append(results, requiredProjectProvided...)
 	}
+
+	// An `override:` entry replaces its provided library here too:
+	// a compile/runtime dependency with the same group:artifact as
+	// an override is merged at the override version, not the
+	// declared one (see applyOverrides). Applied before the sort
+	// so the result order stays deterministic.
+	results = ls.applyOverrides(cfg, results)
 
 	// The required maps above iterate in Go's random map order, so
 	// the result order changed on every run — and with it the merge

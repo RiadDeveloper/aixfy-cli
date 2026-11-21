@@ -171,6 +171,30 @@ type Config struct {
 	Homepage             string   `yaml:"homepage"`
 	License              string   `yaml:"license"`
 	ProvidedDependencies []string `yaml:"provided_dependencies"`
+	// Override replaces a provided library with another version (or
+	// a local file) — e.g. to use a newer gson than the one the
+	// App Inventor runtime ships:
+	//
+	//	override:
+	//	  - 'com.google.code.gson:gson:2.11.0'
+	//	  - 'my-fixed-lib.jar'
+	//
+	// Each entry is a Maven coordinate (group:artifact:version) or
+	// a local .jar/.aar file in deps/. An override replaces the
+	// provided artifact with the same group:artifact (coordinate)
+	// or the same basename (file) in BOTH the compile classpath
+	// AND the shipped runtime-jar merge — so a library that is
+	// also a compile dependency is merged at the override version,
+	// not the declared one. The named provided library must exist
+	// (declare it under provided_dependencies:, or override a jar
+	// bundled in lib/appinventor/) and the replacement must
+	// resolve (run `aixfy sync` for a remote coordinate, or put
+	// the file in deps/) — otherwise the build fails loudly.
+	// With the Gradle resolver, an override to an OLDER version
+	// than the declared one cannot win (Gradle keeps the newest
+	// version of a library); that also fails loudly — pick a newer
+	// version, or switch the project to the Maven resolver.
+	Override []string `yaml:"override"`
 	// Relocate lists the library packages to rename ("shade") under this
 	// extension's own package at build time, e.g. ['com.google.gson'].
 	// Every class of a listed package is moved to
@@ -233,6 +257,7 @@ func NewDefaultConfig() *Config {
 		Excludes:             []string{},
 		Xmls:                 []string{},
 		ProvidedDependencies: []string{},
+		Override:             []string{},
 		Relocate:             []string{},
 		RepackageAars:        []string{},
 		OriginalNames:        []string{},
@@ -360,6 +385,33 @@ func (c *Config) Validate() error {
 			}
 			if value == nil {
 				return fmt.Errorf("default_args: %s: parameter %q needs a value", key, param)
+			}
+		}
+	}
+	// Shape checks for override: each entry is a Maven coordinate
+	// (group:artifact:version, at least three colon-separated
+	// non-empty parts) or a local .jar/.aar file in deps/. Whether
+	// the named provided library exists and the replacement
+	// resolves is checked at build/sync time (ValidateOverrides),
+	// where the error can name the entry and say what to do.
+	for _, entry := range c.Override {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return fmt.Errorf("override: an entry is empty (want a Maven coordinate like \"group:artifact:version\" or a local file like \"my-lib.jar\")")
+		}
+		if strings.HasSuffix(strings.ToLower(entry), ".jar") || strings.HasSuffix(strings.ToLower(entry), ".aar") {
+			if strings.HasPrefix(entry, "/") || strings.Contains(entry, "..") {
+				return fmt.Errorf("override: %q must be a file inside deps/ (no absolute paths, no \"..\")", entry)
+			}
+			continue
+		}
+		parts := strings.Split(entry, ":")
+		if len(parts) < 3 {
+			return fmt.Errorf("override: %q is neither a Maven coordinate (\"group:artifact:version\") nor a .jar/.aar file", entry)
+		}
+		for _, part := range parts {
+			if strings.TrimSpace(part) == "" {
+				return fmt.Errorf("override: %q has an empty part (want \"group:artifact:version\")", entry)
 			}
 		}
 	}

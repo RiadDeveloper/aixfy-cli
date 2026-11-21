@@ -119,6 +119,19 @@ shared_deps:
 
 An AAR ships whole at `<package>/aars/<file>.aar`; a plain JAR ships whole at `<package>/files/<file>.jar`. Both file names go into the `libraries` field of `component_build_infos.json` — that split is what MIT's build server actually reads: its `AttachAarLibs` task only handles `.aar` entries (from `<package>/aars/`), while `GenerateClasses` reads the remaining `libraries` entries from `<package>/files/` onto the app-build classpath. The shared library's classes never merge into `AndroidRuntime.jar`, so R8/ProGuard shrinking never touches them, and `optimize_aars` never strips a shared AAR's classes either. A dependency listed in both `dependencies:` and `shared_deps:` is the same dep, just shipped whole. An entry that cannot be resolved, or that duplicates another shared entry or an already-shipped AAR (same `group:artifact`, even at a different version), fails the build loudly with the entry named. One honest limit: sharing only avoids the duplicate when every extension in the app shares the *same* library — if another extension merges its own copy into its `AndroidRuntime.jar`, the clash is back, and only relocation fixes that side.
 
+### Overriding a provided library (`override`)
+
+A *provided* library is one the extension compiles against but does not ship — the jars bundled in `lib/appinventor/` and anything under `provided_dependencies:` / `compile_time:`. When the runtime ships an old version and you need a newer one, list the replacement under `override:`:
+
+```yaml
+provided_dependencies:
+  - 'com.google.code.gson:gson:2.10.1'
+override:
+  - 'com.google.code.gson:gson:2.11.0'
+```
+
+Each entry is a Maven coordinate (`group:artifact:version`) or a local `.jar` / `.aar` file in `deps/`. The replacement takes the provided library's place in both the compile classpath *and* the shipped runtime-jar merge — so a library that is also listed under `dependencies:` is merged at the override version, not the declared one. Two loud failures instead of silent surprises: the build stops if the named provided library does not exist (declare it under `provided_dependencies:` first), or if the replacement cannot be resolved (run `aixfy sync` for a remote coordinate, or put the file in `deps/`). One honest limit, from how the Gradle resolver works: it keeps the newest version of a library, so an override to an *older* version than the declared one can never win there — the build fails loudly and names the version that won. Pick a newer version, or switch that project to the Maven resolver.
+
 ### Repackaging resource AARs (`repackage_aars`)
 
 Two extensions shipping different versions of the same resource AAR clash at app build time — App Inventor attaches AARs by package name, first one wins. To make an extension self-contained, Aixfy can repackage a resource AAR under your own package so it never collides with anyone else's copy:

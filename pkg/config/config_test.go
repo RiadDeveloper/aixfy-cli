@@ -123,3 +123,46 @@ func TestLoadConfigKnownIgnoredKeys(t *testing.T) {
 		t.Fatalf("homepage = %q", cfg.Homepage)
 	}
 }
+
+// override: — a Maven coordinate or a local .jar/.aar file; anything
+// else fails at load time, before the build starts.
+func TestLoadConfigOverride(t *testing.T) {
+	valid := []string{
+		"override:\n  - 'com.google.code.gson:gson:2.11.0'\n",
+		"override:\n  - 'my-fixed-lib.jar'\n  - 'other.aar'\n",
+	}
+	for _, yml := range valid {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil {
+			t.Errorf("LoadConfig(%q) failed: %v", yml, err)
+		} else if len(cfg.Override) == 0 {
+			t.Errorf("LoadConfig(%q) lost the override entries", yml)
+		}
+	}
+
+	invalid := []struct {
+		name string
+		yml  string
+	}{
+		{"empty entry", "override:\n  - ''\n"},
+		{"bare group", "override:\n  - 'com.google.code.gson'\n"},
+		{"empty part", "override:\n  - 'com.google.code.gson::2.11.0'\n"},
+		{"absolute file", "override:\n  - '/tmp/evil.jar'\n"},
+		{"traversal", "override:\n  - '../evil.jar'\n"},
+	}
+	for _, tc := range invalid {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(p); err == nil {
+			t.Errorf("%s: LoadConfig should have failed", tc.name)
+		}
+	}
+}

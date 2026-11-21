@@ -280,6 +280,16 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
+	// Validate `override:` up front, same as `shared_deps:`: the
+	// named provided library must exist and the replacement must
+	// resolve — otherwise the build would silently compile and
+	// merge the un-overridden library.
+	if err := bc.lib.ValidateOverrides(cfg); err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+
 	// Round 6 — incremental build + pre-compile source checks.
 	// The fingerprint covers sources, assets, local deps, the last sync
 	// (which remote versions were resolved) and the build flags. Two
