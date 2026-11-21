@@ -65,6 +65,19 @@ func (tc *TestCommand) logLine(line string) {
 	tc.lgr.Log(line)
 }
 
+// kotlinTestRuntimeJars fetches the Kotlin runtime jars for a Java
+// project that has Kotlin tests. A fetch failure used to be
+// swallowed silently, so the tests then failed later with a
+// confusing missing-symbol error; it now warns loudly up front.
+func (tc *TestCommand) kotlinTestRuntimeJars(ktVer string) []string {
+	jars, err := tc.lib.KotlinRuntimeJars(ktVer)
+	if err != nil {
+		tc.lgr.Warn(fmt.Sprintf("Could not fetch the Kotlin runtime for Kotlin tests (%s): %v — tests using Kotlin stdlib may fail to compile.", ktVer, err))
+		return nil
+	}
+	return jars
+}
+
 // Run executes `aixfy test`. filter matches test class names (substring);
 // init scaffolds a first test for every component; noBuild skips
 // compiling the extension; list only prints the discovered tests;
@@ -178,9 +191,7 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 	}
 	if hasKtTests && !cfg.Kotlin.Enabled {
 		// A Java project with Kotlin tests still needs the Kotlin runtime.
-		if jars, err := tc.lib.KotlinRuntimeJars(ktVer); err == nil {
-			compileClasspath = append(compileClasspath, jars...)
-		}
+		compileClasspath = append(compileClasspath, tc.kotlinTestRuntimeJars(ktVer)...)
 	}
 
 	res := resolver.NewArtifactResolver(cfg.Repositories)
@@ -315,7 +326,7 @@ func (tc *TestCommand) runInit(cfg *config.Config) int {
 var (
 	packageLineRe = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z0-9_.]+)`)
 	javaClassRe   = regexp.MustCompile(`(?m)^\s*(?:public\s+)?(?:final\s+)?class\s+([A-Z][A-Za-z0-9_]*)`)
-	ktClassRe     = regexp.MustCompile(`(?m)^\s*(?:open\s+|abstract\s+)?class\s+([A-Z][A-Za-z0-9_]*)`)
+	ktClassRe     = regexp.MustCompile(`(?m)^\s*(?:(?:public|internal|private|protected|open|abstract|final|sealed|data|annotation|enum|inner|value|actual|expect)\s+)*class\s+([A-Z][A-Za-z0-9_]*)`)
 	// Java: a public method declaration after the @SimpleFunction
 	// annotation (the annotation itself is skipped with balanced
 	// parens first — its description may contain ')').

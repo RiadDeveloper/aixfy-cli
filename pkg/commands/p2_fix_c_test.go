@@ -13,6 +13,64 @@ import (
 	"aixfy/pkg/services"
 )
 
+// P2 T2 (commands/UX): ktClassRe only accepted `open`/`abstract`
+// before `class`, so a Kotlin test class declared `public`,
+// `internal`, `data`, `sealed`, `final`, `annotation`, `enum` or
+// with several modifiers was never discovered by `aixfy test
+// --init` — its methods were silently skipped.
+func TestP2C_KtClassReMatchesModifiers(t *testing.T) {
+	cases := map[string]string{
+		"class Foo":                 "Foo",
+		"open class Foo":            "Foo",
+		"abstract class Foo":        "Foo",
+		"public class Foo":          "Foo",
+		"internal class Foo":        "Foo",
+		"private class Foo":         "Foo",
+		"final class Foo":           "Foo",
+		"data class Foo":            "Foo",
+		"sealed class Foo":          "Foo",
+		"annotation class Foo":      "Foo",
+		"enum class Foo":            "Foo",
+		"public final class Foo":    "Foo",
+		"internal data class Foo":   "Foo",
+		"public open class Foo":     "Foo",
+		"internal sealed class Foo": "Foo",
+	}
+	for src, want := range cases {
+		m := ktClassRe.FindStringSubmatch(src)
+		if m == nil || m[1] != want {
+			t.Errorf("ktClassRe(%q) = %v, want class %q", src, m, want)
+		}
+	}
+	// Still no false positives on non-class declarations.
+	for _, src := range []string{"fun Foo()", "interface Foo", "object Foo", "class foo", "myclass Foo"} {
+		if m := ktClassRe.FindStringSubmatch(src); m != nil {
+			t.Errorf("ktClassRe(%q) matched %v, want no match", src, m)
+		}
+	}
+}
+
+// P2 T2 (commands/UX): when a Java project had Kotlin tests, the
+// Kotlin runtime fetch failure was swallowed silently — the tests
+// then failed later with a confusing missing-symbol error and no
+// hint why. It now warns loudly up front.
+func TestP2C_KotlinTestRuntimeWarnsOnFetchFailure(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := NewTestCommand(fs, services.NewLogger(), realRepoLib(t, dir))
+	out := captureStdout(t, func() {
+		if jars := tc.kotlinTestRuntimeJars("0.0.0-nope"); len(jars) != 0 {
+			t.Errorf("kotlinTestRuntimeJars(bogus version) = %v, want none", jars)
+		}
+	})
+	if !strings.Contains(out, "Could not fetch the Kotlin runtime") {
+		t.Fatalf("no warning logged for the failed Kotlin runtime fetch, got: %q", out)
+	}
+}
+
 // P2 T2 (commands/UX): doProjectDepsNeedSync checked the cache
 // box for dependencies:, provided_dependencies: and compile_time:
 // but never for shared_deps: — a shared dep missing from the box
