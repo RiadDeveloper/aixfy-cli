@@ -121,6 +121,27 @@ func Execute() {
 		removeStaleOldBinary(exe)
 	}
 
+	os.Exit(runRootCmd(newRootCmd()))
+}
+
+// runRootCmd runs the root command and returns the process exit code:
+// 0 on success, 1 on error. Cobra prints a command error (and
+// usage, where it applies) to stderr exactly once; nothing here
+// prints it a second time — Execute() used to fmt.Println(err) as
+// well, so every error showed twice (once as "Error: ..." on
+// stderr, once bare on stdout).
+func runRootCmd(rootCmd *cobra.Command) int {
+	if err := rootCmd.Execute(); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// newRootCmd builds the root command with all subcommands, exactly
+// as Execute() runs it. Tests use it to exercise the real command
+// tree (flag parsing, arg validation) without going through
+// Execute()'s os.Exit.
+func newRootCmd() *cobra.Command {
 	var rootCmd = &cobra.Command{
 		Use:   "aixfy",
 		Short: "Aixfy is a fast and feature rich extension builder for MIT App Inventor 2. Developed by Riad.",
@@ -175,10 +196,7 @@ func Execute() {
 	// Register Subcommands
 	registerSubcommands(rootCmd)
 
-	if err := rootCmd.Execute(); err != nil {
-		fmt.Println(err)
-		os.Exit(1)
-	}
+	return rootCmd
 }
 
 func registerSubcommands(rootCmd *cobra.Command) {
