@@ -191,6 +191,21 @@ default_args:
 
 At build time each entry is checked against the real method signature — an unknown component, method or parameter, or a value of the wrong type for the parameter (a string where the method takes a number, for example), fails the build with the method and parameter named. Supported types are `text`, `number`, `boolean`, `list` and `dictionary` (plus option-list and asset parameters, where the value must be one of the options or an asset path). The defaults are written into `components.json` as the parameter's `defaultValue` — the same field MIT's own processor writes for a parameter annotated with `@DefaultValue` — so they show up in the generated block images (the default sits in the socket) and in `documentation.md` next to the parameter. One honest limit: App Inventor has no "call with fewer arguments", and the live Designer does not pre-fill an extension method's sockets from `components.json` (MIT hardcodes socket defaults for its built-in components only), so the default is documentation for the person using the block, not a runtime fallback — the Java method still receives whatever the blocks pass.
 
+### Manifest elements (`uses-library`, `profileable`)
+
+Declare them in `src/AndroidManifest.xml` (or let a dependency AAR declare them — the merger keeps them either way):
+
+```xml
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="...">
+    <uses-library android:name="org.apache.http.legacy" android:required="false" />
+    <application>
+        <profileable android:shell="true" />
+    </application>
+</manifest>
+```
+
+Both survive the merge with their attributes intact and are deduplicated by name (a library repeating the extension's own entry does not duplicate it). The processor emits both into `component_build_infos.json` under `"activities"` — that is the key MIT's build server reads and writes verbatim inside `<application>` in the built app's manifest (`CreateManifest.java`), which is exactly where MIT writes its own hardcoded `org.apache.http.legacy` `<uses-library>`. Two honest limits, verified against MIT's source (`appinventor-sources`) rather than assumed: **MIT has no dedicated build-info key for either element** — no `uses-library` or `profileable` key exists in `ComponentDescriptorConstants`, and `LoadComponentInfo` never reads one — so they travel through `"activities"` because that is the only key MIT writes verbatim into `<application>`; and the effect on a real app manifest could not be verified against MIT's live build server here, only the mechanism in its source.
+
 ### Custom XML files (`xmls`)
 
 Some libraries need an XML file in the app's resources — a layout, a `values` file, a `xml/` preferences file. List them in `aixfy.yml` as paths relative to the project directory:

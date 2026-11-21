@@ -456,6 +456,27 @@ class MetadataGenerator(
      * <meta-data> inside an <activity>) stringify to "" — their parent
      * is not <application> — and are filtered out here, instead of
      * landing as "" entries in the build infos.
+     *
+     * <profileable> is an <application> child, so it rides in
+     * "activities" like activity-alias: MIT's build server
+     * (CreateManifest.java) writes every string in that key verbatim
+     * inside <application> in the built app's manifest, and MIT has
+     * no profileable key of its own (no mention anywhere in
+     * appinventor-sources).
+     *
+     * <uses-library> is a <manifest> child, not an <application>
+     * child, so it is stringified against its real parent below —
+     * the old "uses-library" to "activities" entry here stringified
+     * it against "application" and it always came out "" and was
+     * filtered out. It rides in "activities" too: MIT has no
+     * uses-library build-info key (LoadComponentInfo reads only the
+     * keys in ComponentDescriptorConstants), but CreateManifest
+     * writes the "activities" strings verbatim inside <application>,
+     * which is exactly where MIT writes its own hardcoded
+     * <uses-library android:name="org.apache.http.legacy"
+     * android:required="false" />. A <uses-library> an author wrote
+     * inside <application> (the way MIT writes its own) is kept as
+     * well — stringify against either parent.
      */
     private fun applicationElementsByTag(doc: Document): Map<String, List<String>> {
         val tagToKey = mapOf(
@@ -465,9 +486,7 @@ class MetadataGenerator(
             "receiver" to "broadcastReceivers",
             "provider" to "contentProviders",
             "meta-data" to "metadata",
-            // <uses-library> has no MIT key of its own; it used to ride
-            // along in "activities", so keep it there for compatibility.
-            "uses-library" to "activities"
+            "profileable" to "activities"
         )
         val out = mutableMapOf<String, MutableList<String>>()
         for ((tag, key) in tagToKey) {
@@ -475,6 +494,19 @@ class MetadataGenerator(
             for (i in 0 until elements.length) {
                 val s = generateXmlString(elements.item(i), "application")
                 if (s.isNotEmpty()) out.getOrPut(key) { mutableListOf() }.add(s)
+            }
+        }
+        val libNodes = doc.getElementsByTagName("uses-library")
+        for (i in 0 until libNodes.length) {
+            val el = libNodes.item(i)
+            val s = generateXmlString(el, "manifest")
+                .ifEmpty { generateXmlString(el, "application") }
+            // The merger dedups by android:name, but an author can
+            // still declare the same library twice (manifest level
+            // and inside <application>); emit it once.
+            if (s.isNotEmpty()) {
+                val list = out.getOrPut("activities") { mutableListOf() }
+                if (!list.contains(s)) list.add(s)
             }
         }
         return out

@@ -26,6 +26,26 @@ manifest component from built apps:
 Without both fixes, push receivers, AdActivity, WorkManager
 services, etc. never reached the built app's manifest.
 
+## Manifest elements: uses-library and profileable
+`<uses-library>` (a `<manifest>` child) and `<profileable>` (an
+`<application>` child) declared in `src/AndroidManifest.xml` or in a
+dependency AAR's manifest survive the merge with attributes intact
+and are deduped by name (merger tests pin this). The processor emits
+both into `component_build_infos.json` under `"activities"`: MIT has
+no build-info key for either element (checked against
+appinventor-sources — no such key in
+ComponentDescriptorConstants, LoadComponentInfo never reads one),
+but CreateManifest writes every "activities" string verbatim inside
+`<application>`, exactly where MIT writes its own hardcoded
+`org.apache.http.legacy` uses-library. Do NOT invent a new
+build-info key for them — MIT would never read it. The old code
+mapped uses-library to "activities" but stringified it against
+parent "application", so it always came out "" and was filtered out;
+uses-library must be stringified against parent "manifest" (or
+"application" if the author wrote it there). The app-manifest
+effect was verified only against MIT's source, never against the
+live MIT build server.
+
 ## Helper blocks (dropdowns and assets)
 Fixed 2026-11-18 against MIT's official helper-block PDFs. The
 rules a future change must not break:
