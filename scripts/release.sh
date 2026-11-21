@@ -256,7 +256,38 @@ if command -v unzip >/dev/null 2>&1; then
     echo "Error: tools manifest lists $MANIFEST_COUNT files but the archive holds $ZIP_COUNT."
     exit 1
   fi
-  echo "  smoke test: tools archive OK ($ZIP_COUNT files, manifest matches)"
+  # A count alone cannot catch a corrupt or swapped file, even though
+  # the comment above promises "with the manifest's hash": verify
+  # every manifest hash against the extracted file.
+  HASH_BAD=0
+  while IFS= read -r mline; do
+    rel=$(printf '%s' "$mline" | sed -E -n 's/^    "((\\.|[^"\\])*)": "([0-9a-f]{64})",?$/\1/p')
+    want=$(printf '%s' "$mline" | sed -E -n 's/^    "((\\.|[^"\\])*)": "([0-9a-f]{64})",?$/\3/p')
+    if [ -z "$rel" ] || [ -z "$want" ]; then
+      echo "Error: cannot parse tools manifest line: $mline"
+      HASH_BAD=1
+      continue
+    fi
+    # Unescape the \" and \\ the manifest writer produces
+    # (\" first, then \\: the other order would eat a real
+    # backslash before a quote).
+    rel=$(printf '%s' "$rel" | sed -e 's/\\"/"/g' -e 's/\\\\/\\/g')
+    if [ ! -f "$SMOKE_DIR/tools/$rel" ]; then
+      echo "Error: tools manifest lists $rel but it is not in the archive."
+      HASH_BAD=1
+      continue
+    fi
+    got=$(sha256_file "$SMOKE_DIR/tools/$rel")
+    if [ "$got" != "$want" ]; then
+      echo "Error: $rel hash mismatch (manifest $want, archive $got)."
+      HASH_BAD=1
+    fi
+  done < <(grep '^    "' "$OUT_DIR/$TOOLS_MANIFEST")
+  if [ "$HASH_BAD" -ne 0 ]; then
+    echo "Error: tools manifest hash check failed."
+    exit 1
+  fi
+  echo "  smoke test: tools archive OK ($ZIP_COUNT files, manifest hashes match)"
 else
   echo "Warning: unzip not found — skipping the archive smoke test."
 fi
