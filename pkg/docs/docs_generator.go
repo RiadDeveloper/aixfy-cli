@@ -13,7 +13,12 @@ import (
 func Generate(buildRawDir string, cwd string) error {
 	componentsFile := filepath.Join(buildRawDir, "components.json")
 	if _, err := os.Stat(componentsFile); os.IsNotExist(err) {
-		return nil
+		// A missing components.json used to be a silent success
+		// (nil error, no docs written) — the build then shipped
+		// an extension whose documentation.md was simply absent.
+		// Fail loudly instead: docs cannot be generated without
+		// component metadata.
+		return fmt.Errorf("components.json not found in %s — docs cannot be generated without component metadata", buildRawDir)
 	}
 
 	bytes, err := os.ReadFile(componentsFile)
