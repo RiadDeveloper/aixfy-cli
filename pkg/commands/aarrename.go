@@ -227,10 +227,16 @@ func (bc *BuildCommand) planRepackage(cfg *config.Config) ([]repackagePlan, erro
 				continue
 			}
 			for _, pkg := range cfg.OriginalNames {
-				pkgPath := strings.ReplaceAll(strings.TrimSpace(pkg), ".", "/") + "/"
+				// The used-set key must be the trimmed name: the
+				// check below looks up strings.TrimSpace(pkg), so
+				// recording the raw (whitespace-padded) entry made
+				// every padded entry fail validation as "matches no
+				// class" even when it matched.
+				trimmed := strings.TrimSpace(pkg)
+				pkgPath := strings.ReplaceAll(trimmed, ".", "/") + "/"
 				for class := range classes {
 					if strings.HasPrefix(class, pkgPath) {
-						used[pkg] = true
+						used[trimmed] = true
 					}
 				}
 			}
