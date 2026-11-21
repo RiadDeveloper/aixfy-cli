@@ -276,10 +276,16 @@ dependencies as resolved right now. Both take
   on every `aixfy ide`/sync). It covers only the MIT annotations
   that actually ship in the bundled jars, verified with javap:
   `annotations.jar` has Asset, DesignerProperty, Extension,
-  Options, SimpleEvent, SimpleFunction, SimpleProperty;
-  `@DesignerComponent` lives in `AndroidRuntime.jar`.
-  `@UsesPermissions` is in NONE of the bundled jars, so it has
-  no snippet — permissions go through `src/AndroidManifest.xml`.
+  Options, SimpleEvent, SimpleFunction, SimpleProperty, plus
+  (since 2026-11-21) the full @Uses* set — UsesPermissions,
+  UsesLibraries, UsesAssets, UsesActivities,
+  UsesApplicationMetadata, UsesActivityMetadata,
+  UsesBroadcastReceivers, UsesQueries, UsesServices,
+  UsesContentProviders, UsesXmls, UsesFeatures, UsesNativeLibraries
+  — and the deprecated SimpleBroadcastReceiver;
+  `@DesignerComponent` lives in `AndroidRuntime.jar`. Array
+  members are `{...}` in the Java snippets and `[...]` in the
+  Kotlin ones, so those entries are split per language.
   Prefixes start with `@` (a bare prefix leaves the typed `@` in
   place and the body inserts a second one, `@@...`); every entry
   carries a `scope` (`java`, `kotlin`, or `java,kotlin`) so Java
@@ -348,6 +354,88 @@ dependencies as resolved right now. Both take
   editor include set exactly (AdMob: 106 == 106).
   Test projects: `~/workspace/aixfy-test-projects/` (PropTest,
   DepTest, KtDeps, MultiTest, ...).
+
+## @Uses\* annotations (2026-11-21)
+
+Full MIT @Uses* support, built from MIT's own annotation sources
+(appinventor-sources @ 006ad27) and `ComponentProcessor` /
+`ComponentListGenerator` / `LoadComponentInfo`, never from any
+other CLI. The mapping table in
+`~/workspace/aixfy-cli-go-analysis/ndk-full-round-research-mit.md`
+§4 was re-verified against the clone first — and the report was
+wrong in places; the code follows the source, not the report:
+
+- `UsesQueries` has NO `@Retention`/`@Target` in MIT (default
+  CLASS retention). Aixfy deliberately gives it RUNTIME +
+  CLASS/FUNCTION targets (documented in `UsesQueries.kt`).
+- MIT's conditional `permissionConstraints` code is buggy
+  (keyed lookup that can NPE, whole per-block map replaced per
+  constraint so only the last survives). Aixfy accumulates
+  correctly.
+- MIT dedups features per-annotation only; parent + child with
+  different `required` both land in the set. Aixfy dedups
+  globally by name, preferring `required=true`.
+- MIT's `elementAttributesToString` iterates
+  `getDeclaredMethods()` (unspecified order); aixfy uses
+  declaration order (deterministic).
+- `SimpleBroadcastReceiver` IS still honoured by MIT's processor
+  — included, deprecated.
+- `components.json` conditionals: key omitted when empty, object
+  when present, never includes `permissionConstraints`; build-info
+  conditionals include all six keys whenever any exist, even
+  empty ones. Aixfy mirrors each shape separately.
+- MIT's `SUPPORTED_ANNOTATION_TYPES` lists a nonexistent singular
+  `UsesFeature` and omits UsesFeatures/UsesApplicationMetadata/
+  UsesActivityMetadata — aixfy lists only real names.
+
+Layout: Kotlin annotation classes (MIT field-for-field, in
+`aixfy-annotation-processor/.../annotations/` + `.../annotations/
+androidmanifest/`), the reader in `UsesAnnotations.kt`
+(mirror-based only, never regex, never `getAnnotation()`; walks
+the superclass chain parent-first, child wins), merging in
+`MetadataGenerator.kt`, Go consumption in
+`pkg/commands/uses_annotations.go` + `pkg/commands/aar.go`
+(`updateBuildInfosLibraries` preserves annotation `"libraries"`
+entries and appends shipped names after) + `pkg/commands/build.go`.
+
+Merge rule — **annotation wins for the build-info key; the
+manifest stays authoritative for the merged manifest**:
+permissions/queries/xmls/libraries/assets deduped by exact string
+(xmls: same dir/name with different content fails loudly);
+activities/services/receivers/providers/metadata deduped by
+`android:name` (relative names resolved against each side's
+package); features deduped by name, annotation wins outright.
+`permissionConstraints` emitted only when non-empty. Conditionals
+exist ONLY for permissions/receivers/queries/services/providers
+(MIT's five); conditional `permissionNames()` is ignored like
+MIT; getter+setter conditionals are UNIONED (MIT overwrites).
+
+Go-side loud failures: `@UsesLibraries` naming a file with no
+staged `.aar` (raw `aars/`) or `.jar` (raw `files/`) behind it;
+`@UsesAssets` naming a missing file, or a nested/absolute/
+escaping path, under `assets/`. Annotation-declared classes
+(including conditional + legacy-receiver ones) are merged into
+the ProGuard/R8 keep rules by `getBuildInfoClasses` — verified
+live with an R8 build of the fixture: all 9 classes survive.
+One fixture lesson: a shared jar's class must never be called
+from extension code in a way R8 can see — the shared jar is
+never merged, so R8 fails with "Missing class"; the fixture's
+`LibHello()` was removed for exactly that reason.
+
+Jars: `lib/tools/aixfy-processor.jar` rebuilt with
+`scripts/rebuild-processor-jar.sh`; `lib/appinventor/
+annotations.jar` gained the 27 new classes (kotlinc 1.9.24,
+1980-01-01 timestamps, existing entries untouched, javap-verified
+against MIT's signatures).
+
+Fixture: `~/workspace/aixfy-test-projects/UsesTest/` uses EVERY
+@Uses* annotation plus manifest overlaps plus conditionals;
+`verify_build_infos.py <built-.aix>` diffs
+`component_build_infos.json` + `components.json` key-by-key
+against the MIT mapping (28 checks). Go tests:
+`pkg/commands/uses_annotations_test.go` (10 tests). Snippets in
+`pkg/commands/ide.go` (24 @Uses* entries, prefixes start with
+`@`, Java `{...}` vs Kotlin `[...]`).
 
 ## Custom XML (`xmls:` in aixfy.yml)
 

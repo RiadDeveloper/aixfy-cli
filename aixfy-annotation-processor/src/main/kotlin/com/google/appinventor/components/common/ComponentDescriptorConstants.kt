@@ -15,12 +15,16 @@ object ComponentDescriptorConstants {
     const val ACTIVITY_METADATA_TARGET = "activityMetadata"
     const val LIBRARIES_TARGET = "libraries"
     const val NATIVE_TARGET = "native"
+    const val PERMISSION_CONSTRAINTS_TARGET = "permissionConstraints"
     const val PERMISSIONS_TARGET = "permissions"
     const val BROADCAST_RECEIVERS_TARGET = "broadcastReceivers"
+    const val QUERIES_TARGET = "queries"
     const val SERVICES_TARGET = "services"
     const val CONTENT_PROVIDERS_TARGET = "contentProviders"
     const val ANDROIDMINSDK_TARGET = "androidMinSdk"
     const val CONDITIONALS_TARGET = "conditionals"
+    const val XMLS_TARGET = "xmls"
+    const val FEATURES_TARGET = "features"
 
     // TODO(Will): Remove the following target once the deprecated
     //             @SimpleBroadcastReceiver annotation is removed. It should

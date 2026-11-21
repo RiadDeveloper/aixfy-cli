@@ -86,7 +86,7 @@ The VS Code referenced libraries are exactly the compile classpath: `android.jar
 
 Paths in the editor files are project-relative when the jar lives inside the project (`deps/`, `.AIXFY/`), and absolute otherwise (the aixfy tool library, per-user caches). That means `.vscode/` and `workspace.json` are safe to commit, just like `.idea/` and `.classpath` — they work on another machine as checked in. The absolute paths are machine-specific, so after a fresh clone run `aixfy ide` once (or just build) to refresh them.
 
-VS Code also gets `.vscode/aixfy.code-snippets`: snippets for the MIT annotations that actually ship in the bundled jars — `@DesignerComponent`, `@SimpleFunction`, `@SimpleProperty` (getter and setter), `@SimpleEvent`, `@DesignerProperty` — plus their short aliases `@Component`, `@Function`, `@Property`, `@Event`, `@Designer`, plus a component class skeleton. `@UsesPermissions` is deliberately not among them: it is not in any bundled jar, so permissions go through `src/AndroidManifest.xml`, not an annotation.
+VS Code also gets `.vscode/aixfy.code-snippets`: snippets for the MIT annotations that actually ship in the bundled jars — `@DesignerComponent`, `@SimpleFunction`, `@SimpleProperty` (getter and setter), `@SimpleEvent`, `@DesignerProperty` — plus their short aliases `@Component`, `@Function`, `@Property`, `@Event`, `@Designer`, plus a component class skeleton, plus the full `@Uses*` set (`@UsesPermissions`, `@UsesLibraries`, `@UsesAssets`, `@UsesActivities`, `@UsesApplicationMetadata`, `@UsesActivityMetadata`, `@UsesBroadcastReceivers`, `@UsesQueries`, `@UsesServices`, `@UsesContentProviders`, `@UsesXmls`, `@UsesFeatures`, and the deprecated `@SimpleBroadcastReceiver`). All of them live in `lib/appinventor/annotations.jar`, which is on the compile classpath, so what the editor suggests is what the build compiles.
 
 Short annotations are exact aliases for the long MIT ones, in the same package (`com.google.appinventor.components.annotations`): `@Component` is `@DesignerComponent`, `@Designer` is `@DesignerProperty`, `@Property` is `@SimpleProperty`, `@Function` is `@SimpleFunction`, and `@Event` is `@SimpleEvent` — same attributes, same `components.json` output, same validation. Short and long forms mix freely in one file, but putting both spellings of the same annotation on one element is a build error: use one or the other.
 
@@ -118,6 +118,30 @@ Every class of a listed package is rewritten to `<your-package>.repacked.<origin
 ### AARs with resources
 
 A plain JAR, or an AAR with no resources, merges into `AndroidRuntime.jar` like before. An AAR that carries resources (`res/`, `assets/`, `jni/`, `libs/`, or a non-empty `R.txt`) cannot be merged — its resources would be lost — so it ships whole inside the `.aix` at `<package>/aars/<file>.aar`, and its file name is added to the `libraries` field of `component_build_infos.json`, which is how App Inventor knows to attach it at app build time. That is the same mechanism App Inventor's own build server uses.
+
+### `@Uses*` annotations
+
+MIT's `@Uses*` annotations declare what an extension needs — permissions, activities, services, receivers, providers, queries, metadata, features, XML resources, assets, libraries — and Aixfy reads them straight from the compiled classes (annotation mirrors, never regex over source) into the right `component_build_infos.json` keys, the way MIT's own `ComponentProcessor` does:
+
+```java
+@UsesPermissions(value = {"android.permission.CAMERA"})
+@UsesActivities(activities = {
+    @ActivityElement(name = ".MyActivity", exported = "true")
+})
+@UsesQueries(packageNames = {"com.example.other"})
+public class MyExt extends AndroidNonvisibleComponent { ... }
+```
+
+Both paths work and never double-emit: if the same permission or activity is also in `src/AndroidManifest.xml`, it appears once — the annotation wins for the build-info key, while the manifest stays authoritative for the merged manifest. A few rules worth knowing:
+
+- **Libraries must ship.** `@UsesLibraries(libraries = "foo.jar")` only names the file — the jar or AAR itself has to reach the `.aix` (usually via `shared_deps:`). The build fails loudly, naming the file, if it is not staged.
+- **Assets must exist.** `@UsesAssets(fileNames = "data.txt")` reads from the project's `assets/` dir and stages the file into the `.aix` at `assets/`. A missing file fails the build loudly.
+- **Same XML, different content, fails.** If `xmls:` in `aixfy.yml` and `@UsesXmls` declare the same `dir/name` with different content, the build stops rather than guessing which one the app should get. Identical content merges fine.
+- **Conditionals are per-block, and only for five kinds.** Put `@UsesPermissions`, `@UsesBroadcastReceivers`, `@UsesQueries`, `@UsesServices` or `@UsesContentProviders` on a `@SimpleFunction` or `@SimpleEvent` and the entry lands under that block's name in the `conditionals` map — MIT only supports conditionals for those five, so there is no conditional native library and no conditional anything else. A conditional `@UsesPermissions` reads only its `value()` (plus constraints); `permissionNames()` is ignored there, exactly as MIT does it.
+- **`@SimpleBroadcastReceiver` is deprecated** (MIT still honours it — it writes the `ClassName,action1,action2` string into the singular `broadcastReceiver` key). Prefer `@UsesBroadcastReceivers`.
+- **Shrinking keeps annotation classes.** Activities, services, receivers and providers named by annotations — including conditional ones and the legacy receiver — get keep rules, so R8/ProGuard never strip a class the app manifest will name.
+
+Two honest divergences from MIT's processor, both deliberate: MIT dedups `<uses-feature>` entries per annotation only, so a parent and child declaring the same feature with different `required` both land in the list — Aixfy dedups by name, preferring `required=true`. And MIT's conditional `permissionConstraints` code is buggy (it looks up block names in a map keyed by block name and replaces the whole per-block map per constraint, so only the last constraint per block survives) — Aixfy accumulates them correctly. Everything else follows MIT's mapping exactly, verified key-by-key against `appinventor-sources` in the `UsesTest` fixture (`~/workspace/aixfy-test-projects/UsesTest/`, with `verify_build_infos.py`).
 
 ### Shared dependencies (`shared_deps`)
 

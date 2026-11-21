@@ -864,10 +864,11 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 	if err := json.Unmarshal(data, &snippets); err != nil {
 		t.Fatalf("aixfy.code-snippets is not valid JSON: %v", err)
 	}
-	// @UsesPermissions is NOT in any bundled jar (permissions go
-	// through AndroidManifest.xml) — it must never be snippet-ized.
-	if strings.Contains(string(data), "UsesPermissions") {
-		t.Fatal("snippets mention UsesPermissions, which is not in the bundled jars")
+	// The @Uses* annotations ship in annotations.jar since 2026-11-21,
+	// so they are snippet-ized with their real MIT member names —
+	// array members `{...}` in Java, `[...]` in Kotlin.
+	if !strings.Contains(string(data), "UsesPermissions") {
+		t.Fatal("snippets must include UsesPermissions now that it ships in annotations.jar")
 	}
 	// Prefixes start with `@`: VS Code only offers a snippet once a
 	// word character is typed, and the typed `@` is consumed by the
@@ -900,6 +901,29 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 		"Options (Kotlin)":                  "@Options",
 		"Asset":                             "@Asset",
 		"UsesNativeLibraries":               "@UsesNativeLibraries",
+		"UsesPermissions":                   "@UsesPermissions",
+		"UsesPermissions (Kotlin)":          "@UsesPermissions",
+		"UsesLibraries":                     "@UsesLibraries",
+		"UsesAssets":                        "@UsesAssets",
+		"UsesActivities":                    "@UsesActivities",
+		"UsesActivities (Kotlin)":           "@UsesActivities",
+		"UsesApplicationMetadata":           "@UsesApplicationMetadata",
+		"UsesApplicationMetadata (Kotlin)":  "@UsesApplicationMetadata",
+		"UsesActivityMetadata":              "@UsesActivityMetadata",
+		"UsesActivityMetadata (Kotlin)":     "@UsesActivityMetadata",
+		"UsesBroadcastReceivers":            "@UsesBroadcastReceivers",
+		"UsesBroadcastReceivers (Kotlin)":   "@UsesBroadcastReceivers",
+		"UsesQueries":                       "@UsesQueries",
+		"UsesQueries (Kotlin)":              "@UsesQueries",
+		"UsesServices":                      "@UsesServices",
+		"UsesServices (Kotlin)":             "@UsesServices",
+		"UsesContentProviders":              "@UsesContentProviders",
+		"UsesContentProviders (Kotlin)":     "@UsesContentProviders",
+		"UsesXmls":                          "@UsesXmls",
+		"UsesXmls (Kotlin)":                 "@UsesXmls",
+		"UsesFeatures":                      "@UsesFeatures",
+		"UsesFeatures (Kotlin)":             "@UsesFeatures",
+		"SimpleBroadcastReceiver":           "@SimpleBroadcastReceiver",
 		"Component class skeleton":          "aixfy-component",
 		"Component class skeleton (Kotlin)": "aixfy-component",
 	}
@@ -930,6 +954,29 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 		"Options (Kotlin)":                  "kotlin",
 		"Asset":                             "java,kotlin",
 		"UsesNativeLibraries":               "java,kotlin",
+		"UsesPermissions":                   "java",
+		"UsesPermissions (Kotlin)":          "kotlin",
+		"UsesLibraries":                     "java,kotlin",
+		"UsesAssets":                        "java,kotlin",
+		"UsesActivities":                    "java",
+		"UsesActivities (Kotlin)":           "kotlin",
+		"UsesApplicationMetadata":           "java",
+		"UsesApplicationMetadata (Kotlin)":  "kotlin",
+		"UsesActivityMetadata":              "java",
+		"UsesActivityMetadata (Kotlin)":     "kotlin",
+		"UsesBroadcastReceivers":            "java",
+		"UsesBroadcastReceivers (Kotlin)":   "kotlin",
+		"UsesQueries":                       "java",
+		"UsesQueries (Kotlin)":              "kotlin",
+		"UsesServices":                      "java",
+		"UsesServices (Kotlin)":             "kotlin",
+		"UsesContentProviders":              "java",
+		"UsesContentProviders (Kotlin)":     "kotlin",
+		"UsesXmls":                          "java",
+		"UsesXmls (Kotlin)":                 "kotlin",
+		"UsesFeatures":                      "java",
+		"UsesFeatures (Kotlin)":             "kotlin",
+		"SimpleBroadcastReceiver":           "java,kotlin",
 		"Component class skeleton":          "java",
 		"Component class skeleton (Kotlin)": "kotlin",
 	}
@@ -1003,6 +1050,26 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 	if !strings.Contains(ktEv, "EventDispatcher.dispatchEvent(this,") ||
 		strings.Contains(ktEv, "public ") || strings.Contains(ktEv, ";") {
 		t.Errorf("Kotlin SimpleEvent snippet body is wrong:\n%s", ktEv)
+	}
+	// @Uses* bodies use the real MIT member names, with Java `{...}`
+	// arrays and Kotlin `[...]` arrays.
+	if !strings.Contains(joined("UsesPermissions"), `@UsesPermissions(value = {"`) {
+		t.Error("UsesPermissions snippet body is wrong")
+	}
+	if !strings.Contains(joined("UsesPermissions (Kotlin)"), `@UsesPermissions(value = ["`) {
+		t.Error("Kotlin UsesPermissions snippet body is wrong")
+	}
+	if !strings.Contains(joined("UsesQueries"), "packageNames = {") || !strings.Contains(joined("UsesQueries (Kotlin)"), "packageNames = [") {
+		t.Error("UsesQueries snippet bodies are wrong")
+	}
+	if !strings.Contains(joined("UsesXmls"), `@XmlElement(dir = "xml"`) || !strings.Contains(joined("UsesXmls (Kotlin)"), `@XmlElement(dir = "xml"`) {
+		t.Error("UsesXmls snippet bodies are wrong")
+	}
+	if !strings.Contains(joined("UsesFeatures"), `@FeatureElement(name = "`) {
+		t.Error("UsesFeatures snippet body is wrong")
+	}
+	if !strings.Contains(joined("SimpleBroadcastReceiver"), "@SimpleBroadcastReceiver(className = ") {
+		t.Error("SimpleBroadcastReceiver snippet body is wrong")
 	}
 	// DesignerProperty must reference the constant, not insert it as
 	// a quoted string literal (which is neither the constant nor its

@@ -1,5 +1,6 @@
 package com.riaddeveloper.aixfy.annotationprocessor.model
 
+import com.riaddeveloper.aixfy.annotationprocessor.UsesInfo
 import com.riaddeveloper.aixfy.annotationprocessor.block.DesignerProperty
 import com.riaddeveloper.aixfy.annotationprocessor.block.Event
 import com.riaddeveloper.aixfy.annotationprocessor.block.Function
@@ -36,6 +37,17 @@ data class Extension(
      * none — the key is still emitted, as an empty array.
      */
     val nativeLibraries: List<String> = listOf(),
+    /**
+     * Everything this component declares through MIT's @Uses*
+     * annotations (permissions, libraries, assets, activities,
+     * metadata, receivers, queries, services, providers, xmls,
+     * features, legacy broadcast receiver, per-block
+     * conditionals), read via annotation mirrors by
+     * UsesAnnotationReader. Empty when the component declares
+     * none — the manifest-derived values in MetadataGenerator
+     * are merged with these, annotation winning on a clash.
+     */
+    val uses: UsesInfo = UsesInfo(),
     /**
      * Help string for components.json: MIT uses
      * designerHelpDescription when non-empty, else description

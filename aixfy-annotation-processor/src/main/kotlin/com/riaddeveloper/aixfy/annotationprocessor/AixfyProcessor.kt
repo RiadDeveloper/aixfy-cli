@@ -25,6 +25,11 @@ import javax.lang.model.util.Types
 import javax.tools.Diagnostic
 
 @SupportedSourceVersion(SourceVersion.RELEASE_8)
+// The @Uses* set mirrors MIT's ComponentProcessor
+// SUPPORTED_ANNOTATION_TYPES — except MIT's list names the
+// nonexistent singular "UsesFeature" and omits UsesFeatures,
+// UsesApplicationMetadata and UsesActivityMetadata. Aixfy lists
+// the real annotation names only; the bogus entry is not copied.
 @SupportedAnnotationTypes(
     "com.google.appinventor.components.annotations.DesignerComponent",
     "com.google.appinventor.components.annotations.Component",
@@ -39,6 +44,19 @@ import javax.tools.Diagnostic
     "com.google.appinventor.components.annotations.Asset",
     "com.google.appinventor.components.annotations.Options",
     "com.google.appinventor.components.annotations.UsesNativeLibraries",
+    "com.google.appinventor.components.annotations.UsesPermissions",
+    "com.google.appinventor.components.annotations.UsesLibraries",
+    "com.google.appinventor.components.annotations.UsesAssets",
+    "com.google.appinventor.components.annotations.UsesActivities",
+    "com.google.appinventor.components.annotations.UsesApplicationMetadata",
+    "com.google.appinventor.components.annotations.UsesActivityMetadata",
+    "com.google.appinventor.components.annotations.UsesBroadcastReceivers",
+    "com.google.appinventor.components.annotations.UsesQueries",
+    "com.google.appinventor.components.annotations.UsesServices",
+    "com.google.appinventor.components.annotations.UsesContentProviders",
+    "com.google.appinventor.components.annotations.UsesXmls",
+    "com.google.appinventor.components.annotations.UsesFeatures",
+    "com.google.appinventor.components.annotations.SimpleBroadcastReceiver",
     "com.google.appinventor.components.common.Default",
 )
 class AixfyProcessor : AbstractProcessor() {
@@ -239,6 +257,7 @@ class AixfyProcessor : AbstractProcessor() {
             properties,
             designerProperties,
             nativeLibrariesOf(element),
+            usesOf(element),
             helpDescription,
             categoryString
         )
@@ -293,6 +312,47 @@ class AixfyProcessor : AbstractProcessor() {
             }
         }
         return out.toList()
+    }
+
+    /**
+     * Reads every @Uses* annotation off the component class (via
+     * UsesAnnotationReader.classUses, which walks the superclass
+     * chain like MIT) plus the conditional per-block annotations
+     * off its public methods. MIT calls
+     * processConditionalAnnotations for every public method of a
+     * component (properties, events and methods each iterate all
+     * of them), so aixfy walks all public enclosed methods here
+     * too — not just the ones that became blocks — keyed by the
+     * method's simple name, which is the block name MIT keys the
+     * "conditionals" object by. A getter and its setter share one
+     * block name; their conditionals are unioned (see
+     * UsesAnnotationReader.mergeConditional), where MIT would let
+     * the second overwrite the first.
+     */
+    private fun usesOf(element: Element): UsesInfo {
+        val reader = UsesAnnotationReader(elementUtils, typeUtils)
+        val classUses = if (element is TypeElement) {
+            reader.classUses(element)
+        } else {
+            UsesInfo()
+        }
+        val conditionals = linkedMapOf<String, ConditionalUses>()
+        for (member in element.enclosedElements) {
+            if (member !is ExecutableElement) continue
+            // Public only, like MIT's isPublicMethod check — but
+            // without isPublic()'s warning: a private helper is not
+            // a block and must not warn here.
+            if (!member.modifiers.contains(Modifier.PUBLIC)) continue
+            val conditional = reader.conditionalUses(member) ?: continue
+            val blockName = member.simpleName.toString()
+            val existing = conditionals[blockName]
+            conditionals[blockName] = if (existing == null) {
+                conditional
+            } else {
+                reader.mergeConditional(existing, conditional)
+            }
+        }
+        return classUses.copy(conditionals = conditionals)
     }
 
     /**

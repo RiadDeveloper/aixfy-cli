@@ -631,6 +631,14 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.catchAndStop(err)
 		return 1
 	}
+	// Stage the files @UsesAssets names (see uses_annotations.go):
+	// the config `assets:` list above cannot know them, and the
+	// .aix must carry them at assets/<name> for MIT's build
+	// server to copy them into the APK.
+	if err := bc.copyAnnotationAssets(cfg); err != nil {
+		bc.catchAndStop(err)
+		return 1
+	}
 	if err := bc.copyXmls(cfg); err != nil {
 		bc.catchAndStop(err)
 		return 1
@@ -2353,6 +2361,12 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	if err := bc.updateBuildInfosLibraries(); err != nil {
 		return err
 	}
+	// Every "libraries" entry must name a file the .aix ships
+	// (see uses_annotations.go): an @UsesLibraries name with no
+	// staged file would fail the app build on MIT's server.
+	if err := bc.validateBuildInfoLibraries(); err != nil {
+		return err
+	}
 
 	aixName := org + ".aix"
 	if bc.versionedAix || cfg.VersionedAix {
@@ -3743,6 +3757,21 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	// receivers, AdActivity, WorkManager services, ...) was renamed
 	// or removed as unreachable, so the built app silently lost them.
 	manifestClasses := bc.getManifestClasses()
+	// The @Uses* annotations name manifest components too
+	// (activities, services, receivers, providers): keep those
+	// classes the same way, or the shrinker renames a class the
+	// built app's manifest still names by its original name.
+	// Dedup: a class declared in both places gets one rule.
+	seenManifestClasses := make(map[string]bool, len(manifestClasses))
+	for _, cls := range manifestClasses {
+		seenManifestClasses[cls] = true
+	}
+	for _, cls := range bc.getBuildInfoClasses() {
+		if !seenManifestClasses[cls] {
+			seenManifestClasses[cls] = true
+			manifestClasses = append(manifestClasses, cls)
+		}
+	}
 	if len(manifestClasses) > 0 {
 		rules = append(rules, "# Manifest components are always kept: the app manifest names them")
 		for _, cls := range manifestClasses {

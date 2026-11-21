@@ -82,13 +82,21 @@ class MetadataGenerator(
                 .put("version", ext.version.toString())
                 .put("androidMinSdk", finalMinSdk.toString())
                 // MIT emits these keys in components.json: the
-                // extension's assets from the project config, and empty
-                // arrays for provider/providermodel/conditionals (the
-                // processor has no source for them).
-                .put("assets", yaml.assets.map { it.trim() })
+                // extension's assets from the project config, plus
+                // any @UsesAssets file names (merged, deduped — the
+                // same merge generateBuildInfoJson does), and the
+                // per-block conditionals as a JSON *object* when
+                // the component has any (MIT's
+                // ComponentDescriptorGenerator omits the key when
+                // empty, and never includes permissionConstraints
+                // here — the old code wrote an empty array, which
+                // is not MIT's shape at all).
+                .put("assets", mergedAssets(yaml.assets, ext.uses.assets))
                 .put("provider", JSONArray())
                 .put("providermodel", JSONArray())
-                .put("conditionals", JSONArray())
+            if (ext.uses.conditionals.isNotEmpty()) {
+                extJsonObj.put("conditionals", conditionalsJsonForComponents(ext.uses.conditionals))
+            }
 
             val urlPattern = Pattern.compile(
                 """https?://(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()!@:%_+.~#?&//=]*)"""
@@ -182,9 +190,18 @@ class MetadataGenerator(
                 .put("androidMinSdk", listOf(finalMinSdk.toString()))
                 .put("author", authorStr)
 
-            // Put assets
-            val assets = yaml.assets.map { it.trim() }
+            // Assets: the `assets:` list from aixfy.yml plus any
+            // @UsesAssets file names, deduped (see mergedAssets).
+            val assets = mergedAssets(yaml.assets, ext.uses.assets)
             extJsonObj.put("assets", assets)
+            // Libraries: the @UsesLibraries names go verbatim into
+            // "libraries" (the Go build appends the shipped AAR /
+            // shared-jar names to this array afterwards, never
+            // replacing it). The key is always written, even empty:
+            // MIT's ExternalComponentGenerator reads it with
+            // getJSONArray("libraries"), which throws when the key
+            // is missing.
+            extJsonObj.put("libraries", JSONArray(ext.uses.libraries))
 
             buildInfoJsonArray.put(extJsonObj)
         }
@@ -273,19 +290,58 @@ class MetadataGenerator(
         // absent, and reads an empty array as "no native libs", so
         // emitting the key (empty) matches MIT's expectation either
         // way and keeps the file's shape stable.
+        //
+        // Manifest vs annotation agreement: permissions, activities,
+        // services, receivers, providers, metadata, queries and
+        // features can now come from BOTH src/AndroidManifest.xml
+        // (the proven path — the merged manifest stays authoritative
+        // for the app manifest itself and for the ProGuard keep
+        // rules) and the @Uses* annotations. Both paths write into
+        // the same build-info keys, and an entry declared in both
+        // is emitted ONCE, with the annotation winning:
+        // permissions/queries/xmls/libraries/assets dedup by exact
+        // string (xmls: the same dir/name with different content
+        // fails loudly); activities/services/receivers/providers/
+        // metadata dedup by android:name; features dedup by name,
+        // preferring required=true. Which source wins for each
+        // element is documented in README ("@Uses* annotations").
+        val manifestPermissions = (0 until permissions.length())
+            .map { permissions.getString(it) }
         val xmls = xmlsBuildInfoStrings(yaml)
+        val yamlXmls = (0 until xmls.length()).map { xmls.getString(it) }
+        // The manifest's package (for resolving relative class
+        // names such as ".Foo" in the manifest's own strings).
+        val manifestPackage = doc.documentElement.getAttribute("package") ?: ""
         for (i in 0 until buildInfoJsonArray.length()) {
             val obj = buildInfoJsonArray.getJSONObject(i)
-            obj.put("activities", JSONArray(appElements["activities"] ?: emptyList<String>()))
-            obj.put("services", JSONArray(appElements["services"] ?: emptyList<String>()))
-            obj.put("broadcastReceivers", JSONArray(appElements["broadcastReceivers"] ?: emptyList<String>()))
-            obj.put("contentProviders", JSONArray(appElements["contentProviders"] ?: emptyList<String>()))
-            obj.put("metadata", JSONArray(appElements["metadata"] ?: emptyList<String>()))
-            obj.put("permissions", permissions)
-            obj.put("queries", queries)
-            obj.put("features", features)
-            obj.put("xmls", xmls)
+            val uses = extensions[i].uses
+            // The component's own package (for resolving a
+            // relative name in an annotation string, if an author
+            // ever writes one).
+            val componentPackage = extensions[i].fqcn.substringBeforeLast(".", "")
+            val manifestActivities = appElements["activities"] ?: emptyList()
+            val manifestServices = appElements["services"] ?: emptyList()
+            val manifestReceivers = appElements["broadcastReceivers"] ?: emptyList()
+            val manifestProviders = appElements["contentProviders"] ?: emptyList()
+            val manifestMetadata = appElements["metadata"] ?: emptyList()
+            obj.put("activities", JSONArray(mergeElementLists(uses.activities, manifestActivities, componentPackage, manifestPackage)))
+            obj.put("services", JSONArray(mergeElementLists(uses.services, manifestServices, componentPackage, manifestPackage)))
+            obj.put("broadcastReceivers", JSONArray(mergeElementLists(uses.broadcastReceivers, manifestReceivers, componentPackage, manifestPackage)))
+            obj.put("contentProviders", JSONArray(mergeElementLists(uses.contentProviders, manifestProviders, componentPackage, manifestPackage)))
+            obj.put("metadata", JSONArray(mergeElementLists(uses.metadata, manifestMetadata, componentPackage, manifestPackage)))
+            obj.put("activityMetadata", JSONArray(uses.activityMetadata))
+            obj.put("permissions", JSONArray(mergeStrings(uses.permissions, manifestPermissions)))
+            if (uses.permissionConstraints.isNotEmpty()) {
+                obj.put("permissionConstraints", permissionConstraintsJson(uses.permissionConstraints))
+            }
+            obj.put("queries", JSONArray(mergeQueries(uses.queries, jsonArrayStrings(queries))))
+            obj.put("features", JSONArray(mergeFeatures(uses.features, jsonArrayStrings(features))))
+            obj.put("xmls", JSONArray(mergeXmls(yamlXmls, uses.xmls)))
             obj.put("native", JSONArray(extensions[i].nativeLibraries))
+            obj.put("broadcastReceiver", JSONArray(uses.broadcastReceiver))
+            if (uses.conditionals.isNotEmpty()) {
+                obj.put("conditionals", conditionalsJsonForBuildInfo(uses.conditionals))
+            }
         }
 
         val buildInfoJsonFile =
@@ -369,6 +425,266 @@ class MetadataGenerator(
             out.put("$normalized:${file.readText(Charsets.UTF_8)}")
         }
         return out
+    }
+
+    private fun jsonArrayStrings(arr: JSONArray): List<String> =
+        (0 until arr.length()).map { arr.getString(it) }
+
+    /**
+     * Assets from both sources, deduped: the `assets:` list from
+     * aixfy.yml first, then the @UsesAssets file names. Both name
+     * files under the project's `assets/` directory.
+     */
+    private fun mergedAssets(yamlAssets: List<String>, annotationAssets: List<String>): List<String> {
+        val out = linkedSetOf<String>()
+        yamlAssets.map { it.trim() }.filter { it.isNotEmpty() }.forEach { out.add(it) }
+        annotationAssets.forEach { out.add(it) }
+        return out.toList()
+    }
+
+    /** Exact-string merge, annotation first, duplicates dropped. */
+    private fun mergeStrings(annotation: List<String>, manifest: List<String>): List<String> {
+        val out = linkedSetOf<String>()
+        out.addAll(annotation)
+        out.addAll(manifest)
+        return out.toList()
+    }
+
+    private val androidNamePattern = Regex("""android:name\s*=\s*"([^"]*)"""")
+
+    private fun androidNameOf(s: String): String? =
+        androidNamePattern.find(s)?.groupValues?.getOrNull(1)
+
+    /** Whitespace-insensitive form, for comparing XML strings rendered by two different paths. */
+    private fun normalizedXml(s: String): String = s.filter { !it.isWhitespace() }
+
+    /**
+     * Merge for the manifest-element keys (activities, services,
+     * broadcastReceivers, contentProviders, metadata): the
+     * annotation's strings first, then the manifest's strings
+     * whose android:name no annotation string already claims —
+     * the annotation wins for the build-info key. A string with
+     * no android:name (a `<uses-library>` or `<profileable>`
+     * riding in "activities") dedups by exact, whitespace-
+     * insensitive content instead.
+     *
+     * The android:name is resolved before comparing: a manifest
+     * author writes ".Foo" or "Foo" and an annotation author
+     * writes the fully-qualified name, and they are the same
+     * class — resolving both against their own package (the
+     * manifest's package for manifest strings, the component's
+     * package for annotation strings) makes the dedup catch
+     * that. The winning string keeps its original spelling.
+     */
+    private fun mergeElementLists(
+        annotation: List<String>,
+        manifest: List<String>,
+        annotationPackage: String,
+        manifestPackage: String,
+    ): List<String> {
+        fun resolveName(name: String, pkg: String): String = when {
+            name.startsWith(".") -> pkg + name
+            !name.contains(".") && pkg.isNotEmpty() -> "$pkg.$name"
+            else -> name
+        }
+        fun key(s: String, pkg: String): String {
+            val name = androidNameOf(s)
+            return if (name != null) "name:${resolveName(name, pkg)}" else "exact:${normalizedXml(s)}"
+        }
+        val out = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        for (s in annotation) {
+            out.add(s)
+            seen.add(key(s, annotationPackage))
+        }
+        for (s in manifest) {
+            if (seen.add(key(s, manifestPackage))) out.add(s)
+        }
+        return out
+    }
+
+    /**
+     * Merge for "queries": `<package>` entries dedup by package
+     * name; `<intent>` / `<provider>` entries differ between the
+     * two renderers only in whitespace (the manifest path writes
+     * `android:name = "..."` with spaces around `=` and a
+     * trailing newline; the annotation path writes MIT's exact
+     * form), so they dedup whitespace-insensitively.
+     */
+    private fun mergeQueries(annotation: List<String>, manifest: List<String>): List<String> {
+        fun key(s: String): String {
+            val trimmed = s.trim()
+            return if (trimmed.startsWith("<package")) {
+                "package:${androidNameOf(s) ?: normalizedXml(s)}"
+            } else {
+                "xml:${normalizedXml(s)}"
+            }
+        }
+        val out = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        for (s in annotation) {
+            out.add(s)
+            seen.add(key(s))
+        }
+        for (s in manifest) {
+            if (seen.add(key(s))) out.add(s)
+        }
+        return out
+    }
+
+    /**
+     * Merge for "features": dedup by android:name, the annotation
+     * winning outright (even when the manifest says
+     * required=true and the annotation says false — the
+     * annotation is the author's explicit statement for the
+     * build-info key). Within the annotation itself MIT's
+     * prefer-required=true rule already applied in the reader.
+     */
+    private fun mergeFeatures(annotation: List<String>, manifest: List<String>): List<String> {
+        fun key(s: String): String {
+            val name = androidNameOf(s)
+            return if (name != null) "name:$name" else "exact:${normalizedXml(s)}"
+        }
+        val out = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        for (s in annotation) {
+            out.add(s)
+            seen.add(key(s))
+        }
+        for (s in manifest) {
+            if (seen.add(key(s))) out.add(s)
+        }
+        return out
+    }
+
+    /**
+     * Merge for "xmls": the `xmls:` strings from aixfy.yml plus
+     * the @UsesXmls strings, deduped. The same dir/name with
+     * DIFFERENT content in the two places fails loudly instead
+     * of silently picking one — the content is what the build
+     * server writes into the app's res/, so a silent pick would
+     * ship the wrong file.
+     *
+     * The comparison is whitespace-insensitive at the ends: the
+     * annotation path trims its strings (MIT's
+     * updateWithNonEmptyValue trims every build-info string, so
+     * an @XmlElement's trailing newline never survives MIT's
+     * processor either), while the yaml path keeps the file's
+     * bytes exactly — so the same file declared both ways agrees
+     * after trimming, and the file's exact bytes are the copy
+     * kept. Only a real content difference fails the build.
+     */
+    private fun mergeXmls(yamlXmls: List<String>, annotationXmls: List<String>): List<String> {
+        val out = linkedSetOf<String>()
+        val byPath = mutableMapOf<String, String>()
+        for (s in yamlXmls + annotationXmls) {
+            val path = s.substringBefore(":")
+            val previous = byPath[path]
+            if (previous != null) {
+                if (previous.trim() == s.trim()) continue
+                throw IllegalStateException(
+                    "xml \"$path\" is declared twice with different content (in xmls: in aixfy.yml and/or @UsesXmls). " +
+                    "Keep one declaration — the build will not guess which content the app should get."
+                )
+            }
+            out.add(s)
+            byPath[path] = s
+        }
+        return out.toList()
+    }
+
+    /**
+     * Renders the `"permissionConstraints"` object exactly the
+     * way MIT's ComponentListGenerator does: `maxSdkVersion`
+     * only when > 0, `usesPermissionFlags` only when non-empty.
+     * The caller omits the whole key when the map is empty.
+     */
+    private fun permissionConstraintsJson(
+        constraints: Map<String, PermissionConstraintData>,
+    ): JSONObject {
+        val json = JSONObject()
+        for ((name, c) in constraints) {
+            val child = JSONObject()
+            if (c.maxSdkVersion > 0) child.put("maxSdkVersion", c.maxSdkVersion)
+            if (c.usesPermissionFlags.isNotEmpty()) child.put("usesPermissionFlags", c.usesPermissionFlags)
+            json.put(name, child)
+        }
+        return json
+    }
+
+    private fun conditionalMapJson(
+        conditionals: Map<String, ConditionalUses>,
+        pick: (ConditionalUses) -> List<String>,
+    ): JSONObject {
+        // MIT's appendMap iterates one conditional map at a time,
+        // so a key's object holds only the blocks that actually
+        // have entries for that key — a block with no conditional
+        // services does not appear under "services" with an empty
+        // array.
+        val json = JSONObject()
+        for ((block, uses) in conditionals) {
+            val list = pick(uses)
+            if (list.isNotEmpty()) json.put(block, JSONArray(list))
+        }
+        return json
+    }
+
+    private fun conditionalConstraintsJson(
+        conditionals: Map<String, ConditionalUses>,
+    ): JSONObject {
+        val json = JSONObject()
+        for ((block, uses) in conditionals) {
+            if (uses.permissionConstraints.isEmpty()) continue
+            json.put(block, permissionConstraintsJson(uses.permissionConstraints))
+        }
+        return json
+    }
+
+    /**
+     * The `"conditionals"` object for component_build_infos.json,
+     * in MIT's ComponentListGenerator shape: all six keys are
+     * present whenever the component has any conditionals at all
+     * (even the empty ones — MIT's appendMap/appendMultimap put
+     * every key unconditionally), with permissionConstraints
+     * nested per block.
+     */
+    private fun conditionalsJsonForBuildInfo(
+        conditionals: Map<String, ConditionalUses>,
+    ): JSONObject {
+        val json = JSONObject()
+        json.put("permissions", conditionalMapJson(conditionals) { it.permissions })
+        json.put("permissionConstraints", conditionalConstraintsJson(conditionals))
+        json.put("broadcastReceivers", conditionalMapJson(conditionals) { it.broadcastReceivers })
+        json.put("queries", conditionalMapJson(conditionals) { it.queries })
+        json.put("services", conditionalMapJson(conditionals) { it.services })
+        json.put("contentProviders", conditionalMapJson(conditionals) { it.contentProviders })
+        return json
+    }
+
+    /**
+     * The `"conditionals"` object for components.json, in MIT's
+     * ComponentDescriptorGenerator shape: only the keys that
+     * actually have entries, and NO permissionConstraints key at
+     * all (MIT's descriptor writer never emits it there).
+     */
+    private fun conditionalsJsonForComponents(
+        conditionals: Map<String, ConditionalUses>,
+    ): JSONObject {
+        val json = JSONObject()
+        fun putIfNonEmpty(key: String, pick: (ConditionalUses) -> List<String>) {
+            val map = JSONObject()
+            for ((block, uses) in conditionals) {
+                val list = pick(uses)
+                if (list.isNotEmpty()) map.put(block, JSONArray(list))
+            }
+            if (map.length() > 0) json.put(key, map)
+        }
+        putIfNonEmpty("permissions") { it.permissions }
+        putIfNonEmpty("broadcastReceivers") { it.broadcastReceivers }
+        putIfNonEmpty("queries") { it.queries }
+        putIfNonEmpty("services") { it.services }
+        putIfNonEmpty("contentProviders") { it.contentProviders }
+        return json
     }
 
     private fun metadataFile(): AixfyYaml {

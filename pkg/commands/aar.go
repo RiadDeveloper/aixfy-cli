@@ -457,7 +457,28 @@ func (bc *BuildCommand) updateBuildInfosLibraries() error {
 	// staging order ever changes.
 	sort.Slice(names, func(i, j int) bool { return names[i].(string) < names[j].(string) })
 	for _, info := range infos {
-		info["libraries"] = names
+		// The processor may already have written @UsesLibraries
+		// names into "libraries": keep them, in their order, and
+		// append the shipped names after — never replace the array
+		// wholesale, or every annotation-declared library would
+		// silently vanish from the build info.
+		merged := make([]interface{}, 0, len(names)+4)
+		seen := make(map[string]bool)
+		if cur, ok := info["libraries"].([]interface{}); ok {
+			for _, e := range cur {
+				if s, ok := e.(string); ok && !seen[s] {
+					seen[s] = true
+					merged = append(merged, s)
+				}
+			}
+		}
+		for _, n := range names {
+			if !seen[n.(string)] {
+				seen[n.(string)] = true
+				merged = append(merged, n)
+			}
+		}
+		info["libraries"] = merged
 	}
 	// No HTML escaping (marshalMetadataJSON): mergeResXmls and
 	// mergeAppAssets write this same file with escaping off, and

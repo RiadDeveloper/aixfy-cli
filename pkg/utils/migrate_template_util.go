@@ -137,6 +137,34 @@ type ComponentBuildInfo struct {
 	// @UsesNativeLibraries. The old "nativeLibs" key never existed
 	// in MIT source and is not read by the build server.
 	Native []string `json:"native"`
+	// The @Uses* keys, as emitted by the annotation processor
+	// (and, for "libraries", extended by the build with the
+	// shipped AAR / shared-jar names). "libraries" is written
+	// by the processor even when empty: MIT's
+	// ExternalComponentGenerator reads it with
+	// getJSONArray("libraries"), which throws when the key is
+	// missing.
+	Libraries []string `json:"libraries"`
+	Assets    []string `json:"assets"`
+	Xmls      []string `json:"xmls"`
+	Features  []string `json:"features"`
+	// PermissionConstraints holds the "permissionConstraints"
+	// object: permission name -> its constraint. Omitted by the
+	// processor when a component has no constraints.
+	PermissionConstraints map[string]PermissionConstraint `json:"permissionConstraints"`
+	// Conditionals holds the "conditionals" object: block name ->
+	// per-key arrays, plus "permissionConstraints" as block name
+	// -> permission name -> constraint. Kept as raw JSON because
+	// the two shapes share one object.
+	Conditionals map[string]map[string]json.RawMessage `json:"conditionals"`
+}
+
+// PermissionConstraint is one entry of the "permissionConstraints"
+// build-info object, as MIT renders it: maxSdkVersion only when
+// > 0, usesPermissionFlags only when non-empty.
+type PermissionConstraint struct {
+	MaxSdkVersion       int    `json:"maxSdkVersion,omitempty"`
+	UsesPermissionFlags string `json:"usesPermissionFlags,omitempty"`
 }
 
 // Ant XML structures for build.xml parsing

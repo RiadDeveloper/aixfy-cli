@@ -543,14 +543,21 @@ type vscodeSnippet struct {
 // snippets for the MIT annotations that actually ship in the bundled
 // jars, verified with javap against lib/appinventor/annotations.jar
 // (Asset, DesignerProperty, Extension, Options, SimpleEvent,
-// SimpleFunction, SimpleProperty, UsesNativeLibraries — plus the short
-// aliases Component, Designer, Property, Function, Event, which ship
-// in the same jar)
-// and AndroidRuntime.jar (@DesignerComponent). @UsesPermissions is NOT
-// in any bundled jar — permissions go through src/AndroidManifest.xml
-// — so it has no snippet here. The file is fully generated:
-// overwritten on every `aixfy ide` / sync, like the other VS Code
-// files.
+// SimpleFunction, SimpleProperty, UsesNativeLibraries, and since
+// 2026-11-21 the full @Uses* set — UsesPermissions, UsesLibraries,
+// UsesAssets, UsesActivities, UsesApplicationMetadata,
+// UsesActivityMetadata, UsesBroadcastReceivers, UsesQueries,
+// UsesServices, UsesContentProviders, UsesXmls, UsesFeatures — plus
+// the deprecated SimpleBroadcastReceiver, which MIT's processor
+// still honours; plus the short aliases Component, Designer,
+// Property, Function, Event, which ship in the same jar)
+// and AndroidRuntime.jar (@DesignerComponent). The file is fully
+// generated: overwritten on every `aixfy ide` / sync, like the
+// other VS Code files. The @Uses* snippets use the exact member
+// names from MIT's annotation sources; array members are `{...}` in
+// Java and `[...]` in Kotlin, so those entries are split per
+// language, while single-string members are one entry scoped
+// "java,kotlin".
 //
 // Prefixes start with `@`: VS Code only offers a snippet once a word
 // character is typed, and the typed `@` is part of the replace range
@@ -649,6 +656,222 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"    x86_64Libraries = \"${1:libfoo.so}\")",
 		},
 		Description: "MIT @UsesNativeLibraries: declare the .so files a component needs, one per ABI — the files themselves ship via native.jni_libs in aixfy.yml and land in the .aix at files/<abi>/<name>.so.",
+	},
+	"UsesPermissions": {
+		Prefix: "@UsesPermissions",
+		Scope:  "java",
+		Body: []string{
+			"@UsesPermissions(value = {\"${1:android.permission.CAMERA}\"})",
+		},
+		Description: "MIT @UsesPermissions: permissions this component (or, on a block, that block) needs — merged into the build-info \"permissions\" key; a permission also in src/AndroidManifest.xml is emitted once.",
+	},
+	"UsesPermissions (Kotlin)": {
+		Prefix: "@UsesPermissions",
+		Scope:  "kotlin",
+		Body: []string{
+			"@UsesPermissions(value = [\"${1:android.permission.CAMERA}\"])",
+		},
+		Description: "MIT @UsesPermissions: permissions this component (or, on a block, that block) needs — merged into the build-info \"permissions\" key; a permission also in src/AndroidManifest.xml is emitted once (Kotlin).",
+	},
+	"UsesLibraries": {
+		Prefix: "@UsesLibraries",
+		Scope:  "java,kotlin",
+		Body: []string{
+			"@UsesLibraries(libraries = \"${1:libname.jar}\")",
+		},
+		Description: "MIT @UsesLibraries: name a .aar/.jar that ships whole in the .aix (via shared_deps:) — the build fails loudly if the file is not staged.",
+	},
+	"UsesAssets": {
+		Prefix: "@UsesAssets",
+		Scope:  "java,kotlin",
+		Body: []string{
+			"@UsesAssets(fileNames = \"${1:asset.txt}\")",
+		},
+		Description: "MIT @UsesAssets: comma-separated names of files under the project's assets/ dir, copied into the .aix at assets/ and listed in the build-info \"assets\" key — the build fails loudly if a file is missing.",
+	},
+	"UsesActivities": {
+		Prefix: "@UsesActivities",
+		Scope:  "java",
+		Body: []string{
+			"@UsesActivities(activities = {",
+			"    @ActivityElement(name = \"${1:.MyActivity}\", exported = \"true\")",
+			"})",
+		},
+		Description: "MIT @UsesActivities: declare activities in the build-info \"activities\" key — an activity also in src/AndroidManifest.xml is emitted once, the annotation winning.",
+	},
+	"UsesActivities (Kotlin)": {
+		Prefix: "@UsesActivities",
+		Scope:  "kotlin",
+		Body: []string{
+			"@UsesActivities(activities = [",
+			"    @ActivityElement(name = \"${1:.MyActivity}\", exported = \"true\")",
+			"])",
+		},
+		Description: "MIT @UsesActivities: declare activities in the build-info \"activities\" key — an activity also in src/AndroidManifest.xml is emitted once, the annotation winning (Kotlin).",
+	},
+	"UsesApplicationMetadata": {
+		Prefix: "@UsesApplicationMetadata",
+		Scope:  "java",
+		Body: []string{
+			"@UsesApplicationMetadata(metaDataElements = {",
+			"    @MetaDataElement(name = \"${1:com.example.KEY}\", value = \"${2:value}\")",
+			"})",
+		},
+		Description: "MIT @UsesApplicationMetadata: <meta-data> entries for the app manifest, in the build-info \"metadata\" key.",
+	},
+	"UsesApplicationMetadata (Kotlin)": {
+		Prefix: "@UsesApplicationMetadata",
+		Scope:  "kotlin",
+		Body: []string{
+			"@UsesApplicationMetadata(metaDataElements = [",
+			"    @MetaDataElement(name = \"${1:com.example.KEY}\", value = \"${2:value}\")",
+			"])",
+		},
+		Description: "MIT @UsesApplicationMetadata: <meta-data> entries for the app manifest, in the build-info \"metadata\" key (Kotlin).",
+	},
+	"UsesActivityMetadata": {
+		Prefix: "@UsesActivityMetadata",
+		Scope:  "java",
+		Body: []string{
+			"@UsesActivityMetadata(metaDataElements = {",
+			"    @MetaDataElement(name = \"${1:com.example.KEY}\", value = \"${2:value}\")",
+			"})",
+		},
+		Description: "MIT @UsesActivityMetadata: <meta-data> entries for an activity, in the build-info \"activityMetadata\" key.",
+	},
+	"UsesActivityMetadata (Kotlin)": {
+		Prefix: "@UsesActivityMetadata",
+		Scope:  "kotlin",
+		Body: []string{
+			"@UsesActivityMetadata(metaDataElements = [",
+			"    @MetaDataElement(name = \"${1:com.example.KEY}\", value = \"${2:value}\")",
+			"])",
+		},
+		Description: "MIT @UsesActivityMetadata: <meta-data> entries for an activity, in the build-info \"activityMetadata\" key (Kotlin).",
+	},
+	"UsesBroadcastReceivers": {
+		Prefix: "@UsesBroadcastReceivers",
+		Scope:  "java",
+		Body: []string{
+			"@UsesBroadcastReceivers(receivers = {",
+			"    @ReceiverElement(name = \"${1:.MyReceiver}\", exported = \"true\")",
+			"})",
+		},
+		Description: "MIT @UsesBroadcastReceivers: declare broadcast receivers in the build-info \"broadcastReceivers\" key.",
+	},
+	"UsesBroadcastReceivers (Kotlin)": {
+		Prefix: "@UsesBroadcastReceivers",
+		Scope:  "kotlin",
+		Body: []string{
+			"@UsesBroadcastReceivers(receivers = [",
+			"    @ReceiverElement(name = \"${1:.MyReceiver}\", exported = \"true\")",
+			"])",
+		},
+		Description: "MIT @UsesBroadcastReceivers: declare broadcast receivers in the build-info \"broadcastReceivers\" key (Kotlin).",
+	},
+	"UsesQueries": {
+		Prefix: "@UsesQueries",
+		Scope:  "java",
+		Body: []string{
+			"@UsesQueries(packageNames = {\"${1:com.example.other}\"})",
+		},
+		Description: "MIT @UsesQueries: <queries> entries (packages, intents, providers) for the app manifest — merged into the build-info \"queries\" key.",
+	},
+	"UsesQueries (Kotlin)": {
+		Prefix: "@UsesQueries",
+		Scope:  "kotlin",
+		Body: []string{
+			"@UsesQueries(packageNames = [\"${1:com.example.other}\"])",
+		},
+		Description: "MIT @UsesQueries: <queries> entries (packages, intents, providers) for the app manifest — merged into the build-info \"queries\" key (Kotlin).",
+	},
+	"UsesServices": {
+		Prefix: "@UsesServices",
+		Scope:  "java",
+		Body: []string{
+			"@UsesServices(services = {",
+			"    @ServiceElement(name = \"${1:.MyService}\", exported = \"false\")",
+			"})",
+		},
+		Description: "MIT @UsesServices: declare services in the build-info \"services\" key.",
+	},
+	"UsesServices (Kotlin)": {
+		Prefix: "@UsesServices",
+		Scope:  "kotlin",
+		Body: []string{
+			"@UsesServices(services = [",
+			"    @ServiceElement(name = \"${1:.MyService}\", exported = \"false\")",
+			"])",
+		},
+		Description: "MIT @UsesServices: declare services in the build-info \"services\" key (Kotlin).",
+	},
+	"UsesContentProviders": {
+		Prefix: "@UsesContentProviders",
+		Scope:  "java",
+		Body: []string{
+			"@UsesContentProviders(providers = {",
+			"    @ProviderElement(name = \"${1:.MyProvider}\", authorities = \"${2:com.example.provider}\", exported = \"false\")",
+			"})",
+		},
+		Description: "MIT @UsesContentProviders: declare content providers in the build-info \"contentProviders\" key.",
+	},
+	"UsesContentProviders (Kotlin)": {
+		Prefix: "@UsesContentProviders",
+		Scope:  "kotlin",
+		Body: []string{
+			"@UsesContentProviders(providers = [",
+			"    @ProviderElement(name = \"${1:.MyProvider}\", authorities = \"${2:com.example.provider}\", exported = \"false\")",
+			"])",
+		},
+		Description: "MIT @UsesContentProviders: declare content providers in the build-info \"contentProviders\" key (Kotlin).",
+	},
+	"UsesXmls": {
+		Prefix: "@UsesXmls",
+		Scope:  "java",
+		Body: []string{
+			"@UsesXmls(xmls = {",
+			"    @XmlElement(dir = \"xml\", name = \"${1:layout.xml}\", content = \"${2:<?xml version=\\\"1.0\\\" encoding=\\\"utf-8\\\"?>\\\\n<LinearLayout />}\")",
+			"})",
+		},
+		Description: "MIT @UsesXmls: XML content for the app's res/ (dir/name:content in the build-info \"xmls\" key) — same dir/name with different content in xmls: fails the build loudly.",
+	},
+	"UsesXmls (Kotlin)": {
+		Prefix: "@UsesXmls",
+		Scope:  "kotlin",
+		Body: []string{
+			"@UsesXmls(xmls = [",
+			"    @XmlElement(dir = \"xml\", name = \"${1:layout.xml}\", content = \"${2:<?xml version=\\\"1.0\\\" encoding=\\\"utf-8\\\"?>\\\\n<LinearLayout />}\")",
+			"])",
+		},
+		Description: "MIT @UsesXmls: XML content for the app's res/ (dir/name:content in the build-info \"xmls\" key) — same dir/name with different content in xmls: fails the build loudly (Kotlin).",
+	},
+	"UsesFeatures": {
+		Prefix: "@UsesFeatures",
+		Scope:  "java",
+		Body: []string{
+			"@UsesFeatures(features = {",
+			"    @FeatureElement(name = \"${1:android.hardware.camera}\", required = ${2:true})",
+			"})",
+		},
+		Description: "MIT @UsesFeatures: <uses-feature> entries in the build-info \"features\" key — deduped by name, preferring required=true.",
+	},
+	"UsesFeatures (Kotlin)": {
+		Prefix: "@UsesFeatures",
+		Scope:  "kotlin",
+		Body: []string{
+			"@UsesFeatures(features = [",
+			"    @FeatureElement(name = \"${1:android.hardware.camera}\", required = ${2:true})",
+			"])",
+		},
+		Description: "MIT @UsesFeatures: <uses-feature> entries in the build-info \"features\" key — deduped by name, preferring required=true (Kotlin).",
+	},
+	"SimpleBroadcastReceiver": {
+		Prefix: "@SimpleBroadcastReceiver",
+		Scope:  "java,kotlin",
+		Body: []string{
+			"@SimpleBroadcastReceiver(className = \"${1:.MyReceiver}\", actions = \"${2:android.intent.action.BOOT_COMPLETED}\")",
+		},
+		Description: "MIT @SimpleBroadcastReceiver (deprecated — use @UsesBroadcastReceivers): one receiver as \"ClassName,action1,action2\" in the build-info \"broadcastReceiver\" key.",
 	},
 	"SimpleProperty getter": {
 		Prefix: "@SimpleProperty",
