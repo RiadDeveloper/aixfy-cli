@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -65,6 +66,56 @@ type ComponentMetadata struct {
 	Version       int    `json:"version"`
 	HelpString    string `json:"helpString"`
 	AndroidMinSdk int    `json:"androidMinSdk"`
+}
+
+// flexInt decodes a JSON number or a numeric string: the processor
+// (MetadataGenerator.kt puts version.toString()) and MIT both write
+// version/androidMinSdk as strings ("1", "7"), while hand-written
+// fixtures use numbers. A missing field is 0.
+func flexInt(raw json.RawMessage) (int, error) {
+	if len(raw) == 0 {
+		return 0, nil
+	}
+	var n int
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return n, nil
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return 0, err
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil {
+		return 0, fmt.Errorf("not a number: %q", s)
+	}
+	return v, nil
+}
+
+// UnmarshalJSON accepts version/androidMinSdk as a JSON number or a
+// numeric string (see flexInt). Without it ReadAixMetadata failed
+// on every real .aix with "cannot unmarshal string into Go struct
+// field .0.version of type int".
+func (m *ComponentMetadata) UnmarshalJSON(data []byte) error {
+	type Alias ComponentMetadata
+	aux := &struct {
+		Version       json.RawMessage `json:"version"`
+		AndroidMinSdk json.RawMessage `json:"androidMinSdk"`
+		*Alias
+	}{Alias: (*Alias)(m)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	v, err := flexInt(aux.Version)
+	if err != nil {
+		return fmt.Errorf("invalid version in components.json: %v", err)
+	}
+	m.Version = v
+	v, err = flexInt(aux.AndroidMinSdk)
+	if err != nil {
+		return fmt.Errorf("invalid androidMinSdk in components.json: %v", err)
+	}
+	m.AndroidMinSdk = v
+	return nil
 }
 
 // ComponentBuildInfo represents the build info in component_build_infos.json

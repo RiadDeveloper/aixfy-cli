@@ -1019,3 +1019,47 @@ func TestP2_D_TemplateMinSdkFloorIsSeven(t *testing.T) {
 		t.Errorf("template migration still floors min_sdk at 14:\n%s", yml)
 	}
 }
+
+// P2 T3 (migrate) — NEW live finding, not in the ledger: template
+// migration fails on every real .aix. The aixfy processor writes
+// components.json with "version" and "androidMinSdk" as STRINGS
+// ("1", "7" — MetadataGenerator.kt puts version.toString()), but
+// ComponentMetadata declared both as int, so ReadAixMetadata
+// failed with "cannot unmarshal string into Go struct field
+// .0.version of type int" on PropTest's own freshly built .aix.
+// Both fields now accept a JSON number or a numeric string.
+func TestP2_D_ReadAixMetadataStringNumbers(t *testing.T) {
+	dir := t.TempDir()
+	aixPath := filepath.Join(dir, "test.aix")
+	f, err := os.Create(aixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(f)
+	for _, e := range []struct{ name, data string }{
+		{"TestExt/components.json", `[{"name":"TestExt","version":"3","versionName":"1.0","androidMinSdk":"21"}]`},
+		{"TestExt/files/component_build_infos.json", `[{"type":"com.example.TestExt"}]`},
+	} {
+		cw, err := w.Create(e.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cw.Write([]byte(e.data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	comps, _, err := ReadAixMetadata(aixPath)
+	if err != nil {
+		t.Fatalf("ReadAixMetadata on a real-world .aix (string version/minSdk): %v", err)
+	}
+	if len(comps) != 1 || comps[0].Version != 3 {
+		t.Errorf("Version = %+v, want 3", comps)
+	}
+	if comps[0].AndroidMinSdk != 21 {
+		t.Errorf("AndroidMinSdk = %d, want 21", comps[0].AndroidMinSdk)
+	}
+}
