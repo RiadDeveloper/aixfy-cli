@@ -8,6 +8,7 @@ package buildstate
 import (
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -150,6 +151,13 @@ type FingerprintOptions struct {
 //   - the license file (it is copied into the .aix), SOURCE_DATE_EPOCH
 //     (it pins every artifact timestamp), the tool jars (processor,
 //     desugarer, R8, relocator) and the JDK (`java -version`)
+//   - android.jar (the compile SDK) and the provided App Inventor
+//     runtime jars (AndroidRuntime.jar and friends): they are compiled
+//     and linked into every .aix, so swapping one under the build
+//     must invalidate the cache
+//   - the cached remote artifacts named in last_sync.json: the sync
+//     file records only coordinates, so a jar whose bytes changed
+//     under the same coordinate is hashed from the cache box files
 //   - .AIXFY/build/jetified.json (jetification state, whose files live
 //     in the shared cache, outside the hashed trees)
 //   - the build flags (see FingerprintOptions) and the config knobs
@@ -182,6 +190,35 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	if syncBytes, err := os.ReadFile(filepath.Join(fs.DotAIXFYDir(), "last_sync.json")); err == nil {
 		write("last_sync.json", syncBytes)
 	}
+
+	// The runtime jars: android.jar (the compile SDK) and the
+	// provided App Inventor runtime jars (AndroidRuntime.jar and
+	// friends) are compiled and linked into every .aix, but neither
+	// was hashed — swapping one under the build (a manual lib/
+	// update, a changed cached jar) left the fingerprint unchanged
+	// and the next build skipped as "up to date" with a stale .aix.
+	// Hash the whole trees; a missing dir is skipped, not an error
+	// (a fresh install resolves them later, and the build fails
+	// loudly then if they are really absent).
+	for _, dir := range []string{"android", "appinventor"} {
+		if path, err := fs.ResolveFilePath(dir); err == nil {
+			if err := hashDir(h, path); err != nil {
+				return "", err
+			}
+		}
+	}
+
+	// The cached remote artifacts: last_sync.json records only the
+	// coordinates, not the jar contents, so a jar whose bytes
+	// changed under the same coordinate (a re-download, a hand-edited
+	// cache) left the fingerprint unchanged. Hash the artifact file
+	// of every entry in the project's resolved-deps box
+	// (.AIXFY/deps.json — roots plus transitives) and of every
+	// last_sync-named coordinate in the shared cache boxes (where
+	// provided dependencies live). A missing box, an unreadable
+	// entry or a missing file is skipped: the build re-syncs or
+	// fails loudly before a stale fingerprint could be reused.
+	hashCachedArtifacts(h, fs)
 
 	// The license file: editing it changes the .aix (it is copied
 	// into aiwebres/LICENSE), so it must invalidate the cache.
@@ -307,6 +344,120 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	}
 
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// syncManifest is the coordinate list .AIXFY/last_sync.json records
+// (same shape as commands.SyncMetadata, re-declared here because
+// buildstate cannot import pkg/commands).
+type syncManifest struct {
+	Dependencies         []string `json:"dependencies"`
+	SharedDeps           []string `json:"shared_deps"`
+	ProvidedDependencies []string `json:"provided_dependencies"`
+	CompileTime          []string `json:"compile_time"`
+}
+
+// cachedArtifact is the one field of a cache-box entry the fingerprint
+// needs: the artifact file on disk. A box file is a JSON map from
+// coordinate to artifact (see resolver.CacheBox).
+type cachedArtifact struct {
+	ArtifactFile string `json:"artifactFile"`
+}
+
+// loadCacheBox reads a cache-box JSON file into a coordinate ->
+// artifact-file map. A missing or unreadable box is not an error:
+// it simply contributes nothing.
+func loadCacheBox(path string) map[string]string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var raw map[string]cachedArtifact
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for coord, art := range raw {
+		if art.ArtifactFile != "" {
+			out[coord] = art.ArtifactFile
+		}
+	}
+	return out
+}
+
+// cacheDir returns the shared dependency-cache directory: lib/cache
+// next to the binary (portable install) or <home>/cache.
+func cacheDir(fs *services.FileService) string {
+	if p, ok := fs.ResolveLibPath("cache"); ok {
+		return p
+	}
+	return filepath.Join(fs.AIXFYHomeDir, "cache")
+}
+
+// hashCachedArtifacts feeds the contents of the resolved remote
+// artifacts into h. Every entry of the per-project deps box
+// (.AIXFY/deps.json) is hashed — roots plus transitives — and every
+// coordinate last_sync.json names is looked up in the shared cache
+// boxes (provided dependencies live there, not in the project box).
+// Box keys sometimes carry a packaging suffix (":aar"/":jar"), so a
+// lookup tries the bare coordinate first, then the suffixed forms.
+// Missing files are skipped, not errors.
+func hashCachedArtifacts(h io.Writer, fs *services.FileService) {
+	hashOne := func(label, path string) {
+		if path == "" {
+			return
+		}
+		if _, sha, err := HashFile(path); err == nil {
+			fmt.Fprintf(h, "cache:%s:%s\n", label, sha)
+		}
+	}
+	var files []string
+	seen := map[string]bool{}
+	add := func(label, path string) {
+		if path == "" || seen[path] {
+			return
+		}
+		seen[path] = true
+		files = append(files, label+"\x00"+path)
+	}
+	// Per-project box: every resolved artifact.
+	if box := loadCacheBox(filepath.Join(fs.DotAIXFYDir(), utils.ExtensionDepsBoxName+".json")); len(box) > 0 {
+		coords := make([]string, 0, len(box))
+		for coord := range box {
+			coords = append(coords, coord)
+		}
+		sort.Strings(coords)
+		for _, coord := range coords {
+			add(coord, box[coord])
+		}
+	}
+	// Shared boxes, scoped to the coordinates last_sync.json names.
+	var sync syncManifest
+	if syncBytes, err := os.ReadFile(filepath.Join(fs.DotAIXFYDir(), "last_sync.json")); err == nil {
+		_ = json.Unmarshal(syncBytes, &sync)
+	}
+	coords := append(append(append(append([]string{}, sync.Dependencies...), sync.SharedDeps...), sync.ProvidedDependencies...), sync.CompileTime...)
+	if len(coords) > 0 {
+		shared := map[string]string{}
+		for _, name := range []string{utils.ProvidedDepsBoxName, utils.BuildLibsBoxName} {
+			for coord, path := range loadCacheBox(filepath.Join(cacheDir(fs), name+".json")) {
+				shared[coord] = path
+			}
+		}
+		sort.Strings(coords)
+		for _, coord := range coords {
+			for _, key := range []string{coord, coord + ":aar", coord + ":jar"} {
+				if path, ok := shared[key]; ok {
+					add(coord, path)
+					break
+				}
+			}
+		}
+	}
+	sort.Strings(files)
+	for _, f := range files {
+		i := strings.IndexByte(f, 0)
+		hashOne(f[:i], f[i+1:])
+	}
 }
 
 // hashDir feeds every regular file under dir (sorted, relative paths)
