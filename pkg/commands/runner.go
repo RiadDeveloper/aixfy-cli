@@ -46,8 +46,10 @@ func applyYmlFlag(fs *services.FileService, yml string) error {
 		return nil
 	}
 	fs.SetConfigFile(yml)
-	if _, err := os.Stat(fs.ConfigFile()); err != nil {
+	if info, err := os.Stat(fs.ConfigFile()); err != nil {
 		return fmt.Errorf("Config file not found: %s", yml)
+	} else if info.IsDir() {
+		return fmt.Errorf("Config file is a directory: %s", yml)
 	}
 	return nil
 }
@@ -67,7 +69,8 @@ var knownLongFlags = map[string]bool{
 	"dev-deps": true, "project-deps": true, "access-token": true,
 	"in-place": true, "min-sdk": true, "filter": true, "init": true,
 	"no-build": true, "list": true, "robolectric": true,
-	"component": true, "type": true, "print": true, "to": true,
+	"no-upgrade-check": true,
+	"component":        true, "type": true, "print": true, "to": true,
 	"yml": true,
 }
 
@@ -278,8 +281,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
 	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Compatibility-only: manifest classes are always kept (see the build docs), so this flag no longer changes anything.")
 	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/ and aixfy.yml for changes and rebuild automatically. Stop with Ctrl+C.")
-	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with `versioned_aix: true` in aixfy.yml).")
-	buildCmd.Flags().BoolVar(&forceFlag, "force", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
+	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
+	buildCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
 	buildCmd.Flags().BoolVarP(&alphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	buildCmd.Flags().StringVar(&ymlFlag, "yml", "", "Load the build config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
@@ -545,7 +548,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().IntVar(&sbMinSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level.")
 	syncBuildCmd.Flags().BoolVar(&sbKtFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
 	syncBuildCmd.Flags().BoolVarP(&sbKeepManifestFlag, "keep-manifest", "m", false, "Compatibility-only: manifest classes are always kept (see the build docs), so this flag no longer changes anything.")
-	syncBuildCmd.Flags().BoolVar(&sbVersionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with `versioned_aix: true` in aixfy.yml).")
+	syncBuildCmd.Flags().BoolVar(&sbVersionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
 	syncBuildCmd.Flags().BoolVarP(&sbForceFlag, "force", "f", false, "Forcefully re-syncs all the dependencies and rebuilds ignoring the incremental-build cache.")
 	syncBuildCmd.Flags().BoolVarP(&sbAlphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
@@ -831,7 +834,7 @@ you already have is refused unless --force is given.`,
 	// build needs, and says exactly what is broken and how to fix it.
 	var doctorCmd = &cobra.Command{
 		Use:   "doctor",
-		Short: "Checks your setup (Go, JDK, jars, config, network) and reports problems with fixes.",
+		Short: "Checks your setup (JDK, jars, config, network) and reports problems with fixes.",
 		// No positionals: doctor checks this machine and install.
 		// NoArgs makes a stray argument a loud error instead of
 		// silently ignoring it.
@@ -1054,6 +1057,13 @@ func printLogo() {
 	fmt.Println()
 }
 
+// menuLibraryCount is the "Libraries" row of the interactive menu's
+// project summary: every section that ships libraries into the
+// build, not just dependencies and provided_dependencies.
+func menuLibraryCount(cfg *config.Config) int {
+	return len(cfg.Dependencies) + len(cfg.ProvidedDependencies) + len(cfg.CompileTime) + len(cfg.SharedDeps)
+}
+
 func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *services.LibService) {
 	hasConfig := false
 	if _, err := os.Stat(fs.ConfigFile()); err == nil {
@@ -1085,7 +1095,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			lang = "Kotlin (" + cfg.Kotlin.CompilerVersion + ")"
 		}
 		formatRow("Language", lang, func(s string) string { return color.CyanString(s) })
-		libCount := len(cfg.Dependencies) + len(cfg.ProvidedDependencies)
+		libCount := menuLibraryCount(cfg)
 		formatRow("Libraries", strconv.Itoa(libCount)+" package(s)", func(s string) string { return color.BlueString(s) })
 
 		obfuscation := "Disabled"
@@ -1161,6 +1171,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 				optChoice = val - 1
 				break
 			}
+			fmt.Println(color.RedString("Invalid selection. Try again."))
 		}
 
 		fmt.Println("\nEnable verbose logging?")
@@ -1179,6 +1190,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 				verboseChoice = val - 1
 				break
 			}
+			fmt.Println(color.RedString("Invalid selection. Try again."))
 		}
 
 		lgr.Debug = verboseChoice == 1
@@ -1251,7 +1263,10 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		}
 
 		scaffolder := NewCreateCommand(fs, lgr, lib)
-		os.Exit(scaffolder.Run(name, pkg, authorName, langChoice, 2))
+		// Editor 4 is "all three", the same default the `create`
+		// command uses: 2 is IntelliJ+Eclipse only, which used to
+		// silently skip the VS Code files here.
+		os.Exit(scaffolder.Run(name, pkg, authorName, langChoice, 4))
 
 	case 3: // Deps
 		fmt.Println("\nChoose dependencies action:")

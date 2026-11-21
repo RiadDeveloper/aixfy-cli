@@ -180,6 +180,10 @@ func TestNormalizeArgs(t *testing.T) {
 		{[]string{"aixfy", "build", "--color=false"}, []string{"aixfy", "build", "--color=false"}},
 		{[]string{"aixfy", "upgrade", "-to", "1.0.1"}, []string{"aixfy", "upgrade", "--to", "1.0.1"}},
 		{[]string{"aixfy", "upgrade", "-to=v1.0.1"}, []string{"aixfy", "upgrade", "--to=v1.0.1"}},
+		// P2 T1 1a: -no-upgrade-check is a real long flag, so it must
+		// normalize like the others.
+		{[]string{"aixfy", "sync", "-no-upgrade-check"}, []string{"aixfy", "sync", "--no-upgrade-check"}},
+		{[]string{"aixfy", "sync", "build", "-no-upgrade-check"}, []string{"aixfy", "sync", "build", "--no-upgrade-check"}},
 	}
 	for _, c := range cases {
 		got := normalizeArgs(c.in)

@@ -1,0 +1,110 @@
+package commands
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/services"
+)
+
+// P2 T1 B1 F7: --yml pointing at a directory must fail here with a
+// clear error, not later with "read ...: is a directory".
+func TestApplyYmlFlagRejectsDirectory(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	if err := applyYmlFlag(fs, "."); err == nil {
+		t.Fatalf("applyYmlFlag(dir): want an error, got none")
+	} else if !strings.Contains(strings.ToLower(err.Error()), "directory") {
+		t.Fatalf("applyYmlFlag(dir): error %q does not say it is a directory", err.Error())
+	}
+	// A missing file still fails as "not found", and a real file passes.
+	if err := applyYmlFlag(fs, "nope.yml"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("applyYmlFlag(missing): error %v, want 'not found'", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "alt.yml"), []byte("author: 'Test'\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyYmlFlag(fs, "alt.yml"); err != nil {
+		t.Fatalf("applyYmlFlag(real file): %v", err)
+	}
+}
+
+// P2 T1 1g: the doctor Short must not advertise a Go check that
+// does not exist (doctor.go: the Go check was removed).
+func TestDoctorShortMentionsNoGoCheck(t *testing.T) {
+	root := newRootCmd()
+	cmd, _, err := root.Find([]string{"doctor"})
+	if err != nil {
+		t.Fatalf("Find(doctor): %v", err)
+	}
+	if strings.Contains(cmd.Short, "Go") {
+		t.Errorf("doctor Short %q mentions Go, but there is no Go check", cmd.Short)
+	}
+	if !strings.Contains(cmd.Short, "JDK") {
+		t.Errorf("doctor Short %q lost the JDK check", cmd.Short)
+	}
+}
+
+// P2 T1 1h: the menu's Libraries row counts every section that
+// ships libraries, not just dependencies + provided_dependencies.
+func TestMenuLibraryCount(t *testing.T) {
+	cfg := &config.Config{
+		Dependencies:         []string{"a:1"},
+		ProvidedDependencies: []string{"b:1"},
+		CompileTime:          []string{"c:1"},
+		SharedDeps:           []string{"d:1"},
+	}
+	if got := menuLibraryCount(cfg); got != 4 {
+		t.Fatalf("menuLibraryCount = %d, want 4", got)
+	}
+	if got := menuLibraryCount(&config.Config{}); got != 0 {
+		t.Fatalf("menuLibraryCount(empty) = %d, want 0", got)
+	}
+}
+
+// P2 T1 B1 F3: `aixfy build -f` must work — sync build and sync
+// already have the -f shorthand for --force.
+func TestBuildForceHasFShorthand(t *testing.T) {
+	root := newRootCmd()
+	cmd, _, err := root.Find([]string{"build"})
+	if err != nil {
+		t.Fatalf("Find(build): %v", err)
+	}
+	f := cmd.Flags().Lookup("force")
+	if f == nil {
+		t.Fatal("build has no --force flag")
+	}
+	if f.Shorthand != "f" {
+		t.Fatalf("build --force shorthand = %q, want \"f\"", f.Shorthand)
+	}
+}
+
+// P2 T1 B1 F2: the --versioned-aix help must not treat the example
+// as the flag's value name (backticks in the usage string made
+// pflag render "--versioned-aix versioned_aix: true").
+func TestVersionedAixHelpHasNoValueName(t *testing.T) {
+	for _, path := range [][]string{{"build"}, {"sync", "build"}} {
+		root := newRootCmd()
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetArgs(append(append([]string{}, path...), "--help"))
+		if err := root.Execute(); err != nil {
+			t.Fatalf("aixfy %v --help: %v", path, err)
+		}
+		help := out.String()
+		if strings.Contains(help, "--versioned-aix versioned_aix: true") {
+			t.Errorf("aixfy %v --help still shows versioned_aix as the flag value:\n%s", path, help)
+		}
+		if !strings.Contains(help, "versioned_aix: true") {
+			t.Errorf("aixfy %v --help lost the versioned_aix example:\n%s", path, help)
+		}
+	}
+}
