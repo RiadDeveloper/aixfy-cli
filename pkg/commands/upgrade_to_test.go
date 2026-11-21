@@ -166,7 +166,9 @@ func TestUpgradeToCurrentVersionNeedsForce(t *testing.T) {
 	api := newFakeReleaseAPIServer(t)
 	api.releases[currentTag] = api.release(currentTag, api.server.URL+"/"+currentTag)
 
-	// Without -f: a clear refusal, exit 0, and no asset lookup.
+	// Without -f: a clear refusal, exit 0, and no API call at all —
+	// the refusal happens before the network fetch, so it also
+	// works offline or rate-limited.
 	u := newUpgradeTestCommand(t, api)
 	var code int
 	out := captureStdout(t, func() { code = u.Run(false, "", utils.PackageVersion) })
@@ -176,8 +178,8 @@ func TestUpgradeToCurrentVersionNeedsForce(t *testing.T) {
 	if !strings.Contains(out, "already on version "+currentTag) {
 		t.Errorf("upgrade --to %s without --force: unexpected output %q", currentTag, out)
 	}
-	if len(api.pathsSnapshot()) != 1 {
-		t.Errorf("same-version refusal made extra API calls; paths seen: %v", api.pathsSnapshot())
+	if len(api.pathsSnapshot()) != 0 {
+		t.Errorf("same-version refusal made API calls; paths seen: %v", api.pathsSnapshot())
 	}
 
 	// With -f: the refusal is lifted and the upgrade proceeds — it
@@ -214,9 +216,87 @@ func TestNormalizeReleaseTag(t *testing.T) {
 			t.Errorf("normalizeReleaseTag(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
-	for _, bad := range []string{"v", "1.0.1/x", "1.0.1 2"} {
+	for _, bad := range []string{"v", "1.0.1/x", "1.0.1 2", "vv1.0", "VV1.0", "vV1.0"} {
 		if _, err := normalizeReleaseTag(bad); err == nil {
 			t.Errorf("normalizeReleaseTag(%q): accepted an invalid version", bad)
 		}
+	}
+}
+
+// P2 T1 2a: a latest release older than the running version must not
+// be announced as "newer" — and must not be installed.
+func TestUpgradeLatestOlderThanCurrentIsNotNewer(t *testing.T) {
+	api := newFakeReleaseAPIServer(t)
+	api.releases["latest"] = api.release("v0.9.0", api.server.URL+"/v0.9.0")
+
+	u := newUpgradeTestCommand(t, api)
+	var code int
+	out := captureStdout(t, func() { code = u.Run(false, "", "") })
+	if code != 0 {
+		t.Fatalf("upgrade with older latest exited %d, want 0: %q", code, out)
+	}
+	if strings.Contains(out, "newer version is available") {
+		t.Errorf("upgrade called v0.9.0 (older than %s) \"newer\": %q", utils.PackageVersion, out)
+	}
+	if !strings.Contains(strings.ToLower(out), "older") {
+		t.Errorf("upgrade did not say the latest release is older: %q", out)
+	}
+}
+
+// P2 T1 R F2: refusing --to <current version> must not need the
+// network at all — a dead API must still refuse, exit 0.
+func TestUpgradeToCurrentVersionRefusesOffline(t *testing.T) {
+	t.Setenv("AIXFY_UPGRADE_API_BASE", "http://127.0.0.1:9")
+	home := t.TempDir()
+	t.Setenv("AIXFY_HOME", home)
+	fs, err := services.NewFileService(t.TempDir(), services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	u := NewUpgradeCommand(fs, services.NewLogger())
+	var code int
+	out := captureStdout(t, func() { code = u.Run(false, "", utils.PackageVersion) })
+	if code != 0 {
+		t.Fatalf("offline upgrade --to %s exited %d, want 0: %q", utils.PackageVersion, code, out)
+	}
+	if !strings.Contains(out, "already on version v"+utils.PackageVersion) {
+		t.Errorf("offline refusal: unexpected output %q", out)
+	}
+}
+
+// P2 T1 2a: an explicit --to older version is a downgrade, and the
+// message must say so instead of "current version is".
+func TestUpgradeToOlderVersionSaysDowngrading(t *testing.T) {
+	api := newFakeReleaseAPIServer(t)
+	api.releases["v0.9.0"] = api.release("v0.9.0", api.server.URL+"/v0.9.0")
+
+	u := newUpgradeTestCommand(t, api)
+	var code int
+	out := captureStdout(t, func() { code = u.Run(false, "", "0.9.0") })
+	if code == 0 {
+		t.Fatalf("upgrade --to 0.9.0 succeeded, want failure (fake release has no binary asset)")
+	}
+	if !strings.Contains(strings.ToLower(out), "downgrading") {
+		t.Errorf("upgrade --to 0.9.0 did not say downgrading: %q", out)
+	}
+}
+
+// P2 T1 B1 F8: with no binary asset and an empty release URL, the
+// error must not end with a dangling "at ".
+func TestUpgradeMissingAssetErrorHasNoDanglingAt(t *testing.T) {
+	api := newFakeReleaseAPIServer(t)
+	api.releases["v9.9.9"] = api.release("v9.9.9", "")
+
+	u := newUpgradeTestCommand(t, api)
+	var code int
+	out := captureStdout(t, func() { code = u.Run(false, "", "9.9.9") })
+	if code == 0 {
+		t.Fatalf("upgrade --to 9.9.9 succeeded, want failure (fake release has no binary asset)")
+	}
+	if strings.Contains(out, "at \n") || strings.HasSuffix(strings.TrimSpace(out), "at") {
+		t.Errorf("missing-asset error ends with dangling \"at \": %q", out)
+	}
+	if !strings.Contains(out, "Could not find release asset") {
+		t.Errorf("missing-asset error lost its message: %q", out)
 	}
 }

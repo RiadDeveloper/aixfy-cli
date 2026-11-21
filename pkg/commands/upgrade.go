@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
 
@@ -117,10 +118,18 @@ func normalizeReleaseTag(version string) (string, error) {
 	if v == "" {
 		return "", nil
 	}
-	v = strings.TrimPrefix(v, "v")
-	v = strings.TrimPrefix(v, "V")
+	// Strip at most one leading "v": "v1.0.1" and "V1.0.1" are
+	// fine, but "vv1.0" / "vV1.0" are typos, not versions.
+	if strings.HasPrefix(v, "v") || strings.HasPrefix(v, "V") {
+		v = v[1:]
+	}
 	if v == "" {
 		return "", fmt.Errorf("invalid version %q: a version number is required after the \"v\"", version)
+	}
+	// A second leading "v" is a typo, not a version: "vv1.0" used to
+	// become the tag "vv1.0", which no release ever carries.
+	if strings.HasPrefix(v, "v") || strings.HasPrefix(v, "V") {
+		return "", fmt.Errorf("invalid version %q: use a plain version number like 1.0.1", version)
 	}
 	if strings.ContainsAny(v, " /\\") {
 		return "", fmt.Errorf("invalid version %q: use a plain version number like 1.0.1", version)
@@ -133,6 +142,19 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	if err != nil {
 		u.lgr.Err(err.Error())
 		return 1
+	}
+
+	currentVersion := "v" + utils.PackageVersion
+	if targetTag != "" && !force {
+		// Refuse a reinstall of the running version BEFORE any
+		// network call, so the refusal also works offline or
+		// rate-limited. Compare with the Maven comparator, not
+		// strings: "1.0" and "1.0.0" are the same version.
+		targetVer := resolver.ParseMavenVersion(strings.TrimPrefix(targetTag, "v"))
+		if targetVer.Equal(resolver.ParseMavenVersion(utils.PackageVersion)) {
+			u.lgr.Info(fmt.Sprintf("You're already on version %s. Use `--force` to reinstall it.", currentVersion))
+			return 0
+		}
 	}
 
 	if targetTag != "" {
@@ -185,7 +207,8 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	}
 
 	releaseVersion := release.TagName
-	currentVersion := "v" + utils.PackageVersion
+	releaseVer := resolver.ParseMavenVersion(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(releaseVersion), "v"), "V"))
+	currentVer := resolver.ParseMavenVersion(utils.PackageVersion)
 
 	if targetTag != "" {
 		// GitHub tags are exact, so the returned tag should
@@ -194,20 +217,32 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		if releaseVersion != targetTag {
 			u.lgr.Warn(fmt.Sprintf("Requested version %s but the API returned release %s — installing the returned release.", targetTag, releaseVersion))
 		}
-		if releaseVersion == currentVersion {
+		// Compare versions, not tag strings: "1.0" and "1.0.0"
+		// are the same version, and a requested older version
+		// is a downgrade, not an upgrade.
+		switch {
+		case releaseVer.Equal(currentVer):
 			if !force {
 				u.lgr.Info(fmt.Sprintf("You're already on version %s. Use `--force` to reinstall it.", releaseVersion))
 				return 0
 			}
 			u.lgr.Info(fmt.Sprintf("Reinstalling AIXFY %s (--force given).", releaseVersion))
-		} else {
+		case releaseVer.LessThan(currentVer):
+			u.lgr.Info(fmt.Sprintf("Installing AIXFY %s (downgrading from %s).", releaseVersion, currentVersion))
+		default:
 			u.lgr.Info(fmt.Sprintf("Installing AIXFY %s (current version is %s).", releaseVersion, currentVersion))
 		}
-	} else if releaseVersion == currentVersion {
+	} else if releaseVer.Equal(currentVer) {
 		if !force {
 			u.lgr.Info("You're already on the latest version of AIXFY. Use `--force` to upgrade anyway.")
 			return 0
 		}
+	} else if releaseVer.LessThan(currentVer) {
+		if !force {
+			u.lgr.Info(fmt.Sprintf("The latest release %s is older than your current version %s — nothing to install. Use --to to install a specific version.", releaseVersion, currentVersion))
+			return 0
+		}
+		u.lgr.Info(fmt.Sprintf("Installing AIXFY %s, which is older than your current version %s (--force given).", releaseVersion, currentVersion))
 	} else {
 		u.lgr.Info(fmt.Sprintf("A newer version is available: %s", releaseVersion))
 	}
@@ -236,7 +271,11 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	}
 
 	if downloadURL == "" {
-		u.lgr.Err(fmt.Sprintf("Could not find release asset %s at %s", archiveName, release.HTMLURL))
+		if release.HTMLURL == "" {
+			u.lgr.Err(fmt.Sprintf("Could not find release asset %s", archiveName))
+		} else {
+			u.lgr.Err(fmt.Sprintf("Could not find release asset %s at %s", archiveName, release.HTMLURL))
+		}
 		return 1
 	}
 
@@ -440,7 +479,9 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		fmt.Printf("Tool files: already up to date (%d file(s) unchanged).\n\n", toolChanges.Unchanged)
 	}
 	fmt.Printf("Now, run %s to re-sync updated dependencies.\n\n", color.BlueString("aixfy sync"))
-	fmt.Printf("Check out the changelog for this release at: %s\n\n", release.HTMLURL)
+	if release.HTMLURL != "" {
+		fmt.Printf("Check out the changelog for this release at: %s\n\n", release.HTMLURL)
+	}
 
 	return 0
 }
