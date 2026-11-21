@@ -251,26 +251,37 @@ func (fs *FileService) KotlincArgsFile() string {
 }
 
 func (fs *FileService) JavaHomeDir() (string, error) {
+	return fs.javaHomeDirWithOverride(fs.javaHomeOverride)
+}
+
+// javaHomeDirWithOverride is JavaHomeDir with the project JDK
+// override passed as a parameter instead of read from the shared
+// field: SystemJavaExe needs the no-override behaviour, and reading
+// the field through a temporary mutation (clear + defer-restore)
+// was a data race — a concurrent JavaExe call could see the cleared
+// override, and interleaved restores could even lose the override
+// permanently.
+func (fs *FileService) javaHomeDirWithOverride(override string) (string, error) {
 	// A project-level `java_home` wins over everything: it pins the JDK
 	// that compiles this project.
-	if fs.javaHomeOverride != "" {
-		home := ExpandHome(fs.javaHomeOverride)
+	if override != "" {
+		home := ExpandHome(override)
 		if !filepath.IsAbs(home) {
 			home = filepath.Join(fs.Cwd, home)
 		}
 		home = filepath.Clean(home)
 		if fi, err := os.Stat(home); err != nil || !fi.IsDir() {
-			return "", fmt.Errorf("java_home %q is not a directory", fs.javaHomeOverride)
+			return "", fmt.Errorf("java_home %q is not a directory", override)
 		}
 		javaExe := filepath.Join(home, "bin", "java")
 		if runtime.GOOS == "windows" {
 			javaExe += ".exe"
 		}
 		if _, err := os.Stat(javaExe); err != nil {
-			return "", fmt.Errorf("java_home %q has no bin/java — not a JDK", fs.javaHomeOverride)
+			return "", fmt.Errorf("java_home %q has no bin/java — not a JDK", override)
 		}
 		if err := checkJavac(home); err != nil {
-			return "", fmt.Errorf("java_home %q: %v", fs.javaHomeOverride, err)
+			return "", fmt.Errorf("java_home %q: %v", override, err)
 		}
 		return home, nil
 	}
@@ -335,13 +346,21 @@ func checkJavac(home string) error {
 }
 
 func (fs *FileService) JavaExe() string {
+	return fs.javaExeWithOverride(fs.javaHomeOverride)
+}
+
+// javaExeWithOverride is JavaExe with the project JDK override
+// passed as a parameter (see javaHomeDirWithOverride): the override
+// must never be mutated on the shared struct to get the
+// no-override behaviour.
+func (fs *FileService) javaExeWithOverride(override string) string {
 	// An explicitly configured JDK (java_home or JAVA_HOME) that is
 	// invalid must fail loudly at exec time, not silently fall back
 	// to whatever `java` happens to be on PATH: doctor/ide already
 	// hard-fail on the same configuration, and a silent fallback
 	// builds with the wrong JDK.
-	if fs.javaHomeOverride != "" {
-		home := ExpandHome(fs.javaHomeOverride)
+	if override != "" {
+		home := ExpandHome(override)
 		if !filepath.IsAbs(home) {
 			home = filepath.Join(fs.Cwd, home)
 		}
@@ -358,7 +377,7 @@ func (fs *FileService) JavaExe() string {
 		}
 		return exe
 	}
-	jh, err := fs.JavaHomeDir()
+	jh, err := fs.javaHomeDirWithOverride(override)
 	if err == nil && jh != "" {
 		exe := filepath.Join(jh, "bin", "java")
 		if runtime.GOOS == "windows" {
@@ -374,10 +393,7 @@ func (fs *FileService) JavaExe() string {
 // this: the daemon needs JDK 17+, and resolving dependencies does not
 // depend on which JDK compiles the extension.
 func (fs *FileService) SystemJavaExe() string {
-	saved := fs.javaHomeOverride
-	fs.javaHomeOverride = ""
-	defer func() { fs.javaHomeOverride = saved }()
-	return fs.JavaExe()
+	return fs.javaExeWithOverride("")
 }
 
 func (fs *FileService) JavacExe() string {
