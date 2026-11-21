@@ -107,39 +107,46 @@ if exist "%AIXFY_HOME%\aixfy-gradle-package\gradlew.bat" (
 )
 
 :: 4. Build AixfyC compiler driver
-echo ==^> Compiling and packaging custom AixfyC compiler driver...
-pushd "%AIXFY_HOME%\aixfy-kotlin-compiler"
-call gradlew.bat clean shadowJar --no-daemon -q
-set "GRADLE_ERR=!errorlevel!"
-popd
-if %GRADLE_ERR% neq 0 (
-    echo [ERROR] AixfyC Gradle build failed.
-    exit /b %GRADLE_ERR%
-)
-
-if not exist "%AIXFY_HOME%\lib\kotlin-compiler" mkdir "%AIXFY_HOME%\lib\kotlin-compiler"
-:: Verify the freshly built jar exists BEFORE deleting the old one:
-:: if the Gradle build produced nothing (rename/failure), deleting
-:: first would leave lib\ with no kotlin-compiler jar at all.
-if not exist "%AIXFY_HOME%\aixfy-kotlin-compiler\build\libs\kotlin-compiler-*.jar" (
-    echo [ERROR] No kotlin-compiler-*.jar found in build output.
-    exit /b 1
-)
-:: Delete any stale versioned jars so only the freshly built one remains
-del /Q "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" 2>nul
-:: Copy the newly built fat jar (Gradle names it based on archiveVersion in build.gradle.kts)
-for %%f in ("%AIXFY_HOME%\aixfy-kotlin-compiler\build\libs\kotlin-compiler-*.jar") do (
-    copy /Y "%%f" "%AIXFY_HOME%\lib\kotlin-compiler\" > nul
-    set "COPY_ERR=!errorlevel!"
-    if !COPY_ERR! neq 0 (
-        echo [ERROR] Failed to copy %%~nxf to lib\kotlin-compiler\.
-        exit /b !COPY_ERR!
+:: Same guard as step 3 (and as package.sh): a missing wrapper used
+:: to abort the whole package run, while the other rebuilds warn and
+:: keep the existing jar.
+if exist "%AIXFY_HOME%\aixfy-kotlin-compiler\gradlew.bat" (
+    echo ==^> Compiling and packaging custom AixfyC compiler driver...
+    pushd "%AIXFY_HOME%\aixfy-kotlin-compiler"
+    call gradlew.bat clean shadowJar --no-daemon -q
+    set "GRADLE_ERR=!errorlevel!"
+    popd
+    if %GRADLE_ERR% neq 0 (
+        echo [ERROR] AixfyC Gradle build failed.
+        exit /b %GRADLE_ERR%
     )
-    echo ==^> Installed: %%~nxf
-)
-if not exist "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" (
-    echo [ERROR] Failed to install kotlin-compiler jar into lib\kotlin-compiler\.
-    exit /b 1
+
+    if not exist "%AIXFY_HOME%\lib\kotlin-compiler" mkdir "%AIXFY_HOME%\lib\kotlin-compiler"
+    :: Verify the freshly built jar exists BEFORE deleting the old one:
+    :: if the Gradle build produced nothing (rename/failure), deleting
+    :: first would leave lib\ with no kotlin-compiler jar at all.
+    if not exist "%AIXFY_HOME%\aixfy-kotlin-compiler\build\libs\kotlin-compiler-*.jar" (
+        echo [ERROR] No kotlin-compiler-*.jar found in build output.
+        exit /b 1
+    )
+    :: Delete any stale versioned jars so only the freshly built one remains
+    del /Q "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" 2>nul
+    :: Copy the newly built fat jar (Gradle names it based on archiveVersion in build.gradle.kts)
+    for %%f in ("%AIXFY_HOME%\aixfy-kotlin-compiler\build\libs\kotlin-compiler-*.jar") do (
+        copy /Y "%%f" "%AIXFY_HOME%\lib\kotlin-compiler\" > nul
+        set "COPY_ERR=!errorlevel!"
+        if !COPY_ERR! neq 0 (
+            echo [ERROR] Failed to copy %%~nxf to lib\kotlin-compiler\.
+            exit /b !COPY_ERR!
+        )
+        echo ==^> Installed: %%~nxf
+    )
+    if not exist "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" (
+        echo [ERROR] Failed to install kotlin-compiler jar into lib\kotlin-compiler\.
+        exit /b 1
+    )
+) else (
+    echo [WARNING] gradlew.bat not found in aixfy-kotlin-compiler; using the existing lib\kotlin-compiler\kotlin-compiler-*.jar
 )
 
 :: The Gradle launcher jar is a Git LFS file: a fresh clone without
