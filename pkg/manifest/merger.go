@@ -90,6 +90,12 @@ func ParseXML(data []byte) (*Node, error) {
 				parent.Children = append(parent.Children, node)
 			} else if root == nil {
 				root = node
+			} else {
+				// A second top-level element used to be parsed
+				// and then silently dropped (never attached to
+				// the tree): a malformed manifest lost content
+				// without a word. Fail loudly instead.
+				return nil, fmt.Errorf("multiple root elements: <%s> after <%s>", t.Name.Local, root.Name.Local)
 			}
 			stack = append(stack, node)
 
