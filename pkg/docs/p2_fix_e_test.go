@@ -6,6 +6,9 @@ package docs
 // 2a — methods/events/designer numbering uses raw idx+1, so a skipped
 //      malformed entry leaves a gap (properties already use a running
 //      counter). Numbering must be gapless.
+// 2d — an option-list tag ending in "-" is misread as a param filter
+//      (the filter marker is the "-" suffix). Filters must be tracked
+//      explicitly, not inferred from the tag.
 
 import (
 	"os"
@@ -53,5 +56,28 @@ func TestFixE_DocsNumberingGapless(t *testing.T) {
 	// Designer properties: the junk entry is skipped, Text must be "1.".
 	if !strings.Contains(doc, "#### 1. Text") {
 		t.Fatalf("designer properties must number gaplessly (Text should be 1.):\n%s", doc)
+	}
+}
+
+const fixEDashTagJSON = `[
+  {"name":"Comp","type":"com.x.Comp","iconName":"","versionName":"1.0","author":"Test","helpString":"<p>Test.</p>",
+   "events":[],
+   "methods":[{"name":"Pick","description":"Pick one.","returnType":"text","params":[
+     {"name":"mode","type":"text","helper":{"type":"OPTION_LIST","data":{"key":"Mode","tag":"Mode-","options":[{"name":"A","value":"A"},{"name":"B","value":"B"}]}}}
+   ]}],
+   "blockProperties":[],
+   "properties":[]}
+]`
+
+func TestFixE_DocsDashTagIsOptionList(t *testing.T) {
+	doc := genFixDocs(t, fixEDashTagJSON)
+	if !strings.Contains(doc, "Allowed choices for the `Mode-` option list.") {
+		t.Fatalf("a tag ending in \"-\" is still an option list, not a filter:\n%s", doc)
+	}
+	if strings.Contains(doc, "Acceptable types for parameter") {
+		t.Fatalf("the \"Mode-\" option list must not be rendered as a filter:\n%s", doc)
+	}
+	if !strings.Contains(doc, "![Mode- Block](blocks/appinventor/Comp/Helper/Mode-.png)") {
+		t.Fatalf("the \"Mode-\" option list must link its Helper block image:\n%s", doc)
 	}
 }

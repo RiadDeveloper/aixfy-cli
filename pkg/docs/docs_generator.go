@@ -105,6 +105,11 @@ func Generate(buildRawDir string, cwd string) error {
 	}
 
 	enumMap := make(map[string][]string)
+	// filterKeys marks the enumMap keys that are param filters
+	// (trackParamFilter below). Filters used to be recognised in
+	// the render loop by a "-" suffix on the tag — which also
+	// matched any real option-list tag ending in "-".
+	filterKeys := make(map[string]bool)
 	// enumComp records which component each option-list tag belongs to,
 	// so the Helper section links the block image from the owning
 	// component's directory. (It used to link every helper image from
@@ -167,7 +172,9 @@ func Generate(buildRawDir string, cwd string) error {
 					for _, f := range filter {
 						fltNames = append(fltNames, fmt.Sprintf("%v", f))
 					}
-					enumMap[compName+"\x00"+paramName+"-"] = fltNames
+					filterKey := compName + "\x00" + paramName + "-"
+					enumMap[filterKey] = fltNames
+					filterKeys[filterKey] = true
 				}
 			}
 		}
@@ -545,10 +552,13 @@ func Generate(buildRawDir string, cwd string) error {
 					}
 				}
 
-				isFilter := strings.HasSuffix(tag, "-")
+				// Whether this entry is a param filter is decided
+				// by the explicit filterKeys set, not by the tag:
+				// a real option-list tag may end in "-".
+				isFilter := filterKeys[key]
 				cleanTag := tag
 				if isFilter {
-					cleanTag = tag[:len(tag)-1]
+					cleanTag = strings.TrimSuffix(tag, "-")
 				}
 
 				enumIdx++
