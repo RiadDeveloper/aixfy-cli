@@ -366,11 +366,16 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		addDep(dep)
 	}
 
-	// Add remote dependencies from rush.yml (deduped, like Fast).
+	// Add remote dependencies from rush.yml (deduped, like Fast). A
+	// malformed entry — no ":", not a .jar/.aar — used to be silently
+	// dropped, so the migrated project built without a library the
+	// author declared.
 	for _, dep := range rushCfg.Deps {
-		if strings.Contains(dep, ":") {
+		if strings.Contains(dep, ":") || hasExtFold(dep, ".jar") || hasExtFold(dep, ".aar") {
 			addDep(dep)
+			continue
 		}
+		return "", fmt.Errorf("malformed dependency %q in rush.yml: expected a Maven coordinate (group:artifact:version) or a .jar/.aar file", dep)
 	}
 
 	minSdk := rushCfg.MinSDK

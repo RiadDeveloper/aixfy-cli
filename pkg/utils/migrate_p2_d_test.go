@@ -443,3 +443,18 @@ func TestP2_D_StripJavaComments(t *testing.T) {
 		t.Errorf("code line lost:\n%s", got)
 	}
 }
+
+// P2 T3 (migrate): a malformed dependency in rush.yml (no ":", not
+// a .jar/.aar) was silently dropped — same defect as Fast. The
+// migrated project built without a library the author declared.
+func TestP2_D_RushMalformedDepFailsLoudly(t *testing.T) {
+	yml := "name: MyRushExt\nmin_sdk: 19\nversion:\n  number: 1\n  name: \"1.0.0\"\ndeps:\n  - com.example:good:1.0.0\n  - garbage-no-colon\n"
+	tmpDir, _, rushYmlPath := rushFixtureWithYml(t, yml)
+	_, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil)
+	if err == nil {
+		t.Fatal("MigrateRush succeeded with a malformed dependency entry — expected a loud error naming it")
+	}
+	if !strings.Contains(err.Error(), "garbage-no-colon") {
+		t.Errorf("error does not name the malformed entry: %v", err)
+	}
+}
