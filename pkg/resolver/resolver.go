@@ -508,13 +508,10 @@ func plusVersionToRange(version string) (VersionRange, error) {
 // string. It handles the exact form ("${rev}"), embedded forms
 // ("1.0-${rev}") and defaults ("${foo:-default}"). Placeholders are
 // resolved in passes, so a property value that itself contains a
-// placeholder also works. NOTE: nested placeholders such as
-// "${a${b}}" are NOT resolved here — interpolateVersionPass finds the
-// first "}" so the inner name becomes "a${b" and resolution errors.
-// (PomInterpolator does handle nesting, via its brace-counting
-// scanner, for the BOM path; this version-range path deliberately
-// keeps the simpler scanner and documents the gap instead of
-// reimplementing it.) A placeholder that cannot be resolved after
+// placeholder also works. Nested placeholders ("${a${b}}") resolve
+// innermost-first, like PomInterpolator: interpolateVersionPass
+// finds the matching "}" by brace-counting and resolves the inner
+// name before lookup. A placeholder that cannot be resolved after
 // the passes is an error, as before.
 func (ar *ArtifactResolver) interpolateVersion(version string, dependentPom *Pom, parentsOfDepPom []Pom) (string, error) {
 	props := make(map[string]string)
@@ -560,14 +557,48 @@ func interpolateVersionPass(value string, props map[string]string, dependentPom 
 			return out.String(), nil
 		}
 		out.WriteString(rest[:start])
-		end := strings.Index(rest[start:], "}")
+		// Find the matching close brace, counting nested ${...}
+		// so "${a${b}}" parses whole (name "a${b}") instead of
+		// stopping at the inner "}".
+		end := -1
+		nest := 0
+		for i := start; i < len(rest); i++ {
+			if strings.HasPrefix(rest[i:], "${") {
+				nest++
+				i++
+				continue
+			}
+			if rest[i] == '}' {
+				nest--
+				if nest == 0 {
+					end = i
+					break
+				}
+			}
+		}
 		if end < 0 {
 			return "", fmt.Errorf("unclosed placeholder in version %q", value)
 		}
-		inner := rest[start+2 : start+end]
+		inner := rest[start+2 : end]
 		name, def, hasDefault := inner, "", false
 		if idx := strings.Index(inner, ":-"); idx >= 0 {
 			name, def, hasDefault = inner[:idx], inner[idx+2:], true
+		}
+		// A property name may itself contain a placeholder
+		// ("${a${b}}"): resolve the inner one first, as Maven
+		// does. Repeat in passes (a value can itself hold a
+		// placeholder); capped so a self-referential value
+		// cannot loop forever — the lookup below then fails
+		// with the usual "could not resolve" error.
+		for strings.Contains(name, "${") {
+			resolvedName, err := interpolateVersionPass(name, props, dependentPom, parentsOfDepPom)
+			if err != nil {
+				return "", err
+			}
+			if resolvedName == name {
+				break
+			}
+			name = resolvedName
 		}
 		resolved, ok := lookupVersionProperty(name, props, dependentPom, parentsOfDepPom)
 		if !ok {
@@ -578,7 +609,7 @@ func interpolateVersionPass(value string, props map[string]string, dependentPom 
 			}
 		}
 		out.WriteString(resolved)
-		rest = rest[start+end+1:]
+		rest = rest[end+1:]
 	}
 }
 
