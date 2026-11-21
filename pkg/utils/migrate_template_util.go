@@ -600,7 +600,10 @@ func ParseUsesLibraries(filePath string) (map[string]bool, error) {
 
 // BuildDesignerComponentString creates the @DesignerComponent annotation block
 func BuildDesignerComponentString(meta ComponentMetadata) string {
-	icon := strings.ReplaceAll(meta.IconName, "aiwebres/", "")
+	// Only a LEADING aiwebres/ is the asset directory marker;
+	// ReplaceAll also cut it out of the middle of a name
+	// ("myaiwebres/icon.png" became "myicon.png").
+	icon := strings.TrimPrefix(meta.IconName, "aiwebres/")
 	if icon == "" {
 		icon = "icon.png"
 	}

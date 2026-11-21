@@ -575,3 +575,26 @@ func TestP2_D_LegacyAnnotationCheckKeepsComments(t *testing.T) {
 		t.Errorf("real @UsesFeatures annotation was not stripped:\n%s", got)
 	}
 }
+
+// P2 T3 (migrate): BuildDesignerComponentString used ReplaceAll
+// to strip "aiwebres/", so an icon named "myaiwebres/icon.png"
+// became "myicon.png" and a doubled prefix lost both. Only a
+// leading prefix is a directory marker.
+func TestP2_D_BuildDesignerComponentIconPrefix(t *testing.T) {
+	meta := ComponentMetadata{Version: 1, VersionName: "1.0.0", HelpString: "d", IconName: "myaiwebres/icon.png"}
+	if got := BuildDesignerComponentString(meta); !strings.Contains(got, `iconName = "myaiwebres/icon.png"`) {
+		t.Errorf("mid-name aiwebres/ was cut:\n%s", got)
+	}
+	meta.IconName = "aiwebres/icon.png"
+	if got := BuildDesignerComponentString(meta); !strings.Contains(got, `iconName = "icon.png"`) {
+		t.Errorf("leading aiwebres/ was not stripped:\n%s", got)
+	}
+	meta.IconName = "aiwebres/aiwebres/icon.png"
+	if got := BuildDesignerComponentString(meta); !strings.Contains(got, `iconName = "aiwebres/icon.png"`) {
+		t.Errorf("only one leading prefix should be stripped:\n%s", got)
+	}
+	meta.IconName = ""
+	if got := BuildDesignerComponentString(meta); !strings.Contains(got, `iconName = "icon.png"`) {
+		t.Errorf("empty icon did not default to icon.png:\n%s", got)
+	}
+}
