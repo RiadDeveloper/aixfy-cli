@@ -175,7 +175,7 @@ The level must be a real API level (1–36) and at least `min_sdk`, or the build
 
 ### Block images and `aixfy copy`
 
-`aixfy build --blocks` (or `-b`) renders your extension's own blocks as PNGs into `out/blocks/<platform>/<Component>/…`, one image per block, plus a combined `blocks.png` per platform and component (one for each of `appinventor`, `kodular`, `niotron` and `androidbuilder`) with all its blocks stacked in order. `aixfy copy` puts a component's blocks on the clipboard as Blockly XML, so you can paste them straight into the Blocks editor with Ctrl+V.
+`aixfy build --blocks` (or `-b`) renders your extension's own blocks as PNGs into `out/blocks/<platform>/<Component>/…`, one image per block, plus a combined `blocks.png` per platform and component (one for each of `appinventor`, `kodular`, `niotron` and `androidbuilder`) with all its blocks stacked in order, and a `components.png` per platform (`out/blocks/<platform>/components.png`) with the whole extension's blocks — every component, in `components.json` order — stacked in a single image. `aixfy copy` puts a component's blocks on the clipboard as Blockly XML, so you can paste them straight into the Blocks editor with Ctrl+V.
 
 ### Default method arguments (`default_args`)
 

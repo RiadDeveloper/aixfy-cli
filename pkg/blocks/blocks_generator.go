@@ -264,6 +264,21 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 			}
 		}
 	}
+
+	// One combined image per platform for the whole extension:
+	// every component's blocks.png stacked in components.json
+	// order into out/blocks/<platform>/components.png, so the
+	// extension's full block set can be shared as a single file.
+	for _, platform := range platforms {
+		names := make([]string, 0, len(comps))
+		for _, comp := range comps {
+			names = append(names, comp.Name)
+		}
+		platformDir := filepath.Join(projectDir, "out", "blocks", platform)
+		if err := WriteComponentsImage(platformDir, names); err != nil {
+			return fmt.Errorf("failed to write components image for %s: %w", platformDir, err)
+		}
+	}
 	return nil
 }
 

@@ -26,7 +26,7 @@ anyone's word for it.
 | Unit tests (`aixfy test`) | Yes — JUnit 5 console runner, JUnit 4 tests too, `--init` scaffolds one test file per component | — | — |
 | `deps outdated` | Yes — lists newer stable versions, `-u` updates `aixfy.yml` and re-syncs | — | — |
 | Source analyzer rules | Yes — duplicate blocks, bad block types, version bumps, min-SDK API use, before compiling | — | — |
-| Block images | Yes — `build -b` renders per-block PNGs + a combined `blocks.png` per platform | — | Yes — `build -b` renders `blocks.png` + per-builder `components.png` |
+| Block images | Yes — `build -b` renders per-block PNGs + a combined `blocks.png` per platform + a per-builder `components.png` with the whole extension's blocks | — | Yes — `build -b` renders `blocks.png` + per-builder `components.png` |
 | Copy blocks to clipboard | Yes — `aixfy copy` (Blockly XML) | — | Yes — `fast copy` |
 | Multi-component projects | Yes — `aixfy add` scaffolds another component in the same project | — | — |
 | Reproducible builds | Yes — pinned timestamps, `SOURCE_DATE_EPOCH` honoured, checked in CI | — | — |
