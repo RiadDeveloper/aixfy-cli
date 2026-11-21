@@ -279,7 +279,10 @@ func Format(d Diagnostic) string {
 			loc = fmt.Sprintf("%s:%d", loc, d.Col)
 		}
 	}
-	out := loc + " — " + d.Message
+	out := d.Message
+	if loc != "" {
+		out = loc + " — " + d.Message
+	}
 	if d.Hint != "" {
 		out += "\n   Hint: " + d.Hint
 	}
