@@ -10,6 +10,7 @@ fun main(args: Array<String>) {
     val tasks = mutableListOf<String>()
     var gradleVersion = "9.9.1"
     var verbose = false
+    var maxHeapFlag = ""
 
     var i = 0
     while (i < args.size) {
@@ -35,6 +36,12 @@ fun main(args: Array<String>) {
             "--verbose" -> {
                 verbose = true
             }
+            "--max-heap" -> {
+                if (i + 1 < args.size) {
+                    maxHeapFlag = args[i + 1]
+                    i++
+                }
+            }
             "--parallel", "--no-problems-report", "-q" -> {
                 // Ignore flags passed by the Go orchestrator
             }
@@ -46,7 +53,7 @@ fun main(args: Array<String>) {
                     // Fail loudly instead.
                     System.err.println(
                         "Error: unknown flag '${args[i]}' (known flags: -p/--project, " +
-                        "-g/--gradle-user-home, -v/--gradle-version, --verbose, --parallel, " +
+                        "-g/--gradle-user-home, -v/--gradle-version, --max-heap, --verbose, --parallel, " +
                         "--no-problems-report, -q)."
                     )
                     exitProcess(1)
@@ -84,6 +91,26 @@ fun main(args: Array<String>) {
         exitProcess(1)
     }
 
+    // Gradle daemon heap: --max-heap wins, then AIXFY_GRADLE_MAX_HEAP,
+    // then the 2g default. The old hardcoded -Xmx2g could not start a
+    // daemon at all on a low-memory machine, and there was no way to
+    // lower it short of editing the launcher. Only a plain size is
+    // accepted — anything else warns and falls back to 2g, so a typo
+    // can never smuggle extra JVM flags into the daemon command line.
+    val maxHeap: String = run {
+        val raw = maxHeapFlag.ifBlank { System.getenv("AIXFY_GRADLE_MAX_HEAP") ?: "" }.ifBlank { "2g" }
+        if (!raw.matches(Regex("^\\d+[gGmM]$"))) {
+            System.err.println(
+                "Warning: ignoring invalid Gradle daemon heap '$raw' " +
+                "(from ${if (maxHeapFlag.isNotBlank()) "--max-heap" else "AIXFY_GRADLE_MAX_HEAP"}; " +
+                "expected a size like 512m or 2g) - using 2g."
+            )
+            "2g"
+        } else {
+            raw
+        }
+    }
+
     val homeDir = if (gradleUserHomeStr.isNotBlank()) {
         File(gradleUserHomeStr)
     } else {
@@ -113,6 +140,7 @@ fun main(args: Array<String>) {
             println("Aixfy Gradle Launcher: Connecting to project at ${projectDir.absolutePath}")
             println("Using Gradle Version: $gradleVersion")
             println("Using Gradle Installation: ${installationDir.absolutePath}")
+            println("Using Gradle daemon heap: -Xmx$maxHeap")
         }
 
         val connector = GradleConnector.newConnector()
@@ -134,7 +162,7 @@ fun main(args: Array<String>) {
             // list (heap settings from gradle.properties / defaults
             // included), so the IPv4 flag alone dropped them: pass an
             // explicit heap flag alongside it.
-            build.setJvmArguments("-Djava.net.preferIPv4Stack=true", "-Xmx2g")
+            build.setJvmArguments("-Djava.net.preferIPv4Stack=true", "-Xmx$maxHeap")
             
             // Redirect standard output and error back to the caller
             build.setStandardOutput(System.out)
