@@ -617,11 +617,11 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 					mainRoot.Children = append(mainRoot.Children, cloneNode(libChild))
 				}
 
-			case "permission", "permission-group", "uses-library", "instrumentation":
-				// Custom permissions, permission groups, required
-				// libraries and test instrumentation a library
-				// declares must reach the merged manifest, or the
-				// app build silently loses them.
+			case "permission", "permission-group", "permission-tree", "protected-broadcast", "uses-library", "instrumentation":
+				// Custom permissions, permission groups and trees,
+				// protected broadcasts, required libraries and test
+				// instrumentation a library declares must reach the
+				// merged manifest, or the app build silently loses them.
 				mergeNamedChild(mainRoot, libChild)
 
 			case "meta-data":
