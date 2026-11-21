@@ -307,18 +307,13 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	}
 	// Add all local jar/aar files from deps folder, including
 	// subdirectories (a dep in deps/nested/foo.jar used to be ignored).
-	_ = filepath.WalkDir(filepath.Join(destProjectDir, "deps"), func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if hasExtFold(d.Name(), ".jar") || hasExtFold(d.Name(), ".aar") {
-			rel, err := filepath.Rel(filepath.Join(destProjectDir, "deps"), path)
-			if err == nil {
-				addDep(filepath.ToSlash(rel))
-			}
-		}
-		return nil
-	})
+	localDeps, err := collectLocalDeps(filepath.Join(destProjectDir, "deps"))
+	if err != nil {
+		return "", err
+	}
+	for _, dep := range localDeps {
+		addDep(dep)
+	}
 
 	// Add remote dependencies from rush.yml (deduped, like Fast).
 	for _, dep := range rushCfg.Deps {

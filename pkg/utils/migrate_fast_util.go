@@ -143,25 +143,24 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		seenDeps[key] = true
 		projectDeps = append(projectDeps, dep)
 	}
-	_ = filepath.WalkDir(filepath.Join(destProjectDir, "deps"), func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if hasExtFold(d.Name(), ".jar") || hasExtFold(d.Name(), ".aar") {
-			rel, err := filepath.Rel(filepath.Join(destProjectDir, "deps"), path)
-			if err == nil {
-				addDep(filepath.ToSlash(rel))
-			}
-		}
-		return nil
-	})
+	localDeps, err := collectLocalDeps(filepath.Join(destProjectDir, "deps"))
+	if err != nil {
+		return "", err
+	}
+	for _, dep := range localDeps {
+		addDep(dep)
+	}
 
 	// Add remote dependencies from fast.yml (deduped against local
-	// files AND against other remote entries).
+	// files AND against other remote entries). A malformed entry —
+	// no ":", not a .jar/.aar — used to be silently dropped, so the
+	// migrated project built without a library the author declared.
 	for _, dep := range fastCfg.Dependencies {
 		if strings.Contains(dep, ":") || hasExtFold(dep, ".jar") || hasExtFold(dep, ".aar") {
 			addDep(dep)
+			continue
 		}
+		return "", fmt.Errorf("malformed dependency %q in fast.yml: expected a Maven coordinate (group:artifact:version) or a .jar/.aar file", dep)
 	}
 
 	// 3. Map provided dependencies
@@ -181,12 +180,18 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	// Check if Kotlin is used in src/
 	isKotlin := fastCfg.Kotlin
 	if !isKotlin {
-		filepath.Walk(filepath.Join(destProjectDir, "src"), func(path string, info os.FileInfo, err error) error {
-			if err == nil && !info.IsDir() && hasExtFold(info.Name(), ".kt") {
+		err := filepath.Walk(filepath.Join(destProjectDir, "src"), func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() && hasExtFold(info.Name(), ".kt") {
 				isKotlin = true
 			}
 			return nil
 		})
+		if err != nil {
+			return "", fmt.Errorf("failed to scan src for Kotlin files: %v", err)
+		}
 	}
 
 	// 4. Scaffold configuration files

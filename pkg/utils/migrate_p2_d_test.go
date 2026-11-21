@@ -139,3 +139,66 @@ func TestP2_D_FastMkdirFailureFailsLoudly(t *testing.T) {
 		t.Errorf("error does not name assets: %v", err)
 	}
 }
+
+// P2 T3 (migrate): the local-deps walk swallowed WalkDir errors —
+// an unreadable entry in deps/ silently never reached the migrated
+// project. collectLocalDeps reports the walk error instead.
+func TestP2_D_CollectLocalDepsReportsWalkError(t *testing.T) {
+	if _, err := collectLocalDeps(filepath.Join(t.TempDir(), "no-such-deps")); err == nil {
+		t.Error("collectLocalDeps on a missing directory returned no error — walk errors are swallowed")
+	}
+}
+
+func TestP2_D_CollectLocalDepsFindsNestedJars(t *testing.T) {
+	dir := t.TempDir()
+	deps := filepath.Join(dir, "deps")
+	for _, p := range []string{"a.jar", "sub/b.aar", "sub/A.JAR", "c.txt", "sub/d.jar"} {
+		if err := os.MkdirAll(filepath.Join(deps, filepath.Dir(p)), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(deps, p), []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := collectLocalDeps(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a.jar, sub/b.aar, sub/A.JAR, sub/d.jar — c.txt is not a dep.
+	if len(got) != 4 {
+		t.Fatalf("collectLocalDeps = %v, want 4 entries", got)
+	}
+	for _, want := range []string{"a.jar", "sub/b.aar", "sub/A.JAR", "sub/d.jar"} {
+		found := false
+		for _, g := range got {
+			if g == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("collectLocalDeps = %v, missing %q", got, want)
+		}
+	}
+}
+
+// P2 T3 (migrate): a malformed remote dependency in fast.yml (no
+// ":", not a .jar/.aar) was silently dropped — the migrated project
+// built without a library the author declared.
+func TestP2_D_FastMalformedDepFailsLoudly(t *testing.T) {
+	tmpDir := t.TempDir()
+	projectDir := filepath.Join(tmpDir, "MyFastExtension")
+	if err := os.MkdirAll(filepath.Join(projectDir, "src"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	fastYmlPath := filepath.Join(projectDir, "fast.yml")
+	if err := os.WriteFile(fastYmlPath, []byte("author: Me\nmin_sdk: 19\ndependencies:\n  - com.example:good:1.0.0\n  - garbage-no-colon\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := MigrateFast(fastYmlPath, true, 0, tmpDir, nil, nil)
+	if err == nil {
+		t.Fatal("MigrateFast succeeded with a malformed dependency entry — expected a loud error naming it")
+	}
+	if !strings.Contains(err.Error(), "garbage-no-colon") {
+		t.Errorf("error does not name the malformed entry: %v", err)
+	}
+}

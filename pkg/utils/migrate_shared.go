@@ -3,6 +3,7 @@ package utils
 import (
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -184,6 +185,40 @@ func copySymlink(root, srcPath, dstPath string) error {
 		}
 	}
 	return os.Symlink(target, dstPath)
+}
+
+// collectLocalDeps lists the .jar/.aar files under depsDir, relative
+// to it (forward slashes), de-duplicated case-insensitively. A walk
+// error (an unreadable entry, a missing directory) is an error: the
+// old inline walks in MigrateFast/MigrateRush swallowed it and the
+// dep silently never reached the migrated project.
+func collectLocalDeps(depsDir string) ([]string, error) {
+	var deps []string
+	seen := make(map[string]bool)
+	err := filepath.WalkDir(depsDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if hasExtFold(d.Name(), ".jar") || hasExtFold(d.Name(), ".aar") {
+			rel, err := filepath.Rel(depsDir, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			if key := strings.ToLower(rel); !seen[key] {
+				seen[key] = true
+				deps = append(deps, rel)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list local dependencies in %s: %v", depsDir, err)
+	}
+	return deps, nil
 }
 
 // Helper to check if string contains case-insensitive substring
