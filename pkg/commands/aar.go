@@ -459,9 +459,13 @@ func (bc *BuildCommand) updateBuildInfosLibraries() error {
 	for _, info := range infos {
 		info["libraries"] = names
 	}
-	out, err := json.MarshalIndent(infos, "", "  ")
+	// No HTML escaping (marshalMetadataJSON): mergeResXmls and
+	// mergeAppAssets write this same file with escaping off, and
+	// MarshalIndent would turn the literal "<" in xmls strings into
+	// \u003c after this step.
+	out, err := marshalMetadataJSON(infos)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(out, '\n'), 0644)
+	return os.WriteFile(path, out, 0644)
 }
