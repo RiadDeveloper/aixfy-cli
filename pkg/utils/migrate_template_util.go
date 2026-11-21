@@ -704,7 +704,11 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 	destAssets := filepath.Join(destProjectDir, "assets")
 	os.MkdirAll(destAssets, 0755)
 	if err := ExtractAixAssets(extensionAixPath, destAssets); err != nil {
-		// Log or warn but do not fail
+		// Warn but do not fail: a missing icon/assets must not
+		// block the migration, but the user has to know — without
+		// this warning the migration reported success while the
+		// migrated project silently had no icon or assets.
+		fmt.Fprintf(os.Stderr, "warning: failed to extract assets from %s: %v — migrated project will have no icon/assets\n", extensionAixPath, err)
 	}
 
 	// 5. Parse components and clean up files
@@ -864,7 +868,11 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 	destAssets := filepath.Join(destProjectDir, "assets")
 	os.MkdirAll(destAssets, 0755)
 	if err := ExtractAixAssets(extensionAixPath, destAssets); err != nil {
-		// Log or warn but do not fail
+		// Warn but do not fail: a missing icon/assets must not
+		// block the migration, but the user has to know — without
+		// this warning the migration reported success while the
+		// migrated project silently had no icon or assets.
+		fmt.Fprintf(os.Stderr, "warning: failed to extract assets from %s: %v — migrated project will have no icon/assets\n", extensionAixPath, err)
 	}
 
 	// 5. Parse components and clean up files
