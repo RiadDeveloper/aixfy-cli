@@ -851,6 +851,13 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 
 	path, err := ar.resolveSnapshotPath(coord, art.Packaging)
 	if err != nil {
+		// Only "no metadata here" falls back to the literal
+		// -SNAPSHOT filename (see RemoteRepository.FetchPom): a
+		// real metadata error must propagate, not silently resolve
+		// to a filename no server serves.
+		if !errors.Is(err, errSnapshotMetadataMissing) {
+			return "", err
+		}
 		path = coord.ArtifactFilePath(art.Packaging)
 	}
 

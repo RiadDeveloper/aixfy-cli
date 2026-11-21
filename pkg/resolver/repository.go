@@ -390,6 +390,14 @@ func (r *RemoteRepository) Location() string { return r.URL }
 func (r *RemoteRepository) FetchPom(coord ArtifactCoordinate) (*FetchResult, error) {
 	path, err := r.resolveSnapshotPath(coord, "pom")
 	if err != nil {
+		// Only "no metadata here" falls back to the literal
+		// -SNAPSHOT filename. A real fetch/parse error must
+		// propagate: silently taking the literal path after a
+		// failed metadata fetch fails later as a confusing
+		// "POM not found" instead of naming the real cause.
+		if !errors.Is(err, errSnapshotMetadataMissing) {
+			return nil, err
+		}
 		path = coord.PomPath()
 	}
 	return r.fetchWithCache(path, true)
@@ -398,6 +406,9 @@ func (r *RemoteRepository) FetchPom(coord ArtifactCoordinate) (*FetchResult, err
 func (r *RemoteRepository) FetchArtifact(coord ArtifactCoordinate, extension string) (*FetchResult, error) {
 	path, err := r.resolveSnapshotPath(coord, extension)
 	if err != nil {
+		if !errors.Is(err, errSnapshotMetadataMissing) {
+			return nil, err
+		}
 		path = coord.ArtifactFilePath(extension)
 	}
 	return r.fetchWithCache(path, true)
@@ -430,15 +441,27 @@ func (r *RemoteRepository) resolveSnapshotPath(coord ArtifactCoordinate, extensi
 
 	metadataPath := coord.ArtifactPath() + "/maven-metadata.xml"
 	metaResult, err := r.FetchRaw(metadataPath)
-	if err != nil || metaResult == nil {
-		// No metadata here: the caller must try the next repo
+	if err != nil {
+		// A failed fetch is NOT "no metadata here": the endpoint
+		// may be rate-limited or down (retries already exhausted
+		// inside FetchRaw). Masking it as missing makes the caller
+		// silently fall back to the literal -SNAPSHOT filename and
+		// fail later with a confusing "not found".
+		return "", fmt.Errorf("failed to fetch snapshot metadata for %s: %w", coord.String(), err)
+	}
+	if metaResult == nil {
+		// 404: no metadata here — the caller must try the next repo
 		// instead of taking this repo's literal -SNAPSHOT path.
 		return "", errSnapshotMetadataMissing
 	}
 
 	var meta MetadataSnapshot
 	if err := unmarshalXML(metaResult.Content, &meta); err != nil {
-		return "", errSnapshotMetadataMissing
+		// The repo HAS metadata but it does not parse: that is a
+		// real error, not "missing" — another repo's good metadata
+		// must not silently paper over a corrupt one, and the
+		// failure must name the document.
+		return "", fmt.Errorf("invalid snapshot metadata for %s: %w", coord.String(), err)
 	}
 	ext := extension
 	if ext == "" {
