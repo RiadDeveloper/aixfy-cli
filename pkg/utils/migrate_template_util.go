@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -580,6 +581,74 @@ func BuildDesignerComponentString(meta ComponentMetadata) string {
 	return sb
 }
 
+// processMigratedSources walks srcPkgDir recursively and cleans up
+// every Java/Kotlin source file. A file whose class name is in compMap
+// is a component: its @UsesLibraries are collected, its legacy
+// annotations are stripped and @DesignerComponent is injected. Any
+// other source file is a helper: its legacy annotations are stripped
+// too. The old code read only the direct files of srcPkgDir, so a
+// helper in a subpackage kept @UsesLibraries/@UsesPermissions/... —
+// annotations that are not in annotations.jar — and the migrated
+// project failed to compile. A missing srcPkgDir is not an error
+// (the old code skipped it silently); a walk error is.
+func processMigratedSources(srcPkgDir string, compMap map[string]ComponentMetadata) (allUsesLibs map[string]bool, isKotlin bool, err error) {
+	allUsesLibs = make(map[string]bool)
+	if _, err := os.Stat(srcPkgDir); err != nil {
+		return allUsesLibs, false, nil
+	}
+	err = filepath.WalkDir(srcPkgDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if d.Name() == "aiwebres" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !hasExtFold(d.Name(), ".java") && !hasExtFold(d.Name(), ".kt") {
+			return nil
+		}
+		if hasExtFold(d.Name(), ".kt") {
+			isKotlin = true
+		}
+
+		nameNoExt := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
+		meta, isComponent := compMap[nameNoExt]
+		if isComponent {
+			// Parse uses libraries
+			libs, err := ParseUsesLibraries(path)
+			if err == nil {
+				for lib := range libs {
+					allUsesLibs[lib] = true
+				}
+			}
+
+			// Strip annotations
+			if err := StripLegacyAnnotations(path); err != nil {
+				return fmt.Errorf("failed to strip annotations from %s: %v", path, err)
+			}
+
+			// Inject DesignerComponent
+			designerCompStr := BuildDesignerComponentString(meta)
+			if err := InjectDesignerComponent(path, designerCompStr); err != nil {
+				return fmt.Errorf("failed to inject DesignerComponent into %s: %v", path, err)
+			}
+			return nil
+		}
+
+		// Helper file: strip legacy annotations so it compiles.
+		if err := StripLegacyAnnotations(path); err != nil {
+			return fmt.Errorf("failed to strip annotations from %s: %v", path, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return allUsesLibs, isKotlin, nil
+}
+
 // MigrateTemplateLegacy migrates a legacy template project to the AIXFY layout
 func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride int, cwd string, providedJars, providedSources []string) (destProjectDir string, err error) {
 	// On failure, remove the half-migrated destination instead of
@@ -649,45 +718,10 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 		compMap[comp.Name] = comp
 	}
 
-	allUsesLibs := make(map[string]bool)
-	isKotlin := false
-
 	srcPkgDir := filepath.Join(destSrc, packagePath)
-	entries, err := os.ReadDir(srcPkgDir)
-	if err == nil {
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-
-			nameNoExt := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-			if meta, ok := compMap[nameNoExt]; ok {
-				filePath := filepath.Join(srcPkgDir, entry.Name())
-
-				if hasExtFold(entry.Name(), ".kt") {
-					isKotlin = true
-				}
-
-				// Parse uses libraries
-				libs, err := ParseUsesLibraries(filePath)
-				if err == nil {
-					for lib := range libs {
-						allUsesLibs[lib] = true
-					}
-				}
-
-				// Strip annotations
-				if err := StripLegacyAnnotations(filePath); err != nil {
-					return "", fmt.Errorf("failed to strip annotations from %s: %v", entry.Name(), err)
-				}
-
-				// Inject DesignerComponent
-				designerCompStr := BuildDesignerComponentString(meta)
-				if err := InjectDesignerComponent(filePath, designerCompStr); err != nil {
-					return "", fmt.Errorf("failed to inject DesignerComponent into %s: %v", entry.Name(), err)
-				}
-			}
-		}
+	allUsesLibs, isKotlin, err := processMigratedSources(srcPkgDir, compMap)
+	if err != nil {
+		return "", err
 	}
 
 	// Delete template aiwebres if copied
@@ -844,45 +878,10 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 		compMap[comp.Name] = comp
 	}
 
-	allUsesLibs := make(map[string]bool)
-	isKotlin := false
-
 	srcPkgDir := filepath.Join(destSrc, packagePath)
-	entries, err := os.ReadDir(srcPkgDir)
-	if err == nil {
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-
-			nameNoExt := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-			if meta, ok := compMap[nameNoExt]; ok {
-				filePath := filepath.Join(srcPkgDir, entry.Name())
-
-				if hasExtFold(entry.Name(), ".kt") {
-					isKotlin = true
-				}
-
-				// Parse uses libraries
-				libs, err := ParseUsesLibraries(filePath)
-				if err == nil {
-					for lib := range libs {
-						allUsesLibs[lib] = true
-					}
-				}
-
-				// Strip annotations
-				if err := StripLegacyAnnotations(filePath); err != nil {
-					return "", fmt.Errorf("failed to strip annotations from %s: %v", entry.Name(), err)
-				}
-
-				// Inject DesignerComponent
-				designerCompStr := BuildDesignerComponentString(meta)
-				if err := InjectDesignerComponent(filePath, designerCompStr); err != nil {
-					return "", fmt.Errorf("failed to inject DesignerComponent into %s: %v", entry.Name(), err)
-				}
-			}
-		}
+	allUsesLibs, isKotlin, err := processMigratedSources(srcPkgDir, compMap)
+	if err != nil {
+		return "", err
 	}
 
 	// Delete template aiwebres if copied
