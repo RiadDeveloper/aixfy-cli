@@ -5,6 +5,9 @@ import org.objectweb.asm.ClassWriter
 import org.objectweb.asm.commons.ClassRemapper
 import org.objectweb.asm.commons.Remapper
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.jar.JarEntry
 import java.util.zip.ZipOutputStream
 import kotlin.system.exitProcess
@@ -157,7 +160,31 @@ fun relocate(input: File, output: File, spec: RelocationSpec) {
     require(input.canonicalFile != output.canonicalFile) {
         "relocator: input and output must be different files ($input)"
     }
-    output.parentFile?.mkdirs()
+    // Write to a temp file in the output directory and move it into
+    // place only on success: writing straight to the output used to
+    // leave a partial jar behind when a later entry failed (a corrupt
+    // class halfway through the jar), and a caller that only checks
+    // the file exists could mistake it for a finished artifact. The
+    // temp file lives next to the output, so the move stays on one
+    // filesystem; a failed run deletes the temp file and leaves no
+    // output at all.
+    val parent = output.absoluteFile.parentFile
+    parent.mkdirs()
+    val tmp = Files.createTempFile(parent.toPath(), ".${output.name}.", ".tmp")
+    try {
+        relocateToTemp(input, tmp.toFile(), spec)
+        try {
+            Files.move(tmp, output.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: AtomicMoveNotSupportedException) {
+            Files.move(tmp, output.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    } catch (e: Exception) {
+        Files.deleteIfExists(tmp)
+        throw e
+    }
+}
+
+private fun relocateToTemp(input: File, output: File, spec: RelocationSpec) {
     val remapper = RelocationRemapper(spec)
     // JarFile (not JarInputStream): entry comments and the central
     // directory's extra data are NOT in the local file headers a
