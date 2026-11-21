@@ -67,6 +67,18 @@ type BuildCommand struct {
 	// and the annotation processor embeds the same contents in
 	// component_build_infos.json.
 	validatedXmls []XmlFile
+	// validatedRes holds the `res/` files validated up front in Run
+	// (see ValidateResDir): copyResFiles stages exactly these files,
+	// and their XML entries are merged into
+	// component_build_infos.json by mergeResXmls (the processor
+	// never sees res/ — it reads yaml.xmls only — so Go does the
+	// embedding, in the same "dir/name:content" shape).
+	validatedRes []ResFile
+	// validatedAppAssets holds the `app_assets:` entries validated
+	// up front in Run (see ValidateAppAssets): copyAppAssets stages
+	// exactly these files, and their names are merged into the
+	// "assets" arrays by mergeAppAssets.
+	validatedAppAssets []AppAsset
 	// diag collects parsed compiler errors so a failed build can show a
 	// clean summary instead of only the raw log. Created in compile().
 	diag *diagnostics.Collector
@@ -158,6 +170,35 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 	bc.validatedXmls = xmlEntries
+
+	// Validate `res/` up front, same as `xmls:`: a bad resource
+	// path, a malformed XML file, or a file also listed in `xmls:`
+	// must fail the build here with the file named.
+	resEntries, err := ValidateResDir(bc.fs.Cwd, cfg.Xmls)
+	if err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+	bc.validatedRes = resEntries
+	// A non-XML file under res/ ships in the .aix but MIT's build
+	// server never merges it into the app (see ValidateResDir) —
+	// say so once, up front, instead of letting the author assume
+	// it worked.
+	if nonXML := nonXMLResFiles(resEntries); len(nonXML) > 0 {
+		bc.lgr.Warn(fmt.Sprintf("res files %s are not XML: MIT's build server has no way to merge non-XML extension resources into the app, so they ship in the .aix at <package>/res/... for reference only and never reach the app's res/ or assets/", strings.Join(nonXML, ", ")))
+	}
+
+	// Validate `app_assets:` up front, same as `xmls:`: a missing
+	// file, a duplicate staging, or a path escaping the project
+	// must fail the build here with the file named.
+	appAssets, err := ValidateAppAssets(bc.fs.Cwd, cfg.AppAssets, cfg.Assets)
+	if err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+	bc.validatedAppAssets = appAssets
 
 	// Apply command line overrides
 	if useGradle {
@@ -310,6 +351,30 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
+	// Merge `res/` XML files and `app_assets:` names into the
+	// metadata JSONs before anything reads them: the XML contents
+	// go into every component's "xmls" array in
+	// component_build_infos.json (the only way MIT's build server
+	// reads extension resources into the app's res/), and the app
+	// asset names go into the "assets" arrays of both
+	// components.json and component_build_infos.json (what makes
+	// MIT's build server copy them into the APK). The annotation
+	// processor already wrote the `xmls:` and `assets:` entries;
+	// these merges only add the res/ and app_assets: ones, and a
+	// project with neither leaves both files untouched.
+	if err := bc.mergeResXmls(buildInfosJson); err != nil {
+		bc.lgr.Err(err.Error())
+		bc.lgr.StopTask(false)
+		bc.logFinalLine(false)
+		return 1
+	}
+	if err := bc.mergeAppAssets(componentsJson, buildInfosJson); err != nil {
+		bc.lgr.Err(err.Error())
+		bc.lgr.StopTask(false)
+		bc.logFinalLine(false)
+		return 1
+	}
+
 	// Parse metadata for analysis. A missing file was already reported
 	// above; a read or parse failure here is a real error and must say
 	// which file broke, not silently analyse zero components.
@@ -355,6 +420,14 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 	if err := bc.copyXmls(cfg); err != nil {
+		bc.catchAndStop(err)
+		return 1
+	}
+	if err := bc.copyResFiles(cfg); err != nil {
+		bc.catchAndStop(err)
+		return 1
+	}
+	if err := bc.copyAppAssets(cfg); err != nil {
 		bc.catchAndStop(err)
 		return 1
 	}
@@ -2039,6 +2112,84 @@ func (bc *BuildCommand) copyLicense(cfg *config.Config) error {
 		return copyFile(src, dest)
 	}
 	return nil
+}
+
+// nonXMLResFiles returns the res-relative paths of the validated
+// `res/` entries that are not XML files, for the build warning in
+// Run (MIT's build server never merges those into the app).
+func nonXMLResFiles(entries []ResFile) []string {
+	var out []string
+	for _, e := range entries {
+		if !e.IsXML {
+			out = append(out, "res/"+e.RelPath)
+		}
+	}
+	return out
+}
+
+// mergeResXmls appends the validated `res/` XML files to the
+// "xmls" array of every component in component_build_infos.json,
+// in "dir/name:content" form — the shape MIT's build server reads
+// (XmlConfig.createXmls). The annotation processor never sees
+// res/ (it renders yaml.xmls only), so Go does this embedding
+// here, before the analyzer reads the file. A project with no
+// res/ XML files leaves the file untouched.
+func (bc *BuildCommand) mergeResXmls(buildInfosJson string) error {
+	entries := bc.validatedRes
+	if len(entries) == 0 {
+		return nil
+	}
+	return appendToMetadataArrays(buildInfosJson, "xmls", ResXmlsBuildInfoStrings(entries))
+}
+
+// mergeAppAssets appends the validated `app_assets:` names to the
+// "assets" array of every component in components.json and
+// component_build_infos.json — the arrays MIT's build server reads
+// to copy the files into the APK (AttachCompAssets). A project
+// with no app_assets leaves both files untouched.
+func (bc *BuildCommand) mergeAppAssets(componentsJson, buildInfosJson string) error {
+	names := AppAssetNames(bc.validatedAppAssets)
+	if len(names) == 0 {
+		return nil
+	}
+	if err := appendToMetadataArrays(componentsJson, "assets", names); err != nil {
+		return err
+	}
+	return appendToMetadataArrays(buildInfosJson, "assets", names)
+}
+
+// copyResFiles stages the validated `res/` files into the raw build
+// directory at res/<path>, so the .aix carries them at
+// <package>/res/<path>. The entries are validated up front in Run;
+// the defensive re-validation below only covers a direct call.
+func (bc *BuildCommand) copyResFiles(cfg *config.Config) error {
+	entries := bc.validatedRes
+	if entries == nil {
+		var err error
+		entries, err = ValidateResDir(bc.fs.Cwd, cfg.Xmls)
+		if err != nil {
+			return err
+		}
+	}
+	return stageResFiles(bc.fs.Cwd, bc.fs.BuildRawDir(), entries)
+}
+
+// copyAppAssets stages the validated `app_assets:` files into the
+// raw build directory at assets/<basename>, so the .aix carries
+// them at <package>/assets/<basename> — the directory MIT's build
+// server reads extension assets from. The entries are validated up
+// front in Run; the defensive re-validation below only covers a
+// direct call.
+func (bc *BuildCommand) copyAppAssets(cfg *config.Config) error {
+	entries := bc.validatedAppAssets
+	if entries == nil && len(cfg.AppAssets) > 0 {
+		var err error
+		entries, err = ValidateAppAssets(bc.fs.Cwd, cfg.AppAssets, cfg.Assets)
+		if err != nil {
+			return err
+		}
+	}
+	return stageAppAssets(bc.fs.Cwd, bc.fs.BuildRawDir(), entries)
 }
 
 // copyXmls stages the validated `xmls:` files into the raw build

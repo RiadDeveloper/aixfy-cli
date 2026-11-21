@@ -142,7 +142,8 @@ type FingerprintOptions struct {
 // ComputeFingerprint hashes everything that determines the .aix content:
 //
 //   - aixfy.yml (config: version, dependencies, flags, relocate, ...)
-//   - src/** (extension sources), assets/**, deps/** (local dependencies)
+//   - src/** (extension sources), assets/**, res/**, deps/** (local dependencies)
+//   - the app_assets files (their contents, like the xmls files)
 //   - .AIXFY/last_sync.json (which remote versions were resolved —
 //     covers version ranges resolving to a new release without any
 //     aixfy.yml change)
@@ -206,6 +207,35 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 			}
 			if data, err := os.ReadFile(filepath.Join(fs.Cwd, filepath.FromSlash(rel))); err == nil {
 				write("xml:"+rel, data)
+			}
+		}
+	}
+
+	// The res/ directory: editing a file changes the .aix — its
+	// XML contents are embedded in component_build_infos.json and
+	// every file is staged into the .aix — so the whole directory
+	// must invalidate the cache, not just the aixfy.yml bytes. A
+	// missing res/ dir is skipped, not an error.
+	if err := hashDir(h, filepath.Join(fs.Cwd, "res")); err != nil {
+		return "", err
+	}
+
+	// The app_assets files: editing one changes the .aix — the
+	// file is staged into the .aix and its name is declared in
+	// the metadata JSONs — so their contents must invalidate the
+	// cache, not just the aixfy.yml bytes listing them. The entries
+	// are project-relative paths (see commands.ValidateAppAssets);
+	// an unreadable or escaping entry is skipped here — the build
+	// validates app_assets up front and fails loudly before a stale
+	// fingerprint could be reused.
+	if cfg != nil {
+		for _, a := range cfg.AppAssets {
+			rel := filepath.ToSlash(filepath.Clean(a))
+			if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
+				continue
+			}
+			if data, err := os.ReadFile(filepath.Join(fs.Cwd, filepath.FromSlash(rel))); err == nil {
+				write("app_asset:"+rel, data)
 			}
 		}
 	}

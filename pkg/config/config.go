@@ -94,8 +94,16 @@ type Config struct {
 	CompileTime    []string `yaml:"compile_time"`
 	Excludes       []string `yaml:"excludes"`
 	Assets         []string `yaml:"assets"`
-	Xmls           []string `yaml:"xmls"`
-	GenDocs        bool     `yaml:"gen_docs"`
+	// AppAssets lists application-level assets: project-relative
+	// file paths (e.g. "app_assets/logo.png") that land in the
+	// app's APK assets under the extension's package (see
+	// pkg/commands/app_assets.go for the MIT mapping — MIT has no
+	// mechanism for an extension to add a top-level app asset, so
+	// these ship at assets/<basename> in the .aix and are declared
+	// in the "assets" arrays, exactly like `assets:` entries).
+	AppAssets []string `yaml:"app_assets"`
+	Xmls      []string `yaml:"xmls"`
+	GenDocs   bool     `yaml:"gen_docs"`
 	// Components lists the component names (the "name" in
 	// components.json, e.g. AdMobSdk) in the order they appear in
 	// the generated documentation, the block images and the .aix's
@@ -200,6 +208,7 @@ func NewDefaultConfig() *Config {
 		FilterMitClasses:     false,
 		OptimizeAars:         false,
 		Assets:               []string{},
+		AppAssets:            []string{},
 		Authors:              []string{},
 		Dependencies:         []string{},
 		CompileTime:          []string{},

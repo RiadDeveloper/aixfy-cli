@@ -764,6 +764,25 @@ versioned_aix: true
 # res/<path> (the same mechanism as MIT's @UsesXmls annotation).
 # xmls:
 #   - 'xml/my_layout.xml'
+
+# Android resource files: put them in a res/ directory at the
+# project root (res/layout/main.xml, res/values/strings.xml, ...).
+# XML files are embedded in component_build_infos.json and become
+# the app's res/<path> at app-build time (the same mechanism as
+# xmls: above — a file listed in both places fails the build).
+# Non-XML files ship in the .aix at <package>/res/<path> for
+# reference only: MIT's build server has no way to merge non-XML
+# extension resources into the app.
+
+# App-level assets: files that land in the app's APK assets under
+# the extension's package (assets/<package>/<basename>). Each
+# entry is a path relative to the project directory; the staged
+# name is the file's base name, so two entries with the same base
+# name — or a base name already provided by assets: above — fail
+# the build. MIT has no way for an extension to add a top-level
+# assets/<name> file; this is the closest real destination.
+# app_assets:
+#   - 'app_assets/logo.png'
 ` + ktPart
 }
 

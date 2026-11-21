@@ -91,6 +91,53 @@ func TestFingerprintCoversXmls(t *testing.T) {
 	}
 }
 
+// TestFingerprintCoversResAndAppAssets: editing a `res/` file or
+// an `app_assets` file's contents (without touching aixfy.yml)
+// must change the fingerprint, or the incremental build would keep
+// reporting the old .aix as up to date.
+func TestFingerprintCoversResAndAppAssets(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+	resPath := filepath.Join(fs.Cwd, "res", "layout", "main.xml")
+	if err := os.MkdirAll(filepath.Dir(resPath), 0755); err != nil {
+		t.Fatalf("mkdir res: %v", err)
+	}
+	if err := os.WriteFile(resPath, []byte("<root><a/></root>"), 0644); err != nil {
+		t.Fatalf("write res xml: %v", err)
+	}
+	cfg.AppAssets = []string{"app_assets/logo.png"}
+	assetPath := filepath.Join(fs.Cwd, "app_assets", "logo.png")
+	if err := os.MkdirAll(filepath.Dir(assetPath), 0755); err != nil {
+		t.Fatalf("mkdir app_assets: %v", err)
+	}
+	if err := os.WriteFile(assetPath, []byte("PNG-v1"), 0644); err != nil {
+		t.Fatalf("write app asset: %v", err)
+	}
+	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+	if err := os.WriteFile(resPath, []byte("<root><a/><b/></root>"), 0644); err != nil {
+		t.Fatalf("rewrite res xml: %v", err)
+	}
+	editedRes, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after res edit: %v", err)
+	}
+	if editedRes == base {
+		t.Fatalf("res/ content edit did not change the fingerprint")
+	}
+	if err := os.WriteFile(assetPath, []byte("PNG-v2"), 0644); err != nil {
+		t.Fatalf("rewrite app asset: %v", err)
+	}
+	editedAsset, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after app asset edit: %v", err)
+	}
+	if editedAsset == editedRes {
+		t.Fatalf("app_assets content edit did not change the fingerprint")
+	}
+}
+
 // TestVerifyLastBuildAix: a recorded .aix that was replaced or
 // truncated must fail verification, so the build runs again.
 func TestVerifyLastBuildAix(t *testing.T) {

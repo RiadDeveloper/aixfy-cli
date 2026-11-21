@@ -203,6 +203,64 @@ the same regex — keep them in sync. The fingerprint hashes the xmls
 files' contents (`pkg/buildstate`), or editing one would be missed
 by the incremental-build skip.
 
+## `res/` directory + `app_assets:` (added 2026-11-21)
+
+What MIT actually does with extension files, verified against
+appinventor-sources (not assumed) — the whole feature is mapped
+onto these three reads, and nothing else:
+- The Designer imports an `.aix` by extracting the whole zip into
+  `assets/external_comps/<package>/` (`ComponentServiceImpl`,
+  `extractContents` + `importToProject` — every top-level entry
+  is preserved, nothing is filtered).
+- The build server reads `files/component_build_infos.json` from
+  there (`ReadBuildInfo`); `LoadComponentInfo` pulls the `assets`
+  and `xmls` arrays out of it (combined simple + ext build info).
+  `AttachCompAssets` copies each listed asset from
+  `<extCompDir>/assets/<name>` into the APK at
+  `assets/<package>/<name>` (extension-private area), and
+  `XmlConfig.createXmls` writes each `"dir/name:content"` xmls
+  string to the app's `res/<dir>/<name>`. `MergeResources` merges
+  only exploded AAR resources. There is NO `resources` target in
+  `ComponentDescriptorConstants`, nothing ever reads an
+  extension's `res/` directory, and no build-info key can add a
+  top-level `assets/<name>` file (those come only from the
+  project's own assets/ dir in the .aia). aapt2 is handed only
+  the merged build/assets dir, so a raw `.aix` file outside
+  `assets/`/`files/` never reaches the APK at all.
+- `res/`: every file must satisfy MIT's res-path rule (same
+  directory set as xmls, any extension — `resFilePathPattern` in
+  `pkg/commands/res.go`); `*.xml` files are validated
+  well-formed and embedded into every component's `"xmls"` array
+  by Go (`mergeResXmls` → `appendToMetadataArrays` in
+  `metadata.go`) — the Kotlin processor never sees res/ (it
+  renders `yaml.xmls` only), so no processor-jar rebuild was
+  needed. A res/ file also listed in `xmls:` fails loudly (same
+  string twice). Non-XML files stage raw at
+  `<package>/res/<path>` and the build warns once that MIT never
+  merges them into the app. A symlink inside res/ escaping the
+  project fails.
+- `app_assets:`: a list of project-relative paths in aixfy.yml
+  (`AppAssets` in `pkg/config`, `ValidateAppAssets` in
+  `pkg/commands/app_assets.go`), staged at
+  `assets/<basename>` in the .aix, base names appended to the
+  `"assets"` arrays of BOTH components.json and
+  component_build_infos.json (the processor writes `yaml.assets`
+  into both; Go appends the app_assets names after it, before
+  the analyzer reads the files). Base name, not the listed path:
+  MIT copies into a flat target dir (Guava Files.copy creates
+  no parent dirs), so a nested name would fail the app build.
+  Same base name twice, or a base name already in `assets:`,
+  fails loudly. The honest limit is documented in README and in
+  the code: the file lands at `assets/<package>/<basename>`,
+  never top-level `assets/<basename>`.
+- Both are optional: with neither, the metadata JSONs are left
+  byte-identical (the merge helper no-ops on an empty list) and
+  the fingerprint is unchanged. The fingerprint hashes the whole
+  `res/` tree (`hashDir`) and the app_assets file contents
+  (`pkg/buildstate`), mirroring the xmls block. The merge helper
+  writes JSON with HTML escaping off, so `<` in xmls contents
+  stays literal like the processor's output.
+
 ## Config keys the build parses but ignores
 
 `aixfy.yml` is strictly decoded (unknown keys are an error), but three

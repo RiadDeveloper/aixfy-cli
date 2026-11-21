@@ -177,6 +177,34 @@ xmls:
 
 Each entry doubles as the Android resource path, so it must satisfy MIT's own rule for such paths (the same rule App Inventor's build server enforces): the directory must be one of `layout`, `values`, `drawable`, `mipmap`, `xml`, `color`, `menu`, `animator`, `anim` (with an optional qualifier such as `values-v21`), and the file name must start with a lowercase letter and contain only letters, digits, `-`, `+` and `_`, ending in `.xml`. The file must exist and be well-formed UTF-8 XML — a missing file, a non-`.xml` file, a malformed file, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named. This is the same mechanism as MIT's `@UsesXmls` annotation: the build writes each file's contents into `component_build_infos.json` as a `"dir/name:content"` string, and App Inventor's build server writes the content to `res/<dir>/<name>` at app-build time. A copy of each file is also staged into the `.aix` at `<package>/<path>`. An empty or absent `xmls:` key changes nothing.
 
+### Resource files (`res/`)
+
+Put Android resource files in a `res/` directory at the project root, laid out like an Android `res/` tree:
+
+```
+res/
+  layout/main.xml
+  values/strings.xml
+  drawable/icon.png
+```
+
+Every file must sit under one of MIT's resource directories (`layout`, `values`, `drawable`, `mipmap`, `xml`, `color`, `menu`, `animator`, `anim`, with an optional qualifier such as `values-v21`) with a file name starting with a lowercase letter — anything else fails the build with the file named. One honest limit, verified against MIT's source rather than assumed: **MIT has no way for an extension to contribute resources to an app except the `xmls` mechanism above** — there is no `resources` entry in the build info, nothing ever reads an extension's `res/` directory, and the build server merges resources only from AAR libraries. So `res/` maps onto what the build server actually reads:
+
+- Every `*.xml` file under `res/` is embedded in `component_build_infos.json` as a `"dir/name:content"` string, exactly like an `xmls:` entry — `res/layout/main.xml` really becomes the app's `res/layout/main.xml` at app-build time. A file that is also listed in `xmls:` fails the build (it would be embedded twice); keep it in one place.
+- Every non-XML file (a drawable PNG, say) is staged into the `.aix` at `<package>/res/<path>` for reference, and the build warns that it never reaches the app's `res/` or assets — there is no honest way to make a non-XML extension resource an app resource; the only MIT-blessed route for those is a resource-bearing AAR. A project with no `res/` directory builds byte-identically to before.
+
+### App-level assets (`app_assets`)
+
+Files that should land in the app's APK assets — not the extension's private asset area — are listed in `aixfy.yml` as paths relative to the project directory:
+
+```yaml
+app_assets:
+  - 'app_assets/logo.png'
+  - 'media/config.json'
+```
+
+Each entry must exist and be a file; a missing file, a directory, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named. One honest limit, verified against MIT's source: **MIT has no mechanism for an extension to add a top-level app asset** — the APK's `assets/<name>` files come only from the project's own `assets/` directory in the `.aia`. What an extension *can* do is declare names in the `"assets"` array of `component_build_infos.json`, and the build server then copies the `.aix`'s `assets/<name>` into the APK at `assets/<package>/<name>`. So `app_assets:` maps onto that: each file is staged in the `.aix` at `assets/<basename>` and its base name is appended to the `"assets"` arrays of `components.json` and `component_build_infos.json`, exactly like an `assets:` entry — at runtime the file is the app's asset under the extension's package directory, `assets/<package>/<basename>`, not a top-level `assets/<basename>`. The staged name is the base name because MIT copies extension assets into a flat directory; two entries with the same base name, or a base name already provided by `assets:`, fail the build (they would stage to the same `assets/<name>`). An empty or absent `app_assets:` key changes nothing.
+
 ### Reproducible builds
 
 The same project builds to the same `.aix` byte for byte: timestamps inside the archive, `components.json`, and the merged jar are all pinned (to `SOURCE_DATE_EPOCH` when it is set, otherwise to 1980-01-01). Rebuild twice and the SHA-256 matches. CI checks this on every run.
