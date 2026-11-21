@@ -446,6 +446,20 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
+
+	// A component class declared in the default package (its source
+	// file has no "package" statement) comes out of the processor
+	// with a type like ".DefaultPkg" — a leading dot, not a valid
+	// fully-qualified name — and the build used to exit 0 anyway,
+	// writing an .aix named "-v1.0.aix" that no Designer or build
+	// server can resolve. Fail here, before anything is packaged,
+	// with the component named and the fix stated.
+	if err := validateComponentTypes(comps); err != nil {
+		bc.lgr.Err(err.Error())
+		bc.lgr.StopTask(false)
+		bc.logFinalLine(false)
+		return 1
+	}
 	var buildInfos []utils.ComponentBuildInfo
 	infoData, err := os.ReadFile(buildInfosJson)
 	if err != nil {
@@ -657,6 +671,47 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 // printDiagnostics prints analyzer findings in the standard format and
 // reports whether any of them is an ERROR (which fails the build).
+// validateComponentTypes rejects a component whose "type" is not a
+// valid fully-qualified Java class name: empty, unqualified ("Foo"),
+// or with a leading/trailing dot (".DefaultPkg"). The leading-dot
+// case is what the processor emits for a component class in the
+// default package — its source file has no "package" statement — and
+// the package must not be empty, so the error names the component and
+// says to add a package declaration to its source file.
+func validateComponentTypes(comps []pkgblocks.ComponentMetadata) error {
+	for _, c := range comps {
+		if !validComponentType(c.Type) {
+			return fmt.Errorf("component %q has an invalid type %q: the component class must be in a named package (the package must not be empty) — add a package declaration, e.g. \"package com.example.myext;\", to the component's source file", c.Name, c.Type)
+		}
+	}
+	return nil
+}
+
+// validComponentType reports whether t is a dotted class name whose
+// every segment is a valid Java identifier (letters, digits, '_' and
+// '$', not starting with a digit). At least one dot is required, so
+// a bare class name and a leading-dot ".DefaultPkg" both fail.
+func validComponentType(t string) bool {
+	if t == "" || !strings.Contains(t, ".") {
+		return false
+	}
+	for _, seg := range strings.Split(t, ".") {
+		if seg == "" {
+			return false
+		}
+		for i, r := range seg {
+			if r == '_' || r == '$' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+				continue
+			}
+			if i > 0 && r >= '0' && r <= '9' {
+				continue
+			}
+			return false
+		}
+	}
+	return true
+}
+
 func (bc *BuildCommand) printDiagnostics(diagnostics []analyzer.Diagnostic) bool {
 	hasErrors := false
 	for i, diag := range diagnostics {
