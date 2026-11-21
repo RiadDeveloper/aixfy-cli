@@ -810,7 +810,11 @@ func (c *CompositeRepository) ListVersions(groupId, artifactId string) ([]MavenV
 			continue
 		}
 		for _, v := range versions {
-			versionMap[v.Canonical] = v
+			// Dedup on the original spelling, not the canonical
+			// form: canonical("1") == canonical("1.0") == "1",
+			// so keying on Canonical dropped one of two distinct
+			// published versions from the list.
+			versionMap[v.Original] = v
 		}
 	}
 
