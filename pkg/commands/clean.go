@@ -40,24 +40,10 @@ func (c *CleanCommand) Run(cleanOut bool) int {
 	c.lgr.StartTask("Cleaning build files and caches")
 
 	// Delete contents of .AIXFY if it exists
-	dotAixfy := c.fs.DotAIXFYDir()
-	if _, err := os.Stat(dotAixfy); err == nil {
-		dir, err := os.ReadDir(dotAixfy)
-		if err == nil {
-			for _, d := range dir {
-				// Never delete the lock file itself while holding
-				// it — release() removes it at the end.
-				if d.Name() == buildLockFileName {
-					continue
-				}
-				path := filepath.Join(dotAixfy, d.Name())
-				if err := os.RemoveAll(path); err != nil {
-					c.lgr.StopTask(false)
-					c.lgr.Err(fmt.Sprintf("Failed to remove %s: %v", path, err))
-					return 1
-				}
-			}
-		}
+	if err := c.cleanDotAIXFY(); err != nil {
+		c.lgr.StopTask(false)
+		c.lgr.Err(err.Error())
+		return 1
 	}
 
 	// Delete out directory if requested and exists
@@ -75,6 +61,33 @@ func (c *CleanCommand) Run(cleanOut bool) int {
 	c.lgr.StopTask(true)
 	c.lgr.Info(color.GreenString("Success!") + " Cleaned build files and caches successfully.")
 	return 0
+}
+
+// cleanDotAIXFY removes everything under .AIXFY except the build
+// lock file, which the caller holds (release() removes it at the
+// end). A directory that cannot be read used to be silently
+// skipped while clean still reported success.
+func (c *CleanCommand) cleanDotAIXFY() error {
+	dotAixfy := c.fs.DotAIXFYDir()
+	if _, err := os.Stat(dotAixfy); err != nil {
+		return nil // nothing to clean
+	}
+	dir, err := os.ReadDir(dotAixfy)
+	if err != nil {
+		return fmt.Errorf("could not read %s: %w", dotAixfy, err)
+	}
+	for _, d := range dir {
+		// Never delete the lock file itself while holding
+		// it — release() removes it at the end.
+		if d.Name() == buildLockFileName {
+			continue
+		}
+		path := filepath.Join(dotAixfy, d.Name())
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("Failed to remove %s: %v", path, err)
+		}
+	}
+	return nil
 }
 
 func (c *CleanCommand) isAIXFYProject() bool {

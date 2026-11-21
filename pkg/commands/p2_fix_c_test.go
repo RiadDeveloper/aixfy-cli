@@ -13,6 +13,58 @@ import (
 	"aixfy/pkg/services"
 )
 
+// P2 T2 (commands/UX): `aixfy clean` ignored a .AIXFY it could
+// not read and reported success — nothing was cleaned, but the
+// user was told it was. The read failure now fails the command.
+func TestP2C_CleanUnreadableDotAIXFYFails(t *testing.T) {
+	dir := t.TempDir()
+	// .AIXFY as a regular file: Stat succeeds, ReadDir fails.
+	if err := os.WriteFile(filepath.Join(dir, ".AIXFY"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewCleanCommand(fs, services.NewLogger()).cleanDotAIXFY(); err == nil {
+		t.Fatal("cleanDotAIXFY with .AIXFY as a file: want an error, got none (clean would have reported success)")
+	}
+	// Positive control: a real .AIXFY dir is cleaned, except the
+	// build lock file, which the caller holds.
+	dir2 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir2, ".AIXFY"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, ".AIXFY", "stale.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, ".AIXFY", buildLockFileName), []byte("1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs2, err := services.NewFileService(dir2, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewCleanCommand(fs2, services.NewLogger()).cleanDotAIXFY(); err != nil {
+		t.Fatalf("cleanDotAIXFY on a good dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir2, ".AIXFY", "stale.txt")); !os.IsNotExist(err) {
+		t.Fatal("stale.txt was not removed")
+	}
+	if _, err := os.Stat(filepath.Join(dir2, ".AIXFY", buildLockFileName)); err != nil {
+		t.Fatal("the build lock file must survive the clean")
+	}
+	// Missing .AIXFY is fine (nothing to clean).
+	dir3 := t.TempDir()
+	fs3, err := services.NewFileService(dir3, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewCleanCommand(fs3, services.NewLogger()).cleanDotAIXFY(); err != nil {
+		t.Fatalf("cleanDotAIXFY with no .AIXFY: %v", err)
+	}
+}
+
 // P2 T2 (commands/UX): ktClassRe only accepted `open`/`abstract`
 // before `class`, so a Kotlin test class declared `public`,
 // `internal`, `data`, `sealed`, `final`, `annotation`, `enum` or
