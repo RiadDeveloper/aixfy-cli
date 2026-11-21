@@ -111,7 +111,21 @@ type Config struct {
 	Author   string   `yaml:"author"` // Singular fallback for fast-cli
 	Authors  []string `yaml:"authors"`
 	MinSDK   int      `yaml:"min_sdk"`
-	// DesugarJdkLibs enables JDK-library desugaring in the D8 step:
+	// ObfuscateStrings runs an ASM pass over the extension's OWN
+	// classes after compiling (post-compile, pre-D8) that replaces
+	// LDC string constants with a decryptor call (char-level XOR,
+	// key per class from the class name) and injects a tiny
+	// decryptor helper into the merged jar. Dependencies are never
+	// touched — the pass runs on the sources jar, which holds only
+	// the extension's classes. Annotation values are untouched
+	// (they live in annotations, not method code, and the processor
+	// already extracted them). Honest limits: reflection on a
+	// string class name (Class.forName("com.foo.Bar")) breaks,
+	// because the literal is no longer in the constant pool; and a
+	// `static final String` constant keeps its value in the field's
+	// ConstantValue attribute (its use sites are still hidden, but
+	// the field declaration itself is not).
+	ObfuscateStrings bool `yaml:"obfuscate_strings"`
 	// java.time, List.of, streams and friends work on minSdk 21/24
 	// devices, where the platform does not have them. Off by default
 	// (false) — it pulls the desugared implementations into the DEX,

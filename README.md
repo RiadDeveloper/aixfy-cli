@@ -119,6 +119,16 @@ shared_deps:
 
 An AAR ships whole at `<package>/aars/<file>.aar`; a plain JAR ships whole at `<package>/files/<file>.jar`. Both file names go into the `libraries` field of `component_build_infos.json` — that split is what MIT's build server actually reads: its `AttachAarLibs` task only handles `.aar` entries (from `<package>/aars/`), while `GenerateClasses` reads the remaining `libraries` entries from `<package>/files/` onto the app-build classpath. The shared library's classes never merge into `AndroidRuntime.jar`, so R8/ProGuard shrinking never touches them, and `optimize_aars` never strips a shared AAR's classes either. A dependency listed in both `dependencies:` and `shared_deps:` is the same dep, just shipped whole. An entry that cannot be resolved, or that duplicates another shared entry or an already-shipped AAR (same `group:artifact`, even at a different version), fails the build loudly with the entry named. One honest limit: sharing only avoids the duplicate when every extension in the app shares the *same* library — if another extension merges its own copy into its `AndroidRuntime.jar`, the clash is back, and only relocation fixes that side.
 
+### String obfuscation (`obfuscate_strings`)
+
+String constants in your extension — API keys, endpoint URLs, secret markers — sit in plain text in the shipped DEX, readable with `strings`. Opt in and an ASM pass after compiling replaces every LDC string constant in your own classes with a decryptor call (char-level XOR, key per class from the class name) and injects a tiny decryptor helper into the merged jar, so the values only exist decrypted at runtime:
+
+```yaml
+obfuscate_strings: true
+```
+
+Only your own classes are touched — the pass runs on the sources jar before the merge, so dependencies are never obfuscated, and annotation values are untouched (they live in annotations, not method code). The keys are deterministic, so two builds of the same sources are byte-identical. Honest limits: reflection on a string class name (`Class.forName("com.foo.Bar")`) breaks, because the literal is no longer in the constant pool; a `static final String` constant keeps its value in the field's `ConstantValue` attribute (its use sites are still hidden, but the field declaration itself is not); and with `java_version: 11+`, string concatenation compiles to `invokedynamic` and the literal parts live in the bootstrap recipe, not an LDC — those stay visible (the plain LDC strings still hide). This is obfuscation, not encryption: anyone who reads the decryptor can reverse it — it stops casual inspection, not a determined reader.
+
 ### JDK library desugaring (`desugar_jdk_libs`)
 
 On old devices the platform itself lacks `java.time`, `List.of`, streams and friends — `java.time` needs API 26, streams need API 24 — and the analyzer stops the build if you use them below that. Opt in and the D8 step rewrites those calls to bundled implementations that run on API 21+:

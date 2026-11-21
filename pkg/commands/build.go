@@ -597,6 +597,19 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.Log("Skipping the desugarer — min_sdk 24+ supports lambdas and default methods natively.")
 	}
 
+	// String obfuscation runs on the sources jar — the extension's
+	// own classes only — after compile, deannotate and the desugarer
+	// have all had their turn, and before the merge brings the
+	// dependencies in (they are never touched).
+	if cfg.ObfuscateStrings {
+		bc.lgr.StartTask("Obfuscating string constants")
+		if err := bc.obfuscateStrings(sourcesJarPath, cfg); err != nil {
+			bc.catchAndStop(err)
+			return 1
+		}
+		bc.lgr.StopTask(true)
+	}
+
 	bc.lgr.StartTask("Merging dependencies and compiled sources")
 	artJarPath, err := bc.mergeToAndroidRuntimeJar(sourcesJarPath, cfg, zipOptimize)
 	if err != nil {

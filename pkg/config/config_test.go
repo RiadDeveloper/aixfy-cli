@@ -246,3 +246,29 @@ func TestLoadConfigDesugarJdkLibs(t *testing.T) {
 		}
 	}
 }
+
+// obfuscate_strings: off by default; true only when asked.
+func TestLoadConfigObfuscateStrings(t *testing.T) {
+	for _, tc := range []struct {
+		yml  string
+		want bool
+	}{
+		{"min_sdk: 7\n", false},
+		{"obfuscate_strings: true\n", true},
+		{"obfuscate_strings: false\n", false},
+	} {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil {
+			t.Errorf("LoadConfig(%q) failed: %v", tc.yml, err)
+			continue
+		}
+		if cfg.ObfuscateStrings != tc.want {
+			t.Errorf("LoadConfig(%q): ObfuscateStrings = %v, want %v", tc.yml, cfg.ObfuscateStrings, tc.want)
+		}
+	}
+}
