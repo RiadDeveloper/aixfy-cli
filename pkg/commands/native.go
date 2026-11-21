@@ -19,7 +19,10 @@ import (
 	"aixfy/pkg/utils"
 )
 
-// Native libraries (NDK) — prebuilt .so packing, phase 1.
+// Native libraries (NDK) — prebuilt .so packing, phase 1, plus
+// NDK discovery shared with phase 2 (compiling C/C++ with CMake
+// lives in native_cpp.go — CMake ONLY, never ndk-build: see the
+// research note there on what Google recommends).
 //
 // What MIT does with a native library, verified against
 // appinventor-sources (not assumed) — see
@@ -245,8 +248,24 @@ func ValidateNativeLibs(projectDir string, cfg *config.NativeConfig) ([]NativeLi
 // checkELFMatchesABI verifies that the file at path is a real ELF
 // shared object built for the given ABI: ELF magic, the right
 // class (32-bit for the ARM ABIs, 64-bit for arm64-v8a/x86_64),
-// and the right machine (EM_ARM for armeabi/armeabi-v7a,
-// EM_AARCH64 for arm64-v8a, EM_X86_64 for x86_64). armeabi and
+// the right machine (EM_ARM for armeabi/armeabi-v7a,
+// EM_AARCH64 for arm64-v8a, EM_X86_64 for x86_64), ET_DYN type,
+// and 16 KB page-size alignment — every PT_LOAD segment must
+// have p_align >= 0x4000. The alignment rule is Google's current
+// hard requirement (developer.android.com/guide/practices/
+// page-sizes): a .so whose LOAD segments are only 4 KB-aligned
+// segfaults on 16 KB devices, and Play blocks updates targeting
+// API 35+ without it from 1 Feb 2027. NDK r28+ aligns by
+// default, but the check runs explicitly anyway — a prebuilt .so
+// from an older NDK, or a toolchain that silently produced 4 KB
+// alignment, must fail here loudly (rebuild with NDK r28+)
+// rather than crash on a device. This mirrors `llvm-readelf -lW`
+// (all LOAD p_align values >= 0x4000). 16 KB *zip* alignment is
+// deliberately NOT checked: MIT's server extracts the .aix with
+// ZipInputStream and re-packs .so DEFLATED into the APK, and MIT
+// never sets extractNativeLibs=false, so the installer extracts
+// the libs at install time and they are never mmap'd from the
+// APK — only the ELF alignment matters for MIT apps. armeabi and
 // armeabi-v7a share EM_ARM — the ELF header cannot tell them
 // apart, so that pair is checked on machine only.
 func checkELFMatchesABI(path, abi string) error {
@@ -272,6 +291,25 @@ func checkELFMatchesABI(path, abi string) error {
 	}
 	if f.Machine != wantMachine {
 		return fmt.Errorf("is built for machine %s, but ABI %s needs %s — the .so is in the wrong ABI directory", f.Machine, abi, wantMachine)
+	}
+	if f.Type != elf.ET_DYN {
+		return fmt.Errorf("is not a shared library (ELF type %s, want ET_DYN) — only shared objects (.so) can be packed as native libraries", f.Type)
+	}
+	// 16 KB ELF alignment: every PT_LOAD segment's p_align must
+	// be at least 0x4000. A file with no LOAD segments is not a
+	// usable shared library at all.
+	foundLoad := false
+	for _, prog := range f.Progs {
+		if prog.Type != elf.PT_LOAD {
+			continue
+		}
+		foundLoad = true
+		if prog.Align < 0x4000 {
+			return fmt.Errorf("has a LOAD segment with alignment 0x%x, below the 0x4000 (16 KB) minimum — the .so will crash on 16 KB page-size devices and Play blocks updates targeting API 35+ without 16 KB support from 1 Feb 2027; rebuild it with NDK r28 or newer, which aligns by default", prog.Align)
+		}
+	}
+	if !foundLoad {
+		return fmt.Errorf("has no LOAD segments — not a usable shared library")
 	}
 	return nil
 }
@@ -613,19 +651,41 @@ func writeStoredZipEntry(zw *zip.Writer, zipPath, srcPath string) error {
 
 // ─── NDK discovery (detection only — never installs anything) ───
 //
-// Discovery order, mirroring the phase-2 plan: ANDROID_NDK_HOME,
-// then ANDROID_HOME/ANDROID_SDK_ROOT + ndk/<highest version>,
-// then the standard ~/Android/Sdk/ndk/<highest version>. The
-// highest version wins by numeric comparison (compareBuildTools
-// Version, shared with the AIDL tool lookup), never lexicographic
-// — "9.x" must not beat "10.x". A directory only counts when it
-// holds source.properties (a real NDK install), so a stray
-// directory never reports as an NDK.
+// Discovery order (phase 2 — see native_cpp.go for the full list
+// with install instructions): an explicit `ndk_path:` in
+// aixfy.yml, then ANDROID_NDK_HOME, then ANDROID_HOME/
+// ANDROID_SDK_ROOT + ndk/<highest version>, then aixfy's
+// bundled-SDK location (~/workspace/tools/android-sdk/ndk/*),
+// then a user-managed ~/.aixfy/ndk, then the standard
+// ~/Android/Sdk/ndk/<highest version>. The highest version wins
+// by numeric comparison (compareBuildTools Version, shared with
+// the AIDL tool lookup), never lexicographic — "9.x" must not
+// beat "10.x". A directory only counts when it holds
+// source.properties (a real NDK install), so a stray directory
+// never reports as an NDK. An explicit `ndk_path:` that is not a
+// real NDK is NOT silently skipped: findNDKWithPath falls through
+// (callers that need a hard answer check it themselves — see
+// compileCppNative), so a typo'd explicit path fails loudly at
+// build time instead of quietly building with another NDK.
 
 // findNDK returns the NDK directory and its version
 // (Pkg.Revision from source.properties, e.g. "28.2.13676358"),
 // or "" when no NDK is found in any of the checked places.
 func findNDK() (path, version string) {
+	return findNDKWithPath("")
+}
+
+// findNDKWithPath is findNDK with an explicit project-level NDK
+// path tried first. The explicit path only counts when it is a
+// real NDK directory; otherwise discovery continues with the
+// environment (an explicit path that names nothing usable is
+// reported by the caller, not hidden here).
+func findNDKWithPath(explicit string) (path, version string) {
+	if dir := strings.TrimSpace(explicit); dir != "" {
+		if v, ok := ndkVersion(dir); ok {
+			return dir, v
+		}
+	}
 	if dir := strings.TrimSpace(os.Getenv("ANDROID_NDK_HOME")); dir != "" {
 		if v, ok := ndkVersion(dir); ok {
 			return dir, v
@@ -639,6 +699,12 @@ func findNDK() (path, version string) {
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil {
+		if dir, v := newestNDKIn(filepath.Join(home, "workspace", "tools", "android-sdk", "ndk")); dir != "" {
+			return dir, v
+		}
+		if v, ok := ndkVersion(filepath.Join(home, ".aixfy", "ndk")); ok {
+			return filepath.Join(home, ".aixfy", "ndk"), v
+		}
 		if dir, v := newestNDKIn(filepath.Join(home, "Android", "Sdk", "ndk")); dir != "" {
 			return dir, v
 		}

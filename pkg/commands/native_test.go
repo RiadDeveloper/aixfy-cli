@@ -14,9 +14,18 @@ import (
 
 // writeTestELF writes a minimal ELF shared-object header for the
 // given class/machine — just enough for debug/elf to parse the
-// header (no sections, no program headers). Used so the tests
-// exercise the real ELF checks without needing an NDK.
+// header (one PT_LOAD program header, 16 KB-aligned) and no
+// sections. Used so the tests exercise the real ELF checks
+// without needing an NDK.
 func writeTestELF(t *testing.T, path string, is64 bool, machine uint16) {
+	t.Helper()
+	writeTestELFAlign(t, path, is64, machine, 0x4000)
+}
+
+// writeTestELFAlign is writeTestELF with an explicit p_align on
+// its single PT_LOAD segment — an align below 0x4000 exercises
+// the 16 KB page-size check.
+func writeTestELFAlign(t *testing.T, path string, is64 bool, machine uint16, align uint64) {
 	t.Helper()
 	var ident [16]byte
 	ident[0] = 0x7f
@@ -45,27 +54,45 @@ func writeTestELF(t *testing.T, path string, is64 bool, machine uint16) {
 	w16(machine) // e_machine
 	w32(1)       // version
 	if is64 {
-		w64(0) // entry
-		w64(0) // phoff
-		w64(0) // shoff
-		w32(0) // flags
-		w16(64)
-		w16(0)
-		w16(0)
-		w16(0)
-		w16(0)
-		w16(0)
+		w64(0)  // entry
+		w64(64) // phoff: right after the 64-byte header
+		w64(0)  // shoff
+		w32(0)  // flags
+		w16(64) // ehsize
+		w16(56) // phentsize
+		w16(1)  // phnum
+		w16(0)  // shentsize
+		w16(0)  // shnum
+		w16(0)  // shstrndx
+		// One PT_LOAD program header.
+		w32(1) // PT_LOAD
+		w32(5) // R+X
+		w64(0) // offset
+		w64(0) // vaddr
+		w64(0) // paddr
+		w64(0) // filesz
+		w64(0) // memsz
+		w64(align)
 	} else {
-		w32(0) // entry
-		w32(0) // phoff
-		w32(0) // shoff
-		w32(0) // flags
-		w16(52)
-		w16(0)
-		w16(0)
-		w16(0)
-		w16(0)
-		w16(0)
+		w32(0)  // entry
+		w32(52) // phoff: right after the 52-byte header
+		w32(0)  // shoff
+		w32(0)  // flags
+		w16(52) // ehsize
+		w16(32) // phentsize
+		w16(1)  // phnum
+		w16(0)  // shentsize
+		w16(0)  // shnum
+		w16(0)  // shstrndx
+		// One PT_LOAD program header.
+		w32(1) // PT_LOAD
+		w32(0) // offset
+		w32(0) // vaddr
+		w32(0) // paddr
+		w32(0) // filesz
+		w32(0) // memsz
+		w32(5) // R+X
+		w32(uint32(align))
 	}
 }
 
@@ -183,6 +210,17 @@ func TestValidateNativeLibsFailures(t *testing.T) {
 			"wrong class for the ABI dir",
 			func(dir string) { writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", false, 40) },
 			[]string{"jni/arm64-v8a/libfoo.so"}, "64-bit",
+		},
+		{
+			"LOAD segment below 16 KB alignment",
+			func(dir string) {
+				abs := filepath.Join(dir, "jni", "arm64-v8a")
+				if err := os.MkdirAll(abs, 0755); err != nil {
+					t.Fatal(err)
+				}
+				writeTestELFAlign(t, filepath.Join(abs, "libfoo.so"), true, 183, 0x1000)
+			},
+			[]string{"jni/arm64-v8a/libfoo.so"}, "16 KB",
 		},
 		{
 			"duplicate ABI and name",

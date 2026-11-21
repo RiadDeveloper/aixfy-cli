@@ -242,6 +242,52 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
+	// Phase 2 — compile C/C++ with CMake, before the prebuilt
+	// validation below: the compiled .so files join the same
+	// validated list as the prebuilt ones, so staging, stripping,
+	// the @UsesNativeLibraries cross-check and the 4 MB check all
+	// see them through one code path. A failed native compile
+	// fails the whole build here, never a silent success. A
+	// cpp/CMakeLists.txt with no `native:` key at all is ignored
+	// with a loud warning — without the key there is no
+	// target_abis and no annotation cross-check for the built
+	// files, so compiling them would ship undeclared .so files.
+	compiledNative, err := compileCppNative(bc.fs.Cwd, cfg)
+	if err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+	if cfg.Native == nil {
+		if _, err := os.Stat(filepath.Join(bc.fs.Cwd, "cpp", "CMakeLists.txt")); err == nil {
+			bc.lgr.Warn("cpp/CMakeLists.txt exists but aixfy.yml has no `native:` key — the C/C++ sources are ignored; add a `native:` key (with `compile: true`) to compile them")
+		}
+	} else if len(compiledNative) > 0 {
+		// armeabi (ARMv5) can never be compiled — the NDK
+		// removed it in r17 — so when target_abis asks for it
+		// and no prebuilt armeabi .so is listed, say so now:
+		// the @UsesNativeLibraries cross-check below would
+		// otherwise fail later without explaining why no
+		// armeabi .so was built.
+		hasArmeabi := false
+		for _, abi := range cfg.NativeTargetABIs() {
+			if abi == "armeabi" {
+				hasArmeabi = true
+			}
+		}
+		if hasArmeabi {
+			hasPrebuiltArmeabi := false
+			for _, entry := range cfg.Native.JniLibs {
+				if filepath.Base(filepath.Dir(filepath.ToSlash(entry))) == "armeabi" {
+					hasPrebuiltArmeabi = true
+				}
+			}
+			if !hasPrebuiltArmeabi {
+				bc.lgr.Warn("target_abis includes armeabi, but the NDK cannot compile armeabi (ARMv5) — support was removed in NDK r17 — so no armeabi .so is compiled; ship it prebuilt via native.jni_libs, or drop armeabi from target_abis")
+			}
+		}
+	}
+
 	// Validate `native.jni_libs` up front, same as `assets:`: a
 	// missing file, a non-.so file, an unknown ABI directory, or a
 	// .so built for the wrong ABI must fail the build here with
@@ -256,6 +302,20 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.Err(err.Error())
 		bc.logFinalLine(false)
 		return 1
+	}
+	// A compiled .so and a prebuilt .so for the same (ABI, name)
+	// would stage to the same files/<abi>/<name>.so — fail loudly
+	// naming both, instead of letting one silently overwrite the
+	// other in the build directory.
+	for _, cl := range compiledNative {
+		for _, pl := range nativeLibs {
+			if cl.ABI == pl.ABI && cl.Name == pl.Name {
+				bc.lgr.Err(fmt.Sprintf("native library %s (%s) is both compiled from cpp/ and listed in native.jni_libs (%s) — list it in one place only: remove it from jni_libs and let CMake build it, or set native.compile: false and ship the prebuilt file", cl.Name, cl.ABI, pl.Entry))
+				bc.logFinalLine(false)
+				return 1
+			}
+		}
+		nativeLibs = append(nativeLibs, cl)
 	}
 	bc.validatedNative = nativeLibs
 

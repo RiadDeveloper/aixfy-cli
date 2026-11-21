@@ -337,12 +337,16 @@ func (d *DoctorCommand) checkCompileSDK() doctorCheck {
 // checkNDK reports the Android NDK, if one is found — detection
 // only, never an install. The NDK is optional: only native-library
 // work needs it (stripping staged .so files, and compiling C/C++
-// in phase 2), so a missing NDK is a warning, not a failure.
-// Discovery order is findNDK's (ANDROID_NDK_HOME, then
-// ANDROID_HOME/ANDROID_SDK_ROOT + ndk/<highest>, then
-// ~/Android/Sdk/ndk/<highest>). The detail names the version and
-// whether llvm-strip and cmake are present in that NDK, so a
-// directory containing junk never reports as a working NDK.
+// with CMake in phase 2), so a missing NDK is a warning, not a
+// failure. Discovery order is findNDKWithPath's (explicit
+// ndk_path:, ANDROID_NDK_HOME, ANDROID_HOME/ANDROID_SDK_ROOT +
+// ndk/<highest>, aixfy's bundled-SDK location,
+// ~/.aixfy/ndk, ~/Android/Sdk/ndk/<highest>). The detail names
+// the version, the directory it was found in, and whether
+// llvm-strip and cmake are present in that NDK, so a directory
+// containing junk never reports as a working NDK. ndk-build is
+// deliberately NOT reported: aixfy builds C/C++ with CMake only
+// (see native_cpp.go) and never invokes ndk-build.
 func (d *DoctorCommand) checkNDK() doctorCheck {
 	name := "NDK (native libraries)"
 	dir, version := findNDK()

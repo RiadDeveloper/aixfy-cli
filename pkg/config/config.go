@@ -105,6 +105,14 @@ func (c *Config) JvmTarget() string {
 // must also be declared by a component's @UsesNativeLibraries
 // annotation, which is what makes MIT's build server copy it into
 // the APK. An absent `native:` key changes nothing.
+//
+// Phase 2 (NDK compile): the same key also drives compiling C/C++
+// from cpp/CMakeLists.txt with CMake (see
+// pkg/commands/native_cpp.go). Compiling is on when `compile:` is
+// true, or — when `compile:` is absent — when cpp/CMakeLists.txt
+// exists; `compile: false` turns it off even then. The compiled
+// .so files feed the same staging path as the prebuilt ones: one
+// code path, not two.
 type NativeConfig struct {
 	// JniLibs lists project-relative .so paths, one per ABI, with
 	// the ABI as the immediate parent directory — e.g.
@@ -126,6 +134,30 @@ type NativeConfig struct {
 	// before/after sizes. Stripping never touches the project's
 	// own .so files — only the staged copies in the build dir.
 	Strip *bool `yaml:"strip"`
+	// Compile enables compiling C/C++ sources under cpp/ with
+	// CMake (cpp/CMakeLists.txt is the build driver). Nil
+	// (absent) means "auto": compiling is on exactly when
+	// cpp/CMakeLists.txt exists. True forces it on (a missing
+	// CMakeLists.txt or zero C/C++ sources then fails the build
+	// loudly); false forces it off even when a CMakeLists.txt
+	// exists. Compiling needs a real NDK + CMake on the machine —
+	// aixfy never bundles an NDK (see native_cpp.go).
+	Compile *bool `yaml:"compile"`
+	// NdkPath is an explicit NDK directory for this project,
+	// checked before every other discovery step (see
+	// findNDKWithPath). A path that is not a real NDK (no
+	// source.properties) fails the build loudly with install
+	// instructions instead of silently falling through to another
+	// NDK — an explicit path that does not work is a mistake, not
+	// a preference.
+	NdkPath string `yaml:"ndk_path"`
+	// Platform is the Android API level the native code targets
+	// (-DANDROID_PLATFORM=android-<n>). 0 (absent) means the
+	// minSdk floor: max(21, min_sdk). Set it higher only when the
+	// native code needs newer NDK APIs; it can never be below 21
+	// (NDK r28c-era toolchains drop older platforms for new ABIs,
+	// and aixfy's minSdk floor is 21 anyway).
+	Platform int `yaml:"platform"`
 }
 
 type Config struct {
@@ -537,6 +569,48 @@ func (c *Config) NativeStripEnabled() bool {
 	return *c.Native.Strip
 }
 
+// NativeCompileABIs returns the ABIs C/C++ compilation builds
+// for: the listed target_abis when set, otherwise the three
+// ABIs the NDK can still compile. armeabi (ARMv5) is never in
+// this list — the NDK removed armeabi support in r17, and its
+// own toolchain file refuses it ("armeabi is no longer
+// supported. Use armeabi-v7a.") — so an armeabi .so can only
+// ever arrive prebuilt, via jni_libs. Nil when there is no
+// `native:` key at all.
+func (c *Config) NativeCompileABIs() []string {
+	if c.Native == nil {
+		return nil
+	}
+	var out []string
+	if len(c.Native.TargetABIs) == 0 {
+		out = []string{"armeabi-v7a", "arm64-v8a", "x86_64"}
+	} else {
+		for _, abi := range c.Native.TargetABIs {
+			if abi != "armeabi" {
+				out = append(out, abi)
+			}
+		}
+	}
+	return out
+}
+
+// NativePlatform returns the Android API level the native code
+// targets: the explicit `native.platform` when set, otherwise the
+// minSdk floor — max(21, min_sdk). 0 when there is no `native:`
+// key at all.
+func (c *Config) NativePlatform() int {
+	if c.Native == nil {
+		return 0
+	}
+	if c.Native.Platform != 0 {
+		return c.Native.Platform
+	}
+	if c.MinSDK > 21 {
+		return c.MinSDK
+	}
+	return 21
+}
+
 // Validate checks the parsed values: min_sdk must be a real Android
 // API level and resolver must be one of the engines the tool knows.
 func (c *Config) Validate() error {
@@ -597,6 +671,14 @@ func (c *Config) Validate() error {
 			if strings.TrimSpace(entry) == "" {
 				return fmt.Errorf("native: jni_libs has an empty entry (want a project-relative .so path like \"jni/arm64-v8a/libfoo.so\")")
 			}
+		}
+		// native.platform is the -DANDROID_PLATFORM level: 0
+		// means "the minSdk floor" (see NativePlatform); a set
+		// value below 21 is rejected — the NDK toolchains aixfy
+		// targets drop older platforms, and aixfy's minSdk floor
+		// is 21 anyway.
+		if c.Native.Platform != 0 && (c.Native.Platform < 21 || c.Native.Platform > 36) {
+			return fmt.Errorf("native: platform %d is out of range (want 21-36, or leave it out for the minSdk floor)", c.Native.Platform)
 		}
 	}
 	// Shape checks for default_args: keys must be

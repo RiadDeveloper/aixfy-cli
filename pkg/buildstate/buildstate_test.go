@@ -202,3 +202,32 @@ func TestHashDirFailsOnUnreadable(t *testing.T) {
 type discardWriter struct{}
 
 func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
+
+// TestFingerprintCoversCpp: editing a C/C++ source (without
+// touching aixfy.yml) must change the fingerprint, or the
+// incremental build would keep reporting the old .aix as up to
+// date while the compiled .so is stale.
+func TestFingerprintCoversCpp(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+	cppPath := filepath.Join(fs.Cwd, "cpp", "native.cpp")
+	if err := os.MkdirAll(filepath.Dir(cppPath), 0755); err != nil {
+		t.Fatalf("mkdir cpp: %v", err)
+	}
+	if err := os.WriteFile(cppPath, []byte("int f() { return 1; }"), 0644); err != nil {
+		t.Fatalf("write cpp: %v", err)
+	}
+	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+	if err := os.WriteFile(cppPath, []byte("int f() { return 2; }"), 0644); err != nil {
+		t.Fatalf("rewrite cpp: %v", err)
+	}
+	edited, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after cpp edit: %v", err)
+	}
+	if edited == base {
+		t.Fatalf("cpp content edit did not change the fingerprint")
+	}
+}

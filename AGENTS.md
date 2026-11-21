@@ -52,6 +52,106 @@ Verify the rebuilt jar by building a real project and checking
   Native libs are APK/AAB-only (no Companion path) — never
   `System.loadLibrary` from a static initializer.
 
+## Native libraries (NDK phase 2 — compile C/C++, 2026-11-21)
+
+- **CMake ONLY, built fresh from MIT source + Google docs.**
+  Google has NOT deprecated ndk-build (verified from the NDK
+  revision history r17–r29 and developer.android.com/ndk/guides:
+  CMake is the default/recommended tool for NEW native libraries,
+  ndk-build stays supported for existing projects). What Google
+  did remove: ndkCompile, GCC, GNU binutils, GDB, RenderScript,
+  armeabi/MIPS ABIs. Never write that ndk-build is deprecated.
+  Nothing in the phase-2 code comes from any other CLI tool's NDK
+  implementation — no code, no design, no packaging method; the
+  only public reference is Fast v7.4.0's layout
+  (cpp/CMakeLists.txt, jni_libs, target_abis, topic 129103 post
+  551). Full deprecation research:
+  `~/workspace/aixfy-cli-go-analysis/ndk-deprecation-research-2026-11-21.md`.
+- `native.compile` (`*bool`): true forces on, false forces off,
+  absent means on exactly when cpp/CMakeLists.txt exists.
+  `native.ndk_path` (explicit NDK dir, checked first; an invalid
+  one fails loudly, never silently falls through),
+  `native.platform` (int, 21–36, default max(21, min_sdk)).
+  `NativeCompileABIs()` is the compile ABI list: explicit
+  target_abis minus armeabi, or the three buildable ABIs by
+  default — the NDK cannot build armeabi, so it can only arrive
+  prebuilt. The build warns when target_abis asks for armeabi
+  with no prebuilt file listed. CMakeLists targets are parsed
+  for `add_library(<name> SHARED|MODULE ...)` (comments
+  stripped first); the built lib<name>.so per ABI feeds the
+  phase-1 staging path — one code path, not two. A compiled .so
+  and a prebuilt .so for the same (ABI, name) fail loudly.
+- Flags (configure, per ABI): `-DCMAKE_TOOLCHAIN_FILE=<ndk>/
+  build/cmake/android.toolchain.cmake -DANDROID_ABI=<abi>
+  -DANDROID_PLATFORM=android-<platform> -DANDROID_STL=c++_static
+  -DCMAKE_BUILD_TYPE=Release`, C/CXX Release flags
+  `-Oz -flto -ffunction-sections -fdata-sections
+  -fvisibility=hidden -DNDEBUG`, shared linker flags
+  `-flto -Wl,--gc-sections -Wl,-z,max-page-size=16384
+  -Wl,-z,common-page-size=16384`. The 16 KB linker flags are
+  passed for EVERY ABI on purpose: r28c aligns 64-bit by
+  default but 32-bit still defaults to 4 KB (verified live:
+  a v7a .so without them came out 0x1000). No `-s` /
+  CMAKE_STRIP: stripping happens once at staging (llvm-strip
+  --strip-all) so the before/after sizes stay recorded.
+  Generator: Ninja when found (SDK cmake bundles it — pass
+  -DCMAKE_MAKE_PROGRAM explicitly, cmake does not look next to
+  its own binary), else "Unix Makefiles" on Unix; Windows
+  without ninja fails loudly instead of guessing MSVC.
+- **16 KB ELF alignment is a hard check on EVERY shipped .so**
+  (prebuilt and compiled, in checkELFMatchesABI): ET_DYN, at
+  least one PT_LOAD, every LOAD p_align >= 0x4000 — verified
+  with llvm-readelf -lW on the fixtures. 16 KB *zip* alignment
+  is NOT checked and NOT required for MIT apps (server extracts
+  with ZipInputStream, APK re-packs .so DEFLATED, MIT never sets
+  extractNativeLibs=false — the libs are extracted at install,
+  never mmap'd from the APK). Do NOT claim STORED is required:
+  phase 1 shipped STORED and that stays as-is; the
+  STORED-vs-DEFLATE decision belongs to the phase-7 re-audit.
+  The 16 KB check caught a real bug on first live build: the
+  phase-1 fixture's armeabi-v7a .so was 0x1000 (built with plain
+  clang, no page-size flags) — all three fixture .so files were
+  rebuilt with the flags and the commands in
+  NativeTest/cpp/nativetest.c updated; the phase-1 .aix is still
+  14,252 B stripped.
+- Discovery order (findNDKWithPath): ndk_path → ANDROID_NDK_HOME
+  → ANDROID_HOME/ANDROID_SDK_ROOT + ndk/<highest> → ~/workspace/
+  tools/android-sdk/ndk/* (aixfy's bundled-SDK location) →
+  ~/.aixfy/ndk → ~/Android/Sdk/ndk/<highest>. NDK r28c (clang
+  19.0.1) + SDK cmake 3.22.1 is sufficient — r30 (738 MB) was
+  NOT downloaded. `aixfy doctor` reports the NDK version, its
+  directory, and llvm-strip + cmake presence; ndk-build is
+  deliberately not reported (never invoked).
+- Build outputs live under .AIXFY/build/native/<abi>/ with a
+  `.aixfy-configure-args` stamp: reconfigure only when the
+  configure inputs change (cmake does not re-run on changed -D
+  args), otherwise ninja rebuilds incrementally. The cpp/ tree
+  is hashed into the build fingerprint, so editing C/C++ or the
+  CMakeLists invalidates the incremental-build skip. The
+  project's own cpp/ tree is never written to.
+- Fixture `~/workspace/aixfy-test-projects/NativeCppTest/` (real
+  JNI: computeValue(a, b) = a*1000+b): builds to 14,374 B
+  (SHA-256 216eb7f7…b8cd9931a); .so 5,304/7,064/6,464 B
+  unstripped → 2,452/3,640/3,656 B stripped; strip:false build
+  is 22,870 B. `"native"` in component_build_infos.json is
+  ["libnativecpp.so-v7a", "libnativecpp.so-v8a",
+  "libnativecpp.so-x8a"] (x86_64 is -x8a, never -x86_64).
+- Loud failures (all verified live): compile:true with no
+  CMakeLists.txt; CMakeLists present but zero sources; no
+  SHARED target; invalid ndk_path; no NDK anywhere (with
+  install instructions); no cmake; failed configure/build
+  (last 40 lines of cmake output in the error); missing .so
+  for a target/ABI; wrong-ABI or misaligned .so.
+- OPEN DECISION for the phase-7 re-audit (do NOT change
+  silently here): the default target_abis. Phase 1 defaults to
+  all four ABIs; the deprecation researcher recommends arm64-v8a
+  ONLY (only ABI Play requires; each extra ABI multiplies the
+  payload). Recommended aligned default: arm64-v8a +
+  armeabi-v7a — Play requires arm64, v7a still covers a large
+  share of real 32-bit devices, x86_64 is emulator/Chromebook-
+  only (and native libs never work in the Companion/emulator
+  anyway), armeabi cannot be built at all. x86_64 stays opt-in.
+
 ## Manifest components must survive shrinking
 Two bugs (fixed 2026-11-18) silently dropped every AAR-declared
 manifest component from built apps:

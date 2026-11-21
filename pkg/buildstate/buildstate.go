@@ -143,7 +143,8 @@ type FingerprintOptions struct {
 // ComputeFingerprint hashes everything that determines the .aix content:
 //
 //   - aixfy.yml (config: version, dependencies, flags, relocate, ...)
-//   - src/** (extension sources), assets/**, res/**, deps/** (local dependencies)
+//   - src/** (extension sources), assets/**, res/**, cpp/**
+//     (C/C++ sources + CMakeLists.txt), deps/** (local dependencies)
 //   - the app_assets files (their contents, like the xmls files)
 //   - .AIXFY/last_sync.json (which remote versions were resolved —
 //     covers version ranges resolving to a new release without any
@@ -254,6 +255,15 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// must invalidate the cache, not just the aixfy.yml bytes. A
 	// missing res/ dir is skipped, not an error.
 	if err := hashDir(h, filepath.Join(fs.Cwd, "res")); err != nil {
+		return "", err
+	}
+
+	// The cpp/ directory: editing a C/C++ source or the
+	// CMakeLists.txt changes the compiled .so files staged into
+	// the .aix — so the whole directory must invalidate the
+	// cache, not just the aixfy.yml bytes. A missing cpp/ dir is
+	// skipped, not an error (most projects have no native code).
+	if err := hashDir(h, filepath.Join(fs.Cwd, "cpp")); err != nil {
 		return "", err
 	}
 
