@@ -812,6 +812,12 @@ func resolveRelativeClassNames(node *Node, packageName string) {
 			}
 		} else if attr.Name.Local == "targetActivity" && (attr.Name.Space == AndroidNS || attr.Name.Space == "android" || attr.Name.Space == "") {
 			isClassName = true
+		} else if attr.Name.Local == "parentActivityName" && (attr.Name.Space == AndroidNS || attr.Name.Space == "android" || attr.Name.Space == "") {
+			// android:parentActivityName on <activity> is a class
+			// name too: ".Parent" must resolve against the library
+			// package, or the merged manifest points at a class
+			// that does not exist.
+			isClassName = true
 		} else if attr.Name.Local == "backupAgent" && (attr.Name.Space == AndroidNS || attr.Name.Space == "android" || attr.Name.Space == "") {
 			isClassName = true
 		}
