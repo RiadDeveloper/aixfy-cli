@@ -985,3 +985,37 @@ func TestP2_D_LegacyKeepsMissingLibInYml(t *testing.T) {
 		t.Errorf("legacy aixfy.yml dropped the missing lib instead of keeping it for a loud build failure:\n%s", yml)
 	}
 }
+
+// P2 T3 (migrate): the template migrator floored min_sdk at 14
+// while Rush/Fast clamp to 7, `aixfy create` writes 7 and the
+// processor coerces to 7 — the same extension migrated via
+// template vs Rush got a different min_sdk, and an extension whose
+// .aix declared 7 was silently raised to 14.
+func TestP2_D_TemplateMinSdkFloorIsSeven(t *testing.T) {
+	tmpDir := t.TempDir()
+	tmpl := filepath.Join(tmpDir, "tmpl")
+	writeAuditTemplateSources(t, filepath.Join(tmpl, "src"))
+	if err := os.WriteFile(filepath.Join(tmpl, "build.xml"), []byte(`<project name="TestExt"/>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	aixPath := filepath.Join(tmpDir, "TestExt.aix")
+	writeAuditAix(t, aixPath, nil)
+	cwd := filepath.Join(tmpDir, "out")
+	if err := os.MkdirAll(cwd, 0755); err != nil {
+		t.Fatal(err)
+	}
+	dest, err := MigrateTemplateLegacy(filepath.Join(tmpl, "build.xml"), aixPath, 0, cwd, nil, nil)
+	if err != nil {
+		t.Fatalf("migration failed: %v", err)
+	}
+	yml, err := os.ReadFile(filepath.Join(dest, "aixfy.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(yml), "min_sdk: 7") {
+		t.Errorf("template migration floored min_sdk above 7:\n%s", yml)
+	}
+	if strings.Contains(string(yml), "min_sdk: 14") {
+		t.Errorf("template migration still floors min_sdk at 14:\n%s", yml)
+	}
+}

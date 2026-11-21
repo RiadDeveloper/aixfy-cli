@@ -908,8 +908,11 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 		return "", fmt.Errorf("failed to generate AndroidManifest.xml: %v", err)
 	}
 
-	// Determine minSdk
-	minSdk := 14
+	// Determine minSdk. The floor is 7, like Rush/Fast, `aixfy
+	// create` and the processor (which coerces to at least 7) —
+	// the old floor of 14 silently raised extensions whose .aix
+	// declared a lower minimum.
+	minSdk := 7
 	for _, comp := range components {
 		if comp.AndroidMinSdk > minSdk {
 			minSdk = comp.AndroidMinSdk
@@ -1177,8 +1180,11 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 		return "", fmt.Errorf("failed to generate AndroidManifest.xml: %v", err)
 	}
 
-	// Determine minSdk
-	minSdk := 14
+	// Determine minSdk. The floor is 7, like Rush/Fast, `aixfy
+	// create` and the processor (which coerces to at least 7) —
+	// the old floor of 14 silently raised extensions whose .aix
+	// declared a lower minimum.
+	minSdk := 7
 	for _, comp := range components {
 		if comp.AndroidMinSdk > minSdk {
 			minSdk = comp.AndroidMinSdk
