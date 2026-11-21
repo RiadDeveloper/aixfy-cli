@@ -553,7 +553,7 @@ authors:
 <classpath>
     <classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>
     <classpathentry kind="src" path="src/" />
-	<classpathentry kind="output" path=".AIXFY/bin"/>
+	<classpathentry kind="output" path=".AIXFY/build/classes"/>
 %s
 </classpath>
 `, strings.Join(classpathentry, "\n"))

@@ -240,7 +240,7 @@ func TestScaffoldConfigsClasspath(t *testing.T) {
 	for _, want := range []string{
 		`<classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>`,
 		`<classpathentry kind="src" path="src/" />`,
-		`<classpathentry kind="output" path=".AIXFY/bin"/>`,
+		`<classpathentry kind="output" path=".AIXFY/build/classes"/>`,
 		`<classpathentry kind="lib" path="deps/foo-1.0.jar" sourcepath="deps/foo-1.0-sources.jar"/>`,
 		`<classpathentry kind="lib" path="` + filepath.ToSlash(outAbs) + `"/>`,
 	} {
