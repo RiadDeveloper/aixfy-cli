@@ -635,8 +635,7 @@ func (bc *BuildCommand) repackageOneAar(plan repackagePlan, cfg *config.Config, 
 			}
 			data = raw
 		}
-		hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
-		hdr.SetModTime(utils.ReproducibleTime())
+		hdr := repackedEntryHeader(file, name)
 		w, err := zw.CreateHeader(hdr)
 		if err != nil {
 			zw.Close()
@@ -669,6 +668,52 @@ func readZipEntry(file *zip.File) ([]byte, error) {
 	}
 	defer rc.Close()
 	return io.ReadAll(rc)
+}
+
+// repackedEntryHeader builds the output header for one repacked AAR
+// entry from the original entry's header: the (possibly renamed) name
+// plus the pinned reproducible timestamp, and the original entry's
+// compression method, unix mode, comment and extra fields. Forcing
+// Deflate and dropping the rest used to re-deflate Stored .so files
+// and lose entry metadata. Extra fields are filtered (see
+// preservedZipExtra): timestamp and zip64 extras must not survive,
+// or the repacked AAR would stop being byte-identical across builds.
+func repackedEntryHeader(file *zip.File, name string) *zip.FileHeader {
+	hdr := &zip.FileHeader{
+		Name:           name,
+		Method:         file.Method,
+		Comment:        file.Comment,
+		Extra:          preservedZipExtra(file.Extra),
+		CreatorVersion: file.CreatorVersion,
+		ReaderVersion:  file.ReaderVersion,
+		// Strip setuid/setgid/sticky (0o7000) like normalizeJar does:
+		// those bits must never survive into a shipped artifact.
+		ExternalAttrs: file.ExternalAttrs &^ (0o7000 << 16),
+	}
+	hdr.SetModTime(utils.ReproducibleTime())
+	return hdr
+}
+
+// preservedZipExtra keeps an entry's extra fields except the ones
+// that would break reproducible builds or corrupt the entry: the
+// extended-timestamp extra (0x5455) and the NTFS extra (0x000a)
+// carry wall-clock times, and a zip64 extra (0x0001) holds the old
+// sizes — Go's writer recomputes sizes itself, so a stale zip64
+// extra would be wrong. Malformed trailing bytes are dropped.
+func preservedZipExtra(extra []byte) []byte {
+	var out []byte
+	for len(extra) >= 4 {
+		tag := uint16(extra[0]) | uint16(extra[1])<<8
+		size := int(uint16(extra[2]) | uint16(extra[3])<<8)
+		if len(extra) < 4+size {
+			break
+		}
+		if tag != 0x5455 && tag != 0x000a && tag != 0x0001 {
+			out = append(out, extra[:4+size]...)
+		}
+		extra = extra[4+size:]
+	}
+	return out
 }
 
 // providedResDefs collects the resource definitions of the project's
