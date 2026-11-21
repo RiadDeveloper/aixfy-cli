@@ -3251,6 +3251,20 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	rules = append(rules, "}")
 	rules = append(rules, "-keeppackagenames gnu.kawa**, gnu.expr**")
 	rules = append(rules, "-dontwarn java.lang.invoke.LambdaMetafactory")
+	// javac --release 11+ (java_version 11/17/21) compiles string
+	// concatenation ("a" + b) to invokedynamic StringConcatFactory,
+	// and the compile android.jar does not carry that class (nor
+	// LambdaMetafactory above — Android implements string concat
+	// differently), so every '+' in extension code fails the
+	// ProGuard step with "can't find referenced class
+	// java.lang.invoke.StringConcatFactory". D8 rewrites the indy
+	// to StringBuilder appends at dex time, so the reference never
+	// reaches a device — silence it the same way. Only when a
+	// java_version is set: at the 1.8 default javac emits
+	// StringBuilder code, no indy.
+	if cfg.JavaRelease() >= 11 {
+		rules = append(rules, "-dontwarn java.lang.invoke.StringConcatFactory")
+	}
 	rules = append(rules, "-dontwarn kotlin.**")
 	rules = append(rules, "-dontwarn org.jetbrains.annotations.**")
 	// Optional references that real libraries carry but never need at
