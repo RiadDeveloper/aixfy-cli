@@ -118,15 +118,27 @@ if %GRADLE_ERR% neq 0 (
 )
 
 if not exist "%AIXFY_HOME%\lib\kotlin-compiler" mkdir "%AIXFY_HOME%\lib\kotlin-compiler"
+:: Verify the freshly built jar exists BEFORE deleting the old one:
+:: if the Gradle build produced nothing (rename/failure), deleting
+:: first would leave lib\ with no kotlin-compiler jar at all.
+if not exist "%AIXFY_HOME%\aixfy-kotlin-compiler\build\libs\kotlin-compiler-*.jar" (
+    echo [ERROR] No kotlin-compiler-*.jar found in build output.
+    exit /b 1
+)
 :: Delete any stale versioned jars so only the freshly built one remains
 del /Q "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" 2>nul
 :: Copy the newly built fat jar (Gradle names it based on archiveVersion in build.gradle.kts)
 for %%f in ("%AIXFY_HOME%\aixfy-kotlin-compiler\build\libs\kotlin-compiler-*.jar") do (
     copy /Y "%%f" "%AIXFY_HOME%\lib\kotlin-compiler\" > nul
+    set "COPY_ERR=!errorlevel!"
+    if !COPY_ERR! neq 0 (
+        echo [ERROR] Failed to copy %%~nxf to lib\kotlin-compiler\.
+        exit /b !COPY_ERR!
+    )
     echo ==^> Installed: %%~nxf
 )
 if not exist "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" (
-    echo [ERROR] No kotlin-compiler-*.jar found in build output.
+    echo [ERROR] Failed to install kotlin-compiler jar into lib\kotlin-compiler\.
     exit /b 1
 )
 
