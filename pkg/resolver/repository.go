@@ -667,6 +667,12 @@ func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
 		return nil
 	}
 
+	// No checksum is published at all for this artifact: it is
+	// accepted unverified (many repositories publish none, so
+	// failing here would break legitimate builds) — but silently
+	// accepting it used to hide the fact from the user entirely.
+	// Say so, naming the path.
+	fmt.Fprintf(os.Stderr, "Warning: no checksum published for %s — artifact accepted unverified.\n", path)
 	return nil
 }
 
