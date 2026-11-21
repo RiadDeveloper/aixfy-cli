@@ -20,25 +20,39 @@ var designerColorHexRe = regexp.MustCompile(`^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$`)
 // colour default to a validated hex string (no '#'), or "000000"
 // when it is not a colour at all. MIT colour defaults are usually
 // "0xAARRGGBB" / "&HAARRGGBB" (the leading alpha pair is dropped —
-// the Designer swatches are opaque) or a bare RRGGBB. Anything else
+// the Designer swatches are opaque) or a bare RRGGBB; a 6-digit
+// "0xRRGGBB" / "&HRRGGBB" has no alpha pair, so only the 2-char
+// prefix is stripped and the 6 digits are kept. Anything else
 // (a decimal integer, a colour name, a quote) used to be interpolated
 // raw into fill attributes, breaking the SVG and failing the whole
 // docs step, so it falls back to black instead.
 func sanitizeDesignerColorHex(defaultValue string) string {
 	s := strings.TrimSpace(defaultValue)
-	prefixed := false
-	if len(s) > 4 && (strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "&H")) {
-		s = s[4:]
-		prefixed = true
+	if len(s) > 2 && (strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "&H")) {
+		s = s[2:]
 	}
 	s = strings.TrimPrefix(s, "#")
 	if !designerColorHexRe.MatchString(s) {
 		return "000000"
 	}
-	if prefixed && len(s) == 8 {
+	if len(s) == 8 {
 		s = s[2:]
 	}
 	return s
+}
+
+// normalizeBlockColorHex turns a free-form colour default into a
+// "#RRGGBB" SVG fill when it is written as a hex colour (a 0x/&H/#
+// prefix or bare 6/8 hex digits, with an optional alpha pair that is
+// dropped — same rule as sanitizeDesignerColorHex). Anything else
+// (e.g. "white") is returned unchanged, so named colours keep
+// working as SVG fills.
+func normalizeBlockColorHex(val string) string {
+	s := strings.TrimSpace(val)
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "&H") || strings.HasPrefix(s, "#") || designerColorHexRe.MatchString(s) {
+		return "#" + sanitizeDesignerColorHex(s)
+	}
+	return val
 }
 
 var regularFace font.Face
@@ -278,7 +292,7 @@ func drawHelperMakeList(tx, ty float64, items []string, itemType string, platfor
 		switch itemType {
 		case "color":
 			itemW = 40.0
-			itemXML = drawHelperColor(itemX, itemY, itemW, platform, item)
+			itemXML = drawHelperColor(itemX, itemY, itemW, platform, normalizeBlockColorHex(item))
 		case "number":
 			item = truncateVal(item, 25)
 			valW := MeasureTextWidth(item)
@@ -757,10 +771,7 @@ func GenerateMethodSVG(platform string, componentName string, method *ComponentM
 				} else if isColorParam {
 					val := "white"
 					if p.DefaultValue != "" {
-						val = p.DefaultValue
-						if strings.HasPrefix(val, "&") && len(val) > 4 {
-							val = "#" + strings.ToLower(val[4:])
-						}
+						val = normalizeBlockColorHex(p.DefaultValue)
 					}
 					hWidth := 40.0
 					if hWidth > maxHelperWidth {
@@ -1044,8 +1055,8 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 		} else if isColor || prop.IsColor {
 			if defaultValue == "" {
 				defaultValue = "white"
-			} else if strings.HasPrefix(defaultValue, "&") && len(defaultValue) > 4 {
-				defaultValue = "#" + strings.ToLower(defaultValue[4:])
+			} else {
+				defaultValue = normalizeBlockColorHex(defaultValue)
 			}
 			valWidth = 40.0
 			helpersXML = drawHelperColor(baseWidth, 0.0, valWidth, platform, defaultValue)
