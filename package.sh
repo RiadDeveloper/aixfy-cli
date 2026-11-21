@@ -140,12 +140,23 @@ for jar in \
     "lib/tools/jetifier.jar" \
     "lib/tools/asm-9.6.jar" \
     "lib/kotlin-compiler/kotlin-compiler-1.9.24.jar" \
-    "lib/proguard/proguard-7.9.1.jar" ; do
+    "lib/proguard/proguard-7.9.1.jar" \
+    "lib/tools/rt.jar" \
+    "lib/android/android-35/android.jar" ; do
     if [ ! -f "$DIST_DIR/$jar" ]; then
         echo "[ERROR] Missing in dist: $jar"
         MISSING=1
     fi
 done
+# lib/tools/rt.jar is the bootclasspath fallback on JDK 9+ (no rt.jar
+# in the JDK itself) and lib/android/android-35/android.jar is the
+# bundled compile SDK — both used to be unchecked. lib/appinventor/
+# is a whole tree, not one file: require at least one jar in it
+# (AndroidRuntime.jar at minimum) instead of a single path.
+if ! ls "$DIST_DIR/lib/appinventor/"*.jar >/dev/null 2>&1; then
+    echo "[ERROR] Missing in dist: lib/appinventor/ (no jars)"
+    MISSING=1
+fi
 if [ "$MISSING" -ne 0 ]; then
     echo "[ERROR] Packaging incomplete — see missing files above."
     exit 1
