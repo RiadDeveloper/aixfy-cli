@@ -188,11 +188,19 @@ for %%j in (
     "lib\tools\asm-9.6.jar"
     "lib\kotlin-compiler\kotlin-compiler-1.9.24.jar"
     "lib\proguard\proguard-7.9.1.jar"
+    "lib\tools\rt.jar"
+    "lib\android\android-35\android.jar"
 ) do (
     if not exist "%DIST_DIR%\%%~j" (
         echo [ERROR] Missing in dist: %%~j
         set "MISSING=1"
     )
+)
+:: lib\appinventor\ is a whole tree, not one file: require at least
+:: one jar in it (AndroidRuntime.jar at minimum).
+if not exist "%DIST_DIR%\lib\appinventor\*.jar" (
+    echo [ERROR] Missing in dist: lib\appinventor\ (no jars)
+    set "MISSING=1"
 )
 if "%MISSING%"=="1" (
     echo [ERROR] Packaging incomplete — see missing files above.
