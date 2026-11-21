@@ -2087,29 +2087,49 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 
 	bc.lgr.Info("Generated AIX file at " + color.BlueString(filepath.Base(aixFile)))
 
-	// Update documentation.md size placeholder if it exists
-	extTxtFile := filepath.Join(outDir, "documentation.md")
-	if fi, statErr := os.Stat(extTxtFile); statErr == nil && !fi.IsDir() {
-		if docBytes, readErr := os.ReadFile(extTxtFile); readErr == nil {
-			docContent := string(docBytes)
-			if aixFi, aixStatErr := os.Stat(aixFile); aixStatErr == nil {
-				aixSize := aixFi.Size()
-				var sizeStr string
-				aixSizeKB := float64(aixSize) / 1024.0
-				if aixSizeKB >= 1024.0 {
-					sizeStr = fmt.Sprintf("%.2f MB", aixSizeKB/1024.0)
-				} else {
-					sizeStr = fmt.Sprintf("%.2f KB", aixSizeKB)
-				}
-				// Replace placeholder line
-				placeholder := ":aix-size: KB"
-				replacement := sizeStr
-				if strings.Contains(docContent, placeholder) {
-					docContent = strings.Replace(docContent, placeholder, replacement, -1)
-					_ = os.WriteFile(extTxtFile, []byte(docContent), 0644)
-				}
-			}
-		}
+	// Update documentation.md size placeholder if it exists.
+	if err := updateDocsSizePlaceholder(outDir, aixFile); err != nil {
+		return err
+	}
+	return nil
+}
+
+// updateDocsSizePlaceholder replaces the ":aix-size: KB" placeholder in
+// out/documentation.md with the built .aix size. A missing docs file,
+// a docs file without the placeholder, or an unreadable file is not
+// an error (docs are optional) — but a failed write IS: silently
+// leaving the placeholder in the published docs is worse than failing
+// the build. The write is atomic (temp file + rename), so a failure
+// leaves the previous docs untouched instead of truncated.
+func updateDocsSizePlaceholder(outDir, aixFile string) error {
+	docFile := filepath.Join(outDir, "documentation.md")
+	if fi, statErr := os.Stat(docFile); statErr != nil || fi.IsDir() {
+		return nil
+	}
+	docBytes, readErr := os.ReadFile(docFile)
+	if readErr != nil {
+		return nil
+	}
+	docContent := string(docBytes)
+	aixFi, aixStatErr := os.Stat(aixFile)
+	if aixStatErr != nil {
+		return nil
+	}
+	aixSize := aixFi.Size()
+	var sizeStr string
+	aixSizeKB := float64(aixSize) / 1024.0
+	if aixSizeKB >= 1024.0 {
+		sizeStr = fmt.Sprintf("%.2f MB", aixSizeKB/1024.0)
+	} else {
+		sizeStr = fmt.Sprintf("%.2f KB", aixSizeKB)
+	}
+	placeholder := ":aix-size: KB"
+	if !strings.Contains(docContent, placeholder) {
+		return nil
+	}
+	docContent = strings.Replace(docContent, placeholder, sizeStr, -1)
+	if err := replaceFileAtomic(docFile, []byte(docContent)); err != nil {
+		return fmt.Errorf("failed to update the extension size in %s: %w", docFile, err)
 	}
 	return nil
 }
