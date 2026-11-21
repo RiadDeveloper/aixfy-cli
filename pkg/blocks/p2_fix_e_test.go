@@ -7,6 +7,8 @@ package blocks
 //      encode/write leaves a partial PNG behind (and a killed build
 //      leaves a truncated one). The write must be atomic: a failure
 //      must leave the previous good PNG untouched and no partial file.
+//      (The RLIMIT failure test for it moved to
+//      p2_fix_f_rlimit_test.go — it now runs in a helper subprocess.)
 
 import (
 	"bytes"
@@ -14,10 +16,8 @@ import (
 	"image/color"
 	"image/png"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -92,51 +92,10 @@ func writeFixEPNG(t *testing.T, path string) []byte {
 	return buf.Bytes()
 }
 
-// TestFixE_RasterizeKeepsOldPNGOnWriteFailure: with the file-size
-// limit set tiny, the PNG bytes cannot be written out — the old code
-// truncated destPath with os.Create first and then failed mid-encode,
-// leaving a partial file; the atomic write must leave the previous
-// good PNG byte-identical and return an error.
-func TestFixE_RasterizeKeepsOldPNGOnWriteFailure(t *testing.T) {
-	dir := t.TempDir()
-	dest := filepath.Join(dir, "block.png")
-	orig := writeFixEPNG(t, dest)
-
-	var oldLimit syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &oldLimit); err != nil {
-		t.Skipf("cannot read RLIMIT_FSIZE: %v", err)
-	}
-	// Ignore SIGXFSZ so the overflowing write fails with EFBIG
-	// instead of killing the test process.
-	signal.Ignore(syscall.SIGXFSZ)
-	t.Cleanup(func() {
-		signal.Reset(syscall.SIGXFSZ)
-		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &oldLimit); err != nil {
-			t.Logf("restore RLIMIT_FSIZE: %v", err)
-		}
-	})
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 64, Max: oldLimit.Max}); err != nil {
-		t.Skipf("cannot set RLIMIT_FSIZE: %v", err)
-	}
-	err := RasterizeSVGToPNG([]byte(fixERasterSVG), dest)
-	if err == nil {
-		t.Fatalf("rasterize with a 64-byte file-size limit must fail")
-	}
-	after, readErr := os.ReadFile(dest)
-	if readErr != nil {
-		t.Fatalf("dest PNG must still exist after a failed rasterize: %v", readErr)
-	}
-	if !bytes.Equal(after, orig) {
-		t.Fatalf("failed rasterize must leave the old PNG untouched: was %d bytes, now %d bytes", len(orig), len(after))
-	}
-	// No stray temp file left behind next to the destination.
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if e.Name() != "block.png" {
-			t.Fatalf("stray file left after failed rasterize: %s", e.Name())
-		}
-	}
-}
+// TestFixE_RasterizeKeepsOldPNGOnWriteFailure moved to
+// p2_fix_f_rlimit_test.go: it now runs in a helper subprocess so
+// the file-size limit can never break the test binary's own log
+// writes.
 
 func TestFixE_RasterizeSuccessWritesValidPNG(t *testing.T) {
 	dir := t.TempDir()

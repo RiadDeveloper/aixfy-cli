@@ -4,61 +4,19 @@ package commands
 // 2f — the :aix-size: substitution in build.go ignored its WriteFile
 //      error (`_ =`), so a failed write silently left the placeholder
 //      in the published docs. The write must fail loudly (and
-//      atomically — the docs stay untouched, not truncated).
+//      atomically — the docs stay untouched, not truncated). (The
+//      RLIMIT failure test for it moved to p2_fix_f_rlimit_test.go:
+//      it now runs in a helper subprocess so the file-size limit
+//      can never break the test binary's own log writes.)
 // (3a-3h, resdefs macro, metadata, aar.go HTML, default_args,
 // app_assets tests join this file with their own fixes below.)
 
 import (
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
-
-func TestFixE_DocsSizePlaceholderWriteFailure(t *testing.T) {
-	dir := t.TempDir()
-	outDir := filepath.Join(dir, "out")
-	if err := os.MkdirAll(outDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	docs := "Extension Size: :aix-size: KB\n"
-	docPath := filepath.Join(outDir, "documentation.md")
-	if err := os.WriteFile(docPath, []byte(docs), 0644); err != nil {
-		t.Fatal(err)
-	}
-	aixPath := filepath.Join(dir, "test.aix")
-	if err := os.WriteFile(aixPath, make([]byte, 2048), 0644); err != nil {
-		t.Fatal(err)
-	}
-	// Shrink the file-size limit so the rewrite cannot be written.
-	var oldLimit syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &oldLimit); err != nil {
-		t.Skipf("cannot read RLIMIT_FSIZE: %v", err)
-	}
-	signal.Ignore(syscall.SIGXFSZ)
-	t.Cleanup(func() {
-		signal.Reset(syscall.SIGXFSZ)
-		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &oldLimit); err != nil {
-			t.Logf("restore RLIMIT_FSIZE: %v", err)
-		}
-	})
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 16, Max: oldLimit.Max}); err != nil {
-		t.Skipf("cannot set RLIMIT_FSIZE: %v", err)
-	}
-	err := updateDocsSizePlaceholder(outDir, aixPath)
-	if err == nil {
-		t.Fatalf("a failed docs-size write must fail loudly, not silently leave the :aix-size: placeholder")
-	}
-	after, readErr := os.ReadFile(docPath)
-	if readErr != nil {
-		t.Fatalf("docs must still exist after a failed write: %v", readErr)
-	}
-	if string(after) != docs {
-		t.Fatalf("a failed docs-size write must leave the docs untouched, got %q", after)
-	}
-}
 
 func TestFixE_DocsSizePlaceholderSuccess(t *testing.T) {
 	dir := t.TempDir()
