@@ -178,6 +178,8 @@ func TestNormalizeArgs(t *testing.T) {
 		{[]string{"aixfy", "create", "MyExt", "-unknown"}, []string{"aixfy", "create", "MyExt", "-unknown"}},
 		{[]string{"aixfy", "build", "--", "-debug"}, []string{"aixfy", "build", "--", "-debug"}},
 		{[]string{"aixfy", "build", "--color=false"}, []string{"aixfy", "build", "--color=false"}},
+		{[]string{"aixfy", "upgrade", "-to", "1.0.1"}, []string{"aixfy", "upgrade", "--to", "1.0.1"}},
+		{[]string{"aixfy", "upgrade", "-to=v1.0.1"}, []string{"aixfy", "upgrade", "--to=v1.0.1"}},
 	}
 	for _, c := range cases {
 		got := normalizeArgs(c.in)

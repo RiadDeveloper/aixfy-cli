@@ -64,10 +64,46 @@ func upgradeAPIBase() string {
 	return "https://api.github.com"
 }
 
-func (u *UpgradeCommand) Run(force bool, token string) int {
-	u.lgr.Info("Checking for new version...")
+// normalizeReleaseTag turns a user-supplied version ("1.0.1" or
+// "v1.0.1") into the release tag form the GitHub API uses
+// ("v1.0.1"). An empty string means "no specific version" and a
+// bare "v" is rejected instead of silently becoming one.
+func normalizeReleaseTag(version string) (string, error) {
+	v := strings.TrimSpace(version)
+	if v == "" {
+		return "", nil
+	}
+	v = strings.TrimPrefix(v, "v")
+	v = strings.TrimPrefix(v, "V")
+	if v == "" {
+		return "", fmt.Errorf("invalid version %q: a version number is required after the \"v\"", version)
+	}
+	if strings.ContainsAny(v, " /\\") {
+		return "", fmt.Errorf("invalid version %q: use a plain version number like 1.0.1", version)
+	}
+	return "v" + v, nil
+}
 
-	req, err := http.NewRequest("GET", upgradeAPIBase()+"/repos/"+upgradeRepo+"/releases/latest", nil)
+func (u *UpgradeCommand) Run(force bool, token string, target string) int {
+	targetTag, err := normalizeReleaseTag(target)
+	if err != nil {
+		u.lgr.Err(err.Error())
+		return 1
+	}
+
+	if targetTag != "" {
+		u.lgr.Info(fmt.Sprintf("Checking for version %s...", targetTag))
+	} else {
+		u.lgr.Info("Checking for new version...")
+	}
+
+	// A specific version is fetched by tag; otherwise the latest
+	// release, exactly as before.
+	releaseURL := upgradeAPIBase() + "/repos/" + upgradeRepo + "/releases/latest"
+	if targetTag != "" {
+		releaseURL = upgradeAPIBase() + "/repos/" + upgradeRepo + "/releases/tags/" + targetTag
+	}
+	req, err := http.NewRequest("GET", releaseURL, nil)
 	if err != nil {
 		u.lgr.Err(fmt.Sprintf("Failed to build request: %v", err))
 		return 1
@@ -88,6 +124,16 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 		// difference between "private repo" (404 — pass --token)
 		// and "rate limited" (403 — pass --token).
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if resp.StatusCode == http.StatusNotFound && targetTag != "" {
+			// Fail loudly and name the version: there is nothing
+			// sensible to guess here, and silently falling back
+			// to the latest release would install a version the
+			// user never asked for. A 404 can also mean the repo
+			// is private and no usable token was given, so say
+			// that too instead of claiming the version is gone.
+			u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s, or the repo is private and needs --token with a GitHub token that can read it. Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeRepo, upgradeRepo))
+			return 1
+		}
 		hint := ""
 		switch resp.StatusCode {
 		case http.StatusNotFound:
@@ -111,16 +157,32 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 		return 1
 	}
 
-	latestVersion := release.TagName
+	releaseVersion := release.TagName
 	currentVersion := "v" + utils.PackageVersion
 
-	if latestVersion == currentVersion {
+	if targetTag != "" {
+		// GitHub tags are exact, so the returned tag should
+		// always be the one asked for — but trust what was
+		// asked, not a surprise, and say so if they differ.
+		if releaseVersion != targetTag {
+			u.lgr.Warn(fmt.Sprintf("Requested version %s but the API returned release %s — installing the returned release.", targetTag, releaseVersion))
+		}
+		if releaseVersion == currentVersion {
+			if !force {
+				u.lgr.Info(fmt.Sprintf("You're already on version %s. Use `--force` to reinstall it.", releaseVersion))
+				return 0
+			}
+			u.lgr.Info(fmt.Sprintf("Reinstalling AIXFY %s (--force given).", releaseVersion))
+		} else {
+			u.lgr.Info(fmt.Sprintf("Installing AIXFY %s (current version is %s).", releaseVersion, currentVersion))
+		}
+	} else if releaseVersion == currentVersion {
 		if !force {
 			u.lgr.Info("You're already on the latest version of AIXFY. Use `--force` to upgrade anyway.")
 			return 0
 		}
 	} else {
-		u.lgr.Info(fmt.Sprintf("A newer version is available: %s", latestVersion))
+		u.lgr.Info(fmt.Sprintf("A newer version is available: %s", releaseVersion))
 	}
 
 	archiveName, err := u.getArchiveName()
@@ -128,8 +190,8 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 		u.lgr.Err(err.Error())
 		return 1
 	}
-	manifestName := toolsManifestName(latestVersion)
-	toolsName := toolsArchiveName(latestVersion)
+	manifestName := toolsManifestName(releaseVersion)
+	toolsName := toolsArchiveName(releaseVersion)
 	var downloadURL, checksumURL, manifestURL, toolsURL, toolsChecksumURL string
 	for _, asset := range release.Assets {
 		switch asset.Name {
@@ -215,7 +277,7 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 			u.lgr.Info(fmt.Sprintf("Tool files already up to date (%d file(s) unchanged).", toolChanges.Unchanged))
 		} else {
 			if toolsURL == "" {
-				u.lgr.Err(fmt.Sprintf("Tool files changed in %s but the release has no %s asset — aborting before anything is replaced.", latestVersion, toolsName))
+				u.lgr.Err(fmt.Sprintf("Tool files changed in %s but the release has no %s asset — aborting before anything is replaced.", releaseVersion, toolsName))
 				os.Remove(archivePath)
 				return 1
 			}
@@ -340,7 +402,7 @@ func (u *UpgradeCommand) Run(force bool, token string) int {
 	os.RemoveAll(extractDir)
 	os.Remove(archivePath)
 
-	fmt.Printf("%s! AIXFY %s has been installed. 🎉\n\n", color.GreenString("Success"), latestVersion)
+	fmt.Printf("%s! AIXFY %s has been installed. 🎉\n\n", color.GreenString("Success"), releaseVersion)
 	if len(appliedTools) > 0 {
 		fmt.Printf("Updated tool files:\n")
 		for _, name := range appliedTools {

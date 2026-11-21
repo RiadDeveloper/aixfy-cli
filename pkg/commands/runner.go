@@ -49,7 +49,7 @@ var knownLongFlags = map[string]bool{
 	"dev-deps": true, "project-deps": true, "access-token": true,
 	"in-place": true, "min-sdk": true, "filter": true, "init": true,
 	"no-build": true, "list": true, "robolectric": true,
-	"component": true, "type": true, "print": true,
+	"component": true, "type": true, "print": true, "to": true,
 }
 
 func normalizeArgs(args []string) []string {
@@ -523,9 +523,16 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	// Upgrade Command
 	var forceUpgradeFlag bool
 	var accessTokenOpt string
+	var upgradeToFlag string
 	var upgradeCmd = &cobra.Command{
 		Use:   "upgrade",
-		Short: "Upgrades AIXFY to the latest available version.",
+		Short: "Upgrades AIXFY to the latest available version, or to a specific version with --to.",
+		Long: `Upgrades AIXFY to the latest available version.
+
+Use --to to install a specific version instead, e.g. "aixfy upgrade --to 1.0.1"
+(or "--to v1.0.1" — the leading "v" is optional). If that version does not
+exist, the upgrade fails without changing anything. Installing the version
+you already have is refused unless --force is given.`,
 		// No positionals: upgrade takes flags only. NoArgs makes a
 		// stray argument a loud error instead of silently ignoring it.
 		Args: cobra.NoArgs,
@@ -539,11 +546,16 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			}
 
 			upgrader := NewUpgradeCommand(fs, lgr)
-			os.Exit(upgrader.Run(forceUpgradeFlag, accessTokenOpt))
+			os.Exit(upgrader.Run(forceUpgradeFlag, accessTokenOpt, upgradeToFlag))
 		},
 	}
 	upgradeCmd.Flags().BoolVarP(&forceUpgradeFlag, "force", "f", false, "Upgrades AIXFY even if you're using the latest version.")
 	upgradeCmd.Flags().StringVarP(&accessTokenOpt, "access-token", "t", "", "Your GitHub access token.")
+	// No pflag shorthand (shorthands are a single character), but
+	// "-to" still works: normalizeArgs in this package rewrites a
+	// single-dash arg naming a known long flag to its "--" form,
+	// and "to" is in knownLongFlags.
+	upgradeCmd.Flags().StringVar(&upgradeToFlag, "to", "", "Upgrade to a specific version instead of the latest (e.g. --to 1.0.1 or --to v1.0.1).")
 
 	// Migrate Command
 	var minSdkOverride int
@@ -1154,7 +1166,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 
 	case 4: // Upgrade
 		upgrader := NewUpgradeCommand(fs, lgr)
-		os.Exit(upgrader.Run(false, ""))
+		os.Exit(upgrader.Run(false, "", ""))
 
 	case 5: // Usage
 		fmt.Println("\nRun the tool with individual commands to see specific options:")
