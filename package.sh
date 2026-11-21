@@ -67,27 +67,34 @@ else
     echo "[WARNING] gradlew not found in aixfy-gradle-package; using the existing lib/tools/aixfy-gradle-9.9.1.jar"
 fi
 
-echo "==> Compiling and packaging custom AixfyC compiler driver..."
-(cd "$AIXFY_HOME/aixfy-kotlin-compiler" && ./gradlew clean shadowJar --no-daemon -q)
-mkdir -p "$AIXFY_HOME/lib/kotlin-compiler"
-# Verify the freshly built jar exists BEFORE deleting the old one:
-# if the Gradle build produced nothing (rename/failure), deleting
-# first would leave lib/ with no kotlin-compiler jar at all.
-NEW_JARS=( "$AIXFY_HOME/aixfy-kotlin-compiler/build/libs/kotlin-compiler-"*.jar )
-if [ ! -f "${NEW_JARS[0]}" ]; then
-    echo "[ERROR] No kotlin-compiler-*.jar found in build output."
-    exit 1
-fi
-# Delete any stale versioned jars so only the freshly built one remains
-rm -f "$AIXFY_HOME/lib/kotlin-compiler/kotlin-compiler-"*.jar
-# Copy the newly built fat jar (Gradle names it based on archiveVersion in build.gradle.kts)
-for f in "${NEW_JARS[@]}"; do
-    cp "$f" "$AIXFY_HOME/lib/kotlin-compiler/"
-    echo "==> Installed: $(basename "$f")"
-done
-if ! ls "$AIXFY_HOME/lib/kotlin-compiler/kotlin-compiler-"*.jar >/dev/null 2>&1; then
-    echo "[ERROR] Failed to install kotlin-compiler jar into lib/kotlin-compiler."
-    exit 1
+AIXFYC_GRADLEW="$AIXFY_HOME/aixfy-kotlin-compiler/gradlew"
+if [ -f "$AIXFYC_GRADLEW" ]; then
+    echo "==> Compiling and packaging custom AixfyC compiler driver..."
+    (cd "$AIXFY_HOME/aixfy-kotlin-compiler" && ./gradlew clean shadowJar --no-daemon -q)
+    mkdir -p "$AIXFY_HOME/lib/kotlin-compiler"
+    # Verify the freshly built jar exists BEFORE deleting the old one:
+    # if the Gradle build produced nothing (rename/failure), deleting
+    # first would leave lib/ with no kotlin-compiler jar at all.
+    NEW_JARS=( "$AIXFY_HOME/aixfy-kotlin-compiler/build/libs/kotlin-compiler-"*.jar )
+    if [ ! -f "${NEW_JARS[0]}" ]; then
+        echo "[ERROR] No kotlin-compiler-*.jar found in build output."
+        exit 1
+    fi
+    # Delete any stale versioned jars so only the freshly built one remains
+    rm -f "$AIXFY_HOME/lib/kotlin-compiler/kotlin-compiler-"*.jar
+    # Copy the newly built fat jar (Gradle names it based on archiveVersion in build.gradle.kts)
+    for f in "${NEW_JARS[@]}"; do
+        cp "$f" "$AIXFY_HOME/lib/kotlin-compiler/"
+        echo "==> Installed: $(basename "$f")"
+    done
+    if ! ls "$AIXFY_HOME/lib/kotlin-compiler/kotlin-compiler-"*.jar >/dev/null 2>&1; then
+        echo "[ERROR] Failed to install kotlin-compiler jar into lib/kotlin-compiler."
+        exit 1
+    fi
+else
+    # Same warning+fallback as the other four rebuilds above: keep the
+    # existing jar instead of aborting the whole package run.
+    echo "[WARNING] gradlew not found in aixfy-kotlin-compiler; using the existing lib/kotlin-compiler/kotlin-compiler-*.jar"
 fi
 
 # The Gradle launcher jar is a Git LFS file: a fresh clone without
