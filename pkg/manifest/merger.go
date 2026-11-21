@@ -407,35 +407,85 @@ func mergeUsesSdk(dest *Node, src *Node) {
 	mergeSdkAttr("maxSdkVersion", true)
 }
 
+// usesLibraryRequired returns a <uses-library> node's
+// android:required value, defaulting to "true" when absent —
+// Android treats a missing android:required as true, so an absent
+// value and "true" agree with each other but not with "false".
+func usesLibraryRequired(n *Node) string {
+	req := n.GetAttr(AndroidNS, "required")
+	if req == "" {
+		req = n.GetAttr("*", "required")
+	}
+	if req == "" {
+		return "true"
+	}
+	return req
+}
+
+// checkUsesLibraryConflict fails loudly when two <uses-library>
+// entries share an android:name but disagree on android:required.
+// Gradle's manifest merger fails on exactly this conflict, and MIT
+// has no uses-library dedup at all, so silently picking one value
+// would change whether the app installs on devices without the
+// library. When the values agree the entries dedup name-only
+// (main wins) as before.
+func checkUsesLibraryConflict(existing, incoming *Node) error {
+	if existing.Name.Local != "uses-library" || incoming.Name.Local != "uses-library" {
+		return nil
+	}
+	name := incoming.GetAndroidName()
+	if name == "" || name != existing.GetAndroidName() {
+		return nil
+	}
+	want := usesLibraryRequired(existing)
+	got := usesLibraryRequired(incoming)
+	if want == got {
+		return nil
+	}
+	return fmt.Errorf("conflicting android:required for <uses-library android:name=%q>: existing %q vs incoming %q — make the values agree, the merge cannot pick one", name, want, got)
+}
+
 // mergeNamedChild merges one library manifest child into dest: when
 // it carries an android:name it is deduplicated by (element, name);
 // otherwise it is deduplicated by full structural equality. Used for
 // <permission>, <permission-group>, <uses-library>,
-// <instrumentation> and manifest-level <meta-data>.
-func mergeNamedChild(dest *Node, src *Node) {
+// <instrumentation> and manifest-level <meta-data>. A <uses-library>
+// whose android:required conflicts with the existing entry for the
+// same name is a hard error, not a silent pick (see
+// checkUsesLibraryConflict).
+func mergeNamedChild(dest *Node, src *Node) error {
 	name := src.GetAndroidName()
 	if name != "" {
-		if duplicate := findDuplicateNode(dest.Children, src.Name.Local, name); duplicate == nil {
-			dest.Children = append(dest.Children, cloneNode(src))
+		if duplicate := findDuplicateNode(dest.Children, src.Name.Local, name); duplicate != nil {
+			return checkUsesLibraryConflict(duplicate, src)
 		}
-		return
+		dest.Children = append(dest.Children, cloneNode(src))
+		return nil
 	}
 	for _, destChild := range dest.Children {
 		if nodesEqual(destChild, src) {
-			return
+			return nil
 		}
 	}
 	dest.Children = append(dest.Children, cloneNode(src))
+	return nil
 }
 
-func mergeChildren(dest, src *Node) {
+func mergeChildren(dest, src *Node) error {
 	for _, srcChild := range src.Children {
 		srcName := srcChild.GetAndroidName()
 		if srcName != "" {
 			duplicate := findDuplicateNode(dest.Children, srcChild.Name.Local, srcName)
-			if duplicate == nil {
-				dest.Children = append(dest.Children, cloneNode(srcChild))
+			if duplicate != nil {
+				// A <uses-library> nested under <application>
+				// conflicts the same way as a manifest-level
+				// one (see checkUsesLibraryConflict).
+				if err := checkUsesLibraryConflict(duplicate, srcChild); err != nil {
+					return err
+				}
+				continue
 			}
+			dest.Children = append(dest.Children, cloneNode(srcChild))
 		} else {
 			found := false
 			for _, destChild := range dest.Children {
@@ -449,6 +499,7 @@ func mergeChildren(dest, src *Node) {
 			}
 		}
 	}
+	return nil
 }
 
 func mergeQueriesChildren(dest, src *Node) {
@@ -607,7 +658,9 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 				// Dedup by android:name when present, else by full
 				// structural equality (uses-configuration carries
 				// no name, only requirement attributes).
-				mergeNamedChild(mainRoot, libChild)
+				if err := mergeNamedChild(mainRoot, libChild); err != nil {
+					return err
+				}
 
 			case "compatible-screens":
 				// At most one, like supports-screens: the main
@@ -622,12 +675,16 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 				// protected broadcasts, required libraries and test
 				// instrumentation a library declares must reach the
 				// merged manifest, or the app build silently loses them.
-				mergeNamedChild(mainRoot, libChild)
+				if err := mergeNamedChild(mainRoot, libChild); err != nil {
+					return err
+				}
 
 			case "meta-data":
 				// Manifest-level <meta-data> (not inside
 				// <application>): same dedup by android:name.
-				mergeNamedChild(mainRoot, libChild)
+				if err := mergeNamedChild(mainRoot, libChild); err != nil {
+					return err
+				}
 
 			case "supports-screens":
 				// At most one: the main manifest's wins when present,
@@ -663,7 +720,9 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 						mainApp.Attrs = append(mainApp.Attrs, a)
 					}
 				}
-				mergeChildren(mainApp, libChild)
+				if err := mergeChildren(mainApp, libChild); err != nil {
+					return err
+				}
 
 			default:
 				// Any other top-level element used to vanish

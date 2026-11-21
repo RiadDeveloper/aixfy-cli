@@ -627,6 +627,14 @@ min_sdk: 7
 # none. Must be at least min_sdk.
 # compile_sdk: 35
 
+# The builder the extension targets: appinventor (default), kodular,
+# niotron or androidbuilder. It only selects which builder's block
+# images the generated docs embed inline (and list first). It does
+# NOT switch the compile classpath: the Kodular/Niotron/AndroidBuilder
+# runtime jars are not publicly downloadable from a stable source, so
+# the extension still compiles against the MIT App Inventor runtime.
+# target_platform: appinventor
+
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
@@ -880,7 +888,7 @@ func ijProvidedDepsXml(classesJars []string, sourcesJars []string) string {
 func ijImlXml(libs []string, kotlin bool) string {
 	var entries []string
 	for _, l := range libs {
-		entries = append(entries, `        <orderEntry type="library" name="`+l+`" level="project" />`)
+		entries = append(entries, `        <orderEntry type="library" name="`+xmlEscape(l)+`" level="project" />`)
 	}
 
 	// Kotlin projects get the standard Kotlin facet; Java projects do not.

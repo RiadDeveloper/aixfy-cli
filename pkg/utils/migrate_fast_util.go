@@ -24,7 +24,7 @@ type FastConfig struct {
 }
 
 // MigrateFast migrates a legacy FAST extension project to the AIXFY layout.
-func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd string, providedJars []string, providedSources []string) (string, error) {
+func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd string, providedJars []string, providedSources []string) (dest string, err error) {
 	// 1. Read fast.yml
 	data, err := os.ReadFile(fastYmlPath)
 	if err != nil {
@@ -77,6 +77,20 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		if err := os.Remove(fastYmlPath); err != nil {
 			return "", fmt.Errorf("failed to remove original fast.yml after backup: %v", err)
 		}
+
+		// The backup phase succeeded: from here on, any failure
+		// rolls the project back to its original layout instead
+		// of leaving it half-moved (see MigrateRush).
+		scaffoldPreexisting := snapshotScaffoldTargets(sourceDir)
+		defer func() {
+			if err != nil {
+				if rerr := rollbackInPlaceMigration(sourceDir, backupDir, "fast.yml", scaffoldPreexisting); rerr != nil {
+					err = fmt.Errorf("%v; rollback failed: %v (originals are in %s — restore them by hand)", err, rerr, backupDir)
+				} else {
+					err = fmt.Errorf("%v (project restored to its original layout)", err)
+				}
+			}
+		}()
 
 		srcSrc = filepath.Join(backupDir, "src")
 		srcAssets = filepath.Join(backupDir, "assets")

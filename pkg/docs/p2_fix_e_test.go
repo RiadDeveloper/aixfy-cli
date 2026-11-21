@@ -24,7 +24,7 @@ func TestFixE_DocsMissingComponentsJSONFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	// No components.json at all.
-	if err := Generate(raw, dir); err == nil {
+	if err := Generate(raw, dir, "appinventor"); err == nil {
 		t.Fatalf("Generate with no components.json must fail loudly, not return nil (silent success with no docs)")
 	}
 }

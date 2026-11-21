@@ -516,7 +516,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 
 	if cfg.GenDocs {
-		if err := docs.Generate(bc.fs.BuildRawDir(), bc.fs.Cwd); err != nil {
+		if err := docs.Generate(bc.fs.BuildRawDir(), bc.fs.Cwd, cfg.TargetPlatform); err != nil {
 			bc.catchAndStop(err)
 			return 1
 		}

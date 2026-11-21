@@ -30,7 +30,15 @@ services, etc. never reached the built app's manifest.
 `<uses-library>` (a `<manifest>` child) and `<profileable>` (an
 `<application>` child) declared in `src/AndroidManifest.xml` or in a
 dependency AAR's manifest survive the merge with attributes intact
-and are deduped by name (merger tests pin this). The processor emits
+and are deduped by name (merger tests pin this): when the
+`android:required` values agree the main manifest's entry wins and
+only one entry survives. When the same `<uses-library
+android:name>` appears with DIFFERENT `android:required` values the
+merge FAILS LOUDLY (Gradle fails on such conflicts; MIT has no
+uses-library dedup at all, so silently picking one value would
+change whether the app installs on devices without the library).
+Absent `android:required` counts as `"true"`. Keeping both entries
+is not done — it would change the output shape. The processor emits
 both into `component_build_infos.json` under `"activities"`: MIT has
 no build-info key for either element (checked against
 appinventor-sources — no such key in

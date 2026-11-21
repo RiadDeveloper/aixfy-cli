@@ -53,6 +53,24 @@ func TestDotClasspathDedupes(t *testing.T) {
 	}
 }
 
+func TestIjImlXmlEscapesLibraryNames(t *testing.T) {
+	// C15: a library name carrying XML-special characters must be
+	// escaped, not interpolated raw into the attribute.
+	out := ijImlXml([]string{`we"ird&lib<name>`}, false)
+	if !strings.Contains(out, `name="we&#34;ird&amp;lib&lt;name&gt;"`) {
+		t.Errorf("library name not escaped:\n%s", out)
+	}
+	if strings.Contains(out, `name="we"ird`) {
+		t.Errorf("raw quote leaked into attribute:\n%s", out)
+	}
+
+	// Normal names stay byte-identical.
+	normal := ijImlXml([]string{"provided-deps", "local-deps"}, false)
+	if !strings.Contains(normal, `name="provided-deps"`) || !strings.Contains(normal, `name="local-deps"`) {
+		t.Errorf("normal names changed:\n%s", normal)
+	}
+}
+
 func TestIjImlXmlKotlinFacet(t *testing.T) {
 	withFacet := ijImlXml([]string{"provided-deps", "local-deps"}, true)
 	if !strings.Contains(withFacet, `<facet type="kotlin-language" name="Kotlin">`) {
