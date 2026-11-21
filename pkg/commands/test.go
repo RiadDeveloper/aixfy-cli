@@ -469,6 +469,51 @@ func scanKotlinMethods(src string) []componentMethod {
 	return methods
 }
 
+// splitTopLevel splits s on sep, but only at nesting depth 0 — a
+// separator inside <...>, (...), [...] or a string/char literal never
+// splits. That keeps generic types such as Map<String, Integer> (and
+// nested ones, Map<String, List<Integer>>) in one piece, where a naive
+// strings.Split on "," would lose the "Map<String" half entirely.
+func splitTopLevel(s string, sep byte) []string {
+	var parts []string
+	depth := 0
+	inStr, inChar, escaped := false, false, false
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr || inChar {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if inStr && c == '"' {
+				inStr = false
+			} else if inChar && c == '\'' {
+				inChar = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '\'':
+			inChar = true
+		case '<', '(', '[':
+			depth++
+		case '>', ')', ']':
+			if depth > 0 {
+				depth--
+			}
+		case sep:
+			if depth == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(parts, s[start:])
+}
+
 // parseParamList splits a "Type name, Type name" list into typed params.
 // Unknown/empty entries are dropped by the caller when scaffolding.
 func parseParamList(list string, kotlin bool) []componentParam {
@@ -477,7 +522,7 @@ func parseParamList(list string, kotlin bool) []componentParam {
 		return nil
 	}
 	var params []componentParam
-	for _, part := range strings.Split(list, ",") {
+	for _, part := range splitTopLevel(list, ',') {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
