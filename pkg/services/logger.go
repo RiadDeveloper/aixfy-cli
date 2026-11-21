@@ -67,6 +67,18 @@ var (
 	infoRegex = regexp.MustCompile(`^(?i)(info:?\s+){1,2}`)
 )
 
+// replaceFirst strips only the first match of re in s — the severity
+// marker itself — leaving later occurrences, which are part of the
+// message, intact. ReplaceAllString used to strip every occurrence,
+// so "warning: disk warning: low space" came out as "disk low space".
+func replaceFirst(re *regexp.Regexp, s string) string {
+	loc := re.FindStringIndex(s)
+	if loc == nil {
+		return s
+	}
+	return s[:loc[0]] + s[loc[1]:]
+}
+
 func (l *Logger) ParseAndLog(chunk string) {
 	lines := strings.Split(chunk, "\n")
 	for _, el := range lines {
@@ -80,16 +92,16 @@ func (l *Logger) ParseAndLog(chunk string) {
 
 		if warnRegex.MatchString(trimmed) {
 			prefix = color.YellowString("⚠ warn  ")
-			msg = warnRegex.ReplaceAllString(trimmed, "")
+			msg = replaceFirst(warnRegex, trimmed)
 		} else if infoRegex.MatchString(trimmed) {
 			// Checked before errRegex: a D8 "Info: Unexpected error
 			// while reading ..." line is info, not an error — the
 			// word "error" inside it must survive untouched.
 			prefix = color.CyanString("ℹ info  ")
-			msg = infoRegex.ReplaceAllString(trimmed, "")
+			msg = replaceFirst(infoRegex, trimmed)
 		} else if errRegex.MatchString(trimmed) {
 			prefix = color.RedString("✗ error ")
-			msg = errRegex.ReplaceAllString(trimmed, "")
+			msg = replaceFirst(errRegex, trimmed)
 		} else if exceptionRegex.MatchString(trimmed) {
 			prefix = color.RedString("✗ error ")
 			msg = trimmed
@@ -98,7 +110,7 @@ func (l *Logger) ParseAndLog(chunk string) {
 				continue
 			}
 			prefix = color.BlueString("⚙ debug ")
-			msg = dbgRegex.ReplaceAllString(trimmed, "")
+			msg = replaceFirst(dbgRegex, trimmed)
 		} else {
 			prefix = "        "
 			msg = trimmed
