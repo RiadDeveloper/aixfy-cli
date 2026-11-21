@@ -78,3 +78,64 @@ func TestP2_D_BackupIfExistsReportsErrors(t *testing.T) {
 		t.Error("backupIfExists succeeded reading a directory — expected a loud error")
 	}
 }
+
+// fastFixture builds a minimal FAST project for in-place migration.
+func fastFixture(t *testing.T) (tmpDir, projectDir, fastYmlPath string) {
+	t.Helper()
+	tmpDir = t.TempDir()
+	projectDir = filepath.Join(tmpDir, "MyFastExtension")
+	if err := os.MkdirAll(filepath.Join(projectDir, "src"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	fastYmlPath = filepath.Join(projectDir, "fast.yml")
+	if err := os.WriteFile(fastYmlPath, []byte("author: Me\nmin_sdk: 19\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return tmpDir, projectDir, fastYmlPath
+}
+
+// P2 T3 (migrate): MigrateFast's in-place backup of fast.yml
+// silently ignored a CopyFile failure (`if err == nil { Remove }`)
+// and the migration reported success — with the original fast.yml
+// left behind in the migrated project and no backup of it.
+func TestP2_D_FastBackupFailureFailsLoudly(t *testing.T) {
+	tmpDir, projectDir, fastYmlPath := fastFixture(t)
+	// Block the backup copy: a directory already sits where the
+	// backup fast.yml should go, so the atomic rename fails.
+	if err := os.MkdirAll(filepath.Join(projectDir, "Fast-LegacySource", "fast.yml"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := MigrateFast(fastYmlPath, true, 0, tmpDir, nil, nil)
+	if err == nil {
+		t.Fatal("MigrateFast succeeded with an uncopyable fast.yml — expected a loud error naming the backup")
+	}
+	if !strings.Contains(err.Error(), "fast.yml") {
+		t.Errorf("error does not name fast.yml: %v", err)
+	}
+	// The original must still be there: nothing was (or could be)
+	// backed up, so deleting it would have destroyed it.
+	if _, err := os.Stat(fastYmlPath); err != nil {
+		t.Errorf("original fast.yml is gone after a failed backup: %v", err)
+	}
+}
+
+// P2 T3 (migrate): MigrateFast ignored MkdirAll errors when
+// creating the assets/deps directories — a project whose "assets"
+// entry is a file (not a directory) migrated "successfully" with no
+// assets directory at all.
+func TestP2_D_FastMkdirFailureFailsLoudly(t *testing.T) {
+	tmpDir, projectDir, fastYmlPath := fastFixture(t)
+	// "assets" is a file, not a directory: the in-place backup
+	// loop skips non-directories, and the else-branch MkdirAll
+	// then fails.
+	if err := os.WriteFile(filepath.Join(projectDir, "assets"), []byte("not a dir"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := MigrateFast(fastYmlPath, true, 0, tmpDir, nil, nil)
+	if err == nil {
+		t.Fatal("MigrateFast succeeded when the assets directory could not be created — expected a loud error")
+	}
+	if !strings.Contains(err.Error(), "assets") {
+		t.Errorf("error does not name assets: %v", err)
+	}
+}

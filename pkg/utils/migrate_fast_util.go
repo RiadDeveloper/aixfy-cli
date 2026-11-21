@@ -60,14 +60,22 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 					if err := CopyDir(p, target); err != nil {
 						return "", fmt.Errorf("failed to backup directory %s: %v", d, err)
 					}
-					os.RemoveAll(p)
+					if err := os.RemoveAll(p); err != nil {
+						return "", fmt.Errorf("failed to remove original directory %s after backup: %v", d, err)
+					}
 				}
 			}
 		}
 
-		// Move fast.yml to FastBackup
-		if err := CopyFile(fastYmlPath, filepath.Join(backupDir, "fast.yml")); err == nil {
-			os.Remove(fastYmlPath)
+		// Move fast.yml to FastBackup. A failed backup copy used
+		// to be ignored (`if err == nil { Remove }`) and the
+		// migration reported success with the original fast.yml
+		// left behind and no backup of it — fail loudly instead.
+		if err := CopyFile(fastYmlPath, filepath.Join(backupDir, "fast.yml")); err != nil {
+			return "", fmt.Errorf("failed to backup fast.yml: %v", err)
+		}
+		if err := os.Remove(fastYmlPath); err != nil {
+			return "", fmt.Errorf("failed to remove original fast.yml after backup: %v", err)
 		}
 
 		srcSrc = filepath.Join(backupDir, "src")
@@ -103,14 +111,18 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 			return "", fmt.Errorf("failed to copy assets folder: %v", err)
 		}
 	} else {
-		os.MkdirAll(filepath.Join(destProjectDir, "assets"), 0755)
+		if err := os.MkdirAll(filepath.Join(destProjectDir, "assets"), 0755); err != nil {
+			return "", fmt.Errorf("failed to create assets folder: %v", err)
+		}
 	}
 	if _, err := os.Stat(srcDeps); err == nil {
 		if err := CopyDir(srcDeps, filepath.Join(destProjectDir, "deps")); err != nil {
 			return "", fmt.Errorf("failed to copy deps folder: %v", err)
 		}
 	} else {
-		os.MkdirAll(filepath.Join(destProjectDir, "deps"), 0755)
+		if err := os.MkdirAll(filepath.Join(destProjectDir, "deps"), 0755); err != nil {
+			return "", fmt.Errorf("failed to create deps folder: %v", err)
+		}
 	}
 	if _, err := os.Stat(srcOut); err == nil {
 		if err := CopyDir(srcOut, filepath.Join(destProjectDir, "out")); err != nil {
