@@ -317,7 +317,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("min_sdk %d is out of range (1-36)", c.MinSDK)
 	}
 	if c.CompileSDK < 0 || c.CompileSDK > 36 {
-		return fmt.Errorf("compile_sdk %d is out of range (1-36)", c.CompileSDK)
+		return fmt.Errorf("compile_sdk %d is out of range (0 = default, or 1-36)", c.CompileSDK)
 	}
 	// 0 means "not set" (use the bundled android.jar). Any real level
 	// must be at least min_sdk: compiling against an older API than

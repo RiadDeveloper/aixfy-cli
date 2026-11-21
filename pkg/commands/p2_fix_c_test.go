@@ -3,10 +3,145 @@ package commands
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/services"
 )
+
+// P2 T2 (commands/UX): `aixfy doctor` warned about Git LFS even
+// when the Gradle launcher jar was already present and valid —
+// the warning only matters when the jar is missing or an LFS
+// pointer. The check now takes whether the launcher needs LFS;
+// with a good jar present it reports ok ("not needed").
+func TestP2C_DoctorGitLFSQuietWhenLauncherPresent(t *testing.T) {
+	dir := t.TempDir()
+	d := testDoctorCommand(t, dir)
+	d.lib = realRepoLib(t, dir)
+	if d.gradleLauncherNeedsLFS() {
+		t.Fatal("test setup: the real repo lib should have a valid Gradle launcher jar")
+	}
+	check := d.checkGitLFS(d.gradleLauncherNeedsLFS())
+	if check.status != "ok" {
+		t.Fatalf("Git LFS check = %q %q with a valid launcher jar present, want ok", check.status, check.detail)
+	}
+}
+
+// ...and it still warns when the launcher really does need LFS
+// (missing jar) and no git-lfs is installed.
+func TestP2C_DoctorGitLFSWarnsWhenLauncherMissing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AIXFY_HOME", home)
+	dir := t.TempDir()
+	d := testDoctorCommand(t, dir)
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.lib = lib
+	if !d.gradleLauncherNeedsLFS() {
+		t.Fatal("test setup: with no lib/ anywhere the launcher jar should be missing")
+	}
+	check := d.checkGitLFS(d.gradleLauncherNeedsLFS())
+	if gitLFSAvailable() {
+		if check.status != "ok" {
+			t.Fatalf("Git LFS check = %q with git-lfs installed, want ok", check.status)
+		}
+		return
+	}
+	if check.status != "warn" {
+		t.Fatalf("Git LFS check = %q %q with a missing launcher jar and no git-lfs, want warn", check.status, check.detail)
+	}
+}
+
+func gitLFSAvailable() bool {
+	if _, err := exec.LookPath("git-lfs"); err == nil {
+		return true
+	}
+	return exec.Command("git", "lfs", "version").Run() == nil
+}
+
+// P2 T2 (commands/UX): doctor never showed the effective
+// compile_sdk level — only "Android runtime jar". It now reports
+// the level and the jar it resolves to.
+func TestP2C_DoctorShowsCompileSDK(t *testing.T) {
+	dir := t.TempDir()
+	d := testDoctorCommand(t, dir)
+	d.lib = realRepoLib(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	check := d.checkCompileSDK()
+	if check.status != "ok" {
+		t.Fatalf("compile_sdk check = %q %q, want ok", check.status, check.detail)
+	}
+	if !strings.Contains(check.detail, "35") || !strings.Contains(check.detail, "android.jar") {
+		t.Fatalf("compile_sdk detail = %q, want the bundled level (35) and the jar", check.detail)
+	}
+	// An explicit bundled level is reported as-is.
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\ncompile_sdk: 35\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if check := d.checkCompileSDK(); check.status != "ok" || !strings.Contains(check.detail, "35") {
+		t.Fatalf("compile_sdk 35 check = %q %q, want ok with 35", check.status, check.detail)
+	}
+	// An explicit level with no bundled jar warns (doctor never
+	// downloads the jar itself — it only reports).
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\ncompile_sdk: 34\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if check := d.checkCompileSDK(); check.status != "warn" || !strings.Contains(check.detail, "34") {
+		t.Fatalf("compile_sdk 34 check = %q %q, want warn naming 34", check.status, check.detail)
+	}
+}
+
+// P2 T2 (commands/UX): doctor's config fix message said "a
+// compile_sdk in 1-36" although 0 is valid (it means "default"),
+// and config.Validate's own message said the same. Both now say
+// 0 = default.
+func TestP2C_DoctorConfigMessageAdmitsZeroCompileSDK(t *testing.T) {
+	dir := t.TempDir()
+	d := testDoctorCommand(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\ncompile_sdk: 99\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	check := d.checkConfig()
+	if check.status != "fail" {
+		t.Fatalf("checkConfig(compile_sdk 99) = %q, want fail", check.status)
+	}
+	if strings.Contains(check.fix, "a compile_sdk in 1-36") || !strings.Contains(check.fix, "0 (default)") {
+		t.Fatalf("checkConfig fix = %q, want it to say compile_sdk 0 (default) is valid", check.fix)
+	}
+	cfg := &config.Config{MinSDK: 7, CompileSDK: 99}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "0") {
+		t.Fatalf("Validate(compile_sdk 99) = %v, want an error mentioning 0 = default", err)
+	}
+}
+
+// P2 T2 (commands/UX): an empty .idea directory was silently
+// reported ok — checkEditorFiles returned early on files == 0
+// without noticing .idea existed at all. It now warns.
+func TestP2C_DoctorEmptyIdeaWarns(t *testing.T) {
+	dir := t.TempDir()
+	d := testDoctorCommand(t, dir)
+	if err := os.MkdirAll(filepath.Join(dir, ".idea"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	check := d.checkEditorFiles()
+	if check.status != "warn" {
+		t.Fatalf("checkEditorFiles(empty .idea) = %q %q, want warn", check.status, check.detail)
+	}
+	if !strings.Contains(check.detail, ".idea") {
+		t.Fatalf("checkEditorFiles(empty .idea) detail = %q, want it to name .idea", check.detail)
+	}
+}
 
 // P2 T2 (commands/UX): the Eclipse .classpath and the VS Code
 // java.project.outputPath pointed at ".AIXFY/bin", but the build

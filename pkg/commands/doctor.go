@@ -50,8 +50,9 @@ func (d *DoctorCommand) Run() int {
 	}
 	checks = append(checks, d.checkToolJars()...)
 	checks = append(checks, d.checkConfig())
+	checks = append(checks, d.checkCompileSDK())
 	checks = append(checks, d.checkEditorFiles())
-	checks = append(checks, d.checkGitLFS())
+	checks = append(checks, d.checkGitLFS(d.gradleLauncherNeedsLFS()))
 	checks = append(checks, d.checkNetwork())
 	checks = append(checks, d.checkWritable())
 
@@ -248,6 +249,41 @@ func (d *DoctorCommand) checkJarFile(name, path, fix string) doctorCheck {
 	return doctorCheck{name, "ok", filepath.Base(path) + size, ""}
 }
 
+// checkCompileSDK shows the effective compile_sdk level and the
+// android.jar the build would compile against, so a project that
+// pins a level (or the default) can see what it actually gets.
+// An explicit level with no bundled jar only warns: the build
+// would try to download that jar, but doctor never downloads
+// anything itself.
+func (d *DoctorCommand) checkCompileSDK() doctorCheck {
+	name := "compile_sdk"
+	var cfg *config.Config
+	if c, err := config.LoadConfig(d.fs.ConfigFile()); err == nil {
+		cfg = c
+	}
+	if cfg != nil && cfg.CompileSDK != 0 {
+		bundled := false
+		for _, l := range d.lib.BundledAndroidLevels() {
+			if l == int(cfg.CompileSDK) {
+				bundled = true
+				break
+			}
+		}
+		if !bundled {
+			return doctorCheck{name, "warn", fmt.Sprintf("API %d configured, no bundled android.jar (the build would download it)", cfg.CompileSDK), "Copy that platform's android.jar to lib/android/android-" + strconv.Itoa(int(cfg.CompileSDK)) + "/android.jar, or pick a bundled level."}
+		}
+	}
+	level, jar, err := d.lib.ResolveCompileSDK(cfg)
+	if err != nil {
+		return doctorCheck{name, "fail", err.Error(), "Restore lib/ from git."}
+	}
+	detail := fmt.Sprintf("API %d", level)
+	if jar != "" {
+		detail += " (" + jar + ")"
+	}
+	return doctorCheck{name, "ok", detail, ""}
+}
+
 // checkConfig validates the project config when run inside a project.
 func (d *DoctorCommand) checkConfig() doctorCheck {
 	cfgFile := d.fs.ConfigFile()
@@ -259,7 +295,7 @@ func (d *DoctorCommand) checkConfig() doctorCheck {
 	// accepted and reported as "valid".
 	cfg, err := config.LoadConfig(cfgFile)
 	if err != nil {
-		return doctorCheck{"Project config (aixfy.yml)", "fail", "invalid: " + err.Error(), "Fix aixfy.yml — check for typos in key names, a min_sdk in 1-36, a compile_sdk in 1-36 and at least min_sdk, and resolver gradle or maven."}
+		return doctorCheck{"Project config (aixfy.yml)", "fail", "invalid: " + err.Error(), "Fix aixfy.yml — check for typos in key names, a min_sdk in 1-36, a compile_sdk of 0 (default) or in 1-36 and at least min_sdk, and resolver gradle or maven."}
 	}
 	detail := "valid"
 	if cfg.Version != "" {
@@ -342,7 +378,9 @@ func (d *DoctorCommand) checkEditorFiles() doctorCheck {
 	// libraries/local-deps.xml, libraries/provided-deps.xml and the
 	// per-dependency library files.
 	ideaDir := filepath.Join(d.fs.Cwd, ".idea")
+	ideaPresent := false
 	if _, err := os.Stat(ideaDir); err == nil {
+		ideaPresent = true
 		libsDir := filepath.Join(ideaDir, "libraries")
 		libFiles, _ := filepath.Glob(filepath.Join(libsDir, "*.xml"))
 		files += len(libFiles)
@@ -369,6 +407,12 @@ func (d *DoctorCommand) checkEditorFiles() doctorCheck {
 	}
 
 	if files == 0 {
+		if ideaPresent {
+			// .idea exists but holds no editor files at all: the
+			// set is incomplete, not fine — the old code returned
+			// ok here and hid the empty directory.
+			return doctorCheck{name, "warn", "empty .idea directory (no editor files inside)", "Run `aixfy ide` to regenerate the editor files."}
+		}
 		return doctorCheck{name, "ok", "", ""}
 	}
 
@@ -643,9 +687,33 @@ func (d *DoctorCommand) missingIdeaLibs(path string) []string {
 	return missing
 }
 
+// gradleLauncherNeedsLFS reports whether downloading the Gradle
+// launcher jar would need Git LFS: the jar is missing, an LFS
+// pointer, or not a valid jar. With a good jar already present,
+// Git LFS is irrelevant to this install.
+func (d *DoctorCommand) gradleLauncherNeedsLFS() bool {
+	gradleJar, err := d.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.1.jar")
+	if err != nil {
+		return true
+	}
+	return isLFSpointerFile(gradleJar) || !isValidJarFile(gradleJar)
+}
+
 // checkGitLFS only matters when a jar is an LFS pointer, but it is cheap to
 // report up front so the fix is obvious.
-func (d *DoctorCommand) checkGitLFS() doctorCheck {
+func (d *DoctorCommand) checkGitLFS(needsLFS bool) doctorCheck {
+	// The launcher jar is already here and valid: nothing would
+	// ever need `git lfs pull`, so a missing git-lfs is not a
+	// problem and must not warn (it used to, on every run).
+	if !needsLFS {
+		if _, err := exec.LookPath("git-lfs"); err == nil {
+			return doctorCheck{"Git LFS", "ok", "installed", ""}
+		}
+		if err := exec.Command("git", "lfs", "version").Run(); err == nil {
+			return doctorCheck{"Git LFS", "ok", "installed", ""}
+		}
+		return doctorCheck{"Git LFS", "ok", "not needed — Gradle launcher jar is present", ""}
+	}
 	if _, err := exec.LookPath("git"); err != nil {
 		return doctorCheck{"Git", "warn", "not found on PATH", "Install Git to use `git lfs pull` for the Gradle launcher jar."}
 	}
