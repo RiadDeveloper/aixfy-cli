@@ -167,7 +167,20 @@ github_asset() {
 # or empty when the release has no such asset.
 asset_url() {
   python3 -c "import json,sys; d=json.load(open('$1')); print(next((a['url'] for a in d.get('assets',[]) if a['name']=='$2'),''))" 2>/dev/null \
-    || grep -o "\"url\": *\"[^\"]*\"[^}]*\"name\": *\"$2\"" "$1" | head -n 1 | sed -E 's/.*"url": *"([^"]*)".*/\1/'
+    || {
+      # No python3: grep the JSON. The old fallback only matched when
+      # "url" came before "name" on the same line, so it failed on
+      # pretty-printed API responses (one field per line) and on any
+      # response listing "name" first - and then reported the asset as
+      # missing. Flatten the newlines first, then try both field
+      # orders within one asset object.
+      flat=$(tr -d '\n' < "$1")
+      url=$(printf '%s' "$flat" | grep -o "\"url\": *\"[^\"]*\"[^}]*\"name\": *\"$2\"" | head -n 1 | sed -E 's/.*"url": *"([^"]*)".*/\1/')
+      if [ -z "$url" ]; then
+        url=$(printf '%s' "$flat" | grep -o "\"name\": *\"$2\"[^}]*\"url\": *\"[^\"]*\"" | head -n 1 | sed -E 's/.*"url": *"([^"]*)".*/\1/')
+      fi
+      printf '%s' "$url"
+    }
 }
 
 # Stage next to the install root (same filesystem, so moves are cheap)
