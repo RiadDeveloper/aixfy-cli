@@ -224,7 +224,12 @@ func (bc *BuildCommand) planRepackage(cfg *config.Config) ([]repackagePlan, erro
 		for _, plan := range plans {
 			classes, err := listAarClasses(plan.extracted)
 			if err != nil {
-				continue
+				// A classes.jar that cannot be listed (missing or
+				// corrupt) used to be skipped silently, so the
+				// validation below reported the misleading
+				// "matches no class — check for a typo" instead of
+				// the real problem. Fail with the cause named.
+				return nil, fmt.Errorf("original_names: could not list classes of %s: %w", plan.origName, err)
 			}
 			for _, pkg := range cfg.OriginalNames {
 				// The used-set key must be the trimmed name: the
