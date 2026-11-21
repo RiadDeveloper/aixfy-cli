@@ -168,7 +168,7 @@ build_and_zip darwin  arm64 "AIXFY-arm64-apple-darwin.zip"  "aixfy"
 # Kotlin tool jars need rebuilding). A fresh clone without
 # `git lfs pull` only has a 134-byte LFS pointer for the Gradle
 # launcher jar — fail fast instead of shipping the pointer.
-GRADLE_JAR="lib/tools/aixfy-gradle-9.9.1.jar"
+GRADLE_JAR="lib/tools/aixfy-gradle-9.9.2.jar"
 if [ -f "$GRADLE_JAR" ]; then
   if [ "$(wc -c < "$GRADLE_JAR" | tr -d ' ')" -le 1000 ]; then
     echo "Error: $GRADLE_JAR is an LFS pointer, not the real jar. Run 'git lfs pull' first."

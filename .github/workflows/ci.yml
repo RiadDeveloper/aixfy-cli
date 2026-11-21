@@ -69,7 +69,7 @@ jobs:
       - name: Gradle launcher jar is real (not an LFS pointer)
         shell: bash
         run: |
-          JAR=lib/tools/aixfy-gradle-9.9.1.jar
+          JAR=lib/tools/aixfy-gradle-9.9.2.jar
           SIZE=$(wc -c < "$JAR" | tr -d ' ')
           if [ "$SIZE" -le 1000 ]; then
             echo "Error: $JAR is only $SIZE bytes — it is a Git LFS pointer, not the real jar. Run 'git lfs pull'."
@@ -449,7 +449,7 @@ jobs:
           # never pulled it, dist/ would ship a 134-byte pointer and
           # the installed tool would silently lose Gradle. Doctor only
           # warns about a pointer, so assert the real jar here.
-          test "$(wc -c < dist/lib/tools/aixfy-gradle-9.9.1.jar | tr -d ' ')" -gt 1000
+          test "$(wc -c < dist/lib/tools/aixfy-gradle-9.9.2.jar | tr -d ' ')" -gt 1000
 
       - name: install.sh asset_url parsing (canned release JSON)
         if: matrix.os == 'ubuntu-latest'
@@ -587,7 +587,7 @@ jobs:
       - name: Gradle launcher jar is only an LFS pointer
         shell: bash
         run: |
-          JAR=lib/tools/aixfy-gradle-9.9.1.jar
+          JAR=lib/tools/aixfy-gradle-9.9.2.jar
           test -f "$JAR"
           head -1 "$JAR" | grep -q "version https://git-lfs.github.com/spec/v1"
           SIZE=$(wc -c < "$JAR" | tr -d ' ')

@@ -80,7 +80,7 @@ Install root  ($HOME/.aixfy, %USERPROFILE%\.aixfy, or $AIXFY_INSTALL)
                         must not clobber it.
   lib/
     tools/              aixfy-processor.jar, aixfy-desugar.jar, aixfy-relocator.jar,
-                        aixfy-gradle-9.9.1.jar (Gradle launcher), d8.jar, jetifier.jar, ...
+                        aixfy-gradle-9.9.2.jar (Gradle launcher), d8.jar, jetifier.jar, ...
     kotlin-compiler/    kotlin-compiler-1.9.24.jar (AixfyC driver)
     proguard/           proguard-7.9.1.jar
     android/            android-36/android.jar (compile SDK)
