@@ -9,8 +9,132 @@ import (
 	"testing"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 )
+
+// P2 T2 (commands/UX): doProjectDepsNeedSync checked the cache
+// box for dependencies:, provided_dependencies: and compile_time:
+// but never for shared_deps: — a shared dep missing from the box
+// (pruned cache, deleted .AIXFY) was never noticed, so the next
+// build went ahead without it instead of re-syncing.
+func TestP2C_DoProjectDepsNeedSyncChecksSharedDeps(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), realRepoLib(t, dir))
+	if dc.lib.ExtensionDepsBox == nil {
+		t.Fatal("test setup: ExtensionDepsBox should be open when aixfy.yml exists")
+	}
+	cfg := &config.Config{SharedDeps: []string{"com.example:demo:1.0"}}
+	meta := SyncMetadata{SharedDeps: []string{"com.example:demo:1.0"}}
+	if err := os.MkdirAll(filepath.Join(dir, ".AIXFY"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".AIXFY", "last_sync.json"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The metadata matches, but the shared dep is not in the box.
+	if !dc.doProjectDepsNeedSync(cfg, nil) {
+		t.Fatal("shared dep missing from the cache box, but doProjectDepsNeedSync says no sync is needed")
+	}
+	// Positive control: once the shared dep IS in the box, no sync
+	// is needed.
+	if err := dc.lib.ExtensionDepsBox.Put("com.example:demo:1.0", resolver.Artifact{Coordinate: "com.example:demo:1.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if dc.doProjectDepsNeedSync(cfg, nil) {
+		t.Fatal("shared dep is in the box and the metadata matches, but doProjectDepsNeedSync still wants a sync")
+	}
+	// The no-box branch (no aixfy.yml, so no ExtensionDepsBox) must
+	// notice a remote shared dep the same way.
+	dir2 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir2, ".AIXFY"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, ".AIXFY", "last_sync.json"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs2, err := services.NewFileService(dir2, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc2 := NewDepsCommand(fs2, services.NewLogger(), realRepoLib(t, dir2))
+	if dc2.lib.ExtensionDepsBox != nil {
+		t.Fatal("test setup: ExtensionDepsBox should be nil with no aixfy.yml")
+	}
+	if !dc2.doProjectDepsNeedSync(cfg, nil) {
+		t.Fatal("no-box branch: remote shared dep, but doProjectDepsNeedSync says no sync is needed")
+	}
+}
+
+// P2 T2 (commands/UX): the last_sync.json write at the end of sync
+// ignored its errors — a failed write silently left stale metadata
+// behind, so the next run re-synced (or worse, trusted it). The
+// write is now a helper that reports its error, and sync warns.
+func TestP2C_SaveSyncMetadataReportsErrors(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), realRepoLib(t, dir))
+	meta := SyncMetadata{SharedDeps: []string{"com.example:demo:1.0"}}
+	if err := dc.saveSyncMetadata(meta); err != nil {
+		t.Fatalf("saveSyncMetadata on a good dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".AIXFY", "last_sync.json")); err != nil {
+		t.Fatalf("last_sync.json was not written: %v", err)
+	}
+	// .AIXFY as a regular file: the write must fail loudly, not
+	// silently pretend the metadata was recorded.
+	dir2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir2, ".AIXFY"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs2, err := services.NewFileService(dir2, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc2 := NewDepsCommand(fs2, services.NewLogger(), realRepoLib(t, dir2))
+	if err := dc2.saveSyncMetadata(meta); err == nil {
+		t.Fatal("saveSyncMetadata with .AIXFY as a file: want an error, got none")
+	}
+}
+
+// P2 T2 (commands/UX): the Gradle dependencies.txt parser split
+// each line on every ">" — a file path containing ">" (legal on
+// Linux/macOS) was truncated at the first one, so the artifact
+// pointed at a nonexistent file. Only the first ">" separates the
+// coordinate from the path.
+func TestP2C_ParseGradleDepLine(t *testing.T) {
+	coord, path, ext, ok := parseGradleDepLine("com.example:demo:2.0:jar>/tmp/x/demo-2.0.jar")
+	if !ok || coord != "com.example:demo:2.0" || path != "/tmp/x/demo-2.0.jar" || ext != "jar" {
+		t.Fatalf("normal line: got (%q, %q, %q, %v)", coord, path, ext, ok)
+	}
+	coord, path, ext, ok = parseGradleDepLine("com.example:demo:2.0:jar>/tmp/we>ird/demo-2.0.jar")
+	if !ok || path != "/tmp/we>ird/demo-2.0.jar" {
+		t.Fatalf("path with '>': got path %q, want the full /tmp/we>ird/demo-2.0.jar", path)
+	}
+	if _, _, _, ok := parseGradleDepLine("com.example:demo:2.0:jar"); ok {
+		t.Fatal("line without '>': want not-ok")
+	}
+	if _, _, _, ok := parseGradleDepLine("com.example:demo>/tmp/x.jar"); ok {
+		t.Fatal("short coordinate: want not-ok")
+	}
+	if _, _, _, ok := parseGradleDepLine(""); ok {
+		t.Fatal("empty line: want not-ok")
+	}
+}
 
 // P2 T2 (commands/UX): `aixfy doctor` warned about Git LFS even
 // when the Gradle launcher jar was already present and valid —

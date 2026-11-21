@@ -582,13 +582,43 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		Resolver:             cfg.Resolver,
 		Repositories:         cfg.Repositories,
 	}
-	metaBytes, errMeta := json.MarshalIndent(meta, "", "  ")
-	if errMeta == nil {
-		os.MkdirAll(dc.fs.DotAIXFYDir(), 0755)
-		os.WriteFile(filepath.Join(dc.fs.DotAIXFYDir(), "last_sync.json"), metaBytes, 0644)
+	if err := dc.saveSyncMetadata(meta); err != nil {
+		dc.lgr.Warn(fmt.Sprintf("Could not record sync metadata: %v — the next run will sync again.", err))
 	}
 
 	return 0
+}
+
+// saveSyncMetadata records the sync in .AIXFY/last_sync.json, so the
+// next run can tell whether anything changed. A failed write used
+// to be ignored silently, leaving stale metadata behind.
+func (dc *DepsCommand) saveSyncMetadata(meta SyncMetadata) error {
+	metaBytes, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dc.fs.DotAIXFYDir(), 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dc.fs.DotAIXFYDir(), "last_sync.json"), metaBytes, 0644)
+}
+
+// parseGradleDepLine splits one dependencies.txt line — the format
+// the Gradle printDependencyPaths task writes — into its
+// coordinate (group:artifact:version), file path and extension.
+// Only the FIRST ">" separates the two halves: a file path may
+// itself contain ">" (legal on Linux/macOS), and splitting on every
+// one truncated the path at the first of them.
+func parseGradleDepLine(line string) (coord, filePath, extension string, ok bool) {
+	coordStr, path, found := strings.Cut(line, ">")
+	if !found || coordStr == "" || path == "" {
+		return "", "", "", false
+	}
+	coordParts := strings.Split(coordStr, ":")
+	if len(coordParts) < 4 {
+		return "", "", "", false
+	}
+	return coordParts[0] + ":" + coordParts[1] + ":" + coordParts[2], path, coordParts[3], true
 }
 
 // syncArtifacts resolves every coordinate in coords, downloads the
@@ -712,6 +742,14 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 				return true // missing from cache!
 			}
 		}
+		for _, coord := range cfg.SharedDeps {
+			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
+				continue
+			}
+			if !dc.boxHasCoord(dc.lib.ExtensionDepsBox, coord) {
+				return true // missing from cache!
+			}
+		}
 	} else {
 		hasRemote := false
 		for _, coord := range cfg.Dependencies {
@@ -727,6 +765,12 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 			}
 		}
 		for _, coord := range cfg.CompileTime {
+			if !services.HasExtFold(coord, ".jar") && !services.HasExtFold(coord, ".aar") {
+				hasRemote = true
+				break
+			}
+		}
+		for _, coord := range cfg.SharedDeps {
 			if !services.HasExtFold(coord, ".jar") && !services.HasExtFold(coord, ".aar") {
 				hasRemote = true
 				break
@@ -1522,21 +1566,15 @@ task printDependencyPaths {
 		if line == "" {
 			continue
 		}
-		parts := strings.Split(line, ">")
-		if len(parts) < 2 {
+		coordStr, filePath, ext, ok := parseGradleDepLine(line)
+		if !ok {
 			continue
 		}
-		coordStr := parts[0]
-		filePath := parts[1]
-
 		coordParts := strings.Split(coordStr, ":")
-		if len(coordParts) < 4 {
-			continue
-		}
 		groupId := coordParts[0]
 		artifactId := coordParts[1]
 		version := coordParts[2]
-		extension := coordParts[3]
+		extension := ext
 
 		canonicalCoord := groupId + ":" + artifactId + ":" + version
 
