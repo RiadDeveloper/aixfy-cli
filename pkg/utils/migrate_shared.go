@@ -263,23 +263,38 @@ func yamlQuote(v string) string {
 // backupIfExists copies an existing file to <path>.pre-aixfy.bak before
 // it is overwritten, so an in-place migration never silently destroys
 // a hand-written README.md, .gitignore or editor file. No-op when the
-// file does not exist yet (fresh destination).
-func backupIfExists(path string) {
-	if _, err := os.Stat(path); err != nil {
-		return
+// file does not exist yet (fresh destination), or when a backup already
+// exists (the first backup is kept). A failed read or write is an
+// error: the old code ignored both and the caller overwrote the
+// original anyway, so the file the backup was meant to protect was
+// lost with no backup at all.
+func backupIfExists(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil
 	}
 	bak := path + ".pre-aixfy.bak"
-	if _, err := os.Stat(bak); err == nil {
-		return // keep the first backup; do not overwrite it
+	if bakInfo, err := os.Stat(bak); err == nil {
+		if !bakInfo.Mode().IsRegular() {
+			return fmt.Errorf("backup path %s already exists and is not a regular file — cannot back up %s", bak, path)
+		}
+		return nil // keep the first backup; do not overwrite it
 	}
-	if data, err := os.ReadFile(path); err == nil {
-		_ = os.WriteFile(bak, data, 0644)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("failed to back up %s before overwriting it: %v", path, err)
 	}
+	if err := os.WriteFile(bak, data, info.Mode().Perm()); err != nil {
+		return fmt.Errorf("failed to write backup %s: %v", bak, err)
+	}
+	return nil
 }
 
 // writeScaffoldFile backs up an existing file, then writes content.
 func writeScaffoldFile(path string, content []byte) error {
-	backupIfExists(path)
+	if err := backupIfExists(path); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}

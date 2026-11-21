@@ -29,3 +29,52 @@ func TestP2_D_MigrateClasspathOutputPath(t *testing.T) {
 		t.Errorf(".classpath still points at the stale .AIXFY/bin output path:\n%s", out)
 	}
 }
+
+// P2 T3 (migrate): backupIfExists silently ignored a failed backup
+// write (and a failed read) and the caller overwrote the original
+// anyway — the backup that was supposed to protect a hand-written
+// README.md/.gitignore/editor file never existed. A backup failure
+// is an error now, and the original is left untouched.
+func TestP2_D_BackupFailureFailsLoudly(t *testing.T) {
+	projectDir := t.TempDir()
+	readme := filepath.Join(projectDir, "README.md")
+	original := []byte("# my hand-written readme\n")
+	if err := os.WriteFile(readme, original, 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Make the backup unwritable: a directory already sits where
+	// the .pre-aixfy.bak file should go.
+	if err := os.MkdirAll(readme+".pre-aixfy.bak", 0755); err != nil {
+		t.Fatal(err)
+	}
+	err := ScaffoldConfigs(projectDir, "MyExt", []string{"me"}, "1.0", 7, false,
+		nil, nil, nil, nil, nil, nil, nil, nil, "")
+	if err == nil {
+		t.Fatal("ScaffoldConfigs succeeded with an unwritable backup path — the original was overwritten without a backup")
+	}
+	kept, err := os.ReadFile(readme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(kept) != string(original) {
+		t.Errorf("original README.md was overwritten despite the failed backup: %q", kept)
+	}
+}
+
+// Direct check: backupIfExists reports a read failure instead of
+// silently skipping the backup.
+func TestP2_D_BackupIfExistsReportsErrors(t *testing.T) {
+	dir := t.TempDir()
+	// A directory as the "file" fails the read.
+	if err := backupIfExists(filepath.Join(dir, "somedir")); err != nil {
+		t.Fatalf("backup of a missing file should be a no-op, got: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "somedir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// os.Stat succeeds on a directory; ReadFile on a directory
+	// fails, so the backup must fail loudly.
+	if err := backupIfExists(filepath.Join(dir, "somedir")); err == nil {
+		t.Error("backupIfExists succeeded reading a directory — expected a loud error")
+	}
+}
