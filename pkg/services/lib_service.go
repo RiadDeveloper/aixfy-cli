@@ -1,6 +1,7 @@
 package services
 
 import (
+	"archive/zip"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -534,9 +535,10 @@ func (ls *LibService) ExtractAars(aars []string) error {
 		}
 
 		if !ls.aarExtractionValid(aar, dest) {
-			// Missing, partial/corrupt (no classes.jar or
-			// AndroidManifest.xml), or older than the AAR: a stale
-			// extraction used to be reused forever.
+			// Missing, partial/corrupt (no AndroidManifest.xml,
+			// or no classes.jar for an AAR that ships one), or
+			// older than the AAR: a stale extraction used to be
+			// reused forever.
 			_ = os.RemoveAll(dest)
 			if err := utils.Unzip(aar, dest); err != nil {
 				return err
@@ -547,23 +549,50 @@ func (ls *LibService) ExtractAars(aars []string) error {
 }
 
 // aarExtractionValid reports whether dest holds a complete, fresh
-// extraction of aar: classes.jar and AndroidManifest.xml present, and
-// the extraction newer than the AAR itself.
+// extraction of aar: AndroidManifest.xml present, and classes.jar
+// present — unless the AAR itself ships no classes.jar (a
+// resource-only AAR), in which case the manifest alone proves the
+// extraction. Freshness is judged against the AAR's mtime using the
+// manifest when there is no classes.jar. A resource-only extraction
+// used to be re-extracted on every build because classes.jar was
+// required unconditionally.
 func (ls *LibService) aarExtractionValid(aar, dest string) bool {
-	classesJar := filepath.Join(dest, "classes.jar")
 	manifest := filepath.Join(dest, "AndroidManifest.xml")
-	jarInfo, err := os.Stat(classesJar)
+	manInfo, err := os.Stat(manifest)
 	if err != nil {
-		return false
-	}
-	if _, err := os.Stat(manifest); err != nil {
 		return false
 	}
 	aarInfo, err := os.Stat(aar)
 	if err != nil {
 		return false
 	}
-	return !jarInfo.ModTime().Before(aarInfo.ModTime())
+	if jarInfo, err := os.Stat(filepath.Join(dest, "classes.jar")); err == nil {
+		return !jarInfo.ModTime().Before(aarInfo.ModTime())
+	}
+	// No classes.jar in the extraction: valid only if the AAR
+	// itself ships none, otherwise the extraction is partial.
+	if aarHasClassesJar(aar) {
+		return false
+	}
+	return !manInfo.ModTime().Before(aarInfo.ModTime())
+}
+
+// aarHasClassesJar reports whether the AAR archive contains a
+// classes.jar entry. On any read error it returns true (conservative:
+// treat the extraction as incomplete so it is redone, surfacing the
+// real error from the unzip).
+func aarHasClassesJar(aar string) bool {
+	r, err := zip.OpenReader(aar)
+	if err != nil {
+		return true
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		if f.Name == "classes.jar" {
+			return true
+		}
+	}
+	return false
 }
 
 func (ls *LibService) BuildLibArtifacts() ([]resolver.Artifact, error) {
