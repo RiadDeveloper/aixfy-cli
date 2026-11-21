@@ -429,6 +429,7 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	}
 
 	if cfg == nil {
+		dc.lgr.Info("Sync complete.")
 		return 0
 	}
 
@@ -585,6 +586,11 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	if err := dc.saveSyncMetadata(meta); err != nil {
 		dc.lgr.Warn(fmt.Sprintf("Could not record sync metadata: %v — the next run will sync again.", err))
 	}
+
+	// The run used to end with the last task line ("Adding
+	// resolved dependencies…") and no closing line, so a sync
+	// that finished and one that died quietly looked the same.
+	dc.lgr.Info("Sync complete.")
 
 	return 0
 }
