@@ -323,6 +323,12 @@ func (l *LocalRepository) FetchRaw(path string) (*FetchResult, error) {
 	if info.Size() == 0 {
 		return nil, nil
 	}
+	// A cached file is local disk, but it is still untrusted input
+	// for memory purposes: a hand-placed multi-gigabyte file must
+	// not be slurped whole (see maxFetchBytes).
+	if info.Size() > maxFetchBytes {
+		return nil, fmt.Errorf("cached file %s is %d bytes, over the %d-byte fetch limit", path, info.Size(), maxFetchBytes)
+	}
 	data, err := os.ReadFile(full)
 	if err != nil {
 		return nil, err
@@ -641,10 +647,19 @@ func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 			return nil, nil
 		}
 		if resp.StatusCode == http.StatusOK {
-			data, err := io.ReadAll(resp.Body)
+			// Bound the read: a server that streams forever (or
+			// serves a multi-gigabyte "artifact") used to be
+			// slurped whole with io.ReadAll and could OOM the
+			// process — the 30s timeout bounds time, not bytes.
+			// Read one byte past the limit so an over-limit body
+			// is detected instead of silently truncated.
+			data, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
 			resp.Body.Close()
 			if err != nil {
 				return nil, err
+			}
+			if int64(len(data)) > maxFetchBytes {
+				return nil, fmt.Errorf("response for %s exceeds the %d-byte fetch limit", sanitizeURL(targetURL), maxFetchBytes)
 			}
 			return &FetchResult{
 				Content:   data,
@@ -654,7 +669,9 @@ func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500
 		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
 		// Drain the body so the connection can be reused, then close.
-		_, _ = io.Copy(io.Discard, resp.Body)
+		// The drain is bounded too: an error response with an
+		// unbounded body must not stall the retry loop.
+		_, _ = io.CopyN(io.Discard, resp.Body, maxRetryDrainBytes)
 		resp.Body.Close()
 		if !retryable || attempt == maxFetchAttempts {
 			if attempts > 1 {
@@ -674,6 +691,18 @@ func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 // maxRetryAfter caps a server-sent Retry-After so one slow response
 // cannot stall a build for minutes.
 const maxFetchAttempts = 3
+
+// maxFetchBytes caps a single fetched file (remote body or cached
+// file): 512 MiB. No legitimate Maven artifact for an App Inventor
+// extension is anywhere near that size (the largest resolved here
+// are tens of megabytes), while an unbounded read lets a hostile or
+// broken server OOM the process. A var, not a const, so tests can
+// lower it without serving half a gigabyte.
+var maxFetchBytes int64 = 512 << 20
+
+// maxRetryDrainBytes caps how much of a failed response body is
+// drained for connection reuse.
+const maxRetryDrainBytes = 1 << 20
 
 const maxRetryAfter = 30 * time.Second
 
