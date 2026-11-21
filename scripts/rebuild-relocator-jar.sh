@@ -18,7 +18,7 @@ unset JDK_JAVA_OPTIONS
 PROJ="$REPO_ROOT/aixfy-relocator"
 M2="$HOME_DIR/.gradle/caches/modules-2/files-2.1"
 MVN="$HOME_DIR/workspace/maven-cache/maven2"
-WORK=/tmp/relocator-rebuild
+WORK="$HOME_DIR/workspace/aixfy-rebuild-work/relocator"
 rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/uber"
 
 # Deterministic jar lookup across the Gradle cache and the local Maven
