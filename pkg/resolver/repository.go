@@ -305,13 +305,45 @@ func (l *LocalRepository) ListVersions(groupId, artifactId string) ([]MavenVersi
 	for _, entry := range entries {
 		if entry.IsDir() {
 			vStr := entry.Name()
-			pomPath := filepath.Join(dirPath, vStr, artifactId+"-"+vStr+".pom")
-			if _, err := os.Stat(pomPath); err == nil {
+			if versionDirHasArtifact(filepath.Join(dirPath, vStr), artifactId, vStr) {
 				versions = append(versions, ParseMavenVersion(vStr))
 			}
 		}
 	}
 	return versions, nil
+}
+
+// versionDirHasArtifact reports whether a version directory holds
+// the artifact itself: the pom (<artifact>-<version>.pom) or any
+// other artifact file with the <artifact>-<version>. prefix (jar,
+// aar, ...). A version installed without its pom used to be
+// invisible to ListVersions. Checksum sidecars (.sha1/.md5/...) do
+// not count: a lone sidecar proves nothing was installed.
+func versionDirHasArtifact(dir, artifactId, version string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	prefix := artifactId + "-" + version + "."
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		switch {
+		case strings.HasSuffix(name, ".sha1"),
+			strings.HasSuffix(name, ".md5"),
+			strings.HasSuffix(name, ".sha256"),
+			strings.HasSuffix(name, ".sha512"):
+			continue
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func (l *LocalRepository) FetchRaw(path string) (*FetchResult, error) {
