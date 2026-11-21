@@ -160,6 +160,11 @@ if !GRADLE_JAR_SIZE! LEQ 1000 (
 :: `aixfy sync`) — it must not ship in dist/.
 echo ==^> Bundling local compilers and libraries...
 xcopy /E /I /Y "%AIXFY_HOME%\lib" "%DIST_DIR%\lib" > nul
+set "XCOPY_ERR=!errorlevel!"
+if !XCOPY_ERR! neq 0 (
+    echo [ERROR] Failed to copy lib\ directory to dist\ ^(xcopy error !XCOPY_ERR!^).
+    exit /b !XCOPY_ERR!
+)
 if exist "%DIST_DIR%\lib\dependencies" rd /s /q "%DIST_DIR%\lib\dependencies"
 :: Defensive: a working tree synced by an older aixfy still has
 :: the store under its old name.
