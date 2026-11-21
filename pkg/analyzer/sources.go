@@ -986,8 +986,168 @@ var componentBaseNames = map[string]bool{
 
 var (
 	javaClassExtendsRe = regexp.MustCompile(`\bclass\s+(\w+)(?:\s*<[^>]*>)?(?:\s+extends\s+([\w.]+))?`)
-	ktClassExtendsRe   = regexp.MustCompile(`\bclass\s+(\w+)(?:\s*<[^>]*>)?(?:\s*:\s*([\w.]+))?`)
+	// Kotlin class names only: the supertype follows an optional
+	// type-parameter list and an optional primary-constructor
+	// parameter list, which a plain regex cannot skip (balanced
+	// parens) — see ktClassSupertype.
+	ktClassNameRe = regexp.MustCompile(`\bclass\s+(\w+)`)
 )
+
+// isKtIdentChar reports whether c can appear in a Kotlin identifier
+// (ASCII fast path; non-ASCII bytes are treated as identifier chars,
+// which is safe here — they only extend a name scan).
+func isKtIdentChar(c byte) bool {
+	return c == '_' || c == '$' || (c >= '0' && c <= '9') ||
+		(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80
+}
+
+// skipKtBalanced returns the index just past the bracket matching the
+// opener at i, skipping over string/char literals, backtick identifiers
+// and comments so a bracket inside any of those cannot close the group
+// early. Returns len(text) when the group never closes.
+func skipKtBalanced(text string, i int, open, close byte) int {
+	depth := 0
+	n := len(text)
+	for i < n {
+		c := text[i]
+		switch {
+		case c == '/' && i+1 < n && text[i+1] == '/':
+			for i < n && text[i] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < n && text[i+1] == '*':
+			d := 1
+			i += 2
+			for i < n && d > 0 {
+				if text[i] == '/' && i+1 < n && text[i+1] == '*' {
+					d++
+					i += 2
+				} else if text[i] == '*' && i+1 < n && text[i+1] == '/' {
+					d--
+					i += 2
+				} else {
+					i++
+				}
+			}
+		case c == '`':
+			i++
+			for i < n && text[i] != '`' {
+				i++
+			}
+			if i < n {
+				i++
+			}
+		case c == '"':
+			if i+2 < n && text[i+1] == '"' && text[i+2] == '"' {
+				// Raw string: runs to the next """.
+				i += 3
+				for i < n {
+					if text[i] == '"' && i+2 < n && text[i+1] == '"' && text[i+2] == '"' {
+						i += 3
+						break
+					}
+					i++
+				}
+			} else {
+				i++
+				for i < n && text[i] != '"' {
+					if text[i] == '\\' {
+						i++
+					}
+					i++
+				}
+				if i < n {
+					i++
+				}
+			}
+		case c == '\'':
+			i++
+			for i < n && text[i] != '\'' {
+				if text[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			if i < n {
+				i++
+			}
+		case c == open:
+			depth++
+			i++
+		case c == close:
+			depth--
+			i++
+			if depth == 0 {
+				return i
+			}
+		default:
+			i++
+		}
+	}
+	return n
+}
+
+// ktClassSupertype scans a Kotlin class header starting just past the
+// class name (index i) and returns the first supertype name, or "".
+// It skips an optional type-parameter list, optional annotations and
+// an explicit `constructor` keyword, and the optional
+// primary-constructor parameter list — `class Foo(container: ...) :
+// AndroidNonvisibleComponent(...)` — before reading the supertype
+// after `:`. A regex cannot do this: the constructor list holds
+// balanced parens (and may hold nested calls in default values).
+func ktClassSupertype(text string, i int) string {
+	n := len(text)
+	skipWS := func() {
+		for i < n {
+			switch text[i] {
+			case ' ', '\t', '\n', '\r':
+				i++
+			default:
+				return
+			}
+		}
+	}
+	skipWS()
+	if i < n && text[i] == '<' {
+		i = skipKtBalanced(text, i, '<', '>')
+		skipWS()
+	}
+	for {
+		skipWS()
+		if i < n && text[i] == '@' {
+			i++
+			for i < n && (isKtIdentChar(text[i]) || text[i] == '.') {
+				i++
+			}
+			skipWS()
+			if i < n && text[i] == '(' {
+				i = skipKtBalanced(text, i, '(', ')')
+			}
+			continue
+		}
+		if i+len("constructor") <= n && text[i:i+len("constructor")] == "constructor" &&
+			(i+len("constructor") == n || !isKtIdentChar(text[i+len("constructor")])) {
+			i += len("constructor")
+			continue
+		}
+		break
+	}
+	skipWS()
+	if i < n && text[i] == '(' {
+		i = skipKtBalanced(text, i, '(', ')')
+		skipWS()
+	}
+	if i < n && text[i] == ':' {
+		i++
+		skipWS()
+		start := i
+		for i < n && (isKtIdentChar(text[i]) || text[i] == '.') {
+			i++
+		}
+		return text[start:i]
+	}
+	return ""
+}
 
 // collectProjectComponentTypes finds classes declared in the project's
 // own sources that extend a MIT component base type, directly or
@@ -1005,11 +1165,13 @@ func collectProjectComponentTypes(files []SourceFile) map[string]bool {
 		if m := enumPkgRe.FindStringSubmatch(text); m != nil {
 			pkg = m[1]
 		}
-		re := javaClassExtendsRe
 		if f.Lang == "kotlin" {
-			re = ktClassExtendsRe
+			for _, m := range ktClassNameRe.FindAllStringSubmatchIndex(text, -1) {
+				decls = append(decls, decl{name: text[m[2]:m[3]], super: ktClassSupertype(text, m[1]), pkg: pkg})
+			}
+			continue
 		}
-		for _, m := range re.FindAllStringSubmatch(text, -1) {
+		for _, m := range javaClassExtendsRe.FindAllStringSubmatch(text, -1) {
 			decls = append(decls, decl{name: m[1], super: m[2], pkg: pkg})
 		}
 	}
