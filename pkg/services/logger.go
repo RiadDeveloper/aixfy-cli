@@ -189,7 +189,13 @@ func (l *Logger) StopTask(success ...bool) {
 		line = fmt.Sprintf("  %s %s %s", statusIcon, l.taskTitle, color.New(color.FgHiBlack).Sprint(timeStr))
 	}
 
-	fmt.Println(line)
+	// On a non-TTY with nothing logged, line stays "": there is no
+	// start line to rewrite and no summary to print, so print
+	// nothing. fmt.Println("") used to emit a stray blank line
+	// for every quiet task in piped output.
+	if line != "" {
+		fmt.Println(line)
+	}
 	l.isTaskRunning = false
 	l.hasTaskLogged = false
 }
