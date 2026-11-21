@@ -259,7 +259,7 @@ class Property(
             } catch (e: Exception) {
                 throw IllegalStateException(
                     "Cannot convert the type of simple property \"$name\" ($typeName) to a YAIL type: ${e.message}. " +
-                    "Use a YAIL type (String, int, boolean, YailList, YailDictionary, ...) or a component type.", e
+                    "Use a YAIL type (String, int, boolean, YailList, YailDictionary, YailProcedure, ...) or a component type.", e
                 )
             }
         }

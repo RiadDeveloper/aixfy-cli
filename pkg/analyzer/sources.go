@@ -1032,6 +1032,14 @@ func yailTypeOK(raw, lang string, imports []string, optionEnums, projectComponen
 		"YailList", "com.google.appinventor.components.runtime.util.YailList",
 		"YailDictionary", "com.google.appinventor.components.runtime.util.YailDictionary",
 		"YailObject", "com.google.appinventor.components.runtime.util.YailObject",
+		// YailProcedure -> the "procedure" YAIL type: a blocks procedure
+		// passed in as a callback, invoked from the extension with
+		// procedure.call(...). MIT's ComponentProcessor has the same
+		// branch (returning "procedure"), but compares the TypeMirror
+		// with a String, so it is dead code there; the processor fork
+		// implements the intended mapping, and the analyzer must agree
+		// with it instead of rejecting the parameter.
+		"YailProcedure", "com.google.appinventor.components.runtime.util.YailProcedure",
 		"List", "java.util.List":
 		// Still check the generic arguments below: List<HashMap<…>>
 		// must fail even though List itself is fine.
@@ -1129,7 +1137,7 @@ func checkBadType(base string) (bool, string) {
 		base == "Collection" || base == "java.util.Collection":
 		return false, "use YailList instead of a Java collection"
 	}
-	return false, fmt.Sprintf("App Inventor cannot turn %s into a block type — use a supported type (String, int, boolean, YailList, YailDictionary, a component, or void)", base)
+	return false, fmt.Sprintf("App Inventor cannot turn %s into a block type — use a supported type (String, int, boolean, YailList, YailDictionary, YailProcedure, a component, or void)", base)
 }
 
 // ==========================================

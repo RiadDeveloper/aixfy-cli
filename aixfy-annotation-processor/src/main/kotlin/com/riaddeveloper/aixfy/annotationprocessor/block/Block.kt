@@ -32,7 +32,7 @@ abstract class Block(val element: ExecutableElement) {
             // naming the block and the type, so the user knows what to fix.
             throw IllegalStateException(
                 "Cannot convert the return type of \"${element.simpleName}\" (${element.returnType}) to a YAIL type: ${e.message}. " +
-                "Use a YAIL type (String, int, boolean, YailList, YailDictionary, ...) or a component type.", e
+                "Use a YAIL type (String, int, boolean, YailList, YailDictionary, YailProcedure, ...) or a component type.", e
             )
         }
     } else {
@@ -102,7 +102,7 @@ abstract class ParameterizedBlock(element: ExecutableElement) : Block(element) {
             } catch (e: Exception) {
                 throw IllegalStateException(
                     "Cannot convert parameter \"${param.simpleName}\" of \"${element.simpleName}\" (${param.asType()}) to a YAIL type: ${e.message}. " +
-                    "Use a YAIL type (String, int, boolean, YailList, YailDictionary, ...) or a component type.", e
+                    "Use a YAIL type (String, int, boolean, YailList, YailDictionary, YailProcedure, ...) or a component type.", e
                 )
             },
             helper = helper,

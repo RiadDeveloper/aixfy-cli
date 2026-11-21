@@ -136,6 +136,21 @@ Extensions are plain Java/Kotlin classes on the JVM, so they can be unit-tested 
 
 Besides the post-compile checks, the analyzer reads your sources before compiling and catches four mistakes that only show up at runtime otherwise: a duplicate block name in one component, a block returning or taking a type App Inventor cannot represent (with the fix — for example `HashMap` → `YailDictionary`), a version number that was not bumped after a change (warning), and a Java API call that needs a higher `min_sdk` than the project sets (for example `java.time.*` below SDK 26).
 
+### Procedures as parameters (`YailProcedure`)
+
+A method can take a blocks procedure as a callback: declare the parameter as `com.google.appinventor.components.runtime.util.YailProcedure` and invoke it with `procedure.call(...)` (the result is never null — a procedure with no return gives `false`). In `components.json` the parameter has the YAIL type `procedure`, so the Designer shows a procedure socket for it. One honest note: MIT's own `ComponentProcessor` has a `YailProcedure` → `procedure` branch, but it compares the type object with a string, so it never fires there and MIT's processor rejects the parameter — Aixfy implements the mapping MIT intended, by comparing the type name.
+
+```java
+import com.google.appinventor.components.runtime.util.YailProcedure;
+
+@SimpleFunction(description = "Calls the procedure once for each count.")
+public void Repeat(int times, YailProcedure callback) {
+  for (int i = 0; i < times; i++) {
+    callback.call(i);
+  }
+}
+```
+
 ### Compile SDK (`compile_sdk`)
 
 By default the extension compiles against the bundled `android.jar` (`lib/android/android-*/android.jar` — API 35 in this install). Set `compile_sdk:` in `aixfy.yml` to compile against another Android API level instead:

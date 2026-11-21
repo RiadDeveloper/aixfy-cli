@@ -273,13 +273,19 @@ fun yailTypeOf(name: String, isHelper: Boolean): String {
     if (name.startsWith("java.util.List")) return "list"
     // MIT ComponentProcessor.java: types starting with
     // ...runtime.util.Continuation are "continuation", and types
-    // starting with ...runtime.DataSource are "component". (MIT's
-    // YailProcedure -> "procedure" branch is deliberately NOT copied:
-    // it compares a TypeMirror with a String, so it is dead code in
-    // MIT itself and lacking it matches MIT behaviour.)
+    // starting with ...runtime.DataSource are "component".
     if (name.startsWith("com.google.appinventor.components.runtime.util.Continuation")) return "continuation"
     if (name.startsWith("com.google.appinventor.components.runtime.DataSource")) return "component"
     if (componentTypes.contains(name))         return "component"
+    // YailProcedure -> "procedure": MIT's ComponentProcessor has this
+    // branch too, but it compares the TypeMirror itself with a String
+    // (type.equals("...YailProcedure")), which is always false — dead
+    // code in MIT, so MIT's own processor rejects a YailProcedure
+    // parameter with "Cannot convert ... to Yail type". The intended
+    // YAIL type is "procedure" (Blockly maps it to a YailProcedure
+    // socket: YailTypeToBlocklyType("procedure") in utilities.js), so
+    // this compares the resolved type string instead and emits it.
+    if (name == "com.google.appinventor.components.runtime.util.YailProcedure") return "procedure"
     // Boxed primitives: MIT's error, before the helper fallback below
     // can invent a "<Boxed>Enum" type for them.
     boxedTypes[name]?.let { primitive ->
