@@ -858,7 +858,9 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 
 	// 4. Extract assets/aiwebres
 	destAssets := filepath.Join(destProjectDir, "assets")
-	os.MkdirAll(destAssets, 0755)
+	if err := os.MkdirAll(destAssets, 0755); err != nil {
+		return "", fmt.Errorf("failed to create assets folder: %v", err)
+	}
 	if err := ExtractAixAssets(extensionAixPath, destAssets); err != nil {
 		// Warn but do not fail: a missing icon/assets must not
 		// block the migration, but the user has to know — without
@@ -885,12 +887,16 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 	}
 
 	// Delete template aiwebres if copied
-	os.RemoveAll(filepath.Join(srcPkgDir, "aiwebres"))
+	if err := os.RemoveAll(filepath.Join(srcPkgDir, "aiwebres")); err != nil {
+		return "", fmt.Errorf("failed to remove template aiwebres directory: %v", err)
+	}
 
 	// 6. Copy dependencies
 	templateDeps := filepath.Join(templateDir, "lib", "deps")
 	destDeps := filepath.Join(destProjectDir, "deps")
-	os.MkdirAll(destDeps, 0755)
+	if err := os.MkdirAll(destDeps, 0755); err != nil {
+		return "", fmt.Errorf("failed to create deps folder: %v", err)
+	}
 	if fi, err := os.Stat(templateDeps); err == nil && fi.IsDir() {
 		if err := CopyDir(templateDeps, destDeps); err != nil {
 			return "", fmt.Errorf("failed to copy dependencies: %v", err)
@@ -1029,7 +1035,9 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 
 	// 4. Extract assets/aiwebres
 	destAssets := filepath.Join(destProjectDir, "assets")
-	os.MkdirAll(destAssets, 0755)
+	if err := os.MkdirAll(destAssets, 0755); err != nil {
+		return "", fmt.Errorf("failed to create assets folder: %v", err)
+	}
 	if err := ExtractAixAssets(extensionAixPath, destAssets); err != nil {
 		// Warn but do not fail: a missing icon/assets must not
 		// block the migration, but the user has to know — without
@@ -1056,11 +1064,15 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 	}
 
 	// Delete template aiwebres if copied
-	os.RemoveAll(filepath.Join(srcPkgDir, "aiwebres"))
+	if err := os.RemoveAll(filepath.Join(srcPkgDir, "aiwebres")); err != nil {
+		return "", fmt.Errorf("failed to remove template aiwebres directory: %v", err)
+	}
 
 	// 6. Copy libraries using build.xml copy mappings
 	destDeps := filepath.Join(destProjectDir, "deps")
-	os.MkdirAll(destDeps, 0755)
+	if err := os.MkdirAll(destDeps, 0755); err != nil {
+		return "", fmt.Errorf("failed to create deps folder: %v", err)
+	}
 
 	if len(allUsesLibs) > 0 {
 		if _, err := os.Stat(libDir); err != nil {

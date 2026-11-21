@@ -938,3 +938,50 @@ func TestP2_D_AI2PublicDepsDirResolves(t *testing.T) {
 		t.Fatalf("dup.jar was not copied to deps/: %v", err)
 	}
 }
+
+// P2 T3 (migrate) — F-12 VERIFIED FIXED by the D11 batch, pinned
+// here: Legacy kept a missing lib in aixfy.yml (loud fail at build)
+// while AI2 silently dropped it from depsList. After D11 the AI2
+// path fails loudly at migrate time for an unmapped/absent lib
+// (TestAuditD11AI2LibraryCopyFailureFails, unmapped-lib error), so
+// no lib can reach depsList construction un-copied; the Legacy path
+// still keeps the missing lib in the yml, which fails loudly at
+// build time. Both sides are loud now — nothing is dropped silently.
+func TestP2_D_LegacyKeepsMissingLibInYml(t *testing.T) {
+	tmpDir := t.TempDir()
+	tmpl := filepath.Join(tmpDir, "tmpl")
+	comp := strings.Replace(auditTestExtJava,
+		"@DesignerComponent(version = 1, description = \"Test\")",
+		"@DesignerComponent(version = 1, description = \"Test\")\n@UsesLibraries(libraries = \"missing.jar\")", 1)
+	comp = strings.Replace(comp,
+		"import com.google.appinventor.components.annotations.DesignerComponent;",
+		"import com.google.appinventor.components.annotations.DesignerComponent;\nimport com.google.appinventor.components.annotations.UsesLibraries;", 1)
+	compDir := filepath.Join(tmpl, "src", "com", "example")
+	if err := os.MkdirAll(compDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(compDir, "TestExt.java"), []byte(comp), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpl, "build.xml"), []byte(`<project name="TestExt"/>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	aixPath := filepath.Join(tmpDir, "TestExt.aix")
+	writeAuditAix(t, aixPath, nil)
+	cwd := filepath.Join(tmpDir, "out")
+	if err := os.MkdirAll(cwd, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// No lib/deps directory at all: the lib is missing.
+	dest, err := MigrateTemplateLegacy(filepath.Join(tmpl, "build.xml"), aixPath, 0, cwd, nil, nil)
+	if err != nil {
+		t.Fatalf("legacy migration failed: %v", err)
+	}
+	yml, err := os.ReadFile(filepath.Join(dest, "aixfy.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(yml), "missing.jar") {
+		t.Errorf("legacy aixfy.yml dropped the missing lib instead of keeping it for a loud build failure:\n%s", yml)
+	}
+}
