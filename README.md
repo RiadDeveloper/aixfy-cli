@@ -173,6 +173,16 @@ compile_sdk: 35
 
 The level must be a real API level (1–36) and at least `min_sdk`, or the build fails at load time with the reason named. A level with a bundled jar uses that jar; otherwise Aixfy downloads `com.google.android:android` for the level through the normal Maven resolver (same repositories, same checksum verification, cached in the per-user dependency store). One honest limit: Google only ever published that artifact for old Android releases (up to 4.1.1.4, API 16), so API 17+ has no downloadable `android.jar` on Maven Central or the Google Maven repo — a level with no bundled jar and no published artifact fails the build loudly, listing the levels that are available. To use such a level, copy that platform's `android.jar` from an Android SDK into `lib/android/android-<level>/android.jar`. The build logs the level it used (`compile_sdk: 35`), and the same jar flows into the editor classpath, so `aixfy ide` and `aixfy sync` suggest exactly what the build compiles against.
 
+### Per-project JDK (`java_home`)
+
+By default the build uses `JAVA_HOME` or the JDK on `PATH`. Set `java_home:` in `aixfy.yml` to pin the JDK that compiles this project — `javac`, `kotlinc`, desugar and D8/R8 all use it:
+
+```yaml
+java_home: '/usr/lib/jvm/java-17-openjdk-amd64'
+```
+
+The path may be absolute or relative to the project directory (a leading `~` expands to your home directory). It is validated at load time and fails loudly when it is not a directory, has no `bin/java`, or has no `bin/javac` — a JRE is not a JDK, so pointing at one is an error, not a silent fallback to whatever `java` happens to be on `PATH`. One exception, by design: the Gradle daemon that resolves dependencies always uses the system JDK (it needs 17+), so `java_home` never breaks dependency sync.
+
 ### Block images and `aixfy copy`
 
 `aixfy build --blocks` (or `-b`) renders your extension's own blocks as PNGs into `out/blocks/<platform>/<Component>/…`, one image per block, plus a combined `blocks.png` per platform and component (one for each of `appinventor`, `kodular`, `niotron` and `androidbuilder`) with all its blocks stacked in order, and a `components.png` per platform (`out/blocks/<platform>/components.png`) with the whole extension's blocks — every component, in `components.json` order — stacked in a single image. `aixfy copy` puts a component's blocks on the clipboard as Blockly XML, so you can paste them straight into the Blocks editor with Ctrl+V.
