@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -55,12 +56,37 @@ func (r *PropertyAlignmentRule) Check(fs *services.FileService, cfg *config.Conf
 							Suggestion: "Change default value to 'true' or 'false'.",
 						})
 					}
+				} else if isNumericPropertyType(prop.Type) {
+					// A numeric property with a non-numeric
+					// default used to pass silently and the
+					// Designer showed a broken default. Text,
+					// list, component and color defaults are
+					// left alone — only numbers are checked.
+					if _, err := strconv.ParseFloat(prop.DefaultValue, 64); err != nil {
+						diags = append(diags, Diagnostic{
+							Level:      "WARNING",
+							Message:    fmt.Sprintf("Component '%s', Property '%s' has default value '%s' but type is %s.", comp.Name, prop.Name, prop.DefaultValue, prop.Type),
+							File:       comp.Name,
+							Suggestion: fmt.Sprintf("Change default value to a number."),
+						})
+					}
 				}
 			}
 		}
 	}
 
 	return diags
+}
+
+// isNumericPropertyType reports whether a Designer property type
+// takes a numeric default value.
+func isNumericPropertyType(typ string) bool {
+	switch strings.ToLower(typ) {
+	case "number", "integer", "int", "long", "float", "double", "short", "byte":
+		return true
+	default:
+		return false
+	}
 }
 
 // ==========================================
