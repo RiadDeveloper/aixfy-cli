@@ -135,40 +135,41 @@ func (fs *FileService) DotAIXFYDir() string {
 	return filepath.Join(fs.Cwd, ".AIXFY")
 }
 
-func (fs *FileService) BuildDir() string {
-	p := filepath.Join(fs.DotAIXFYDir(), "build")
-	os.MkdirAll(p, 0755)
+// ensureDir creates p (and parents) and returns it. A failure used
+// to be silently ignored by every caller, so a build directory that
+// could not be created only failed later with a confusing write
+// error far from the cause. Warn loudly at the failure point
+// instead — the path is still returned, so the caller's write
+// fails with the real error if it proceeds.
+func (fs *FileService) ensureDir(p string) string {
+	if err := os.MkdirAll(p, 0755); err != nil {
+		fs.Warn(fmt.Sprintf("could not create directory %s: %v", p, err))
+	}
 	return p
+}
+
+func (fs *FileService) BuildDir() string {
+	return fs.ensureDir(filepath.Join(fs.DotAIXFYDir(), "build"))
 }
 
 func (fs *FileService) BuildClassesDir() string {
-	p := filepath.Join(fs.BuildDir(), "classes")
-	os.MkdirAll(p, 0755)
-	return p
+	return fs.ensureDir(filepath.Join(fs.BuildDir(), "classes"))
 }
 
 func (fs *FileService) BuildRawDir() string {
-	p := filepath.Join(fs.BuildDir(), "raw")
-	os.MkdirAll(p, 0755)
-	return p
+	return fs.ensureDir(filepath.Join(fs.BuildDir(), "raw"))
 }
 
 func (fs *FileService) BuildFilesDir() string {
-	p := filepath.Join(fs.BuildDir(), "files")
-	os.MkdirAll(p, 0755)
-	return p
+	return fs.ensureDir(filepath.Join(fs.BuildDir(), "files"))
 }
 
 func (fs *FileService) BuildKaptDir() string {
-	p := filepath.Join(fs.BuildDir(), "kapt")
-	os.MkdirAll(p, 0755)
-	return p
+	return fs.ensureDir(filepath.Join(fs.BuildDir(), "kapt"))
 }
 
 func (fs *FileService) BuildAarsDir() string {
-	p := filepath.Join(fs.BuildDir(), "extracted-aars")
-	os.MkdirAll(p, 0755)
-	return p
+	return fs.ensureDir(filepath.Join(fs.BuildDir(), "extracted-aars"))
 }
 
 // TestDir is where `aixfy test` looks for test sources (<cwd>/test).
@@ -178,9 +179,7 @@ func (fs *FileService) TestDir() string {
 
 // TestClassesDir is where `aixfy test` compiles test sources to.
 func (fs *FileService) TestClassesDir() string {
-	p := filepath.Join(fs.BuildDir(), "test-classes")
-	os.MkdirAll(p, 0755)
-	return p
+	return fs.ensureDir(filepath.Join(fs.BuildDir(), "test-classes"))
 }
 
 func (fs *FileService) ResolveLibPath(subPaths ...string) (string, bool) {
