@@ -1318,6 +1318,64 @@ func gradleRepositoriesBlock(customRepos []string) string {
 	return b.String()
 }
 
+// gradleNotation translates a Maven coordinate (g:a:v,
+// g:a:packaging:v or g:a:packaging:classifier:v) to the Gradle
+// string notation the generated resolver build script needs.
+// Writing the raw Maven form made Gradle read a 4-part coordinate
+// as version=packaging (com.example:demo:jar:2.0 resolved
+// com.example:demo:jar) and reject a 5-part one outright as
+// invalid notation.
+//
+// The translation deliberately avoids the "@extension" form
+// (g:a:v@aar, g:a:v:classifier@jar): in Gradle an explicit
+// extension makes the dependency artifact-only, silently dropping
+// its transitive dependencies (verified live against Gradle
+// 9.9.1: "…:annotation-experimental:1.4.1@aar" resolved only the
+// AAR, while plain "…:1.4.1" resolved the AAR plus kotlin-stdlib
+// and its transitives; same for ":sources@jar" vs ":sources").
+// Gradle reads the packaging from the module's POM, so plain
+// g:a:v fetches the .aar for an aar-packaged module, with
+// transitives intact. The one exception is a classified non-jar
+// artifact (g:a:aar:classifier:v): no transitive-preserving
+// notation exists for it, so it keeps the @packaging form (right
+// file, transitives dropped — rare enough to accept, and loud
+// about it in the sync log is out of scope here).
+func gradleNotation(coord string) (string, error) {
+	c, err := resolver.ParseArtifactCoordinate(coord)
+	if err != nil {
+		return "", fmt.Errorf("invalid artifact coordinate %q: %w", coord, err)
+	}
+	if c.Classifier != "" {
+		if c.Packaging != "" && c.Packaging != "jar" {
+			return fmt.Sprintf("%s:%s:%s:%s@%s", c.GroupID, c.ArtifactID, c.Version, c.Classifier, c.Packaging), nil
+		}
+		return fmt.Sprintf("%s:%s:%s:%s", c.GroupID, c.ArtifactID, c.Version, c.Classifier), nil
+	}
+	return fmt.Sprintf("%s:%s:%s", c.GroupID, c.ArtifactID, c.Version), nil
+}
+
+// gradleDependenciesBlock renders the dependencies { ... } lines of
+// the generated Gradle resolver build script, with every coordinate
+// translated to Gradle notation first.
+func gradleDependenciesBlock(compileCoords, providedCoords []string) (string, error) {
+	var b strings.Builder
+	for _, d := range compileCoords {
+		notation, err := gradleNotation(d)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(fmt.Sprintf("\tdownloadDependencies %q\n", notation))
+	}
+	for _, d := range providedCoords {
+		notation, err := gradleNotation(d)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(fmt.Sprintf("\tdownloadDependencies %q\n", notation))
+	}
+	return b.String(), nil
+}
+
 func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string) error {
 	resolverDir := filepath.Join(dc.fs.BuildDir(), "gradle-resolver")
 	if err := os.MkdirAll(resolverDir, 0755); err != nil {
@@ -1350,12 +1408,9 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 		}
 	}
 
-	var depsBuilder strings.Builder
-	for _, d := range compileCoords {
-		depsBuilder.WriteString(fmt.Sprintf("\tdownloadDependencies %q\n", d))
-	}
-	for _, d := range providedCoords {
-		depsBuilder.WriteString(fmt.Sprintf("\tdownloadDependencies %q\n", d))
+	depsBlock, err := gradleDependenciesBlock(compileCoords, providedCoords)
+	if err != nil {
+		return err
 	}
 
 	buildGradle := `plugins {
@@ -1371,7 +1426,7 @@ configurations {
 }
 
 dependencies {
-` + depsBuilder.String() + `}
+` + depsBlock + `}
 
 task printDependencyPaths {
     doLast {
