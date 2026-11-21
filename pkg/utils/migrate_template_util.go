@@ -33,8 +33,19 @@ func EscapeJavaString(v string) string {
 			b.WriteString(`\r`)
 		case '\t':
 			b.WriteString(`\t`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
 		default:
-			b.WriteRune(r)
+			if r < 0x20 {
+				// Any other control character: a raw byte in a
+				// string literal breaks compilation (or worse,
+				// silently changes the value) — \u escape it.
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
 		}
 	}
 	return b.String()

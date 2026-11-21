@@ -458,3 +458,28 @@ func TestP2_D_RushMalformedDepFailsLoudly(t *testing.T) {
 		t.Errorf("error does not name the malformed entry: %v", err)
 	}
 }
+
+// P2 T3 (migrate): EscapeJavaString left \b, \f and other control
+// characters raw, so they broke out of the generated Java string
+// literal (a raw backspace/control byte in source) and broke
+// compilation of the migrated component.
+func TestP2_D_EscapeJavaStringControlChars(t *testing.T) {
+	cases := map[string]string{
+		"a\bb":   `a\bb`,
+		"a\fb":   `a\fb`,
+		"a\x01b": `a\u0001b`,
+		"a\x00b": `a\u0000b`,
+		"a\x1fb": `a\u001fb`,
+		"a\nb":   `a\nb`,
+		"a\tb":   `a\tb`,
+		"a\rb":   `a\rb`,
+		`a\b`:    `a\\b`,
+		`a"b`:    `a\"b`,
+		"plain":  "plain",
+	}
+	for in, want := range cases {
+		if got := EscapeJavaString(in); got != want {
+			t.Errorf("EscapeJavaString(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
