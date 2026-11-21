@@ -320,6 +320,37 @@ func findUsesFeatureDuplicate(nodes []*Node, nameAttr, required string) *Node {
 	return nil
 }
 
+// findUsesLibraryDuplicate finds a <uses-library> with the same
+// android:name AND the same android:required value. android:required
+// defaults to true when absent, so an absent value and "true" are
+// the same — but "false" is different: a library's required="false"
+// entry must not be dropped just because the main manifest declares
+// the same library as required.
+func findUsesLibraryDuplicate(nodes []*Node, nameAttr, required string) *Node {
+	if required == "" {
+		required = "true"
+	}
+	for _, node := range nodes {
+		if node.Name.Local != "uses-library" {
+			continue
+		}
+		if node.GetAndroidName() != nameAttr {
+			continue
+		}
+		req := node.GetAttr(AndroidNS, "required")
+		if req == "" {
+			req = node.GetAttr("*", "required")
+		}
+		if req == "" {
+			req = "true"
+		}
+		if req == required {
+			return node
+		}
+	}
+	return nil
+}
+
 func cloneNode(n *Node) *Node {
 	clone := &Node{
 		Name:    n.Name,
@@ -411,11 +442,20 @@ func mergeUsesSdk(dest *Node, src *Node) {
 // it carries an android:name it is deduplicated by (element, name);
 // otherwise it is deduplicated by full structural equality. Used for
 // <permission>, <permission-group>, <uses-library>,
-// <instrumentation> and manifest-level <meta-data>.
+// <instrumentation> and manifest-level <meta-data>. <uses-library> is
+// the exception to name-only dedup: entries with the same name but a
+// different android:required are distinct (see
+// findUsesLibraryDuplicate) and both must survive.
 func mergeNamedChild(dest *Node, src *Node) {
 	name := src.GetAndroidName()
 	if name != "" {
-		if duplicate := findDuplicateNode(dest.Children, src.Name.Local, name); duplicate == nil {
+		var duplicate *Node
+		if src.Name.Local == "uses-library" {
+			duplicate = findUsesLibraryDuplicate(dest.Children, name, src.GetAttr("*", "required"))
+		} else {
+			duplicate = findDuplicateNode(dest.Children, src.Name.Local, name)
+		}
+		if duplicate == nil {
 			dest.Children = append(dest.Children, cloneNode(src))
 		}
 		return
