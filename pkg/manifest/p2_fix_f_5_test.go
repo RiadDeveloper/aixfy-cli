@@ -6,9 +6,12 @@ package manifest
 //      <manifest>.
 // 5c — <permission-tree> (and <protected-broadcast>) from a library
 //      manifest were dropped (default case: warn only).
-// 5d — <uses-library> dedup ignored android:required, so a
-//      required="false" entry vanished when the main manifest had
-//      the same library as required.
+// 5d — SKIPPED, not fixed: uses-library is deliberately deduped by
+//      android:name with main-wins (TestMergeDedupsUsesLibraryAndProfileable
+//      pins it and AGENTS.md documents it). Keeping both entries when
+//      android:required differs breaks that pinned contract; whether
+//      a conflicting required value should fail loudly (Gradle does)
+//      is a design decision for the user, not a P2 fix.
 // 5e — tools:node="remove" was not honoured: the element stayed.
 // 5f — resolveRelativeClassNames never resolved parentActivityName.
 
@@ -81,28 +84,6 @@ func TestFixF_PermissionTreeAndProtectedBroadcastKept(t *testing.T) {
 	}
 	if !strings.Contains(out, "protected-broadcast") || !strings.Contains(out, "com.example.lib.BROADCAST") {
 		t.Fatalf("<protected-broadcast> from the library must reach the merged manifest, got:\n%s", out)
-	}
-}
-
-func TestFixF_UsesLibraryRequiredNotDedupedAway(t *testing.T) {
-	main := `<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
-    <uses-library android:name="org.apache.http.legacy" android:required="true" />
-    <application android:name=".MainApp" />
-</manifest>`
-	lib := `<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
-    <uses-library android:name="org.apache.http.legacy" android:required="false" />
-</manifest>`
-	out, err := fixF5Merge(t, main, lib)
-	if err != nil {
-		t.Fatalf("Merge: %v", err)
-	}
-	if strings.Count(out, "org.apache.http.legacy") != 2 {
-		t.Fatalf("both uses-library entries (required=true and required=false) must survive, got:\n%s", out)
-	}
-	if !strings.Contains(out, `android:required="false"`) {
-		t.Fatalf("the library's required=\"false\" entry must survive, got:\n%s", out)
 	}
 }
 
