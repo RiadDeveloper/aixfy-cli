@@ -77,6 +77,31 @@ type AntCopy struct {
 	ToFile string `xml:"toFile,attr"`
 }
 
+// UnmarshalXML accepts both spellings of the copy destination
+// attribute: Ant's own spelling is lowercase `tofile` (and MIT's
+// extension template uses it), but many build.xml files in the wild
+// write camelCase `toFile`. encoding/xml matches attribute names
+// case-sensitively, so the struct tag alone only ever parsed one of
+// the two — with the other spelling ToFile came out empty, the
+// mapping was skipped, and every library was reported unmapped.
+func (c *AntCopy) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type antCopy AntCopy // alias avoids recursion into this method
+	var v antCopy
+	if err := d.DecodeElement(&v, &start); err != nil {
+		return err
+	}
+	*c = AntCopy(v)
+	if c.ToFile == "" {
+		for _, attr := range start.Attr {
+			if strings.EqualFold(attr.Name.Local, "tofile") {
+				c.ToFile = attr.Value
+				break
+			}
+		}
+	}
+	return nil
+}
+
 type AntTarget struct {
 	Name   string    `xml:"name,attr"`
 	Copies []AntCopy `xml:"copy"`
@@ -652,11 +677,15 @@ func processMigratedSources(srcPkgDir string, compMap map[string]ComponentMetada
 // MigrateTemplateLegacy migrates a legacy template project to the AIXFY layout
 func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride int, cwd string, providedJars, providedSources []string) (destProjectDir string, err error) {
 	// On failure, remove the half-migrated destination instead of
-	// leaving a broken project behind.
+	// leaving a broken project behind. The path is kept in a
+	// separate local: every error return is `return "", ...`, which
+	// blanks the named destProjectDir before deferred calls run, so
+	// the deferred cleanup used to remove nothing at all.
 	createdDest := false
+	destToClean := ""
 	defer func() {
 		if err != nil && createdDest {
-			os.RemoveAll(destProjectDir)
+			os.RemoveAll(destToClean)
 		}
 	}()
 	// 1. Read aix metadata
@@ -686,6 +715,7 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 		return "", fmt.Errorf("failed to create destination dir: %v", err)
 	}
 	createdDest = true
+	destToClean = destProjectDir
 
 	templateDir := filepath.Dir(buildXmlPath)
 
@@ -807,10 +837,16 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 
 // MigrateTemplateAI2 migrates an AI2 source-style project using the build.xml libraries mapping
 func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride int, cwd string, providedJars, providedSources []string) (destProjectDir string, err error) {
+	// On failure, remove the half-migrated destination instead of
+	// leaving a broken project behind. The path is kept in a
+	// separate local: every error return is `return "", ...`, which
+	// blanks the named destProjectDir before deferred calls run, so
+	// the deferred cleanup used to remove nothing at all.
 	createdDest := false
+	destToClean := ""
 	defer func() {
 		if err != nil && createdDest {
-			os.RemoveAll(destProjectDir)
+			os.RemoveAll(destToClean)
 		}
 	}()
 	// 1. Read aix metadata
@@ -840,6 +876,7 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 		return "", fmt.Errorf("failed to create destination dir: %v", err)
 	}
 	createdDest = true
+	destToClean = destProjectDir
 
 	templateDir := filepath.Dir(buildXmlPath)
 
@@ -955,7 +992,16 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 				destLibPath := filepath.Join(destDeps, mappedKey)
 
 				if _, err := os.Stat(srcLibPath); err == nil {
-					CopyFile(srcLibPath, destLibPath)
+					// A failed copy used to be ignored and the
+					// library silently dropped from depsList, so
+					// the migration reported success while the
+					// built extension missed the library — the
+					// exact failure mode the unmapped-lib check
+					// above tries to prevent. Fail loudly,
+					// naming the library.
+					if err := CopyFile(srcLibPath, destLibPath); err != nil {
+						return "", fmt.Errorf("failed to copy library %s from %s: %v", mappedKey, srcLibPath, err)
+					}
 				} else {
 					// Check without suffix or search
 					return "", fmt.Errorf("library %s mapped from build.xml is absent at: %s", mappedKey, srcLibPath)
