@@ -39,6 +39,30 @@ Aixfy bundles most of its own toolchain instead of relying on system-installed S
 - `lib/appinventor/` — the App Inventor runtime APIs (e.g., `appinventor-annotations.jar`, `AndroidRuntime.jar`).
 - `javac` comes from the user's own JDK (`JAVA_HOME`/PATH); there is no bundled `javac` or `aapt2`.
 
+## Where the features live
+
+The features in [README](../README.md#features) map onto the
+subsystems above like this (one line each — the README has the
+user-facing detail):
+
+- `sync build`, `upgrade --to`, the post-sync upgrade checker, `-a`
+  alphabetical order and `--yml` config files: the CLI pipeline in
+  `pkg/commands/` (`build.go`, `sync.go`, `upgrade.go`).
+- Short annotations: the annotation processor (§2 above).
+- `default_args`, `xmls:`, `res/` and `app_assets:`: Go-side merge
+  steps in `pkg/commands/` (`default_args.go`, `xmls.go`, `res.go`,
+  `app_assets.go`, `metadata.go`), writing into `components.json`
+  and `component_build_infos.json` after the processor runs.
+- `compile_sdk`: the build pipeline (§1) — the SDK the extension
+  compiles against.
+- `YailProcedure`: the processor (§2) — a procedure parameter
+  becomes a block socket.
+- `shared_deps`: the build pipeline (§1) — a shared library never
+  merges into `AndroidRuntime.jar` and ships whole instead.
+- Block images (`build -b`, `components.png`): `pkg/blocks/`.
+- `uses-library` / `profileable`: the manifest merge in the build
+  pipeline (§1) — see [AGENTS.md](../AGENTS.md#manifest-elements-uses-library-and-profileable).
+
 ## How a build works (end-to-end)
 
 1. **Command invoked**: `pkg/commands/build.go` starts the process.

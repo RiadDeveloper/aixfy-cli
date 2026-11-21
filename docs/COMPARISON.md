@@ -8,7 +8,7 @@ anyone's word for it.
 
 ## At a glance
 
-| | Aixfy | Rush 2.1.2 (main, unreleased) | Fast 8.1.1 |
+| | Aixfy | Rush 2.1.2 (main, unreleased) | Fast 8.1.0 |
 |---|---|---|---|
 | CLI written in | Go | Dart | Java (closed source) |
 | License | MIT, free, no license key | GPLv3 | Custom, restrictive; per-device license token for premium |
@@ -22,6 +22,8 @@ anyone's word for it.
 | Library relocation | Yes — opt-in per package (`relocate:`), own ASM relocator | Yes — private libraries relocated by default, own Java relocator | — |
 | AARs with resources | Yes — ship whole under `<package>/aars/`, listed in build infos | Yes — resource AARs repacked and shipped | — |
 | Repackaging resource AARs | Yes — `repackage_aars:` renames classes, resources (prefix `<ext-pkg-with-dots-as-underscores>_repacked_`, e.g. `com_example_ext_repacked_`) and manifest under your own package | Yes — private AARs repacked (`<ext-pkg>_repacked_` resources) | — |
+| Shared dependencies | Yes — `shared_deps:` ships a library whole (AAR under `<package>/aars/`, plain JAR under `<package>/files/`), so several extensions in one app share one copy | — | Yes — since Fast 8.0.0 |
+| Override a dependency version | No equivalent — Aixfy has no `override:` | — | Yes — `override:` since Fast 8.0.0 |
 | Incremental builds | Yes — unchanged projects skip in ~0.1s with the built-in Maven resolver, ~3–8s with the Gradle resolver; `--force` rebuilds take ~15–30s (PropTest/DepTest) to ~90s (AdMob) | — | — |
 | Unit tests (`aixfy test`) | Yes — JUnit 5 console runner, JUnit 4 tests too, `--init` scaffolds one test file per component | — | — |
 | `deps outdated` | Yes — lists newer stable versions, `-u` updates `aixfy.yml` and re-syncs | — | — |
@@ -33,12 +35,20 @@ anyone's word for it.
 | CI | GitHub Actions (Linux / Windows / macOS) | GitHub Actions | — |
 | Migration | `aixfy migrate` reads Rush, Fast, template and AI2-source projects | `rush migrate` (Rush 1.x → 2.x) | `fast migrate` reads Rush, template and AI2-source projects |
 
-Versions checked 2026-11-17: Rush from
+Versions checked 2026-11-17, Fast re-checked 2026-11-21: Rush from
 [github.com/shreyashsaitwal/rush-cli](https://github.com/shreyashsaitwal/rush-cli)
 — 2.1.2 is the version in Rush's main branch, which is unreleased;
 the latest released Rush is 1.2.5 (Dec 2021). Fast from its wiki and
 release notes
 ([github.com/jewelshkjony/fast-cli](https://github.com/jewelshkjony/fast-cli)).
+Fast 8.1.0 is the latest version that could be verified (MIT App
+Inventor Community topic 129103, post #556, 4 Nov 2026); "8.1.1"
+appeared in an earlier draft of this page but could not be verified
+anywhere, so it is corrected here. Fast 8.0.0 (same topic, post #555,
+29 Oct 2026) added `shared_deps` (the same idea as Aixfy's, above),
+`override` (Aixfy has no equivalent — a real gap, not a naming
+difference), and renamed `filter_mit_classes` to
+`omit_provided_classes`.
 
 Build times re-measured 2026-11-19 (binary built from HEAD `c1beb2e`,
 Go 1.27.4 / JDK 17, Linux sandbox, 1.5 shared CPUs): skip timed on

@@ -272,6 +272,51 @@ above automatically — no manual step. The project tree is:
 the same path the installer preserves and the user can replace with
 their own icon.
 
+## Features at a glance
+
+What a built extension gets out of the box — one line each; the
+full write-up for each one is in the [README](../README.md)
+([features](../README.md#features) and [commands](../README.md#commands)):
+
+- **Sync then build in one step** — `aixfy sync build` runs the sync
+  and the build together; if the sync fails, the build is skipped.
+- **Upgrade to a chosen version** — `aixfy upgrade --to <version>`
+  installs exactly that version instead of the latest.
+- **Upgrade checker** — after a successful `aixfy sync`, the tool
+  says in one line when a newer Aixfy is out (never downloads
+  anything, never fails the sync; `--no-upgrade-check` skips it).
+- **Alphabetical blocks** — `build -a` / `--alphabetical` orders
+  blocks A–Z within each kind, in the docs, the block images and the
+  Designer flyout, instead of source-code order.
+- **Short annotations** — `@Component`, `@Designer`, `@Property`,
+  `@Function`, `@Event` work as aliases for the MIT annotations
+  (see [ARCHITECTURE.md](ARCHITECTURE.md#2-the-annotation-processor-aixfy-annotation-processor)).
+- **Default method arguments** — [`default_args:`](../README.md#default-method-arguments-default_args)
+  fills a method's parameters with defaults, so its block shows
+  real values instead of empty sockets.
+- **Compile SDK** — [`compile_sdk:`](../README.md#compile-sdk-compile_sdk)
+  picks the Android SDK the extension compiles against.
+- **Custom XML** — [`xmls:`](../README.md#custom-xml-files-xmls)
+  embeds project XML files into the extension as MIT `xmls` content.
+- **Resource files and app assets** — [`res/`](../README.md#resource-files-res)
+  ships resource files with the extension, and
+  [`app_assets:`](../README.md#app-level-assets-app_assets) stages
+  project files as extension-private assets in the app.
+- **Procedures as parameters** — [`YailProcedure`](../README.md#procedures-as-parameters-yailprocedure)
+  lets a block take a procedure as an argument.
+- **Shared dependencies** — [`shared_deps:`](../README.md#shared-dependencies-shared_deps)
+  ships a library whole, so several extensions in one app share one
+  copy instead of each bundling its own.
+- **Block images** — [`build -b`](../README.md#block-images-and-aixfy-copy)
+  renders every block as a PNG, plus a combined `blocks.png` and a
+  per-builder `components.png` with the whole extension's blocks.
+- **Manifest elements** — [`uses-library` and `profileable`](../README.md#manifest-elements-uses-library-profileable)
+  declared in `src/AndroidManifest.xml` (or a dependency AAR's
+  manifest) survive the merge into the built app.
+- **Multiple config files** — `--yml <file>` (`build`, `sync`,
+  `sync build`) loads the build config from a different file instead
+  of `aixfy.yml`.
+
 ## Uninstall
 
 There is no uninstaller yet. To remove aixfy manually: delete the install
