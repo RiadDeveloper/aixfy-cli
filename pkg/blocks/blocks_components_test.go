@@ -128,7 +128,7 @@ func TestGenerate_WritesComponentsImagePerBuilder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(raw, "components.json"), []byte(comps), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir); err != nil {
+	if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, platform := range []string{"appinventor", "kodular", "niotron", "androidbuilder"} {
@@ -162,7 +162,7 @@ func TestGenerate_WritesComponentsImagePerBuilder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(raw2, "components.json"), []byte(single), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := GenerateBlocksImages(filepath.Join(raw2, "components.json"), dir2); err != nil {
+	if err := GenerateBlocksImages(filepath.Join(raw2, "components.json"), dir2, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, platform := range []string{"appinventor", "kodular", "niotron", "androidbuilder"} {

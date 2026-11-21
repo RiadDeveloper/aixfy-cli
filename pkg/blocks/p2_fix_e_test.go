@@ -46,7 +46,7 @@ func TestFixE_HelperTagDefaultConflict(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(raw, "components.json"), []byte(fixEHelperCompsJSON), 0644); err != nil {
 		t.Fatal(err)
 	}
-	err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir)
+	err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir, false)
 	if err == nil {
 		t.Fatalf("same tag %q with defaults %q (property) and %q (method param) must fail, but generation succeeded silently", "Mode", "A", "B")
 	}
@@ -64,7 +64,7 @@ func TestFixE_HelperTagSameDefaultOK(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(raw, "components.json"), []byte(fixEHelperSameDefaultJSON), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir); err != nil {
+	if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir, false); err != nil {
 		t.Fatalf("same tag with the SAME default must still generate: %v", err)
 	}
 }

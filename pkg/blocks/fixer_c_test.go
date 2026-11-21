@@ -61,7 +61,7 @@ func TestFix_DuplicateComponentNamesError(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(raw, "components.json"), []byte(j), 0644); err != nil {
 		t.Fatal(err)
 	}
-	err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir)
+	err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir, false)
 	if err == nil {
 		t.Fatal("duplicate component names must fail")
 	}
@@ -82,7 +82,7 @@ func TestFix_EmptyComponentsWipesStaleImages(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(raw, "components.json"), []byte(`[]`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir); err != nil {
+	if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir, false); err != nil {
 		t.Fatalf("empty components.json must not fail: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "out", "blocks", "appinventor")); !os.IsNotExist(err) {

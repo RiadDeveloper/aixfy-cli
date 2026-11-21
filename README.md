@@ -221,6 +221,14 @@ The level must be a real API level (1–36) and at least `min_sdk`, or the build
 
 `aixfy build --blocks` (or `-b`) renders your extension's own blocks as PNGs into `out/blocks/<platform>/<Component>/…`, one image per block, plus a combined `blocks.png` per platform and component (one for each of `appinventor`, `kodular`, `niotron` and `androidbuilder`) with all its blocks stacked in order, and a `components.png` per platform (`out/blocks/<platform>/components.png`) with the whole extension's blocks — every component, in `components.json` order — stacked in a single image. `aixfy copy` puts a component's blocks on the clipboard as Blockly XML, so you can paste them straight into the Blocks editor with Ctrl+V.
 
+### Shadow blocks (`shadow_blocks`)
+
+```yaml
+shadow_blocks: true
+```
+
+Off by default. When on, every method-parameter and setter socket in the generated block images gets a value drawn into it: the parameter's existing default when it has one (`@DesignerProperty defaultValue` / `default_args`), otherwise a placeholder for the parameter's type — sample text for text, `0` for numbers, `true` for booleans, a colour swatch for colours, and the empty list / empty dictionary makers for those types. Sockets that already draw something — helper dropdowns for `@Options` / `@Asset` parameters, for example — are left alone, and event blocks are unchanged (their parameters are outputs, not inputs). PNG-only: MIT's `components.json` has no way to carry Designer shadows — the Designer never pre-fills an extension method's sockets — so the flag changes the block images, not the Designer. With the flag off the images are byte-identical to before.
+
 ### Default method arguments (`default_args`)
 
 Give a method's parameters default values in `aixfy.yml`, keyed by `Component.Method`:

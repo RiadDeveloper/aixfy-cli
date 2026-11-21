@@ -87,7 +87,7 @@ func TestFix_GenerateRemovesStalePNGs(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(raw, "components.json"), []byte(json), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir); err != nil {
+		if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,7 +118,7 @@ func TestFix_DuplicateGetterDecodes(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(raw, "components.json"), []byte(j), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir); err != nil {
+		if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -135,7 +135,7 @@ func TestFix_DuplicateGetterDecodes(t *testing.T) {
 func TestFix_SetterShortAmpersandNoPanic(t *testing.T) {
 	for _, def := range []string{"&", "&H1", "&H"} {
 		prop := &ComponentProperty{Name: "Count", Type: "number", RW: "read-write", DefaultValue: def}
-		svg := GenerateSetterSVG("appinventor", "Comp", prop, nil)
+		svg := GenerateSetterSVG("appinventor", "Comp", prop, nil, false)
 		if len(svg) == 0 {
 			t.Fatalf("empty SVG for default %q", def)
 		}
@@ -182,7 +182,7 @@ func TestFix_GeneratePropagatesErrors(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "out", "blocks"), []byte("not a dir"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir); err == nil {
+	if err := GenerateBlocksImages(filepath.Join(raw, "components.json"), dir, false); err == nil {
 		t.Fatalf("GenerateBlocksImages must return an error when it cannot clear/write the output")
 	}
 }

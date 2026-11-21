@@ -553,7 +553,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// otherwise the published docs link to images that do not exist.
 	if bc.blocks || cfg.GenDocs {
 		bc.lgr.StartTask("Generating blocks")
-		if err := bc.generateBlocklyImages(); err != nil {
+		if err := bc.generateBlocklyImages(cfg); err != nil {
 			bc.catchAndStop(err)
 			return 1
 		}
@@ -2862,12 +2862,12 @@ func removeStaleBlockImages(projectDir string) error {
 	return nil
 }
 
-func (bc *BuildCommand) generateBlocklyImages() error {
+func (bc *BuildCommand) generateBlocklyImages(cfg *config.Config) error {
 	componentsJson := filepath.Join(bc.fs.BuildRawDir(), "components.json")
 	if _, err := os.Stat(componentsJson); os.IsNotExist(err) {
 		return nil
 	}
-	return pkgblocks.GenerateBlocksImages(componentsJson, bc.fs.Cwd)
+	return pkgblocks.GenerateBlocksImages(componentsJson, bc.fs.Cwd, cfg.ShadowBlocks)
 }
 
 func (bc *BuildCommand) devDepsNeedSync(cfg *config.Config) bool {

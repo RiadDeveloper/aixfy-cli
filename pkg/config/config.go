@@ -223,12 +223,22 @@ type Config struct {
 	// documentation.md lists it next to the parameter. The Java
 	// method itself is unchanged — the default is metadata, not a
 	// runtime fallback.
-	DefaultArgs      map[string]map[string]interface{} `yaml:"default_args"`
-	ShadowBlocks     bool                              `yaml:"shadow_blocks"`
-	AutoVersion      bool                              `yaml:"auto_version"`
-	VersionedAix     bool                              `yaml:"versioned_aix"`
-	Deannonate       bool                              `yaml:"deannonate"`
-	FilterMitClasses bool                              `yaml:"filter_mit_classes"`
+	DefaultArgs map[string]map[string]interface{} `yaml:"default_args"`
+	// ShadowBlocks draws a value into every method-parameter and
+	// setter socket in the generated block images: the parameter's
+	// existing default value when it has one (@DesignerProperty
+	// defaultValue / default_args), else a type-based placeholder
+	// (text "text", number 0, boolean true, color swatch, empty
+	// list/dictionary makers). Off by default. PNG-only: MIT's
+	// components.json has no Designer shadow support (checked
+	// against appinventor-sources — the Designer never pre-fills
+	// an extension method's sockets), so the flag changes the
+	// images, not the Designer.
+	ShadowBlocks     bool `yaml:"shadow_blocks"`
+	AutoVersion      bool `yaml:"auto_version"`
+	VersionedAix     bool `yaml:"versioned_aix"`
+	Deannonate       bool `yaml:"deannonate"`
+	FilterMitClasses bool `yaml:"filter_mit_classes"`
 	// OptimizeAars strips the classes (and other build-only files) out of
 	// shipped AARs: their classes join AndroidRuntime.jar instead, so the
 	// .aix carries each class once instead of twice. App Inventor already

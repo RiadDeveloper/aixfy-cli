@@ -10,8 +10,12 @@ import (
 	"sync"
 )
 
-// GenerateBlocksImages generates SVG blocks for each platform
-func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
+// GenerateBlocksImages generates SVG blocks for each platform.
+// When shadow is on, method parameters and setter values with no
+// default get type-based placeholders in their sockets (see
+// GenerateMethodSVG); when off, only defaults are drawn — the
+// historical output, kept byte-identical.
+func GenerateBlocksImages(componentsJsonPath string, projectDir string, shadow bool) error {
 	// 1. Read and parse components.json
 	data, err := os.ReadFile(componentsJsonPath)
 	if err != nil {
@@ -125,7 +129,7 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 				wg.Add(1)
 				go func(p string, cName string, m ComponentMethod) {
 					defer wg.Done()
-					svg := GenerateMethodSVG(p, cName, &m)
+					svg := GenerateMethodSVG(p, cName, &m, shadow)
 					dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Method", m.Name+".svg")
 					if err := WriteBlockPNG(dest, svg); err != nil {
 						fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
@@ -159,7 +163,7 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 						wg.Add(1)
 						go func(p string, cName string, pr ComponentProperty, designerProps []ComponentDesignerProperty) {
 							defer wg.Done()
-							svg := GenerateSetterSVG(p, cName, &pr, designerProps)
+							svg := GenerateSetterSVG(p, cName, &pr, designerProps, shadow)
 							dest := filepath.Join(projectDir, "out", "blocks", p, cName, "Setter", pr.Name+".svg")
 							if err := WriteBlockPNG(dest, svg); err != nil {
 								fail(fmt.Errorf("failed to generate block image %s: %w", dest, err))
