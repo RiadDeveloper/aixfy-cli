@@ -206,6 +206,10 @@ func TestP2_D_FastMalformedDepFailsLoudly(t *testing.T) {
 // rushFixture builds a minimal Rush project for in-place migration:
 // rush.yml + manifest + a main component source file.
 func rushFixture(t *testing.T) (tmpDir, projectDir, rushYmlPath string) {
+	return rushFixtureWithYml(t, "name: MyRushExt\nmin_sdk: 19\nversion:\n  number: 1\n  name: \"1.0.0\"\n")
+}
+
+func rushFixtureWithYml(t *testing.T, yml string) (tmpDir, projectDir, rushYmlPath string) {
 	t.Helper()
 	tmpDir = t.TempDir()
 	projectDir = filepath.Join(tmpDir, "MyRushExt")
@@ -227,7 +231,7 @@ func rushFixture(t *testing.T) (tmpDir, projectDir, rushYmlPath string) {
 		t.Fatal(err)
 	}
 	rushYmlPath = filepath.Join(projectDir, "rush.yml")
-	if err := os.WriteFile(rushYmlPath, []byte("name: MyRushExt\nmin_sdk: 19\nversion:\n  number: 1\n  name: \"1.0.0\"\n"), 0644); err != nil {
+	if err := os.WriteFile(rushYmlPath, []byte(yml), 0644); err != nil {
 		t.Fatal(err)
 	}
 	return tmpDir, projectDir, rushYmlPath
@@ -268,5 +272,47 @@ func TestP2_D_RushMkdirFailureFailsLoudly(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "assets") {
 		t.Errorf("error does not name assets: %v", err)
+	}
+}
+
+// P2 T3 (migrate): a fractional version number in rush.yml
+// (2.5) was silently truncated to 2 — and an unparsable string
+// version ("2.5") silently fell back to 1. Both are errors now.
+func TestP2_D_RushFractionalVersionFailsLoudly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yml  string
+		want string
+	}{
+		{"float", "name: MyRushExt\nmin_sdk: 19\nversion:\n  number: 2.5\n  name: \"1.0.0\"\n", "2.5"},
+		{"string", "name: MyRushExt\nmin_sdk: 19\nversion:\n  number: \"2.5\"\n  name: \"1.0.0\"\n", "2.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir, _, rushYmlPath := rushFixtureWithYml(t, tc.yml)
+			_, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil)
+			if err == nil {
+				t.Fatalf("MigrateRush succeeded with version number %s — expected a loud error", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error does not name the bad version %s: %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// Whole-number versions still migrate: 2.0 (YAML float) lands as
+// version = 2 in the injected @DesignerComponent.
+func TestP2_D_RushWholeFloatVersionMigrates(t *testing.T) {
+	tmpDir, projectDir, rushYmlPath := rushFixtureWithYml(t,
+		"name: MyRushExt\nmin_sdk: 19\nversion:\n  number: 2.0\n  name: \"1.0.0\"\n")
+	if _, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil); err != nil {
+		t.Fatalf("MigrateRush with version 2.0: %v", err)
+	}
+	mainSrc, err := os.ReadFile(filepath.Join(projectDir, "src", "com", "example", "myrush", "MyRushExt.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mainSrc), "version = 2,") {
+		t.Errorf("migrated source has no 'version = 2':\n%s", mainSrc)
 	}
 }

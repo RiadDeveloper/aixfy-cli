@@ -2,6 +2,7 @@ package utils
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -217,11 +218,23 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 			case int:
 				version = v
 			case float64:
+				// A fractional number (2.5) used to be silently
+				// truncated to 2 by int(v); a whole float (2.0)
+				// is fine.
+				if v != math.Trunc(v) {
+					return "", fmt.Errorf("invalid rush.yml: version number %v is not a whole number", v)
+				}
 				version = int(v)
 			case string:
+				// An unparsable string ("2.5") used to silently
+				// fall back to 1.
 				if parsed, err := strconv.Atoi(v); err == nil {
 					version = parsed
+				} else {
+					return "", fmt.Errorf("invalid rush.yml: version number %q is not a whole number", v)
 				}
+			default:
+				return "", fmt.Errorf("invalid rush.yml: version number %v has unexpected type %T", rushCfg.Version.Number, rushCfg.Version.Number)
 			}
 		}
 	}
