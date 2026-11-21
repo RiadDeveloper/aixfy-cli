@@ -155,3 +155,43 @@ func TestAuditRepackageSameBasename(t *testing.T) {
 		t.Fatalf("repacked names lost the original file name: %q, %q", plans[0].repackedName, plans[1].repackedName)
 	}
 }
+
+// TestAuditRepackageSingleBasename (D8): with no collision, the
+// repacked name stays the plain <ext>.repacked.<file>.aar — the
+// disambiguator must not rename every repack and break existing
+// layouts / reproducible builds.
+func TestAuditRepackageSingleBasename(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	rawDir := filepath.Join(dir, ".AIXFY", "build", "raw")
+	if err := os.MkdirAll(rawDir, 0755); err != nil {
+		t.Fatalf("mkdir raw dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rawDir, "components.json"), []byte(`[{"type": "com.example.deps.deptest.DepTest"}]`), 0644); err != nil {
+		t.Fatalf("write components.json: %v", err)
+	}
+	art := resolver.Artifact{Coordinate: "com.example.a:foo:1.0", ArtifactFile: filepath.Join(dir, "a", "foo-1.0.aar"), Packaging: "aar"}
+	extracted := filepath.Join(filepath.Dir(art.ArtifactFile), "foo-1.0")
+	if err := os.MkdirAll(extracted, 0755); err != nil {
+		t.Fatalf("mkdir extracted dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(extracted, "AndroidManifest.xml"), []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.a" />`), 0644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger(), shippedAarArts: []resolver.Artifact{art}}
+	cfg := &config.Config{RepackageAars: []string{"com.example.a:foo"}}
+	plans, err := bc.planRepackage(cfg)
+	if err != nil {
+		t.Fatalf("planRepackage: %v", err)
+	}
+	if len(plans) != 1 {
+		t.Fatalf("expected 1 plan, got %d", len(plans))
+	}
+	want := "com.example.deps.deptest.repacked.foo-1.0.aar"
+	if plans[0].repackedName != want {
+		t.Fatalf("single-AAR repacked name changed: got %q, want %q", plans[0].repackedName, want)
+	}
+}

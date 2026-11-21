@@ -2,6 +2,8 @@ package commands
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -210,6 +212,11 @@ func (bc *BuildCommand) planRepackage(cfg *config.Config) ([]repackagePlan, erro
 		}
 		plans = append(plans, plan)
 	}
+	// Two shipped AARs can share a file name (different groups, same
+	// artifactId+version — or two local files). Their repacked names
+	// must differ, or the second repack overwrites the first one's
+	// output file and its classes/resources are lost (D8).
+	disambiguateRepackedNames(plans, bc.extensionPackageDot())
 	// Every original_names entry must match a repackaged AAR, or it
 	// is probably a typo.
 	if len(cfg.OriginalNames) > 0 {
@@ -235,6 +242,40 @@ func (bc *BuildCommand) planRepackage(cfg *config.Config) ([]repackagePlan, erro
 		}
 	}
 	return plans, nil
+}
+
+// disambiguateRepackedNames gives colliding repacked names (two
+// shipped AARs sharing a file name) distinct outputs: the
+// disambiguator is derived from the artifact's coordinate, so two
+// different coordinates can never collide. Plans with a unique file
+// name keep the plain <ext>.repacked.<file>.aar name.
+func disambiguateRepackedNames(plans []repackagePlan, extPkgDot string) {
+	counts := make(map[string]int)
+	for _, plan := range plans {
+		counts[plan.origName]++
+	}
+	for i := range plans {
+		if counts[plans[i].origName] < 2 {
+			continue
+		}
+		plans[i].repackedName = extPkgDot + ".repacked." + repackDisambiguator(plans[i].art) + "." + plans[i].origName
+	}
+}
+
+// repackDisambiguator is a short, deterministic, filesystem-safe tag
+// for one artifact: the coordinate with separators flattened, plus a
+// hash of the full coordinate, so two coordinates that flatten the
+// same way still differ.
+func repackDisambiguator(art resolver.Artifact) string {
+	coord := art.Coordinate
+	safe := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return '_'
+	}, coord)
+	sum := sha256.Sum256([]byte(coord))
+	return safe + "-" + hex.EncodeToString(sum[:4])
 }
 
 // shippedArtifacts returns the resolver artifacts behind
@@ -787,7 +828,12 @@ func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Confi
 	for _, s := range keptStrings {
 		sb.WriteString("keep-string " + s + "\n")
 	}
-	specPath := filepath.Join(bc.fs.BuildDir(), "relocation-"+strings.TrimSuffix(plan.origName, ".aar")+".txt")
+	// The repacked name's stem, not the original file name: two
+	// AARs sharing a basename must not share intermediate files
+	// either (D8). The stem is unique per plan once the repacked
+	// names are disambiguated.
+	stem := strings.TrimSuffix(plan.repackedName, ".aar")
+	specPath := filepath.Join(bc.fs.BuildDir(), "relocation-"+stem+".txt")
 	if err := os.WriteFile(specPath, []byte(sb.String()), 0644); err != nil {
 		return "", fmt.Errorf("failed to write relocation spec: %w", err)
 	}
@@ -797,7 +843,7 @@ func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Confi
 		return "", err
 	}
 	inJar := filepath.Join(plan.extracted, "classes.jar")
-	relocatedJar := filepath.Join(workDir, strings.TrimSuffix(plan.origName, ".aar")+".relocated.jar")
+	relocatedJar := filepath.Join(workDir, stem+".relocated.jar")
 	args := []string{"-jar", relocatorJar, inJar, relocatedJar, specPath}
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
@@ -812,7 +858,7 @@ func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Confi
 	// leaves alone (S-4: the old code desugared repacked AARs whenever
 	// desugar was on, while sources skipped the desugarer at min 24+).
 	if cfg.Desugar && cfg.MinSDK < 24 {
-		desugaredJar := filepath.Join(workDir, strings.TrimSuffix(plan.origName, ".aar")+".desugared.jar")
+		desugaredJar := filepath.Join(workDir, stem+".desugared.jar")
 		if err := bc.runDesugarer(relocatedJar, desugaredJar, cfg); err != nil {
 			return "", fmt.Errorf("desugaring %s failed: %w", plan.origName, err)
 		}
@@ -823,7 +869,7 @@ func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Confi
 	// relocator nor the desugarer guarantees deterministic zip
 	// metadata, and the repacked AAR must be byte-identical across
 	// builds.
-	normalizedJar := filepath.Join(workDir, strings.TrimSuffix(plan.origName, ".aar")+".jar")
+	normalizedJar := filepath.Join(workDir, stem+".jar")
 	if err := normalizeJar(finalJar, normalizedJar); err != nil {
 		return "", err
 	}
