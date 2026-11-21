@@ -529,7 +529,11 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 		}
 
 		if libRoot.Name.Local != "manifest" {
-			continue
+			// A library manifest whose root is not <manifest>
+			// used to be silently skipped: the library
+			// contributed nothing and the build said nothing.
+			// A non-manifest root is corrupt input — fail loudly.
+			return fmt.Errorf("invalid library manifest %s: root element is <%s>, not <manifest>", libPath, libRoot.Name.Local)
 		}
 
 		libPackage := libRoot.GetAttr("", "package")
