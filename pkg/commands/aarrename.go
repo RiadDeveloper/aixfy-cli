@@ -1115,13 +1115,20 @@ func (bc *BuildCommand) checkNativeNames(aarDir string, originalNames []string) 
 	}
 	offenders := make(map[string]bool)
 	jniDir := filepath.Join(aarDir, "jni")
-	_ = filepath.WalkDir(jniDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".so") {
+	// Walk and read errors fail the check: silently skipping an
+	// unreadable .so (or an unreadable jni/ subdirectory) would let
+	// native code that finds classes by name ship unchecked — the
+	// exact breakage this check exists to catch.
+	walkErr := filepath.WalkDir(jniDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".so") {
 			return nil
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil
+			return fmt.Errorf("could not read %s for the JNI check: %w", path, err)
 		}
 		for _, s := range printableStrings(data) {
 			// JNI function names: Java_<pkg>_<Class>_<method>.
@@ -1147,6 +1154,9 @@ func (bc *BuildCommand) checkNativeNames(aarDir string, originalNames []string) 
 		}
 		return nil
 	})
+	if walkErr != nil {
+		return fmt.Errorf("could not scan native libraries in %s: %w", jniDir, walkErr)
+	}
 	if len(offenders) == 0 {
 		return nil
 	}
