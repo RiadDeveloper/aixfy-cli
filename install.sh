@@ -263,8 +263,14 @@ chmod 755 "$STAGE/aixfy"
 # dependency store (lib/dependencies/ or lib/repository/) and
 # lib/cache/, which are user data.
 mkdir -p "$INSTALL_DIR"
-cp "$STAGE/aixfy" "$INSTALL_DIR/aixfy"
-chmod 755 "$INSTALL_DIR/aixfy"
+# Copy to a temp name and rename over the old binary: cp truncates
+# the destination in place, so replacing a binary that is currently
+# running fails with "Text file busy" (or worse, corrupts it
+# mid-write); rename swaps the name atomically and the running
+# process keeps its old inode.
+cp "$STAGE/aixfy" "$INSTALL_DIR/aixfy.new"
+chmod 755 "$INSTALL_DIR/aixfy.new"
+mv "$INSTALL_DIR/aixfy.new" "$INSTALL_DIR/aixfy"
 # The shipped icon is installed only when there is none yet: in a
 # portable install the user's own default icon lives at this same
 # path (<install root>/icon.png), and reinstalling must not clobber it.
