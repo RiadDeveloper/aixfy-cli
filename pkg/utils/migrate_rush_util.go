@@ -119,14 +119,22 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 					if err := CopyDir(p, target); err != nil {
 						return "", fmt.Errorf("failed to backup directory %s: %v (originals are in %s)", d, err, backupDir)
 					}
-					os.RemoveAll(p)
+					if err := os.RemoveAll(p); err != nil {
+						return "", fmt.Errorf("failed to remove original directory %s after backup: %v (originals are in %s)", d, err, backupDir)
+					}
 				}
 			}
 		}
 
-		// Backup rush.yml
-		if err := CopyFile(rushYmlPath, filepath.Join(backupDir, "rush.yml")); err == nil {
-			os.Remove(rushYmlPath)
+		// Backup rush.yml. A failed backup copy used to be ignored
+		// (`if err == nil { Remove }`) and the migration reported
+		// success with the original rush.yml left behind and no
+		// backup of it — fail loudly instead.
+		if err := CopyFile(rushYmlPath, filepath.Join(backupDir, "rush.yml")); err != nil {
+			return "", fmt.Errorf("failed to backup rush.yml: %v", err)
+		}
+		if err := os.Remove(rushYmlPath); err != nil {
+			return "", fmt.Errorf("failed to remove original rush.yml after backup: %v", err)
 		}
 
 		srcSrc = filepath.Join(backupDir, "src")
@@ -163,14 +171,18 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 			return "", fmt.Errorf("failed to copy assets folder: %v", err)
 		}
 	} else {
-		os.MkdirAll(filepath.Join(destProjectDir, "assets"), 0755)
+		if err := os.MkdirAll(filepath.Join(destProjectDir, "assets"), 0755); err != nil {
+			return "", fmt.Errorf("failed to create assets folder: %v", err)
+		}
 	}
 	if _, err := os.Stat(srcDeps); err == nil {
 		if err := CopyDir(srcDeps, filepath.Join(destProjectDir, "deps")); err != nil {
 			return "", fmt.Errorf("failed to copy deps folder: %v", err)
 		}
 	} else {
-		os.MkdirAll(filepath.Join(destProjectDir, "deps"), 0755)
+		if err := os.MkdirAll(filepath.Join(destProjectDir, "deps"), 0755); err != nil {
+			return "", fmt.Errorf("failed to create deps folder: %v", err)
+		}
 	}
 	if _, err := os.Stat(srcOut); err == nil {
 		if err := CopyDir(srcOut, filepath.Join(destProjectDir, "out")); err != nil {

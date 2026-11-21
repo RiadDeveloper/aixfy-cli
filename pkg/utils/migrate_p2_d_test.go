@@ -202,3 +202,71 @@ func TestP2_D_FastMalformedDepFailsLoudly(t *testing.T) {
 		t.Errorf("error does not name the malformed entry: %v", err)
 	}
 }
+
+// rushFixture builds a minimal Rush project for in-place migration:
+// rush.yml + manifest + a main component source file.
+func rushFixture(t *testing.T) (tmpDir, projectDir, rushYmlPath string) {
+	t.Helper()
+	tmpDir = t.TempDir()
+	projectDir = filepath.Join(tmpDir, "MyRushExt")
+	srcPkg := filepath.Join(projectDir, "src", "com", "example", "myrush")
+	if err := os.MkdirAll(srcPkg, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "src", "AndroidManifest.xml"),
+		[]byte("<manifest package=\"com.example.myrush\"></manifest>\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mainSrc := "package com.example.myrush;\n\n" +
+		"import com.google.appinventor.components.runtime.AndroidNonvisibleComponent;\n" +
+		"import com.google.appinventor.components.runtime.ComponentContainer;\n\n" +
+		"public class MyRushExt extends AndroidNonvisibleComponent {\n" +
+		"  public MyRushExt(ComponentContainer container) { super(container); }\n" +
+		"}\n"
+	if err := os.WriteFile(filepath.Join(srcPkg, "MyRushExt.java"), []byte(mainSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	rushYmlPath = filepath.Join(projectDir, "rush.yml")
+	if err := os.WriteFile(rushYmlPath, []byte("name: MyRushExt\nmin_sdk: 19\nversion:\n  number: 1\n  name: \"1.0.0\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return tmpDir, projectDir, rushYmlPath
+}
+
+// P2 T3 (migrate): MigrateRush's in-place backup of rush.yml
+// silently ignored a CopyFile failure and reported success — with
+// the original rush.yml left behind and no backup of it. (Same
+// defect as Fast, fixed there in the previous commit.)
+func TestP2_D_RushBackupFailureFailsLoudly(t *testing.T) {
+	tmpDir, projectDir, rushYmlPath := rushFixture(t)
+	if err := os.MkdirAll(filepath.Join(projectDir, "Rush-LegacySource", "rush.yml"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil)
+	if err == nil {
+		t.Fatal("MigrateRush succeeded with an uncopyable rush.yml — expected a loud error naming the backup")
+	}
+	if !strings.Contains(err.Error(), "rush.yml") {
+		t.Errorf("error does not name rush.yml: %v", err)
+	}
+	if _, err := os.Stat(rushYmlPath); err != nil {
+		t.Errorf("original rush.yml is gone after a failed backup: %v", err)
+	}
+}
+
+// P2 T3 (migrate): MigrateRush ignored MkdirAll errors when
+// creating the assets/deps directories — a project whose "assets"
+// entry is a file migrated "successfully" with no assets directory.
+func TestP2_D_RushMkdirFailureFailsLoudly(t *testing.T) {
+	tmpDir, projectDir, rushYmlPath := rushFixture(t)
+	if err := os.WriteFile(filepath.Join(projectDir, "assets"), []byte("not a dir"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil)
+	if err == nil {
+		t.Fatal("MigrateRush succeeded when the assets directory could not be created — expected a loud error")
+	}
+	if !strings.Contains(err.Error(), "assets") {
+		t.Errorf("error does not name assets: %v", err)
+	}
+}
