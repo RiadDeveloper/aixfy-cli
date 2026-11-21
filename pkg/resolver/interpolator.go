@@ -190,29 +190,29 @@ func (pi *PomInterpolator) buildPropertyMap(pom *Pom, parentChain []Pom, additio
 }
 
 func (pi *PomInterpolator) buildDependencyManagement(pom *Pom, parentChain []Pom) []Dependency {
-	mgmtMap := make(map[string]Dependency)
+	var lists [][]Dependency
 
-	// Parent management
+	// Parent management (most distant parent first)
 	for i := len(parentChain) - 1; i >= 0; i-- {
+		var filtered []Dependency
 		for _, dep := range parentChain[i].DependencyManagement {
 			if !dep.IsBomImport() {
-				mgmtMap[dep.ConflictKey()] = dep
+				filtered = append(filtered, dep)
 			}
 		}
+		lists = append(lists, filtered)
 	}
 
 	// Child management
+	var child []Dependency
 	for _, dep := range pom.DependencyManagement {
 		if !dep.IsBomImport() {
-			mgmtMap[dep.ConflictKey()] = dep
+			child = append(child, dep)
 		}
 	}
+	lists = append(lists, child)
 
-	var res []Dependency
-	for _, v := range mgmtMap {
-		res = append(res, v)
-	}
-	return res
+	return mergeManagementOrdered(lists...)
 }
 
 func (pi *PomInterpolator) interpolateDependency(dep Dependency, props PropertyMap, ctx *ProjectContext) Dependency {

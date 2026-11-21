@@ -946,18 +946,34 @@ func (ar *ArtifactResolver) resolveSnapshotPath(coord ArtifactCoordinate, extens
 // (most distant parent first) and this POM (which wins on conflicts),
 // keyed by group:artifact:type:classifier.
 func effectiveManagement(pom *Pom, parents []Pom) []Dependency {
-	merged := make(map[string]Dependency)
+	var lists [][]Dependency
 	for i := len(parents) - 1; i >= 0; i-- {
-		for _, dep := range parents[i].DependencyManagement {
-			merged[dep.ConflictKey()] = dep
-		}
+		lists = append(lists, parents[i].DependencyManagement)
 	}
-	for _, dep := range pom.DependencyManagement {
-		merged[dep.ConflictKey()] = dep
-	}
+	lists = append(lists, pom.DependencyManagement)
+	return mergeManagementOrdered(lists...)
+}
+
+// mergeManagementOrdered merges dependencyManagement lists in order:
+// the first occurrence of a conflict key fixes its position in the
+// result, later occurrences replace the value (child over parent,
+// later entry over earlier). This keeps the old map-merge semantics
+// (last value wins) but makes the order deterministic — ranging over
+// a map here used to shuffle the resolved dependency order on
+// every run.
+func mergeManagementOrdered(lists ...[]Dependency) []Dependency {
+	pos := make(map[string]int)
 	var out []Dependency
-	for _, dep := range merged {
-		out = append(out, dep)
+	for _, list := range lists {
+		for _, dep := range list {
+			key := dep.ConflictKey()
+			if i, ok := pos[key]; ok {
+				out[i] = dep
+			} else {
+				pos[key] = len(out)
+				out = append(out, dep)
+			}
+		}
 	}
 	return out
 }
