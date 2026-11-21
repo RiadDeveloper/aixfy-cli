@@ -216,7 +216,15 @@ func Generate(buildRawDir string, cwd string) error {
 							displayType = helperStr
 						}
 
-						lines = append(lines, fmt.Sprintf("  - `%s` (%s)", pName, displayType))
+						// A default from aixfy.yml `default_args:` (or
+						// from @DefaultValue in the source) shows next
+						// to the parameter, like properties show theirs
+						// below.
+						paramLine := fmt.Sprintf("  - `%s` (%s)", pName, displayType)
+						if def := getString(pMap, "defaultValue"); def != "" {
+							paramLine += fmt.Sprintf(", default: `%s`", def)
+						}
+						lines = append(lines, paramLine)
 					}
 				}
 

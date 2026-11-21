@@ -658,6 +658,23 @@ auto_version: false
 # (Code default when the line is left out: false.)
 versioned_aix: true
 
+# Default values for method parameters, keyed by Component.Method.
+# Each entry is checked against the real method signature at build
+# time (unknown component/method/parameter or a wrong-typed value
+# fails the build), and written into components.json as the
+# parameter's defaultValue, so it shows in the block images and in
+# documentation.md. Supported types: text, number, boolean, list,
+# dictionary (and option-list / asset parameters). The Java method
+# itself is unchanged: App Inventor has no "call with fewer
+# arguments", so the default documents the block, it does not fill
+# the socket at runtime. (Note: Fast's default_args means
+# something else — CLI flags for build/sync. This key is aixfy's
+# own, for method parameters.)
+# default_args:
+#   MyComponent.MyMethod:
+#     message: 'Hello'
+#     count: 42
+
 # Pin the JDK that compiles this project (javac, kotlinc, desugar, D8/R8).
 # Use it when a project needs a different JDK than the one on your PATH,
 # e.g. an older project that must build with JDK 11. Leave it commented

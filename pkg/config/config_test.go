@@ -50,8 +50,58 @@ func TestLoadConfigNamePackageLanguageAccepted(t *testing.T) {
 	}
 }
 
-// Known-but-ignored keys (shadow_blocks, authors, homepage) must keep
-// parsing for back-compat.
+// default_args: a valid map parses (values keep their YAML types);
+// bad keys, empty method maps and empty values fail at load time.
+// Whether the named component/method/parameter exists is checked at
+// build time against components.json, not here.
+func TestLoadConfigDefaultArgs(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "aixfy.yml")
+	yml := "default_args:\n  PropTest.TriggerEvent:\n    message: 'Hello'\n  PropTest.SetCount:\n    count: 42\n  PropTest.SetFlag:\n    enabled: true\n"
+	if err := os.WriteFile(p, []byte(yml), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(p)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.DefaultArgs["PropTest.TriggerEvent"]["message"] != "Hello" {
+		t.Fatalf("default_args = %+v", cfg.DefaultArgs)
+	}
+	if cfg.DefaultArgs["PropTest.SetCount"]["count"] != 42 {
+		t.Fatalf("default_args count = %v (%T)", cfg.DefaultArgs["PropTest.SetCount"]["count"], cfg.DefaultArgs["PropTest.SetCount"]["count"])
+	}
+	if cfg.DefaultArgs["PropTest.SetFlag"]["enabled"] != true {
+		t.Fatalf("default_args enabled = %v", cfg.DefaultArgs["PropTest.SetFlag"]["enabled"])
+	}
+}
+
+func TestLoadConfigDefaultArgsInvalid(t *testing.T) {
+	cases := []struct {
+		name string
+		yml  string
+	}{
+		{"no dot in key", "default_args:\n  TriggerEvent:\n    message: 'x'\n"},
+		{"empty method", "default_args:\n  PropTest.:\n    message: 'x'\n"},
+		{"empty component", "default_args:\n  .TriggerEvent:\n    message: 'x'\n"},
+		{"two dots in key", "default_args:\n  PropTest.TriggerEvent.Extra:\n    message: 'x'\n"},
+		{"no parameters", "default_args:\n  PropTest.TriggerEvent: {}\n"},
+		{"empty value", "default_args:\n  PropTest.TriggerEvent:\n    message:\n"},
+		{"not a map", "default_args: '-r -b'\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := filepath.Join(dir, "aixfy.yml")
+			if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadConfig(p); err == nil {
+				t.Errorf("LoadConfig should have failed for %q", tc.yml)
+			}
+		})
+	}
+}
 func TestLoadConfigKnownIgnoredKeys(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "aixfy.yml")

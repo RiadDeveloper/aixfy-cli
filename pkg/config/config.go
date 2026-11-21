@@ -74,12 +74,39 @@ type Config struct {
 	// components.json. Components not listed keep their original
 	// order after the listed ones; unknown names are warned about
 	// and ignored. Empty means the processor's order (alphabetical).
-	Components       []string `yaml:"components"`
-	ShadowBlocks     bool     `yaml:"shadow_blocks"`
-	AutoVersion      bool     `yaml:"auto_version"`
-	VersionedAix     bool     `yaml:"versioned_aix"`
-	Deannonate       bool     `yaml:"deannonate"`
-	FilterMitClasses bool     `yaml:"filter_mit_classes"`
+	Components []string `yaml:"components"`
+	// DefaultArgs declares default argument values for methods, keyed
+	// by "Component.Method" with one entry per parameter:
+	//
+	//	default_args:
+	//	  PropTest.TriggerEvent:
+	//	    message: "Hello"
+	//
+	// NOTE on the name: Fast's wiki documents a `default_args` key
+	// too, but there it means CLI flags passed to every build/sync
+	// (e.g. `default_args: -r -b`). Aixfy's key is a different,
+	// native thing: defaults for method parameters. At build time
+	// each entry is validated against the real method signature
+	// (unknown component/method/parameter or a value of the wrong
+	// type fails the build) and written into components.json as the
+	// parameter's `defaultValue` (+ `defaultValueType`) — the exact
+	// fields MIT's own processor emits for a parameter annotated
+	// with @DefaultValue. That is the only mechanism MIT's format
+	// can carry: there is no "call with fewer arguments" in
+	// App Inventor, and the live Designer does not pre-fill an
+	// extension method's sockets from components.json (MIT
+	// hardcodes socket defaults for its built-in components only).
+	// So the defaults surface where components.json is read: the
+	// generated block images show the default in the socket, and
+	// documentation.md lists it next to the parameter. The Java
+	// method itself is unchanged — the default is metadata, not a
+	// runtime fallback.
+	DefaultArgs      map[string]map[string]interface{} `yaml:"default_args"`
+	ShadowBlocks     bool                              `yaml:"shadow_blocks"`
+	AutoVersion      bool                              `yaml:"auto_version"`
+	VersionedAix     bool                              `yaml:"versioned_aix"`
+	Deannonate       bool                              `yaml:"deannonate"`
+	FilterMitClasses bool                              `yaml:"filter_mit_classes"`
 	// OptimizeAars strips the classes (and other build-only files) out of
 	// shipped AARs: their classes join AndroidRuntime.jar instead, so the
 	// .aix carries each class once instead of twice. App Inventor already
@@ -238,6 +265,30 @@ func (c *Config) Validate() error {
 	case "", "gradle", "maven":
 	default:
 		return fmt.Errorf("resolver %q is not supported (want gradle or maven)", c.Resolver)
+	}
+	// Shape checks for default_args: keys must be
+	// "Component.Method" and every method must name at least one
+	// parameter with a real value. Whether the component/method/
+	// parameter actually exists — and whether the value fits the
+	// parameter's type — is checked at build time against
+	// components.json (applyDefaultArgs), because only the
+	// processor knows the real signatures.
+	for key, params := range c.DefaultArgs {
+		comp, method, ok := strings.Cut(key, ".")
+		if !ok || comp == "" || method == "" || strings.Contains(method, ".") {
+			return fmt.Errorf("default_args: key %q must be \"Component.Method\"", key)
+		}
+		if len(params) == 0 {
+			return fmt.Errorf("default_args: %q names no parameters", key)
+		}
+		for param, value := range params {
+			if param == "" {
+				return fmt.Errorf("default_args: %q has an empty parameter name", key)
+			}
+			if value == nil {
+				return fmt.Errorf("default_args: %s: parameter %q needs a value", key, param)
+			}
+		}
 	}
 	return nil
 }

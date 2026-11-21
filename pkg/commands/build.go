@@ -266,6 +266,18 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		}
 	}
 
+	// Apply aixfy.yml `default_args:` to components.json before
+	// anything reads it: the defaults are validated against the
+	// real method signatures here, and the docs, the block images
+	// and the .aix all take them from this file. A bad default
+	// fails the build with the method and parameter named.
+	if err := applyDefaultArgs(componentsJson, cfg.DefaultArgs); err != nil {
+		bc.lgr.Err(err.Error())
+		bc.lgr.StopTask(false)
+		bc.logFinalLine(false)
+		return 1
+	}
+
 	// Parse metadata for analysis. A missing file was already reported
 	// above; a read or parse failure here is a real error and must say
 	// which file broke, not silently analyse zero components.
