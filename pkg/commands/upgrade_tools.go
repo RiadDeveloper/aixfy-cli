@@ -132,23 +132,6 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// loadInstalledToolsManifest reads the manifest written by the last
-// successful tool update, or nil when there is none (an install that
-// predates manifests, or a hand-assembled tree). A corrupt manifest
-// is treated as absent: every file is then hash-compared against the
-// release manifest instead of trusted.
-func loadInstalledToolsManifest(libRoot string) *toolsManifest {
-	data, err := os.ReadFile(filepath.Join(libRoot, installedToolsManifestFile))
-	if err != nil {
-		return nil
-	}
-	var m toolsManifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil
-	}
-	return &m
-}
-
 // toolChangeSet is what an upgrade does to the tool tree.
 type toolChangeSet struct {
 	Changed   []string // manifest files missing locally or with a different hash
@@ -180,22 +163,32 @@ func selectToolChanges(libRoot string, manifest *toolsManifest) (*toolChangeSet,
 	}
 	// Stale files: anything under a managed dir that the manifest does
 	// not list. User data lives outside the managed dirs, so the walk
-	// can never reach it.
+	// can never reach it. A walk error fails loudly: silently
+	// skipping an unreadable subtree would leave stale files
+	// behind with no sign anything went wrong. Only a managed dir
+	// that does not exist at all is normal (a fresh install without
+	// that tool dir) and is skipped.
 	for _, dir := range managedToolDirs {
 		root := filepath.Join(libRoot, dir)
-		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
 				return nil
 			}
 			rel, err := filepath.Rel(libRoot, path)
 			if err != nil {
-				return nil
+				return err
 			}
 			if _, listed := manifest.Files[filepath.ToSlash(rel)]; !listed {
 				cs.Stale = append(cs.Stale, filepath.ToSlash(rel))
 			}
 			return nil
 		})
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
 	}
 	sort.Strings(cs.Stale)
 	return cs, nil
@@ -236,7 +229,15 @@ func applyToolUpdate(libRoot, extractDir, backupDir string, manifest *toolsManif
 		}
 		dst := filepath.Join(backupDir, filepath.FromSlash(rel))
 		if _, err := os.Stat(src); err != nil {
-			return nil // nothing installed there yet — nothing to back up
+			// Only "not exist" means nothing to back up. Any
+			// other Stat failure (permissions, a symlink loop)
+			// must fail loudly: silently skipping the backup
+			// would let the install replace a file no rollback
+			// could ever restore.
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 			return err
@@ -304,7 +305,14 @@ func restoreToolBackup(libRoot, backupDir string, applied []string) {
 		if err != nil {
 			return nil
 		}
-		dst := filepath.Join(libRoot, rel)
+		// Only ever restore a confined tool path: the backup dir
+		// is written by applyToolUpdate, but a stray or hostile
+		// entry in it must not turn the rollback into a write
+		// outside the managed dirs (e.g. over the user's icon).
+		dst, err := confinedToolPath(libRoot, rel)
+		if err != nil {
+			return nil
+		}
 		_ = os.MkdirAll(filepath.Dir(dst), 0755)
 		_ = copyFile(path, dst)
 		return nil

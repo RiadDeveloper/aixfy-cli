@@ -226,3 +226,92 @@ func TestInstallLibRoot(t *testing.T) {
 		t.Errorf("installLibRoot() = %q, want %q", got, filepath.Join(cwd, "lib"))
 	}
 }
+
+// P2 T1 3b: a stale-scan walk error must fail loudly, not silently
+// skip the unreadable subtree. A path longer than PATH_MAX makes
+// ReadDir fail even as root, which is what the test uses — the tree
+// is built in chdir steps, because mkdir itself cannot take a path
+// longer than PATH_MAX either.
+func TestSelectToolChangesWalkErrorFailsLoudly(t *testing.T) {
+	libRoot := t.TempDir()
+	writeTestFile(t, libRoot, "tools/a.jar", "same")
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(cwd) }()
+	deep := filepath.Join(libRoot, "tools")
+	if err := os.Chdir(deep); err != nil {
+		t.Fatal(err)
+	}
+	// ~400 nested dirs: the walk hits ENAMETOOLONG partway down.
+	for i := 0; i < 400; i++ {
+		if err := os.Mkdir("aaaaaaaaaa", 0755); err != nil {
+			t.Fatalf("build deep tree level %d: %v", i, err)
+		}
+		if err := os.Chdir("aaaaaaaaaa"); err != nil {
+			t.Fatalf("enter deep tree level %d: %v", i, err)
+		}
+	}
+	if err := os.Chdir(cwd); err != nil {
+		t.Fatal(err)
+	}
+	manifest := &toolsManifest{Version: "v1.1.0", Files: map[string]string{
+		"tools/a.jar": sha256Hex([]byte("same")),
+	}}
+	if _, err := selectToolChanges(libRoot, manifest); err == nil {
+		t.Fatalf("selectToolChanges swallowed the walk error (stale scan silently incomplete)")
+	}
+}
+
+// P2 T1 3c: backup() must only treat "not exist" as "nothing to
+// back up" — any other Stat failure (here ELOOP from a symlink
+// loop) must fail loudly instead of silently skipping the backup
+// and then replacing the un-backed-up file.
+func TestApplyToolUpdateBackupStatErrorFailsLoudly(t *testing.T) {
+	libRoot := t.TempDir()
+	extractDir := t.TempDir()
+	backupDir := filepath.Join(t.TempDir(), "backup")
+
+	loop := filepath.Join(libRoot, "tools", "a.jar")
+	if err := os.MkdirAll(filepath.Dir(loop), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink loop: Stat follows it and fails with ELOOP.
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatalf("symlink loop: %v", err)
+	}
+	writeTestFile(t, extractDir, "tools/a.jar", "new-a")
+
+	manifest := &toolsManifest{Version: "v1.1.0", Files: map[string]string{
+		"tools/a.jar": sha256Hex([]byte("new-a")),
+	}}
+	cs := &toolChangeSet{Changed: []string{"tools/a.jar"}}
+	_, err := applyToolUpdate(libRoot, extractDir, backupDir, manifest, cs)
+	if err == nil {
+		t.Fatalf("applyToolUpdate replaced an un-backed-up file without an error")
+	}
+	if !strings.Contains(err.Error(), "backing up") {
+		t.Fatalf("applyToolUpdate error %q does not blame the backup step", err.Error())
+	}
+}
+
+// P2 T1 3d: the rollback's first walk restores whatever is in the
+// backup dir — files outside the managed tool dirs must not be
+// written back into the install (here the user's icon.png).
+func TestRestoreToolBackupIgnoresNonManagedFiles(t *testing.T) {
+	libRoot := t.TempDir()
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	writeTestFile(t, libRoot, "icon.png", "user-icon")
+	writeTestFile(t, backupDir, "icon.png", "evil-icon")
+	writeTestFile(t, backupDir, "tools/a.jar", "old-a")
+	writeTestFile(t, libRoot, "tools/a.jar", "new-a")
+
+	restoreToolBackup(libRoot, backupDir, []string{"tools/a.jar"})
+	if got, _ := os.ReadFile(filepath.Join(libRoot, "icon.png")); string(got) != "user-icon" {
+		t.Fatalf("rollback overwrote user data outside the managed dirs: icon.png = %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(libRoot, "tools", "a.jar")); string(got) != "old-a" {
+		t.Fatalf("rollback did not restore the managed file: tools/a.jar = %q", got)
+	}
+}
