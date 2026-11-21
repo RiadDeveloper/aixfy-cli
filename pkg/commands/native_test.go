@@ -1,0 +1,716 @@
+package commands
+
+import (
+	"archive/zip"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/utils"
+)
+
+// writeTestELF writes a minimal ELF shared-object header for the
+// given class/machine — just enough for debug/elf to parse the
+// header (no sections, no program headers). Used so the tests
+// exercise the real ELF checks without needing an NDK.
+func writeTestELF(t *testing.T, path string, is64 bool, machine uint16) {
+	t.Helper()
+	var ident [16]byte
+	ident[0] = 0x7f
+	ident[1] = 'E'
+	ident[2] = 'L'
+	ident[3] = 'F'
+	if is64 {
+		ident[4] = 2
+	} else {
+		ident[4] = 1
+	}
+	ident[5] = 1 // little-endian
+	ident[6] = 1 // version
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(ident[:]); err != nil {
+		t.Fatal(err)
+	}
+	w16 := func(v uint16) { _ = binary.Write(f, binary.LittleEndian, v) }
+	w32 := func(v uint32) { _ = binary.Write(f, binary.LittleEndian, v) }
+	w64 := func(v uint64) { _ = binary.Write(f, binary.LittleEndian, v) }
+	w16(3)       // ET_DYN
+	w16(machine) // e_machine
+	w32(1)       // version
+	if is64 {
+		w64(0) // entry
+		w64(0) // phoff
+		w64(0) // shoff
+		w32(0) // flags
+		w16(64)
+		w16(0)
+		w16(0)
+		w16(0)
+		w16(0)
+		w16(0)
+	} else {
+		w32(0) // entry
+		w32(0) // phoff
+		w32(0) // shoff
+		w32(0) // flags
+		w16(52)
+		w16(0)
+		w16(0)
+		w16(0)
+		w16(0)
+		w16(0)
+	}
+}
+
+func writeNativeFixture(t *testing.T, dir, rel string, is64 bool, machine uint16) string {
+	t.Helper()
+	abs := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestELF(t, abs, is64, machine)
+	return abs
+}
+
+func TestNativeBuildInfoNameRoundTrip(t *testing.T) {
+	cases := map[string]string{
+		"armeabi":     "libfoo.so",
+		"armeabi-v7a": "libfoo.so-v7a",
+		"arm64-v8a":   "libfoo.so-v8a",
+		"x86_64":      "libfoo.so-x8a",
+	}
+	for abi, want := range cases {
+		if got := NativeBuildInfoName(abi, "libfoo.so"); got != want {
+			t.Errorf("NativeBuildInfoName(%q) = %q, want %q", abi, got, want)
+		}
+		gotABI, gotName, ok := parseNativeBuildInfoName(want)
+		if !ok || gotABI != abi || gotName != "libfoo.so" {
+			t.Errorf("parseNativeBuildInfoName(%q) = (%q, %q, %v), want (%q, libfoo.so, true)", want, gotABI, gotName, ok, abi)
+		}
+	}
+	if _, _, ok := parseNativeBuildInfoName("libfoo"); ok {
+		t.Error("parseNativeBuildInfoName accepted a non-.so entry")
+	}
+	if _, _, ok := parseNativeBuildInfoName("libfoo.so-v9a"); ok {
+		t.Error("parseNativeBuildInfoName accepted an unknown suffix")
+	}
+}
+
+func TestValidateNativeLibsValid(t *testing.T) {
+	dir := t.TempDir()
+	writeNativeFixture(t, dir, "jni/armeabi-v7a/libfoo.so", false, 40) // EM_ARM
+	writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183)   // EM_AARCH64
+	writeNativeFixture(t, dir, "jni/x86_64/libfoo.so", true, 62)       // EM_X86_64
+	cfg := &config.NativeConfig{JniLibs: []string{
+		"jni/armeabi-v7a/libfoo.so",
+		"jni/arm64-v8a/libfoo.so",
+		"jni/x86_64/libfoo.so",
+	}}
+	libs, err := ValidateNativeLibs(dir, cfg)
+	if err != nil {
+		t.Fatalf("ValidateNativeLibs: %v", err)
+	}
+	if len(libs) != 3 {
+		t.Fatalf("got %d libs, want 3", len(libs))
+	}
+	if libs[0].ABI != "armeabi-v7a" || libs[0].Name != "libfoo.so" {
+		t.Errorf("first lib = %+v, want armeabi-v7a/libfoo.so", libs[0])
+	}
+	if libs[0].Size == 0 {
+		t.Error("lib Size was not recorded")
+	}
+}
+
+func TestValidateNativeLibsNil(t *testing.T) {
+	libs, err := ValidateNativeLibs(t.TempDir(), nil)
+	if err != nil || libs != nil {
+		t.Errorf("nil config gave (%v, %v), want (nil, nil)", libs, err)
+	}
+}
+
+func TestValidateNativeLibsFailures(t *testing.T) {
+	cases := []struct {
+		name    string
+		setup   func(dir string)
+		entries []string
+		wantSub string
+	}{
+		{
+			"missing file", nil,
+			[]string{"jni/arm64-v8a/libfoo.so"}, "does not exist",
+		},
+		{
+			"unknown ABI dir",
+			func(dir string) { writeNativeFixture(t, dir, "jni/mips/libfoo.so", true, 183) },
+			[]string{"jni/mips/libfoo.so"}, "not a known ABI",
+		},
+		{
+			"bare .so with no ABI dir",
+			func(dir string) { writeNativeFixture(t, dir, "jni/libfoo.so", true, 183) },
+			[]string{"jni/libfoo.so"}, "not a known ABI",
+		},
+		{
+			"not a .so",
+			func(dir string) {
+				p := filepath.Join(dir, "jni", "arm64-v8a", "libfoo.txt")
+				_ = os.MkdirAll(filepath.Dir(p), 0755)
+				_ = os.WriteFile(p, []byte("x"), 0644)
+			},
+			[]string{"jni/arm64-v8a/libfoo.txt"}, "not a .so file",
+		},
+		{
+			"text file renamed to .so",
+			func(dir string) {
+				p := filepath.Join(dir, "jni", "arm64-v8a", "libfoo.so")
+				_ = os.MkdirAll(filepath.Dir(p), 0755)
+				_ = os.WriteFile(p, []byte("this is not an ELF file"), 0644)
+			},
+			[]string{"jni/arm64-v8a/libfoo.so"}, "not a valid ELF",
+		},
+		{
+			"wrong machine for the ABI dir",
+			func(dir string) { writeNativeFixture(t, dir, "jni/armeabi-v7a/libfoo.so", true, 183) },
+			[]string{"jni/armeabi-v7a/libfoo.so"}, "wrong architecture",
+		},
+		{
+			"wrong class for the ABI dir",
+			func(dir string) { writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", false, 40) },
+			[]string{"jni/arm64-v8a/libfoo.so"}, "64-bit",
+		},
+		{
+			"duplicate ABI and name",
+			func(dir string) {
+				writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183)
+				writeNativeFixture(t, dir, "other/arm64-v8a/libfoo.so", true, 183)
+			},
+			[]string{"jni/arm64-v8a/libfoo.so", "other/arm64-v8a/libfoo.so"}, "both stage as files/arm64-v8a/libfoo.so",
+		},
+		{
+			"absolute path",
+			nil,
+			[]string{"/tmp/libfoo.so"}, "not absolute",
+		},
+		{
+			"escaping path",
+			nil,
+			[]string{"../libfoo.so"}, "escapes the project directory",
+		},
+		{
+			"directory, not a file",
+			func(dir string) { _ = os.MkdirAll(filepath.Join(dir, "jni", "arm64-v8a", "libfoo.so"), 0755) },
+			[]string{"jni/arm64-v8a/libfoo.so"}, "is a directory",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.setup != nil {
+				tc.setup(dir)
+			}
+			_, err := ValidateNativeLibs(dir, &config.NativeConfig{JniLibs: tc.entries})
+			if err == nil {
+				t.Fatalf("expected an error, got nil")
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Errorf("error %q does not contain %q", err.Error(), tc.wantSub)
+			}
+		})
+	}
+}
+
+func TestValidateNativeLibsSymlinkEscape(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "libfoo.so")
+	writeTestELF(t, outside, true, 183)
+	linkDir := filepath.Join(dir, "jni", "arm64-v8a")
+	if err := os.MkdirAll(linkDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(linkDir, "libfoo.so")); err != nil {
+		t.Skip("cannot create symlinks here: " + err.Error())
+	}
+	_, err := ValidateNativeLibs(dir, &config.NativeConfig{JniLibs: []string{"jni/arm64-v8a/libfoo.so"}})
+	if err == nil || !strings.Contains(err.Error(), "escapes the project directory") {
+		t.Errorf("symlink escape gave error %v, want an escape error", err)
+	}
+}
+
+func TestStageNativeLibsLayout(t *testing.T) {
+	dir := t.TempDir()
+	writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183)
+	writeNativeFixture(t, dir, "jni/armeabi-v7a/libfoo.so", false, 40)
+	libs, err := ValidateNativeLibs(dir, &config.NativeConfig{JniLibs: []string{
+		"jni/arm64-v8a/libfoo.so", "jni/armeabi-v7a/libfoo.so",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := filepath.Join(dir, ".AIXFY", "build", "raw")
+	staged, err := stageNativeLibs(raw, libs, "")
+	if err != nil {
+		t.Fatalf("stageNativeLibs: %v", err)
+	}
+	for _, want := range []string{"files/arm64-v8a/libfoo.so", "files/armeabi-v7a/libfoo.so"} {
+		if _, err := os.Stat(filepath.Join(raw, filepath.FromSlash(want))); err != nil {
+			t.Errorf("staged file %s missing: %v", want, err)
+		}
+	}
+	if len(staged) != 2 || staged[0].Stripped {
+		t.Errorf("unstripped staging gave %+v, want 2 entries with Stripped=false", staged)
+	}
+	// No triple copy, no flat copy: exactly the two staged files.
+	var found []string
+	_ = filepath.WalkDir(filepath.Join(raw, "files"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(raw, p)
+			found = append(found, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if len(found) != 2 {
+		t.Errorf("staged files = %v, want exactly the two files/<abi>/libfoo.so entries", found)
+	}
+}
+
+func TestStageNativeLibsStripRealTool(t *testing.T) {
+	// Runs the real llvm-strip from the sandbox NDK over a real
+	// staged .so (the NativeTest fixture's arm64 build, compiled
+	// with -g so there is debug info to strip) and checks the file
+	// stays a valid ELF for its ABI and gets smaller. Skipped when
+	// no NDK or no fixture .so is present (same convention as the
+	// AIDL real-tool test).
+	ndk := "/home/hatch/workspace/tools/android-sdk/ndk/28.2.13676358"
+	strip := filepath.Join(ndk, "toolchains", "llvm", "prebuilt", "linux-x86_64", "bin", "llvm-strip")
+	fixtureSo := "/home/hatch/workspace/aixfy-test-projects/NativeTest/jni/arm64-v8a/libnativetest.so"
+	if _, err := os.Stat(strip); err != nil {
+		t.Skip("no NDK llvm-strip in the sandbox, skipping real-strip test")
+	}
+	orig, err := os.ReadFile(fixtureSo)
+	if err != nil {
+		t.Skip("no NativeTest fixture .so yet, skipping real-strip test")
+	}
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "jni", "arm64-v8a")
+	if err := os.MkdirAll(dst, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "libnativetest.so"), orig, 0644); err != nil {
+		t.Fatal(err)
+	}
+	libs, err := ValidateNativeLibs(dir, &config.NativeConfig{JniLibs: []string{"jni/arm64-v8a/libnativetest.so"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := filepath.Join(dir, ".AIXFY", "build", "raw")
+	staged, err := stageNativeLibs(raw, libs, strip)
+	if err != nil {
+		t.Fatalf("stageNativeLibs with strip: %v", err)
+	}
+	if !staged[0].Stripped {
+		t.Error("Stripped was not recorded after a successful strip")
+	}
+	if staged[0].StrippedSize >= staged[0].Size {
+		t.Errorf("stripping did not shrink the .so: %d -> %d", staged[0].Size, staged[0].StrippedSize)
+	}
+	stagedPath := filepath.Join(raw, "files", "arm64-v8a", "libnativetest.so")
+	if err := checkELFMatchesABI(stagedPath, "arm64-v8a"); err != nil {
+		t.Errorf("stripped .so no longer matches its ABI: %v", err)
+	}
+}
+
+func TestValidateNativeBuildInfos(t *testing.T) {
+	staged := []NativeLib{
+		{Entry: "jni/armeabi-v7a/libfoo.so", ABI: "armeabi-v7a", Name: "libfoo.so"},
+		{Entry: "jni/arm64-v8a/libfoo.so", ABI: "arm64-v8a", Name: "libfoo.so"},
+	}
+	infos := []utils.ComponentBuildInfo{
+		{Type: "com.example.Foo", Native: []string{"libfoo.so-v7a", "libfoo.so-v8a"}},
+	}
+	warns, err := validateNativeBuildInfos(staged, infos, []string{"armeabi-v7a", "arm64-v8a"})
+	if err != nil {
+		t.Fatalf("matching case failed: %v", err)
+	}
+	if len(warns) != 0 {
+		t.Errorf("matching case warned: %v", warns)
+	}
+
+	// Staged but not declared.
+	_, err = validateNativeBuildInfos(staged, []utils.ComponentBuildInfo{
+		{Type: "com.example.Foo", Native: []string{"libfoo.so-v8a"}},
+	}, []string{"armeabi-v7a", "arm64-v8a"})
+	if err == nil || !strings.Contains(err.Error(), "no component declares it") {
+		t.Errorf("staged-not-declared gave %v, want a 'no component declares it' error", err)
+	}
+
+	// Declared but not staged.
+	_, err = validateNativeBuildInfos(staged[:1], infos, []string{"armeabi-v7a", "arm64-v8a"})
+	if err == nil || !strings.Contains(err.Error(), "no .so is staged for it") {
+		t.Errorf("declared-not-staged gave %v, want a 'no .so is staged' error", err)
+	}
+
+	// Filename mismatch vs the annotation for that ABI: the staged
+	// file is libbar.so but the component declares libfoo.so — the
+	// declared lib has no staged file, so that error fires first
+	// and names the declared name, the ABI, and the fix.
+	_, err = validateNativeBuildInfos(
+		[]NativeLib{{Entry: "jni/arm64-v8a/libbar.so", ABI: "arm64-v8a", Name: "libbar.so"}},
+		[]utils.ComponentBuildInfo{{Type: "com.example.Foo", Native: []string{"libfoo.so-v8a"}}},
+		[]string{"arm64-v8a"},
+	)
+	if err == nil || !strings.Contains(err.Error(), "no .so is staged for it") || !strings.Contains(err.Error(), "libfoo.so") {
+		t.Errorf("name mismatch gave %v, want a 'no .so is staged' error naming libfoo.so", err)
+	}
+
+	// arm64-v8a missing while another ABI exists: loud warning.
+	warns, err = validateNativeBuildInfos(staged[:1], []utils.ComponentBuildInfo{
+		{Type: "com.example.Foo", Native: []string{"libfoo.so-v7a"}},
+	}, []string{"armeabi-v7a", "arm64-v8a"})
+	if err != nil {
+		t.Fatalf("arm64-missing case failed: %v", err)
+	}
+	found := false
+	for _, w := range warns {
+		if strings.Contains(w, "arm64-v8a") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("arm64-missing case warned %v, want an arm64-v8a warning", warns)
+	}
+
+	// Declared for an ABI outside target_abis: warning, not error.
+	warns, err = validateNativeBuildInfos(staged, infos, []string{"arm64-v8a"})
+	if err != nil {
+		t.Fatalf("excluded-ABI case failed: %v", err)
+	}
+	found = false
+	for _, w := range warns {
+		if strings.Contains(w, "not in target_abis") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("excluded-ABI case warned %v, want a target_abis warning", warns)
+	}
+
+	// arm64 dropped by target_abis while other ABIs ship: the Play
+	// warning fires on what actually ships, not on what the
+	// annotation declares.
+	warns, err = validateNativeBuildInfos(staged, infos, []string{"armeabi-v7a"})
+	if err != nil {
+		t.Fatalf("arm64-dropped case failed: %v", err)
+	}
+	found = false
+	for _, w := range warns {
+		if strings.Contains(w, "no arm64-v8a native library is shipped") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("arm64-dropped case warned %v, want a shipped-without-arm64 warning", warns)
+	}
+
+	// A "native" entry that is not a .so file name fails loudly.
+	_, err = validateNativeBuildInfos(staged, []utils.ComponentBuildInfo{
+		{Type: "com.example.Foo", Native: []string{"not-a-library"}},
+	}, []string{"armeabi-v7a", "arm64-v8a"})
+	if err == nil || !strings.Contains(err.Error(), "not a .so file name") {
+		t.Errorf("malformed native entry gave %v, want a '.so file name' error", err)
+	}
+
+	// Same lib declared by two components: fine, stages once.
+	_, err = validateNativeBuildInfos(staged, []utils.ComponentBuildInfo{
+		{Type: "com.example.Foo", Native: []string{"libfoo.so-v7a", "libfoo.so-v8a"}},
+		{Type: "com.example.Bar", Native: []string{"libfoo.so-v8a"}},
+	}, []string{"armeabi-v7a", "arm64-v8a"})
+	if err != nil {
+		t.Errorf("shared lib across components failed: %v", err)
+	}
+}
+
+func TestFilterNativeBuildInfos(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "component_build_infos.json")
+	orig := `[
+  {
+    "type": "com.example.Foo",
+    "native": [
+      "libfoo.so-v7a",
+      "libfoo.so-v8a"
+    ]
+  }
+]
+`
+	if err := os.WriteFile(path, []byte(orig), 0644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := filterNativeBuildInfos(path, []string{"arm64-v8a"})
+	if err != nil || !changed {
+		t.Fatalf("filter gave (changed=%v, err=%v), want (true, nil)", changed, err)
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Contains(string(data), "-v7a") {
+		t.Errorf("filtered file still contains the v7a entry: %s", data)
+	}
+	if !strings.Contains(string(data), "libfoo.so-v8a") {
+		t.Errorf("filtered file lost the v8a entry: %s", data)
+	}
+	// Second run: nothing left to drop, file byte-identical.
+	before, _ := os.ReadFile(path)
+	changed, err = filterNativeBuildInfos(path, []string{"arm64-v8a"})
+	if err != nil || changed {
+		t.Fatalf("second filter gave (changed=%v, err=%v), want (false, nil)", changed, err)
+	}
+	after, _ := os.ReadFile(path)
+	if string(before) != string(after) {
+		t.Error("second filter rewrote a file with nothing to drop")
+	}
+	// Shipping every declared ABI leaves the file untouched.
+	if err := os.WriteFile(path, []byte(orig), 0644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err = filterNativeBuildInfos(path, []string{"armeabi-v7a", "arm64-v8a"})
+	if err != nil || changed {
+		t.Fatalf("no-drop filter gave (changed=%v, err=%v), want (false, nil)", changed, err)
+	}
+	after, _ = os.ReadFile(path)
+	if string(after) != orig {
+		t.Error("no-drop filter rewrote the file")
+	}
+}
+
+func TestAixZipMethod(t *testing.T) {
+	if got := aixZipMethod("com.example.foo/files/arm64-v8a/libfoo.so"); got != zip.Store {
+		t.Errorf("native .so method = %v, want Store", got)
+	}
+	for _, p := range []string{
+		"com.example.foo/files/AndroidRuntime.jar",
+		"com.example.foo/files/x86/libfoo.so",
+		"com.example.foo/files/arm64-v8a/readme.txt",
+		"com.example.foo/components.json",
+	} {
+		if got := aixZipMethod(p); got != zip.Deflate {
+			t.Errorf("aixZipMethod(%q) = %v, want Deflate", p, got)
+		}
+	}
+}
+
+func TestCheckAixSizeLimit(t *testing.T) {
+	dir := t.TempDir()
+	small := filepath.Join(dir, "small.aix")
+	if err := os.WriteFile(small, []byte("tiny"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkAixSizeLimit(small, nil); err != nil {
+		t.Errorf("small .aix failed the size check: %v", err)
+	}
+	// An oversize .aix: a real zip holding one big STORED entry,
+	// so the error can name the biggest contributor.
+	big := filepath.Join(dir, "big.aix")
+	raw := filepath.Join(dir, "rawfile.bin")
+	blob := make([]byte, MaxAixSizeBytes+1024)
+	for i := range blob {
+		blob[i] = byte(i)
+	}
+	if err := os.WriteFile(raw, blob, 0644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(out)
+	if err := writeStoredZipEntry(zw, "com.example.big/files/AndroidRuntime.jar", raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	native := []NativeLib{{Entry: "jni/arm64-v8a/libbig.so", ABI: "arm64-v8a", Name: "libbig.so", StrippedSize: 3 * 1024 * 1024}}
+	err = checkAixSizeLimit(big, native)
+	if err == nil {
+		t.Fatal("oversize .aix passed the size check")
+	}
+	for _, want := range []string{"4 MB", "AndroidRuntime.jar", "libbig.so", "arm64-v8a", "native total"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("oversize error %q does not name %q", err.Error(), want)
+		}
+	}
+}
+
+func TestFindNDK(t *testing.T) {
+	// A fake NDK root with two versions: the higher one wins, and
+	// the comparison is numeric ("10" beats "9"), not lexicographic.
+	root := filepath.Join(t.TempDir(), "ndk")
+	for _, v := range []string{"9.0.0", "10.0.0"} {
+		dir := filepath.Join(root, v)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		props := "Pkg.Revision = " + v + ".0\nPkg.ReleaseName = test\n"
+		if err := os.WriteFile(filepath.Join(dir, "source.properties"), []byte(props), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, ver := newestNDKIn(root)
+	if dir == "" || ver != "10.0.0.0" {
+		t.Errorf("newestNDKIn = (%q, %q), want the 10.0.0 dir", dir, ver)
+	}
+	// A directory without source.properties is not an NDK.
+	empty := filepath.Join(t.TempDir(), "ndk")
+	if err := os.MkdirAll(filepath.Join(empty, "28.2.13676358"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if dir, _ := newestNDKIn(empty); dir != "" {
+		t.Errorf("newestNDKIn accepted a dir without source.properties: %q", dir)
+	}
+	// ANDROID_NDK_HOME wins over everything else.
+	t.Setenv("ANDROID_NDK_HOME", filepath.Join(root, "9.0.0"))
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	dir, ver = findNDK()
+	if dir == "" || ver != "9.0.0.0" {
+		t.Errorf("findNDK with ANDROID_NDK_HOME = (%q, %q), want the 9.0.0 dir", dir, ver)
+	}
+}
+
+func TestConfigNativeKey(t *testing.T) {
+	dir := t.TempDir()
+	yml := `author: Test
+version: '1.0'
+min_sdk: 21
+native:
+  jni_libs:
+    - 'jni/arm64-v8a/libfoo.so'
+  target_abis:
+    - 'arm64-v8a'
+    - 'armeabi-v7a'
+`
+	path := filepath.Join(dir, "aixfy.yml")
+	if err := os.WriteFile(path, []byte(yml), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig with a native: key: %v", err)
+	}
+	if cfg.Native == nil || len(cfg.Native.JniLibs) != 1 {
+		t.Fatalf("parsed native config = %+v, want one jni_lib", cfg.Native)
+	}
+	if got := cfg.NativeTargetABIs(); len(got) != 2 || got[0] != "arm64-v8a" {
+		t.Errorf("NativeTargetABIs = %v, want [arm64-v8a armeabi-v7a]", got)
+	}
+	if !cfg.NativeStripEnabled() {
+		t.Error("strip defaults to enabled, got disabled")
+	}
+
+	// No target_abis: all four ABIs. strip: false disables it.
+	yml2 := "author: Test\nmin_sdk: 21\nnative:\n  strip: false\n  jni_libs: ['jni/arm64-v8a/libfoo.so']\n"
+	path2 := filepath.Join(dir, "aixfy2.yml")
+	if err := os.WriteFile(path2, []byte(yml2), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, err := config.LoadConfig(path2)
+	if err != nil {
+		t.Fatalf("LoadConfig with strip: false: %v", err)
+	}
+	if got := cfg2.NativeTargetABIs(); len(got) != 4 {
+		t.Errorf("default NativeTargetABIs = %v, want all four ABIs", got)
+	}
+	if cfg2.NativeStripEnabled() {
+		t.Error("strip: false still reports stripping enabled")
+	}
+
+	// No native: key at all: feature off.
+	yml3 := "author: Test\nmin_sdk: 21\n"
+	path3 := filepath.Join(dir, "aixfy3.yml")
+	if err := os.WriteFile(path3, []byte(yml3), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg3, err := config.LoadConfig(path3)
+	if err != nil {
+		t.Fatalf("LoadConfig without native: %v", err)
+	}
+	if cfg3.Native != nil || cfg3.NativeTargetABIs() != nil || cfg3.NativeStripEnabled() {
+		t.Errorf("config without native: gave Native=%+v, want nil/off", cfg3.Native)
+	}
+
+	// A duplicate target_abi fails strictly.
+	yml4 := "author: Test\nmin_sdk: 21\nnative:\n  target_abis: ['arm64-v8a', 'arm64-v8a']\n"
+	path4 := filepath.Join(dir, "aixfy4.yml")
+	if err := os.WriteFile(path4, []byte(yml4), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.LoadConfig(path4); err == nil || !strings.Contains(err.Error(), "more than once") {
+		t.Errorf("duplicate target_abis gave error %v, want a duplicate error", err)
+	}
+}
+
+func TestDoctorCheckNDK(t *testing.T) {
+	// With a (fake) NDK on ANDROID_NDK_HOME the check is ok and
+	// names the version; the fake NDK has no llvm-strip/cmake, so
+	// the detail must say so rather than claim the tools exist.
+	ndk := filepath.Join(t.TempDir(), "ndk-28")
+	if err := os.MkdirAll(ndk, 0755); err != nil {
+		t.Fatal(err)
+	}
+	props := "Pkg.Revision = 28.2.13676358\nPkg.ReleaseName = r28c\n"
+	if err := os.WriteFile(filepath.Join(ndk, "source.properties"), []byte(props), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANDROID_NDK_HOME", ndk)
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	d := testDoctorCommand(t, t.TempDir())
+	check := d.checkNDK()
+	if check.status != "warn" {
+		t.Errorf("fake NDK without tools gave status %q, want warn (missing llvm-strip/cmake)", check.status)
+	}
+	if !strings.Contains(check.detail, "r28c") {
+		t.Errorf("NDK detail %q does not name the release", check.detail)
+	}
+
+	// No NDK anywhere: a warning that says not installed.
+	// Point HOME at an empty dir so ~/Android/Sdk cannot match.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANDROID_NDK_HOME", "")
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	d2 := testDoctorCommand(t, t.TempDir())
+	check2 := d2.checkNDK()
+	if check2.status != "warn" || !strings.Contains(check2.detail, "not installed") {
+		t.Errorf("no-NDK check = %+v, want a 'not installed' warning", check2)
+	}
+}
+
+func TestDoctorCheckNDKRealSDK(t *testing.T) {
+	// The real sandbox NDK (r28c, with llvm-strip and cmake next
+	// door) must report ok. Skipped when the SDK is absent.
+	sdk := "/home/hatch/workspace/tools/android-sdk"
+	ndk := filepath.Join(sdk, "ndk", "28.2.13676358")
+	if _, err := os.Stat(filepath.Join(ndk, "source.properties")); err != nil {
+		t.Skip("no NDK in the sandbox, skipping real-NDK doctor test")
+	}
+	t.Setenv("ANDROID_NDK_HOME", ndk)
+	t.Setenv("ANDROID_HOME", sdk)
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	d := testDoctorCommand(t, t.TempDir())
+	check := d.checkNDK()
+	if check.status != "ok" {
+		t.Errorf("real NDK check = %+v, want ok", check)
+	}
+	if !strings.Contains(check.detail, "r28c") || !strings.Contains(check.detail, "llvm-strip") {
+		t.Errorf("real NDK detail %q does not name r28c and llvm-strip", check.detail)
+	}
+}

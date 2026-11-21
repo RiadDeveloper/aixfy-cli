@@ -98,6 +98,36 @@ func (c *Config) JvmTarget() string {
 	return strconv.Itoa(int(c.JavaVersion))
 }
 
+// NativeConfig holds the `native:` key: prebuilt JNI libraries to
+// pack into the .aix, plus which ABIs to ship. See
+// pkg/commands/native.go for the MIT mapping — each listed .so is
+// staged at files/<abi>/<name>.so (STORED, never compressed) and
+// must also be declared by a component's @UsesNativeLibraries
+// annotation, which is what makes MIT's build server copy it into
+// the APK. An absent `native:` key changes nothing.
+type NativeConfig struct {
+	// JniLibs lists project-relative .so paths, one per ABI, with
+	// the ABI as the immediate parent directory — e.g.
+	// "jni/arm64-v8a/libfoo.so". The directory names the ABI; a
+	// bare .so with no ABI directory fails the build, because the
+	// same file must never be copied into every ABI directory (a
+	// wrong-architecture .so crashes at loadLibrary time).
+	JniLibs []string `yaml:"jni_libs"`
+	// TargetABIs lists the ABIs to ship. Empty means all four:
+	// armeabi, armeabi-v7a, arm64-v8a, x86_64. A .so listed for an
+	// ABI outside this list is skipped with a loud warning, and an
+	// annotation entry for such an ABI is dropped from the "native"
+	// build-info key the same way.
+	TargetABIs []string `yaml:"target_abis"`
+	// Strip disables the size-control stripping of the staged .so
+	// files when explicitly false. Nil (absent) means stripping is
+	// on: every staged .so is run through llvm-strip --strip-all
+	// when a strip tool can be found, and the build prints the
+	// before/after sizes. Stripping never touches the project's
+	// own .so files — only the staged copies in the build dir.
+	Strip *bool `yaml:"strip"`
+}
+
 type Config struct {
 	// Name, Package and Language are accepted for compatibility (other
 	// builders and hand-written configs carry them) but the build never
@@ -189,7 +219,11 @@ type Config struct {
 	// in the "assets" arrays, exactly like `assets:` entries).
 	AppAssets []string `yaml:"app_assets"`
 	Xmls      []string `yaml:"xmls"`
-	GenDocs   bool     `yaml:"gen_docs"`
+	// Native holds the `native:` key (nil when absent — the feature
+	// is off and nothing about native libraries changes). See
+	// NativeConfig above and pkg/commands/native.go.
+	Native  *NativeConfig `yaml:"native"`
+	GenDocs bool          `yaml:"gen_docs"`
 	// Components lists the component names (the "name" in
 	// components.json, e.g. AdMobSdk) in the order they appear in
 	// the generated documentation, the block images and the .aix's
@@ -479,6 +513,30 @@ func TargetPlatformDisplayName(platform string) string {
 	return platform
 }
 
+// NativeTargetABIs returns the ABIs a `native:` config ships:
+// the listed target_abis, or all four when the list is empty.
+// Nil when there is no `native:` key at all (feature off).
+func (c *Config) NativeTargetABIs() []string {
+	if c.Native == nil {
+		return nil
+	}
+	if len(c.Native.TargetABIs) == 0 {
+		return []string{"armeabi", "armeabi-v7a", "arm64-v8a", "x86_64"}
+	}
+	return c.Native.TargetABIs
+}
+
+// NativeStripEnabled reports whether staged .so files are stripped
+// (see NativeConfig.Strip): on unless the config explicitly sets
+// `strip: false` under `native:`. With no `native:` key there is
+// nothing to strip, so it reports false.
+func (c *Config) NativeStripEnabled() bool {
+	if c.Native == nil || c.Native.Strip == nil {
+		return c.Native != nil
+	}
+	return *c.Native.Strip
+}
+
 // Validate checks the parsed values: min_sdk must be a real Android
 // API level and resolver must be one of the engines the tool knows.
 func (c *Config) Validate() error {
@@ -511,6 +569,34 @@ func (c *Config) Validate() error {
 	for _, dep := range c.SharedDeps {
 		if strings.TrimSpace(dep) == "" {
 			return fmt.Errorf("shared_deps: an entry is empty (want a dependency coordinate like \"group:artifact:version\")")
+		}
+	}
+	// Shape checks for `native:`: entries must name something, and
+	// target_abis entries are normalised (trimmed, lowercased) here
+	// so every later check sees one spelling. Whether an ABI name
+	// is one MIT knows, and whether a listed .so exists and is a
+	// real ELF for that ABI, is checked at build time
+	// (commands.ValidateNativeLibs), where the error can name the
+	// file and the ABI.
+	if c.Native != nil {
+		for i, abi := range c.Native.TargetABIs {
+			abi = strings.ToLower(strings.TrimSpace(abi))
+			if abi == "" {
+				return fmt.Errorf("native: target_abis has an empty entry (want one of: armeabi, armeabi-v7a, arm64-v8a, x86_64)")
+			}
+			c.Native.TargetABIs[i] = abi
+		}
+		seenABI := make(map[string]bool, len(c.Native.TargetABIs))
+		for _, abi := range c.Native.TargetABIs {
+			if seenABI[abi] {
+				return fmt.Errorf("native: target_abis lists %q more than once", abi)
+			}
+			seenABI[abi] = true
+		}
+		for _, entry := range c.Native.JniLibs {
+			if strings.TrimSpace(entry) == "" {
+				return fmt.Errorf("native: jni_libs has an empty entry (want a project-relative .so path like \"jni/arm64-v8a/libfoo.so\")")
+			}
 		}
 	}
 	// Shape checks for default_args: keys must be

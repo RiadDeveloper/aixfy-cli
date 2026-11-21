@@ -97,6 +97,12 @@ type BuildCommand struct {
 	// exactly these files, and their names are merged into the
 	// "assets" arrays by mergeAppAssets.
 	validatedAppAssets []AppAsset
+	// validatedNative holds the `native.jni_libs` entries validated
+	// up front in Run (see ValidateNativeLibs): copyNativeLibs
+	// stages exactly these files, and validateNativeBuildInfos
+	// cross-checks them against the annotation processor's
+	// "native" arrays after compilation.
+	validatedNative []NativeLib
 	// diag collects parsed compiler errors so a failed build can show a
 	// clean summary instead of only the raw log. Created in compile().
 	diag *diagnostics.Collector
@@ -235,6 +241,23 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
+
+	// Validate `native.jni_libs` up front, same as `assets:`: a
+	// missing file, a non-.so file, an unknown ABI directory, or a
+	// .so built for the wrong ABI must fail the build here with
+	// the file named — not at MIT app-build time, where the same
+	// mistake fails the whole app build with a generic error.
+	// The cross-check against @UsesNativeLibraries runs later,
+	// after the annotation processor has emitted the "native"
+	// arrays (see the Processing phase below): the annotation is
+	// only known once the sources compile.
+	nativeLibs, err := ValidateNativeLibs(bc.fs.Cwd, cfg.Native)
+	if err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+	bc.validatedNative = nativeLibs
 
 	// Apply command line overrides
 	if useGradle {
@@ -494,6 +517,48 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
+	// Cross-check the staged .so files against what the annotation
+	// processor emitted: a staged .so no component declares, or a
+	// declared (ABI, .so) with no staged file, fails the build
+	// loudly here — before anything is packaged — instead of
+	// failing later at MIT app-build time with a generic error.
+	// Entries for ABIs outside target_abis are dropped from the
+	// "native" arrays (with a loud warning), and the file is
+	// re-read afterwards so the analyzer below sees the filtered
+	// arrays. A project with no `native:` key skips this entirely.
+	if cfg.Native != nil {
+		warns, err := validateNativeBuildInfos(bc.validatedNative, buildInfos, cfg.NativeTargetABIs())
+		if err != nil {
+			bc.lgr.Err(err.Error())
+			bc.lgr.StopTask(false)
+			bc.logFinalLine(false)
+			return 1
+		}
+		for _, w := range warns {
+			bc.lgr.Warn(w)
+		}
+		if changed, err := filterNativeBuildInfos(buildInfosJson, cfg.NativeTargetABIs()); err != nil {
+			bc.lgr.Err(err.Error())
+			bc.lgr.StopTask(false)
+			bc.logFinalLine(false)
+			return 1
+		} else if changed {
+			infoData, err = os.ReadFile(buildInfosJson)
+			if err != nil {
+				bc.lgr.Err(fmt.Sprintf("Unable to read component_build_infos.json at %s: %v", buildInfosJson, err))
+				bc.lgr.StopTask(false)
+				bc.logFinalLine(false)
+				return 1
+			}
+			if err := json.Unmarshal(infoData, &buildInfos); err != nil {
+				bc.lgr.Err(fmt.Sprintf("Unable to parse component_build_infos.json at %s: %v", buildInfosJson, err))
+				bc.lgr.StopTask(false)
+				bc.logFinalLine(false)
+				return 1
+			}
+		}
+	}
+
 	// Run static checks
 	diagnostics := analyzer.Analyze(bc.fs, cfg, comps, buildInfos)
 	if bc.printDiagnostics(diagnostics) {
@@ -515,6 +580,10 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 	if err := bc.copyAppAssets(cfg); err != nil {
+		bc.catchAndStop(err)
+		return 1
+	}
+	if err := bc.copyNativeLibs(cfg); err != nil {
 		bc.catchAndStop(err)
 		return 1
 	}
@@ -702,6 +771,22 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 	bc.lgr.StopTask(true)
+
+	// Size control: print the native size breakdown (what each .so
+	// cost before/after stripping, and the total against the 4 MB
+	// limit), then enforce the 4 MB Designer limit on the finished
+	// .aix — for every build, native or not. An oversize build
+	// fails loudly here and the unusable file is deleted, instead
+	// of shipping an .aix the Designer refuses to import.
+	if cfg.Native != nil {
+		bc.logNativeSizeBreakdown()
+	}
+	if err := checkAixSizeLimit(bc.outputAix, bc.validatedNative); err != nil {
+		os.Remove(bc.outputAix)
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
 
 	// Record this build so the next one can be incremental and the
 	// version-bump check can compare against it. Best-effort: a
@@ -2259,6 +2344,16 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 			// Store in subfolder matching package path inside zip
 			zipPath := org + "/" + rel
 
+			// Native libraries are STORED, never DEFLATED (see
+			// aixZipMethod in native.go): Android loads .so files
+			// by mmap, which needs them uncompressed in the .aix.
+			if aixZipMethod(zipPath) == zip.Store {
+				if err := writeStoredZipEntry(zw, zipPath, path); err != nil {
+					return err
+				}
+				return nil
+			}
+
 			// Fixed timestamp: a build must be byte-identical no
 			// matter when it runs (see utils.ReproducibleTime).
 			hdr := &zip.FileHeader{
@@ -2625,6 +2720,102 @@ func (bc *BuildCommand) copyResFiles(cfg *config.Config) error {
 		}
 	}
 	return stageResFiles(bc.fs.Cwd, bc.fs.BuildRawDir(), entries)
+}
+
+// copyNativeLibs stages the validated `native.jni_libs` files
+// into the raw build directory at files/<abi>/<name>.so — the
+// directory MIT's AttachNativeLibs reads. Only the ABIs in
+// target_abis are staged: a file listed for another ABI is skipped
+// with a loud warning (it was validated up front, but the config
+// says not to ship that ABI). Stripping is on by default (see
+// NativeConfig.Strip): each staged copy is run through llvm-strip
+// --strip-all when a strip tool can be found. When no strip tool
+// is found the .so files ship unstripped and the build warns
+// loudly, with the wasted bytes named — phase 1 packs prebuilt
+// .so files and must work on a machine with no NDK installed, so
+// a missing strip tool is a warning, not a failure. The staged
+// entries (with their post-strip sizes) replace
+// bc.validatedNative, so the size breakdown and the 4 MB check
+// below report what actually ships.
+func (bc *BuildCommand) copyNativeLibs(cfg *config.Config) error {
+	if cfg.Native == nil {
+		return nil
+	}
+	libs := bc.validatedNative
+	if libs == nil {
+		var err error
+		libs, err = ValidateNativeLibs(bc.fs.Cwd, cfg.Native)
+		if err != nil {
+			return err
+		}
+	}
+	target := make(map[string]bool, len(cfg.NativeTargetABIs()))
+	for _, abi := range cfg.NativeTargetABIs() {
+		target[abi] = true
+	}
+	var staged []NativeLib
+	for _, lib := range libs {
+		if !target[lib.ABI] {
+			bc.lgr.Warn(fmt.Sprintf("native library %s (%s) is not staged: ABI %s is not in target_abis (%s)", lib.Entry, lib.ABI, lib.ABI, strings.Join(cfg.NativeTargetABIs(), ", ")))
+			continue
+		}
+		staged = append(staged, lib)
+	}
+	stripTool := ""
+	if cfg.NativeStripEnabled() {
+		stripTool = findStripTool()
+		if stripTool == "" {
+			var unstripped int64
+			for _, lib := range staged {
+				unstripped += lib.Size
+			}
+			bc.lgr.Warn(fmt.Sprintf("no llvm-strip tool found (checked the NDK's llvm-strip and `llvm-strip`/`strip` on PATH) — %s of native libraries ship unstripped; install the Android NDK and set ANDROID_NDK_HOME (or ANDROID_HOME) to strip them", formatBytes(unstripped)))
+		}
+	}
+	staged, err := stageNativeLibs(bc.fs.BuildRawDir(), staged, stripTool)
+	if err != nil {
+		return err
+	}
+	bc.validatedNative = staged
+	return nil
+}
+
+// logNativeSizeBreakdown prints what the native payload cost:
+// each .so per ABI before/after stripping, the native total, and
+// the finished .aix total against the 4 MB limit — so the author
+// can see where the bytes went instead of discovering the limit
+// at import time.
+func (bc *BuildCommand) logNativeSizeBreakdown() {
+	if bc.outputAix == "" {
+		return
+	}
+	var nativeTotal, originalTotal int64
+	for _, lib := range bc.validatedNative {
+		nativeTotal += lib.StrippedSize
+		originalTotal += lib.Size
+	}
+	aixSize := int64(-1)
+	if fi, err := os.Stat(bc.outputAix); err == nil {
+		aixSize = fi.Size()
+	}
+	var b strings.Builder
+	b.WriteString("Native libraries (size control):")
+	for _, lib := range bc.validatedNative {
+		if lib.Stripped {
+			fmt.Fprintf(&b, "\n  %s (%s): %s -> %s after strip", lib.Name, lib.ABI, formatBytes(lib.Size), formatBytes(lib.StrippedSize))
+		} else {
+			fmt.Fprintf(&b, "\n  %s (%s): %s (not stripped)", lib.Name, lib.ABI, formatBytes(lib.Size))
+		}
+	}
+	fmt.Fprintf(&b, "\n  native total: %s (was %s before stripping)", formatBytes(nativeTotal), formatBytes(originalTotal))
+	if aixSize >= 0 {
+		if aixSize <= MaxAixSizeBytes {
+			fmt.Fprintf(&b, "\n  .aix total: %s of 4.00 MB limit (%s headroom)", formatBytes(aixSize), formatBytes(MaxAixSizeBytes-aixSize))
+		} else {
+			fmt.Fprintf(&b, "\n  .aix total: %s of 4.00 MB limit (%s OVER the limit — the build fails below)", formatBytes(aixSize), formatBytes(aixSize-MaxAixSizeBytes))
+		}
+	}
+	bc.lgr.Log(b.String())
 }
 
 // copyAppAssets stages the validated `app_assets:` files into the

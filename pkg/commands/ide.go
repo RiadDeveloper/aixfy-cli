@@ -543,8 +543,9 @@ type vscodeSnippet struct {
 // snippets for the MIT annotations that actually ship in the bundled
 // jars, verified with javap against lib/appinventor/annotations.jar
 // (Asset, DesignerProperty, Extension, Options, SimpleEvent,
-// SimpleFunction, SimpleProperty — plus the short aliases Component,
-// Designer, Property, Function, Event, which ship in the same jar)
+// SimpleFunction, SimpleProperty, UsesNativeLibraries — plus the short
+// aliases Component, Designer, Property, Function, Event, which ship
+// in the same jar)
 // and AndroidRuntime.jar (@DesignerComponent). @UsesPermissions is NOT
 // in any bundled jar — permissions go through src/AndroidManifest.xml
 // — so it has no snippet here. The file is fully generated:
@@ -637,6 +638,17 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"}",
 		},
 		Description: "Short @Function: alias for @SimpleFunction, a block that runs when called (Kotlin).",
+	},
+	"UsesNativeLibraries": {
+		Prefix: "@UsesNativeLibraries",
+		Scope:  "java,kotlin",
+		Body: []string{
+			"@UsesNativeLibraries(",
+			"    v7aLibraries = \"${1:libfoo.so}\",",
+			"    v8aLibraries = \"${1:libfoo.so}\",",
+			"    x86_64Libraries = \"${1:libfoo.so}\")",
+		},
+		Description: "MIT @UsesNativeLibraries: declare the .so files a component needs, one per ABI — the files themselves ship via native.jni_libs in aixfy.yml and land in the .aix at files/<abi>/<name>.so.",
 	},
 	"SimpleProperty getter": {
 		Prefix: "@SimpleProperty",

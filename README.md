@@ -327,6 +327,40 @@ app_assets:
 
 Each entry must exist and be a file; a missing file, a directory, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named. One honest limit, verified against MIT's source: **MIT has no mechanism for an extension to add a top-level app asset** — the APK's `assets/<name>` files come only from the project's own `assets/` directory in the `.aia`. What an extension *can* do is declare names in the `"assets"` array of `component_build_infos.json`, and the build server then copies the `.aix`'s `<package>/assets/<name>` into the APK at `assets/<package>/<name>`. So `app_assets:` maps onto that: each file is staged in the `.aix` at `<package>/assets/<basename>` and its base name is appended to the `"assets"` arrays of `components.json` and `component_build_infos.json`, exactly like an `assets:` entry — at runtime the file is the app's asset under the extension's package directory, `assets/<package>/<basename>`, not a top-level `assets/<basename>`. The staged name is the base name because MIT copies extension assets into a flat directory; two entries with the same base name, or a base name already provided by `assets:`, fail the build (they would stage to the same `<package>/assets/<name>`). An empty or absent `app_assets:` key changes nothing.
 
+### Native libraries (NDK)
+
+Extensions can ship prebuilt native libraries (`.so` files) — for JNI code, or a vendor SDK that only ships as a `.so`. Two parts, both required:
+
+1. **Declare them** on the component class with MIT's `@UsesNativeLibraries` annotation (it ships in the bundled `annotations.jar`, with a VS Code snippet):
+
+```java
+@UsesNativeLibraries(
+    v7aLibraries = "libnativetest.so",
+    v8aLibraries = "libnativetest.so",
+    x86_64Libraries = "libnativetest.so")
+```
+
+Each field is a comma-separated list of `.so` file names. The annotation is MIT's own — the processor reads it and writes the file name plus an ABI suffix into the `"native"` array of `component_build_infos.json` (`-v7a`, `-v8a`, `-x8a` appended after `.so`; `libraries()` stays unsuffixed and maps to `armeabi/`). There is no x86 (32-bit) field.
+
+2. **List the files** in `aixfy.yml`, with the ABI as the parent directory:
+
+```yaml
+native:
+  jni_libs:
+    - 'jni/armeabi-v7a/libnativetest.so'
+    - 'jni/arm64-v8a/libnativetest.so'
+    - 'jni/x86_64/libnativetest.so'
+  target_abis: ['armeabi-v7a', 'arm64-v8a', 'x86_64']  # optional, default is all four ABIs
+```
+
+Each file is staged into the `.aix` at `files/<abi>/<name>.so` — exactly once per ABI, **STORED (uncompressed)** — which is the layout MIT's build server reads (`AttachNativeLibs` copies them into the APK's `lib/<abi>/`). Android loads `.so` files by mmap, which needs them stored uncompressed; a DEFLATED `.so` in the `.aix` would be wrong regardless of what the downstream packer does.
+
+**Validation is loud and up front.** MIT validates nothing — a missing `.so` fails the whole app build with a generic error, and partial ABI coverage is silently accepted until `System.loadLibrary` crashes on a device. Aixfy fails the build before packaging when: a listed `.so` is missing, not a file, or not a `.so`; its parent directory is not a known ABI; its ELF machine does not match its ABI directory (an arm64 binary in `armeabi-v7a/`); a staged `.so` is not declared by any component's annotation for that ABI; or a declared (ABI, `.so`) has no staged file. A missing `arm64-v8a` library while other ABIs exist is a loud warning — Google Play requires 64-bit support, so an app built without it is rejected by Play.
+
+**Size control.** A 1 MB `.so` shipped for three ABIs costs 3 MB of the 4 MB Designer limit, so native libraries are the fastest way to blow the limit. The build controls that three ways: only the ABIs in `target_abis` ship; every staged `.so` is stripped (`llvm-strip --strip-all`) when a strip tool can be found — unstripped `.so` files carry debug symbols that inflate them 2–5x, and the NDK does not strip automatically on Windows, so aixfy strips explicitly on every OS (set `strip: false` under `native:` to skip it); and the build prints a size breakdown (each `.so` per ABI before/after stripping, native total, `.aix` total against the 4 MB limit). **The 4 MB limit applies to every extension, NDK or not**: an oversize build fails loudly naming the biggest contributors, with the native payload itemised, instead of shipping an `.aix` the Designer refuses to import. (Honest note: Fast's public topic/wiki document no size-control step for NDK — no stripping, no limit handling — so this is aixfy's own, built from standard NDK practice, not a copy of Fast's. The Java side can be shrunk the usual way with `R8: true`.)
+
+**Limits, verified against MIT's source.** Native libraries work in **APK/AAB builds only — there is no Companion/live-test path**: the Companion is a prebuilt APK and nothing injects extension `.so` files into it, so a component must never `System.loadLibrary` where the Companion would run it (a `static` initializer that loads the library breaks live testing). Load by the library name without the `lib` prefix or `.so` suffix — `System.loadLibrary("nativetest")` loads `libnativetest.so` — and only call the native methods from code paths that run in the built app. The NDK itself is **not bundled** with aixfy: install it once (`sdkmanager "ndk;28.2.13676358"`, or Android Studio's SDK Manager) and aixfy finds it via `ANDROID_NDK_HOME`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, or `~/Android/Sdk` — `aixfy doctor` reports the NDK version it found (or that none is installed) and whether `llvm-strip` and `cmake` are present. Compiling C/C++ from sources is phase 2 (not in this release); phase 1 packs prebuilt `.so` files only. Test project: `NativeTest` (`~/workspace/aixfy-test-projects/NativeTest/`), with a real ELF `.so` per ABI built with the NDK.
+
 ### AIDL sources (`.aidl` under `src/`)
 
 Put an Android Interface Definition Language file under `src/`, next to the Java sources, with its package matching its directory — `src/com/example/myext/IMyService.aidl` with `package com.example.myext;`. At build time Aixfy compiles it with the `aidl` tool from the Android SDK build-tools (`--lang=java`) to generated Java, which then goes through the normal javac pipeline — pre-compile pass, annotation processor, D8 — exactly like a hand-written `.java` file. The generated stub is called the usual way:

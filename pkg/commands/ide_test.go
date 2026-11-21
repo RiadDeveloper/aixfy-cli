@@ -899,6 +899,7 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 		"Options":                           "@Options",
 		"Options (Kotlin)":                  "@Options",
 		"Asset":                             "@Asset",
+		"UsesNativeLibraries":               "@UsesNativeLibraries",
 		"Component class skeleton":          "aixfy-component",
 		"Component class skeleton (Kotlin)": "aixfy-component",
 	}
@@ -928,6 +929,7 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 		"Options":                           "java",
 		"Options (Kotlin)":                  "kotlin",
 		"Asset":                             "java,kotlin",
+		"UsesNativeLibraries":               "java,kotlin",
 		"Component class skeleton":          "java",
 		"Component class skeleton (Kotlin)": "kotlin",
 	}

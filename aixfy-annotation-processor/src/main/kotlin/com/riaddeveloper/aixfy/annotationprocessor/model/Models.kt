@@ -26,6 +26,17 @@ data class Extension(
     val properties: List<Property>,
     val designerProperties: List<DesignerProperty>,
     /**
+     * Native libraries declared by @UsesNativeLibraries on this
+     * component (and its superclasses, the way MIT's
+     * ComponentProcessor copies a parent's sets): each entry is a
+     * `.so` file name plus MIT's ABI suffix (`-v7a` / `-v8a` /
+     * `-x8a`, unsuffixed for `libraries()`), exactly the strings
+     * MIT's build server reads from the `"native"` array of
+     * component_build_infos.json. Empty when the component declares
+     * none — the key is still emitted, as an empty array.
+     */
+    val nativeLibraries: List<String> = listOf(),
+    /**
      * Help string for components.json: MIT uses
      * designerHelpDescription when non-empty, else description
      * (ComponentProcessor.java). Resolved in AixfyProcessor.

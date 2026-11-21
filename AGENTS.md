@@ -11,6 +11,47 @@ proguard-base 7.4.2 actually depends on) with its log4j/gson deps.
 Verify the rebuilt jar by building a real project and checking
 `component_build_infos.json`.
 
+## Native libraries (NDK phase 1 — prebuilt .so, 2026-11-21)
+
+- `@UsesNativeLibraries` (MIT's annotation, copied field-for-field)
+  lives in `aixfy-annotation-processor/.../annotations/UsesNativeLibraries.kt`,
+  is compiled into both `lib/tools/aixfy-processor.jar` (rebuild with
+  `scripts/rebuild-processor-jar.sh`) and `lib/appinventor/annotations.jar`
+  (compile the one file with kotlinc 1.9.24 and add the class with a
+  1980-01-01 timestamp — there is no script for annotations.jar).
+  The processor reads it via annotation mirrors (plus superclasses,
+  like MIT) and emits the `"native"` key in
+  `component_build_infos.json` — file name plus `-v7a`/`-v8a`/`-x8a`,
+  unsuffixed for `libraries()`. The old `"nativeLibs": []` key was
+  wrong (MIT never reads it) and is gone; every project's build infos
+  changed by exactly that rename.
+- `native:` in aixfy.yml (`jni_libs:` paths with the ABI as parent
+  dir, `target_abis:` default all four, `strip:` default true).
+  Go validates up front (exists, `.so`, known ABI dir, ELF machine
+  matches the ABI dir) and cross-checks staged files against the
+  processor's `"native"` arrays after compile; both fail loudly.
+  Staging is to `files/<abi>/<name>.so`, STORED (see `aixZipMethod`
+  / `writeStoredZipEntry` — Go's zip writer needs CRC + sizes up
+  front for Store), exactly once per ABI. Staged copies are stripped
+  with the NDK's llvm-strip when one is found (`findStripTool`:
+  NDK first, then PATH); no strip tool is a loud warning, not a
+  failure — phase 1 must work with no NDK installed. `aixfy doctor`
+  reports the NDK version (detection only).
+- Size control: the build prints a per-.so before/after-strip
+  breakdown, and **every** build (native or not) fails loudly when
+  the finished .aix exceeds 4 MB, naming the biggest zip entries
+  with the native payload itemised; the oversize file is deleted.
+  The fixture `~/workspace/aixfy-test-projects/NativeTest/` (real
+  ELF .so per ABI, built with NDK r28c `-g -Oz`) builds to 14,252 B
+  stripped vs 70,020 B with `strip: false`.
+- Honest limits: no armeabi (ARMv5) .so can be built with NDK r28c
+  (support removed in r17) — the fixture covers 3 ABIs, like MIT's
+  PhoneStatus; the armeabi path is unit-tested only. Fast's public
+  topic/wiki document no NDK size control at all, so aixfy's
+  stripping/4 MB enforcement is its own, from NDK best practice.
+  Native libs are APK/AAB-only (no Companion path) — never
+  `System.loadLibrary` from a static initializer.
+
 ## Manifest components must survive shrinking
 Two bugs (fixed 2026-11-18) silently dropped every AAR-declared
 manifest component from built apps:

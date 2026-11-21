@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +60,7 @@ func (d *DoctorCommand) Run() int {
 	checks = append(checks, d.checkToolJars()...)
 	checks = append(checks, d.checkConfig())
 	checks = append(checks, d.checkCompileSDK())
+	checks = append(checks, d.checkNDK())
 	checks = append(checks, d.checkEditorFiles())
 	checks = append(checks, d.checkGitLFS(d.gradleLauncherNeedsLFS()))
 	checks = append(checks, d.checkNetwork())
@@ -330,6 +332,94 @@ func (d *DoctorCommand) checkCompileSDK() doctorCheck {
 		detail += " (" + jar + ")"
 	}
 	return doctorCheck{name, "ok", detail, ""}
+}
+
+// checkNDK reports the Android NDK, if one is found — detection
+// only, never an install. The NDK is optional: only native-library
+// work needs it (stripping staged .so files, and compiling C/C++
+// in phase 2), so a missing NDK is a warning, not a failure.
+// Discovery order is findNDK's (ANDROID_NDK_HOME, then
+// ANDROID_HOME/ANDROID_SDK_ROOT + ndk/<highest>, then
+// ~/Android/Sdk/ndk/<highest>). The detail names the version and
+// whether llvm-strip and cmake are present in that NDK, so a
+// directory containing junk never reports as a working NDK.
+func (d *DoctorCommand) checkNDK() doctorCheck {
+	name := "NDK (native libraries)"
+	dir, version := findNDK()
+	if dir == "" {
+		return doctorCheck{name, "warn", "not installed — native libraries still pack, but .so files ship unstripped and C/C++ cannot compile", "Install the NDK with `sdkmanager \"ndk;28.2.13676358\"` (or Android Studio's SDK Manager) and set ANDROID_NDK_HOME to the NDK directory."}
+	}
+	detail := fmt.Sprintf("%s (%s)", ndkReleaseName(dir, version), dir)
+	var missing []string
+	stripFound := false
+	for _, host := range ndkHostPrebuiltDirs() {
+		if fi, err := os.Stat(filepath.Join(dir, "toolchains", "llvm", "prebuilt", host, "bin", stripExeName())); err == nil && !fi.IsDir() {
+			stripFound = true
+			break
+		}
+	}
+	if !stripFound {
+		missing = append(missing, "llvm-strip")
+	}
+	// cmake ships as its own SDK package (<sdk>/cmake/<version>/),
+	// not inside the NDK directory — check next to the NDK.
+	if findSDKCmake(dir) == "" {
+		missing = append(missing, "cmake")
+	}
+	if len(missing) > 0 {
+		return doctorCheck{name, "warn", detail + " — present but missing: " + strings.Join(missing, ", "), "Reinstall the NDK (a pruned copy may be missing tools) or install cmake with `sdkmanager \"cmake;3.22.1\"`."}
+	}
+	return doctorCheck{name, "ok", detail + " — llvm-strip and cmake present", ""}
+}
+
+// ndkReleaseName reads the human NDK release name (e.g. "r28c")
+// from source.properties (Pkg.ReleaseName), falling back to the
+// numeric revision when the release name is absent.
+func ndkReleaseName(dir, version string) string {
+	data, err := os.ReadFile(filepath.Join(dir, "source.properties"))
+	if err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "Pkg.ReleaseName") {
+				if _, v, ok := strings.Cut(line, "="); ok {
+					if v = strings.TrimSpace(v); v != "" {
+						return v
+					}
+				}
+			}
+		}
+	}
+	return version
+}
+
+// findSDKCmake looks for a cmake binary in the SDK's cmake/
+// directory next to an NDK install (<sdk>/cmake/<version>/bin/),
+// highest version first. The cmake tool is per-OS named "cmake"
+// on Unix and "cmake.exe" on Windows.
+func findSDKCmake(ndkDir string) string {
+	// <sdk>/ndk/<version> -> <sdk>/cmake
+	sdkRoot := filepath.Dir(filepath.Dir(ndkDir))
+	cmakeRoot := filepath.Join(sdkRoot, "cmake")
+	entries, err := os.ReadDir(cmakeRoot)
+	if err != nil {
+		return ""
+	}
+	var versions []string
+	for _, e := range entries {
+		if e.IsDir() {
+			versions = append(versions, e.Name())
+		}
+	}
+	sort.Slice(versions, func(i, j int) bool {
+		return compareBuildToolsVersion(versions[i], versions[j]) > 0
+	})
+	for _, v := range versions {
+		candidate := filepath.Join(cmakeRoot, v, "bin", exeNameFor("cmake"))
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+			return candidate
+		}
+	}
+	return ""
 }
 
 // checkConfig validates the project config when run inside a project.

@@ -1,0 +1,754 @@
+package commands
+
+import (
+	"archive/zip"
+	"debug/elf"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/utils"
+)
+
+// Native libraries (NDK) — prebuilt .so packing, phase 1.
+//
+// What MIT does with a native library, verified against
+// appinventor-sources (not assumed) — see
+// ~/workspace/aixfy-cli-go-analysis/ndk-full-round-research-mit.md:
+//
+//   - A component declares its libraries with
+//     @UsesNativeLibraries (fields libraries(), v7aLibraries(),
+//     v8aLibraries(), x86_64Libraries()); MIT's ComponentProcessor
+//     turns each entry into a suffixed name in the `"native"` array
+//     of component_build_infos.json — the file name plus `-v7a` /
+//     `-v8a` / `-x8a` appended after `.so`, unsuffixed for
+//     libraries() (= the armeabi/ directory). The `"native"` key is
+//     canonical; `"nativeLibs"` never appears as a JSON key in MIT
+//     source.
+//   - The build server's AttachNativeLibs (APK/AAB only — no
+//     Companion/repl path) reads each .so from the .aix at
+//     files/<abi>/<lib>.so (ABI dirs armeabi, armeabi-v7a,
+//     arm64-v8a, x86_64) and copies it into the APK's lib/<abi>/.
+//   - MIT validates nothing: a missing .so fails the whole app
+//     build with a generic "unknown error while processing native
+//     code", and partial ABI coverage is silently accepted until
+//     System.loadLibrary fails on a device. Aixfy validates up
+//     front and fails loudly instead.
+//
+// Size control (aixfy's own — Fast's public topic/wiki document no
+// size-control step for NDK at all, and MIT's build server does no
+// stripping either, so there is nothing to copy here; the
+// mechanisms below are standard NDK practice, verified by research
+// before implementation):
+//
+//   - Every staged .so is stripped (llvm-strip --strip-all) when a
+//     strip tool can be found, and the build prints the
+//     before/after size of each .so. Unstripped .so files carry
+//     debug symbols that inflate them 2–5x. The NDK does NOT strip
+//     automatically on Windows, so aixfy strips explicitly on
+//     every OS instead of relying on the toolchain to do it.
+//   - Only the ABIs in target_abis are shipped (default all four);
+//     one ABI's .so costs the full file size, so dropping an ABI
+//     is the biggest single saving.
+//   - The finished .aix is checked against the 4 MB Designer limit
+//     (observed behaviour — the live Designer enforces it; it is
+//     NOT stated in MIT source) for every build, native or not,
+//     and an oversize build fails loudly naming the biggest
+//     contributors, with the native payload itemised when there is
+//     one.
+//
+// Cross-platform: everything here goes through filepath and
+// os/exec with per-OS executable names and prebuilt-directory
+// names isolated in ndkHostPrebuiltDirs/stripExeName. No
+// Unix-only paths, no exec-bit checks (Windows reports no exec
+// bits), no shelling out to Unix tools. Linux is run-tested in
+// this sandbox; Windows/macOS are compile-checked only here, and
+// CI is the run-verification route.
+
+// MaxAixSizeBytes is the Designer extension-size limit: 4 MB. An
+// .aix bigger than this cannot be imported into the Designer, so a
+// build that produces one fails loudly instead of shipping a file
+// the user cannot use.
+const MaxAixSizeBytes = 4 * 1024 * 1024
+
+// NativeABIs are the ABI directory names MIT's AttachNativeLibs
+// reads from the .aix, in MIT's order. There is no x86 (32-bit)
+// entry: @UsesNativeLibraries has no x86 field (x86 .so files only
+// arrive via AARs, a separate path).
+var NativeABIs = []string{"armeabi", "armeabi-v7a", "arm64-v8a", "x86_64"}
+
+// nativeABISuffix maps an ABI directory to the suffix MIT appends
+// to the .so file name in the "native" build-info array.
+var nativeABISuffix = map[string]string{
+	"armeabi":     "",
+	"armeabi-v7a": "-v7a",
+	"arm64-v8a":   "-v8a",
+	"x86_64":      "-x8a",
+}
+
+// nativeSuffixABI is the reverse map, for parsing a "native" entry
+// back into (ABI, file name). Suffixes are matched longest-first
+// so "-v8a" is never mistaken for a shorter suffix.
+var nativeSuffixABI = map[string]string{
+	"-v7a": "armeabi-v7a",
+	"-v8a": "arm64-v8a",
+	"-x8a": "x86_64",
+}
+
+func isNativeABI(abi string) bool {
+	_, ok := nativeABISuffix[abi]
+	return ok
+}
+
+// NativeBuildInfoName renders one (ABI, .so file) pair the way MIT's
+// ComponentProcessor does: the file name plus the ABI suffix.
+func NativeBuildInfoName(abi, name string) string {
+	return name + nativeABISuffix[abi]
+}
+
+// parseNativeBuildInfoName splits a "native" build-info entry back
+// into (ABI, file name). An entry with no recognised suffix is the
+// armeabi (libraries()) form. ok is false when the file name does
+// not end in .so — a "native" entry that is not a .so file name can
+// never resolve to a file MIT can copy.
+func parseNativeBuildInfoName(entry string) (abi, name string, ok bool) {
+	for _, suffix := range []string{"-v7a", "-v8a", "-x8a"} {
+		if strings.HasSuffix(entry, suffix) {
+			name = strings.TrimSuffix(entry, suffix)
+			if !strings.HasSuffix(name, ".so") {
+				return "", "", false
+			}
+			return nativeSuffixABI[suffix], name, true
+		}
+	}
+	if !strings.HasSuffix(entry, ".so") {
+		return "", "", false
+	}
+	return "armeabi", entry, true
+}
+
+// NativeLib is one validated `native.jni_libs` entry: the
+// project-relative path as listed, the ABI taken from its parent
+// directory, and the sizes before/after stripping (StrippedSize
+// equals Size when the file was not stripped).
+type NativeLib struct {
+	Entry        string
+	ABI          string
+	Name         string
+	AbsPath      string
+	Size         int64
+	StrippedSize int64
+	Stripped     bool
+}
+
+// ValidateNativeLibs resolves and validates the `native:` entries
+// from aixfy.yml. Every failure names the file and the problem — a
+// missing file, a directory, a non-.so file, an unknown ABI
+// directory, a duplicate (ABI, name), a path escaping the project,
+// or a .so whose ELF machine does not match its ABI directory
+// fails the build loudly here, never silently skipped. A nil config
+// returns (nil, nil) and changes nothing.
+//
+// The ABI comes from the entry's immediate parent directory
+// (e.g. "jni/arm64-v8a/libfoo.so" is arm64-v8a). A bare .so with
+// no ABI directory is rejected, not guessed: copying one file
+// into every ABI directory would ship a wrong-architecture .so
+// that crashes at loadLibrary time on the other ABIs.
+func ValidateNativeLibs(projectDir string, cfg *config.NativeConfig) ([]NativeLib, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	seen := make(map[string]string, len(cfg.JniLibs))
+	out := make([]NativeLib, 0, len(cfg.JniLibs))
+	for _, entry := range cfg.JniLibs {
+		if entry == "" {
+			return nil, fmt.Errorf("native: jni_libs entry must not be empty")
+		}
+		if filepath.IsAbs(entry) || (len(entry) >= 2 && entry[1] == ':') {
+			return nil, fmt.Errorf("native library %q must be a path relative to the project directory, not absolute", entry)
+		}
+		rel := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(entry, "\\", "/")))
+		if strings.HasPrefix(rel, "/") {
+			return nil, fmt.Errorf("native library %q must be a path relative to the project directory, not absolute", entry)
+		}
+		if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+			return nil, fmt.Errorf("native library %q escapes the project directory", entry)
+		}
+		// A ".." segment is a traversal attempt even when Clean
+		// would neutralise it — flag it before relying on Clean.
+		for _, seg := range strings.Split(rel, "/") {
+			if seg == ".." {
+				return nil, fmt.Errorf("native library %q contains a \"..\" segment and escapes the project directory", entry)
+			}
+		}
+		dir, name := filepath.Split(rel)
+		dir = strings.TrimSuffix(dir, "/")
+		abi := filepath.Base(dir)
+		if !isNativeABI(abi) {
+			return nil, fmt.Errorf("native library %q is under directory %q, which is not a known ABI (want one of: armeabi, armeabi-v7a, arm64-v8a, x86_64) — put the .so in a directory named for its ABI, e.g. jni/arm64-v8a/%s", entry, abi, name)
+		}
+		if !strings.HasSuffix(strings.ToLower(name), ".so") {
+			return nil, fmt.Errorf("native library %q is not a .so file — only shared libraries (.so) can be packed as native libraries", entry)
+		}
+		key := abi + "/" + name
+		if prev, ok := seen[key]; ok {
+			return nil, fmt.Errorf("native libraries %q and %q would both stage as files/%s — list each .so once per ABI", prev, entry, key)
+		}
+		seen[key] = entry
+		abs := filepath.Join(projectDir, filepath.FromSlash(rel))
+		info, err := os.Stat(abs)
+		if err != nil {
+			return nil, fmt.Errorf("native library %q does not exist", entry)
+		}
+		if info.IsDir() {
+			return nil, fmt.Errorf("native library %q is a directory, not a .so file", entry)
+		}
+		// A symlink inside the project could point outside it —
+		// Stat follows it silently, so the outside file would
+		// ship as files/<abi>/<name>.so. Resolve and verify it
+		// stays inside the project (see resolveInsideProject).
+		if _, err := resolveInsideProject(projectDir, abs); err != nil {
+			if errors.Is(err, errEscapesProject) {
+				return nil, fmt.Errorf("native library %q escapes the project directory", entry)
+			}
+			return nil, fmt.Errorf("native library %q cannot be resolved: %v", entry, err)
+		}
+		// A text file renamed to .so would pass every check above
+		// and fail only at MIT app-build time (or on the device).
+		// The ELF header names the machine it was built for, so a
+		// .so in the wrong ABI directory fails here, with the
+		// mismatch named, instead of crashing at loadLibrary.
+		if err := checkELFMatchesABI(abs, abi); err != nil {
+			return nil, fmt.Errorf("native library %q: %v", entry, err)
+		}
+		out = append(out, NativeLib{
+			Entry:        rel,
+			ABI:          abi,
+			Name:         name,
+			AbsPath:      abs,
+			Size:         info.Size(),
+			StrippedSize: info.Size(),
+		})
+	}
+	return out, nil
+}
+
+// checkELFMatchesABI verifies that the file at path is a real ELF
+// shared object built for the given ABI: ELF magic, the right
+// class (32-bit for the ARM ABIs, 64-bit for arm64-v8a/x86_64),
+// and the right machine (EM_ARM for armeabi/armeabi-v7a,
+// EM_AARCH64 for arm64-v8a, EM_X86_64 for x86_64). armeabi and
+// armeabi-v7a share EM_ARM — the ELF header cannot tell them
+// apart, so that pair is checked on machine only.
+func checkELFMatchesABI(path, abi string) error {
+	f, err := elf.Open(path)
+	if err != nil {
+		return fmt.Errorf("is not a valid ELF shared library (%v) — a text file renamed to .so will not load on a device", err)
+	}
+	defer f.Close()
+	wantClass := elf.ELFCLASS32
+	wantMachine := elf.EM_ARM
+	switch abi {
+	case "armeabi", "armeabi-v7a":
+		// 32-bit ARM, as above.
+	case "arm64-v8a":
+		wantClass = elf.ELFCLASS64
+		wantMachine = elf.EM_AARCH64
+	case "x86_64":
+		wantClass = elf.ELFCLASS64
+		wantMachine = elf.EM_X86_64
+	}
+	if f.Class != wantClass {
+		return fmt.Errorf("is a %d-bit ELF file, but ABI %s needs %d-bit — the .so was built for the wrong architecture", classBits(f.Class), abi, classBits(wantClass))
+	}
+	if f.Machine != wantMachine {
+		return fmt.Errorf("is built for machine %s, but ABI %s needs %s — the .so is in the wrong ABI directory", f.Machine, abi, wantMachine)
+	}
+	return nil
+}
+
+func classBits(c elf.Class) int {
+	if c == elf.ELFCLASS64 {
+		return 64
+	}
+	return 32
+}
+
+// stageNativeLibs copies validated `native.jni_libs` files into the
+// raw build directory at files/<abi>/<name>.so — exactly the layout
+// MIT's AttachNativeLibs reads — each file exactly once per ABI.
+// When stripTool is non-empty, each staged copy (never the
+// project's own file) is run through `llvm-strip --strip-all`
+// first, and the before/after sizes are recorded on the returned
+// entries for the size breakdown. A strip failure fails the build
+// loudly: a half-stripped .so must never ship as success. An empty
+// list stages nothing.
+func stageNativeLibs(rawDir string, libs []NativeLib, stripTool string) ([]NativeLib, error) {
+	out := make([]NativeLib, 0, len(libs))
+	for _, lib := range libs {
+		dest := filepath.Join(rawDir, "files", lib.ABI, lib.Name)
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			return nil, err
+		}
+		if err := copyFile(lib.AbsPath, dest); err != nil {
+			return nil, err
+		}
+		staged := lib
+		if stripTool != "" {
+			if err := stripNativeLib(stripTool, dest); err != nil {
+				return nil, fmt.Errorf("stripping native library %s (%s) failed: %v — fix the strip tool or set `strip: false` under `native:` to ship the .so unstripped", lib.Entry, lib.ABI, err)
+			}
+			staged.Stripped = true
+			if info, err := os.Stat(dest); err == nil {
+				staged.StrippedSize = info.Size()
+			}
+		}
+		out = append(out, staged)
+	}
+	return out, nil
+}
+
+// stripNativeLib runs llvm-strip --strip-all over one staged .so.
+// --strip-all removes the symbol table and debug info; the dynamic
+// symbols JNI needs (the Java_<Class>_<method> exports) live in
+// .dynsym, which --strip-all keeps. The command is run with no
+// shell, so no quoting or separator rules differ between OSes.
+func stripNativeLib(stripTool, path string) error {
+	cmd := exec.Command(stripTool, "--strip-all", path)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("%v: %s", err, msg)
+		}
+		return err
+	}
+	return nil
+}
+
+// validateNativeBuildInfos cross-checks the staged .so files
+// against what the annotation processor emitted into
+// component_build_infos.json, and fails loudly on any mismatch —
+// before the build proceeds to packaging:
+//
+//   - a staged .so that no component declares for its ABI
+//     (MIT would never copy it into the APK, so shipping it only
+//     burns .aix size);
+//   - a declared (ABI, .so) in a shipped ABI with no staged file
+//     (MIT's build server would fail the whole app build with a
+//     generic error, naming neither the file nor the ABI).
+//
+// It also warns loudly (not an error — MIT accepts partial
+// coverage, and a project may legitimately target one ABI) when a
+// component declares a library for an ABI outside target_abis
+// (that entry is dropped from "native" by filterNativeBuildInfos)
+// and when arm64-v8a is missing while other ABIs exist (Google
+// Play requires 64-bit support, so an app built from this
+// extension is rejected by Play without it).
+func validateNativeBuildInfos(libs []NativeLib, buildInfos []utils.ComponentBuildInfo, targetABIs []string) ([]string, error) {
+	target := make(map[string]bool, len(targetABIs))
+	for _, abi := range targetABIs {
+		target[abi] = true
+	}
+	staged := make(map[string]bool, len(libs))
+	for _, lib := range libs {
+		staged[lib.ABI+"/"+lib.Name] = true
+	}
+	var warnings []string
+	declared := make(map[string]string, 0) // "abi/name" -> component type
+	anyDeclared := false
+	shippedABIs := make(map[string]bool)
+	for _, lib := range libs {
+		if target[lib.ABI] {
+			shippedABIs[lib.ABI] = true
+		}
+	}
+	for _, info := range buildInfos {
+		for _, entry := range info.Native {
+			abi, name, ok := parseNativeBuildInfoName(entry)
+			if !ok {
+				return nil, fmt.Errorf("component %s declares native library %q, which is not a .so file name — @UsesNativeLibraries entries must be .so file names like \"libfoo.so\"", info.Type, entry)
+			}
+			anyDeclared = true
+			key := abi + "/" + name
+			// Same (ABI, .so) declared by two components is fine
+			// — the file stages once and both components list it
+			// — so only the first declarer is kept, for the
+			// messages below.
+			if _, dup := declared[key]; !dup {
+				declared[key] = info.Type
+			}
+			if !target[abi] {
+				warnings = append(warnings, fmt.Sprintf("component %s declares native library %s for ABI %s, which is not in target_abis (%s) — the entry is dropped from the build and no .so is staged for it", info.Type, name, abi, strings.Join(targetABIs, ", ")))
+				continue
+			}
+			if !staged[key] {
+				return nil, fmt.Errorf("component %s declares native library %s for ABI %s in @UsesNativeLibraries, but no .so is staged for it — add it to native.jni_libs in aixfy.yml (e.g. \"jni/%s/%s\"), or remove the declaration", info.Type, name, abi, abi, name)
+			}
+		}
+	}
+	for _, lib := range libs {
+		key := lib.ABI + "/" + lib.Name
+		if _, ok := declared[key]; !ok {
+			return nil, fmt.Errorf("native library %s (%s) is staged but no component declares it — add @UsesNativeLibraries(%s = %q) to the component, or remove the file from native.jni_libs", lib.Entry, lib.ABI, abiFieldName(lib.ABI), lib.Name)
+		}
+	}
+	if anyDeclared && len(shippedABIs) > 0 && !shippedABIs["arm64-v8a"] {
+		warnings = append(warnings, "no arm64-v8a native library is shipped while other ABIs are — Google Play requires 64-bit (arm64-v8a) support, so an app built with this extension will be rejected by Play; ship an arm64-v8a .so unless the extension is never distributed through Play")
+	}
+	return warnings, nil
+}
+
+// abiFieldName maps an ABI directory to the @UsesNativeLibraries
+// field that declares it, for error messages.
+func abiFieldName(abi string) string {
+	switch abi {
+	case "armeabi":
+		return "libraries"
+	case "armeabi-v7a":
+		return "v7aLibraries"
+	case "arm64-v8a":
+		return "v8aLibraries"
+	case "x86_64":
+		return "x86_64Libraries"
+	}
+	return ""
+}
+
+// filterNativeBuildInfos drops "native" entries for ABIs outside
+// target_abis from component_build_infos.json (the processor emits
+// every declared ABI; the config decides which ship). The file is
+// left byte-identical when nothing is dropped, so a project that
+// ships every declared ABI builds byte-identically to before.
+// It returns whether the file was rewritten.
+func filterNativeBuildInfos(path string, targetABIs []string) (bool, error) {
+	target := make(map[string]bool, len(targetABIs))
+	for _, abi := range targetABIs {
+		target[abi] = true
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, fmt.Errorf("unable to read %s: %v", path, err)
+	}
+	var arr []map[string]interface{}
+	if err := json.Unmarshal(data, &arr); err != nil {
+		return false, fmt.Errorf("unable to parse %s: %v", path, err)
+	}
+	changed := false
+	for _, obj := range arr {
+		raw, ok := obj["native"]
+		if !ok {
+			continue
+		}
+		entries, ok := raw.([]interface{})
+		if !ok {
+			continue
+		}
+		kept := entries[:0]
+		for _, e := range entries {
+			s, ok := e.(string)
+			if !ok {
+				kept = append(kept, e)
+				continue
+			}
+			abi, _, ok := parseNativeBuildInfoName(s)
+			if !ok || target[abi] {
+				kept = append(kept, e)
+			} else {
+				changed = true
+			}
+		}
+		if changed {
+			obj["native"] = kept
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	out, err := marshalMetadataJSON(arr)
+	if err != nil {
+		return false, fmt.Errorf("unable to write %s: %v", path, err)
+	}
+	return true, os.WriteFile(path, out, 0644)
+}
+
+// checkAixSizeLimit enforces the 4 MB Designer limit on a finished
+// .aix, for every build — native or not. An oversize build fails
+// loudly: the error names the limit, the actual size, and the
+// biggest contributors (largest zip entries by uncompressed size),
+// with the native payload itemised when the build staged any .so
+// files, so the author can see what to shrink. The caller deletes
+// the oversize file; a failed build must not leave behind an .aix
+// the Designer cannot import.
+func checkAixSizeLimit(aixPath string, nativeLibs []NativeLib) error {
+	fi, err := os.Stat(aixPath)
+	if err != nil {
+		return err
+	}
+	if fi.Size() <= MaxAixSizeBytes {
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, ".aix is %s, over the 4 MB Designer limit (%d bytes) — the Designer refuses extensions over 4 MB, so this build fails instead of shipping a file you cannot import", formatBytes(fi.Size()), MaxAixSizeBytes)
+	if len(nativeLibs) > 0 {
+		var nativeTotal int64
+		fmt.Fprintf(&b, "; native libraries:")
+		for _, lib := range nativeLibs {
+			nativeTotal += lib.StrippedSize
+			fmt.Fprintf(&b, " %s (%s) %s", lib.Name, lib.ABI, formatBytes(lib.StrippedSize))
+		}
+		fmt.Fprintf(&b, " — native total %s", formatBytes(nativeTotal))
+	}
+	if top, err := largestZipEntries(aixPath, 5); err == nil && len(top) > 0 {
+		fmt.Fprintf(&b, "; biggest entries in the .aix:")
+		for _, e := range top {
+			fmt.Fprintf(&b, " %s %s", e.name, formatBytes(e.size))
+		}
+	}
+	fmt.Fprintf(&b, ". Shrink the extension: strip the .so files (on by default), ship fewer ABIs with native.target_abis (arm64-v8a alone is usually enough), or shrink the Java side with R8 (R8: true).")
+	return errors.New(b.String())
+}
+
+// largestZipEntries lists the biggest entries of a zip file by
+// uncompressed size, most first.
+type zipEntrySize struct {
+	name string
+	size int64
+}
+
+func largestZipEntries(path string, n int) ([]zipEntrySize, error) {
+	r, err := zip.OpenReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	out := make([]zipEntrySize, 0, len(r.File))
+	for _, f := range r.File {
+		out = append(out, zipEntrySize{name: f.Name, size: int64(f.UncompressedSize64)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].size > out[j].size })
+	if len(out) > n {
+		out = out[:n]
+	}
+	return out, nil
+}
+
+// formatBytes renders a byte count the way the size breakdown does
+// (B, KB, MB with two decimals).
+func formatBytes(n int64) string {
+	switch {
+	case n >= 1024*1024:
+		return fmt.Sprintf("%.2f MB", float64(n)/1024.0/1024.0)
+	case n >= 1024:
+		return fmt.Sprintf("%.2f KB", float64(n)/1024.0)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+// aixZipMethod picks the zip compression method for one entry of
+// the .aix, by its path inside the zip: native libraries
+// (<package>/files/<abi>/<lib>.so) are STORED, never DEFLATED —
+// Android loads .so files by mmap, which needs them stored
+// uncompressed (and DEFLATE buys almost nothing on ELF binaries
+// while tripling nothing here — one copy only). Everything else
+// is DEFLATED as before.
+func aixZipMethod(zipPath string) uint16 {
+	parts := strings.Split(zipPath, "/")
+	// <package>/files/<abi>/<lib>.so — the package is the first
+	// segment, so the .so sits at index 3.
+	if len(parts) == 4 && parts[1] == "files" && isNativeABI(parts[2]) &&
+		strings.HasSuffix(strings.ToLower(parts[3]), ".so") {
+		return zip.Store
+	}
+	return zip.Deflate
+}
+
+// writeStoredZipEntry writes one STORED (uncompressed) entry: the
+// zip writer needs the CRC-32 and both sizes up front, so the file
+// is read once to hash it, then again to copy it. Used only for
+// native .so entries (see aixZipMethod).
+func writeStoredZipEntry(zw *zip.Writer, zipPath, srcPath string) error {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	h := crc32.NewIEEE()
+	size, err := io.Copy(h, f)
+	f.Close()
+	if err != nil {
+		return fmt.Errorf("failed to read %s for the .aix: %w", srcPath, err)
+	}
+	hdr := &zip.FileHeader{
+		Name:               zipPath,
+		Method:             zip.Store,
+		CRC32:              h.Sum32(),
+		CompressedSize64:   uint64(size),
+		UncompressedSize64: uint64(size),
+	}
+	hdr.SetModTime(utils.ReproducibleTime())
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		return err
+	}
+	f, err = os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := io.Copy(w, f); err != nil {
+		return fmt.Errorf("failed to write %s into the .aix: %w", zipPath, err)
+	}
+	return nil
+}
+
+// ─── NDK discovery (detection only — never installs anything) ───
+//
+// Discovery order, mirroring the phase-2 plan: ANDROID_NDK_HOME,
+// then ANDROID_HOME/ANDROID_SDK_ROOT + ndk/<highest version>,
+// then the standard ~/Android/Sdk/ndk/<highest version>. The
+// highest version wins by numeric comparison (compareBuildTools
+// Version, shared with the AIDL tool lookup), never lexicographic
+// — "9.x" must not beat "10.x". A directory only counts when it
+// holds source.properties (a real NDK install), so a stray
+// directory never reports as an NDK.
+
+// findNDK returns the NDK directory and its version
+// (Pkg.Revision from source.properties, e.g. "28.2.13676358"),
+// or "" when no NDK is found in any of the checked places.
+func findNDK() (path, version string) {
+	if dir := strings.TrimSpace(os.Getenv("ANDROID_NDK_HOME")); dir != "" {
+		if v, ok := ndkVersion(dir); ok {
+			return dir, v
+		}
+	}
+	for _, envName := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
+		if sdkRoot := strings.TrimSpace(os.Getenv(envName)); sdkRoot != "" {
+			if dir, v := newestNDKIn(filepath.Join(sdkRoot, "ndk")); dir != "" {
+				return dir, v
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if dir, v := newestNDKIn(filepath.Join(home, "Android", "Sdk", "ndk")); dir != "" {
+			return dir, v
+		}
+	}
+	return "", ""
+}
+
+// newestNDKIn returns the highest-versioned NDK directory under an
+// ndk/ root, or "" when none of the directories is a real NDK.
+func newestNDKIn(ndkRoot string) (string, string) {
+	entries, err := os.ReadDir(ndkRoot)
+	if err != nil {
+		return "", ""
+	}
+	var versions []string
+	for _, e := range entries {
+		if e.IsDir() {
+			versions = append(versions, e.Name())
+		}
+	}
+	sort.Slice(versions, func(i, j int) bool {
+		return compareBuildToolsVersion(versions[i], versions[j]) > 0
+	})
+	for _, v := range versions {
+		dir := filepath.Join(ndkRoot, v)
+		if ver, ok := ndkVersion(dir); ok {
+			return dir, ver
+		}
+	}
+	return "", ""
+}
+
+// ndkVersion reads Pkg.Revision from an NDK's source.properties.
+// ok is false when the file is missing or has no revision — the
+// directory is not treated as an NDK.
+func ndkVersion(dir string) (string, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, "source.properties"))
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Pkg.Revision") {
+			if _, v, ok := strings.Cut(line, "="); ok {
+				v = strings.TrimSpace(v)
+				if v != "" {
+					return v, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// stripExeName is the llvm-strip file name on this OS.
+func stripExeName() string {
+	if runtime.GOOS == "windows" {
+		return "llvm-strip.exe"
+	}
+	return "llvm-strip"
+}
+
+// ndkHostPrebuiltDirs lists the NDK toolchain prebuilt directory
+// names for this OS/arch, best first. macOS tries the Apple Silicon
+// layout first, then the Intel one (older NDKs ship only the Intel
+// layout); Windows uses the windows-x86_64 layout. The NDK never
+// shipped an ARM Linux host layout, so Linux is one entry.
+func ndkHostPrebuiltDirs() []string {
+	switch runtime.GOOS {
+	case "windows":
+		return []string{"windows-x86_64"}
+	case "darwin":
+		if runtime.GOARCH == "arm64" {
+			return []string{"darwin-arm64", "darwin-x86_64"}
+		}
+		return []string{"darwin-x86_64"}
+	default:
+		return []string{"linux-x86_64"}
+	}
+}
+
+// findStripTool locates an llvm-strip binary for stripping staged
+// .so files: first the NDK's own llvm-strip (via findNDK, in each
+// host prebuilt dir), then llvm-strip on PATH, then plain `strip`
+// on PATH (GNU strip understands ELF too). It returns "" when no
+// strip tool is found anywhere — stripping is then skipped with a
+// loud warning, not a failure: phase 1 packs prebuilt .so files
+// and must work on a machine with no NDK installed. Existence is
+// checked, never the exec bit (Windows files report no exec bits).
+func findStripTool() string {
+	if dir, _ := findNDK(); dir != "" {
+		for _, host := range ndkHostPrebuiltDirs() {
+			candidate := filepath.Join(dir, "toolchains", "llvm", "prebuilt", host, "bin", stripExeName())
+			if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+				return candidate
+			}
+		}
+	}
+	for _, name := range []string{stripExeName(), exeNameFor("strip")} {
+		if tool, err := exec.LookPath(name); err == nil {
+			return tool
+		}
+	}
+	return ""
+}
+
+// exeNameFor appends .exe on Windows, for tools looked up by name.
+func exeNameFor(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}

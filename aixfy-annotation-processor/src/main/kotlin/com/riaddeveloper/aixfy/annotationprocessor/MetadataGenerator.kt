@@ -258,9 +258,21 @@ class MetadataGenerator(
         // the same way: every component carries the same list, rendered
         // exactly as MIT's ComponentProcessor renders @UsesXmls — one
         // "dir/name:content" string per file (see
-        // xmlsBuildInfoStrings). Native libs still have no source in
-        // Aixfy (they come from AARs): emit that canonical key as an
-        // empty array, not an omission.
+        // xmlsBuildInfoStrings). Native libraries are per-component:
+        // each component carries exactly what its own
+        // @UsesNativeLibraries (and its superclasses') declares,
+        // rendered the way MIT's ComponentProcessor renders it — the
+        // file name plus the ABI suffix (`-v7a` / `-v8a` / `-x8a`,
+        // unsuffixed for `libraries()`), under the canonical
+        // `"native"` key (ComponentDescriptorConstants.NATIVE_TARGET).
+        // The old code wrote `"nativeLibs": []` here — the wrong key
+        // (MIT never reads `"nativeLibs"`, so the build server
+        // silently ignored it) and always empty. An empty array is
+        // still emitted when a component declares nothing: MIT's
+        // LoadComponentInfo skips a component whose `"native"` key is
+        // absent, and reads an empty array as "no native libs", so
+        // emitting the key (empty) matches MIT's expectation either
+        // way and keeps the file's shape stable.
         val xmls = xmlsBuildInfoStrings(yaml)
         for (i in 0 until buildInfoJsonArray.length()) {
             val obj = buildInfoJsonArray.getJSONObject(i)
@@ -273,7 +285,7 @@ class MetadataGenerator(
             obj.put("queries", queries)
             obj.put("features", features)
             obj.put("xmls", xmls)
-            obj.put("nativeLibs", JSONArray())
+            obj.put("native", JSONArray(extensions[i].nativeLibraries))
         }
 
         val buildInfoJsonFile =

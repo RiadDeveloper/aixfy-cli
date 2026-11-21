@@ -277,6 +277,24 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 		}
 	}
 
+	// The native .so files: editing one changes the .aix — the
+	// file is staged into the .aix at files/<abi>/ and stripped in
+	// place — so their contents must invalidate the cache, not
+	// just the aixfy.yml bytes listing them. Same skip rule as
+	// app_assets above: the build validates native up front and
+	// fails loudly before a stale fingerprint could be reused.
+	if cfg != nil && cfg.Native != nil {
+		for _, entry := range cfg.Native.JniLibs {
+			rel := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(entry, "\\", "/")))
+			if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
+				continue
+			}
+			if data, err := os.ReadFile(filepath.Join(fs.Cwd, filepath.FromSlash(rel))); err == nil {
+				write("native:"+rel, data)
+			}
+		}
+	}
+
 	// SOURCE_DATE_EPOCH pins every artifact timestamp: same inputs
 	// under a different epoch are a different build.
 	fmt.Fprintf(h, "source_date_epoch:%s\n", os.Getenv("SOURCE_DATE_EPOCH"))

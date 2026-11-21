@@ -131,6 +131,12 @@ type ComponentBuildInfo struct {
 	Services           []string `json:"services"`
 	ActivityMetadata   []string `json:"activityMetadata"`
 	Queries            []string `json:"queries"`
+	// Native holds the "native" build-info array: .so file names
+	// plus MIT's ABI suffix (-v7a / -v8a / -x8a, unsuffixed for
+	// armeabi), as emitted by the annotation processor from
+	// @UsesNativeLibraries. The old "nativeLibs" key never existed
+	// in MIT source and is not read by the build server.
+	Native []string `json:"native"`
 }
 
 // Ant XML structures for build.xml parsing

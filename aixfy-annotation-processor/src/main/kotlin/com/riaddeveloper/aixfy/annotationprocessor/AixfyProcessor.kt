@@ -19,7 +19,9 @@ import javax.lang.model.element.Element
 import javax.lang.model.element.ExecutableElement
 import javax.lang.model.element.Modifier
 import javax.lang.model.element.TypeElement
+import javax.lang.model.type.TypeMirror
 import javax.lang.model.util.Elements
+import javax.lang.model.util.Types
 import javax.tools.Diagnostic
 
 @SupportedSourceVersion(SourceVersion.RELEASE_8)
@@ -36,6 +38,7 @@ import javax.tools.Diagnostic
     "com.google.appinventor.components.annotations.Designer",
     "com.google.appinventor.components.annotations.Asset",
     "com.google.appinventor.components.annotations.Options",
+    "com.google.appinventor.components.annotations.UsesNativeLibraries",
     "com.google.appinventor.components.common.Default",
 )
 class AixfyProcessor : AbstractProcessor() {
@@ -43,12 +46,14 @@ class AixfyProcessor : AbstractProcessor() {
 
     private lateinit var messager: Messager
     private lateinit var elementUtils: Elements
+    private lateinit var typeUtils: Types
 
     @Synchronized
     override fun init(processingEnv: ProcessingEnvironment) {
         super.init(processingEnv)
         messager = processingEnv.messager
         elementUtils = processingEnv.elementUtils
+        typeUtils = processingEnv.typeUtils
     }
 
     override fun process(annotations: Set<TypeElement?>, roundEnv: RoundEnvironment): Boolean {
@@ -233,9 +238,61 @@ class AixfyProcessor : AbstractProcessor() {
             functions,
             properties,
             designerProperties,
+            nativeLibrariesOf(element),
             helpDescription,
             categoryString
         )
+    }
+
+    /**
+     * Reads @UsesNativeLibraries off the component class — via
+     * annotation *mirrors*, not getAnnotation(), so the read never
+     * depends on the annotation class being loadable from the
+     * processor's own classpath — and walks the superclass chain,
+     * because MIT's ComponentProcessor copies a parent component's
+     * native libraries into the child (ComponentProcessor.java
+     * ~1680). Each field is comma-split, trimmed, and suffixed
+     * exactly the way MIT does it (ComponentProcessor.java
+     * 1740–1755): `libraries()` unsuffixed, `v7aLibraries()` +
+     * `-v7a`, `v8aLibraries()` + `-v8a`, `x86_64Libraries()` +
+     * `-x8a`, the suffix appended after the full `.so` file name.
+     * Duplicates collapse (MIT keeps a Set), first-seen order is
+     * kept. A superclass that cannot be resolved (a compiled base
+     * class the compiler cannot load) simply ends the walk — it
+     * cannot carry the annotation for this build.
+     */
+    private fun nativeLibrariesOf(element: Element): List<String> {
+        val out = linkedSetOf<String>()
+        var current: Element? = element
+        while (current is TypeElement) {
+            for (mirror in current.annotationMirrors) {
+                val annType = mirror.annotationType.asElement() as? TypeElement ?: continue
+                if (annType.qualifiedName.toString() !=
+                    "com.google.appinventor.components.annotations.UsesNativeLibraries"
+                ) continue
+                val values = mirror.elementValues.entries.associate { (method, value) ->
+                    method.simpleName.toString() to value.value
+                }
+                fun addAll(field: String, suffix: String) {
+                    val raw = values[field] as? String ?: return
+                    raw.split(",").map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .forEach { out.add(it + suffix) }
+                }
+                addAll("libraries", "")
+                addAll("v7aLibraries", "-v7a")
+                addAll("v8aLibraries", "-v8a")
+                addAll("x86_64Libraries", "-x8a")
+            }
+            current = try {
+                val superMirror: TypeMirror = current.superclass
+                (typeUtils.asElement(superMirror) as? TypeElement)
+                    ?.takeIf { it.qualifiedName.toString() != "java.lang.Object" }
+            } catch (e: Exception) {
+                null
+            }
+        }
+        return out.toList()
     }
 
     /**
