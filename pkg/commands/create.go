@@ -880,7 +880,7 @@ func ijProvidedDepsXml(classesJars []string, sourcesJars []string) string {
 func ijImlXml(libs []string, kotlin bool) string {
 	var entries []string
 	for _, l := range libs {
-		entries = append(entries, `        <orderEntry type="library" name="`+l+`" level="project" />`)
+		entries = append(entries, `        <orderEntry type="library" name="`+xmlEscape(l)+`" level="project" />`)
 	}
 
 	// Kotlin projects get the standard Kotlin facet; Java projects do not.
