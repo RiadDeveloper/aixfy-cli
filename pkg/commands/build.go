@@ -315,7 +315,25 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// above min_sdk). No task is running here, so a failure must not
 	// call StopTask (it panics with no active task).
 	if fpErr == nil {
-		if bc.printDiagnostics(analyzer.AnalyzeSources(bc.fs, cfg, fp)) {
+		// The analyzer resolves OptionList enums from dependency jars,
+		// and the jars it must see are the resolved compile classpath
+		// — the same list javac gets. build.go used to hand that list
+		// to the annotation processor only as the javac child-process
+		// env (AIXFY_DEPENDENCY_CLASSPATH), which the analyzer — running
+		// before compilation, in this process — never saw, so a dep-jar
+		// enum was rejected as "cannot be a block" unless the user had
+		// exported the variable in their shell. Compute the classpath
+		// here and pass it in directly instead. On error the analyzer
+		// falls back to deps/ plus the env var, and compile() fails
+		// loudly with the real error right after. The warn callback
+		// stays silent (Dbg): compile() reports the same Kotlin
+		// runtime problem again through buildCompileClasspath.
+		depClasspath, cpErr := compileClasspath(bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) })
+		if cpErr != nil {
+			bc.lgr.Dbg(fmt.Sprintf("Could not compute the dependency classpath for the source checks (%v); checking deps/ only.", cpErr))
+			depClasspath = nil
+		}
+		if bc.printDiagnostics(analyzer.AnalyzeSources(bc.fs, cfg, fp, depClasspath)) {
 			bc.logFinalLine(false)
 			return 1
 		}

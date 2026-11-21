@@ -44,13 +44,18 @@ var SourceRules = []SourceRule{
 
 // SourceContext is the shared input for source rules: the project files,
 // the config, the build fingerprint (see buildstate.ComputeFingerprint) and
-// the parsed block declarations.
+// the parsed block declarations. DepClasspath is the resolved compile
+// classpath the build hands the analyzer (the same jars javac compiles
+// against): rules that need dependency classes — e.g. OptionList enums
+// from a dependency jar — scan those jars instead of relying on the
+// process environment (see collectDepJarOptionEnums).
 type SourceContext struct {
-	FS          *services.FileService
-	Cfg         *config.Config
-	Fingerprint string
-	Files       []SourceFile
-	Decls       []blockDecl
+	FS           *services.FileService
+	Cfg          *config.Config
+	Fingerprint  string
+	DepClasspath []string
+	Files        []SourceFile
+	Decls        []blockDecl
 }
 
 // SourceFile is one extension source file.
@@ -76,9 +81,12 @@ type blockDecl struct {
 }
 
 // AnalyzeSources walks src/, parses the extension sources and runs all
-// source rules. A missing src/ directory is not an error.
-func AnalyzeSources(fs *services.FileService, cfg *config.Config, fingerprint string) []Diagnostic {
-	ctx := &SourceContext{FS: fs, Cfg: cfg, Fingerprint: fingerprint}
+// source rules. A missing src/ directory is not an error. depClasspath is
+// the resolved compile classpath (jars javac compiles against), passed in
+// by the build so rules can see dependency classes; it may be nil, in
+// which case rules fall back to deps/ and the environment.
+func AnalyzeSources(fs *services.FileService, cfg *config.Config, fingerprint string, depClasspath []string) []Diagnostic {
+	ctx := &SourceContext{FS: fs, Cfg: cfg, Fingerprint: fingerprint, DepClasspath: depClasspath}
 
 	srcDir := fs.SrcDir()
 	_ = filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
@@ -734,28 +742,44 @@ func collectProjectComponentTypes(files []SourceFile) map[string]bool {
 }
 
 // collectDepJarOptionEnums finds OptionList enums in dependency jars:
-// every .jar in the project's deps/ directory plus any jar on the
-// AIXFY_DEPENDENCY_CLASSPATH (the classpath build.go hands the
-// annotation processor). A class counts when it is an enum (ACC_ENUM)
-// and implements com.google.appinventor.components.common.OptionList —
-// exactly what the processor checks at runtime when it loads the enum
-// (OptionListData). This is how an enum from a dependency jar, whose
-// name need not end in "Enum" (e.g. HelperTest3's DepEnum), is accepted.
-// It returns both the simple and the fully-qualified name.
-func collectDepJarOptionEnums(fs *services.FileService) map[string]bool {
+// every .jar in the project's deps/ directory, every jar on the
+// AIXFY_DEPENDENCY_CLASSPATH, and every jar in extraJars — the resolved
+// compile classpath the build passes in. The env var alone is not
+// enough: build.go sets it only as the javac child-process env, so at
+// analyzer time (which runs before compilation) it is empty unless the
+// user exported it in their shell, and dep-jar enums were never seen.
+// extraJars is the fix for that: the build computes the classpath from
+// the sync state and hands it over directly. A class counts when it is
+// an enum (ACC_ENUM) and implements
+// com.google.appinventor.components.common.OptionList — exactly what the
+// processor checks at runtime when it loads the enum (OptionListData).
+// This is how an enum from a dependency jar, whose name need not end in
+// "Enum" (e.g. HelperTest3's DepEnum), is accepted. It returns both the
+// simple and the fully-qualified name.
+func collectDepJarOptionEnums(fs *services.FileService, extraJars []string) map[string]bool {
 	found := make(map[string]bool)
 	var jars []string
+	seen := make(map[string]bool)
+	addJar := func(p string) {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			jars = append(jars, p)
+		}
+	}
 	if cp := os.Getenv("AIXFY_DEPENDENCY_CLASSPATH"); cp != "" {
 		for _, p := range strings.Split(cp, string(filepath.ListSeparator)) {
-			if p != "" {
-				jars = append(jars, p)
-			}
+			addJar(p)
 		}
 	}
 	if fs != nil {
 		if entries, err := filepath.Glob(filepath.Join(fs.LocalDepsDir(), "*.jar")); err == nil {
-			jars = append(jars, entries...)
+			for _, p := range entries {
+				addJar(p)
+			}
 		}
+	}
+	for _, p := range extraJars {
+		addJar(p)
 	}
 	for _, jar := range jars {
 		for name := range scanJarOptionEnums(jar) {
@@ -1286,7 +1310,7 @@ func isVoidReturn(t string) bool { return t == "void" || t == "Unit" || t == "" 
 func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 	var diags []Diagnostic
 	optionEnums := collectOptionListEnums(ctx.Files)
-	for name := range collectDepJarOptionEnums(ctx.FS) {
+	for name := range collectDepJarOptionEnums(ctx.FS, ctx.DepClasspath) {
 		optionEnums[name] = true
 	}
 	projectComponents := collectProjectComponentTypes(ctx.Files)

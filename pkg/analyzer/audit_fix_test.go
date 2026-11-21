@@ -137,7 +137,7 @@ func TestFix_DepJarEnumAccepted(t *testing.T) {
 	zw.Close()
 
 	fs := &services.FileService{Cwd: dir}
-	found := collectDepJarOptionEnums(fs)
+	found := collectDepJarOptionEnums(fs, nil)
 	if !found["com.dep.lib.DepEnum"] || !found["DepEnum"] {
 		t.Fatalf("dep-jar enum not found: %v", found)
 	}
@@ -227,7 +227,7 @@ func TestFix_NestedEnumFromDepJarAccepted(t *testing.T) {
 	zw.Close()
 
 	fs := &services.FileService{Cwd: dir}
-	found := collectDepJarOptionEnums(fs)
+	found := collectDepJarOptionEnums(fs, nil)
 	if !found["com.dep.lib.O$Inner"] || !found["Inner"] {
 		t.Fatalf("dep-jar nested enum not found under binary and inner names: %v", found)
 	}
@@ -351,5 +351,65 @@ func TestFix_PropertyAlignmentMultibyteRune(t *testing.T) {
 		[]blocks.ComponentMetadata{{Name: "Comp", BlockProperties: []blocks.ComponentProperty{{Name: "text"}}}}, nil)
 	if len(diags) != 1 {
 		t.Fatalf("lowercase 'text' must warn, got %+v", diags)
+	}
+}
+
+// D4: the analyzer must see OptionList enums from jars on the resolved
+// compile classpath, not only from deps/ and the environment. Before the
+// fix, build.go set AIXFY_DEPENDENCY_CLASSPATH only as the javac
+// child-process env, so at analyzer time (before compilation, in the
+// build's own process) the variable was empty unless the user had
+// exported it — a dep-jar enum from a resolved Maven dependency was
+// rejected as "cannot be a block" even though the build would have
+// compiled it fine. The build now passes the classpath in directly.
+func TestFix_DepClasspathJarEnumAccepted(t *testing.T) {
+	t.Setenv("AIXFY_DEPENDENCY_CLASSPATH", "")
+	raw, err := base64.StdEncoding.DecodeString(depenumClassB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The jar lives outside the project (like a resolved Maven
+	// dependency in the resolver cache), not in deps/.
+	jarDir := t.TempDir()
+	jarPath := filepath.Join(jarDir, "depenum-1.0.jar")
+	zw, err := os.Create(jarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(zw)
+	fw, err := w.Create("com/dep/lib/DepEnum.class")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zw.Close()
+
+	fs := &services.FileService{Cwd: t.TempDir()}
+	// Without the passed classpath (and no env, no deps/) the enum is
+	// invisible — the pre-fix behaviour.
+	if found := collectDepJarOptionEnums(fs, nil); found["com.dep.lib.DepEnum"] || found["DepEnum"] {
+		t.Fatalf("dep-jar enum must not be found without a classpath: %v", found)
+	}
+	// With the resolved compile classpath passed in, it is found.
+	found := collectDepJarOptionEnums(fs, []string{jarPath})
+	if !found["com.dep.lib.DepEnum"] || !found["DepEnum"] {
+		t.Fatalf("dep-jar enum on the passed classpath not found: %v", found)
+	}
+	// And the rule accepts it as a block type through ctx.DepClasspath.
+	ctx := &SourceContext{
+		FS:           fs,
+		DepClasspath: []string{jarPath},
+		Files:        []SourceFile{{Path: "BrokenComp.java", Lang: "java"}},
+		Decls: []blockDecl{
+			{Class: "BrokenComp", Kind: "method", Name: "PickDep", ReturnType: "String", Params: []string{"DepEnum"}, File: "BrokenComp.java", Line: 26},
+		},
+	}
+	if diags := (&BlockReturnTypeRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("dep-jar OptionList enum on the passed classpath flagged: %+v", diags)
 	}
 }
