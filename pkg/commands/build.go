@@ -2488,6 +2488,17 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 			if i, err := strconv.Atoi(val); err == nil {
 				return strconv.Itoa(i + 1)
 			}
+			// Dotted versions ("1.0", "1.2.3") used to be returned
+			// unchanged — Atoi fails on them, so auto_version
+			// silently did nothing. Bump the last numeric
+			// segment instead ("1.0" -> "1.1"). A trailing
+			// non-numeric segment ("1.0-beta") is left alone:
+			// auto_version cannot know what a bump means there.
+			if idx := strings.LastIndex(val, "."); idx >= 0 {
+				if n, err := strconv.Atoi(val[idx+1:]); err == nil {
+					return val[:idx+1] + strconv.Itoa(n+1)
+				}
+			}
 		}
 		return v
 	}
