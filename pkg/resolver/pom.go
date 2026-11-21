@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"golang.org/x/net/html/charset"
@@ -390,19 +389,13 @@ func profileActive(act *ProfileActivation, pom *Pom, basedir string) (bool, stri
 	}
 	if act.OS != nil {
 		anyCondition = true
-		if act.OS.Version != "" {
-			// Documented limitation (chosen over implementing
-			// OS-version detection: the resolver runs on Linux,
-			// macOS and Windows, and there is no portable,
-			// reliable way to get a Maven-comparable OS version
-			// on all three — uname -r, sw_vers and the registry
-			// all report different version schemes, so any
-			// detection would match on one platform and silently
-			// mis-match on another). A profile gated on
-			// <os><version> therefore never activates, and the
-			// warning says so instead of leaving the profile
-			// silently dead.
-			return false, "its <os><version> activation cannot be evaluated (aixfy does not detect the OS version, so a profile gated on OS version never activates)"
+		if act.OS.Version != "" && mavenOSVersion() == "" {
+			// The OS version cannot be detected on this machine,
+			// so a profile gated on <os><version> can never
+			// activate here. Warn instead of leaving it silently
+			// dead. (When the version IS detectable, osMatches
+			// below evaluates it normally.)
+			return false, "its <os><version> activation cannot be evaluated (aixfy could not detect the OS version on this machine)"
 		}
 		if !osMatches(act.OS) {
 			return false, ""
@@ -498,41 +491,32 @@ func jdkMatches(spec, version string) bool {
 	return version == spec || strings.HasPrefix(version, spec+".")
 }
 
-// osMatches implements Maven's <os> activation against this machine
-// (runtime.GOOS/GOARCH): name/arch/version match by case-insensitive
-// prefix, family by the OS family (windows, mac, unix).
+// osMatches implements Maven's <os> activation against this machine:
+// name/arch/version match by case-insensitive prefix, family by the
+// OS family (windows, mac, unix). Names and architectures use
+// Maven's spellings ("Windows 10", "Mac OS X", "aarch64" — see
+// mavenOSName/mavenOSArch), and the version is the detected OS
+// version (uname -r / sw_vers / RtlGetVersion).
 func osMatches(osAct *ProfileOS) bool {
-	sysName, sysArch := runtime.GOOS, runtime.GOARCH
-	switch sysName {
-	case "windows":
-		sysName = "Windows"
-	case "darwin":
-		sysName = "Mac OS X"
-	case "linux":
-		sysName = "Linux"
-	}
+	sysName, sysArch, sysVersion := mavenOSName(), mavenOSArch(), mavenOSVersion()
 	if osAct.Name != "" && !strings.HasPrefix(strings.ToLower(sysName), strings.ToLower(osAct.Name)) {
 		return false
 	}
-	if osAct.Arch != "" {
-		arch := strings.ToLower(sysArch)
-		want := strings.ToLower(osAct.Arch)
-		// amd64 and x86_64 are the same architecture under two names.
-		if (arch == "amd64" && want == "x86_64") || (arch == "x86_64" && want == "amd64") {
-			// match
-		} else if !strings.HasPrefix(arch, want) && !strings.HasPrefix(want, arch) {
-			return false
-		}
+	if osAct.Arch != "" && !osArchMatches(sysArch, osAct.Arch) {
+		return false
 	}
 	if osAct.Version != "" {
-		// No reliable OS version is available here, and detecting
-		// it portably (uname -r / os-release on Linux, sw_vers on
-		// macOS, registry on Windows) is out of scope for this
-		// resolver: only an empty requirement can be satisfied, so
-		// a version condition does not match. profileActive
-		// documents this limitation in its warning instead of
-		// silently skipping the profile.
-		return false
+		// The version is detectable on Linux, macOS and Windows
+		// (see mavenOSVersion). When it is not detectable there
+		// is nothing to match against, so the condition fails;
+		// profileActive warns about that case instead of leaving
+		// the profile silently dead.
+		if sysVersion == "" {
+			return false
+		}
+		if !strings.HasPrefix(strings.ToLower(sysVersion), strings.ToLower(osAct.Version)) {
+			return false
+		}
 	}
 	if osAct.Family != "" {
 		family := strings.ToLower(osAct.Family)

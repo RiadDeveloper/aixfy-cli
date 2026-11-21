@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -46,14 +45,24 @@ func TestP2B1_EmptyRelativePathSkipsFilesystem(t *testing.T) {
 	}
 }
 
-// B2: a profile gated on <os><version> is skipped with a warning that
-// documents the limitation (documentation was chosen over implementing
-// OS-version detection).
+// B2 (updated 2026-11-21, T5 3h): a profile gated on <os><version>
+// used to be skipped with a warning that documented the limitation
+// (OS-version detection was not implemented). The version is now
+// detected (uname -r / sw_vers / RtlGetVersion), so the profile is
+// evaluated on its merits: a non-matching version is plain inactive
+// with no warning, and the live version activates. The warning now
+// fires only when the version cannot be detected at all.
 func TestP2B2_OSVersionProfileWarnsLimitation(t *testing.T) {
 	pom := &Pom{GroupID: "g", ArtifactID: "a"}
-	_, why := profileActive(&ProfileActivation{OS: &ProfileOS{Version: "10.0"}}, pom, "")
-	if why == "" || !strings.Contains(why, "OS version") {
-		t.Fatalf("OS-version profile must warn about the OS-version limitation, got %q", why)
+	ok, why := profileActive(&ProfileActivation{OS: &ProfileOS{Version: "99.99"}}, pom, "")
+	if ok || why != "" {
+		t.Fatalf("a non-matching OS version must be plain inactive (no warning), got ok=%v why=%q", ok, why)
+	}
+	if v := mavenOSVersion(); v != "" {
+		ok, why := profileActive(&ProfileActivation{OS: &ProfileOS{Version: v}}, pom, "")
+		if !ok {
+			t.Fatalf("the live OS version %q must activate its profile, got ok=%v why=%q", v, ok, why)
+		}
 	}
 }
 

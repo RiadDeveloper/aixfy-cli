@@ -46,11 +46,11 @@ func NewJavaSystemProperties() JavaSystemProperties {
 	userDir, _ := os.Getwd()
 
 	return JavaSystemProperties{
-		JavaVersion:   os.Getenv("JAVA_VERSION"),
+		JavaVersion:   jdkVersionForActivation(),
 		JavaHome:      os.Getenv("JAVA_HOME"),
-		OSName:        runtime.GOOS,
-		OSArch:        runtime.GOARCH,
-		OSVersion:     "", // System details aren't strictly required
+		OSName:        mavenOSName(),
+		OSArch:        mavenOSArch(),
+		OSVersion:     mavenOSVersion(),
 		FileSeparator: fileSep,
 		PathSeparator: pathSep,
 		LineSeparator: lineSep,
