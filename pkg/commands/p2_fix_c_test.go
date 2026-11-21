@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -14,6 +15,160 @@ import (
 
 	pkgblocks "aixfy/pkg/blocks"
 )
+
+// P2 T2 (commands/UX): `aixfy jetify` said "aixfy.yml is absent"
+// for every config-load failure, including a malformed file —
+// the user went looking for a missing file that was there all
+// along. A parse error now says so.
+func TestP2C_JetifyConfigErrorDistinguishesParseError(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := NewJetifyCommand(fs, services.NewLogger(), nil)
+	out := captureStdout(t, func() {
+		if code := j.Run(false, false); code != 1 {
+			t.Errorf("jetify with no aixfy.yml: exit %d, want 1", code)
+		}
+	})
+	if !strings.Contains(out, "absent") {
+		t.Fatalf("jetify with no aixfy.yml: %q, want it to say absent", out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: [unclosed\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	out = captureStdout(t, func() {
+		if code := j.Run(false, false); code != 1 {
+			t.Errorf("jetify with a broken aixfy.yml: exit %d, want 1", code)
+		}
+	})
+	if strings.Contains(out, "absent") || !strings.Contains(out, "Invalid aixfy.yml") {
+		t.Fatalf("jetify with a broken aixfy.yml: %q, want 'Invalid aixfy.yml', not 'absent'", out)
+	}
+}
+
+// P2 T2 (commands/UX): jetifyOne returned the raw `cmd.Wait`
+// error ("exit status 1") with no context — the log never said
+// which file the Jetifier failed on.
+func TestP2C_JetifyOneWrapsWaitError(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "demo.jar")
+	if err := os.WriteFile(f, []byte("PK\x03\x04"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	j := &JetifyCommand{lgr: services.NewLogger()}
+	err := j.jetifyOne("jetifier.jar", "/bin/false", f)
+	if err == nil {
+		t.Fatal("jetifyOne with a failing java: want an error, got none")
+	}
+	if !strings.Contains(err.Error(), "Jetifier") || !strings.Contains(err.Error(), "demo.jar") {
+		t.Fatalf("jetifyOne error = %q, want it to name Jetifier and the file", err.Error())
+	}
+}
+
+// P2 T2 (commands/UX): jetifying a read-only cached jar left it
+// permanently writable — jetifyOne chmodded the original to 0644
+// for the rename and never restored the mode (the replacement
+// file itself came from CreateTemp at 0600). The original mode
+// is now restored after the rename.
+func TestP2C_JetifyOneRestoresOriginalMode(t *testing.T) {
+	javaExe := testJavaExe(t)
+	jetifierJar := filepath.Join(ideRepoRoot(t), "lib", "tools", "jetifier.jar")
+	if _, err := os.Stat(jetifierJar); err != nil {
+		t.Skip("no jetifier.jar in the repo lib/")
+	}
+	dir := t.TempDir()
+	f := filepath.Join(dir, "demo.jar")
+	writeTestJar(t, f)
+	if err := os.Chmod(f, 0444); err != nil {
+		t.Fatal(err)
+	}
+	j := &JetifyCommand{lgr: services.NewLogger()}
+	if err := j.jetifyOne(jetifierJar, javaExe, f); err != nil {
+		t.Fatalf("jetifyOne: %v", err)
+	}
+	info, err := os.Stat(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0444 {
+		t.Fatalf("jetified jar mode = %o, want 0444 (the original read-only mode)", info.Mode().Perm())
+	}
+}
+
+// P2 T2 (commands/UX): restoreJetified chmodded every restored
+// file to 0644 and left it there — a read-only shared-cache jar
+// came back writable after a failed run. The recorded original
+// mode is now restored after the copy.
+func TestP2C_RestoreJetifiedRestoresMode(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "demo.jar")
+	backup := filepath.Join(dir, "demo.jar.bak")
+	if err := os.WriteFile(target, []byte("jetified"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backup, []byte("original"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	j := &JetifyCommand{lgr: services.NewLogger()}
+	j.restoreJetified([]jetifiedEntry{{Path: target, BackedUp: true, BackupPath: backup, Mode: 0444}})
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "original" {
+		t.Fatalf("restored content = %q, want \"original\"", string(data))
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0444 {
+		t.Fatalf("restored jar mode = %o, want 0444 (the original read-only mode)", info.Mode().Perm())
+	}
+}
+
+func testJavaExe(t *testing.T) string {
+	t.Helper()
+	if jh := os.Getenv("JAVA_HOME"); jh != "" {
+		if exe := filepath.Join(jh, "bin", "java"); fileExists(exe) {
+			return exe
+		}
+	}
+	if exe, err := exec.LookPath("java"); err == nil {
+		return exe
+	}
+	t.Skip("no java available (JAVA_HOME or PATH)")
+	return ""
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// writeTestJar writes a minimal valid jar (just a manifest) for
+// Jetifier tests — Jetifier passes it through unchanged.
+func writeTestJar(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	w := zip.NewWriter(f)
+	mf, err := w.Create("META-INF/MANIFEST.MF")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mf.Write([]byte("Manifest-Version: 1.0\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // P2 T2 (commands/UX): watch mode did one catch-up rebuild when
 // files changed during a build — but edits made during THAT second

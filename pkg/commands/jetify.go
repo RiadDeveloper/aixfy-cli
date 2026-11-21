@@ -39,11 +39,12 @@ func NewJetifyCommand(fs *services.FileService, lgr *services.Logger, lib *servi
 // .AIXFY/build/jetified.json (hashed into the build fingerprint, so a
 // jetified dependency invalidates the incremental-build cache).
 type jetifiedEntry struct {
-	Path       string `json:"path"`
-	BeforeSHA  string `json:"beforeSha256"`
-	AfterSHA   string `json:"afterSha256"`
-	BackedUp   bool   `json:"backedUp"`
-	BackupPath string `json:"backupPath,omitempty"`
+	Path       string      `json:"path"`
+	BeforeSHA  string      `json:"beforeSha256"`
+	AfterSHA   string      `json:"afterSha256"`
+	BackedUp   bool        `json:"backedUp"`
+	BackupPath string      `json:"backupPath,omitempty"`
+	Mode       os.FileMode `json:"mode,omitempty"`
 }
 
 type jetifiedManifest struct {
@@ -65,9 +66,16 @@ func fileSHA256(path string) (string, error) {
 }
 
 func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
+	if _, err := os.Stat(j.fs.ConfigFile()); os.IsNotExist(err) {
+		j.lgr.Err(fmt.Sprintf("aixfy.yml is absent at: %s", j.fs.ConfigFile()))
+		return 1
+	}
 	cfg, err := config.LoadConfig(j.fs.ConfigFile())
 	if err != nil {
-		j.lgr.Err(fmt.Sprintf("aixfy.yml is absent at: %s", j.fs.ConfigFile()))
+		// The file exists but does not parse: say so, instead of
+		// claiming it is absent (the old message sent the user
+		// looking for a missing file that was there all along).
+		j.lgr.Err(fmt.Sprintf("Invalid aixfy.yml: %v", err))
 		return 1
 	}
 
@@ -190,8 +198,17 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 	for _, f := range finalFiles {
 		j.lgr.Info(fmt.Sprintf("  %s ...", filepath.Base(f)))
 
-		beforeSHA, _ := fileSHA256(f)
+		beforeSHA, err := fileSHA256(f)
+		if err != nil {
+			return fail("Could not hash %s before jetifying: %v", f, err)
+		}
 		entry := jetifiedEntry{Path: f, BeforeSHA: beforeSHA}
+		// Record the original mode: shared-cache jars are
+		// read-only, and jetifyOne/restoreJetified must put that
+		// mode back instead of leaving the file writable.
+		if info, err := os.Stat(f); err == nil {
+			entry.Mode = info.Mode()
+		}
 		backupPath := filepath.Join(backupDir, fmt.Sprintf("%d-%s", len(done), filepath.Base(f)))
 		if err := copyFile(f, backupPath); err != nil {
 			return fail("Failed to back up %s before jetifying: %v", f, err)
@@ -202,7 +219,10 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		if err := j.jetifyOne(jetifierJar, javaExe, f); err != nil {
 			return fail("Jetifier execution failed for: %s. Error: %v", f, err)
 		}
-		afterSHA, _ := fileSHA256(f)
+		afterSHA, err := fileSHA256(f)
+		if err != nil {
+			return fail("Could not hash %s after jetifying: %v", f, err)
+		}
 		entry.AfterSHA = afterSHA
 		done = append(done, entry)
 	}
@@ -241,6 +261,15 @@ func (j *JetifyCommand) restoreJetified(done []jetifiedEntry) {
 		_ = os.Chmod(entry.Path, 0644)
 		if err := copyFile(entry.BackupPath, entry.Path); err != nil {
 			j.lgr.Err(fmt.Sprintf("Failed to restore %s from backup %s: %v — restore it by hand", entry.Path, entry.BackupPath, err))
+			continue
+		}
+		// copyFile writes 0644: put the original mode back, so a
+		// read-only shared-cache jar does not come back writable
+		// after a failed run.
+		if entry.Mode != 0 {
+			if err := os.Chmod(entry.Path, entry.Mode); err != nil {
+				j.lgr.Err(fmt.Sprintf("Failed to restore permissions on %s: %v — the file is writable now", entry.Path, err))
+			}
 		}
 	}
 }
@@ -297,15 +326,25 @@ func (j *JetifyCommand) jetifyOne(jetifierJar, javaExe, f string) error {
 	waitErr := cmd.Wait()
 	wg.Wait()
 	if waitErr != nil {
-		return waitErr
+		return fmt.Errorf("Jetifier failed for %s: %w", f, waitErr)
 	}
 	// Gradle-cache jars are read-only, and on Windows replacing a
 	// read-only file fails with access denied (on Unix the
 	// directory permission governs, so this is a no-op there).
-	// Make the destination writable first so the rename succeeds.
+	// Make the destination writable first so the rename succeeds,
+	// then put the original mode back: the replacement file comes
+	// from CreateTemp (0600) or the Jetifier's own output, so
+	// without this a read-only cached jar comes back writable.
+	origMode := os.FileMode(0644)
+	if info, err := os.Stat(f); err == nil {
+		origMode = info.Mode()
+	}
 	_ = os.Chmod(f, 0644)
 	if err := os.Rename(tmpName, f); err != nil {
 		return fmt.Errorf("failed to replace %s with jetified output: %w", f, err)
+	}
+	if err := os.Chmod(f, origMode); err != nil {
+		return fmt.Errorf("failed to restore permissions on %s: %w", f, err)
 	}
 	return nil
 }
