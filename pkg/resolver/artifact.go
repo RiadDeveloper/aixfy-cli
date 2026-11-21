@@ -1,6 +1,8 @@
 package resolver
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -53,6 +55,32 @@ func (a *Artifact) VersionStr() string {
 		return ""
 	}
 	return coord.Version
+}
+
+// LocalAarExtractName returns the directory name under
+// .AIXFY/build/extracted-aars for a local AAR, given its path
+// relative to the project's deps/ directory. A top-level AAR keeps
+// its plain stem; an AAR in a sub-directory gets the stem plus a
+// disambiguator derived from the parent path and a short hash of the
+// full relative path — the same flattened-identity-plus-hash pattern
+// as the D8 repack disambiguator — so two AARs sharing a basename
+// (deps/a/foo.aar vs deps/b/foo.aar) never extract into each other.
+// The name is a pure function of the relative path, so ExtractAars,
+// extractedAarDir and ClassesJar all agree without shared state.
+func LocalAarExtractName(rel string) string {
+	stem := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
+	parent := filepath.Dir(rel)
+	if parent == "." {
+		return stem
+	}
+	flat := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return '_'
+	}, filepath.ToSlash(parent))
+	sum := sha256.Sum256([]byte(filepath.ToSlash(rel)))
+	return stem + "-" + flat + "-" + hex.EncodeToString(sum[:4])
 }
 
 // ClassesJar returns the path to the JAR file containing the compiled bytecode.

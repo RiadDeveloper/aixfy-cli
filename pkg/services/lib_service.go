@@ -518,7 +518,15 @@ func (ls *LibService) ExtractAars(aars []string) error {
 		// Local AARs extracted under .AIXFY/build/extracted-aars/<aar_name>
 		// Remote AARs extracted in their own path directory
 		if strings.HasPrefix(aar, ls.fs.LocalDepsDir()) {
+			// The extraction dir name is a function of the AAR's
+			// path relative to deps/ (see
+			// resolver.LocalAarExtractName): two AARs sharing a
+			// basename in different sub-directories get different
+			// dirs instead of extracting into each other.
 			name := strings.TrimSuffix(filepath.Base(aar), filepath.Ext(aar))
+			if rel, err := filepath.Rel(ls.fs.LocalDepsDir(), aar); err == nil {
+				name = resolver.LocalAarExtractName(rel)
+			}
 			dest = filepath.Join(ls.fs.BuildAarsDir(), name)
 		} else {
 			name := strings.TrimSuffix(filepath.Base(aar), filepath.Ext(aar))

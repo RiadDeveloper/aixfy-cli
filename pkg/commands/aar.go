@@ -80,6 +80,15 @@ func (bc *BuildCommand) extractedAarDir(art resolver.Artifact) string {
 	if _, err := os.Stat(filepath.Join(remote, "AndroidManifest.xml")); err == nil {
 		return remote
 	}
+	// Local AARs extract under BuildAarsDir with the disambiguated
+	// name (see resolver.LocalAarExtractName); the plain stem is
+	// still probed for extractions made before that existed.
+	if rel, err := filepath.Rel(bc.fs.LocalDepsDir(), art.ArtifactFile); err == nil && !strings.HasPrefix(rel, "..") {
+		local := filepath.Join(bc.fs.BuildAarsDir(), resolver.LocalAarExtractName(rel))
+		if _, err := os.Stat(filepath.Join(local, "AndroidManifest.xml")); err == nil {
+			return local
+		}
+	}
 	local := filepath.Join(bc.fs.BuildAarsDir(), name)
 	if _, err := os.Stat(filepath.Join(local, "AndroidManifest.xml")); err == nil {
 		return local

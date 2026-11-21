@@ -986,6 +986,13 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
   </library>
 </component>
 `
+		// A local dep in a sub-directory (deps/a/foo.aar) names its
+		// library file .idea/libraries/a/foo_aar.xml — create the
+		// parent directory first, or the write fails with "no such
+		// file or directory".
+		if err := os.MkdirAll(filepath.Dir(xmlFile), 0755); err != nil {
+			return err
+		}
 		if err := os.WriteFile(xmlFile, []byte(content), 0644); err != nil {
 			return err
 		}
@@ -997,18 +1004,26 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 	// Only files matching the tool's generated naming pattern are
 	// touched (coordinate with ':'/'.' replaced by '_', plus .xml):
 	// a hand-added library file must never be deleted by a sync.
-	if entries, err := os.ReadDir(libsDir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".xml") || keepLibs[e.Name()] {
-				continue
-			}
-			if !generatedLibXMLRe.MatchString(e.Name()) {
-				continue
-			}
-			if err := os.Remove(filepath.Join(libsDir, e.Name())); err != nil {
-				return err
-			}
+	// The walk is recursive: a local dep in a sub-directory names
+	// its file .idea/libraries/<sub>/<name>.xml, so a flat listing
+	// would never see its stale file.
+	if err := filepath.Walk(libsDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() || !strings.HasSuffix(info.Name(), ".xml") {
+			return nil
 		}
+		rel, err := filepath.Rel(libsDir, path)
+		if err != nil {
+			return nil
+		}
+		if keepLibs[filepath.ToSlash(rel)] {
+			return nil
+		}
+		if !generatedLibXMLRe.MatchString(info.Name()) {
+			return nil
+		}
+		return os.Remove(path)
+	}); err != nil {
+		return err
 	}
 
 	// Update the .iml file, creating it when the project has .idea but
