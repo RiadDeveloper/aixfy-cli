@@ -84,7 +84,7 @@ func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *servic
 	}
 }
 
-func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool) int {
+func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool, alphabetical bool) int {
 	bc.keepKotlin = kt
 	// --keep-manifest is compatibility-only: manifest classes are
 	// always kept (see gatherProguardRules). The flag is still
@@ -182,6 +182,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		ZipOptimize: zipOptimize, Blocks: blocks,
 		KeepManifest: keepManifest, Kt: kt,
 		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
+		Alphabetical: alphabetical,
 	}
 	fp, fpErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts)
 	if fpErr == nil && !bc.forceRebuild {
@@ -249,6 +250,20 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
 		return 1
+	}
+
+	// -a/--alphabetical orders each component's blocks A–Z within
+	// their kind (methods, events, properties) in components.json,
+	// before anything reads it — same file the docs, the block
+	// images and the Designer all take their order from. Without
+	// the flag nothing is reordered at all.
+	if alphabetical {
+		if err := applyAlphabeticalBlockOrder(componentsJson); err != nil {
+			bc.lgr.Err(fmt.Sprintf("Unable to sort blocks alphabetically in %s: %v", componentsJson, err))
+			bc.lgr.StopTask(false)
+			bc.logFinalLine(false)
+			return 1
+		}
 	}
 
 	// Parse metadata for analysis. A missing file was already reported

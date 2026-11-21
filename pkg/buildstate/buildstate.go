@@ -133,6 +133,9 @@ type FingerprintOptions struct {
 	KeepManifest bool
 	Kt           bool
 	VersionedAix bool
+	// Alphabetical is the -a/--alphabetical build flag: it reorders
+	// the blocks in components.json, so it changes the output.
+	Alphabetical bool
 	MinSdk       int
 }
 
@@ -233,9 +236,9 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	}
 
 	// Build flags and config knobs that change the output.
-	fmt.Fprintf(h, "flags: debug=%v proguard=%v r8=%v zipOptimize=%v r8Dex=%v blocks=%v keepManifest=%v kt=%v versionedAix=%v minSdk=%d\n",
+	fmt.Fprintf(h, "flags: debug=%v proguard=%v r8=%v zipOptimize=%v r8Dex=%v blocks=%v keepManifest=%v kt=%v versionedAix=%v alphabetical=%v minSdk=%d\n",
 		opts.Debug, opts.Proguard, opts.R8, opts.ZipOptimize, opts.R8Dex,
-		opts.Blocks, opts.KeepManifest, opts.Kt, opts.VersionedAix, opts.MinSdk)
+		opts.Blocks, opts.KeepManifest, opts.Kt, opts.VersionedAix, opts.Alphabetical, opts.MinSdk)
 	if cfg != nil {
 		fmt.Fprintf(h, "cfg: desugar=%v desugarSources=%v desugarDeps=%v desugarDex=%v relocate=%v javaHome=%q resolver=%q autoVersion=%v\n",
 			cfg.Desugar, cfg.DesugarSources, cfg.DesugarDeps, cfg.DesugarDex,

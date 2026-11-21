@@ -45,7 +45,8 @@ var knownLongFlags = map[string]bool{
 	"r8-dex": true, "blocks": true, "dx": true, "gradle": true,
 	"maven": true, "minSdk": true, "kt": true, "keep-manifest": true,
 	"watch": true, "versioned-aix": true, "force": true, "all": true,
-	"package": true, "author": true, "language": true, "ide": true,
+	"alphabetical": true,
+	"package":      true, "author": true, "language": true, "ide": true,
 	"dev-deps": true, "project-deps": true, "access-token": true,
 	"in-place": true, "min-sdk": true, "filter": true, "init": true,
 	"no-build": true, "list": true, "robolectric": true,
@@ -171,6 +172,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var watchFlag bool
 	var versionedAixFlag bool
 	var forceFlag bool
+	var alphabeticalFlag bool
 
 	var buildCmd = &cobra.Command{
 		Use:   "build",
@@ -209,9 +211,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = forceFlag
 			if watchFlag {
-				os.Exit(watchAndBuild(fs, lgr, lib, debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, forceFlag))
+				os.Exit(watchAndBuild(fs, lgr, lib, debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, forceFlag, alphabeticalFlag))
 			}
-			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag))
+			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, alphabeticalFlag))
 		},
 	}
 	buildCmd.Flags().BoolVarP(&debugFlag, "debug", "d", false, "Debug build: keeps intermediate files (sources.jar, desugar output) and compiles Java with -g debug info, instead of stripping them.")
@@ -229,6 +231,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/ and aixfy.yml for changes and rebuild automatically. Stop with Ctrl+C.")
 	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with `versioned_aix: true` in aixfy.yml).")
 	buildCmd.Flags().BoolVar(&forceFlag, "force", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
+	buildCmd.Flags().BoolVarP(&alphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 
 	// Clean Command
 	var cleanAllFlag bool
@@ -412,6 +415,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var sbKeepManifestFlag bool
 	var sbVersionedAixFlag bool
 	var sbForceFlag bool
+	var sbAlphabeticalFlag bool
 	var sbNoUpgradeCheckFlag bool
 	var syncBuildCmd = &cobra.Command{
 		Use:   "build",
@@ -460,7 +464,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 					return code
 				},
 				func() int {
-					return builder.Run(sbDebugFlag, sbPgFlag, sbR8Flag, sbOptimizeFlag, sbR8DexFlag, sbBlocksFlag, sbKeepManifestFlag, sbGradleFlag, sbMavenFlag, sbMinSdkFlag, sbKtFlag, sbVersionedAixFlag)
+					return builder.Run(sbDebugFlag, sbPgFlag, sbR8Flag, sbOptimizeFlag, sbR8DexFlag, sbBlocksFlag, sbKeepManifestFlag, sbGradleFlag, sbMavenFlag, sbMinSdkFlag, sbKtFlag, sbVersionedAixFlag, sbAlphabeticalFlag)
 				},
 			))
 		},
@@ -479,6 +483,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVarP(&sbKeepManifestFlag, "keep-manifest", "m", false, "Compatibility-only: manifest classes are always kept (see the build docs), so this flag no longer changes anything.")
 	syncBuildCmd.Flags().BoolVar(&sbVersionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with `versioned_aix: true` in aixfy.yml).")
 	syncBuildCmd.Flags().BoolVarP(&sbForceFlag, "force", "f", false, "Forcefully re-syncs all the dependencies and rebuilds ignoring the incremental-build cache.")
+	syncBuildCmd.Flags().BoolVarP(&sbAlphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
 	syncCmd.AddCommand(syncBuildCmd)
 
@@ -1088,7 +1093,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 
 		lgr.Debug = verboseChoice == 1
 		builder := NewBuildCommand(fs, lgr, lib)
-		os.Exit(builder.Run(false, optChoice == 1, false, optChoice == 1, false, false, false, false, false, 0, false, false))
+		os.Exit(builder.Run(false, optChoice == 1, false, optChoice == 1, false, false, false, false, false, 0, false, false, false))
 
 	case 1: // Clean
 		fmt.Println("\nSelect clean mode:")
