@@ -71,9 +71,20 @@ func (pr *ProcessRunner) RunExecutable(exe string, args []string, extraEnv []str
 	waitErr := cmd.Wait()
 	wg.Wait()
 	if ctx.Err() == context.DeadlineExceeded {
-		return fmt.Errorf("%s timed out after %s: %w", exe, timeout, waitErr)
+		return timeoutError(exe, timeout, waitErr)
 	}
 	return waitErr
+}
+
+// timeoutError builds the error for a command that hit its deadline.
+// waitErr is the process's own exit error, which is nil when the
+// process exited on its own right at the deadline — %w with a nil
+// error prints "%!w(<nil>)", so it is only wrapped when non-nil.
+func timeoutError(exe string, timeout time.Duration, waitErr error) error {
+	if waitErr != nil {
+		return fmt.Errorf("%s timed out after %s: %w", exe, timeout, waitErr)
+	}
+	return fmt.Errorf("%s timed out after %s", exe, timeout)
 }
 
 func (pr *ProcessRunner) streamOutput(r io.Reader) {
