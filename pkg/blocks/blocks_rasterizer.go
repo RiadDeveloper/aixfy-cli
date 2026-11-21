@@ -5,7 +5,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"image"
-	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -314,20 +313,19 @@ func RasterizeSVGToPNG(svgBytes []byte, destPath string) error {
 	textMu.Unlock()
 
 	// 3. Write out to PNG file (outside the text lock: encode +
-	// disk I/O no longer serialise behind the draw loop).
+	// disk I/O no longer serialise behind the draw loop). Atomic
+	// (writePNGAtomic: temp file + rename): the old code created
+	// destPath directly and encoded into it, so a failed encode
+	// or a killed build left a truncated PNG behind and the
+	// combiner then failed loudly on the corrupt file. A failure
+	// here now leaves the previous good PNG untouched.
 	dir := filepath.Dir(destPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("failed to create directory for PNG: %w", err)
 	}
 
-	outFile, err := os.Create(destPath)
-	if err != nil {
-		return fmt.Errorf("failed to create PNG file: %w", err)
-	}
-	defer outFile.Close()
-
-	if err := png.Encode(outFile, ctx.Image()); err != nil {
-		return fmt.Errorf("failed to encode PNG: %w", err)
+	if err := writePNGAtomic(dir, filepath.Base(destPath), ctx.Image()); err != nil {
+		return fmt.Errorf("failed to write PNG file: %w", err)
 	}
 
 	return nil
