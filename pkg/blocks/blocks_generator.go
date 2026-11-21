@@ -187,29 +187,43 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 
 			// Helper (Option List) SVG blocks
 			helpersMap := make(map[string]string)
+			// One tag is one option list, so one tag has one default:
+			// two helpers sharing a tag with different defaults used
+			// to render the last one silently (slice order decided
+			// which default the Helper block showed). Fail loudly
+			// instead — one of the two defaults is wrong. The error
+			// is collected with fail() (not returned directly) so
+			// the goroutines already launched for this component
+			// still finish before GenerateBlocksImages returns.
+			helperSources := make(map[string]string)
+			var helperErr error
+			noteHelper := func(tag, defOpt, where string) {
+				if tag == "" || helperErr != nil {
+					return
+				}
+				if prev, ok := helpersMap[tag]; ok && prev != defOpt {
+					helperErr = fmt.Errorf("component %q: option-list tag %q has conflicting defaults %q (%s) and %q (%s) — one tag is one option list, so give them the same default", comp.Name, tag, prev, helperSources[tag], defOpt, where)
+					return
+				}
+				if _, ok := helpersMap[tag]; !ok {
+					helperSources[tag] = where
+				}
+				helpersMap[tag] = defOpt
+			}
 			for _, prop := range comp.BlockProperties {
 				if prop.Helper != nil && prop.Helper.Type == "OPTION_LIST" && prop.Helper.Data != nil {
-					tag := prop.Helper.Data.Tag
-					if tag != "" {
-						helpersMap[tag] = prop.Helper.Data.DefaultOpt
-					}
+					noteHelper(prop.Helper.Data.Tag, prop.Helper.Data.DefaultOpt, "property "+prop.Name)
 				}
 			}
 			for _, method := range comp.Methods {
 				// A method's own return-type helper (e.g. @Options on the
 				// return type) also gets a Helper block image.
 				if method.Helper != nil && method.Helper.Type == "OPTION_LIST" && method.Helper.Data != nil {
-					tag := method.Helper.Data.Tag
-					if tag != "" {
-						helpersMap[tag] = method.Helper.Data.DefaultOpt
-					}
+					noteHelper(method.Helper.Data.Tag, method.Helper.Data.DefaultOpt, "method "+method.Name+" return type")
 				}
 				for _, param := range method.Params {
 					if param.Helper != nil && param.Helper.Type == "OPTION_LIST" && param.Helper.Data != nil {
-						tag := param.Helper.Data.Tag
-						if tag != "" {
-							helpersMap[tag] = param.Helper.Data.DefaultOpt
-						}
+						noteHelper(param.Helper.Data.Tag, param.Helper.Data.DefaultOpt, "method "+method.Name+" parameter "+param.Name)
 					}
 				}
 			}
@@ -220,12 +234,13 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string) error {
 			for _, event := range comp.Events {
 				for _, param := range event.Params {
 					if param.Helper != nil && param.Helper.Type == "OPTION_LIST" && param.Helper.Data != nil {
-						tag := param.Helper.Data.Tag
-						if tag != "" {
-							helpersMap[tag] = param.Helper.Data.DefaultOpt
-						}
+						noteHelper(param.Helper.Data.Tag, param.Helper.Data.DefaultOpt, "event "+event.Name+" parameter "+param.Name)
 					}
 				}
+			}
+			if helperErr != nil {
+				fail(helperErr)
+				continue
 			}
 
 			for tag, defaultOpt := range helpersMap {
