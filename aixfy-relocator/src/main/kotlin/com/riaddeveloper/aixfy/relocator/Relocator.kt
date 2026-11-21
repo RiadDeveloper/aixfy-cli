@@ -218,7 +218,16 @@ fun relocate(input: File, output: File, spec: RelocationSpec) {
                         jout.write(cw.toByteArray())
                     }
                     name.startsWith("META-INF/services/") -> {
-                        val rewritten = String(bytes, Charsets.UTF_8)
+                        // A UTF-8 BOM at the start of the file is not
+                        // whitespace: String.trim() leaves U+FEFF in
+                        // place, so the first provider line never
+                        // matched a relocated class and was silently
+                        // left under its old name (while the entry
+                        // itself was renamed). Strip the BOM first —
+                        // it is nonstandard in a services file, and
+                        // dropping it makes the output loadable.
+                        val text = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
+                        val rewritten = text
                             .lines()
                             .joinToString("\n") { line ->
                                 val trimmed = line.trim()
