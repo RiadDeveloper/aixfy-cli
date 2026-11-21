@@ -648,69 +648,25 @@ you already have is refused unless --force is given.`,
 
 			migrator := NewMigrateCommand(fs, lgr, lib)
 
-			// 1. If fast.yml exists in cwd, run MigrateFast
-			fastYml := filepath.Join(cwd, "fast.yml")
-			if _, err := os.Stat(fastYml); err == nil {
-				os.Exit(migrator.RunFast(cwd, inPlaceFlag, minSdkOverride))
+			// Explicit arguments always win over the current
+			// directory (pickMigrateTarget); a fast.yml/rush.yml
+			// sitting in cwd must not swallow an explicit target.
+			// The --in-place flag applies to every form, including
+			// a bare fast.yml/rush.yml path (it used to be
+			// hardcoded to out-of-place there).
+			switch target := pickMigrateTarget(cwd, args); target.kind {
+			case "fast":
+				os.Exit(migrator.RunFast(target.path, inPlaceFlag, minSdkOverride))
+			case "rush":
+				os.Exit(migrator.RunRush(target.path, inPlaceFlag, minSdkOverride))
+			case "template":
+				os.Exit(migrator.RunTemplate(target.path, target.aix, minSdkOverride))
+			case "ai2":
+				os.Exit(migrator.RunAI2(target.path, target.aix, minSdkOverride))
+			default:
+				// If no auto-detection matched, print the command's help
+				cmd.Help()
 			}
-
-			// 2. If rush.yml exists in cwd, run MigrateRush
-			rushYml := filepath.Join(cwd, "rush.yml")
-			if _, err := os.Stat(rushYml); err == nil {
-				os.Exit(migrator.RunRush(cwd, inPlaceFlag, minSdkOverride))
-			}
-
-			// 3. If first argument is a directory, check for fast.yml/rush.yml inside it
-			if len(args) >= 1 {
-				targetDir := args[0]
-				if info, err := os.Stat(targetDir); err == nil && info.IsDir() {
-					if _, err := os.Stat(filepath.Join(targetDir, "fast.yml")); err == nil {
-						os.Exit(migrator.RunFast(targetDir, inPlaceFlag, minSdkOverride))
-					}
-					if _, err := os.Stat(filepath.Join(targetDir, "rush.yml")); err == nil {
-						os.Exit(migrator.RunRush(targetDir, inPlaceFlag, minSdkOverride))
-					}
-				}
-			}
-
-			// 4. If first argument ends with rush.yml or fast.yml, run respective migration
-			if len(args) >= 1 {
-				lowerArg := strings.ToLower(args[0])
-				if strings.HasSuffix(lowerArg, "rush.yml") {
-					os.Exit(migrator.RunRush(args[0], false, minSdkOverride))
-				}
-				if strings.HasSuffix(lowerArg, "fast.yml") {
-					os.Exit(migrator.RunFast(args[0], false, minSdkOverride))
-				}
-			}
-
-			// 4. If first argument ends with build.xml and we have 2 arguments
-			if len(args) >= 2 && strings.HasSuffix(strings.ToLower(args[0]), "build.xml") {
-				buildXml := args[0]
-				absBuildXml, err := filepath.Abs(buildXml)
-				if err != nil {
-					absBuildXml = buildXml
-				}
-				parent := filepath.Dir(absBuildXml)
-
-				libAppInventor := filepath.Join(parent, "lib", "appinventor")
-				componentsBuildXml := filepath.Join(parent, "components", "build.xml")
-				metaInfServices := filepath.Join(parent, "src", "META-INF", "services")
-
-				_, errLib := os.Stat(libAppInventor)
-				_, errComp := os.Stat(componentsBuildXml)
-				_, errMeta := os.Stat(metaInfServices)
-
-				// Template legacy has lib/appinventor, but not components/build.xml or src/META-INF/services
-				if errLib == nil && os.IsNotExist(errComp) && os.IsNotExist(errMeta) {
-					os.Exit(migrator.RunTemplate(args[0], args[1], minSdkOverride))
-				} else {
-					os.Exit(migrator.RunAI2(args[0], args[1], minSdkOverride))
-				}
-			}
-
-			// If no auto-detection matched, print the command's help
-			cmd.Help()
 		},
 	}
 	migrateCmd.PersistentFlags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, backing up old folders.")
@@ -985,6 +941,75 @@ you already have is refused unless --force is given.`,
 	}
 
 	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, versionCmd)
+}
+
+// migrateTarget is one migration the `aixfy migrate` dispatcher can
+// pick: which migrator runs, and on which path. kind is "fast",
+// "rush", "template", "ai2", or "" (nothing matched — the caller
+// prints help). path is the project dir (fast/rush) or the build.xml
+// path (template/ai2); aix is the .aix path (template/ai2 only).
+type migrateTarget struct {
+	kind string
+	path string
+	aix  string
+}
+
+// pickMigrateTarget decides which migration `aixfy migrate` runs.
+// Explicit arguments always win over the current directory: a cwd
+// that happens to hold a fast.yml/rush.yml used to swallow an
+// explicit target entirely, so the argument forms are checked first
+// and the cwd auto-detection only runs when no argument matched.
+func pickMigrateTarget(cwd string, args []string) migrateTarget {
+	// 1. An explicit target: a directory holding fast.yml/rush.yml.
+	if len(args) >= 1 {
+		if info, err := os.Stat(args[0]); err == nil && info.IsDir() {
+			if _, err := os.Stat(filepath.Join(args[0], "fast.yml")); err == nil {
+				return migrateTarget{kind: "fast", path: args[0]}
+			}
+			if _, err := os.Stat(filepath.Join(args[0], "rush.yml")); err == nil {
+				return migrateTarget{kind: "rush", path: args[0]}
+			}
+		}
+	}
+
+	// 2. An explicit target: a fast.yml/rush.yml file path.
+	if len(args) >= 1 {
+		lowerArg := strings.ToLower(args[0])
+		if strings.HasSuffix(lowerArg, "rush.yml") {
+			return migrateTarget{kind: "rush", path: args[0]}
+		}
+		if strings.HasSuffix(lowerArg, "fast.yml") {
+			return migrateTarget{kind: "fast", path: args[0]}
+		}
+	}
+
+	// 3. An explicit template/AI2 pair: build.xml + .aix.
+	if len(args) >= 2 && strings.HasSuffix(strings.ToLower(args[0]), "build.xml") {
+		absBuildXml, err := filepath.Abs(args[0])
+		if err != nil {
+			absBuildXml = args[0]
+		}
+		parent := filepath.Dir(absBuildXml)
+
+		_, errLib := os.Stat(filepath.Join(parent, "lib", "appinventor"))
+		_, errComp := os.Stat(filepath.Join(parent, "components", "build.xml"))
+		_, errMeta := os.Stat(filepath.Join(parent, "src", "META-INF", "services"))
+
+		// Template legacy has lib/appinventor, but not components/build.xml or src/META-INF/services
+		if errLib == nil && os.IsNotExist(errComp) && os.IsNotExist(errMeta) {
+			return migrateTarget{kind: "template", path: args[0], aix: args[1]}
+		}
+		return migrateTarget{kind: "ai2", path: args[0], aix: args[1]}
+	}
+
+	// 4. No explicit target: auto-detect fast.yml/rush.yml in cwd.
+	if _, err := os.Stat(filepath.Join(cwd, "fast.yml")); err == nil {
+		return migrateTarget{kind: "fast", path: cwd}
+	}
+	if _, err := os.Stat(filepath.Join(cwd, "rush.yml")); err == nil {
+		return migrateTarget{kind: "rush", path: cwd}
+	}
+	return migrateTarget{}
 }
 
 func printLogo() {
