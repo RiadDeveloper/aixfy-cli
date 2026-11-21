@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -64,6 +65,49 @@ func upgradeAPIBase() string {
 	return "https://api.github.com"
 }
 
+// releaseAPIError is returned by fetchRelease when GitHub answers
+// with a non-200 status. Callers that need to tell "private repo"
+// (404) from "rate limited" (403) inspect it with errors.As; the
+// body is the first 512 bytes of the response, already trimmed.
+type releaseAPIError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *releaseAPIError) Error() string {
+	return fmt.Sprintf("GitHub API returned status %d", e.StatusCode)
+}
+
+// fetchRelease GETs a GitHub release URL (latest, or one release by
+// tag) and decodes the release JSON. It is the one release client:
+// the upgrade path passes the shared 30s client (and the user's
+// --access-token, when given), while the sync-time upgrade check
+// passes a short-timeout client and no token, so an offline sync is
+// never slowed down or failed by this lookup.
+func fetchRelease(url, token string, client *http.Client) (*GitHubRelease, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "token "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, &releaseAPIError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(body))}
+	}
+	var release GitHubRelease
+	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+		return nil, err
+	}
+	return &release, nil
+}
+
 // normalizeReleaseTag turns a user-supplied version ("1.0.1" or
 // "v1.0.1") into the release tag form the GitHub API uses
 // ("v1.0.1"). An empty string means "no specific version" and a
@@ -103,57 +147,40 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	if targetTag != "" {
 		releaseURL = upgradeAPIBase() + "/repos/" + upgradeRepo + "/releases/tags/" + targetTag
 	}
-	req, err := http.NewRequest("GET", releaseURL, nil)
+	release, err := fetchRelease(releaseURL, token, httpClient)
 	if err != nil {
-		u.lgr.Err(fmt.Sprintf("Failed to build request: %v", err))
-		return 1
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "token "+token)
-	}
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		u.lgr.Err(fmt.Sprintf("Failed to query GitHub: %v", err))
-		return 1
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		// Include the response body hint: a bare status hides the
-		// difference between "private repo" (404 — pass --token)
-		// and "rate limited" (403 — pass --token).
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		if resp.StatusCode == http.StatusNotFound && targetTag != "" {
-			// Fail loudly and name the version: there is nothing
-			// sensible to guess here, and silently falling back
-			// to the latest release would install a version the
-			// user never asked for. A 404 can also mean the repo
-			// is private and no usable token was given, so say
-			// that too instead of claiming the version is gone.
-			u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s, or the repo is private and needs --token with a GitHub token that can read it. Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeRepo, upgradeRepo))
+		var apiErr *releaseAPIError
+		if errors.As(err, &apiErr) {
+			if apiErr.StatusCode == http.StatusNotFound && targetTag != "" {
+				// Fail loudly and name the version: there is nothing
+				// sensible to guess here, and silently falling back
+				// to the latest release would install a version the
+				// user never asked for. A 404 can also mean the repo
+				// is private and no usable token was given, so say
+				// that too instead of claiming the version is gone.
+				u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s, or the repo is private and needs --token with a GitHub token that can read it. Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeRepo, upgradeRepo))
+				return 1
+			}
+			// Include the response body hint: a bare status hides the
+			// difference between "private repo" (404 — pass --token)
+			// and "rate limited" (403 — pass --token).
+			hint := ""
+			switch apiErr.StatusCode {
+			case http.StatusNotFound:
+				hint = " — the repo may be private; pass --token with a GitHub token that can read it"
+			case http.StatusForbidden:
+				hint = " — you may be rate limited; pass --token with a GitHub token"
+			case http.StatusUnauthorized:
+				hint = " — the token is missing or invalid; pass --token with a valid GitHub token"
+			}
+			msg := fmt.Sprintf("GitHub API returned status %d%s", apiErr.StatusCode, hint)
+			if apiErr.Body != "" {
+				msg += fmt.Sprintf(" (response: %s)", apiErr.Body)
+			}
+			u.lgr.Err(msg)
 			return 1
 		}
-		hint := ""
-		switch resp.StatusCode {
-		case http.StatusNotFound:
-			hint = " — the repo may be private; pass --token with a GitHub token that can read it"
-		case http.StatusForbidden:
-			hint = " — you may be rate limited; pass --token with a GitHub token"
-		case http.StatusUnauthorized:
-			hint = " — the token is missing or invalid; pass --token with a valid GitHub token"
-		}
-		msg := fmt.Sprintf("GitHub API returned status %d%s", resp.StatusCode, hint)
-		if trimmed := strings.TrimSpace(string(body)); trimmed != "" {
-			msg += fmt.Sprintf(" (response: %s)", trimmed)
-		}
-		u.lgr.Err(msg)
-		return 1
-	}
-
-	var release GitHubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		u.lgr.Err(fmt.Sprintf("Failed to decode release JSON: %v", err))
+		u.lgr.Err(fmt.Sprintf("Failed to query GitHub: %v", err))
 		return 1
 	}
 

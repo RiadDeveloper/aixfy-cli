@@ -348,6 +348,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var forceDepsFlag bool
 	var gradleSyncFlag bool
 	var mavenSyncFlag bool
+	var noUpgradeCheckFlag bool
 	var syncCmd = &cobra.Command{
 		Use:   "sync",
 		Short: "Syncs dev and project dependencies.",
@@ -370,7 +371,15 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			}
 
 			deps := NewDepsCommand(fs, lgr, lib)
-			os.Exit(deps.RunSync(devDepsFlag, projectDepsFlag, forceDepsFlag, gradleSyncFlag, mavenSyncFlag))
+			code := deps.RunSync(devDepsFlag, projectDepsFlag, forceDepsFlag, gradleSyncFlag, mavenSyncFlag)
+			// After a successful sync, quietly say when a newer
+			// AIXFY version is out. The check never fails the sync
+			// and never downloads anything; --no-upgrade-check (or
+			// AIXFY_NO_UPGRADE_CHECK=1) skips it.
+			if code == 0 && !noUpgradeCheckFlag {
+				notifyNewerVersionAvailable(os.Stdout)
+			}
+			os.Exit(code)
 		},
 	}
 	syncCmd.Flags().BoolVarP(&devDepsFlag, "dev-deps", "d", false, "Syncs only the dev-dependencies.")
@@ -378,6 +387,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncCmd.Flags().BoolVarP(&forceDepsFlag, "force", "f", false, "Forcefully syncs all the dependencies.")
 	syncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
 	syncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "This argument indicates to use Maven as resolver.")
+	syncCmd.Flags().BoolVar(&noUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
 
 	// `aixfy sync build` — the combined command: exactly `aixfy sync`
 	// followed by `aixfy build`, in one invocation. It carries the
@@ -402,6 +412,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var sbKeepManifestFlag bool
 	var sbVersionedAixFlag bool
 	var sbForceFlag bool
+	var sbNoUpgradeCheckFlag bool
 	var syncBuildCmd = &cobra.Command{
 		Use:   "build",
 		Short: "Syncs dependencies, then builds the extension project in the current working directory.",
@@ -439,7 +450,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			builder.forceRebuild = sbForceFlag
 			os.Exit(runSyncThenBuild(
 				func() int {
-					return deps.RunSync(false, false, sbForceFlag, sbGradleFlag, sbMavenFlag)
+					code := deps.RunSync(false, false, sbForceFlag, sbGradleFlag, sbMavenFlag)
+					// Same upgrade notice as `aixfy sync`: only
+					// after the sync itself succeeded, never
+					// failing the sync or the build that follows.
+					if code == 0 && !sbNoUpgradeCheckFlag {
+						notifyNewerVersionAvailable(os.Stdout)
+					}
+					return code
 				},
 				func() int {
 					return builder.Run(sbDebugFlag, sbPgFlag, sbR8Flag, sbOptimizeFlag, sbR8DexFlag, sbBlocksFlag, sbKeepManifestFlag, sbGradleFlag, sbMavenFlag, sbMinSdkFlag, sbKtFlag, sbVersionedAixFlag)
@@ -461,6 +479,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVarP(&sbKeepManifestFlag, "keep-manifest", "m", false, "Compatibility-only: manifest classes are always kept (see the build docs), so this flag no longer changes anything.")
 	syncBuildCmd.Flags().BoolVar(&sbVersionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with `versioned_aix: true` in aixfy.yml).")
 	syncBuildCmd.Flags().BoolVarP(&sbForceFlag, "force", "f", false, "Forcefully re-syncs all the dependencies and rebuilds ignoring the incremental-build cache.")
+	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
 	syncCmd.AddCommand(syncBuildCmd)
 
 	var treeCmd = &cobra.Command{
