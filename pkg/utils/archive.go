@@ -4,10 +4,19 @@ import (
 	"archive/zip"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// MaxUnzipBytes caps the total uncompressed size Unzip will extract
+// and MaxUnzipEntries caps the number of entries (zip-bomb defence:
+// an archive that expands to far more than its compressed size, or
+// with millions of tiny entries, used to fill the disk unchecked).
+// Package vars so tests can lower them.
+var MaxUnzipBytes int64 = 1 << 30 // 1 GiB
+var MaxUnzipEntries = 100000
 
 // Unzip extracts a ZIP file from src to dest directory.
 func Unzip(src string, dest string) error {
@@ -17,6 +26,11 @@ func Unzip(src string, dest string) error {
 	}
 	defer r.Close()
 
+	if len(r.File) > MaxUnzipEntries {
+		return fmt.Errorf("%s: %d entries exceeds the %d-entry limit", src, len(r.File), MaxUnzipEntries)
+	}
+
+	var total int64
 	for _, f := range r.File {
 		// Store local file path
 		fpath := filepath.Join(dest, f.Name)
@@ -24,6 +38,15 @@ func Unzip(src string, dest string) error {
 		// Check for Zip Slip vulnerability
 		if !strings.HasPrefix(fpath, filepath.Clean(dest)+string(os.PathSeparator)) && filepath.Clean(dest) != fpath {
 			return fmt.Errorf("%s: illegal file path", fpath)
+		}
+
+		// A symlink entry must never be extracted: its content is
+		// the link target, and a link pointing outside dest (or
+		// at a sensitive path) must not be materialised — even as
+		// a regular file carrying the target text, which is what
+		// the old code produced silently.
+		if f.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s: symlink entries are not extracted", f.Name)
 		}
 
 		if f.FileInfo().IsDir() {
@@ -56,13 +79,23 @@ func Unzip(src string, dest string) error {
 			return err
 		}
 		tmpName := tmpFile.Name()
-		_, copyErr := io.Copy(tmpFile, rc)
+		// Cap the copy at the remaining budget (+1 so an entry
+		// that would push the total over the limit is detected
+		// instead of silently truncated).
+		remaining := MaxUnzipBytes - total
+		written, copyErr := io.Copy(tmpFile, io.LimitReader(rc, remaining+1))
 		rc.Close()
 		if copyErr != nil {
 			tmpFile.Close()
 			_ = os.Remove(tmpName)
 			return copyErr
 		}
+		if written > remaining {
+			tmpFile.Close()
+			_ = os.Remove(tmpName)
+			return fmt.Errorf("%s: uncompressed size exceeds the %d-byte limit", src, MaxUnzipBytes)
+		}
+		total += written
 		if err := tmpFile.Close(); err != nil {
 			_ = os.Remove(tmpName)
 			return err
