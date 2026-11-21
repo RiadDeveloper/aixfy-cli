@@ -62,7 +62,7 @@ abstract class ParameterizedBlock(element: ExecutableElement) : Block(element) {
     val params = this.element.parameters.map { param ->
         val helper = AixfyHelper.tryFrom(param)
 
-        var isColorVal: String? = null
+        var isColorVal: Boolean? = null
         var shadowVal: String? = null
         var shadowTypeVal: String? = null
         var defaultVal: String? = null
@@ -71,15 +71,17 @@ abstract class ParameterizedBlock(element: ExecutableElement) : Block(element) {
         val isColorAnno = param.getAnnotation(IsColor::class.java)
         if (isColorAnno != null) {
             // MIT nb207's IsColor is an empty marker: presence alone
-            // means "this is a color". White is the default the old
-            // annotation copy declared for a bare @IsColor.
-            isColorVal = "#ffffff"
+            // means "this is a color". Emitted as a JSON boolean: Go
+            // parses components.json into a bool `isColor` field, so
+            // the old string form ("#ffffff", or "" from the old jar's
+            // default) failed every build at the parse step.
+            isColorVal = true
         }
 
         val shadowAnno = param.getAnnotation(Shadow::class.java)
         if (shadowAnno != null) {
             if (shadowAnno.type == ShadowType.Color) {
-                isColorVal = shadowAnno.value.ifBlank { "white" }
+                isColorVal = true
             } else {
                 shadowVal = shadowAnno.value
                 val sType = shadowAnno.type.value
@@ -122,7 +124,7 @@ data class BlockParam(
     val name: String,
     val type: String,
     val helper: AixfyHelper?,
-    val isColor: String? = null,
+    val isColor: Boolean? = null,
     val shadowValue: String? = null,
     val shadowType: String? = null,
     val defaultValue: String? = null,

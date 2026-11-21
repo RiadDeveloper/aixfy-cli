@@ -50,7 +50,7 @@ class Property(
     private var helperOverride: AixfyHelper? = null
     private var helperOverridden = false
 
-    var isColorVal: String? = null
+    var isColorVal: Boolean? = null
     var shadowVal: String? = null
     var shadowTypeVal: String? = null
     var defaultVal: String? = null
@@ -124,15 +124,16 @@ class Property(
         val isColorAnno = elem.getAnnotation(IsColor::class.java)
         if (isColorAnno != null) {
             // MIT nb207's IsColor is an empty marker: presence alone
-            // means "this is a color". White is the default the old
-            // annotation copy declared for a bare @IsColor.
-            isColorVal = "#ffffff"
+            // means "this is a color". Emitted as a JSON boolean: Go
+            // parses components.json into a bool `isColor` field, so
+            // the old string form failed every build at the parse step.
+            isColorVal = true
         }
 
         val shadowAnno = elem.getAnnotation(Shadow::class.java)
         if (shadowAnno != null) {
             if (shadowAnno.type == ShadowType.Color) {
-                isColorVal = shadowAnno.value.ifBlank { "white" }
+                isColorVal = true
             } else {
                 shadowVal = shadowAnno.value
                 val sType = shadowAnno.type.value
