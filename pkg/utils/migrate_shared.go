@@ -399,6 +399,169 @@ func writeScaffoldFile(path string, content []byte) error {
 	return os.WriteFile(path, content, 0644)
 }
 
+// migrateBackupSubDirs are the project subdirectories an in-place
+// migration moves into the legacy-source backup (and re-creates from
+// it): exactly these are partial dest outputs on a late failure.
+var migrateBackupSubDirs = []string{"src", "assets", "deps", "out"}
+
+// migrateScaffoldRootFiles are the project-root files ScaffoldConfigs
+// writes, each through writeScaffoldFile (which leaves a
+// "<path>.pre-aixfy.bak" copy when the file pre-existed).
+var migrateScaffoldRootFiles = []string{".gitignore", "README.md", "aixfy.yml", ".project", ".classpath"}
+
+// snapshotScaffoldTargets records which scaffold-target paths exist
+// in projectDir at rollback-arm time, so the rollback can tell a file
+// the scaffold created (remove it) from a pre-existing file the
+// scaffold never touched (leave it alone). A pre-existing file the
+// scaffold did overwrite is recognised by its .pre-aixfy.bak copy
+// instead — see restoreScaffoldedFile.
+func snapshotScaffoldTargets(projectDir string) map[string]bool {
+	existing := map[string]bool{}
+	for _, f := range migrateScaffoldRootFiles {
+		if _, err := os.Stat(filepath.Join(projectDir, f)); err == nil {
+			existing[f] = true
+		}
+	}
+	// The .idea tree, if any: every file in it predates the scaffold.
+	_ = filepath.WalkDir(filepath.Join(projectDir, ".idea"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(projectDir, path)
+		if err != nil {
+			return nil
+		}
+		existing[rel] = true
+		return nil
+	})
+	return existing
+}
+
+// rollbackInPlaceMigration undoes an in-place migration whose backup
+// phase already succeeded and whose later step failed: it removes the
+// partial destination outputs, copies the backup contents back
+// (src/assets/deps/out + the rush.yml/fast.yml), and removes the
+// backup dir. A file the scaffold overwrote is restored from its
+// .pre-aixfy.bak copy; a file the scaffold created fresh is removed;
+// a pre-existing file the scaffold never touched (recorded in
+// preexisting, taken at arm time) is left alone. On any restore
+// failure it returns an error and leaves the backup dir in place so
+// the author can restore by hand.
+func rollbackInPlaceMigration(projectDir, backupDir, ymlName string, preexisting map[string]bool) error {
+	// 1. Remove the partial dest outputs.
+	for _, d := range migrateBackupSubDirs {
+		if err := os.RemoveAll(filepath.Join(projectDir, d)); err != nil {
+			return fmt.Errorf("rollback: failed to remove partial %s: %v", d, err)
+		}
+	}
+	for _, f := range migrateScaffoldRootFiles {
+		if err := restoreScaffoldedFile(filepath.Join(projectDir, f), preexisting[f]); err != nil {
+			return err
+		}
+	}
+	if err := rollbackIdeaDir(filepath.Join(projectDir, ".idea"), preexisting); err != nil {
+		return err
+	}
+	// 2. Copy the backup contents back.
+	for _, d := range migrateBackupSubDirs {
+		src := filepath.Join(backupDir, d)
+		if fi, err := os.Stat(src); err == nil && fi.IsDir() {
+			if err := CopyDir(src, filepath.Join(projectDir, d)); err != nil {
+				return fmt.Errorf("rollback: failed to restore %s from backup: %v", d, err)
+			}
+		}
+	}
+	if err := CopyFile(filepath.Join(backupDir, ymlName), filepath.Join(projectDir, ymlName)); err != nil {
+		return fmt.Errorf("rollback: failed to restore %s from backup: %v", ymlName, err)
+	}
+	// 3. Remove the backup dir.
+	if err := os.RemoveAll(backupDir); err != nil {
+		return fmt.Errorf("rollback: failed to remove backup dir %s: %v", backupDir, err)
+	}
+	return nil
+}
+
+// restoreScaffoldedFile removes a file ScaffoldConfigs wrote, or
+// restores the pre-existing file it overwrote (writeScaffoldFile
+// leaves a "<path>.pre-aixfy.bak" copy). A file that pre-existed at
+// arm time and carries no .bak was never touched by the scaffold and
+// is left alone; a missing file is a no-op.
+func restoreScaffoldedFile(path string, preexisting bool) error {
+	bak := path + ".pre-aixfy.bak"
+	if _, err := os.Stat(bak); err == nil {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("rollback: failed to remove scaffolded %s: %v", path, err)
+		}
+		if err := os.Rename(bak, path); err != nil {
+			return fmt.Errorf("rollback: failed to restore %s from backup: %v", path, err)
+		}
+		return nil
+	}
+	if preexisting {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("rollback: failed to remove scaffolded %s: %v", path, err)
+	}
+	return nil
+}
+
+// rollbackIdeaDir removes the IntelliJ files ScaffoldConfigs wrote
+// under .idea (restoring any it overwrote from their .pre-aixfy.bak
+// copies) and prunes the directories left empty. Files the scaffold
+// never wrote — e.g. a pre-existing workspace.xml — are left alone.
+func rollbackIdeaDir(ideaDir string, preexisting map[string]bool) error {
+	err := filepath.WalkDir(ideaDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() || strings.HasSuffix(path, ".pre-aixfy.bak") {
+			return nil
+		}
+		name := d.Name()
+		scaffolded := name == "misc.xml" || name == "modules.xml" ||
+			name == "local-deps.xml" || name == "provided-deps.xml" ||
+			strings.HasSuffix(name, ".iml")
+		if !scaffolded {
+			return nil
+		}
+		rel, rerr := filepath.Rel(filepath.Dir(ideaDir), path)
+		if rerr != nil {
+			rel = ""
+		}
+		return restoreScaffoldedFile(path, preexisting[rel])
+	})
+	if err != nil {
+		return fmt.Errorf("rollback: failed to clean .idea: %v", err)
+	}
+	// Prune directories left empty, deepest first.
+	for _, dir := range []string{filepath.Join(ideaDir, "libraries"), ideaDir} {
+		if err := removeDirIfEmpty(dir); err != nil {
+			return fmt.Errorf("rollback: failed to remove %s: %v", dir, err)
+		}
+	}
+	return nil
+}
+
+// removeDirIfEmpty removes dir when it exists and holds no entries;
+// a missing or non-empty dir is a no-op.
+func removeDirIfEmpty(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if len(entries) > 0 {
+		return nil
+	}
+	return os.Remove(dir)
+}
+
 // ScaffoldConfigs creates standard project files (aixfy.yml, .gitignore, README.md, IntelliJ IDEA & Eclipse configurations)
 func ScaffoldConfigs(projectDir string, name string, authors []string, version string, minSdk int, isKotlin bool, deps []string, providedDeps []string, providedJars []string, providedSources []string, proguard *bool, repositories []string, assets []string, xmls []string, kotlinVersion string) error {
 	paramName := ToParamCase(name)
