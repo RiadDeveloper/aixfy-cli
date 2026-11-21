@@ -50,7 +50,7 @@ class Property(
     private var helperOverride: AixfyHelper? = null
     private var helperOverridden = false
 
-    var isColorVal: String? = null
+    var isColorVal: Boolean? = null
     var shadowVal: String? = null
     var shadowTypeVal: String? = null
     var defaultVal: String? = null
@@ -123,13 +123,17 @@ class Property(
     private fun parseAnnotations(elem: Element) {
         val isColorAnno = elem.getAnnotation(IsColor::class.java)
         if (isColorAnno != null) {
-            isColorVal = isColorAnno.value
+            // MIT nb207's IsColor is an empty marker: presence alone
+            // means "this is a color". Emitted as a JSON boolean: Go
+            // parses components.json into a bool `isColor` field, so
+            // the old string form failed every build at the parse step.
+            isColorVal = true
         }
 
         val shadowAnno = elem.getAnnotation(Shadow::class.java)
         if (shadowAnno != null) {
             if (shadowAnno.type == ShadowType.Color) {
-                isColorVal = shadowAnno.value.ifBlank { "white" }
+                isColorVal = true
             } else {
                 shadowVal = shadowAnno.value
                 val sType = shadowAnno.type.value
@@ -153,7 +157,7 @@ class Property(
         get() {
             mergedDescription?.let { return it }
             val simpleProp = element.simplePropertyInfo()
-            var annotationDesc = simpleProp?.value?.ifBlank { simpleProp.description } ?: ""
+            var annotationDesc = simpleProp?.description ?: ""
             if (annotationDesc.isBlank()) {
                 annotationDesc = elementUtils.getDocComment(element) ?: ""
             }

@@ -20,7 +20,7 @@ class Event(
     override val description: String
         get() {
             val simpleEvent = element.simpleEventInfo()
-            val desc = simpleEvent?.value?.ifBlank { simpleEvent.description } ?: ""
+            val desc = simpleEvent?.description ?: ""
             return desc.ifBlank { elementUtils.getDocComment(element) ?: "" }
         }
 
@@ -52,7 +52,7 @@ class Function(
     override val description: String
         get() {
             val simpleFunction = element.simpleFunctionInfo()
-            val desc = simpleFunction?.value?.ifBlank { simpleFunction.description } ?: ""
+            val desc = simpleFunction?.description ?: ""
             return desc.ifBlank { elementUtils.getDocComment(element) ?: "" }
         }
 

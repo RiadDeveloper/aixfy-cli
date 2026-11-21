@@ -54,9 +54,8 @@ class DesignerProperty(
     fun applyToProperty() {
         val dp = element.designerPropertyInfo()
         val alwaysSend = dp?.alwaysSend ?: false
-        val value = dp?.value ?: ""
         val defaultValue = dp?.defaultValue ?: ""
-        val finalDefaultValue = value.ifBlank { defaultValue }
+        val finalDefaultValue = defaultValue
 
         // Find corresponding property and set designer properties on it
         val matchingProp = properties.firstOrNull { it.name == name }
@@ -76,9 +75,8 @@ class DesignerProperty(
         val editorArgs = dp?.editorArgs ?: emptyArray()
         val alwaysSend = dp?.alwaysSend ?: false
 
-        val value = dp?.value ?: ""
         val defaultValue = dp?.defaultValue ?: ""
-        val finalDefaultValue = value.ifBlank { defaultValue }
+        val finalDefaultValue = defaultValue
 
         applyToProperty()
 

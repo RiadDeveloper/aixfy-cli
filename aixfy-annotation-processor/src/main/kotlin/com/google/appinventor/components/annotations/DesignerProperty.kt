@@ -11,7 +11,6 @@ import com.google.appinventor.components.common.PropertyTypeConstants
 @Target(AnnotationTarget.FUNCTION)
 annotation class DesignerProperty(
     val editorType: String = PropertyTypeConstants.PROPERTY_TYPE_TEXT,
-    val value: String = "",
     val defaultValue: String = "",
     val alwaysSend: Boolean = false,
     val editorArgs: Array<String> = []
