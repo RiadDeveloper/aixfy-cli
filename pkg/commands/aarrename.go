@@ -1072,11 +1072,14 @@ func (bc *BuildCommand) renameBuildInfosClasses(classMap map[string]string) erro
 	for _, info := range infos {
 		walk(info)
 	}
-	out, err := json.MarshalIndent(infos, "", "  ")
+	// No HTML escaping (marshalMetadataJSON): the processor writes
+	// these files with literal "<" in xmls strings, and MarshalIndent
+	// would turn them into \u003c on every repack.
+	out, err := marshalMetadataJSON(infos)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(out, '\n'), 0644)
+	return os.WriteFile(path, out, 0644)
 }
 
 // ==========================================
