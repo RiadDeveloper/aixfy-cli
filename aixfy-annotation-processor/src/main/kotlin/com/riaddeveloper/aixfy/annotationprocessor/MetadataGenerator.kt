@@ -21,6 +21,17 @@ import javax.xml.parsers.ParserConfigurationException
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 
+// MIT's res-path rule for a custom-XML entry (XmlConfig.createXmls
+// in appinventor-sources): an optional resource directory — one of
+// layout, values, drawable, mipmap, xml, color, menu, animator,
+// anim, with an optional qualifier suffix such as values-v21 — and
+// a file name starting with a lowercase letter, containing only
+// letters, digits, '-', '+' and '_', ending in .xml. Mirrored in
+// Go as xmlResPathPattern (pkg/commands/xmls.go); keep the two in
+// sync.
+private val XML_RES_PATH =
+    Regex("""^(?:(layout|values|drawable|mipmap|xml|color|menu|animator|anim)[a-zA-Z0-9-+_]*/)?[a-z][a-zA-Z0-9-+_]*\.xml$""")
+
 class MetadataGenerator(
     private val extensions: List<Extension>,
 ) {
@@ -242,6 +253,15 @@ class MetadataGenerator(
         // every component carries them: with two components, writing them
         // only to the first meant an app using only the second component
         // silently lost its activities/permissions.
+        //
+        // Custom XML files (`xmls:` in aixfy.yml) belong to the extension
+        // the same way: every component carries the same list, rendered
+        // exactly as MIT's ComponentProcessor renders @UsesXmls — one
+        // "dir/name:content" string per file (see
+        // xmlsBuildInfoStrings). Native libs still have no source in
+        // Aixfy (they come from AARs): emit that canonical key as an
+        // empty array, not an omission.
+        val xmls = xmlsBuildInfoStrings(yaml)
         for (i in 0 until buildInfoJsonArray.length()) {
             val obj = buildInfoJsonArray.getJSONObject(i)
             obj.put("activities", JSONArray(appElements["activities"] ?: emptyList<String>()))
@@ -252,10 +272,7 @@ class MetadataGenerator(
             obj.put("permissions", permissions)
             obj.put("queries", queries)
             obj.put("features", features)
-            // No manifest source for these in Aixfy (xmls come from
-            // MIT's @UsesXmls annotation, native libs from AARs): emit
-            // the canonical keys as empty arrays, not omissions.
-            obj.put("xmls", JSONArray())
+            obj.put("xmls", xmls)
             obj.put("nativeLibs", JSONArray())
         }
 
@@ -264,6 +281,82 @@ class MetadataGenerator(
                 this.parentFile.mkdirs()
             }
         buildInfoJsonFile.writeText(serializeJson(buildInfoJsonArray))
+    }
+
+    /**
+     * Renders the `xmls:` entries from aixfy.yml the way MIT's
+     * ComponentProcessor renders @UsesXmls (ComponentProcessor.java,
+     * xmlElementToString): one "dir/name:content" string per file, in
+     * listed order. The build server (LoadComponentInfo +
+     * XmlConfig.createXmls) splits each string on the first ':',
+     * checks the path against its res-path rule, and writes the
+     * content to res/<dir>/<name> at app-build time — the content,
+     * not just the name, travels inside component_build_infos.json,
+     * and no XML file is read out of the .aix.
+     *
+     * The Go build validates the entries before compiling
+     * (commands.ValidateXmls); these checks are the backstop for a
+     * direct processor run, and any failure throws with the file
+     * named so the build fails loudly instead of emitting a bad
+     * build-info file.
+     */
+    private fun xmlsBuildInfoStrings(yaml: AixfyYaml): JSONArray {
+        val out = JSONArray()
+        if (yaml.xmls.isEmpty()) return out
+        val projectDir = Paths.get(projectRoot).toAbsolutePath().normalize()
+        val seen = mutableSetOf<String>()
+        for (entry in yaml.xmls) {
+            if (entry.isBlank()) {
+                throw IllegalStateException("xmls: entry must not be empty")
+            }
+            val rel = entry.replace('\\', '/')
+            if (Paths.get(rel).isAbsolute || rel.startsWith("/")) {
+                throw IllegalStateException(
+                    "xml file \"$entry\" must be a path relative to the project directory, not absolute."
+                )
+            }
+            val resolved = projectDir.resolve(rel).normalize()
+            if (!resolved.startsWith(projectDir)) {
+                throw IllegalStateException("xml file \"$entry\" escapes the project directory.")
+            }
+            val normalized = projectDir.relativize(resolved).toString().replace('\\', '/')
+            if (!seen.add(normalized)) {
+                throw IllegalStateException("xml file \"$entry\" is listed more than once in xmls.")
+            }
+            if (!normalized.endsWith(".xml")) {
+                throw IllegalStateException("xml file \"$entry\" must end in .xml.")
+            }
+            if (!XML_RES_PATH.matches(normalized)) {
+                throw IllegalStateException(
+                    "xml file \"$entry\" is not a valid Android resource path: the directory must be one of " +
+                    "layout, values, drawable, mipmap, xml, color, menu, animator, anim (with an optional " +
+                    "qualifier such as values-v21), and the file name must start with a lowercase letter and " +
+                    "contain only letters, digits, '-', '+' and '_'."
+                )
+            }
+            val file = resolved.toFile()
+            if (!file.isFile) {
+                throw IllegalStateException("xml file \"$entry\" does not exist.")
+            }
+            // Well-formedness, with the same XXE hardening as the
+            // manifest parse: a DOCTYPE with external entities must
+            // never be expanded here.
+            try {
+                val factory = DocumentBuilderFactory.newInstance().apply {
+                    setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                    setFeature("http://xml.org/sax/features/external-general-entities", false)
+                    setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+                    setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+                    isXIncludeAware = false
+                    isExpandEntityReferences = false
+                }
+                factory.newDocumentBuilder().parse(file)
+            } catch (e: Exception) {
+                throw IllegalStateException("xml file \"$entry\" is not well-formed XML: ${e.message}", e)
+            }
+            out.put("$normalized:${file.readText(Charsets.UTF_8)}")
+        }
+        return out
     }
 
     private fun metadataFile(): AixfyYaml {

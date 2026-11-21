@@ -62,6 +62,11 @@ type BuildCommand struct {
 	// debugBuild keeps intermediate files (sources.jar, desugar
 	// output) and compiles Java with -g debug info. Set from --debug.
 	debugBuild bool
+	// validatedXmls holds the `xmls:` entries validated up front in
+	// Run (see ValidateXmls): copyXmls stages exactly these files,
+	// and the annotation processor embeds the same contents in
+	// component_build_infos.json.
+	validatedXmls []XmlFile
 	// diag collects parsed compiler errors so a failed build can show a
 	// clean summary instead of only the raw log. Created in compile().
 	diag *diagnostics.Collector
@@ -139,6 +144,20 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 	bc.lgr.StopTask(true)
+
+	// Validate `xmls:` up front: a missing, malformed, duplicate or
+	// escaping XML file must fail the build here with the file named,
+	// not halfway through compilation with a processor stack trace.
+	// The validated entries are reused by copyXmls below, and the
+	// annotation processor embeds the same files (read from
+	// aixfy.yml) in component_build_infos.json.
+	xmlEntries, err := ValidateXmls(bc.fs.Cwd, cfg.Xmls)
+	if err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+	bc.validatedXmls = xmlEntries
 
 	// Apply command line overrides
 	if useGradle {
@@ -2022,23 +2041,34 @@ func (bc *BuildCommand) copyLicense(cfg *config.Config) error {
 	return nil
 }
 
+// copyXmls stages the validated `xmls:` files into the raw build
+// directory at their resource path (e.g. xml/my_layout.xml), so the
+// .aix carries them at <package>/xml/my_layout.xml. The entries are
+// project-relative paths (see ValidateXmls): the file lives at
+// <project>/xml/my_layout.xml, not under assets/. The file contents
+// themselves travel in component_build_infos.json — the annotation
+// processor embeds each one as a "dir/name:content" string, which is
+// what MIT's build server reads (XmlConfig.createXmls writes it to
+// res/<dir>/<name> at app-build time). An empty list stages nothing.
 func (bc *BuildCommand) copyXmls(cfg *config.Config) error {
-	if len(cfg.Xmls) == 0 {
-		return nil
+	entries := bc.validatedXmls
+	if entries == nil && len(cfg.Xmls) > 0 {
+		// Defensive: Run validates up front, but never stage
+		// unvalidated entries if this is ever called directly.
+		var err error
+		entries, err = ValidateXmls(bc.fs.Cwd, cfg.Xmls)
+		if err != nil {
+			return err
+		}
 	}
-	assetsDir := filepath.Join(bc.fs.Cwd, "assets")
-	for _, el := range cfg.Xmls {
-		src := filepath.Join(assetsDir, el)
-		dest := filepath.Join(bc.fs.BuildRawDir(), el)
-		if _, err := os.Stat(src); err == nil {
-			if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
-				return err
-			}
-			if err := copyFile(src, dest); err != nil {
-				return err
-			}
-		} else {
-			return fmt.Errorf("xml resource %s does not exist in assets directory", el)
+	for _, e := range entries {
+		src := filepath.Join(bc.fs.Cwd, filepath.FromSlash(e.RelPath))
+		dest := filepath.Join(bc.fs.BuildRawDir(), filepath.FromSlash(e.RelPath))
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			return err
+		}
+		if err := copyFile(src, dest); err != nil {
+			return err
 		}
 	}
 	return nil

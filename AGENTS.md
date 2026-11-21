@@ -180,6 +180,29 @@ dependencies as resolved right now. Both take
   Test projects: `~/workspace/aixfy-test-projects/` (PropTest,
   DepTest, KtDeps, MultiTest, ...).
 
+## Custom XML (`xmls:` in aixfy.yml)
+
+MIT's `xmls` is content, not files: `ComponentProcessor` emits one
+`"dir/name:content"` string per `@XmlElement` into
+`component_build_infos.json`, and the build server
+(`LoadComponentInfo` → `XmlConfig.createXmls`) splits each string on
+the first `:`, checks the path against
+`^(?:(layout|values|drawable|mipmap|xml|color|menu|animator|anim)[a-zA-Z0-9-+_]*/)?[a-z][a-zA-Z0-9-+_]*\.xml$`,
+and writes the content to `res/<dir>/<name>`. No XML file is ever
+read out of the `.aix` by MIT. Aixfy mirrors that: `xmls:` entries
+are project-relative paths (e.g. `xml/my_layout.xml`, NOT under
+`assets/` — the old `copyXmls` read them from `assets/`, changed
+2026-11-21), validated up front in Go
+(`pkg/commands/xmls.go`: exists, well-formed UTF-8 XML, `.xml`
+suffix, MIT res-path rule, no duplicates/absolute/traversal), the
+processor (`MetadataGenerator.kt`, `xmlsBuildInfoStrings`) embeds
+each as `"dir/name:content"` in every component's `"xmls"` array,
+and `copyXmls` also stages a raw copy into the `.aix` at
+`<package>/<path>`. The Go validator and the Kotlin backstop share
+the same regex — keep them in sync. The fingerprint hashes the xmls
+files' contents (`pkg/buildstate`), or editing one would be missed
+by the incremental-build skip.
+
 ## Config keys the build parses but ignores
 
 `aixfy.yml` is strictly decoded (unknown keys are an error), but three

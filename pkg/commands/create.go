@@ -753,10 +753,17 @@ versioned_aix: true
 # assets:
 #   - 'data.json'
 
-# Custom XML to bundle with the APK.
-# (Must be present in the assets directory, in a relative child directory.)
+# Custom XML files to bundle with the app: each entry is a path
+# relative to the project directory (e.g. 'xml/my_layout.xml'),
+# and it doubles as the Android resource path — the directory must
+# be one of layout, values, drawable, mipmap, xml, color, menu,
+# animator, anim (with an optional qualifier such as values-v21),
+# and the file name must start with a lowercase letter. The file
+# must exist and be well-formed XML, or the build fails. At
+# app-build time App Inventor writes each file's contents to
+# res/<path> (the same mechanism as MIT's @UsesXmls annotation).
 # xmls:
-#   - 'targetPath/myfile.xml'
+#   - 'xml/my_layout.xml'
 ` + ktPart
 }
 

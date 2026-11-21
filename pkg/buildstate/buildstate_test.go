@@ -62,6 +62,35 @@ func TestFingerprintCoversLicenseAndEpoch(t *testing.T) {
 	}
 }
 
+// TestFingerprintCoversXmls: editing an `xmls:` file's contents
+// (without touching aixfy.yml) must change the fingerprint, or the
+// incremental build would keep reporting the old .aix as up to date.
+func TestFingerprintCoversXmls(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+	cfg.Xmls = []string{"xml/my_layout.xml"}
+	xmlPath := filepath.Join(fs.Cwd, "xml", "my_layout.xml")
+	if err := os.MkdirAll(filepath.Dir(xmlPath), 0755); err != nil {
+		t.Fatalf("mkdir xml: %v", err)
+	}
+	if err := os.WriteFile(xmlPath, []byte("<root><a/></root>"), 0644); err != nil {
+		t.Fatalf("write xml: %v", err)
+	}
+	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+	if err := os.WriteFile(xmlPath, []byte("<root><a/><b/></root>"), 0644); err != nil {
+		t.Fatalf("rewrite xml: %v", err)
+	}
+	edited, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after xml edit: %v", err)
+	}
+	if edited == base {
+		t.Fatalf("xml content edit did not change the fingerprint")
+	}
+}
+
 // TestVerifyLastBuildAix: a recorded .aix that was replaced or
 // truncated must fail verification, so the build runs again.
 func TestVerifyLastBuildAix(t *testing.T) {

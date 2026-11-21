@@ -190,6 +190,26 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 		}
 	}
 
+	// The xmls files: editing one changes the .aix — its content is
+	// embedded in component_build_infos.json and a copy is staged
+	// into the .aix — so their contents must invalidate the cache,
+	// not just the aixfy.yml bytes listing them. The entries are
+	// project-relative paths (see commands.ValidateXmls); an
+	// unreadable or escaping entry is skipped here — the build
+	// validates xmls up front and fails loudly before a stale
+	// fingerprint could be reused.
+	if cfg != nil {
+		for _, x := range cfg.Xmls {
+			rel := filepath.ToSlash(filepath.Clean(x))
+			if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
+				continue
+			}
+			if data, err := os.ReadFile(filepath.Join(fs.Cwd, filepath.FromSlash(rel))); err == nil {
+				write("xml:"+rel, data)
+			}
+		}
+	}
+
 	// SOURCE_DATE_EPOCH pins every artifact timestamp: same inputs
 	// under a different epoch are a different build.
 	fmt.Fprintf(h, "source_date_epoch:%s\n", os.Getenv("SOURCE_DATE_EPOCH"))

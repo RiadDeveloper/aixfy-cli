@@ -165,6 +165,18 @@ default_args:
 
 At build time each entry is checked against the real method signature — an unknown component, method or parameter, or a value of the wrong type for the parameter (a string where the method takes a number, for example), fails the build with the method and parameter named. Supported types are `text`, `number`, `boolean`, `list` and `dictionary` (plus option-list and asset parameters, where the value must be one of the options or an asset path). The defaults are written into `components.json` as the parameter's `defaultValue` — the same field MIT's own processor writes for a parameter annotated with `@DefaultValue` — so they show up in the generated block images (the default sits in the socket) and in `documentation.md` next to the parameter. One honest limit: App Inventor has no "call with fewer arguments", and the live Designer does not pre-fill an extension method's sockets from `components.json` (MIT hardcodes socket defaults for its built-in components only), so the default is documentation for the person using the block, not a runtime fallback — the Java method still receives whatever the blocks pass.
 
+### Custom XML files (`xmls`)
+
+Some libraries need an XML file in the app's resources — a layout, a `values` file, a `xml/` preferences file. List them in `aixfy.yml` as paths relative to the project directory:
+
+```yaml
+xmls:
+  - 'xml/my_layout.xml'
+  - 'xml/prefs.xml'
+```
+
+Each entry doubles as the Android resource path, so it must satisfy MIT's own rule for such paths (the same rule App Inventor's build server enforces): the directory must be one of `layout`, `values`, `drawable`, `mipmap`, `xml`, `color`, `menu`, `animator`, `anim` (with an optional qualifier such as `values-v21`), and the file name must start with a lowercase letter and contain only letters, digits, `-`, `+` and `_`, ending in `.xml`. The file must exist and be well-formed UTF-8 XML — a missing file, a non-`.xml` file, a malformed file, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named. This is the same mechanism as MIT's `@UsesXmls` annotation: the build writes each file's contents into `component_build_infos.json` as a `"dir/name:content"` string, and App Inventor's build server writes the content to `res/<dir>/<name>` at app-build time. A copy of each file is also staged into the `.aix` at `<package>/<path>`. An empty or absent `xmls:` key changes nothing.
+
 ### Reproducible builds
 
 The same project builds to the same `.aix` byte for byte: timestamps inside the archive, `components.json`, and the merged jar are all pinned (to `SOURCE_DATE_EPOCH` when it is set, otherwise to 1980-01-01). Rebuild twice and the SHA-256 matches. CI checks this on every run.
