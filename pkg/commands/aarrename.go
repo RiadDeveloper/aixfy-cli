@@ -724,10 +724,17 @@ func (bc *BuildCommand) intentNames(extractedDir string, classMap map[string]str
 		return keep
 	}
 	// Small regex pass: <action android:name="..."/> and <category .../>.
-	re := regexp.MustCompile(`<(?:action|category)\s+[^>]*android:name="([^"]+)"`)
+	// Both quote styles: a manifest may use android:name='...' (the
+	// old regex only matched double quotes, so a single-quoted name
+	// was relocated instead of kept as an intent string).
+	re := regexp.MustCompile(`<(?:action|category)\s+[^>]*android:name=(?:"([^"]+)"|'([^']+)')`)
 	for _, m := range re.FindAllSubmatch(data, -1) {
-		if _, ok := classMap[string(m[1])]; ok {
-			keep[string(m[1])] = true
+		name := string(m[1])
+		if name == "" {
+			name = string(m[2])
+		}
+		if _, ok := classMap[name]; ok {
+			keep[name] = true
 		}
 	}
 	return keep
