@@ -1260,6 +1260,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 				langChoice = "Kotlin"
 				break
 			}
+			fmt.Println(color.RedString("Invalid selection. Try again."))
 		}
 
 		scaffolder := NewCreateCommand(fs, lgr, lib)
@@ -1284,6 +1285,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 				actionChoice, _ = strconv.Atoi(input)
 				break
 			}
+			fmt.Println(color.RedString("Invalid selection. Try again."))
 		}
 
 		deps := NewDepsCommand(fs, lgr, lib)
