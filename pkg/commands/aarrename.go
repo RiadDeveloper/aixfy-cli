@@ -362,8 +362,14 @@ func (bc *BuildCommand) keptByOriginalNames(cfg *config.Config, internal string)
 // its repacked name (<prefix><name>), plus the R.txt field form of
 // each name (dots and colons become underscores) and every styleable
 // composite field (S_A, see styleableCompositeRenames).
-func buildResourceRenameTable(defs *resourceDefs, prefix string) map[resDef]string {
+// buildResourceRenameTable also returns the number of distinct
+// resources renamed: the table holds two entries per dotted/colon
+// resource (the plain name and its R.txt field form) plus the
+// styleable composite fields, so len(table) overcounts — the repack
+// log must report the distinct count, not the table size.
+func buildResourceRenameTable(defs *resourceDefs, prefix string) (map[resDef]string, int) {
 	renameTable := make(map[resDef]string)
+	renamed := 0
 	for d := range defs.defined {
 		if d.typ == "id" {
 			continue // ids are never renamed
@@ -371,6 +377,7 @@ func buildResourceRenameTable(defs *resourceDefs, prefix string) map[resDef]stri
 		if strings.HasPrefix(d.name, prefix) {
 			continue // already repackaged once
 		}
+		renamed++
 		renameTable[d] = prefix + d.name
 		// R.txt stores the *field* name (dots and colons become
 		// underscores), while XML stores the resource name — a style
@@ -403,7 +410,7 @@ func buildResourceRenameTable(defs *resourceDefs, prefix string) map[resDef]stri
 			renameTable[key] = pair[1]
 		}
 	}
-	return renameTable
+	return renameTable, renamed
 }
 
 // styleableCompositeRenames returns the (from, to) renames of every
@@ -495,7 +502,7 @@ func (bc *BuildCommand) repackageOneAar(plan repackagePlan, cfg *config.Config, 
 	defs.subtract(excluded)
 
 	prefix := strings.ReplaceAll(extPkg, ".", "_") + "_repacked_"
-	renameTable := buildResourceRenameTable(defs, prefix)
+	renameTable, renamedResources := buildResourceRenameTable(defs, prefix)
 	rename := func(typ, name string) (string, bool) {
 		return lookupResRename(renameTable, typ, name)
 	}
@@ -656,7 +663,7 @@ func (bc *BuildCommand) repackageOneAar(plan repackagePlan, cfg *config.Config, 
 		return nil, err
 	}
 	repacked = true
-	bc.lgr.Info(fmt.Sprintf("Repackaged %s as %s (%d resources renamed, %d classes relocated).", plan.origName, plan.repackedName, len(renameTable), len(relocated)))
+	bc.lgr.Info(fmt.Sprintf("Repackaged %s as %s (%d resources renamed, %d classes relocated).", plan.origName, plan.repackedName, renamedResources, len(relocated)))
 	return classMap, nil
 }
 

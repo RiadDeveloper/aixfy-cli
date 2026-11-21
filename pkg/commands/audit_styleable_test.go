@@ -50,7 +50,7 @@ func TestAuditStyleableCompositeUnderscore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectResDefs: %v", err)
 	}
-	renameTable := buildResourceRenameTable(defs, prefix)
+	renameTable, _ := buildResourceRenameTable(defs, prefix)
 	rename := func(typ, name string) (string, bool) {
 		return lookupResRename(renameTable, typ, name)
 	}
