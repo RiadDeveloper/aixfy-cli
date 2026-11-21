@@ -201,6 +201,15 @@ type Config struct {
 	// Gradle daemon that resolves dependencies always uses the system
 	// JDK (it needs 17+), so java_home never breaks dependency sync.
 	JavaHome string `yaml:"java_home"`
+	// TargetPlatform selects the builder the extension targets:
+	// appinventor (default), kodular, niotron or androidbuilder. It
+	// only selects which builder's block images the generated docs
+	// embed inline (and list first) — the compile classpath does NOT
+	// switch: Kodular/Niotron/AndroidBuilder runtime jars are not
+	// publicly downloadable from a stable source, so the extension
+	// still compiles against the bundled MIT App Inventor runtime
+	// classes. See NormalizeTargetPlatform.
+	TargetPlatform string `yaml:"target_platform"`
 }
 
 // NewDefaultConfig returns a Config with default values.
@@ -216,6 +225,7 @@ func NewDefaultConfig() *Config {
 		Proguard:             &proguardDefault,
 		CollectRules:         false,
 		Resolver:             "gradle",
+		TargetPlatform:       "appinventor",
 		GenDocs:              true,
 		Components:           []string{},
 		ShadowBlocks:         false,
@@ -310,6 +320,46 @@ func isEmptyYAMLDocument(n *yaml.Node) bool {
 	return n.Tag == "!!null" && n.Value == ""
 }
 
+// ValidTargetPlatforms are the builders target_platform accepts,
+// in canonical order.
+var ValidTargetPlatforms = []string{"appinventor", "kodular", "niotron", "androidbuilder"}
+
+// targetPlatformDisplayNames maps each platform to the name the docs
+// use for it.
+var targetPlatformDisplayNames = map[string]string{
+	"appinventor":    "MIT App Inventor",
+	"kodular":        "Kodular",
+	"niotron":        "Niotron",
+	"androidbuilder": "Android Builder",
+}
+
+// NormalizeTargetPlatform lowercases and trims the value, defaults
+// "" to "appinventor", and fails loudly on anything else — a typo
+// like `target_platform: kodularr` must not silently build docs for
+// the wrong builder.
+func NormalizeTargetPlatform(value string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(value))
+	if v == "" {
+		return "appinventor", nil
+	}
+	for _, p := range ValidTargetPlatforms {
+		if v == p {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("target_platform %q is not supported (want one of: appinventor, kodular, niotron, androidbuilder)", value)
+}
+
+// TargetPlatformDisplayName returns the human name of a normalized
+// platform ("MIT App Inventor" for appinventor); an unknown value is
+// returned as-is.
+func TargetPlatformDisplayName(platform string) string {
+	if name, ok := targetPlatformDisplayNames[platform]; ok {
+		return name
+	}
+	return platform
+}
+
 // Validate checks the parsed values: min_sdk must be a real Android
 // API level and resolver must be one of the engines the tool knows.
 func (c *Config) Validate() error {
@@ -330,6 +380,11 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("resolver %q is not supported (want gradle or maven)", c.Resolver)
 	}
+	normalized, err := NormalizeTargetPlatform(c.TargetPlatform)
+	if err != nil {
+		return err
+	}
+	c.TargetPlatform = normalized
 	// Shape check for shared_deps: entries must name something.
 	// Whether the coordinate parses and resolves is checked at
 	// build/sync time (resolveSharedDeps), where the error can name

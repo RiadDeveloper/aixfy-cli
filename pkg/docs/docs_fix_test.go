@@ -21,6 +21,20 @@ const fixCompsJSON = `[
 ]`
 
 func genFixDocs(t *testing.T, compsJSON string) string {
+	return genFixDocsPlatform(t, compsJSON, "appinventor")
+}
+
+func genFixDocsPlatform(t *testing.T, compsJSON string, platform string) string {
+	doc, err := genFixDocsErr(t, compsJSON, platform)
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+	return doc
+}
+
+// genFixDocsErr is genFixDocsPlatform with the error returned instead
+// of fatalled, for tests that assert Generate fails.
+func genFixDocsErr(t *testing.T, compsJSON string, platform string) (string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	raw := filepath.Join(dir, ".AIXFY", "build", "raw")
@@ -30,14 +44,14 @@ func genFixDocs(t *testing.T, compsJSON string) string {
 	if err := os.WriteFile(filepath.Join(raw, "components.json"), []byte(compsJSON), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Generate(raw, dir); err != nil {
-		t.Fatalf("Generate failed: %v", err)
+	if err := Generate(raw, dir, platform); err != nil {
+		return "", err
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "out", "documentation.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(data)
+	return string(data), nil
 }
 
 func TestFix_HeaderUsesPrimaryComponent(t *testing.T) {

@@ -183,6 +183,16 @@ java_home: '/usr/lib/jvm/java-17-openjdk-amd64'
 
 The path may be absolute or relative to the project directory (a leading `~` expands to your home directory). It is validated at load time and fails loudly when it is not a directory, has no `bin/java`, or has no `bin/javac` — a JRE is not a JDK, so pointing at one is an error, not a silent fallback to whatever `java` happens to be on `PATH`. One exception, by design: the Gradle daemon that resolves dependencies always uses the system JDK (it needs 17+), so `java_home` never breaks dependency sync.
 
+### Target builder (`target_platform`)
+
+Set `target_platform:` in `aixfy.yml` to say which builder the extension targets — `appinventor` (default), `kodular`, `niotron` or `androidbuilder`:
+
+```yaml
+target_platform: kodular
+```
+
+It selects which builder the generated docs are written for: the per-block images embedded inline come from that builder's block renders, its combined image is listed first, and the docs header names it. Block images are still rendered for all four builders, so the other builders' combined images stay linked in the docs. An unknown value fails the build loudly at config load time. One honest limit: the key does **not** switch the compile classpath — Kodular/Niotron/AndroidBuilder runtime jars are not publicly downloadable from a stable source, so the extension still compiles against the bundled MIT App Inventor runtime classes and its blocks are the MIT ones.
+
 ### Block images and `aixfy copy`
 
 `aixfy build --blocks` (or `-b`) renders your extension's own blocks as PNGs into `out/blocks/<platform>/<Component>/…`, one image per block, plus a combined `blocks.png` per platform and component (one for each of `appinventor`, `kodular`, `niotron` and `androidbuilder`) with all its blocks stacked in order, and a `components.png` per platform (`out/blocks/<platform>/components.png`) with the whole extension's blocks — every component, in `components.json` order — stacked in a single image. `aixfy copy` puts a component's blocks on the clipboard as Blockly XML, so you can paste them straight into the Blocks editor with Ctrl+V.

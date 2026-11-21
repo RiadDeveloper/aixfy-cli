@@ -6,11 +6,26 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"aixfy/pkg/config"
 )
 
 // Generate builds a beautiful documentation.md file using components.json in buildRawDir
 // and saves it inside the out directory under cwd, matching the exact style requested by the user.
-func Generate(buildRawDir string, cwd string) error {
+// targetPlatform selects the builder the docs are written for
+// (appinventor, kodular, niotron or androidbuilder; "" means
+// appinventor): the per-block images embedded inline come from that
+// builder's block renders, and its combined image is listed first.
+// Block images are still rendered for all four builders, so the
+// other builders' combined images stay linked too. An unknown
+// platform fails loudly. The compile classpath does NOT follow
+// target_platform (see config.TargetPlatform).
+func Generate(buildRawDir string, cwd string, targetPlatform string) error {
+	platform, err := config.NormalizeTargetPlatform(targetPlatform)
+	if err != nil {
+		return err
+	}
+	platformName := config.TargetPlatformDisplayName(platform)
 	componentsFile := filepath.Join(buildRawDir, "components.json")
 	if _, err := os.Stat(componentsFile); os.IsNotExist(err) {
 		// A missing components.json used to be a silent success
@@ -256,7 +271,7 @@ func Generate(buildRawDir string, cwd string) error {
 				}
 
 				lines = append(lines, "")
-				lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Method/%s.png)", mName, compName, mName))
+				lines = append(lines, fmt.Sprintf("![%s Block](blocks/%s/%s/Method/%s.png)", mName, platform, compName, mName))
 				lines = append(lines, "")
 				lines = append(lines, "---")
 				lines = append(lines, "")
@@ -319,7 +334,7 @@ func Generate(buildRawDir string, cwd string) error {
 				}
 
 				lines = append(lines, "")
-				lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Event/%s.png)", evName, compName, evName))
+				lines = append(lines, fmt.Sprintf("![%s Block](blocks/%s/%s/Event/%s.png)", evName, platform, compName, evName))
 				lines = append(lines, "")
 				lines = append(lines, "---")
 				lines = append(lines, "")
@@ -386,16 +401,16 @@ func Generate(buildRawDir string, cwd string) error {
 				// Write-only links only the setter, read-only only
 				// the getter.
 				if rw == "read-write" {
-					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Getter/%s.png)", bpName, compName, bpName))
+					lines = append(lines, fmt.Sprintf("![%s Block](blocks/%s/%s/Getter/%s.png)", bpName, platform, compName, bpName))
 					lines = append(lines, "")
-					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Setter/%s.png)", bpName, compName, bpName))
+					lines = append(lines, fmt.Sprintf("![%s Block](blocks/%s/%s/Setter/%s.png)", bpName, platform, compName, bpName))
 				} else {
 					blockType := "Getter"
 					if rw == "write-only" {
 						blockType = "Setter"
 					}
 
-					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/%s/%s.png)", bpName, compName, blockType, bpName))
+					lines = append(lines, fmt.Sprintf("![%s Block](blocks/%s/%s/%s/%s.png)", bpName, platform, compName, blockType, bpName))
 				}
 				lines = append(lines, "")
 				lines = append(lines, "---")
@@ -428,7 +443,7 @@ func Generate(buildRawDir string, cwd string) error {
 					lines = append(lines, fmt.Sprintf("- **Default**: `%s`", def))
 				}
 				lines = append(lines, "")
-				lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Designer/%s.png)", dpName, compName, dpName))
+				lines = append(lines, fmt.Sprintf("![%s Block](blocks/%s/%s/Designer/%s.png)", dpName, platform, compName, dpName))
 				lines = append(lines, "")
 				lines = append(lines, "---")
 				lines = append(lines, "")
@@ -436,8 +451,19 @@ func Generate(buildRawDir string, cwd string) error {
 		}
 
 		// Block images are generated for all four builders, not just
-		// MIT App Inventor: link the combined image for each platform.
-		lines = append(lines, fmt.Sprintf("All blocks in one image — [MIT App Inventor](blocks/appinventor/%s/blocks.png) · [Kodular](blocks/kodular/%s/blocks.png) · [Niotron](blocks/niotron/%s/blocks.png) · [Android Builder](blocks/androidbuilder/%s/blocks.png)", compName, compName, compName, compName))
+		// the target one: link the combined image for each platform,
+		// with the target platform first.
+		var combined []string
+		ordered := append([]string{platform}, config.ValidTargetPlatforms...)
+		seenPlatform := map[string]bool{}
+		for _, p := range ordered {
+			if seenPlatform[p] {
+				continue
+			}
+			seenPlatform[p] = true
+			combined = append(combined, fmt.Sprintf("[%s](blocks/%s/%s/blocks.png)", config.TargetPlatformDisplayName(p), p, compName))
+		}
+		lines = append(lines, "All blocks in one image — "+strings.Join(combined, " · "))
 		lines = append(lines, "")
 	}
 
@@ -461,7 +487,7 @@ func Generate(buildRawDir string, cwd string) error {
 
 	lines = append(lines, fmt.Sprintf("## The new version has already been released, version : %s", versionName))
 	lines = append(lines, "---")
-	lines = append(lines, fmt.Sprintf("**%s** extension, developed by %s for MIT App Inventor. This documentation will guide you through each block's functionality, parameters, and use cases with a clear and concise style.", compName, author))
+	lines = append(lines, fmt.Sprintf("**%s** extension, developed by %s for %s. This documentation will guide you through each block's functionality, parameters, and use cases with a clear and concise style.", compName, author, platformName))
 	lines = append(lines, "")
 	lines = append(lines, "---")
 
@@ -492,7 +518,7 @@ func Generate(buildRawDir string, cwd string) error {
 			lines = append(lines, fmt.Sprintf("The **%s** extension %s", compName, helpText))
 		}
 	} else {
-		lines = append(lines, fmt.Sprintf("The **%s** extension provides tools for MIT App Inventor projects.", compName))
+		lines = append(lines, fmt.Sprintf("The **%s** extension provides tools for %s projects.", compName, platformName))
 	}
 	lines = append(lines, "")
 
@@ -583,7 +609,7 @@ func Generate(buildRawDir string, cwd string) error {
 
 				if !isFilter {
 					lines = append(lines, "")
-					lines = append(lines, fmt.Sprintf("![%s Block](blocks/appinventor/%s/Helper/%s.png)", cleanTag, enumComp[key], cleanTag))
+					lines = append(lines, fmt.Sprintf("![%s Block](blocks/%s/%s/Helper/%s.png)", cleanTag, platform, enumComp[key], cleanTag))
 				}
 
 				lines = append(lines, "")
