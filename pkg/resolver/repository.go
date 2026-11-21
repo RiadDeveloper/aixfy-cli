@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"aixfy/pkg/paths"
 )
 
 // ArtifactCoordinate uniquely identifies an artifact.
@@ -245,9 +247,9 @@ func DefaultLocalRepository() *LocalRepository {
 	// exe would fail every sync at startup. AIXFY_HOME wins when set.
 	// We completely avoid any global system maven folders (e.g. ~/.m2).
 	var repoPath string
-	if home := expandHome(os.Getenv("AIXFY_HOME")); home != "" {
+	if home := paths.ExpandHome(os.Getenv("AIXFY_HOME")); home != "" {
 		repoPath = dependencyStorePath(home)
-	} else if home := defaultAixfyHomeDir(); home != "" {
+	} else if home := paths.DefaultAixfyHomeDir(); home != "" {
 		repoPath = dependencyStorePath(home)
 	} else if exePath, errExe := os.Executable(); errExe == nil {
 		repoPath = dependencyStorePath(filepath.Dir(exePath))

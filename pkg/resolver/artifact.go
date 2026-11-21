@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"aixfy/pkg/paths"
 )
 
 type Scope string
@@ -89,7 +91,7 @@ func LocalAarExtractName(rel string) string {
 // artifact is one. Remote artifacts (Maven coordinates) return
 // false and keep the sibling-directory layout.
 func (a *Artifact) localAarExtractDir() (string, bool) {
-	if a.Packaging != "aar" && !hasExtFold(a.ArtifactFile, ".aar") {
+	if a.Packaging != "aar" && !paths.HasExtFold(a.ArtifactFile, ".aar") {
 		return "", false
 	}
 	rel := filepath.ToSlash(filepath.Clean(a.Coordinate))
@@ -110,10 +112,10 @@ func (a *Artifact) localAarExtractDir() (string, bool) {
 // ClassesJar returns the path to the JAR file containing the compiled bytecode.
 // For AAR files, it refers to the classes.jar inside the extracted folder.
 func (a *Artifact) ClassesJar() (string, error) {
-	if a.Packaging == "jar" || hasExtFold(a.ArtifactFile, ".jar") {
+	if a.Packaging == "jar" || paths.HasExtFold(a.ArtifactFile, ".jar") {
 		return a.ArtifactFile, nil
 	}
-	if a.Packaging == "aar" || hasExtFold(a.ArtifactFile, ".aar") {
+	if a.Packaging == "aar" || paths.HasExtFold(a.ArtifactFile, ".aar") {
 		// Local AARs extract under .AIXFY/build/extracted-aars,
 		// not next to the AAR file under deps/ — the old
 		// sibling-directory computation pointed at a
