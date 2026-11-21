@@ -102,6 +102,17 @@ func (bc *BuildCommand) repackageAars(cfg *config.Config) error {
 					bc.repackedAarPaths = make(map[string]bool)
 				}
 				bc.repackedAarPaths[repacked] = true
+				// Carry the shared flag across the swap, or a
+				// shared AAR that is also repackaged would lose
+				// it and get its classes stripped by
+				// optimize_aars in stageShippedAars.
+				if bc.sharedAarPaths[shipped] {
+					if bc.sharedAarPaths == nil {
+						bc.sharedAarPaths = make(map[string]bool)
+					}
+					delete(bc.sharedAarPaths, shipped)
+					bc.sharedAarPaths[repacked] = true
+				}
 			}
 		}
 	}

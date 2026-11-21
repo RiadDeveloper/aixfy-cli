@@ -93,7 +93,9 @@ func (bc *BuildCommand) extractedAarDir(art resolver.Artifact) string {
 // them. Any aars/ left over from a previous build are cleared first.
 // With optimize_aars the staged copy is resource-only (see stripAar);
 // repackaged AARs always ship whole, because their relocated classes
-// live only inside the AAR.
+// live only inside the AAR. Shared AARs (config `shared_deps:`) are
+// the other exception, for the same reason — their classes live only
+// inside the AAR by design.
 func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 	aarsDir := filepath.Join(bc.fs.BuildRawDir(), "aars")
 	if err := os.RemoveAll(aarsDir); err != nil {
@@ -110,7 +112,10 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 		// Repackaged AARs always ship whole (their relocated classes
 		// live only inside the AAR); membership in the repackaged set
 		// decides this, not a ".repacked." substring in the name.
-		if cfg.OptimizeAars && !bc.repackedAarPaths[aar] {
+		// Shared AARs (config `shared_deps:`) ship whole too: their
+		// classes live only inside the AAR by design — merging them
+		// into AndroidRuntime.jar would defeat the whole point.
+		if cfg.OptimizeAars && !bc.repackedAarPaths[aar] && !bc.sharedAarPaths[aar] {
 			if err := stripAar(aar, dest); err != nil {
 				return fmt.Errorf("failed to optimize AAR %s: %w", aar, err)
 			}
@@ -406,9 +411,14 @@ func fixAarIds(src, dest string) error {
 	return copyAarEntries(src, dest, nil)
 }
 
-// updateBuildInfosLibraries adds the shipped AAR file names to the
-// "libraries" field of every component in component_build_infos.json,
-// so App Inventor attaches them at app build time.
+// updateBuildInfosLibraries adds the shipped AAR file names — plus the
+// shared plain-JAR file names (config `shared_deps:`, staged under
+// files/ by stageSharedJars) — to the "libraries" field of every
+// component in component_build_infos.json, so App Inventor attaches
+// them at app build time. MIT reads AAR entries from <package>/aars/
+// (AttachAarLibs) and JAR entries from <package>/files/
+// (GenerateClasses); the file name alone is what the field carries
+// for both kinds (see shared_deps.go).
 //
 // The key is written ALWAYS, even when nothing ships: App Inventor's
 // ExternalComponentGenerator reads it with getJSONArray("libraries"),
@@ -427,9 +437,12 @@ func (bc *BuildCommand) updateBuildInfosLibraries() error {
 	if err := json.Unmarshal(data, &infos); err != nil {
 		return fmt.Errorf("failed to parse component_build_infos.json: %w", err)
 	}
-	names := make([]interface{}, 0, len(bc.shippedAars))
+	names := make([]interface{}, 0, len(bc.shippedAars)+len(bc.sharedJarNames))
 	for _, aar := range bc.shippedAars {
 		names = append(names, filepath.Base(aar))
+	}
+	for _, jar := range bc.sharedJarNames {
+		names = append(names, jar)
 	}
 	// Sorted, so the file is identical across builds even if the
 	// staging order ever changes.

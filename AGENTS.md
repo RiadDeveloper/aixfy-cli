@@ -261,6 +261,52 @@ onto these three reads, and nothing else:
   writes JSON with HTML escaping off, so `<` in xmls contents
   stays literal like the processor's output.
 
+## `shared_deps:` — bundle a library whole (added 2026-11-21)
+
+A dependency listed under `shared_deps:` resolves through the
+existing resolver (it is a sync root like `dependencies:`, and a
+change to it triggers a re-sync via `last_sync.json`), but its
+classes never merge into `AndroidRuntime.jar` and R8/ProGuard
+never shrink it — it ships as-is, so several extensions in one
+app can share one copy of the same library without duplicate
+classes. Where it lands in the .aix depends on its packaging,
+verified against appinventor-sources (master), not assumed:
+- AAR → `<package>/aars/<file>.aar` + `"libraries"` in
+  `component_build_infos.json`. MIT's `AttachAarLibs` only
+  processes `.aar` entries and reads them from
+  `<extCompDir>/aars/<name>`, exploding each once per app and
+  de-duplicating by package name. Same layout as resource AARs
+  (aar.go); a shared AAR takes it even with no resources, and
+  even with `optimize_aars` on (shared AARs skip the strip —
+  `sharedAarPaths` in `stageShippedAars`; the flag is carried
+  across the `repackageAars` swap).
+- Plain JAR → `<package>/files/<file>.jar` + `"libraries"`.
+  `AttachAarLibs` skips non-`.aar` entries, so they stay in
+  `libsNeeded`, and `GenerateClasses` reads each from
+  `<extCompDir>/files/<name>` (`RUNTIME_FILES_DIR` is
+  `"/files/"`) onto the app-build classpath and dexes it in. A
+  JAR staged under `aars/` would never be picked up — do not
+  "simplify" the two paths into one directory.
+- The merge loop (`mergeToAndroidRuntimeJar`) checks the shared
+  set first and `continue`s: a shared artifact never reaches
+  the resource-AAR branch or the merge. Its transitive deps
+  still merge normally (only the listed artifact ships whole).
+- Failures are loud: an unresolvable entry, an invalid
+  coordinate, two shared entries for the same `group:artifact`
+  (any version), or a second version of a library already
+  shipping whole (`recordShippedDepKey`, same `group:artifact`
+  incl. packaging) all fail the build with the entry named —
+  checked up front in `Run` (`validateSharedDeps`, after the
+  sync) and again in the merge loop. A shared dep that is also
+  in `dependencies:` is the same artifact, not a duplicate.
+- The fingerprint needs no new code: it hashes the whole
+  `aixfy.yml` plus `last_sync.json`, and `shared_deps:` is in
+  both (SyncMetadata + `doProjectDepsNeedSync`).
+- Honest limit (also in README): sharing only avoids the
+  duplicate when every extension in the app shares the same
+  library; if another extension merges its own copy into its
+  `AndroidRuntime.jar`, only `relocate:` fixes that side.
+
 ## Config keys the build parses but ignores
 
 `aixfy.yml` is strictly decoded (unknown keys are an error), but three

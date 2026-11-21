@@ -303,12 +303,21 @@ func (ls *LibService) ExtensionDependencies(
 		// same artifact. The Gradle branch above is left alone —
 		// Gradle resolves conflicts itself and its artifacts do not
 		// carry the Dependencies edges this filter walks.
-		roots := append(append(append([]string(nil), cfg.Dependencies...), cfg.ProvidedDependencies...), cfg.CompileTime...)
+		//
+		// Shared dependencies (config `shared_deps:`) are roots
+		// here too: they are resolved like `dependencies:` (the
+		// sync downloads them), their transitive deps are collected
+		// like any other direct dep's, and the build's merge loop
+		// then ships the shared artifact itself whole instead of
+		// merging it. A shared dep that is also in `dependencies:`
+		// is the same root twice — collectRequiredDeps dedupes by
+		// coordinate, so it is collected once.
+		roots := append(append(append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...)
 		allExtRemote = resolver.DeduplicateVersions(allExtRemote, roots)
 
 		// Direct dependencies
 		var direct []resolver.Artifact
-		for _, coord := range cfg.Dependencies {
+		for _, coord := range append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...) {
 			if HasExtFold(coord, ".jar") || HasExtFold(coord, ".aar") {
 				continue // skip local
 			}
@@ -353,7 +362,15 @@ func (ls *LibService) ExtensionDependencies(
 	var local []resolver.Artifact
 	var localAars []string
 	if includeLocal {
-		for _, dep := range cfg.Dependencies {
+		// A local file listed under both `dependencies:` and
+		// `shared_deps:` is one artifact, not two — the merge
+		// loop must see it once (as shared, whole).
+		seenLocal := make(map[string]bool)
+		for _, dep := range append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...) {
+			if seenLocal[dep] {
+				continue
+			}
+			seenLocal[dep] = true
 			if HasExtFold(dep, ".jar") || HasExtFold(dep, ".aar") {
 				ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(dep), "."))
 				localPath := filepath.Join(ls.fs.LocalDepsDir(), dep)

@@ -559,6 +559,14 @@ kotlin_version: '` + utils.DefaultKtVersion + `'
 #   - 'com.squareup.okhttp3:okhttp:4.10.0'   # Remote Maven artifact
 #   - 'my-library.jar'                        # Local JAR in the "deps" directory
 #   - 'my-library.aar'                        # Local AAR in the "deps" directory
+#
+# Dependencies to bundle whole, unoptimized, with the extension
+# (an AAR ships under <package>/aars/, a plain JAR under
+# <package>/files/); their classes never merge into
+# AndroidRuntime.jar, so several extensions in one app can share
+# one copy of the same library without duplicate classes.
+# shared_deps:
+#   - 'com.google.code.gson:gson:2.10.1'
 
 # Kotlin standard library is already provided by the App Inventor runtime.
 # Declaring it as compile_time makes it available at build time without bundling it.
@@ -569,7 +577,15 @@ compile_time:
 # dependencies:
 #   - 'com.squareup.okhttp3:okhttp:4.10.0'   # Remote Maven artifact
 #   - 'my-library.jar'                        # Local JAR in the "deps" directory
-#   - 'my-library.aar'                        # Local AAR in the "deps" directory`
+#   - 'my-library.aar'                        # Local AAR in the "deps" directory
+#
+# Dependencies to bundle whole, unoptimized, with the extension
+# (an AAR ships under <package>/aars/, a plain JAR under
+# <package>/files/); their classes never merge into
+# AndroidRuntime.jar, so several extensions in one app can share
+# one copy of the same library without duplicate classes.
+# shared_deps:
+#   - 'com.google.code.gson:gson:2.10.1'`
 	}
 
 	if author == "" {

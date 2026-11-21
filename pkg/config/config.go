@@ -91,9 +91,26 @@ type Config struct {
 	Resolver       string   `yaml:"resolver"`
 	Repositories   []string `yaml:"repositories"`
 	Dependencies   []string `yaml:"dependencies"`
-	CompileTime    []string `yaml:"compile_time"`
-	Excludes       []string `yaml:"excludes"`
-	Assets         []string `yaml:"assets"`
+	// SharedDeps lists dependencies to bundle whole, unoptimized, with
+	// the extension — the same coordinate form as `dependencies:`
+	// (e.g. 'com.google.code.gson:gson:2.10.1'). A shared dependency
+	// is resolved through the existing resolver, then shipped as-is:
+	// an AAR lands whole under <package>/aars/ and a plain JAR whole
+	// under <package>/files/, both named in the "libraries" field of
+	// component_build_infos.json (see pkg/commands/shared_deps.go
+	// for the MIT mapping). Its classes are never merged into
+	// AndroidRuntime.jar and never touched by R8/ProGuard shrinking,
+	// so the same library stays loadable as-is and cannot cause
+	// duplicate-class problems when several extensions in one app
+	// use it. Listing a dependency here that is also in
+	// `dependencies:` is fine — it is the same dep, just shipped
+	// whole. An entry that cannot be resolved, or that duplicates
+	// another shared entry / an already-shipped AAR (same
+	// group:artifact), fails the build loudly.
+	SharedDeps  []string `yaml:"shared_deps"`
+	CompileTime []string `yaml:"compile_time"`
+	Excludes    []string `yaml:"excludes"`
+	Assets      []string `yaml:"assets"`
 	// AppAssets lists application-level assets: project-relative
 	// file paths (e.g. "app_assets/logo.png") that land in the
 	// app's APK assets under the extension's package (see
@@ -211,6 +228,7 @@ func NewDefaultConfig() *Config {
 		AppAssets:            []string{},
 		Authors:              []string{},
 		Dependencies:         []string{},
+		SharedDeps:           []string{},
 		CompileTime:          []string{},
 		Excludes:             []string{},
 		Xmls:                 []string{},
@@ -311,6 +329,15 @@ func (c *Config) Validate() error {
 	case "", "gradle", "maven":
 	default:
 		return fmt.Errorf("resolver %q is not supported (want gradle or maven)", c.Resolver)
+	}
+	// Shape check for shared_deps: entries must name something.
+	// Whether the coordinate parses and resolves is checked at
+	// build/sync time (resolveSharedDeps), where the error can name
+	// the entry and say what to do about it.
+	for _, dep := range c.SharedDeps {
+		if strings.TrimSpace(dep) == "" {
+			return fmt.Errorf("shared_deps: an entry is empty (want a dependency coordinate like \"group:artifact:version\")")
+		}
 	}
 	// Shape checks for default_args: keys must be
 	// "Component.Method" and every method must name at least one

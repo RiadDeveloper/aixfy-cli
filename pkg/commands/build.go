@@ -53,6 +53,23 @@ type BuildCommand struct {
 	// in the same order — the merge loop records them so repackaging
 	// can match repackage_aars entries by coordinate.
 	shippedAarArts []resolver.Artifact
+	// sharedJarArts holds the shared plain-JAR dependencies (config
+	// `shared_deps:`): they ship whole under <package>/files/
+	// instead of merging into AndroidRuntime.jar. Set during the
+	// merge; staged by assemble(). See shared_deps.go.
+	sharedJarArts []resolver.Artifact
+	// sharedJarNames holds the staged file names of sharedJarArts,
+	// for the "libraries" field of component_build_infos.json.
+	sharedJarNames []string
+	// sharedAarPaths is the set of shipped-AAR paths that are shared
+	// dependencies: those ship whole even with optimize_aars, because
+	// their classes live only inside the AAR (see stageShippedAars).
+	sharedAarPaths map[string]bool
+	// shippedDepKeys maps a library's conflict key
+	// (group:artifact[:packaging][:classifier]) to the coordinate
+	// already shipping whole — two versions of one library must
+	// never ship in the same .aix (see recordShippedDepKey).
+	shippedDepKeys map[string]string
 	// repackedAarPaths is the set of shipped-AAR paths that were
 	// repackaged (see repackageAars): those ship whole even with
 	// optimize_aars, because their relocated classes live only inside
@@ -242,6 +259,15 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			bc.logFinalLine(false)
 			return code
 		}
+	}
+
+	// Validate `shared_deps:` up front, same as `xmls:`/`app_assets:`:
+	// an entry that cannot be resolved, or that duplicates another
+	// shared entry, must fail the build here with the entry named.
+	if err := bc.validateSharedDeps(cfg); err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
 	}
 
 	// Round 6 — incremental build + pre-compile source checks.
@@ -1293,9 +1319,29 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 		return "", err
 	}
 
+	// Shared dependencies (config `shared_deps:`) ship whole and are
+	// never merged into AndroidRuntime.jar: resolve them here so the
+	// loop below can skip them, and fail loudly when an entry cannot
+	// be resolved or duplicates another shared entry.
+	shared, err := resolveSharedDeps(cfg, deps)
+	if err != nil {
+		return "", err
+	}
+
 	var requiredJars []string
 	for _, art := range deps {
 		if art.Scope == resolver.ScopeCompile || art.Scope == resolver.ScopeRuntime {
+			// A shared dependency ships whole — AAR under aars/,
+			// plain JAR under files/ — and never merges, even
+			// with optimize_aars on. Its classes stay out of
+			// AndroidRuntime.jar, so R8/ProGuard never shrink
+			// them and the app build sees them exactly once.
+			if _, isShared := shared[art.Coordinate]; isShared {
+				if err := bc.shipSharedDep(art); err != nil {
+					return "", err
+				}
+				continue
+			}
 			// AARs that carry resources ship whole (see aar.go): their
 			// classes stay out of AndroidRuntime.jar, or the app build
 			// would see them twice — once from the AAR, once from the jar.
@@ -1307,6 +1353,9 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 			// without classes.jar; GenerateClasses skips a null one).
 			if art.Packaging == "aar" {
 				if dir := bc.extractedAarDir(art); dir != "" && aarHasResources(dir) {
+					if err := bc.recordShippedDepKey(art); err != nil {
+						return "", err
+					}
 					bc.shippedAars = append(bc.shippedAars, art.ArtifactFile)
 					bc.shippedAarArts = append(bc.shippedAarArts, art)
 					if cfg.OptimizeAars {
@@ -1836,6 +1885,12 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	// staging — repackaging swaps the shippedAars entries for the
 	// repacked file paths.
 	if err := bc.repackageAars(cfg); err != nil {
+		return err
+	}
+
+	// Stage shared plain-JAR dependencies under files/ (see
+	// shared_deps.go) before the raw directory is zipped.
+	if err := bc.stageSharedJars(); err != nil {
 		return err
 	}
 

@@ -23,6 +23,7 @@ import (
 
 type SyncMetadata struct {
 	Dependencies         []string `json:"dependencies"`
+	SharedDeps           []string `json:"shared_deps"`
 	ProvidedDependencies []string `json:"provided_dependencies"`
 	CompileTime          []string `json:"compile_time"`
 	Excludes             []string `json:"excludes"`
@@ -455,6 +456,16 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 				extCoords = append(extCoords, dep)
 			}
 		}
+		// Shared dependencies resolve through the same resolver as
+		// `dependencies:` — they are runtime deps, just shipped
+		// whole instead of merged — so they sync here too. (A
+		// shared dep that is also in `dependencies:` is the same
+		// coordinate twice; the sync dedupes by coordinate.)
+		for _, dep := range cfg.SharedDeps {
+			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
+				extCoords = append(extCoords, dep)
+			}
+		}
 		for _, dep := range cfg.ProvidedDependencies {
 			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
 				extProvidedCoords = append(extProvidedCoords, dep)
@@ -562,6 +573,7 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	// Save sync metadata to .AIXFY/last_sync.json
 	meta := SyncMetadata{
 		Dependencies:         cfg.Dependencies,
+		SharedDeps:           cfg.SharedDeps,
 		ProvidedDependencies: cfg.ProvidedDependencies,
 		CompileTime:          cfg.CompileTime,
 		Excludes:             cfg.Excludes,
@@ -657,6 +669,7 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 		var lastMeta SyncMetadata
 		if err := json.Unmarshal(metaBytes, &lastMeta); err == nil {
 			if !slicesEqual(cfg.Dependencies, lastMeta.Dependencies) ||
+				!slicesEqual(cfg.SharedDeps, lastMeta.SharedDeps) ||
 				!slicesEqual(cfg.ProvidedDependencies, lastMeta.ProvidedDependencies) ||
 				!slicesEqual(cfg.CompileTime, lastMeta.CompileTime) ||
 				!slicesEqual(cfg.Excludes, lastMeta.Excludes) ||

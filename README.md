@@ -108,6 +108,17 @@ Every class of a listed package is rewritten to `<your-package>.repacked.<origin
 
 A plain JAR, or an AAR with no resources, merges into `AndroidRuntime.jar` like before. An AAR that carries resources (`res/`, `assets/`, `jni/`, `libs/`, or a non-empty `R.txt`) cannot be merged — its resources would be lost — so it ships whole inside the `.aix` at `<package>/aars/<file>.aar`, and its file name is added to the `libraries` field of `component_build_infos.json`, which is how App Inventor knows to attach it at app build time. That is the same mechanism App Inventor's own build server uses.
 
+### Shared dependencies (`shared_deps`)
+
+Relocation (above) solves the same-library clash by renaming one copy. The other way is to not bundle a second copy at all: list the library under `shared_deps:` and Aixfy ships it whole, unoptimized, with the extension, so the app build sees it exactly once no matter how many extensions in the app use it:
+
+```yaml
+shared_deps:
+  - 'com.google.code.gson:gson:2.10.1'
+```
+
+An AAR ships whole at `<package>/aars/<file>.aar`; a plain JAR ships whole at `<package>/files/<file>.jar`. Both file names go into the `libraries` field of `component_build_infos.json` — that split is what MIT's build server actually reads: its `AttachAarLibs` task only handles `.aar` entries (from `<package>/aars/`), while `GenerateClasses` reads the remaining `libraries` entries from `<package>/files/` onto the app-build classpath. The shared library's classes never merge into `AndroidRuntime.jar`, so R8/ProGuard shrinking never touches them, and `optimize_aars` never strips a shared AAR's classes either. A dependency listed in both `dependencies:` and `shared_deps:` is the same dep, just shipped whole. An entry that cannot be resolved, or that duplicates another shared entry or an already-shipped AAR (same `group:artifact`, even at a different version), fails the build loudly with the entry named. One honest limit: sharing only avoids the duplicate when every extension in the app shares the *same* library — if another extension merges its own copy into its `AndroidRuntime.jar`, the clash is back, and only relocation fixes that side.
+
 ### Repackaging resource AARs (`repackage_aars`)
 
 Two extensions shipping different versions of the same resource AAR clash at app build time — App Inventor attaches AARs by package name, first one wins. To make an extension self-contained, Aixfy can repackage a resource AAR under your own package so it never collides with anyone else's copy:
