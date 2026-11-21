@@ -340,8 +340,11 @@ func javaRuntimeName(jdkHome string) string {
 	return "JavaSE-" + base
 }
 
-// updateVSCodeSettings writes/merges .vscode/settings.json. Only the five
-// aixfy-owned keys are overwritten; every other user key is preserved.
+// updateVSCodeSettings writes/merges .vscode/settings.json. Only the
+// aixfy-owned keys are written; every other user key is preserved.
+// java.completion.filteredTypes is merged with the user's list and
+// editor.tabCompletion is set only when absent, so a user's own
+// values for those two are never clobbered.
 // Sources jars are never listed as binary libraries: they go in
 // referencedLibraries.sources and .exclude instead.
 func updateVSCodeSettings(projectDir string, jars []string, sources map[string]string, jdkHome string) error {
@@ -447,12 +450,34 @@ func updateVSCodeSettings(projectDir string, jars []string, sources map[string]s
 		delete(settings, "java.configuration.runtimes")
 	}
 	// java.awt has no place in an App Inventor extension: hide it from
-	// completion so it never gets imported by accident.
-	settings["java.completion.filteredTypes"] = []string{"java.awt.*"}
+	// completion so it never gets imported by accident. The user's
+	// own list wins: merge "java.awt.*" into it instead of replacing
+	// it, and leave a non-list value alone.
+	if existing, ok := settings["java.completion.filteredTypes"]; !ok {
+		settings["java.completion.filteredTypes"] = []string{"java.awt.*"}
+	} else if list, ok := existing.([]any); ok {
+		merged := []string{}
+		seen := map[string]bool{}
+		for _, v := range list {
+			if s, ok := v.(string); ok && s != "" && !seen[s] {
+				seen[s] = true
+				merged = append(merged, s)
+			}
+		}
+		if !seen["java.awt.*"] {
+			merged = append(merged, "java.awt.*")
+		}
+		settings["java.completion.filteredTypes"] = merged
+	}
 	// Snippet acceptance by Tab: VS Code defaults tabCompletion to
 	// off, so a snippet offered after typing `@` could only be
-	// accepted with Enter — turn it on so Tab works too.
-	settings["editor.tabCompletion"] = "on"
+	// accepted with Enter — turn it on so Tab works too. Only when
+	// the user has not chosen their own value: a deliberate "off"
+	// (or "onlySnippets") used to be silently overwritten here on
+	// every `aixfy ide`/sync.
+	if _, ok := settings["editor.tabCompletion"]; !ok {
+		settings["editor.tabCompletion"] = "on"
+	}
 
 	return writeJSONFile(settingsPath, settings)
 }

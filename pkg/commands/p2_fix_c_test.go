@@ -8,8 +8,65 @@ import (
 	"testing"
 )
 
-// P2 T2 (commands/UX): the VS Code snippets offered two setter
-// prefixes for annotations that do not exist in MIT —
+// P2 T2 (commands/UX): updateVSCodeSettings overwrote the user's
+// own java.completion.filteredTypes and editor.tabCompletion on
+// every `aixfy ide`/sync, even though the function promises to
+// preserve user keys. A user who filtered their own packages (or
+// turned tab completion off on purpose) lost the setting silently.
+// The aixfy defaults are now applied only when the key is absent;
+// an existing filteredTypes list keeps the user's entries with
+// "java.awt.*" merged in.
+func TestP2C_UpdateVSCodeSettingsKeepsUserValues(t *testing.T) {
+	projectDir := t.TempDir()
+	settingsPath := filepath.Join(projectDir, ".vscode", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	userSettings := "{\n" +
+		"  \"java.completion.filteredTypes\": [\"com.example.*\"],\n" +
+		"  \"editor.tabCompletion\": \"off\"\n" +
+		"}\n"
+	if err := os.WriteFile(settingsPath, []byte(userSettings), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateVSCodeSettings(projectDir, nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	settings := readJSON(t, settingsPath)
+	filtered, ok := settings["java.completion.filteredTypes"].([]any)
+	if !ok {
+		t.Fatalf("filteredTypes lost its list form: %v", settings["java.completion.filteredTypes"])
+	}
+	var got []string
+	for _, v := range filtered {
+		s, _ := v.(string)
+		got = append(got, s)
+	}
+	if len(got) != 2 || got[0] != "com.example.*" || got[1] != "java.awt.*" {
+		t.Fatalf("filteredTypes = %v, want [com.example.* java.awt.*] (user entry kept, aixfy default merged in)", got)
+	}
+	if tab := settings["editor.tabCompletion"]; tab != "off" {
+		t.Fatalf("editor.tabCompletion = %v, want \"off\" (the user's own setting)", tab)
+	}
+}
+
+// The aixfy defaults still apply to a fresh settings.json that has
+// neither key.
+func TestP2C_UpdateVSCodeSettingsDefaultsForFreshProject(t *testing.T) {
+	projectDir := t.TempDir()
+	if err := updateVSCodeSettings(projectDir, nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	settings := readJSON(t, filepath.Join(projectDir, ".vscode", "settings.json"))
+	filtered, ok := settings["java.completion.filteredTypes"].([]any)
+	if !ok || len(filtered) != 1 || filtered[0] != "java.awt.*" {
+		t.Fatalf("filteredTypes = %v, want [java.awt.*]", settings["java.completion.filteredTypes"])
+	}
+	if tab := settings["editor.tabCompletion"]; tab != "on" {
+		t.Fatalf("editor.tabCompletion = %v, want \"on\"", tab)
+	}
+}
+
 // @SimplePropertySetter and @PropertySetter are in NO bundled jar
 // (annotations.jar has SimpleProperty and Property only; a setter is
 // just @SimpleProperty/@Property on a void method). Typing one
