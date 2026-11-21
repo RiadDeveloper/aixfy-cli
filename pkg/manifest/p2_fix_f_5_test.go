@@ -6,12 +6,18 @@ package manifest
 //      <manifest>.
 // 5c — <permission-tree> (and <protected-broadcast>) from a library
 //      manifest were dropped (default case: warn only).
-// 5d — SKIPPED, not fixed: uses-library is deliberately deduped by
-//      android:name with main-wins (TestMergeDedupsUsesLibraryAndProfileable
-//      pins it and AGENTS.md documents it). Keeping both entries when
-//      android:required differs breaks that pinned contract; whether
-//      a conflicting required value should fail loudly (Gradle does)
-//      is a design decision for the user, not a P2 fix.
+// 5d — DECIDED 2026-11-21 (decision round): uses-library is
+//      deduped by android:name with main-wins WHEN the
+//      android:required values agree (TestMergeDedupsUsesLibraryAndProfileable
+//      pins that; AGENTS.md documents it). When the same name appears
+//      with DIFFERENT android:required values the merge FAILS LOUDLY
+//      (Gradle does the same; MIT has no uses-library dedup at all,
+//      so silently picking one value would change whether the app
+//      installs on devices without the library). Keeping both
+//      entries (the P2 round's 29410bd) is NOT done — it changed the
+//      output shape and broke the pinned contract. Absent
+//      android:required counts as "true". Regression tests:
+//      TestMergeUsesLibraryRequiredConflictFails (+ ...InApplication).
 // 5e — tools:node="remove" was not honoured: the element stayed.
 // 5f — resolveRelativeClassNames never resolved parentActivityName.
 

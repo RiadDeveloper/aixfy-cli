@@ -41,7 +41,10 @@ func TestMergeKeepsUsesLibraryAndProfileable(t *testing.T) {
 // The extension's own <uses-library> / <profileable> (in the main
 // manifest) win over a library declaring the same element: merging the
 // same library twice, or a library that repeats the main manifest's
-// entries, must not duplicate them.
+// entries, must not duplicate them. The two entries must agree on
+// android:required — a library entry that disagrees is a hard error
+// (TestMergeUsesLibraryRequiredConflictFails), not a silent pick, so
+// this fixture keeps both at required="false".
 func TestMergeDedupsUsesLibraryAndProfileable(t *testing.T) {
 	main := `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
@@ -53,7 +56,7 @@ func TestMergeDedupsUsesLibraryAndProfileable(t *testing.T) {
 </manifest>`
 	lib := `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
-    <uses-library android:name="org.apache.http.legacy" android:required="true" />
+    <uses-library android:name="org.apache.http.legacy" android:required="false" />
     <application>
         <profileable android:shell="true" />
     </application>
@@ -70,5 +73,78 @@ func TestMergeDedupsUsesLibraryAndProfileable(t *testing.T) {
 	}
 	if !strings.Contains(out, `<profileable android:shell="true" />`) {
 		t.Errorf("profileable lost its android:shell attribute:\n%s", out)
+	}
+}
+
+// 5d — decided 2026-11-21: same <uses-library android:name> with
+// different android:required values FAILS LOUDLY at merge time
+// (Gradle fails on such conflicts; MIT has no uses-library dedup at
+// all, so silently picking one value would change whether the app
+// installs on devices without the library). Agreeing values dedup
+// name-only with main winning, as before — keeping both entries
+// (the P2 round's reverted 29410bd) is not done.
+func TestMergeUsesLibraryRequiredConflictFails(t *testing.T) {
+	main := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-library android:name="org.apache.http.legacy" android:required="false" />
+    <application android:name=".MainApp" />
+</manifest>`
+	// Same name, required="true" vs main's "false": must fail, and
+	// the error must name the library.
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <uses-library android:name="org.apache.http.legacy" android:required="true" />
+    <application />
+</manifest>`
+	if _, err := fixF5Merge(t, main, lib); err == nil {
+		t.Fatalf("conflicting android:required for the same uses-library must fail loudly")
+	} else if !strings.Contains(err.Error(), "org.apache.http.legacy") {
+		t.Errorf("conflict error must name the library, got: %v", err)
+	}
+
+	// Absent android:required means true, so absent vs "false" also
+	// conflicts, while absent vs "true" agrees.
+	libAbsent := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <uses-library android:name="org.apache.http.legacy" />
+    <application />
+</manifest>`
+	if _, err := fixF5Merge(t, main, libAbsent); err == nil {
+		t.Fatalf("absent android:required (= true) vs main's false must fail loudly")
+	}
+
+	mainTrue := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-library android:name="org.apache.http.legacy" android:required="true" />
+    <application android:name=".MainApp" />
+</manifest>`
+	out, err := fixF5Merge(t, mainTrue, libAbsent)
+	if err != nil {
+		t.Fatalf("absent android:required vs main's true must merge, got: %v", err)
+	}
+	if n := strings.Count(out, "org.apache.http.legacy"); n != 1 {
+		t.Errorf("agreeing required values must dedup to one entry, got %d in:\n%s", n, out)
+	}
+}
+
+// The same rule applies to a <uses-library> nested under
+// <application> (authors sometimes write it there).
+func TestMergeUsesLibraryRequiredConflictFailsInApplication(t *testing.T) {
+	main := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <application android:name=".MainApp">
+        <uses-library android:name="com.example.shared" android:required="true" />
+    </application>
+</manifest>`
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <application>
+        <uses-library android:name="com.example.shared" android:required="false" />
+    </application>
+</manifest>`
+	if _, err := fixF5Merge(t, main, lib); err == nil {
+		t.Fatalf("conflicting android:required under <application> must fail loudly")
+	} else if !strings.Contains(err.Error(), "com.example.shared") {
+		t.Errorf("conflict error must name the library, got: %v", err)
 	}
 }
