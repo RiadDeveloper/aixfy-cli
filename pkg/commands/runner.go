@@ -379,6 +379,90 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
 	syncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "This argument indicates to use Maven as resolver.")
 
+	// `aixfy sync build` — the combined command: exactly `aixfy sync`
+	// followed by `aixfy build`, in one invocation. It carries the
+	// build command's flags (same names and shorthands — this is a
+	// separate command, so they do not collide with sync's own -d/-p/-f)
+	// and the resolver flags, which apply to both steps. --force forces
+	// both steps: a full re-sync and a rebuild ignoring the
+	// incremental-build cache. --watch is deliberately not carried
+	// over: it rebuilds forever on file changes, which is a different
+	// command from "sync once, then build once".
+	var sbDebugFlag bool
+	var sbPgFlag bool
+	var sbR8Flag bool
+	var sbOptimizeFlag bool
+	var sbR8DexFlag bool
+	var sbBlocksFlag bool
+	var sbDxFlag bool
+	var sbGradleFlag bool
+	var sbMavenFlag bool
+	var sbMinSdkFlag int
+	var sbKtFlag bool
+	var sbKeepManifestFlag bool
+	var sbVersionedAixFlag bool
+	var sbForceFlag bool
+	var syncBuildCmd = &cobra.Command{
+		Use:   "build",
+		Short: "Syncs dependencies, then builds the extension project in the current working directory.",
+		// No positionals: sync build works on the current project,
+		// with flags only. NoArgs makes a stray argument a loud
+		// error instead of silently ignoring it.
+		Args: cobra.NoArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			if sbDxFlag {
+				sbR8DexFlag = true
+			}
+			// Same fold as the build command: --r8-dex and --dx are
+			// deprecated aliases of --r8.
+			if sbR8DexFlag {
+				sbR8Flag = true
+				sbR8DexFlag = false
+			}
+
+			deps := NewDepsCommand(fs, lgr, lib)
+			builder := NewBuildCommand(fs, lgr, lib)
+			builder.forceRebuild = sbForceFlag
+			os.Exit(runSyncThenBuild(
+				func() int {
+					return deps.RunSync(false, false, sbForceFlag, sbGradleFlag, sbMavenFlag)
+				},
+				func() int {
+					return builder.Run(sbDebugFlag, sbPgFlag, sbR8Flag, sbOptimizeFlag, sbR8DexFlag, sbBlocksFlag, sbKeepManifestFlag, sbGradleFlag, sbMavenFlag, sbMinSdkFlag, sbKtFlag, sbVersionedAixFlag)
+				},
+			))
+		},
+	}
+	syncBuildCmd.Flags().BoolVarP(&sbDebugFlag, "debug", "d", false, "Debug build: keeps intermediate files (sources.jar, desugar output) and compiles Java with -g debug info, instead of stripping them.")
+	syncBuildCmd.Flags().BoolVarP(&sbPgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file.")
+	syncBuildCmd.Flags().BoolVarP(&sbR8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file.")
+	syncBuildCmd.Flags().BoolVarP(&sbOptimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
+	syncBuildCmd.Flags().BoolVarP(&sbR8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8.")
+	syncBuildCmd.Flags().BoolVarP(&sbBlocksFlag, "blocks", "b", false, "This argument indicates to generate blocks as SVG for each platform.")
+	syncBuildCmd.Flags().BoolVar(&sbDxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8.")
+	syncBuildCmd.Flags().BoolVar(&sbGradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver (for both the sync and the build).")
+	syncBuildCmd.Flags().BoolVar(&sbMavenFlag, "maven", false, "This argument indicates to use Maven as resolver (for both the sync and the build).")
+	syncBuildCmd.Flags().IntVar(&sbMinSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level.")
+	syncBuildCmd.Flags().BoolVar(&sbKtFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
+	syncBuildCmd.Flags().BoolVarP(&sbKeepManifestFlag, "keep-manifest", "m", false, "Compatibility-only: manifest classes are always kept (see the build docs), so this flag no longer changes anything.")
+	syncBuildCmd.Flags().BoolVar(&sbVersionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with `versioned_aix: true` in aixfy.yml).")
+	syncBuildCmd.Flags().BoolVarP(&sbForceFlag, "force", "f", false, "Forcefully re-syncs all the dependencies and rebuilds ignoring the incremental-build cache.")
+	syncCmd.AddCommand(syncBuildCmd)
+
 	var treeCmd = &cobra.Command{
 		Use:   "tree",
 		Short: "Prints the dependency graph of the current extension project.",
@@ -1079,6 +1163,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		fmt.Println("  aixfy clean --help")
 		fmt.Println("  aixfy deps --help")
 		fmt.Println("  aixfy sync --help")
+		fmt.Println("  aixfy sync build --help")
 		fmt.Println("  aixfy upgrade --help")
 
 	case 6: // Exit

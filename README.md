@@ -48,6 +48,7 @@ Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extens
 | **`aixfy clean`** | Clears the `.AIXFY/` build cache (including the remembered incremental-build state). `aixfy clean --all` (`-x`) also deletes `out/`. |
 | **`aixfy deps`** | Manages dependencies. Subcommands: <br> • `aixfy deps tree`: Prints the full dependency graph of your project. <br> • `aixfy deps outdated`: Lists the project's dependencies that have a newer stable version available. Add `-u` to update `aixfy.yml` to the newest versions and re-sync. |
 | **`aixfy sync`** | Syncs dev and project dependencies. Top-level command (not `deps sync`): `aixfy sync --gradle` / `--maven` picks the resolver, `--dev-deps` / `--project-deps` sync one side only, `--force` re-syncs everything. |
+| **`aixfy sync build`** | Runs `aixfy sync` followed by `aixfy build` in one invocation — if the sync fails, the build is skipped. Takes the build command's flags (same names, e.g. `-r` for ProGuard, `-s` for R8, `-o` to optimize, `--force` to force both steps), except `--watch`. |
 | **`aixfy jetify`** | Migrates legacy Android Support dependencies to the newer AndroidX ecosystem using the Jetifier tool. |
 | **`aixfy migrate`** | Migrates a project to the Aixfy layout. Subcommands: `rush`, `fast`, `template` and `ai2` (legacy template / App Inventor source projects); run bare, it auto-detects a `rush.yml` or `fast.yml` in the current directory. |
 | **`aixfy upgrade`** | Upgrades the CLI to the latest available version on GitHub. |
