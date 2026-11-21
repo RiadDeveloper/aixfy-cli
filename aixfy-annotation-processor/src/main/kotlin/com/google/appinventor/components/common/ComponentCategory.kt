@@ -7,6 +7,7 @@ enum class ComponentCategory(val value: String) {
     ANIMATION("Drawing and Animation"),
     MAPS("Maps"),
     CHARTS("Charts"),
+    DATASCIENCE("Data Science"),
     SENSORS("Sensors"),
     SOCIAL("Social"),
     STORAGE("Storage"),
@@ -14,6 +15,7 @@ enum class ComponentCategory(val value: String) {
     LEGOMINDSTORMS("LEGOMINDSTORMS"),
     EXPERIMENTAL("Experimental"),
     EXTENSION("Extension"),
+    FUTURE("Future"),
     INTERNAL("For internal use only"),
     UNINITIALIZED("Uninitialized");
 
@@ -27,6 +29,7 @@ enum class ComponentCategory(val value: String) {
             DOC_MAP["Drawing and Animation"] = "animation"
             DOC_MAP["Maps"] = "maps"
             DOC_MAP["Charts"] = "charts"
+            DOC_MAP["Data Science"] = "datascience"
             DOC_MAP["Sensors"] = "sensors"
             DOC_MAP["Social"] = "social"
             DOC_MAP["Storage"] = "storage"
@@ -34,6 +37,7 @@ enum class ComponentCategory(val value: String) {
             DOC_MAP["LEGOMINDSTORMS"] = "legomindstorms"
             DOC_MAP["Experimental"] = "experimental"
             DOC_MAP["Extension"] = "extension"
+            DOC_MAP["Future"] = "future"
         }
     }
 

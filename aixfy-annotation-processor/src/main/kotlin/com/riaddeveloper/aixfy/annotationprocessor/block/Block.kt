@@ -70,7 +70,10 @@ abstract class ParameterizedBlock(element: ExecutableElement) : Block(element) {
 
         val isColorAnno = param.getAnnotation(IsColor::class.java)
         if (isColorAnno != null) {
-            isColorVal = isColorAnno.value
+            // MIT nb207's IsColor is an empty marker: presence alone
+            // means "this is a color". White is the default the old
+            // annotation copy declared for a bare @IsColor.
+            isColorVal = "#ffffff"
         }
 
         val shadowAnno = param.getAnnotation(Shadow::class.java)

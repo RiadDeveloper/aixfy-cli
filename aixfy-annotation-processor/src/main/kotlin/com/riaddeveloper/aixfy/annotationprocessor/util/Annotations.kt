@@ -43,9 +43,11 @@ data class ComponentInfo(
 )
 
 /** Normalized view of @DesignerProperty / @Designer. */
+// NOTE (nb207): MIT's DesignerProperty has no `value` element — the
+// old bundled jar carried one, nb207 dropped it — so there is nothing
+// to read here. The default comes from `defaultValue` alone.
 data class DesignerPropertyInfo(
     val editorType: String,
-    val value: String,
     val defaultValue: String,
     val alwaysSend: Boolean,
     val editorArgs: Array<String>
@@ -53,7 +55,6 @@ data class DesignerPropertyInfo(
 
 /** Normalized view of @SimpleProperty / @Property. */
 data class SimplePropertyInfo(
-    val value: String,
     val description: String,
     val category: PropertyCategory,
     val userVisible: Boolean
@@ -61,7 +62,6 @@ data class SimplePropertyInfo(
 
 /** Normalized view of @SimpleFunction / @Function and @SimpleEvent / @Event. */
 data class SimpleBlockInfo(
-    val value: String,
     val description: String,
     val userVisible: Boolean
 )
@@ -88,40 +88,40 @@ fun Element.designerComponentInfo(): ComponentInfo? {
 
 fun Element.designerPropertyInfo(): DesignerPropertyInfo? {
     getAnnotation(DesignerProperty::class.java)?.let {
-        return DesignerPropertyInfo(it.editorType, it.value, it.defaultValue, it.alwaysSend, it.editorArgs)
+        return DesignerPropertyInfo(it.editorType, it.defaultValue, it.alwaysSend, it.editorArgs)
     }
     getAnnotation(Designer::class.java)?.let {
-        return DesignerPropertyInfo(it.editorType, it.value, it.defaultValue, it.alwaysSend, it.editorArgs)
+        return DesignerPropertyInfo(it.editorType, it.defaultValue, it.alwaysSend, it.editorArgs)
     }
     return null
 }
 
 fun Element.simplePropertyInfo(): SimplePropertyInfo? {
     getAnnotation(SimpleProperty::class.java)?.let {
-        return SimplePropertyInfo(it.value, it.description, it.category, it.userVisible)
+        return SimplePropertyInfo(it.description, it.category, it.userVisible)
     }
     getAnnotation(Property::class.java)?.let {
-        return SimplePropertyInfo(it.value, it.description, it.category, it.userVisible)
+        return SimplePropertyInfo(it.description, it.category, it.userVisible)
     }
     return null
 }
 
 fun Element.simpleFunctionInfo(): SimpleBlockInfo? {
     getAnnotation(SimpleFunction::class.java)?.let {
-        return SimpleBlockInfo(it.value, it.description, it.userVisible)
+        return SimpleBlockInfo(it.description, it.userVisible)
     }
     getAnnotation(Function::class.java)?.let {
-        return SimpleBlockInfo(it.value, it.description, it.userVisible)
+        return SimpleBlockInfo(it.description, it.userVisible)
     }
     return null
 }
 
 fun Element.simpleEventInfo(): SimpleBlockInfo? {
     getAnnotation(SimpleEvent::class.java)?.let {
-        return SimpleBlockInfo(it.value, it.description, it.userVisible)
+        return SimpleBlockInfo(it.description, it.userVisible)
     }
     getAnnotation(Event::class.java)?.let {
-        return SimpleBlockInfo(it.value, it.description, it.userVisible)
+        return SimpleBlockInfo(it.description, it.userVisible)
     }
     return null
 }

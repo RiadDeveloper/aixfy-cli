@@ -123,7 +123,10 @@ class Property(
     private fun parseAnnotations(elem: Element) {
         val isColorAnno = elem.getAnnotation(IsColor::class.java)
         if (isColorAnno != null) {
-            isColorVal = isColorAnno.value
+            // MIT nb207's IsColor is an empty marker: presence alone
+            // means "this is a color". White is the default the old
+            // annotation copy declared for a bare @IsColor.
+            isColorVal = "#ffffff"
         }
 
         val shadowAnno = elem.getAnnotation(Shadow::class.java)
@@ -153,7 +156,7 @@ class Property(
         get() {
             mergedDescription?.let { return it }
             val simpleProp = element.simplePropertyInfo()
-            var annotationDesc = simpleProp?.value?.ifBlank { simpleProp.description } ?: ""
+            var annotationDesc = simpleProp?.description ?: ""
             if (annotationDesc.isBlank()) {
                 annotationDesc = elementUtils.getDocComment(element) ?: ""
             }
