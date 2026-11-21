@@ -19,7 +19,7 @@ import (
 const (
 	AIXFYApCoord = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
 	R8Coord      = "com.android.tools:r8:8.2.42"
-	PgCoord      = "com.guardsquare:proguard-base:7.2.2"
+	PgCoord      = "com.guardsquare:proguard-base:7.9.1"
 	DesugarCoord = "io.github.RiadDeveloper:desugar:1.0.0"
 
 	// AixfyC — our custom Kotlin compiler driver.
