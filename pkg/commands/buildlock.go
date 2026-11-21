@@ -23,16 +23,28 @@ import (
 // Acquire uses O_CREATE|O_EXCL, so exactly one process wins. A lock
 // whose owner is dead (or whose timestamp is older than 24h, which
 // covers platforms where liveness cannot be probed) is stale and is
-// removed before retrying. If the lock is held by a live process the
-// command fails with a clear error instead of waiting — builds are
-// short, and silently queueing behind an unknown build hides what is
-// happening.
+// removed before retrying. A lock with neither a parseable PID nor a
+// parseable timestamp was never fully written — the owner was killed
+// between the create and the write, or the write tore — so it is
+// stale too: no owner can ever be shown to hold it. If the lock is
+// held by a live process the command fails with a clear error instead
+// of waiting — builds are short, and silently queueing behind an
+// unknown build hides what is happening.
 //
 // The lock is held for the whole build/clean (defer the returned
 // release function) and removed on release. `aixfy clean` deletes the
 // .AIXFY contents but skips build.lock itself; release removes it.
 
 const buildLockFileName = "build.lock"
+
+// buildLockAttempts is how many times acquireBuildLock tries to
+// create the lock file. Each attempt either wins the create, finds a
+// live holder (fail), finds a stale lock whose content changed since
+// the check (retry), or removes a stale lock (retry). Two attempts
+// were not enough: a stale lock removed on the 2nd attempt never got
+// a 3rd create attempt, so a contended acquire failed even though
+// the lock was already gone.
+const buildLockAttempts = 3
 
 // staleLockAge is how old a lock must be to count as stale on age
 // alone (when the owner's liveness cannot be determined).
@@ -48,11 +60,36 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 	}
 	path := filepath.Join(dir, buildLockFileName)
 	content := fmt.Sprintf("%d\n%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < buildLockAttempts; attempt++ {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if err == nil {
-			_, _ = f.WriteString(content)
-			_ = f.Close()
+			n, werr := f.WriteString(content)
+			cerr := f.Close()
+			if werr != nil || n != len(content) || cerr != nil {
+				// The lock was never fully written: do not
+				// claim it. A half-written lock is exactly
+				// the empty/corrupt lock a later build could
+				// never clear — and worse, this process would
+				// run a build "holding" a lock another process
+				// may delete as stale mid-build. Remove it
+				// again, but only if it is still our torn
+				// write: another process may have replaced
+				// it with a fresh lock after judging the
+				// empty file stale, and deleting that would
+				// let two builds run at once. Our torn write
+				// is a prefix of content (possibly empty);
+				// anything else is someone else's lock.
+				if cur, rerr := os.ReadFile(path); rerr == nil && strings.HasPrefix(content, string(cur)) {
+					_ = os.Remove(path)
+				}
+				if werr != nil {
+					return nil, fmt.Errorf("could not write build lock %s: %w", path, werr)
+				}
+				if cerr != nil {
+					return nil, fmt.Errorf("could not close build lock %s: %w", path, cerr)
+				}
+				return nil, fmt.Errorf("could not write build lock %s: short write (%d of %d bytes)", path, n, len(content))
+			}
 			released := false
 			return func() {
 				if released {
@@ -108,18 +145,30 @@ func lockIsStale(path string) (bool, string, string) {
 	content := string(data)
 	lines := strings.Split(content, "\n")
 	owner := strings.TrimSpace(lines[0])
-	pid, _ := strconv.Atoi(owner)
-	if pid > 0 {
+	pid, pidErr := strconv.Atoi(owner)
+	pidOK := pidErr == nil && pid > 0
+	if pidOK {
 		if alive, known := pidLiveness(pid); known {
 			return !alive, owner, content
 		}
 	}
+	tsOK := false
 	if len(lines) > 1 {
 		if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(lines[1])); err == nil {
+			tsOK = true
 			if time.Since(ts) > staleLockAge {
 				return true, owner, content
 			}
 		}
+	}
+	// Neither a parseable PID nor a parseable timestamp: the lock
+	// was never fully written (killed between create and write, or
+	// a torn write) and no owner can ever be shown to hold it, so
+	// it is stale. A lock with a parseable recent timestamp but no
+	// PID stays held: only a torn write could produce it, and a torn
+	// write cannot carry a complete timestamp.
+	if !pidOK && !tsOK {
+		return true, owner, content
 	}
 	return false, owner, content
 }
