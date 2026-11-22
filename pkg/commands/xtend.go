@@ -46,7 +46,11 @@ import (
 // The generated Java lives in `.AIXFY/build/gen/xtend/` (build
 // intermediates only, never in `src/`), and the fingerprint already
 // hashes the whole `src/` tree plus aixfy.yml, so editing a .xtend
-// file or toggling the flag triggers a rebuild.
+// file or toggling the flag triggers a rebuild. The compiler also
+// reads the AIDL-generated Java as an extra source root (see
+// xtendSrcDirs), so an Xtend component can call an AIDL Stub —
+// without it the Stub is unresolvable at Xtend-compile time even
+// though the same code compiles fine from Java.
 //
 // Honest limits (also in README): the static analyzer only reads
 // .java/.kt sources, so it never sees Xtend components (its
@@ -65,9 +69,10 @@ const xtendBatchMain = "org.eclipse.xtend.core.compiler.batch.Main"
 // (XtendCompilerJars), projectCp the classpath the generated code
 // compiles against (the extension's normal compile classpath —
 // android.jar, runtime jars, dependencies, plus the two Xtend
-// runtime libraries), srcDir the directory holding the .xtend
-// files, genDir where the generated Java goes. logFn receives the
-// compiler's output lines for the build log.
+// runtime libraries), srcDirs the source roots holding the .xtend
+// files (the project src/ plus generated-source roots — see
+// compileXtendFiles), genDir where the generated Java goes. logFn
+// receives the compiler's output lines for the build log.
 //
 // The compiler's exit code alone cannot be trusted: a missing
 // xtext.xbase.lib on the project classpath logs errors yet exits
@@ -75,7 +80,7 @@ const xtendBatchMain = "org.eclipse.xtend.core.compiler.batch.Main"
 // outputs, and a missing one fails loudly with the compiler log
 // attached — a half-generated tree must never reach javac, where
 // it would die as a confusing "cannot find symbol".
-func runXtendCompiler(compilerJars, projectCp []string, srcDir, genDir string, javaExe string, logFn func(string)) ([]string, error) {
+func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir string, javaExe string, logFn func(string)) ([]string, error) {
 	args := []string{
 		"-cp", strings.Join(compilerJars, getCpSeparator()),
 		xtendBatchMain,
@@ -86,7 +91,9 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDir, genDir string, j
 		// string with the interpolation silently lost.
 		"-encoding", "UTF-8",
 		"-d", getShortPath(genDir),
-		getShortPath(srcDir),
+	}
+	for _, srcDir := range srcDirs {
+		args = append(args, getShortPath(srcDir))
 	}
 	var output []string
 	collecting := func(line string) {
@@ -100,6 +107,42 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDir, genDir string, j
 		return nil, fmt.Errorf("Xtend compiler failed: %w\ncompiler output:\n%s", err, strings.Join(output, "\n"))
 	}
 	return output, nil
+}
+
+// xtendSrcDirs is the list of source roots the Xtend batch
+// compiler reads: the project src/ first, then every generated
+// source root that already holds .java files at this point in the
+// build. AIDL runs before Xtend (build.go compile), so the
+// AIDL-generated Java lives in the gen/aidl dir by now — without
+// it on the source path an Xtend component calling the
+// AIDL-generated Stub fails with "cannot be resolved to a type",
+// even though the same stub compiles fine from Java (X05).
+// Generated Java is never copied into the Xtend output dir: the
+// compiler only emits Java for .xtend files, so the gen/aidl files
+// cannot collide with the generated list below.
+func (bc *BuildCommand) xtendSrcDirs() []string {
+	srcDirs := []string{bc.fs.SrcDir()}
+	if aidlDir := bc.fs.BuildGenAidlDir(); dirHasJavaFiles(aidlDir) {
+		srcDirs = append(srcDirs, aidlDir)
+	}
+	return srcDirs
+}
+
+// dirHasJavaFiles reports whether dir holds at least one .java
+// file (any depth). A missing dir reports false.
+func dirHasJavaFiles(dir string) bool {
+	found := false
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() && strings.EqualFold(filepath.Ext(path), ".java") {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 // compileXtendFiles runs the Xtend batch compiler over every .xtend
@@ -136,7 +179,7 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 		expected = append(expected, filepath.Join(genDir, strings.TrimSuffix(rel, filepath.Ext(rel))+".java"))
 	}
 
-	output, err := runXtendCompiler(compilerJars, compileClasspath, bc.fs.SrcDir(), genDir, bc.javaExe(), bc.logLine)
+	output, err := runXtendCompiler(compilerJars, compileClasspath, bc.xtendSrcDirs(), genDir, bc.javaExe(), bc.logLine)
 	if err != nil {
 		return nil, err
 	}
