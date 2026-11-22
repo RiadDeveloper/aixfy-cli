@@ -174,7 +174,7 @@ min_sdk: 21
 desugar_jdk_libs: true
 ```
 
-It wires `com.android.tools:desugar_jdk_libs:1.1.5` into D8 (`--lib` the implementations jar, `--desugared-lib` its configuration). The version is deliberate, not stale: 2.0.1's config used a format the old bundled R8 3.3.75 could not parse. That blocker is gone with the R8 8.13.25 upgrade (Phase 3); 2.x is a re-evaluation for later, not something re-tested yet — 1.1.5 is the last 1.x and works today. Measured cost is small — a project that uses `java.time` + streams costs about 180 B more in the `.aix` than the same code at `min_sdk: 26` without the flag, and a project that does not use those APIs costs about 60 B. Two honest limits: only `java.time`, `java.util.stream`, `java.util.function` and `java.util.Optional` are rewritten — `java.nio.file`, `java.lang.invoke`, `java.util.Base64` and `CompletableFuture` are not in the desugar config, so the analyzer still stops the build for those below their API level.
+It wires `com.android.tools:desugar_jdk_libs:2.1.5` into D8 (`--lib` the implementations jar, `--desugared-lib` its configuration). The version is deliberate, not stale: 2.x's config uses format version 200, which the old bundled R8 3.3.75 could not parse — that blocker is gone with the R8 9.1.31 upgrade (Batch B item 3 re-tested it live: a desugar project using `java.time` + streams + `List.of` builds on both the D8 and R8 paths, and the DEX references rewrite to `j$.*` as expected). Measured cost is small — a project that uses `java.time` + streams costs about 180 B more in the `.aix` than the same code at `min_sdk: 26` without the flag, and a project that does not use those APIs costs about 60 B. Two honest limits: only `java.time`, `java.util.stream`, `java.util.function` and `java.util.Optional` are rewritten — `java.nio.file`, `java.lang.invoke`, `java.util.Base64` and `CompletableFuture` are not in the desugar config, so the analyzer still stops the build for those below their API level.
 
 ### Java version (`java_version`)
 
@@ -184,7 +184,7 @@ The default never changes: extensions compile as Java 1.8 unless you ask for mor
 java_version: 17
 ```
 
-Allowed values are `11`, `17` and `21`. It wires `javac --release <v>` (which also pins the bootclasspath to that release, so you cannot accidentally use APIs the device does not have) and Kotlin `--jvm-target <v>`. Anything else — `8` (just omit the key), `25`, a float like `17.5` — fails at config load with the allowed list named. Two honest limits: `java_version: 21` needs a JDK 21+ to compile, and it needs R8 8.x or newer to dex — the bundled R8 is 8.13.25 since Phase 3, so Java 21 dexes with it (proved in Phase 3); with an older R8 a 21 build fails fast with that reason named instead of dying in D8. `11` and `17` work with the bundled R8 today.
+Allowed values are `11`, `17` and `21`. It wires `javac --release <v>` (which also pins the bootclasspath to that release, so you cannot accidentally use APIs the device does not have) and Kotlin `--jvm-target <v>`. Anything else — `8` (just omit the key), `25`, a float like `17.5` — fails at config load with the allowed list named. Two honest limits: `java_version: 21` needs a JDK 21+ to compile, and it needs R8 8.x or newer to dex — the bundled R8 is 9.1.31 since Batch B, so Java 21 dexes with it (proved in Phase 3 on 8.13.25 and re-proved on 9.1.31); with an older R8 a 21 build fails fast with that reason named instead of dying in D8. `11` and `17` work with the bundled R8 today.
 
 ### Overriding a provided library (`override`)
 

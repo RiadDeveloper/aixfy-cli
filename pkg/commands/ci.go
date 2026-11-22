@@ -126,8 +126,8 @@ func GenerateWorkflowYAML(javaVersion int, needsNative bool) string {
         # Versions match the tool's own pins (doctor's NDK advice
         # and the SDK's bundled CMake 3.22.1).
         run: |
-          sdkmanager "ndk;28.2.13676358" "cmake;3.22.1"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          sdkmanager "ndk;30.0.16248370" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
 `
 	}
 	return fmt.Sprintf(workflowTemplate, javaVersion, ndkSteps)

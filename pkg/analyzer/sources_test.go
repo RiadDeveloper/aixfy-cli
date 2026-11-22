@@ -265,6 +265,50 @@ func TestScanBlocks_ShortAnnotationsKotlin(t *testing.T) {
 	}
 }
 
+func TestScanBlocks_LongSignatureWarnsInsteadOfDroppingSilently(t *testing.T) {
+	// A signature that runs past 25 lines without closing used to
+	// vanish silently: the member never reached any source rule.
+	// It must now produce one WARNING naming the member, and the
+	// members after it must still parse.
+	var b strings.Builder
+	b.WriteString("package com.test;\n\npublic class LongSig extends AndroidNonvisibleComponent {\n")
+	b.WriteString("    @SimpleFunction(description = \"x\")\n")
+	b.WriteString("    public String LongMethod(\n")
+	for i := 1; i <= 27; i++ {
+		b.WriteString("        String p" + strings.Repeat("x", i) + ",\n")
+	}
+	b.WriteString("        String last) {\n" +
+		"        return \"\";\n" +
+		"    }\n" +
+		"    @SimpleFunction(description = \"y\")\n" +
+		"    public String ShortOne() {\n" +
+		"        return \"\";\n" +
+		"    }\n" +
+		"}\n")
+	src := b.String()
+	sf := SourceFile{Path: "LongSig.java", Lang: "java", Lines: strings.Split(src, "\n")}
+	decls, diags := scanBlocksDiags(sf)
+	if len(decls) != 1 || decls[0].Name != "ShortOne" {
+		t.Fatalf("long member must be dropped but ShortOne must survive, got decls %+v", decls)
+	}
+	if len(diags) != 1 {
+		t.Fatalf("want exactly 1 diagnostic, got %+v", diags)
+	}
+	d := diags[0]
+	if d.Level != "WARNING" || d.Rule != "LongSignature" {
+		t.Fatalf("diagnostic must be WARNING/LongSignature, got %+v", d)
+	}
+	if !strings.Contains(d.Message, "LongMethod") || !strings.Contains(d.Message, "25 lines") {
+		t.Fatalf("diagnostic must name the member and the 25-line limit, got %+v", d)
+	}
+	if d.File != "LongSig.java:5" {
+		t.Fatalf("diagnostic file must be LongSig.java:5 (the signature's first line), got %q", d.File)
+	}
+	if d.Suggestion == "" {
+		t.Fatalf("diagnostic must carry a suggestion, got %+v", d)
+	}
+}
+
 func TestBlockReturnTypeRule_AnnotatedParams(t *testing.T) {
 	enumFile := SourceFile{Path: "Animal.java", Lang: "java", Lines: strings.Split(
 		"package com.test.helper2;\n\npublic enum Animal implements OptionList<String> {\n    Lion(\"lion\");\n}", "\n")}

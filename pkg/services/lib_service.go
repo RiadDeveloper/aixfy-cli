@@ -19,24 +19,28 @@ import (
 
 const (
 	AIXFYApCoord = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
-	// R8 8.13.25 (2026-11-22, Phase 3): the bundled lib/tools/d8.jar
+	// R8 9.1.31 (2026-11-22, Batch B item 1b): the bundled lib/tools/d8.jar
 	// and this coordinate must stay in sync — see
-	// TestR8CoordMatchesBundledJar. Known limitation, accepted
-	// deliberately: OneSignal --r8 builds to 4.36 MB, over the 4 MB
-	// Designer limit, because R8 keeps ~570 KB more of the OneSignal
-	// SDK tree than ProGuard (shrunk jar 3,508,172 B vs 2,938,625 B);
-	// 8.7.14 and 8.13.19 overrun identically, so it is not a version
-	// regression. That path never worked — R8 3.3.75 NPE-crashed on
-	// it — and OneSignal's real config is proguard: true, which
-	// passes at 3,973,797 B. Do not "fix" this by loosening the
-	// 4 MB check: the limit is absolute for every real extension.
-	R8Coord = "com.android.tools:r8:8.13.25"
+	// TestR8CoordMatchesBundledJar. 9.1.29 is the minimum R8 Google's
+	// table pairs with Kotlin 2.4, but it was never published on Google
+	// Maven (404); 9.1.31 is the earliest published 9.1.x and satisfies
+	// the requirement. Known limitation, accepted
+	// deliberately: OneSignal --r8 builds to 4.28 MB, over the 4 MB
+	// Designer limit, because R8 keeps ~500 KB more of the OneSignal
+	// SDK tree than ProGuard (shrunk jar 3,444,701 B vs 2,938,625 B);
+	// 8.7.14, 8.13.19 and 8.13.25 overrun identically (8.13.25: 4.36 MB),
+	// so it is not a version regression. That path never worked — R8
+	// 3.3.75 NPE-crashed on it — and OneSignal's real config is
+	// proguard: true, which passes at 3,973,597 B. Do not "fix" this
+	// by loosening the 4 MB check: the limit is absolute for every
+	// real extension.
+	R8Coord = "com.android.tools:r8:9.1.31"
 	// GradleLauncherJar is the bundled Gradle launcher jar the
 	// Gradle resolver runs (P2-16): one constant, next to R8Coord,
 	// instead of a hardcoded filename at every use site.
 	GradleLauncherJar         = "aixfy-gradle-9.9.2.jar"
-	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:1.1.5"
-	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:1.1.5"
+	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:2.1.5"
+	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:2.1.5"
 	PgCoord                   = "com.guardsquare:proguard-base:7.9.1"
 	DesugarCoord              = "io.github.RiadDeveloper:desugar:1.0.0"
 
@@ -860,13 +864,13 @@ func (ls *LibService) DesugarJar() (string, error) {
 }
 
 // DesugarJdkLibsJar returns the desugared JDK library implementations
-// jar (com.android.tools:desugar_jdk_libs:1.1.5): the java.time /
+// jar (com.android.tools:desugar_jdk_libs:2.1.5): the java.time /
 // List.of / streams classes D8 rewrites program references to.
-// Primary: lib/tools/desugar_jdk_libs-1.1.5.jar, shipped with the CLI
+// Primary: lib/tools/desugar_jdk_libs-2.1.5.jar, shipped with the CLI
 // like d8.jar. Fallback: the same coordinate in the build-libs box,
 // for a CLI installed without the bundled jar.
 func (ls *LibService) DesugarJdkLibsJar() (string, error) {
-	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs-1.1.5.jar"); err == nil {
+	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs-2.1.5.jar"); err == nil {
 		return path, nil
 	}
 	art, err := ls.findArtifact(ls.BuildLibsBox, DesugarJdkLibsCoord)
@@ -883,11 +887,11 @@ func (ls *LibService) DesugarJdkLibsJar() (string, error) {
 // (META-INF/desugar/d8/desugar.json) and is extracted into the
 // project's build files dir, so the path is stable for the D8
 // invocation and cleaned with the build. Primary: the bundled
-// lib/tools/desugar_jdk_libs_configuration-1.1.5.jar; fallback: the
+// lib/tools/desugar_jdk_libs_configuration-2.1.5.jar; fallback: the
 // same coordinate in the build-libs box.
 func (ls *LibService) DesugarJdkLibsConfig() (string, error) {
 	configJar := ""
-	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-1.1.5.jar"); err == nil {
+	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-2.1.5.jar"); err == nil {
 		configJar = path
 	} else {
 		art, err := ls.findArtifact(ls.BuildLibsBox, DesugarJdkLibsConfigCoord)

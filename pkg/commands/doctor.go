@@ -362,7 +362,7 @@ func (d *DoctorCommand) checkR8Version() *doctorCheck {
 	}
 	version := strings.Fields(rest)[0]
 	if major < 8 {
-		return &doctorCheck{"R8 version", "warn", "R8 " + version + " — too old for java_version: 21 (needs R8 8.x+)", "Restore lib/tools/d8.jar from git (the bundled R8 8.13.25)."}
+		return &doctorCheck{"R8 version", "warn", "R8 " + version + " — too old for java_version: 21 (needs R8 8.x+)", "Restore lib/tools/d8.jar from git (the bundled R8 9.1.31)."}
 	}
 	return &doctorCheck{"R8 version", "ok", "R8 " + version, ""}
 }
@@ -378,12 +378,12 @@ func (d *DoctorCommand) checkDesugarLibs() []doctorCheck {
 	name := "Desugar JDK-libs jar"
 	jar, err := d.lib.DesugarJdkLibsJar()
 	if err != nil {
-		return []doctorCheck{{name, "fail", "missing: " + err.Error(), "Restore lib/tools/desugar_jdk_libs-1.1.5.jar from git, or run `aixfy sync`."}}
+		return []doctorCheck{{name, "fail", "missing: " + err.Error(), "Restore lib/tools/desugar_jdk_libs-2.1.5.jar from git, or run `aixfy sync`."}}
 	}
-	checks := []doctorCheck{d.checkJarFile(name, jar, "Restore lib/tools/desugar_jdk_libs-1.1.5.jar from git.")}
+	checks := []doctorCheck{d.checkJarFile(name, jar, "Restore lib/tools/desugar_jdk_libs-2.1.5.jar from git.")}
 
 	configName := "Desugar JDK-libs config"
-	configJar, err := d.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-1.1.5.jar")
+	configJar, err := d.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-2.1.5.jar")
 	if err != nil {
 		// Bundled jar absent: the build-libs box may still hold
 		// the configuration artifact (installed without the
@@ -402,11 +402,11 @@ func (d *DoctorCommand) checkDesugarLibs() []doctorCheck {
 			}
 		}
 		if configJar == "" {
-			checks = append(checks, doctorCheck{configName, "fail", "missing: desugar_jdk_libs_configuration jar not found", "Restore lib/tools/desugar_jdk_libs_configuration-1.1.5.jar from git, or run `aixfy sync`."})
+			checks = append(checks, doctorCheck{configName, "fail", "missing: desugar_jdk_libs_configuration jar not found", "Restore lib/tools/desugar_jdk_libs_configuration-2.1.5.jar from git, or run `aixfy sync`."})
 			return checks
 		}
 	}
-	checks = append(checks, d.checkJarFile(configName, configJar, "Restore lib/tools/desugar_jdk_libs_configuration-1.1.5.jar from git."))
+	checks = append(checks, d.checkJarFile(configName, configJar, "Restore lib/tools/desugar_jdk_libs_configuration-2.1.5.jar from git."))
 	return checks
 }
 

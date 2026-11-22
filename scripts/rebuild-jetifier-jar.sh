@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rebuild lib/tools/jetifier.jar from Google's official Jetifier 1.0.0-beta10
-# standalone distribution, with its ASM 8.0.1 replaced by ASM 9.7.
+# standalone distribution, with its ASM 8.0.1 replaced by ASM 9.11.1.
 #
 # Why this exists (2026-11-19): the jetifier.jar previously shipped in
 # lib/tools was an older Jetifier whose bundled ASM was ASM 6 (Opcodes max
@@ -15,7 +15,7 @@
 # latest release; there is no newer one), and beta10 as Google ships it
 # bundles ASM 8.0.1, which caps at Java 14 (major 58). AndroidX lint
 # classes are already compiled with newer JDKs than that, so this script
-# swaps in ASM 9.7 (caps at Java 23, major 67) instead. That swap is safe:
+# swaps in ASM 9.11.1 (caps at Java 25, major 69) instead. That swap is safe:
 # the Jetifier processor only uses the stable ASM surface — ClassReader,
 # ClassWriter, ClassVisitor and commons ClassRemapper — which is unchanged
 # between ASM 8 and ASM 9, and ASM 9's ClassVisitor still accepts the ASM8
@@ -28,7 +28,7 @@
 #   jetifier-standalone 1.0.0-beta10  (Main + TopOfTreeBuilder)
 #   jetifier-processor   1.0.0-beta10
 #   jetifier-core        1.0.0-beta10
-#   asm, asm-tree, asm-util, asm-commons, asm-analysis  9.7
+#   asm, asm-tree, asm-util, asm-commons, asm-analysis  9.11.1
 #   gson 2.8.0, kotlin-stdlib 1.3.71 (+ common), jdom2 2.0.6,
 #   commons-cli 1.3.1, annotations 13.0
 #
@@ -45,7 +45,7 @@ ABS_OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
 JETIFIER_ZIP_URL="https://dl.google.com/dl/android/studio/jetifier-zips/1.0.0-beta10/jetifier-standalone.zip"
 JETIFIER_ZIP_SHA256="38186db9c9d1b745890b3d35c0667da1cac146ceb3c26aae5bf0802119472c1b"
 MAVEN_CENTRAL="https://repo1.maven.org/maven2/org/ow2/asm"
-ASM_VERSION="9.7"
+ASM_VERSION="9.11.1"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -78,8 +78,8 @@ jars = [
     "jetifier-standalone/lib/jetifier-standalone.jar",
     "jetifier-standalone/lib/jetifier-processor-1.0.0-beta10.jar",
     "jetifier-standalone/lib/jetifier-core-1.0.0-beta10.jar",
-    "asm-9.7.jar", "asm-tree-9.7.jar", "asm-util-9.7.jar",
-    "asm-commons-9.7.jar", "asm-analysis-9.7.jar",
+    "asm-9.11.1.jar", "asm-tree-9.11.1.jar", "asm-util-9.11.1.jar",
+    "asm-commons-9.11.1.jar", "asm-analysis-9.11.1.jar",
     "jetifier-standalone/lib/gson-2.8.0.jar",
     "jetifier-standalone/lib/kotlin-stdlib-1.3.71.jar",
     "jetifier-standalone/lib/kotlin-stdlib-common-1.3.71.jar",
