@@ -694,6 +694,10 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		dc.lgr.Err(fmt.Sprintf("Failed to resolve provided dependencies: %v", err))
 		return 1
 	}
+	// Stdlib version collapse (F6), same as the compile classpath:
+	// the editor lists must never show a provided stdlib version
+	// the build does not compile against.
+	providedList = collapseProvidedStdlib(dc.lib, cfg, providedList, func(msg string) { dc.lgr.Warn(msg) })
 
 	if err := dc.ensureEditorFiles(providedList, extDeps); err != nil {
 		dc.lgr.StopTask(false)

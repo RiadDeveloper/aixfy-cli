@@ -43,6 +43,17 @@ func compileClasspath(lib *services.LibService, cfg *config.Config, warn func(st
 		return nil, err
 	}
 
+	// Stdlib version collapse (F6): the resolved closure may ship
+	// one stdlib version (a Kotlin-written dependency's transitive
+	// 1.9.25) while the provided box carries another (2.4.21, synced
+	// by a Kotlin project). Both jars would land on the compile
+	// classpath, and code could compile against a 2.4.21-only API
+	// that the shipped 1.9.25 jar does not have — a runtime
+	// NoSuchMethodError. The shipped version wins; the provided
+	// copy is dropped, with a warning naming both.
+	var closureVer string
+	deps, closureVer = collapseStdlibInDeps(lib, cfg, deps, warn)
+
 	var compileClasspath []string
 	seen := make(map[string]bool)
 	idx := make(map[string]*resolver.Artifact)
@@ -63,9 +74,23 @@ func compileClasspath(lib *services.LibService, cfg *config.Config, warn func(st
 	}
 
 	if cfg.Kotlin.Enabled {
+		// The closure already ships a stdlib: never append a
+		// second one from the Kotlin runtime — the compiler
+		// version may differ from the shipped version, and two
+		// stdlibs on one classpath is the same skew as above, in
+		// the other direction. The annotations jar (not a stdlib)
+		// still appends: it carries only CLASS-retention markers,
+		// never loaded at runtime.
+		skipRuntimeStdlib := closureVer != "" && closureVer != cfg.Kotlin.CompilerVersion
+		if skipRuntimeStdlib && warn != nil {
+			warn(fmt.Sprintf("Kotlin compiler version is %s but the extension ships kotlin-stdlib %s — compiling against the shipped version", cfg.Kotlin.CompilerVersion, closureVer))
+		}
 		ktRuntimeJars, err := lib.KotlinRuntimeJars(cfg.Kotlin.CompilerVersion)
 		if err == nil {
 			for _, jar := range ktRuntimeJars {
+				if skipRuntimeStdlib && strings.HasPrefix(filepath.Base(jar), "kotlin-stdlib") {
+					continue
+				}
 				if !seen[jar] && jar != "" {
 					seen[jar] = true
 					compileClasspath = append(compileClasspath, jar)

@@ -1,33 +1,42 @@
 package commands
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"strings"
+)
 
-// classUsesMethodHandleInvoke reports whether a .class file's constant
-// pool contains a Methodref to java/lang/invoke/MethodHandle.invoke
-// or .invokeExact — the two polymorphic-signature methods D8 refuses
-// to dex below Android O (API 26): "MethodHandle.invoke and
-// MethodHandle.invokeExact are only supported starting with Android O
-// (--min-api 26)".
-//
-// The real case is Guava: two classes in the whole guava-jre tree
-// (Hashing$Crc32cMethodHandles, ChecksumHashFunction$
-// ChecksumMethodHandles) call invokeExact, and Xtend's runtime libs
-// pull Guava in — so every Xtend project on a low minSdk trips D8
-// even though nothing ever calls those hashing classes. Malformed
-// input returns false (keep the class; D8 will then report it
-// loudly, as today), so a parse failure can never silently drop a
-// class the build needs.
-func classUsesMethodHandleInvoke(data []byte) bool {
+// Constant-pool parsing for .class files, shared by the
+// MethodHandle-invoke check below and the Kotlin-reference gate
+// (classRefsKotlin). Malformed input returns ok=false: the callers
+// treat that as "no match" and let the downstream tool (D8, or the
+// gate's fail-loud error) report the real problem, so a parse
+// failure can never silently drop a class the build needs — or
+// silently pass a broken one.
+type classConstantPool struct {
+	utf8         map[int]string
+	classes      map[int]int // CONSTANT_Class index -> name index
+	nameAndTypes map[int]int // CONSTANT_NameAndType index -> name index
+	methodrefs   []classMethodref
+}
+
+type classMethodref struct{ classIdx, ntIdx int }
+
+// parseClassConstantPool walks the constant pool of a .class file and
+// returns its Utf8 strings, Class entries, NameAndType entries and
+// Methodref entries. Only the entry kinds the callers need are
+// recorded; every other kind is skipped by length (Long/Double
+// occupy two slots, like the JVM spec says).
+func parseClassConstantPool(data []byte) (*classConstantPool, bool) {
 	if len(data) < 10 || binary.BigEndian.Uint32(data[0:4]) != 0xCAFEBABE {
-		return false
+		return nil, false
 	}
 	cpCount := int(binary.BigEndian.Uint16(data[8:10]))
 	off := 10
-	utf8 := make(map[int]string, cpCount)
-	classes := make(map[int]int, cpCount)
-	nameAndTypes := make(map[int]int, cpCount)
-	type methodref struct{ classIdx, ntIdx int }
-	var methodrefs []methodref
+	cp := &classConstantPool{
+		utf8:         make(map[int]string, cpCount),
+		classes:      make(map[int]int, cpCount),
+		nameAndTypes: make(map[int]int, cpCount),
+	}
 
 	u16 := func() (int, bool) {
 		if off+2 > len(data) {
@@ -40,45 +49,45 @@ func classUsesMethodHandleInvoke(data []byte) bool {
 
 	for i := 1; i < cpCount; i++ {
 		if off >= len(data) {
-			return false
+			return nil, false
 		}
 		switch tag := data[off]; tag {
 		case 1: // Utf8
 			off++
 			n, ok := u16()
 			if !ok || off+n > len(data) {
-				return false
+				return nil, false
 			}
-			utf8[i] = string(data[off : off+n])
+			cp.utf8[i] = string(data[off : off+n])
 			off += n
 		case 7: // Class
 			off++
 			nameIdx, ok := u16()
 			if !ok {
-				return false
+				return nil, false
 			}
-			classes[i] = nameIdx
+			cp.classes[i] = nameIdx
 		case 12: // NameAndType
 			off++
 			nameIdx, ok := u16()
 			if !ok {
-				return false
+				return nil, false
 			}
 			if _, ok := u16(); !ok { // descriptor index, not needed
-				return false
+				return nil, false
 			}
-			nameAndTypes[i] = nameIdx
+			cp.nameAndTypes[i] = nameIdx
 		case 10: // Methodref
 			off++
 			classIdx, ok := u16()
 			if !ok {
-				return false
+				return nil, false
 			}
 			ntIdx, ok := u16()
 			if !ok {
-				return false
+				return nil, false
 			}
-			methodrefs = append(methodrefs, methodref{classIdx, ntIdx})
+			cp.methodrefs = append(cp.methodrefs, classMethodref{classIdx, ntIdx})
 		case 9, 11: // Fieldref, InterfaceMethodref
 			off += 5
 		case 3, 4: // Integer, Float
@@ -97,15 +106,67 @@ func classUsesMethodHandleInvoke(data []byte) bool {
 		case 19, 20: // Module, Package
 			off += 3
 		default:
-			return false
+			return nil, false
 		}
 	}
+	return cp, true
+}
 
-	for _, mr := range methodrefs {
-		if utf8[classes[mr.classIdx]] != "java/lang/invoke/MethodHandle" {
+// className returns the internal name (e.g. "java/lang/String") of a
+// CONSTANT_Class pool entry, or "" when the entry does not resolve.
+func (cp *classConstantPool) className(classIdx int) string {
+	nameIdx, ok := cp.classes[classIdx]
+	if !ok {
+		return ""
+	}
+	return cp.utf8[nameIdx]
+}
+
+// classRefsKotlin reports whether a .class file has a symbolic
+// (constant-pool CONSTANT_Class) reference to any kotlin/* class —
+// a real type the code loads, calls, or extends. A kotlin name that
+// appears only as a Utf8 string (a Kotlin suspend-lambda debug
+// signature, a string literal) is NOT a reference: the class runs
+// fine without the stdlib, and the merge gate must not fail on it.
+// Malformed input returns false, like the MethodHandle check below.
+func classRefsKotlin(data []byte) bool {
+	cp, ok := parseClassConstantPool(data)
+	if !ok {
+		return false
+	}
+	for classIdx := range cp.classes {
+		if strings.HasPrefix(cp.className(classIdx), "kotlin/") {
+			return true
+		}
+	}
+	return false
+}
+
+// classUsesMethodHandleInvoke reports whether a .class file's constant
+// pool contains a Methodref to java/lang/invoke/MethodHandle.invoke
+// or .invokeExact — the two polymorphic-signature methods D8 refuses
+// to dex below Android O (API 26): "MethodHandle.invoke and
+// MethodHandle.invokeExact are only supported starting with Android O
+// (--min-api 26)".
+//
+// The real case is Guava: two classes in the whole guava-jre tree
+// (Hashing$Crc32cMethodHandles, ChecksumHashFunction$
+// ChecksumMethodHandles) call invokeExact, and Xtend's runtime libs
+// pull Guava in — so every Xtend project on a low minSdk trips D8
+// even though nothing ever calls those hashing classes. Malformed
+// input returns false (keep the class; D8 will then report it
+// loudly, as today), so a parse failure can never silently drop a
+// class the build needs.
+func classUsesMethodHandleInvoke(data []byte) bool {
+	cp, ok := parseClassConstantPool(data)
+	if !ok {
+		return false
+	}
+	for _, mr := range cp.methodrefs {
+		if cp.className(mr.classIdx) != "java/lang/invoke/MethodHandle" {
 			continue
 		}
-		if name := utf8[nameAndTypes[mr.ntIdx]]; name == "invoke" || name == "invokeExact" {
+		if name := cp.utf8[cp.nameAndTypes[mr.ntIdx]]; name == "invoke" || name == "invokeExact" {
 			return true
 		}
 	}
