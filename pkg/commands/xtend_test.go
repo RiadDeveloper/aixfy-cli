@@ -66,7 +66,7 @@ func TestRunXtendCompiler(t *testing.T) {
 		t.Fatalf("write template .xtend: %v", err)
 	}
 	genDir := filepath.Join(dir, "gen")
-	if _, err := runXtendCompiler(compilerJars, projectCp, filepath.Join(dir, "src"), genDir, javaExe, nil); err != nil {
+	if _, err := runXtendCompiler(compilerJars, projectCp, []string{filepath.Join(dir, "src")}, genDir, javaExe, nil); err != nil {
 		t.Fatalf("runXtendCompiler (good file): %v", err)
 	}
 	generated := filepath.Join(genDir, "com", "example", "xtendtest", "Greeter.java")
@@ -89,6 +89,42 @@ func TestRunXtendCompiler(t *testing.T) {
 		t.Fatalf("generated template Java must interpolate the name variable:\n%s", string(templateData))
 	}
 
+	// Extra source root: a .xtend file may call a Java type that
+	// lives only in a second source root — this is how an Xtend
+	// component calls the AIDL-generated Stub (X05): the `aidl`
+	// tool writes ICalc.java to the gen/aidl dir, which the build
+	// passes as an extra source root. Without the extra root the
+	// compiler fails with "cannot be resolved to a type".
+	extraDir := filepath.Join(dir, "extra-src", "com", "example", "aidl")
+	if err := os.MkdirAll(extraDir, 0755); err != nil {
+		t.Fatalf("mkdir extra src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(extraDir, "ICalc.java"), []byte("package com.example.aidl;\n\npublic interface ICalc {\n  int add(int a, int b);\n}\n"), 0644); err != nil {
+		t.Fatalf("write ICalc.java: %v", err)
+	}
+	callerDir := filepath.Join(dir, "src", "com", "example", "xtendtest")
+	if err := os.WriteFile(filepath.Join(callerDir, "Caller.xtend"), []byte("package com.example.xtendtest\n\nimport com.example.aidl.ICalc\n\nclass Caller {\n  val ICalc calc\n  new(ICalc calc) {\n    this.calc = calc\n  }\n  def int addVia(int a, int b) {\n    calc.add(a, b)\n  }\n}\n"), 0644); err != nil {
+		t.Fatalf("write Caller.xtend: %v", err)
+	}
+	extraGen := filepath.Join(dir, "extra-gen")
+	if _, err := runXtendCompiler(compilerJars, projectCp, []string{filepath.Join(dir, "src"), filepath.Join(dir, "extra-src")}, extraGen, javaExe, nil); err != nil {
+		t.Fatalf("runXtendCompiler (extra source root): %v", err)
+	}
+	callerGen := filepath.Join(extraGen, "com", "example", "xtendtest", "Caller.java")
+	callerData, err := os.ReadFile(callerGen)
+	if err != nil {
+		t.Fatalf("read generated Caller.java: %v", err)
+	}
+	if !strings.Contains(string(callerData), "public int addVia(final int a, final int b)") {
+		t.Fatalf("generated Caller.java is missing the addVia method:\n%s", string(callerData))
+	}
+	// The extra root's Java must NOT be copied into the output
+	// dir: it already feeds javac from its own location, and a
+	// second copy would compile the same class twice.
+	if _, err := os.Stat(filepath.Join(extraGen, "com", "example", "aidl", "ICalc.java")); !os.IsNotExist(err) {
+		t.Fatal("Xtend compiler copied the extra source root's Java into the output dir — ICalc.java must stay out of gen/")
+	}
+
 	// Broken file: undefined variable — the compiler must fail
 	// (exit 1) and the error must name the problem.
 	brokenDir := filepath.Join(dir, "broken-src", "com", "example", "broken")
@@ -99,7 +135,7 @@ func TestRunXtendCompiler(t *testing.T) {
 		t.Fatalf("write broken .xtend: %v", err)
 	}
 	brokenGen := filepath.Join(dir, "broken-gen")
-	if _, err := runXtendCompiler(compilerJars, projectCp, filepath.Join(dir, "broken-src"), brokenGen, javaExe, nil); err == nil {
+	if _, err := runXtendCompiler(compilerJars, projectCp, []string{filepath.Join(dir, "broken-src")}, brokenGen, javaExe, nil); err == nil {
 		t.Fatal("expected the compiler to fail on a broken .xtend file, got nil error")
 	} else if !strings.Contains(err.Error(), "unknownVariable") {
 		t.Fatalf("compiler error must name the problem, got: %v", err)
