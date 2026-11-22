@@ -93,7 +93,7 @@ data class CompilerArgs(
                 kaptClasspath = getList("kapt-cp"),
                 kaptOutputDir = get("kapt-out").ifBlank { get("out") + "-kapt" },
                 jvmTarget = get("jvm-target").ifBlank { "1.8" },
-                kotlinVersion = get("kotlin-ver").ifBlank { "1.9.24" },
+                kotlinVersion = get("kotlin-ver").ifBlank { "2.4.21" },
                 verbose = map.containsKey("verbose"),
                 version = map.containsKey("version"),
                 extraFlags = map["flag"] ?: emptyList(),
@@ -136,7 +136,7 @@ data class CompilerArgs(
               --kapt-cp <jars>    Annotation processor classpath (aixfy-processor.jar)
               --kapt-out <dir>    Output directory for kapt stubs/generated classes
               --jvm-target <ver>  JVM bytecode target (default: 1.8)
-              --kotlin-ver <ver>  Kotlin engine version (informational, default: 1.9.24)
+              --kotlin-ver <ver>  Kotlin engine version (informational, default: 2.4.21)
               --verbose           Enable verbose output
               --version           Print the version and exit
               --flag <flag>       Pass an extra raw flag to the underlying compiler

@@ -2,7 +2,7 @@ import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 import java.net.URL
 
 plugins {
-    kotlin("jvm") version "1.9.24"
+    kotlin("jvm") version "2.4.21"
     id("com.github.johnrengelman.shadow") version "8.1.1"
     application
 }
@@ -20,7 +20,7 @@ repositories {
 dependencies {
     implementation("org.gradle:gradle-tooling-api:9.9.2")
     implementation("org.slf4j:slf4j-simple:1.7.36")
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:1.9.24")
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
 }
 
 application {

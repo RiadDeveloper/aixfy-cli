@@ -1475,8 +1475,19 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar s
 	return pr.RunExecutable(bc.javaExe(), javaArgs, bc.processorEnv())
 }
 
-// compileKtFilesWithKaptCli is the original compilation path using JetBrains' KaptCli.
-// This is used as a fallback when aixfyc.jar has not been built yet.
+// compileKtFilesWithKaptCli is the fallback compilation path when
+// AixfyC (aixfyc.jar) is absent. It drives the plain K2JVMCompiler
+// CLI with the kapt3 compiler plugin — the same plugin options
+// AixfyC passes programmatically (see KotlinCompiler.kt).
+//
+// The old implementation invoked KaptCli with -Kapt-mode=compile;
+// Kotlin 2.x removed that mode ("KAPT compile mode is not
+// supported in Kotlin 2.x"), so the fallback now goes through the
+// compiler CLI instead. The kapt javacArguments option (source /
+// target level for the stub compile) is intentionally omitted here:
+// encoding it needs Java ObjectOutputStream bytes, and without it
+// kapt only warns about the source version — the build still
+// succeeds, exactly as the AixfyC path did before it was added.
 func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath []string, ktVer string, files []string) error {
 	// Kapt compiler workaround
 	kaptJars, err := bc.lib.KaptJars(ktVer)
@@ -1484,12 +1495,6 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 		return fmt.Errorf("kapt jar not resolved: %v", err)
 	}
 	kaptJar := kaptJars[0]
-	duplicateKaptJar := filepath.Join(filepath.Dir(kaptJar), "kotlin-annotation-processing.jar")
-	if filepath.Clean(kaptJar) != filepath.Clean(duplicateKaptJar) {
-		if err := copyFile(kaptJar, duplicateKaptJar); err != nil {
-			return fmt.Errorf("failed to copy kapt jar %s to %s: %w", kaptJar, duplicateKaptJar, err)
-		}
-	}
 
 	toolsJarPath := ""
 	jh, err := bc.fs.JavaHomeDir()
@@ -1505,6 +1510,14 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 		return err
 	}
 
+	// Kotlin 2.4's compiler needs the daemon client and coroutines
+	// on its own classpath (KotlinCoreEnvironment references
+	// CoroutineScope at startup); the 1.9 embeddable bundled what
+	// it needed, 2.4 splits it into separate artifacts. They arrive
+	// through the resolver's transitive tree when present — and
+	// KotlincJars already walks that tree — so nothing extra is
+	// resolved here; a missing one fails loudly below with the
+	// ClassNotFoundException naming it.
 	javaClasspath := append([]string{}, kotlincJars...)
 	javaClasspath = append(javaClasspath, kaptJars...)
 	if toolsJarPath != "" {
@@ -1516,18 +1529,29 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 		return err
 	}
 
+	kaptOut := bc.fs.BuildKaptDir()
+	kaptStubs := filepath.Join(kaptOut, "stubs")
+	kaptSources := filepath.Join(kaptOut, "sources")
+	kaptClasses := filepath.Join(kaptOut, "classes")
+	for _, d := range []string{kaptStubs, kaptSources, kaptClasses} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			return err
+		}
+	}
+
 	kotlincArgs := []string{
 		"-cp", strings.Join(shortPaths(append(classpath, procClasspath)), getCpSeparator()),
-		"-Kapt-classes=" + getShortPath(bc.fs.BuildKaptDir()),
-		"-Kapt-sources=" + getShortPath(bc.fs.BuildKaptDir()),
-		"-Kapt-stubs=" + getShortPath(bc.fs.BuildKaptDir()),
-		"-Kapt-classpath=" + getShortPath(procClasspath),
-		"-Kapt-mode=compile",
-		"-Kapt-strip-metadata=true",
-		"-Kapt-use-light-analysis=true",
+		"-Xplugin=" + getShortPath(kaptJar),
+		"-P", "plugin:org.jetbrains.kotlin.kapt3:sources=" + getShortPath(kaptSources),
+		"-P", "plugin:org.jetbrains.kotlin.kapt3:classes=" + getShortPath(kaptClasses),
+		"-P", "plugin:org.jetbrains.kotlin.kapt3:stubs=" + getShortPath(kaptStubs),
+		"-P", "plugin:org.jetbrains.kotlin.kapt3:apclasspath=" + getShortPath(procClasspath),
+		"-P", "plugin:org.jetbrains.kotlin.kapt3:aptMode=stubsAndApt",
+		"-P", "plugin:org.jetbrains.kotlin.kapt3:correctErrorTypes=true",
+		"-P", "plugin:org.jetbrains.kotlin.kapt3:stripMetadata=true",
+		"-P", "plugin:org.jetbrains.kotlin.kapt3:useLightAnalysis=true",
 		"-no-stdlib",
 		"-d", getShortPath(bc.fs.BuildClassesDir()),
-		"-Kapt-javac-option:-source=" + strconv.Itoa(cfg.JavaRelease()),
 		"-jvm-target", cfg.JvmTarget(),
 	}
 	kotlincArgs = append(kotlincArgs, shortPaths(files)...)
@@ -1559,7 +1583,7 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 	}
 	javaArgs = append(javaArgs,
 		"-cp", strings.Join(shortPaths(javaClasspath), getCpSeparator()),
-		"org.jetbrains.kotlin.kapt.cli.KaptCli",
+		"org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
 		"@"+getShortPath(argsFile),
 	)
 
@@ -3257,7 +3281,11 @@ func (bc *BuildCommand) devDepsNeedSync(cfg *config.Config) bool {
 	if cfg != nil && cfg.Kotlin.Enabled {
 		ktVer := cfg.Kotlin.CompilerVersion
 		if ktVer == "" {
-			ktVer = "1.8.0"
+			// Was a hardcoded "1.8.0": a version the 2.4 engine
+			// cannot even parse as a language version, so every
+			// Kotlin project without an explicit pin failed the
+			// sync check. The default pin is the single source.
+			ktVer = utils.DefaultKtVersion
 		}
 		if !bc.lib.HasLocalKotlin(ktVer) {
 			compCoord := services.KotlinGroupId + ":kotlin-compiler-embeddable:" + ktVer

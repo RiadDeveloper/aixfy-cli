@@ -35,7 +35,7 @@ Instead of letting `javac` blindly succeed and producing an `.aix` that crashes 
 Aixfy bundles most of its own toolchain instead of relying on system-installed SDKs. It ships the exact versions of the tools it needs — except `javac`, which comes from your own JDK (`JAVA_HOME`/PATH), and `aixfy doctor` likewise needs a JDK installed to check against. (Building the CLI itself from source needs Go.)
 
 - `lib/tools/` — `d8.jar` (the modern Android dexer), the annotation processor jar, the desugarer, the Jetifier, and the relocator. ProGuard lives separately in `lib/proguard/` (`proguard-7.9.1.jar`).
-- `lib/kotlin-compiler/` — the AixfyC Kotlin compiler driver (fat jar wrapping kotlin-compiler-embeddable 1.9.24).
+- `lib/kotlin-compiler/` — the AixfyC Kotlin compiler driver (fat jar wrapping kotlin-compiler-embeddable 2.4.21).
 - `lib/appinventor/` — the App Inventor runtime APIs (e.g., `appinventor-annotations.jar`, `AndroidRuntime.jar`).
 - `javac` comes from the user's own JDK (`JAVA_HOME`/PATH); there is no bundled `javac` or `aapt2`.
 

@@ -4,7 +4,7 @@
 Gradle 7.4.2 cannot run in this sandbox: the runtime blocks Java
 localhost TCP, so the Gradle daemon handshake fails ("Unexpected type
 tag 109"). Rebuild `lib/tools/aixfy-processor.jar` by hand instead:
-`scripts/rebuild-processor-jar.sh` — kotlinc 1.9.24 (embeddable, from
+`scripts/rebuild-processor-jar.sh` — kotlinc 2.4.21 (embeddable, from
 the Gradle cache) with the serialization plugin, then a manual shadow
 jar, then ProGuard 7.4.2 + proguard-core 9.1.1 (that is the version
 proguard-base 7.4.2 actually depends on) with its log4j/gson deps.
@@ -17,7 +17,7 @@ Verify the rebuilt jar by building a real project and checking
   lives in `aixfy-annotation-processor/.../annotations/UsesNativeLibraries.kt`,
   is compiled into both `lib/tools/aixfy-processor.jar` (rebuild with
   `scripts/rebuild-processor-jar.sh`) and `lib/appinventor/annotations.jar`
-  (compile the one file with kotlinc 1.9.24 and add the class with a
+  (compile the one file with kotlinc 2.4.21 and add the class with a
   1980-01-01 timestamp — there is no script for annotations.jar).
   The processor reads it via annotation mirrors (plus superclasses,
   like MIT) and emits the `"native"` key in

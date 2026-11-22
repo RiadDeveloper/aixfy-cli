@@ -1,7 +1,7 @@
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 
 plugins {
-    kotlin("jvm") version "1.9.24"
+    kotlin("jvm") version "2.4.21"
     id("com.github.johnrengelman.shadow") version "8.1.1"
     application
 }
@@ -15,12 +15,12 @@ repositories {
 
 dependencies {
     // Kotlin compiler engine and annotation processing (Kapt)
-    implementation("org.jetbrains.kotlin:kotlin-compiler-embeddable:1.9.24")
-    implementation("org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:1.9.24")
+    implementation("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.4.21")
+    implementation("org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:2.4.21")
 
     // Stdlib and reflection
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:1.9.24")
-    implementation("org.jetbrains.kotlin:kotlin-reflect:1.9.24")
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
+    implementation("org.jetbrains.kotlin:kotlin-reflect:2.4.21")
 
     // Compiler support libraries (Trove4j, Annotations)
     implementation("org.jetbrains.intellij.deps:trove4j:1.0.20200330")
@@ -35,11 +35,11 @@ tasks.named<ShadowJar>("shadowJar") {
     configurations = listOf(project.configurations.runtimeClasspath.get())
     archiveBaseName.set("kotlin-compiler")
     archiveClassifier.set("")
-    archiveVersion.set("1.9.24")
+    archiveVersion.set("2.4.21")
     manifest {
         attributes["Main-Class"] = "com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt"
         attributes["AixfyC-Version"] = "1.0.0"
-        attributes["Kotlin-Engine"] = "1.9.24"
+        attributes["Kotlin-Engine"] = "2.4.21"
     }
 
     exclude("META-INF/licenses/**")

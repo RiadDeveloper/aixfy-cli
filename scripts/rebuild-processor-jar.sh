@@ -16,6 +16,7 @@ unset JDK_JAVA_OPTIONS
 
 PROJ="$REPO_ROOT/aixfy-annotation-processor"
 M2="$HOME_DIR/.gradle/caches/modules-2/files-2.1"
+MVN="$HOME_DIR/workspace/maven-cache/maven2"
 WORK="$HOME_DIR/workspace/aixfy-rebuild-work/processor"
 rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/uber"
 
@@ -25,7 +26,7 @@ rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/uber"
 # path), and say so when there was more than one candidate.
 find_jar() {
   local matches count picked
-  matches=$(find "$M2" -name "$1" 2>/dev/null | grep -v sources | sort)
+  matches=$( { find "$M2" "$MVN" -name "$1" 2>/dev/null | grep -v sources | sort; } )
   count=$(printf '%s' "$matches" | grep -c . || true)
   if [ "$count" -eq 0 ]; then
     echo ""
@@ -37,11 +38,11 @@ find_jar() {
   picked=$(printf '%s\n' "$matches" | while read -r f; do stat -c '%Y %n' "$f"; done | sort -rn -k1,1 -k2 | head -1 | cut -d' ' -f2-)
   echo "$picked"
 }
-KOTLINC=$(find_jar "kotlin-compiler-embeddable-1.9.24.jar")
-SER_PLUGIN=$(find_jar "kotlin-serialization-compiler-plugin-embeddable-1.9.24.jar")
-STDLIB=$(find_jar "kotlin-stdlib-1.9.24.jar")
-STDLIB7=$(find_jar "kotlin-stdlib-jdk7-1.9.24.jar")
-STDLIB8=$(find_jar "kotlin-stdlib-jdk8-1.9.24.jar")
+KOTLINC=$(find_jar "kotlin-compiler-embeddable-2.4.21.jar")
+SER_PLUGIN=$(find_jar "kotlin-serialization-compiler-plugin-embeddable-2.4.21.jar")
+STDLIB=$(find_jar "kotlin-stdlib-2.4.21.jar")
+STDLIB7=$(find_jar "kotlin-stdlib-jdk7-2.4.21.jar")
+STDLIB8=$(find_jar "kotlin-stdlib-jdk8-2.4.21.jar")
 ANNOT=$(find_jar "annotations-13.0.jar")
 COMMONMARK=$(find_jar "commonmark-0.19.0.jar")
 AUTOLINK_EXT=$(find_jar "commonmark-ext-autolink-0.19.0.jar")
@@ -52,7 +53,9 @@ SER_CORE=$(find_jar "kotlinx-serialization-core-jvm-1.4.0.jar")
 SNAKE=$(find_jar "snakeyaml-engine-2.3.jar")
 AUTOSVC_ANN=$(find_jar "auto-service-annotations-1.0.1.jar")
 TROVE=$(find_jar "trove4j-1.0.20200330.jar")
-SCRIPT_RT=$(find_jar "kotlin-script-runtime-1.9.24.jar")
+SCRIPT_RT=$(find_jar "kotlin-script-runtime-2.4.21.jar")
+DAEMON=$(find_jar "kotlin-daemon-embeddable-2.4.21.jar")
+COROUTINES=$(find_jar "kotlinx-coroutines-core-jvm-1.8.0.jar")
 SHADED_JSON="$PROJ/libs/shaded-json.jar"
 ANDROID_RT="$REPO_ROOT/lib/appinventor/AndroidRuntime.jar"
 PROGUARD=$(find_jar "proguard-base-7.4.2.jar")
@@ -63,7 +66,7 @@ PG_LOG4J_API=$(find_jar "log4j-api-2.19.0.jar")
 PG_LOG4J_CORE=$(find_jar "log4j-core-2.19.0.jar")
 PG_JSON=$(find_jar "json-20220924.jar")
 
-for j in "$KOTLINC" "$SER_PLUGIN" "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$COMMONMARK" "$AUTOLINK_EXT" "$TASKLIST_EXT" "$AUTOLINK" "$KAML" "$SER_CORE" "$SNAKE" "$AUTOSVC_ANN" "$SHADED_JSON" "$ANDROID_RT" "$PROGUARD" "$PROGUARD_CORE" "$PG_STDLIB8" "$PG_GSON" "$PG_LOG4J_API" "$PG_LOG4J_CORE" "$PG_JSON" "$TROVE" "$SCRIPT_RT"; do
+for j in "$KOTLINC" "$SER_PLUGIN" "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$COMMONMARK" "$AUTOLINK_EXT" "$TASKLIST_EXT" "$AUTOLINK" "$KAML" "$SER_CORE" "$SNAKE" "$AUTOSVC_ANN" "$SHADED_JSON" "$ANDROID_RT" "$PROGUARD" "$PROGUARD_CORE" "$PG_STDLIB8" "$PG_GSON" "$PG_LOG4J_API" "$PG_LOG4J_CORE" "$PG_JSON" "$TROVE" "$SCRIPT_RT" "$DAEMON" "$COROUTINES"; do
   [ -f "$j" ] || { echo "MISSING: $j"; exit 1; }
 done
 echo "all jars found"
@@ -72,7 +75,7 @@ CP="$STDLIB:$STDLIB7:$STDLIB8:$ANNOT:$COMMONMARK:$AUTOLINK_EXT:$TASKLIST_EXT:$AU
 
 echo "=== compiling ==="
 # shellcheck disable=SC2046
-java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
+java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT:$DAEMON:$COROUTINES" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
   -cp "$CP" -d "$WORK/classes" -jvm-target 1.8 \
   -Xplugin="$SER_PLUGIN" \
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)

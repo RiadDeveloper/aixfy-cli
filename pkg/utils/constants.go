@@ -11,7 +11,7 @@ const (
 	ConfigTimestampKey          = "AIXFY-yaml"
 	AndroidManifestTimestampKey = "android-manifest-xml"
 
-	DefaultKtVersion = "1.9.24"
+	DefaultKtVersion = "2.4.21"
 
 	AnnotationProcVersion = "1.0.0"
 	// MIT nb207 runtime, rebuilt from appinventor-sources @ 006ad27d

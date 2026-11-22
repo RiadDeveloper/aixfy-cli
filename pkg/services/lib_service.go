@@ -41,7 +41,7 @@ const (
 	// Update KotlinEngineVersion to change the underlying Kotlin compiler engine.
 	// Both versions are fully independent of each other.
 	AixfycVersion       = "1.0.0"
-	KotlinEngineVersion = "1.9.24"
+	KotlinEngineVersion = "2.4.21"
 
 	// Xtend — the compiler version Aixfy pins, and the two
 	// runtime libraries generated Xtend code may need. 2.38.0 is

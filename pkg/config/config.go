@@ -627,6 +627,26 @@ func (c *Config) Validate() error {
 	if c.CompileSDK != 0 && int(c.CompileSDK) < c.MinSDK {
 		return fmt.Errorf("compile_sdk %d is below min_sdk %d (compile_sdk must be at least min_sdk)", c.CompileSDK, c.MinSDK)
 	}
+	// Kotlin 2.4 dropped language versions 1.x entirely: the
+	// compiler rejects -language-version 1.9 with "language version
+	// 1.9 is no longer supported". Catch a stale pin here, at load
+	// time, with a message that says what to do — instead of
+	// letting the compiler fail cryptically mid-build. A pin newer
+	// than the bundled engine is only a warning (the driver
+	// compiles with the engine version); a pin older than 2.0 can
+	// never work, so it is an error.
+	for _, ver := range []string{c.KotlinVersion, c.Kotlin.CompilerVersion} {
+		if ver == "" {
+			continue
+		}
+		major, _, ok := parseKotlinVersion(ver)
+		if !ok {
+			return fmt.Errorf("kotlin_version %q is not a version like \"2.4.21\"", ver)
+		}
+		if major < 2 {
+			return fmt.Errorf("kotlin_version %q is no longer supported — the Kotlin 2.4 compiler dropped language versions 1.x; remove the pin or raise it to 2.0 or newer (the bundled default is %s)", ver, utils.DefaultKtVersion)
+		}
+	}
 	switch c.Resolver {
 	case "", "gradle", "maven":
 	default:
@@ -744,4 +764,24 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// parseKotlinVersion splits a version like "2.4.21" (quotes and a
+// trailing "-RC" style suffix tolerated) into major/minor. ok is
+// false when the first two parts are not numbers.
+func parseKotlinVersion(ver string) (major, minor int, ok bool) {
+	ver = strings.Trim(strings.TrimSpace(ver), `"'`)
+	if i := strings.IndexAny(ver, "-+"); i >= 0 {
+		ver = ver[:i]
+	}
+	parts := strings.Split(ver, ".")
+	if len(parts) < 2 {
+		return 0, 0, false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return major, minor, true
 }

@@ -9,7 +9,7 @@ import kotlin.system.exitProcess
  * It wraps the Kotlin compiler embeddable API with a clean, versioned interface.
  *
  * Version: 1.0.0
- * Kotlin engine: 1.9.24 (configurable via --kotlin-ver)
+ * Kotlin engine: 2.4.21 (configurable via --kotlin-ver)
  *
  * Usage:
  *   java -cp kotlinc-engine.jar:aixfyc.jar com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt [options] [sources]
@@ -26,7 +26,7 @@ fun main(rawArgs: Array<String>) {
 
     // --version used to print a hardcoded engine version before the
     // args were even parsed, so `--version --kotlin-ver 2.0.0` still
-    // claimed 1.9.24. Parse first, then report the engine version
+    // claimed 2.4.21. Parse first, then report the engine version
     // the caller actually asked for.
     if (args.version) {
         println("AixfyC 1.0.0 (Kotlin engine ${args.kotlinVersion})")

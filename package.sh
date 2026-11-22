@@ -139,7 +139,7 @@ for jar in \
     "lib/tools/d8.jar" \
     "lib/tools/jetifier.jar" \
     "lib/tools/asm-9.6.jar" \
-    "lib/kotlin-compiler/kotlin-compiler-1.9.24.jar" \
+    "lib/kotlin-compiler/kotlin-compiler-2.4.21.jar" \
     "lib/proguard/proguard-7.9.1.jar" \
     "lib/tools/rt.jar" \
     "lib/android/android-35/android.jar" ; do

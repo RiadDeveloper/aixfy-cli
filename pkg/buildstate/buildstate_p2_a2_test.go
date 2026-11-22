@@ -65,7 +65,7 @@ func TestP2_A2_FingerprintCoversCachedArtifacts(t *testing.T) {
 	if err := os.MkdirAll(fs.DotAIXFYDir(), 0755); err != nil {
 		t.Fatalf("mkdir .AIXFY: %v", err)
 	}
-	syncJSON := `{"dependencies":["com.google.code.gson:gson:2.10.1"],"shared_deps":[],"provided_dependencies":["com.example:prov:1.0.0"],"compile_time":[],"excludes":[],"kotlin_enabled":false,"kotlin_version":"1.9.24","resolver":"gradle","repositories":[]}` + "\n"
+	syncJSON := `{"dependencies":["com.google.code.gson:gson:2.10.1"],"shared_deps":[],"provided_dependencies":["com.example:prov:1.0.0"],"compile_time":[],"excludes":[],"kotlin_enabled":false,"kotlin_version":"2.4.21","resolver":"gradle","repositories":[]}` + "\n"
 	if err := os.WriteFile(filepath.Join(fs.DotAIXFYDir(), "last_sync.json"), []byte(syncJSON), 0644); err != nil {
 		t.Fatalf("write last_sync.json: %v", err)
 	}

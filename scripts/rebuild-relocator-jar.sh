@@ -38,10 +38,10 @@ find_jar() {
   picked=$(printf '%s\n' "$matches" | while read -r f; do stat -c '%Y %n' "$f"; done | sort -rn -k1,1 -k2 | head -1 | cut -d' ' -f2-)
   echo "$picked"
 }
-KOTLINC=$(find_jar "kotlin-compiler-embeddable-1.9.24.jar")
-STDLIB=$(find_jar "kotlin-stdlib-1.9.24.jar")
-STDLIB7=$(find_jar "kotlin-stdlib-jdk7-1.9.24.jar")
-STDLIB8=$(find_jar "kotlin-stdlib-jdk8-1.9.24.jar")
+KOTLINC=$(find_jar "kotlin-compiler-embeddable-2.4.21.jar")
+STDLIB=$(find_jar "kotlin-stdlib-2.4.21.jar")
+STDLIB7=$(find_jar "kotlin-stdlib-jdk7-2.4.21.jar")
+STDLIB8=$(find_jar "kotlin-stdlib-jdk8-2.4.21.jar")
 ANNOT=$(find_jar "annotations-13.0.jar")
 ASM=$(find_jar "asm-9.7.1.jar")
 ASM_COMMONS=$(find_jar "asm-commons-9.7.1.jar")
@@ -53,9 +53,11 @@ ASM_COMMONS=$(find_jar "asm-commons-9.7.1.jar")
 # RelocatorKt.
 ASM_TREE=$(find_jar "asm-tree-9.7.1.jar")
 TROVE=$(find_jar "trove4j-1.0.20200330.jar")
-SCRIPT_RT=$(find_jar "kotlin-script-runtime-1.9.24.jar")
+SCRIPT_RT=$(find_jar "kotlin-script-runtime-2.4.21.jar")
+DAEMON=$(find_jar "kotlin-daemon-embeddable-2.4.21.jar")
+COROUTINES=$(find_jar "kotlinx-coroutines-core-jvm-1.8.0.jar")
 
-for j in "$KOTLINC" "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$ASM" "$ASM_COMMONS" "$ASM_TREE" "$TROVE" "$SCRIPT_RT"; do
+for j in "$KOTLINC" "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$ASM" "$ASM_COMMONS" "$ASM_TREE" "$TROVE" "$SCRIPT_RT" "$DAEMON" "$COROUTINES"; do
   [ -f "$j" ] || { echo "MISSING: $j"; exit 1; }
 done
 echo "all jars found"
@@ -64,7 +66,7 @@ CP="$STDLIB:$STDLIB7:$STDLIB8:$ANNOT:$ASM:$ASM_COMMONS"
 
 echo "=== compiling ==="
 # shellcheck disable=SC2046
-java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
+java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT:$DAEMON:$COROUTINES" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
   -cp "$CP" -d "$WORK/classes" -jvm-target 1.8 -module-name aixfy-relocator \
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
 echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"

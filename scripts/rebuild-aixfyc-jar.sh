@@ -1,18 +1,23 @@
 #!/bin/bash
-# Manual rebuild of the AixfyC driver jar (lib/kotlin-compiler/kotlin-compiler-1.9.24.jar)
+# Manual rebuild of the AixfyC driver jar (lib/kotlin-compiler/kotlin-compiler-2.4.21.jar)
 # without Gradle (Gradle daemon TCP is blocked by the sandbox runtime).
 # Mirrors aixfy-kotlin-compiler/build.gradle.kts (kotlinc, jvmTarget 11
 # — the shipped jar's classes are major version 55 — shadowJar of the
 # Kotlin compiler engine + Kapt + stdlib + reflect).
 #
-# Method: surgical replacement. The shipped jar is a 71 MB shadow jar whose
-# META-INF/services merges come from the Gradle shadow plugin; re-merging
-# them by hand risks silently dropping a service file. So the script
-# compiles the (small) AixfyC sources, then replaces ONLY this module's
-# own classes + .kotlin_module inside a copy of the shipped jar.
-# Every other entry is byte-identical to the shipped jar.
+# Method: full shadow rebuild from the component jars (NOT surgical
+# replacement). The 2.4.21 upgrade changes the engine itself, so
+# patching only AixfyC's own classes inside the 1.9.24 jar would keep
+# compiling with the old engine. The component jars are merged in
+# Gradle-shadow order (first wins on duplicates): compiler-embeddable,
+# kapt-embeddable, stdlib, reflect, daemon-embeddable, script-runtime,
+# coroutines, trove4j, annotations, then the freshly compiled AixfyC
+# classes. META-INF/services files are concatenated and de-duplicated
+# (kapt's CompilerPluginRegistrar/CommandLineProcessor services live
+# in the kapt jar, not the compiler jar — dropping them breaks kapt).
+# Signatures and root module-info.class are dropped, like shadow does.
 #
-# The replacement is done with Python's zipfile, NOT the `jar` tool:
+# The merge is done with Python's zipfile, NOT the `jar` tool:
 # `jar xf`/`jar cfm` mangle non-ASCII entry names (the jar embeds
 # javaslang/λ.class, which came back as javaslang/?.class and broke the
 # compiler at runtime) and synthesize a module-info.class the shipped
@@ -52,62 +57,106 @@ find_jar() {
   picked=$(printf '%s\n' "$matches" | while read -r f; do stat -c '%Y %n' "$f"; done | sort -rn -k1,1 -k2 | head -1 | cut -d' ' -f2-)
   echo "$picked"
 }
-KOTLINC=$(find_jar "kotlin-compiler-embeddable-1.9.24.jar")
-KAPT=$(find_jar "kotlin-annotation-processing-embeddable-1.9.24.jar")
-STDLIB=$(find_jar "kotlin-stdlib-1.9.24.jar")
-REFLECT=$(find_jar "kotlin-reflect-1.9.24.jar")
+KOTLINC=$(find_jar "kotlin-compiler-embeddable-2.4.21.jar")
+KAPT=$(find_jar "kotlin-annotation-processing-embeddable-2.4.21.jar")
+STDLIB=$(find_jar "kotlin-stdlib-2.4.21.jar")
+REFLECT=$(find_jar "kotlin-reflect-2.4.21.jar")
 TROVE=$(find_jar "trove4j-1.0.20200330.jar")
 ANNOT=$(find_jar "annotations-13.0.jar")
-SCRIPT_RT=$(find_jar "kotlin-script-runtime-1.9.24.jar")
+SCRIPT_RT=$(find_jar "kotlin-script-runtime-2.4.21.jar")
 
-for j in "$KOTLINC" "$KAPT" "$STDLIB" "$REFLECT" "$TROVE" "$ANNOT" "$SCRIPT_RT"; do
+DAEMON=$(find_jar "kotlin-daemon-embeddable-2.4.21.jar")
+COROUTINES=$(find_jar "kotlinx-coroutines-core-jvm-1.8.0.jar")
+
+for j in "$KOTLINC" "$KAPT" "$STDLIB" "$REFLECT" "$TROVE" "$ANNOT" "$SCRIPT_RT" "$DAEMON" "$COROUTINES"; do
   [ -f "$j" ] || { echo "MISSING: $j"; exit 1; }
 done
 echo "all jars found"
 
-CP="$KOTLINC:$KAPT:$STDLIB:$REFLECT:$TROVE:$ANNOT"
+# kotlin-build-tools-api is a compile dep of compiler-embeddable
+# 2.4.21, but its classes already ship inside the embeddable jar
+# (verified: 226 org/jetbrains/kotlin/build entries), so it is not
+# a separate shadow input. kotlin-reflect 1.6.10 is what the POM
+# lists, but the 2.4.21 reflect jar is the matching release build
+# and is what the script resolves; the old jar shipped reflect
+# classes the same way.
+
+CP="$KOTLINC:$KAPT:$STDLIB:$REFLECT:$TROVE:$ANNOT:$DAEMON:$COROUTINES"
 
 echo "=== compiling ==="
 # shellcheck disable=SC2046
-java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
+# 2.4.21's compiler needs kotlinx-coroutines (and the daemon client)
+# on its own classpath: KotlinCoreEnvironment references
+# CoroutineScope at startup, and the 1.9.24 embeddable bundled
+# what it needed while 2.4.21 splits it into separate artifacts.
+java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT:$DAEMON:$COROUTINES" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
   -cp "$CP" -d "$WORK/classes" -jvm-target 11 -module-name aixfyc \
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
 echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
 
-OUT_JAR="$REPO_ROOT/lib/kotlin-compiler/kotlin-compiler-1.9.24.jar"
-[ -f "$OUT_JAR" ] || { echo "MISSING shipped jar to patch: $OUT_JAR"; exit 1; }
-cp "$OUT_JAR" "$WORK/orig.jar"
+OUT_JAR="$REPO_ROOT/lib/kotlin-compiler/kotlin-compiler-2.4.21.jar"
 
-echo "=== replacing module classes in shipped jar ==="
-python3 - "$WORK/orig.jar" "$WORK/new.jar" "$WORK/classes" <<'PYEOF'
+echo "=== building shadow jar ==="
+python3 - "$WORK/new.jar" "$WORK/classes" "$KOTLINC" "$KAPT" "$STDLIB" "$REFLECT" "$DAEMON" "$SCRIPT_RT" "$COROUTINES" "$TROVE" "$ANNOT" <<'PYEOF'
 import os, sys, zipfile
-orig, new, classes_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-PKG = "com/riaddeveloper/aixfy/kotlincompiler/"
-MODULE = "META-INF/aixfyc.kotlin_module"
-with zipfile.ZipFile(orig) as zin:
-    # Keep the package directory entry itself: startswith(PKG) also
-    # matches "com/riaddeveloper/aixfy/kotlincompiler/", and dropping it
-    # is a needless deviation from the shipped jar (the JVM ignores
-    # directory entries, but there is no reason to lose one).
-    kept = [(i, zin.read(i.filename)) for i in zin.infolist()
-            if (i.filename == PKG or not i.filename.startswith(PKG)) and i.filename != MODULE]
-# Fresh classes get a fixed timestamp, so the rebuilt jar is reproducible.
-new_entries = []
+out, classes_dir = sys.argv[1], sys.argv[2]
+inputs = sys.argv[3:]
+seen = {}          # name -> (data, source jar)
+services = {}      # service name -> [lines in first-seen order]
+service_order = []
+def add_service(name, data, src):
+    lines = [l.strip() for l in data.decode("utf-8", "replace").splitlines()
+             if l.strip() and not l.strip().startswith("#")]
+    if name not in services:
+        services[name] = []
+        service_order.append(name)
+    for l in lines:
+        if l not in services[name]:
+            services[name].append(l)
+for src in inputs:
+    with zipfile.ZipFile(src) as zin:
+        for info in zin.infolist():
+            name = info.filename
+            if name.endswith("/"):
+                continue
+            if name == "META-INF/MANIFEST.MF":
+                continue
+            if name == "module-info.class":
+                continue
+            if name.startswith("META-INF/") and (name.endswith(".SF") or name.endswith(".DSA") or name.endswith(".RSA")):
+                continue
+            if name.startswith("META-INF/services/"):
+                add_service(name, zin.read(name), src)
+                continue
+            if name not in seen:
+                seen[name] = zin.read(name)
+# AixfyC's own classes win over any same-named entry (none expected).
 for root, dirs, files in os.walk(classes_dir):
     dirs.sort()
     for f in sorted(files):
         path = os.path.join(root, f)
         arc = os.path.relpath(path, classes_dir).replace(os.sep, "/")
-        zi = zipfile.ZipInfo(arc, date_time=(1980, 1, 1, 0, 0, 0))
+        seen[arc] = open(path, "rb").read()
+manifest = ("Manifest-Version: 1.0\r\n"
+            "Main-Class: com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt\r\n"
+            "AixfyC-Version: 1.0.0\r\n"
+            "Kotlin-Engine: 2.4.21\r\n\r\n").encode()
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+    zi = zipfile.ZipInfo("META-INF/MANIFEST.MF", date_time=(1980, 1, 1, 0, 0, 0))
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zout.writestr(zi, manifest)
+    for name in sorted(seen):
+        zi = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
         zi.compress_type = zipfile.ZIP_DEFLATED
         zi.external_attr = 0o644 << 16
-        new_entries.append((zi, open(path, "rb").read()))
-with zipfile.ZipFile(new, "w", zipfile.ZIP_DEFLATED) as zout:
-    for info, data in kept:
-        zout.writestr(info, data)
-    for info, data in new_entries:
-        zout.writestr(info, data)
-print(f"kept {len(kept)} entries, replaced with {len(new_entries)} fresh files")
+        zout.writestr(zi, seen[name])
+    for name in service_order:
+        body = ("\n".join(services[name]) + "\n").encode()
+        zi = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zi.external_attr = 0o644 << 16
+        zout.writestr(zi, body)
+print(f"shadow jar: {len(seen)} entries + {len(service_order)} merged services")
 PYEOF
 echo "rebuilt jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(stat -c %s "$WORK/new.jar")"
 cp "$WORK/new.jar" "$OUT_JAR"
@@ -117,12 +166,18 @@ echo "=== smoke check ==="
 "$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt >/dev/null \
   || { echo "SMOKE FAIL: AixfyCompilerKt class not found in rebuilt jar"; exit 1; }
 echo "AixfyCompilerKt class OK"
-# The non-ASCII entry the `jar` tool used to mangle must survive.
+# The kapt plugin services must survive the merge: they live in the
+# kapt jar, not the compiler jar, and without them annotation
+# processing never runs. (The old check asserted javaslang/λ.class
+# survived; Kotlin 2.4.21 no longer ships javaslang at all — JetBrains
+# removed that dependency — so the check now asserts the services.)
 python3 - "$OUT_JAR" <<'PYEOF'
 import sys, zipfile
 names = zipfile.ZipFile(sys.argv[1]).namelist()
-assert "javaslang/λ.class" in names, "SMOKE FAIL: javaslang/λ.class lost in rebuild"
-print("javaslang/λ.class OK")
+for svc in ("META-INF/services/org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar",
+            "META-INF/services/org.jetbrains.kotlin.compiler.plugin.CommandLineProcessor"):
+    assert svc in names, f"SMOKE FAIL: {svc} lost in rebuild"
+print("kapt plugin services OK")
 PYEOF
 # --verbose must no longer swallow the following positional source.
 SMOKE_DIR="$WORK/smoke"

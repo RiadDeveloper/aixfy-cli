@@ -22,7 +22,7 @@ import java.util.Base64
  * Authored by the Aixfy project. Not derived from Fast CLI or any third-party CLI.
  */
 object KotlinCompiler {
-    private const val ENGINE_VERSION = "1.9.24"
+    private const val ENGINE_VERSION = "2.4.21"
 
     private class Version(val major: Int, val minor: Int, val patch: Int) : Comparable<Version> {
         override fun compareTo(other: Version): Int {
@@ -78,12 +78,24 @@ object KotlinCompiler {
         AixfyLogger.info("Picked ${sourceFiles.size} source file(s)")
 
         // Resolve language/API version to target.
-        // AixfyC always uses the latest embedded engine (1.9.24) but can compile
-        // in any older Kotlin language mode via -language-version / -api-version.
-        // This means a user can set kotlin_version: '1.8.0' and get exact 1.8 semantics
-        // without downloading a separate compiler.
+        // AixfyC always uses the latest embedded engine (2.4.21) but can compile
+        // in any older Kotlin language mode the engine still accepts
+        // (2.0 and up) via -language-version / -api-version.
+        // Kotlin 2.4 removed language versions 1.x entirely: a user
+        // pinning kotlin_version: '1.9.x'/'1.8.x' must fail LOUDLY
+        // here (config validation normally catches it first — this
+        // is the backstop for direct AixfyC use), never silently
+        // clamp to 2.0, which would change the code's meaning.
         val engineVersion = Version.parse(ENGINE_VERSION)
         val requestedVersion = Version.parse(args.kotlinVersion)
+        if (requestedVersion != null && requestedVersion.major < 2) {
+            AixfyLogger.err(
+                "Kotlin version ${args.kotlinVersion} is no longer supported — " +
+                "the Kotlin 2.4 compiler dropped language versions 1.x. " +
+                "Remove the kotlin_version pin or raise it to 2.0 or newer."
+            )
+            return CompileResult(success = false, exitCode = 1)
+        }
         val targetLangVer: String? = when {
             requestedVersion == null -> null
             engineVersion != null && requestedVersion > engineVersion -> {
@@ -107,7 +119,9 @@ object KotlinCompiler {
             noStdlib = true
             freeArgs = sourceFiles.map { it.absolutePath }
             // Tell the compiler which Kotlin language version to target.
-            // Engine (1.9.24) is fully backwards-compatible with 1.6 → 1.9.
+            // Engine (2.4.21) accepts language versions 2.0–2.4
+            // (2.0/2.1 deprecated, 2.4 the default); 1.x is rejected
+            // above, before it can reach the compiler.
             if (targetLangVer != null) {
                 languageVersion = targetLangVer
                 apiVersion      = targetLangVer
@@ -275,6 +289,9 @@ object KotlinCompiler {
                 flag == "-Xno-call-assertions" -> compilerArgs.noCallAssertions = true
                 flag == "-Xno-receiver-assertions" -> compilerArgs.noReceiverAssertions = true
                 flag.startsWith("-Xjvm-default=") -> compilerArgs.jvmDefault = flag.removePrefix("-Xjvm-default=")
+                // -jvm-default is the stable spelling since 2.2;
+                // accept it alongside the old experimental -X form.
+                flag.startsWith("-jvm-default=") -> compilerArgs.jvmDefault = flag.removePrefix("-jvm-default=")
                 else -> AixfyLogger.warn("Ignoring unsupported --flag '$flag' (not a recognised kotlinc flag for AixfyC)")
             }
         }

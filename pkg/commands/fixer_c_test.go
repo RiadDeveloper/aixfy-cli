@@ -58,7 +58,7 @@ func TestStartTaskDoubleStartIsNoop(t *testing.T) {
 func TestGeneratedLibXMLReMatchesPlusVersion(t *testing.T) {
 	for _, name := range []string{
 		"com_example_foo_1_0_0+build.xml",
-		"org_jetbrains_kotlin_kotlin-stdlib_1_9_24.xml",
+		"org_jetbrains_kotlin_kotlin-stdlib_2_4_21.xml",
 		"provided-deps.xml",
 	} {
 		if !generatedLibXMLRe.MatchString(name) {
@@ -105,17 +105,17 @@ func TestXmlEscapeCoordinate(t *testing.T) {
 func TestUpdateCoordLineCompileTime(t *testing.T) {
 	lines := []string{
 		"compile_time:",
-		"  - 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'",
+		"  - 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'",
 		"dependencies:",
-		"  - 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'",
+		"  - 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'",
 	}
-	if !updateCoordLine(lines, "compile_time", "org.jetbrains.kotlin:kotlin-stdlib:1.9.24", "org.jetbrains.kotlin:kotlin-stdlib:1.9.25") {
+	if !updateCoordLine(lines, "compile_time", "org.jetbrains.kotlin:kotlin-stdlib:2.4.21", "org.jetbrains.kotlin:kotlin-stdlib:2.4.22") {
 		t.Fatal("should have replaced the compile_time item")
 	}
-	if !strings.Contains(lines[1], "1.9.25") {
+	if !strings.Contains(lines[1], "2.4.22") {
 		t.Fatalf("compile_time line not updated: %q", lines[1])
 	}
-	if strings.Contains(lines[3], "1.9.25") {
+	if strings.Contains(lines[3], "2.4.22") {
 		t.Fatalf("dependencies line must not be rewritten by a compile_time update: %q", lines[3])
 	}
 }

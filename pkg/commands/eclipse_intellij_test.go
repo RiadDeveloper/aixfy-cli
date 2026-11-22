@@ -119,17 +119,17 @@ func TestUpdateEclipseClasspathDedupesAndAttachesSources(t *testing.T) {
 
 	// Same jar twice (provided + extension, as KtDeps had for
 	// kotlin-stdlib) with a sources jar on one copy.
-	jar := "/libs/kotlin-stdlib-1.9.24.jar"
+	jar := "/libs/kotlin-stdlib-2.4.21.jar"
 	// Outside-project jars are written absolute (Abs + forward
 	// slashes) — on Windows that is D:/libs/..., so derive the
 	// expectation instead of hard-coding a Unix path.
 	jarPath := absSlash(jar)
-	srcPath := absSlash("/libs/kotlin-stdlib-1.9.24-sources.jar")
+	srcPath := absSlash("/libs/kotlin-stdlib-2.4.21-sources.jar")
 	provided := []resolver.Artifact{
-		{Coordinate: "org.jetbrains.kotlin:kotlin-stdlib:1.9.24", ArtifactFile: jar, Packaging: "jar", SourcesJar: "/libs/kotlin-stdlib-1.9.24-sources.jar"},
+		{Coordinate: "org.jetbrains.kotlin:kotlin-stdlib:2.4.21", ArtifactFile: jar, Packaging: "jar", SourcesJar: "/libs/kotlin-stdlib-2.4.21-sources.jar"},
 	}
 	extension := []resolver.Artifact{
-		{Coordinate: "org.jetbrains.kotlin:kotlin-stdlib:1.9.24", ArtifactFile: jar, Packaging: "jar"},
+		{Coordinate: "org.jetbrains.kotlin:kotlin-stdlib:2.4.21", ArtifactFile: jar, Packaging: "jar"},
 	}
 	if err := dc.updateEclipseClasspath(provided, extension); err != nil {
 		t.Fatalf("updateEclipseClasspath: %v", err)
@@ -456,7 +456,7 @@ func TestUpdateIntellijLibIndexKotlinFacet(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Kotlin on via kotlin_version, like the yml create writes.
-	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("kotlin_version: '1.9.24'\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("kotlin_version: '2.4.21'\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	imlPath := filepath.Join(dir, ".idea", "test.iml")

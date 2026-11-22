@@ -39,13 +39,13 @@ func fakeKotlincLib(t *testing.T, version string, jars ...string) *LibService {
 // stdlib is required; only the stdlib's presence earns an early
 // return, otherwise the cache lookup must run and error.
 func TestKotlinRuntimeJarsRequiresStdlib(t *testing.T) {
-	ls := fakeKotlincLib(t, "1.9.24", "annotations-13.0.jar")
-	if jars, err := ls.KotlinRuntimeJars("1.9.24"); err == nil {
+	ls := fakeKotlincLib(t, "2.4.21", "annotations-13.0.jar")
+	if jars, err := ls.KotlinRuntimeJars("2.4.21"); err == nil {
 		t.Fatalf("stdlib missing but KotlinRuntimeJars succeeded with %v", jars)
 	}
 
-	ls = fakeKotlincLib(t, "1.9.24", "kotlin-stdlib.jar", "annotations-13.0.jar")
-	jars, err := ls.KotlinRuntimeJars("1.9.24")
+	ls = fakeKotlincLib(t, "2.4.21", "kotlin-stdlib.jar", "annotations-13.0.jar")
+	jars, err := ls.KotlinRuntimeJars("2.4.21")
 	if err != nil {
 		t.Fatalf("stdlib present but KotlinRuntimeJars failed: %v", err)
 	}
@@ -54,8 +54,8 @@ func TestKotlinRuntimeJarsRequiresStdlib(t *testing.T) {
 	}
 
 	// Stdlib alone (no annotations) is still a usable runtime.
-	ls = fakeKotlincLib(t, "1.9.24", "kotlin-stdlib.jar")
-	jars, err = ls.KotlinRuntimeJars("1.9.24")
+	ls = fakeKotlincLib(t, "2.4.21", "kotlin-stdlib.jar")
+	jars, err = ls.KotlinRuntimeJars("2.4.21")
 	if err != nil {
 		t.Fatalf("stdlib-only KotlinRuntimeJars failed: %v", err)
 	}
@@ -68,13 +68,13 @@ func TestKotlinRuntimeJarsRequiresStdlib(t *testing.T) {
 // annotations-13.0.jar merely contains "annotation" and is not an
 // annotation processor.
 func TestKaptJarsRejectsAnnotationsJar(t *testing.T) {
-	ls := fakeKotlincLib(t, "1.9.24", "annotations-13.0.jar")
-	if jars, err := ls.KaptJars("1.9.24"); err == nil {
+	ls := fakeKotlincLib(t, "2.4.21", "annotations-13.0.jar")
+	if jars, err := ls.KaptJars("2.4.21"); err == nil {
 		t.Fatalf("no kapt jar present but KaptJars succeeded with %v", jars)
 	}
 
-	ls = fakeKotlincLib(t, "1.9.24", "annotations-13.0.jar", "kotlin-annotation-processing-embeddable.jar")
-	jars, err := ls.KaptJars("1.9.24")
+	ls = fakeKotlincLib(t, "2.4.21", "annotations-13.0.jar", "kotlin-annotation-processing-embeddable.jar")
+	jars, err := ls.KaptJars("2.4.21")
 	if err != nil {
 		t.Fatalf("embeddable kapt jar present but KaptJars failed: %v", err)
 	}
@@ -82,8 +82,8 @@ func TestKaptJarsRejectsAnnotationsJar(t *testing.T) {
 		t.Fatalf("want the embeddable kapt jar, got %v", jars)
 	}
 
-	ls = fakeKotlincLib(t, "1.9.24", "annotations-13.0.jar", "kotlin-annotation-processing.jar")
-	jars, err = ls.KaptJars("1.9.24")
+	ls = fakeKotlincLib(t, "2.4.21", "annotations-13.0.jar", "kotlin-annotation-processing.jar")
+	jars, err = ls.KaptJars("2.4.21")
 	if err != nil {
 		t.Fatalf("exact kapt jar present but KaptJars failed: %v", err)
 	}
