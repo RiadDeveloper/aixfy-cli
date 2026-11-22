@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -2445,6 +2446,20 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 }
 
 func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
+	// Snapshot the Kotlin module metadata before R8 runs: R8 drops
+	// .kotlin_module resources from its output, and its pg-compat
+	// parser rejects -keepresourcefiles, so no rule can keep them
+	// (NDK audit P1-1). The snapshot is re-added to the shrunk jar
+	// below. The modules are tiny (a few hundred bytes each).
+	var kotlinModules map[string][]byte
+	if bc.keepKotlin {
+		var err error
+		kotlinModules, err = readKotlinModuleEntries(artJarPath)
+		if err != nil {
+			return fmt.Errorf("failed to snapshot .kotlin_module metadata before R8: %w", err)
+		}
+	}
+
 	r8Jar, err := bc.lib.R8Jar()
 	if err != nil {
 		return err
@@ -2538,6 +2553,137 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	}
 	if err := os.Remove(shrunkJar); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove temporary R8 output %s: %w", shrunkJar, err)
+	}
+	// Re-add the .kotlin_module resources R8 dropped (see the
+	// snapshot above). Only for Kotlin projects; Java builds never
+	// enter this branch, so their shrunk jar stays byte-identical.
+	if len(kotlinModules) > 0 {
+		if err := restoreKotlinModuleEntries(artJarPath, kotlinModules); err != nil {
+			return fmt.Errorf("failed to restore .kotlin_module metadata to R8 output: %w", err)
+		}
+	}
+	return nil
+}
+
+// readKotlinModuleEntries snapshots the .kotlin_module resources out
+// of a jar (entry name -> bytes).
+func readKotlinModuleEntries(jarPath string) (map[string][]byte, error) {
+	zr, err := zip.OpenReader(jarPath)
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+	modules := make(map[string][]byte)
+	for _, file := range zr.File {
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		if !strings.HasSuffix(strings.ToLower(file.Name), ".kotlin_module") {
+			continue
+		}
+		rc, err := file.Open()
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		modules[file.Name] = data
+	}
+	return modules, nil
+}
+
+// restoreKotlinModuleEntries rewrites jarPath with the snapshotted
+// .kotlin_module resources appended. Existing entries are copied
+// verbatim (CreateRaw, like normalizeJar) with pinned timestamps, so
+// the rewrite is deterministic; the appended resources get the same
+// pinned timestamp. The install is atomic (temp file + rename). An
+// entry a future R8 already kept is skipped, never duplicated.
+func restoreKotlinModuleEntries(jarPath string, modules map[string][]byte) error {
+	zr, err := zip.OpenReader(jarPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	dir := filepath.Dir(jarPath)
+	tmp, err := os.CreateTemp(dir, ".aixfy-kotlinmod-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	zw := zip.NewWriter(tmp)
+	for _, file := range zr.File {
+		if strings.HasSuffix(file.Name, "/") {
+			continue
+		}
+		if _, dup := modules[file.Name]; dup {
+			continue
+		}
+		rc, err := file.OpenRaw()
+		if err != nil {
+			zw.Close()
+			tmp.Close()
+			return err
+		}
+		hdr := &zip.FileHeader{
+			Name:               file.Name,
+			Method:             file.Method,
+			CRC32:              file.CRC32,
+			CompressedSize64:   file.CompressedSize64,
+			UncompressedSize64: file.UncompressedSize64,
+			ExternalAttrs:      file.ExternalAttrs &^ (0o7000 << 16),
+			CreatorVersion:     file.CreatorVersion,
+			ReaderVersion:      file.ReaderVersion,
+		}
+		hdr.SetModTime(utils.ReproducibleTime())
+		w, err := zw.CreateRaw(hdr)
+		if err != nil {
+			zw.Close()
+			tmp.Close()
+			return err
+		}
+		if _, err := io.Copy(w, rc); err != nil {
+			zw.Close()
+			tmp.Close()
+			return err
+		}
+	}
+	// Sorted names, so the output does not depend on map order.
+	names := make([]string, 0, len(modules))
+	for name := range modules {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		hdr.SetModTime(utils.ReproducibleTime())
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			zw.Close()
+			tmp.Close()
+			return err
+		}
+		if _, err := w.Write(modules[name]); err != nil {
+			zw.Close()
+			tmp.Close()
+			return err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, jarPath); err != nil {
+		return fmt.Errorf("failed to install %s: %w", jarPath, err)
 	}
 	return nil
 }
@@ -3918,6 +4064,23 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	}
 	rules = append(rules, "-dontwarn kotlin.**")
 	rules = append(rules, "-dontwarn org.jetbrains.annotations.**")
+	// Kotlin metadata (NDK audit P1-1): R8 stripped @Metadata and
+	// .kotlin_module silently — the shrunk jar carried no
+	// RuntimeVisibleAnnotations at all and no META-INF/ entry, so
+	// any Kotlin code that needs its metadata (reflection,
+	// ::class, data/sealed-class machinery, kotlinx.serialization)
+	// broke at runtime with no warning. Keep the annotation
+	// attribute and the kotlin.Metadata annotation type itself.
+	// Gated on keepKotlin (a Kotlin project or --kt) so Java
+	// builds keep their pinned shrink output byte-for-byte.
+	// (.kotlin_module itself is a resource, not a class: R8 drops
+	// it from its output and its pg-compat parser rejects
+	// -keepresourcefiles, so execR8 snapshots it before R8 runs
+	// and re-adds it to the shrunk jar afterwards.)
+	if bc.keepKotlin {
+		rules = append(rules, "-keepattributes RuntimeVisibleAnnotations")
+		rules = append(rules, "-keep class kotlin.Metadata { *; }")
+	}
 	// Optional references that real libraries carry but never need at
 	// runtime on Android — without these, ProGuard refuses to run at
 	// all ("Please correct the above warnings first"):

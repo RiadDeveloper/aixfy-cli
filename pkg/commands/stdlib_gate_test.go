@@ -391,6 +391,13 @@ func dexClassDefs(t *testing.T, dex []byte) map[string]bool {
 // binary and returns the built .aix path.
 func buildKtDepsCopy(t *testing.T, bin, fixture, tmp, name string, rewriteYml func(yml string) string) string {
 	t.Helper()
+	return buildKtDepsCopyFlags(t, bin, fixture, tmp, name, rewriteYml)
+}
+
+// buildKtDepsCopyFlags is buildKtDepsCopy with extra build flags
+// (e.g. "--r8").
+func buildKtDepsCopyFlags(t *testing.T, bin, fixture, tmp, name string, rewriteYml func(yml string) string, flags ...string) string {
+	t.Helper()
 	proj := filepath.Join(tmp, name)
 	copyDir(t, fixture, proj)
 	if rewriteYml != nil {
@@ -403,7 +410,8 @@ func buildKtDepsCopy(t *testing.T, bin, fixture, tmp, name string, rewriteYml fu
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command(bin, "build", "--force", "--maven")
+	args := append([]string{"build", "--force", "--maven"}, flags...)
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = proj
 	cmd.Env = javaEnv(t)
 	out, err := cmd.CombinedOutput()
@@ -519,6 +527,386 @@ func countKotlinDefs(defs map[string]bool) int {
 	return n
 }
 
+// classHasRuntimeAnnotation reports whether the class file's
+// class-level RuntimeVisibleAnnotations attribute holds an
+// annotation of the given descriptor (e.g. "Lkotlin/Metadata;").
+// It parses the constant pool and the class attributes, skipping
+// fields and methods. Malformed input fails the test: a gate test
+// must fail loudly, never guess.
+func classHasRuntimeAnnotation(t *testing.T, classBytes []byte, want string) bool {
+	t.Helper()
+	if len(classBytes) < 10 || classBytes[0] != 0xCA || classBytes[1] != 0xFE || classBytes[2] != 0xBA || classBytes[3] != 0xBE {
+		t.Fatalf("not a class file (%d bytes)", len(classBytes))
+	}
+	p := 8 // after magic + minor + major
+	u16 := func() int {
+		if p+2 > len(classBytes) {
+			t.Fatalf("class file truncated at offset %d", p)
+		}
+		v := int(classBytes[p])<<8 | int(classBytes[p+1])
+		p += 2
+		return v
+	}
+	u32 := func() int {
+		if p+4 > len(classBytes) {
+			t.Fatalf("class file truncated at offset %d", p)
+		}
+		v := int(classBytes[p])<<24 | int(classBytes[p+1])<<16 | int(classBytes[p+2])<<8 | int(classBytes[p+3])
+		p += 4
+		return v
+	}
+	cpCount := u16()
+	utf8s := make([]string, cpCount)
+	for i := 1; i < cpCount; i++ {
+		if p >= len(classBytes) {
+			t.Fatalf("class file truncated in constant pool")
+		}
+		tag := classBytes[p]
+		p++
+		switch tag {
+		case 1: // Utf8
+			n := u16()
+			if p+n > len(classBytes) {
+				t.Fatalf("class file truncated in Utf8 entry")
+			}
+			utf8s[i] = string(classBytes[p : p+n])
+			p += n
+		case 7, 8, 16, 19, 20: // Class, String, MethodType, Module, Package
+			u16()
+		case 3, 4: // Integer, Float
+			u32()
+		case 5, 6: // Long, Double: two slots
+			u32()
+			u32()
+			i++
+		case 9, 10, 11, 12, 17, 18: // refs, NameAndType, Dynamic, InvokeDynamic
+			u16()
+			u16()
+		case 15: // MethodHandle
+			p++
+			u16()
+		default:
+			t.Fatalf("unknown constant pool tag %d at index %d", tag, i)
+		}
+	}
+	skipAttrs := func() {
+		for n := u16(); n > 0; n-- {
+			u16() // name index
+			ln := u32()
+			if p+ln > len(classBytes) {
+				t.Fatalf("class file truncated in attributes")
+			}
+			p += ln
+		}
+	}
+	u16() // access flags
+	u16() // this class
+	u16() // superclass
+	for n := u16(); n > 0; n-- {
+		u16() // interface
+	}
+	for n := u16(); n > 0; n-- { // fields
+		u16()
+		u16()
+		u16()
+		skipAttrs()
+	}
+	for n := u16(); n > 0; n-- { // methods
+		u16()
+		u16()
+		u16()
+		skipAttrs()
+	}
+	// Class attributes: find RuntimeVisibleAnnotations and parse
+	// its annotation set (type index first, then element values,
+	// which are skipped — only the type matters here).
+	var skipValue func(body []byte, q *int) bool
+	skipValue = func(body []byte, q *int) bool {
+		if *q >= len(body) {
+			return false
+		}
+		tag := body[*q]
+		*q++
+		switch tag {
+		case 'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z', 's':
+			if *q+2 > len(body) {
+				return false
+			}
+			*q += 2
+		case 'e':
+			if *q+4 > len(body) {
+				return false
+			}
+			*q += 4
+		case 'c':
+			if *q+2 > len(body) {
+				return false
+			}
+			*q += 2
+		case '@':
+			if *q+4 > len(body) {
+				return false
+			}
+			*q += 2 // type index
+			pairs := int(body[*q])<<8 | int(body[*q+1])
+			*q += 2
+			for i := 0; i < pairs; i++ {
+				if *q+2 > len(body) {
+					return false
+				}
+				*q += 2 // element name index
+				if !skipValue(body, q) {
+					return false
+				}
+			}
+		case '[':
+			if *q+2 > len(body) {
+				return false
+			}
+			n := int(body[*q])<<8 | int(body[*q+1])
+			*q += 2
+			for i := 0; i < n; i++ {
+				if !skipValue(body, q) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+		return true
+	}
+	for n := u16(); n > 0; n-- {
+		nameIdx := u16()
+		ln := u32()
+		if p+ln > len(classBytes) {
+			t.Fatalf("class file truncated in class attributes")
+		}
+		if utf8s[nameIdx] == "RuntimeVisibleAnnotations" {
+			body := classBytes[p : p+ln]
+			if len(body) < 2 {
+				return false
+			}
+			count := int(body[0])<<8 | int(body[1])
+			q := 2
+			for a := 0; a < count; a++ {
+				if q+4 > len(body) {
+					return false
+				}
+				typeIdx := int(body[q])<<8 | int(body[q+1])
+				q += 2
+				if typeIdx < len(utf8s) && utf8s[typeIdx] == want {
+					return true
+				}
+				pairs := int(body[q])<<8 | int(body[q+1])
+				q += 2
+				for i := 0; i < pairs; i++ {
+					if q+2 > len(body) {
+						return false
+					}
+					q += 2 // element name index
+					if !skipValue(body, &q) {
+						return false
+					}
+				}
+			}
+		}
+		p += ln
+	}
+	return false
+}
+
+// dexClassHasAnnotation reports whether the dex class def for
+// classDesc carries a class annotation of annotationDesc. It
+// parses the dex header, type ids, class defs (8 x uint32 each,
+// annotations_off at +20) and the annotations directory — the
+// same layout dexdump reads. A missing annotations directory is
+// a plain false, never an error: the caller decides the verdict.
+func dexClassHasAnnotation(t *testing.T, dex []byte, classDesc, annotationDesc string) bool {
+	t.Helper()
+	if len(dex) < 112 {
+		t.Fatalf("dex too short: %d bytes", len(dex))
+	}
+	u32 := func(off int) int { return int(binary.LittleEndian.Uint32(dex[off:])) }
+	stringIDsOff, typeIDsOff, classDefsOff := u32(60), u32(68), u32(100)
+	typeIDsSize, classDefsSize := u32(64), u32(96)
+	uleb := func(p int) (int, int) {
+		r, s := 0, 0
+		for {
+			if p >= len(dex) {
+				t.Fatalf("dex truncated in uleb128 at %d", p)
+			}
+			b := dex[p]
+			p++
+			r |= int(b&0x7f) << s
+			if b < 0x80 {
+				return r, p
+			}
+			s += 7
+		}
+	}
+	getStr := func(i int) string {
+		off := u32(stringIDsOff + i*4)
+		_, p := uleb(off)
+		end := bytes.IndexByte(dex[p:], 0)
+		if end < 0 {
+			t.Fatalf("unterminated dex string %d", i)
+		}
+		return string(dex[p : p+end])
+	}
+	types := make([]string, typeIDsSize)
+	for i := range types {
+		types[i] = getStr(u32(typeIDsOff + i*4))
+	}
+	for i := 0; i < classDefsSize; i++ {
+		def := classDefsOff + i*32
+		if def+32 > len(dex) {
+			t.Fatalf("dex truncated in class defs")
+		}
+		if types[u32(def)] != classDesc {
+			continue
+		}
+		annotationsOff := u32(def + 20)
+		if annotationsOff == 0 || annotationsOff+4 > len(dex) {
+			return false
+		}
+		classAnnotationsOff := u32(annotationsOff)
+		if classAnnotationsOff == 0 || classAnnotationsOff+4 > len(dex) {
+			return false
+		}
+		size := u32(classAnnotationsOff)
+		for k := 0; k < size; k++ {
+			annotationOff := u32(classAnnotationsOff + 4 + k*4)
+			if annotationOff+1 >= len(dex) {
+				return false
+			}
+			typeIdx, _ := uleb(annotationOff + 1) // visibility byte first
+			if typeIdx < len(types) && types[typeIdx] == annotationDesc {
+				return true
+			}
+		}
+		return false
+	}
+	t.Fatalf("class %s not defined in dex", classDesc)
+	return false
+}
+
+// assertKotlinMetadata checks the Kotlin metadata gate (NDK audit
+// P1-1): @Metadata survives on the component class in the shipped
+// AndroidRuntime.jar and in classes.dex, the kotlin.Metadata
+// annotation type itself is kept (not renamed away), and the
+// .kotlin_module resources ship in the jar.
+func assertKotlinMetadata(t *testing.T, aixPath string) {
+	t.Helper()
+	info, err := os.Stat(aixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() >= 4*1024*1024 {
+		t.Fatalf(".aix is %d bytes, over the 4 MB limit", info.Size())
+	}
+	z, err := zip.OpenReader(aixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	var jarName, clsName string
+	for _, f := range z.File {
+		if strings.HasSuffix(f.Name, "/files/AndroidRuntime.jar") {
+			jarName = f.Name
+		}
+		if strings.HasSuffix(f.Name, "/classes.jar") {
+			clsName = f.Name
+		}
+	}
+	if jarName == "" || clsName == "" {
+		t.Fatalf(".aix is missing AndroidRuntime.jar (%q) or classes.jar (%q)", jarName, clsName)
+	}
+	readEntry := func(name string) []byte {
+		for _, f := range z.File {
+			if f.Name == name {
+				rc, err := f.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rc.Close()
+				var buf bytes.Buffer
+				if _, err := buf.ReadFrom(rc); err != nil {
+					t.Fatal(err)
+				}
+				return buf.Bytes()
+			}
+		}
+		t.Fatalf("entry %s not found", name)
+		return nil
+	}
+	jarBytes := readEntry(jarName)
+	jz, err := zip.NewReader(bytes.NewReader(jarBytes), int64(len(jarBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ktDepsClass []byte
+	var hasModule, hasMetadataClass bool
+	for _, f := range jz.File {
+		switch f.Name {
+		case "META-INF/main.kotlin_module":
+			hasModule = true
+		case "kotlin/Metadata.class":
+			hasMetadataClass = true
+		case "com/example/ktdeps/KtDeps.class":
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if _, err := buf.ReadFrom(rc); err != nil {
+				t.Fatal(err)
+			}
+			rc.Close()
+			ktDepsClass = buf.Bytes()
+		}
+	}
+	if !hasModule {
+		t.Fatalf("META-INF/main.kotlin_module missing from AndroidRuntime.jar in %s (R8 strips it silently)", aixPath)
+	}
+	if !hasMetadataClass {
+		t.Fatalf("kotlin/Metadata.class missing from AndroidRuntime.jar in %s (the annotation type was renamed away)", aixPath)
+	}
+	if ktDepsClass == nil {
+		t.Fatalf("com/example/ktdeps/KtDeps.class missing from AndroidRuntime.jar in %s", aixPath)
+	}
+	if !classHasRuntimeAnnotation(t, ktDepsClass, "Lkotlin/Metadata;") {
+		t.Fatalf("@Metadata missing from KtDeps.class in AndroidRuntime.jar in %s (R8 strips RuntimeVisibleAnnotations silently)", aixPath)
+	}
+	clsBytes := readEntry(clsName)
+	cz, err := zip.NewReader(bytes.NewReader(clsBytes), int64(len(clsBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dex []byte
+	for _, f := range cz.File {
+		if f.Name == "classes.dex" {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if _, err := buf.ReadFrom(rc); err != nil {
+				t.Fatal(err)
+			}
+			rc.Close()
+			dex = buf.Bytes()
+			break
+		}
+	}
+	if dex == nil {
+		t.Fatalf("classes.dex missing from classes.jar in %s", aixPath)
+	}
+	if !dexClassHasAnnotation(t, dex, "Lcom/example/ktdeps/KtDeps;", "Lkotlin/Metadata;") {
+		t.Fatalf("@Metadata missing from KtDeps in classes.dex of %s", aixPath)
+	}
+	t.Logf("%s: @Metadata in jar + dex, .kotlin_module in jar", aixPath)
+}
+
 func TestKtDepsBundlesStdlib(t *testing.T) {
 	root := repoRoot(t)
 	fixture := filepath.Join(testProjectsDir(t), "KtDeps")
@@ -529,6 +917,28 @@ func TestKtDepsBundlesStdlib(t *testing.T) {
 	bin := buildAixfyBinary(t, root, tmp)
 	aixPath := buildKtDepsCopy(t, bin, fixture, tmp, "KtDeps", nil)
 	assertStdlibBundled(t, aixPath)
+	assertKotlinMetadata(t, aixPath)
+}
+
+// TestKtDepsR8KeepsKotlinMetadata is the R8 half of the metadata
+// gate (NDK audit P1-1): an R8 build of KtDeps must keep @Metadata
+// on the component class and the .kotlin_module resources in the
+// shipped jar, and the annotation must also survive into
+// classes.dex. Before the fix R8 stripped all three silently.
+func TestKtDepsR8KeepsKotlinMetadata(t *testing.T) {
+	root := repoRoot(t)
+	fixture := filepath.Join(testProjectsDir(t), "KtDeps")
+	if _, err := os.Stat(filepath.Join(fixture, "aixfy.yml")); err != nil {
+		t.Skipf("KtDeps fixture not found at %s", fixture)
+	}
+	tmp := t.TempDir()
+	bin := buildAixfyBinary(t, root, tmp)
+	aixPath := buildKtDepsCopyFlags(t, bin, fixture, tmp, "KtDepsR8", nil, "--r8")
+	// No assertStdlibBundled here: R8 repacks the stdlib classes
+	// (kotlin/jvm/internal/Intrinsics.class becomes a repacked
+	// name), so the jar-path/dex-path Intrinsics checks do not
+	// apply to a shrunk build. Size + metadata are the R8 gate.
+	assertKotlinMetadata(t, aixPath)
 }
 
 // TestKtDepsOldShapeBundlesStdlib proves the merge fallback: a
