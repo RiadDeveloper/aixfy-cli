@@ -41,6 +41,7 @@ var SourceRules = []SourceRule{
 	&BlockReturnTypeRule{},
 	&MinSdkApiRule{},
 	&NamingConventionRule{},
+	&DispatchEventRule{},
 }
 
 // SourceContext is the shared input for source rules: the project files,
