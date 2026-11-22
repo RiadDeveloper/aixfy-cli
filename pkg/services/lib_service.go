@@ -18,8 +18,19 @@ import (
 )
 
 const (
-	AIXFYApCoord              = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
-	R8Coord                   = "com.android.tools:r8:8.2.42"
+	AIXFYApCoord = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
+	// R8 8.13.25 (2026-11-22, Phase 3): the bundled lib/tools/d8.jar
+	// and this coordinate must stay in sync — see
+	// TestR8CoordMatchesBundledJar. Known limitation, accepted
+	// deliberately: OneSignal --r8 builds to 4.36 MB, over the 4 MB
+	// Designer limit, because R8 keeps ~570 KB more of the OneSignal
+	// SDK tree than ProGuard (shrunk jar 3,508,172 B vs 2,938,625 B);
+	// 8.7.14 and 8.13.19 overrun identically, so it is not a version
+	// regression. That path never worked — R8 3.3.75 NPE-crashed on
+	// it — and OneSignal's real config is proguard: true, which
+	// passes at 3,973,797 B. Do not "fix" this by loosening the
+	// 4 MB check: the limit is absolute for every real extension.
+	R8Coord                   = "com.android.tools:r8:8.13.25"
 	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:1.1.5"
 	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:1.1.5"
 	PgCoord                   = "com.guardsquare:proguard-base:7.9.1"

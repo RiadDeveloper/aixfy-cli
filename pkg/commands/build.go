@@ -1241,13 +1241,14 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 }
 
 // checkJavaVersionR8 is the fail-fast gate for `java_version: 21`:
-// the bundled R8 3.3.75 rejects Java 21 class files ("Unsupported
-// class file major version 65"), so a 21 build with that R8 can only
+// the old bundled R8 3.3.75 rejected Java 21 class files ("Unsupported
+// class file major version 65"), so a 21 build with that R8 could only
 // die in D8 after a full compile. Probe the R8 the build would
 // actually use (`R8 --version` prints "R8 3.3.75 (build …)" or
-// "R8 8.6.2-dev (…)") and refuse 21 while the major version is
-// below 8. Probing the real jar means the gate opens by itself the
-// day the bundled R8 is upgraded — no version constant to update.
+// "R8 8.13.25 (…)", the bundled version since Phase 3) and refuse 21
+// while the major version is below 8. Probing the real jar means the
+// gate opens by itself the day the bundled R8 is upgraded — no version
+// constant to update — and closes again if the jar is ever downgraded.
 // Anything else (21 with a new R8, or 11/17) returns nil. A probe
 // that cannot run at all only warns: D8 will still fail loudly
 // below with its own error, so a broken probe must never block a
@@ -1633,7 +1634,7 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 // D8), even though its jar merges otherwise.
 //
 // The one entry today is com/google/errorprone/annotations/
-// Modifier.class: the bundled R8 3.3.75 NPE-crashes parsing it
+// Modifier.class: the old bundled R8 3.3.75 NPE-crashed parsing it
 // ("Cannot invoke String.length() because <parameter1> is null",
 // reproduced against the error_prone_annotations jar alone;
 // removing just this class makes D8 pass). Modifier is referenced
@@ -1641,8 +1642,13 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 // no code at runtime ever loads it — and the rest of the jar MUST
 // merge: R8 fails the build on a missing CanIgnoreReturnValue when
 // a kept Guava class references it, so dropping the whole jar
-// breaks every R8 build that actually uses Guava. Revisit when the
-// bundled R8 is upgraded.
+// breaks every R8 build that actually uses Guava. Revisited
+// 2026-11-22 when the bundled R8 went to 8.13.25: the NPE does
+// not reproduce on error_prone_annotations 2.27.0/2.50.0 alone
+// under either R8, so the drop stays as a safety net — it costs
+// nothing, and no gate project exercises it. Remove only after a
+// real Guava build proves the new R8 parses Modifier.class in
+// context.
 func mergeSkippedClassEntry(name string) bool {
 	return name == "com/google/errorprone/annotations/Modifier.class"
 }
@@ -1847,11 +1853,11 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 					bc.lgr.Dbg(fmt.Sprintf("Filtering out class already provided by AI2: %s", file.Name))
 					continue
 				}
-				// One class crashes the bundled R8 3.3.75 (see
+				// One class crashed the old bundled R8 3.3.75 (see
 				// mergeSkippedClassEntry); drop just it, never
 				// the whole jar — R8 needs the rest.
 				if mergeSkippedClassEntry(file.Name) {
-					bc.lgr.Warn(fmt.Sprintf("Dropping %s from %s: it crashes the bundled R8 3.3.75 (NPE parsing the class); it is only referenced by a CLASS-retention annotation, so nothing at runtime needs it", file.Name, filepath.Base(jarPath)))
+					bc.lgr.Warn(fmt.Sprintf("Dropping %s from %s: it crashed the old bundled R8 3.3.75 (NPE parsing the class); it is only referenced by a CLASS-retention annotation, so nothing at runtime needs it", file.Name, filepath.Base(jarPath)))
 					continue
 				}
 				rc, err := file.Open()

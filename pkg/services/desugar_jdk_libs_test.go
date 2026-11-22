@@ -62,7 +62,7 @@ func TestDesugarJdkLibsConfigExtractsRealConfig(t *testing.T) {
 	// prefix is "j$." in dot (package) notation — the DEX still
 	// shows it as j$/time/... with slashes.
 	if cfg["configuration_format_version"] != float64(3) {
-		t.Errorf("config format version = %v, want 3 (the format R8 3.3.75 parses)", cfg["configuration_format_version"])
+		t.Errorf("config format version = %v, want 3 (the 1.1.5 config format)", cfg["configuration_format_version"])
 	}
 	if cfg["group_id"] != "com.tools.android" || cfg["artifact_id"] != "desugar_jdk_libs" || cfg["version"] != "1.1.5" {
 		t.Errorf("config identity = %v/%v/%v, want com.tools.android/desugar_jdk_libs/1.1.5", cfg["group_id"], cfg["artifact_id"], cfg["version"])

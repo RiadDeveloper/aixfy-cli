@@ -192,16 +192,17 @@ type Config struct {
 	// devices, where the platform does not have them. Off by default
 	// (false) — it pulls the desugared implementations into the DEX,
 	// which costs .aix size. Wired as desugar_jdk_libs 1.1.5, not
-	// 2.0.1: the bundled R8 3.3.75 cannot parse 2.0.1's config
-	// (format version 200 vs its expected 100), so 2.0.1 waits for
-	// the R8 upgrade; 1.1.5 is the last 1.x and works today.
+	// 2.0.1: 2.0.1's config (format version 200) was unparseable by
+	// the old bundled R8 3.3.75. Whether the new R8 8.13.25 accepts
+	// it is a separate re-evaluation — 1.1.5 stays until then; it
+	// is the last 1.x and works today.
 	DesugarJdkLibs bool `yaml:"desugar_jdk_libs"`
 	// with: 11, 17 or 21. Unset (0) means the default 1.8, forever
 	// — never change the default. It wires `javac --release <v>`
 	// and Kotlin `--jvm-target <v>`; java_version 21 needs a JDK
 	// 21+ to compile and an R8 8.x or newer to dex (the bundled
-	// R8 3.3.75 rejects Java 21 class files — the build fails
-	// loudly in that case until the R8 upgrade lands).
+	// R8 is 8.13.25 since Phase 3, so 21 dexes; with an older R8
+	// the build fails loudly — see checkJavaVersionR8).
 	JavaVersion javaVersion `yaml:"java_version"`
 	// CompileSDK selects the Android API level (android.jar) the
 	// extension compiles against. 0 (absent) means the bundled

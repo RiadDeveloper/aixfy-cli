@@ -3,9 +3,11 @@ package commands
 import "testing"
 
 // mergeSkippedClassEntry: only error_prone_annotations' Modifier
-// enum — the one class the bundled R8 3.3.75 NPE-crashes on. The
-// rest of that jar (and every other jar) merges, because R8 needs
-// the annotation classes a kept Guava class references.
+// enum — the one class the old bundled R8 3.3.75 NPE-crashed on
+// (drop kept as a safety net after the 8.13.25 upgrade — see
+// mergeSkippedClassEntry). The rest of that jar (and every other
+// jar) merges, because R8 needs the annotation classes a kept
+// Guava class references.
 func TestMergeSkippedClassEntry(t *testing.T) {
 	cases := []struct {
 		name string
