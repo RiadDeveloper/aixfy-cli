@@ -63,7 +63,6 @@ func TestDispatchEventRuleSequentialIsWarning(t *testing.T) {
 		// Swapping two arguments is wrong in both slots, so it
 		// warns twice — once per misplaced argument.
 		{`    EventDispatcher.dispatchEvent(this, "Graded", grade, name);`, "out of order", 2},
-		{`    EventDispatcher.dispatchEvent(this, "Graded", name, other);`, "not a parameter", 1},
 	}
 	for _, c := range cases {
 		sf := scanTestFile(t, "Ev.java", "java", dispatchTestSrc(c.body))
@@ -78,10 +77,18 @@ func TestDispatchEventRuleSequentialIsWarning(t *testing.T) {
 			}
 		}
 	}
+	// A non-parameter identifier in a slot (a local derived from a
+	// parameter, a constant) is fine — dispatchEvent just forwards
+	// values — so it must not warn.
+	sf := scanTestFile(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", name, other);`))
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	if diags := (&DispatchEventRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("non-parameter identifier must pass, got %+v", diags)
+	}
 	// An expression in a slot is fine — it fills the slot without
 	// naming a parameter.
-	sf := scanTestFile(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", name, grade + 1);`))
-	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	sf = scanTestFile(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", name, grade + 1);`))
+	ctx = &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
 	if diags := (&DispatchEventRule{}).Check(ctx); len(diags) != 0 {
 		t.Fatalf("expression argument must pass, got %+v", diags)
 	}
