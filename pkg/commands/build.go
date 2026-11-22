@@ -1214,7 +1214,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 // class file major version 65"), so a 21 build with that R8 could only
 // die in D8 after a full compile. Probe the R8 the build would
 // actually use (`R8 --version` prints "R8 3.3.75 (build …)" or
-// "R8 8.13.25 (…)", the bundled version since Phase 3) and refuse 21
+// "R8 9.1.31 (…)", the bundled version since Batch B) and refuse 21
 // while the major version is below 8. Probing the real jar means the
 // gate opens by itself the day the bundled R8 is upgraded — no version
 // constant to update — and closes again if the jar is ever downgraded.

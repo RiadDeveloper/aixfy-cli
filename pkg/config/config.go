@@ -201,7 +201,7 @@ type Config struct {
 	// — never change the default. It wires `javac --release <v>`
 	// and Kotlin `--jvm-target <v>`; java_version 21 needs a JDK
 	// 21+ to compile and an R8 8.x or newer to dex (the bundled
-	// R8 is 8.13.25 since Phase 3, so 21 dexes; with an older R8
+	// R8 is 9.1.31 since Batch B, so 21 dexes; with an older R8
 	// the build fails loudly — see checkJavaVersionR8).
 	JavaVersion javaVersion `yaml:"java_version"`
 	// CompileSDK selects the Android API level (android.jar) the

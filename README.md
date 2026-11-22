@@ -184,7 +184,7 @@ The default never changes: extensions compile as Java 1.8 unless you ask for mor
 java_version: 17
 ```
 
-Allowed values are `11`, `17` and `21`. It wires `javac --release <v>` (which also pins the bootclasspath to that release, so you cannot accidentally use APIs the device does not have) and Kotlin `--jvm-target <v>`. Anything else — `8` (just omit the key), `25`, a float like `17.5` — fails at config load with the allowed list named. Two honest limits: `java_version: 21` needs a JDK 21+ to compile, and it needs R8 8.x or newer to dex — the bundled R8 is 8.13.25 since Phase 3, so Java 21 dexes with it (proved in Phase 3); with an older R8 a 21 build fails fast with that reason named instead of dying in D8. `11` and `17` work with the bundled R8 today.
+Allowed values are `11`, `17` and `21`. It wires `javac --release <v>` (which also pins the bootclasspath to that release, so you cannot accidentally use APIs the device does not have) and Kotlin `--jvm-target <v>`. Anything else — `8` (just omit the key), `25`, a float like `17.5` — fails at config load with the allowed list named. Two honest limits: `java_version: 21` needs a JDK 21+ to compile, and it needs R8 8.x or newer to dex — the bundled R8 is 9.1.31 since Batch B, so Java 21 dexes with it (proved in Phase 3 on 8.13.25 and re-proved on 9.1.31); with an older R8 a 21 build fails fast with that reason named instead of dying in D8. `11` and `17` work with the bundled R8 today.
 
 ### Overriding a provided library (`override`)
 

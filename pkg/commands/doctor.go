@@ -362,7 +362,7 @@ func (d *DoctorCommand) checkR8Version() *doctorCheck {
 	}
 	version := strings.Fields(rest)[0]
 	if major < 8 {
-		return &doctorCheck{"R8 version", "warn", "R8 " + version + " — too old for java_version: 21 (needs R8 8.x+)", "Restore lib/tools/d8.jar from git (the bundled R8 8.13.25)."}
+		return &doctorCheck{"R8 version", "warn", "R8 " + version + " — too old for java_version: 21 (needs R8 8.x+)", "Restore lib/tools/d8.jar from git (the bundled R8 9.1.31)."}
 	}
 	return &doctorCheck{"R8 version", "ok", "R8 " + version, ""}
 }
