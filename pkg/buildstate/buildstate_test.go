@@ -168,13 +168,22 @@ func TestVerifyLastBuildAix(t *testing.T) {
 	if ok, _ := VerifyLastBuildAix(st); ok {
 		t.Fatalf("deleted .aix passed verification")
 	}
-	// Old records without size/hash verify by existence only.
+	// A record without size/hash cannot prove the file is this
+	// build's output — it would verify ANY file at the path — so
+	// it must fail verification and force a rebuild (P2-18).
 	if err := os.WriteFile(aix, []byte("whatever"), 0644); err != nil {
 		t.Fatalf("rewrite aix: %v", err)
 	}
 	legacy := &LastBuild{Fingerprint: "fp", AixFile: aix}
-	if ok, why := VerifyLastBuildAix(legacy); !ok {
-		t.Fatalf("legacy record (no size/hash) failed verification: %s", why)
+	if ok, _ := VerifyLastBuildAix(legacy); ok {
+		t.Fatalf("record with no size/hash passed verification")
+	}
+	// One field present is enough to check against: a size-only
+	// record still catches a replaced file of a different size
+	// (the file on disk is 8 bytes; the record says 9).
+	sizeOnly := &LastBuild{Fingerprint: "fp", AixFile: aix, AixSize: 9}
+	if ok, _ := VerifyLastBuildAix(sizeOnly); ok {
+		t.Fatalf("size-only record passed verification for a file of a different size")
 	}
 }
 

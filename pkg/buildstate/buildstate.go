@@ -38,7 +38,10 @@ type LastBuild struct {
 	// AixSize and AixSHA256 identify the .aix this build produced, so
 	// the skip path can verify the file on disk is still that build's
 	// output (not deleted, truncated or replaced). Empty on records
-	// written before they existed: those verify by existence only.
+	// written before they existed, or when the hash failed after a
+	// build: such a record cannot prove the file is this build's
+	// output, so VerifyLastBuildAix rejects it (P2-18) instead of
+	// verifying by existence only.
 	AixSize   int64  `json:"aixSize,omitempty"`
 	AixSHA256 string `json:"aixSha256,omitempty"`
 }
@@ -69,6 +72,12 @@ func VerifyLastBuildAix(st *LastBuild) (bool, string) {
 	size, sha, err := HashFile(st.AixFile)
 	if err != nil {
 		return false, fmt.Sprintf("recorded .aix %s is not readable: %v", st.AixFile, err)
+	}
+	// A record with neither size nor hash cannot prove the file on
+	// disk is the one this build produced — it verifies ANY file at
+	// that path. Fail it instead of trusting it.
+	if st.AixSize == 0 && st.AixSHA256 == "" {
+		return false, fmt.Sprintf("recorded .aix %s has no recorded size or hash — cannot verify it is still this build's output", st.AixFile)
 	}
 	if st.AixSize != 0 && size != st.AixSize {
 		return false, fmt.Sprintf("recorded .aix %s changed size (%d, expected %d)", st.AixFile, size, st.AixSize)

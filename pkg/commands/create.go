@@ -381,7 +381,14 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		c.lgr.Warn(fmt.Sprintf("Could not copy default icon.png: %v", err))
 	}
 
-	c.lgr.StopTask(!vscodeFailed)
+	// The project itself is fully scaffolded at this point — the
+	// editor files are optional extras, regenerable with
+	// `aixfy ide`. A failure writing them (e.g. workspace.json
+	// needs a JDK the machine does not have yet) must not fail
+	// the whole command: the banner above says so, and a scripted
+	// `create && build` chain would otherwise break on a machine
+	// that simply has no JDK yet.
+	c.lgr.StopTask(true)
 
 	// Print success info — downgraded when the editor files did not
 	// all land: the old code printed SUCCESS even then.
@@ -410,9 +417,9 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
 	fmt.Println()
 
-	if vscodeFailed {
-		return 1
-	}
+	// The project landed; only optional editor files may have
+	// failed (warned about above, regenerable with `aixfy ide`).
+	// That is a warning, not a failed creation — return 0.
 	return 0
 }
 

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -415,10 +416,19 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			// replaced since the last build. Verify what is actually
 			// on disk (size + SHA-256 when recorded) before skipping.
 			if ok, why := buildstate.VerifyLastBuildAix(st); ok {
-				bc.outputAix = st.AixFile
-				bc.lgr.Log(fmt.Sprintf("Nothing changed since the last build — %s is up to date.", filepath.Base(st.AixFile)), color.GreenString("up to date "))
-				bc.logFinalLine(true)
-				return 0
+				// And re-run the 4 MB gate on the file as it is
+				// now: the skip path never re-checked the size, so
+				// an oversize file at the recorded path would
+				// otherwise be reported "up to date" and shipped.
+				// One stat; a failure means rebuild, not skip.
+				if err := checkAixSizeLimit(st.AixFile, nil); err != nil {
+					bc.lgr.Dbg("Ignoring stale last-build record: " + err.Error())
+				} else {
+					bc.outputAix = st.AixFile
+					bc.lgr.Log(fmt.Sprintf("Nothing changed since the last build — %s is up to date.", filepath.Base(st.AixFile)), color.GreenString("up to date "))
+					bc.logFinalLine(true)
+					return 0
+				}
 			} else if why != "" {
 				bc.lgr.Dbg("Ignoring stale last-build record: " + why)
 			}
@@ -855,9 +865,13 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// Size control: print the native size breakdown (what each .so
 	// cost before/after stripping, and the total against the 4 MB
 	// limit), then enforce the 4 MB Designer limit on the finished
-	// .aix — for every build, native or not. An oversize build
-	// fails loudly here and the unusable file is deleted, instead
-	// of shipping an .aix the Designer refuses to import.
+	// .aix — for every build, native or not. assemble already gated
+	// the temp file before publishing it, so this is a backstop for
+	// anything that changed the file since; if it ever fires here
+	// the published file IS the oversize one, so it is deleted.
+	// An oversize build fails loudly here and no unusable file is
+	// left behind, instead of shipping an .aix the Designer
+	// refuses to import.
 	if cfg.Native != nil {
 		bc.logNativeSizeBreakdown()
 	}
@@ -1231,7 +1245,7 @@ func (bc *BuildCommand) checkJavaVersionR8(cfg *config.Config) error {
 		return nil
 	}
 	if major < 8 {
-		return fmt.Errorf("java_version: 21 needs R8 8.x or newer to dex, but the bundled R8 is %s (R8 3.3.75 rejects Java 21 class files with \"Unsupported class file major version 65\"); use java_version: 17 until the R8 upgrade lands", strings.Fields(rest)[0])
+		return fmt.Errorf("java_version: 21 needs R8 8.x or newer to dex, but the bundled R8 is %s (it rejects Java 21 class files with \"Unsupported class file major version 65\"); use java_version: 17", strings.Fields(rest)[0])
 	}
 	return nil
 }
@@ -1437,11 +1451,13 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar s
 // The old implementation invoked KaptCli with -Kapt-mode=compile;
 // Kotlin 2.x removed that mode ("KAPT compile mode is not
 // supported in Kotlin 2.x"), so the fallback now goes through the
-// compiler CLI instead. The kapt javacArguments option (source /
-// target level for the stub compile) is intentionally omitted here:
-// encoding it needs Java ObjectOutputStream bytes, and without it
-// kapt only warns about the source version — the build still
-// succeeds, exactly as the AixfyC path did before it was added.
+// compiler CLI instead. It also used to compile at the engine
+// default language version with no kapt javacArguments, while
+// AixfyC pins both from kotlin_version / --jvm-target — the same
+// project then compiled differently depending on whether
+// aixfyc.jar was present (P2-3). The fallback now applies the
+// same pin logic (resolveKotlinLanguageVersion) and encodes the
+// same javacArguments (encodeKaptJavacArgs) as AixfyC.
 func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath []string, ktVer string, files []string) error {
 	// Kapt compiler workaround
 	kaptJars, err := bc.lib.KaptJars(ktVer)
@@ -1493,6 +1509,21 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 		}
 	}
 
+	// Language/API version from the same pin logic AixfyC applies
+	// (see resolveKotlinLanguageVersion): without this the
+	// fallback always compiled at the engine default (2.4) even
+	// for a project pinned to 2.0. A pin newer than the engine is
+	// clamped with a warning, exactly as AixfyC does; a 1.x pin
+	// fails loudly here (config validation normally catches it
+	// first — this is the backstop for a direct call).
+	langVer, clamped, err := resolveKotlinLanguageVersion(ktVer, services.KotlinEngineVersion)
+	if err != nil {
+		return err
+	}
+	if clamped {
+		bc.lgr.Warn(fmt.Sprintf("Requested Kotlin %s is newer than the compiler engine (%s). Compiling with engine version instead.", ktVer, services.KotlinEngineVersion))
+	}
+
 	kotlincArgs := []string{
 		"-cp", strings.Join(shortPaths(append(classpath, procClasspath)), getCpSeparator()),
 		"-Xplugin=" + getShortPath(kaptJar),
@@ -1508,6 +1539,18 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 		"-d", getShortPath(bc.fs.BuildClassesDir()),
 		"-jvm-target", cfg.JvmTarget(),
 	}
+	if langVer != "" {
+		kotlincArgs = append(kotlincArgs, "-language-version", langVer, "-api-version", langVer)
+	}
+	// kapt's javacArguments (source/target level for the stub
+	// compile) follow --jvm-target, exactly as AixfyC encodes
+	// them — without them kapt warns about the source version
+	// and stubs compile at the wrong level.
+	javacTarget := strings.TrimPrefix(cfg.JvmTarget(), "1.")
+	if javacTarget == "" {
+		javacTarget = "8"
+	}
+	kotlincArgs = append(kotlincArgs, "-P", "plugin:org.jetbrains.kotlin.kapt3:javacArguments="+encodeKaptJavacArgs([][2]string{{"-source", javacTarget}, {"-target", javacTarget}}))
 	kotlincArgs = append(kotlincArgs, shortPaths(files)...)
 
 	argsFile := bc.fs.KotlincArgsFile()
@@ -1543,6 +1586,104 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	return pr.RunExecutable(bc.javaExe(), javaArgs, bc.processorEnv())
+}
+
+// resolveKotlinLanguageVersion resolves the -language-version /
+// -api-version for a Kotlin compile from the pinned kotlin_version,
+// using the same pin logic AixfyC applies programmatically
+// (KotlinCompiler.kt): an empty pin means "engine default" (no
+// flag); a 2.x pin yields its "major.minor"; a pin newer than the
+// bundled engine clamps to the engine version (clamped=true, the
+// caller warns); a 1.x pin is an error — the Kotlin 2.4 compiler
+// dropped language versions 1.x entirely, so it can never work
+// and must fail loudly instead of silently compiling as 2.0.
+func resolveKotlinLanguageVersion(ktVer, engineVer string) (langVer string, clamped bool, err error) {
+	ktVer = strings.Trim(strings.TrimSpace(ktVer), `"'`)
+	if ktVer == "" {
+		return "", false, nil
+	}
+	major, minor, patch, ok := parseKotlinVersionFull(ktVer)
+	if !ok {
+		return "", false, fmt.Errorf("kotlin_version %q is not a version like \"2.4.21\"", ktVer)
+	}
+	if major < 2 {
+		return "", false, fmt.Errorf("kotlin_version %q is no longer supported — the Kotlin 2.4 compiler dropped language versions 1.x; remove the pin or raise it to 2.0 or newer (the bundled default is %s)", ktVer, utils.DefaultKtVersion)
+	}
+	eMajor, eMinor, ePatch, eOk := parseKotlinVersionFull(engineVer)
+	if eOk && (major > eMajor || (major == eMajor && minor > eMinor) || (major == eMajor && minor == eMinor && patch > ePatch)) {
+		return fmt.Sprintf("%d.%d", eMajor, eMinor), true, nil
+	}
+	return fmt.Sprintf("%d.%d", major, minor), false, nil
+}
+
+// parseKotlinVersionFull splits a version like "2.4.21" (quotes
+// and a trailing "-RC" style suffix tolerated) into
+// major/minor/patch. ok is false when the first two parts are not
+// numbers; a missing patch defaults to 0.
+func parseKotlinVersionFull(ver string) (major, minor, patch int, ok bool) {
+	ver = strings.Trim(strings.TrimSpace(ver), `"'`)
+	if i := strings.IndexAny(ver, "-+"); i >= 0 {
+		ver = ver[:i]
+	}
+	parts := strings.Split(ver, ".")
+	if len(parts) < 2 {
+		return 0, 0, 0, false
+	}
+	var err error
+	if major, err = strconv.Atoi(parts[0]); err != nil {
+		return 0, 0, 0, false
+	}
+	if minor, err = strconv.Atoi(parts[1]); err != nil {
+		return 0, 0, 0, false
+	}
+	if len(parts) >= 3 {
+		if patch, err = strconv.Atoi(parts[2]); err != nil {
+			return 0, 0, 0, false
+		}
+	}
+	return major, minor, patch, true
+}
+
+// encodeKaptJavacArgs encodes kapt's javacArguments plugin option
+// the way AixfyC does (KotlinCompiler.kt encodeJavacOptions): a
+// Java ObjectOutputStream payload — stream header, one block-data
+// record holding an int count followed by UTF key/value pairs in
+// the given order — Base64-encoded. The payload here is always
+// tiny (two short pairs, ~28 bytes), far below the 255-byte
+// single-record limit, so the encoding is one header + one
+// block-data record, byte-identical to what the Kotlin code
+// produces for the same pairs (verified against a JDK
+// ObjectOutputStream run — see TestEncodeKaptJavacArgs).
+func encodeKaptJavacArgs(pairs [][2]string) string {
+	var body bytes.Buffer
+	// int count, big-endian.
+	body.WriteByte(byte(len(pairs) >> 24))
+	body.WriteByte(byte(len(pairs) >> 16))
+	body.WriteByte(byte(len(pairs) >> 8))
+	body.WriteByte(byte(len(pairs)))
+	for _, p := range pairs {
+		writeJavaUTF(&body, p[0])
+		writeJavaUTF(&body, p[1])
+	}
+	var out bytes.Buffer
+	// STREAM_MAGIC + STREAM_VERSION.
+	out.Write([]byte{0xAC, 0xED, 0x00, 0x05})
+	// TC_BLOCKDATA + 1-byte length + body.
+	out.WriteByte(0x77)
+	out.WriteByte(byte(body.Len()))
+	out.Write(body.Bytes())
+	return base64.StdEncoding.EncodeToString(out.Bytes())
+}
+
+// writeJavaUTF writes one string the way
+// ObjectOutputStream.writeUTF does: a 2-byte big-endian length
+// followed by the modified UTF-8 bytes. The option keys/values
+// here are ASCII ("-source", "8", ...), where modified UTF-8 is
+// plain UTF-8.
+func writeJavaUTF(buf *bytes.Buffer, s string) {
+	buf.WriteByte(byte(len(s) >> 8))
+	buf.WriteByte(byte(len(s)))
+	buf.WriteString(s)
 }
 
 func (bc *BuildCommand) packageSourcesJar() (string, error) {
@@ -1605,30 +1746,6 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 		return "", err
 	}
 	return sourcesJarPath, nil
-}
-
-// mergeSkippedClassEntry reports whether a single class entry must
-// never merge into AndroidRuntime.jar (and therefore never reach
-// D8), even though its jar merges otherwise.
-//
-// The one entry today is com/google/errorprone/annotations/
-// Modifier.class: the old bundled R8 3.3.75 NPE-crashed parsing it
-// ("Cannot invoke String.length() because <parameter1> is null",
-// reproduced against the error_prone_annotations jar alone;
-// removing just this class makes D8 pass). Modifier is referenced
-// only by the RequiredModifiers annotation (CLASS retention), so
-// no code at runtime ever loads it — and the rest of the jar MUST
-// merge: R8 fails the build on a missing CanIgnoreReturnValue when
-// a kept Guava class references it, so dropping the whole jar
-// breaks every R8 build that actually uses Guava. Revisited
-// 2026-11-22 when the bundled R8 went to 8.13.25: the NPE does
-// not reproduce on error_prone_annotations 2.27.0/2.50.0 alone
-// under either R8, so the drop stays as a safety net — it costs
-// nothing, and no gate project exercises it. Remove only after a
-// real Guava build proves the new R8 parses Modifier.class in
-// context.
-func mergeSkippedClassEntry(name string) bool {
-	return name == "com/google/errorprone/annotations/Modifier.class"
 }
 
 // isKotlinStdlibProvided reports whether a provided-dependency
@@ -1861,13 +1978,6 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 				}
 				if cfg.FilterMitClasses && providedClasses[file.Name] {
 					bc.lgr.Dbg(fmt.Sprintf("Filtering out class already provided by AI2: %s", file.Name))
-					continue
-				}
-				// One class crashed the old bundled R8 3.3.75 (see
-				// mergeSkippedClassEntry); drop just it, never
-				// the whole jar — R8 needs the rest.
-				if mergeSkippedClassEntry(file.Name) {
-					bc.lgr.Warn(fmt.Sprintf("Dropping %s from %s: it crashed the old bundled R8 3.3.75 (NPE parsing the class); it is only referenced by a CLASS-retention annotation, so nothing at runtime needs it", file.Name, filepath.Base(jarPath)))
 					continue
 				}
 				rc, err := file.Open()
@@ -2399,8 +2509,9 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	// Write to a temp file first: os.Create truncates the previous
 	// good .aix immediately, so a failed build used to destroy the
 	// last working artifact. The temp file is renamed into place only
-	// once the whole zip is written and closed successfully, and is
-	// deleted on any failure.
+	// once the whole zip is written and closed successfully and
+	// passes the 4 MB size gate (see publishAix), and is deleted on
+	// any failure.
 	tmpAixFile := aixFile + ".tmp"
 	os.Remove(tmpAixFile) // stale temp from a crashed build
 	outFile, err := os.Create(tmpAixFile)
@@ -2486,11 +2597,18 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 		return err
 	}
 
-	// Publish atomically: until this rename the previous good .aix
-	// stays in place.
-	if err := os.Rename(tmpAixFile, aixFile); err != nil {
-		os.Remove(tmpAixFile)
-		return fmt.Errorf("failed to publish %s: %w", aixFile, err)
+	// Size-gate the temp file BEFORE publishing it, then rename.
+	// The 4 MB gate used to run only after this rename (P1-03), so
+	// an oversize build first destroyed the previous good .aix and
+	// then deleted the new file — leaving no importable artifact
+	// at all. Gating here deletes only the temp file and leaves the
+	// previous good .aix in place. It also runs before the docs
+	// size placeholder is updated below (P2-19), so a failed build
+	// never writes the oversize size into out/documentation.md.
+	// The gate in Run stays as a backstop for anything that changes
+	// the file between here and there.
+	if err := publishAix(tmpAixFile, aixFile, bc.validatedNative); err != nil {
+		return err
 	}
 
 	bc.lgr.Info("Generated AIX file at " + color.BlueString(filepath.Base(aixFile)))
@@ -2498,6 +2616,24 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	// Update documentation.md size placeholder if it exists.
 	if err := updateDocsSizePlaceholder(outDir, aixFile); err != nil {
 		return err
+	}
+	return nil
+}
+
+// publishAix size-gates a finished .aix temp file and renames it
+// into place. The gate runs on the temp path, before the rename:
+// on oversize only the temp file is deleted and the previous good
+// .aix (if any) stays untouched — the caller must never delete the
+// published file to enforce the limit. A rename failure deletes
+// the temp file too, so a failed publish leaves no stray .tmp.
+func publishAix(tmpPath, finalPath string, nativeLibs []NativeLib) error {
+	if err := checkAixSizeLimit(tmpPath, nativeLibs); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("failed to publish %s: %w", finalPath, err)
 	}
 	return nil
 }

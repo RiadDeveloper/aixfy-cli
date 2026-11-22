@@ -2,30 +2,12 @@ package commands
 
 import "testing"
 
-// mergeSkippedClassEntry: only error_prone_annotations' Modifier
-// enum — the one class the old bundled R8 3.3.75 NPE-crashed on
-// (drop kept as a safety net after the 8.13.25 upgrade — see
-// mergeSkippedClassEntry). The rest of that jar (and every other
-// jar) merges, because R8 needs the annotation classes a kept
-// Guava class references.
-func TestMergeSkippedClassEntry(t *testing.T) {
-	cases := []struct {
-		name string
-		want bool
-	}{
-		{"com/google/errorprone/annotations/Modifier.class", true},
-		{"com/google/errorprone/annotations/CanIgnoreReturnValue.class", false},
-		{"com/google/errorprone/annotations/RequiredModifiers.class", false},
-		{"com/google/common/base/Preconditions.class", false},
-		{"com/google/common/hash/Hashing$Crc32cMethodHandles.class", false},
-		{"META-INF/versions/9/com/google/errorprone/annotations/Modifier.class", false},
-	}
-	for _, c := range cases {
-		if got := mergeSkippedClassEntry(c.name); got != c.want {
-			t.Errorf("mergeSkippedClassEntry(%q) = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
+// The Modifier-class drop is gone: R8 8.13.25 parses
+// com/google/errorprone/annotations/Modifier.class fine in a real
+// Guava build (XtendTest --r8, 2026-11-22 — byte-identical .aix
+// with and without the drop), so error_prone_annotations merges
+// whole now, like every other jar. This file keeps only the
+// stdlib-provided regression test.
 
 func TestIsKotlinStdlibProvided(t *testing.T) {
 	// Regression: the Kotlin stdlib must never be filtered out of
