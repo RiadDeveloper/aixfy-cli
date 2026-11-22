@@ -4256,6 +4256,15 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	rules = append(rules, "-dontwarn sun.misc.**")
 	rules = append(rules, "-dontwarn java.lang.instrument.**")
 	rules = append(rules, "-dontwarn org.codehaus.mojo.animal_sniffer.**")
+	//  - com.google.errorprone: error_prone_annotations arrives
+	//    transitively via guava's listenablefuture in the
+	//    appcompat/material tree, and its IncompatibleModifiers /
+	//    RequiredModifiers annotations reference
+	//    javax.lang.model.element.Modifier — a JDK compiler API
+	//    that never exists in android.jar. The annotations are
+	//    compile-time-only (error-prone is a static-analysis tool),
+	//    so the references are never executed at runtime.
+	rules = append(rules, "-dontwarn com.google.errorprone.**")
 	rules = append(rules, "-dontwarn **.R")
 	rules = append(rules, "-dontwarn **.R$*")
 	// App Inventor ships ancient copies of several libraries as
