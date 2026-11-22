@@ -151,6 +151,11 @@ func TestUpgradeToNonexistentVersionFailsCleanly(t *testing.T) {
 	if !strings.Contains(out, "v9.9.9") || !strings.Contains(strings.ToLower(out), "not found") {
 		t.Errorf("upgrade --to 9.9.9: error did not name the missing version clearly: %q", out)
 	}
+	// M07: the hint must name the real flag (--access-token); the old
+	// text said "--token", which no such flag exists.
+	if !strings.Contains(out, "--access-token") {
+		t.Errorf("upgrade --to 9.9.9: error did not name the --access-token flag: %q", out)
+	}
 	if len(api.pathsSnapshot()) != 1 || !api.saw("/repos/"+upgradeRepo+"/releases/tags/v9.9.9") {
 		t.Errorf("upgrade --to 9.9.9: expected exactly one API call (the tag lookup); paths seen: %v", api.pathsSnapshot())
 	}
