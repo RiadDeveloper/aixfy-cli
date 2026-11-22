@@ -193,7 +193,6 @@ for %%j in (
     "lib\tools\d8.jar"
     "lib\tools\jetifier.jar"
     "lib\tools\asm-9.6.jar"
-    "lib\kotlin-compiler\kotlin-compiler-1.9.24.jar"
     "lib\proguard\proguard-7.9.1.jar"
     "lib\tools\rt.jar"
     "lib\android\android-35\android.jar"
@@ -202,6 +201,15 @@ for %%j in (
         echo [ERROR] Missing in dist: %%~j
         set "MISSING=1"
     )
+)
+:: The kotlin-compiler jar is checked by glob, not by versioned
+:: name: the version lives in one place (the build output) and a
+:: hardcoded name here drifted after the Phase 4 bump to 2.4.21
+:: (package.sh was updated, this file was not) and failed every
+:: Windows package run at the last step.
+if not exist "%DIST_DIR%\lib\kotlin-compiler\kotlin-compiler-*.jar" (
+    echo [ERROR] Missing in dist: lib\kotlin-compiler\kotlin-compiler-*.jar
+    set "MISSING=1"
 )
 :: lib\appinventor\ is a whole tree, not one file: require at least
 :: one jar in it (AndroidRuntime.jar at minimum).

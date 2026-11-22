@@ -202,6 +202,15 @@ func TestCompileCppNativeFailures(t *testing.T) {
 		t.Errorf("invalid ndk_path gave %v, want a 'not a valid NDK directory' error", err)
 	}
 
+	// An armeabi-only target_abis with compile: true: loud
+	// failure naming armeabi — never a silent success with no
+	// native code (audit 2026-11-22 NDK slice, P1-4). The check
+	// runs before NDK discovery, so this needs no NDK present.
+	cfgArmeabi := &config.Config{Native: &config.NativeConfig{Compile: boolPtr(true), TargetABIs: []string{"armeabi"}}}
+	if _, err := compileCppNative(dir, cfgArmeabi); err == nil || !strings.Contains(err.Error(), "armeabi") {
+		t.Errorf("armeabi-only compile gave %v, want an error naming armeabi", err)
+	}
+
 	// Compilation disabled: (nil, nil), nothing compiled.
 	cfg2 := &config.Config{Native: &config.NativeConfig{Compile: boolPtr(false)}}
 	libs, err := compileCppNative(dir, cfg2)

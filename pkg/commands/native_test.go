@@ -622,6 +622,39 @@ func TestFindNDK(t *testing.T) {
 	}
 }
 
+func TestNdkHostPrebuiltDirsFor(t *testing.T) {
+	// The NDK ships no host toolchain that runs on Android
+	// (Termux) or on arm64 Linux — its only Linux prebuilt dir
+	// is linux-x86_64 — so those hosts get no directory and
+	// findStripTool falls through to PATH instead of returning
+	// an llvm-strip that can never execute (audit 2026-11-22
+	// NDK slice, P1-5). Every other host keeps its layout.
+	cases := []struct {
+		goos, goarch string
+		want         []string
+	}{
+		{"android", "arm64", nil},
+		{"android", "amd64", nil},
+		{"linux", "arm64", nil},
+		{"linux", "amd64", []string{"linux-x86_64"}},
+		{"windows", "amd64", []string{"windows-x86_64"}},
+		{"darwin", "arm64", []string{"darwin-arm64", "darwin-x86_64"}},
+		{"darwin", "amd64", []string{"darwin-x86_64"}},
+	}
+	for _, tc := range cases {
+		got := ndkHostPrebuiltDirsFor(tc.goos, tc.goarch)
+		if len(got) != len(tc.want) {
+			t.Errorf("ndkHostPrebuiltDirsFor(%s, %s) = %v, want %v", tc.goos, tc.goarch, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("ndkHostPrebuiltDirsFor(%s, %s) = %v, want %v", tc.goos, tc.goarch, got, tc.want)
+			}
+		}
+	}
+}
+
 func TestConfigNativeKey(t *testing.T) {
 	dir := t.TempDir()
 	yml := `author: Test

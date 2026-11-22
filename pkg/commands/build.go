@@ -261,13 +261,18 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		if _, err := os.Stat(filepath.Join(bc.fs.Cwd, "cpp", "CMakeLists.txt")); err == nil {
 			bc.lgr.Warn("cpp/CMakeLists.txt exists but aixfy.yml has no `native:` key — the C/C++ sources are ignored; add a `native:` key (with `compile: true`) to compile them")
 		}
-	} else if len(compiledNative) > 0 {
+	} else {
 		// armeabi (ARMv5) can never be compiled — the NDK
 		// removed it in r17 — so when target_abis asks for it
 		// and no prebuilt armeabi .so is listed, say so now:
 		// the @UsesNativeLibraries cross-check below would
 		// otherwise fail later without explaining why no
-		// armeabi .so was built.
+		// armeabi .so was built. This is NOT gated on
+		// compiledNative being non-empty: the case that needs
+		// the warning most is exactly when compilation produced
+		// nothing (armeabi-only target_abis fails loudly in
+		// compileCppNative above, and compile: false with no
+		// prebuilt armeabi .so still ships without one).
 		hasArmeabi := false
 		for _, abi := range cfg.NativeTargetABIs() {
 			if abi == "armeabi" {

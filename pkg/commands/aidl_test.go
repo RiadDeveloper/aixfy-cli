@@ -195,3 +195,22 @@ func TestCompileAidlFilesBadAidlFailsLoudly(t *testing.T) {
 		t.Fatalf("error must name the broken file, got: %v", err)
 	}
 }
+
+// findAidlInBuildTools must find aidl.exe with no exec bits set:
+// on Windows os.Stat never reports any 0111 bit, so a mode-0644
+// file is exactly what a real Windows install looks like —
+// rejecting it left the SDK build-tools lookup dead on Windows
+// (audit 2026-11-22 NDK slice, P1-2).
+func TestFindAidlInBuildToolsNoExecBit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "build-tools", "36.0.0")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	tool := filepath.Join(dir, aidlExeName())
+	if err := os.WriteFile(tool, []byte("fake aidl"), 0644); err != nil {
+		t.Fatalf("write fake aidl: %v", err)
+	}
+	if got := findAidlInBuildTools(filepath.Dir(dir)); got != tool {
+		t.Fatalf("findAidlInBuildTools with a mode-0644 %s returned %q, want the tool", aidlExeName(), got)
+	}
+}
