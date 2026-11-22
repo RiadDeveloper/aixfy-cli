@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
 )
 
@@ -55,6 +56,31 @@ func TestGradleNotationRejectsBadCoord(t *testing.T) {
 		if _, err := gradleNotation(coord); err == nil {
 			t.Fatalf("gradleNotation(%q) should error, got nil", coord)
 		}
+	}
+}
+
+// J15 (2026-11-22): `deps tree` printed nothing for a project
+// whose only roots were shared_deps — the direct-root check did
+// not look at shared_deps.
+func TestIsDirectDepIncludesSharedDeps(t *testing.T) {
+	cfg := &config.Config{
+		Dependencies:         []string{"com.google.code.gson:gson:2.10.1"},
+		SharedDeps:           []string{"androidx.appcompat:appcompat:1.6.1"},
+		ProvidedDependencies: []string{"com.google.code.gson:gson:2.9.0"},
+		CompileTime:          []string{"com.squareup.okhttp3:okhttp:4.10.0"},
+	}
+	for _, coord := range []string{
+		"com.google.code.gson:gson:2.10.1",
+		"androidx.appcompat:appcompat:1.6.1",
+		"com.google.code.gson:gson:2.9.0",
+		"com.squareup.okhttp3:okhttp:4.10.0",
+	} {
+		if !isDirectDep(coord, cfg) {
+			t.Errorf("isDirectDep(%q) = false, want true", coord)
+		}
+	}
+	if isDirectDep("com.squareup.okio:okio-jvm:3.0.0", cfg) {
+		t.Errorf("isDirectDep(transitive okio) = true, want false")
 	}
 }
 

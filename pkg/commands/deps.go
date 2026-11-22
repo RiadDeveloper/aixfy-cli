@@ -1799,7 +1799,7 @@ func (dc *DepsCommand) RunTree() int {
 	// Print local deps
 	var directLocal []string
 	var providedLocal []string
-	for _, dep := range cfg.Dependencies {
+	for _, dep := range append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...) {
 		if services.HasExtFold(dep, ".jar") || services.HasExtFold(dep, ".aar") {
 			directLocal = append(directLocal, dep)
 		}
@@ -1826,26 +1826,7 @@ func (dc *DepsCommand) RunTree() int {
 	// Print remote deps
 	var requiredRemote []resolver.Artifact
 	for _, art := range remoteExtDepIndex {
-		isDirect := false
-		for _, dep := range cfg.Dependencies {
-			if dep == art.Coordinate {
-				isDirect = true
-				break
-			}
-		}
-		for _, dep := range cfg.ProvidedDependencies {
-			if dep == art.Coordinate {
-				isDirect = true
-				break
-			}
-		}
-		for _, dep := range cfg.CompileTime {
-			if dep == art.Coordinate {
-				isDirect = true
-				break
-			}
-		}
-		if isDirect {
+		if isDirectDep(art.Coordinate, cfg) {
 			requiredRemote = append(requiredRemote, art)
 		}
 	}
@@ -1859,6 +1840,35 @@ func (dc *DepsCommand) RunTree() int {
 	}
 
 	return 0
+}
+
+// isDirectDep reports whether a coordinate is a direct root of the
+// project — listed under dependencies, shared_deps,
+// provided_dependencies or compile_time. Shared roots used to be
+// missing here, so `aixfy deps tree` printed nothing at all for a
+// project whose only roots were shared_deps (J15).
+func isDirectDep(coord string, cfg *config.Config) bool {
+	for _, dep := range cfg.Dependencies {
+		if dep == coord {
+			return true
+		}
+	}
+	for _, dep := range cfg.SharedDeps {
+		if dep == coord {
+			return true
+		}
+	}
+	for _, dep := range cfg.ProvidedDependencies {
+		if dep == coord {
+			return true
+		}
+	}
+	for _, dep := range cfg.CompileTime {
+		if dep == coord {
+			return true
+		}
+	}
+	return false
 }
 
 func (dc *DepsCommand) buildLocalDepGraph(deps []string, isProvided bool, isLastSection bool) string {
