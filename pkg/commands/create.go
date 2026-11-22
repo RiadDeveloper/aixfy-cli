@@ -171,10 +171,10 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	}
 	ideaDir := filepath.Join(projectDir, ".idea")
 
-	// Get provided deps for IDE configuration. Kotlin projects declare
-	// kotlin-stdlib as a compile_time dep in aixfy.yml; pass a minimal
-	// config carrying that entry so the stdlib is in the initial IDE
-	// files instead of only after the first sync.
+	// Get provided deps for IDE configuration. For a Kotlin project
+	// the stdlib is not a provided dep (the template declares it
+	// under `dependencies:`, bundled) — it reaches the initial IDE
+	// files through the KotlinRuntimeJars fallback below instead.
 	isKotlin := lang == "kotlin"
 	var createCfg *config.Config
 	if isKotlin {
@@ -610,7 +610,15 @@ kotlin_version: '` + utils.DefaultKtVersion + `'
 	var depLines string
 	if enableKt {
 		depLines = `# Runtime dependencies [Remote and Local].
-# dependencies:
+# The Kotlin standard library is NOT provided by the App Inventor
+# runtime (MIT's nb207 ships no kotlin anywhere), so the extension
+# must bundle it: it is declared here, under dependencies:, like
+# any other runtime library. (Declaring it under compile_time:
+# would only put it on the compile classpath — it would never reach
+# the .aix, and the extension would crash with NoClassDefFoundError
+# on first use.)
+dependencies:
+  - '` + services.KotlinGroupId + `:kotlin-stdlib:` + utils.DefaultKtVersion + `'
 #   - 'com.squareup.okhttp3:okhttp:4.10.0'   # Remote Maven artifact
 #   - 'my-library.jar'                        # Local JAR in the "deps" directory
 #   - 'my-library.aar'                        # Local AAR in the "deps" directory
@@ -621,12 +629,7 @@ kotlin_version: '` + utils.DefaultKtVersion + `'
 # AndroidRuntime.jar, so several extensions in one app can share
 # one copy of the same library without duplicate classes.
 # shared_deps:
-#   - 'com.google.code.gson:gson:2.10.1'
-
-# Kotlin standard library is already provided by the App Inventor runtime.
-# Declaring it as compile_time makes it available at build time without bundling it.
-compile_time:
-  - '` + services.KotlinGroupId + `:kotlin-stdlib:` + utils.DefaultKtVersion + `'`
+#   - 'com.google.code.gson:gson:2.10.1'`
 	} else {
 		depLines = `# Runtime dependencies [Remote and Local].
 # dependencies:
@@ -1058,15 +1061,17 @@ const ijLocalDepsXml = `<component name="libraryTable">
 `
 
 // kotlinCreateConfig is the minimal config a fresh Kotlin project gets:
-// Kotlin on, with the same kotlin-stdlib compile_time entry configYml
-// writes, so ProvidedDependencies resolves the stdlib at create time.
+// Kotlin on, at the default compiler version. It carries no stdlib
+// entry: the template declares the stdlib under `dependencies:`
+// (bundled, not compile-time), and the stdlib for the editor files
+// resolves from the Kotlin runtime jars instead (see the
+// KotlinRuntimeJars fallback in the create flow).
 func kotlinCreateConfig() *config.Config {
 	return &config.Config{
 		Kotlin: config.KotlinConfig{
 			Enabled:         true,
 			CompilerVersion: utils.DefaultKtVersion,
 		},
-		CompileTime: []string{services.KotlinGroupId + ":kotlin-stdlib:" + utils.DefaultKtVersion},
 	}
 }
 

@@ -94,9 +94,11 @@ func TestKotlinCreateConfig(t *testing.T) {
 	if cfg.Kotlin.CompilerVersion != utils.DefaultKtVersion {
 		t.Errorf("CompilerVersion = %q, want %q", cfg.Kotlin.CompilerVersion, utils.DefaultKtVersion)
 	}
-	want := services.KotlinGroupId + ":kotlin-stdlib:" + utils.DefaultKtVersion
-	if len(cfg.CompileTime) != 1 || cfg.CompileTime[0] != want {
-		t.Errorf("CompileTime = %v, want [%s]", cfg.CompileTime, want)
+	// The stdlib is no longer a compile_time entry: the template
+	// declares it under `dependencies:` (bundled — MIT ships no
+	// kotlin), so the create-time config must not carry it either.
+	if len(cfg.CompileTime) != 0 {
+		t.Errorf("CompileTime = %v, want empty (stdlib lives under dependencies:)", cfg.CompileTime)
 	}
 }
 

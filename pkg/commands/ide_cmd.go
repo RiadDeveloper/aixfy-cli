@@ -153,6 +153,10 @@ func (c *IdeCommand) Run() int {
 		c.lgr.Err(fmt.Sprintf("Failed to resolve project dependencies: %v", err))
 		return 1
 	}
+	// Stdlib version collapse (F6), same as the compile classpath:
+	// the editor lists must never show a provided stdlib version
+	// the build does not compile against.
+	providedList = collapseProvidedStdlib(c.lib, cfg, providedList, func(msg string) { c.lgr.Warn(msg) })
 
 	var projectAars []string
 	for _, art := range extDeps {

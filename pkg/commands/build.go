@@ -1897,11 +1897,6 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 		}
 	}
 
-	if cfg.Kotlin.Enabled {
-		// Note: kotlin-stdlib is already provided by the App Inventor runtime.
-		// Do NOT bundle it into the extension output — doing so inflates the .aix by ~1.7 MB unnecessarily.
-	}
-
 	if len(requiredJars) > 0 {
 		bc.lgr.Info("Merging dependencies into a single JAR...")
 
@@ -1953,86 +1948,213 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 				bc.lgr.Warn(fmt.Sprintf("Failed to read JAR: %s", jarPath))
 				continue
 			}
-
-			for _, file := range depZr.File {
-				if file.FileInfo().IsDir() {
-					continue
-				}
-				if strings.HasPrefix(file.Name, "META-INF") {
-					if !bc.keepKotlin || !strings.Contains(strings.ToLower(file.Name), "kotlin") {
-						continue
-					}
-				}
-				// .kotlin_module metadata is not a .class file, but a
-				// Kotlin project needs it in the runtime jar (P2-19);
-				// the META-INF gate above already requires a "kotlin"
-				// name for META-INF entries, so this only admits real
-				// module metadata.
-				isKotlinModule := bc.keepKotlin && strings.HasSuffix(strings.ToLower(file.Name), ".kotlin_module")
-				if !strings.HasSuffix(file.Name, ".class") && !isKotlinModule {
-					continue
-				}
-
-				if addedPaths[file.Name] {
-					continue
-				}
-				if cfg.FilterMitClasses && providedClasses[file.Name] {
-					bc.lgr.Dbg(fmt.Sprintf("Filtering out class already provided by AI2: %s", file.Name))
-					continue
-				}
-				rc, err := file.Open()
-				if err != nil {
-					depZr.Close()
-					return "", err
-				}
-				data, err := io.ReadAll(rc)
-				rc.Close()
-				if err != nil {
-					depZr.Close()
-					return "", err
-				}
-				// D8 refuses MethodHandle.invoke/invokeExact below
-				// Android O (API 26), so one dependency class that
-				// calls either breaks the whole build even when
-				// nothing ever calls that class — Guava's hashing
-				// internals are the real case (two classes in the
-				// whole guava-jre tree, which Xtend's runtime libs
-				// pull in). Below API 26 those classes cannot run
-				// on the target device anyway, so drop them from
-				// the merged jar instead of failing the build —
-				// and say so, naming each one. Only dependency
-				// jars are filtered: the extension's own classes
-				// merge in step 1 above, so user code calling
-				// MethodHandle.invoke still fails loudly at D8,
-				// as it should. At min-api 26+ D8 accepts them,
-				// so no filtering runs at all.
-				if cfg.MinSDK < 26 && strings.HasSuffix(file.Name, ".class") && classUsesMethodHandleInvoke(data) {
-					bc.lgr.Warn(fmt.Sprintf("Dropping %s from %s: it calls MethodHandle.invoke/invokeExact, which needs Android O (API 26); this project targets API %d", file.Name, filepath.Base(jarPath), cfg.MinSDK))
-					continue
-				}
-				addedPaths[file.Name] = true
-
-				hdr := &zip.FileHeader{
-					Name:   file.Name,
-					Method: compressMethod,
-				}
-				// Fixed timestamp, not file.Modified (see above).
-				hdr.SetModTime(utils.ReproducibleTime())
-				w, err := zw.CreateHeader(hdr)
-				if err != nil {
-					depZr.Close()
-					return "", err
-				}
-				if _, err := w.Write(data); err != nil {
-					depZr.Close()
-					return "", err
-				}
+			if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, cfg, providedClasses, compressMethod); err != nil {
+				depZr.Close()
+				return "", err
 			}
 			depZr.Close()
 		}
 	}
 
+	// 3. Kotlin stdlib fallback + gate (F1). A Kotlin project whose
+	// aixfy.yml still declares the stdlib under `compile_time:` — the
+	// old template shape — never merges it through step 2 above
+	// (compile_time is provided scope), so mergeKotlinRuntime bundles
+	// KotlinRuntimeJars(CompilerVersion) when no stdlib classes have
+	// merged yet. Projects that already ship the stdlib through
+	// `dependencies:` (or a Kotlin-written compile dependency) skip
+	// this entirely: merging a second copy could only mix two stdlib
+	// versions in one jar.
+	if err := bc.mergeKotlinRuntime(cfg, zw, addedPaths, compressMethod); err != nil {
+		return "", err
+	}
+	// Whatever the shape, the build must never again ship a green
+	// .aix that crashes on first use: if any extension class
+	// symbolically references kotlin/* but the merged jar carries no
+	// kotlin/* classes, fail loudly instead of shipping it.
+	if err := checkKotlinStdlibGate(sourcesJarPath, addedPaths); err != nil {
+		return "", err
+	}
+
 	return artJarPath, nil
+}
+
+// mergeJarEntries copies the mergeable entries of one dependency jar
+// into the runtime jar: .class files plus Kotlin module metadata
+// (META-INF entries only when they mention kotlin — the same rule as
+// the step-1 loop above). Entries already present in addedPaths are
+// skipped, so the same class merged twice — a stdlib that arrives
+// both as a `dependencies:` entry and through the Kotlin-runtime
+// fallback — lands exactly once. When providedClasses is non-nil
+// (filter_mit_classes), classes MIT already ships are skipped; a nil
+// map disables the filter — the stdlib fallback passes nil, because
+// MIT ships no kotlin and the stdlib must never be filtered out
+// (89840d9).
+func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, jarPath string, addedPaths map[string]bool, cfg *config.Config, providedClasses map[string]bool, compressMethod uint16) error {
+	for _, file := range depZr.File {
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		if strings.HasPrefix(file.Name, "META-INF") {
+			if !bc.keepKotlin || !strings.Contains(strings.ToLower(file.Name), "kotlin") {
+				continue
+			}
+		}
+		// .kotlin_module metadata is not a .class file, but a
+		// Kotlin project needs it in the runtime jar (P2-19);
+		// the META-INF gate above already requires a "kotlin"
+		// name for META-INF entries, so this only admits real
+		// module metadata.
+		isKotlinModule := bc.keepKotlin && strings.HasSuffix(strings.ToLower(file.Name), ".kotlin_module")
+		if !strings.HasSuffix(file.Name, ".class") && !isKotlinModule {
+			continue
+		}
+
+		if addedPaths[file.Name] {
+			continue
+		}
+		if cfg.FilterMitClasses && providedClasses[file.Name] {
+			bc.lgr.Dbg(fmt.Sprintf("Filtering out class already provided by AI2: %s", file.Name))
+			continue
+		}
+		rc, err := file.Open()
+		if err != nil {
+			return err
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return err
+		}
+		// D8 refuses MethodHandle.invoke/invokeExact below
+		// Android O (API 26), so one dependency class that
+		// calls either breaks the whole build even when
+		// nothing ever calls that class — Guava's hashing
+		// internals are the real case (two classes in the
+		// whole guava-jre tree, which Xtend's runtime libs
+		// pull in). Below API 26 those classes cannot run
+		// on the target device anyway, so drop them from
+		// the merged jar instead of failing the build —
+		// and say so, naming each one. Only dependency
+		// jars are filtered: the extension's own classes
+		// merge in step 1 above, so user code calling
+		// MethodHandle.invoke still fails loudly at D8,
+		// as it should. At min-api 26+ D8 accepts them,
+		// so no filtering runs at all.
+		if cfg.MinSDK < 26 && strings.HasSuffix(file.Name, ".class") && classUsesMethodHandleInvoke(data) {
+			bc.lgr.Warn(fmt.Sprintf("Dropping %s from %s: it calls MethodHandle.invoke/invokeExact, which needs Android O (API 26); this project targets API %d", file.Name, filepath.Base(jarPath), cfg.MinSDK))
+			continue
+		}
+		addedPaths[file.Name] = true
+
+		hdr := &zip.FileHeader{
+			Name:   file.Name,
+			Method: compressMethod,
+		}
+		// Fixed timestamp, not file.Modified (see above).
+		hdr.SetModTime(utils.ReproducibleTime())
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		if _, err := w.Write(data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mergeKotlinRuntime bundles the Kotlin runtime libraries into the
+// runtime jar for a Kotlin project that has not already merged the
+// stdlib through its dependencies. The old template declared the
+// stdlib under `compile_time:`, which is provided scope and never
+// merges — those projects shipped with zero kotlin classes and
+// crashed with NoClassDefFoundError on first use. The fallback
+// resolves KotlinRuntimeJars(CompilerVersion) — the same jars the
+// compile classpath uses — and merges them with the same rules as
+// any dependency jar (no MIT filter: MIT ships no kotlin). It runs
+// only when no stdlib class has merged yet, so a project that
+// declares the stdlib under `dependencies:` (the fixed template
+// shape) or pulls it in through a Kotlin-written compile dependency
+// is untouched, and two stdlib versions can never mix in one jar.
+func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, zw *zip.Writer, addedPaths map[string]bool, compressMethod uint16) error {
+	if !cfg.Kotlin.Enabled {
+		return nil
+	}
+	if addedPaths["kotlin/jvm/internal/Intrinsics.class"] {
+		return nil
+	}
+	ktVer := cfg.Kotlin.CompilerVersion
+	if ktVer == "" {
+		ktVer = utils.DefaultKtVersion
+	}
+	jars, err := bc.lib.KotlinRuntimeJars(ktVer)
+	if err != nil {
+		// Warn, don't fail: the gate below decides. A Kotlin
+		// project whose code never references kotlin/* (no Kotlin
+		// sources at all) builds fine without the stdlib; a
+		// project that needs it fails loudly there instead.
+		bc.lgr.Warn(fmt.Sprintf("Could not resolve the Kotlin runtime libraries for version %s: %v — the Kotlin stdlib will not be bundled", ktVer, err))
+		return nil
+	}
+	merged := false
+	for _, jarPath := range jars {
+		depZr, err := zip.OpenReader(jarPath)
+		if err != nil {
+			bc.lgr.Warn(fmt.Sprintf("Failed to read Kotlin runtime JAR: %s", jarPath))
+			continue
+		}
+		if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, cfg, nil, compressMethod); err != nil {
+			depZr.Close()
+			return err
+		}
+		depZr.Close()
+		merged = true
+	}
+	if merged {
+		bc.lgr.Info(fmt.Sprintf("Bundling Kotlin standard library %s into the extension (MIT's App Inventor runtime does not provide it; declare it under dependencies: in aixfy.yml to make this explicit)", ktVer))
+	}
+	return nil
+}
+
+// checkKotlinStdlibGate fails the build loudly when any extension
+// class symbolically references the Kotlin standard library but the
+// merged jar carries no kotlin/* classes at all. The reference check
+// reads the constant pool (CONSTANT_Class entries only): a kotlin
+// name that appears merely as a Utf8 string — a suspend-lambda debug
+// signature, a string literal — is not a reference and does not
+// trip the gate. The gate runs after the merge, so it covers every
+// shape that can lose the stdlib (old compile_time template,
+// missing runtime jars, a filter regression), on every shrink path:
+// R8 and ProGuard run after the merge and can only shrink what is
+// there, never restore what is missing.
+func checkKotlinStdlibGate(sourcesJarPath string, addedPaths map[string]bool) error {
+	for name := range addedPaths {
+		if strings.HasPrefix(name, "kotlin/") && strings.HasSuffix(name, ".class") {
+			return nil
+		}
+	}
+	zr, err := zip.OpenReader(sourcesJarPath)
+	if err != nil {
+		return fmt.Errorf("failed to re-open the compiled extension jar for the Kotlin stdlib check: %w", err)
+	}
+	defer zr.Close()
+	for _, file := range zr.File {
+		if file.FileInfo().IsDir() || !strings.HasSuffix(file.Name, ".class") {
+			continue
+		}
+		rc, err := file.Open()
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil || !classRefsKotlin(data) {
+			continue
+		}
+		return fmt.Errorf("extension class %s references the Kotlin standard library (kotlin/*) but no kotlin/* classes were merged into AndroidRuntime.jar — MIT's App Inventor runtime does not provide the stdlib, so the extension would crash with NoClassDefFoundError on first use; declare 'org.jetbrains.kotlin:kotlin-stdlib:<version>' under dependencies: in aixfy.yml so it is bundled", file.Name)
+	}
+	return nil
 }
 
 func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config) error {
@@ -2145,17 +2267,24 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 	return pr.RunExecutable(bc.javaExe(), args, nil)
 }
 
-func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) error {
-	optimizedJar := filepath.Join(filepath.Dir(artJarPath), "AndroidRuntime.optimized.jar")
-
-	pgJars, err := bc.lib.PgJars()
-	if err != nil {
-		return err
-	}
-
+// providedLibraryJars returns the provided dependencies' classpath
+// jars for a shrinker (ProGuard, R8, or D8 --lib): the same list all
+// three used to build inline, now shared so the stdlib collapse
+// below applies to all of them at once. The Kotlin stdlib is
+// collapsed to the version the extension actually ships (F6): when
+// the resolved closure carries stdlib 1.9.25 (a Kotlin-written
+// dependency's transitive) and the provided box carries 2.4.21, the
+// 2.4.21 copy is dropped from the library jars, with a warning —
+// the shrinker must resolve references against the shipped version,
+// not a newer one the .aix will never contain. When the closure
+// ships no stdlib, or the versions agree, the list is unchanged.
+func (bc *BuildCommand) providedLibraryJars(cfg *config.Config, what string) ([]string, error) {
 	provided, err := bc.lib.ProvidedDependencies(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to list provided dependencies for the ProGuard library classpath: %w", err)
+		return nil, fmt.Errorf("failed to list provided dependencies for the %s library classpath: %w", what, err)
+	}
+	if closure, err := bc.lib.ExtensionDependencies(cfg, false, false, true); err == nil {
+		provided = dropSupersededProvidedStdlib(closure, provided, func(msg string) { bc.lgr.Warn(msg) })
 	}
 	var libraryJars []string
 	seen := make(map[string]bool)
@@ -2163,7 +2292,6 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	for i := range provided {
 		idx[provided[i].Coordinate] = &provided[i]
 	}
-
 	for _, art := range provided {
 		jars := art.ClasspathJars(idx)
 		for _, jar := range jars {
@@ -2172,6 +2300,21 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 				libraryJars = append(libraryJars, jar)
 			}
 		}
+	}
+	return libraryJars, nil
+}
+
+func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) error {
+	optimizedJar := filepath.Join(filepath.Dir(artJarPath), "AndroidRuntime.optimized.jar")
+
+	pgJars, err := bc.lib.PgJars()
+	if err != nil {
+		return err
+	}
+
+	libraryJars, err := bc.providedLibraryJars(cfg, "ProGuard")
+	if err != nil {
+		return err
 	}
 	libraryJars = bc.deduplicateClasspathJars(libraryJars)
 	libraryJars = bc.deduplicateStrictClasspathJars(libraryJars)
@@ -2240,24 +2383,9 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 	// dependencies to their classpath jars, exactly like R8/ProGuard
 	// do (same dedup, same android.jar overlap filter). A raw .aar
 	// passed as --lib made D8 resolve the wrong classes — or fail.
-	provided, err := bc.lib.ProvidedDependencies(cfg)
+	libraryJars, err := bc.providedLibraryJars(cfg, "D8")
 	if err != nil {
-		return fmt.Errorf("failed to list provided dependencies for the D8 library classpath: %w", err)
-	}
-	var libraryJars []string
-	seen := make(map[string]bool)
-	idx := make(map[string]*resolver.Artifact)
-	for i := range provided {
-		idx[provided[i].Coordinate] = &provided[i]
-	}
-	for _, art := range provided {
-		jars := art.ClasspathJars(idx)
-		for _, jar := range jars {
-			if !seen[jar] && jar != "" {
-				seen[jar] = true
-				libraryJars = append(libraryJars, jar)
-			}
-		}
+		return err
 	}
 	libraryJars = bc.deduplicateClasspathJars(libraryJars)
 	libraryJars = bc.deduplicateStrictClasspathJars(libraryJars)
@@ -2327,25 +2455,9 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 
-	provided, err := bc.lib.ProvidedDependencies(cfg)
+	libraryJars, err := bc.providedLibraryJars(cfg, "R8")
 	if err != nil {
-		return fmt.Errorf("failed to list provided dependencies for the R8 library classpath: %w", err)
-	}
-	var libraryJars []string
-	seen := make(map[string]bool)
-	idx := make(map[string]*resolver.Artifact)
-	for i := range provided {
-		idx[provided[i].Coordinate] = &provided[i]
-	}
-
-	for _, art := range provided {
-		jars := art.ClasspathJars(idx)
-		for _, jar := range jars {
-			if !seen[jar] && jar != "" {
-				seen[jar] = true
-				libraryJars = append(libraryJars, jar)
-			}
-		}
+		return err
 	}
 	libraryJars = bc.deduplicateClasspathJars(libraryJars)
 	libraryJars = bc.deduplicateStrictClasspathJars(libraryJars)
