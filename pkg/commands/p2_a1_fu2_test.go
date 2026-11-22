@@ -3,6 +3,8 @@ package commands
 import (
 	"strings"
 	"testing"
+
+	"aixfy/pkg/resolver"
 )
 
 // Maven coordinates must be translated to Gradle string notation when
@@ -56,6 +58,54 @@ func TestGradleNotationRejectsBadCoord(t *testing.T) {
 	}
 }
 
+// J14 (2026-11-22): the compile and provided closures of one
+// Gradle sync collapse to one version per conflict key, with scope
+// from the closure the artifact came from — a provided root's
+// transitive (okio, via okhttp) stays provided and is never merged,
+// so ProGuard never sees a library class (okhttp) depending on a
+// program class (okio). On a tie the compile copy wins; across
+// versions the highest wins, matching resolver.DeduplicateVersions.
+func TestCollapseGradleDepScopes(t *testing.T) {
+	compileArts := map[string]resolver.Artifact{
+		"com.google.code.gson:gson:2.10.1": {Coordinate: "com.google.code.gson:gson:2.10.1", Scope: resolver.ScopeCompile},
+		"org.jetbrains:annotations:13.0":   {Coordinate: "org.jetbrains:annotations:13.0", Scope: resolver.ScopeCompile},
+		"com.example:shared:1.0":           {Coordinate: "com.example:shared:1.0", Scope: resolver.ScopeCompile},
+	}
+	providedArts := map[string]resolver.Artifact{
+		"com.squareup.okhttp3:okhttp:4.10.0": {Coordinate: "com.squareup.okhttp3:okhttp:4.10.0", Scope: resolver.ScopeProvided},
+		"com.squareup.okio:okio-jvm:3.0.0":   {Coordinate: "com.squareup.okio:okio-jvm:3.0.0", Scope: resolver.ScopeProvided},
+		"org.jetbrains:annotations:13.0":     {Coordinate: "org.jetbrains:annotations:13.0", Scope: resolver.ScopeProvided},
+		"com.example:shared:2.0":             {Coordinate: "com.example:shared:2.0", Scope: resolver.ScopeProvided},
+	}
+	got := collapseGradleDepScopes(compileArts, providedArts)
+
+	// Provided-only transitive stays provided.
+	if a, ok := got["com.squareup.okio:okio-jvm:3.0.0"]; !ok || a.Scope != resolver.ScopeProvided {
+		t.Errorf("okio: got %+v, want provided 3.0.0", a)
+	}
+	if a, ok := got["com.squareup.okhttp3:okhttp:4.10.0"]; !ok || a.Scope != resolver.ScopeProvided {
+		t.Errorf("okhttp: got %+v, want provided 4.10.0", a)
+	}
+	// Compile-only artifact stays compile.
+	if a, ok := got["com.google.code.gson:gson:2.10.1"]; !ok || a.Scope != resolver.ScopeCompile {
+		t.Errorf("gson: got %+v, want compile 2.10.1", a)
+	}
+	// Same version in both closures: compile wins the tie.
+	if a, ok := got["org.jetbrains:annotations:13.0"]; !ok || a.Scope != resolver.ScopeCompile {
+		t.Errorf("annotations: got %+v, want compile 13.0", a)
+	}
+	// Different versions: the highest wins, whatever its scope.
+	if _, ok := got["com.example:shared:1.0"]; ok {
+		t.Errorf("shared 1.0 should have lost to 2.0")
+	}
+	if a, ok := got["com.example:shared:2.0"]; !ok || a.Scope != resolver.ScopeProvided {
+		t.Errorf("shared: got %+v, want provided 2.0", a)
+	}
+	if len(got) != 5 {
+		t.Errorf("got %d artifacts, want 5: %v", len(got), got)
+	}
+}
+
 // The generated dependencies block must carry the translated
 // notation, not the raw Maven coordinate.
 func TestGradleDependenciesBlockTranslates(t *testing.T) {
@@ -69,7 +119,7 @@ func TestGradleDependenciesBlockTranslates(t *testing.T) {
 	for _, want := range []string{
 		`downloadDependencies "com.example:demo:2.0:tests"`,
 		`downloadDependencies "com.example:demo:1.0"`,
-		`downloadDependencies "com.example:prov:2.0"`,
+		`downloadProvided "com.example:prov:2.0"`,
 	} {
 		if !strings.Contains(block, want) {
 			t.Fatalf("dependencies block missing %s, got:\n%s", want, block)
