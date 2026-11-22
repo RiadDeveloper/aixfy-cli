@@ -1618,6 +1618,19 @@ func mergeSkippedClassEntry(name string) bool {
 	return name == "com/google/errorprone/annotations/Modifier.class"
 }
 
+// isKotlinStdlibProvided reports whether a provided-dependency
+// coordinate is the Kotlin stdlib (or the JetBrains annotations that
+// ship with it). These live in the provided set only as a compile
+// classpath for the compilers — MIT does not ship them, so they must
+// never be filtered out of the merged jar. Matches the full
+// group:artifact prefix, so kotlin-stdlib-jdk7/-jdk8 variants are
+// covered too; a lib/appinventor file named "annotations.jar" does
+// not match (its coordinate is the bare file name).
+func isKotlinStdlibProvided(coordinate string) bool {
+	return strings.HasPrefix(coordinate, "org.jetbrains.kotlin:kotlin-stdlib") ||
+		strings.HasPrefix(coordinate, "org.jetbrains:annotations")
+}
+
 func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *config.Config, zipOptimize bool) (string, error) {
 	artJarPath := filepath.Join(bc.fs.BuildRawDir(), "files", "AndroidRuntime.jar")
 	os.MkdirAll(filepath.Dir(artJarPath), 0755)
@@ -1767,6 +1780,25 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 			provDeps, err := bc.lib.ProvidedDependencies(cfg)
 			if err == nil {
 				for _, art := range provDeps {
+					// The Kotlin stdlib (and the JetBrains
+					// annotations that ship with it) sit in the
+					// provided set only so the compilers can
+					// resolve against them — MIT's runtime does
+					// NOT provide them: nb207 contains no kotlin
+					// anywhere (no stdlib in AndroidRuntime.jar,
+					// the build server, or the Companion). A
+					// Kotlin-using extension must bundle the
+					// stdlib itself, or it crashes at runtime
+					// with NoClassDefFoundError. Never filter
+					// these classes out of the merged jar: after
+					// the Kotlin 2.4.21 sync populated the
+					// provided box, OneSignal's merged jar lost
+					// its 900 stdlib classes and the .aix shrank
+					// 105 KB — a silent runtime break, not a
+					// saving.
+					if isKotlinStdlibProvided(art.Coordinate) {
+						continue
+					}
 					artJar := art.ArtifactFile
 					if artJar == "" {
 						artJar, _ = art.ClassesJar()
