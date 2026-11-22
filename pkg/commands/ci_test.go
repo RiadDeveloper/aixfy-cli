@@ -17,7 +17,7 @@ import (
 // against aixfy's decisions, not against Fast.
 
 func TestGenerateWorkflowYAMLParsesAndHasBuildSteps(t *testing.T) {
-	out := GenerateWorkflowYAML(21)
+	out := GenerateWorkflowYAML(21, false)
 	var wf map[string]any
 	if err := yaml.Unmarshal([]byte(out), &wf); err != nil {
 		t.Fatalf("generated workflow does not parse as YAML: %v\n%s", err, out)
@@ -157,5 +157,84 @@ func TestRunCIOutsideProjectFails(t *testing.T) {
 	}
 	if code := NewCICommand(fs, services.NewLogger()).RunCI(false, false); code == 0 {
 		t.Fatalf("RunCI outside a project succeeded, want a loud failure naming aixfy.yml")
+	}
+}
+
+// F5 — the generated workflow must never install a JDK below 17:
+// the Gradle 9.9.2 resolver needs JVM 17+ to run, so a project
+// pinned to JDK 8/11 used to generate a workflow that failed at the
+// sync step. (The javaMajorFromVersionOutput cases for 8 and 11
+// above stay as they are: parsing "11.0.21" as 11 is correct — the
+// floor happens when the parsed version becomes workflow output.)
+func TestGenerateWorkflowYAMLFloorsJDKBelow17(t *testing.T) {
+	for _, v := range []int{8, 11, 0, -1} {
+		out := GenerateWorkflowYAML(v, false)
+		if !strings.Contains(out, "java-version: 17") {
+			t.Fatalf("GenerateWorkflowYAML(%d) must floor the JDK at 17:\n%s", v, out)
+		}
+	}
+	if out := GenerateWorkflowYAML(21, false); !strings.Contains(out, "java-version: 21") {
+		t.Fatalf("GenerateWorkflowYAML(21) must keep 21:\n%s", out)
+	}
+}
+
+func TestCIJavaVersionFloorsJDK11(t *testing.T) {
+	jdk11 := os.Getenv("HOME") + "/workspace/tools/jdk-11"
+	if _, err := os.Stat(jdk11); err != nil {
+		t.Skip("no JDK 11 at ~/workspace/tools/jdk-11")
+	}
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.JavaHome = jdk11
+	if got := ciJavaVersion(fs, cfg); got != 17 {
+		t.Fatalf("java_home jdk-11: got JDK %d, want floored 17", got)
+	}
+}
+
+// NDK P2-6 — a native project must get the NDK + CMake install steps
+// (and ANDROID_NDK_HOME) in its workflow; a plain project must not.
+func TestGenerateWorkflowYAMLNativeInstallsNDK(t *testing.T) {
+	out := GenerateWorkflowYAML(17, true)
+	for _, want := range []string{`sdkmanager "ndk;28.2.13676358" "cmake;3.22.1"`, "ANDROID_NDK_HOME"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("native workflow is missing %q:\n%s", want, out)
+		}
+	}
+	var wf map[string]any
+	if err := yaml.Unmarshal([]byte(out), &wf); err != nil {
+		t.Fatalf("native workflow does not parse as YAML: %v\n%s", err, out)
+	}
+	if out := GenerateWorkflowYAML(17, false); strings.Contains(out, "ndk;") || strings.Contains(out, "ANDROID_NDK_HOME") {
+		t.Fatalf("non-native workflow must not install the NDK:\n%s", out)
+	}
+}
+
+func TestCINeedsNative(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	cfg := config.NewDefaultConfig()
+	if ciNeedsNative(fs, cfg) {
+		t.Fatalf("plain project must not need the NDK")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "cpp"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cpp", "CMakeLists.txt"), []byte("cmake_minimum_required(VERSION 3.10)\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !ciNeedsNative(fs, cfg) {
+		t.Fatalf("cpp/CMakeLists.txt must trigger the NDK install")
+	}
+	cfg = config.NewDefaultConfig()
+	cfg.Native = &config.NativeConfig{}
+	if !ciNeedsNative(fs, cfg) {
+		t.Fatalf("`native:` configured must trigger the NDK install")
 	}
 }

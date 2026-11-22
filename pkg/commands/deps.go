@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"aixfy/pkg/config"
@@ -143,6 +144,24 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle, useMaven bool, opts SyncOptions) int {
 	dc.lgr.StartTask("Initializing dependency synchronization")
 
+	// --dev-deps and --project-deps together sync nothing (P1-02):
+	// every gate on both sides is false in that combination, yet
+	// the run still printed "Sync complete." and exited 0. Reject
+	// the combination loudly instead of silently doing nothing.
+	if onlyDev && onlyProject {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err("--dev-deps and --project-deps together sync nothing: drop one of them (or run a plain `aixfy sync` for both)")
+		return 1
+	}
+	// --gradle and --maven together (P2-04, resolver half): Gradle
+	// used to win silently wherever the choice was an if/else.
+	// Reject the combination loudly instead.
+	if useGradle && useMaven {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err("--gradle and --maven cannot be combined: pick one resolver")
+		return 1
+	}
+
 	cfg, err := config.LoadConfig(dc.fs.ConfigFile())
 	if err != nil {
 		// A config that exists but does not parse is always a loud
@@ -182,6 +201,15 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		if cfg == nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err("--del-remote and --del-local clear the current project's cache — run them inside an extension project, not with --self outside one")
+			return 1
+		}
+		// P2-02: the delete returns before --force, --dev-deps /
+		// --project-deps, --manifest, --no-sources, --self and the
+		// resolver choice are ever consulted, so combining them
+		// used to silently discard the user's intent.
+		if conflicts := delTerminalConflicts(onlyDev, onlyProject, force, useGradle, useMaven, opts); len(conflicts) > 0 {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(fmt.Sprintf("--del-remote/--del-local cannot be combined with %s: the delete runs alone and the other flags would be silently ignored", strings.Join(conflicts, ", ")))
 			return 1
 		}
 		if opts.DelRemote {
@@ -493,27 +521,29 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 
 		// --force semantics, applied only after the new resolution
-		// succeeded: drop dev artifacts that are no longer in the
-		// resolved set, instead of wiping the cache up front.
+		// succeeded: prune the shared dev boxes of versions this
+		// sync superseded, and nothing else (F1). The dev boxes
+		// are per-machine and shared by every project, while the
+		// fetched set is per-sync — Retain(fetched) here used to
+		// delete every other project's cached tools (one missing
+		// entry wiped the other 49: a Kotlin sync deleted the
+		// whole Xtend toolchain, and a plain re-sync never
+		// restored it, because a Kotlin project never fetches
+		// Xtend). Pruning only on an explicit version change is
+		// the only safe shape for a shared box: an entry goes
+		// only when this sync fetched a different version of
+		// the same group:artifact:packaging[:classifier].
 		if force {
 			// Only prune a box that actually fetched something: an
 			// empty resolved set means "nothing to fetch", not
-			// "nothing is needed", and Retain(empty) would wipe it.
+			// "nothing is needed".
 			if len(ai2ProvidedToFetch[resolver.ScopeCompile]) > 0 {
-				keepProvided := make(map[string]bool, len(providedSynced))
-				for k := range providedSynced {
-					keepProvided[k] = true
-				}
-				if err := dc.lib.Ai2ProvidedDepsBox.Retain(keepProvided); err != nil {
+				if err := dc.pruneSupersededDevVersions(dc.lib.Ai2ProvidedDepsBox, providedSynced); err != nil {
 					dc.lgr.Warn(fmt.Sprintf("Could not prune provided dev deps cache: %v", err))
 				}
 			}
 			if len(toolsToFetch[resolver.ScopeCompile]) > 0 {
-				keepTools := make(map[string]bool, len(toolsSynced))
-				for k := range toolsSynced {
-					keepTools[k] = true
-				}
-				if err := dc.lib.BuildLibsBox.Retain(keepTools); err != nil {
+				if err := dc.pruneSupersededDevVersions(dc.lib.BuildLibsBox, toolsSynced); err != nil {
 					dc.lgr.Warn(fmt.Sprintf("Could not prune build tools cache: %v", err))
 				}
 			}
@@ -758,32 +788,182 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	return 0
 }
 
+// pruneSupersededDevVersions drops, from a shared dev box, only the
+// entries this sync superseded: same conflict key
+// (group:artifact:packaging[:classifier]) as a freshly synced
+// artifact, but a different version. Everything else in the box
+// stays — the box is shared by every project on the machine, so a
+// prune keyed on what this one sync fetched would delete other
+// projects' tools (F1). Keys that do not parse as coordinates are
+// left alone, as CacheBox.Retain does.
+func (dc *DepsCommand) pruneSupersededDevVersions(box *resolver.CacheBox, synced map[string]resolver.Artifact) error {
+	if box == nil || len(synced) == 0 {
+		return nil
+	}
+	fetched := make(map[string]string, len(synced))
+	for coord := range synced {
+		c, err := resolver.ParseArtifactCoordinate(coord)
+		if err != nil {
+			continue
+		}
+		fetched[c.ConflictKey()] = c.Version
+	}
+	if len(fetched) == 0 {
+		return nil
+	}
+	keys := box.Keys()
+	keep := make(map[string]bool, len(keys))
+	var removed []string
+	for _, k := range keys {
+		c, err := resolver.ParseArtifactCoordinate(k)
+		if err != nil {
+			keep[k] = true
+			continue
+		}
+		if v, ok := fetched[c.ConflictKey()]; ok && c.Version != v {
+			removed = append(removed, k)
+			continue
+		}
+		keep[k] = true
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	sort.Strings(removed)
+	dc.lgr.Warn(fmt.Sprintf("--force: removing %d superseded dev %s from the cache: %s", len(removed), pluralize(len(removed), "dependency", "dependencies"), strings.Join(removed, ", ")))
+	return box.Retain(keep)
+}
+
+// delTerminalConflicts names the sync-affecting flags combined with a
+// terminal --del-remote/--del-local (P2-02): the delete returns
+// before any of them are consulted, so combining them used to
+// silently discard the user's intent.
+func delTerminalConflicts(onlyDev, onlyProject, force, useGradle, useMaven bool, opts SyncOptions) []string {
+	var conflicts []string
+	if onlyDev {
+		conflicts = append(conflicts, "--dev-deps")
+	}
+	if onlyProject {
+		conflicts = append(conflicts, "--project-deps")
+	}
+	if force {
+		conflicts = append(conflicts, "--force")
+	}
+	if useGradle {
+		conflicts = append(conflicts, "--gradle")
+	}
+	if useMaven {
+		conflicts = append(conflicts, "--maven")
+	}
+	if opts.Manifest {
+		conflicts = append(conflicts, "--manifest")
+	}
+	if opts.NoSources {
+		conflicts = append(conflicts, "--no-sources")
+	}
+	if opts.Self {
+		conflicts = append(conflicts, "--self")
+	}
+	return conflicts
+}
+
+// remoteConfigRoots lists the remote (non-local-file) dependency
+// roots a sync resolves for this project: dependencies, shared_deps,
+// provided_dependencies, compile_time and override replacements —
+// plus the Xtend runtime libraries the sync injects when xtend is
+// on. Local .jar/.aar entries are not coordinates and never resolve,
+// so they are skipped here as in the sync.
+func remoteConfigRoots(cfg *config.Config) []string {
+	var roots []string
+	add := func(deps []string) {
+		for _, dep := range deps {
+			if services.HasExtFold(dep, ".jar") || services.HasExtFold(dep, ".aar") {
+				continue
+			}
+			roots = append(roots, dep)
+		}
+	}
+	add(cfg.Dependencies)
+	add(cfg.SharedDeps)
+	add(cfg.ProvidedDependencies)
+	add(cfg.CompileTime)
+	add(cfg.Override)
+	if cfg.Xtend {
+		roots = append(roots, services.XtendRuntimeLibCoords()...)
+	}
+	return roots
+}
+
 // deleteRemoteDeps removes the project's remote dependencies from the
 // resolver cache (the per-project ExtensionDepsBox in .AIXFY/deps.json).
-// The resolved closure comes from ExtensionDependencies, so transitive
-// deps go too — not just the coordinates written in aixfy.yml. Only
-// the box index entries are dropped (the same as Retain after a sync);
-// the artifact files stay in the shared lib/dependencies cache, where
-// other projects may still use them, and the next sync re-indexes what
-// it needs. Local files (deps/*.jar/.aar) are never coordinates, so
-// they are untouched.
+// The deletion set is computed from the config roots + the box keys
+// directly (F8), the same rule for both resolvers: the roots
+// themselves (matched by group:artifact:version, so a Gradle-stored
+// g:a:aar:v key matches a plain g:a:v root) plus whatever the box
+// records as reachable from them via Dependencies edges. It used to
+// delete whatever ExtensionDependencies returned — under Gradle that
+// was the whole box (Gradle-box artifacts carry no Dependencies edges
+// to walk), so the same flag removed a different set depending on
+// `resolver:`. Only the box index entries are dropped (the same as
+// Retain after a sync); the artifact files stay in the shared
+// lib/dependencies cache, where other projects may still use them, and
+// the next sync re-indexes what it needs. Local files
+// (deps/*.jar/.aar) are never coordinates, so they are untouched.
 func (dc *DepsCommand) deleteRemoteDeps(cfg *config.Config) int {
 	if dc.lib.ExtensionDepsBox == nil {
 		dc.lgr.Info("No project dependency cache to clear.")
 		return 0
 	}
-	extDeps, err := dc.lib.ExtensionDependencies(cfg, false, true, true)
-	if err != nil {
-		dc.lgr.Err("Failed to resolve project dependencies: " + err.Error())
-		return 1
-	}
-	toDelete := make(map[string]bool)
-	for _, art := range extDeps {
-		if _, err := resolver.ParseArtifactCoordinate(art.Coordinate); err == nil {
-			toDelete[art.Coordinate] = true
+	keys := dc.lib.ExtensionDepsBox.Keys()
+	byKey := make(map[string]resolver.Artifact, len(keys))
+	for _, k := range keys {
+		if art, err := dc.lib.ExtensionDepsBox.Get(k); err == nil && art != nil {
+			byKey[k] = *art
 		}
 	}
-	keys := dc.lib.ExtensionDepsBox.Keys()
+	// Index the box keys by exact coordinate and by
+	// group:artifact:version triple, so a root spelled g:a:v finds
+	// a Gradle-stored g:a:aar:v key and vice versa.
+	byTriple := make(map[string][]string)
+	for _, k := range keys {
+		if c, err := resolver.ParseArtifactCoordinate(k); err == nil {
+			triple := c.GroupID + ":" + c.ArtifactID + ":" + c.Version
+			byTriple[triple] = append(byTriple[triple], k)
+		}
+	}
+	resolve := func(coord string) []string {
+		if _, ok := byKey[coord]; ok {
+			return []string{coord}
+		}
+		if c, err := resolver.ParseArtifactCoordinate(coord); err == nil {
+			return byTriple[c.GroupID+":"+c.ArtifactID+":"+c.Version]
+		}
+		return nil
+	}
+
+	toDelete := make(map[string]bool)
+	var queue []string
+	enqueue := func(coord string) {
+		for _, k := range resolve(coord) {
+			if !toDelete[k] {
+				toDelete[k] = true
+				queue = append(queue, k)
+			}
+		}
+	}
+	for _, root := range remoteConfigRoots(cfg) {
+		enqueue(root)
+	}
+	// Walk the Dependencies edges the box records, so transitive
+	// deps go too — not just the coordinates written in aixfy.yml.
+	for len(queue) > 0 {
+		k := queue[0]
+		queue = queue[1:]
+		for _, dep := range byKey[k].Dependencies {
+			enqueue(dep)
+		}
+	}
+
 	keep := make(map[string]bool, len(keys))
 	removed := 0
 	for _, k := range keys {
@@ -876,20 +1056,47 @@ func (dc *DepsCommand) saveSyncMetadata(meta SyncMetadata) error {
 
 // parseGradleDepLine splits one dependencies.txt line — the format
 // the Gradle printDependencyPaths task writes — into its
-// coordinate (group:artifact:version), file path and extension.
-// Only the FIRST ">" separates the two halves: a file path may
-// itself contain ">" (legal on Linux/macOS), and splitting on every
-// one truncated the path at the first of them.
-func parseGradleDepLine(line string) (coord, filePath, extension string, ok bool) {
+// coordinate (group:artifact:version), file path, extension and
+// classifier. The line is
+// "g:a:v:extension:classifier>path" (classifier empty when the
+// artifact has none — F6: without the classifier column two
+// classified variants of one artifact collapsed to a single box
+// entry). Only the FIRST ">" separates the two halves: a file path
+// may itself contain ">" (legal on Linux/macOS), and splitting on
+// every one truncated the path at the first of them.
+func parseGradleDepLine(line string) (coord, filePath, extension, classifier string, ok bool) {
 	coordStr, path, found := strings.Cut(line, ">")
 	if !found || coordStr == "" || path == "" {
-		return "", "", "", false
+		return "", "", "", "", false
 	}
 	coordParts := strings.Split(coordStr, ":")
 	if len(coordParts) < 4 {
-		return "", "", "", false
+		return "", "", "", "", false
 	}
-	return coordParts[0] + ":" + coordParts[1] + ":" + coordParts[2], path, coordParts[3], true
+	classifier = ""
+	if len(coordParts) > 4 {
+		classifier = coordParts[4]
+	}
+	return coordParts[0] + ":" + coordParts[1] + ":" + coordParts[2], path, coordParts[3], classifier, true
+}
+
+// gradleBoxKey builds the cache-box key for one Gradle-resolved
+// artifact: the canonical coordinate — g:a:v for a plain jar,
+// g:a:packaging:v otherwise, g:a:packaging:classifier:v when
+// classified (F3/F6). It is the form ParseArtifactCoordinate
+// understands, so the stored key parses with the right version and
+// conflict key instead of the old mangled g:a:v:aar.
+func gradleBoxKey(groupID, artifactID, version, extension, classifier string) string {
+	if extension == "" {
+		extension = "jar"
+	}
+	return resolver.ArtifactCoordinate{
+		GroupID:    groupID,
+		ArtifactID: artifactID,
+		Version:    version,
+		Packaging:  extension,
+		Classifier: classifier,
+	}.String()
 }
 
 // syncArtifacts resolves every coordinate in coords, downloads the
@@ -1082,6 +1289,11 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 // coordinate the resolver produced (g:a:v) while aixfy.yml may spell
 // the same artifact with packaging/classifier (g:a:v:aar) or extra
 // whitespace — so try the raw string first, then the canonical form.
+// Gradle-synced artifacts are keyed g:a:packaging:v (F3: g:a:aar:v),
+// which neither lookup matches for a plain g:a:v spelling, so also
+// match on the group:artifact:version triple. Legacy mangled keys
+// (g:a:v:aar) parse with version "aar", so they deliberately do NOT
+// match here: the next sync re-resolves and migrates them.
 // Without this, doProjectDepsNeedSync re-synced on every run.
 func (dc *DepsCommand) boxHasCoord(box *resolver.CacheBox, coord string) bool {
 	coord = strings.TrimSpace(coord)
@@ -1092,6 +1304,13 @@ func (dc *DepsCommand) boxHasCoord(box *resolver.CacheBox, coord string) bool {
 		canonical := parsed.GroupID + ":" + parsed.ArtifactID + ":" + parsed.Version
 		if art, err := box.Get(canonical); err == nil && art != nil {
 			return true
+		}
+		for _, k := range box.Keys() {
+			if kp, err := resolver.ParseArtifactCoordinate(k); err == nil {
+				if kp.GroupID == parsed.GroupID && kp.ArtifactID == parsed.ArtifactID && kp.Version == parsed.Version {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -1727,9 +1946,9 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	}
 	defer os.RemoveAll(resolverDir)
 
-	gradleJar, err := dc.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.2.jar")
+	gradleJar, err := dc.fs.ResolveFilePath("tools", services.GradleLauncherJar)
 	if err != nil {
-		return fmt.Errorf("%w: aixfy-gradle-9.9.2.jar not found in tools: %v", errGradleJarUnavailable, err)
+		return fmt.Errorf("%w: %s not found in tools: %v", errGradleJarUnavailable, services.GradleLauncherJar, err)
 	}
 	// A fresh clone without `git lfs pull` only has the 134-byte LFS pointer
 	// here, not the real ~140 MB jar — java would fail with "corrupt jarfile".
@@ -1781,8 +2000,9 @@ task printDependencyPaths {
                 def artifactId = artifact.moduleVersion.id.name
                 def version = artifact.moduleVersion.id.version
                 def extension = artifact.extension
+                def classifier = artifact.classifier ?: ""
                 def filePath = artifact.file.absolutePath
-                writer.println("${group}:${artifactId}:${version}:${extension}>${filePath}")
+                writer.println("${group}:${artifactId}:${version}:${extension}:${classifier}>${filePath}")
             }
         }
     }
@@ -1851,7 +2071,7 @@ task printDependencyPaths {
 		if line == "" {
 			continue
 		}
-		coordStr, filePath, ext, ok := parseGradleDepLine(line)
+		coordStr, filePath, ext, classifier, ok := parseGradleDepLine(line)
 		if !ok {
 			continue
 		}
@@ -1889,14 +2109,18 @@ task printDependencyPaths {
 			}
 		}
 
-		// Key by the full coordinate: two artifacts with the same
-		// g:a:v but different packaging/classifier must not
-		// overwrite each other in the box.
-		key := canonicalCoord
-		if extension != "" && extension != "jar" {
-			key = canonicalCoord + ":" + extension
-			art.Coordinate = key
-		}
+		// Key by the canonical coordinate (F3/F6): g:a:v for a plain
+		// jar, g:a:packaging:v otherwise, g:a:packaging:classifier:v
+		// when classified — the form ParseArtifactCoordinate
+		// understands, so VersionStr/ConflictKey come out right.
+		// The old key (g:a:v:aar) parsed as version "aar" with
+		// conflict key g:a:1.7.0, so Gradle+AAR projects re-synced
+		// on every build and cross-resolver dedup broke; and two
+		// classified variants used to collapse to one entry.
+		// Legacy g:a:v:aar keys are dropped by the Retain below,
+		// which keeps only this sync's keys.
+		key := gradleBoxKey(groupId, artifactId, version, ext, classifier)
+		art.Coordinate = key
 		toPut[key] = art
 	}
 

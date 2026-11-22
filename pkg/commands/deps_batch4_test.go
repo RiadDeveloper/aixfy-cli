@@ -1,0 +1,344 @@
+package commands
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/resolver"
+	"aixfy/pkg/services"
+)
+
+// Batch A4 (audit 2026-11-22): F1, F3, F6, P1-02, F5, F8, P2-02,
+// P2-04 (resolver half), NDK P2-6, P2-16 (deps.go site).
+
+// F1 — `aixfy sync --force` used to Retain() the dev boxes to only
+// what this sync fetched, deleting every other project's cached
+// tools (reproduced 50 -> 1 entries; the Xtend toolchain never came
+// back from a plain re-sync). The --force prune now removes only
+// superseded versions of artifacts this sync fetched.
+
+func TestForcePruneKeepsOtherToolchains(t *testing.T) {
+	dir := t.TempDir()
+	box, err := resolver.OpenCacheBox(dir, "build-libs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := map[string]resolver.Artifact{
+		"org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:2.4.21": {Coordinate: "org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:2.4.21", Packaging: "jar"},
+		"org.eclipse.xtend:org.eclipse.xtend.core:2.38.0":                     {Coordinate: "org.eclipse.xtend:org.eclipse.xtend.core:2.38.0", Packaging: "jar"},
+		"org.eclipse.xtext:org.eclipse.xtext:2.38.0":                          {Coordinate: "org.eclipse.xtext:org.eclipse.xtext:2.38.0", Packaging: "jar"},
+		"com.google.guava:guava:32.1.2-jre":                                   {Coordinate: "com.google.guava:guava:32.1.2-jre", Packaging: "jar"},
+	}
+	if err := box.PutAll(seed); err != nil {
+		t.Fatalf("PutAll: %v", err)
+	}
+	dc := &DepsCommand{lgr: services.NewLogger()}
+	// This sync fetched exactly one entry (kapt, as in the F1 repro
+	// where one missing entry wiped the other 49).
+	synced := map[string]resolver.Artifact{
+		"org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:2.4.21": {Coordinate: "org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:2.4.21", Packaging: "jar"},
+	}
+	if err := dc.pruneSupersededDevVersions(box, synced); err != nil {
+		t.Fatalf("pruneSupersededDevVersions: %v", err)
+	}
+	for k := range seed {
+		art, err := box.Get(k)
+		if err != nil {
+			t.Fatalf("Get(%s): %v", k, err)
+		}
+		if art == nil {
+			t.Fatalf("entry %s was deleted by the --force prune, want it kept", k)
+		}
+	}
+}
+
+func TestForcePruneRemovesSupersededVersionOnly(t *testing.T) {
+	dir := t.TempDir()
+	box, err := resolver.OpenCacheBox(dir, "build-libs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := map[string]resolver.Artifact{
+		"org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:2.4.20": {Coordinate: "org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:2.4.20", Packaging: "jar"},
+		"org.eclipse.xtend:org.eclipse.xtend.core:2.38.0":                     {Coordinate: "org.eclipse.xtend:org.eclipse.xtend.core:2.38.0", Packaging: "jar"},
+	}
+	if err := box.PutAll(seed); err != nil {
+		t.Fatalf("PutAll: %v", err)
+	}
+	dc := &DepsCommand{lgr: services.NewLogger()}
+	synced := map[string]resolver.Artifact{
+		"org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:2.4.21": {Coordinate: "org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:2.4.21", Packaging: "jar"},
+	}
+	if err := dc.pruneSupersededDevVersions(box, synced); err != nil {
+		t.Fatalf("pruneSupersededDevVersions: %v", err)
+	}
+	if art, _ := box.Get("org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:2.4.20"); art != nil {
+		t.Fatalf("superseded kapt 2.4.20 is still in the box after fetching 2.4.21")
+	}
+	if art, _ := box.Get("org.eclipse.xtend:org.eclipse.xtend.core:2.38.0"); art == nil {
+		t.Fatalf("unrelated Xtend entry was deleted by the --force prune, want it kept")
+	}
+}
+
+// F3 — Gradle sync used to store AARs under the mangled key g:a:v:aar,
+// which parses as version "aar" with conflict key g:a:1.7.0, so the
+// same artifact had three different conflict keys and Gradle+AAR
+// projects re-synced on every build. The box key is now the canonical
+// coordinate g:a:packaging:v.
+
+func TestGradleBoxKeyParsesCanonically(t *testing.T) {
+	key := gradleBoxKey("androidx.appcompat", "appcompat", "1.7.0", "aar", "")
+	if key != "androidx.appcompat:appcompat:aar:1.7.0" {
+		t.Fatalf("AAR box key = %q, want androidx.appcompat:appcompat:aar:1.7.0", key)
+	}
+	parsed, err := resolver.ParseArtifactCoordinate(key)
+	if err != nil {
+		t.Fatalf("box key does not parse: %v", err)
+	}
+	if parsed.Packaging != "aar" || parsed.Version != "1.7.0" {
+		t.Fatalf("parsed key = packaging %q version %q, want aar / 1.7.0", parsed.Packaging, parsed.Version)
+	}
+	if got := parsed.ConflictKey(); got != "androidx.appcompat:appcompat:aar" {
+		t.Fatalf("conflict key = %q, want androidx.appcompat:appcompat:aar", got)
+	}
+	// A plain jar keeps the old three-part key; a classified
+	// artifact (F6) keeps its classifier in the key.
+	if got := gradleBoxKey("com.example", "demo", "2.0", "jar", ""); got != "com.example:demo:2.0" {
+		t.Fatalf("jar box key = %q, want com.example:demo:2.0", got)
+	}
+	if got := gradleBoxKey("com.example", "demo", "1.0", "aar", "tests"); got != "com.example:demo:aar:tests:1.0" {
+		t.Fatalf("classified box key = %q, want com.example:demo:aar:tests:1.0", got)
+	}
+}
+
+// F3 — boxHasCoord must find a Gradle-stored AAR from the plain
+// g:a:v spelling in aixfy.yml, or doProjectDepsNeedSync re-syncs on
+// every build. A legacy mangled key must NOT match: the next sync
+// re-resolves and migrates it.
+
+func TestBoxHasCoordFindsGradleAarKey(t *testing.T) {
+	dir := t.TempDir()
+	box, err := resolver.OpenCacheBox(dir, "deps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := box.PutAll(map[string]resolver.Artifact{
+		"androidx.appcompat:appcompat:aar:1.7.0": {Coordinate: "androidx.appcompat:appcompat:aar:1.7.0", Packaging: "aar"},
+	}); err != nil {
+		t.Fatalf("PutAll: %v", err)
+	}
+	dc := &DepsCommand{lgr: services.NewLogger()}
+	if !dc.boxHasCoord(box, "androidx.appcompat:appcompat:1.7.0") {
+		t.Fatalf("boxHasCoord missed the Gradle-stored AAR for a plain g:a:v spelling")
+	}
+	if !dc.boxHasCoord(box, "androidx.appcompat:appcompat:aar:1.7.0") {
+		t.Fatalf("boxHasCoord missed the exact Gradle-stored AAR key")
+	}
+}
+
+func TestBoxHasCoordIgnoresLegacyMangledKey(t *testing.T) {
+	dir := t.TempDir()
+	box, err := resolver.OpenCacheBox(dir, "deps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := box.PutAll(map[string]resolver.Artifact{
+		"androidx.appcompat:appcompat:1.7.0:aar": {Coordinate: "androidx.appcompat:appcompat:1.7.0:aar", Packaging: "1.7.0"},
+	}); err != nil {
+		t.Fatalf("PutAll: %v", err)
+	}
+	dc := &DepsCommand{lgr: services.NewLogger()}
+	if dc.boxHasCoord(box, "androidx.appcompat:appcompat:1.7.0") {
+		t.Fatalf("boxHasCoord matched a legacy mangled g:a:v:aar key — it must force a re-sync so the key migrates")
+	}
+}
+
+// P1-02 — `aixfy sync --dev-deps --project-deps` together used to
+// sync nothing, print "Sync complete." and exit 0. The combination
+// is now rejected loudly at the top of RunSyncWithOptions.
+
+func TestSyncDevDepsAndProjectDepsRejected(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: ComboTest\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), lib)
+	if code := dc.RunSyncWithOptions(true, true, false, false, false, SyncOptions{}); code == 0 {
+		t.Fatalf("sync --dev-deps --project-deps succeeded, want a loud rejection")
+	}
+}
+
+// P2-04 (resolver half) — --gradle --maven together used to let
+// Gradle win silently. Both the sync and jetify entry points now
+// reject the combination loudly.
+
+func TestSyncGradleAndMavenRejected(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: ComboTest\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), lib)
+	if code := dc.RunSyncWithOptions(false, false, false, true, true, SyncOptions{}); code == 0 {
+		t.Fatalf("sync --gradle --maven succeeded, want a loud rejection")
+	}
+}
+
+func TestJetifyGradleAndMavenRejected(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: ComboTest\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	j := NewJetifyCommand(fs, services.NewLogger(), lib)
+	if code := j.Run(true, true); code == 0 {
+		t.Fatalf("jetify --gradle --maven succeeded, want a loud rejection")
+	}
+}
+
+// P2-02 — `sync --del-remote` / `--del-local` used to silently
+// swallow every other sync flag: the delete returned before the
+// other flags were consulted. Combining a terminal flag with any
+// other sync-affecting flag is now a loud failure.
+
+func TestSyncDelRemoteWithOtherFlagsRejected(t *testing.T) {
+	jdk17 := os.Getenv("HOME") + "/workspace/tools/jdk-17"
+	if _, err := os.Stat(jdk17); err != nil {
+		t.Skip("no JDK 17 at ~/workspace/tools/jdk-17")
+	}
+	// The run reaches the --del-remote branch only past the
+	// java_home validation, which needs a JDK.
+	t.Setenv("JAVA_HOME", jdk17)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: ComboTest\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), lib)
+	if code := dc.RunSyncWithOptions(false, false, false, false, false, SyncOptions{DelRemote: true, Manifest: true}); code == 0 {
+		t.Fatalf("sync --del-remote --manifest succeeded, want a loud rejection naming the swallowed flag")
+	}
+	if code := dc.RunSyncWithOptions(false, false, true, false, false, SyncOptions{DelLocal: true}); code == 0 {
+		t.Fatalf("sync --del-local --force succeeded, want a loud rejection naming the swallowed flag")
+	}
+}
+
+// F8 — --del-remote used to delete a resolver-dependent set: the
+// whole box under Gradle, only the reachable closure under Maven.
+// The deletion set is now computed from the config roots + box keys
+// directly (same rule for both resolvers): roots by
+// group:artifact:version, plus whatever the box records as reachable
+// from them via Dependencies edges.
+
+func TestDeleteRemoteDepsGradleKeepsUnrelated(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: DelTest\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	if lib.ExtensionDepsBox == nil {
+		t.Fatal("ExtensionDepsBox is nil in a project dir")
+	}
+	// A Gradle-stored AAR (g:a:aar:v key) plus an unrelated entry:
+	// the old Gradle branch deleted both.
+	projectArt := resolver.Artifact{Coordinate: "androidx.appcompat:appcompat:aar:1.7.0", Scope: resolver.ScopeCompile, Packaging: "aar"}
+	otherArt := resolver.Artifact{Coordinate: "com.other:other:2.0", Scope: resolver.ScopeCompile, Packaging: "jar"}
+	if err := lib.ExtensionDepsBox.PutAll(map[string]resolver.Artifact{
+		projectArt.Coordinate: projectArt,
+		otherArt.Coordinate:   otherArt,
+	}); err != nil {
+		t.Fatalf("PutAll: %v", err)
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.Dependencies = []string{"androidx.appcompat:appcompat:1.7.0"}
+	cfg.Resolver = "gradle"
+	dc := NewDepsCommand(fs, services.NewLogger(), lib)
+	if code := dc.deleteRemoteDeps(cfg); code != 0 {
+		t.Fatalf("deleteRemoteDeps returned %d", code)
+	}
+	if art, _ := lib.ExtensionDepsBox.Get(projectArt.Coordinate); art != nil {
+		t.Fatalf("project dependency %s still in the box after --del-remote", projectArt.Coordinate)
+	}
+	if art, _ := lib.ExtensionDepsBox.Get(otherArt.Coordinate); art == nil {
+		t.Fatalf("unrelated dependency %s was removed by --del-remote under Gradle", otherArt.Coordinate)
+	}
+}
+
+func TestDeleteRemoteDepsRemovesTransitiveClosure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: DelTest\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	if lib.ExtensionDepsBox == nil {
+		t.Fatal("ExtensionDepsBox is nil in a project dir")
+	}
+	projectArt := resolver.Artifact{Coordinate: "com.example:demo:1.0", Scope: resolver.ScopeCompile, Packaging: "jar", Dependencies: []string{"com.example:trans:1.0"}}
+	transArt := resolver.Artifact{Coordinate: "com.example:trans:1.0", Scope: resolver.ScopeCompile, Packaging: "jar"}
+	otherArt := resolver.Artifact{Coordinate: "com.other:other:2.0", Scope: resolver.ScopeCompile, Packaging: "jar"}
+	if err := lib.ExtensionDepsBox.PutAll(map[string]resolver.Artifact{
+		projectArt.Coordinate: projectArt,
+		transArt.Coordinate:   transArt,
+		otherArt.Coordinate:   otherArt,
+	}); err != nil {
+		t.Fatalf("PutAll: %v", err)
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.Dependencies = []string{projectArt.Coordinate}
+	cfg.Resolver = "maven"
+	dc := NewDepsCommand(fs, services.NewLogger(), lib)
+	if code := dc.deleteRemoteDeps(cfg); code != 0 {
+		t.Fatalf("deleteRemoteDeps returned %d", code)
+	}
+	if art, _ := lib.ExtensionDepsBox.Get(transArt.Coordinate); art != nil {
+		t.Fatalf("transitive dependency %s still in the box after --del-remote", transArt.Coordinate)
+	}
+	if art, _ := lib.ExtensionDepsBox.Get(otherArt.Coordinate); art == nil {
+		t.Fatalf("unrelated dependency %s was removed by --del-remote", otherArt.Coordinate)
+	}
+}

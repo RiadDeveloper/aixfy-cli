@@ -118,8 +118,20 @@ func (ar *ArtifactResolver) resolvePomChain(coordinate string, visited map[strin
 	var pomFileContent []byte
 	localPomPath := ""
 	var attempts []string
-	// Try local repo first
+	// Try local repo first. A local hit is verified against its
+	// checksum sidecar first (F2): a corrupt or half-written POM
+	// in the local store used to be served unchecked, because
+	// verifyCached only ran on the remote path. On mismatch the
+	// hit is discarded and the remote fetch below re-downloads
+	// it. Files with no checksum sidecar stay trusted, as before.
 	res, err := ar.localRepo.FetchPom(coord)
+	if err == nil && res != nil {
+		if verr := ar.localRepo.verifyCached(coord.PomPath(), res.Content); verr != nil {
+			fmt.Fprintf(os.Stderr, "Warning: cached %s failed checksum (%v) — re-downloading.\n", coord.PomPath(), verr)
+			err = verr
+			res = nil
+		}
+	}
 	if err == nil && res != nil {
 		pomFileContent = res.Content
 		localPomPath = filepath.Join(ar.localRepo.RepositoryPath, coord.PomPath())
@@ -892,8 +904,21 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 		path = coord.ArtifactFilePath(art.Packaging)
 	}
 
-	// Fetch file (cached internally)
+	// Fetch file (cached internally). A local hit is verified
+	// against its checksum sidecar first (F2): a corrupt or
+	// half-written jar in the local store used to be served
+	// unchecked, because verifyCached only ran on the remote
+	// path. On mismatch the hit is discarded and the remote
+	// fetch below re-downloads it. Files with no checksum
+	// sidecar stay trusted, as before.
 	res, err := ar.localRepo.FetchRaw(path)
+	if err == nil && res != nil {
+		if verr := ar.localRepo.verifyCached(path, res.Content); verr != nil {
+			fmt.Fprintf(os.Stderr, "Warning: cached %s failed checksum (%v) — re-downloading.\n", path, verr)
+			err = verr
+			res = nil
+		}
+	}
 	if err == nil && res != nil {
 		return res.CachedFile, nil
 	}
@@ -920,7 +945,18 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	// Replace suffix with -sources.jar
 	sourcesPath := strings.TrimSuffix(path, ".jar") + "-sources.jar"
 
+	// A local hit is verified against its checksum sidecar first
+	// (F2), exactly as DownloadArtifact does above: on mismatch
+	// the hit is discarded and the remote fetch below
+	// re-downloads it. Files with no sidecar stay trusted.
 	res, err := ar.localRepo.FetchRaw(sourcesPath)
+	if err == nil && res != nil {
+		if verr := ar.localRepo.verifyCached(sourcesPath, res.Content); verr != nil {
+			fmt.Fprintf(os.Stderr, "Warning: cached %s failed checksum (%v) — re-downloading.\n", sourcesPath, verr)
+			err = verr
+			res = nil
+		}
+	}
 	if err == nil && res != nil {
 		return res.CachedFile, nil
 	}
