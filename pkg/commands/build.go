@@ -2340,6 +2340,10 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
+	libraryJars, err = bc.trimOverlappingClasspathJars(libraryJars, bc.fs.BuildFilesDir())
+	if err != nil {
+		return err
+	}
 	libraryJars = append([]string{androidJar}, libraryJars...)
 
 	rules, err := bc.gatherProguardRules(cfg)
@@ -2406,6 +2410,10 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 	libraryJars = bc.deduplicateClasspathJars(libraryJars)
 	libraryJars = bc.deduplicateStrictClasspathJars(libraryJars)
 	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
+	libraryJars, err = bc.trimOverlappingClasspathJars(libraryJars, bc.fs.BuildFilesDir())
+	if err != nil {
+		return err
+	}
 	for _, lib := range libraryJars {
 		args = append(args, "--lib", getShortPath(lib))
 	}
@@ -2497,6 +2505,10 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	libraryJars = bc.deduplicateClasspathJars(libraryJars)
 	libraryJars = bc.deduplicateStrictClasspathJars(libraryJars)
 	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
+	libraryJars, err = bc.trimOverlappingClasspathJars(libraryJars, bc.fs.BuildFilesDir())
+	if err != nil {
+		return err
+	}
 
 	rules, err := bc.gatherProguardRules(cfg)
 	if err != nil {
@@ -3839,9 +3851,141 @@ func (bc *BuildCommand) deduplicateClasspathJars(jarPaths []string) []string {
 	return finalJars
 }
 
-// deduplicateStrictClasspathJars is a strict version of deduplicateClasspathJars
-// that removes any jar where even a single class already exists in a previously-seen jar.
-// This is required for R8/ProGuard library classpaths where ANY duplicate class is fatal.
+// trimOverlappingClasspathJars enforces the shrinker invariant that
+// no class may appear twice on a library classpath (R8 fails the
+// build with "Classpath type already present", and ProGuard/D8 reject
+// duplicate library classes the same way) WITHOUT losing the unique
+// classes of a partially-overlapping jar. A jar whose classes are all
+// already seen is dropped; a jar with some overlap is rewritten to
+// tmpDir as trimmed-<index>-<basename> holding only its not-yet-seen
+// classes (plus its non-class entries), and the trimmed path replaces
+// it. Runs after filterJarsAgainstLibJar so a jar fully shadowed by
+// the --lib jar (e.g. android.jar itself) is already gone and is
+// never copied. The trimmed jars live in the build scratch dir
+// (.AIXFY/build/files) beside r8.args; their entries carry pinned
+// reproducible timestamps.
+func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir string) ([]string, error) {
+	if err := os.MkdirAll(tmpDir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create scratch dir for trimmed classpath jars: %w", err)
+	}
+	seenClasses := make(map[string]bool)
+	result := make([]string, 0, len(jarPaths))
+	for idx, path := range jarPaths {
+		r, err := zip.OpenReader(path)
+		if err != nil {
+			result = append(result, path)
+			continue
+		}
+		var classes []string
+		for _, f := range r.File {
+			if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
+				classes = append(classes, f.Name)
+			}
+		}
+		if len(classes) == 0 {
+			r.Close()
+			result = append(result, path)
+			continue
+		}
+		dupCount := 0
+		for _, cls := range classes {
+			if seenClasses[cls] {
+				dupCount++
+			}
+		}
+		if dupCount == 0 {
+			for _, cls := range classes {
+				seenClasses[cls] = true
+			}
+			r.Close()
+			result = append(result, path)
+			continue
+		}
+		if dupCount == len(classes) {
+			bc.lgr.Warn(fmt.Sprintf("Trimming classpath jars: dropping %s (all %d classes already on the classpath)", filepath.Base(path), len(classes)))
+			r.Close()
+			continue
+		}
+		// Partial overlap: keep only the classes no earlier jar
+		// provides. The classic case is annotations.jar: it shares
+		// the long annotations with AndroidRuntime.jar but is the
+		// only jar carrying the short annotations
+		// Component/Designer/Event/Function/Property — dropping it
+		// whole made R8 fail with "Missing class
+		// ...annotations.Component" (J04, 2026-11-22).
+		trimmedName := fmt.Sprintf("trimmed-%02d-%s", idx, filepath.Base(path))
+		trimmedPath := filepath.Join(tmpDir, trimmedName)
+		if err := writeTrimmedJar(r, trimmedPath, seenClasses); err != nil {
+			r.Close()
+			return nil, fmt.Errorf("failed to trim overlapping classpath jar %s: %w", path, err)
+		}
+		r.Close()
+		for _, cls := range classes {
+			seenClasses[cls] = true
+		}
+		bc.lgr.Warn(fmt.Sprintf("Trimming classpath jar %s: kept %d of %d classes (the rest already on the classpath)", filepath.Base(path), len(classes)-dupCount, len(classes)))
+		result = append(result, trimmedPath)
+	}
+	return result, nil
+}
+
+// writeTrimmedJar copies src (already open) to dst, keeping every
+// entry except .class files whose name is in seen. Entry timestamps
+// are pinned to the reproducible time so the trimmed jar is stable
+// across builds.
+func writeTrimmedJar(src *zip.ReadCloser, dst string, seen map[string]bool) error {
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	zw := zip.NewWriter(out)
+	defer zw.Close()
+	for _, f := range src.File {
+		if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") && seen[f.Name] {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		hdr := &zip.FileHeader{
+			Name:     f.Name,
+			Method:   zip.Deflate,
+			Modified: utils.ReproducibleTime(),
+		}
+		hdr.SetMode(f.Mode())
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			rc.Close()
+			return err
+		}
+		if _, err := io.Copy(w, rc); err != nil {
+			rc.Close()
+			return err
+		}
+		rc.Close()
+	}
+	return nil
+}
+
+// deduplicateStrictClasspathJars is the strict pass over the library
+// classpath for R8/ProGuard/D8: a jar is dropped only when EVERY one
+// of its classes is already provided by an earlier jar. The old rule
+// dropped any jar with even a single duplicate class, which silently
+// lost the jar's unique classes: lib/appinventor/annotations.jar
+// shares most classes with AndroidRuntime.jar (SimpleFunction,
+// SimpleProperty, ...) but is the ONLY jar carrying the short
+// annotations Component/Designer/Event/Function/Property, so R8
+// failed every short-annotation build with "Missing class
+// com.google.appinventor.components.annotations.Component" (J04,
+// 2026-11-22). Partially-overlapping jars are NOT dropped here —
+// trimOverlappingClasspathJars below rewrites them to their unique
+// classes instead, because R8 rejects any duplicate class on the
+// classpath ("Classpath type already present"). A dropped jar is
+// logged at warning level with its class count, so the loss is
+// visible — with this rule a dropped jar loses no unique class by
+// construction, same as deduplicateClasspathJars above.
 func (bc *BuildCommand) deduplicateStrictClasspathJars(jarPaths []string) []string {
 	seenClasses := make(map[string]bool)
 	var finalJars []string
@@ -3865,15 +4009,14 @@ func (bc *BuildCommand) deduplicateStrictClasspathJars(jarPaths []string) []stri
 			continue
 		}
 
-		hasDup := false
+		dupCount := 0
 		for _, cls := range classes {
 			if seenClasses[cls] {
-				hasDup = true
-				break
+				dupCount++
 			}
 		}
-		if hasDup {
-			bc.lgr.Dbg(fmt.Sprintf("Strict dedup: removing duplicate classpath jar: %s", filepath.Base(path)))
+		if dupCount == len(classes) {
+			bc.lgr.Warn(fmt.Sprintf("Strict dedup: removing duplicate classpath jar: %s (all %d classes already on the classpath)", filepath.Base(path), len(classes)))
 			continue
 		}
 		for _, cls := range classes {
@@ -4113,6 +4256,15 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	rules = append(rules, "-dontwarn sun.misc.**")
 	rules = append(rules, "-dontwarn java.lang.instrument.**")
 	rules = append(rules, "-dontwarn org.codehaus.mojo.animal_sniffer.**")
+	//  - com.google.errorprone: error_prone_annotations arrives
+	//    transitively via guava's listenablefuture in the
+	//    appcompat/material tree, and its IncompatibleModifiers /
+	//    RequiredModifiers annotations reference
+	//    javax.lang.model.element.Modifier — a JDK compiler API
+	//    that never exists in android.jar. The annotations are
+	//    compile-time-only (error-prone is a static-analysis tool),
+	//    so the references are never executed at runtime.
+	rules = append(rules, "-dontwarn com.google.errorprone.**")
 	rules = append(rules, "-dontwarn **.R")
 	rules = append(rules, "-dontwarn **.R$*")
 	// App Inventor ships ancient copies of several libraries as

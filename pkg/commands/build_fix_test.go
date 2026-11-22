@@ -311,6 +311,32 @@ func TestGatherProguardRulesKeepsUmpAndAdsIdentifier(t *testing.T) {
 	}
 }
 
+// J12 (2026-11-22): error_prone_annotations arrives transitively
+// via guava's listenablefuture in the appcompat/material tree, and
+// its IncompatibleModifiers / RequiredModifiers annotations reference
+// javax.lang.model.element.Modifier — a JDK compiler API that never
+// exists in android.jar — so ProGuard refused to run ("Please
+// correct the above warnings first"). The annotations are
+// compile-time-only, so the reference is silenced like the other
+// optional references in gatherProguardRules.
+func TestGatherProguardRulesDontwarnErrorProne(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	cfg := &config.Config{CollectRules: false}
+	rules, err := bc.gatherProguardRules(cfg)
+	if err != nil {
+		t.Fatalf("gatherProguardRules: %v", err)
+	}
+	joined := strings.Join(rules, "\n")
+	if !strings.Contains(joined, "-dontwarn com.google.errorprone.**") {
+		t.Errorf("gatherProguardRules missing %q;\n got:\n%s", "-dontwarn com.google.errorprone.**", joined)
+	}
+}
+
 // R3-P1-1: with no dependency manifests the extension's own manifest
 // components must still get keep rules. getManifestClasses falls back
 // to src/AndroidManifest.xml when no merged manifest exists, and

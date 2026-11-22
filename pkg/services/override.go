@@ -8,7 +8,11 @@
 // provided artifact's place in BOTH the compile classpath AND the
 // shipped runtime-jar merge, so a library that is also a compile
 // dependency is merged at the override version, not the declared
-// one.
+// one. A file entry finds its target by the Maven identity the jar
+// declares in its pom.properties (so a local gson-2.15.0.jar
+// replaces the provided com.google.code.gson:gson), falling back
+// to the file basename for jars with no pom.properties (the bundled
+// ones). A coordinate entry finds its target by group:artifact.
 //
 // Two gates keep this loud instead of silent:
 //   - ValidateOverrides (build + sync) resolves every replacement
@@ -32,7 +36,9 @@
 package services
 
 import (
+	"archive/zip"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,7 +55,67 @@ type overridePair struct {
 	isFile      bool
 	coord       resolver.ArtifactCoordinate // coord entries only
 	basename    string                      // file entries only
+	pomIDs      []mavenID                   // file entries only: the jar's own Maven identity, from its pom.properties
 	replacement resolver.Artifact
+}
+
+// mavenID is one Maven identity declared inside a jar file
+// (META-INF/maven/<group>/<artifact>/pom.properties).
+type mavenID struct {
+	group    string
+	artifact string
+	version  string
+}
+
+// jarMavenIDs reads the Maven identities a jar file declares about
+// itself. A real Maven Central jar carries exactly one
+// pom.properties; a hand-built or bundled jar may carry none, in
+// which case this returns nil and the caller falls back to matching
+// the file by basename alone.
+func jarMavenIDs(path string) []mavenID {
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return nil
+	}
+	defer zr.Close()
+	var ids []mavenID
+	for _, f := range zr.File {
+		if !strings.HasPrefix(f.Name, "META-INF/maven/") || !strings.HasSuffix(f.Name, "/pom.properties") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			continue
+		}
+		id := mavenID{}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			k, v, ok := strings.Cut(line, "=")
+			if !ok {
+				continue
+			}
+			switch strings.TrimSpace(k) {
+			case "groupId":
+				id.group = strings.TrimSpace(v)
+			case "artifactId":
+				id.artifact = strings.TrimSpace(v)
+			case "version":
+				id.version = strings.TrimSpace(v)
+			}
+		}
+		if id.group != "" && id.artifact != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // isOverrideFile reports whether an `override:` entry names a local
@@ -73,12 +139,30 @@ func (ls *LibService) resolveOverrideReplacements(cfg *config.Config) ([]overrid
 				return nil, fmt.Errorf("override: replacement file %q not found in deps/ (%s)", entry, path)
 			}
 			ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(entry), "."))
+			// A file replacement names the provided library it
+			// replaces by the Maven identity the jar declares
+			// about itself (its pom.properties): a gson-2.15.0.jar
+			// replaces the provided com.google.code.gson:gson,
+			// whatever version was declared. Without that, a file
+			// could only ever replace a provided file with the
+			// identical basename — a coordinate-provided library
+			// could never be overridden by a local file at all
+			// (J16). A jar with no pom.properties keeps the old
+			// basename-only behaviour (e.g. the bundled
+			// annotations.jar), and its coordinate stays the file
+			// name.
+			pomIDs := jarMavenIDs(path)
+			coord := entry
+			if len(pomIDs) > 0 && pomIDs[0].version != "" {
+				coord = pomIDs[0].group + ":" + pomIDs[0].artifact + ":" + pomIDs[0].version
+			}
 			pairs = append(pairs, overridePair{
 				entry:    entry,
 				isFile:   true,
 				basename: filepath.Base(entry),
+				pomIDs:   pomIDs,
 				replacement: resolver.Artifact{
-					Coordinate:   entry,
+					Coordinate:   coord,
 					Scope:        resolver.ScopeProvided,
 					ArtifactFile: path,
 					Packaging:    ext,
@@ -190,9 +274,24 @@ func (ls *LibService) ValidateOverrides(cfg *config.Config) error {
 	for _, p := range pairs {
 		var key string
 		if p.isFile {
-			key = "file:" + p.basename
-			if !fileTargets[p.basename] {
-				return fmt.Errorf("override: %q names no provided library — no bundled jar and no provided_dependencies:/compile_time: file is called %q (declare the library under provided_dependencies: first, or check the file name)", p.entry, p.basename)
+			// A file replacement names its target by basename
+			// (a bundled jar, or a provided_dependencies file)
+			// or — when the jar declares a Maven identity — by
+			// that identity (a coordinate-provided library).
+			if fileTargets[p.basename] {
+				key = "file:" + p.basename
+			} else {
+				matched := false
+				for _, id := range p.pomIDs {
+					if coordTargets[id.group+":"+id.artifact] {
+						key = "coord:" + id.group + ":" + id.artifact
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					return fmt.Errorf("override: %q names no provided library — no bundled jar and no provided_dependencies:/compile_time: file is called %q (declare the library under provided_dependencies: first, or check the file name)", p.entry, p.basename)
+				}
 			}
 		} else {
 			key = "coord:" + p.coord.GroupID + ":" + p.coord.ArtifactID
@@ -262,14 +361,29 @@ func substituteOverrides(arts []resolver.Artifact, pairs []overridePair) []resol
 
 // matches reports whether art is the provided library this override
 // pair replaces: same group:artifact for a coordinate entry, same
-// file basename for a file entry.
+// file basename for a file entry — or, when the replacement jar
+// declares a Maven identity, the same group:artifact as that
+// identity, so a local gson-2.15.0.jar replaces the provided
+// com.google.code.gson:gson whatever version was declared (J16).
 func (p overridePair) matches(art resolver.Artifact) bool {
 	if p.isFile {
 		base := filepath.Base(art.ArtifactFile)
 		if base == "" || base == "." {
 			base = filepath.Base(art.Coordinate)
 		}
-		return base == p.basename || filepath.Base(art.Coordinate) == p.basename
+		if base == p.basename || filepath.Base(art.Coordinate) == p.basename {
+			return true
+		}
+		if len(p.pomIDs) > 0 {
+			if c, err := resolver.ParseArtifactCoordinate(art.Coordinate); err == nil {
+				for _, id := range p.pomIDs {
+					if c.GroupID == id.group && c.ArtifactID == id.artifact {
+						return true
+					}
+				}
+			}
+		}
+		return false
 	}
 	c, err := resolver.ParseArtifactCoordinate(art.Coordinate)
 	if err != nil {

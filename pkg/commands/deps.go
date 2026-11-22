@@ -1084,6 +1084,154 @@ func parseGradleDepLine(line string) (coord, filePath, extension, classifier str
 	return coordParts[0] + ":" + coordParts[1] + ":" + coordParts[2], path, coordParts[3], classifier, true
 }
 
+// parseGradleDepFile reads one dependencies.txt-style file the
+// Gradle printDependencyPaths task writes and returns its artifacts
+// keyed by box key, all with the given scope. A missing file is an
+// error: the task always writes both files, so a missing one means
+// the resolver build changed shape.
+func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, noSources bool) (map[string]resolver.Artifact, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("gradle did not produce %s: %v", filepath.Base(path), err)
+	}
+
+	// A resolver for the -sources jars (same repositories as the
+	// project); the Gradle output only lists the artifacts Gradle
+	// itself downloaded, not their sources.
+	srcRes := resolver.NewArtifactResolver(cfg.Repositories)
+	defer srcRes.CloseHttpConn()
+
+	out := make(map[string]resolver.Artifact)
+	for _, line := range strings.Split(string(content), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		coordStr, filePath, ext, classifier, ok := parseGradleDepLine(line)
+		if !ok {
+			continue
+		}
+		coordParts := strings.Split(coordStr, ":")
+		groupId := coordParts[0]
+		artifactId := coordParts[1]
+		version := coordParts[2]
+		extension := ext
+
+		art := resolver.Artifact{
+			Coordinate:   groupId + ":" + artifactId + ":" + version,
+			Scope:        scope,
+			ArtifactFile: filePath,
+			Packaging:    extension,
+		}
+
+		sourcesFile := strings.TrimSuffix(filePath, "."+extension) + "-sources.jar"
+		if _, err := os.Stat(sourcesFile); err == nil {
+			// A sources jar already on disk stays attached even
+			// with --no-sources: the flag skips DOWNLOADING, it
+			// does not delete what is already there.
+			art.SourcesJar = sourcesFile
+		} else if !noSources {
+			if srcPath, err := srcRes.DownloadSourcesJar(art); err == nil && srcPath != "" {
+				// Same as the Maven path: fetch the -sources jar from
+				// the repositories when it is not next to the artifact.
+				art.SourcesJar = srcPath
+			}
+		}
+
+		// Key by the canonical coordinate (F3/F6): g:a:v for a plain
+		// jar, g:a:packaging:v otherwise, g:a:packaging:classifier:v
+		// when classified — the form ParseArtifactCoordinate
+		// understands, so VersionStr/ConflictKey come out right.
+		// The old key (g:a:v:aar) parsed as version "aar" with
+		// conflict key g:a:1.7.0, so Gradle+AAR projects re-synced
+		// on every build and cross-resolver dedup broke; and two
+		// classified variants used to collapse to one entry.
+		key := gradleBoxKey(groupId, artifactId, version, ext, classifier)
+		art.Coordinate = key
+		out[key] = art
+	}
+	return out, nil
+}
+
+// collapseGradleDepScopes merges the compile and provided closures
+// of one Gradle sync into a single box map: one version per
+// conflict key (group:artifact[:classifier]), the highest version
+// winning, and on equal versions compile winning over provided —
+// the same rule resolver.DeduplicateVersions applies across the
+// Maven path's two scopes. A module reachable from both closures
+// therefore ships once, at the version the compile closure
+// resolved; a module only in the provided closure (a provided
+// root's transitive, e.g. okio via okhttp) stays provided and is
+// never merged.
+func collapseGradleDepScopes(compileArts, providedArts map[string]resolver.Artifact) map[string]resolver.Artifact {
+	out := make(map[string]resolver.Artifact, len(compileArts)+len(providedArts))
+	bestKey := make(map[string]string)
+	consider := func(art resolver.Artifact) {
+		ck := gradleConflictKey(art.Coordinate)
+		if curKey, ok := bestKey[ck]; ok {
+			cur := out[curKey]
+			if !gradleArtifactWins(art, cur) {
+				return
+			}
+			delete(out, curKey)
+		}
+		bestKey[ck] = art.Coordinate
+		out[art.Coordinate] = art
+	}
+	for _, art := range compileArts {
+		consider(art)
+	}
+	for _, art := range providedArts {
+		consider(art)
+	}
+	return out
+}
+
+// gradleConflictKey returns the group:artifact[:classifier] of a
+// box coordinate, or the raw coordinate when it does not parse.
+func gradleConflictKey(coord string) string {
+	c, err := resolver.ParseArtifactCoordinate(coord)
+	if err != nil {
+		return coord
+	}
+	return c.ConflictKey()
+}
+
+// gradleArtifactWins reports whether cand should replace cur as the
+// single kept version of its conflict key: the higher version
+// wins; on equal versions compile/runtime outranks provided, so the
+// shipped copy wins the tie.
+func gradleArtifactWins(cand, cur resolver.Artifact) bool {
+	candCoord, err := resolver.ParseArtifactCoordinate(cand.Coordinate)
+	if err != nil {
+		return false
+	}
+	curCoord, err := resolver.ParseArtifactCoordinate(cur.Coordinate)
+	if err != nil {
+		return true
+	}
+	candVer := resolver.ParseMavenVersion(candCoord.Version)
+	curVer := resolver.ParseMavenVersion(curCoord.Version)
+	if candVer.GreaterThan(curVer) {
+		return true
+	}
+	if curVer.GreaterThan(candVer) {
+		return false
+	}
+	return gradleScopeRank(cand.Scope) > gradleScopeRank(cur.Scope)
+}
+
+func gradleScopeRank(s resolver.Scope) int {
+	switch s {
+	case resolver.ScopeCompile, resolver.ScopeRuntime:
+		return 2
+	case resolver.ScopeProvided:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // gradleBoxKey builds the cache-box key for one Gradle-resolved
 // artifact: the canonical coordinate — g:a:v for a plain jar,
 // g:a:packaging:v otherwise, g:a:packaging:classifier:v when
@@ -1672,7 +1820,7 @@ func (dc *DepsCommand) RunTree() int {
 	// Print local deps
 	var directLocal []string
 	var providedLocal []string
-	for _, dep := range cfg.Dependencies {
+	for _, dep := range append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...) {
 		if services.HasExtFold(dep, ".jar") || services.HasExtFold(dep, ".aar") {
 			directLocal = append(directLocal, dep)
 		}
@@ -1699,36 +1847,7 @@ func (dc *DepsCommand) RunTree() int {
 	// Print remote deps
 	var requiredRemote []resolver.Artifact
 	for _, art := range remoteExtDepIndex {
-		isDirect := false
-		for _, dep := range cfg.Dependencies {
-			if sameCoord(dep, art.Coordinate) {
-				isDirect = true
-				break
-			}
-		}
-		for _, dep := range cfg.ProvidedDependencies {
-			if sameCoord(dep, art.Coordinate) {
-				isDirect = true
-				break
-			}
-		}
-		for _, dep := range cfg.CompileTime {
-			if sameCoord(dep, art.Coordinate) {
-				isDirect = true
-				break
-			}
-		}
-		// A shared_dep is a direct root too: the sync resolves it
-		// like a dependency and the build ships it whole. Without
-		// this the tree printed nothing for a project whose only
-		// remote deps are shared_deps (M09: gson + appcompat).
-		for _, dep := range cfg.SharedDeps {
-			if sameCoord(dep, art.Coordinate) {
-				isDirect = true
-				break
-			}
-		}
-		if isDirect {
+		if isDirectDep(art.Coordinate, cfg) {
 			requiredRemote = append(requiredRemote, art)
 		}
 	}
@@ -1742,6 +1861,24 @@ func (dc *DepsCommand) RunTree() int {
 	}
 
 	return 0
+}
+
+// isDirectDep reports whether a coordinate is a direct root of the
+// project — listed under dependencies, shared_deps,
+// provided_dependencies or compile_time. Shared roots used to be
+// missing here, so `aixfy deps tree` printed nothing at all for a
+// project whose only roots were shared_deps (J15). Coordinates are
+// compared parsed (group:artifact:version), not as raw strings:
+// the box keys AAR roots as g:a:aar:v, while aixfy.yml lists them
+// as g:a:v, so a string comparison hid every AAR root from the
+// tree.
+func isDirectDep(coord string, cfg *config.Config) bool {
+	for _, dep := range append(append(append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...) {
+		if sameCoord(dep, coord) {
+			return true
+		}
+	}
+	return false
 }
 
 func (dc *DepsCommand) buildLocalDepGraph(deps []string, isProvided bool, isLastSection bool) string {
@@ -1840,20 +1977,6 @@ func (dc *DepsCommand) buildRemoteDepsGraph(
 	}
 
 	return connector
-}
-
-// isProvidedCoord reports whether groupId:artifactId is among the
-// provided coordinates. Both sides are parsed and compared by
-// group+artifact: a bare prefix match mis-scopes
-// com.squareup.okhttp3:okhttp as provided when the provided dep is
-// com.squareup.okhttp3:okhttp-urlconnection (P0-7).
-func isProvidedCoord(providedCoords []string, groupId, artifactId string) bool {
-	for _, pc := range providedCoords {
-		if pcParts := strings.Split(pc, ":"); len(pcParts) >= 2 && pcParts[0] == groupId && pcParts[1] == artifactId {
-			return true
-		}
-	}
-	return false
 }
 
 // syncArtifactsWithMaven resolves project dependencies with the built-in
@@ -1963,7 +2086,16 @@ func gradleNotation(coord string) (string, error) {
 
 // gradleDependenciesBlock renders the dependencies { ... } lines of
 // the generated Gradle resolver build script, with every coordinate
-// translated to Gradle notation first.
+// translated to Gradle notation first. Compile and provided roots
+// go into SEPARATE configurations (downloadDependencies vs
+// downloadProvided): the two closures are resolved independently,
+// so a transitive dependency of a provided/compile_time root (e.g.
+// okio, via okhttp) lands in the provided closure only and is
+// stored with provided scope — never merged into the .aix. The
+// single-configuration form resolved one flat closure and scoped
+// only the direct roots, so okio shipped as a program class while
+// okhttp stayed a library class, and ProGuard refused to run
+// ("library classes depending on program classes", J14).
 func gradleDependenciesBlock(compileCoords, providedCoords []string) (string, error) {
 	var b strings.Builder
 	for _, d := range compileCoords {
@@ -1978,7 +2110,7 @@ func gradleDependenciesBlock(compileCoords, providedCoords []string) (string, er
 		if err != nil {
 			return "", err
 		}
-		b.WriteString(fmt.Sprintf("\tdownloadDependencies %q\n", notation))
+		b.WriteString(fmt.Sprintf("\tdownloadProvided %q\n", notation))
 	}
 	return b.String(), nil
 }
@@ -2030,6 +2162,8 @@ repositories {
 configurations {
     downloadDependencies {
 ` + excludesBuilder.String() + `    }
+    downloadProvided {
+` + excludesBuilder.String() + `    }
 }
 
 dependencies {
@@ -2040,6 +2174,18 @@ task printDependencyPaths {
         def outputFile = new File("dependencies.txt")
         outputFile.withWriter { writer ->
             configurations.downloadDependencies.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+                def group = artifact.moduleVersion.id.group
+                def artifactId = artifact.moduleVersion.id.name
+                def version = artifact.moduleVersion.id.version
+                def extension = artifact.extension
+                def classifier = artifact.classifier ?: ""
+                def filePath = artifact.file.absolutePath
+                writer.println("${group}:${artifactId}:${version}:${extension}:${classifier}>${filePath}")
+            }
+        }
+        def providedFile = new File("provided-dependencies.txt")
+        providedFile.withWriter { writer ->
+            configurations.downloadProvided.resolvedConfiguration.resolvedArtifacts.each { artifact ->
                 def group = artifact.moduleVersion.id.group
                 def artifactId = artifact.moduleVersion.id.name
                 def version = artifact.moduleVersion.id.version
@@ -2095,78 +2241,21 @@ task printDependencyPaths {
 		return fmt.Errorf("gradle build failed: %v\nOutput: %s", err, string(output))
 	}
 
-	depTxtPath := filepath.Join(resolverDir, "dependencies.txt")
-	content, err := os.ReadFile(depTxtPath)
+	// The compile and provided closures are resolved separately
+	// (two configurations): an artifact's scope comes from which
+	// file lists it, so a transitive of a provided/compile_time
+	// root (okio, via okhttp) is stored provided and never merged
+	// — the single-file form scoped only the direct roots and
+	// shipped such transitives as program classes (J14).
+	compileArts, err := parseGradleDepFile(filepath.Join(resolverDir, "dependencies.txt"), resolver.ScopeCompile, cfg, noSources)
 	if err != nil {
-		return fmt.Errorf("gradle did not produce dependencies.txt: %v", err)
+		return err
 	}
-
-	lines := strings.Split(string(content), "\n")
-	toPut := make(map[string]resolver.Artifact)
-
-	// A resolver for the -sources jars (same repositories as the
-	// project); the Gradle output only lists the artifacts Gradle
-	// itself downloaded, not their sources.
-	srcRes := resolver.NewArtifactResolver(cfg.Repositories)
-	defer srcRes.CloseHttpConn()
-
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		coordStr, filePath, ext, classifier, ok := parseGradleDepLine(line)
-		if !ok {
-			continue
-		}
-		coordParts := strings.Split(coordStr, ":")
-		groupId := coordParts[0]
-		artifactId := coordParts[1]
-		version := coordParts[2]
-		extension := ext
-
-		canonicalCoord := groupId + ":" + artifactId + ":" + version
-
-		scope := resolver.ScopeCompile
-		if isProvidedCoord(providedCoords, groupId, artifactId) {
-			scope = resolver.ScopeProvided
-		}
-
-		art := resolver.Artifact{
-			Coordinate:   canonicalCoord,
-			Scope:        scope,
-			ArtifactFile: filePath,
-			Packaging:    extension,
-		}
-
-		sourcesFile := strings.TrimSuffix(filePath, "."+extension) + "-sources.jar"
-		if _, err := os.Stat(sourcesFile); err == nil {
-			// A sources jar already on disk stays attached even
-			// with --no-sources: the flag skips DOWNLOADING, it
-			// does not delete what is already there.
-			art.SourcesJar = sourcesFile
-		} else if !noSources {
-			if srcPath, err := srcRes.DownloadSourcesJar(art); err == nil && srcPath != "" {
-				// Same as the Maven path: fetch the -sources jar from
-				// the repositories when it is not next to the artifact.
-				art.SourcesJar = srcPath
-			}
-		}
-
-		// Key by the canonical coordinate (F3/F6): g:a:v for a plain
-		// jar, g:a:packaging:v otherwise, g:a:packaging:classifier:v
-		// when classified — the form ParseArtifactCoordinate
-		// understands, so VersionStr/ConflictKey come out right.
-		// The old key (g:a:v:aar) parsed as version "aar" with
-		// conflict key g:a:1.7.0, so Gradle+AAR projects re-synced
-		// on every build and cross-resolver dedup broke; and two
-		// classified variants used to collapse to one entry.
-		// Legacy g:a:v:aar keys are dropped by the Retain below,
-		// which keeps only this sync's keys.
-		key := gradleBoxKey(groupId, artifactId, version, ext, classifier)
-		art.Coordinate = key
-		toPut[key] = art
+	providedArts, err := parseGradleDepFile(filepath.Join(resolverDir, "provided-dependencies.txt"), resolver.ScopeProvided, cfg, noSources)
+	if err != nil {
+		return err
 	}
+	toPut := collapseGradleDepScopes(compileArts, providedArts)
 
 	if err := cacheBox.PutAll(toPut); err != nil {
 		return err

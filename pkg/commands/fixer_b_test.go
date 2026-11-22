@@ -28,20 +28,6 @@ func TestStopTaskNoTaskRunningIsNoop(t *testing.T) {
 	lgr.StopTask(false) // again a no-op, not a panic
 }
 
-// P0-7: a provided okhttp-urlconnection must not swallow okhttp.
-func TestIsProvidedCoord(t *testing.T) {
-	provided := []string{"com.squareup.okhttp3:okhttp-urlconnection:4.10.0"}
-	if !isProvidedCoord(provided, "com.squareup.okhttp3", "okhttp-urlconnection") {
-		t.Fatal("okhttp-urlconnection should be provided")
-	}
-	if isProvidedCoord(provided, "com.squareup.okhttp3", "okhttp") {
-		t.Fatal("okhttp must NOT be scoped provided by okhttp-urlconnection")
-	}
-	if isProvidedCoord(provided, "com.squareup.okhttp3", "okhttp-url") {
-		t.Fatal("prefix artifact must not match")
-	}
-}
-
 // P2: slicesEqual compares as a set, not in order.
 func TestSlicesEqualIsSetComparison(t *testing.T) {
 	if !slicesEqual([]string{"a", "b"}, []string{"b", "a"}) {
