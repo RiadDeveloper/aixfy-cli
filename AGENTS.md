@@ -597,13 +597,13 @@ project.) Do not document these three keys as working build options.
 `lib/tools/jetifier.jar` is a fat jar rebuilt from Google's official
 Jetifier 1.0.0-beta10 standalone distribution — NOT the jar as Google
 ships it: see `scripts/rebuild-jetifier-jar.sh` (it downloads the
-official zip + ASM 9.7 from Maven Central, verifies hashes, and merges
+official zip + ASM 9.11.1 from Maven Central, verifies hashes, and merges
 them with `Main-Class:
 com.android.tools.build.jetifier.standalone.Main`, so `java -jar
 lib/tools/jetifier.jar -i -o` keeps working). Re-run that script to
 rebuild the jar; never hand-edit the jar.
 
-Why ASM 9.7 instead of the ASM 8.0.1 beta10 ships: Jetifier is frozen
+Why ASM 9.11.1 instead of the ASM 8.0.1 beta10 ships: Jetifier is frozen
 at beta10 (Sep 2020, no newer release), and ASM 8 caps at Java 14
 (class major 58). The jar shipped before 2026-11-19 was older still —
 ASM 6, cap Java 9 (major 53) — and Jetifier walks every nested archive
@@ -611,7 +611,12 @@ including `lint.jar` inside an AAR, so `aixfy jetify` crashed on stock
 DepTest: `IllegalArgumentException` at
 `org.objectweb.asm.ClassReader.<init>(ClassReader.java:160)`, because
 `androidx.activity:activity:1.6.0` ships lint classes compiled to Java
-11 (major 55). ASM 9.7 caps at Java 23 (major 67). The swap is safe:
+11 (major 55). ASM 9.11.1 caps at Java 25 (major 69); it replaced
+ASM 9.7 (cap Java 23, major 67) in Batch B (2026-11-22), alongside
+`lib/tools/asm-9.6.jar` → `asm-9.11.1.jar` (the jar `obfuscate_strings`
+and `deannotate` run on), because ASM <9.11 carries CVE-2026-110263 /
+CVE-2026-110258 (local-only exposure: ASM parses class files from the
+developer's own builds). The swap is safe:
 the processor only uses the stable ASM surface (ClassReader,
 ClassWriter, ClassVisitor, commons ClassRemapper), unchanged between
 ASM 8 and 9. Regression test: `TestJetifierReadsModernClassFiles` in

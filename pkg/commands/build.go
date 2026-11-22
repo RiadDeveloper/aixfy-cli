@@ -3472,9 +3472,9 @@ func (bc *BuildCommand) deannotateSources(sourcesJarPath string, cfg *config.Con
 	// contain ASM classes (ProGuard repackaged them under
 	// desugarcore.internal.*), so the ASM jar must be on the classpath too,
 	// otherwise the build fails with NoClassDefFoundError.
-	asmJar, err := bc.fs.ResolveFilePath("tools", "asm-9.6.jar")
+	asmJar, err := bc.fs.ResolveFilePath("tools", "asm-9.11.1.jar")
 	if err != nil {
-		return fmt.Errorf("failed to locate asm-9.6.jar (needed by deannotate): %w", err)
+		return fmt.Errorf("failed to locate asm-9.11.1.jar (needed by deannotate): %w", err)
 	}
 
 	deannotateCode := `import org.objectweb.asm.*;

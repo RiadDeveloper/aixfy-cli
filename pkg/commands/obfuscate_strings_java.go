@@ -2,7 +2,7 @@ package commands
 
 // obfuscateStringsJava is the ASM pass that hides the extension's
 // string constants. It runs as a single-file Java program
-// (java -cp asm-9.6.jar ObfuscateStrings.java <sources.jar>),
+// (java -cp asm-9.11.1.jar ObfuscateStrings.java <sources.jar>),
 // the same shape as deannotateSources: the tool is embedded here so
 // it ships with the CLI and needs no separate build step.
 //
@@ -87,7 +87,7 @@ public class ObfuscateStrings {
     private static byte[] obfuscateClass(byte[] classBytes) {
         ClassReader cr = new ClassReader(classBytes);
         ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
-        // Core ASM only (no tree API — the bundled asm-9.6.jar is the
+        // Core ASM only (no tree API — the bundled asm-9.11.1.jar is the
         // core jar; asm-tree is not shipped). The visitor remembers
         // the class name (the per-class key) and swaps each LDC
         // string for a decryptor call. COMPUTE_MAXS recomputes the

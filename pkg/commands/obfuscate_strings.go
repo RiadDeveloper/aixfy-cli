@@ -16,11 +16,11 @@ import (
 // desugarer, and before the merge — so the merged AndroidRuntime.jar
 // (and the DEX) carry the obfuscated classes, while dependencies,
 // which merge in later, are never touched. The single-file Java
-// launch needs asm-9.6.jar on the classpath, like deannotateSources.
+// launch needs asm-9.11.1.jar on the classpath, like deannotateSources.
 func (bc *BuildCommand) obfuscateStrings(sourcesJarPath string, cfg *config.Config) error {
-	asmJar, err := bc.fs.ResolveFilePath("tools", "asm-9.6.jar")
+	asmJar, err := bc.fs.ResolveFilePath("tools", "asm-9.11.1.jar")
 	if err != nil {
-		return fmt.Errorf("failed to locate asm-9.6.jar (needed by obfuscate_strings): %w", err)
+		return fmt.Errorf("failed to locate asm-9.11.1.jar (needed by obfuscate_strings): %w", err)
 	}
 
 	javaFile := filepath.Join(bc.fs.BuildFilesDir(), "ObfuscateStrings.java")
