@@ -29,8 +29,9 @@ import kotlin.system.exitProcess
  * which rewrites the constant pool (class names, descriptors, method
  * references, invokedynamic, annotations, signatures) and renames the
  * entry itself. String constants naming a moved class are rewritten too,
- * in both the internal (com/google/gson/Gson) and the dotted
- * (com.google.gson.Gson) form, so reflection keeps working.
+ * in the internal (com/google/gson/Gson), descriptor
+ * (Lcom/google/gson/Gson; — as it appears in Kotlin @Metadata) and
+ * dotted (com.google.gson.Gson) forms, so reflection keeps working.
  * META-INF/services files get their provider class names rewritten and
  * are renamed to the new interface name. Everything else is copied
  * verbatim, with entry timestamps preserved (reproducible builds).
@@ -104,6 +105,19 @@ class RelocationRemapper(private val spec: RelocationSpec) : Remapper() {
     private val stringReplacements: List<Pair<java.util.regex.Pattern, String>> =
         spec.classes.flatMap { cls ->
             listOf(
+                // Descriptor form, as it appears in Kotlin @Metadata (d2)
+                // strings and in generic signatures: "L<cls>;" or
+                // "L<cls><...". boundaryPattern's lookbehind treats the
+                // leading 'L' as part of a longer identifier, so plain
+                // descriptor occurrences were never rewritten — ProGuard
+                // then failed on the stale names in the metadata
+                // (GrpcClient, 2026-11-22: 6 surviving io.grpc refs).
+                // The lookahead requires ';' or '<' right after the
+                // name, so a longer name (L.../Barista when relocating
+                // .../Bar) still never matches. Descriptor first: once
+                // rewritten, the internal pattern cannot double-rewrite
+                // it (its lookbehind rejects the '/' before the name).
+                descriptorPattern(cls) to "L" + spec.prefix + cls,
                 boundaryPattern(cls) to spec.prefix + cls,
                 boundaryPattern(cls.replace('/', '.')) to (spec.prefix + cls).replace('/', '.')
             )
@@ -145,6 +159,20 @@ class RelocationRemapper(private val spec: RelocationSpec) : Remapper() {
 private fun boundaryPattern(from: String): java.util.regex.Pattern {
     return java.util.regex.Pattern.compile(
         "(?<![A-Za-z0-9_\$/.])" + java.util.regex.Pattern.quote(from) + "(?![A-Za-z0-9_])"
+    )
+}
+
+/**
+ * The descriptor-form pattern for [from]: `L<from>` followed by `;`
+ * (plain descriptor, e.g. `Lcom/foo/Bar;`) or `<` (generic arguments,
+ * e.g. `Ljava/util/List<Lcom/foo/Bar;>;`), as they appear in Kotlin
+ * @Metadata d2 strings and in generic signatures. The `L` is part of
+ * the match so the boundary lookbehind sees the character *before*
+ * the descriptor, not the `L` itself.
+ */
+private fun descriptorPattern(from: String): java.util.regex.Pattern {
+    return java.util.regex.Pattern.compile(
+        "(?<![A-Za-z0-9_\$/.])L" + java.util.regex.Pattern.quote(from) + "(?=[;<])"
     )
 }
 
