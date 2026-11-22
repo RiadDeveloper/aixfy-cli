@@ -309,6 +309,16 @@ func copyDir(t *testing.T, src, dst string) {
 			}
 			return nil
 		}
+		// Never copy the build lock: it names a live process (PID
+		// + timestamp) that owns the SOURCE project, not the copy.
+		// A copied lock makes the copy's build refuse with
+		// "another aixfy build is already running" whenever the
+		// source is being built concurrently — e.g. by another
+		// worker sharing the fixture — even though nothing is
+		// building the copy at all.
+		if rel == filepath.Join(".AIXFY", "build.lock") {
+			return nil
+		}
 		target := filepath.Join(dst, rel)
 		if info.IsDir() {
 			return os.MkdirAll(target, 0755)
