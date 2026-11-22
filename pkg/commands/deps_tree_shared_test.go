@@ -19,7 +19,7 @@ import (
 func TestDepsTreeShowsSharedDeps(t *testing.T) {
 	dir := t.TempDir()
 	yml := "author: 'Test'\nversion: '1.0'\nmin_sdk: 7\n" +
-		"shared_deps:\n  - 'com.google.code.gson:gson:2.10.1'\n"
+		"shared_deps:\n  - 'com.google.code.gson:gson:2.10.1'\n  - 'androidx.appcompat:appcompat:1.6.1'\n"
 	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte(yml), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,11 @@ func TestDepsTreeShowsSharedDeps(t *testing.T) {
 		t.Fatal("ExtensionDepsBox is nil in a project dir")
 	}
 	gson := resolver.Artifact{Coordinate: "com.google.code.gson:gson:2.10.1", Scope: resolver.ScopeCompile, Packaging: "jar"}
-	if err := lib.ExtensionDepsBox.PutAll(map[string]resolver.Artifact{gson.Coordinate: gson}); err != nil {
+	// Gradle stores AARs with the packaging segment in the key
+	// (g:a:aar:v) while the config root is plain g:a:v — the tree
+	// must match on the triple, not the raw string.
+	appcompat := resolver.Artifact{Coordinate: "androidx.appcompat:appcompat:aar:1.6.1", Scope: resolver.ScopeCompile, Packaging: "aar"}
+	if err := lib.ExtensionDepsBox.PutAll(map[string]resolver.Artifact{gson.Coordinate: gson, appcompat.Coordinate: appcompat}); err != nil {
 		t.Fatalf("PutAll: %v", err)
 	}
 	dc := NewDepsCommand(fs, services.NewLogger(), lib)
@@ -46,5 +50,8 @@ func TestDepsTreeShowsSharedDeps(t *testing.T) {
 	}
 	if !strings.Contains(out, "com.google.code.gson:gson") {
 		t.Errorf("deps tree hid the shared_dep: %q", out)
+	}
+	if !strings.Contains(out, "androidx.appcompat:appcompat") {
+		t.Errorf("deps tree hid the shared AAR dep: %q", out)
 	}
 }

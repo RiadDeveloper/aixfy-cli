@@ -1637,6 +1637,27 @@ const (
 )
 
 // RunTree displays the dependency hierarchy.
+// sameCoord reports whether a config coordinate names the same artifact
+// as a box coordinate. A plain g:a:v root and a Gradle-stored g:a:aar:v
+// key are the same artifact: compare the group:artifact:version triple
+// (the same rule boxHasCoord and deleteRemoteDeps use). Legacy mangled
+// keys (g:a:v:aar) parse with version "aar", so they deliberately do
+// NOT match here.
+func sameCoord(dep, coord string) bool {
+	if dep == coord {
+		return true
+	}
+	d, err := resolver.ParseArtifactCoordinate(dep)
+	if err != nil {
+		return false
+	}
+	c, err := resolver.ParseArtifactCoordinate(coord)
+	if err != nil {
+		return false
+	}
+	return d.GroupID == c.GroupID && d.ArtifactID == c.ArtifactID && d.Version == c.Version
+}
+
 func (dc *DepsCommand) RunTree() int {
 	cfg, err := config.LoadConfig(dc.fs.ConfigFile())
 	if err != nil {
@@ -1680,19 +1701,19 @@ func (dc *DepsCommand) RunTree() int {
 	for _, art := range remoteExtDepIndex {
 		isDirect := false
 		for _, dep := range cfg.Dependencies {
-			if dep == art.Coordinate {
+			if sameCoord(dep, art.Coordinate) {
 				isDirect = true
 				break
 			}
 		}
 		for _, dep := range cfg.ProvidedDependencies {
-			if dep == art.Coordinate {
+			if sameCoord(dep, art.Coordinate) {
 				isDirect = true
 				break
 			}
 		}
 		for _, dep := range cfg.CompileTime {
-			if dep == art.Coordinate {
+			if sameCoord(dep, art.Coordinate) {
 				isDirect = true
 				break
 			}
@@ -1702,7 +1723,7 @@ func (dc *DepsCommand) RunTree() int {
 		// this the tree printed nothing for a project whose only
 		// remote deps are shared_deps (M09: gson + appcompat).
 		for _, dep := range cfg.SharedDeps {
-			if dep == art.Coordinate {
+			if sameCoord(dep, art.Coordinate) {
 				isDirect = true
 				break
 			}
