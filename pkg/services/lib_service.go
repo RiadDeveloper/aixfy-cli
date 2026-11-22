@@ -37,13 +37,8 @@ const (
 	GradleLauncherJar         = "aixfy-gradle-9.9.2.jar"
 	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:1.1.5"
 	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:1.1.5"
-	// GradleLauncherJar is the Gradle launcher jar filename — the
-	// one place the version lives. doctor, the Gradle sync path and
-	// the build fingerprint all resolve this name; a bump changes
-	// it here and nowhere else.
-	GradleLauncherJar = "aixfy-gradle-9.9.2.jar"
-	PgCoord           = "com.guardsquare:proguard-base:7.9.1"
-	DesugarCoord      = "io.github.RiadDeveloper:desugar:1.0.0"
+	PgCoord                   = "com.guardsquare:proguard-base:7.9.1"
+	DesugarCoord              = "io.github.RiadDeveloper:desugar:1.0.0"
 
 	// AixfyC — our custom Kotlin compiler driver.
 	// Update AixfycVersion to ship a new driver build.
