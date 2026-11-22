@@ -20,16 +20,16 @@ func TestValidateCreateArgsJavaKeywords(t *testing.T) {
 		{"int", "com.example", "java"},
 		{"MyExt", "com.true.foo", "java"},
 	} {
-		if err := validateCreateArgs(tc.name, tc.pkg, tc.lang); err == nil {
-			t.Fatalf("validateCreateArgs(%q, %q, %q) should have failed (Java keyword)", tc.name, tc.pkg, tc.lang)
+		if err := validateCreateArgs(tc.name, tc.pkg, tc.lang, false); err == nil {
+			t.Fatalf("validateCreateArgs(%q, %q, %q, false) should have failed (Java keyword)", tc.name, tc.pkg, tc.lang)
 		}
 	}
 	// Hyphenated names are accepted (via toPascalCase), so the
 	// error message must not claim only letters and digits.
-	if err := validateCreateArgs("my-ext", "com.example", "java"); err != nil {
+	if err := validateCreateArgs("my-ext", "com.example", "java", false); err != nil {
 		t.Fatalf("hyphenated name rejected: %v", err)
 	}
-	if err := validateCreateArgs("123abc", "com.example", "java"); err == nil {
+	if err := validateCreateArgs("123abc", "com.example", "java", false); err == nil {
 		t.Fatal("name starting with a digit should still fail")
 	} else if !strings.Contains(err.Error(), "'-'") || !strings.Contains(err.Error(), "'_'") {
 		t.Fatalf("name error must mention '-'/'_', got: %v", err)

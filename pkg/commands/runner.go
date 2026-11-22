@@ -314,6 +314,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var languageOpt string
 	var authorOpt string
 	var ideOpt string
+	var caseSensitiveOpt bool
+	var allOpt bool
 	var createCmd = &cobra.Command{
 		Use:   "create [name]",
 		Short: "Scaffolds a new extension project in the current working directory.",
@@ -385,13 +387,15 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			}
 
 			scaffolder := NewCreateCommand(fs, lgr, lib)
-			os.Exit(scaffolder.Run(name, packageOpt, authorOpt, languageOpt, editor))
+			os.Exit(scaffolder.Run(name, packageOpt, authorOpt, languageOpt, editor, caseSensitiveOpt, allOpt))
 		},
 	}
 	createCmd.Flags().StringVarP(&packageOpt, "package", "p", "", "The organization name in reverse domain name notation.")
 	createCmd.Flags().StringVarP(&authorOpt, "author", "a", "", "The name of the extension developer.")
 	createCmd.Flags().StringVarP(&languageOpt, "language", "l", "", "The language for the starter template (Java or Kotlin).")
 	createCmd.Flags().StringVar(&ideOpt, "ide", "all", "Which editor configs to generate: intellij, eclipse, vscode or all.")
+	createCmd.Flags().BoolVar(&caseSensitiveOpt, "case-sensitive", false, "Keep the typed case in the project and package names instead of normalising them (mixed-case package segments are valid Java, just unconventional). The validity checks still apply.")
+	createCmd.Flags().BoolVar(&allOpt, "all", false, "Write the full aixfy.yml key set with defaults instead of the starter set (aixfy's own key set — Fast's -all output is not public).")
 
 	// Deps Command Router
 	var depsCmd = &cobra.Command{
@@ -1307,7 +1311,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		// Editor 4 is "all three", the same default the `create`
 		// command uses: 2 is IntelliJ+Eclipse only, which used to
 		// silently skip the VS Code files here.
-		os.Exit(scaffolder.Run(name, pkg, authorName, langChoice, 4))
+		os.Exit(scaffolder.Run(name, pkg, authorName, langChoice, 4, false, false))
 
 	case 3: // Deps
 		fmt.Println("\nChoose dependencies action:")

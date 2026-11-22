@@ -21,6 +21,11 @@ var (
 	validExtNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 	// validPkgSegmentRe is one lower-case Java package segment.
 	validPkgSegmentRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	// validPkgSegmentCaseSensitiveRe is one package segment with
+	// --case-sensitive: the typed case is kept, so an upper-case
+	// letter is legal (unconventional, but valid Java). It still
+	// has to start with a letter.
+	validPkgSegmentCaseSensitiveRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 	// javaKeywords are the reserved words that can never be a
 	// package segment or a class name — `com.class.foo` scaffolds
 	// uncompilable Java.
@@ -44,8 +49,15 @@ var (
 )
 
 // validateCreateArgs rejects names/packages that would escape the cwd
-// or scaffold invalid Java, BEFORE anything is written.
-func validateCreateArgs(name, orgName, lang string) error {
+// or scaffold invalid Java, BEFORE anything is written. With
+// caseSensitive the typed case is kept: package segments may contain
+// upper-case letters (valid Java, just unconventional), and the class
+// name is the typed name when it is already a valid identifier. The
+// validity checks still apply either way — the flag skips case
+// folding, not the checks: scaffolding uncompilable Java helps
+// nobody, and Fast's own changelog says the default path validates
+// the class name (post 499), with no evidence -case drops that.
+func validateCreateArgs(name, orgName, lang string, caseSensitive bool) error {
 	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." || strings.Contains(name, "..") {
 		return fmt.Errorf("invalid extension name %q — use letters, digits, '-' or '_' (no slashes or '..')", name)
 	}
@@ -58,11 +70,18 @@ func validateCreateArgs(name, orgName, lang string) error {
 	if orgName == "" {
 		return fmt.Errorf("package name is empty — pass --package com.example")
 	}
+	pkgRe := validPkgSegmentRe
+	if caseSensitive {
+		pkgRe = validPkgSegmentCaseSensitiveRe
+	}
 	for _, seg := range strings.Split(orgName, ".") {
-		if !validPkgSegmentRe.MatchString(seg) {
+		if !pkgRe.MatchString(seg) {
+			if caseSensitive {
+				return fmt.Errorf("invalid package segment %q in %q — each part must start with a letter and contain only letters, digits or '_'", seg, orgName)
+			}
 			return fmt.Errorf("invalid package segment %q in %q — each part must start with a lower-case letter and contain only lower-case letters, digits or '_'", seg, orgName)
 		}
-		if javaKeywords[seg] {
+		if javaKeywords[strings.ToLower(seg)] {
 			return fmt.Errorf("invalid package segment %q in %q — %q is a Java keyword", seg, orgName, seg)
 		}
 	}
@@ -88,11 +107,11 @@ func NewCreateCommand(fs *services.FileService, lgr *services.Logger, lib *servi
 	}
 }
 
-func (c *CreateCommand) Run(name string, orgName string, author string, lang string, editor int) int {
+func (c *CreateCommand) Run(name string, orgName string, author string, lang string, editor int, caseSensitive bool, all bool) int {
 	// Validate before writing anything: `create '../Evil'` used to
 	// escape the cwd, and `create '123abc'` scaffolded invalid Java
 	// after a success banner.
-	if err := validateCreateArgs(name, orgName, lang); err != nil {
+	if err := validateCreateArgs(name, orgName, lang, caseSensitive); err != nil {
 		c.lgr.Err(err.Error())
 		return 1
 	}
@@ -110,13 +129,38 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	}
 
 	camelCasedName := toCamelCase(name)
-	pascalCasedName := toPascalCase(name)
+	// The class name: by default the PascalCase form of the project
+	// name (my-extension -> MyExtension). With --case-sensitive the
+	// typed name is kept verbatim when it is already a valid Java
+	// identifier (myExtension stays myExtension, MyExtension stays
+	// MyExtension); a name with separators still PascalCases, since
+	// '-' and '_' cannot appear in a class name.
+	className := toPascalCase(name)
+	if caseSensitive && validExtNameRe.MatchString(name) && !javaKeywords[strings.ToLower(name)] {
+		className = name
+	}
+	pascalCasedName := className
 
-	// Append extension name to orgName if not ending with it
+	// Append extension name to orgName if not ending with it.
+	// By default the appended segment is lower-cased (the package
+	// is lower-case); with --case-sensitive the typed case is kept,
+	// including the appended segment.
 	parts := strings.Split(orgName, ".")
 	lastPart := parts[len(parts)-1]
-	if !strings.EqualFold(lastPart, camelCasedName) {
-		orgName = strings.ToLower(orgName) + "." + strings.ToLower(camelCasedName)
+	appendSegment := strings.ToLower(camelCasedName)
+	if caseSensitive {
+		appendSegment = className
+	}
+	sameLastPart := strings.EqualFold(lastPart, camelCasedName)
+	if caseSensitive {
+		sameLastPart = lastPart == className
+	}
+	if !sameLastPart {
+		if caseSensitive {
+			orgName = orgName + "." + appendSegment
+		} else {
+			orgName = strings.ToLower(orgName) + "." + appendSegment
+		}
 	}
 
 	c.lgr.StartTask("Getting things ready")
@@ -212,7 +256,11 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 
 	filesToCreate[filepath.Join(projectDir, "src", "AndroidManifest.xml")] = androidManifestXml(orgName)
 	filesToCreate[filepath.Join(projectDir, "src", "proguard-rules.pro")] = pgRules(orgName)
-	filesToCreate[filepath.Join(projectDir, "aixfy.yml")] = configYml(isKotlin, orgName, author)
+	ymlContent := configYml(isKotlin, orgName, author)
+	if all {
+		ymlContent = expandConfigYmlAll(ymlContent, isKotlin)
+	}
+	filesToCreate[filepath.Join(projectDir, "aixfy.yml")] = ymlContent
 	filesToCreate[filepath.Join(projectDir, "README.md")] = readmeMd(pascalCasedName)
 	filesToCreate[filepath.Join(projectDir, ".gitignore")] = dotGitignore
 	filesToCreate[filepath.Join(projectDir, "deps", ".placeholder")] = "This directory stores your extension's local dependencies."
@@ -809,6 +857,160 @@ versioned_aix: true
 #   - 'app_assets/logo.png'
 ` + ktPart
 }
+
+// expandConfigYmlAll turns the starter aixfy.yml into the full key
+// set with defaults (create --all, gap 24).
+//
+// What --all is: Fast's wiki documents `-all` as writing all
+// attributes into fast.yml, but the page failed to load and no topic
+// post mentions it — the exact key set is UNVERIFIED for Fast. So
+// this is aixfy's own interpretation, fixed from aixfy's own Config
+// struct: every supported key, live with its default where a default
+// value is meaningful, and the starter template's commented examples
+// flipped to live lines. A project created with --all builds
+// identically to one created without it — the live values ARE the
+// defaults the build uses when the key is absent.
+//
+// Deliberately NOT written live: name/package/language/authors/
+// homepage (parsed for compatibility, never read by the build —
+// writing them would suggest they work); java_version (only 11, 17
+// or 21 are valid values, so omitting it IS the 1.8 default);
+// native: (off when absent; any live value changes what ships —
+// shown commented as an example instead); the kotlin: map form
+// (kotlin_version above is the form this template uses).
+func expandConfigYmlAll(yml string, enableKt bool) string {
+	// Single commented lines flipped to live lines with the default.
+	scalar := map[string]string{
+		"# license: 'LICENSE.txt'":                          "license: ''",
+		"# compile_sdk: 36":                                 "compile_sdk: 0  # 0 = the bundled android.jar",
+		"# target_platform: appinventor":                    "target_platform: appinventor",
+		"# collect_rules: false":                            "collect_rules: false",
+		"# desugar: false":                                  "desugar: false",
+		"# desugar_sources: false":                          "desugar_sources: false",
+		"# desugar_deps: false":                             "desugar_deps: false",
+		"# optimize_aars: false":                            "optimize_aars: false",
+		"# resolver: gradle":                                "resolver: gradle",
+		"# java_home: '/usr/lib/jvm/java-17-openjdk-amd64'": "java_home: ''",
+	}
+	if !enableKt {
+		// The starter comments desugar_dex out for Java (its code
+		// default is false); --all writes the default live. For
+		// Kotlin it is already live (true) in the starter.
+		scalar["#desugar_dex: true"] = "desugar_dex: false"
+	}
+	// Commented list/map keys flipped to live empty values; the
+	// commented example items after the key line are dropped.
+	lists := map[string]string{
+		"# dependencies:":          "dependencies: []",
+		"# shared_deps:":           "shared_deps: []",
+		"# repositories:":          "repositories: []",
+		"# relocate:":              "relocate: []",
+		"# repackage_aars:":        "repackage_aars: []",
+		"# original_names:":        "original_names: []",
+		"# compile_time:":          "compile_time: []",
+		"# provided_dependencies:": "provided_dependencies: []",
+		"# excludes:":              "excludes: []",
+		"# assets:":                "assets: []",
+		"# xmls:":                  "xmls: []",
+		"# app_assets:":            "app_assets: []",
+		"# default_args:":          "default_args: {}",
+	}
+
+	lines := strings.Split(yml, "\n")
+	// Keys already live in the starter (e.g. compile_time with the
+	// Kotlin stdlib): never flip a commented duplicate of one —
+	// that would write the key twice and the file would not parse.
+	liveKeys := make(map[string]bool)
+	for _, line := range lines {
+		if i := strings.Index(line, ":"); i > 0 && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "-") {
+			liveKeys[line[:i]] = true
+		}
+	}
+	var out []string
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if line == "# aixfy.yml — AIXFY extension project configuration." {
+			out = append(out, "# aixfy.yml — AIXFY extension project configuration (generated with --all: every supported key, live with its default).")
+			continue
+		}
+		if live, ok := scalar[line]; ok {
+			if liveKeys[commentedKey(line)] {
+				out = append(out, line)
+				continue
+			}
+			out = append(out, live)
+			continue
+		}
+		if live, ok := lists[line]; ok {
+			if liveKeys[commentedKey(line)] {
+				out = append(out, line)
+				continue
+			}
+			out = append(out, live)
+			// Drop the commented example that followed the key:
+			// list items ("#   - '...'") and, for default_args,
+			// nested map entries ("#   Name.Method:" /
+			// "#     key: value"). The first line that is not one
+			// of those is prose or the next key — keep it.
+			for i+1 < len(lines) && isCommentedExampleLine(lines[i+1]) {
+				i++
+			}
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n") + allExtrasYml
+}
+
+// commentedKey returns the key name of a commented key line
+// ("# dependencies:" -> "dependencies").
+func commentedKey(line string) string {
+	rest := strings.TrimPrefix(line, "#")
+	rest = strings.TrimPrefix(rest, " ")
+	if i := strings.Index(rest, ":"); i > 0 {
+		return rest[:i]
+	}
+	return ""
+}
+
+// isCommentedExampleLine reports whether a commented line is part
+// of a commented example under a key — a list item ("#   - '...'")
+// or a nested map entry ("#   Name.Method:", "#     key: value") —
+// as opposed to prose, which uses a single space after '#'.
+func isCommentedExampleLine(line string) bool {
+	if strings.HasPrefix(line, "#   - ") || strings.HasPrefix(line, "#     ") {
+		return true
+	}
+	if !strings.HasPrefix(line, "#   ") {
+		return false
+	}
+	return strings.Contains(strings.TrimPrefix(line, "#   "), ":")
+}
+
+const allExtrasYml = `
+# ---------------------------------------------------------------------------
+# Everything else (--all)
+# ---------------------------------------------------------------------------
+#
+# Keys the starter template never mentions, written live here with their
+# defaults. Left out on purpose: name/package/language/authors/homepage
+# (parsed for compatibility, never read by the build), java_version
+# (only 11, 17 or 21 are valid values — omitting it IS the 1.8
+# default), and the kotlin: map form (kotlin_version above is the form
+# this template uses). native: stays commented: it is off when absent,
+# and any live value changes what ships.
+obfuscate_strings: false
+desugar_jdk_libs: false
+xtend: false
+components: []
+override: []
+# native:
+#   jni_libs:
+#     - 'jni/arm64-v8a/libfoo.so'
+#   target_abis:
+#     - 'arm64-v8a'
+#   strip: true
+`
 
 func selectComment(b bool) string {
 	if b {

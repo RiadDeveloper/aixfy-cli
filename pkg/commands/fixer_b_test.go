@@ -167,10 +167,10 @@ func TestUpdateCoordLineWholeToken(t *testing.T) {
 
 // P1-10/P1-11: create validation.
 func TestValidateCreateArgs(t *testing.T) {
-	if err := validateCreateArgs("MyExt", "com.example", "java"); err != nil {
+	if err := validateCreateArgs("MyExt", "com.example", "java", false); err != nil {
 		t.Fatalf("valid args rejected: %v", err)
 	}
-	if err := validateCreateArgs("MyExt", "com.example", "KOTLIN"); err != nil {
+	if err := validateCreateArgs("MyExt", "com.example", "KOTLIN", false); err != nil {
 		t.Fatalf("case-insensitive kotlin rejected: %v", err)
 	}
 	for _, tc := range []struct{ name, pkg, lang string }{
@@ -184,8 +184,8 @@ func TestValidateCreateArgs(t *testing.T) {
 		{"MyExt", "", "java"},
 		{"MyExt", "com..example", "java"},
 	} {
-		if err := validateCreateArgs(tc.name, tc.pkg, tc.lang); err == nil {
-			t.Fatalf("validateCreateArgs(%q, %q, %q) should have failed", tc.name, tc.pkg, tc.lang)
+		if err := validateCreateArgs(tc.name, tc.pkg, tc.lang, false); err == nil {
+			t.Fatalf("validateCreateArgs(%q, %q, %q, false) should have failed", tc.name, tc.pkg, tc.lang)
 		}
 	}
 }
