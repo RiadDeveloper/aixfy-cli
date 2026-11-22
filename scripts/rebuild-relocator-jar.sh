@@ -101,7 +101,15 @@ rm -f META-INF/*.SF META-INF/*.DSA META-INF/*.RSA
 find . -name "LICENSE*" -o -name "NOTICE*" -o -name "about.html" -o -name "readme.txt" | xargs -r rm -f
 rm -rf META-INF/maven META-INF/licenses
 # The shipped jar carries no root module-info.class and keeps
-# stdlib-jdk7's META-INF/versions/9/module-info.class (257 bytes):
+# stdlib-jdk7's META-INF/versions/9/module-info.class (247 bytes with
+# the 2.4.21 stdlib; the 257-byte file in the pre-B3 jar was the
+# 1.9.24-era stdlib, whose module-info additionally carried a
+# "9.0.7.1" version string on the `requires java.base` entry — the
+# only difference, confirmed by javap: same module name
+# kotlin.stdlib.jdk7, same requires (java.base mandated,
+# kotlin.stdlib transitive), no exports/opens/uses/provides. The
+# entry is inert anyway: the jar runs via `java -jar` on the
+# classpath, never on the module path.
 # asm/asm-commons ship root module-info files that shadow drops, and
 # the `jar` tool would otherwise synthesize a module descriptor for
 # the whole jar. Reproduce the shipped layout explicitly.
@@ -145,15 +153,17 @@ OUT_JAR="$REPO_ROOT/lib/tools/aixfy-relocator.jar"
   || { echo "SMOKE FAIL: RelocatorKt class not found in rebuilt jar"; exit 1; }
 echo "RelocatorKt class OK"
 # The shipped jar carries no root module-info.class and keeps
-# stdlib-jdk7's 257-byte META-INF/versions/9/module-info.class; the
-# `jar` tool used to synthesize both, so check the layout explicitly.
+# stdlib-jdk7's 247-byte META-INF/versions/9/module-info.class (2.4.21
+# stdlib; the pre-B3 jar's 257-byte file was the 1.9.24-era stdlib —
+# see the comment above the shadow-jar step); the `jar` tool used to
+# synthesize both, so check the layout explicitly.
 python3 - "$OUT_JAR" <<'PYEOF'
 import sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 names = z.namelist()
 assert "module-info.class" not in names, "SMOKE FAIL: spurious root module-info.class"
 info = z.getinfo("META-INF/versions/9/module-info.class")
-assert info.file_size == 257, f"SMOKE FAIL: versions/9 module-info is {info.file_size} bytes, expected 257"
+assert info.file_size == 247, f"SMOKE FAIL: versions/9 module-info is {info.file_size} bytes, expected 247"
 print("module-info layout OK")
 PYEOF
 # A trivial relocation must rename a class and its entry.
