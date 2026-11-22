@@ -39,8 +39,8 @@ const (
 	// Gradle resolver runs (P2-16): one constant, next to R8Coord,
 	// instead of a hardcoded filename at every use site.
 	GradleLauncherJar         = "aixfy-gradle-9.9.2.jar"
-	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:1.1.5"
-	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:1.1.5"
+	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:2.1.5"
+	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:2.1.5"
 	PgCoord                   = "com.guardsquare:proguard-base:7.9.1"
 	DesugarCoord              = "io.github.RiadDeveloper:desugar:1.0.0"
 
@@ -864,13 +864,13 @@ func (ls *LibService) DesugarJar() (string, error) {
 }
 
 // DesugarJdkLibsJar returns the desugared JDK library implementations
-// jar (com.android.tools:desugar_jdk_libs:1.1.5): the java.time /
+// jar (com.android.tools:desugar_jdk_libs:2.1.5): the java.time /
 // List.of / streams classes D8 rewrites program references to.
-// Primary: lib/tools/desugar_jdk_libs-1.1.5.jar, shipped with the CLI
+// Primary: lib/tools/desugar_jdk_libs-2.1.5.jar, shipped with the CLI
 // like d8.jar. Fallback: the same coordinate in the build-libs box,
 // for a CLI installed without the bundled jar.
 func (ls *LibService) DesugarJdkLibsJar() (string, error) {
-	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs-1.1.5.jar"); err == nil {
+	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs-2.1.5.jar"); err == nil {
 		return path, nil
 	}
 	art, err := ls.findArtifact(ls.BuildLibsBox, DesugarJdkLibsCoord)
@@ -887,11 +887,11 @@ func (ls *LibService) DesugarJdkLibsJar() (string, error) {
 // (META-INF/desugar/d8/desugar.json) and is extracted into the
 // project's build files dir, so the path is stable for the D8
 // invocation and cleaned with the build. Primary: the bundled
-// lib/tools/desugar_jdk_libs_configuration-1.1.5.jar; fallback: the
+// lib/tools/desugar_jdk_libs_configuration-2.1.5.jar; fallback: the
 // same coordinate in the build-libs box.
 func (ls *LibService) DesugarJdkLibsConfig() (string, error) {
 	configJar := ""
-	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-1.1.5.jar"); err == nil {
+	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-2.1.5.jar"); err == nil {
 		configJar = path
 	} else {
 		art, err := ls.findArtifact(ls.BuildLibsBox, DesugarJdkLibsConfigCoord)

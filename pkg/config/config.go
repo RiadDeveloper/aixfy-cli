@@ -191,11 +191,11 @@ type Config struct {
 	// java.time, List.of, streams and friends work on minSdk 21/24
 	// devices, where the platform does not have them. Off by default
 	// (false) — it pulls the desugared implementations into the DEX,
-	// which costs .aix size. Wired as desugar_jdk_libs 1.1.5, not
-	// 2.0.1: 2.0.1's config (format version 200) was unparseable by
-	// the old bundled R8 3.3.75. Whether the new R8 8.13.25 accepts
-	// it is a separate re-evaluation — 1.1.5 stays until then; it
-	// is the last 1.x and works today.
+	// which costs .aix size. Wired as desugar_jdk_libs 2.1.5: the
+	// old bundled R8 3.3.75 could not parse the 2.x config (format
+	// version 200); R8/D8 9.1.31 parses it fine (Batch B item 3:
+	// live D8 + R8 builds of a desugar project), so 2.1.5 is the
+	// pin now. 1.1.5 was the last 1.x and worked until then.
 	DesugarJdkLibs bool `yaml:"desugar_jdk_libs"`
 	// with: 11, 17 or 21. Unset (0) means the default 1.8, forever
 	// — never change the default. It wires `javac --release <v>`

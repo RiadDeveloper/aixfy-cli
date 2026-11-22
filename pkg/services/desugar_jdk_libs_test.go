@@ -18,7 +18,7 @@ func TestDesugarJdkLibsConfigExtractsRealConfig(t *testing.T) {
 		t.Fatal("runtime.Caller failed")
 	}
 	toolsDir := filepath.Join(filepath.Dir(thisFile), "..", "..", "lib", "tools")
-	for _, name := range []string{"desugar_jdk_libs-1.1.5.jar", "desugar_jdk_libs_configuration-1.1.5.jar"} {
+	for _, name := range []string{"desugar_jdk_libs-2.1.5.jar", "desugar_jdk_libs_configuration-2.1.5.jar"} {
 		if _, err := os.Stat(filepath.Join(toolsDir, name)); err != nil {
 			t.Fatalf("bundled %s is missing from lib/tools: %v", name, err)
 		}
@@ -57,17 +57,22 @@ func TestDesugarJdkLibsConfigExtractsRealConfig(t *testing.T) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		t.Fatalf("extracted config is not JSON: %v", err)
 	}
-	// The 1.1.5 config schema (format version 3) differs from 2.0.1's:
-	// group_id/artifact_id/version fields, and the synthesized
-	// prefix is "j$." in dot (package) notation — the DEX still
-	// shows it as j$/time/... with slashes.
-	if cfg["configuration_format_version"] != float64(3) {
-		t.Errorf("config format version = %v, want 3 (the 1.1.5 config format)", cfg["configuration_format_version"])
+	// The 2.1.5 config schema (format version 200) differs from 1.1.5's
+	// (format version 3): it identifies itself with a single
+	// "identifier" field instead of group_id/artifact_id/version,
+	// and the synthesized prefix is "j$/" in slash notation
+	// (1.1.5 wrote "j$." in dot notation) — the DEX shows it as
+	// j$/time/... either way. R8/D8 9.1.31 parses format 200 fine
+	// (Batch B item 3: live D8 + R8 builds of a desugar project);
+	// the old bundled R8 3.3.75 could not parse it, which is why
+	// 1.1.5 was the pin until then.
+	if cfg["configuration_format_version"] != float64(200) {
+		t.Errorf("config format version = %v, want 200 (the 2.1.5 config format)", cfg["configuration_format_version"])
 	}
-	if cfg["group_id"] != "com.tools.android" || cfg["artifact_id"] != "desugar_jdk_libs" || cfg["version"] != "1.1.5" {
-		t.Errorf("config identity = %v/%v/%v, want com.tools.android/desugar_jdk_libs/1.1.5", cfg["group_id"], cfg["artifact_id"], cfg["version"])
+	if cfg["identifier"] != "com.tools.android:desugar_jdk_libs_configuration:2.1.5" {
+		t.Errorf("config identity = %v, want com.tools.android:desugar_jdk_libs_configuration:2.1.5", cfg["identifier"])
 	}
-	if cfg["synthesized_library_classes_package_prefix"] != "j$." {
-		t.Errorf("config prefix = %v, want j$.", cfg["synthesized_library_classes_package_prefix"])
+	if cfg["synthesized_library_classes_package_prefix"] != "j$/" {
+		t.Errorf("config prefix = %v, want j$/", cfg["synthesized_library_classes_package_prefix"])
 	}
 }
