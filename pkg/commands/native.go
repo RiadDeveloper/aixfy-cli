@@ -65,9 +65,9 @@ import (
 //   - The finished .aix is checked against the 4 MB Designer limit
 //     (observed behaviour — the live Designer enforces it; it is
 //     NOT stated in MIT source) for every build, native or not,
-//     and an oversize build fails loudly naming the biggest
+//     and an oversize build warns loudly naming the biggest
 //     contributors, with the native payload itemised when there is
-//     one.
+//     one — but the build still succeeds and the .aix is published.
 //
 // Cross-platform: everything here goes through filepath and
 // os/exec with per-OS executable names and prebuilt-directory
@@ -78,9 +78,12 @@ import (
 // CI is the run-verification route.
 
 // MaxAixSizeBytes is the Designer extension-size limit: 4 MB. An
-// .aix bigger than this cannot be imported into the Designer, so a
-// build that produces one fails loudly instead of shipping a file
-// the user cannot use.
+// .aix bigger than this cannot be imported into the Designer — but
+// the build must still succeed and produce it: a developer may
+// legitimately use many libraries and end up at 5-6 MB, and
+// imposing the limit in the tool is unfair. Oversize is a LOUD
+// warning (aixSizeWarning), never a failure; the author then
+// decides whether to shrink further (ProGuard/R8).
 const MaxAixSizeBytes = 4 * 1024 * 1024
 
 // NativeABIs are the ABI directory names MIT's AttachNativeLibs
@@ -519,24 +522,27 @@ func filterNativeBuildInfos(path string, targetABIs []string) (bool, error) {
 	return true, os.WriteFile(path, out, 0644)
 }
 
-// checkAixSizeLimit enforces the 4 MB Designer limit on a finished
-// .aix, for every build — native or not. An oversize build fails
-// loudly: the error names the limit, the actual size, and the
-// biggest contributors (largest zip entries by uncompressed size),
-// with the native payload itemised when the build staged any .so
-// files, so the author can see what to shrink. The caller deletes
-// the oversize file; a failed build must not leave behind an .aix
-// the Designer cannot import.
-func checkAixSizeLimit(aixPath string, nativeLibs []NativeLib) error {
+// aixSizeWarning reports an oversize finished .aix — for every
+// build, native or not. It returns "" when the .aix fits the 4 MB
+// Designer limit (or cannot be statted), and otherwise a loud
+// warning naming the limit, the actual size, and the biggest
+// contributors (largest zip entries by uncompressed size), with
+// the native payload itemised when the build staged any .so
+// files, so the author can see what to shrink. Oversize is a
+// WARNING, never a failure: the build succeeds and the .aix is
+// published — the Designer refuses extensions over 4 MB, so the
+// author must shrink it (strip the .so files, ship fewer ABIs,
+// shrink the Java side with R8) before it can be imported.
+func aixSizeWarning(aixPath string, nativeLibs []NativeLib) string {
 	fi, err := os.Stat(aixPath)
 	if err != nil {
-		return err
+		return ""
 	}
 	if fi.Size() <= MaxAixSizeBytes {
-		return nil
+		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, ".aix is %s, over the 4 MB Designer limit (%d bytes) — the Designer refuses extensions over 4 MB, so this build fails instead of shipping a file you cannot import", formatBytes(fi.Size()), MaxAixSizeBytes)
+	fmt.Fprintf(&b, ".aix is %s, OVER the 4 MB Designer limit (%d bytes) — the Designer refuses extensions over 4 MB, so this .aix cannot be imported until you shrink it. The build succeeded and the file was published", formatBytes(fi.Size()), MaxAixSizeBytes)
 	if len(nativeLibs) > 0 {
 		var nativeTotal int64
 		fmt.Fprintf(&b, "; native libraries:")
@@ -553,7 +559,7 @@ func checkAixSizeLimit(aixPath string, nativeLibs []NativeLib) error {
 		}
 	}
 	fmt.Fprintf(&b, ". Shrink the extension: strip the .so files (on by default), ship fewer ABIs with native.target_abis (arm64-v8a alone is usually enough), or shrink the Java side with R8 (R8: true).")
-	return errors.New(b.String())
+	return b.String()
 }
 
 // largestZipEntries lists the biggest entries of a zip file by

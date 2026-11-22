@@ -6,11 +6,11 @@ import (
 	"testing"
 )
 
-// publishAix (P1-03): the 4 MB gate runs on the temp file BEFORE
-// the rename, so an oversize build deletes only the temp file and
-// leaves the previous good .aix in place. A passing build still
-// publishes atomically.
-func TestPublishAixOversizeKeepsPreviousGoodAix(t *testing.T) {
+// publishAix: oversize is a warning, not a failure (see
+// aixSizeWarning) — an oversize .aix is published like any other
+// and replaces the previous one. A passing build still publishes
+// atomically.
+func TestPublishAixOversizePublishesAndReplacesPrevious(t *testing.T) {
 	dir := t.TempDir()
 	final := filepath.Join(dir, "com.example.myext.aix")
 	tmp := final + ".tmp"
@@ -23,18 +23,18 @@ func TestPublishAixOversizeKeepsPreviousGoodAix(t *testing.T) {
 	if err := os.WriteFile(tmp, big, 0644); err != nil {
 		t.Fatalf("write oversize tmp: %v", err)
 	}
-	if err := publishAix(tmp, final, nil); err == nil {
-		t.Fatalf("oversize publish succeeded, want the 4 MB gate error")
+	if err := publishAix(tmp, final); err != nil {
+		t.Fatalf("oversize publish failed, want success with a warning: %v", err)
 	}
 	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
-		t.Fatalf("oversize temp file was not deleted: %v", err)
+		t.Fatalf("temp file left behind after publish: %v", err)
 	}
-	kept, err := os.ReadFile(final)
+	got, err := os.ReadFile(final)
 	if err != nil {
-		t.Fatalf("previous good .aix is gone after an oversize build: %v", err)
+		t.Fatalf("read published .aix: %v", err)
 	}
-	if string(kept) != string(good) {
-		t.Fatalf("previous good .aix changed after an oversize build")
+	if len(got) != len(big) {
+		t.Fatalf("published .aix has wrong size: %d, want %d (the oversize build)", len(got), len(big))
 	}
 }
 
@@ -49,7 +49,7 @@ func TestPublishAixSmallPublishes(t *testing.T) {
 	if err := os.WriteFile(tmp, []byte("new-small-aix"), 0644); err != nil {
 		t.Fatalf("write tmp: %v", err)
 	}
-	if err := publishAix(tmp, final, nil); err != nil {
+	if err := publishAix(tmp, final); err != nil {
 		t.Fatalf("small publish failed: %v", err)
 	}
 	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
@@ -70,7 +70,7 @@ func TestPublishAixMissingTmpFailsWithoutTouchingFinal(t *testing.T) {
 	if err := os.WriteFile(final, []byte("previous-good-aix"), 0644); err != nil {
 		t.Fatalf("write previous .aix: %v", err)
 	}
-	if err := publishAix(filepath.Join(dir, "missing.aix.tmp"), final, nil); err == nil {
+	if err := publishAix(filepath.Join(dir, "missing.aix.tmp"), final); err == nil {
 		t.Fatalf("publish of a missing temp file succeeded")
 	}
 	if got, err := os.ReadFile(final); err != nil || string(got) != "previous-good-aix" {

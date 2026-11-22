@@ -30,7 +30,7 @@ import (
 //     JDK). In particular Fast's public sources document NO size
 //     control for NDK at all — no stripping, no limit handling —
 //     so aixfy's size control (strip + -Oz/-flto + target_abis +
-//     the 4 MB loud failure, phase 1) is its own, built from
+//     the 4 MB loud warning, phase 1) is its own, built from
 //     standard NDK practice, not a copy of Fast's. There is
 //     nothing to copy here; the layout (cpp/CMakeLists.txt) and
 //     the key names (jni_libs, target_abis) are the only things
@@ -91,7 +91,7 @@ import (
 // -DANDROID_PLATFORM=android-<platform> (minSdk floor, 21),
 // c++_static STL, Release build. The .so files feed the phase-1
 // staging path (files/<abi>/<name>.so, llvm-strip --strip-all
-// there, size breakdown, 4 MB loud failure) — one code path, not
+// there, size breakdown, 4 MB loud warning) — one code path, not
 // two. Whether the .aix entry is STORED or DEFLATED is left to
 // the phase-1 staging code and is not claimed as required here:
 // MIT's server extracts the .aix with ZipInputStream either way

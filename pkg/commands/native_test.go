@@ -540,17 +540,19 @@ func TestAixZipMethod(t *testing.T) {
 	}
 }
 
-func TestCheckAixSizeLimit(t *testing.T) {
+func TestAixSizeWarning(t *testing.T) {
 	dir := t.TempDir()
 	small := filepath.Join(dir, "small.aix")
 	if err := os.WriteFile(small, []byte("tiny"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkAixSizeLimit(small, nil); err != nil {
-		t.Errorf("small .aix failed the size check: %v", err)
+	if w := aixSizeWarning(small, nil); w != "" {
+		t.Errorf("small .aix warned: %q", w)
 	}
 	// An oversize .aix: a real zip holding one big STORED entry,
-	// so the error can name the biggest contributor.
+	// so the warning can name the biggest contributor. Oversize
+	// is a warning, never a failure — the message must say the
+	// .aix cannot be imported, not that the build fails.
 	big := filepath.Join(dir, "big.aix")
 	raw := filepath.Join(dir, "rawfile.bin")
 	blob := make([]byte, MaxAixSizeBytes+1024)
@@ -575,14 +577,17 @@ func TestCheckAixSizeLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	native := []NativeLib{{Entry: "jni/arm64-v8a/libbig.so", ABI: "arm64-v8a", Name: "libbig.so", StrippedSize: 3 * 1024 * 1024}}
-	err = checkAixSizeLimit(big, native)
-	if err == nil {
-		t.Fatal("oversize .aix passed the size check")
+	w := aixSizeWarning(big, native)
+	if w == "" {
+		t.Fatal("oversize .aix produced no warning")
 	}
 	for _, want := range []string{"4 MB", "AndroidRuntime.jar", "libbig.so", "arm64-v8a", "native total"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("oversize error %q does not name %q", err.Error(), want)
+		if !strings.Contains(w, want) {
+			t.Errorf("oversize warning %q does not name %q", w, want)
 		}
+	}
+	if strings.Contains(w, "fail") {
+		t.Errorf("oversize warning must not say the build fails: %q", w)
 	}
 }
 

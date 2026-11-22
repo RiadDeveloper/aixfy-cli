@@ -38,13 +38,15 @@ Verify the rebuilt jar by building a real project and checking
   failure — phase 1 must work with no NDK installed. `aixfy doctor`
   reports the NDK version (detection only).
 - Size control: the build prints a per-.so before/after-strip
-  breakdown, and **every** build (native or not) fails loudly when
+  breakdown, and **every** build (native or not) warns LOUDLY when
   the finished .aix exceeds 4 MB, naming the biggest zip entries
-  with the native payload itemised. The gate runs on the `.tmp`
-  file before it is published (publishAix, 2026-11-22 audit fix),
-  so an oversize build deletes only the temp file and the previous
-  good .aix stays in place; the post-assemble gate in Run is a
-  backstop only.
+  with the native payload itemised. Oversize is a warning, never a
+  failure (2026-11-23 rule): the build succeeds and the .aix is
+  published — the Designer refuses extensions over 4 MB, so the
+  author decides whether to shrink further (ProGuard/R8). The
+  warning is emitted by the post-assemble check in Run
+  (aixSizeWarning) and again on the fingerprint-skip path; the
+  publish step itself no longer gates on size.
   The fixture `~/workspace/aixfy-test-projects/NativeTest/` (real
   ELF .so per ABI, built with NDK r28c `-g -Oz`) builds to 14,252 B
   stripped vs 70,020 B with `strip: false`.

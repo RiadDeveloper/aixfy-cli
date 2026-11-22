@@ -417,19 +417,19 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			// replaced since the last build. Verify what is actually
 			// on disk (size + SHA-256 when recorded) before skipping.
 			if ok, why := buildstate.VerifyLastBuildAix(st); ok {
-				// And re-run the 4 MB gate on the file as it is
-				// now: the skip path never re-checked the size, so
-				// an oversize file at the recorded path would
-				// otherwise be reported "up to date" and shipped.
-				// One stat; a failure means rebuild, not skip.
-				if err := checkAixSizeLimit(st.AixFile, nil); err != nil {
-					bc.lgr.Dbg("Ignoring stale last-build record: " + err.Error())
-				} else {
-					bc.outputAix = st.AixFile
-					bc.lgr.Log(fmt.Sprintf("Nothing changed since the last build — %s is up to date.", filepath.Base(st.AixFile)), color.GreenString("up to date "))
-					bc.logFinalLine(true)
-					return 0
+				// And re-check the size on the file as it is
+				// now, to WARN (not rebuild): an oversize
+				// recorded .aix is still valid output — the
+				// build succeeded — but the Designer cannot
+				// import it until it is under 4 MB. The skip
+				// still applies; the warning just says so.
+				if w := aixSizeWarning(st.AixFile, nil); w != "" {
+					bc.lgr.Warn(w)
 				}
+				bc.outputAix = st.AixFile
+				bc.lgr.Log(fmt.Sprintf("Nothing changed since the last build — %s is up to date.", filepath.Base(st.AixFile)), color.GreenString("up to date "))
+				bc.logFinalLine(true)
+				return 0
 			} else if why != "" {
 				bc.lgr.Dbg("Ignoring stale last-build record: " + why)
 			}
@@ -880,22 +880,19 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 	// Size control: print the native size breakdown (what each .so
 	// cost before/after stripping, and the total against the 4 MB
-	// limit), then enforce the 4 MB Designer limit on the finished
-	// .aix — for every build, native or not. assemble already gated
-	// the temp file before publishing it, so this is a backstop for
-	// anything that changed the file since; if it ever fires here
-	// the published file IS the oversize one, so it is deleted.
-	// An oversize build fails loudly here and no unusable file is
-	// left behind, instead of shipping an .aix the Designer
-	// refuses to import.
+	// limit), then WARN loudly when the finished .aix is over the
+	// 4 MB Designer limit — for every build, native or not.
+	// Oversize is NOT a failure: a developer may legitimately use
+	// many libraries and end up at 5-6 MB, and the build must
+	// still succeed and produce the .aix. The Designer refuses
+	// extensions over 4 MB, so the warning tells the author to
+	// shrink further (ProGuard/R8) if they want to import it;
+	// the published file stays in place either way.
 	if cfg.Native != nil {
 		bc.logNativeSizeBreakdown()
 	}
-	if err := checkAixSizeLimit(bc.outputAix, bc.validatedNative); err != nil {
-		os.Remove(bc.outputAix)
-		bc.lgr.Err(err.Error())
-		bc.logFinalLine(false)
-		return 1
+	if w := aixSizeWarning(bc.outputAix, bc.validatedNative); w != "" {
+		bc.lgr.Warn(w)
 	}
 
 	// Record this build so the next one can be incremental and the
@@ -2826,9 +2823,11 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	// Write to a temp file first: os.Create truncates the previous
 	// good .aix immediately, so a failed build used to destroy the
 	// last working artifact. The temp file is renamed into place only
-	// once the whole zip is written and closed successfully and
-	// passes the 4 MB size gate (see publishAix), and is deleted on
-	// any failure.
+	// once the whole zip is written and closed successfully (see
+	// publishAix), and is deleted on any failure. Oversize is a
+	// warning, not a failure, so the rename always happens on a
+	// complete zip — the previous .aix is replaced by the new one
+	// even when it is over 4 MB.
 	tmpAixFile := aixFile + ".tmp"
 	os.Remove(tmpAixFile) // stale temp from a crashed build
 	outFile, err := os.Create(tmpAixFile)
@@ -2914,17 +2913,17 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 		return err
 	}
 
-	// Size-gate the temp file BEFORE publishing it, then rename.
-	// The 4 MB gate used to run only after this rename (P1-03), so
-	// an oversize build first destroyed the previous good .aix and
-	// then deleted the new file — leaving no importable artifact
-	// at all. Gating here deletes only the temp file and leaves the
-	// previous good .aix in place. It also runs before the docs
-	// size placeholder is updated below (P2-19), so a failed build
-	// never writes the oversize size into out/documentation.md.
-	// The gate in Run stays as a backstop for anything that changes
-	// the file between here and there.
-	if err := publishAix(tmpAixFile, aixFile, bc.validatedNative); err != nil {
+	// Publish the temp file into place by renaming it. There is
+	// deliberately NO size gate here: an oversize .aix is a loud
+	// warning, not a failure (see aixSizeWarning), so the build
+	// succeeds and the file is published — the Run backstop warns
+	// after assemble. The gate used to run here (P1-03) so an
+	// oversize build deleted only the temp file and left the
+	// previous good .aix in place; under the new rule the oversize
+	// file IS the wanted output and replaces the previous one.
+	// The docs size placeholder is updated below, so a successful
+	// build always writes its real size into out/documentation.md.
+	if err := publishAix(tmpAixFile, aixFile); err != nil {
 		return err
 	}
 
@@ -2937,17 +2936,12 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	return nil
 }
 
-// publishAix size-gates a finished .aix temp file and renames it
-// into place. The gate runs on the temp path, before the rename:
-// on oversize only the temp file is deleted and the previous good
-// .aix (if any) stays untouched — the caller must never delete the
-// published file to enforce the limit. A rename failure deletes
-// the temp file too, so a failed publish leaves no stray .tmp.
-func publishAix(tmpPath, finalPath string, nativeLibs []NativeLib) error {
-	if err := checkAixSizeLimit(tmpPath, nativeLibs); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
+// publishAix renames a finished .aix temp file into place. The
+// rename is atomic; a rename failure deletes the temp file too,
+// so a failed publish leaves no stray .tmp. There is no size gate
+// here — oversize is a warning (aixSizeWarning, called from Run),
+// not a failure, so an oversize .aix is published like any other.
+func publishAix(tmpPath, finalPath string) error {
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		os.Remove(tmpPath)
 		return fmt.Errorf("failed to publish %s: %w", finalPath, err)
@@ -3355,7 +3349,7 @@ func (bc *BuildCommand) logNativeSizeBreakdown() {
 		if aixSize <= MaxAixSizeBytes {
 			fmt.Fprintf(&b, "\n  .aix total: %s of 4.00 MB limit (%s headroom)", formatBytes(aixSize), formatBytes(MaxAixSizeBytes-aixSize))
 		} else {
-			fmt.Fprintf(&b, "\n  .aix total: %s of 4.00 MB limit (%s OVER the limit — the build fails below)", formatBytes(aixSize), formatBytes(aixSize-MaxAixSizeBytes))
+			fmt.Fprintf(&b, "\n  .aix total: %s of 4.00 MB limit (%s OVER the limit — the build succeeds, but the Designer will refuse this .aix until it is under 4 MB)", formatBytes(aixSize), formatBytes(aixSize-MaxAixSizeBytes))
 		}
 	}
 	bc.lgr.Log(b.String())
