@@ -1697,6 +1697,16 @@ func (dc *DepsCommand) RunTree() int {
 				break
 			}
 		}
+		// A shared_dep is a direct root too: the sync resolves it
+		// like a dependency and the build ships it whole. Without
+		// this the tree printed nothing for a project whose only
+		// remote deps are shared_deps (M09: gson + appcompat).
+		for _, dep := range cfg.SharedDeps {
+			if dep == art.Coordinate {
+				isDirect = true
+				break
+			}
+		}
 		if isDirect {
 			requiredRemote = append(requiredRemote, art)
 		}
