@@ -494,21 +494,27 @@ func TestP2C_SaveSyncMetadataReportsErrors(t *testing.T) {
 // pointed at a nonexistent file. Only the first ">" separates the
 // coordinate from the path.
 func TestP2C_ParseGradleDepLine(t *testing.T) {
-	coord, path, ext, ok := parseGradleDepLine("com.example:demo:2.0:jar>/tmp/x/demo-2.0.jar")
-	if !ok || coord != "com.example:demo:2.0" || path != "/tmp/x/demo-2.0.jar" || ext != "jar" {
-		t.Fatalf("normal line: got (%q, %q, %q, %v)", coord, path, ext, ok)
+	coord, path, ext, classifier, ok := parseGradleDepLine("com.example:demo:2.0:jar>/tmp/x/demo-2.0.jar")
+	if !ok || coord != "com.example:demo:2.0" || path != "/tmp/x/demo-2.0.jar" || ext != "jar" || classifier != "" {
+		t.Fatalf("normal line: got (%q, %q, %q, %q, %v)", coord, path, ext, classifier, ok)
 	}
-	coord, path, ext, ok = parseGradleDepLine("com.example:demo:2.0:jar>/tmp/we>ird/demo-2.0.jar")
+	coord, path, ext, classifier, ok = parseGradleDepLine("com.example:demo:2.0:jar>/tmp/we>ird/demo-2.0.jar")
 	if !ok || path != "/tmp/we>ird/demo-2.0.jar" {
 		t.Fatalf("path with '>': got path %q, want the full /tmp/we>ird/demo-2.0.jar", path)
 	}
-	if _, _, _, ok := parseGradleDepLine("com.example:demo:2.0:jar"); ok {
+	// F6: the classifier column survives the parse, so two classified
+	// variants of one artifact no longer collapse to one box entry.
+	coord, path, ext, classifier, ok = parseGradleDepLine("com.example:demo:1.0:aar:tests>/tmp/x/demo-1.0-tests.aar")
+	if !ok || coord != "com.example:demo:1.0" || ext != "aar" || classifier != "tests" {
+		t.Fatalf("classified line: got (%q, %q, %q, %q, %v)", coord, path, ext, classifier, ok)
+	}
+	if _, _, _, _, ok := parseGradleDepLine("com.example:demo:2.0:jar"); ok {
 		t.Fatal("line without '>': want not-ok")
 	}
-	if _, _, _, ok := parseGradleDepLine("com.example:demo>/tmp/x.jar"); ok {
+	if _, _, _, _, ok := parseGradleDepLine("com.example:demo>/tmp/x.jar"); ok {
 		t.Fatal("short coordinate: want not-ok")
 	}
-	if _, _, _, ok := parseGradleDepLine(""); ok {
+	if _, _, _, _, ok := parseGradleDepLine(""); ok {
 		t.Fatal("empty line: want not-ok")
 	}
 }

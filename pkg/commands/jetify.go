@@ -66,6 +66,13 @@ func fileSHA256(path string) (string, error) {
 }
 
 func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
+	// --gradle and --maven together (P2-04): Gradle used to win
+	// silently wherever the choice was an if/else. Reject the
+	// combination loudly instead.
+	if useGradle && useMaven {
+		j.lgr.Err("--gradle and --maven cannot be combined: pick one resolver")
+		return 1
+	}
 	if _, err := os.Stat(j.fs.ConfigFile()); os.IsNotExist(err) {
 		j.lgr.Err(fmt.Sprintf("aixfy.yml is absent at: %s", j.fs.ConfigFile()))
 		return 1

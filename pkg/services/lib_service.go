@@ -30,7 +30,11 @@ const (
 	// it — and OneSignal's real config is proguard: true, which
 	// passes at 3,973,797 B. Do not "fix" this by loosening the
 	// 4 MB check: the limit is absolute for every real extension.
-	R8Coord                   = "com.android.tools:r8:8.13.25"
+	R8Coord = "com.android.tools:r8:8.13.25"
+	// GradleLauncherJar is the bundled Gradle launcher jar the
+	// Gradle resolver runs (P2-16): one constant, next to R8Coord,
+	// instead of a hardcoded filename at every use site.
+	GradleLauncherJar         = "aixfy-gradle-9.9.2.jar"
 	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:1.1.5"
 	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:1.1.5"
 	// GradleLauncherJar is the Gradle launcher jar filename — the
