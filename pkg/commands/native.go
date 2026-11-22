@@ -595,11 +595,20 @@ func formatBytes(n int64) string {
 
 // aixZipMethod picks the zip compression method for one entry of
 // the .aix, by its path inside the zip: native libraries
-// (<package>/files/<abi>/<lib>.so) are STORED, never DEFLATED —
-// Android loads .so files by mmap, which needs them stored
-// uncompressed (and DEFLATE buys almost nothing on ELF binaries
-// while tripling nothing here — one copy only). Everything else
-// is DEFLATED as before.
+// (<package>/files/<abi>/<lib>.so) are STORED, never DEFLATED.
+// Everything else is DEFLATED as before.
+//
+// STORED is the prescribed .aix layout for native libraries
+// (phase 1 decision) and stays: the size question belongs to the
+// phase-7 re-audit, not to a silent switch here. But be honest
+// about what it costs — the old comment claimed "DEFLATE buys
+// almost nothing on ELF binaries", which the project's own
+// fixtures contradict (measured 2026-11-22, NativeTest/jni):
+// STORED costs 65,432 B where DEFLATE costs 25,262 B, a 40,170 B
+// (61%) saving — STORED is ~2.6x the DEFLATE size, and the whole
+// payload counts against the 4 MB Designer limit. So a large
+// native library can fail the size gate here that would have fit
+// DEFLATED; ship fewer ABIs (native.target_abis) when that bites.
 func aixZipMethod(zipPath string) uint16 {
 	parts := strings.Split(zipPath, "/")
 	// <package>/files/<abi>/<lib>.so — the package is the first
@@ -771,17 +780,42 @@ func stripExeName() string {
 // names for this OS/arch, best first. macOS tries the Apple Silicon
 // layout first, then the Intel one (older NDKs ship only the Intel
 // layout); Windows uses the windows-x86_64 layout. The NDK never
-// shipped an ARM Linux host layout, so Linux is one entry.
+// shipped an ARM Linux host layout, so Linux is one entry — and
+// no entry at all on arm64 Linux or Android (see
+// ndkHostPrebuiltDirsFor).
 func ndkHostPrebuiltDirs() []string {
-	switch runtime.GOOS {
+	return ndkHostPrebuiltDirsFor(runtime.GOOS, runtime.GOARCH)
+}
+
+// ndkHostPrebuiltDirsFor is ndkHostPrebuiltDirs parameterised by
+// OS/arch so the host-dependent branches are unit-testable (the
+// real function reads runtime.GOOS/GOARCH). It returns no directory
+// when no NDK host toolchain can run on the host: on Android
+// (Termux) the NDK ships no host toolchain at all — its only Linux
+// prebuilt dir is linux-x86_64, glibc-linked, and there is no
+// linux-aarch64 layout — so the candidate llvm-strip could never
+// execute, and returning it would make findStripTool stop there
+// and never reach the working `strip` on PATH. Same for arm64
+// Linux, which has no linux-aarch64 host layout either. Callers
+// (findStripTool, doctor's NDK check) fall through to PATH, or
+// report llvm-strip missing, instead of using a binary that can
+// never run.
+func ndkHostPrebuiltDirsFor(goos, goarch string) []string {
+	if goos == "android" {
+		return nil
+	}
+	switch goos {
 	case "windows":
 		return []string{"windows-x86_64"}
 	case "darwin":
-		if runtime.GOARCH == "arm64" {
+		if goarch == "arm64" {
 			return []string{"darwin-arm64", "darwin-x86_64"}
 		}
 		return []string{"darwin-x86_64"}
 	default:
+		if goarch == "arm64" {
+			return nil
+		}
 		return []string{"linux-x86_64"}
 	}
 }

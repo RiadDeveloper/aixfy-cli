@@ -106,7 +106,12 @@ func findAidlInBuildTools(buildToolsDir string) string {
 	})
 	for _, v := range versions {
 		candidate := filepath.Join(buildToolsDir, v, aidlExeName())
-		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
+		// Existence + not-a-directory only — never the exec bit:
+		// on Windows os.Stat reports no exec bits at all (Go maps
+		// only the read-only bit), so an 0111 check rejects every
+		// aidl.exe. On Windows the .exe suffix is already in the
+		// name (aidlExeName), so no extra check is needed there.
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
 			return candidate
 		}
 	}

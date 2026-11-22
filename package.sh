@@ -139,7 +139,6 @@ for jar in \
     "lib/tools/d8.jar" \
     "lib/tools/jetifier.jar" \
     "lib/tools/asm-9.6.jar" \
-    "lib/kotlin-compiler/kotlin-compiler-2.4.21.jar" \
     "lib/proguard/proguard-7.9.1.jar" \
     "lib/tools/rt.jar" \
     "lib/android/android-35/android.jar" ; do
@@ -148,6 +147,15 @@ for jar in \
         MISSING=1
     fi
 done
+# The kotlin-compiler jar is checked by glob, not by versioned
+# name: the version lives in one place (the build output) and a
+# hardcoded name drifted after the Phase 4 bump to 2.4.21 — the
+# .bat kept demanding 1.9.24 and failed every Windows package run
+# at the last step. Keep both scripts globbing it.
+if ! ls "$DIST_DIR/lib/kotlin-compiler/"kotlin-compiler-*.jar >/dev/null 2>&1; then
+    echo "[ERROR] Missing in dist: lib/kotlin-compiler/kotlin-compiler-*.jar"
+    MISSING=1
+fi
 # lib/tools/rt.jar is the bootclasspath fallback on JDK 9+ (no rt.jar
 # in the JDK itself) and lib/android/android-35/android.jar is the
 # bundled compile SDK — both used to be unchecked. lib/appinventor/

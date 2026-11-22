@@ -324,6 +324,15 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 	if err != nil {
 		return nil, err
 	}
+	// An armeabi-only target_abis leaves nothing the NDK can
+	// build: NativeCompileABIs filters armeabi out (the NDK
+	// removed it in r17), so without this check the loop below
+	// runs zero times and the build "succeeds" with no native
+	// code at all. Fail here, before any NDK/cmake discovery,
+	// naming the cause and the two ways out.
+	if len(cfg.NativeCompileABIs()) == 0 {
+		return nil, fmt.Errorf("native.target_abis lists only armeabi, which the NDK cannot compile (support was removed in NDK r17) — ship it prebuilt via native.jni_libs, or add a buildable ABI (armeabi-v7a, arm64-v8a, x86_64)")
+	}
 	// An explicit ndk_path that names no real NDK is a mistake,
 	// not a preference: fail naming it, instead of silently
 	// building with a different NDK found elsewhere.

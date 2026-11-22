@@ -207,7 +207,7 @@ type Config struct {
 	// CompileSDK selects the Android API level (android.jar) the
 	// extension compiles against. 0 (absent) means the bundled
 	// android.jar, exactly as before. Any other value must be a real
-	// API level (1-36) at least min_sdk; a level with a bundled jar
+	// API level (1-37) at least min_sdk; a level with a bundled jar
 	// (lib/android/android-<level>/) uses that jar, otherwise the jar
 	// is downloaded through the resolver (see
 	// LibService.AndroidJarPathFor) and the build fails loudly when
@@ -615,11 +615,11 @@ func (c *Config) NativePlatform() int {
 // Validate checks the parsed values: min_sdk must be a real Android
 // API level and resolver must be one of the engines the tool knows.
 func (c *Config) Validate() error {
-	if c.MinSDK < 1 || c.MinSDK > 36 {
-		return fmt.Errorf("min_sdk %d is out of range (1-36)", c.MinSDK)
+	if c.MinSDK < 1 || c.MinSDK > 37 {
+		return fmt.Errorf("min_sdk %d is out of range (1-37)", c.MinSDK)
 	}
-	if c.CompileSDK < 0 || c.CompileSDK > 36 {
-		return fmt.Errorf("compile_sdk %d is out of range (0 = default, or 1-36)", c.CompileSDK)
+	if c.CompileSDK < 0 || c.CompileSDK > 37 {
+		return fmt.Errorf("compile_sdk %d is out of range (0 = default, or 1-37)", c.CompileSDK)
 	}
 	// 0 means "not set" (use the bundled android.jar). Any real level
 	// must be at least min_sdk: compiling against an older API than
@@ -632,9 +632,13 @@ func (c *Config) Validate() error {
 	// 1.9 is no longer supported". Catch a stale pin here, at load
 	// time, with a message that says what to do — instead of
 	// letting the compiler fail cryptically mid-build. A pin newer
-	// than the bundled engine is only a warning (the driver
-	// compiles with the engine version); a pin older than 2.0 can
-	// never work, so it is an error.
+	// than the bundled engine is an error too: the driver would
+	// only warn and clamp to the engine version, so a newer pin
+	// silently compiles as the engine and a newer-only API fails
+	// as an unresolved reference. The ceiling is
+	// utils.DefaultKtVersion — the bundled engine version, which
+	// must track services.KotlinEngineVersion (guarded by
+	// TestKotlinEngineVersionMatchesDefault in pkg/services).
 	for _, ver := range []string{c.KotlinVersion, c.Kotlin.CompilerVersion} {
 		if ver == "" {
 			continue
@@ -645,6 +649,9 @@ func (c *Config) Validate() error {
 		}
 		if major < 2 {
 			return fmt.Errorf("kotlin_version %q is no longer supported — the Kotlin 2.4 compiler dropped language versions 1.x; remove the pin or raise it to 2.0 or newer (the bundled default is %s)", ver, utils.DefaultKtVersion)
+		}
+		if cmp, ok := compareKotlinVersion(ver, utils.DefaultKtVersion); ok && cmp > 0 {
+			return fmt.Errorf("kotlin_version %q is newer than the bundled Kotlin compiler engine (%s) — the build would silently compile with %s instead; remove the pin or set it to %s or older", ver, utils.DefaultKtVersion, utils.DefaultKtVersion, utils.DefaultKtVersion)
 		}
 	}
 	switch c.Resolver {
@@ -668,16 +675,23 @@ func (c *Config) Validate() error {
 	}
 	// Shape checks for `native:`: entries must name something, and
 	// target_abis entries are normalised (trimmed, lowercased) here
-	// so every later check sees one spelling. Whether an ABI name
-	// is one MIT knows, and whether a listed .so exists and is a
-	// real ELF for that ABI, is checked at build time
-	// (commands.ValidateNativeLibs), where the error can name the
-	// file and the ABI.
+	// so every later check sees one spelling. An unknown ABI name
+	// is rejected here too — a typo used to be silently ignored
+	// (the prebuilt path simply shipped nothing for it), so the
+	// known list is named in the error. Whether a listed .so
+	// exists and is a real ELF for that ABI is still checked at
+	// build time (commands.ValidateNativeLibs), where the error
+	// can name the file and the ABI.
 	if c.Native != nil {
 		for i, abi := range c.Native.TargetABIs {
 			abi = strings.ToLower(strings.TrimSpace(abi))
 			if abi == "" {
 				return fmt.Errorf("native: target_abis has an empty entry (want one of: armeabi, armeabi-v7a, arm64-v8a, x86_64)")
+			}
+			switch abi {
+			case "armeabi", "armeabi-v7a", "arm64-v8a", "x86_64":
+			default:
+				return fmt.Errorf("native: target_abis has an unknown ABI %q (want one of: armeabi, armeabi-v7a, arm64-v8a, x86_64)", abi)
 			}
 			c.Native.TargetABIs[i] = abi
 		}
@@ -698,8 +712,8 @@ func (c *Config) Validate() error {
 		// value below 21 is rejected — the NDK toolchains aixfy
 		// targets drop older platforms, and aixfy's minSdk floor
 		// is 21 anyway.
-		if c.Native.Platform != 0 && (c.Native.Platform < 21 || c.Native.Platform > 36) {
-			return fmt.Errorf("native: platform %d is out of range (want 21-36, or leave it out for the minSdk floor)", c.Native.Platform)
+		if c.Native.Platform != 0 && (c.Native.Platform < 21 || c.Native.Platform > 37) {
+			return fmt.Errorf("native: platform %d is out of range (want 21-37, or leave it out for the minSdk floor)", c.Native.Platform)
 		}
 	}
 	// Shape checks for default_args: keys must be
@@ -764,6 +778,49 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// compareKotlinVersion compares two dotted Kotlin versions
+// numerically (2.4.22 > 2.4.21, 2.5 > 2.4.21, 2.4.21 == 2.4.21);
+// ok is false when either side does not parse as dotted numbers.
+func compareKotlinVersion(a, b string) (int, bool) {
+	parse := func(v string) ([]int, bool) {
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if i := strings.IndexAny(v, "-+"); i >= 0 {
+			v = v[:i]
+		}
+		parts := strings.Split(v, ".")
+		nums := make([]int, 0, len(parts))
+		for _, p := range parts {
+			n, err := strconv.Atoi(p)
+			if err != nil {
+				return nil, false
+			}
+			nums = append(nums, n)
+		}
+		return nums, true
+	}
+	an, okA := parse(a)
+	bn, okB := parse(b)
+	if !okA || !okB {
+		return 0, false
+	}
+	for i := 0; i < len(an) && i < len(bn); i++ {
+		if an[i] != bn[i] {
+			if an[i] < bn[i] {
+				return -1, true
+			}
+			return 1, true
+		}
+	}
+	switch {
+	case len(an) < len(bn):
+		return -1, true
+	case len(an) > len(bn):
+		return 1, true
+	default:
+		return 0, true
+	}
 }
 
 // parseKotlinVersion splits a version like "2.4.21" (quotes and a
