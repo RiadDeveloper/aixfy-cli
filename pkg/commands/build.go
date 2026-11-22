@@ -819,6 +819,21 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.Info("Xtend enabled: shrinking with R8 (required — the Xtend runtime libraries are too large to ship unshrunk)")
 	}
 
+	// desugar_jdk_libs below API 26 cannot be honoured: D8 with
+	// --desugared-lib rewrites java.time/stream references to j$.*
+	// but bundles no j$ implementations, and the j$ classes cannot
+	// be bundled into AndroidRuntime.jar (D8 refuses to merge j$.*
+	// classes with program classes; MIT's build server provides
+	// no desugared library and no L8 step). Say so loudly instead
+	// of silently shipping a .aix that NoClassDefFoundErrors on
+	// old devices — the extension still needs API 26+ for
+	// java.time (API 24+ for streams/Optional/function) at runtime.
+	// Verified live 2026-11-22 (Batch B2); see the DesugarJdkLibs
+	// doc in pkg/config/config.go and the execD8 comment.
+	if cfg.DesugarJdkLibs && cfg.MinSDK < 26 {
+		bc.lgr.Warn("desugar_jdk_libs is on but the desugared library cannot be bundled into the .aix — java.time needs API 26+ (streams/Optional API 24+) at runtime on old devices; raise min_sdk, avoid those APIs, or use a repackaged backport")
+	}
+
 	if runR8 {
 		bc.lgr.StartTask("Optimizing and obfuscating the bytecode using R8")
 		if err := bc.execR8(cfg, artJarPath); err != nil {
@@ -2395,24 +2410,29 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		args = append(args, "--lib", getShortPath(lib))
 	}
 
-	// desugar_jdk_libs: the --lib jar and the --desugared-lib config
-	// are appended AFTER the android.jar overlap filter above, on
-	// purpose — the implementations jar legitimately overlaps
-	// android.jar (it ships java/time/* under their real names; D8
-	// rewrites program references to j$/*), so the filter would
-	// throw it out and the rewrite would have nothing to resolve
-	// against.
-	if cfg.DesugarJdkLibs {
-		desugarLibJar, err := bc.lib.DesugarJdkLibsJar()
-		if err != nil {
-			return fmt.Errorf("desugar_jdk_libs is on but the desugared JDK library jar is missing: %w", err)
-		}
-		desugarConfig, err := bc.lib.DesugarJdkLibsConfig()
-		if err != nil {
-			return fmt.Errorf("desugar_jdk_libs is on but the desugared-library configuration is missing: %w", err)
-		}
-		args = append(args, "--lib", getShortPath(desugarLibJar), "--desugared-lib", getShortPath(desugarConfig))
-	}
+	// desugar_jdk_libs: deliberately NOT passed to D8. D8 with
+	// --desugared-lib rewrites program references (java.time,
+	// java.util.stream, ...) to j$.* but bundles NO j$
+	// implementations into the dex — the dex then references
+	// classes that exist nowhere, so the extension crashes with
+	// NoClassDefFoundError in the Companion on every device
+	// (verified live 2026-11-22: a desugar fixture's classes.dex
+	// called Lj$/time/LocalDate; with zero j$ class definitions).
+	// And the j$ classes cannot be bundled into AndroidRuntime.jar
+	// instead: D8 refuses to merge a dex containing j$.* classes
+	// with ordinary program classes ("Merging DEX file containing
+	// classes with prefix 'j$.' with other classes ... is not
+	// allowed" — verified live on the same fixture, and by design:
+	// j$ classes belong in a separate dex produced by L8, which
+	// the .aix format has no slot for and MIT's build server never
+	// runs). MIT's server dexes AndroidRuntime.jar with no
+	// --desugared-lib at all (zero hits for "desugar"/"j$" in
+	// appinventor-sources buildserver/), so the jar must keep its
+	// real java.time references: they work on API 26+ (API 24+
+	// for streams) and fail below, exactly like the server-built
+	// APK. Passing --desugared-lib here would only make the
+	// Companion dex worse than the server dex. See the
+	// DesugarJdkLibs doc in pkg/config/config.go.
 
 	args = append(args, "--release")
 	// D8 desugaring is always on. Passing --no-desugaring breaks any

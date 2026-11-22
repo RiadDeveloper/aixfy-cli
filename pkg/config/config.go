@@ -196,6 +196,24 @@ type Config struct {
 	// version 200); R8/D8 9.1.31 parses it fine (Batch B item 3:
 	// live D8 + R8 builds of a desugar project), so 2.1.5 is the
 	// pin now. 1.1.5 was the last 1.x and worked until then.
+	//
+	// HONEST LIMIT (Batch B2, verified live 2026-11-22): the flag
+	// does NOT make those APIs work below their platform level.
+	// D8 with --desugared-lib rewrites the references to j$.* but
+	// bundles no j$ implementations, and the j$ classes cannot be
+	// bundled into AndroidRuntime.jar — D8 refuses to merge a dex
+	// containing j$.* classes with ordinary program classes, and
+	// MIT's build server dexes the jar with no --desugared-lib and
+	// no L8 step at all (zero hits for "desugar"/"j$" in
+	// appinventor-sources buildserver/). So a desugar-built
+	// extension still needs API 26+ for java.time (API 24+ for
+	// streams, Optional, java.util.function) at runtime; below
+	// that it throws NoClassDefFoundError. The flag is kept so old
+	// aixfy.yml files still load, and the build warns when it is
+	// on below API 26 — see the warning in pkg/commands/build.go
+	// and the execD8 comment there. Raise min_sdk, or avoid the
+	// APIs, or use a repackaged backport (e.g. ThreeTenABP's
+	// org.threeten.bp) for old devices.
 	DesugarJdkLibs bool `yaml:"desugar_jdk_libs"`
 	// with: 11, 17 or 21. Unset (0) means the default 1.8, forever
 	// — never change the default. It wires `javac --release <v>`

@@ -650,11 +650,15 @@ func TestFix_IndirectEnumFromDepJar(t *testing.T) {
 	}
 }
 
-// desugar_jdk_libs rewrites java.time / java.util.stream /
-// java.util.function / java.util.Optional to j$.* at the D8 step, so
-// the Min-SDK rule must not flag them when the flag is on — but APIs
-// the desugar config does not cover (Base64, CompletableFuture,
-// java.nio.file, java.lang.invoke) still flag.
+// desugar_jdk_libs does NOT make java.time / java.util.stream /
+// java.util.function / java.util.Optional work below their API
+// level (Batch B2, verified live 2026-11-22): D8 rewrites the
+// references to j$.* but bundles no j$ implementations, and the
+// j$ classes cannot be bundled into AndroidRuntime.jar, so the
+// Min-SDK rule must flag them even when the flag is on — same as
+// the APIs the desugar config does not cover (Base64,
+// CompletableFuture, java.nio.file, java.lang.invoke). The
+// suggestion for the covered ones must say the flag cannot help.
 func TestFix_MinSdkDesugarJdkLibs(t *testing.T) {
 	cfg := &config.Config{MinSDK: 21, DesugarJdkLibs: true}
 	ctx := &SourceContext{Cfg: cfg, Files: []SourceFile{
@@ -663,13 +667,17 @@ func TestFix_MinSdkDesugarJdkLibs(t *testing.T) {
 		{Path: "C.java", Lang: "java", Lines: []string{"package x;", "import java.util.concurrent.CompletableFuture;", "public class C { CompletableFuture<String> f; }"}, Imports: []string{"java.util.concurrent.CompletableFuture"}},
 	}}
 	diags := (&MinSdkApiRule{}).Check(ctx)
+	var gotTime, gotStream, got26, got24 bool
 	for _, d := range diags {
-		if strings.Contains(d.Message, "java.time") || strings.Contains(d.Message, "java.util.stream") {
-			t.Fatalf("desugar_jdk_libs covers %s — must not flag, got %+v", d.Message, diags)
+		if strings.Contains(d.Message, "java.time") {
+			gotTime = true
+			if !strings.Contains(d.Suggestion, "desugar_jdk_libs") || !strings.Contains(d.Suggestion, "cannot help") {
+				t.Fatalf("java.time suggestion must say desugar_jdk_libs cannot help, got %q", d.Suggestion)
+			}
 		}
-	}
-	var got26, got24 bool
-	for _, d := range diags {
+		if strings.Contains(d.Message, "java.util.stream") {
+			gotStream = true
+		}
 		if strings.Contains(d.Message, "java.util.Base64") {
 			got26 = true
 		}
@@ -677,7 +685,7 @@ func TestFix_MinSdkDesugarJdkLibs(t *testing.T) {
 			got24 = true
 		}
 	}
-	if !got26 || !got24 {
-		t.Fatalf("Base64 and CompletableFuture are NOT desugared and must still flag, got %+v", diags)
+	if !gotTime || !gotStream || !got26 || !got24 {
+		t.Fatalf("all four APIs must flag below their level even with desugar_jdk_libs on, got %+v", diags)
 	}
 }
