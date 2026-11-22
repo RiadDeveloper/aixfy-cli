@@ -199,7 +199,7 @@ func TestCIJavaVersionFloorsJDK11(t *testing.T) {
 // (and ANDROID_NDK_HOME) in its workflow; a plain project must not.
 func TestGenerateWorkflowYAMLNativeInstallsNDK(t *testing.T) {
 	out := GenerateWorkflowYAML(17, true)
-	for _, want := range []string{`sdkmanager "ndk;28.2.13676358" "cmake;3.22.1"`, "ANDROID_NDK_HOME"} {
+	for _, want := range []string{`sdkmanager "ndk;30.0.16248370" "cmake;3.22.1"`, "ANDROID_NDK_HOME"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("native workflow is missing %q:\n%s", want, out)
 		}

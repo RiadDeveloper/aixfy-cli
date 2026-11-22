@@ -265,15 +265,15 @@ func findNinja(cmakePath string) string {
 // proxy, so sdkmanager --list fails there — curl + unzip works).
 func ndkInstallInstructions() string {
 	return "install the Android NDK and CMake, then re-run the build:\n" +
-		"  Linux/macOS: sdkmanager \"ndk;28.2.13676358\" \"cmake;3.22.1\"\n" +
+		"  Linux/macOS: sdkmanager \"ndk;30.0.16248370\" \"cmake;3.22.1\"\n" +
 		"    (or Android Studio: SDK Manager > SDK Tools > NDK (Side by side) + CMake)\n" +
-		"    then set ANDROID_NDK_HOME to the NDK directory, e.g. $ANDROID_HOME/ndk/28.2.13676358\n" +
-		"  Windows: sdkmanager \"ndk;28.2.13676358\" \"cmake;3.22.1\"\n" +
+		"    then set ANDROID_NDK_HOME to the NDK directory, e.g. $ANDROID_HOME/ndk/30.0.16248370\n" +
+		"  Windows: sdkmanager \"ndk;30.0.16248370\" \"cmake;3.22.1\"\n" +
 		"    (or Android Studio's SDK Manager, same checkboxes as above)\n" +
-		"    then set ANDROID_NDK_HOME to e.g. %LOCALAPPDATA%\\Android\\Sdk\\ndk\\28.2.13676358\n" +
+		"    then set ANDROID_NDK_HOME to e.g. %LOCALAPPDATA%\\Android\\Sdk\\ndk\\30.0.16248370\n" +
 		"  Direct download (any OS, no sdkmanager needed):\n" +
-		"    https://dl.google.com/android/repository/android-ndk-r28c-linux.zip\n" +
-		"    (windows: android-ndk-r28c-windows.zip, macOS: android-ndk-r28c-darwin.zip)\n" +
+		"    https://dl.google.com/android/repository/android-ndk-r30-linux.zip\n" +
+		"    (windows: android-ndk-r30-windows.zip, macOS: android-ndk-r30-darwin.zip)\n" +
 		"    unzip it and set ANDROID_NDK_HOME to the extracted directory, or pass\n" +
 		"    ndk_path: <that directory> under `native:` in aixfy.yml.\n" +
 		"  Or set ndk_path: in aixfy.yml to an NDK you already have installed."

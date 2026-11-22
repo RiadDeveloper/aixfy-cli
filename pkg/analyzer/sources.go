@@ -94,6 +94,7 @@ type blockDecl struct {
 // which case rules fall back to deps/ and the environment.
 func AnalyzeSources(fs *services.FileService, cfg *config.Config, fingerprint string, depClasspath []string) []Diagnostic {
 	ctx := &SourceContext{FS: fs, Cfg: cfg, Fingerprint: fingerprint, DepClasspath: depClasspath}
+	var diagnostics []Diagnostic
 
 	srcDir := fs.SrcDir()
 	_ = filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
@@ -120,11 +121,12 @@ func AnalyzeSources(fs *services.FileService, cfg *config.Config, fingerprint st
 		sf := SourceFile{Path: filepath.ToSlash(rel), Lang: lang, Lines: strings.Split(string(data), "\n")}
 		sf.Imports = extractImports(sf.Lines)
 		ctx.Files = append(ctx.Files, sf)
-		ctx.Decls = append(ctx.Decls, scanBlocks(sf)...)
+		decls, diags := scanBlocksDiags(sf)
+		ctx.Decls = append(ctx.Decls, decls...)
+		diagnostics = append(diagnostics, diags...)
 		return nil
 	})
 
-	var diagnostics []Diagnostic
 	for _, rule := range SourceRules {
 		res := rule.Check(ctx)
 		for i := range res {
@@ -449,7 +451,61 @@ func hasAnnotation(line, name string) bool {
 // declaration — the pending kind is cleared instead of being attributed
 // to the next public method.
 func scanBlocks(sf SourceFile) []blockDecl {
+	decls, _ := scanBlocksDiags(sf)
+	return decls
+}
+
+// memberNameGuess is a best-effort member name for a signature that
+// never closed: the last identifier before the last '(', or the last
+// identifier in the text when there is no '('. It is only used in a
+// warning message, so a wrong guess is harmless — but a right one
+// tells the developer which member the analyzer dropped.
+func memberNameGuess(text string) string {
+	isIdent := func(c byte) bool {
+		return c == '_' || c == '$' ||
+			(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9')
+	}
+	end := len(text)
+	if idx := strings.LastIndex(text, "("); idx >= 0 {
+		end = idx
+	}
+	i := end
+	for i > 0 && (text[i-1] == ' ' || text[i-1] == '\t') {
+		i--
+	}
+	j := i
+	for j > 0 && isIdent(text[j-1]) {
+		j--
+	}
+	if j < i {
+		return text[j:i]
+	}
+	// No identifier right before the paren (e.g. a generic return
+	// type still open): fall back to the last identifier anywhere
+	// in the text.
+	for i := end; i > 0; {
+		for i > 0 && !isIdent(text[i-1]) {
+			i--
+		}
+		j := i
+		for j > 0 && isIdent(text[j-1]) {
+			j--
+		}
+		if j < i {
+			return text[j:i]
+		}
+	}
+	return ""
+}
+
+// scanBlocksDiags is scanBlocks plus the diagnostics the scan itself
+// produces. scanBlocks keeps the old one-return-value shape for the
+// many tests that call it; AnalyzeSources uses this one so a dropped
+// signature is reported instead of vanishing silently.
+func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 	var decls []blockDecl
+	var diags []Diagnostic
 	className := strings.TrimSuffix(filepath.Base(sf.Path), filepath.Ext(sf.Path))
 	pendingKind := ""
 	var acc strings.Builder
@@ -639,7 +695,21 @@ func scanBlocks(sf SourceFile) []blockDecl {
 			}
 		}
 		if accLines > 25 {
-			// Runaway guard: a signature never closes.
+			// Runaway guard: a signature never closes. It used to
+			// vanish silently here, so a 26-line method simply
+			// never reached any source rule. Warn instead, naming
+			// the member (best-effort) and the line it started on.
+			name := memberNameGuess(text)
+			if name == "" {
+				name = "unknown member"
+			}
+			diags = append(diags, Diagnostic{
+				Level:      "WARNING",
+				Rule:       "LongSignature",
+				Message:    fmt.Sprintf("signature of %q starting at line %d ran past 25 lines without closing, so the analyzer dropped it — no source rule checked this member", name, accStartLine),
+				File:       fmt.Sprintf("%s:%d", sf.Path, accStartLine),
+				Suggestion: "put the method signature on fewer lines, or check for an unclosed parenthesis in the parameter list",
+			})
 			clearPending()
 			continue
 		}
@@ -654,7 +724,7 @@ func scanBlocks(sf SourceFile) []blockDecl {
 		// leak onto the next public method.
 		clearPending()
 	}
-	return decls
+	return decls, diags
 }
 
 // splitParams splits a parameter list on commas at bracket depth 0, so
