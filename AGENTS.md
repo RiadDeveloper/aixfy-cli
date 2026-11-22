@@ -40,7 +40,11 @@ Verify the rebuilt jar by building a real project and checking
 - Size control: the build prints a per-.so before/after-strip
   breakdown, and **every** build (native or not) fails loudly when
   the finished .aix exceeds 4 MB, naming the biggest zip entries
-  with the native payload itemised; the oversize file is deleted.
+  with the native payload itemised. The gate runs on the `.tmp`
+  file before it is published (publishAix, 2026-11-22 audit fix),
+  so an oversize build deletes only the temp file and the previous
+  good .aix stays in place; the post-assemble gate in Run is a
+  backstop only.
   The fixture `~/workspace/aixfy-test-projects/NativeTest/` (real
   ELF .so per ABI, built with NDK r28c `-g -Oz`) builds to 14,252 B
   stripped vs 70,020 B with `strip: false`.
