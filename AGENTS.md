@@ -225,6 +225,21 @@ rules a future change must not break:
   @Asset, @Deprecated, OptionList<Integer>) and HelperTest3
   (multiple @Default, dep-jar enum).
 
+Known limitation (verified live by the K05 matrix project 2026-11-22):
+`@Options` with a project-defined Kotlin enum cannot work — kapt runs
+inside the Kotlin compile before kotlinc has written any classes, and
+`OptionListData` must load the enum class to call `toUnderlyingValue()`,
+so the build fails loudly with "OptionList Class: ... is not
+available". A Kotlin enum from a dependency jar works (already
+compiled). Fixing it needs a build-flow change — compile Kotlin first,
+then run the processor over the kapt stubs in a second javac pass —
+documented in `AixfyHelper.kt`. Same ordering reason breaks positional
+`@Asset([".png", ".jpg"])` in Kotlin: `AndroidRuntime.jar` (MIT's Java
+`Asset`, `@Target(PARAMETER)` only) leads the classpath and shadows
+`annotations.jar`'s Kotlin `Asset`; the named form
+`@Asset(value = [...])` compiles. Changing the classpath order would
+re-resolve every MIT annotation class — do not do it casually.
+
 ## Editor support (IDE files)
 
 `aixfy create --ide` writes the editor files for a new project;
@@ -570,12 +585,9 @@ verified against appinventor-sources (master), not assumed:
 
 ## Config keys the build parses but ignores
 
-`aixfy.yml` is strictly decoded (unknown keys are an error), but three
+`aixfy.yml` is strictly decoded (unknown keys are an error), but two
 keys are parsed and deliberately never used by the build — they stay
 accepted so old configs keep loading:
-- `shadow_blocks` (bool): shadow-block SVG generation was never
-  implemented; setting it changes nothing. Do not implement it as a
-  drive-by fix — it is a feature, not a bug fix.
 - `authors` (list) and `homepage` (string): accepted for Fast/Rush
   compatibility; the build does not read them. `aixfy create` no
   longer writes either key into new projects' templates.
@@ -590,7 +602,22 @@ accepted so old configs keep loading:
   `Invalid aixfy.yml: …` before the build stops.
 (The `authors`/`homepage` fields in `pkg/utils/migrate_rush_util.go`
 are the *Rush* config's own keys, read only while migrating a Rush
-project.) Do not document these three keys as working build options.
+project.) Do not document these two keys as working build options.
+
+## `shadow_blocks` — implemented, PNG-only (decision round 2026-11-21)
+
+`shadow_blocks` (bool) IS read by the build: `generateBlocklyImages`
+(build.go) passes `cfg.ShadowBlocks` to `GenerateBlocksImages`
+(`pkg/blocks/blocks_generator.go`), and the SVG renderer draws shadow
+blocks (default-value sockets) when it is on (`pkg/blocks/blocks_svg.go`,
+`pkg/blocks/shadow_blocks_test.go`). PNG-only: MIT components.json has
+no Designer shadow support, and block PNGs are not shipped in the
+`.aix` (docs only), so the flag changes generated docs images, never
+the `.aix` bytes — verified live by the K12 matrix project 2026-11-22
+(shadow on/off PNGs differ, `.aix` SHA identical). Flag off = all PNGs
+byte-identical to before. The old note in "Config keys the build
+parses but ignores" claiming it was never implemented predated the
+decision round and was wrong.
 
 ## Jetifier (`aixfy jetify`, lib/tools/jetifier.jar)
 
