@@ -22,7 +22,7 @@ WORK="$HOME_DIR/workspace/aixfy-rebuild-work/relocator"
 rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/uber"
 
 # Deterministic jar lookup across the Gradle cache and the local Maven
-# cache (asm-commons 9.7.1 lives in the Maven cache here): newest by
+# cache (asm-commons 9.11.1 lives in the Maven cache here): newest by
 # mtime wins, ties broken by path.
 find_jar() {
   local matches count picked
@@ -43,15 +43,34 @@ STDLIB=$(find_jar "kotlin-stdlib-2.4.21.jar")
 STDLIB7=$(find_jar "kotlin-stdlib-jdk7-2.4.21.jar")
 STDLIB8=$(find_jar "kotlin-stdlib-jdk8-2.4.21.jar")
 ANNOT=$(find_jar "annotations-13.0.jar")
-ASM=$(find_jar "asm-9.7.1.jar")
-ASM_COMMONS=$(find_jar "asm-commons-9.7.1.jar")
+# ASM 9.11.1 (Batch B2): ASM < 9.11 carries CVE-2026-110263 /
+# CVE-2026-110258. 9.11.1 is in neither the Gradle cache nor the
+# local Maven cache here, so download it from Maven Central when
+# missing — same pattern as scripts/rebuild-jetifier-jar.sh:
+# the published .sha1 is the verification, into the standard
+# Maven layout so the next run finds it via find_jar.
+ensure_asm() {
+  local art="$1" dest="$MVN/org/ow2/asm/$art/9.11.1/$art-9.11.1.jar"
+  [ -f "$dest" ] && return 0
+  echo "downloading org.ow2.asm:$art:9.11.1 from Maven Central ..."
+  mkdir -p "$(dirname "$dest")"
+  curl -sSL --max-time 60 -o "$dest" \
+    "https://repo1.maven.org/maven2/org/ow2/asm/$art/9.11.1/$art-9.11.1.jar"
+  local expect
+  expect=$(curl -sSL --max-time 60 \
+    "https://repo1.maven.org/maven2/org/ow2/asm/$art/9.11.1/$art-9.11.1.jar.sha1")
+  echo "$expect  $dest" | sha1sum -c -
+}
+for art in asm asm-commons asm-tree; do ensure_asm "$art"; done
+ASM=$(find_jar "asm-9.11.1.jar")
+ASM_COMMONS=$(find_jar "asm-commons-9.11.1.jar")
 # asm-tree is not a direct dependency (build.gradle lists only asm and
 # asm-commons) but asm-commons pulls it in transitively, so the shipped
 # shadow jar contains org/objectweb/asm/tree/*. The relocator never uses
 # those classes, but a faithful rebuild keeps them: dropping the whole
 # package went unnoticed through the smoke check, which only loads
 # RelocatorKt.
-ASM_TREE=$(find_jar "asm-tree-9.7.1.jar")
+ASM_TREE=$(find_jar "asm-tree-9.11.1.jar")
 TROVE=$(find_jar "trove4j-1.0.20200330.jar")
 SCRIPT_RT=$(find_jar "kotlin-script-runtime-2.4.21.jar")
 DAEMON=$(find_jar "kotlin-daemon-embeddable-2.4.21.jar")

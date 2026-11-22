@@ -2234,15 +2234,19 @@ func (r *MinSdkApiRule) Name() string { return "Min SDK API Check" }
 // the API level they arrived in. Desugar fixes Java 8 *language*
 // features (lambdas, default methods); it does not add these *classes*
 // to older Android, so using them with a lower min_sdk crashes at
-// runtime on old phones — UNLESS desugar_jdk_libs is on, which rewrites
-// the covered ones (desugared=true) to their j$.* implementations at
-// the D8 step. Coverage is read off the bundled 1.1.5 config
-// (META-INF/desugar/d8/desugar.json): java.time, java.util.stream,
-// java.util.function and java.util.Optional are rewritten; java.nio.file,
-// java.lang.invoke, java.util.Base64 and CompletableFuture are NOT in
-// the config or the jar, so they still error. java.util.stream,
-// java.util.function and java.util.Optional exist from API 24, not 26
-// — only java.time, java.nio.file and java.lang.invoke need 26.
+// runtime on old phones. desugar_jdk_libs does NOT change that
+// (Batch B2, verified live 2026-11-22): D8 with --desugared-lib
+// rewrites the covered ones (desugared=true) to j$.* but bundles no
+// j$ implementations, and the j$ classes cannot be bundled into
+// AndroidRuntime.jar — D8 refuses to merge j$.* classes with program
+// classes, and MIT's build server provides no desugared library.
+// The desugared column only records which APIs the bundled 2.1.5
+// config (META-INF/desugar/d8/desugar.json) covers, so the
+// suggestion can say the flag cannot help for them; java.nio.file,
+// java.lang.invoke, java.util.Base64 and CompletableFuture are NOT
+// in the config or the jar. java.util.stream, java.util.function
+// and java.util.Optional exist from API 24, not 26 — only
+// java.time, java.nio.file and java.lang.invoke need 26.
 var apisByLevel = []struct {
 	prefix    string
 	label     string
@@ -2282,20 +2286,18 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 			if minSdk >= api.level {
 				continue
 			}
-			// desugar_jdk_libs rewrites this API to its j$.*
-			// implementation at the D8 step, so it runs on the
-			// low min_sdk after all — no error. APIs the config
-			// does not cover still error below.
-			if api.desugared && ctx.Cfg.DesugarJdkLibs {
-				continue
-			}
+			// desugar_jdk_libs does NOT exempt this API: the
+			// backport cannot be bundled into the .aix (see the
+			// table comment above), so it still crashes below
+			// its level. No exemption here — every API below
+			// flags.
 			used, line := apiUsedLine(f.Imports, body, api.prefix)
 			if !used {
 				continue
 			}
 			suggestion := fmt.Sprintf("Raise `min_sdk:` to %d in aixfy.yml, or replace the API with an older alternative.", api.level)
 			if api.desugared {
-				suggestion = fmt.Sprintf("Raise `min_sdk:` to %d in aixfy.yml, replace the API with an older alternative, or set `desugar_jdk_libs: true` — it rewrites %s to its bundled implementation for old devices.", api.level, api.label)
+				suggestion = fmt.Sprintf("Raise `min_sdk:` to %d in aixfy.yml, or replace the API with an older alternative. `desugar_jdk_libs: true` cannot help here — the desugared %s implementations cannot be bundled into the .aix.", api.level, api.label)
 			}
 			diags = append(diags, Diagnostic{
 				Level:      "ERROR",
