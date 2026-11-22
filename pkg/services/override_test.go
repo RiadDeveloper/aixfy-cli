@@ -1,6 +1,7 @@
 package services
 
 import (
+	"archive/zip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,6 +137,126 @@ func testOverrideLib(t *testing.T, boxArts map[string]resolver.Artifact) *LibSer
 		}
 	}
 	return &LibService{fs: fs, lgr: NewLogger(), ExtensionDepsBox: box}
+}
+
+// J16 (2026-11-22): a local-file override replaces a
+// coordinate-provided library when the jar declares that library's
+// Maven identity in its pom.properties — a gson-2.15.0.jar replaces
+// the provided com.google.code.gson:gson, whatever version was
+// declared. Before this, a file could only replace a provided file
+// with the identical basename, so the plan's J16 fixture (override
+// a coordinate gson 2.10.1 with a local 2.15.0 jar) failed
+// validation loudly.
+func TestValidateOverridesFileWithPomIDMatchesCoordTarget(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "lib", "appinventor"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "deps"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestJar(t, filepath.Join(dir, "deps", "gson-2.15.0.jar"),
+		"META-INF/maven/com.google.code.gson/gson/pom.properties",
+		"groupId=com.google.code.gson\nartifactId=gson\nversion=2.15.0\n")
+	fs, err := NewFileService(dir, NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := resolver.OpenCacheBox(t.TempDir(), "ext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := &LibService{fs: fs, lgr: NewLogger(), ExtensionDepsBox: box}
+	cfg := &config.Config{
+		ProvidedDependencies: []string{"com.google.code.gson:gson:2.10.1"},
+		Override:             []string{"gson-2.15.0.jar"},
+	}
+	if err := ls.ValidateOverrides(cfg); err != nil {
+		t.Errorf("file override with pom.properties failed validation: %v", err)
+	}
+}
+
+func TestSubstituteOverridesFileMatchesPomID(t *testing.T) {
+	arts := []resolver.Artifact{
+		{Coordinate: "com.google.code.gson:gson:2.10.1", Scope: resolver.ScopeCompile, ArtifactFile: "/cache/gson-2.10.1.jar", Packaging: "jar"},
+		{Coordinate: "com.google.code.gson:gson:2.10.1", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/gson-2.10.1.jar", Packaging: "jar"},
+		{Coordinate: "com.squareup.okhttp3:okhttp:4.10.0", Scope: resolver.ScopeCompile, ArtifactFile: "/cache/okhttp-4.10.0.jar", Packaging: "jar"},
+	}
+	pairs := []overridePair{{
+		entry:    "gson-2.15.0.jar",
+		isFile:   true,
+		basename: "gson-2.15.0.jar",
+		pomIDs:   []mavenID{{group: "com.google.code.gson", artifact: "gson", version: "2.15.0"}},
+		replacement: resolver.Artifact{
+			Coordinate: "com.google.code.gson:gson:2.15.0", Scope: resolver.ScopeProvided,
+			ArtifactFile: "/proj/deps/gson-2.15.0.jar", Packaging: "jar",
+		},
+	}}
+
+	got := substituteOverrides(arts, pairs)
+	if len(got) != 3 {
+		t.Fatalf("want 3 artifacts, got %d", len(got))
+	}
+	// The compile entry is merged at the override version, keeping
+	// its compile scope; the provided entry keeps provided scope.
+	if got[0].Coordinate != "com.google.code.gson:gson:2.15.0" || got[0].ArtifactFile != "/proj/deps/gson-2.15.0.jar" || got[0].Scope != resolver.ScopeCompile {
+		t.Errorf("compile entry = %+v, want gson 2.15.0 with compile scope", got[0])
+	}
+	if got[1].Coordinate != "com.google.code.gson:gson:2.15.0" || got[1].Scope != resolver.ScopeProvided {
+		t.Errorf("provided entry = %+v, want gson 2.15.0 with provided scope", got[1])
+	}
+	if got[2].Coordinate != "com.squareup.okhttp3:okhttp:4.10.0" {
+		t.Errorf("unrelated entry changed: %+v", got[2])
+	}
+}
+
+func TestJarMavenIDs(t *testing.T) {
+	dir := t.TempDir()
+	withPom := filepath.Join(dir, "with-pom.jar")
+	writeTestJar(t, withPom,
+		"META-INF/maven/com.google.code.gson/gson/pom.properties",
+		"groupId=com.google.code.gson\nartifactId=gson\nversion=2.15.0\n")
+	ids := jarMavenIDs(withPom)
+	if len(ids) != 1 || ids[0].group != "com.google.code.gson" || ids[0].artifact != "gson" || ids[0].version != "2.15.0" {
+		t.Errorf("jarMavenIDs(with pom) = %+v, want one gson 2.15.0 id", ids)
+	}
+
+	withoutPom := filepath.Join(dir, "without-pom.jar")
+	writeTestJar(t, withoutPom, "com/example/Foo.class", "fake-class-bytes")
+	if ids := jarMavenIDs(withoutPom); len(ids) != 0 {
+		t.Errorf("jarMavenIDs(without pom) = %+v, want none", ids)
+	}
+
+	notAJar := filepath.Join(dir, "not-a-jar.jar")
+	if err := os.WriteFile(notAJar, []byte("not a zip"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if ids := jarMavenIDs(notAJar); len(ids) != 0 {
+		t.Errorf("jarMavenIDs(not a zip) = %+v, want none", ids)
+	}
+}
+
+// writeTestJar writes a minimal zip file with one entry.
+func writeTestJar(t *testing.T, path, name, content string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestValidateOverridesCoordOK(t *testing.T) {
