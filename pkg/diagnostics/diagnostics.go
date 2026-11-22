@@ -127,8 +127,12 @@ func (c *Collector) Feed(line string) {
 			return
 		}
 		// A new error or the summary line ends the block; anything else
-		// (source snippet, caret line) is part of it.
-		if javacRe.MatchString(line) || kotlincRe.MatchString(line) || kotlincColonRe.MatchString(line) || errorSummaryRe.MatchString(line) {
+		// (source snippet, caret line) is part of it. A processor,
+		// R8/D8 or Gradle error printed inside the block is a new
+		// error of its own, not block content — the pending window
+		// clears for those too, and the line falls through to be
+		// processed as a new error below.
+		if javacRe.MatchString(line) || kotlincRe.MatchString(line) || kotlincColonRe.MatchString(line) || errorSummaryRe.MatchString(line) || processorFileRe.MatchString(line) || toolErrorRe.MatchString(line) || gradleErrorRe.MatchString(line) {
 			c.pending = nil
 		} else {
 			c.pendingLines--

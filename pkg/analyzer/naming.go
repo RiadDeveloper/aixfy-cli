@@ -31,24 +31,65 @@ type NamingConventionRule struct{}
 
 func (r *NamingConventionRule) Name() string { return "NamingConvention" }
 
-var (
-	upperCamelRe = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
-	lowerCamelRe = regexp.MustCompile(`^[a-z][A-Za-z0-9]*$`)
-	enumConstRe  = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
-)
-
 // isUpperCamelCase reports whether name follows MIT's UpperCamelCase:
 // first letter capital, no underscores. Acronyms (URL, HTTP) pass —
 // they are capitalised throughout, which is the convention's own
-// allowance for initialisms.
+// allowance for initialisms. The check is Unicode-aware: Java and
+// Kotlin identifiers may hold Unicode letters (café is a valid name),
+// so an ASCII-only regex would warn about a correct name with the
+// identical string as its own suggestion.
 func isUpperCamelCase(name string) bool {
-	return upperCamelRe.MatchString(name)
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		if i == 0 {
+			if !unicode.IsUpper(r) {
+				return false
+			}
+		} else if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // isLowerCamelCase reports whether name follows MIT's lowerCamelCase:
-// first letter lower-case, no underscores.
+// first letter lower-case, no underscores. Unicode-aware, like
+// isUpperCamelCase.
 func isLowerCamelCase(name string) bool {
-	return lowerCamelRe.MatchString(name)
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		if i == 0 {
+			if !unicode.IsLower(r) {
+				return false
+			}
+		} else if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// isEnumConst reports whether name follows the standard Java
+// enum-constant style: all caps, digits, underscores (CAFÉ counts —
+// É is an upper-case letter).
+func isEnumConst(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		if i == 0 {
+			if !unicode.IsUpper(r) {
+				return false
+			}
+		} else if !unicode.IsUpper(r) && !unicode.IsDigit(r) && r != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // toUpperCamel converts a name to its UpperCamelCase form: split on
@@ -190,7 +231,7 @@ func (r *NamingConventionRule) Check(ctx *SourceContext) []Diagnostic {
 				warn(f.Path, e.line, "Helper-block enum %q should be UpperCamelCase (e.g. %q) — it names the dropdown shown in the Designer.", e.name, toUpperCamel(e.name))
 			}
 			for _, c := range e.consts {
-				if !enumConstRe.MatchString(c.name) {
+				if !isEnumConst(c.name) {
 					diags = append(diags, Diagnostic{
 						Level:      "WARNING",
 						Message:    fmt.Sprintf("Choice %q in helper block %q should be written in upper case (e.g. %q) — the name shows verbatim in the dropdown.", c.name, e.name, toUpperSnake(c.name)),
@@ -219,9 +260,9 @@ type enumConst struct {
 }
 
 var (
-	javaEnumDeclRe = regexp.MustCompile(`\benum\s+(\w+)`)
-	ktEnumDeclRe   = regexp.MustCompile(`\benum\s+class\s+(\w+)`)
-	enumIdentRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
+	javaEnumDeclRe = regexp.MustCompile(`\benum\s+([\p{L}\p{N}_]+)`)
+	ktEnumDeclRe   = regexp.MustCompile(`\benum\s+class\s+([\p{L}\p{N}_]+)`)
+	enumIdentRe    = regexp.MustCompile(`^[\p{L}_][\p{L}\p{N}_]*`)
 )
 
 // scanOptionEnums finds the enum declarations in one file with their
@@ -230,8 +271,13 @@ var (
 // `enum Size { SMALL, MEDIUM, LARGE }` and
 // `enum Size { SMALL("s"), MEDIUM("m"); ... }` both yield the three
 // names. Anything after the first ';' is methods/fields, not choices.
+// The scan runs over comment- and string-stripped text, so a '}' in a
+// comment before the terminating ';' cannot truncate the list, and a
+// ';' inside a constant's class-body method does not end it either:
+// the loop stops only at a ';' at depth 1 (the constants'
+// terminator), never at one nested inside a class body.
 func scanOptionEnums(f SourceFile) []optionEnum {
-	text := strings.Join(f.Lines, "\n")
+	text := cleanedSourceText(f.Lines)
 	pkg := ""
 	if m := enumPkgRe.FindStringSubmatch(text); m != nil {
 		pkg = m[1]
@@ -260,6 +306,7 @@ func scanOptionEnums(f SourceFile) []optionEnum {
 		body := rest[open+1:]
 		depth := 1
 		i := 0
+	scanBody:
 		for i < len(body) && depth > 0 {
 			c := body[i]
 			switch c {
@@ -271,8 +318,11 @@ func scanOptionEnums(f SourceFile) []optionEnum {
 				i++
 			case ';':
 				if depth == 1 {
-					i = len(body)
-					break
+					// The constants' terminator: stop here.
+					// (A ';' at a deeper depth — inside a
+					// constant's class-body method — is not
+					// the terminator and is skipped.)
+					break scanBody
 				}
 				i++
 			case '"':
@@ -291,13 +341,6 @@ func scanOptionEnums(f SourceFile) []optionEnum {
 			}
 		}
 		constsText := body[:i]
-		// Cut at the first ';' inside the constants region (a
-		// constant with a class body, e.g. SMALL { ... }, ends the
-		// list only at its own ';' — the loop above already stopped
-		// there, so this is just the plain case).
-		if semi := strings.Index(constsText, ";"); semi >= 0 {
-			constsText = constsText[:semi]
-		}
 		baseLine := line + strings.Count(rest[:open+1], "\n")
 		e.consts = parseEnumConsts(constsText, baseLine)
 		out = append(out, e)
@@ -307,10 +350,15 @@ func scanOptionEnums(f SourceFile) []optionEnum {
 
 // parseEnumConsts splits an enum constant list on top-level commas and
 // takes the leading identifier of each part, with its line number.
+// Lines are tracked positionally: a constant's text may be a
+// substring of an earlier constant (LARGE_PORTRAIT_ADAPTIVE_FullWidth
+// contains PORTRAIT_ADAPTIVE_FullWidth), so locating a part with a
+// whole-text search would point at the wrong line.
 func parseEnumConsts(list string, baseLine int) []enumConst {
 	var consts []enumConst
-	for _, part := range splitParams(list) {
-		part = strings.TrimSpace(part)
+	cursor := 0
+	for _, raw := range splitParams(list) {
+		part := strings.TrimSpace(raw)
 		if part == "" {
 			continue
 		}
@@ -320,7 +368,12 @@ func parseEnumConsts(list string, baseLine int) []enumConst {
 		if m == "" {
 			continue
 		}
-		line := baseLine + strings.Count(list[:strings.Index(list, part)], "\n")
+		line := baseLine
+		if rel := strings.Index(list[cursor:], raw); rel >= 0 {
+			abs := cursor + rel + strings.Index(raw, part)
+			line += strings.Count(list[:abs], "\n")
+			cursor += rel + len(raw)
+		}
 		consts = append(consts, enumConst{name: m, line: line})
 	}
 	return consts

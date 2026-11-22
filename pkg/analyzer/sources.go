@@ -152,6 +152,80 @@ func extractImports(lines []string) []string {
 	return imports
 }
 
+// skipQuoted returns the index just past the quoted literal starting
+// at text[i] ('"', '\” or Kotlin '"""'), and whether the literal
+// closed. It understands backslash escapes and, inside "..." strings,
+// ${...} interpolation (whose braces may hold nested strings), so a
+// quote or brace inside an interpolation cannot end the literal early.
+// Returns len(text) when the literal never closes.
+func skipQuoted(text string, i int) (int, bool) {
+	n := len(text)
+	if i >= n {
+		return n, false
+	}
+	if text[i] == '"' && i+2 < n && text[i+1] == '"' && text[i+2] == '"' {
+		// Kotlin raw string: runs to the next """, no escapes.
+		j := i + 3
+		for j < n {
+			if text[j] == '"' && j+2 < n && text[j+1] == '"' && text[j+2] == '"' {
+				return j + 3, true
+			}
+			j++
+		}
+		return n, false
+	}
+	quote := text[i]
+	j := i + 1
+	for j < n && text[j] != quote {
+		if text[j] == '\\' && j+1 < n {
+			j += 2
+			continue
+		}
+		if quote == '"' && text[j] == '$' && j+1 < n && text[j+1] == '{' {
+			// ${...} interpolation: skip the balanced braces.
+			j = skipTemplate(text, j+1)
+			continue
+		}
+		j++
+	}
+	if j < n {
+		return j + 1, true
+	}
+	return n, false
+}
+
+// skipTemplate returns the index just past the '}' matching the '{'
+// at text[i]. Quotes inside the interpolation are skipped as literals
+// (via skipQuoted), so a '}' inside a nested string cannot close it.
+func skipTemplate(text string, i int) int {
+	n := len(text)
+	depth := 0
+	j := i
+	for j < n {
+		c := text[j]
+		if c == '"' || c == '\'' {
+			end, _ := skipQuoted(text, j)
+			j = end
+			continue
+		}
+		if c == '{' {
+			depth++
+			j++
+			continue
+		}
+		if c == '}' {
+			depth--
+			j++
+			if depth == 0 {
+				return j
+			}
+			continue
+		}
+		j++
+	}
+	return n
+}
+
 // cleanCodeLine strips // and /* */ comments from one line and blanks
 // the contents of string and char literals, so annotations inside
 // comments or strings are invisible to the scanner and parens inside
@@ -181,19 +255,28 @@ func cleanCodeLine(line string, inBlock bool) (string, bool) {
 			continue
 		}
 		if c == '"' || c == '\'' {
+			// A Kotlin raw string """...""" is one literal: its
+			// contents (which may hold single quotes) are blanked
+			// as a whole, and a plain "..." string may hold a
+			// ${...} interpolation with quotes inside it — both
+			// are skipped by skipQuoted, so no quote inside either
+			// can end the literal early.
+			if c == '"' && i+2 < len(line) && line[i+1] == '"' && line[i+2] == '"' {
+				b.WriteString(`"""`)
+				end, closed := skipQuoted(line, i)
+				if closed {
+					b.WriteString(`"""`)
+				}
+				i = end
+				continue
+			}
 			quote := c
 			b.WriteByte(quote)
-			i++
-			for i < len(line) && line[i] != quote {
-				if line[i] == '\\' && i+1 < len(line) {
-					i++
-				}
-				i++
-			}
-			if i < len(line) {
+			end, closed := skipQuoted(line, i)
+			if closed {
 				b.WriteByte(quote)
-				i++
 			}
+			i = end
 			continue
 		}
 		b.WriteByte(c)
@@ -205,22 +288,26 @@ func cleanCodeLine(line string, inBlock bool) (string, bool) {
 // --- source scanning -------------------------------------------------
 
 var (
-	javaClassRe = regexp.MustCompile(`^\s*(?:public\s+|private\s+|protected\s+|final\s+|abstract\s+|sealed\s+|non-sealed\s+)*(?:class|interface|enum|record)\s+(\w+)`)
-	ktClassRe   = regexp.MustCompile(`^\s*(?:public\s+|private\s+|protected\s+|internal\s+|open\s+|abstract\s+|sealed\s+|data\s+)*(?:class|object)\s+(\w+)`)
+	javaClassRe = regexp.MustCompile(`^\s*(?:public\s+|private\s+|protected\s+|final\s+|abstract\s+|sealed\s+|non-sealed\s+)*(?:class|interface|enum|record)\s+([\p{L}\p{N}_]+)`)
+	ktClassRe   = regexp.MustCompile(`^\s*(?:public\s+|private\s+|protected\s+|internal\s+|open\s+|abstract\s+|sealed\s+|data\s+)*(?:class|object)\s+([\p{L}\p{N}_]+)`)
 	// Java modifiers may appear in any order (final static, synchronized,
 	// ...) and a generic method may declare type parameters (<T>), so the
 	// modifier list is a repeat group instead of "static then final".
-	javaMethodRe = regexp.MustCompile(`^\s*(?:public|protected)\s+(?:(?:static|final|synchronized|abstract|native|strictfp|default)\s+)*(?:<[^>]+>\s*)?([A-Za-z_$][\w.$<>\[\], ?]*?)\s+([A-Za-z_$]\w*)\s*\(([^)]*)\)`)
+	// Identifiers are Unicode (\p{L}/\p{N}): Java and Kotlin both
+	// allow Unicode letters in names, and an ASCII-only group would
+	// make a member named e.g. café invisible to every rule.
+	javaMethodRe = regexp.MustCompile(`^\s*(?:public|protected)\s+(?:(?:static|final|synchronized|abstract|native|strictfp|default)\s+)*(?:<[^>]+>\s*)?([\p{L}_$][\p{L}\p{N}_.$<>\[\], ?]*?)\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*\(([^)]*)\)`)
 	// Kotlin modifiers: inline/operator/actual/tailrec/external/infix in
 	// addition to the visibility and open/override/suspend set. The
-	// parameter group allows one level of nested parens, so a
-	// function-type parameter "(Int) -> Unit" does not cut the list
-	// short. The return type may itself be a function type
-	// "(Int) -> String" instead of defaulting to Unit.
-	ktFunRe = regexp.MustCompile(`^\s*(?:(?:public|private|internal|protected|open|override|suspend|inline|operator|actual|tailrec|external|infix|final|abstract)\s+)*fun\s+(?:<[^>]+>\s*)?([A-Za-z_]\w*)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?::\s*(\([^)]*\)\s*->\s*[A-Za-z_][\w.<>?, ]*|[A-Za-z_][\w.<>?, ]*))?`)
+	// parameter group allows two levels of nested parens, so a
+	// function-type parameter "(Int, (String) -> Unit) -> Unit" — or a
+	// default value with doubly-nested call parens, foo(bar(1)) —
+	// does not cut the list short. The return type may itself be a
+	// function type "(Int) -> String" instead of defaulting to Unit.
+	ktFunRe = regexp.MustCompile(`^\s*(?:(?:public|private|internal|protected|open|override|suspend|inline|operator|actual|tailrec|external|infix|final|abstract)\s+)*fun\s+(?:<[^>]+>\s*)?([\p{L}_][\p{L}\p{N}_]*)\s*\(([^()]*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)[^()]*)*)\)\s*(?::\s*(\([^)]*\)\s*->\s*[\p{L}_][\p{L}\p{N}.<>?, ]*|[\p{L}_][\p{L}\p{N}.<>?, ]*))?`)
 	// Kotlin var/val property declarations (a @SimpleProperty on a
 	// property, not a fun).
-	ktPropertyRe = regexp.MustCompile(`^\s*(?:(?:public|private|internal|protected|open|override|lateinit|const)\s+)*(?:var|val)\s+([A-Za-z_]\w*)\s*:\s*(.+?)\s*$`)
+	ktPropertyRe = regexp.MustCompile(`^\s*(?:(?:public|private|internal|protected|open|override|lateinit|const)\s+)*(?:var|val)\s+([\p{L}_][\p{L}\p{N}_]*)\s*:\s*(.+?)\s*$`)
 )
 
 // stripAnnotations removes @Annotation and @Annotation(...) tokens from
@@ -231,10 +318,43 @@ var (
 // literals are copied verbatim so a paren or '@' inside one cannot
 // unbalance the scan.
 func stripAnnotations(line string) string {
+	depth := 0
+	return stripAnnotationsDepth(line, &depth)
+}
+
+// stripAnnotationsDepth is stripAnnotations with the annotation-paren
+// depth carried across lines in *depth. An annotation whose '(' opens
+// on one line and closes on a later line (a wrapped description, a
+// wrapped @DesignerProperty) stays inside the annotation until the
+// parens balance, instead of poisoning the declaration scan: without
+// this, the opening line strips to nothing while the closing ')' on
+// the next line lands in the accumulated text with no matching '(',
+// the paren depth sits at -1 forever and the member is silently
+// dropped. The caller (scanBlocks) keeps one depth across the lines of
+// a pending declaration and resets it when the annotation is consumed.
+func stripAnnotationsDepth(line string, depth *int) string {
 	var b strings.Builder
 	i := 0
 	for i < len(line) {
 		c := line[i]
+		if *depth > 0 {
+			// Inside annotation parens carried from an earlier
+			// line: skip until the parens balance, string- and
+			// char-aware so a paren inside a literal cannot
+			// close the annotation early.
+			if c == '"' || c == '\'' {
+				end, _ := skipQuoted(line, i)
+				i = end
+				continue
+			}
+			if c == '(' {
+				*depth++
+			} else if c == ')' {
+				*depth--
+			}
+			i++
+			continue
+		}
 		if c == '"' {
 			// Copy a string literal verbatim.
 			b.WriteByte(c)
@@ -266,35 +386,13 @@ func stripAnnotations(line string) string {
 				}
 			}
 			// Skip parenthesized args, balanced and string-aware.
+			// When the parens do not close on this line, record
+			// the depth and let the next line finish the job.
 			if j < len(line) && line[j] == '(' {
-				depth := 0
-				for j < len(line) {
-					d := line[j]
-					if d == '"' {
-						j++
-						for j < len(line) && line[j] != '"' {
-							if line[j] == '\\' {
-								j++
-							}
-							j++
-						}
-						if j < len(line) {
-							j++
-						}
-						continue
-					}
-					if d == '(' {
-						depth++
-					} else if d == ')' {
-						depth--
-						j++
-						if depth == 0 {
-							break
-						}
-						continue
-					}
-					j++
-				}
+				*depth = 1
+				j++
+				i = j
+				continue
 			}
 			i = j
 			continue
@@ -306,11 +404,34 @@ func stripAnnotations(line string) string {
 }
 
 func isIdentStart(c byte) bool {
-	return c == '_' || c == '$' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+	// Non-ASCII bytes are identifier chars too (a multi-byte rune):
+	// they only ever extend a name scan.
+	return c == '_' || c == '$' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 0x80
 }
 
 func isIdentPart(c byte) bool {
 	return isIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+// hasAnnotation reports whether line contains @name as a whole
+// annotation name — followed by a non-identifier character or end of
+// line — so @EventHandler, @EventListener and @EventSubscriber do not
+// match @Event, and a longer annotation is never mistaken for a block
+// annotation.
+func hasAnnotation(line, name string) bool {
+	for i := 0; i+len(name) <= len(line); i++ {
+		if line[i:i+len(name)] != name {
+			continue
+		}
+		if i+len(name) == len(line) {
+			return true
+		}
+		c := line[i+len(name)]
+		if !isIdentChar(c) && c < 0x80 {
+			return true
+		}
+	}
+	return false
 }
 
 // scanBlocks finds the @SimpleFunction / @SimpleEvent / @SimpleProperty
@@ -335,6 +456,11 @@ func scanBlocks(sf SourceFile) []blockDecl {
 	accStartLine := 0
 	accLines := 0
 	inBlockComment := false
+	// annoDepth is the open-paren depth of an annotation whose '('
+	// opened on an earlier line and has not closed yet (a wrapped
+	// description or @DesignerProperty): stripAnnotationsDepth
+	// carries it across lines so the member stays visible.
+	annoDepth := 0
 
 	parenDepth := func(s string) int {
 		depth := 0
@@ -354,6 +480,7 @@ func scanBlocks(sf SourceFile) []blockDecl {
 		pendingKind = ""
 		acc.Reset()
 		accLines = 0
+		annoDepth = 0
 	}
 	// tryMatch runs the declaration regexes on the accumulated text.
 	tryMatch := func(text string, line int) (blockDecl, bool) {
@@ -406,22 +533,23 @@ func scanBlocks(sf SourceFile) []blockDecl {
 
 		kind := ""
 		switch {
-		case strings.Contains(line, "@SimpleFunction"):
+		case hasAnnotation(line, "@SimpleFunction"):
 			kind = "method"
-		case strings.Contains(line, "@SimpleEvent"):
+		case hasAnnotation(line, "@SimpleEvent"):
 			kind = "event"
-		case strings.Contains(line, "@SimpleProperty"):
+		case hasAnnotation(line, "@SimpleProperty"):
 			kind = "property"
 		// Short aliases for the same annotations (@Function,
 		// @Event, @Property). The long forms are checked first;
 		// "@SimpleProperty" does not contain "@Property" (the
 		// '@' is not adjacent to the 'P'), so the order is
-		// only for readability, not correctness.
-		case strings.Contains(line, "@Function"):
+		// only for readability, not correctness. The match is
+		// whole-word: @EventHandler is not @Event.
+		case hasAnnotation(line, "@Function"):
 			kind = "method"
-		case strings.Contains(line, "@Event"):
+		case hasAnnotation(line, "@Event"):
 			kind = "event"
-		case strings.Contains(line, "@Property"):
+		case hasAnnotation(line, "@Property"):
 			kind = "property"
 		}
 		if kind != "" {
@@ -431,6 +559,7 @@ func scanBlocks(sf SourceFile) []blockDecl {
 			pendingKind = kind
 			acc.Reset()
 			accLines = 0
+			annoDepth = 0
 		}
 		if pendingKind == "" {
 			continue
@@ -440,8 +569,10 @@ func scanBlocks(sf SourceFile) []blockDecl {
 		// @Options(X.class), @Asset({...})) would break the method
 		// regex and the parameter splitter, so they are stripped
 		// before matching. The @Simple* kind was already read from
-		// the original line above.
-		declText := strings.TrimSpace(stripAnnotations(line))
+		// the original line above. The strip is stateful across
+		// lines: a wrapped annotation's parens may close on a
+		// later line (see stripAnnotationsDepth).
+		declText := strings.TrimSpace(stripAnnotationsDepth(line, &annoDepth))
 		if declText == "" {
 			continue // annotation-only, blank or comment-only line
 		}
@@ -535,15 +666,13 @@ func splitParams(list string) []string {
 	start := 0
 	for i := 0; i < len(list); i++ {
 		ch := list[i]
-		if ch == '"' {
-			// Skip a string literal so a comma inside one cannot split.
-			i++
-			for i < len(list) && list[i] != '"' {
-				if list[i] == '\\' {
-					i++
-				}
-				i++
-			}
+		if ch == '"' || ch == '\'' {
+			// Skip a string or char literal so a comma inside one
+			// cannot split — including ',' in a char literal and
+			// commas inside a Kotlin """ raw string (whose
+			// contents may hold quotes via ${...} templates).
+			end, _ := skipQuoted(list, i)
+			i = end - 1
 			continue
 		}
 		switch ch {
@@ -626,9 +755,27 @@ func kotlinParams(list string) (types, names []string) {
 			t = strings.TrimSpace(t[:eq])
 		}
 		types = append(types, t)
-		names = append(names, strings.TrimSpace(p[:idx]))
+		// The name may carry parameter modifiers — `vararg items`,
+		// `crossinline cb`, `noinline cb` — which are not part of
+		// the name: strip leading modifiers so the naming rule
+		// (and the dispatchEvent sequential check) see the real
+		// parameter name instead of warning about "vararg items"
+		// with the identical string as its own suggestion.
+		name := strings.TrimSpace(p[:idx])
+		fields := strings.Fields(name)
+		for len(fields) > 1 && kotlinParamModifier[fields[0]] {
+			fields = fields[1:]
+		}
+		names = append(names, strings.Join(fields, " "))
 	}
 	return types, names
+}
+
+// kotlinParamModifier is the set of modifiers that may precede a
+// Kotlin parameter name and must not leak into it.
+var kotlinParamModifier = map[string]bool{
+	"vararg": true, "crossinline": true, "noinline": true,
+	"actual": true, "expect": true,
 }
 
 // --- Yail type check ---------------------------------------------------
@@ -648,8 +795,8 @@ func kotlinParams(list string) (types, names []string) {
 // is built for.
 
 var (
-	javaEnumRe = regexp.MustCompile(`\benum\s+(\w+)`)
-	ktEnumRe   = regexp.MustCompile(`\benum\s+class\s+(\w+)`)
+	javaEnumRe = regexp.MustCompile(`\benum\s+([\p{L}\p{N}_]+)`)
+	ktEnumRe   = regexp.MustCompile(`\benum\s+class\s+([\p{L}\p{N}_]+)`)
 	enumPkgRe  = regexp.MustCompile(`(?m)^\s*package\s+([\w.]+)`)
 )
 
@@ -664,8 +811,8 @@ const mitOptionListName = "com.google.appinventor.components.common.OptionList"
 var (
 	// An interface declaration: the name is group 1, the header after
 	// it (generics, extends/: list) runs to the opening brace.
-	javaInterfaceRe = regexp.MustCompile(`\binterface\s+(\w+)`)
-	ktInterfaceRe   = regexp.MustCompile(`\binterface\s+(\w+)`)
+	javaInterfaceRe = regexp.MustCompile(`\binterface\s+([\p{L}\p{N}_]+)`)
+	ktInterfaceRe   = regexp.MustCompile(`\binterface\s+([\p{L}\p{N}_]+)`)
 )
 
 // sourceIface is one interface declared in the project's own sources:
@@ -685,6 +832,24 @@ type sourceIface struct {
 type sourceFileInfo struct {
 	pkg     string
 	imports []string
+}
+
+// cleanedSourceText returns a file's lines with comments and
+// string/char literal contents stripped (one cleaned line per source
+// line, joined with newlines), for collectors whose regexes must not
+// see commented-out declarations or text inside strings — e.g. a
+// commented-out `enum OldSize implements OptionList` must not make
+// OldSize a block type.
+func cleanedSourceText(lines []string) string {
+	var b strings.Builder
+	inBlock := false
+	for _, line := range lines {
+		code, next := cleanCodeLine(line, inBlock)
+		inBlock = next
+		b.WriteString(code)
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 // collectOptionListEnums finds enums declared in the project's own
@@ -711,7 +876,7 @@ func collectOptionListEnums(files []SourceFile, depOptionIfaces map[string]bool)
 	}
 	var enums []enumDecl
 	for i, f := range files {
-		text := strings.Join(f.Lines, "\n")
+		text := cleanedSourceText(f.Lines)
 		info := &sourceFileInfo{pkg: "", imports: f.Imports}
 		if m := enumPkgRe.FindStringSubmatch(text); m != nil {
 			info.pkg = m[1]
@@ -1010,12 +1175,12 @@ var componentBaseNames = map[string]bool{
 }
 
 var (
-	javaClassExtendsRe = regexp.MustCompile(`\bclass\s+(\w+)(?:\s*<[^>]*>)?(?:\s+extends\s+([\w.]+))?`)
+	javaClassExtendsRe = regexp.MustCompile(`\bclass\s+([\p{L}\p{N}_]+)(?:\s*<[^>]*>)?(?:\s+extends\s+([\p{L}\p{N}_.]+))?`)
 	// Kotlin class names only: the supertype follows an optional
 	// type-parameter list and an optional primary-constructor
 	// parameter list, which a plain regex cannot skip (balanced
 	// parens) — see ktClassSupertype.
-	ktClassNameRe = regexp.MustCompile(`\bclass\s+(\w+)`)
+	ktClassNameRe = regexp.MustCompile(`\bclass\s+([\p{L}\p{N}_]+)`)
 )
 
 // isKtIdentChar reports whether c can appear in a Kotlin identifier
@@ -1185,7 +1350,7 @@ func collectProjectComponentTypes(files []SourceFile) map[string]bool {
 	}
 	var decls []decl
 	for _, f := range files {
-		text := strings.Join(f.Lines, "\n")
+		text := cleanedSourceText(f.Lines)
 		pkg := ""
 		if m := enumPkgRe.FindStringSubmatch(text); m != nil {
 			pkg = m[1]
@@ -1798,9 +1963,10 @@ func (r *DuplicateBlockRule) Check(ctx *SourceContext) []Diagnostic {
 	// A read/write @SimpleProperty is one getter + one setter with the
 	// same name — the standard App Inventor pattern. They are one
 	// property, not a duplicate. propSlots tracks the getter/setter
-	// seen per property (keyed by exact name: a getter "Text" and a
-	// setter "text" are different names to the processor, so they still
-	// go through the generic check below).
+	// seen per property (keyed by exact name). A getter "Text" and a
+	// setter "text" are different names to the processor, but they
+	// still go through the generic case-insensitive check below (see
+	// the getter/setter branch), so a case-only difference warns.
 	type propSlot struct {
 		getter *blockDecl
 		setter *blockDecl
@@ -1814,17 +1980,21 @@ func (r *DuplicateBlockRule) Check(ctx *SourceContext) []Diagnostic {
 		return len(d.Params) == 1 && isVoid(d.ReturnType)
 	}
 	dupDiag := func(first, d blockDecl) Diagnostic {
+		plural := d.Kind + "s"
+		if d.Kind == "property" {
+			plural = "properties"
+		}
 		if first.Name == d.Name {
 			return Diagnostic{
 				Level:      "ERROR",
-				Message:    fmt.Sprintf("Component '%s' has two %ss named '%s' — App Inventor cannot tell them apart.", d.Class, d.Kind, d.Name),
+				Message:    fmt.Sprintf("Component '%s' has two %s named '%s' — App Inventor cannot tell them apart.", d.Class, plural, d.Name),
 				File:       fmt.Sprintf("%s:%d", d.File, d.Line),
 				Suggestion: "Rename one of them so every block name is unique in the component.",
 			}
 		}
 		return Diagnostic{
 			Level:      "WARNING",
-			Message:    fmt.Sprintf("Component '%s' has %ss named '%s' and '%s' — they differ only by case, which is confusing in the blocks editor.", d.Class, d.Kind, first.Name, d.Name),
+			Message:    fmt.Sprintf("Component '%s' has %s named '%s' and '%s' — they differ only by case, which is confusing in the blocks editor.", d.Class, plural, first.Name, d.Name),
 			File:       fmt.Sprintf("%s:%d", d.File, d.Line),
 			Suggestion: "Give them clearly different names.",
 		}
@@ -1843,10 +2013,16 @@ func (r *DuplicateBlockRule) Check(ctx *SourceContext) []Diagnostic {
 				Suggestion: "A getter takes no parameters and returns a value; a setter takes one parameter and returns void.",
 			})
 			// It still counts for duplicate detection, like any
-			// other member with this name.
+			// other member with this name — but only a case-only
+			// difference warns here: an exact same-name match is
+			// already an ERROR (this very diagnostic, or the slot
+			// duplicate for a valid pair), so it must not be
+			// reported a second time.
 			key := d.Class + "|" + d.Kind + "|" + strings.ToLower(d.Name)
 			if first, exists := seen[key]; exists {
-				diags = append(diags, dupDiag(first, d))
+				if first.Name != d.Name {
+					diags = append(diags, dupDiag(first, d))
+				}
 			} else {
 				seen[key] = d
 			}
@@ -1873,6 +2049,23 @@ func (r *DuplicateBlockRule) Check(ctx *SourceContext) []Diagnostic {
 					dd := d
 					slot.setter = &dd
 				}
+			}
+			// The generic case-insensitive check still runs for
+			// properties: a getter "Text" and a setter "text"
+			// are different slots (and different names to the
+			// processor), but the blocks editor cannot tell them
+			// apart, so they warn here. An exact same-name pair
+			// is the normal read/write property and is handled
+			// by the slot logic above, so it never warns; an
+			// exact same-name, same-slot duplicate already
+			// errored above, so it must not warn a second time.
+			seenKey := d.Class + "|" + d.Kind + "|" + strings.ToLower(d.Name)
+			if first, exists := seen[seenKey]; exists {
+				if first.Name != d.Name {
+					diags = append(diags, dupDiag(first, d))
+				}
+			} else {
+				seen[seenKey] = d
 			}
 			continue
 		}
@@ -2026,7 +2219,8 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 			if api.desugared && ctx.Cfg.DesugarJdkLibs {
 				continue
 			}
-			if !apiUsed(f.Imports, body, api.prefix) {
+			used, line := apiUsedLine(f.Imports, body, api.prefix)
+			if !used {
 				continue
 			}
 			suggestion := fmt.Sprintf("Raise `min_sdk:` to %d in aixfy.yml, or replace the API with an older alternative.", api.level)
@@ -2036,7 +2230,7 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 			diags = append(diags, Diagnostic{
 				Level:      "ERROR",
 				Message:    fmt.Sprintf("This extension uses %s, which only exists on Android API %d+, but min_sdk is %d.", api.label, api.level, minSdk),
-				File:       f.Path,
+				File:       fmt.Sprintf("%s:%d", f.Path, line),
 				Suggestion: suggestion,
 			})
 		}
@@ -2046,6 +2240,9 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 
 // codeBodyText returns the file's code with comments and string/char
 // contents stripped and import lines dropped, for usage detection.
+// Import lines become blank lines (not skipped) so the output keeps
+// the source line numbers — the Min SDK rule reports the line of the
+// first use.
 func codeBodyText(lines []string) string {
 	var b strings.Builder
 	inBlock := false
@@ -2053,6 +2250,7 @@ func codeBodyText(lines []string) string {
 		code, next := cleanCodeLine(line, inBlock)
 		inBlock = next
 		if importRe.MatchString(code) {
+			b.WriteString("\n")
 			continue
 		}
 		b.WriteString(code)
@@ -2061,53 +2259,56 @@ func codeBodyText(lines []string) string {
 	return b.String()
 }
 
-// apiUsed reports whether an API is actually used in the body: either
-// through an import whose simple name appears as a word in the body,
-// through a wildcard import (only a qualified use can prove that), or
-// through a fully-qualified reference with no import at all.
-func apiUsed(imports []string, body, prefix string) bool {
-	// Fully-qualified use, with or without an import.
-	if strings.Contains(body, prefix) {
-		return true
-	}
-	for _, imp := range imports {
-		if !strings.HasPrefix(imp, prefix) {
-			continue
+// apiUsedLine reports whether an API is actually used in the body and
+// the 1-based line of its first use: either through an import whose
+// simple name appears as a word in the body, through a wildcard import
+// (only a qualified use can prove that), or through a fully-qualified
+// reference with no import at all.
+func apiUsedLine(imports []string, body, prefix string) (bool, int) {
+	for ln, line := range strings.Split(body, "\n") {
+		// Fully-qualified use, with or without an import.
+		if strings.Contains(line, prefix) {
+			return true, ln + 1
 		}
-		rest := strings.TrimPrefix(imp, prefix)
-		if strings.HasPrefix(rest, "*") {
-			// "import java.time.*": the simple names are unknown,
-			// so only a qualified use counts — already checked above.
-			continue
-		}
-		// Simple name(s) of the imported class: the first segment
-		// after the prefix ("LocalDate" from java.time.LocalDate),
-		// or — when the import IS the API (java.util.Optional) — the
-		// last segment of the prefix itself ("Optional"). A static
-		// import (java.time.LocalDate.now) is used through its last
-		// segment ("now"), so that counts too.
-		var simples []string
-		if rest == "" {
-			trimmed := strings.TrimSuffix(prefix, ".")
-			if idx := strings.LastIndex(trimmed, "."); idx >= 0 {
-				simples = append(simples, trimmed[idx+1:])
+		for _, imp := range imports {
+			if !strings.HasPrefix(imp, prefix) {
+				continue
+			}
+			rest := strings.TrimPrefix(imp, prefix)
+			if strings.HasPrefix(rest, "*") {
+				// "import java.time.*": the simple names are unknown,
+				// so only a qualified use counts — already checked above.
+				continue
+			}
+			// Simple name(s) of the imported class: the first segment
+			// after the prefix ("LocalDate" from java.time.LocalDate),
+			// or — when the import IS the API (java.util.Optional) — the
+			// last segment of the prefix itself ("Optional"). A static
+			// import (java.time.LocalDate.now) is used through its last
+			// segment ("now"), so that counts too.
+			var simples []string
+			if rest == "" {
+				trimmed := strings.TrimSuffix(prefix, ".")
+				if idx := strings.LastIndex(trimmed, "."); idx >= 0 {
+					simples = append(simples, trimmed[idx+1:])
+				} else {
+					simples = append(simples, trimmed)
+				}
 			} else {
-				simples = append(simples, trimmed)
+				parts := strings.Split(rest, ".")
+				simples = append(simples, parts[0])
+				if len(parts) > 1 {
+					simples = append(simples, parts[len(parts)-1])
+				}
 			}
-		} else {
-			parts := strings.Split(rest, ".")
-			simples = append(simples, parts[0])
-			if len(parts) > 1 {
-				simples = append(simples, parts[len(parts)-1])
-			}
-		}
-		for _, simple := range simples {
-			if simple != "" && wordInText(body, simple) {
-				return true
+			for _, simple := range simples {
+				if simple != "" && wordInText(line, simple) {
+					return true, ln + 1
+				}
 			}
 		}
 	}
-	return false
+	return false, 0
 }
 
 // wordInText reports whether word appears as a whole word in text.
