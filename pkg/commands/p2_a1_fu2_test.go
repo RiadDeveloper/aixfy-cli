@@ -82,6 +82,17 @@ func TestIsDirectDepIncludesSharedDeps(t *testing.T) {
 	if isDirectDep("com.squareup.okio:okio-jvm:3.0.0", cfg) {
 		t.Errorf("isDirectDep(transitive okio) = true, want false")
 	}
+	// An AAR root is listed g:a:v in aixfy.yml but keyed g:a:aar:v
+	// in the box; the tree must still recognise it.
+	if !isDirectDep("androidx.appcompat:appcompat:aar:1.6.1", cfg) {
+		t.Errorf("isDirectDep(appcompat aar-key) = false, want true")
+	}
+	if !sameCoord("androidx.appcompat:appcompat:1.6.1", "androidx.appcompat:appcompat:aar:1.6.1") {
+		t.Errorf("sameCoord should ignore the packaging spelling")
+	}
+	if sameCoord("com.squareup.okhttp3:okhttp:4.10.0", "com.squareup.okhttp3:okhttp-urlconnection:4.10.0") {
+		t.Errorf("sameCoord must not confuse different artifacts")
+	}
 }
 
 // J14 (2026-11-22): the compile and provided closures of one

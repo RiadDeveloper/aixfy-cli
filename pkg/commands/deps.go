@@ -1846,29 +1846,36 @@ func (dc *DepsCommand) RunTree() int {
 // project — listed under dependencies, shared_deps,
 // provided_dependencies or compile_time. Shared roots used to be
 // missing here, so `aixfy deps tree` printed nothing at all for a
-// project whose only roots were shared_deps (J15).
+// project whose only roots were shared_deps (J15). Coordinates are
+// compared parsed (group:artifact:version), not as raw strings:
+// the box keys AAR roots as g:a:aar:v, while aixfy.yml lists them
+// as g:a:v, so a string comparison hid every AAR root from the
+// tree.
 func isDirectDep(coord string, cfg *config.Config) bool {
-	for _, dep := range cfg.Dependencies {
-		if dep == coord {
-			return true
-		}
-	}
-	for _, dep := range cfg.SharedDeps {
-		if dep == coord {
-			return true
-		}
-	}
-	for _, dep := range cfg.ProvidedDependencies {
-		if dep == coord {
-			return true
-		}
-	}
-	for _, dep := range cfg.CompileTime {
-		if dep == coord {
+	for _, dep := range append(append(append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...) {
+		if sameCoord(dep, coord) {
 			return true
 		}
 	}
 	return false
+}
+
+// sameCoord reports whether two coordinates name the same
+// group:artifact:version, regardless of packaging/classifier
+// spelling (g:a:v vs g:a:aar:v vs g:a:jar:classifier:v).
+func sameCoord(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ca, err := resolver.ParseArtifactCoordinate(a)
+	if err != nil {
+		return false
+	}
+	cb, err := resolver.ParseArtifactCoordinate(b)
+	if err != nil {
+		return false
+	}
+	return ca.GroupID == cb.GroupID && ca.ArtifactID == cb.ArtifactID && ca.Version == cb.Version
 }
 
 func (dc *DepsCommand) buildLocalDepGraph(deps []string, isProvided bool, isLastSection bool) string {
