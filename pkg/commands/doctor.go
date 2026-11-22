@@ -58,6 +58,7 @@ func (d *DoctorCommand) Run() int {
 		checks = append(checks, d.checkTermux())
 	}
 	checks = append(checks, d.checkToolJars()...)
+	checks = append(checks, d.checkToolJarVersions()...)
 	checks = append(checks, d.checkConfig())
 	checks = append(checks, d.checkCompileSDK())
 	checks = append(checks, d.checkNDK())
@@ -114,7 +115,10 @@ var javacVersionRe = regexp.MustCompile(`javac (\d+)(?:\.(\d+))?`)
 // checkJava requires javac (JDK 11+; 17+ recommended) from the JDK the
 // build actually uses: a project's `java_home` wins over PATH, so
 // doctor checks that JDK's javac when one is configured instead of
-// passing on PATH while the build fails (or vice versa).
+// passing on PATH while the build fails (or vice versa). JDK 11–16 is
+// Java-only: a Kotlin project on it fails, because the Kotlin daemon
+// needs JDK 17+ (see ci.go), so that combination is a failure, not a
+// warning.
 //
 // (There is no Go check: building an extension never invokes Go — the
 // old "Go >= 1.26" requirement failed users who only ever run the
@@ -122,18 +126,26 @@ var javacVersionRe = regexp.MustCompile(`javac (\d+)(?:\.(\d+))?`)
 func (d *DoctorCommand) checkJava() doctorCheck {
 	name := "JDK (javac)"
 	javacPath := ""
+	// The project config, when one loads: its java_home picks the
+	// JDK, and its kotlin flag decides whether 11–16 is a warning
+	// (Java-only) or a failure (Kotlin needs 17+).
+	var cfg *config.Config
 	if cfgFile := d.fs.ConfigFile(); cfgFile != "" {
-		if cfg, err := config.LoadConfig(cfgFile); err == nil && cfg.JavaHome != "" {
-			d.fs.SetJavaHome(cfg.JavaHome)
-			jh, err := d.fs.JavaHomeDir()
-			if err != nil {
-				return doctorCheck{"JDK (java_home)", "fail", err.Error(), "Point java_home at a real JDK directory, or remove it to use the system JDK."}
-			}
-			name = "JDK (java_home)"
-			javacPath = filepath.Join(jh, "bin", "javac")
-			if runtime.GOOS == "windows" {
-				javacPath += ".exe"
-			}
+		if c, err := config.LoadConfig(cfgFile); err == nil {
+			cfg = c
+		}
+	}
+	kotlinProject := cfg != nil && cfg.Kotlin.Enabled
+	if cfg != nil && cfg.JavaHome != "" {
+		d.fs.SetJavaHome(cfg.JavaHome)
+		jh, err := d.fs.JavaHomeDir()
+		if err != nil {
+			return doctorCheck{"JDK (java_home)", "fail", err.Error(), "Point java_home at a real JDK directory, or remove it to use the system JDK."}
+		}
+		name = "JDK (java_home)"
+		javacPath = filepath.Join(jh, "bin", "javac")
+		if runtime.GOOS == "windows" {
+			javacPath += ".exe"
 		}
 	}
 	if javacPath == "" {
@@ -162,7 +174,10 @@ func (d *DoctorCommand) checkJava() doctorCheck {
 		return doctorCheck{name, "fail", ver + " (need JDK 11 or newer)", "Install a JDK 17+ (Temurin: https://adoptium.net/)."}
 	}
 	if major < 17 {
-		return doctorCheck{name, "warn", ver + " (17+ recommended)", "JDK 17+ is recommended — some tools need it."}
+		if kotlinProject {
+			return doctorCheck{name, "fail", ver + " (Kotlin projects need JDK 17+)", "Install a JDK 17+ (Temurin: https://adoptium.net/) — the Kotlin daemon needs JDK 17+."}
+		}
+		return doctorCheck{name, "warn", ver + " (17+ recommended; JDK 11–16 is Java-only — Kotlin projects need 17+)", "JDK 17+ is recommended — Kotlin projects need it."}
 	}
 	// Resolve symlinks first: on many systems javac is a symlink
 	// (e.g. /usr/bin/javac -> /etc/alternatives/javac -> the real
@@ -269,7 +284,7 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 	// Gradle launcher jar: the one file that is a Git LFS pointer in a
 	// fresh clone. Maven covers sync without it, so this is a
 	// warning, not a failure.
-	if gradleJar, err := d.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.2.jar"); err != nil {
+	if gradleJar, err := d.fs.ResolveFilePath("tools", services.GradleLauncherJar); err != nil {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "not found", "Run `git lfs pull` to download it, or keep using Maven (the default fallback)."})
 	} else if isLFSpointerFile(gradleJar) {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "is a Git LFS pointer, not the real jar", "Run `git lfs pull` to download it, or keep using Maven (the default fallback)."})
@@ -297,6 +312,118 @@ func (d *DoctorCommand) checkJarFile(name, path, fix string) doctorCheck {
 		size = fmt.Sprintf(" (%.1f KB)", float64(info.Size())/1024)
 	}
 	return doctorCheck{name, "ok", filepath.Base(path) + size, ""}
+}
+
+// checkToolJarVersions probes what existence/zip-validity cannot: the
+// bundled R8's real version (`R8 --version`, the same call
+// checkJavaVersionR8 makes), and the presence of the desugar JDK-libs
+// jar + config and — for Xtend projects — the Xtend compiler jars.
+// A probe that cannot run only warns: the jar-existence checks above
+// already fail on a missing jar, so an un-runnable probe must not
+// double-report. The Xtend check only runs for `xtend: true`
+// projects: the compiler jars arrive with `aixfy sync`, so a project
+// that never uses Xtend must not fail for lacking them. No network is
+// involved anywhere here — every probe runs against jars already on
+// disk.
+func (d *DoctorCommand) checkToolJarVersions() []doctorCheck {
+	var checks []doctorCheck
+	if c := d.checkR8Version(); c != nil {
+		checks = append(checks, *c)
+	}
+	checks = append(checks, d.checkDesugarLibs()...)
+	if c := d.checkXtendCompiler(); c != nil {
+		checks = append(checks, *c)
+	}
+	return checks
+}
+
+// checkR8Version runs the bundled d8.jar's `R8 --version` and reports
+// the version it prints. A stale R8 is a warning, not a failure: it
+// only breaks `java_version: 21` builds (which need R8 8.x+), while
+// 11/17 builds still dex. Returns nil when the jar itself is missing
+// — checkToolJars already fails on that.
+func (d *DoctorCommand) checkR8Version() *doctorCheck {
+	r8Jar, err := d.lib.R8Jar()
+	if err != nil {
+		return nil
+	}
+	out, err := exec.Command(d.fs.JavaExe(), "-cp", r8Jar, "com.android.tools.r8.R8", "--version").Output()
+	if err != nil {
+		return &doctorCheck{"R8 version", "warn", "could not run `R8 --version`", "Make sure `java` runs — the bundled R8 version could not be verified."}
+	}
+	ver := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(ver, "R8 ") {
+		return &doctorCheck{"R8 version", "warn", "unexpected `R8 --version` output: " + ver, ""}
+	}
+	rest := strings.TrimPrefix(ver, "R8 ")
+	major, err := strconv.Atoi(strings.SplitN(rest, ".", 2)[0])
+	if err != nil {
+		return &doctorCheck{"R8 version", "warn", "could not parse a version from " + ver, ""}
+	}
+	version := strings.Fields(rest)[0]
+	if major < 8 {
+		return &doctorCheck{"R8 version", "warn", "R8 " + version + " — too old for java_version: 21 (needs R8 8.x+)", "Restore lib/tools/d8.jar from git (the bundled R8 8.13.25)."}
+	}
+	return &doctorCheck{"R8 version", "ok", "R8 " + version, ""}
+}
+
+// checkDesugarLibs verifies the two files a desugar build needs: the
+// desugared JDK library implementations jar and its configuration
+// jar. Both ship bundled in lib/tools/ like d8.jar; the jar also has
+// a build-libs-box fallback (the same one the build uses), and the
+// config jar is looked up there too — without extracting anything,
+// so doctor stays read-only. A missing pair is a failure: the jars
+// are part of the install, not something sync downloads per project.
+func (d *DoctorCommand) checkDesugarLibs() []doctorCheck {
+	name := "Desugar JDK-libs jar"
+	jar, err := d.lib.DesugarJdkLibsJar()
+	if err != nil {
+		return []doctorCheck{{name, "fail", "missing: " + err.Error(), "Restore lib/tools/desugar_jdk_libs-1.1.5.jar from git, or run `aixfy sync`."}}
+	}
+	checks := []doctorCheck{d.checkJarFile(name, jar, "Restore lib/tools/desugar_jdk_libs-1.1.5.jar from git.")}
+
+	configName := "Desugar JDK-libs config"
+	configJar, err := d.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-1.1.5.jar")
+	if err != nil {
+		// Bundled jar absent: the build-libs box may still hold
+		// the configuration artifact (installed without the
+		// bundled jar). Scan it read-only — DesugarJdkLibsConfig
+		// would extract the JSON into the build dir, and doctor
+		// must not write project files.
+		arts, aerr := d.lib.BuildLibArtifacts()
+		if aerr == nil {
+			for _, art := range arts {
+				if art.Coordinate == services.DesugarJdkLibsConfigCoord {
+					if j, jerr := art.ClassesJar(); jerr == nil {
+						configJar = j
+					}
+					break
+				}
+			}
+		}
+		if configJar == "" {
+			checks = append(checks, doctorCheck{configName, "fail", "missing: desugar_jdk_libs_configuration jar not found", "Restore lib/tools/desugar_jdk_libs_configuration-1.1.5.jar from git, or run `aixfy sync`."})
+			return checks
+		}
+	}
+	checks = append(checks, d.checkJarFile(configName, configJar, "Restore lib/tools/desugar_jdk_libs_configuration-1.1.5.jar from git."))
+	return checks
+}
+
+// checkXtendCompiler verifies the Xtend compiler jars for a project
+// that sets `xtend: true`. They resolve through the build-libs box
+// that `aixfy sync` fills, so a missing set means sync has not run
+// (or failed). Returns nil for any other project.
+func (d *DoctorCommand) checkXtendCompiler() *doctorCheck {
+	cfg, err := config.LoadConfig(d.fs.ConfigFile())
+	if err != nil || cfg == nil || !cfg.Xtend {
+		return nil
+	}
+	jars, err := d.lib.XtendCompilerJars()
+	if err != nil || len(jars) == 0 {
+		return &doctorCheck{"Xtend compiler jars", "fail", "missing — the Xtend compiler jars are not resolved yet", "Run `aixfy sync` in this project to download them."}
+	}
+	return &doctorCheck{"Xtend compiler jars", "ok", fmt.Sprintf("%d jar(s)", len(jars)), ""}
 }
 
 // checkCompileSDK shows the effective compile_sdk level and the
@@ -351,7 +478,7 @@ func (d *DoctorCommand) checkNDK() doctorCheck {
 	name := "NDK (native libraries)"
 	dir, version := findNDK()
 	if dir == "" {
-		return doctorCheck{name, "warn", "not installed — native libraries still pack, but .so files ship unstripped and C/C++ cannot compile", "Install the NDK with `sdkmanager \"ndk;28.2.13676358\"` (or Android Studio's SDK Manager) and set ANDROID_NDK_HOME to the NDK directory."}
+		return doctorCheck{name, "warn", "not installed — native libraries still pack, but .so files ship unstripped and C/C++ cannot compile", "Install the NDK with `sdkmanager \"ndk;30.0.16248370\"` (or Android Studio's SDK Manager) and set ANDROID_NDK_HOME to the NDK directory."}
 	}
 	detail := fmt.Sprintf("%s (%s)", ndkReleaseName(dir, version), dir)
 	var missing []string
@@ -834,7 +961,7 @@ func (d *DoctorCommand) missingIdeaLibs(path string) []string {
 // pointer, or not a valid jar. With a good jar already present,
 // Git LFS is irrelevant to this install.
 func (d *DoctorCommand) gradleLauncherNeedsLFS() bool {
-	gradleJar, err := d.fs.ResolveFilePath("tools", "aixfy-gradle-9.9.2.jar")
+	gradleJar, err := d.fs.ResolveFilePath("tools", services.GradleLauncherJar)
 	if err != nil {
 		return true
 	}

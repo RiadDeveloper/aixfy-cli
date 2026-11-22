@@ -35,12 +35,13 @@ import (
 // on the compile classpath and merge into AndroidRuntime.jar —
 // MIT's runtime does not provide them, unlike the Kotlin stdlib.
 //
-// Why 2.38.0: it is the newest Xtend with a compiler jar on Maven
-// Central. 2.40.0 and later publish org.eclipse.xtend.core as
-// packaging "pom" only (the bundles moved under the relocated
-// parent), so there is no compiler jar to fetch under that
-// coordinate. Pinning the version here means a newer Xtend needs a
-// deliberate change, not a silent drift.
+// Why 2.38.0: a deliberate pin, not a hard ceiling. 2.40.0 and
+// later moved org.eclipse.xtend.core to groupId org.eclipse.xtext
+// (Maven relocation), so a newer compiler jar exists under the new
+// coordinates — 2.38.0 is simply the newest under the old
+// coordinates, and the version aixfy is verified against. Pinning
+// the version here means a newer Xtend needs a deliberate change,
+// not a silent drift.
 //
 // The generated Java lives in `.AIXFY/build/gen/xtend/` (build
 // intermediates only, never in `src/`), and the fingerprint already

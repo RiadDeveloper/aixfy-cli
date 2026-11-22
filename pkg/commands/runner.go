@@ -71,7 +71,10 @@ var knownLongFlags = map[string]bool{
 	"no-build": true, "list": true, "robolectric": true,
 	"no-upgrade-check": true,
 	"component":        true, "type": true, "print": true, "to": true,
-	"yml": true,
+	"yml":            true,
+	"case-sensitive": true, "self": true, "manifest": true,
+	"del-remote": true, "del-local": true, "no-sources": true,
+	"dry-run": true, "update": true,
 }
 
 func normalizeArgs(args []string) []string {
@@ -500,6 +503,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var sbAlphabeticalFlag bool
 	var sbNoUpgradeCheckFlag bool
 	var sbYmlFlag string
+	var sbSelfFlag bool
+	var sbManifestFlag bool
+	var sbDelRemoteFlag bool
+	var sbDelLocalFlag bool
+	var sbNoSourcesFlag bool
 	var syncBuildCmd = &cobra.Command{
 		Use:   "build",
 		Short: "Syncs dependencies, then builds the extension project in the current working directory.",
@@ -541,7 +549,13 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			builder.forceRebuild = sbForceFlag
 			os.Exit(runSyncThenBuild(
 				func() int {
-					code := deps.RunSync(false, false, sbForceFlag, sbGradleFlag, sbMavenFlag)
+					code := deps.RunSyncWithOptions(false, false, sbForceFlag, sbGradleFlag, sbMavenFlag, SyncOptions{
+						Self:      sbSelfFlag,
+						Manifest:  sbManifestFlag,
+						DelRemote: sbDelRemoteFlag,
+						DelLocal:  sbDelLocalFlag,
+						NoSources: sbNoSourcesFlag,
+					})
 					// Same upgrade notice as `aixfy sync`: only
 					// after the sync itself succeeded, never
 					// failing the sync or the build that follows.
@@ -573,6 +587,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVarP(&sbAlphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
 	syncBuildCmd.Flags().StringVar(&sbYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml, for both the sync and the build (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
+	syncBuildCmd.Flags().BoolVar(&sbSelfFlag, "self", false, "Sync only the tool's own jars (android.jar, resolvers, compilers). Works outside any project, with no aixfy.yml; without it, sync outside a project fails naming the missing aixfy.yml.")
+	syncBuildCmd.Flags().BoolVar(&sbManifestFlag, "manifest", false, "Merge src/AndroidManifest.xml with the dependency manifests after syncing, writing .AIXFY/build/files/AndroidManifest.xml (the same file a build writes).")
+	syncBuildCmd.Flags().BoolVar(&sbDelRemoteFlag, "del-remote", false, "Remove this project's remote dependencies from the resolver cache, then stop (no sync runs). Run 'aixfy sync' again to download them.")
+	syncBuildCmd.Flags().BoolVar(&sbDelLocalFlag, "del-local", false, "Remove this project's locally parsed AARs (the extracted copies under .AIXFY/build/extracted-aars/) from the cache, then stop (no sync runs). The AAR files in deps/ are never touched.")
+	syncBuildCmd.Flags().BoolVar(&sbNoSourcesFlag, "no-sources", false, "Skip downloading -sources.jar artifacts while resolving. Sources already on disk stay attached in the editor files.")
 	syncCmd.AddCommand(syncBuildCmd)
 
 	var treeCmd = &cobra.Command{
@@ -604,6 +623,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	depsCmd.AddCommand(treeCmd)
 
 	var updateOutdatedFlag bool
+	var outdatedYmlFlag string
 	var outdatedCmd = &cobra.Command{
 		Use:   "outdated",
 		Short: "Lists dependencies with newer versions available, and updates them with --update.",
@@ -619,6 +639,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
+			if err := applyYmlFlag(fs, outdatedYmlFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
 			lib, err := services.NewLibService(fs, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -630,6 +654,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 	outdatedCmd.Flags().BoolVarP(&updateOutdatedFlag, "update", "u", false, "Rewrite aixfy.yml with the latest versions and sync.")
+	outdatedCmd.Flags().StringVar(&outdatedYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). With --update, that file is the one rewritten. Relative to the project directory, or absolute.")
 	depsCmd.AddCommand(outdatedCmd)
 
 	// Upgrade Command
@@ -713,7 +738,7 @@ you already have is refused unless --force is given.`,
 			}
 		},
 	}
-	migrateCmd.PersistentFlags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, backing up old folders.")
+	migrateCmd.PersistentFlags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, backing up old folders. (default true; pass --in-place=false for out-of-place)")
 	migrateCmd.PersistentFlags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
 
 	var migrateRushCmd = &cobra.Command{
@@ -973,6 +998,7 @@ you already have is refused unless --force is given.`,
 	// current project (gap 21). Explicit and opt-in: generation is
 	// NOT default-on at `create`.
 	var ciForceFlag, ciDryRunFlag bool
+	var ciYmlFlag string
 	var ciCmd = &cobra.Command{
 		Use:   "ci",
 		Short: "Generates a GitHub Actions workflow (.github/workflows/build.yml) that builds this extension in CI.",
@@ -986,12 +1012,17 @@ you already have is refused unless --force is given.`,
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
+			if err := applyYmlFlag(fs, ciYmlFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
 			ci := NewCICommand(fs, lgr)
 			os.Exit(ci.RunCI(ciForceFlag, ciDryRunFlag))
 		},
 	}
 	ciCmd.Flags().BoolVar(&ciForceFlag, "force", false, "Overwrite an existing .github/workflows/build.yml.")
 	ciCmd.Flags().BoolVar(&ciDryRunFlag, "dry-run", false, "Print the workflow to stdout instead of writing it.")
+	ciCmd.Flags().StringVar(&ciYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// IDE Command — regenerates the editor files for the current project.
 	var ideCmd = newIdeCmd()
@@ -1307,11 +1338,49 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			fmt.Println(color.RedString("Invalid selection. Try again."))
 		}
 
+		fmt.Println("\nKeep the typed case in the project and package names?")
+		fmt.Println("  [1] No (normalise: lower-case package, PascalCase class)")
+		fmt.Println("  [2] Yes (keep the typed case)")
+		var caseChoice int
+		for {
+			fmt.Print("Enter selection (1-2): ")
+			input, err := reader.ReadString('\n')
+			if err != nil {
+				menuInputError()
+			}
+			input = strings.TrimSpace(input)
+			val, err := strconv.Atoi(input)
+			if err == nil && val >= 1 && val <= 2 {
+				caseChoice = val - 1
+				break
+			}
+			fmt.Println(color.RedString("Invalid selection. Try again."))
+		}
+
+		fmt.Println("\nWrite the full aixfy.yml key set?")
+		fmt.Println("  [1] No (starter set)")
+		fmt.Println("  [2] Yes (full key set with defaults)")
+		var allChoice int
+		for {
+			fmt.Print("Enter selection (1-2): ")
+			input, err := reader.ReadString('\n')
+			if err != nil {
+				menuInputError()
+			}
+			input = strings.TrimSpace(input)
+			val, err := strconv.Atoi(input)
+			if err == nil && val >= 1 && val <= 2 {
+				allChoice = val - 1
+				break
+			}
+			fmt.Println(color.RedString("Invalid selection. Try again."))
+		}
+
 		scaffolder := NewCreateCommand(fs, lgr, lib)
 		// Editor 4 is "all three", the same default the `create`
 		// command uses: 2 is IntelliJ+Eclipse only, which used to
 		// silently skip the VS Code files here.
-		os.Exit(scaffolder.Run(name, pkg, authorName, langChoice, 4, false, false))
+		os.Exit(scaffolder.Run(name, pkg, authorName, langChoice, 4, caseChoice == 1, allChoice == 1))
 
 	case 3: // Deps
 		fmt.Println("\nChoose dependencies action:")
