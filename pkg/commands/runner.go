@@ -965,6 +965,30 @@ you already have is refused unless --force is given.`,
 	testCmd.Flags().BoolVar(&testListFlag, "list", false, "List the discovered tests and exit.")
 	testCmd.Flags().BoolVar(&testRobolectricFlag, "robolectric", false, "Run tests under Robolectric (not in this version yet).")
 
+	// CI Command — generates the GitHub Actions workflow for the
+	// current project (gap 21). Explicit and opt-in: generation is
+	// NOT default-on at `create`.
+	var ciForceFlag, ciDryRunFlag bool
+	var ciCmd = &cobra.Command{
+		Use:   "ci",
+		Short: "Generates a GitHub Actions workflow (.github/workflows/build.yml) that builds this extension in CI.",
+		Args:  cobra.NoArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			ci := NewCICommand(fs, lgr)
+			os.Exit(ci.RunCI(ciForceFlag, ciDryRunFlag))
+		},
+	}
+	ciCmd.Flags().BoolVar(&ciForceFlag, "force", false, "Overwrite an existing .github/workflows/build.yml.")
+	ciCmd.Flags().BoolVar(&ciDryRunFlag, "dry-run", false, "Print the workflow to stdout instead of writing it.")
+
 	// IDE Command — regenerates the editor files for the current project.
 	var ideCmd = newIdeCmd()
 
@@ -980,7 +1004,7 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, versionCmd)
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can
