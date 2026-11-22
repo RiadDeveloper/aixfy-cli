@@ -4225,6 +4225,24 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	if cfg.JavaRelease() >= 11 {
 		rules = append(rules, "-dontwarn java.lang.invoke.StringConcatFactory")
 	}
+	// Xtend projects: the precompiled Xtend runtime libraries (xbase
+	// lib, xtend lib, and Guava via xtext) reference JDK/Android-absent
+	// classes and members that no extension ever executes — indy
+	// StringConcatFactory in the precompiled libs, Guava reflection's
+	// AnnotatedType, Guava's hashing method-handle classes, and
+	// Field/Method.canAccess (Java 9+). ProGuard fails every Xtend
+	// build on these ("Please correct the above warnings first")
+	// while R8 tolerates them, so `build -r` could never build an
+	// Xtend extension. Silence them when Xtend is on; the
+	// StringConcatFactory rule above is java_version-gated, but the
+	// Xtend libs carry the indy references regardless of it.
+	if cfg.Xtend {
+		rules = append(rules, "-dontwarn java.lang.invoke.StringConcatFactory")
+		rules = append(rules, "-dontwarn java.lang.reflect.AnnotatedType")
+		rules = append(rules, "-dontwarn com.google.common.reflect.**")
+		rules = append(rules, "-dontwarn com.google.common.hash.**")
+		rules = append(rules, "-dontwarn org.eclipse.xtext.xbase.lib.util.ReflectExtensions")
+	}
 	rules = append(rules, "-dontwarn kotlin.**")
 	rules = append(rules, "-dontwarn org.jetbrains.annotations.**")
 	// Kotlin metadata (NDK audit P1-1): R8 stripped @Metadata and
