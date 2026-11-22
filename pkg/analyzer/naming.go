@@ -1,0 +1,327 @@
+package analyzer
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+// NamingConventionRule — MIT's naming conventions for extensions
+// (community topic 22186, Taifun): UpperCamelCase for the component
+// and for property, method and event names, lowerCamelCase for
+// parameter names, no underscores anywhere. Fast prints these as
+// warnings (v1.2.1, extended v1.2.2 to helper blocks, choice
+// arguments and fn/event parameters; moved into the annotation
+// processor in v4.5.0) — so this rule warns only, and the build
+// continues.
+//
+// Scope (Fast's posts 117 + 122): component / property / method /
+// event names, helper-block names, arguments of choices, parameters
+// of functions and events. The exact warning text is aixfy's own
+// (Fast publishes none), and two predicates are aixfy's own because
+// Fast's are UNKNOWN: helper-block names are the OptionList enum
+// TYPE names (UpperCamelCase, like every other block-visible name),
+// and choice arguments are the enum CONSTANT names, checked for the
+// standard Java enum-constant style (all caps, digits, underscores)
+// — MIT's own option enums are written that way, and the constant
+// shows verbatim in the dropdown, so a lowercase constant is a
+// visible mistake, not a style nit.
+type NamingConventionRule struct{}
+
+func (r *NamingConventionRule) Name() string { return "NamingConvention" }
+
+var (
+	upperCamelRe = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+	lowerCamelRe = regexp.MustCompile(`^[a-z][A-Za-z0-9]*$`)
+	enumConstRe  = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+)
+
+// isUpperCamelCase reports whether name follows MIT's UpperCamelCase:
+// first letter capital, no underscores. Acronyms (URL, HTTP) pass —
+// they are capitalised throughout, which is the convention's own
+// allowance for initialisms.
+func isUpperCamelCase(name string) bool {
+	return upperCamelRe.MatchString(name)
+}
+
+// isLowerCamelCase reports whether name follows MIT's lowerCamelCase:
+// first letter lower-case, no underscores.
+func isLowerCamelCase(name string) bool {
+	return lowerCamelRe.MatchString(name)
+}
+
+// toUpperCamel converts a name to its UpperCamelCase form: split on
+// underscores and lower->Upper boundaries, TitleCase each word.
+func toUpperCamel(name string) string {
+	var words []string
+	var cur strings.Builder
+	for i, c := range name {
+		if c == '_' {
+			if cur.Len() > 0 {
+				words = append(words, cur.String())
+				cur.Reset()
+			}
+			continue
+		}
+		if i > 0 && unicode.IsUpper(c) && cur.Len() > 0 {
+			prev := []rune(cur.String())
+			if unicode.IsLower(prev[len(prev)-1]) {
+				words = append(words, cur.String())
+				cur.Reset()
+			}
+		}
+		cur.WriteRune(c)
+	}
+	if cur.Len() > 0 {
+		words = append(words, cur.String())
+	}
+	var b strings.Builder
+	for _, w := range words {
+		if w == "" {
+			continue
+		}
+		r := []rune(strings.ToLower(w))
+		r[0] = unicode.ToUpper(r[0])
+		b.WriteString(string(r))
+	}
+	return b.String()
+}
+
+// toLowerCamel converts a name to its lowerCamelCase form.
+func toLowerCamel(name string) string {
+	up := toUpperCamel(name)
+	if up == "" {
+		return up
+	}
+	r := []rune(up)
+	r[0] = unicode.ToLower(r[0])
+	return string(r)
+}
+
+// toUpperSnake converts an enum constant name to UPPER_SNAKE_CASE.
+func toUpperSnake(name string) string {
+	runes := []rune(name)
+	var b strings.Builder
+	for i, c := range runes {
+		if c == '_' {
+			b.WriteRune(c)
+			continue
+		}
+		if i > 0 && unicode.IsUpper(c) {
+			if unicode.IsLower(runes[i-1]) || (i+1 < len(runes) && unicode.IsLower(runes[i+1])) {
+				b.WriteRune('_')
+			}
+		}
+		b.WriteRune(unicode.ToUpper(c))
+	}
+	return b.String()
+}
+
+func (r *NamingConventionRule) Check(ctx *SourceContext) []Diagnostic {
+	var diags []Diagnostic
+	warn := func(file string, line int, format string, args ...any) {
+		diags = append(diags, Diagnostic{
+			Level:   "WARNING",
+			Message: fmt.Sprintf(format, args...),
+			File:    fmt.Sprintf("%s:%d", file, line),
+		})
+	}
+
+	// Component names: one component per file in practice — the
+	// class carrying the block declarations. Checked once per
+	// class, not once per member.
+	seenClass := make(map[string]bool)
+	for _, d := range ctx.Decls {
+		if seenClass[d.Class] {
+			continue
+		}
+		seenClass[d.Class] = true
+		if !isUpperCamelCase(d.Class) {
+			warn(d.File, d.Line, "Component name %q should be UpperCamelCase (e.g. %q) — MIT's naming conventions (community topic 22186) ask for a capital first letter and no underscores.", d.Class, toUpperCamel(d.Class))
+		}
+	}
+
+	for _, d := range ctx.Decls {
+		kindName := d.Kind
+		switch d.Kind {
+		case "method":
+			kindName = "Method"
+		case "event":
+			kindName = "Event"
+		case "property":
+			kindName = "Property"
+		}
+		if !isUpperCamelCase(d.Name) {
+			diags = append(diags, Diagnostic{
+				Level:      "WARNING",
+				Message:    fmt.Sprintf("%s name %q should be UpperCamelCase (e.g. %q) — MIT's naming conventions (community topic 22186) ask for a capital first letter and no underscores.", kindName, d.Name, toUpperCamel(d.Name)),
+				File:       fmt.Sprintf("%s:%d", d.File, d.Line),
+				Suggestion: fmt.Sprintf("Rename it to %q.", toUpperCamel(d.Name)),
+			})
+		}
+		for i, p := range d.ParamNames {
+			if p == "" {
+				continue
+			}
+			if !isLowerCamelCase(p) {
+				diags = append(diags, Diagnostic{
+					Level:      "WARNING",
+					Message:    fmt.Sprintf("Parameter %q of %s %q should be lowerCamelCase (e.g. %q) — MIT's naming conventions (community topic 22186) ask for a lower-case first letter and no underscores.", p, kindName, d.Name, toLowerCamel(p)),
+					File:       fmt.Sprintf("%s:%d", d.File, d.Line),
+					Suggestion: fmt.Sprintf("Rename parameter %d to %q.", i+1, toLowerCamel(p)),
+				})
+			}
+		}
+	}
+
+	// Helper blocks: the OptionList enums behind @Options dropdowns.
+	// Their type names are block-visible, so they follow the same
+	// UpperCamelCase rule; their constants are the choice arguments
+	// shown in the dropdown, checked for enum-constant style.
+	_, depIfaces := collectDepJarOptionEnums(ctx.FS, ctx.DepClasspath)
+	optionEnums := collectOptionListEnums(ctx.Files, depIfaces)
+	for _, f := range ctx.Files {
+		for _, e := range scanOptionEnums(f) {
+			if !optionEnums[e.name] && !optionEnums[e.fqName] {
+				continue // not an OptionList enum — not a helper block
+			}
+			if !isUpperCamelCase(e.name) {
+				warn(f.Path, e.line, "Helper-block enum %q should be UpperCamelCase (e.g. %q) — it names the dropdown shown in the Designer.", e.name, toUpperCamel(e.name))
+			}
+			for _, c := range e.consts {
+				if !enumConstRe.MatchString(c.name) {
+					diags = append(diags, Diagnostic{
+						Level:      "WARNING",
+						Message:    fmt.Sprintf("Choice %q in helper block %q should be written in upper case (e.g. %q) — the name shows verbatim in the dropdown.", c.name, e.name, toUpperSnake(c.name)),
+						File:       fmt.Sprintf("%s:%d", f.Path, c.line),
+						Suggestion: fmt.Sprintf("Rename the choice to %q.", toUpperSnake(c.name)),
+					})
+				}
+			}
+		}
+	}
+	return diags
+}
+
+// optionEnum is one enum declaration in a source file: its simple and
+// fully-qualified names and its constants (name + line each).
+type optionEnum struct {
+	name   string
+	fqName string
+	line   int
+	consts []enumConst
+}
+
+type enumConst struct {
+	name string
+	line int
+}
+
+var (
+	javaEnumDeclRe = regexp.MustCompile(`\benum\s+(\w+)`)
+	ktEnumDeclRe   = regexp.MustCompile(`\benum\s+class\s+(\w+)`)
+	enumIdentRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
+)
+
+// scanOptionEnums finds the enum declarations in one file with their
+// constants. Constants are the identifiers at the start of the enum
+// body, comma-separated, up to the first ';' (or the closing brace):
+// `enum Size { SMALL, MEDIUM, LARGE }` and
+// `enum Size { SMALL("s"), MEDIUM("m"); ... }` both yield the three
+// names. Anything after the first ';' is methods/fields, not choices.
+func scanOptionEnums(f SourceFile) []optionEnum {
+	text := strings.Join(f.Lines, "\n")
+	pkg := ""
+	if m := enumPkgRe.FindStringSubmatch(text); m != nil {
+		pkg = m[1]
+	}
+	enumRe := javaEnumDeclRe
+	if f.Lang == "kotlin" {
+		enumRe = ktEnumDeclRe
+	}
+	var out []optionEnum
+	for _, loc := range enumRe.FindAllStringSubmatchIndex(text, -1) {
+		name := text[loc[2]:loc[3]]
+		line := 1 + strings.Count(text[:loc[0]], "\n")
+		fq := name
+		if pkg != "" {
+			fq = pkg + "." + name
+		}
+		e := optionEnum{name: name, fqName: fq, line: line}
+		// The body opens at the first '{' after the declaration;
+		// constants run to the first ';' at depth 0 inside it.
+		rest := text[loc[1]:]
+		open := strings.Index(rest, "{")
+		if open < 0 {
+			out = append(out, e)
+			continue
+		}
+		body := rest[open+1:]
+		depth := 1
+		i := 0
+		for i < len(body) && depth > 0 {
+			c := body[i]
+			switch c {
+			case '{':
+				depth++
+				i++
+			case '}':
+				depth--
+				i++
+			case ';':
+				if depth == 1 {
+					i = len(body)
+					break
+				}
+				i++
+			case '"':
+				i++
+				for i < len(body) && body[i] != '"' {
+					if body[i] == '\\' {
+						i++
+					}
+					i++
+				}
+				if i < len(body) {
+					i++
+				}
+			default:
+				i++
+			}
+		}
+		constsText := body[:i]
+		// Cut at the first ';' inside the constants region (a
+		// constant with a class body, e.g. SMALL { ... }, ends the
+		// list only at its own ';' — the loop above already stopped
+		// there, so this is just the plain case).
+		if semi := strings.Index(constsText, ";"); semi >= 0 {
+			constsText = constsText[:semi]
+		}
+		baseLine := line + strings.Count(rest[:open+1], "\n")
+		e.consts = parseEnumConsts(constsText, baseLine)
+		out = append(out, e)
+	}
+	return out
+}
+
+// parseEnumConsts splits an enum constant list on top-level commas and
+// takes the leading identifier of each part, with its line number.
+func parseEnumConsts(list string, baseLine int) []enumConst {
+	var consts []enumConst
+	for _, part := range splitParams(list) {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		// Skip anything that is not a constant: a stray annotation
+		// or a constructor call fragment.
+		m := enumIdentRe.FindString(part)
+		if m == "" {
+			continue
+		}
+		line := baseLine + strings.Count(list[:strings.Index(list, part)], "\n")
+		consts = append(consts, enumConst{name: m, line: line})
+	}
+	return consts
+}

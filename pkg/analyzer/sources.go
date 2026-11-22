@@ -40,6 +40,7 @@ var SourceRules = []SourceRule{
 	&DuplicateBlockRule{},
 	&BlockReturnTypeRule{},
 	&MinSdkApiRule{},
+	&NamingConventionRule{},
 }
 
 // SourceContext is the shared input for source rules: the project files,
@@ -76,6 +77,11 @@ type blockDecl struct {
 	Name       string
 	ReturnType string
 	Params     []string // raw type of each parameter
+	// ParamNames runs parallel to Params: the declared name of each
+	// parameter. The naming rule (lowerCamelCase) and the
+	// dispatchEvent sequential-names check read these; the type
+	// rules above never needed them, so they were not captured.
+	ParamNames []string
 	File       string
 	Line       int
 }
@@ -360,9 +366,10 @@ func scanBlocks(sf SourceFile) []blockDecl {
 				// also drop real methods returning the own type
 				// (factory methods like "public static Widget
 				// create(...)"), hiding them from every rule.
+				types, names := javaParams(params)
 				return blockDecl{
 					Class: className, Kind: pendingKind, Name: name,
-					ReturnType: ret, Params: javaParamTypes(params),
+					ReturnType: ret, Params: types, ParamNames: names,
 					File: sf.Path, Line: line,
 				}, true
 			}
@@ -373,9 +380,10 @@ func scanBlocks(sf SourceFile) []blockDecl {
 			if ret == "" {
 				ret = "Unit"
 			}
+			types, names := kotlinParams(m[2])
 			return blockDecl{
 				Class: className, Kind: pendingKind, Name: m[1],
-				ReturnType: ret, Params: kotlinParamTypes(m[2]),
+				ReturnType: ret, Params: types, ParamNames: names,
 				File: sf.Path, Line: line,
 			}, true
 		}
@@ -557,8 +565,11 @@ func splitParams(list string) []string {
 	return parts
 }
 
-func javaParamTypes(list string) []string {
-	var types []string
+// javaParams splits a Java parameter list into parallel type and name
+// slices ("Type name", "final Type name", "String... values"). A part
+// with no name (a lone type) contributes a type with an empty name, so
+// the two slices stay aligned.
+func javaParams(list string) (types, names []string) {
 	for _, p := range splitParams(list) {
 		p = strings.TrimSpace(p)
 		if p == "" {
@@ -575,17 +586,23 @@ func javaParamTypes(list string) []string {
 		// except the last word.
 		fields := strings.Fields(p)
 		if len(fields) < 2 {
+			types = append(types, strings.TrimSuffix(strings.TrimSpace(p), "..."))
+			names = append(names, "")
 			continue
 		}
 		t := strings.Join(fields[:len(fields)-1], " ")
 		t = strings.TrimPrefix(t, "final ")
 		types = append(types, strings.TrimSuffix(strings.TrimSpace(t), "..."))
+		names = append(names, strings.TrimPrefix(strings.TrimSuffix(fields[len(fields)-1], "..."), "..."))
 	}
-	return types
+	return types, names
 }
 
-func kotlinParamTypes(list string) []string {
-	var types []string
+// kotlinParams splits a Kotlin parameter list into parallel type and
+// name slices ("name: Type", "name: Type = default"). A part with no
+// colon contributes a type with an empty name, so the two slices stay
+// aligned.
+func kotlinParams(list string) (types, names []string) {
 	for _, p := range splitParams(list) {
 		p = strings.TrimSpace(p)
 		if p == "" {
@@ -599,6 +616,8 @@ func kotlinParamTypes(list string) []string {
 		// "name: Type" or "name: Type = default"
 		idx := strings.Index(p, ":")
 		if idx < 0 {
+			types = append(types, strings.TrimSpace(p))
+			names = append(names, "")
 			continue
 		}
 		t := strings.TrimSpace(p[idx+1:])
@@ -606,8 +625,9 @@ func kotlinParamTypes(list string) []string {
 			t = strings.TrimSpace(t[:eq])
 		}
 		types = append(types, t)
+		names = append(names, strings.TrimSpace(p[:idx]))
 	}
-	return types
+	return types, names
 }
 
 // --- Yail type check ---------------------------------------------------
