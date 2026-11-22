@@ -695,7 +695,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		return 1
 	}
 
-	if err := dc.ensureEditorFiles(providedList, extDeps); err != nil {
+	if err := dc.ensureEditorFiles(providedList, extDeps, editorAll); err != nil {
 		dc.lgr.StopTask(false)
 		dc.lgr.Err(fmt.Sprintf("Failed to create editor files: %v", err))
 		return 1
@@ -1177,8 +1177,10 @@ func writeEditorFileIfMissing(path, content string) error {
 // project that never had them (or lost one file). Files that already
 // exist are left alone — the update* calls that run right after this
 // rewrite their contents from the resolved dependencies. The Kotlin
-// facet follows the project config.
-func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact) error {
+// facet follows the project config. editor filters which set is
+// created (editorIntellij / editorEclipse / editorAll — see ide_cmd.go);
+// `aixfy sync` and migrate always pass editorAll.
+func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact, editor int) error {
 	projectDir := dc.fs.Cwd
 	paramName := dc.editorParamName()
 
@@ -1187,53 +1189,60 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 		kotlin = cfg.Kotlin.Enabled
 	}
 
-	ideaDir := filepath.Join(projectDir, ".idea")
-	libsDir := filepath.Join(ideaDir, "libraries")
-	if err := os.MkdirAll(libsDir, 0755); err != nil {
-		return err
-	}
+	wantIntellij := editor == editorIntellij || editor == editorAll
+	wantEclipse := editor == editorEclipse || editor == editorAll
 
-	// Provided jars/sources for provided-deps.xml.
-	var providedJars []string
-	var providedSources []string
-	for _, art := range provided {
-		jar, err := art.ClassesJar()
-		if err == nil {
-			providedJars = append(providedJars, filepath.ToSlash(jar))
-			if art.SourcesJar != "" {
-				providedSources = append(providedSources, filepath.ToSlash(art.SourcesJar))
+	if wantIntellij {
+		ideaDir := filepath.Join(projectDir, ".idea")
+		libsDir := filepath.Join(ideaDir, "libraries")
+		if err := os.MkdirAll(libsDir, 0755); err != nil {
+			return err
+		}
+
+		// Provided jars/sources for provided-deps.xml.
+		var providedJars []string
+		var providedSources []string
+		for _, art := range provided {
+			jar, err := art.ClassesJar()
+			if err == nil {
+				providedJars = append(providedJars, filepath.ToSlash(jar))
+				if art.SourcesJar != "" {
+					providedSources = append(providedSources, filepath.ToSlash(art.SourcesJar))
+				}
 			}
+		}
+
+		libNames := []string{"provided-deps", "local-deps"}
+		for _, lib := range extension {
+			libNames = append(libNames, lib.Coordinate)
+		}
+
+		if err := writeEditorFileIfMissing(filepath.Join(ideaDir, "misc.xml"), ijMiscXml); err != nil {
+			return err
+		}
+		if err := writeEditorFileIfMissing(filepath.Join(libsDir, "local-deps.xml"), ijLocalDepsXml); err != nil {
+			return err
+		}
+		if err := writeEditorFileIfMissing(filepath.Join(libsDir, "provided-deps.xml"), ijProvidedDepsXml(providedJars, providedSources)); err != nil {
+			return err
+		}
+		if err := writeEditorFileIfMissing(filepath.Join(ideaDir, paramName+".iml"), ijImlXml(libNames, kotlin)); err != nil {
+			return err
+		}
+		if err := writeEditorFileIfMissing(filepath.Join(ideaDir, "modules.xml"), ijModulesXml(paramName)); err != nil {
+			return err
 		}
 	}
 
-	libNames := []string{"provided-deps", "local-deps"}
-	for _, lib := range extension {
-		libNames = append(libNames, lib.Coordinate)
-	}
-
-	if err := writeEditorFileIfMissing(filepath.Join(ideaDir, "misc.xml"), ijMiscXml); err != nil {
-		return err
-	}
-	if err := writeEditorFileIfMissing(filepath.Join(libsDir, "local-deps.xml"), ijLocalDepsXml); err != nil {
-		return err
-	}
-	if err := writeEditorFileIfMissing(filepath.Join(libsDir, "provided-deps.xml"), ijProvidedDepsXml(providedJars, providedSources)); err != nil {
-		return err
-	}
-	if err := writeEditorFileIfMissing(filepath.Join(ideaDir, paramName+".iml"), ijImlXml(libNames, kotlin)); err != nil {
-		return err
-	}
-	if err := writeEditorFileIfMissing(filepath.Join(ideaDir, "modules.xml"), ijModulesXml(paramName)); err != nil {
-		return err
-	}
-
-	// Eclipse files.
-	if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".project"), dotProject(paramName)); err != nil {
-		return err
-	}
-	classes, sources := collectEditorJars(provided, extension)
-	if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".classpath"), dotClasspath(relativizePaths(projectDir, classes), relativizePathMap(projectDir, sources))); err != nil {
-		return err
+	if wantEclipse {
+		// Eclipse files.
+		if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".project"), dotProject(paramName)); err != nil {
+			return err
+		}
+		classes, sources := collectEditorJars(provided, extension)
+		if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".classpath"), dotClasspath(relativizePaths(projectDir, classes), relativizePathMap(projectDir, sources))); err != nil {
+			return err
+		}
 	}
 	return nil
 }

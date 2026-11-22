@@ -218,7 +218,7 @@ func TestEnsureEditorFilesCreatesMissing(t *testing.T) {
 	extension := []resolver.Artifact{
 		{Coordinate: "com.example:foo:1.0.0", ArtifactFile: "/libs/foo-1.0.0.jar", Packaging: "jar"},
 	}
-	if err := dc.ensureEditorFiles(provided, extension); err != nil {
+	if err := dc.ensureEditorFiles(provided, extension, editorAll); err != nil {
 		t.Fatalf("ensureEditorFiles: %v", err)
 	}
 
@@ -289,7 +289,7 @@ func TestEnsureEditorFilesCreatesMissing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".idea", "libraries", "provided-deps.xml"), []byte(sentinel), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := dc.ensureEditorFiles(provided, extension); err != nil {
+	if err := dc.ensureEditorFiles(provided, extension, editorAll); err != nil {
 		t.Fatalf("ensureEditorFiles (second run): %v", err)
 	}
 	again, err := os.ReadFile(filepath.Join(dir, ".idea", "libraries", "provided-deps.xml"))
@@ -319,7 +319,7 @@ func TestEnsureEditorFilesFillsPartial(t *testing.T) {
 	}
 
 	dc := testDepsCommand(t, dir)
-	if err := dc.ensureEditorFiles(nil, nil); err != nil {
+	if err := dc.ensureEditorFiles(nil, nil, editorAll); err != nil {
 		t.Fatalf("ensureEditorFiles: %v", err)
 	}
 	for _, p := range []string{
@@ -367,7 +367,7 @@ func TestEnsureEditorFilesReusesExistingImlName(t *testing.T) {
 	}
 
 	dc := testDepsCommand(t, dir)
-	if err := dc.ensureEditorFiles(nil, nil); err != nil {
+	if err := dc.ensureEditorFiles(nil, nil, editorAll); err != nil {
 		t.Fatalf("ensureEditorFiles: %v", err)
 	}
 	matches, err := filepath.Glob(filepath.Join(ideaDir, "*.iml"))

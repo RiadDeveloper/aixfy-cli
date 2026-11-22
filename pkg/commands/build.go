@@ -160,7 +160,15 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	cfg, err := config.LoadConfig(bc.fs.ConfigFile())
 	if err != nil {
 		bc.lgr.StopTask(false)
-		bc.lgr.Err("Invalid aixfy.yml: " + err.Error())
+		// Missing file vs unparsable file are different failures
+		// with different fixes (same split sync and ci already
+		// make): a missing file means the command ran outside a
+		// project, an unparsable one means the file needs fixing.
+		if _, statErr := os.Stat(bc.fs.ConfigFile()); os.IsNotExist(statErr) {
+			bc.lgr.Err("no aixfy.yml here — run `aixfy build` inside an extension project (or run `aixfy create` to start one)")
+		} else {
+			bc.lgr.Err("Invalid aixfy.yml: " + err.Error())
+		}
 		bc.logFinalLine(false)
 		return 1
 	}

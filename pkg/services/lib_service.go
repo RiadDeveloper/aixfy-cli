@@ -33,8 +33,13 @@ const (
 	R8Coord                   = "com.android.tools:r8:8.13.25"
 	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:1.1.5"
 	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:1.1.5"
-	PgCoord                   = "com.guardsquare:proguard-base:7.9.1"
-	DesugarCoord              = "io.github.RiadDeveloper:desugar:1.0.0"
+	// GradleLauncherJar is the Gradle launcher jar filename — the
+	// one place the version lives. doctor, the Gradle sync path and
+	// the build fingerprint all resolve this name; a bump changes
+	// it here and nowhere else.
+	GradleLauncherJar = "aixfy-gradle-9.9.2.jar"
+	PgCoord           = "com.guardsquare:proguard-base:7.9.1"
+	DesugarCoord      = "io.github.RiadDeveloper:desugar:1.0.0"
 
 	// AixfyC — our custom Kotlin compiler driver.
 	// Update AixfycVersion to ship a new driver build.
@@ -45,11 +50,12 @@ const (
 
 	// Xtend — the compiler version Aixfy pins, and the two
 	// runtime libraries generated Xtend code may need. 2.38.0 is
-	// the newest Xtend with a compiler jar on Maven Central:
-	// 2.40.0 and later publish org.eclipse.xtend.core as
-	// packaging "pom" only (the bundles moved under the
-	// relocated parent), so there is no compiler jar to fetch
-	// under that coordinate. The runtime libraries are small
+	// a deliberate pin, not a hard ceiling: 2.40.0 and later
+	// moved org.eclipse.xtend.core to groupId org.eclipse.xtext
+	// (Maven relocation), so a newer compiler jar exists under
+	// the new coordinates — 2.38.0 is simply the newest under
+	// the old coordinates, and the version aixfy is verified
+	// against. The runtime libraries are small
 	// (xtend.lib ~137 KB, xbase.lib ~170 KB) and merge into
 	// AndroidRuntime.jar like any compile dependency.
 	XtendVersion   = "2.38.0"

@@ -93,7 +93,7 @@ func (m *MigrateCommand) refreshMigratedEditorFiles(destDir string) bool {
 		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
 	deps := NewDepsCommand(fs2, m.lgr, lib2)
-	if err := deps.ensureEditorFiles(provided, ext); err != nil {
+	if err := deps.ensureEditorFiles(provided, ext, editorAll); err != nil {
 		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
 	if err := refreshIDEFiles(fs2, lib2, cfg); err != nil {
