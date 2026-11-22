@@ -105,13 +105,99 @@ func NewDepsCommand(fs *services.FileService, lgr *services.Logger, lib *service
 	}
 }
 
+// SyncOptions carries the cache/merge flags of `aixfy sync` (gap 31):
+// the Fast-inspired spellings, in aixfy's own cobra form. The plain
+// RunSync wrapper below passes an empty SyncOptions, so every existing
+// caller (sync build, test, deps outdated) keeps the old behaviour.
+type SyncOptions struct {
+	// Self resolves only the tool's own jars (android.jar, the
+	// resolvers, the compilers) and works outside any project, with
+	// no aixfy.yml. Without it, sync outside a project fails loudly
+	// naming the missing aixfy.yml — the same failure Fast reports
+	// for a missing fast.yml.
+	Self bool
+	// Manifest merges src/AndroidManifest.xml with the dependency
+	// manifests at sync time, writing the same merged file the
+	// build would write (.AIXFY/build/files/AndroidManifest.xml).
+	Manifest bool
+	// DelRemote removes the project's remote dependencies from the
+	// resolver cache (the per-project ExtensionDepsBox). It deletes
+	// nothing else and does not re-download: the next plain sync
+	// fetches them again. A terminal operation — no sync runs after it.
+	DelRemote bool
+	// DelLocal removes the project's locally parsed AARs from the
+	// cache: the extracted copies under .AIXFY/build/extracted-aars/.
+	// The original AAR files in deps/ are never touched. A terminal
+	// operation — no sync runs after it.
+	DelLocal bool
+	// NoSources skips downloading -sources.jar artifacts while
+	// resolving (Gradle path and the Maven dev-deps path). Sources
+	// already on disk stay attached in the editor files.
+	NoSources bool
+}
+
 func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven bool) int {
+	return dc.RunSyncWithOptions(onlyDev, onlyProject, force, useGradle, useMaven, SyncOptions{})
+}
+
+func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle, useMaven bool, opts SyncOptions) int {
 	dc.lgr.StartTask("Initializing dependency synchronization")
 
 	cfg, err := config.LoadConfig(dc.fs.ConfigFile())
-	if err != nil && !onlyDev {
-		dc.lgr.Warn("Not in an AIXFY project. Only dev-dependencies will be synced.")
+	if err != nil {
+		// A config that exists but does not parse is always a loud
+		// failure — --self is not a way past a broken aixfy.yml.
+		if _, statErr := os.Stat(dc.fs.ConfigFile()); statErr == nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err("Invalid aixfy.yml: " + err.Error())
+			return 1
+		}
+		// No config file at all: outside a project. Only --self
+		// may run here, syncing just the tool's own jars.
+		if !opts.Self {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(fmt.Sprintf("aixfy.yml is missing at %s: run `aixfy sync` inside an extension project, or pass --self to sync only the tool's own jars (no project needed)", dc.fs.ConfigFile()))
+			return 1
+		}
+		dc.lgr.Warn("Not in an AIXFY project. Syncing only the tool's own jars (--self).")
 		cfg = nil
+	}
+	if cfg != nil {
+		dc.fs.SetJavaHome(cfg.JavaHome)
+		// Fail fast on a bad `java_home` instead of silently falling
+		// back to the system JDK and building with the wrong one.
+		if _, err := dc.fs.JavaHomeDir(); err != nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err("Invalid java_home in aixfy.yml: " + err.Error())
+			return 1
+		}
+	}
+
+	// The cache-clearing flags are terminal: deleting the cache and
+	// then syncing would immediately re-download everything that
+	// was just deleted. They need a project (the cache they clear
+	// is the project's), so --self outside a project cannot combine
+	// with them.
+	if opts.DelRemote || opts.DelLocal {
+		if cfg == nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err("--del-remote and --del-local clear the current project's cache — run them inside an extension project, not with --self outside one")
+			return 1
+		}
+		if opts.DelRemote {
+			if code := dc.deleteRemoteDeps(cfg); code != 0 {
+				dc.lgr.StopTask(false)
+				return code
+			}
+		}
+		if opts.DelLocal {
+			if code := dc.deleteLocalAars(cfg); code != 0 {
+				dc.lgr.StopTask(false)
+				return code
+			}
+		}
+		dc.lgr.StopTask(true)
+		return 0
 	}
 	if cfg != nil {
 		dc.fs.SetJavaHome(cfg.JavaHome)
@@ -392,14 +478,14 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		res := resolver.NewArtifactResolver(userRepos)
 		defer res.CloseHttpConn()
 
-		providedSynced, err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch, nil)
+		providedSynced, err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch, nil, opts.NoSources)
 		if err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to sync provided dev deps: %v", err))
 			return 1
 		}
 
-		toolsSynced, err := dc.syncArtifacts(res, dc.lib.BuildLibsBox, toolsToFetch, nil)
+		toolsSynced, err := dc.syncArtifacts(res, dc.lib.BuildLibsBox, toolsToFetch, nil, opts.NoSources)
 		if err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to sync build tool deps: %v", err))
@@ -532,13 +618,13 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 		}
 
 		if cfg.Resolver == "gradle" {
-			if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, extProvidedCoords, extCoords); err != nil {
+			if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, extProvidedCoords, extCoords, opts.NoSources); err != nil {
 				if errors.Is(err, errGradleJarUnavailable) {
 					// Gradle launcher jar is unusable (e.g. an un-pulled Git
 					// LFS pointer in a fresh clone) — fall back to the
 					// built-in Maven instead of failing the sync.
 					dc.lgr.Warn("Gradle launcher jar is not usable, falling back to the built-in Maven. Run `git lfs pull` to enable Gradle.")
-					if err := dc.syncArtifactsWithMaven(cfg, extProvidedCoords, extCoords); err != nil {
+					if err := dc.syncArtifactsWithMaven(cfg, extProvidedCoords, extCoords, opts.NoSources); err != nil {
 						dc.lgr.StopTask(false)
 						dc.lgr.Err(fmt.Sprintf("Failed to sync project dependencies using Maven fallback: %v", err))
 						return 1
@@ -550,7 +636,7 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 				}
 			}
 		} else {
-			if err := dc.syncArtifactsWithMaven(cfg, extProvidedCoords, extCoords); err != nil {
+			if err := dc.syncArtifactsWithMaven(cfg, extProvidedCoords, extCoords, opts.NoSources); err != nil {
 				dc.lgr.StopTask(false)
 				dc.lgr.Err(fmt.Sprintf("Failed to sync project dependencies: %v", err))
 				return 1
@@ -658,7 +744,120 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	// that finished and one that died quietly looked the same.
 	dc.lgr.Info("Sync complete.")
 
+	// --manifest merges after the sync: the merge reads the
+	// dependency manifests out of the just-synced cache, so it
+	// must run after the sync, not before it.
+	if opts.Manifest {
+		if err := mergeProjectManifests(dc.fs, dc.lib, cfg, func(msg string) { dc.lgr.Dbg(msg) }); err != nil {
+			dc.lgr.Err("Manifest merge failed: " + err.Error())
+			return 1
+		}
+		dc.lgr.Info("Manifest merged to .AIXFY/build/files/AndroidManifest.xml.")
+	}
+
 	return 0
+}
+
+// deleteRemoteDeps removes the project's remote dependencies from the
+// resolver cache (the per-project ExtensionDepsBox in .AIXFY/deps.json).
+// The resolved closure comes from ExtensionDependencies, so transitive
+// deps go too — not just the coordinates written in aixfy.yml. Only
+// the box index entries are dropped (the same as Retain after a sync);
+// the artifact files stay in the shared lib/dependencies cache, where
+// other projects may still use them, and the next sync re-indexes what
+// it needs. Local files (deps/*.jar/.aar) are never coordinates, so
+// they are untouched.
+func (dc *DepsCommand) deleteRemoteDeps(cfg *config.Config) int {
+	if dc.lib.ExtensionDepsBox == nil {
+		dc.lgr.Info("No project dependency cache to clear.")
+		return 0
+	}
+	extDeps, err := dc.lib.ExtensionDependencies(cfg, false, true, true)
+	if err != nil {
+		dc.lgr.Err("Failed to resolve project dependencies: " + err.Error())
+		return 1
+	}
+	toDelete := make(map[string]bool)
+	for _, art := range extDeps {
+		if _, err := resolver.ParseArtifactCoordinate(art.Coordinate); err == nil {
+			toDelete[art.Coordinate] = true
+		}
+	}
+	keys := dc.lib.ExtensionDepsBox.Keys()
+	keep := make(map[string]bool, len(keys))
+	removed := 0
+	for _, k := range keys {
+		if toDelete[k] {
+			removed++
+			continue
+		}
+		keep[k] = true
+	}
+	if removed == 0 {
+		dc.lgr.Info("No remote project dependencies in the resolver cache — nothing to remove.")
+		return 0
+	}
+	if err := dc.lib.ExtensionDepsBox.Retain(keep); err != nil {
+		dc.lgr.Err("Failed to remove remote dependencies from the cache: " + err.Error())
+		return 1
+	}
+	dc.lgr.Info(fmt.Sprintf("Removed %d remote project %s from the resolver cache. Run `aixfy sync` to download them again.", removed, pluralize(removed, "dependency", "dependencies")))
+	return 0
+}
+
+// deleteLocalAars removes the project's locally parsed AARs from the
+// cache: the extracted copies under .AIXFY/build/extracted-aars/.
+// The original AAR files in deps/ are never touched, and a changed
+// AAR is re-parsed on the next sync (aarExtractionValid compares
+// timestamps). Remote AAR extractions live next to their cached
+// artifacts, not here, so --del-remote is the flag for those.
+func (dc *DepsCommand) deleteLocalAars(cfg *config.Config) int {
+	_ = cfg
+	localDir := dc.fs.LocalDepsDir()
+	var aars []string
+	_ = filepath.WalkDir(localDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if services.HasExtFold(path, ".aar") {
+			aars = append(aars, path)
+		}
+		return nil
+	})
+	if len(aars) == 0 {
+		dc.lgr.Info("No local AARs in deps/ — nothing to remove.")
+		return 0
+	}
+	aarsDir := dc.fs.BuildAarsDir()
+	removed := 0
+	for _, aar := range aars {
+		rel, err := filepath.Rel(localDir, aar)
+		if err != nil {
+			continue
+		}
+		dest := filepath.Join(aarsDir, resolver.LocalAarExtractName(rel))
+		if _, err := os.Stat(dest); err != nil {
+			continue
+		}
+		if err := os.RemoveAll(dest); err != nil {
+			dc.lgr.Err(fmt.Sprintf("Failed to remove parsed AAR cache %s: %v", dest, err))
+			return 1
+		}
+		removed++
+	}
+	if removed == 0 {
+		dc.lgr.Info("No parsed local AARs in the cache — nothing to remove.")
+		return 0
+	}
+	dc.lgr.Info(fmt.Sprintf("Removed %d parsed local %s from the cache. The next sync re-parses them from deps/.", removed, pluralize(removed, "AAR", "AARs")))
+	return 0
+}
+
+func pluralize(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
 }
 
 // saveSyncMetadata records the sync in .AIXFY/last_sync.json, so the
@@ -698,7 +897,7 @@ func parseGradleDepLine(line string) (coord, filePath, extension string, ok bool
 // (full "g:a:v" or short "g:a" form); it is only honoured for project
 // dependencies — dev dependencies pass nil. It returns the artifacts it
 // stored, so callers can prune the box to exactly that set.
-func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *resolver.CacheBox, coords map[resolver.Scope][]string, exclude []string) (map[string]resolver.Artifact, error) {
+func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *resolver.CacheBox, coords map[resolver.Scope][]string, exclude []string, noSources bool) (map[string]resolver.Artifact, error) {
 	all := make(map[string]resolver.Artifact)
 	for sc, cList := range coords {
 		for _, coord := range cList {
@@ -718,9 +917,13 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 				}
 				art.ArtifactFile = cachedPath
 
-				// Download sources as well
-				if srcPath, err := res.DownloadSourcesJar(art); err == nil && srcPath != "" {
-					art.SourcesJar = srcPath
+				// Download sources as well — unless --no-sources
+				// asked to skip them (they only feed the editor's
+				// source attachment; the build never needs them).
+				if !noSources {
+					if srcPath, err := res.DownloadSourcesJar(art); err == nil && srcPath != "" {
+						art.SourcesJar = srcPath
+					}
 				}
 
 				toPut[art.Coordinate] = art
@@ -1393,14 +1596,14 @@ func isProvidedCoord(providedCoords []string, groupId, artifactId string) bool {
 // syncArtifactsWithMaven resolves project dependencies with the built-in
 // Maven. Used directly when resolver is "maven", and as a fallback
 // when the Gradle launcher jar is unavailable.
-func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string) error {
+func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string, noSources bool) error {
 	res := resolver.NewArtifactResolver(cfg.Repositories)
 	defer res.CloseHttpConn()
 
 	// Provided first
 	providedMap := make(map[resolver.Scope][]string)
 	providedMap[resolver.ScopeProvided] = providedCoords
-	provided, err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, providedMap, cfg.Excludes)
+	provided, err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, providedMap, cfg.Excludes, noSources)
 	if err != nil {
 		return fmt.Errorf("failed to sync extension provided deps: %w", err)
 	}
@@ -1408,7 +1611,7 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 	// Compile second
 	compileMap := make(map[resolver.Scope][]string)
 	compileMap[resolver.ScopeCompile] = compileCoords
-	compiled, err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, compileMap, cfg.Excludes)
+	compiled, err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, compileMap, cfg.Excludes, noSources)
 	if err != nil {
 		return fmt.Errorf("failed to sync extension compile deps: %w", err)
 	}
@@ -1517,7 +1720,7 @@ func gradleDependenciesBlock(compileCoords, providedCoords []string) (string, er
 	return b.String(), nil
 }
 
-func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string) error {
+func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string, noSources bool) error {
 	resolverDir := filepath.Join(dc.fs.BuildDir(), "gradle-resolver")
 	if err := os.MkdirAll(resolverDir, 0755); err != nil {
 		return err
@@ -1674,11 +1877,16 @@ task printDependencyPaths {
 
 		sourcesFile := strings.TrimSuffix(filePath, "."+extension) + "-sources.jar"
 		if _, err := os.Stat(sourcesFile); err == nil {
+			// A sources jar already on disk stays attached even
+			// with --no-sources: the flag skips DOWNLOADING, it
+			// does not delete what is already there.
 			art.SourcesJar = sourcesFile
-		} else if srcPath, err := srcRes.DownloadSourcesJar(art); err == nil && srcPath != "" {
-			// Same as the Maven path: fetch the -sources jar from
-			// the repositories when it is not next to the artifact.
-			art.SourcesJar = srcPath
+		} else if !noSources {
+			if srcPath, err := srcRes.DownloadSourcesJar(art); err == nil && srcPath != "" {
+				// Same as the Maven path: fetch the -sources jar from
+				// the repositories when it is not next to the artifact.
+				art.SourcesJar = srcPath
+			}
 		}
 
 		// Key by the full coordinate: two artifacts with the same

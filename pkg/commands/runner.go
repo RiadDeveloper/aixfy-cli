@@ -405,6 +405,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var gradleSyncFlag bool
 	var mavenSyncFlag bool
 	var noUpgradeCheckFlag bool
+	var syncSelfFlag bool
+	var syncManifestFlag bool
+	var syncDelRemoteFlag bool
+	var syncDelLocalFlag bool
+	var syncNoSourcesFlag bool
 	var syncYmlFlag string
 	var syncCmd = &cobra.Command{
 		Use:   "sync",
@@ -433,7 +438,13 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			}
 
 			deps := NewDepsCommand(fs, lgr, lib)
-			code := deps.RunSync(devDepsFlag, projectDepsFlag, forceDepsFlag, gradleSyncFlag, mavenSyncFlag)
+			code := deps.RunSyncWithOptions(devDepsFlag, projectDepsFlag, forceDepsFlag, gradleSyncFlag, mavenSyncFlag, SyncOptions{
+				Self:      syncSelfFlag,
+				Manifest:  syncManifestFlag,
+				DelRemote: syncDelRemoteFlag,
+				DelLocal:  syncDelLocalFlag,
+				NoSources: syncNoSourcesFlag,
+			})
 			// After a successful sync, quietly say when a newer
 			// AIXFY version is out. The check never fails the sync
 			// and never downloads anything; --no-upgrade-check (or
@@ -452,6 +463,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncCmd.Flags().BoolVar(&gradleSyncFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
 	syncCmd.Flags().BoolVar(&mavenSyncFlag, "maven", false, "This argument indicates to use Maven as resolver.")
 	syncCmd.Flags().BoolVar(&noUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
+	syncCmd.Flags().BoolVar(&syncSelfFlag, "self", false, "Sync only the tool's own jars (android.jar, resolvers, compilers). Works outside any project, with no aixfy.yml; without it, sync outside a project fails naming the missing aixfy.yml.")
+	syncCmd.Flags().BoolVar(&syncManifestFlag, "manifest", false, "Merge src/AndroidManifest.xml with the dependency manifests after syncing, writing .AIXFY/build/files/AndroidManifest.xml (the same file a build writes).")
+	syncCmd.Flags().BoolVar(&syncDelRemoteFlag, "del-remote", false, "Remove this project's remote dependencies from the resolver cache, then stop (no sync runs). Run 'aixfy sync' again to download them.")
+	syncCmd.Flags().BoolVar(&syncDelLocalFlag, "del-local", false, "Remove this project's locally parsed AARs (the extracted copies under .AIXFY/build/extracted-aars/) from the cache, then stop (no sync runs). The AAR files in deps/ are never touched.")
+	syncCmd.Flags().BoolVar(&syncNoSourcesFlag, "no-sources", false, "Skip downloading -sources.jar artifacts while resolving. Sources already on disk stay attached in the editor files.")
 	syncCmd.Flags().StringVar(&syncYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// `aixfy sync build` — the combined command: exactly `aixfy sync`
