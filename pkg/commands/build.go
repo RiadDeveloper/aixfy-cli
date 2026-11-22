@@ -3839,9 +3839,20 @@ func (bc *BuildCommand) deduplicateClasspathJars(jarPaths []string) []string {
 	return finalJars
 }
 
-// deduplicateStrictClasspathJars is a strict version of deduplicateClasspathJars
-// that removes any jar where even a single class already exists in a previously-seen jar.
-// This is required for R8/ProGuard library classpaths where ANY duplicate class is fatal.
+// deduplicateStrictClasspathJars is the strict pass over the library
+// classpath for R8/ProGuard/D8: a jar is dropped only when EVERY one
+// of its classes is already provided by an earlier jar. The old rule
+// dropped any jar with even a single duplicate class, which silently
+// lost the jar's unique classes: lib/appinventor/annotations.jar
+// shares most classes with AndroidRuntime.jar (SimpleFunction,
+// SimpleProperty, ...) but is the ONLY jar carrying the short
+// annotations Component/Designer/Event/Function/Property, so R8
+// failed every short-annotation build with "Missing class
+// com.google.appinventor.components.annotations.Component" (J04,
+// 2026-11-22). A dropped jar is logged at warning level with its
+// class count, so the loss is visible — with this rule a dropped jar
+// loses no unique class by construction, same as
+// deduplicateClasspathJars above.
 func (bc *BuildCommand) deduplicateStrictClasspathJars(jarPaths []string) []string {
 	seenClasses := make(map[string]bool)
 	var finalJars []string
@@ -3865,15 +3876,14 @@ func (bc *BuildCommand) deduplicateStrictClasspathJars(jarPaths []string) []stri
 			continue
 		}
 
-		hasDup := false
+		dupCount := 0
 		for _, cls := range classes {
 			if seenClasses[cls] {
-				hasDup = true
-				break
+				dupCount++
 			}
 		}
-		if hasDup {
-			bc.lgr.Dbg(fmt.Sprintf("Strict dedup: removing duplicate classpath jar: %s", filepath.Base(path)))
+		if dupCount == len(classes) {
+			bc.lgr.Warn(fmt.Sprintf("Strict dedup: removing duplicate classpath jar: %s (all %d classes already on the classpath)", filepath.Base(path), len(classes)))
 			continue
 		}
 		for _, cls := range classes {
