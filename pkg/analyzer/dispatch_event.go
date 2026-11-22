@@ -45,7 +45,13 @@ func codeText(lines []string) string {
 		for i < len(line) {
 			if inBlock {
 				if idx := strings.Index(line[i:], "*/"); idx >= 0 {
-					b.WriteString("  ")
+					// Replace the skipped comment bytes AND the
+					// "*/" with spaces: the output must stay
+					// exactly as long as the input, or every byte
+					// offset after this point (method bodies,
+					// diagnostic lines) shifts and the rule reads
+					// the wrong method.
+					b.WriteString(strings.Repeat(" ", idx+2))
 					i += idx + 2
 					inBlock = false
 					continue

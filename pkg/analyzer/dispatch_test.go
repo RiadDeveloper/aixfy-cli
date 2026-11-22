@@ -142,3 +142,97 @@ class EvKt(container: ComponentContainer) : AndroidNonvisibleComponent(container
 		t.Fatalf("Kotlin bad call: want 1 ERROR (name) + 2 WARNINGS (both slots swapped), got %+v", diags)
 	}
 }
+
+func TestCodeTextPreservesLength(t *testing.T) {
+	// codeText feeds byte offsets (method bodies, diagnostic
+	// lines), so its output must be exactly as long as its input:
+	// one byte out per byte in, comments replaced by spaces.
+	// A multi-line /* */ comment used to drop the bytes before
+	// the closing "*/", shifting every offset after it — the rule
+	// then read a later method's body and flagged correct
+	// dispatchEvent calls in AdMob (AdLoaded/AdImpression).
+	lines := []string{
+		`package com.example;`,
+		`/* A block comment`,
+		`   spanning several lines`,
+		`   with a } brace inside */`,
+		`public class Ev {`,
+		`  // a line comment with "quotes" and { braces }`,
+		`  String s = "a } brace { in a string"; // trailing`,
+		`  /* inline */ int x = 1;`,
+		`  /** Javadoc`,
+		`   * more doc here`,
+		`   */`,
+		`}`,
+	}
+	got := codeText(lines)
+	want := 0
+	for _, l := range lines {
+		want += len(l) + 1
+	}
+	if len(got) != want {
+		t.Fatalf("codeText length: got %d, want %d (input length); offsets after a block comment would shift", len(got), want)
+	}
+	// And the cleaned text must still contain the code lines.
+	for _, frag := range []string{`String s = "a } brace { in a string"`, `int x = 1;`} {
+		if !strings.Contains(got, frag) {
+			t.Fatalf("codeText lost code: %q not in output", frag)
+		}
+	}
+}
+
+func TestDispatchEventRuleBlockCommentsBeforeEvents(t *testing.T) {
+	// Regression: with Javadoc-style /* */ blocks above the
+	// events, correct dispatches must pass — the old codeText
+	// dropped bytes at each "*/" and the rule read the NEXT
+	// event's body, flagging AdLoaded/AdImpression in AdMob.
+	src := `package com.example;
+import com.google.appinventor.components.annotations.*;
+import com.google.appinventor.components.runtime.EventDispatcher;
+/**
+ * A native ad component.
+ * More documentation here.
+ */
+@DesignerComponent(version = 1, description = "")
+public class Ev extends AndroidNonvisibleComponent {
+  public Ev(ComponentContainer container) { super(container); }
+  /* A block comment between methods,
+     spanning lines, with a } inside. */
+  @SimpleEvent(description = "A native ad loaded.")
+  public void AdLoaded() {
+    EventDispatcher.dispatchEvent(this, "AdLoaded");
+  }
+  @SimpleEvent(description = "A native ad failed.")
+  public void AdFailedToLoad(String error) {
+    EventDispatcher.dispatchEvent(this, "AdFailedToLoad", error);
+  }
+  @SimpleEvent(description = "The user tapped.")
+  public void AdClicked() {
+    EventDispatcher.dispatchEvent(this, "AdClicked");
+  }
+  @SimpleEvent(description = "Impression.")
+  public void AdImpression() {
+    EventDispatcher.dispatchEvent(this, "AdImpression");
+  }
+  @SimpleEvent(description = "Overlay closed.")
+  public void AdClosed() {
+    EventDispatcher.dispatchEvent(this, "AdClosed");
+  }
+}`
+	sf := scanTestFile(t, "Ev.java", "java", src)
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	if diags := (&DispatchEventRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("correct dispatches with block comments must pass, got %+v", diags)
+	}
+	// And a real mismatch in the same file must still be caught.
+	bad := strings.Replace(src, `EventDispatcher.dispatchEvent(this, "AdImpression");`, `EventDispatcher.dispatchEvent(this, "AdClosed");`, 1)
+	sf = scanTestFile(t, "Ev.java", "java", bad)
+	ctx = &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	diags := (&DispatchEventRule{}).Check(ctx)
+	if len(diags) != 1 || diags[0].Level != "ERROR" {
+		t.Fatalf("real mismatch with block comments present: want exactly 1 ERROR, got %+v", diags)
+	}
+	if !strings.Contains(diags[0].Message, `"AdImpression"`) || !strings.Contains(diags[0].File, ":") {
+		t.Fatalf("real mismatch must name the enclosing event AdImpression, got %+v", diags)
+	}
+}
