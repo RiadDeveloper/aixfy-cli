@@ -191,20 +191,20 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 				// user never asked for. A 404 can also mean the repo
 				// is private and no usable token was given, so say
 				// that too instead of claiming the version is gone.
-				u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s, or the repo is private and needs --token with a GitHub token that can read it. Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeRepo, upgradeRepo))
+				u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s, or the repo is private and needs --access-token with a GitHub token that can read it. Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeRepo, upgradeRepo))
 				return 1
 			}
 			// Include the response body hint: a bare status hides the
-			// difference between "private repo" (404 — pass --token)
-			// and "rate limited" (403 — pass --token).
+			// difference between "private repo" (404 — pass --access-token)
+			// and "rate limited" (403 — pass --access-token).
 			hint := ""
 			switch apiErr.StatusCode {
 			case http.StatusNotFound:
-				hint = " — the repo may be private; pass --token with a GitHub token that can read it"
+				hint = " — the repo may be private; pass --access-token with a GitHub token that can read it"
 			case http.StatusForbidden:
-				hint = " — you may be rate limited; pass --token with a GitHub token"
+				hint = " — you may be rate limited; pass --access-token with a GitHub token"
 			case http.StatusUnauthorized:
-				hint = " — the token is missing or invalid; pass --token with a valid GitHub token"
+				hint = " — the token is missing or invalid; pass --access-token with a valid GitHub token"
 			}
 			msg := fmt.Sprintf("GitHub API returned status %d%s", apiErr.StatusCode, hint)
 			if apiErr.Body != "" {
