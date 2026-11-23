@@ -410,6 +410,12 @@ func TestDoctorToolJarVersions(t *testing.T) {
 // pins that a check is produced and named.
 func TestDoctorXtendCompilerCheckScoped(t *testing.T) {
 	dir := t.TempDir()
+	// Hermetic: NewFileService falls back to ambient AIXFY_HOME when
+	// the fixture dir holds no tool tree, so a set AIXFY_HOME would
+	// make this fixture resolve the REAL bundled driver jar and the
+	// check would be named "Xtend compiler" instead of the
+	// fallback "Xtend compiler jars" this test pins.
+	t.Setenv("AIXFY_HOME", dir)
 	fs, err := services.NewFileService(dir, services.NewLogger())
 	if err != nil {
 		t.Fatalf("NewFileService: %v", err)

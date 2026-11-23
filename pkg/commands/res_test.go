@@ -154,7 +154,7 @@ func TestValidateResDirSymlinkEscape(t *testing.T) {
 		t.Fatalf("mkdir layout: %v", err)
 	}
 	if err := os.Symlink(target, link); err != nil {
-		t.Fatalf("symlink: %v", err)
+		t.Skip("cannot create symlinks here: " + err.Error())
 	}
 	if _, err := ValidateResDir(dir, nil); err == nil {
 		t.Fatal("a res/ symlink escaping the project must fail, got nil")

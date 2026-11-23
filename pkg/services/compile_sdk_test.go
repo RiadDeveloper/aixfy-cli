@@ -20,6 +20,13 @@ import (
 func compileSDKFixture(t *testing.T, levels ...int) *LibService {
 	t.Helper()
 	tmpDir := t.TempDir()
+	// Hermetic: NewFileService falls back to ambient AIXFY_HOME when
+	// neither the exe dir nor the cwd holds a tool tree, so a set
+	// AIXFY_HOME would make this fixture resolve the REAL bundled
+	// android.jar and the no-bundled-jar tests would pass/fail on
+	// the machine's environment instead of the fixture. Point it
+	// at the (tool-tree-less) fixture dir.
+	t.Setenv("AIXFY_HOME", tmpDir)
 	for _, level := range levels {
 		dir := filepath.Join(tmpDir, "lib", "android", fmt.Sprintf("android-%d", level))
 		if err := os.MkdirAll(dir, 0755); err != nil {

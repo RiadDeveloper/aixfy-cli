@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/paths"
 )
 
 // Native C/C++ compilation (NDK phase 2) — CMake ONLY.
@@ -335,13 +336,16 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 	}
 	// An explicit ndk_path that names no real NDK is a mistake,
 	// not a preference: fail naming it, instead of silently
-	// building with a different NDK found elsewhere.
-	if p := strings.TrimSpace(cfg.Native.NdkPath); p != "" {
-		if _, ok := ndkVersion(p); !ok {
-			return nil, fmt.Errorf("native.ndk_path %q is not a valid NDK directory (no source.properties found there) — fix the path or remove the key so aixfy discovers the NDK itself; %s", p, ndkInstallInstructions())
+	// building with a different NDK found elsewhere. A leading
+	// "~" expands to the user's home directory (like AIXFY_HOME
+	// and JAVA_HOME), so `ndk_path: ~/.aixfy/ndk` works.
+	ndkPath := paths.ExpandHome(strings.TrimSpace(cfg.Native.NdkPath))
+	if ndkPath != "" {
+		if _, ok := ndkVersion(ndkPath); !ok {
+			return nil, fmt.Errorf("native.ndk_path %q is not a valid NDK directory (no source.properties found there) — fix the path or remove the key so aixfy discovers the NDK itself; %s", cfg.Native.NdkPath, ndkInstallInstructions())
 		}
 	}
-	ndkDir, version := findNDKWithPath(cfg.Native.NdkPath)
+	ndkDir, version := findNDKWithPath(ndkPath)
 	if ndkDir == "" {
 		return nil, fmt.Errorf("no Android NDK found — C/C++ compilation needs one, and aixfy does not bundle an NDK; %s", ndkInstallInstructions())
 	}
