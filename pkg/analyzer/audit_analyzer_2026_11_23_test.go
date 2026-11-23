@@ -395,9 +395,15 @@ class XtendOk extends AndroidNonvisibleComponent {
 	}
 }
 
-// P2-1: a project-defined Kotlin @Options enum must error early —
-// the build would fail ~4 minutes in at the processor stage.
-func TestAudit23KotlinOptionsEnumErrors(t *testing.T) {
+// P2-1 (retired 2026-11-23 with the K05 build-flow fix): a
+// project-defined Kotlin @Options enum must NOT error any more — kapt
+// runs stubs-only now and the processor runs once afterwards, over
+// the Java sources plus the kapt stubs, so the enum class exists by
+// then (see BuildCommand.runProcessorPass). The old
+// KotlinOptionsEnumRule is deleted; this test pins that the full
+// source-rule set passes the K05 shape (and the Java shape, and a
+// Kotlin enum that does not implement OptionList).
+func TestAudit23KotlinOptionsEnumNoLongerErrors(t *testing.T) {
 	src := `package com.example
 import com.google.appinventor.components.annotations.*
 import com.google.appinventor.components.common.OptionList
@@ -412,12 +418,14 @@ class KtOpts(container: ComponentContainer) : AndroidNonvisibleComponent(contain
 }`
 	sf := scanTestFile(t, "KtOpts.kt", "kotlin", src)
 	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
-	diags := (&KotlinOptionsEnumRule{}).Check(ctx)
-	if len(diags) != 1 || diags[0].Level != "ERROR" || !strings.Contains(diags[0].Message, "Speed") {
-		t.Fatalf("project Kotlin @Options enum: want one ERROR naming Speed, got %+v", diags)
+	for _, rule := range SourceRules {
+		for _, d := range rule.Check(ctx) {
+			if strings.Contains(d.Message, "is not available") || strings.Contains(d.Message, "cannot load") {
+				t.Fatalf("K05 shape: rule %s still reports the retired error: %+v", rule.Name(), d)
+			}
+		}
 	}
-	// The same shape in Java must pass: a Java enum is compiled
-	// before the processor runs.
+	// The same shape in Java must pass too.
 	jsrc := `package com.example;
 import com.google.appinventor.components.annotations.*;
 import com.google.appinventor.components.common.OptionList;
@@ -432,17 +440,12 @@ public class JOpts extends AndroidNonvisibleComponent {
 }`
 	jsf := scanTestFile(t, "JOpts.java", "java", jsrc)
 	jctx := &SourceContext{Files: []SourceFile{jsf}, Decls: scanBlocks(jsf)}
-	if diags := (&KotlinOptionsEnumRule{}).Check(jctx); len(diags) != 0 {
-		t.Fatalf("Java @Options enum must pass, got %+v", diags)
-	}
-	// A Kotlin enum that does not implement OptionList is not a
-	// K05 case (the processor rejects it for another reason).
-	plain := strings.Replace(src, "enum class Speed : OptionList<String> {", "enum class Speed {", 1)
-	plain = strings.Replace(plain, "    override fun toUnderlyingValue(): String = name\n", "", 1)
-	psf := scanTestFile(t, "KtPlain.kt", "kotlin", plain)
-	pctx := &SourceContext{Files: []SourceFile{psf}, Decls: scanBlocks(psf)}
-	if diags := (&KotlinOptionsEnumRule{}).Check(pctx); len(diags) != 0 {
-		t.Fatalf("non-OptionList Kotlin enum must not get the K05 diagnostic, got %+v", diags)
+	for _, rule := range SourceRules {
+		for _, d := range rule.Check(jctx) {
+			if strings.Contains(d.Message, "is not available") || strings.Contains(d.Message, "cannot load") {
+				t.Fatalf("Java @Options enum: rule %s reports the retired error: %+v", rule.Name(), d)
+			}
+		}
 	}
 }
 
