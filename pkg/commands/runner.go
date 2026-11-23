@@ -756,8 +756,11 @@ you already have is refused unless --force is given.`,
 			case "ai2":
 				os.Exit(migrator.RunAI2(target.path, target.aix, minSdkOverride))
 			default:
-				// If no auto-detection matched, print the command's help
-				cmd.Help()
+				// No target matched: help alone is not an answer —
+				// a mistyped target used to print help and exit 0,
+				// so doing nothing looked like success (P2-03).
+				fmt.Fprintln(os.Stderr, "Error: "+migrateNoTargetError(args))
+				os.Exit(1)
 			}
 		},
 	}
@@ -1074,6 +1077,19 @@ type migrateTarget struct {
 	kind string
 	path string
 	aix  string
+}
+
+// migrateNoTargetError explains a `migrate` run that matched no
+// migration target: no arguments (and nothing auto-detected in
+// the current directory) or an argument that is none of the
+// accepted forms. Kept as a helper so the wording is testable
+// without going through the Run closure (which exits).
+func migrateNoTargetError(args []string) string {
+	const forms = "pass a fast.yml/rush.yml path, a build.xml + .aix pair, or a migrate subcommand (rush, fast, template, ai2)"
+	if len(args) == 0 {
+		return "migrate: no migration target found — " + forms
+	}
+	return fmt.Sprintf("migrate: %q is not a migration target — %s", strings.Join(args, " "), forms)
 }
 
 // pickMigrateTarget decides which migration `aixfy migrate` runs.

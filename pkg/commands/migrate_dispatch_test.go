@@ -3,6 +3,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -61,6 +62,24 @@ func TestPickMigrateTargetNoMatch(t *testing.T) {
 	}
 	if got := pickMigrateTarget(cwd, []string{"nothere"}); got.kind != "" {
 		t.Fatalf("pickMigrateTarget(nonexistent arg) = %+v, want empty", got)
+	}
+}
+
+// P2-03 (audit 2026-11-23 CLI): `aixfy migrate` with no args or
+// an unrecognised arg used to print help and exit 0. The
+// dispatcher now errors loudly; this pins the message for both
+// shapes (no args, unrecognised arg).
+func TestMigrateNoTargetError(t *testing.T) {
+	if got := migrateNoTargetError(nil); !strings.Contains(got, "no migration target found") {
+		t.Fatalf("migrateNoTargetError(nil) = %q, want it to say no target was found", got)
+	}
+	if got := migrateNoTargetError([]string{"foo"}); !strings.Contains(got, `"foo" is not a migration target`) {
+		t.Fatalf("migrateNoTargetError([foo]) = %q, want it to name the argument", got)
+	}
+	for _, args := range [][]string{nil, {"foo"}} {
+		if got := migrateNoTargetError(args); !strings.Contains(got, "fast.yml/rush.yml") || !strings.Contains(got, "build.xml") {
+			t.Fatalf("migrateNoTargetError(%v) = %q, want it to name the accepted forms", args, got)
+		}
 	}
 }
 
