@@ -797,11 +797,6 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		dc.lgr.Warn(fmt.Sprintf("Could not record sync metadata: %v — the next run will sync again.", err))
 	}
 
-	// The run used to end with the last task line ("Adding
-	// resolved dependencies…") and no closing line, so a sync
-	// that finished and one that died quietly looked the same.
-	dc.lgr.Info("Sync complete.")
-
 	// --manifest merges after the sync: the merge reads the
 	// dependency manifests out of the just-synced cache, so it
 	// must run after the sync, not before it.
@@ -812,6 +807,14 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 		dc.lgr.Info("Manifest merged to .AIXFY/build/files/AndroidManifest.xml.")
 	}
+
+	// The run used to end with the last task line ("Adding
+	// resolved dependencies…") and no closing line, so a sync
+	// that finished and one that died quietly looked the same.
+	// The line sits after the --manifest merge on purpose: it
+	// used to print before the merge, so a failed merge exited 1
+	// after the log already claimed success (P2-05).
+	dc.lgr.Info("Sync complete.")
 
 	return 0
 }
