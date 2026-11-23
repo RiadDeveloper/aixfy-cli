@@ -52,7 +52,9 @@ package commands
 // R8 builds of the same classes).
 //
 // SAFETY: a class ASM cannot parse (a class-file version newer
-// than ASM 9.11.1's Java 25 cap) is copied through unchanged
+// than the bundled ASM 9.11.1 supports — majors up to 71 were
+// verified stripped live, 2026-11-23; 75 and 100 are copied
+// through with a warning) is copied through unchanged
 // with a warning, never failing the build — perfect working
 // comes first, size second. Entry order, entry times and all
 // non-class entries (.kotlin_module resources included) pass
