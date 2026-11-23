@@ -108,3 +108,42 @@ func TestVersionedAixHelpHasNoValueName(t *testing.T) {
 		}
 	}
 }
+
+// P2-07 (audit 2026-11-23 CLI): `test Foo --filter Bar` silently
+// ran Foo — the positional argument overwrote --filter with no
+// warning. The combination is now rejected; either form alone
+// still works, and no filter at all still means "run everything".
+func TestResolveTestFilter(t *testing.T) {
+	cases := []struct {
+		name    string
+		flag    string
+		args    []string
+		want    string
+		wantErr bool
+	}{
+		{"neither", "", nil, "", false},
+		{"flag only", "Bar", nil, "Bar", false},
+		{"positional only", "", []string{"Foo"}, "Foo", false},
+		{"both", "Bar", []string{"Foo"}, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveTestFilter(tc.flag, tc.args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("resolveTestFilter(%q, %v) = %q, nil, want an error", tc.flag, tc.args, got)
+				}
+				if !strings.Contains(err.Error(), "cannot be combined") {
+					t.Fatalf("resolveTestFilter(%q, %v) error = %q, want it to say the two cannot be combined", tc.flag, tc.args, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveTestFilter(%q, %v) = %q, %v, want %q, nil", tc.flag, tc.args, got, err, tc.want)
+			}
+			if got != tc.want {
+				t.Fatalf("resolveTestFilter(%q, %v) = %q, want %q", tc.flag, tc.args, got, tc.want)
+			}
+		})
+	}
+}

@@ -1011,15 +1011,16 @@ you already have is refused unless --force is given.`,
 				os.Exit(1)
 			}
 
-			filter := testFilterFlag
-			if len(args) == 1 {
-				filter = args[0]
+			filter, err := resolveTestFilter(testFilterFlag, args)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
 			}
 			test := NewTestCommand(fs, lgr, lib)
 			os.Exit(test.Run(filter, testInitFlag, testNoBuildFlag, testListFlag, testRobolectricFlag))
 		},
 	}
-	testCmd.Flags().StringVarP(&testFilterFlag, "filter", "f", "", "Only run tests whose class name contains this text.")
+	testCmd.Flags().StringVarP(&testFilterFlag, "filter", "f", "", "Only run tests whose class name contains this text. Cannot be combined with a positional filter argument.")
 	testCmd.Flags().BoolVar(&testInitFlag, "init", false, "Scaffold a first test for the project's first component and exit.")
 	testCmd.Flags().BoolVar(&testNoBuildFlag, "no-build", false, "Skip compiling the extension; use the classes from the last build.")
 	testCmd.Flags().BoolVar(&testListFlag, "list", false, "List the discovered tests and exit.")
@@ -1082,6 +1083,20 @@ type migrateTarget struct {
 	kind string
 	path string
 	aix  string
+}
+
+// resolveTestFilter picks the test filter: --filter or a
+// positional argument, never both — a positional used to
+// silently overwrite --filter (P2-07), so `test Foo --filter
+// Bar` ran Foo without a word about Bar.
+func resolveTestFilter(flag string, args []string) (string, error) {
+	if len(args) == 1 && flag != "" {
+		return "", fmt.Errorf("--filter %q cannot be combined with a positional filter argument %q: pass one filter only", flag, args[0])
+	}
+	if len(args) == 1 {
+		return args[0], nil
+	}
+	return flag, nil
 }
 
 // syncBuildSyncFlagsError rejects sync-step flags whose meaning
