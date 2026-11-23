@@ -77,7 +77,7 @@ func newIdeCmd() *cobra.Command {
 		// No positionals: ide works on the current project. NoArgs
 		// makes a stray argument a loud error instead of silently
 		// ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Long: `Regenerates editor files for the current project from the resolved
 dependencies: IntelliJ (.idea/libraries), Eclipse (.classpath) and
 VS Code (.vscode/settings.json).

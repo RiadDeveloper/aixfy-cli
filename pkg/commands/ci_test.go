@@ -238,3 +238,33 @@ func TestCINeedsNative(t *testing.T) {
 		t.Fatalf("`native:` configured must trigger the NDK install")
 	}
 }
+
+// P2-14 (audit 2026-11-23 CLI): `ci --dry-run --force` silently
+// ignored --force — the dry run returns before the exists/force
+// check. Nothing is written either way, but the combination now
+// warns instead of swallowing the flag.
+func TestRunCIDryRunForceWarns(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: CITest\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	ci := NewCICommand(fs, services.NewLogger())
+	target := filepath.Join(dir, ".github", "workflows", "build.yml")
+	var code int
+	out := captureStdout(t, func() {
+		code = ci.RunCI(true, true)
+	})
+	if code != 0 {
+		t.Fatalf("RunCI(force, dryRun) returned %d, want 0 (dry run still prints)", code)
+	}
+	if !strings.Contains(out, "--force has no effect here") {
+		t.Fatalf("RunCI(force, dryRun) printed no warning about --force; output was:\n%s", out)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("dry run wrote %s, want nothing written", target)
+	}
+}

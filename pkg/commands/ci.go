@@ -248,6 +248,12 @@ func (c *CICommand) RunCI(force, dryRun bool) int {
 	javaVersion := ciJavaVersion(c.fs, cfg)
 	yaml := GenerateWorkflowYAML(javaVersion, ciNeedsNative(c.fs, cfg))
 	target := filepath.Join(c.fs.Cwd, ".github", "workflows", "build.yml")
+	// --dry-run prints the workflow without writing it, so
+	// --force (overwrite the existing file) has no effect here
+	// (P2-14): say so instead of silently ignoring the flag.
+	if dryRun && force {
+		c.lgr.Warn("--dry-run prints the workflow without writing it, so --force has no effect here")
+	}
 	if dryRun {
 		fmt.Print(yaml)
 		return 0

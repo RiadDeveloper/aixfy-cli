@@ -54,6 +54,19 @@ func applyYmlFlag(fs *services.FileService, yml string) error {
 	return nil
 }
 
+// noPositionalArgs rejects a stray positional argument with a
+// message that says what it is — a positional, not a command.
+// cobra.NoArgs reports it as `unknown command "x" for "aixfy
+// build"`, which sends the user looking for a command that does
+// not exist (P2-14). Used by every command that takes flags
+// only.
+func noPositionalArgs(cmd *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return fmt.Errorf("unexpected argument %q — %s takes flags only", args[0], cmd.CommandPath())
+	}
+	return nil
+}
+
 // minSdkFlagError validates an explicitly passed --minSdk value.
 // The flag defaults to 0 ("not passed"), so BuildCommand.Run
 // cannot tell an explicit --minSdk 0 from an unset flag — but 0
@@ -201,16 +214,63 @@ func newRootCmd() *cobra.Command {
 	// (TTY, NO_COLOR, TERM=dumb) is left alone — forcing color on
 	// would spray ANSI codes into piped logs.
 	rootCmd.PersistentFlags().BoolVarP(&colorFlag, "color", "c", true, "Whether output should be colorized or not (false forces plain output).")
-	rootCmd.Flags().BoolVarP(&versionFlag, "version", "V", false, "Prints the current version name.")
+	// --version is persistent (P2-14): a root-local flag worked on
+	// `aixfy --version` but `build --version` failed with
+	// "unknown flag: --version". PersistentPreRun answers it
+	// before any subcommand runs (below).
+	rootCmd.PersistentFlags().BoolVarP(&versionFlag, "version", "V", false, "Prints the current version name.")
 
 	// PersistentPreRun runs before every command (root and
 	// subcommands): the one place --color can be honored for all of
-	// them.
+	// them, and the one place --version can be answered for all of
+	// them — it is persistent, so `build --version` parses, and
+	// answering it here keeps it from running a build (P2-14).
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
 		if !colorFlag {
 			color.NoColor = true
 		}
+		if versionFlag {
+			fmt.Printf("Running on version %s\n", color.CyanString(utils.PackageVersion))
+			os.Exit(0)
+		}
 	}
+
+	// The default help command prints "Unknown help topic" for a
+	// bogus topic and exits 0 (P2-14). This one keeps the default
+	// behaviour for a known topic (and for bare `aixfy help`,
+	// which shows the root help), but returns an error for an
+	// unknown topic, so the exit code is 1.
+	rootCmd.SetHelpCommand(&cobra.Command{
+		Use:   "help [command]",
+		Short: "Help about any command",
+		Long: `Help provides help for any command in the application.
+Simply type aixfy help [path to command] for full details.`,
+		ValidArgsFunction: func(c *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
+			cmd, _, e := c.Root().Find(args)
+			if e != nil {
+				return nil, cobra.ShellCompDirectiveNoFileComp
+			}
+			if cmd == nil {
+				cmd = c.Root()
+			}
+			var completions []cobra.Completion
+			for _, subCmd := range cmd.Commands() {
+				if strings.HasPrefix(subCmd.Name(), toComplete) {
+					completions = append(completions, cobra.CompletionWithDesc(subCmd.Name(), subCmd.Short))
+				}
+			}
+			return completions, cobra.ShellCompDirectiveNoFileComp
+		},
+		RunE: func(c *cobra.Command, args []string) error {
+			cmd, _, e := c.Root().Find(args)
+			if cmd == nil || e != nil {
+				return fmt.Errorf("unknown help topic %q — run `aixfy help` for the command list", strings.Join(args, " "))
+			}
+			cmd.InitDefaultHelpFlag()
+			cmd.InitDefaultVersionFlag()
+			return cmd.Help()
+		},
+	})
 
 	// Register Subcommands
 	registerSubcommands(rootCmd)
@@ -244,7 +304,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		// No positionals: the build runs on the current directory,
 		// with flags only. NoArgs makes a stray argument a loud
 		// error instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -315,7 +375,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		// No positionals: clean works on the current directory.
 		// NoArgs makes a stray argument a loud error instead of
 		// silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -437,7 +497,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		// No positionals: sync works on the current project, with
 		// flags only. NoArgs makes a stray argument a loud error
 		// instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -529,7 +589,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		// No positionals: sync build works on the current project,
 		// with flags only. NoArgs makes a stray argument a loud
 		// error instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -630,7 +690,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		// No positionals: tree works on the current project. NoArgs
 		// makes a stray argument a loud error instead of silently
 		// ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -666,7 +726,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		// No positionals: outdated works on the current project,
 		// with flags only. NoArgs makes a stray argument a loud
 		// error instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -708,7 +768,7 @@ exist, the upgrade fails without changing anything. Installing the version
 you already have is refused unless --force is given.`,
 		// No positionals: upgrade takes flags only. NoArgs makes a
 		// stray argument a loud error instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -894,7 +954,7 @@ you already have is refused unless --force is given.`,
 		// No positionals: jetify works on the current project, with
 		// flags only. NoArgs makes a stray argument a loud error
 		// instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -929,7 +989,7 @@ you already have is refused unless --force is given.`,
 		// No positionals: doctor checks this machine and install.
 		// NoArgs makes a stray argument a loud error instead of
 		// silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -966,7 +1026,7 @@ you already have is refused unless --force is given.`,
 		// mis-parses (-c is the root's persistent --color flag, so X
 		// lands as an ignored positional) and falls through to the
 		// interactive picker. NoArgs makes it a loud error instead.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -1061,7 +1121,7 @@ you already have is refused unless --force is given.`,
 	var ciCmd = &cobra.Command{
 		Use:   "ci",
 		Short: "Generates a GitHub Actions workflow (.github/workflows/build.yml) that builds this extension in CI.",
-		Args:  cobra.NoArgs,
+		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -1092,7 +1152,7 @@ you already have is refused unless --force is given.`,
 		Short: "Prints the current version name.",
 		// No positionals: version prints and exits. NoArgs makes a
 		// stray argument a loud error instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			fmt.Printf("Running on version %s\n", color.CyanString(utils.PackageVersion))
 		},
