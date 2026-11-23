@@ -67,8 +67,6 @@ import java.nio.file.*;
 import java.util.zip.*;
 
 public class StripDebug {
-    private static final long FIXED_TIME_MS = 315532800000L;
-
     public static void main(String[] args) throws Exception {
         Path jarPath = Paths.get(args[0]);
         long beforeBytes = Files.size(jarPath);
