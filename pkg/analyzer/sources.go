@@ -39,6 +39,7 @@ var SourceRules = []SourceRule{
 	&VersionBumpRule{},
 	&DuplicateBlockRule{},
 	&BlockReturnTypeRule{},
+	&KotlinOptionsEnumRule{},
 	&MinSdkApiRule{},
 	&NamingConventionRule{},
 	&DispatchEventRule{},
@@ -2345,6 +2346,119 @@ func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 			for i, pt := range d.Params {
 				checkOne(fmt.Sprintf("Component '%s', property '%s', parameter %d", d.Class, d.Name, i+1), pt, d.File, d.Line)
 			}
+		}
+	}
+	return diags
+}
+
+// ==========================================
+// 3b. Kotlin @Options Enum Rule (K05 diagnostic)
+// ==========================================
+
+type KotlinOptionsEnumRule struct{}
+
+func (r *KotlinOptionsEnumRule) Name() string { return "Kotlin @Options Enum Check" }
+
+var optionsRefRe = regexp.MustCompile(`([A-Za-z_][\w.]*)\s*(?:::class|\.class)`)
+
+// Check warns — as an ERROR, because the build will certainly fail —
+// when an @Options(...) argument names a Kotlin enum declared in the
+// project's own sources. kapt runs inside the Kotlin compile, before
+// kotlinc has written any classes, and OptionListData must load the
+// enum class to call toUnderlyingValue(), so the processor fails
+// late (after sync + compile, ~4 minutes in the KtOptions case)
+// with "OptionList Class: ... is not available". A Kotlin enum from
+// a dependency jar works (already compiled), and a Java enum works,
+// so only project-defined Kotlin enums are flagged. This is a
+// diagnostic only: fixing it needs a build-flow change (compile
+// Kotlin first, then run the processor over the kapt stubs), which
+// is deliberately not attempted here.
+func (r *KotlinOptionsEnumRule) Check(ctx *SourceContext) []Diagnostic {
+	_, depIfaces := collectDepJarOptionEnums(ctx.FS, ctx.DepClasspath)
+	optionEnums := collectOptionListEnums(ctx.Files, depIfaces)
+	kotlinOptionEnums := make(map[string]bool)
+	for _, f := range ctx.Files {
+		if f.Lang != "kotlin" {
+			continue
+		}
+		for _, e := range scanOptionEnums(f) {
+			if optionEnums[e.name] || optionEnums[e.fqName] {
+				kotlinOptionEnums[e.name] = true
+				kotlinOptionEnums[e.fqName] = true
+			}
+		}
+	}
+	if len(kotlinOptionEnums) == 0 {
+		return nil
+	}
+	var diags []Diagnostic
+	seen := make(map[string]bool)
+	for _, f := range ctx.Files {
+		// Comments stripped, strings kept: an @Options in a
+		// comment must not flag, and the class references are
+		// identifiers, not strings.
+		text := codeText(f.Lines)
+		searchFrom := 0
+		for {
+			idx := strings.Index(text[searchFrom:], "@Options")
+			if idx < 0 {
+				break
+			}
+			at := searchFrom + idx
+			searchFrom = at + len("@Options")
+			j := at + len("@Options")
+			for j < len(text) && (text[j] == ' ' || text[j] == '\t' || text[j] == '\n' || text[j] == '\r') {
+				j++
+			}
+			if j >= len(text) || text[j] != '(' {
+				continue
+			}
+			// Balanced parens to the matching ')', string-aware.
+			depth := 0
+			end := -1
+			for k := j; k < len(text); k++ {
+				c := text[k]
+				if c == '"' || c == '\'' {
+					e, _ := skipQuoted(text, k)
+					k = e - 1
+					continue
+				}
+				if c == '(' {
+					depth++
+				} else if c == ')' {
+					depth--
+					if depth == 0 {
+						end = k
+						break
+					}
+				}
+			}
+			if end < 0 {
+				continue
+			}
+			line := 1 + strings.Count(text[:at], "\n")
+			for _, m := range optionsRefRe.FindAllStringSubmatch(text[j+1:end], -1) {
+				ref := m[1]
+				simple := ref
+				if dot := strings.LastIndex(ref, "."); dot >= 0 {
+					simple = ref[dot+1:]
+				}
+				if !kotlinOptionEnums[ref] && !kotlinOptionEnums[simple] {
+					continue
+				}
+				key := fmt.Sprintf("%s:%d:%s", f.Path, line, simple)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				diags = append(diags, Diagnostic{
+					Level:      "ERROR",
+					Message:    fmt.Sprintf("@Options(%s) uses the project-defined Kotlin enum %q, which the build cannot load: kapt runs before kotlinc writes classes, so the annotation processor fails with \"OptionList Class: ... is not available\". Move the enum to a dependency jar or write it in Java.", ref, simple),
+					File:       fmt.Sprintf("%s:%d", f.Path, line),
+					Suggestion: fmt.Sprintf("Move enum %q to a dependency jar, or rewrite it in Java.", simple),
+				})
+			}
+			searchFrom = end + 1
 		}
 	}
 	return diags

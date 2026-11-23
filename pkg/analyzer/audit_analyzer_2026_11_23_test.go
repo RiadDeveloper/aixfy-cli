@@ -391,6 +391,57 @@ class XtendOk extends AndroidNonvisibleComponent {
 	}
 }
 
+// P2-1: a project-defined Kotlin @Options enum must error early —
+// the build would fail ~4 minutes in at the processor stage.
+func TestAudit23KotlinOptionsEnumErrors(t *testing.T) {
+	src := `package com.example
+import com.google.appinventor.components.annotations.*
+import com.google.appinventor.components.common.OptionList
+@DesignerComponent(version = 1, description = "")
+class KtOpts(container: ComponentContainer) : AndroidNonvisibleComponent(container) {
+  enum class Speed : OptionList<String> {
+    SLOW, FAST;
+    override fun toUnderlyingValue(): String = name
+  }
+  @SimpleFunction(description = "")
+  fun SetSpeed(@Options(Speed::class) speed: String): String { return speed }
+}`
+	sf := scanTestFile(t, "KtOpts.kt", "kotlin", src)
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	diags := (&KotlinOptionsEnumRule{}).Check(ctx)
+	if len(diags) != 1 || diags[0].Level != "ERROR" || !strings.Contains(diags[0].Message, "Speed") {
+		t.Fatalf("project Kotlin @Options enum: want one ERROR naming Speed, got %+v", diags)
+	}
+	// The same shape in Java must pass: a Java enum is compiled
+	// before the processor runs.
+	jsrc := `package com.example;
+import com.google.appinventor.components.annotations.*;
+import com.google.appinventor.components.common.OptionList;
+@DesignerComponent(version = 1, description = "")
+public class JOpts extends AndroidNonvisibleComponent {
+  public enum Speed implements OptionList<String> {
+    SLOW, FAST;
+    public String toUnderlyingValue() { return name(); }
+  }
+  @SimpleFunction(description = "")
+  public String SetSpeed(@Options(Speed.class) String speed) { return speed; }
+}`
+	jsf := scanTestFile(t, "JOpts.java", "java", jsrc)
+	jctx := &SourceContext{Files: []SourceFile{jsf}, Decls: scanBlocks(jsf)}
+	if diags := (&KotlinOptionsEnumRule{}).Check(jctx); len(diags) != 0 {
+		t.Fatalf("Java @Options enum must pass, got %+v", diags)
+	}
+	// A Kotlin enum that does not implement OptionList is not a
+	// K05 case (the processor rejects it for another reason).
+	plain := strings.Replace(src, "enum class Speed : OptionList<String> {", "enum class Speed {", 1)
+	plain = strings.Replace(plain, "    override fun toUnderlyingValue(): String = name\n", "", 1)
+	psf := scanTestFile(t, "KtPlain.kt", "kotlin", plain)
+	pctx := &SourceContext{Files: []SourceFile{psf}, Decls: scanBlocks(psf)}
+	if diags := (&KotlinOptionsEnumRule{}).Check(pctx); len(diags) != 0 {
+		t.Fatalf("non-OptionList Kotlin enum must not get the K05 diagnostic, got %+v", diags)
+	}
+}
+
 // P2-8: one swapped pair produces exactly one warning.
 func TestAudit23SwapIsOneWarning(t *testing.T) {
 	diags := audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", grade, name);`), &DispatchEventRule{})
