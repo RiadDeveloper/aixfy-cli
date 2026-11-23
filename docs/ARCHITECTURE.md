@@ -14,7 +14,7 @@ The main execution flow is implemented in Go. When `aixfy build` is invoked, the
 - `pkg/config/` — parses and manages the `aixfy.yml` project configuration.
 - `pkg/resolver/` — remote Maven dependency resolution, caching, and downloading (`.jar` / `.aar` extraction).
 - `pkg/commands/build.go` — the core orchestration layer. It invokes `javac` and `kotlinc`, passes the source files to the annotation processor, and executes `d8` (D8 dexer) for converting Java bytecode to Dalvik bytecode.
-- `pkg/analyzer/` — the static analysis engine. It runs four source-level rules before compiling (`BlockReturnTypeRule`, `VersionBumpRule`, `DuplicateBlockRule`, `MinSdkApiRule`) and, once the annotation processor has finished, three post-compile rules over the generated `components.json` (`PropertyAlignmentRule`, `AssetIntegrityRule`, `NamespaceConflictRule`). Unrepresentable block types (for example `java.util.List`/`Map` in block signatures) are caught pre-compile by `BlockReturnTypeRule`, not post-compile.
+- `pkg/analyzer/` — the static analysis engine. It runs six source-level rules before compiling (`BlockReturnTypeRule`, `VersionBumpRule`, `DuplicateBlockRule`, `MinSdkApiRule`, `NamingConventionRule`, `DispatchEventRule`) and, once the annotation processor has finished, three post-compile rules over the generated `components.json` (`PropertyAlignmentRule`, `AssetIntegrityRule`, `NamespaceConflictRule`). Unrepresentable block types (for example `java.util.List`/`Map` in block signatures) are caught pre-compile by `BlockReturnTypeRule`, not post-compile.
 - `pkg/blocks/` — the AST and data models for App Inventor components (Methods, Properties, Events) and SVG block generation (`blocks_svg.go`).
 
 ### 2. The annotation processor (`aixfy-annotation-processor/`)
@@ -28,7 +28,7 @@ Because App Inventor relies heavily on Java annotations (`@SimpleFunction`, `@Si
 
 One of the most important architectural improvements in Aixfy is `pkg/analyzer`.
 
-Instead of letting `javac` blindly succeed and producing an `.aix` that crashes in App Inventor at runtime, the analyzer steps in twice. Before compiling, the source rules run: `BlockReturnTypeRule` rejects block signatures using types App Inventor cannot represent (for example `java.util.List` or `java.util.Map`), `DuplicateBlockRule` catches duplicate block names, `VersionBumpRule` checks version bumps, and `MinSdkApiRule` flags APIs newer than the project's min SDK. After the annotation processor finishes, the post-compile rules run over `components.json`: `PropertyAlignmentRule` (property naming and default values), `AssetIntegrityRule` (icons and declared assets actually exist), and `NamespaceConflictRule` (component name collisions). A failed rule aborts the build with a fatal error.
+Instead of letting `javac` blindly succeed and producing an `.aix` that crashes in App Inventor at runtime, the analyzer steps in twice. Before compiling, the source rules run: `BlockReturnTypeRule` rejects block signatures using types App Inventor cannot represent (for example `java.util.List` or `java.util.Map`), `DuplicateBlockRule` catches duplicate block names, `VersionBumpRule` checks version bumps, `MinSdkApiRule` flags APIs newer than the project's min SDK, `NamingConventionRule` warns when component, block or parameter names break MIT's UpperCamelCase convention, and `DispatchEventRule` fails the build when an event method's `dispatchEvent` call names the wrong event or passes the wrong number of arguments. After the annotation processor finishes, the post-compile rules run over `components.json`: `PropertyAlignmentRule` (property naming and default values), `AssetIntegrityRule` (icons and declared assets actually exist), and `NamespaceConflictRule` (component name collisions). An ERROR rule aborts the build with a fatal error; WARNING rules only warn.
 
 ### 4. Bundled toolchain (`lib/`)
 
@@ -36,7 +36,7 @@ Aixfy bundles most of its own toolchain instead of relying on system-installed S
 
 - `lib/tools/` — `d8.jar` (the modern Android dexer), the annotation processor jar, the desugarer, the Jetifier, and the relocator. ProGuard lives separately in `lib/proguard/` (`proguard-7.9.1.jar`).
 - `lib/kotlin-compiler/` — the AixfyC Kotlin compiler driver (fat jar wrapping kotlin-compiler-embeddable 2.4.21).
-- `lib/appinventor/` — the App Inventor runtime APIs (e.g., `appinventor-annotations.jar`, `AndroidRuntime.jar`).
+- `lib/appinventor/` — the App Inventor runtime APIs (e.g., `annotations.jar`, `AndroidRuntime.jar`).
 - `javac` comes from the user's own JDK (`JAVA_HOME`/PATH); there is no bundled `javac` or `aapt2`.
 
 ## Where the features live

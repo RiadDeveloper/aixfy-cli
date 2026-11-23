@@ -23,11 +23,11 @@ anyone's word for it.
 | AARs with resources | Yes — ship whole under `<package>/aars/`, listed in build infos | Yes — resource AARs repacked and shipped | — |
 | Repackaging resource AARs | Yes — `repackage_aars:` renames classes, resources (prefix `<ext-pkg-with-dots-as-underscores>_repacked_`, e.g. `com_example_ext_repacked_`) and manifest under your own package | Yes — private AARs repacked (`<ext-pkg>_repacked_` resources) | — |
 | Shared dependencies | Yes — `shared_deps:` ships a library whole (AAR under `<package>/aars/`, plain JAR under `<package>/files/`), so several extensions in one app share one copy | — | Yes — since Fast 8.0.0 |
-| Override a dependency version | No equivalent — Aixfy has no `override:` | — | Yes — `override:` since Fast 8.0.0 |
+| Override a dependency version | Yes — `override:` replaces a provided library (compile classpath and merge) | — | Yes — `override:` since Fast 8.0.0 |
 | Incremental builds | Yes — unchanged projects skip in ~0.1s with the built-in Maven resolver, ~3–8s with the Gradle resolver; `--force` rebuilds take ~15–30s (PropTest/DepTest) to ~90s (AdMob) | — | — |
 | Unit tests (`aixfy test`) | Yes — JUnit 5 console runner, JUnit 4 tests too, `--init` scaffolds one test file per component | — | — |
 | `deps outdated` | Yes — lists newer stable versions, `-u` updates `aixfy.yml` and re-syncs | — | — |
-| Source analyzer rules | Yes — duplicate blocks, bad block types, version bumps, min-SDK API use, before compiling | — | — |
+| Source analyzer rules | Yes — duplicate blocks, bad block types, version bumps, min-SDK API use, naming conventions, dispatchEvent errors, before compiling | — | — |
 | Block images | Yes — `build -b` renders per-block PNGs + a combined `blocks.png` per platform + a per-builder `components.png` with the whole extension's blocks | — | Yes — `build -b` renders `blocks.png` + per-builder `components.png` |
 | Copy blocks to clipboard | Yes — `aixfy copy` (Blockly XML) | — | Yes — `fast copy` |
 | Multi-component projects | Yes — `aixfy add` scaffolds another component in the same project | — | — |
@@ -46,8 +46,7 @@ Inventor Community topic 129103, post #556, 4 Nov 2026); "8.1.1"
 appeared in an earlier draft of this page but could not be verified
 anywhere, so it is corrected here. Fast 8.0.0 (same topic, post #555,
 29 Oct 2026) added `shared_deps` (the same idea as Aixfy's, above),
-`override` (Aixfy has no equivalent — a real gap, not a naming
-difference), and renamed `filter_mit_classes` to
+`override`, and renamed `filter_mit_classes` to
 `omit_provided_classes`.
 
 Build times re-measured 2026-11-19 (binary built from HEAD `c1beb2e`,
