@@ -69,7 +69,7 @@ jobs:
       - name: Gradle launcher jar is real (not an LFS pointer)
         shell: bash
         run: |
-          JAR=lib/tools/aixfy-gradle-9.9.2.jar
+          JAR=tools/aixfy-gradle-9.9.2.jar
           SIZE=$(wc -c < "$JAR" | tr -d ' ')
           if [ "$SIZE" -le 1000 ]; then
             echo "Error: $JAR is only $SIZE bytes — it is a Git LFS pointer, not the real jar. Run 'git lfs pull'."
@@ -396,7 +396,7 @@ jobs:
   # Installer: install.sh (Linux/macOS) and install.ps1 (Windows) from a
   # local dist/ tree, twice (idempotency), then prove a fresh shell
   # finds `aixfy`. No release download is involved: the dist/ tree is
-  # assembled here from the checked-out lib/ plus the just-built binary.
+  # assembled here from the checked-out tool dirs plus the just-built binary.
   installer:
     name: Installer (${{ matrix.os }})
     needs: setup
@@ -441,15 +441,20 @@ jobs:
           else
             cp aixfy dist/
           fi
-          cp -R lib dist/lib
+          # The tool tree at the repo root: exactly the five managed
+          # dirs (platform/, runtime/, compilers/, optimizers/,
+          # tools/) — the same set package.sh copies. Machine-local
+          # user data (dependencies/, cache/) is never copied, so
+          # nothing needs stripping afterwards.
+          for tool_dir in platform runtime compilers optimizers tools; do
+            cp -R "$tool_dir" "dist/$tool_dir"
+          done
           cp icon.png dist/ 2>/dev/null || true
-          # Machine-local user data must never ship in dist/.
-          rm -rf dist/lib/dependencies dist/lib/repository dist/lib/cache
           # The Gradle launcher jar is an LFS file: if the checkout
           # never pulled it, dist/ would ship a 134-byte pointer and
           # the installed tool would silently lose Gradle. Doctor only
           # warns about a pointer, so assert the real jar here.
-          test "$(wc -c < dist/lib/tools/aixfy-gradle-9.9.2.jar | tr -d ' ')" -gt 1000
+          test "$(wc -c < dist/tools/aixfy-gradle-9.9.2.jar | tr -d ' ')" -gt 1000
 
       - name: install.sh asset_url parsing (canned release JSON)
         if: matrix.os == 'ubuntu-latest'
@@ -471,14 +476,14 @@ jobs:
           [ "${{ matrix.os }}" = "macos-latest" ] && RC="$TEST_HOME/.bash_profile"
           test "$(grep -c 'Added by aixfy installer' "$RC")" = "1"
           test -x "$TEST_HOME/.aixfy/aixfy"
-          test -f "$TEST_HOME/.aixfy/lib/tools/aixfy-processor.jar"
+          test -f "$TEST_HOME/.aixfy/tools/aixfy-processor.jar"
           echo "TEST_HOME=$TEST_HOME" >> "$GITHUB_ENV"
 
       - name: Build a project with the installed binary (Unix)
         if: matrix.os != 'windows-latest'
         shell: bash
         run: |
-          # Install + doctor never prove the installed lib/ tree can
+          # Install + doctor never prove the installed tool tree can
           # actually build: exercise the real path (processor jar,
           # annotations, android.jar) with the installed binary.
           cd "${{ runner.temp }}"
@@ -529,7 +534,7 @@ jobs:
             throw "User PATH does not contain $installDir exactly once."
           }
           if (-not (Test-Path "$installDir\aixfy.exe")) { throw "Installed aixfy.exe missing." }
-          if (-not (Test-Path "$installDir\lib\tools\aixfy-processor.jar")) { throw "Installed lib\tools missing." }
+          if (-not (Test-Path "$installDir\tools\aixfy-processor.jar")) { throw "Installed tools\aixfy-processor.jar missing." }
           & "$installDir\aixfy.exe" --help
           & "$installDir\aixfy.exe" doctor
           # Persist for the later steps in this job.
@@ -554,7 +559,7 @@ jobs:
         shell: bash
         run: |
           # Same proof as the Unix step above, with the installed
-          # Windows binary: the installed lib/ tree must really build.
+          # Windows binary: the installed tool tree must really build.
           cd "${{ runner.temp }}"
           INST="$(cygpath -u "$AIXFY_INSTALL_DIR")"
           "$INST/aixfy.exe" create InstTest --package com.example.inst --author "CI" --language java </dev/null
@@ -587,7 +592,7 @@ jobs:
       - name: Gradle launcher jar is only an LFS pointer
         shell: bash
         run: |
-          JAR=lib/tools/aixfy-gradle-9.9.2.jar
+          JAR=tools/aixfy-gradle-9.9.2.jar
           test -f "$JAR"
           head -1 "$JAR" | grep -q "version https://git-lfs.github.com/spec/v1"
           SIZE=$(wc -c < "$JAR" | tr -d ' ')

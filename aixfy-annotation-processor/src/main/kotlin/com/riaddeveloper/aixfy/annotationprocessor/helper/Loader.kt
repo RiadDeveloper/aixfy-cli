@@ -10,6 +10,7 @@ import java.nio.file.Paths
 //      this is what makes project-defined OptionList enums loadable
 //      in the deferred pass),
 //   2. annotations.jar (from AIXFY_ANNOTATIONS_JAR, else
+//      $AIXFY_HOME/runtime/annotations.jar — old portable installs:
 //      $AIXFY_HOME/lib/appinventor/annotations.jar),
 //   3. every entry of AIXFY_DEPENDENCY_CLASSPATH (dependency-jar enums).
 // It loads ONLY OptionList enum classes (via loadClass(binaryName) +
@@ -50,35 +51,36 @@ internal object Hldr {
                 "installation directory before running the annotation processor."
             )
         val clsDir = Paths.get(pr, ".AIXFY", "build", "classes")
-        // The jars live in lib/appinventor/, not libs/: there is no
-        // libs/ directory anywhere, and no runtime.jar at all, so the
-        // old URLs were dead. annotations.jar is the one that exists;
-        // the runtime.jar entry is dropped, not re-pointed — the
-        // runtime classes are already visible through the parent
-        // classloader (AndroidRuntime.jar is on javac's classpath).
+        // annotations.jar lives at runtime/annotations.jar under the
+        // install root (new layout); there is no runtime.jar at all,
+        // so the old runtime.jar URL was dead and is dropped, not
+        // re-pointed — the runtime classes are already visible
+        // through the parent classloader (AndroidRuntime.jar is on
+        // javac's classpath).
         //
         // The build passes the resolved path as
-        // AIXFY_ANNOTATIONS_JAR. AIXFY_HOME is the per-user DATA dir
-        // in a non-portable install, so "$AIXFY_HOME/lib/..." does
-        // NOT exist there (the tool jars sit at the data dir's top
-        // level instead) — the old lookup silently pointed at a
-        // missing jar. It was harmless: a URLClassLoader tolerates a
-        // missing jar, and every class in annotations.jar is also in
+        // AIXFY_ANNOTATIONS_JAR (see FileService.AnnotationsJarEnv).
+        // The fallback below is only for a direct processor run with
+        // the env var unset: runtime/annotations.jar first, then the
+        // old portable-layout lib/appinventor/annotations.jar. A
+        // missing jar is harmless here: a URLClassLoader tolerates
+        // it, and every class in annotations.jar is also in
         // aixfy-processor.jar, which the parent classloader already
         // provides (the loader below only ever loads OptionList
-        // enums). It is still fixed here, so a future annotations.jar
-        // class that is NOT in the processor jar does not break
-        // non-portable installs. The fallback keeps old builds
-        // working when the env var is unset.
-        val annJar = System.getenv("AIXFY_ANNOTATIONS_JAR")
+        // enums). The fallback matters only if a future
+        // annotations.jar class is NOT in the processor jar.
+        val annJars = System.getenv("AIXFY_ANNOTATIONS_JAR")
             ?.takeIf { it.isNotBlank() }
-            ?.let { Paths.get(it) }
-            ?: Paths.get(home, "lib", "appinventor", "annotations.jar")
+            ?.let { listOf(Paths.get(it)) }
+            ?: listOf(
+                Paths.get(home, "runtime", "annotations.jar"),
+                // Old portable-layout location, kept as a second
+                // fallback so an unmigrated install still resolves.
+                Paths.get(home, "lib", "appinventor", "annotations.jar")
+            )
 
-        val urls = mutableListOf(
-            clsDir.toUri().toURL(),
-            annJar.toUri().toURL()
-        )
+        val urls = mutableListOf(clsDir.toUri().toURL())
+        urls += annJars.map { it.toUri().toURL() }
 
         // The jars the extension compiles against, passed by the build as
         // AIXFY_DEPENDENCY_CLASSPATH (OS path-separator joined). An

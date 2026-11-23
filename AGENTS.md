@@ -212,11 +212,11 @@ reproduced not fixed: a lambda capturing `this` yields a
   warning is emitted by the post-assemble check in Run
   (aixSizeWarning) and again on the fingerprint-skip path; the
   publish step itself no longer gates on size. R8 builds also run
-  an ASM post-pass stripping `SourceFile`/`LineNumberTable`/
-  `LocalVariableTable`/`LocalVariableTypeTable` from the shrunk jar
+  an ASM post-pass stripping `SourceFile`/`SourceDebugExtension`
+  (SMAP)/`LineNumberTable`/`LocalVariableTable`/`LocalVariableTypeTable` from the shrunk jar
   (R8 path only; ProGuard strips them by default already) —
   AdMob `--r8` 1,913,651 → 1,642,869 B; shipped stack traces lose
-  file/line info, R8's mapping file keeps it for retracing.
+  file/line info, and no mapping file is retained.
   The fixture `~/workspace/aixfy-test-projects/NativeTest/` (real
   ELF .so per ABI, built with NDK r28c `-g -Oz`) builds to 14,252 B
   stripped vs 70,020 B with `strip: false`.

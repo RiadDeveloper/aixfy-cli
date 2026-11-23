@@ -1570,7 +1570,7 @@ func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string,
 
 func (bc *BuildCommand) compileKtFiles(cfg *config.Config, classpath []string, ktVer string, files []string) error {
 	// Try AixfyC first — our own Kotlin compiler driver.
-	// If aixfyc.jar is present in dist/lib/compilers/aixfyc/VERSION/, use it.
+	// If the AixfyC jar is present (compilers/kotlin-compiler/kotlin-compiler-<version>.jar), use it.
 	// Otherwise fall back to the KaptCli path (used before AixfyC was built).
 	aixfycJar, err := bc.lib.AixfycJar()
 	if err == nil && aixfycJar != "" {
