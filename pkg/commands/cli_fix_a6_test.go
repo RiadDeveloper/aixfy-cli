@@ -268,6 +268,12 @@ func TestIdeAcceptsIdeFlag(t *testing.T) {
 
 // TestMigrateInPlaceHelpNamesDefault (P2-05): --in-place defaults to
 // true, so the help must say so (and how to get out-of-place).
+// P2-10 (audit 2026-11-23 CLI) changed where the default is
+// stated: the usage string used to embed "(default true; …)"
+// and cobra appended its own "(default true)", showing it
+// twice. The usage string now carries only the out-of-place
+// hint; cobra renders the default once in the help output
+// (pinned by TestMigrateInPlaceHelpShowsDefaultOnce).
 func TestMigrateInPlaceHelpNamesDefault(t *testing.T) {
 	root := newRootCmd()
 	cmd, _, err := root.Find([]string{"migrate"})
@@ -281,8 +287,11 @@ func TestMigrateInPlaceHelpNamesDefault(t *testing.T) {
 	if f.DefValue != "true" {
 		t.Fatalf("aixfy migrate --in-place default is %q, want %q (the default must not change)", f.DefValue, "true")
 	}
-	if !strings.Contains(f.Usage, "default true") || !strings.Contains(f.Usage, "--in-place=false") {
-		t.Fatalf("aixfy migrate --in-place help %q does not say the default is true / how to turn it off", f.Usage)
+	if !strings.Contains(f.Usage, "--in-place=false") {
+		t.Fatalf("aixfy migrate --in-place help %q does not say how to turn it off", f.Usage)
+	}
+	if strings.Contains(f.Usage, "default true") {
+		t.Fatalf("aixfy migrate --in-place help %q states the default itself — cobra appends it, so it would show twice", f.Usage)
 	}
 }
 
