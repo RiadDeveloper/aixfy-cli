@@ -46,7 +46,12 @@ Verify the rebuilt jar by building a real project and checking
   author decides whether to shrink further (ProGuard/R8). The
   warning is emitted by the post-assemble check in Run
   (aixSizeWarning) and again on the fingerprint-skip path; the
-  publish step itself no longer gates on size.
+  publish step itself no longer gates on size. R8 builds also run
+  an ASM post-pass stripping `SourceFile`/`LineNumberTable`/
+  `LocalVariableTable`/`LocalVariableTypeTable` from the shrunk jar
+  (R8 path only; ProGuard strips them by default already) —
+  AdMob `--r8` 1,913,651 → 1,642,869 B; shipped stack traces lose
+  file/line info, R8's mapping file keeps it for retracing.
   The fixture `~/workspace/aixfy-test-projects/NativeTest/` (real
   ELF .so per ABI, built with NDK r28c `-g -Oz`) builds to 14,252 B
   stripped vs 70,020 B with `strip: false`.
@@ -54,7 +59,7 @@ Verify the rebuilt jar by building a real project and checking
   (support removed in r17) — the fixture covers 3 ABIs, like MIT's
   PhoneStatus; the armeabi path is unit-tested only. Fast's public
   topic/wiki document no NDK size control at all, so aixfy's
-  stripping/4 MB enforcement is its own, from NDK best practice.
+  stripping / 4 MB warning is its own, from NDK best practice.
   Native libs are APK/AAB-only (no Companion path) — never
   `System.loadLibrary` from a static initializer.
 
@@ -77,7 +82,7 @@ Verify the rebuilt jar by building a real project and checking
   absent means on exactly when cpp/CMakeLists.txt exists.
   `native.ndk_path` (explicit NDK dir, checked first; an invalid
   one fails loudly, never silently falls through),
-  `native.platform` (int, 21–36, default max(21, min_sdk)).
+  `native.platform` (int, 21–37, default max(21, min_sdk)).
   `NativeCompileABIs()` is the compile ABI list: explicit
   target_abis minus armeabi, or the three buildable ABIs by
   default — the NDK cannot build armeabi, so it can only arrive
@@ -271,15 +276,18 @@ dependencies as resolved right now. Both take
   kotlin-lsp accepts relative library and content-root paths too
   (re-proof: all 5 probes pass on a generated `workspace.json`);
   `.classpath` lib entries are project-relative by format.
-  IntelliJ `.idea/libraries/*.xml` deliberately stays absolute:
-  `$PROJECT_DIR$`-relative roots were never verified against a
-  real IntelliJ import, so they are not guessed at.
+  Per-jar roots in IntelliJ `.idea/libraries/*.xml` deliberately
+  stay absolute: `$PROJECT_DIR$`-relative roots were never
+  verified against a real IntelliJ import, so they are not
+  guessed at — only the `local-deps` directory entry uses
+  `$PROJECT_DIR$/deps`.
 - `.vscode/` and `workspace.json` are meant to be committed (the
   create template's `.gitignore` does not ignore them, same
   convention as the already-committed `.idea/`/`.classpath`).
   A fresh clone runs `aixfy ide` once to refresh the
-  machine-specific absolute paths; sync/build regenerates the
-  files, so staleness self-heals.
+  machine-specific absolute paths; sync regenerates the files
+  (and a build does so when it syncs), so staleness self-heals
+  after a sync.
 - `workspace.json` format (JetBrains kotlin-lsp, proven live
   against server 271.2085.0 — evidence in
   `~/workspace/aixfy-ide-check/kotlin-lsp-proof/REPORT.md` and
@@ -334,6 +342,11 @@ dependencies as resolved right now. Both take
     dependencies + Kotlin stdlib when enabled). The editor must
     never suggest something the build cannot compile, or miss
     something it can.
+  - IntelliJ/Eclipse lists are a superset of that exact classpath:
+    they keep fully class-covered duplicate jars the per-class
+    dedup drops from VS Code / javac / kotlinc (kawa,
+    mpandroidchart, osmdroid, physicaloid, webrtc — same classes,
+    completion unaffected).
   - Sources jars are attached through `java.project.referencedLibraries.sources`
     (VS Code), `<SOURCES>` roots (IntelliJ), and `sourcepath`
     attributes (Eclipse) — NEVER as separate entries in the
@@ -372,7 +385,9 @@ dependencies as resolved right now. Both take
   resolves relative entries against the project dir, and when
   `.AIXFY/build/files/javac.args` exists it also requires the
   javac `-cp` set (minus `aixfy-processor.jar`) to EQUAL the
-  editor include set exactly (AdMob: 106 == 106).
+  editor include set exactly (AdMob: 106 == 106); when
+  `kotlinc.args` exists it requires the same of the kotlinc
+  `--cp` set.
   Test projects: `~/workspace/aixfy-test-projects/` (PropTest,
   DepTest, KtDeps, MultiTest, ...).
 
@@ -455,7 +470,7 @@ Fixture: `~/workspace/aixfy-test-projects/UsesTest/` uses EVERY
 `component_build_infos.json` + `components.json` key-by-key
 against the MIT mapping (28 checks). Go tests:
 `pkg/commands/uses_annotations_test.go` (10 tests). Snippets in
-`pkg/commands/ide.go` (24 @Uses* entries, prefixes start with
+`pkg/commands/ide.go` (23 @Uses* entries, prefixes start with
 `@`, Java `{...}` vs Kotlin `[...]`).
 
 ## Custom XML (`xmls:` in aixfy.yml)
