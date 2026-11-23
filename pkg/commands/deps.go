@@ -135,6 +135,12 @@ type SyncOptions struct {
 	// resolving (Gradle path and the Maven dev-deps path). Sources
 	// already on disk stay attached in the editor files.
 	NoSources bool
+	// SkipLocalDepsCheck skips the deps/-vs-aixfy.yml check (C4)
+	// in RunSyncWithOptions. The build runs the same check up
+	// front before deciding a sync is needed, so its own sync
+	// would otherwise warn about the same unlisted files twice
+	// in one run. A standalone `aixfy sync` never sets this.
+	SkipLocalDepsCheck bool
 }
 
 func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven bool) int {
@@ -603,6 +609,19 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	if cfg == nil {
 		dc.lgr.Info("Sync complete.")
 		return 0
+	}
+
+	// Local deps/ files vs aixfy.yml (C4): a listed-but-missing
+	// local file fails the sync here, and an unlisted deps/*.jar
+	// /.aar is warned about loudly — the build ignores it. The
+	// build runs the same check up front, so a project that never
+	// syncs separately still hears about it.
+	if !onlyDev && !opts.SkipLocalDepsCheck {
+		if err := checkLocalDeps(dc.fs, cfg, func(msg string) { dc.lgr.Warn(msg) }); err != nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(err.Error())
+			return 1
+		}
 	}
 
 	// Project Dependencies Sync

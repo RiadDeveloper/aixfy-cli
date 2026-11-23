@@ -298,6 +298,17 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
+	// Validate local deps/ files up front, same as `xmls:`/`assets:`:
+	// a file listed in aixfy.yml but missing from deps/ fails here
+	// with the entry named (it used to surface later as a javac/zip
+	// error), and a deps/*.jar/.aar file listed nowhere is warned
+	// about loudly — the build ignores it entirely.
+	if err := checkLocalDeps(bc.fs, cfg, func(msg string) { bc.lgr.Warn(msg) }); err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+
 	// Phase 2 — compile C/C++ with CMake, before the prebuilt
 	// validation below: the compiled .so files join the same
 	// validated list as the prebuilt ones, so staging, stripping,
@@ -418,7 +429,10 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 	if needDevSync || needProjectSync {
 		dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
-		if code := dc.RunSync(false, false, false, useGradle, useMaven); code != 0 {
+		// The build already ran checkLocalDeps up front (see the
+		// validation block above), so the sync must not warn
+		// about the same unlisted files a second time.
+		if code := dc.RunSyncWithOptions(false, false, false, useGradle, useMaven, SyncOptions{SkipLocalDepsCheck: true}); code != 0 {
 			bc.logFinalLine(false)
 			return code
 		}
