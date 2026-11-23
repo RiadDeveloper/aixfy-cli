@@ -94,7 +94,10 @@ dependency completion does not work in LightWeight mode.`,
 		Run: func(cmd *cobra.Command, args []string) {
 			editor, err := parseIdeEditor(ideOpt)
 			if err != nil {
-				fmt.Println(err.Error() + ".")
+				// Errors go to stderr with the cobra-style prefix
+				// (P2-11): this used to print to stdout, so scripts
+				// capturing stderr missed the reason.
+				fmt.Fprintln(os.Stderr, "Error: "+err.Error()+".")
 				os.Exit(1)
 			}
 

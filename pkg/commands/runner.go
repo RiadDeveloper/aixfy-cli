@@ -345,19 +345,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			name := args[0]
 
 			// --ide maps to the editor value CreateCommand.Run expects:
-			// 0=intellij, 1=eclipse, 3=vscode, 4=all three.
-			editor := 4
-			switch strings.ToLower(ideOpt) {
-			case "all":
-				editor = 4
-			case "intellij":
-				editor = 0
-			case "eclipse":
-				editor = 1
-			case "vscode":
-				editor = 3
-			default:
-				fmt.Printf("Invalid --ide value %q: expected intellij, eclipse, vscode or all.\n", ideOpt)
+			// 0=intellij, 1=eclipse, 3=vscode, 4=all three — the same
+			// mapping parseIdeEditor implements for `aixfy ide`.
+			editor, err := parseIdeEditor(ideOpt)
+			if err != nil {
+				// Errors go to stderr with the cobra-style prefix
+				// (P2-11): this used to print to stdout, so scripts
+				// capturing stderr missed the reason.
+				fmt.Fprintln(os.Stderr, "Error: "+err.Error()+".")
 				os.Exit(1)
 			}
 
