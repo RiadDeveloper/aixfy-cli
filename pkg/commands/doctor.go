@@ -113,8 +113,9 @@ func detailSuffix(detail string) string {
 var javacVersionRe = regexp.MustCompile(`javac (\d+)(?:\.(\d+))?`)
 
 // checkJava requires javac (JDK 11+; 17+ recommended) from the JDK the
-// build actually uses: a project's `java_home` wins over PATH, so
-// doctor checks that JDK's javac when one is configured instead of
+// build actually uses: a project's `java_home` wins, then the JAVA_HOME
+// environment variable, then PATH — the same order JavacExe() uses —
+// so doctor checks that JDK's javac when one is configured instead of
 // passing on PATH while the build fails (or vice versa). JDK 11–16 is
 // Java-only: a Kotlin project on it fails, because the Kotlin daemon
 // needs JDK 17+ (see ci.go), so that combination is a failure, not a
@@ -143,6 +144,24 @@ func (d *DoctorCommand) checkJava() doctorCheck {
 			return doctorCheck{"JDK (java_home)", "fail", err.Error(), "Point java_home at a real JDK directory, or remove it to use the system JDK."}
 		}
 		name = "JDK (java_home)"
+		javacPath = filepath.Join(jh, "bin", "javac")
+		if runtime.GOOS == "windows" {
+			javacPath += ".exe"
+		}
+	}
+	// JAVA_HOME is the next JDK the build uses (JavacExe prefers it
+	// over PATH), so doctor must check it too: with JAVA_HOME set to
+	// a valid JDK and javac off PATH, doctor used to fail "not found
+	// on PATH" while builds worked fine — and with a stale JAVA_HOME
+	// it blamed PATH instead of naming JAVA_HOME (final CLI audit
+	// 2026-11-23). JavaHomeDir validates JAVA_HOME the same way it
+	// validates java_home, so a bad value fails here with its reason.
+	if javacPath == "" && strings.TrimSpace(os.Getenv("JAVA_HOME")) != "" {
+		jh, err := d.fs.JavaHomeDir()
+		if err != nil {
+			return doctorCheck{"JDK (JAVA_HOME)", "fail", err.Error(), "Point JAVA_HOME at a real JDK directory, or unset it to use the system JDK."}
+		}
+		name = "JDK (JAVA_HOME)"
 		javacPath = filepath.Join(jh, "bin", "javac")
 		if runtime.GOOS == "windows" {
 			javacPath += ".exe"

@@ -1909,7 +1909,10 @@ func sameCoord(dep, coord string) bool {
 func (dc *DepsCommand) RunTree() int {
 	cfg, err := config.LoadConfig(dc.fs.ConfigFile())
 	if err != nil {
-		dc.lgr.Err("Failed to load the config file aixfy.yml")
+		// Name the reason like RunOutdated does: the bare message
+		// left the user guessing whether the file was missing,
+		// unreadable or malformed (final CLI audit 2026-11-23).
+		dc.lgr.Err(fmt.Sprintf("Failed to load the config file aixfy.yml: %v", err))
 		return 1
 	}
 	dc.fs.SetJavaHome(cfg.JavaHome)
