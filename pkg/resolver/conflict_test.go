@@ -247,3 +247,42 @@ func TestDeduplicateVersionsInputNotMutated(t *testing.T) {
 		t.Error("DeduplicateVersions mutated its input")
 	}
 }
+
+func TestDeduplicateVersionsPomRootSeedsJvm(t *testing.T) {
+	// C1 (audit 2026-11-23): the resolver's pom-root marker
+	// (Packaging "pom", Dependencies = its transitives) is the
+	// seed for a root that has no jar of its own, so the -jvm
+	// artifact survives the closure. Without the marker the
+	// flat list held -jvm with no incoming edge and it was
+	// dropped here — while its transitive annotations:23.0.0
+	// (reachable from the stdlib seed via a rewritten edge)
+	// leaked in orphaned. The shape below is the KtCoroutines
+	// sync: coroutines-core:1.8.0 (pom) -> -jvm -> annotations
+	// 23.0.0, plus kotlin-stdlib:2.4.21 -> annotations 13.0.0.
+	in := []Artifact{
+		testArt("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0", "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.0"),
+		testArt("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.0", "org.jetbrains:annotations:23.0.0"),
+		testArt("org.jetbrains.kotlin:kotlin-stdlib:2.4.21", "org.jetbrains:annotations:13.0.0"),
+		testArt("org.jetbrains:annotations:23.0.0"),
+		testArt("org.jetbrains:annotations:13.0.0"),
+	}
+	in[0].Packaging = "pom"
+	out := DeduplicateVersions(in, []string{
+		"org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0",
+		"org.jetbrains.kotlin:kotlin-stdlib:2.4.21",
+	})
+	kept := coordsOf(t, out)
+	for _, want := range []string{
+		"org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0",
+		"org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.0",
+		"org.jetbrains.kotlin:kotlin-stdlib:2.4.21",
+		"org.jetbrains:annotations:23.0.0",
+	} {
+		if !kept[want] {
+			t.Errorf("expected %s to be kept", want)
+		}
+	}
+	if kept["org.jetbrains:annotations:13.0.0"] {
+		t.Error("expected losing annotations 13.0.0 to be dropped")
+	}
+}

@@ -771,6 +771,13 @@ func (tc *TestCommand) resolveTool(res *resolver.ArtifactResolver, coord string)
 	}
 	var paths []string
 	for _, art := range resolved {
+		if art.Packaging == "pom" {
+			// A pom-packaged root resolves to a marker artifact
+			// (see resolveArtifact): it has no jar, only the
+			// edge to its real artifacts — its POM is not a
+			// classpath entry.
+			continue
+		}
 		p, err := res.DownloadArtifact(art)
 		if err != nil {
 			return nil, err

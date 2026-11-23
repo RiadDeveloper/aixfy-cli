@@ -1602,6 +1602,9 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 		var providedJars []string
 		var providedSources []string
 		for _, art := range provided {
+			if art.Packaging == "pom" {
+				continue // pom marker (C1): no classes of its own
+			}
 			jar, err := art.ClassesJar()
 			if err == nil {
 				providedJars = append(providedJars, filepath.ToSlash(jar))
@@ -1613,6 +1616,9 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 
 		libNames := []string{"provided-deps", "local-deps"}
 		for _, lib := range extension {
+			if lib.Packaging == "pom" {
+				continue // pom marker (C1): no library XML is ever written for it
+			}
 			libNames = append(libNames, lib.Coordinate)
 		}
 
@@ -1656,6 +1662,9 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 	var providedJars []string
 	var providedSources []string
 	for _, art := range provided {
+		if art.Packaging == "pom" {
+			continue // pom marker (C1): no classes of its own
+		}
 		jar, err := art.ClassesJar()
 		if err == nil {
 			providedJars = append(providedJars, filepath.ToSlash(jar))
@@ -1694,6 +1703,9 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 
 	// Create XML for each project dependency
 	for _, lib := range extension {
+		if lib.Packaging == "pom" {
+			continue // pom marker (C1): no classes of its own, no library XML
+		}
 		cleanName := strings.NewReplacer(":", "_", ".", "_").Replace(lib.Coordinate)
 		xmlFile := filepath.Join(libsDir, cleanName+".xml")
 
