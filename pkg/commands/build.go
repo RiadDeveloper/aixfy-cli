@@ -3220,6 +3220,15 @@ func ValidateAssets(projectDir string, assets []string) error {
 		return nil
 	}
 	assetsDir := filepath.Join(projectDir, "assets")
+	// Staged names are compared case-folded: on Windows and
+	// default macOS filesystems Logo.png and logo.png are the
+	// SAME file, so both entries would stage to one destination —
+	// the second copy silently overwriting the first — while
+	// components.json lists both names, and MIT's Linux build
+	// server then fails the app build (AttachCompAssets cannot
+	// find the second name). The collision must fail loudly here,
+	// at `aixfy build` time, not at app-build time.
+	seen := make(map[string]string, len(assets))
 	for _, entry := range assets {
 		if entry == "" {
 			return fmt.Errorf("assets: entry must not be empty")
@@ -3245,6 +3254,10 @@ func ValidateAssets(projectDir string, assets []string) error {
 		if strings.Contains(rel, "/") {
 			return fmt.Errorf("asset %q is a nested path under assets/ — MIT's build server cannot create parent directories for extension assets, so only top-level files under assets/ are allowed; flatten the file to assets/%s or list it under app_assets: instead", entry, filepath.Base(rel))
 		}
+		if prev, ok := seen[strings.ToLower(rel)]; ok {
+			return fmt.Errorf("assets %q and %q would both stage as assets/%s — they differ only by case, so on Windows/macOS (case-insensitive filesystems) the second copy silently overwrites the first while components.json lists both names, and MIT's build server then fails the app build; give them different file names", prev, entry, rel)
+		}
+		seen[strings.ToLower(rel)] = entry
 		abs := filepath.Join(assetsDir, filepath.FromSlash(rel))
 		info, err := os.Stat(abs)
 		if err != nil {
