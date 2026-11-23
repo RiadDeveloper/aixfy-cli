@@ -2,6 +2,7 @@ package commands
 
 import (
 	"archive/zip"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -484,5 +485,180 @@ func TestIncrementComponentVersionsBumpsInfos(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"version": 2`) {
 		t.Fatalf("component_build_infos.json was not bumped: %s", data)
+	}
+}
+
+// P2-01 (audit 2026-11-23 CLI): contradictory shrinker /
+// resolver choices used to be resolved by a silent if/else
+// precedence — `build -r -s` ran R8 and dropped ProGuard, and
+// `build --gradle --maven` picked Gradle (only when a sync ran,
+// so the same command rejected one day and silently picked
+// Gradle the next). All three now fail loudly at the top of
+// Run, before any work starts. The rejection fires before the
+// sync, so these tests need no lib/, no JDK tools and no
+// network — just a parseable aixfy.yml.
+func TestBuildRejectsConflictingShrinkerAndResolver(t *testing.T) {
+	cases := []struct {
+		name   string
+		yml    string
+		pg, r8 bool
+		gradle bool
+		maven  bool
+		needle string
+	}{
+		{
+			name:   "proguard plus r8 flags",
+			yml:    "name: P201Test\n",
+			pg:     true,
+			r8:     true,
+			needle: "--proguard (-r) and --r8 (-s) cannot be combined",
+		},
+		{
+			name:   "gradle plus maven flags",
+			yml:    "name: P201Test\n",
+			gradle: true,
+			maven:  true,
+			needle: "--gradle and --maven cannot be combined",
+		},
+		{
+			name:   "R8 and proguard both on in aixfy.yml",
+			yml:    "name: P201Test\nR8: true\nproguard: true\n",
+			needle: "aixfy.yml sets both R8: true and proguard: true",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte(tc.yml), 0644); err != nil {
+				t.Fatal(err)
+			}
+			fs, err := services.NewFileService(dir, services.NewLogger())
+			if err != nil {
+				t.Fatalf("NewFileService: %v", err)
+			}
+			lib, err := services.NewLibService(fs, services.NewLogger())
+			if err != nil {
+				t.Fatalf("NewLibService: %v", err)
+			}
+			bc := NewBuildCommand(fs, services.NewLogger(), lib)
+			var code int
+			out := captureStdout(t, func() {
+				// Run(debug, proguard, r8, zipOptimize, r8Dex,
+				// blocks, keepManifest, gradle, maven, minSdk, kt,
+				// versionedAix, alphabetical).
+				code = bc.Run(false, tc.pg, tc.r8, false, false, false, false, tc.gradle, tc.maven, 0, false, false, false)
+			})
+			if code == 0 {
+				t.Fatalf("build with %s succeeded, want a loud rejection", tc.name)
+			}
+			if !strings.Contains(out, tc.needle) {
+				t.Fatalf("build output does not name the conflict %q; output was:\n%s", tc.needle, out)
+			}
+		})
+	}
+}
+
+// P2-06 (audit 2026-11-23 CLI): a --minSdk override used to
+// escape the validation aixfy.yml values get — --minSdk -1 was
+// silently ignored and --minSdk 99 sailed past the 1-37 range
+// check, because LoadConfig validates before the override is
+// applied and nothing re-validated after. Both now fail loudly
+// at the top of Run. The rejection fires before the sync, so
+// these tests need no lib/, no JDK tools and no network.
+func TestBuildRejectsOutOfRangeMinSdk(t *testing.T) {
+	for _, minSdk := range []int{-1, 99, 1000} {
+		t.Run(fmt.Sprintf("minSdk %d", minSdk), func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: P206Test\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			fs, err := services.NewFileService(dir, services.NewLogger())
+			if err != nil {
+				t.Fatalf("NewFileService: %v", err)
+			}
+			lib, err := services.NewLibService(fs, services.NewLogger())
+			if err != nil {
+				t.Fatalf("NewLibService: %v", err)
+			}
+			bc := NewBuildCommand(fs, services.NewLogger(), lib)
+			var code int
+			out := captureStdout(t, func() {
+				code = bc.Run(false, false, false, false, false, false, false, false, false, minSdk, false, false, false)
+			})
+			if code == 0 {
+				t.Fatalf("build --minSdk %d succeeded, want a loud rejection", minSdk)
+			}
+			// The message carries the value: "--minSdk 99 is out
+			// of range (1-37)".
+			if !strings.Contains(out, "is out of range (1-37)") {
+				t.Fatalf("build --minSdk %d output does not name the range; output was:\n%s", minSdk, out)
+			}
+		})
+	}
+}
+
+// minSdkFlagError covers the case Run cannot see: the flag
+// defaults to 0 ("not passed"), so only the command wiring —
+// via cmd.Flags().Changed("minSdk") — can tell an explicit
+// --minSdk 0 from an unset flag. 0 is not an API level, so an
+// explicit 0 is an error; an unset flag is fine.
+func TestMinSdkFlagError(t *testing.T) {
+	cases := []struct {
+		changed bool
+		value   int
+		wantErr bool
+	}{
+		{changed: false, value: 0, wantErr: false},
+		{changed: true, value: 24, wantErr: false},
+		{changed: true, value: 1, wantErr: false},
+		{changed: true, value: 37, wantErr: false},
+		{changed: true, value: 0, wantErr: true},
+		{changed: true, value: -1, wantErr: true},
+		{changed: true, value: 99, wantErr: true},
+	}
+	for _, tc := range cases {
+		err := minSdkFlagError(tc.changed, tc.value)
+		if tc.wantErr && err == nil {
+			t.Errorf("minSdkFlagError(changed=%v, value=%d) = nil, want an error", tc.changed, tc.value)
+		}
+		if !tc.wantErr && err != nil {
+			t.Errorf("minSdkFlagError(changed=%v, value=%d) = %v, want nil", tc.changed, tc.value, err)
+		}
+	}
+}
+
+// P2-08 (audit 2026-11-23 CLI): --keep-manifest is a dead flag
+// — manifest classes are always kept (gatherProguardRules), so
+// it cannot change the output — yet it sat in the build
+// fingerprint, so toggling it forced a full rebuild for a flag
+// documented as a no-op. It is no longer fingerprinted
+// (KeepManifest is gone from FingerprintOptions) and stays only
+// as an accepted compatibility alias that warns loudly when
+// passed. This test pins the warning; the fingerprint side is
+// pinned structurally (there is no field left to set) and live
+// by building twice, plain then --keep-manifest, and seeing the
+// "up to date" skip.
+func TestBuildKeepManifestWarnsDeprecated(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: P208Test\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	bc := NewBuildCommand(fs, services.NewLogger(), lib)
+	out := captureStdout(t, func() {
+		// The run fails later (no sources, no synced deps) —
+		// the warning prints at the top of Run, before that.
+		// keepManifest is the 7th argument.
+		_ = bc.Run(false, false, false, false, false, false, true, false, false, 0, false, false, false)
+	})
+	if !strings.Contains(out, "--keep-manifest is deprecated") {
+		t.Fatalf("build --keep-manifest printed no deprecation warning; output was:\n%s", out)
 	}
 }

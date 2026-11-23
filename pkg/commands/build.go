@@ -33,14 +33,13 @@ import (
 )
 
 type BuildCommand struct {
-	fs           *services.FileService
-	lgr          *services.Logger
-	lib          *services.LibService
-	outputAix    string
-	stopwatch    time.Time
-	keepKotlin   bool
-	keepManifest bool
-	blocks       bool
+	fs         *services.FileService
+	lgr        *services.Logger
+	lib        *services.LibService
+	outputAix  string
+	stopwatch  time.Time
+	keepKotlin bool
+	blocks     bool
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
@@ -128,10 +127,17 @@ func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *servic
 
 func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool, alphabetical bool) int {
 	bc.keepKotlin = kt
-	// --keep-manifest is compatibility-only: manifest classes are
-	// always kept (see gatherProguardRules). The flag is still
-	// recorded in the fingerprint, so keep the value.
-	bc.keepManifest = keepManifest
+	// --keep-manifest is a deprecated compatibility-only alias:
+	// manifest classes are always kept (see gatherProguardRules),
+	// so the flag cannot change the output and is not fingerprinted
+	// (P2-08: toggling it used to force a full rebuild for a flag
+	// documented as a no-op). It stays accepted so old scripts keep
+	// working, but passing it says so loudly. The parameter stays
+	// in the signature so the call sites (runner, watch) do not
+	// change.
+	if keepManifest {
+		bc.lgr.Warn("--keep-manifest is deprecated and no longer changes anything: manifest classes are always kept — drop the flag")
+	}
 	bc.blocks = blocks
 	bc.versionedAix = versionedAix
 	bc.debugBuild = debugBuild
@@ -198,6 +204,47 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 	bc.lgr.StopTask(true)
+
+	// Contradictory shrinker / resolver choices fail loudly here
+	// (P2-01), before any work starts. Each used to be resolved
+	// by a silent if/else precedence, so the user's explicit
+	// choice was dropped without a word: with -r -s R8 ran and
+	// ProGuard never did, and --gradle --maven picked Gradle —
+	// the latter only when a sync ran, so the same command
+	// rejected one day and silently picked Gradle the next,
+	// depending on cache state. The config-only case is the
+	// same hole: R8: true + proguard: true in aixfy.yml with no
+	// CLI flag. (When either CLI shrinker flag is given the
+	// config values are ignored for both — see the runR8 /
+	// runProguard computation below — so a CLI flag plus the
+	// other shrinker in config cannot conflict.)
+	if pgBuild && r8Build {
+		bc.lgr.Err("--proguard (-r) and --r8 (-s) cannot be combined: pick one shrinker")
+		bc.logFinalLine(false)
+		return 1
+	}
+	if !pgBuild && !r8Build && cfg.R8 && cfg.Proguard != nil && *cfg.Proguard {
+		bc.lgr.Err("aixfy.yml sets both R8: true and proguard: true: pick one shrinker")
+		bc.logFinalLine(false)
+		return 1
+	}
+	if useGradle && useMaven {
+		bc.lgr.Err("--gradle and --maven cannot be combined: pick one resolver")
+		bc.logFinalLine(false)
+		return 1
+	}
+	// --minSdk is an override, not a suggestion: it is applied
+	// after LoadConfig validated the file, so an out-of-range
+	// CLI value used to escape validation entirely (P2-06):
+	// --minSdk -1 was silently ignored and --minSdk 99 sailed
+	// past the 1-37 range check. 0 means "flag not passed" (the
+	// default); an explicitly passed 0 is rejected in the
+	// command wiring, where cobra can tell it apart from unset.
+	if minSdk != 0 && (minSdk < 1 || minSdk > 37) {
+		bc.lgr.Err(fmt.Sprintf("--minSdk %d is out of range (1-37)", minSdk))
+		bc.logFinalLine(false)
+		return 1
+	}
 
 	// Validate `xmls:` up front: a missing, malformed, duplicate or
 	// escaping XML file must fail the build here with the file named,
@@ -405,7 +452,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	fpOpts := buildstate.FingerprintOptions{
 		Debug: debugBuild, Proguard: pgBuild, R8: r8Build,
 		ZipOptimize: zipOptimize, Blocks: blocks,
-		KeepManifest: keepManifest, Kt: kt,
+		Kt:           kt,
 		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
 		Alphabetical: alphabetical,
 	}

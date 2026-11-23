@@ -108,3 +108,112 @@ func TestVersionedAixHelpHasNoValueName(t *testing.T) {
 		}
 	}
 }
+
+// P2-07 (audit 2026-11-23 CLI): `test Foo --filter Bar` silently
+// ran Foo — the positional argument overwrote --filter with no
+// warning. The combination is now rejected; either form alone
+// still works, and no filter at all still means "run everything".
+func TestResolveTestFilter(t *testing.T) {
+	cases := []struct {
+		name    string
+		flag    string
+		args    []string
+		want    string
+		wantErr bool
+	}{
+		{"neither", "", nil, "", false},
+		{"flag only", "Bar", nil, "Bar", false},
+		{"positional only", "", []string{"Foo"}, "Foo", false},
+		{"both", "Bar", []string{"Foo"}, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveTestFilter(tc.flag, tc.args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("resolveTestFilter(%q, %v) = %q, nil, want an error", tc.flag, tc.args, got)
+				}
+				if !strings.Contains(err.Error(), "cannot be combined") {
+					t.Fatalf("resolveTestFilter(%q, %v) error = %q, want it to say the two cannot be combined", tc.flag, tc.args, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveTestFilter(%q, %v) = %q, %v, want %q, nil", tc.flag, tc.args, got, err, tc.want)
+			}
+			if got != tc.want {
+				t.Fatalf("resolveTestFilter(%q, %v) = %q, want %q", tc.flag, tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+// P2-10 (audit 2026-11-23 CLI): the --in-place help showed the
+// default twice — the usage string embedded "(default true; …)"
+// and cobra appended its own "(default true)". The usage string
+// no longer states the default; cobra supplies it once. The
+// flag is persistent on migrate, so the check covers the parent
+// and every subcommand.
+func TestMigrateInPlaceHelpShowsDefaultOnce(t *testing.T) {
+	for _, path := range [][]string{{"migrate"}, {"migrate", "rush"}, {"migrate", "fast"}, {"migrate", "template"}, {"migrate", "ai2"}} {
+		root := newRootCmd()
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetArgs(append(append([]string{}, path...), "--help"))
+		if err := root.Execute(); err != nil {
+			t.Fatalf("aixfy %v --help: %v", path, err)
+		}
+		help := out.String()
+		var inPlaceLine string
+		for _, line := range strings.Split(help, "\n") {
+			if strings.Contains(line, "--in-place") {
+				inPlaceLine = line
+				break
+			}
+		}
+		if inPlaceLine == "" {
+			t.Fatalf("aixfy %v --help has no --in-place line:\n%s", path, help)
+		}
+		if n := strings.Count(inPlaceLine, "(default true)"); n != 1 {
+			t.Errorf("aixfy %v --help shows (default true) %d times on the --in-place line, want exactly once: %q", path, n, inPlaceLine)
+		}
+		if !strings.Contains(inPlaceLine, "--in-place=false for out-of-place") {
+			t.Errorf("aixfy %v --help lost the out-of-place hint: %q", path, inPlaceLine)
+		}
+	}
+}
+
+// P2-15 (audit 2026-11-23 CLI): the create non-TTY guard checked
+// ModeCharDevice, but /dev/null IS a character device, so
+// `create ... </dev/null` passed the guard and died on the
+// first prompt instead. stdinIsTerminal asks the OS, so
+// /dev/null (and a pipe, and a redirected file) all report
+// non-terminal. A real TTY cannot be faked in a test, so the
+// cases here are the non-terminal ones — the regression is
+// /dev/null, which the old check passed.
+func TestStdinIsTerminal(t *testing.T) {
+	oldStdin := os.Stdin
+	defer func() { os.Stdin = oldStdin }()
+
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("open /dev/null: %v", err)
+	}
+	defer devNull.Close()
+	os.Stdin = devNull
+	if stdinIsTerminal() {
+		t.Fatal("stdinIsTerminal() with stdin=/dev/null = true, want false")
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	defer r.Close()
+	defer w.Close()
+	os.Stdin = r
+	if stdinIsTerminal() {
+		t.Fatal("stdinIsTerminal() with piped stdin = true, want false")
+	}
+}

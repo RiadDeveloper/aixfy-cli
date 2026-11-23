@@ -181,6 +181,30 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		dc.lgr.Warn("Not in an AIXFY project. Syncing only the tool's own jars (--self).")
 		cfg = nil
 	}
+
+	// Outside a project (--self is the only way to get here) the
+	// only thing a sync can do is fetch the tool's own jars:
+	// --project-deps needs a project, so combining it with --self
+	// here syncs nothing yet used to print "Sync complete." and
+	// exit 0 (P1-01, same class as the fixed --dev-deps +
+	// --project-deps hole). Inside a project the combination is
+	// fine — the project section runs — so the rejection is
+	// scoped to the no-project case.
+	if cfg == nil && onlyProject {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err("--self and --project-deps contradict each other outside a project: --self syncs only the tool's own jars, --project-deps needs a project — run inside an extension project, or drop --project-deps")
+		return 1
+	}
+	// Same shape (P2-02): --manifest merges the project's
+	// manifests, so outside a project there is nothing to merge
+	// and the flag used to be silently dropped by the early
+	// return below. Reject it the way --del-remote/--del-local
+	// already are.
+	if cfg == nil && opts.Manifest {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err("--self and --manifest contradict each other outside a project: --manifest merges this project's manifests — run inside an extension project, or drop --manifest")
+		return 1
+	}
 	if cfg != nil {
 		dc.fs.SetJavaHome(cfg.JavaHome)
 		// Fail fast on a bad `java_home` instead of silently falling
@@ -773,11 +797,6 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		dc.lgr.Warn(fmt.Sprintf("Could not record sync metadata: %v — the next run will sync again.", err))
 	}
 
-	// The run used to end with the last task line ("Adding
-	// resolved dependencies…") and no closing line, so a sync
-	// that finished and one that died quietly looked the same.
-	dc.lgr.Info("Sync complete.")
-
 	// --manifest merges after the sync: the merge reads the
 	// dependency manifests out of the just-synced cache, so it
 	// must run after the sync, not before it.
@@ -788,6 +807,14 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 		dc.lgr.Info("Manifest merged to .AIXFY/build/files/AndroidManifest.xml.")
 	}
+
+	// The run used to end with the last task line ("Adding
+	// resolved dependencies…") and no closing line, so a sync
+	// that finished and one that died quietly looked the same.
+	// The line sits after the --manifest merge on purpose: it
+	// used to print before the merge, so a failed merge exited 1
+	// after the log already claimed success (P2-05).
+	dc.lgr.Info("Sync complete.")
 
 	return 0
 }

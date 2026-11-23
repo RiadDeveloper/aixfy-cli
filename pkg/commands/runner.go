@@ -13,6 +13,7 @@ import (
 	"aixfy/pkg/utils"
 
 	"github.com/fatih/color"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
@@ -50,6 +51,42 @@ func applyYmlFlag(fs *services.FileService, yml string) error {
 		return fmt.Errorf("Config file not found: %s", yml)
 	} else if info.IsDir() {
 		return fmt.Errorf("Config file is a directory: %s", yml)
+	}
+	return nil
+}
+
+// noPositionalArgs rejects a stray positional argument with a
+// message that says what it is — a positional, not a command.
+// cobra.NoArgs reports it as `unknown command "x" for "aixfy
+// build"`, which sends the user looking for a command that does
+// not exist (P2-14). Used by every command that takes flags
+// only.
+func noPositionalArgs(cmd *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return fmt.Errorf("unexpected argument %q — %s takes flags only", args[0], cmd.CommandPath())
+	}
+	return nil
+}
+
+// stdinIsTerminal reports whether stdin is a real terminal.
+// /dev/null is a character device too, so a ModeCharDevice
+// check cannot tell it from a TTY — `create ... </dev/null`
+// used to pass the non-TTY guard and die on the first prompt
+// instead (P2-15). Kept as a helper so the check is testable
+// without going through the create Run closure (which exits).
+func stdinIsTerminal() bool {
+	return isatty.IsTerminal(os.Stdin.Fd())
+}
+
+// minSdkFlagError validates an explicitly passed --minSdk value.
+// The flag defaults to 0 ("not passed"), so BuildCommand.Run
+// cannot tell an explicit --minSdk 0 from an unset flag — but 0
+// is not an API level, so passing it explicitly is an error
+// (P2-06). The command wiring calls this with
+// cmd.Flags().Changed("minSdk").
+func minSdkFlagError(changed bool, value int) error {
+	if changed && (value < 1 || value > 37) {
+		return fmt.Errorf("--minSdk %d is out of range (1-37): pass an API level 1–37 or omit the flag", value)
 	}
 	return nil
 }
@@ -188,16 +225,63 @@ func newRootCmd() *cobra.Command {
 	// (TTY, NO_COLOR, TERM=dumb) is left alone — forcing color on
 	// would spray ANSI codes into piped logs.
 	rootCmd.PersistentFlags().BoolVarP(&colorFlag, "color", "c", true, "Whether output should be colorized or not (false forces plain output).")
-	rootCmd.Flags().BoolVarP(&versionFlag, "version", "V", false, "Prints the current version name.")
+	// --version is persistent (P2-14): a root-local flag worked on
+	// `aixfy --version` but `build --version` failed with
+	// "unknown flag: --version". PersistentPreRun answers it
+	// before any subcommand runs (below).
+	rootCmd.PersistentFlags().BoolVarP(&versionFlag, "version", "V", false, "Prints the current version name.")
 
 	// PersistentPreRun runs before every command (root and
 	// subcommands): the one place --color can be honored for all of
-	// them.
+	// them, and the one place --version can be answered for all of
+	// them — it is persistent, so `build --version` parses, and
+	// answering it here keeps it from running a build (P2-14).
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
 		if !colorFlag {
 			color.NoColor = true
 		}
+		if versionFlag {
+			fmt.Printf("Running on version %s\n", color.CyanString(utils.PackageVersion))
+			os.Exit(0)
+		}
 	}
+
+	// The default help command prints "Unknown help topic" for a
+	// bogus topic and exits 0 (P2-14). This one keeps the default
+	// behaviour for a known topic (and for bare `aixfy help`,
+	// which shows the root help), but returns an error for an
+	// unknown topic, so the exit code is 1.
+	rootCmd.SetHelpCommand(&cobra.Command{
+		Use:   "help [command]",
+		Short: "Help about any command",
+		Long: `Help provides help for any command in the application.
+Simply type aixfy help [path to command] for full details.`,
+		ValidArgsFunction: func(c *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
+			cmd, _, e := c.Root().Find(args)
+			if e != nil {
+				return nil, cobra.ShellCompDirectiveNoFileComp
+			}
+			if cmd == nil {
+				cmd = c.Root()
+			}
+			var completions []cobra.Completion
+			for _, subCmd := range cmd.Commands() {
+				if strings.HasPrefix(subCmd.Name(), toComplete) {
+					completions = append(completions, cobra.CompletionWithDesc(subCmd.Name(), subCmd.Short))
+				}
+			}
+			return completions, cobra.ShellCompDirectiveNoFileComp
+		},
+		RunE: func(c *cobra.Command, args []string) error {
+			cmd, _, e := c.Root().Find(args)
+			if cmd == nil || e != nil {
+				return fmt.Errorf("unknown help topic %q — run `aixfy help` for the command list", strings.Join(args, " "))
+			}
+			cmd.InitDefaultHelpFlag()
+			cmd.InitDefaultVersionFlag()
+			return cmd.Help()
+		},
+	})
 
 	// Register Subcommands
 	registerSubcommands(rootCmd)
@@ -231,7 +315,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		// No positionals: the build runs on the current directory,
 		// with flags only. NoArgs makes a stray argument a loud
 		// error instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -263,6 +347,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				r8DexFlag = false
 			}
 
+			if err := minSdkFlagError(cmd.Flags().Changed("minSdk"), minSdkFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = forceFlag
 			if watchFlag {
@@ -272,17 +361,17 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 	buildCmd.Flags().BoolVarP(&debugFlag, "debug", "d", false, "Debug build: keeps intermediate files (sources.jar, desugar output) and compiles Java with -g debug info, instead of stripping them.")
-	buildCmd.Flags().BoolVarP(&pgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file.")
-	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file.")
+	buildCmd.Flags().BoolVarP(&pgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file. Cannot be combined with --r8.")
+	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file. Cannot be combined with --proguard.")
 	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
 	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8.")
 	buildCmd.Flags().BoolVarP(&blocksFlag, "blocks", "b", false, "This argument indicates to generate blocks as SVG for each platform.")
 	buildCmd.Flags().BoolVar(&dxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8.")
 	buildCmd.Flags().BoolVar(&gradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
 	buildCmd.Flags().BoolVar(&mavenFlag, "maven", false, "This argument indicates to use Maven as resolver.")
-	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level.")
+	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level (1-37).")
 	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
-	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Compatibility-only: manifest classes are always kept (see the build docs), so this flag no longer changes anything.")
+	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Deprecated compatibility-only flag: manifest classes are always kept, so this flag no longer changes anything (passing it prints a deprecation warning).")
 	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/ and aixfy.yml for changes and rebuild automatically. Stop with Ctrl+C.")
 	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
 	buildCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
@@ -297,7 +386,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		// No positionals: clean works on the current directory.
 		// NoArgs makes a stray argument a loud error instead of
 		// silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -327,19 +416,14 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			name := args[0]
 
 			// --ide maps to the editor value CreateCommand.Run expects:
-			// 0=intellij, 1=eclipse, 3=vscode, 4=all three.
-			editor := 4
-			switch strings.ToLower(ideOpt) {
-			case "all":
-				editor = 4
-			case "intellij":
-				editor = 0
-			case "eclipse":
-				editor = 1
-			case "vscode":
-				editor = 3
-			default:
-				fmt.Printf("Invalid --ide value %q: expected intellij, eclipse, vscode or all.\n", ideOpt)
+			// 0=intellij, 1=eclipse, 3=vscode, 4=all three — the same
+			// mapping parseIdeEditor implements for `aixfy ide`.
+			editor, err := parseIdeEditor(ideOpt)
+			if err != nil {
+				// Errors go to stderr with the cobra-style prefix
+				// (P2-11): this used to print to stdout, so scripts
+				// capturing stderr missed the reason.
+				fmt.Fprintln(os.Stderr, "Error: "+err.Error()+".")
 				os.Exit(1)
 			}
 
@@ -362,7 +446,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// Without a TTY and with flags missing, fail loudly
 			// and say which flags to pass instead.
 			if packageOpt == "" || authorOpt == "" || languageOpt == "" {
-				if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+				// A ModeCharDevice check is not enough here: /dev/null
+				// is a character device too, so `create ... </dev/null`
+				// slipped past the guard and died on the first prompt
+				// instead (P2-15). stdinIsTerminal asks the OS.
+				if !stdinIsTerminal() {
 					fmt.Fprintln(os.Stderr, "create needs --package, --author and --language in scripts (no terminal to prompt on).")
 					os.Exit(1)
 				}
@@ -424,7 +512,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		// No positionals: sync works on the current project, with
 		// flags only. NoArgs makes a stray argument a loud error
 		// instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -508,13 +596,15 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var sbDelRemoteFlag bool
 	var sbDelLocalFlag bool
 	var sbNoSourcesFlag bool
+	var sbDevDepsFlag bool
+	var sbProjectDepsFlag bool
 	var syncBuildCmd = &cobra.Command{
 		Use:   "build",
 		Short: "Syncs dependencies, then builds the extension project in the current working directory.",
 		// No positionals: sync build works on the current project,
 		// with flags only. NoArgs makes a stray argument a loud
 		// error instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -544,12 +634,22 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				sbR8DexFlag = false
 			}
 
+			if err := minSdkFlagError(cmd.Flags().Changed("minSdk"), sbMinSdkFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			if msg := syncBuildSyncFlagsError(sbSelfFlag, sbDelRemoteFlag, sbDelLocalFlag); msg != "" {
+				lgr.Err(msg)
+				os.Exit(1)
+			}
+
 			deps := NewDepsCommand(fs, lgr, lib)
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = sbForceFlag
 			os.Exit(runSyncThenBuild(
 				func() int {
-					code := deps.RunSyncWithOptions(false, false, sbForceFlag, sbGradleFlag, sbMavenFlag, SyncOptions{
+					code := deps.RunSyncWithOptions(sbDevDepsFlag, sbProjectDepsFlag, sbForceFlag, sbGradleFlag, sbMavenFlag, SyncOptions{
 						Self:      sbSelfFlag,
 						Manifest:  sbManifestFlag,
 						DelRemote: sbDelRemoteFlag,
@@ -571,41 +671,50 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 	syncBuildCmd.Flags().BoolVarP(&sbDebugFlag, "debug", "d", false, "Debug build: keeps intermediate files (sources.jar, desugar output) and compiles Java with -g debug info, instead of stripping them.")
-	syncBuildCmd.Flags().BoolVarP(&sbPgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file.")
-	syncBuildCmd.Flags().BoolVarP(&sbR8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file.")
+	syncBuildCmd.Flags().BoolVarP(&sbPgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file. Cannot be combined with --r8.")
+	syncBuildCmd.Flags().BoolVarP(&sbR8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file. Cannot be combined with --proguard.")
 	syncBuildCmd.Flags().BoolVarP(&sbOptimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
 	syncBuildCmd.Flags().BoolVarP(&sbR8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8.")
 	syncBuildCmd.Flags().BoolVarP(&sbBlocksFlag, "blocks", "b", false, "This argument indicates to generate blocks as SVG for each platform.")
 	syncBuildCmd.Flags().BoolVar(&sbDxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8.")
 	syncBuildCmd.Flags().BoolVar(&sbGradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver (for both the sync and the build).")
 	syncBuildCmd.Flags().BoolVar(&sbMavenFlag, "maven", false, "This argument indicates to use Maven as resolver (for both the sync and the build).")
-	syncBuildCmd.Flags().IntVar(&sbMinSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level.")
+	syncBuildCmd.Flags().IntVar(&sbMinSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level (1-37).")
 	syncBuildCmd.Flags().BoolVar(&sbKtFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
-	syncBuildCmd.Flags().BoolVarP(&sbKeepManifestFlag, "keep-manifest", "m", false, "Compatibility-only: manifest classes are always kept (see the build docs), so this flag no longer changes anything.")
+	syncBuildCmd.Flags().BoolVarP(&sbKeepManifestFlag, "keep-manifest", "m", false, "Deprecated compatibility-only flag: manifest classes are always kept, so this flag no longer changes anything (passing it prints a deprecation warning).")
 	syncBuildCmd.Flags().BoolVar(&sbVersionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
 	syncBuildCmd.Flags().BoolVarP(&sbForceFlag, "force", "f", false, "Forcefully re-syncs all the dependencies and rebuilds ignoring the incremental-build cache.")
 	syncBuildCmd.Flags().BoolVarP(&sbAlphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
 	syncBuildCmd.Flags().StringVar(&sbYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml, for both the sync and the build (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
-	syncBuildCmd.Flags().BoolVar(&sbSelfFlag, "self", false, "Sync only the tool's own jars (android.jar, resolvers, compilers). Works outside any project, with no aixfy.yml; without it, sync outside a project fails naming the missing aixfy.yml.")
+	syncBuildCmd.Flags().BoolVar(&sbSelfFlag, "self", false, "Not supported on sync build (the build that follows would auto-sync the project dependencies anyway) — run plain `aixfy sync --self` instead.")
 	syncBuildCmd.Flags().BoolVar(&sbManifestFlag, "manifest", false, "Merge src/AndroidManifest.xml with the dependency manifests after syncing, writing .AIXFY/build/files/AndroidManifest.xml (the same file a build writes).")
-	syncBuildCmd.Flags().BoolVar(&sbDelRemoteFlag, "del-remote", false, "Remove this project's remote dependencies from the resolver cache, then stop (no sync runs). Run 'aixfy sync' again to download them.")
-	syncBuildCmd.Flags().BoolVar(&sbDelLocalFlag, "del-local", false, "Remove this project's locally parsed AARs (the extracted copies under .AIXFY/build/extracted-aars/) from the cache, then stop (no sync runs). The AAR files in deps/ are never touched.")
+	syncBuildCmd.Flags().BoolVar(&sbDelRemoteFlag, "del-remote", false, "Not supported on sync build (the build that follows would re-download what was just deleted) — run plain `aixfy sync --del-remote` instead.")
+	syncBuildCmd.Flags().BoolVar(&sbDelLocalFlag, "del-local", false, "Not supported on sync build (the build that follows would re-extract what was just deleted) — run plain `aixfy sync --del-local` instead.")
 	syncBuildCmd.Flags().BoolVar(&sbNoSourcesFlag, "no-sources", false, "Skip downloading -sources.jar artifacts while resolving. Sources already on disk stay attached in the editor files.")
+	// --dev-deps takes no shorthand here: -d is the build's --debug
+	// on this command. --project-deps keeps -p, as on `aixfy sync`.
+	syncBuildCmd.Flags().BoolVar(&sbDevDepsFlag, "dev-deps", false, "Sync only the dev-dependencies in the sync step.")
+	syncBuildCmd.Flags().BoolVarP(&sbProjectDepsFlag, "project-deps", "p", false, "Sync only the project dependencies in the sync step.")
 	syncCmd.AddCommand(syncBuildCmd)
 
+	var treeYmlFlag string
 	var treeCmd = &cobra.Command{
 		Use:   "tree",
 		Short: "Prints the dependency graph of the current extension project.",
 		// No positionals: tree works on the current project. NoArgs
 		// makes a stray argument a loud error instead of silently
 		// ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			if err := applyYmlFlag(fs, treeYmlFlag); err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
@@ -620,6 +729,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 
+	treeCmd.Flags().StringVar(&treeYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
+
 	depsCmd.AddCommand(treeCmd)
 
 	var updateOutdatedFlag bool
@@ -630,7 +741,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		// No positionals: outdated works on the current project,
 		// with flags only. NoArgs makes a stray argument a loud
 		// error instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -672,7 +783,7 @@ exist, the upgrade fails without changing anything. Installing the version
 you already have is refused unless --force is given.`,
 		// No positionals: upgrade takes flags only. NoArgs makes a
 		// stray argument a loud error instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
@@ -733,12 +844,15 @@ you already have is refused unless --force is given.`,
 			case "ai2":
 				os.Exit(migrator.RunAI2(target.path, target.aix, minSdkOverride))
 			default:
-				// If no auto-detection matched, print the command's help
-				cmd.Help()
+				// No target matched: help alone is not an answer —
+				// a mistyped target used to print help and exit 0,
+				// so doing nothing looked like success (P2-03).
+				fmt.Fprintln(os.Stderr, "Error: "+migrateNoTargetError(args))
+				os.Exit(1)
 			}
 		},
 	}
-	migrateCmd.PersistentFlags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, backing up old folders. (default true; pass --in-place=false for out-of-place)")
+	migrateCmd.PersistentFlags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, backing up old folders (pass --in-place=false for out-of-place)")
 	migrateCmd.PersistentFlags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
 
 	var migrateRushCmd = &cobra.Command{
@@ -848,18 +962,23 @@ you already have is refused unless --force is given.`,
 	// Jetify Command
 	var jetifyGradleFlag bool
 	var jetifyMavenFlag bool
+	var jetifyYmlFlag string
 	var jetifyCmd = &cobra.Command{
 		Use:   "jetify",
 		Short: "Migrates support libraries in dependencies to AndroidX.",
 		// No positionals: jetify works on the current project, with
 		// flags only. NoArgs makes a stray argument a loud error
 		// instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			if err := applyYmlFlag(fs, jetifyYmlFlag); err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
@@ -874,22 +993,28 @@ you already have is refused unless --force is given.`,
 	}
 	jetifyCmd.Flags().BoolVar(&jetifyGradleFlag, "gradle", false, "Use Gradle to resolve project dependencies for jetification.")
 	jetifyCmd.Flags().BoolVar(&jetifyMavenFlag, "maven", false, "Use Maven to resolve project dependencies for jetification.")
+	jetifyCmd.Flags().StringVar(&jetifyYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// Doctor Command — checks the machine and the install for everything a
 	// build needs, and says exactly what is broken and how to fix it.
+	var doctorYmlFlag string
 	var doctorCmd = &cobra.Command{
 		Use:   "doctor",
 		Short: "Checks your setup (JDK, jars, config, network) and reports problems with fixes.",
 		// No positionals: doctor checks this machine and install.
 		// NoArgs makes a stray argument a loud error instead of
 		// silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
 			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			if err := applyYmlFlag(fs, doctorYmlFlag); err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
@@ -904,6 +1029,8 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
+	doctorCmd.Flags().StringVar(&doctorYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
+
 	var copyComponentFlag, copyTypeFlag string
 	var copyPrintFlag bool
 	var copyCmd = &cobra.Command{
@@ -914,7 +1041,7 @@ you already have is refused unless --force is given.`,
 		// mis-parses (-c is the root's persistent --color flag, so X
 		// lands as an ignored positional) and falls through to the
 		// interactive picker. NoArgs makes it a loud error instead.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -961,6 +1088,7 @@ you already have is refused unless --force is given.`,
 	// Test Command
 	var testFilterFlag string
 	var testInitFlag, testNoBuildFlag, testListFlag, testRobolectricFlag bool
+	var testYmlFlag string
 	var testCmd = &cobra.Command{
 		Use:   "test [filter]",
 		Short: "Runs the project's JUnit tests (test/*Test.java or *Test.kt) on a plain JVM — no phone needed.",
@@ -974,25 +1102,31 @@ you already have is refused unless --force is given.`,
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
+			if err := applyYmlFlag(fs, testYmlFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
 			lib, err := services.NewLibService(fs, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
 
-			filter := testFilterFlag
-			if len(args) == 1 {
-				filter = args[0]
+			filter, err := resolveTestFilter(testFilterFlag, args)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
 			}
 			test := NewTestCommand(fs, lgr, lib)
 			os.Exit(test.Run(filter, testInitFlag, testNoBuildFlag, testListFlag, testRobolectricFlag))
 		},
 	}
-	testCmd.Flags().StringVarP(&testFilterFlag, "filter", "f", "", "Only run tests whose class name contains this text.")
+	testCmd.Flags().StringVarP(&testFilterFlag, "filter", "f", "", "Only run tests whose class name contains this text. Cannot be combined with a positional filter argument.")
 	testCmd.Flags().BoolVar(&testInitFlag, "init", false, "Scaffold a first test for the project's first component and exit.")
 	testCmd.Flags().BoolVar(&testNoBuildFlag, "no-build", false, "Skip compiling the extension; use the classes from the last build.")
 	testCmd.Flags().BoolVar(&testListFlag, "list", false, "List the discovered tests and exit.")
 	testCmd.Flags().BoolVar(&testRobolectricFlag, "robolectric", false, "Run tests under Robolectric (not in this version yet).")
+	testCmd.Flags().StringVar(&testYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// CI Command — generates the GitHub Actions workflow for the
 	// current project (gap 21). Explicit and opt-in: generation is
@@ -1002,7 +1136,7 @@ you already have is refused unless --force is given.`,
 	var ciCmd = &cobra.Command{
 		Use:   "ci",
 		Short: "Generates a GitHub Actions workflow (.github/workflows/build.yml) that builds this extension in CI.",
-		Args:  cobra.NoArgs,
+		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()
 			lgr.Debug = verboseFlag
@@ -1033,7 +1167,7 @@ you already have is refused unless --force is given.`,
 		Short: "Prints the current version name.",
 		// No positionals: version prints and exits. NoArgs makes a
 		// stray argument a loud error instead of silently ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			fmt.Printf("Running on version %s\n", color.CyanString(utils.PackageVersion))
 		},
@@ -1051,6 +1185,53 @@ type migrateTarget struct {
 	kind string
 	path string
 	aix  string
+}
+
+// resolveTestFilter picks the test filter: --filter or a
+// positional argument, never both — a positional used to
+// silently overwrite --filter (P2-07), so `test Foo --filter
+// Bar` ran Foo without a word about Bar.
+func resolveTestFilter(flag string, args []string) (string, error) {
+	if len(args) == 1 && flag != "" {
+		return "", fmt.Errorf("--filter %q cannot be combined with a positional filter argument %q: pass one filter only", flag, args[0])
+	}
+	if len(args) == 1 {
+		return args[0], nil
+	}
+	return flag, nil
+}
+
+// syncBuildSyncFlagsError rejects sync-step flags whose meaning
+// breaks on `aixfy sync build` (P2-04): --del-remote/--del-local
+// delete the cache and "then stop", but the build that follows
+// re-syncs and re-downloads what was just deleted; --self syncs
+// only the tool's own jars, but the build's own auto-sync then
+// syncs the project deps it was meant to skip. Those belong on
+// plain `aixfy sync`. Empty means the flags are fine.
+func syncBuildSyncFlagsError(self, delRemote, delLocal bool) string {
+	switch {
+	case delRemote:
+		return "--del-remote is not supported on `aixfy sync build`: it deletes the remote cache and then stops, but the build that follows re-syncs and re-downloads what was just deleted — run plain `aixfy sync --del-remote` instead"
+	case delLocal:
+		return "--del-local is not supported on `aixfy sync build`: it deletes the extracted local AARs and then stops, but the build that follows re-syncs and re-extracts what was just deleted — run plain `aixfy sync --del-local` instead"
+	case self:
+		return "--self is not supported on `aixfy sync build`: it syncs only the tool's own jars, but the build that follows auto-syncs the project dependencies it was meant to skip — run plain `aixfy sync --self` instead"
+	default:
+		return ""
+	}
+}
+
+// migrateNoTargetError explains a `migrate` run that matched no
+// migration target: no arguments (and nothing auto-detected in
+// the current directory) or an argument that is none of the
+// accepted forms. Kept as a helper so the wording is testable
+// without going through the Run closure (which exits).
+func migrateNoTargetError(args []string) string {
+	const forms = "pass a fast.yml/rush.yml path, a build.xml + .aix pair, or a migrate subcommand (rush, fast, template, ai2)"
+	if len(args) == 0 {
+		return "migrate: no migration target found — " + forms
+	}
+	return fmt.Sprintf("migrate: %q is not a migration target — %s", strings.Join(args, " "), forms)
 }
 
 // pickMigrateTarget decides which migration `aixfy migrate` runs.

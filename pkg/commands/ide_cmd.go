@@ -70,13 +70,14 @@ func ideEditorNames(editor int) string {
 
 func newIdeCmd() *cobra.Command {
 	var ideOpt string
+	var ideYmlFlag string
 	var ideCmd = &cobra.Command{
 		Use:   "ide",
 		Short: "Regenerates the IntelliJ, Eclipse and VS Code editor files for this project.",
 		// No positionals: ide works on the current project. NoArgs
 		// makes a stray argument a loud error instead of silently
 		// ignoring it.
-		Args: cobra.NoArgs,
+		Args: noPositionalArgs,
 		Long: `Regenerates editor files for the current project from the resolved
 dependencies: IntelliJ (.idea/libraries), Eclipse (.classpath) and
 VS Code (.vscode/settings.json).
@@ -94,7 +95,10 @@ dependency completion does not work in LightWeight mode.`,
 		Run: func(cmd *cobra.Command, args []string) {
 			editor, err := parseIdeEditor(ideOpt)
 			if err != nil {
-				fmt.Println(err.Error() + ".")
+				// Errors go to stderr with the cobra-style prefix
+				// (P2-11): this used to print to stdout, so scripts
+				// capturing stderr missed the reason.
+				fmt.Fprintln(os.Stderr, "Error: "+err.Error()+".")
 				os.Exit(1)
 			}
 
@@ -103,6 +107,10 @@ dependency completion does not work in LightWeight mode.`,
 			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			if err := applyYmlFlag(fs, ideYmlFlag); err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
@@ -118,6 +126,7 @@ dependency completion does not work in LightWeight mode.`,
 		},
 	}
 	ideCmd.Flags().StringVar(&ideOpt, "ide", "all", "Which editor configs to regenerate: intellij, eclipse, vscode or all.")
+	ideCmd.Flags().StringVar(&ideYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 	return ideCmd
 }
 
