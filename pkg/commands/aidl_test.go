@@ -39,6 +39,36 @@ func TestFindAidlToolPicksHighestBuildTools(t *testing.T) {
 	}
 }
 
+// findAidlTool must prefer the release build-tools over the RC of
+// the same version (C8): the old numeric tie-break put the longer
+// RC string first, so a 36.0.0-rc1 install shadowed a 36.0.0 one.
+func TestFindAidlToolPrefersReleaseOverRc(t *testing.T) {
+	sdk := t.TempDir()
+	for _, v := range []string{"36.0.0-rc1", "36.0.0", "35.0.0"} {
+		dir := filepath.Join(sdk, "build-tools", v)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		tool := filepath.Join(dir, aidlExeName())
+		if err := os.WriteFile(tool, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+			t.Fatalf("write fake aidl: %v", err)
+		}
+	}
+	t.Setenv("ANDROID_HOME", sdk)
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	fs, err := services.NewFileService(t.TempDir(), services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	got, err := findAidlTool(fs)
+	if err != nil {
+		t.Fatalf("findAidlTool: %v", err)
+	}
+	if !strings.HasSuffix(got, filepath.Join("build-tools", "36.0.0", aidlExeName())) {
+		t.Fatalf("expected the 36.0.0 release aidl, got %s", got)
+	}
+}
+
 // findAidlTool must fall back to ANDROID_SDK_ROOT when ANDROID_HOME
 // is unset, and fail loudly (naming the fix) when no SDK exists at
 // all — a project with .aidl files must never silently skip the
@@ -91,6 +121,12 @@ func TestCompareBuildToolsVersion(t *testing.T) {
 		{"9.0.0", "36.0.0", -1},
 		{"36.0.0", "junk", 1},
 		{"junk", "36.0.0", -1},
+		// C8: a bare release beats the same version's RC.
+		{"36.0.0", "36.0.0-rc1", 1},
+		{"36.0.0-rc1", "36.0.0", -1},
+		{"36.0.0-rc2", "36.0.0-rc1", 1},
+		{"36.0.0-rc1", "36.0.0-rc1", 0},
+		{"35.0.0", "36.0.0-rc1", -1},
 	}
 	for _, c := range cases {
 		got := compareBuildToolsVersion(c.a, c.b)
