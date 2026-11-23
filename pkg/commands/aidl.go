@@ -35,10 +35,12 @@ import (
 // The `aidl` tool is NOT bundled with Aixfy — it ships with the
 // Android SDK build-tools, which most Android developers already
 // have. findAidlTool looks in ANDROID_HOME/ANDROID_SDK_ROOT, then
-// on PATH, then in a bundled `lib/build-tools/` (for a future
-// release that ships one), and fails loudly — naming every place
-// checked and how to install it — when no tool is found. A project
-// with no .aidl files never looks for the tool at all.
+// — on Windows only — the Android Studio default SDK root
+// %LOCALAPPDATA%\Android\Sdk, then on PATH, then in a bundled
+// `lib/build-tools/` (for a future release that ships one), and
+// fails loudly — naming every place checked and how to install
+// it — when no tool is found. A project with no .aidl files never
+// looks for the tool at all.
 
 // aidlExeName is the tool's file name on this OS.
 func aidlExeName() string {
@@ -50,11 +52,22 @@ func aidlExeName() string {
 
 // findAidlTool locates the `aidl` binary from the Android SDK
 // build-tools: $ANDROID_HOME (or $ANDROID_SDK_ROOT) /build-tools/<highest
-// version with an aidl executable>, then `aidl` on PATH, then a
+// version with an aidl executable>, then — on Windows only — the
+// Android Studio default SDK root %LOCALAPPDATA%\Android\Sdk
+// (a stock Studio install sets no ANDROID_HOME, so without this
+// step aidl was never found there), then `aidl` on PATH, then a
 // bundled lib/build-tools/ copy. The highest build-tools version
 // wins — newer aidl understands newer AIDL syntax, and the tool is
 // backwards compatible with older .aidl files.
 func findAidlTool(fs *services.FileService) (string, error) {
+	return findAidlToolForGOOS(fs, runtime.GOOS)
+}
+
+// findAidlToolForGOOS is findAidlTool parameterised by GOOS (same
+// pattern as findNDKWithPathForGOOS): the Windows default-SDK
+// probe only runs when goos is "windows", and tests can exercise
+// it on Linux by passing "windows".
+func findAidlToolForGOOS(fs *services.FileService, goos string) (string, error) {
 	checked := []string{}
 
 	// 1. Android SDK from the environment.
@@ -67,13 +80,26 @@ func findAidlTool(fs *services.FileService) (string, error) {
 		}
 	}
 
-	// 2. On PATH (e.g. a build-tools dir the user added themselves).
+	// 2. On Windows, the Android Studio default SDK root
+	// (%LOCALAPPDATA%\Android\Sdk) — see defaultWindowsSDKRoot
+	// in native.go. A stock Studio install sets no ANDROID_HOME,
+	// so this is the only way a default install is found.
+	if goos == "windows" {
+		if sdkRoot := defaultWindowsSDKRoot(); sdkRoot != "" {
+			checked = append(checked, "LOCALAPPDATA="+sdkRoot)
+			if tool := findAidlInBuildTools(filepath.Join(sdkRoot, "build-tools")); tool != "" {
+				return tool, nil
+			}
+		}
+	}
+
+	// 3. On PATH (e.g. a build-tools dir the user added themselves).
 	if tool, err := exec.LookPath(aidlExeName()); err == nil {
 		return tool, nil
 	}
 	checked = append(checked, "PATH")
 
-	// 3. Bundled with the Aixfy install (a future release may ship
+	// 4. Bundled with the Aixfy install (a future release may ship
 	// build-tools under lib/; today this directory does not exist
 	// and the check simply misses).
 	if bundled, ok := fs.ResolveLibPath("build-tools"); ok {

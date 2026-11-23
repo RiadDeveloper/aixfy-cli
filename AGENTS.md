@@ -154,7 +154,11 @@ Verify the rebuilt jar by building a real project and checking
 - Discovery order (findNDKWithPath): ndk_path → ANDROID_NDK_HOME
   → ANDROID_HOME/ANDROID_SDK_ROOT + ndk/<highest> → ~/workspace/
   tools/android-sdk/ndk/* (aixfy's bundled-SDK location) →
-  ~/.aixfy/ndk → ~/Android/Sdk/ndk/<highest>. NDK r28c (clang
+  ~/.aixfy/ndk → ~/Android/Sdk/ndk/<highest> → on Windows only,
+  %LOCALAPPDATA%\Android\Sdk\ndk/<highest> (the Android Studio
+  default — a stock Studio install sets no ANDROID_HOME).
+  findAidlTool probes the same default SDK root's build-tools/
+  on Windows. NDK r28c (clang
   19.0.1) + SDK cmake 3.22.1 is sufficient — r30 (738 MB) was
   NOT downloaded. `aixfy doctor` reports the NDK version, its
   directory, and llvm-strip + cmake presence; ndk-build is
