@@ -2611,8 +2611,8 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// Measured on AdMob's shrunk jar: 1,503,440 B -> 1,256,286 B
 	// (-247,154 B). Tradeoff, deliberate: stack traces from the
 	// shipped extension lose file names and line numbers (class
-	// and method still report, and R8's mapping file keeps the
-	// line mapping for retracing) — the same tradeoff the
+	// and method still report; no mapping file is retained, so
+	// there is nothing to retrace with) — the same tradeoff the
 	// ProGuard path already ships, since ProGuard strips these
 	// attributes by default. R8 path only: the ProGuard path
 	// needs no strip and is untouched.

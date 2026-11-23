@@ -45,8 +45,9 @@ package commands
 //
 // TRADEOFF (documented, deliberate): stack traces from the shipped
 // extension lose file names and line numbers — crashes still
-// report the class and method, and R8's mapping file still carries
-// the line mapping for retracing. This matches what the ProGuard
+// report the class and method. No mapping file is retained (the
+// build passes no --pg-map-output), so there is nothing to
+// retrace with afterwards. This matches what the ProGuard
 // path already ships (ProGuard strips these attributes by
 // default, which is why ProGuard builds run ~500 KB smaller than
 // R8 builds of the same classes).
