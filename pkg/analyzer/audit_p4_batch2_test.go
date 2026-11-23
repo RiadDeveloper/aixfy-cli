@@ -136,6 +136,17 @@ func TestBatch2MinSdkTableAdditions(t *testing.T) {
 		// Flow is API 30, not 26 (the audit's example had the level
 		// wrong; api-versions.xml and ApiSince=30 agree).
 		{"java.util.concurrent.Flow", "Flow"},
+		// Java 9+ additions (final round, 2026-11-23), levels
+		// verified against api-versions.xml.
+		{"java.lang.invoke.VarHandle", "VarHandle"},
+		{"java.lang.invoke.TypeDescriptor", "TypeDescriptor"},
+		{"java.time.InstantSource", "InstantSource"},
+		{"java.util.concurrent.SubmissionPublisher", "SubmissionPublisher"},
+		{"java.lang.ref.Cleaner", "Cleaner"},
+		{"java.util.HexFormat", "HexFormat"},
+		{"java.lang.StackWalker", "StackWalker"},
+		{"java.util.zip.CRC32C", "CRC32C"},
+		{"java.lang.reflect.MalformedParametersException", "MalformedParametersException"},
 	}
 	for _, e := range entries {
 		lines := []string{
@@ -169,6 +180,77 @@ func TestBatch2MinSdkTableAdditions(t *testing.T) {
 	cfg.MinSDK = 30
 	if diags := (&MinSdkApiRule{}).Check(ctx); len(diags) != 0 {
 		t.Fatalf("Flow at min_sdk 30 must not flag, got %+v", diags)
+	}
+}
+
+// Final round: VarHandle (33), TypeDescriptor (34) and
+// InstantSource (34) were swallowed by the coarser "java.lang.invoke."
+// (26) / "java.time." (26) package-prefix entries, so a use at
+// min_sdk 26 silently passed. Each must flag at its prefix level
+// and clear at its own level — via a named import, a wildcard
+// import, and a fully-qualified use with no import — and must flag
+// exactly once (the prefix entry must not double-report).
+func TestBatch2MinSdkPrefixSwallowedTypes(t *testing.T) {
+	cases := []struct {
+		imp, simple string
+		level       int
+	}{
+		{"java.lang.invoke.VarHandle", "VarHandle", 33},
+		{"java.lang.invoke.TypeDescriptor", "TypeDescriptor", 34},
+		{"java.time.InstantSource", "InstantSource", 34},
+	}
+	for _, c := range cases {
+		pkg := c.imp[:strings.LastIndex(c.imp, ".")+1]
+		// Named import at the prefix level must flag exactly once.
+		lines := []string{
+			"package com.example.probe;",
+			"import " + c.imp + ";",
+			"public class Probe extends AndroidNonvisibleComponent {",
+			"  public void M() { Object x = " + c.simple + ".class; }",
+			"}",
+		}
+		cfg := &config.Config{MinSDK: 26}
+		ctx := &SourceContext{Cfg: cfg, Files: []SourceFile{
+			{Path: "Probe.java", Lang: "java", Lines: lines, Imports: []string{c.imp}},
+		}}
+		diags := (&MinSdkApiRule{}).Check(ctx)
+		if len(diags) != 1 || !strings.Contains(diags[0].Message, c.imp) {
+			t.Fatalf("%s at min_sdk 26: want exactly one diagnostic naming %s, got %+v", c.imp, c.imp, diags)
+		}
+		// Wildcard import of the package must flag too.
+		wildLines := []string{
+			"package com.example.probe;",
+			"import " + pkg + "*;",
+			"public class Probe extends AndroidNonvisibleComponent {",
+			"  public void M() { Object x = " + c.simple + ".class; }",
+			"}",
+		}
+		ctx.Files[0].Lines = wildLines
+		ctx.Files[0].Imports = []string{pkg + "*"}
+		diags = (&MinSdkApiRule{}).Check(ctx)
+		if len(diags) != 1 || !strings.Contains(diags[0].Message, c.imp) {
+			t.Fatalf("%s via wildcard at min_sdk 26: want exactly one diagnostic naming %s, got %+v", c.imp, c.imp, diags)
+		}
+		// Fully-qualified use with no import must flag too.
+		fqLines := []string{
+			"package com.example.probe;",
+			"public class Probe extends AndroidNonvisibleComponent {",
+			"  public void M() { Object x = " + c.imp + ".class; }",
+			"}",
+		}
+		ctx.Files[0].Lines = fqLines
+		ctx.Files[0].Imports = nil
+		diags = (&MinSdkApiRule{}).Check(ctx)
+		if len(diags) != 1 || !strings.Contains(diags[0].Message, c.imp) {
+			t.Fatalf("%s fully-qualified at min_sdk 26: want exactly one diagnostic naming %s, got %+v", c.imp, c.imp, diags)
+		}
+		// At its own level it must not flag.
+		cfg.MinSDK = c.level
+		ctx.Files[0].Lines = lines
+		ctx.Files[0].Imports = []string{c.imp}
+		if diags := (&MinSdkApiRule{}).Check(ctx); len(diags) != 0 {
+			t.Fatalf("%s at min_sdk %d must not flag, got %+v", c.imp, c.level, diags)
+		}
 	}
 }
 

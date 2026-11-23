@@ -39,7 +39,12 @@ type outdatedEntry struct {
 // around the marker, so a separator-less "1.0alpha1" (one segment,
 // "0alpha1") counts as a pre-release too — while "devtools" still
 // does not, because the marker must be followed only by digits.
-var unstableSegmentRe = regexp.MustCompile(`(?i)^[0-9]*(snapshot|alpha|beta|rc[0-9]*|cr[0-9]*|m[0-9]+|milestone|preview|dev|nightly)[0-9]*$`)
+// Single-letter "a1"/"b1" are pre-releases as well: Maven expands a
+// lone "a"/"b" followed by a digit to alpha/beta (see
+// resolver.NewStringItem), so "1.0-a1" is an alpha, not a stable
+// release — but a bare "a"/"b" with no digit is an unknown qualifier
+// that Maven sorts AFTER a release, so the digit is required here.
+var unstableSegmentRe = regexp.MustCompile(`(?i)^[0-9]*(snapshot|alpha|beta|rc[0-9]*|cr[0-9]*|m[0-9]+|a[0-9]+|b[0-9]+|milestone|preview|dev|nightly)[0-9]*$`)
 
 // isSnapshotVersion reports whether v is a snapshot version, in
 // either spelling: "1.0-SNAPSHOT" or "1.0.SNAPSHOT".
@@ -302,6 +307,7 @@ func updateCoordLine(lines []string, section, oldCoord, newCoord string) bool {
 		}
 		// Continuation lines of a multi-line flow list belong to
 		// the section until the closing bracket.
+		trimmed := strings.TrimSpace(line)
 		if inFlowList && currentSection == section {
 			if replaceCoordToken(&lines[i], oldCoord, newCoord) {
 				return true
@@ -311,7 +317,17 @@ func updateCoordLine(lines []string, section, oldCoord, newCoord string) bool {
 			}
 			continue
 		}
-		trimmed := strings.TrimSpace(line)
+		// A flow list whose "[" opens on its own line under the
+		// section header ("dependencies:\n  [a, b]") — the "["
+		// line is not a "- " list item, so without this it was
+		// skipped and the update warned "could not find" instead.
+		if currentSection == section && strings.HasPrefix(trimmed, "[") {
+			inFlowList = !strings.Contains(line, "]")
+			if replaceCoordToken(&lines[i], oldCoord, newCoord) {
+				return true
+			}
+			continue
+		}
 		if strings.HasPrefix(trimmed, "#") || !strings.HasPrefix(trimmed, "-") {
 			continue
 		}

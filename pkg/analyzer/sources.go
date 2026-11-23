@@ -672,6 +672,18 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 	var acc strings.Builder
 	accStartLine := 0
 	accLines := 0
+	// pendingDepth is the brace depth at the start of the line where
+	// the pending @Simple* annotation appeared: 1 for a direct
+	// member of the top-level component class, 2+ for a member of
+	// an inner class / companion object / anonymous class, 0 for a
+	// top-level function. The processor only emits enclosed
+	// elements of the @DesignerComponent class itself (one level),
+	// so a @Simple* deeper than depth 1 is never a block — but the
+	// scanner used to attribute it to the outer class, and a rule
+	// ERROR on it (e.g. BlockReturnTypeRule) failed a build the
+	// processor would have compiled fine. Such members are
+	// dropped, like the processor drops them.
+	pendingDepth := 0
 	inBlockComment := false
 	inRawString := ""
 	// annoDepth is the open-paren depth of an annotation whose '('
@@ -706,6 +718,7 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 	// block declaration.
 	clearPending := func() {
 		pendingKind = ""
+		pendingDepth = 0
 		acc.Reset()
 		accLines = 0
 		annoDepth = 0
@@ -771,6 +784,12 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 		// file still sets it when it opens at depth 0 — but a member
 		// after it cannot belong to the component class then, so
 		// that layout is not a component file at all.
+		//
+		// lineStartDepth is the depth before this line's braces:
+		// a @Simple* annotation on a line of its own and one
+		// sharing its method's line both see the member's true
+		// nesting (1 = direct member of the component class).
+		lineStartDepth := braceDepth
 		if braceDepth == 0 {
 			if sf.Lang == "java" {
 				if m := javaClassRe.FindStringSubmatch(line); m != nil {
@@ -808,6 +827,7 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 			// accumulation (e.g. a @Simple* on a private helper that a
 			// second annotation follows).
 			pendingKind = kind
+			pendingDepth = lineStartDepth
 			acc.Reset()
 			accLines = 0
 			annoDepth = 0
@@ -848,10 +868,15 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 						typ = strings.TrimSpace(typ[:idx])
 					}
 				}
-				decls = append(decls, blockDecl{
-					Class: className, Kind: pendingKind, Name: m[1],
-					ReturnType: typ, File: sf.Path, Line: accStartLine,
-				})
+				// Depth 1 only: a property of an inner class or
+				// companion object is never a block (see
+				// pendingDepth above).
+				if pendingDepth == 1 {
+					decls = append(decls, blockDecl{
+						Class: className, Kind: pendingKind, Name: m[1],
+						ReturnType: typ, File: sf.Path, Line: accStartLine,
+					})
+				}
 				clearPending()
 				continue
 			}
@@ -913,7 +938,7 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 		if !complete {
 			continue
 		}
-		if d, ok := tryMatch(text, accStartLine); ok {
+		if d, ok := tryMatch(text, accStartLine); ok && pendingDepth == 1 {
 			decls = append(decls, d)
 		}
 		// Matched or not, the annotation is consumed: a non-matching
@@ -2088,6 +2113,18 @@ func yailTypeOK(raw, lang string, imports []string, optionEnums, projectComponen
 	}
 	base = strings.TrimSpace(base)
 	if lang == "kotlin" {
+		// Fully-qualified Kotlin spellings ("kotlin.String",
+		// "kotlin.collections.List") compile to the same JVM
+		// types as the simple names — kotlin.String is a
+		// typealias for java.lang.String, kotlin.collections.List
+		// for java.util.List — so the processor accepts them.
+		// The analyzer used to reject them: the map below only
+		// knew the simple names.
+		if strings.HasPrefix(base, "kotlin.collections.") {
+			base = strings.TrimPrefix(base, "kotlin.collections.")
+		} else if strings.HasPrefix(base, "kotlin.") {
+			base = strings.TrimPrefix(base, "kotlin.")
+		}
 		if mapped, ok := kotlinTypeMap[base]; ok {
 			if nullable {
 				// A nullable primitive compiles to its boxed type
@@ -2550,6 +2587,25 @@ var apisByLevel = []struct {
 	{"java.lang.reflect.Executable", "java.lang.reflect.Executable", 26, false},
 	{"java.lang.reflect.Parameter", "java.lang.reflect.Parameter", 26, false},
 	{"java.util.concurrent.Flow", "java.util.concurrent.Flow", 30, true},
+	// Java 9+ additions (final round, 2026-11-23), levels verified
+	// against the bundled android-36 api-versions.xml; none is
+	// rewritten by the desugar_jdk_libs 2.1.5 config (no mention
+	// in META-INF/desugar/d8/desugar.json — the StackWalker hits
+	// there are only the Stream helper class StackWalkerApiFlips).
+	// VarHandle, TypeDescriptor and InstantSource MUST be listed
+	// by full name, not left to their package prefixes: the
+	// "java.lang.invoke." (26) and "java.time." (26) entries above
+	// swallow them, so a VarHandle use at min_sdk 26 silently
+	// passed even though VarHandle only exists from API 33.
+	{"java.lang.invoke.VarHandle", "java.lang.invoke.VarHandle", 33, false},
+	{"java.lang.invoke.TypeDescriptor", "java.lang.invoke.TypeDescriptor", 34, false},
+	{"java.time.InstantSource", "java.time.InstantSource", 34, false},
+	{"java.util.concurrent.SubmissionPublisher", "java.util.concurrent.SubmissionPublisher", 33, false},
+	{"java.lang.ref.Cleaner", "java.lang.ref.Cleaner", 33, false},
+	{"java.util.HexFormat", "java.util.HexFormat", 34, false},
+	{"java.lang.StackWalker", "java.lang.StackWalker", 34, false},
+	{"java.util.zip.CRC32C", "java.util.zip.CRC32C", 34, false},
+	{"java.lang.reflect.MalformedParametersException", "java.lang.reflect.MalformedParametersException", 28, false},
 }
 
 func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
@@ -2571,7 +2627,24 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 		// fully-qualified use (java.time.LocalDate) with no import
 		// must flag.
 		body := codeBodyText(f.Lines)
-		for _, api := range apisByLevel {
+		// Collect hits first, then emit: a hit from a coarser
+		// entry is suppressed when a longer, more specific entry
+		// flags the same line at a level at least as high.
+		// Without this, one use produces two diagnostics — e.g.
+		// a VarHandle use at min_sdk 7 flags both
+		// "java.lang.invoke" (26) and "java.lang.invoke.VarHandle"
+		// (33) — and the fully-qualified substring match makes a
+		// java.util.OptionalInt use flag "java.util.Optional" too.
+		// The surviving diagnostic's level is always >= the
+		// suppressed one's, so raising min_sdk to it satisfies
+		// both; a use of the coarser API on a different line
+		// still flags on its own line.
+		type apiHit struct {
+			idx  int
+			line int
+		}
+		var hits []apiHit
+		for idx, api := range apisByLevel {
 			if minSdk >= api.level {
 				continue
 			}
@@ -2584,6 +2657,26 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 			if !used {
 				continue
 			}
+			hits = append(hits, apiHit{idx, line})
+		}
+		for _, h := range hits {
+			api := apisByLevel[h.idx]
+			suppressed := false
+			for _, o := range hits {
+				if o.line != h.line || o.idx == h.idx {
+					continue
+				}
+				other := apisByLevel[o.idx]
+				if len(other.prefix) > len(api.prefix) &&
+					strings.HasPrefix(other.prefix, api.prefix) &&
+					other.level >= api.level {
+					suppressed = true
+					break
+				}
+			}
+			if suppressed {
+				continue
+			}
 			suggestion := fmt.Sprintf("Raise `min_sdk:` to %d in aixfy.yml, or replace the API with an older alternative.", api.level)
 			if api.desugared {
 				suggestion = fmt.Sprintf("Raise `min_sdk:` to %d in aixfy.yml, or replace the API with an older alternative. `desugar_jdk_libs: true` cannot help here — the desugared %s implementations cannot be bundled into the .aix.", api.level, api.label)
@@ -2591,7 +2684,7 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 			diags = append(diags, Diagnostic{
 				Level:      "ERROR",
 				Message:    fmt.Sprintf("This extension uses %s, which only exists on Android API %d+, but min_sdk is %d.", api.label, api.level, minSdk),
-				File:       fmt.Sprintf("%s:%d", f.Path, line),
+				File:       fmt.Sprintf("%s:%d", f.Path, h.line),
 				Suggestion: suggestion,
 			})
 		}

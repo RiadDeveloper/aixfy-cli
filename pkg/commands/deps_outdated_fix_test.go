@@ -180,3 +180,36 @@ func TestAuditDepsOutdatedFlowStyleUpdate(t *testing.T) {
 		t.Errorf("flow list under compile_time was updated for section dependencies: %v", lines)
 	}
 }
+
+// Final round (2026-11-23): single-letter "a1"/"b1" are Maven
+// pre-releases (a/b followed by a digit expands to alpha/beta),
+// so "1.0-a1" must not be reported as the latest stable version.
+// A bare "a"/"b" with no digit is an unknown qualifier that Maven
+// sorts after a release, so it stays stable.
+func TestFinalResolverOutdatedSingleLetterPrerelease(t *testing.T) {
+	for _, v := range []string{"1.0-a1", "1.0a1", "1.0-b2", "1.0b1", "1.0.0a1"} {
+		if isStableVersion(v) {
+			t.Errorf("isStableVersion(%q) = true, want false", v)
+		}
+	}
+	for _, v := range []string{"1.0-a", "1.0-b", "1.0", "2.0"} {
+		if !isStableVersion(v) {
+			t.Errorf("isStableVersion(%q) = false, want true", v)
+		}
+	}
+}
+
+// Final round (2026-11-23): a flow list whose "[" opens on its own
+// line under the section header must update in place.
+func TestFinalResolverOutdatedFlowBracketOwnLine(t *testing.T) {
+	lines := []string{"dependencies:", "  [com.example:foo:1.0,", "   com.example:bar:1.0]"}
+	if !updateCoordLine(lines, "dependencies", "com.example:foo:1.0", "com.example:foo:2.0") {
+		t.Fatalf("updateCoordLine returned false, want true (lines: %q)", lines)
+	}
+	if lines[1] != "  [com.example:foo:2.0," {
+		t.Errorf("line 1 = %q, want the updated coordinate", lines[1])
+	}
+	if lines[2] != "   com.example:bar:1.0]" {
+		t.Errorf("line 2 = %q, want untouched", lines[2])
+	}
+}

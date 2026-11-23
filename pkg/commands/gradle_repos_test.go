@@ -39,3 +39,42 @@ func TestGradleRepositoriesBlockCustomReposLast(t *testing.T) {
 		t.Fatalf("mirror must come before custom repos, got:\n%s", block)
 	}
 }
+
+// A repository URL carrying "$" must reach Gradle verbatim: in a
+// Groovy double-quoted string an unescaped "$" starts GString
+// interpolation, so the URL would resolve wrong (or fail on an
+// undefined variable). Go's %q does not escape "$".
+func TestGradleRepositoriesBlockDollarEscaped(t *testing.T) {
+	block := gradleRepositoriesBlock([]string{"https://example.com/maven-$ver/repo"})
+	if !strings.Contains(block, `maven { url = "https://example.com/maven-\$ver/repo" }`) {
+		t.Fatalf("repo URL with $ must be escaped for Groovy, got:\n%s", block)
+	}
+	if strings.Contains(block, "maven-$ver") {
+		t.Fatalf("unescaped $ left in block:\n%s", block)
+	}
+}
+
+// A group-only exclusion ("com.example") must render as a
+// group-only exclude rule: Gradle's group key is optional, and the
+// Maven path honours the same entry. The old code required two
+// parts and silently dropped it, so the Gradle sync shipped the
+// excluded group's artifacts.
+func TestGradleExcludeRulesGroupOnly(t *testing.T) {
+	rules := gradleExcludeRules([]string{"com.example"})
+	if !strings.Contains(rules, `exclude group: "com.example"`) {
+		t.Fatalf("group-only exclusion must render, got:\n%s", rules)
+	}
+	rules = gradleExcludeRules([]string{"com.example:lib", " com.other : other-lib ", "g:a:1.0", "", "  "})
+	if !strings.Contains(rules, `exclude group: "com.example", module: "lib"`) {
+		t.Fatalf("group+module exclusion must render, got:\n%s", rules)
+	}
+	if !strings.Contains(rules, `exclude group: "com.other", module: "other-lib"`) {
+		t.Fatalf("whitespace around segments must be trimmed, got:\n%s", rules)
+	}
+	if !strings.Contains(rules, `exclude group: "g", module: "a"`) {
+		t.Fatalf("version segment must be ignored, got:\n%s", rules)
+	}
+	if strings.Count(rules, "exclude") != 3 {
+		t.Fatalf("empty entries must not render, got:\n%s", rules)
+	}
+}

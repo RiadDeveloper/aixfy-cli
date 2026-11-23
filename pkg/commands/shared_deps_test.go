@@ -298,3 +298,24 @@ func aarHasEntry(t *testing.T, path, name string) bool {
 	}
 	return false
 }
+
+// Final round (2026-11-23): a pom-packaged shared dep (a
+// Kotlin-multiplatform aggregator marker, or a relocation marker)
+// ships no classes of its own — it must fail up front in
+// resolveSharedDeps, not only after minutes of compiling in the
+// merge loop ("unexpected packaging").
+func TestResolveSharedDepsPomPackagedFailsUpFront(t *testing.T) {
+	arts := append(sharedDepsTestArtifacts(), resolver.Artifact{
+		Coordinate: "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0", Scope: resolver.ScopeCompile,
+		ArtifactFile: "/cache/kotlinx-coroutines-core-1.8.0.pom", Packaging: "pom",
+		Dependencies: []string{"org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.0"},
+	})
+	cfg := &config.Config{SharedDeps: []string{"org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0"}}
+	_, err := resolveSharedDeps(cfg, arts)
+	if err == nil {
+		t.Fatal("pom-packaged shared_dep must fail, got nil")
+	}
+	if !strings.Contains(err.Error(), "pom-packaged") {
+		t.Fatalf("error must say pom-packaged: %v", err)
+	}
+}

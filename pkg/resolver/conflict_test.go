@@ -331,3 +331,47 @@ func TestDeduplicateVersionsPomRootSeedsJvm(t *testing.T) {
 		t.Error("expected losing annotations 13.0.0 to be dropped")
 	}
 }
+
+// Final round (2026-11-23): when several non-jar winners share one
+// triple, the triple fallback used to pick whichever the map
+// iteration happened to visit first — the rewritten edge (and the
+// BFS order) changed run to run. It must be deterministic: the
+// plain aar winner wins the edge, and winnerFor returns matches
+// sorted. (A jar winner never reaches the fallback: a bare
+// coordinate's conflict key is g:a:jar, so the exact-key lookup
+// matches it first.)
+func TestFinalResolverTripleFallbackDeterministic(t *testing.T) {
+	winner := map[string]Artifact{
+		"com.example:lib:aar":       {Coordinate: "com.example:lib:aar:1.0", Scope: ScopeCompile},
+		"com.example:lib:aar:tests": {Coordinate: "com.example:lib:aar:tests:1.0", Scope: ScopeCompile},
+		"com.example:lib:pom":       {Coordinate: "com.example:lib:pom:1.0", Scope: ScopeCompile},
+	}
+	want := []string{
+		"com.example:lib:aar:1.0",
+		"com.example:lib:aar:tests:1.0",
+		"com.example:lib:pom:1.0",
+	}
+	for run := 0; run < 50; run++ {
+		got := winnerFor(winner, "com.example:lib:1.0")
+		if len(got) != len(want) {
+			t.Fatalf("run %d: winnerFor returned %d artifacts, want %d", run, len(got), len(want))
+		}
+		for i := range want {
+			if got[i].Coordinate != want[i] {
+				t.Fatalf("run %d: winnerFor[%d] = %q, want %q", run, i, got[i].Coordinate, want[i])
+			}
+		}
+	}
+
+	winnerCoord := map[string]string{
+		"com.example:lib:aar":       "com.example:lib:aar:1.0",
+		"com.example:lib:aar:tests": "com.example:lib:aar:tests:1.0",
+		"com.example:lib:pom":       "com.example:lib:pom:1.0",
+	}
+	for run := 0; run < 50; run++ {
+		got := rewriteDeps([]string{"com.example:lib:1.0"}, winnerCoord)
+		if len(got) != 1 || got[0] != "com.example:lib:aar:1.0" {
+			t.Fatalf("run %d: rewriteDeps = %q, want [com.example:lib:aar:1.0]", run, got)
+		}
+	}
+}
