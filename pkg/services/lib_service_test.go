@@ -153,6 +153,12 @@ func TestAdjustArtifactPaths(t *testing.T) {
 	// Using t.TempDir() makes this test portable across all machines and OSes.
 	oldHomeDir := t.TempDir()
 
+	// A path outside the tool tree is left untouched, even when it
+	// contains a tool-tree segment: a Maven-cache path such as
+	// .../maven2/com/google/android/material/... matched "/android/"
+	// inside the group path under the old scan-anywhere rule and
+	// was rewritten to a nonexistent <libRoot>/platform/... path
+	// (J12 AarRes, Phase 4).
 	art := &resolver.Artifact{
 		Coordinate:   "com.example:test:1.0.0",
 		ArtifactFile: filepath.Join(oldHomeDir, "libs", "android-33.jar"),
@@ -161,13 +167,105 @@ func TestAdjustArtifactPaths(t *testing.T) {
 
 	ls.adjustArtifactPaths(art)
 
-	expectedFile := filepath.Clean(filepath.Join(libDir, "libs", "android-33.jar"))
-	expectedSrc := filepath.Clean(filepath.Join(libDir, "cache", "some-source.jar"))
-
-	if filepath.Clean(art.ArtifactFile) != expectedFile {
-		t.Errorf("expected ArtifactFile %s, but got %s", expectedFile, art.ArtifactFile)
+	if filepath.Clean(art.ArtifactFile) != filepath.Join(oldHomeDir, "libs", "android-33.jar") {
+		t.Errorf("expected ArtifactFile untouched, but got %s", art.ArtifactFile)
 	}
-	if filepath.Clean(art.SourcesJar) != expectedSrc {
-		t.Errorf("expected SourcesJar %s, but got %s", expectedSrc, art.SourcesJar)
+	if filepath.Clean(art.SourcesJar) != filepath.Join(oldHomeDir, "cache", "some-source.jar") {
+		t.Errorf("expected SourcesJar untouched, but got %s", art.SourcesJar)
+	}
+}
+
+// A Maven-cache artifact path containing a bare "android" segment in
+// its group path (com.google.android.*) must survive
+// adjustArtifactPaths byte-identical: it is not a tool-tree path,
+// and the old substring scan rewrote it to a nonexistent
+// <libRoot>/platform/... path, failing the AarRes build 8/8 in the
+// Phase 4 matrix (J12).
+func TestAdjustArtifactPathsMavenCacheAndroidGroup(t *testing.T) {
+	tmpDir := t.TempDir()
+	libDir := filepath.Join(tmpDir, "lib")
+	if err := os.MkdirAll(libDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	lgr := NewLogger()
+	fs, err := NewFileService(tmpDir, lgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := &LibService{fs: fs, lgr: lgr}
+
+	// The real file exists in the Maven cache: the path must be
+	// used verbatim.
+	cacheDir := filepath.Join(t.TempDir(), "maven-cache", "maven2", "com", "google", "android", "material", "material", "1.9.0")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	aarPath := filepath.Join(cacheDir, "material-1.9.0.aar")
+	if err := os.WriteFile(aarPath, []byte("fake-aar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	art := &resolver.Artifact{
+		Coordinate:   "com.google.android.material:material:aar:1.9.0",
+		ArtifactFile: aarPath,
+		SourcesJar:   filepath.Join(cacheDir, "material-1.9.0-sources.jar"),
+	}
+	ls.adjustArtifactPaths(art)
+	if art.ArtifactFile != aarPath {
+		t.Errorf("Maven-cache material path was rewritten: got %s, want %s", art.ArtifactFile, aarPath)
+	}
+	if strings.Contains(art.ArtifactFile, "platform") {
+		t.Errorf("Maven-cache path was mangled into the platform tree: %s", art.ArtifactFile)
+	}
+}
+
+// An old-layout path under the lib root is translated to its new
+// name — but only when the stored path is missing and the translated
+// one exists. A stored path that still resolves on disk (an
+// unmigrated old install) is kept verbatim.
+func TestAdjustArtifactPathsOldLayoutTranslation(t *testing.T) {
+	tmpDir := t.TempDir()
+	libDir := filepath.Join(tmpDir, "lib")
+	// New home for the translated file.
+	newHome := filepath.Join(libDir, "runtime")
+	if err := os.MkdirAll(newHome, 0755); err != nil {
+		t.Fatal(err)
+	}
+	newPath := filepath.Join(newHome, "annotations.jar")
+	if err := os.WriteFile(newPath, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	lgr := NewLogger()
+	fs, err := NewFileService(tmpDir, lgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := &LibService{fs: fs, lgr: lgr}
+
+	// Stored old-layout path, file missing: translate.
+	art := &resolver.Artifact{
+		Coordinate:   "com.example:annotations:1.0",
+		ArtifactFile: filepath.Join(libDir, "appinventor", "annotations.jar"),
+	}
+	ls.adjustArtifactPaths(art)
+	if filepath.Clean(art.ArtifactFile) != filepath.Clean(newPath) {
+		t.Errorf("old-layout path was not translated: got %s, want %s", art.ArtifactFile, newPath)
+	}
+
+	// Stored old-layout path, file present: keep verbatim even
+	// though a translated home exists.
+	oldPath := filepath.Join(libDir, "appinventor", "existing.jar")
+	if err := os.MkdirAll(filepath.Dir(oldPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldPath, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	art2 := &resolver.Artifact{
+		Coordinate:   "com.example:existing:1.0",
+		ArtifactFile: oldPath,
+	}
+	ls.adjustArtifactPaths(art2)
+	if filepath.Clean(art2.ArtifactFile) != filepath.Clean(oldPath) {
+		t.Errorf("existing old-layout path was rewritten: got %s, want %s", art2.ArtifactFile, oldPath)
 	}
 }

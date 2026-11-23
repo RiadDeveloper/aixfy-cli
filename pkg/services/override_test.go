@@ -500,3 +500,70 @@ func TestExtensionDependenciesCompileRootForcesCompileScope(t *testing.T) {
 		}
 	}
 }
+
+// J12 AarRes (Phase 4): a Maven build whose box was written without
+// dependency edges (Gradle-shaped box: Dependencies is empty on every
+// entry) must still return the whole box, not just the direct roots.
+// The Maven branch's edge closure cannot recover transitives from an
+// edgeless box, so it falls back to the full-box collection —
+// otherwise the build merged only the two roots and shipped an .aix
+// with an empty "libraries" list and exit 0.
+func TestExtensionDependenciesMavenBranchEdgelessBox(t *testing.T) {
+	ls := testOverrideLib(t, map[string]resolver.Artifact{
+		"androidx.appcompat:appcompat:aar:1.6.1":           {Coordinate: "androidx.appcompat:appcompat:aar:1.6.1", Scope: resolver.ScopeCompile, ArtifactFile: "/cache/appcompat-1.6.1.aar", Packaging: "aar"},
+		"androidx.appcompat:appcompat-resources:aar:1.6.1": {Coordinate: "androidx.appcompat:appcompat-resources:aar:1.6.1", Scope: resolver.ScopeCompile, ArtifactFile: "/cache/appcompat-resources-1.6.1.aar", Packaging: "aar"},
+		"androidx.core:core:aar:1.9.0":                     {Coordinate: "androidx.core:core:aar:1.9.0", Scope: resolver.ScopeCompile, ArtifactFile: "/cache/core-1.9.0.aar", Packaging: "aar"},
+		"com.google.android.material:material:aar:1.9.0":   {Coordinate: "com.google.android.material:material:aar:1.9.0", Scope: resolver.ScopeCompile, ArtifactFile: "/cache/material-1.9.0.aar", Packaging: "aar"},
+	})
+	cfg := &config.Config{
+		Resolver:     "maven",
+		Dependencies: []string{"androidx.appcompat:appcompat:1.6.1", "com.google.android.material:material:1.9.0"},
+	}
+	deps, err := ls.ExtensionDependencies(cfg, false, false, true)
+	if err != nil {
+		t.Fatalf("ExtensionDependencies: %v", err)
+	}
+	got := make(map[string]bool)
+	for _, art := range deps {
+		got[art.Coordinate] = true
+	}
+	for _, want := range []string{
+		"androidx.appcompat:appcompat:aar:1.6.1",
+		"androidx.appcompat:appcompat-resources:aar:1.6.1",
+		"androidx.core:core:aar:1.9.0",
+		"com.google.android.material:material:aar:1.9.0",
+	} {
+		if !got[want] {
+			t.Errorf("expected %s in the resolved list, got %v", want, got)
+		}
+	}
+}
+
+// The same bare-AAR-root shape, but with an edged (Maven-written)
+// box: the edge closure must keep the roots and their transitives.
+func TestExtensionDependenciesMavenBranchBareAarRoots(t *testing.T) {
+	ls := testOverrideLib(t, map[string]resolver.Artifact{
+		"androidx.appcompat:appcompat:aar:1.6.1": {Coordinate: "androidx.appcompat:appcompat:aar:1.6.1", Scope: resolver.ScopeCompile, ArtifactFile: "/cache/appcompat-1.6.1.aar", Packaging: "aar", Dependencies: []string{"androidx.core:core:aar:1.9.0"}},
+		"androidx.core:core:aar:1.9.0":           {Coordinate: "androidx.core:core:aar:1.9.0", Scope: resolver.ScopeCompile, ArtifactFile: "/cache/core-1.9.0.aar", Packaging: "aar"},
+	})
+	cfg := &config.Config{
+		Resolver:     "maven",
+		Dependencies: []string{"androidx.appcompat:appcompat:1.6.1"},
+	}
+	deps, err := ls.ExtensionDependencies(cfg, false, false, true)
+	if err != nil {
+		t.Fatalf("ExtensionDependencies: %v", err)
+	}
+	got := make(map[string]bool)
+	for _, art := range deps {
+		got[art.Coordinate] = true
+	}
+	for _, want := range []string{
+		"androidx.appcompat:appcompat:aar:1.6.1",
+		"androidx.core:core:aar:1.9.0",
+	} {
+		if !got[want] {
+			t.Errorf("expected %s in the resolved list, got %v", want, got)
+		}
+	}
+}

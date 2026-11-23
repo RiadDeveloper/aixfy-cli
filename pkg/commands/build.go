@@ -2036,6 +2036,19 @@ func isKotlinStdlibProvided(coordinate string) bool {
 		strings.HasPrefix(coordinate, "org.jetbrains:annotations")
 }
 
+// hasMergeableDep reports whether the resolved list carries at least
+// one compile/runtime-scope artifact — the only scopes the merge
+// loop ships. A list of provided-scope artifacts only (or an empty
+// list) merges nothing.
+func hasMergeableDep(deps []resolver.Artifact) bool {
+	for _, art := range deps {
+		if art.Scope == resolver.ScopeCompile || art.Scope == resolver.ScopeRuntime {
+			return true
+		}
+	}
+	return false
+}
+
 func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *config.Config, zipOptimize bool) (string, error) {
 	artJarPath := filepath.Join(bc.fs.BuildRawDir(), "files", "AndroidRuntime.jar")
 	os.MkdirAll(filepath.Dir(artJarPath), 0755)
@@ -2116,6 +2129,22 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	deps, err := bc.lib.ExtensionDependencies(cfg, false, false, true)
 	if err != nil {
 		return "", err
+	}
+
+	// A build must never silently ship an .aix with no dependencies
+	// when the config declares remote ones: a resolver/dedup
+	// failure that returns an empty list used to sail through this
+	// merge (no jars, no AARs, "libraries": []) and exit 0 with a
+	// 4 KB .aix (J12 AarRes, Phase 4). Declared-but-unresolved is
+	// a loud failure, not an empty build. Local files (.jar/.aar
+	// under deps/) count as resolved; only remote coordinates can
+	// vanish this way.
+	if !hasMergeableDep(deps) {
+		for _, dep := range append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...) {
+			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
+				return "", fmt.Errorf("no dependencies resolved for %q, but aixfy.yml declares remote dependencies (%v) — run `aixfy sync --force` and check the sync log; refusing to ship an .aix with its dependencies silently dropped", dep, cfg.Dependencies)
+			}
+		}
 	}
 
 	// Shared dependencies (config `shared_deps:`) ship whole and are
