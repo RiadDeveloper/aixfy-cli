@@ -33,7 +33,9 @@ pkg install openjdk-17
 aixfy doctor   # tells you if the JDK is missing, in Termux terms
 ```
 
-`aixfy upgrade` on Termux picks the android archive up by itself. Honest limit: **Termux was never live-tested** — the binary is cross-compiled from Linux and only verified to build and (for the Linux target) run; if it misbehaves on your phone, report the exact error. No Termux-specific feature limits are claimed: the same build runs, with the same JDK 17+ requirement.
+`aixfy upgrade` on Termux picks the android archive up by itself.
+
+Honest limit: **Termux was never live-tested** — the binary is cross-compiled from Linux and only verified to build and (for the Linux target) run; if it misbehaves on your phone, report the exact error. No Termux-specific feature limits are claimed: the same build runs, with the same JDK 17+ requirement.
 
 Building from source instead: clone the repo, run `git lfs pull` (the Gradle launcher jar, ~140 MB, is stored with Git LFS), then `go build`. Building the CLI itself needs Go.
 
@@ -45,24 +47,24 @@ cd MyExt
 aixfy build
 ```
 
-Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extension → Import extension). Rebuilds are incremental: if nothing changed since the last build, it finishes in about a second with the Maven resolver (a few seconds with the default Gradle resolver); pass `--force` to rebuild anyway.
+Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extension → Import extension).
 
 ## Commands
 
 | Command | Description |
 | :--- | :--- |
-| **`aixfy build`** | Compiles the extension project in the current directory. `aixfy build -o` applies hard zip compression to `AndroidRuntime.jar` (smaller file, not shrinking); ProGuard is `-r` and R8 is `-s`. Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`. Pass `--alphabetical` (`-a`) to order blocks A–Z within each kind (methods, events, properties) instead of source-code order — in the docs, the block images and the Designer flyout. Pass `--yml <file>` (e.g. `--yml alt.yml`) to load the build config from a different file instead of `aixfy.yml` — a missing file fails the build with the path named. Rebuilds are incremental: if nothing changed since the last build, it finishes in about a second with the Maven resolver (a few seconds with the default Gradle resolver); pass `--force` to rebuild anyway. |
+| **`aixfy build`** | Compiles the extension project in the current directory. `aixfy build -o` applies hard zip compression to `AndroidRuntime.jar` (smaller file, not shrinking); ProGuard is `-r` and R8 is `-s`.<br><br>Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`.<br><br>Pass `--alphabetical` (`-a`) to order blocks A–Z within each kind (methods, events, properties) instead of source-code order — in the docs, the block images and the Designer flyout.<br><br>Pass `--yml <file>` (e.g. `--yml alt.yml`) to load the build config from a different file instead of `aixfy.yml` — a missing file fails the build with the path named.<br><br>Rebuilds are incremental: if nothing changed since the last build, it finishes in about a second with the Maven resolver (a few seconds with the default Gradle resolver); pass `--force` to rebuild anyway. |
 | **`aixfy test`** | Runs the extension's unit tests from `test/` with JUnit 5 (JUnit 4 tests work too). Run `aixfy test --init` once to scaffold a test file for each component, then write plain JUnit tests against your component — no phone or emulator needed. `--filter` runs the tests whose class name contains the given text (it can match more than one class), `--list` lists the tests without running them. |
-| **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java` creates the package `com.test.myext` — the extension name is appended to the package you give). Language must be Java or Kotlin; anything else is rejected. Missing `-p`/`-a`/`-l` flags prompt interactively. New projects have versioned output on by default. Add `--ide intellij|eclipse|vscode|all` (default `all`) to pick which editor files get generated. `--case-sensitive` keeps the typed case in the project and package names instead of normalising them (validity checks still apply). `--all` writes the full `aixfy.yml` key set with defaults instead of the starter set — aixfy's own key set, since Fast's `-all` output is not public. |
-| **`aixfy ide`** | Regenerates the IntelliJ, Eclipse, and VS Code editor files for the project in the current directory, from the dependencies as resolved by the last sync. Run it after `aixfy sync` — editing `aixfy.yml` alone does not change what the editor sees until the new resolution is synced (a build syncs when it needs to, so building refreshes them too); if the yml changed since the last sync, `aixfy ide` warns and names the added/removed dependencies. Same `--ide` flag as `create` to pick one editor. |
-| **`aixfy ci`** | Generates a GitHub Actions workflow (`.github/workflows/build.yml`) that builds this extension on push to main, pull requests, or manual dispatch (ubuntu-latest, checkout → Temurin JDK → install aixfy → `aixfy sync` → `aixfy build` → upload `out/*.aix`). The JDK version follows the project's `java_home` when set (floored at 17), else 17. Opt-in only (never written by `create`); an existing workflow is not overwritten without `--force`; `--dry-run` prints it instead of writing. Note: aixfy itself lives in a private repo, so the install step needs a token with read access to it — see the comment at the top of the generated file. |
+| **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java` creates the package `com.test.myext` — the extension name is appended to the package you give). Language must be Java or Kotlin; anything else is rejected.<br><br>Missing `-p`/`-a`/`-l` flags prompt interactively. New projects have versioned output on by default.<br><br>Add `--ide intellij|eclipse|vscode|all` (default `all`) to pick which editor files get generated.<br><br>`--case-sensitive` keeps the typed case in the project and package names instead of normalising them (validity checks still apply).<br><br>`--all` writes the full `aixfy.yml` key set with defaults instead of the starter set — aixfy's own key set, since Fast's `-all` output is not public. |
+| **`aixfy ide`** | Regenerates the IntelliJ, Eclipse, and VS Code editor files for the project in the current directory, from the dependencies as resolved by the last sync. Run it after `aixfy sync` — editing `aixfy.yml` alone does not change what the editor sees until the new resolution is synced (a build syncs when it needs to, so building refreshes them too).<br><br>If the yml changed since the last sync, `aixfy ide` warns and names the added/removed dependencies.<br><br>Same `--ide` flag as `create` to pick one editor. |
+| **`aixfy ci`** | Generates a GitHub Actions workflow (`.github/workflows/build.yml`) that builds this extension on push to main, pull requests, or manual dispatch (ubuntu-latest, checkout → Temurin JDK → install aixfy → `aixfy sync` → `aixfy build` → upload `out/*.aix`).<br><br>The JDK version follows the project's `java_home` when set (floored at 17), else 17.<br><br>Opt-in only (never written by `create`); an existing workflow is not overwritten without `--force`; `--dry-run` prints it instead of writing.<br><br>Note: aixfy itself lives in a private repo, so the install step needs a token with read access to it — see the comment at the top of the generated file. |
 | **`aixfy doctor`** | Checks the whole toolchain and tells you what is broken: JDK version, every bundled tool jar, the Gradle launcher, your `aixfy.yml`, Git LFS, network access to Maven Central / GitHub, and whether the working directory is writable. Exits non-zero only when something actually fails — warnings (like a missing Gradle jar, which falls back to Maven) do not fail the check. |
 | **`aixfy clean`** | Clears the `.AIXFY/` build cache (including the remembered incremental-build state). `aixfy clean --all` (`-x`) also deletes `out/`. |
 | **`aixfy deps`** | Manages dependencies. Subcommands: <br> • `aixfy deps tree`: Prints the full dependency graph of your project. <br> • `aixfy deps outdated`: Lists the project's dependencies that have a newer stable version available. Add `-u` to update `aixfy.yml` to the newest versions and re-sync. |
-| **`aixfy sync`** | Syncs dev and project dependencies. Top-level command (not `deps sync`): `aixfy sync --gradle` / `--maven` picks the resolver, `--dev-deps` / `--project-deps` sync one side only, `--force` re-syncs everything. Pass `--yml <file>` (e.g. `--yml alt.yml`) to sync from a different config file instead of `aixfy.yml` — a missing file fails the sync with the path named. Outside a project, sync fails naming the missing `aixfy.yml` unless `--self` is given (syncs only the tool's own jars, no project needed). Cache flags: `--manifest` merges the manifests at sync time, `--del-remote` drops the project's remote deps from the resolver cache and stops, `--del-local` drops the parsed local AARs from the cache and stops, `--no-sources` skips downloading `-sources.jar` files. After a successful sync it checks whether a newer AIXFY version is out and says so in one line (it never downloads anything and never fails the sync) — `--no-upgrade-check` (or `AIXFY_NO_UPGRADE_CHECK=1`) skips that check. If the Gradle launcher jar is missing or unusable, sync falls back to the built-in Maven resolver with a warning; a Gradle *resolution* failure does not fall back — it fails loudly with Gradle's error, so retry with `--maven` (the two engines store different box shapes, so a mid-sync switch is not safe). |
-| **`aixfy sync build`** | Runs `aixfy sync` followed by `aixfy build` in one invocation — if the sync fails, the build is skipped. Takes the build command's flags (same names, e.g. `-r` for ProGuard, `-s` for R8, `-o` to optimize, `-a` to order blocks A–Z, `--force` to force both steps), except `--watch`. It also takes the sync step's `--manifest` and `--no-sources` flags, and `--dev-deps` / `--project-deps` to scope the sync step to one side only. The build step honours the same scope: if the skipped side still needs syncing, the build fails loudly instead of re-syncing it — drop the flag or run a plain `aixfy sync` first. `--self`, `--del-remote` and `--del-local` are not supported here — the build that follows would undo them (re-syncing what was just deleted or skipped) — run plain `aixfy sync` for those. `--yml <file>` works here too, for both the sync and the build. It also takes `--no-upgrade-check` to skip the newer-version notice after the sync step. |
+| **`aixfy sync`** | Syncs dev and project dependencies. Top-level command (not `deps sync`): `aixfy sync --gradle` / `--maven` picks the resolver, `--dev-deps` / `--project-deps` sync one side only, `--force` re-syncs everything.<br><br>Pass `--yml <file>` (e.g. `--yml alt.yml`) to sync from a different config file instead of `aixfy.yml` — a missing file fails the sync with the path named.<br><br>Outside a project, sync fails naming the missing `aixfy.yml` unless `--self` is given (syncs only the tool's own jars, no project needed).<br><br>Cache flags: `--manifest` merges the manifests at sync time, `--del-remote` drops the project's remote deps from the resolver cache and stops, `--del-local` drops the parsed local AARs from the cache and stops, `--no-sources` skips downloading `-sources.jar` files.<br><br>After a successful sync it checks whether a newer AIXFY version is out and says so in one line (it never downloads anything and never fails the sync) — `--no-upgrade-check` (or `AIXFY_NO_UPGRADE_CHECK=1`) skips that check.<br><br>If the Gradle launcher jar is missing or unusable, sync falls back to the built-in Maven resolver with a warning; a Gradle *resolution* failure does not fall back — it fails loudly with Gradle's error, so retry with `--maven` (the two engines store different box shapes, so a mid-sync switch is not safe). |
+| **`aixfy sync build`** | Runs `aixfy sync` followed by `aixfy build` in one invocation — if the sync fails, the build is skipped.<br><br>Takes the build command's flags (same names, e.g. `-r` for ProGuard, `-s` for R8, `-o` to optimize, `-a` to order blocks A–Z, `--force` to force both steps), except `--watch`.<br><br>It also takes the sync step's `--manifest` and `--no-sources` flags, and `--dev-deps` / `--project-deps` to scope the sync step to one side only. The build step honours the same scope: if the skipped side still needs syncing, the build fails loudly instead of re-syncing it — drop the flag or run a plain `aixfy sync` first.<br><br>`--self`, `--del-remote` and `--del-local` are not supported here — the build that follows would undo them (re-syncing what was just deleted or skipped) — run plain `aixfy sync` for those.<br><br>`--yml <file>` works here too, for both the sync and the build. It also takes `--no-upgrade-check` to skip the newer-version notice after the sync step. |
 | **`aixfy jetify`** | Migrates legacy Android Support dependencies to the newer AndroidX ecosystem using the Jetifier tool. |
-| **`aixfy migrate`** | Migrates a project to the Aixfy layout. Subcommands: `rush`, `fast`, `template` and `ai2` (legacy template / App Inventor source projects); run bare, it auto-detects a `rush.yml` or `fast.yml` in the current directory. `--in-place` (the default) migrates inside the source dir for all four forms, backing the originals up into `<Form>-LegacySource` first; pass `--in-place=false` to migrate out of place instead. An explicit argument that matches no form fails loudly instead of migrating whatever happens to sit in the current directory. `--min-sdk <n>` (1–37) overrides the minimum API level of the migrated project. |
+| **`aixfy migrate`** | Migrates a project to the Aixfy layout. Subcommands: `rush`, `fast`, `template` and `ai2` (legacy template / App Inventor source projects); run bare, it auto-detects a `rush.yml` or `fast.yml` in the current directory.<br><br>`--in-place` (the default) migrates inside the source dir for all four forms, backing the originals up into `<Form>-LegacySource` first; pass `--in-place=false` to migrate out of place instead.<br><br>An explicit argument that matches no form fails loudly instead of migrating whatever happens to sit in the current directory.<br><br>`--min-sdk <n>` (1–37) overrides the minimum API level of the migrated project. |
 | **`aixfy upgrade`** | Upgrades the CLI to the latest available version on GitHub. Add `--to <version>` (e.g. `--to 1.0.1` or `--to v1.0.1`) to install a specific version instead — a version with no release fails without changing anything — and `--force` to reinstall the version you already have. |
 | **`aixfy copy`** | Copies a component's blocks to the clipboard as Blockly XML, ready to paste into the Blocks editor (`aixfy copy --component MyExt -t all`, or run it bare and pick from a list; `-p` prints the XML instead). If no clipboard tool is installed (xclip/xsel/wl-copy on Linux, pbcopy on macOS, clip on Windows), it prints the XML so you can copy it by hand. |
 | **`aixfy add [Name]`** | Adds another component to the current project, in the same package and language as the existing one. No config change needed — the new component ships in the same `.aix`. |
@@ -81,17 +83,37 @@ Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extens
 
 Open the project folder itself in your editor — not a parent folder — so it picks up the generated files. `aixfy create` writes them for you, and `aixfy ide` regenerates them when dependencies change.
 
-In VS Code, open the folder in Hybrid or Standard mode, not LightWeight mode: LightWeight mode never starts the Java language server, so there is no dependency completion at all. You need the Red Hat Java extension and the Java Extension Pack (`vscjava.vscode-java-pack`); for Kotlin, install the free JetBrains Kotlin extension (`JetBrains.kotlin-server`) — not the deprecated `fwcd` server, and not the paid JetBrains IntelliJ server.
+In VS Code, open the folder in Hybrid or Standard mode, not LightWeight mode: LightWeight mode never starts the Java language server, so there is no dependency completion at all.
+
+You need the Red Hat Java extension and the Java Extension Pack (`vscjava.vscode-java-pack`); for Kotlin, install the free JetBrains Kotlin extension (`JetBrains.kotlin-server`) — not the deprecated `fwcd` server, and not the paid JetBrains IntelliJ server.
 
 The VS Code referenced libraries are exactly the compile classpath: `android.jar`, the App Inventor runtime jars, every resolved dependency, and the Kotlin standard library when the project uses Kotlin. What the editor suggests is what `aixfy build` compiles — nothing extra, nothing missing.
 
 Paths in the editor files are project-relative when the jar lives inside the project (`deps/`, `.AIXFY/`), and absolute otherwise (the aixfy tool library, per-user caches). That means `.vscode/` and `workspace.json` are safe to commit, just like `.idea/` and `.classpath` — the project-relative entries work as checked in, and the machine-specific absolute paths are refreshed by running `aixfy ide` once after a fresh clone. (A build refreshes them too, but only when it needs to sync dependencies — it does not regenerate deleted editor files on an up-to-date project.)
 
-VS Code also gets `.vscode/aixfy.code-snippets`: snippets for the MIT annotations that actually ship in the bundled jars — `@DesignerComponent`, `@SimpleFunction`, `@SimpleProperty` (getter and setter), `@SimpleEvent`, `@DesignerProperty` — plus their short aliases `@Component`, `@Function`, `@Property`, `@Event`, `@Designer`, plus a component class skeleton, plus the full `@Uses*` set (`@UsesNativeLibraries`, `@UsesPermissions`, `@UsesLibraries`, `@UsesAssets`, `@UsesActivities`, `@UsesApplicationMetadata`, `@UsesActivityMetadata`, `@UsesBroadcastReceivers`, `@UsesQueries`, `@UsesServices`, `@UsesContentProviders`, `@UsesXmls`, `@UsesFeatures`, and the deprecated `@SimpleBroadcastReceiver`), plus `@Options`, `@Asset` and `@Extension`. All of them live in `runtime/annotations.jar` — except `@DesignerComponent`, which lives in `runtime/AndroidRuntime.jar` — and both jars are on the compile classpath, so what the editor suggests is what the build compiles.
+VS Code also gets `.vscode/aixfy.code-snippets` — snippets for the MIT annotations that actually ship in the bundled jars:
 
-Short annotations are exact aliases for the long MIT ones, in the same package (`com.google.appinventor.components.annotations`): `@Component` is `@DesignerComponent`, `@Designer` is `@DesignerProperty`, `@Property` is `@SimpleProperty`, `@Function` is `@SimpleFunction`, and `@Event` is `@SimpleEvent` — same attributes, same `components.json` output, same validation. Short and long forms mix freely in one file, but putting both spellings of the same annotation on one element is a build error: use one or the other.
+- `@DesignerComponent`, `@SimpleFunction`, `@SimpleProperty` (getter and setter), `@SimpleEvent`, `@DesignerProperty`
+- their short aliases `@Component`, `@Function`, `@Property`, `@Event`, `@Designer`
+- the full `@Uses*` set (`@UsesNativeLibraries`, `@UsesPermissions`, `@UsesLibraries`, `@UsesAssets`, `@UsesActivities`, `@UsesApplicationMetadata`, `@UsesActivityMetadata`, `@UsesBroadcastReceivers`, `@UsesQueries`, `@UsesServices`, `@UsesContentProviders`, `@UsesXmls`, `@UsesFeatures`, and the deprecated `@SimpleBroadcastReceiver`)
+- `@Options`, `@Asset` and `@Extension`
+- a component class skeleton
 
-One thing is deliberately not suggested: `R`. There is no `R` class for your extension or for the App Inventor runtime at extension-compile time — `AndroidRuntime.jar` contains no `R.class` at all, and the real `R` is only generated by the App Inventor build server when it builds the app, from the merged resources. (Library `R` classes that do exist on the classpath, like `android.R` and the `androidx.*.R` classes, still show up in completion as normal.) No `R.java` stub is generated either — it would suggest code the build rejects.
+All of them live in `runtime/annotations.jar` — except `@DesignerComponent`, which lives in `runtime/AndroidRuntime.jar` — and both jars are on the compile classpath, so what the editor suggests is what the build compiles.
+
+Short annotations are exact aliases for the long MIT ones, in the same package (`com.google.appinventor.components.annotations`) — same attributes, same `components.json` output, same validation:
+
+- `@Component` is `@DesignerComponent`
+- `@Designer` is `@DesignerProperty`
+- `@Property` is `@SimpleProperty`
+- `@Function` is `@SimpleFunction`
+- `@Event` is `@SimpleEvent`
+
+Short and long forms mix freely in one file, but putting both spellings of the same annotation on one element is a build error: use one or the other.
+
+One thing is deliberately not suggested: `R`. There is no `R` class for your extension or for the App Inventor runtime at extension-compile time — `AndroidRuntime.jar` contains no `R.class` at all, and the real `R` is only generated by the App Inventor build server when it builds the app, from the merged resources.
+
+(Library `R` classes that do exist on the classpath, like `android.R` and the `androidx.*.R` classes, still show up in completion as normal.) No `R.java` stub is generated either — it would suggest code the build rejects.
 
 What is not covered: Android Studio is Gradle-only, so these files do not apply there; Eclipse has no maintained Kotlin plugin, so Kotlin files get no completion in Eclipse (Java works). No Gradle build file is generated on purpose — it would force a manual build-system chooser on import, and the free Kotlin language server cannot see a nested Gradle build anyway. See `AGENTS.md` for the full reasoning.
 
@@ -114,13 +136,17 @@ relocate:
   - 'com.google.gson'
 ```
 
-Every class of a listed package is rewritten to `<your-package>.repacked.<original-package>` at build time — class names, string constants that name those classes, and `META-INF/services` entries — by Aixfy's own ASM relocator. It runs before R8/ProGuard/D8, so it composes with `-r` (ProGuard) and `-s` (R8). AARs that ship whole (see below) are not relocated.
+Every class of a listed package is rewritten to `<your-package>.repacked.<original-package>` at build time — class names, string constants that name those classes, and `META-INF/services` entries — by Aixfy's own ASM relocator.
+
+It runs before R8/ProGuard/D8, so it composes with `-r` (ProGuard) and `-s` (R8). AARs that ship whole (see below) are not relocated.
 
 Write keep rules in `src/proguard-rules.pro` with the **original** class names — the build rewrites them through the relocation map before the shrinker runs, so `-keep class com.google.gson.JsonParser` keeps the relocated class. Every rewritten rule is logged, and a rule naming no class in the merged jar at all is warned about (usually a typo or a stale name) — the shrinker would otherwise ignore it silently.
 
 ### AARs with resources
 
-A plain JAR, or an AAR with no resources, merges into `AndroidRuntime.jar` like before. An AAR that carries resources (`res/`, `assets/`, `jni/`, `libs/`, or a non-empty `R.txt`) cannot be merged — its resources would be lost — so it ships whole inside the `.aix` at `<package>/aars/<file>.aar`, and its file name is added to the `libraries` field of `component_build_infos.json`, which is how App Inventor knows to attach it at app build time. That is the same mechanism App Inventor's own build server uses.
+A plain JAR, or an AAR with no resources, merges into `AndroidRuntime.jar` like before. An AAR that carries resources (`res/`, `assets/`, `jni/`, `libs/`, or a non-empty `R.txt`) cannot be merged — its resources would be lost — so it ships whole inside the `.aix` at `<package>/aars/<file>.aar`, and its file name is added to the `libraries` field of `component_build_infos.json`, which is how App Inventor knows to attach it at app build time.
+
+That is the same mechanism App Inventor's own build server uses.
 
 ### `@Uses*` annotations
 
@@ -135,7 +161,9 @@ MIT's `@Uses*` annotations declare what an extension needs — permissions, acti
 public class MyExt extends AndroidNonvisibleComponent { ... }
 ```
 
-Both paths work and never double-emit: if the same permission or activity is also in `src/AndroidManifest.xml`, it appears once — the annotation wins for the build-info key, while the manifest stays authoritative for the merged manifest. A few rules worth knowing:
+Both paths work and never double-emit: if the same permission or activity is also in `src/AndroidManifest.xml`, it appears once — the annotation wins for the build-info key, while the manifest stays authoritative for the merged manifest.
+
+A few rules worth knowing:
 
 - **Libraries must ship.** `@UsesLibraries(libraries = "foo.jar")` only names the file — the jar or AAR itself has to reach the `.aix` (usually via `shared_deps:`). The build fails loudly, naming the file, if it is not staged.
 - **Assets must exist.** `@UsesAssets(fileNames = "data.txt")` reads from the project's `assets/` dir and stages the file into the `.aix` at `assets/`. A missing file fails the build loudly. Multiple files go in one comma-separated string (`fileNames = "a.txt, b.txt"`) — the comma is the separator, so a comma in a file name is unsupported: name the file without one.
@@ -144,7 +172,11 @@ Both paths work and never double-emit: if the same permission or activity is als
 - **`@SimpleBroadcastReceiver` is deprecated** (MIT still honours it — it writes the `ClassName,action1,action2` string into the singular `broadcastReceiver` key). Prefer `@UsesBroadcastReceivers`.
 - **Shrinking keeps annotation classes.** Activities, services, receivers and providers named by annotations — including conditional ones and the legacy receiver — get keep rules, so R8/ProGuard never strip a class the app manifest will name.
 
-Two honest divergences from MIT's processor, both deliberate: MIT dedups `<uses-feature>` entries per annotation only, so a parent and child declaring the same feature with different `required` both land in the list — Aixfy dedups by name, preferring `required=true`. And MIT's conditional `permissionConstraints` code is buggy (it looks up block names in a map keyed by block name and replaces the whole per-block map per constraint, so only the last constraint per block survives) — Aixfy accumulates them correctly. Everything else follows MIT's mapping exactly, verified key-by-key against `appinventor-sources` in the `UsesTest` fixture (`~/workspace/aixfy-test-projects/UsesTest/`, with `verify_build_infos.py`).
+Two honest divergences from MIT's processor, both deliberate: MIT dedups `<uses-feature>` entries per annotation only, so a parent and child declaring the same feature with different `required` both land in the list — Aixfy dedups by name, preferring `required=true`.
+
+And MIT's conditional `permissionConstraints` code is buggy (it looks up block names in a map keyed by block name and replaces the whole per-block map per constraint, so only the last constraint per block survives) — Aixfy accumulates them correctly.
+
+Everything else follows MIT's mapping exactly, verified key-by-key against `appinventor-sources` in the `UsesTest` fixture (`~/workspace/aixfy-test-projects/UsesTest/`, with `verify_build_infos.py`).
 
 ### Shared dependencies (`shared_deps`)
 
@@ -155,28 +187,52 @@ shared_deps:
   - 'com.google.code.gson:gson:2.10.1'
 ```
 
-An AAR ships whole at `<package>/aars/<file>.aar`; a plain JAR ships whole at `<package>/files/<file>.jar`. Both file names go into the `libraries` field of `component_build_infos.json` — that split is what MIT's build server actually reads: its `AttachAarLibs` task only handles `.aar` entries (from `<package>/aars/`), while `GenerateClasses` reads the remaining `libraries` entries from `<package>/files/` onto the app-build classpath. The shared library's classes never merge into `AndroidRuntime.jar`, so R8/ProGuard shrinking never touches them, and `optimize_aars` never strips a shared AAR's classes either. A dependency listed in both `dependencies:` and `shared_deps:` is the same dep, just shipped whole. An entry that cannot be resolved, or that duplicates another shared entry or an already-shipped AAR (same `group:artifact`, even at a different version), fails the build loudly with the entry named. One honest limit: sharing only avoids the duplicate when every extension in the app shares the *same* library — if another extension merges its own copy into its `AndroidRuntime.jar`, the clash is back, and only relocation fixes that side.
+An AAR ships whole at `<package>/aars/<file>.aar`; a plain JAR ships whole at `<package>/files/<file>.jar`. Both file names go into the `libraries` field of `component_build_infos.json` — that split is what MIT's build server actually reads: its `AttachAarLibs` task only handles `.aar` entries (from `<package>/aars/`), while `GenerateClasses` reads the remaining `libraries` entries from `<package>/files/` onto the app-build classpath.
+
+The shared library's classes never merge into `AndroidRuntime.jar`, so R8/ProGuard shrinking never touches them, and `optimize_aars` never strips a shared AAR's classes either. A dependency listed in both `dependencies:` and `shared_deps:` is the same dep, just shipped whole.
+
+An entry that cannot be resolved, or that duplicates another shared entry or an already-shipped AAR (same `group:artifact`, even at a different version), fails the build loudly with the entry named.
+
+One honest limit: sharing only avoids the duplicate when every extension in the app shares the *same* library — if another extension merges its own copy into its `AndroidRuntime.jar`, the clash is back, and only relocation fixes that side.
 
 ### String obfuscation (`obfuscate_strings`)
 
-String constants in your extension — API keys, endpoint URLs, secret markers — sit in plain text in the shipped DEX, readable with `strings`. Opt in and an ASM pass after compiling replaces every LDC string constant in your own classes with a decryptor call (char-level XOR, key per class from the class name) and injects a tiny decryptor helper into the merged jar, so the values only exist decrypted at runtime:
+String constants in your extension — API keys, endpoint URLs, secret markers — sit in plain text in the shipped DEX, readable with `strings`.
+
+Opt in and an ASM pass after compiling replaces every LDC string constant in your own classes with a decryptor call (char-level XOR, key per class from the class name) and injects a tiny decryptor helper into the merged jar, so the values only exist decrypted at runtime:
 
 ```yaml
 obfuscate_strings: true
 ```
 
-Only your own classes are touched — the pass runs on the sources jar before the merge, so dependencies are never obfuscated, and annotation values are untouched (they live in annotations, not method code). The keys are deterministic, so two builds of the same sources are byte-identical. Honest limits: reflection on a string class name (`Class.forName("com.foo.Bar")`) breaks, because the literal is no longer in the constant pool; a `static final String` constant keeps its value in the field's `ConstantValue` attribute (its use sites are still hidden, but the field declaration itself is not); and with `java_version: 11+`, string concatenation compiles to `invokedynamic` and the literal parts live in the bootstrap recipe, not an LDC — those stay visible (the plain LDC strings still hide). This is obfuscation, not encryption: anyone who reads the decryptor can reverse it — it stops casual inspection, not a determined reader.
+Only your own classes are touched — the pass runs on the sources jar before the merge, so dependencies are never obfuscated, and annotation values are untouched (they live in annotations, not method code). The keys are deterministic, so two builds of the same sources are byte-identical.
+
+Honest limits:
+
+- Reflection on a string class name (`Class.forName("com.foo.Bar")`) breaks, because the literal is no longer in the constant pool.
+- A `static final String` constant keeps its value in the field's `ConstantValue` attribute (its use sites are still hidden, but the field declaration itself is not).
+- With `java_version: 11+`, string concatenation compiles to `invokedynamic` and the literal parts live in the bootstrap recipe, not an LDC — those stay visible (the plain LDC strings still hide).
+
+This is obfuscation, not encryption: anyone who reads the decryptor can reverse it — it stops casual inspection, not a determined reader.
 
 ### JDK library desugaring (`desugar_jdk_libs`)
 
-On old devices the platform itself lacks `java.time`, `List.of`, streams and friends — `java.time` needs API 26, streams need API 24 — and the analyzer stops the build if you use them below that. This flag does **not** change that (Batch B2, verified live 2026-11-22): D8 with `--desugared-lib` rewrites those calls to `j$.*` but bundles no `j$` implementations, and the `j$` classes cannot be bundled into `AndroidRuntime.jar` — D8 refuses to merge a dex containing `j$.*` classes with ordinary program classes, and MIT's build server dexes the jar with no `--desugared-lib` and no L8 step at all (zero hits for "desugar"/"j$" in the MIT buildserver source). So a desugar-built extension still needs API 26+ for `java.time` (API 24+ for streams, `Optional`, `java.util.function`) at runtime, and below that it throws `NoClassDefFoundError`. The flag is kept so old `aixfy.yml` files still load; the build warns when it is on below API 26, and the analyzer flags the APIs below their level whether the flag is on or not. Measured cost is zero — the flag changes the output not at all (a fixture using `java.time` + streams builds byte-identically with it on or off: 9,547 B, same SHA). To support old devices, raise `min_sdk`, avoid those APIs, or use a repackaged backport (e.g. ThreeTenABP's `org.threeten.bp`).
+On old devices the platform itself lacks `java.time`, `List.of`, streams and friends — `java.time` needs API 26, streams need API 24 — and the analyzer stops the build if you use them below that.
+
+This flag does **not** change that (Batch B2, verified live 2026-11-22): D8 with `--desugared-lib` rewrites those calls to `j$.*` but bundles no `j$` implementations, and the `j$` classes cannot be bundled into `AndroidRuntime.jar` — D8 refuses to merge a dex containing `j$.*` classes with ordinary program classes, and MIT's build server dexes the jar with no `--desugared-lib` and no L8 step at all (zero hits for "desugar"/"j$" in the MIT buildserver source).
+
+So a desugar-built extension still needs API 26+ for `java.time` (API 24+ for streams, `Optional`, `java.util.function`) at runtime, and below that it throws `NoClassDefFoundError`. The flag is kept so old `aixfy.yml` files still load; the build warns when it is on below API 26, and the analyzer flags the APIs below their level whether the flag is on or not.
+
+Measured cost is zero — the flag changes the output not at all (a fixture using `java.time` + streams builds byte-identically with it on or off: 9,547 B, same SHA). To support old devices, raise `min_sdk`, avoid those APIs, or use a repackaged backport (e.g. ThreeTenABP's `org.threeten.bp`).
 
 ```yaml
 min_sdk: 26
 desugar_jdk_libs: true
 ```
 
-It wires `com.android.tools:desugar_jdk_libs:2.1.5` — the version is deliberate, not stale: 2.x's config uses format version 200, which the old bundled R8 3.3.75 could not parse — that blocker is gone with the R8 9.1.31 upgrade. Two honest limits: only `java.time`, `java.util.stream`, `java.util.function` and `java.util.Optional` are in the desugar config at all — `java.nio.file`, `java.lang.invoke`, `java.util.Base64` and `CompletableFuture` are not in the config, so the analyzer still stops the build for those below their API level; and even the covered ones are not bundled, as above.
+It wires `com.android.tools:desugar_jdk_libs:2.1.5` — the version is deliberate, not stale: 2.x's config uses format version 200, which the old bundled R8 3.3.75 could not parse — that blocker is gone with the R8 9.1.31 upgrade.
+
+Two honest limits: only `java.time`, `java.util.stream`, `java.util.function` and `java.util.Optional` are in the desugar config at all — `java.nio.file`, `java.lang.invoke`, `java.util.Base64` and `CompletableFuture` are not in the config, so the analyzer still stops the build for those below their API level; and even the covered ones are not bundled, as above.
 
 ### Java version (`java_version`)
 
@@ -186,7 +242,11 @@ The default never changes: extensions compile as Java 1.8 unless you ask for mor
 java_version: 17
 ```
 
-Allowed values are `11`, `17` and `21`. It wires `javac --release <v>` (which also pins the bootclasspath to that release, so you cannot accidentally use APIs the device does not have) and Kotlin `--jvm-target <v>`. Anything else — `8` (just omit the key), `25`, a float like `17.5` — fails at config load with the allowed list named. Two honest limits: `java_version: 21` needs a JDK 21+ to compile, and it needs R8 8.x or newer to dex — the bundled R8 is 9.1.31 since Batch B, so Java 21 dexes with it (proved in Phase 3 on 8.13.25 and re-proved on 9.1.31); with an older R8 a 21 build fails fast with that reason named instead of dying in D8. `11` and `17` work with the bundled R8 today.
+Allowed values are `11`, `17` and `21`. It wires `javac --release <v>` (which also pins the bootclasspath to that release, so you cannot accidentally use APIs the device does not have) and Kotlin `--jvm-target <v>`. Anything else — `8` (just omit the key), `25`, a float like `17.5` — fails at config load with the allowed list named.
+
+Two honest limits: `java_version: 21` needs a JDK 21+ to compile, and it needs R8 8.x or newer to dex — the bundled R8 is 9.1.31 since Batch B, so Java 21 dexes with it (proved in Phase 3 on 8.13.25 and re-proved on 9.1.31); with an older R8 a 21 build fails fast with that reason named instead of dying in D8.
+
+`11` and `17` work with the bundled R8 today.
 
 ### Overriding a declared library (`override`)
 
@@ -199,7 +259,13 @@ override:
   - 'com.google.code.gson:gson:2.11.0'
 ```
 
-Each entry is a Maven coordinate (`group:artifact:version`) or a local `.jar` / `.aar` file in `deps/`. The replacement takes the declared library's place in both the compile classpath *and* the shipped runtime-jar merge — so a library that is also listed under `dependencies:` is merged at the override version, not the declared one. Two loud failures instead of silent surprises: the build stops if the named declared library does not exist (declare it under `dependencies:` or `provided_dependencies:` first), or if the replacement cannot be resolved (run `aixfy sync` for a remote coordinate, or put the file in `deps/`). A library that only arrives transitively cannot be overridden — declare it directly first. One honest limit, from how the Gradle resolver works: it keeps the newest version of a library, so an override to an *older* version than the declared one can never win there — the build fails loudly and names the version that won. Pick a newer version, or switch that project to the Maven resolver.
+Each entry is a Maven coordinate (`group:artifact:version`) or a local `.jar` / `.aar` file in `deps/`. The replacement takes the declared library's place in both the compile classpath *and* the shipped runtime-jar merge — so a library that is also listed under `dependencies:` is merged at the override version, not the declared one.
+
+Two loud failures instead of silent surprises: the build stops if the named declared library does not exist (declare it under `dependencies:` or `provided_dependencies:` first), or if the replacement cannot be resolved (run `aixfy sync` for a remote coordinate, or put the file in `deps/`).
+
+A library that only arrives transitively cannot be overridden — declare it directly first.
+
+One honest limit, from how the Gradle resolver works: it keeps the newest version of a library, so an override to an *older* version than the declared one can never win there — the build fails loudly and names the version that won. Pick a newer version, or switch that project to the Maven resolver.
 
 ### Repackaging resource AARs (`repackage_aars`)
 
@@ -210,7 +276,11 @@ repackage_aars:
   - 'androidx.appcompat:appcompat'
 ```
 
-The AAR's classes move to `<your-package>.repacked.<original-package>`, its resource names get a `<your-package-with-dots-as-underscores>_repacked_` prefix (for example `com_example_myext_repacked_`, in `R.txt`, in `res/` file names, and in every XML reference — including style parents and custom-view tags in layouts), its manifest package becomes `<your-package>.repacked.<original-package>`, and it ships as `<package>/aars/<your-package>.repacked.<file>.aar`. `@+id/` resources are never renamed, and references between two repackaged AARs (appcompat calling into appcompat-resources, for example) move together. Two hard limits, both reported as errors with the fix: an AAR with `assets/` or `libs/` cannot be repackaged (its contents keep their original paths), and an AAR whose native code calls Java by name needs those packages listed under `original_names:` so the native calls keep working:
+The AAR's classes move to `<your-package>.repacked.<original-package>`, its resource names get a `<your-package-with-dots-as-underscores>_repacked_` prefix (for example `com_example_myext_repacked_`, in `R.txt`, in `res/` file names, and in every XML reference — including style parents and custom-view tags in layouts), its manifest package becomes `<your-package>.repacked.<original-package>`, and it ships as `<package>/aars/<your-package>.repacked.<file>.aar`.
+
+`@+id/` resources are never renamed, and references between two repackaged AARs (appcompat calling into appcompat-resources, for example) move together.
+
+Two hard limits, both reported as errors with the fix: an AAR with `assets/` or `libs/` cannot be repackaged (its contents keep their original paths), and an AAR whose native code calls Java by name needs those packages listed under `original_names:` so the native calls keep working:
 
 ```yaml
 original_names:
@@ -227,7 +297,14 @@ Extensions are plain Java/Kotlin classes on the JVM, so they can be unit-tested 
 
 ### Analyzer rules
 
-Besides the post-compile checks, the analyzer reads your sources before compiling and catches six mistakes that only show up at runtime otherwise: a duplicate block name in one component, a block returning or taking a type App Inventor cannot represent (with the fix — for example `HashMap` → `YailDictionary`), a version number that was not bumped after a change (warning), a Java API call that needs a higher `min_sdk` than the project sets (for example `java.time.*` below SDK 26), a component, block or parameter name that breaks MIT's UpperCamelCase naming convention (warning), and an event method whose `dispatchEvent` call names the wrong event or passes the wrong number of arguments (error — this one fails the build).
+Besides the post-compile checks, the analyzer reads your sources before compiling and catches six mistakes that only show up at runtime otherwise:
+
+- a duplicate block name in one component
+- a block returning or taking a type App Inventor cannot represent (with the fix — for example `HashMap` → `YailDictionary`)
+- a version number that was not bumped after a change (warning)
+- a Java API call that needs a higher `min_sdk` than the project sets (for example `java.time.*` below SDK 26)
+- a component, block or parameter name that breaks MIT's UpperCamelCase naming convention (warning)
+- an event method whose `dispatchEvent` call names the wrong event or passes the wrong number of arguments (error — this one fails the build)
 
 ### Procedures as parameters (`YailProcedure`)
 
@@ -253,7 +330,15 @@ min_sdk: 7
 compile_sdk: 36
 ```
 
-The level must be a real API level (1–37) and at least `min_sdk`, or the build fails at load time with the reason named. Only `android-36` is bundled — Android 35 was removed (API 36 is the cumulative superset of 35's APIs, and Play requires target 36 since 2026-08-31), so an explicit `compile_sdk: 35` fails loudly telling you to set 36; 37 passes validation but has no jar to resolve against — it fails at resolve unless you copy that platform's `android.jar` into `platform/android-37/` first (see the limit below). A level with a bundled jar uses that jar; otherwise Aixfy downloads `com.google.android:android` for the level through the normal Maven resolver (same repositories, same checksum verification, cached in the per-user dependency store). One honest limit: Google only ever published that artifact for old Android releases (up to 4.1.1.4, API 16), so API 17+ has no downloadable `android.jar` on Maven Central or the Google Maven repo — a level with no bundled jar and no published artifact fails the build loudly, listing the levels that are available. To use such a level, copy that platform's `android.jar` from an Android SDK into `platform/android-<level>/android.jar`. The build logs the level it used (`compile_sdk: 36`), and the same jar flows into the editor classpath, so `aixfy ide` and `aixfy sync` suggest exactly what the build compiles against.
+The level must be a real API level (1–37) and at least `min_sdk`, or the build fails at load time with the reason named.
+
+Only `android-36` is bundled — Android 35 was removed (API 36 is the cumulative superset of 35's APIs, and Play requires target 36 since 2026-08-31), so an explicit `compile_sdk: 35` fails loudly telling you to set 36; 37 passes validation but has no jar to resolve against — it fails at resolve unless you copy that platform's `android.jar` into `platform/android-37/` first (see the limit below).
+
+A level with a bundled jar uses that jar; otherwise Aixfy downloads `com.google.android:android` for the level through the normal Maven resolver (same repositories, same checksum verification, cached in the per-user dependency store).
+
+One honest limit: Google only ever published that artifact for old Android releases (up to 4.1.1.4, API 16), so API 17+ has no downloadable `android.jar` on Maven Central or the Google Maven repo — a level with no bundled jar and no published artifact fails the build loudly, listing the levels that are available. To use such a level, copy that platform's `android.jar` from an Android SDK into `platform/android-<level>/android.jar`.
+
+The build logs the level it used (`compile_sdk: 36`), and the same jar flows into the editor classpath, so `aixfy ide` and `aixfy sync` suggest exactly what the build compiles against.
 
 ### Per-project JDK (`java_home`)
 
@@ -263,7 +348,9 @@ By default the build uses `JAVA_HOME` or the JDK on `PATH`. Set `java_home:` in 
 java_home: '/usr/lib/jvm/java-17-openjdk-amd64'
 ```
 
-The path may be absolute or relative to the project directory (a leading `~` expands to your home directory). It is validated at load time and fails loudly when it is not a directory, has no `bin/java`, or has no `bin/javac` — a JRE is not a JDK, so pointing at one is an error, not a silent fallback to whatever `java` happens to be on `PATH`. One exception, by design: the Gradle daemon that resolves dependencies always uses the system JDK (it needs 17+), so `java_home` never breaks dependency sync.
+The path may be absolute or relative to the project directory (a leading `~` expands to your home directory). It is validated at load time and fails loudly when it is not a directory, has no `bin/java`, or has no `bin/javac` — a JRE is not a JDK, so pointing at one is an error, not a silent fallback to whatever `java` happens to be on `PATH`.
+
+One exception, by design: the Gradle daemon that resolves dependencies always uses the system JDK (it needs 17+), so `java_home` never breaks dependency sync.
 
 ### Target builder (`target_platform`)
 
@@ -285,7 +372,9 @@ It selects which builder the generated docs are written for: the per-block image
 shadow_blocks: true
 ```
 
-Off by default. When on, every method-parameter and setter socket in the generated block images gets a value drawn into it: the parameter's existing default when it has one (`@DesignerProperty defaultValue` / `default_args`), otherwise a placeholder for the parameter's type — sample text for text, `0` for numbers, `true` for booleans, a colour swatch for colours, and the empty list / empty dictionary makers for those types. Sockets that already draw something — helper dropdowns for `@Options` / `@Asset` parameters, for example — are left alone, and event blocks are unchanged (their parameters are outputs, not inputs). PNG-only: MIT's `components.json` has no way to carry Designer shadows — the Designer never pre-fills an extension method's sockets — so the flag changes the block images, not the Designer. With the flag off the images are byte-identical to before.
+Off by default. When on, every method-parameter and setter socket in the generated block images gets a value drawn into it: the parameter's existing default when it has one (`@DesignerProperty defaultValue` / `default_args`), otherwise a placeholder for the parameter's type — sample text for text, `0` for numbers, `true` for booleans, a colour swatch for colours, and the empty list / empty dictionary makers for those types. Sockets that already draw something — helper dropdowns for `@Options` / `@Asset` parameters, for example — are left alone, and event blocks are unchanged (their parameters are outputs, not inputs).
+
+PNG-only: MIT's `components.json` has no way to carry Designer shadows — the Designer never pre-fills an extension method's sockets — so the flag changes the block images, not the Designer. With the flag off the images are byte-identical to before.
 
 ### Default method arguments (`default_args`)
 
@@ -297,7 +386,11 @@ default_args:
     message: "Hello"
 ```
 
-At build time each entry is checked against the real method signature — an unknown component, method or parameter, or a value of the wrong type for the parameter (a string where the method takes a number, for example), fails the build with the method and parameter named. Supported types are `text`, `number`, `boolean`, `list` and `dictionary` (plus option-list and asset parameters, where the value must be one of the options or an asset path). The defaults are written into `components.json` as the parameter's `defaultValue` — the same field MIT's own processor writes for a parameter annotated with `@DefaultValue` — so they show up in the generated block images (the default sits in the socket) and in `documentation.md` next to the parameter. One honest limit: App Inventor has no "call with fewer arguments", and the live Designer does not pre-fill an extension method's sockets from `components.json` (MIT hardcodes socket defaults for its built-in components only), so the default is documentation for the person using the block, not a runtime fallback — the Java method still receives whatever the blocks pass.
+At build time each entry is checked against the real method signature — an unknown component, method or parameter, or a value of the wrong type for the parameter (a string where the method takes a number, for example), fails the build with the method and parameter named.
+
+Supported types are `text`, `number`, `boolean`, `list` and `dictionary` (plus option-list and asset parameters, where the value must be one of the options or an asset path). The defaults are written into `components.json` as the parameter's `defaultValue` — the same field MIT's own processor writes for a parameter annotated with `@DefaultValue` — so they show up in the generated block images (the default sits in the socket) and in `documentation.md` next to the parameter.
+
+One honest limit: App Inventor has no "call with fewer arguments", and the live Designer does not pre-fill an extension method's sockets from `components.json` (MIT hardcodes socket defaults for its built-in components only), so the default is documentation for the person using the block, not a runtime fallback — the Java method still receives whatever the blocks pass.
 
 ### Manifest elements (`uses-library`, `profileable`)
 
@@ -312,7 +405,11 @@ Declare them in `src/AndroidManifest.xml` (or let a dependency AAR declare them 
 </manifest>
 ```
 
-Both survive the merge with their attributes intact and are deduplicated by name (a library repeating the extension's own entry does not duplicate it). The processor emits both into `component_build_infos.json` under `"activities"` — that is the key MIT's build server reads and writes verbatim inside `<application>` in the built app's manifest (`CreateManifest.java`), which is exactly where MIT writes its own hardcoded `org.apache.http.legacy` `<uses-library>`. Two honest limits, verified against MIT's source (`appinventor-sources`) rather than assumed: **MIT has no dedicated build-info key for either element** — no `uses-library` or `profileable` key exists in `ComponentDescriptorConstants`, and `LoadComponentInfo` never reads one — so they travel through `"activities"` because that is the only key MIT writes verbatim into `<application>`; and the effect on a real app manifest could not be verified against MIT's live build server here, only the mechanism in its source.
+Both survive the merge with their attributes intact and are deduplicated by name (a library repeating the extension's own entry does not duplicate it).
+
+The processor emits both into `component_build_infos.json` under `"activities"` — that is the key MIT's build server reads and writes verbatim inside `<application>` in the built app's manifest (`CreateManifest.java`), which is exactly where MIT writes its own hardcoded `org.apache.http.legacy` `<uses-library>`.
+
+Two honest limits, verified against MIT's source (`appinventor-sources`) rather than assumed: **MIT has no dedicated build-info key for either element** — no `uses-library` or `profileable` key exists in `ComponentDescriptorConstants`, and `LoadComponentInfo` never reads one — so they travel through `"activities"` because that is the only key MIT writes verbatim into `<application>`; and the effect on a real app manifest could not be verified against MIT's live build server here, only the mechanism in its source.
 
 ### Custom XML files (`xmls`)
 
@@ -324,7 +421,11 @@ xmls:
   - 'xml/prefs.xml'
 ```
 
-Each entry doubles as the Android resource path, so it must satisfy MIT's own rule for such paths (the same rule App Inventor's build server enforces): the directory must be one of `layout`, `values`, `drawable`, `mipmap`, `xml`, `color`, `menu`, `animator`, `anim` (with an optional qualifier such as `values-v21`), and the file name must start with a lowercase letter and contain only letters, digits, `-`, `+` and `_`, ending in `.xml`. The file must exist and be well-formed UTF-8 XML — a missing file, a non-`.xml` file, a malformed file, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named. This is the same mechanism as MIT's `@UsesXmls` annotation: the build writes each file's contents into `component_build_infos.json` as a `"dir/name:content"` string, and App Inventor's build server writes the content to `res/<dir>/<name>` at app-build time. A copy of each file is also staged into the `.aix` at `<package>/<path>`. An empty or absent `xmls:` key changes nothing.
+Each entry doubles as the Android resource path, so it must satisfy MIT's own rule for such paths (the same rule App Inventor's build server enforces): the directory must be one of `layout`, `values`, `drawable`, `mipmap`, `xml`, `color`, `menu`, `animator`, `anim` (with an optional qualifier such as `values-v21`), and the file name must start with a lowercase letter and contain only letters, digits, `-`, `+` and `_`, ending in `.xml`.
+
+The file must exist and be well-formed UTF-8 XML — a missing file, a non-`.xml` file, a malformed file, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named.
+
+This is the same mechanism as MIT's `@UsesXmls` annotation: the build writes each file's contents into `component_build_infos.json` as a `"dir/name:content"` string, and App Inventor's build server writes the content to `res/<dir>/<name>` at app-build time. A copy of each file is also staged into the `.aix` at `<package>/<path>`. An empty or absent `xmls:` key changes nothing.
 
 ### Resource files (`res/`)
 
@@ -352,7 +453,13 @@ app_assets:
   - 'media/config.json'
 ```
 
-Each entry must exist and be a file; a missing file, a directory, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named. One honest limit, verified against MIT's source: **MIT has no mechanism for an extension to add a top-level app asset** — the APK's `assets/<name>` files come only from the project's own `assets/` directory in the `.aia`. What an extension *can* do is declare names in the `"assets"` array of `component_build_infos.json`, and the build server then copies the `.aix`'s `<package>/assets/<name>` into the APK at `assets/<package>/<name>`. So `app_assets:` maps onto that: each file is staged in the `.aix` at `<package>/assets/<basename>` and its base name is appended to the `"assets"` arrays of `components.json` and `component_build_infos.json`, exactly like an `assets:` entry — at runtime the file is the app's asset under the extension's package directory, `assets/<package>/<basename>`, not a top-level `assets/<basename>`. The staged name is the base name because MIT copies extension assets into a flat directory; two entries with the same base name, or a base name already provided by `assets:`, fail the build (they would stage to the same `<package>/assets/<name>`). An empty or absent `app_assets:` key changes nothing.
+Each entry must exist and be a file; a missing file, a directory, a duplicate entry, an absolute path, or a path escaping the project directory fails the build loudly with the file named.
+
+One honest limit, verified against MIT's source: **MIT has no mechanism for an extension to add a top-level app asset** — the APK's `assets/<name>` files come only from the project's own `assets/` directory in the `.aia`.
+
+What an extension *can* do is declare names in the `"assets"` array of `component_build_infos.json`, and the build server then copies the `.aix`'s `<package>/assets/<name>` into the APK at `assets/<package>/<name>`. So `app_assets:` maps onto that: each file is staged in the `.aix` at `<package>/assets/<basename>` and its base name is appended to the `"assets"` arrays of `components.json` and `component_build_infos.json`, exactly like an `assets:` entry — at runtime the file is the app's asset under the extension's package directory, `assets/<package>/<basename>`, not a top-level `assets/<basename>`.
+
+The staged name is the base name because MIT copies extension assets into a flat directory; two entries with the same base name, or a base name already provided by `assets:`, fail the build (they would stage to the same `<package>/assets/<name>`). An empty or absent `app_assets:` key changes nothing.
 
 ### Native libraries (NDK)
 
@@ -380,15 +487,47 @@ native:
   target_abis: ['armeabi-v7a', 'arm64-v8a', 'x86_64']  # optional, default is all four ABIs
 ```
 
-Each file is staged into the `.aix` at `files/<abi>/<name>.so` — exactly once per ABI, **STORED (uncompressed)** — which is the layout MIT's build server reads (`AttachNativeLibs` copies them into the APK's `lib/<abi>/`). Android loads `.so` files by mmap, which needs them stored uncompressed; a DEFLATED `.so` in the `.aix` would be wrong regardless of what the downstream packer does.
+Each file is staged into the `.aix` at `files/<abi>/<name>.so` — exactly once per ABI, **STORED (uncompressed)** — which is the layout MIT's build server reads (`AttachNativeLibs` copies them into the APK's `lib/<abi>/`).
 
-**Validation is loud and up front.** MIT validates nothing — a missing `.so` fails the whole app build with a generic error, and partial ABI coverage is silently accepted until `System.loadLibrary` crashes on a device. Aixfy fails the build before packaging when: a listed `.so` is missing, not a file, or not a `.so`; its parent directory is not a known ABI; its ELF machine does not match its ABI directory (an arm64 binary in `armeabi-v7a/`); a staged `.so` is not declared by any component's annotation for that ABI; or a declared (ABI, `.so`) has no staged file. A missing `arm64-v8a` library while other ABIs exist is a loud warning — Google Play requires 64-bit support, so an app built without it is rejected by Play.
+Android loads `.so` files by mmap, which needs them stored uncompressed; a DEFLATED `.so` in the `.aix` would be wrong regardless of what the downstream packer does.
 
-**Size control.** A 1 MB `.so` shipped for three ABIs costs 3 MB of the 4 MB Designer limit, so native libraries are the fastest way to blow the limit. The build controls that three ways: only the ABIs in `target_abis` ship; every staged `.so` is stripped (`llvm-strip --strip-all`) when a strip tool can be found — unstripped `.so` files carry debug symbols that inflate them 2–5x, and the NDK does not strip automatically on Windows, so aixfy strips explicitly on every OS (set `strip: false` under `native:` to skip it); and the build prints a size breakdown (each `.so` per ABI before/after stripping, native total, `.aix` total against the 4 MB limit). **The 4 MB limit applies to every extension, NDK or not**: an oversize build warns loudly naming the biggest contributors, with the native payload itemised — but the build still succeeds and the `.aix` is published, because a developer may legitimately use many libraries and end up at 5–6 MB; the Designer refuses to import an oversize extension, so the warning tells the author to shrink further if they want to import it. (Honest note: Fast's public topic/wiki document no size-control step for NDK — no stripping, no limit handling — so this is aixfy's own, built from standard NDK practice, not a copy of Fast's. The Java side can be shrunk the usual way with `R8: true`.)
+#### Validation
 
-**R8 strips debug attributes.** On the R8 path only (`-s`), the build runs an ASM post-pass over the shrunk jar that drops exactly `SourceFile`, `SourceDebugExtension` (SMAP), `LineNumberTable`, `LocalVariableTable` and `LocalVariableTypeTable` — R8 itself cannot be told to drop them (its `-keepattributes` exclusions are no-ops for line numbers), and the ProGuard path needs no strip (ProGuard drops them by default) and is untouched. Measured on AdMob: `--r8` went from 1,913,651 B to 1,642,869 B. The deliberate tradeoff: stack traces from the shipped extension lose file names and line numbers (class and method still report). No mapping file is retained, so there is nothing to retrace them with.
+MIT validates nothing — a missing `.so` fails the whole app build with a generic error, and partial ABI coverage is silently accepted until `System.loadLibrary` crashes on a device. Aixfy fails the build before packaging when:
 
-**Limits, verified against MIT's source.** Native libraries work in **APK/AAB builds only — there is no Companion/live-test path**: the Companion is a prebuilt APK and nothing injects extension `.so` files into it, so a component must never `System.loadLibrary` where the Companion would run it (a `static` initializer that loads the library breaks live testing). Load by the library name without the `lib` prefix or `.so` suffix — `System.loadLibrary("nativetest")` loads `libnativetest.so` — and only call the native methods from code paths that run in the built app. The NDK itself is **not bundled** with aixfy: install it once (`sdkmanager "ndk;30.0.16248370"`, or Android Studio's SDK Manager) and aixfy finds it via `ANDROID_NDK_HOME`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, or `~/Android/Sdk` — `aixfy doctor` reports the NDK version it found (or that none is installed) and whether `llvm-strip` and `cmake` are present. Test project: `NativeTest` (`~/workspace/aixfy-test-projects/NativeTest/`), with a real ELF `.so` per ABI built with the NDK.
+- a listed `.so` is missing, not a file, or not a `.so`
+- its parent directory is not a known ABI
+- its ELF machine does not match its ABI directory (an arm64 binary in `armeabi-v7a/`)
+- a staged `.so` is not declared by any component's annotation for that ABI
+- a declared (ABI, `.so`) has no staged file
+
+A missing `arm64-v8a` library while other ABIs exist is a loud warning — Google Play requires 64-bit support, so an app built without it is rejected by Play.
+
+#### Size control
+
+A 1 MB `.so` shipped for three ABIs costs 3 MB of the 4 MB Designer limit, so native libraries are the fastest way to blow the limit. The build controls that three ways:
+
+- only the ABIs in `target_abis` ship
+- every staged `.so` is stripped (`llvm-strip --strip-all`) when a strip tool can be found — unstripped `.so` files carry debug symbols that inflate them 2–5x, and the NDK does not strip automatically on Windows, so aixfy strips explicitly on every OS (set `strip: false` under `native:` to skip it)
+- the build prints a size breakdown (each `.so` per ABI before/after stripping, native total, `.aix` total against the 4 MB limit)
+
+**The 4 MB limit applies to every extension, NDK or not**: an oversize build warns loudly naming the biggest contributors, with the native payload itemised — but the build still succeeds and the `.aix` is published, because a developer may legitimately use many libraries and end up at 5–6 MB; the Designer refuses to import an oversize extension, so the warning tells the author to shrink further if they want to import it. (Honest note: Fast's public topic/wiki document no size-control step for NDK — no stripping, no limit handling — so this is aixfy's own, built from standard NDK practice, not a copy of Fast's. The Java side can be shrunk the usual way with `R8: true`.)
+
+#### R8 strips debug attributes
+
+On the R8 path only (`-s`), the build runs an ASM post-pass over the shrunk jar that drops exactly `SourceFile`, `SourceDebugExtension` (SMAP), `LineNumberTable`, `LocalVariableTable` and `LocalVariableTypeTable` — R8 itself cannot be told to drop them (its `-keepattributes` exclusions are no-ops for line numbers), and the ProGuard path needs no strip (ProGuard drops them by default) and is untouched.
+
+Measured on AdMob: `--r8` went from 1,913,651 B to 1,642,869 B.
+
+The deliberate tradeoff: stack traces from the shipped extension lose file names and line numbers (class and method still report). No mapping file is retained, so there is nothing to retrace them with.
+
+#### Limits, verified against MIT's source
+
+Native libraries work in **APK/AAB builds only — there is no Companion/live-test path**: the Companion is a prebuilt APK and nothing injects extension `.so` files into it, so a component must never `System.loadLibrary` where the Companion would run it (a `static` initializer that loads the library breaks live testing).
+
+Load by the library name without the `lib` prefix or `.so` suffix — `System.loadLibrary("nativetest")` loads `libnativetest.so` — and only call the native methods from code paths that run in the built app.
+
+The NDK itself is **not bundled** with aixfy: install it once (`sdkmanager "ndk;30.0.16248370"`, or Android Studio's SDK Manager) and aixfy finds it via `ANDROID_NDK_HOME`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, or `~/Android/Sdk` — `aixfy doctor` reports the NDK version it found (or that none is installed) and whether `llvm-strip` and `cmake` are present. Test project: `NativeTest` (`~/workspace/aixfy-test-projects/NativeTest/`), with a real ELF `.so` per ABI built with the NDK.
 
 ### Compiling C/C++ with CMake (NDK phase 2)
 
@@ -409,9 +548,15 @@ project(nativecpp)
 add_library(nativecpp SHARED nativecpp.cpp)
 ```
 
-Each `add_library(<name> SHARED ...)` target is built once per ABI with the NDK's `android.toolchain.cmake`, `-DANDROID_PLATFORM=android-<platform>`, `c++_static` STL, Release build, and `-Oz -flto -ffunction-sections -fdata-sections -fvisibility=hidden -Wl,--gc-sections`. The built `.so` files feed the same staging path as prebuilt ones (above): `files/<abi>/<name>.so`, stripped, size breakdown, 4 MB loud warning, and the same `@UsesNativeLibraries` cross-check. Stripping is done once at staging (`llvm-strip --strip-all`, with before/after sizes recorded) rather than at link time, so the numbers stay visible. **16 KB ELF alignment is verified for every shipped `.so`** (compiled or prebuilt): every `PT_LOAD` segment must have `p_align >= 0x4000`, or the build fails loudly — a misaligned `.so` segfaults on 16 KB page-size devices, and Play blocks updates targeting API 35+ without 16 KB support from 1 Feb 2027. NDK r28+ aligns 64-bit ABIs by default, but 32-bit `armeabi-v7a` still defaults to 4 KB, so aixfy passes `-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384` explicitly for every ABI (verified live: a v7a build without them came out 0x1000 and was rejected). `armeabi` (ARMv5) can never be compiled — the NDK removed it in r17 — so it can only arrive prebuilt via `jni_libs:`.
+Each `add_library(<name> SHARED ...)` target is built once per ABI with the NDK's `android.toolchain.cmake`, `-DANDROID_PLATFORM=android-<platform>`, `c++_static` STL, Release build, and `-Oz -flto -ffunction-sections -fdata-sections -fvisibility=hidden -Wl,--gc-sections`. The built `.so` files feed the same staging path as prebuilt ones (above): `files/<abi>/<name>.so`, stripped, size breakdown, 4 MB loud warning, and the same `@UsesNativeLibraries` cross-check. Stripping is done once at staging (`llvm-strip --strip-all`, with before/after sizes recorded) rather than at link time, so the numbers stay visible.
 
-**Toolchain discovery, in order:** `ndk_path:` in `aixfy.yml` → `ANDROID_NDK_HOME` → `ANDROID_HOME`/`ANDROID_SDK_ROOT` + `ndk/<highest version>` → aixfy's bundled-SDK location (`~/workspace/tools/android-sdk/ndk/*`) → `~/.aixfy/ndk` → `~/Android/Sdk/ndk/<highest version>`. **Aixfy does not bundle an NDK** (738 MB–2.2 GB per OS is not shippable in a CLI release zip) — install it once and aixfy finds it:
+**16 KB ELF alignment is verified for every shipped `.so`** (compiled or prebuilt): every `PT_LOAD` segment must have `p_align >= 0x4000`, or the build fails loudly — a misaligned `.so` segfaults on 16 KB page-size devices, and Play blocks updates targeting API 35+ without 16 KB support from 1 Feb 2027.
+
+NDK r28+ aligns 64-bit ABIs by default, but 32-bit `armeabi-v7a` still defaults to 4 KB, so aixfy passes `-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384` explicitly for every ABI (verified live: a v7a build without them came out 0x1000 and was rejected). `armeabi` (ARMv5) can never be compiled — the NDK removed it in r17 — so it can only arrive prebuilt via `jni_libs:`.
+
+#### Toolchain discovery, in order
+
+`ndk_path:` in `aixfy.yml` → `ANDROID_NDK_HOME` → `ANDROID_HOME`/`ANDROID_SDK_ROOT` + `ndk/<highest version>` → aixfy's bundled-SDK location (`~/workspace/tools/android-sdk/ndk/*`) → `~/.aixfy/ndk` → `~/Android/Sdk/ndk/<highest version>`. **Aixfy does not bundle an NDK** (738 MB–2.2 GB per OS is not shippable in a CLI release zip) — install it once and aixfy finds it:
 
 - Linux/macOS: `sdkmanager "ndk;30.0.16248370" "cmake;3.22.1"` (or Android Studio: SDK Manager → SDK Tools → NDK (Side by side) + CMake), then set `ANDROID_NDK_HOME` to the NDK directory, e.g. `$ANDROID_HOME/ndk/30.0.16248370`.
 - Windows: same `sdkmanager` command (or Android Studio's SDK Manager), then set `ANDROID_NDK_HOME` to e.g. `%LOCALAPPDATA%\Android\Sdk\ndk\30.0.16248370`.
@@ -419,11 +564,19 @@ Each `add_library(<name> SHARED ...)` target is built once per ABI with the NDK'
 
 NDK r30 (30.0.16248370, the current LTS) with SDK cmake 3.22.1 is the install target. CMake needs to be 3.6+ (the NDK toolchain file's minimum); the SDK's cmake package bundles ninja, which aixfy uses as the generator (on Windows without ninja the build fails loudly instead of guessing a Visual Studio generator).
 
-**Validation is loud, as with prebuilt libraries:** `compile: true` with no `cpp/CMakeLists.txt`, a `cpp/` with zero C/C++ sources, a `CMakeLists.txt` with no `add_library(<name> SHARED ...)` target, a missing NDK or cmake, a failed configure/build step, a missing `.so` for a target/ABI, or a `.so` built for the wrong ABI or misaligned — each fails the whole build with the cause named, never a silent success. A compiled `.so` and a prebuilt `.so` for the same (ABI, name) also fail loudly (list it in one place only). **Size control, measured on the fixture:** `NativeCppTest` (`~/workspace/aixfy-test-projects/NativeCppTest/`, a real JNI extension — `computeValue(a, b)` returns `a * 1000 + b` from C++) builds to a 14,374 B `.aix` (SHA-256 `216eb7f7…b8cd9931a`); its `.so` files are 5,304 / 7,064 / 6,464 B unstripped and 2,452 / 3,640 / 3,656 B after strip (native total 9,748 B, was 18,832 B); with `strip: false` the same build is 22,870 B. (Honest note: Fast's public topic/wiki document no size-control step for NDK — no stripping, no limit handling — so this is aixfy's own, built from standard NDK practice, not a copy of Fast's.)
+#### Validation
+
+`compile: true` with no `cpp/CMakeLists.txt`, a `cpp/` with zero C/C++ sources, a `CMakeLists.txt` with no `add_library(<name> SHARED ...)` target, a missing NDK or cmake, a failed configure/build step, a missing `.so` for a target/ABI, or a `.so` built for the wrong ABI or misaligned — each fails the whole build with the cause named, never a silent success. A compiled `.so` and a prebuilt `.so` for the same (ABI, name) also fail loudly (list it in one place only).
+
+#### Size control, measured on the fixture
+
+`NativeCppTest` (`~/workspace/aixfy-test-projects/NativeCppTest/`, a real JNI extension — `computeValue(a, b)` returns `a * 1000 + b` from C++) builds to a 14,374 B `.aix` (SHA-256 `216eb7f7…b8cd9931a`); its `.so` files are 5,304 / 7,064 / 6,464 B unstripped and 2,452 / 3,640 / 3,656 B after strip (native total 9,748 B, was 18,832 B); with `strip: false` the same build is 22,870 B.
 
 ### AIDL sources (`.aidl` under `src/`)
 
-Put an Android Interface Definition Language file under `src/`, next to the Java sources, with its package matching its directory — `src/com/example/myext/IMyService.aidl` with `package com.example.myext;`. At build time Aixfy compiles it with the `aidl` tool from the Android SDK build-tools (`--lang=java`) to generated Java, which then goes through the normal javac pipeline — pre-compile pass, annotation processor, D8 — exactly like a hand-written `.java` file. The generated stub is called the usual way:
+Put an Android Interface Definition Language file under `src/`, next to the Java sources, with its package matching its directory — `src/com/example/myext/IMyService.aidl` with `package com.example.myext;`.
+
+At build time Aixfy compiles it with the `aidl` tool from the Android SDK build-tools (`--lang=java`) to generated Java, which then goes through the normal javac pipeline — pre-compile pass, annotation processor, D8 — exactly like a hand-written `.java` file. The generated stub is called the usual way:
 
 ```java
 IMyService service = new IMyService.Stub() {
@@ -433,11 +586,17 @@ IMyService service = new IMyService.Stub() {
 };
 ```
 
-The generated Java lives in `.AIXFY/build/gen/aidl/` (a build intermediate, never in `src/`), and editing a `.aidl` file triggers a rebuild — the fingerprint hashes the whole `src/` tree. A broken `.aidl` file, or a missing `aidl` tool, fails the build loudly with the file named. The tool is **not bundled** with Aixfy: install the Android SDK build-tools (`sdkmanager "build-tools;36.0.0"`, or Android Studio's SDK Manager) and set `ANDROID_HOME` to the SDK root, or put `aidl` on PATH. MIT's own build server has no AIDL step — this is Aixfy's own support, matching what Fast and Bolt advertise. Test project: `AidlTest` (`~/workspace/aixfy-test-projects/AidlTest/`).
+The generated Java lives in `.AIXFY/build/gen/aidl/` (a build intermediate, never in `src/`), and editing a `.aidl` file triggers a rebuild — the fingerprint hashes the whole `src/` tree. A broken `.aidl` file, or a missing `aidl` tool, fails the build loudly with the file named.
+
+The tool is **not bundled** with Aixfy: install the Android SDK build-tools (`sdkmanager "build-tools;36.0.0"`, or Android Studio's SDK Manager) and set `ANDROID_HOME` to the SDK root, or put `aidl` on PATH. MIT's own build server has no AIDL step — this is Aixfy's own support, matching what Fast and Bolt advertise. Test project: `AidlTest` (`~/workspace/aixfy-test-projects/AidlTest/`).
 
 ### Xtend sources (`.xtend` under `src/`, `xtend: true`)
 
-Write the component in [Xtend](https://eclipse.dev/Xtend/) — a Java dialect with type inference, string templates (`'''Hello «name»'''`), collection literals (`#["one", "two"]`), and extension methods — and set `xtend: true` in `aixfy.yml`. No sync step is needed for the compiler: it ships bundled as the AixfyXtend driver jar (`compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar`, our own entry point — `com.riaddeveloper.aixfy.xtendcompiler` — driving Eclipse's 2.38.0 engine, rebuilt with `scripts/rebuild-aixfyxtend-jar.sh`), so an Xtend project builds offline straight after install. A `.xtend` file under `src/`, next to the Java sources, compiles with that driver to generated Java, which then goes through the normal javac pipeline — pre-compile pass, annotation processor, D8 — exactly like a hand-written `.java` file. The generated Java keeps the source annotations (`@DesignerComponent`, `@SimpleFunction`, …), so the processor sees the component exactly as if it had been written in Java:
+Write the component in [Xtend](https://eclipse.dev/Xtend/) — a Java dialect with type inference, string templates (`'''Hello «name»'''`), collection literals (`#["one", "two"]`), and extension methods — and set `xtend: true` in `aixfy.yml`.
+
+No sync step is needed for the compiler: it ships bundled as the AixfyXtend driver jar (`compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar`, our own entry point — `com.riaddeveloper.aixfy.xtendcompiler` — driving Eclipse's 2.38.0 engine, rebuilt with `scripts/rebuild-aixfyxtend-jar.sh`), so an Xtend project builds offline straight after install.
+
+A `.xtend` file under `src/`, next to the Java sources, compiles with that driver to generated Java, which then goes through the normal javac pipeline — pre-compile pass, annotation processor, D8 — exactly like a hand-written `.java` file. The generated Java keeps the source annotations (`@DesignerComponent`, `@SimpleFunction`, …), so the processor sees the component exactly as if it had been written in Java:
 
 ```xtend
 package com.example.myext
@@ -462,7 +621,11 @@ class MyExt extends AndroidNonvisibleComponent {
 
 Why 2.38.0: a deliberate pin, not a hard ceiling — 2.40.0 and later moved the core artifact to groupId `org.eclipse.xtext` (Maven relocation), so a newer compiler jar exists under the new coordinates; 2.38.0 is the newest under the old `org.eclipse.xtend` coordinates, and the version aixfy is verified against. A newer Xtend needs a deliberate change, not a silent drift. The two small runtime libraries the generated code may need (`org.eclipse.xtend.lib`, `org.eclipse.xtext.xbase.lib`) resolve as ordinary compile-scope project dependencies, so they land on the compile classpath and merge into `AndroidRuntime.jar` — MIT's runtime does not provide them, unlike the Kotlin stdlib. If the bundled driver jar is ever missing (a hand-trimmed install), the build falls back to the old path — the 42 Eclipse compiler jars from Maven Central, fetched once by `aixfy sync` — and `aixfy sync` skips that fetch whenever the bundled jar is present.
 
-Two things the build does for you, because the Xtend runtime tree is heavy: **shrinking is forced on** — an unshrunk `.aix` blows past the 4 MB Designer limit (measured 4.17 MB for a two-method probe), so with `xtend: true` the build runs R8 unless you already shrink with ProGuard, and says so in the log; and the merge drops three classes that cannot dex (error_prone_annotations' `Modifier` enum, which NPE-crashed the old bundled R8 3.3.75, and Guava's two `MethodHandle.invokeExact` hashing classes, which D8 refuses below API 26) — each drop is logged, and none of them is loadable at runtime. The generated Java lives in `.AIXFY/build/gen/xtend/` (a build intermediate, never in `src/`), and editing a `.xtend` file or toggling the flag triggers a rebuild. A `.xtend` file without `xtend: true`, a missing compiler (bundled jar gone and no sync-box jars — run `aixfy sync` first), or a broken `.xtend` file all fail the build loudly with the file named. Honest limits: the static analyzer only reads `.java`/`.kt` sources, so its pre-build diagnostics do not apply to Xtend components (the processor still generates the real metadata from the compiled classes), and `aixfy ide` writes no Xtend editor glue — editors see neither the `.xtend` sources nor the generated Java (`.AIXFY/build/gen/xtend/` is not on any editor source path). Test project: `XtendTest` (`~/workspace/aixfy-test-projects/XtendTest/`).
+Two things the build does for you, because the Xtend runtime tree is heavy: **shrinking is forced on** — an unshrunk `.aix` blows past the 4 MB Designer limit (measured 4.17 MB for a two-method probe), so with `xtend: true` the build runs R8 unless you already shrink with ProGuard, and says so in the log; and the merge drops three classes that cannot dex (error_prone_annotations' `Modifier` enum, which NPE-crashed the old bundled R8 3.3.75, and Guava's two `MethodHandle.invokeExact` hashing classes, which D8 refuses below API 26) — each drop is logged, and none of them is loadable at runtime.
+
+The generated Java lives in `.AIXFY/build/gen/xtend/` (a build intermediate, never in `src/`), and editing a `.xtend` file or toggling the flag triggers a rebuild. A `.xtend` file without `xtend: true`, a missing compiler (bundled jar gone and no sync-box jars — run `aixfy sync` first), or a broken `.xtend` file all fail the build loudly with the file named.
+
+Honest limits: the static analyzer only reads `.java`/`.kt` sources, so its pre-build diagnostics do not apply to Xtend components (the processor still generates the real metadata from the compiled classes), and `aixfy ide` writes no Xtend editor glue — editors see neither the `.xtend` sources nor the generated Java (`.AIXFY/build/gen/xtend/` is not on any editor source path). Test project: `XtendTest` (`~/workspace/aixfy-test-projects/XtendTest/`).
 
 ### Reproducible builds
 
@@ -474,11 +637,46 @@ Aixfy is a Go orchestration engine driving a custom Kotlin annotation processor,
 
 ## Releasing a new version
 
-`scripts/release.sh` builds the CLI for Windows, Linux and macOS on both x86_64 and arm64, plus an `AIXFY-arm64-android.zip` for Termux on Android phones, names the archives exactly the way `aixfy upgrade` expects them (`AIXFY-x86_64-windows.zip`, `AIXFY-x86_64-linux.zip`, `AIXFY-x86_64-apple-darwin.zip`, `AIXFY-arm64-windows.zip`, `AIXFY-arm64-linux.zip`, `AIXFY-arm64-apple-darwin.zip`, `AIXFY-arm64-android.zip`, each with a `.sha256` file), plus one platform-independent tools archive (`AIXFY-tools-<version>.zip` + `.sha256` + `.manifest.json`) holding the tool tree that `aixfy upgrade` updates, smoke-tests the zipped archives (unzips each one and runs `--version` on the Linux binary), and publishes a GitHub release. Run `./scripts/release.sh --dry-run` first to check the archives without publishing; `--yes` skips the confirmation prompts for scripted use.
+`scripts/release.sh` builds the CLI for Windows, Linux and macOS on both x86_64 and arm64, plus an `AIXFY-arm64-android.zip` for Termux on Android phones. It names the archives exactly the way `aixfy upgrade` expects them, each with a `.sha256` file:
+
+- `AIXFY-x86_64-windows.zip`
+- `AIXFY-x86_64-linux.zip`
+- `AIXFY-x86_64-apple-darwin.zip`
+- `AIXFY-arm64-windows.zip`
+- `AIXFY-arm64-linux.zip`
+- `AIXFY-arm64-apple-darwin.zip`
+- `AIXFY-arm64-android.zip`
+
+Plus one platform-independent tools archive (`AIXFY-tools-<version>.zip` + `.sha256` + `.manifest.json`) holding the tool tree that `aixfy upgrade` updates. The script smoke-tests the zipped archives (unzips each one and runs `--version` on the Linux binary), and publishes a GitHub release.
+
+Run `./scripts/release.sh --dry-run` first to check the archives without publishing; `--yes` skips the confirmation prompts for scripted use.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every push and pull request to `main` (Ubuntu, Windows, macOS): Go build, vet and tests, `aixfy doctor`, a real Java extension build, a versioned-output build, a Kotlin extension build, a reproducible-builds check (builds the same extension twice and compares SHA-256), and a broken-extension build that asserts the "What went wrong" summary appears. Every `.aix` is also checked for integrity (`unzip -t`) and for a `component_build_infos.json` with a `libraries` key. The installer jobs install from `dist/` twice and build a project with the installed binary, and a `no-lfs` job proves a clone without LFS fails with a clear `git lfs pull` message. On Ubuntu it additionally covers `aixfy test` (with `--init`), `deps outdated`, `aixfy add`, `aixfy copy`, the incremental-build skip, `--maven` and `--gradle` builds with a real Maven Central dependency, library relocation, AAR repackaging, ProGuard (`-r`) and block-image (`-b`) builds, and a per-project `java_home` build.
+`.github/workflows/ci.yml` runs on every push and pull request to `main` (Ubuntu, Windows, macOS). It covers:
+
+- Go build, vet and tests
+- `aixfy doctor`
+- a real Java extension build
+- a versioned-output build
+- a Kotlin extension build
+- a reproducible-builds check (builds the same extension twice and compares SHA-256)
+- a broken-extension build that asserts the "What went wrong" summary appears
+
+Every `.aix` is also checked for integrity (`unzip -t`) and for a `component_build_infos.json` with a `libraries` key. The installer jobs install from `dist/` twice and build a project with the installed binary, and a `no-lfs` job proves a clone without LFS fails with a clear `git lfs pull` message.
+
+On Ubuntu it additionally covers:
+
+- `aixfy test` (with `--init`)
+- `deps outdated`
+- `aixfy add`
+- `aixfy copy`
+- the incremental-build skip
+- `--maven` and `--gradle` builds with a real Maven Central dependency
+- library relocation
+- AAR repackaging
+- ProGuard (`-r`) and block-image (`-b`) builds
+- a per-project `java_home` build
 
 ---
 
