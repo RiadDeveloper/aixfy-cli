@@ -40,8 +40,12 @@ package commands
 // The ASM pass is therefore the mechanism: ClassReader.SKIP_DEBUG
 // drops exactly the five debug attributes and nothing else.
 // Measured on AdMob's R8-shrunk AndroidRuntime.jar: 1,503,440 B
-// -> 1,256,286 B (-247,154 B, -16%) with annotations, Signature
-// and InnerClasses untouched (javap -v verified).
+// -> 1,256,286 B (-247,154 B, -16%) with annotations untouched
+// (javap -v verified). Note Signature/InnerClasses are not in
+// real R8 output at all — the R8 rules keep only
+// RuntimeVisibleAnnotations — so there was nothing of those to
+// preserve there; the strip's guarantee is only that it does not
+// remove them when present (unit test, synthetic input).
 //
 // TRADEOFF (documented, deliberate): stack traces from the shipped
 // extension lose file names and line numbers — crashes still

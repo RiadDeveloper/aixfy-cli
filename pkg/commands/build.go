@@ -2610,8 +2610,14 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// the bundled R8 9.1.31, 2026-11-23; see
 	// ~/workspace/aixfy-cli-go-analysis/r8-strip/). The ASM
 	// SKIP_DEBUG pass is therefore the mechanism: it drops exactly
-	// those five attributes and nothing else (annotations,
-	// Signature, InnerClasses and StackMapTable pass through).
+	// those five attributes and nothing else — annotations,
+	// Signature, InnerClasses and StackMapTable pass through when
+	// present. (On real R8 output they mostly are not present:
+	// the R8 rules keep only RuntimeVisibleAnnotations, so shipped
+	// classes carry no Signature/InnerClasses/Exceptions for the
+	// strip to preserve. The guarantee is that the strip does not
+	// remove them, proved on synthetic input by the unit test —
+	// not that R8 emits them.)
 	// Measured on AdMob's shrunk jar: 1,503,440 B -> 1,256,286 B
 	// (-247,154 B). Tradeoff, deliberate: stack traces from the
 	// shipped extension lose file names and line numbers (class

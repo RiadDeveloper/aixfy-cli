@@ -17,7 +17,11 @@ import (
 // LocalVariableTable, LocalVariableTypeTable) and nothing else — Signature,
 // InnerClasses and RuntimeVisibleAnnotations survive, the class
 // still runs identically, and two strips of the same input are
-// byte-identical.
+// byte-identical. Real R8 output carries none of
+// Signature/InnerClasses/Exceptions (R8 keeps only
+// RuntimeVisibleAnnotations), so this proves preservation on
+// synthetic input only — the strip removes nothing it should
+// keep, not that R8 emits them.
 
 const stripMarkerSource = `import java.lang.annotation.*;
 import java.util.List;
