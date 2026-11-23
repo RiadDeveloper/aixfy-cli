@@ -148,6 +148,23 @@ proguard-base 7.4.2 actually depends on) with its log4j/gson deps.
 Verify the rebuilt jar by building a real project and checking
 `component_build_infos.json`.
 
+## Processor rewrite (Phase 3, 2026-11-23)
+The annotation processor was rewritten from scratch (old 11 files →
+`core/Engine.kt`, `emit/Docs.kt` + `emit/BuildInfo.kt` +
+`emit/YamlCfg.kt`, `uses/Reader.kt` + `uses/Collect.kt` +
+`uses/Model.kt`, `helper/Helpers.kt` + `helper/Options.kt` +
+`helper/Loader.kt`, `block/Base.kt` + `block/Events.kt` +
+`block/Funcs.kt` + `block/Designer.kt` + `block/Props.kt`,
+`model/Model.kt`, `util/ShortForms.kt` + `util/Types.kt` +
+`util/Names.kt`; `MetadataGenerator.kt` is a thin facade).
+MIT annotation/common files copied verbatim. New jar 570,181 B;
+all 14 fixture pins byte-identical (AdMob --r8 1,642,869 B,
+OneSignal --proguard 3,973,597 B, XtendTest --r8 9,077 B).
+Lesson: unqualified `Deprecated` in Kotlin means
+`kotlin.Deprecated` — the Java check needs an explicit
+`import java.lang.Deprecated` (block/Base.kt); a missing one
+silently dropped the flag on Java `@Deprecated` methods.
+
 ## Native libraries (NDK phase 1 — prebuilt .so, 2026-11-21)
 
 - `@UsesNativeLibraries` (MIT's annotation, copied field-for-field)
@@ -311,7 +328,8 @@ manifest component from built apps:
    processor compared the parent name against unprefixed
    `"application"`, so every application element stringified to `""`
    in `component_build_infos.json` "activities". Fixed in
-   `MetadataGenerator.kt` (compare local names).
+   the processor's build-info emitter (`emit/BuildInfo.kt`,
+   compare local names).
 2. Manifest classes were only kept with `-m/--keep-manifest`
    (default off), so ProGuard/R8 renamed or removed them. Now
    `gatherProguardRules` always keeps the merged manifest's
@@ -353,14 +371,14 @@ rules a future change must not break:
 - @Options/@Asset are TYPE_USE annotations. On a return type
   (`public @Options(X.class) String foo()`) they live on the return
   type, not the method — read them via annotation mirrors
-  (AixfyHelperType.tryFrom), never plain getAnnotation(). The
-  getter helper comes from the method element (Property.kt), not
+  (`helper/Helpers.kt` `tryFrom`), never plain getAnnotation(). The
+  getter helper comes from the method element (block/Props.kt), not
   from returnType.asElement().
 - Option `deprecated` in components.json MUST be the string
   "true"/"false" — the Designer filters on `option.deprecated ==
   "true"` and a JSON boolean is never equal to that string in JS.
 - Java puts TYPE_USE annotations in the type string, so strip them
-  with cleanTypeName() (Utils.kt) before YAIL conversion, or a
+  with `ctn()` (util/Types.kt) before YAIL conversion, or a
   getter and its setter convert to different types.
 - The analyzer is regex-based: stripAnnotations() must run before
   the method regex sees a declaration line, or @Options/@Asset
@@ -588,10 +606,10 @@ wrong in places; the code follows the source, not the report:
 
 Layout: Kotlin annotation classes (MIT field-for-field, in
 `aixfy-annotation-processor/.../annotations/` + `.../annotations/
-androidmanifest/`), the reader in `UsesAnnotations.kt`
-(mirror-based only, never regex, never `getAnnotation()`; walks
-the superclass chain parent-first, child wins), merging in
-`MetadataGenerator.kt`, Go consumption in
+androidmanifest/`), the reader in `uses/Reader.kt` +
+`uses/Collect.kt` (mirror-based only, never regex, never
+`getAnnotation()`; walks the superclass chain parent-first,
+child wins), merging in `emit/BuildInfo.kt`, Go consumption in
 `pkg/commands/uses_annotations.go` + `pkg/commands/aar.go`
 (`updateBuildInfosLibraries` preserves annotation `"libraries"`
 entries and appends shipped names after) + `pkg/commands/build.go`.
@@ -650,7 +668,7 @@ are project-relative paths (e.g. `xml/my_layout.xml`, NOT under
 2026-11-21), validated up front in Go
 (`pkg/commands/xmls.go`: exists, well-formed UTF-8 XML, `.xml`
 suffix, MIT res-path rule, no duplicates/absolute/traversal), the
-processor (`MetadataGenerator.kt`, `xmlsBuildInfoStrings`) embeds
+processor (`emit/BuildInfo.kt`, `xmlsStrs`) embeds
 each as `"dir/name:content"` in every component's `"xmls"` array,
 and `copyXmls` also stages a raw copy into the `.aix` at
 `<package>/<path>`. The Go validator and the Kotlin backstop share

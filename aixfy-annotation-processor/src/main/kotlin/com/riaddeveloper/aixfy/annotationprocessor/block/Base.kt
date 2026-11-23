@@ -1,32 +1,33 @@
 package com.riaddeveloper.aixfy.annotationprocessor.block
 
-import com.riaddeveloper.aixfy.annotationprocessor.util.yailTypeOf
+import com.google.appinventor.components.annotations.DefaultValue
 import com.google.appinventor.components.annotations.IsColor
 import com.google.appinventor.components.annotations.Shadow
-import com.google.appinventor.components.annotations.DefaultValue
 import com.google.appinventor.components.common.ShadowType
+import com.riaddeveloper.aixfy.annotationprocessor.helper.HTp
+import com.riaddeveloper.aixfy.annotationprocessor.helper.Hlp
+import com.riaddeveloper.aixfy.annotationprocessor.util.yail
 import shaded.org.json.JSONObject
 import java.lang.Deprecated
-import javax.lang.model.element.Element
 import javax.lang.model.element.ExecutableElement
 import javax.lang.model.type.TypeKind
-import kotlin.String
 
-abstract class Block(val element: ExecutableElement) {
+abstract class Blk(val element: ExecutableElement) {
 
-    /** Name of this block. */
+    // Name of this block.
     val name: String
         get() = element.simpleName.toString()
 
-    /** The description of this block */
+    // The description of this block
     abstract val description: String?
 
-    /**
-     * @return YAIL equivalent of the return type of this block.
-     */
-    open val returnType = if (element.returnType.kind != TypeKind.VOID) {
+    // YAIL equivalent of the return type of this block. NOTE: this
+    // initializer runs even for subclasses that override `rt` (Prp):
+    // a getter with an unconvertible return type fails here, with
+    // this message, before the subclass getter is ever read.
+    open val rt = if (element.returnType.kind != TypeKind.VOID) {
         try {
-            yailTypeOf(element.returnType, AixfyHelperType.tryFrom(element) != null)
+            yail(element.returnType, HTp.tryFrom(element) != null)
         } catch (e: Exception) {
             // Turn an opaque "Can't convert type ..." crash into an error
             // naming the block and the type, so the user knows what to fix.
@@ -39,28 +40,24 @@ abstract class Block(val element: ExecutableElement) {
         null
     }
 
-    open val helper = AixfyHelper.tryFrom(element)
+    open val hlp = Hlp.tryFrom(element)
 
-    /** Whether this block is deprecated (Java or Kotlin annotation). */
+    // Whether this block is deprecated (Java or Kotlin annotation).
     val deprecated = element.getAnnotation(Deprecated::class.java) != null ||
         element.getAnnotation(kotlin.Deprecated::class.java) != null
 
-    /** Checks that are supposed to be performed on this block */
+    // Checks that are supposed to be performed on this block
     abstract fun runChecks()
 
-    /**
-     * @return JSON representation of this block that is later used to construct the `components.json`
-     * descriptor file.
-     */
+    // JSON representation of this block that is later used to construct
+    // the `components.json` descriptor file.
     abstract fun asJsonObject(): JSONObject
 }
 
-abstract class ParameterizedBlock(element: ExecutableElement) : Block(element) {
-    /**
-     * @return The parameters (or arguments) of this block.
-     */
+abstract class PBlk(element: ExecutableElement) : Blk(element) {
+    // The parameters (or arguments) of this block.
     val params = this.element.parameters.map { param ->
-        val helper = AixfyHelper.tryFrom(param)
+        val helper = Hlp.tryFrom(param)
 
         var isColorVal: Boolean? = null
         var shadowVal: String? = null
@@ -100,10 +97,10 @@ abstract class ParameterizedBlock(element: ExecutableElement) : Block(element) {
             }
         }
 
-        BlockParam(
+        BPm(
             name = param.simpleName.toString(),
             type = try {
-                yailTypeOf(param.asType(), helper != null)
+                yail(param.asType(), helper != null)
             } catch (e: Exception) {
                 throw IllegalStateException(
                     "Cannot convert parameter \"${param.simpleName}\" of \"${element.simpleName}\" (${param.asType()}) to a YAIL type: ${e.message}. " +
@@ -120,10 +117,10 @@ abstract class ParameterizedBlock(element: ExecutableElement) : Block(element) {
     }
 }
 
-data class BlockParam(
+data class BPm(
     val name: String,
     val type: String,
-    val helper: AixfyHelper?,
+    val helper: Hlp?,
     val isColor: Boolean? = null,
     val shadowValue: String? = null,
     val shadowType: String? = null,
@@ -141,4 +138,3 @@ data class BlockParam(
         defaultValueType?.let { put("defaultValueType", it) }
     }
 }
-

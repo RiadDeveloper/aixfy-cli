@@ -2,17 +2,23 @@ package com.riaddeveloper.aixfy.annotationprocessor
 
 import com.google.appinventor.components.annotations.Component
 import com.google.appinventor.components.annotations.DesignerComponent
-import com.riaddeveloper.aixfy.annotationprocessor.block.DesignerProperty
-import com.riaddeveloper.aixfy.annotationprocessor.block.Event
-import com.riaddeveloper.aixfy.annotationprocessor.block.Function
-import com.riaddeveloper.aixfy.annotationprocessor.block.Property
-import com.riaddeveloper.aixfy.annotationprocessor.model.Extension
-import com.riaddeveloper.aixfy.annotationprocessor.util.designerComponentInfo
-import com.riaddeveloper.aixfy.annotationprocessor.util.designerPropertyInfo
-import com.riaddeveloper.aixfy.annotationprocessor.util.reportDuplicateAnnotations
-import com.riaddeveloper.aixfy.annotationprocessor.util.simpleEventInfo
-import com.riaddeveloper.aixfy.annotationprocessor.util.simpleFunctionInfo
-import com.riaddeveloper.aixfy.annotationprocessor.util.simplePropertyInfo
+import com.riaddeveloper.aixfy.annotationprocessor.block.DPr
+import com.riaddeveloper.aixfy.annotationprocessor.block.Evt
+import com.riaddeveloper.aixfy.annotationprocessor.block.Fnc
+import com.riaddeveloper.aixfy.annotationprocessor.block.Prp
+import com.riaddeveloper.aixfy.annotationprocessor.model.Ext
+import com.riaddeveloper.aixfy.annotationprocessor.uses.CU
+import com.riaddeveloper.aixfy.annotationprocessor.uses.UInf
+import com.riaddeveloper.aixfy.annotationprocessor.uses.URd
+import com.riaddeveloper.aixfy.annotationprocessor.uses.classUses
+import com.riaddeveloper.aixfy.annotationprocessor.uses.conditionalUses
+import com.riaddeveloper.aixfy.annotationprocessor.uses.mergeConditional
+import com.riaddeveloper.aixfy.annotationprocessor.util.dcInf
+import com.riaddeveloper.aixfy.annotationprocessor.util.dpInf
+import com.riaddeveloper.aixfy.annotationprocessor.util.dupChk
+import com.riaddeveloper.aixfy.annotationprocessor.util.seInf
+import com.riaddeveloper.aixfy.annotationprocessor.util.sfInf
+import com.riaddeveloper.aixfy.annotationprocessor.util.spInf
 import javax.annotation.processing.*
 import javax.lang.model.SourceVersion
 import javax.lang.model.element.Element
@@ -28,7 +34,7 @@ import javax.tools.Diagnostic
 // The @Uses* set mirrors MIT's ComponentProcessor
 // SUPPORTED_ANNOTATION_TYPES — except MIT's list names the
 // nonexistent singular "UsesFeature" and omits UsesFeatures,
-// UsesApplicationMetadata and UsesActivityMetadata. Aixfy lists
+// UsesApplicationMetadata and UsesActivityMetadata. This lists
 // the real annotation names only; the bogus entry is not copied.
 @SupportedAnnotationTypes(
     "com.google.appinventor.components.annotations.DesignerComponent",
@@ -112,7 +118,7 @@ class AixfyProcessor : AbstractProcessor() {
 
         val extensions = try {
             uniqueElements.map {
-                processExtensionElement(it, elementUtils)
+                procExt(it, elementUtils)
             }
         } catch (e: Throwable) {
             // A bad block (e.g. an unsupported type on a method) used to
@@ -123,18 +129,16 @@ class AixfyProcessor : AbstractProcessor() {
             return false
         }
 
-        generateInfoFiles(extensions)
+        genFiles(extensions)
 
         return false
     }
 
-    /**
-     * Returns the element as an [ExecutableElement], or reports a compiler
-     * error and returns null when an annotation was placed on something
-     * that is not a method (a field, a class, ...). The old code did an
-     * unchecked cast, so misplaced annotations crashed the processor.
-     */
-    private fun executableOrError(element: Element, annotation: String): ExecutableElement? {
+    // Returns the element as an [ExecutableElement], or reports a compiler
+    // error and returns null when an annotation was placed on something
+    // that is not a method (a field, a class, ...). The old code did an
+    // unchecked cast, so misplaced annotations crashed the processor.
+    private fun exeOrErr(element: Element, annotation: String): ExecutableElement? {
         if (element is ExecutableElement) return element
         messager.printMessage(
             Diagnostic.Kind.ERROR,
@@ -143,33 +147,33 @@ class AixfyProcessor : AbstractProcessor() {
         return null
     }
 
-    private fun processExtensionElement(element: Element, elementUtils: Elements): Extension {
+    private fun procExt(element: Element, elementUtils: Elements): Ext {
         // Using both spellings of the same annotation on one element
-        // is a build error (see Annotations.kt); check the class and
+        // is a build error (see ShortForms.kt); check the class and
         // every member before any block is read.
-        reportDuplicateAnnotations(element, messager)
-        element.enclosedElements.forEach { reportDuplicateAnnotations(it, messager) }
+        dupChk(element, messager)
+        element.enclosedElements.forEach { dupChk(it, messager) }
 
         val events = element.enclosedElements
             .filter {
-                it.simpleEventInfo() != null && isPublic(it)
+                it.seInf() != null && isPublic(it)
             }
-            .mapNotNull { executableOrError(it, "SimpleEvent")?.let { el -> Event(el, messager, elementUtils) } }
+            .mapNotNull { exeOrErr(it, "SimpleEvent")?.let { el -> Evt(el, messager, elementUtils) } }
 
         val functions = element.enclosedElements
             .filter {
-                it.simpleFunctionInfo() != null && isPublic(it)
+                it.sfInf() != null && isPublic(it)
             }
-            .mapNotNull { executableOrError(it, "SimpleFunction")?.let { el -> Function(el, messager, elementUtils) } }
+            .mapNotNull { exeOrErr(it, "SimpleFunction")?.let { el -> Fnc(el, messager, elementUtils) } }
 
-        val processedProperties = mutableListOf<Property>()
+        val processedProperties = mutableListOf<Prp>()
         val rawProperties = element.enclosedElements
             .filter {
-                it.simplePropertyInfo() != null && isPublic(it)
+                it.spInf() != null && isPublic(it)
             }
             .mapNotNull {
-                executableOrError(it, "SimpleProperty")?.let { el ->
-                    val property = Property(el, messager, processedProperties, elementUtils)
+                exeOrErr(it, "SimpleProperty")?.let { el ->
+                    val property = Prp(el, messager, processedProperties, elementUtils)
                     processedProperties.add(property)
                     property
                 }
@@ -179,7 +183,7 @@ class AixfyProcessor : AbstractProcessor() {
         // constructed, so its flags (alwaysSend/defaultValue) and its
         // no-category check land on the merged entry, not on the first
         // of two duplicate entries.
-        val properties = mergeProperties(rawProperties)
+        val properties = mrgProps(rawProperties)
         // The description warning belongs here, after the merge: only
         // now is the merged description final, so a property documented
         // on just one side does not warn spuriously.
@@ -187,9 +191,9 @@ class AixfyProcessor : AbstractProcessor() {
 
         val designerProperties = element.enclosedElements
             .filter {
-                it.designerPropertyInfo() != null &&
+                it.dpInf() != null &&
                 isPublic(it)
-            }.mapNotNull { executableOrError(it, "DesignerProperty")?.let { el -> DesignerProperty(el, messager, properties) } }
+            }.mapNotNull { exeOrErr(it, "DesignerProperty")?.let { el -> DPr(el, messager, properties) } }
 
         val packageName = elementUtils.getPackageOf(element).qualifiedName.toString()
         val className = element.simpleName.toString()
@@ -212,7 +216,7 @@ class AixfyProcessor : AbstractProcessor() {
         // overwrote it.
         var androidMinSdk: Int
 
-        val designerComp = element.designerComponentInfo()
+        val designerComp = element.dcInf()
         if (designerComp != null) {
             name = className
             description = designerComp.description
@@ -232,7 +236,7 @@ class AixfyProcessor : AbstractProcessor() {
             licenseName = designerComp.licenseName
             androidMinSdk = designerComp.androidMinSdk
         } else {
-            // Unreachable in practice: processExtensionElement is only
+            // Unreachable in practice: procExt is only
             // called for @DesignerComponent / @Component elements.
             // Fall back to the annotation's own defaults rather than
             // a stale local 7.
@@ -240,7 +244,7 @@ class AixfyProcessor : AbstractProcessor() {
             androidMinSdk = 14
         }
 
-        return Extension(
+        return Ext(
             name,
             description,
             icon,
@@ -256,31 +260,29 @@ class AixfyProcessor : AbstractProcessor() {
             functions,
             properties,
             designerProperties,
-            nativeLibrariesOf(element),
+            natLibs(element),
             usesOf(element),
             helpDescription,
             categoryString
         )
     }
 
-    /**
-     * Reads @UsesNativeLibraries off the component class — via
-     * annotation *mirrors*, not getAnnotation(), so the read never
-     * depends on the annotation class being loadable from the
-     * processor's own classpath — and walks the superclass chain,
-     * because MIT's ComponentProcessor copies a parent component's
-     * native libraries into the child (ComponentProcessor.java
-     * ~1680). Each field is comma-split, trimmed, and suffixed
-     * exactly the way MIT does it (ComponentProcessor.java
-     * 1740–1755): `libraries()` unsuffixed, `v7aLibraries()` +
-     * `-v7a`, `v8aLibraries()` + `-v8a`, `x86_64Libraries()` +
-     * `-x8a`, the suffix appended after the full `.so` file name.
-     * Duplicates collapse (MIT keeps a Set), first-seen order is
-     * kept. A superclass that cannot be resolved (a compiled base
-     * class the compiler cannot load) simply ends the walk — it
-     * cannot carry the annotation for this build.
-     */
-    private fun nativeLibrariesOf(element: Element): List<String> {
+    // Reads @UsesNativeLibraries off the component class — via
+    // annotation *mirrors*, not getAnnotation(), so the read never
+    // depends on the annotation class being loadable from the
+    // processor's own classpath — and walks the superclass chain,
+    // because MIT's ComponentProcessor copies a parent component's
+    // native libraries into the child (ComponentProcessor.java
+    // ~1680). Each field is comma-split, trimmed, and suffixed
+    // exactly the way MIT does it (ComponentProcessor.java
+    // 1740–1755): `libraries()` unsuffixed, `v7aLibraries()` +
+    // `-v7a`, `v8aLibraries()` + `-v8a`, `x86_64Libraries()` +
+    // `-x8a`, the suffix appended after the full `.so` file name.
+    // Duplicates collapse (MIT keeps a Set), first-seen order is
+    // kept. A superclass that cannot be resolved (a compiled base
+    // class the compiler cannot load) simply ends the walk — it
+    // cannot carry the annotation for this build.
+    private fun natLibs(element: Element): List<String> {
         val out = linkedSetOf<String>()
         var current: Element? = element
         while (current is TypeElement) {
@@ -314,29 +316,26 @@ class AixfyProcessor : AbstractProcessor() {
         return out.toList()
     }
 
-    /**
-     * Reads every @Uses* annotation off the component class (via
-     * UsesAnnotationReader.classUses, which walks the superclass
-     * chain like MIT) plus the conditional per-block annotations
-     * off its public methods. MIT calls
-     * processConditionalAnnotations for every public method of a
-     * component (properties, events and methods each iterate all
-     * of them), so aixfy walks all public enclosed methods here
-     * too — not just the ones that became blocks — keyed by the
-     * method's simple name, which is the block name MIT keys the
-     * "conditionals" object by. A getter and its setter share one
-     * block name; their conditionals are unioned (see
-     * UsesAnnotationReader.mergeConditional), where MIT would let
-     * the second overwrite the first.
-     */
-    private fun usesOf(element: Element): UsesInfo {
-        val reader = UsesAnnotationReader(elementUtils, typeUtils)
+    // Reads every @Uses* annotation off the component class (via
+    // the uses reader, which walks the superclass chain like MIT)
+    // plus the conditional per-block annotations off its public
+    // methods. MIT calls processConditionalAnnotations for every
+    // public method of a component (properties, events and methods
+    // each iterate all of them), so this walks all public enclosed
+    // methods here too — not just the ones that became blocks —
+    // keyed by the method's simple name, which is the block name
+    // MIT keys the "conditionals" object by. A getter and its
+    // setter share one block name; their conditionals are unioned
+    // (see mergeConditional), where MIT would let the second
+    // overwrite the first.
+    private fun usesOf(element: Element): UInf {
+        val reader = URd(elementUtils, typeUtils)
         val classUses = if (element is TypeElement) {
             reader.classUses(element)
         } else {
-            UsesInfo()
+            UInf()
         }
-        val conditionals = linkedMapOf<String, ConditionalUses>()
+        val conditionals = linkedMapOf<String, CU>()
         for (member in element.enclosedElements) {
             if (member !is ExecutableElement) continue
             // Public only, like MIT's isPublicMethod check — but
@@ -355,14 +354,12 @@ class AixfyProcessor : AbstractProcessor() {
         return classUses.copy(conditionals = conditionals)
     }
 
-    /**
-     * Merges @SimpleProperty entries sharing a name (a getter and its
-     * setter) into one entry per name, keeping first-seen order. A
-     * conflicting non-UNSET category throws, which process() reports
-     * as a compiler error.
-     */
-    private fun mergeProperties(properties: List<Property>): List<Property> {
-        val merged = linkedMapOf<String, Property>()
+    // Merges @SimpleProperty entries sharing a name (a getter and its
+    // setter) into one entry per name, keeping first-seen order. A
+    // conflicting non-UNSET category throws, which process() reports
+    // as a compiler error.
+    private fun mrgProps(properties: List<Prp>): List<Prp> {
+        val merged = linkedMapOf<String, Prp>()
         for (property in properties) {
             val existing = merged[property.name]
             if (existing == null) {
@@ -374,7 +371,7 @@ class AixfyProcessor : AbstractProcessor() {
         return merged.values.toList()
     }
 
-    private fun generateInfoFiles(extensions: List<Extension>) {
+    private fun genFiles(extensions: List<Ext>) {
         try {
             // Constructed inside the try: the constructor throws
             // IllegalStateException when AIXFY_PROJECT_ROOT is unset

@@ -1,18 +1,17 @@
 package com.riaddeveloper.aixfy.annotationprocessor.block
 
 import com.google.appinventor.components.annotations.PropertyCategory
-import com.riaddeveloper.aixfy.annotationprocessor.util.designerPropertyInfo
+import com.riaddeveloper.aixfy.annotationprocessor.util.dpInf
 import shaded.org.json.JSONObject
 import javax.annotation.processing.Messager
-import javax.lang.model.element.Element
 import javax.lang.model.element.ExecutableElement
 import javax.tools.Diagnostic
 
-class DesignerProperty(
+class DPr(
     element: ExecutableElement,
     private val messager: Messager,
-    private val properties: List<Property>,
-) : Block(element) {
+    private val properties: List<Prp>,
+) : Blk(element) {
     init {
         runChecks()
     }
@@ -44,15 +43,13 @@ class DesignerProperty(
         }
     }
 
-    /**
-     * Applies this designer property's flags to the matching @SimpleProperty
-     * block (alwaysSend / defaultValue). Called both from [asJsonObject] and
-     * explicitly by MetadataGenerator before blockProperties are serialised,
-     * so the flags always land in the block JSON regardless of evaluation
-     * order (serialising blockProperties first used to silently drop them).
-     */
+    // Applies this designer property's flags to the matching @SimpleProperty
+    // block (alwaysSend / defaultValue). Called both from asJsonObject and
+    // explicitly by the emitter before blockProperties are serialised,
+    // so the flags always land in the block JSON regardless of evaluation
+    // order (serialising blockProperties first used to silently drop them).
     fun applyToProperty() {
-        val dp = element.designerPropertyInfo()
+        val dp = element.dpInf()
         val alwaysSend = dp?.alwaysSend ?: false
         val defaultValue = dp?.defaultValue ?: ""
         val finalDefaultValue = defaultValue
@@ -65,11 +62,9 @@ class DesignerProperty(
         }
     }
 
-    /**
-     * @return JSON representation of this designer property.
-     */
+    // JSON representation of this designer property.
     override fun asJsonObject(): JSONObject {
-        val dp = element.designerPropertyInfo()
+        val dp = element.dpInf()
 
         val editorType = dp?.editorType ?: "text"
         val editorArgs = dp?.editorArgs ?: emptyArray()

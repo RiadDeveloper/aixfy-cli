@@ -1,14 +1,16 @@
 package com.riaddeveloper.aixfy.annotationprocessor.block
 
-import com.google.appinventor.components.annotations.PropertyCategory
-import com.google.appinventor.components.annotations.IsColor
-import com.google.appinventor.components.annotations.Shadow
 import com.google.appinventor.components.annotations.DefaultValue
+import com.google.appinventor.components.annotations.IsColor
+import com.google.appinventor.components.annotations.PropertyCategory
+import com.google.appinventor.components.annotations.Shadow
 import com.google.appinventor.components.common.ShadowType
-import com.riaddeveloper.aixfy.annotationprocessor.util.cleanTypeName
-import com.riaddeveloper.aixfy.annotationprocessor.util.isPascalCase
-import com.riaddeveloper.aixfy.annotationprocessor.util.simplePropertyInfo
-import com.riaddeveloper.aixfy.annotationprocessor.util.yailTypeOf
+import com.riaddeveloper.aixfy.annotationprocessor.helper.HTp
+import com.riaddeveloper.aixfy.annotationprocessor.helper.Hlp
+import com.riaddeveloper.aixfy.annotationprocessor.util.ctn
+import com.riaddeveloper.aixfy.annotationprocessor.util.pasc
+import com.riaddeveloper.aixfy.annotationprocessor.util.spInf
+import com.riaddeveloper.aixfy.annotationprocessor.util.yail
 import shaded.org.json.JSONObject
 import javax.annotation.processing.Messager
 import javax.lang.model.element.Element
@@ -17,58 +19,58 @@ import javax.lang.model.type.TypeKind
 import javax.lang.model.util.Elements
 import javax.tools.Diagnostic
 
-object PropertyAccessType {
-    const val READ = "read-only"
-    const val WRITE = "write-only"
-    const val READ_WRITE = "read-write"
-    const val INVISIBLE = "invisible"
+object Acs {
+    const val RD = "read-only"
+    const val WR = "write-only"
+    const val RW = "read-write"
+    const val INV = "invisible"
 }
 
-class Property(
+class Prp(
     element: ExecutableElement,
     private val messager: Messager,
-    private val priorProperties: MutableList<Property>,
+    private val prior: MutableList<Prp>,
     private val elementUtils: Elements,
-) : Block(element) {
-    // Mutable: AixfyProcessor merges a getter and its setter into one
+) : Blk(element) {
+    // Mutable: the processor merges a getter and its setter into one
     // entry (MIT: one blockProperties item per name), so the access
     // type / visibility / deprecation / category / description / helper
     // of the surviving entry are recomputed by mergeWith().
-    private var accessType: String
+    private var acc: String
 
     // Direction of this entry on its own; mergeWith() ORs them.
-    private var readable: Boolean = element.returnType.kind != TypeKind.VOID
-    private var writable: Boolean = element.returnType.kind == TypeKind.VOID
+    private var rd: Boolean = element.returnType.kind != TypeKind.VOID
+    private var wr: Boolean = element.returnType.kind == TypeKind.VOID
     // MIT ANDs userVisible across getter and setter: the merged entry
     // is visible only when both are.
-    var userVisible: Boolean = element.simplePropertyInfo()?.userVisible ?: true
+    var userVisible: Boolean = element.spInf()?.userVisible ?: true
     // MIT ANDs deprecated the same way; null until a merge sets it.
-    private var effectiveDeprecated: Boolean? = null
+    private var effDep: Boolean? = null
     // First non-blank description across the merged partners.
-    private var mergedDescription: String? = null
+    private var mrgDesc: String? = null
     // Helper adopted from the partner when this entry has none.
-    private var helperOverride: AixfyHelper? = null
-    private var helperOverridden = false
+    private var hlpOvr: Hlp? = null
+    private var hlpOvd = false
 
     var isColorVal: Boolean? = null
     var shadowVal: String? = null
     var shadowTypeVal: String? = null
     var defaultVal: String? = null
     var defaultTypeVal: String? = null
-    
+
     var category: PropertyCategory = PropertyCategory.UNSET
-    
+
     // Set from DesignerProperty when linked
     var designerAlwaysSend: Boolean = false
     var designerDefaultValue: String? = null
-    
-    private var partnerPropDesc: String? = null
 
-    override val helper: AixfyHelper?
+    private var partnerDesc: String? = null
+
+    override val hlp: Hlp?
         get() {
-            if (helperOverridden) return helperOverride
-            val returnType = this.element.returnType
-            val elem = if (returnType.toString() == "void") {
+            if (hlpOvd) return hlpOvr
+            val rt = this.element.returnType
+            val elem = if (rt.toString() == "void") {
                 // A malformed setter (void, 0 params) has no
                 // parameter: runChecks already recorded the ERROR, so
                 // there is no helper to resolve — return null instead
@@ -82,45 +84,45 @@ class Property(
                 // both live on the method, never on returnType.asElement().
                 this.element
             }
-            return AixfyHelper.tryFrom(elem)
+            return Hlp.tryFrom(elem)
         }
 
     init {
-        val partnerProp = priorProperties.firstOrNull {
+        val partner = prior.firstOrNull {
             it.name == name && it !== this
         }
 
         // Partner fallbacks BEFORE runChecks: the description check
         // warns when description is blank, and description falls back
-        // to the partner's description — assigning partnerPropDesc
+        // to the partner's description — assigning partnerDesc
         // after runChecks made a getter warn even when its setter
         // documented the property.
-        partnerPropDesc = partnerProp?.description
+        partnerDesc = partner?.description
 
-        runChecks(partnerProp)
-        accessType = accessType(partnerProp)
+        runChecks(partner)
+        acc = accOf(partner)
 
         // Parse annotations from the element (getter method) or setter parameter
         if (element.returnType.toString() == "void" && element.parameters.size == 1) {
             val param = element.parameters[0]
-            parseAnnotations(param)
+            parseAnn(param)
         }
-        parseAnnotations(element)
-        
-        val simpleProp = element.simplePropertyInfo()
-        category = simpleProp?.category ?: PropertyCategory.UNSET
+        parseAnn(element)
 
-        if (partnerProp != null) {
-            if (isColorVal == null) isColorVal = partnerProp.isColorVal
-            if (shadowVal == null) shadowVal = partnerProp.shadowVal
-            if (shadowTypeVal == null) shadowTypeVal = partnerProp.shadowTypeVal
-            if (defaultVal == null) defaultVal = partnerProp.defaultVal
-            if (defaultTypeVal == null) defaultTypeVal = partnerProp.defaultTypeVal
-            if (category == PropertyCategory.UNSET) category = partnerProp.category
+        val sp = element.spInf()
+        category = sp?.category ?: PropertyCategory.UNSET
+
+        if (partner != null) {
+            if (isColorVal == null) isColorVal = partner.isColorVal
+            if (shadowVal == null) shadowVal = partner.shadowVal
+            if (shadowTypeVal == null) shadowTypeVal = partner.shadowTypeVal
+            if (defaultVal == null) defaultVal = partner.defaultVal
+            if (defaultTypeVal == null) defaultTypeVal = partner.defaultTypeVal
+            if (category == PropertyCategory.UNSET) category = partner.category
         }
     }
 
-    private fun parseAnnotations(elem: Element) {
+    private fun parseAnn(elem: Element) {
         val isColorAnno = elem.getAnnotation(IsColor::class.java)
         if (isColorAnno != null) {
             // MIT nb207's IsColor is an empty marker: presence alone
@@ -155,20 +157,20 @@ class Property(
 
     override val description: String
         get() {
-            mergedDescription?.let { return it }
-            val simpleProp = element.simplePropertyInfo()
-            var annotationDesc = simpleProp?.description ?: ""
-            if (annotationDesc.isBlank()) {
-                annotationDesc = elementUtils.getDocComment(element) ?: ""
+            mrgDesc?.let { return it }
+            val sp = element.spInf()
+            var ad = sp?.description ?: ""
+            if (ad.isBlank()) {
+                ad = elementUtils.getDocComment(element) ?: ""
             }
-            if (annotationDesc.isBlank() && partnerPropDesc != null) {
-                annotationDesc = partnerPropDesc!!
+            if (ad.isBlank() && partnerDesc != null) {
+                ad = partnerDesc!!
             }
-            return annotationDesc
+            return ad
         }
 
-    private fun runChecks(partnerProp: Property?) {
-        if (!isPascalCase(name)) {
+    private fun runChecks(partner: Prp?) {
+        if (!pasc(name)) {
             messager.printMessage(
                 Diagnostic.Kind.WARNING,
                 "Simple property \"$name\" should follow 'PascalCase' naming convention."
@@ -178,19 +180,19 @@ class Property(
         // No description warning here: at construction time the partner
         // may not exist yet (the getter is usually declared first), so
         // this check cannot see the partner's description either way.
-        // AixfyProcessor calls warnIfUndescribed() after merging
+        // The processor calls warnIfUndescribed() after merging
         // getter+setter, when the merged description is final.
 
         val isSetter = this.element.returnType.toString() == "void"
-        val noOfParams = this.element.parameters.size
+        val n = this.element.parameters.size
 
         // Total numbers of parameters for setters must be 1 and for getter must be 0.
-        if (isSetter && noOfParams != 1) {
+        if (isSetter && n != 1) {
             messager.printMessage(
                 Diagnostic.Kind.ERROR,
                 "The total number of parameters allowed on the setter type simple property \"$name\" is: 1"
             )
-        } else if (!isSetter && noOfParams != 0) {
+        } else if (!isSetter && n != 0) {
             messager.printMessage(
                 Diagnostic.Kind.ERROR,
                 "The total number of parameters allowed on the getter type simple property \"$name\" is: 0"
@@ -198,7 +200,7 @@ class Property(
         }
 
         // Return types of getters and setters must match
-        if (partnerProp != null && partnerProp.returnType != returnType) {
+        if (partner != null && partner.rt != rt) {
             messager.printMessage(
                 Diagnostic.Kind.ERROR,
                 "Inconsistent types across getter and setter for simple property \"$name\"."
@@ -210,12 +212,10 @@ class Property(
         // Obsolete but required by base class interface
     }
 
-    /**
-     * Warns when neither this entry nor its merged partner documents
-     * the property. Called by AixfyProcessor after merging getter and
-     * setter, when the merged description is final — a property
-     * documented on only one side must not warn.
-     */
+    // Warns when neither this entry nor its merged partner documents
+    // the property. Called by the processor after merging getter and
+    // setter, when the merged description is final — a property
+    // documented on only one side must not warn.
     fun warnIfUndescribed() {
         if (description.isBlank()) {
             messager.printMessage(
@@ -225,120 +225,112 @@ class Property(
         }
     }
 
-    /**
-     * @return If this is a setter type property, the type of the value it accepts, else if it is a
-     * getter, it's return type.
-     */
-    override val returnType: String
+    // If this is a setter type property, the type of the value it accepts, else if it is a
+    // getter, it's return type.
+    override val rt: String
         get() {
-            val returnType = this.element.returnType
+            val rt = this.element.returnType
             // A malformed setter (void, 0 params) has no parameter:
             // runChecks already recorded the ERROR and the build fails
             // anyway, so return a placeholder type instead of throwing
             // IndexOutOfBoundsException as a raw stack trace from
             // serialization.
-            if (returnType.kind == TypeKind.VOID && this.element.parameters.isEmpty()) {
+            if (rt.kind == TypeKind.VOID && this.element.parameters.isEmpty()) {
                 return "text"
             }
             // If the property is of setter type, the JSON property "type" is equal to the type of
             // parameter the setter expects.
-            val (typeMirror, helperElem) = if (returnType.kind == TypeKind.VOID) {
+            val (tm, he) = if (rt.kind == TypeKind.VOID) {
                 val param = this.element.parameters[0]
                 param.asType() to param
             } else {
-                returnType to this.element
+                rt to this.element
             }
 
             // The type mirror may carry TYPE_USE annotations (@Options,
             // @Asset); strip them before YAIL conversion, or the getter
             // and setter of the same property would convert to different
             // types and the build would fail as "inconsistent types".
-            val typeName = cleanTypeName(typeMirror)
+            val tn = ctn(tm)
 
             try {
-                AixfyHelperType.tryFrom(helperElem)?.apply {
-                    return yailTypeOf(typeMirror, true)
+                HTp.tryFrom(he)?.apply {
+                    return yail(tm, true)
                 }
-                return yailTypeOf(typeMirror, false)
+                return yail(tm, false)
             } catch (e: Exception) {
                 throw IllegalStateException(
-                    "Cannot convert the type of simple property \"$name\" ($typeName) to a YAIL type: ${e.message}. " +
+                    "Cannot convert the type of simple property \"$name\" ($tn) to a YAIL type: ${e.message}. " +
                     "Use a YAIL type (String, int, boolean, YailList, YailDictionary, YailProcedure, ...) or a component type.", e
                 )
             }
         }
 
-    /**
-     * @return JSON representation of this property.
-     */
+    // JSON representation of this property.
     override fun asJsonObject(): JSONObject = JSONObject().apply {
         put("name", name)
         put("description", description)
-        put("deprecated", (effectiveDeprecated ?: deprecated).toString())
-        put("type", returnType)
-        put("rw", accessType)
+        put("deprecated", (effDep ?: deprecated).toString())
+        put("type", rt)
+        put("rw", acc)
         put("category", category.getName())
-        
+
         if (designerAlwaysSend) {
             put("alwaysSend", true)
             designerDefaultValue?.let { put("defaultValue", it) }
         }
-        
-        helper?.let { put("helper", it.asJsonObject()) }
+
+        hlp?.let { put("helper", it.asJsonObject()) }
         isColorVal?.let { put("isColor", it) }
         shadowVal?.let { put("shadowValue", it) }
         shadowTypeVal?.let { put("shadowType", it) }
-        
+
         if (!designerAlwaysSend) {
             defaultVal?.let { put("defaultValue", it) }
         }
         defaultTypeVal?.let { put("defaultValueType", it) }
     }
 
-    /**
-     * @return The access type of the current property.
-     */
-    private fun accessType(partnerProp: Property?): String {
-        val invisible = !(this.element.simplePropertyInfo()?.userVisible ?: true)
+    // The access type of the current property.
+    private fun accOf(partner: Prp?): String {
+        val invisible = !(this.element.spInf()?.userVisible ?: true)
         if (invisible) {
-            if (partnerProp != null) {
-                priorProperties.remove(partnerProp)
+            if (partner != null) {
+                prior.remove(partner)
             }
-            return PropertyAccessType.INVISIBLE
+            return Acs.INV
         }
 
-        var accessType = if (this.element.returnType.toString() == "void") {
-            PropertyAccessType.WRITE
+        var acc = if (this.element.returnType.toString() == "void") {
+            Acs.WR
         } else {
-            PropertyAccessType.READ
+            Acs.RD
         }
 
         // If the partner prop exists and is not invisible, then it means that both getter and setter
         // exists for this prop. In that case, we set the access type to read-write which tells AI2
         // to render two blocks -- one getter and one setter.
-        if (partnerProp != null && partnerProp.accessType != PropertyAccessType.INVISIBLE) {
-            accessType = PropertyAccessType.READ_WRITE
+        if (partner != null && partner.acc != Acs.INV) {
+            acc = Acs.RW
         }
 
-        if (partnerProp != null) {
-            priorProperties.remove(partnerProp)
+        if (partner != null) {
+            prior.remove(partner)
         }
-        return accessType
+        return acc
     }
 
-    /**
-     * Merges [partner] — the getter or setter of this same property
-     * name — into this entry, MIT-style (ComponentProcessor merges
-     * getter+setter into a single Property; ComponentDescriptorGenerator
-     * emits one blockProperties item per name):
-     * readable/writable are ORed, userVisible and deprecated are ANDed,
-     * the partner's category is adopted when this one is UNSET and
-     * conflicting non-UNSET categories are an error, and the first
-     * non-blank description / helper / colour / shadow / default wins.
-     * DesignerProperty flags are applied later, to this merged entry,
-     * because the merge runs before DesignerProperty is constructed.
-     */
-    fun mergeWith(partner: Property) {
+    // Merges [partner] — the getter or setter of this same property
+    // name — into this entry, MIT-style (ComponentProcessor merges
+    // getter+setter into a single Property; ComponentDescriptorGenerator
+    // emits one blockProperties item per name):
+    // readable/writable are ORed, userVisible and deprecated are ANDed,
+    // the partner's category is adopted when this one is UNSET and
+    // conflicting non-UNSET categories are an error, and the first
+    // non-blank description / helper / colour / shadow / default wins.
+    // DesignerProperty flags are applied later, to this merged entry,
+    // because the merge runs before DesignerProperty is constructed.
+    fun mergeWith(partner: Prp) {
         if (category != PropertyCategory.UNSET &&
             partner.category != PropertyCategory.UNSET &&
             category != partner.category
@@ -351,29 +343,29 @@ class Property(
         if (category == PropertyCategory.UNSET) category = partner.category
 
         userVisible = userVisible && partner.userVisible
-        val ownDeprecated = effectiveDeprecated ?: deprecated
-        val partnerDeprecated = partner.effectiveDeprecated ?: partner.deprecated
-        effectiveDeprecated = ownDeprecated && partnerDeprecated
+        val ownDep = effDep ?: deprecated
+        val partnerDep = partner.effDep ?: partner.deprecated
+        effDep = ownDep && partnerDep
 
-        readable = readable || partner.readable
-        writable = writable || partner.writable
-        accessType = when {
-            !userVisible -> PropertyAccessType.INVISIBLE
-            readable && writable -> PropertyAccessType.READ_WRITE
-            readable -> PropertyAccessType.READ
-            writable -> PropertyAccessType.WRITE
-            else -> PropertyAccessType.INVISIBLE
+        rd = rd || partner.rd
+        wr = wr || partner.wr
+        acc = when {
+            !userVisible -> Acs.INV
+            rd && wr -> Acs.RW
+            rd -> Acs.RD
+            wr -> Acs.WR
+            else -> Acs.INV
         }
 
         val desc = description.ifBlank { partner.description }
-        if (desc.isNotBlank()) mergedDescription = desc
+        if (desc.isNotBlank()) mrgDesc = desc
 
-        val ownHelper = if (helperOverridden) helperOverride else helper
-        if (ownHelper == null) {
-            val partnerHelper = partner.helper
-            if (partnerHelper != null) {
-                helperOverride = partnerHelper
-                helperOverridden = true
+        val ownHlp = if (hlpOvd) hlpOvr else hlp
+        if (ownHlp == null) {
+            val partnerHlp = partner.hlp
+            if (partnerHlp != null) {
+                hlpOvr = partnerHlp
+                hlpOvd = true
             }
         }
 

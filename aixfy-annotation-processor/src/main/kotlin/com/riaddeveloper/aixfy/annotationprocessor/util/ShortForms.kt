@@ -16,7 +16,6 @@ import javax.annotation.processing.Messager
 import javax.lang.model.element.Element
 import javax.tools.Diagnostic
 
-// ─── Short annotations ───────────────────────────────────────────────────────
 // The short aliases (@Component, @Designer, @Property, @Function, @Event)
 // are distinct annotation classes with exactly the same members and
 // defaults as their long forms, so `getAnnotation()` can never return
@@ -24,10 +23,10 @@ import javax.tools.Diagnostic
 // one normalized view, so every consumer below sees the same values
 // whichever spelling the extension author used. The long form wins
 // when both are present — but that is already a build error, reported
-// by reportDuplicateAnnotations(), so the choice never ships.
+// by dupChk(), so the choice never ships.
 
-/** Normalized view of @DesignerComponent / @Component. */
-data class ComponentInfo(
+// Normalized view of @DesignerComponent / @Component.
+data class CInf(
     val category: ComponentCategory,
     val description: String,
     val designerHelpDescription: String,
@@ -42,33 +41,33 @@ data class ComponentInfo(
     val licenseName: String
 )
 
-/** Normalized view of @DesignerProperty / @Designer. */
+// Normalized view of @DesignerProperty / @Designer.
 // NOTE (nb207): MIT's DesignerProperty has no `value` element — the
 // old bundled jar carried one, nb207 dropped it — so there is nothing
 // to read here. The default comes from `defaultValue` alone.
-data class DesignerPropertyInfo(
+data class DPInf(
     val editorType: String,
     val defaultValue: String,
     val alwaysSend: Boolean,
     val editorArgs: Array<String>
 )
 
-/** Normalized view of @SimpleProperty / @Property. */
-data class SimplePropertyInfo(
+// Normalized view of @SimpleProperty / @Property.
+data class SPInf(
     val description: String,
     val category: PropertyCategory,
     val userVisible: Boolean
 )
 
-/** Normalized view of @SimpleFunction / @Function and @SimpleEvent / @Event. */
-data class SimpleBlockInfo(
+// Normalized view of @SimpleFunction / @Function and @SimpleEvent / @Event.
+data class SBInf(
     val description: String,
     val userVisible: Boolean
 )
 
-fun Element.designerComponentInfo(): ComponentInfo? {
+fun Element.dcInf(): CInf? {
     getAnnotation(DesignerComponent::class.java)?.let {
-        return ComponentInfo(
+        return CInf(
             it.category, it.description, it.designerHelpDescription,
             it.showOnPalette, it.nonVisible, it.iconName, it.version,
             it.helpUrl, it.androidMinSdk, it.versionName, it.dateBuilt,
@@ -76,7 +75,7 @@ fun Element.designerComponentInfo(): ComponentInfo? {
         )
     }
     getAnnotation(Component::class.java)?.let {
-        return ComponentInfo(
+        return CInf(
             it.category, it.description, it.designerHelpDescription,
             it.showOnPalette, it.nonVisible, it.iconName, it.version,
             it.helpUrl, it.androidMinSdk, it.versionName, it.dateBuilt,
@@ -86,96 +85,94 @@ fun Element.designerComponentInfo(): ComponentInfo? {
     return null
 }
 
-fun Element.designerPropertyInfo(): DesignerPropertyInfo? {
+fun Element.dpInf(): DPInf? {
     getAnnotation(DesignerProperty::class.java)?.let {
-        return DesignerPropertyInfo(it.editorType, it.defaultValue, it.alwaysSend, it.editorArgs)
+        return DPInf(it.editorType, it.defaultValue, it.alwaysSend, it.editorArgs)
     }
     getAnnotation(Designer::class.java)?.let {
-        return DesignerPropertyInfo(it.editorType, it.defaultValue, it.alwaysSend, it.editorArgs)
+        return DPInf(it.editorType, it.defaultValue, it.alwaysSend, it.editorArgs)
     }
     return null
 }
 
-fun Element.simplePropertyInfo(): SimplePropertyInfo? {
+fun Element.spInf(): SPInf? {
     getAnnotation(SimpleProperty::class.java)?.let {
-        return SimplePropertyInfo(it.description, it.category, it.userVisible)
+        return SPInf(it.description, it.category, it.userVisible)
     }
     getAnnotation(Property::class.java)?.let {
-        return SimplePropertyInfo(it.description, it.category, it.userVisible)
+        return SPInf(it.description, it.category, it.userVisible)
     }
     return null
 }
 
-fun Element.simpleFunctionInfo(): SimpleBlockInfo? {
+fun Element.sfInf(): SBInf? {
     getAnnotation(SimpleFunction::class.java)?.let {
-        return SimpleBlockInfo(it.description, it.userVisible)
+        return SBInf(it.description, it.userVisible)
     }
     getAnnotation(Function::class.java)?.let {
-        return SimpleBlockInfo(it.description, it.userVisible)
+        return SBInf(it.description, it.userVisible)
     }
     return null
 }
 
-fun Element.simpleEventInfo(): SimpleBlockInfo? {
+fun Element.seInf(): SBInf? {
     getAnnotation(SimpleEvent::class.java)?.let {
-        return SimpleBlockInfo(it.description, it.userVisible)
+        return SBInf(it.description, it.userVisible)
     }
     getAnnotation(Event::class.java)?.let {
-        return SimpleBlockInfo(it.description, it.userVisible)
+        return SBInf(it.description, it.userVisible)
     }
     return null
 }
 
-/**
- * Reports a compiler error when [element] carries both the long and
- * the short spelling of the same annotation. The two spellings mean
- * exactly the same thing, so using both is always a mistake, not a
- * combination — the build must fail with a clear message instead of
- * silently picking one.
- */
-fun reportDuplicateAnnotations(element: Element, messager: Messager) {
-    if (element.getAnnotation(DesignerComponent::class.java) != null &&
-        element.getAnnotation(Component::class.java) != null
+// Reports a compiler error when [e] carries both the long and the
+// short spelling of the same annotation. The two spellings mean
+// exactly the same thing, so using both is always a mistake, not a
+// combination — the build must fail with a clear message instead of
+// silently picking one.
+fun dupChk(e: Element, m: Messager) {
+    if (e.getAnnotation(DesignerComponent::class.java) != null &&
+        e.getAnnotation(Component::class.java) != null
     ) {
-        messager.printMessage(
+        m.printMessage(
             Diagnostic.Kind.ERROR,
-            "Do not use both @DesignerComponent and @Component on \"${element.simpleName}\": " +
+            "Do not use both @DesignerComponent and @Component on \"${e.simpleName}\": " +
                 "they are the same annotation — use one."
         )
     }
-    if (element.getAnnotation(DesignerProperty::class.java) != null &&
-        element.getAnnotation(Designer::class.java) != null
+    if (e.getAnnotation(DesignerProperty::class.java) != null &&
+        e.getAnnotation(Designer::class.java) != null
     ) {
-        messager.printMessage(
+        m.printMessage(
             Diagnostic.Kind.ERROR,
-            "Do not use both @DesignerProperty and @Designer on \"${element.simpleName}\": " +
+            "Do not use both @DesignerProperty and @Designer on \"${e.simpleName}\": " +
                 "they are the same annotation — use one."
         )
     }
-    if (element.getAnnotation(SimpleProperty::class.java) != null &&
-        element.getAnnotation(Property::class.java) != null
+    if (e.getAnnotation(SimpleProperty::class.java) != null &&
+        e.getAnnotation(Property::class.java) != null
     ) {
-        messager.printMessage(
+        m.printMessage(
             Diagnostic.Kind.ERROR,
-            "Do not use both @SimpleProperty and @Property on \"${element.simpleName}\": " +
+            "Do not use both @SimpleProperty and @Property on \"${e.simpleName}\": " +
                 "they are the same annotation — use one."
         )
     }
-    if (element.getAnnotation(SimpleFunction::class.java) != null &&
-        element.getAnnotation(Function::class.java) != null
+    if (e.getAnnotation(SimpleFunction::class.java) != null &&
+        e.getAnnotation(Function::class.java) != null
     ) {
-        messager.printMessage(
+        m.printMessage(
             Diagnostic.Kind.ERROR,
-            "Do not use both @SimpleFunction and @Function on \"${element.simpleName}\": " +
+            "Do not use both @SimpleFunction and @Function on \"${e.simpleName}\": " +
                 "they are the same annotation — use one."
         )
     }
-    if (element.getAnnotation(SimpleEvent::class.java) != null &&
-        element.getAnnotation(Event::class.java) != null
+    if (e.getAnnotation(SimpleEvent::class.java) != null &&
+        e.getAnnotation(Event::class.java) != null
     ) {
-        messager.printMessage(
+        m.printMessage(
             Diagnostic.Kind.ERROR,
-            "Do not use both @SimpleEvent and @Event on \"${element.simpleName}\": " +
+            "Do not use both @SimpleEvent and @Event on \"${e.simpleName}\": " +
                 "they are the same annotation — use one."
         )
     }
