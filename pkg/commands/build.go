@@ -2023,8 +2023,20 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 		for _, jarPath := range requiredJars {
 			depZr, err := zip.OpenReader(jarPath)
 			if err != nil {
-				bc.lgr.Warn(fmt.Sprintf("Failed to read JAR: %s", jarPath))
-				continue
+				// Fail loudly, like every sibling error in this
+				// function and like mergeJarEntries below: a jar
+				// the merge cannot read must never be skipped
+				// silently, or the build ships an .aix missing
+				// that jar's classes. In the normal flow this is
+				// hard to reach — a corrupt compile-scope jar is
+				// rejected by javac/kotlinc first (C4) — but a
+				// runtime-scope jar is never on the compile
+				// classpath (compileClasspath takes compile/
+				// provided scope only) while this loop merges
+				// runtime scope too, so a corrupt runtime
+				// transitive (or a jar corrupted after compile)
+				// used to vanish here with only a warning.
+				return "", fmt.Errorf("failed to read dependency JAR %s for the merge into AndroidRuntime.jar (the .aix would ship without its classes): %w", jarPath, err)
 			}
 			if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, cfg, providedClasses, compressMethod); err != nil {
 				depZr.Close()
