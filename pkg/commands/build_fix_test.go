@@ -626,3 +626,39 @@ func TestMinSdkFlagError(t *testing.T) {
 		}
 	}
 }
+
+// P2-08 (audit 2026-11-23 CLI): --keep-manifest is a dead flag
+// — manifest classes are always kept (gatherProguardRules), so
+// it cannot change the output — yet it sat in the build
+// fingerprint, so toggling it forced a full rebuild for a flag
+// documented as a no-op. It is no longer fingerprinted
+// (KeepManifest is gone from FingerprintOptions) and stays only
+// as an accepted compatibility alias that warns loudly when
+// passed. This test pins the warning; the fingerprint side is
+// pinned structurally (there is no field left to set) and live
+// by building twice, plain then --keep-manifest, and seeing the
+// "up to date" skip.
+func TestBuildKeepManifestWarnsDeprecated(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: P208Test\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	bc := NewBuildCommand(fs, services.NewLogger(), lib)
+	out := captureStdout(t, func() {
+		// The run fails later (no sources, no synced deps) —
+		// the warning prints at the top of Run, before that.
+		// keepManifest is the 7th argument.
+		_ = bc.Run(false, false, false, false, false, false, true, false, false, 0, false, false, false)
+	})
+	if !strings.Contains(out, "--keep-manifest is deprecated") {
+		t.Fatalf("build --keep-manifest printed no deprecation warning; output was:\n%s", out)
+	}
+}

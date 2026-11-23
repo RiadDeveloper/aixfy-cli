@@ -33,14 +33,13 @@ import (
 )
 
 type BuildCommand struct {
-	fs           *services.FileService
-	lgr          *services.Logger
-	lib          *services.LibService
-	outputAix    string
-	stopwatch    time.Time
-	keepKotlin   bool
-	keepManifest bool
-	blocks       bool
+	fs         *services.FileService
+	lgr        *services.Logger
+	lib        *services.LibService
+	outputAix  string
+	stopwatch  time.Time
+	keepKotlin bool
+	blocks     bool
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
@@ -128,10 +127,17 @@ func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *servic
 
 func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool, alphabetical bool) int {
 	bc.keepKotlin = kt
-	// --keep-manifest is compatibility-only: manifest classes are
-	// always kept (see gatherProguardRules). The flag is still
-	// recorded in the fingerprint, so keep the value.
-	bc.keepManifest = keepManifest
+	// --keep-manifest is a deprecated compatibility-only alias:
+	// manifest classes are always kept (see gatherProguardRules),
+	// so the flag cannot change the output and is not fingerprinted
+	// (P2-08: toggling it used to force a full rebuild for a flag
+	// documented as a no-op). It stays accepted so old scripts keep
+	// working, but passing it says so loudly. The parameter stays
+	// in the signature so the call sites (runner, watch) do not
+	// change.
+	if keepManifest {
+		bc.lgr.Warn("--keep-manifest is deprecated and no longer changes anything: manifest classes are always kept — drop the flag")
+	}
 	bc.blocks = blocks
 	bc.versionedAix = versionedAix
 	bc.debugBuild = debugBuild
@@ -446,7 +452,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	fpOpts := buildstate.FingerprintOptions{
 		Debug: debugBuild, Proguard: pgBuild, R8: r8Build,
 		ZipOptimize: zipOptimize, Blocks: blocks,
-		KeepManifest: keepManifest, Kt: kt,
+		Kt:           kt,
 		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
 		Alphabetical: alphabetical,
 	}
