@@ -567,6 +567,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 
+			if msg := syncBuildSyncFlagsError(sbSelfFlag, sbDelRemoteFlag, sbDelLocalFlag); msg != "" {
+				lgr.Err(msg)
+				os.Exit(1)
+			}
+
 			deps := NewDepsCommand(fs, lgr, lib)
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = sbForceFlag
@@ -610,10 +615,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVarP(&sbAlphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
 	syncBuildCmd.Flags().StringVar(&sbYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml, for both the sync and the build (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
-	syncBuildCmd.Flags().BoolVar(&sbSelfFlag, "self", false, "Sync only the tool's own jars (android.jar, resolvers, compilers). Works outside any project, with no aixfy.yml; without it, sync outside a project fails naming the missing aixfy.yml.")
+	syncBuildCmd.Flags().BoolVar(&sbSelfFlag, "self", false, "Not supported on sync build (the build that follows would auto-sync the project dependencies anyway) — run plain `aixfy sync --self` instead.")
 	syncBuildCmd.Flags().BoolVar(&sbManifestFlag, "manifest", false, "Merge src/AndroidManifest.xml with the dependency manifests after syncing, writing .AIXFY/build/files/AndroidManifest.xml (the same file a build writes).")
-	syncBuildCmd.Flags().BoolVar(&sbDelRemoteFlag, "del-remote", false, "Remove this project's remote dependencies from the resolver cache, then stop (no sync runs). Run 'aixfy sync' again to download them.")
-	syncBuildCmd.Flags().BoolVar(&sbDelLocalFlag, "del-local", false, "Remove this project's locally parsed AARs (the extracted copies under .AIXFY/build/extracted-aars/) from the cache, then stop (no sync runs). The AAR files in deps/ are never touched.")
+	syncBuildCmd.Flags().BoolVar(&sbDelRemoteFlag, "del-remote", false, "Not supported on sync build (the build that follows would re-download what was just deleted) — run plain `aixfy sync --del-remote` instead.")
+	syncBuildCmd.Flags().BoolVar(&sbDelLocalFlag, "del-local", false, "Not supported on sync build (the build that follows would re-extract what was just deleted) — run plain `aixfy sync --del-local` instead.")
 	syncBuildCmd.Flags().BoolVar(&sbNoSourcesFlag, "no-sources", false, "Skip downloading -sources.jar artifacts while resolving. Sources already on disk stay attached in the editor files.")
 	syncCmd.AddCommand(syncBuildCmd)
 
@@ -1077,6 +1082,26 @@ type migrateTarget struct {
 	kind string
 	path string
 	aix  string
+}
+
+// syncBuildSyncFlagsError rejects sync-step flags whose meaning
+// breaks on `aixfy sync build` (P2-04): --del-remote/--del-local
+// delete the cache and "then stop", but the build that follows
+// re-syncs and re-downloads what was just deleted; --self syncs
+// only the tool's own jars, but the build's own auto-sync then
+// syncs the project deps it was meant to skip. Those belong on
+// plain `aixfy sync`. Empty means the flags are fine.
+func syncBuildSyncFlagsError(self, delRemote, delLocal bool) string {
+	switch {
+	case delRemote:
+		return "--del-remote is not supported on `aixfy sync build`: it deletes the remote cache and then stops, but the build that follows re-syncs and re-downloads what was just deleted — run plain `aixfy sync --del-remote` instead"
+	case delLocal:
+		return "--del-local is not supported on `aixfy sync build`: it deletes the extracted local AARs and then stops, but the build that follows re-syncs and re-extracts what was just deleted — run plain `aixfy sync --del-local` instead"
+	case self:
+		return "--self is not supported on `aixfy sync build`: it syncs only the tool's own jars, but the build that follows auto-syncs the project dependencies it was meant to skip — run plain `aixfy sync --self` instead"
+	default:
+		return ""
+	}
 }
 
 // migrateNoTargetError explains a `migrate` run that matched no

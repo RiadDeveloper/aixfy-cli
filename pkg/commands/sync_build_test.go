@@ -1,6 +1,9 @@
 package commands
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // `aixfy sync build` must behave exactly like running `aixfy sync`
 // followed by `aixfy build`: sync first, build only when sync
@@ -45,4 +48,44 @@ func TestRunSyncThenBuild(t *testing.T) {
 			t.Fatalf("want build's exit code 1, got %d", code)
 		}
 	})
+}
+
+// P2-04 (audit 2026-11-23 CLI): on `sync build`, --del-remote /
+// --del-local / --self do not mean what their help text says —
+// the delete flags return 0 "then stop", but the build that
+// follows re-syncs and re-downloads what was just deleted, and
+// --self is undone the same way by the build's auto-sync. All
+// three are rejected on sync build, pointing at plain `aixfy
+// sync`.
+func TestSyncBuildSyncFlagsError(t *testing.T) {
+	cases := []struct {
+		name                      string
+		self, delRemote, delLocal bool
+		needle                    string
+	}{
+		{"del-remote", false, true, false, "--del-remote is not supported on `aixfy sync build`"},
+		{"del-local", false, false, true, "--del-local is not supported on `aixfy sync build`"},
+		{"self", true, false, false, "--self is not supported on `aixfy sync build`"},
+		{"none", false, false, false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := syncBuildSyncFlagsError(tc.self, tc.delRemote, tc.delLocal)
+			if tc.needle == "" {
+				if got != "" {
+					t.Fatalf("syncBuildSyncFlagsError = %q, want empty", got)
+				}
+				return
+			}
+			if got == "" {
+				t.Fatalf("syncBuildSyncFlagsError = empty, want an error naming %s", tc.needle)
+			}
+			if !strings.Contains(got, tc.needle) {
+				t.Fatalf("syncBuildSyncFlagsError = %q, want it to contain %q", got, tc.needle)
+			}
+			if !strings.Contains(got, "aixfy sync") {
+				t.Fatalf("syncBuildSyncFlagsError = %q, want it to point at plain `aixfy sync`", got)
+			}
+		})
+	}
 }
