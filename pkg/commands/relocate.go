@@ -59,12 +59,17 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 	}
 
 	classes := make(map[string]bool)
+	// preClasses is every class in the merged jar before relocation
+	// (dotted names) — gatherProguardRules warns about local rules
+	// naming classes that are not in it at all.
+	preClasses := make(map[string]bool)
 	for _, file := range zr.File {
 		name := file.Name
 		if !strings.HasSuffix(name, ".class") {
 			continue
 		}
 		internal := strings.TrimSuffix(name, ".class")
+		preClasses[strings.ReplaceAll(internal, "/", ".")] = true
 		// Never relocate the extension itself, and never relocate a
 		// class that is already under the target prefix.
 		if strings.HasPrefix(name, extPath+"/") || strings.HasPrefix(name, prefix) {
@@ -78,6 +83,24 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 		}
 	}
 	zr.Close()
+
+	// Record the relocation for gatherProguardRules even when
+	// nothing moved (len(classes) == 0 below): the pre-relocation
+	// class set is what the matches-nothing warning checks local
+	// rules against, and an empty map rewrites nothing.
+	bc.relocation = &relocationInfo{
+		prefix:     strings.ReplaceAll(prefix, "/", "."),
+		classes:    make(map[string]string),
+		packages:   make(map[string]bool),
+		preClasses: preClasses,
+	}
+	for internal := range classes {
+		dotted := strings.ReplaceAll(internal, "/", ".")
+		bc.relocation.classes[dotted] = bc.relocation.prefix + dotted
+		if i := strings.LastIndex(dotted, "."); i > 0 {
+			bc.relocation.packages[dotted[:i]] = true
+		}
+	}
 
 	if len(classes) == 0 {
 		bc.lgr.Info("Relocation: no classes matched the relocate list, nothing moved.")

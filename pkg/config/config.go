@@ -366,7 +366,10 @@ type Config struct {
 	// <extension-package>.repacked.<original-package>, so two extensions
 	// shipping the same library can never clash at runtime. The
 	// extension's own classes are never relocated. Empty means no
-	// relocation.
+	// relocation. Keep rules in src/proguard-rules.pro are written
+	// with the ORIGINAL class names and rewritten through the
+	// relocation map before the shrinker runs, so a keep naming a
+	// relocated class still matches.
 	Relocate []string `yaml:"relocate"`
 	// RepackageAars lists whole AARs to repackage under this extension's
 	// own package, e.g. ['androidx.appcompat:appcompat']. Each entry is

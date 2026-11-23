@@ -116,6 +116,8 @@ relocate:
 
 Every class of a listed package is rewritten to `<your-package>.repacked.<original-package>` at build time — class names, string constants that name those classes, and `META-INF/services` entries — by Aixfy's own ASM relocator. It runs before R8/ProGuard/D8, so it composes with `-r` (ProGuard) and `-s` (R8). AARs that ship whole (see below) are not relocated.
 
+Write keep rules in `src/proguard-rules.pro` with the **original** class names — the build rewrites them through the relocation map before the shrinker runs, so `-keep class com.google.gson.JsonParser` keeps the relocated class. Every rewritten rule is logged, and a rule naming no class in the merged jar at all is warned about (usually a typo or a stale name) — the shrinker would otherwise ignore it silently.
+
 ### AARs with resources
 
 A plain JAR, or an AAR with no resources, merges into `AndroidRuntime.jar` like before. An AAR that carries resources (`res/`, `assets/`, `jni/`, `libs/`, or a non-empty `R.txt`) cannot be merged — its resources would be lost — so it ships whole inside the `.aix` at `<package>/aars/<file>.aar`, and its file name is added to the `libraries` field of `component_build_infos.json`, which is how App Inventor knows to attach it at app build time. That is the same mechanism App Inventor's own build server uses.

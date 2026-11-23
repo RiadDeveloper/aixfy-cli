@@ -106,6 +106,13 @@ type BuildCommand struct {
 	// diag collects parsed compiler errors so a failed build can show a
 	// clean summary instead of only the raw log. Created in compile().
 	diag *diagnostics.Collector
+	// relocation is what relocateArtJar recorded about this build's
+	// relocation (original -> relocated class names, plus every
+	// class in the merged jar before relocation). gatherProguardRules
+	// rewrites the shrinker rules through it, so a local keep naming
+	// an original class still matches after the class moved — see
+	// proguard_rewrite.go. Nil when there is no `relocate:`.
+	relocation *relocationInfo
 }
 
 // logLine forwards one subprocess output line to the logger and, when a
@@ -4494,45 +4501,65 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	rules = append(rules, "-dontnote com.google.devtools.build.android.desugar.runtime.ThrowableExtension")
 	rules = append(rules, "-dontnote kotlin.reflect.TypesJVMKt")
 
-	// Add local rules file from project if exists
+	// Add local rules file from project if exists. The text is kept
+	// for the matches-nothing warning at the end of this function.
 	localRules := filepath.Join(bc.fs.SrcDir(), "proguard-rules.pro")
+	localRulesContent := ""
 	if _, err := os.Stat(localRules); err == nil {
 		content, _ := os.ReadFile(localRules)
-		rules = append(rules, string(content))
+		localRulesContent = string(content)
+		rules = append(rules, localRulesContent)
 	}
 
-	// Add collected rules from AARs if collect_rules is enabled
+	// Add collected rules from AARs if collect_rules is enabled.
+	// collectedRules keeps the texts (and whether each AAR's classes
+	// were merged) for the matches-nothing warning at the end.
+	var collectedRules []collectedProguardRules
 	if cfg.CollectRules {
 		deps, err := bc.lib.ExtensionDependencies(cfg, false, false, true)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list extension dependencies for collected ProGuard rules: %w", err)
 		}
+		// An AAR ships whole when its path is in shippedAars (see
+		// the merge loop): its classes never reach the merged jar,
+		// so the matches-nothing warning does not apply to its
+		// rules — only their rewriting does.
+		shipped := make(map[string]bool, len(bc.shippedAars))
+		for _, p := range bc.shippedAars {
+			shipped[p] = true
+		}
 		for _, art := range deps {
-			if art.Packaging == "aar" {
-				// Same layout rule as the manifest merger (C2):
-				// remote AARs extract next to the artifact
-				// file, local AARs (deps/) under
-				// .AIXFY/build/extracted-aars/. The old
-				// sibling-directory lookup never found a local
-				// AAR's proguard.txt, so the shrinker ran
-				// without the library author's own keep rules.
-				// A missing extraction is warned about, not
-				// skipped silently; a missing proguard.txt is
-				// normal (most AARs ship none) and stays silent.
-				dir := bc.extractedAarDir(art)
-				if dir == "" {
-					bc.lgr.Warn(fmt.Sprintf("No extracted AAR found for %s (%s) — its proguard.txt rules (if any) cannot be collected; run `aixfy sync` to re-extract it", art.Coordinate, art.ArtifactFile))
+			if art.Packaging != "aar" {
+				continue
+			}
+			// Same layout rule as the manifest merger (C2):
+			// remote AARs extract next to the artifact
+			// file, local AARs (deps/) under
+			// .AIXFY/build/extracted-aars/. The old
+			// sibling-directory lookup never found a local
+			// AAR's proguard.txt, so the shrinker ran
+			// without the library author's own keep rules.
+			// A missing extraction is warned about, not
+			// skipped silently; a missing proguard.txt is
+			// normal (most AARs ship none) and stays silent.
+			dir := bc.extractedAarDir(art)
+			if dir == "" {
+				bc.lgr.Warn(fmt.Sprintf("No extracted AAR found for %s (%s) — its proguard.txt rules (if any) cannot be collected; run `aixfy sync` to re-extract it", art.Coordinate, art.ArtifactFile))
+				continue
+			}
+			ruleTxt := filepath.Join(dir, "proguard.txt")
+			if _, err := os.Stat(ruleTxt); err == nil {
+				content, err := os.ReadFile(ruleTxt)
+				if err != nil {
+					bc.lgr.Warn(fmt.Sprintf("Could not read proguard.txt for AAR %s at %s: %v — its keep rules will be missing from the shrinker run", art.Coordinate, ruleTxt, err))
 					continue
 				}
-				ruleTxt := filepath.Join(dir, "proguard.txt")
-				if _, err := os.Stat(ruleTxt); err == nil {
-					content, err := os.ReadFile(ruleTxt)
-					if err != nil {
-						bc.lgr.Warn(fmt.Sprintf("Could not read proguard.txt for AAR %s at %s: %v — its keep rules will be missing from the shrinker run", art.Coordinate, ruleTxt, err))
-						continue
-					}
-					rules = append(rules, string(content))
-				}
+				collectedRules = append(collectedRules, collectedProguardRules{
+					content: string(content),
+					coord:   art.Coordinate,
+					merged:  (art.Scope == resolver.ScopeCompile || art.Scope == resolver.ScopeRuntime) && !shipped[art.ArtifactFile],
+				})
+				rules = append(rules, string(content))
 			}
 		}
 	}
@@ -4564,6 +4591,23 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 		for _, cls := range manifestClasses {
 			rules = append(rules, fmt.Sprintf("-keep class %s { *; }", cls))
 		}
+	}
+
+	// Relocation already renamed the merged jar's classes, so a rule
+	// naming an original class name would match nothing in the
+	// shrinker's input. Rewrite the whole final list — local rules,
+	// collected AAR rules and generated keeps alike — through the
+	// relocation map (see proguard_rewrite.go), and warn loudly
+	// about what was rewritten and about rules matching no class
+	// in the pre-relocation jar at all. With no relocation the map
+	// is nil and the rules pass through byte-identical.
+	if info := bc.relocationForGather(); info != nil {
+		rewritten, changed := rewriteProguardRules(rules, info)
+		for _, ch := range changed {
+			bc.lgr.Info(fmt.Sprintf("ProGuard rule rewritten for relocation: %q -> %q", ch[0], ch[1]))
+		}
+		rules = rewritten
+		bc.warnProguardRulesMatchingNothing(localRulesContent, collectedRules, info)
 	}
 
 	return rules, nil
