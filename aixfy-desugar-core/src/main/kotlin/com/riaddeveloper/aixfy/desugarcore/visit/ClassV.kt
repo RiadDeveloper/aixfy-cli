@@ -105,6 +105,39 @@ class Cv(
         )
     }
 
+    // Nestmates (Java 11+): an inner/anonymous class accesses a
+    // private member of its enclosing class (or vice versa) through
+    // the NestHost/NestMembers attributes, which the JVM only honors
+    // at class version 55+. Forcing the class to V1_7 (see visit
+    // above) drops the attributes, so the access fails at runtime
+    // with IllegalAccessError — a silently broken .aix. There is no
+    // faithful V1_7 form: a synthetic access$ bridge cannot help,
+    // because the bridge itself would need the same dead nestmate
+    // access (proven by the lambda-body repro). Fail here, loudly,
+    // instead. Both sides are covered: a nest member carries
+    // NestHost, the host carries NestMembers.
+    override fun visitNestHost(nestHost: String?) {
+        throw IllegalStateException(
+            "Desugar cannot desugar $cn: it is a nest member (nest host $nestHost) — nestmate access " +
+                "needs class version 55 (Java 11) or higher, but this desugarer forces every class down " +
+                "to class version 1.7, which drops the NestHost attribute, so accessing a private member " +
+                "of the enclosing class from here would fail at runtime with IllegalAccessError. " +
+                "Set java_version: 8 in aixfy.yml (no nestmates are emitted), or raise min_sdk to 24+ " +
+                "(the desugarer is skipped and D8 handles nestmates natively)."
+        )
+    }
+
+    override fun visitNestMember(nestMember: String?) {
+        throw IllegalStateException(
+            "Desugar cannot desugar $cn: it is a nest host (nest member $nestMember) — nestmate access " +
+                "needs class version 55 (Java 11) or higher, but this desugarer forces every class down " +
+                "to class version 1.7, which drops the NestMembers attribute, so accessing a private member " +
+                "of a nest member class from here would fail at runtime with IllegalAccessError. " +
+                "Set java_version: 8 in aixfy.yml (no nestmates are emitted), or raise min_sdk to 24+ " +
+                "(the desugarer is skipped and D8 handles nestmates natively)."
+        )
+    }
+
     override fun visitMethod(access: Int, name: String, desc: String, signature: String?, exceptions: Array<String>?): MethodVisitor? {
         // A lambda's synthetic implementation method is private, but the
         // generated $$Lambda$ class (a different class, same package)
