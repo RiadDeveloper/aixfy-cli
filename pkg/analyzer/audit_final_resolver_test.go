@@ -116,3 +116,28 @@ func TestFinalResolverScanEdges(t *testing.T) {
 		}
 	}
 }
+
+// Final round (2026-11-23): fully-qualified Kotlin spellings compile
+// to the same JVM types as the simple names (kotlin.String is a
+// typealias for java.lang.String, kotlin.collections.List for
+// java.util.List), so the processor accepts them — the analyzer must
+// too. A nullable qualified primitive is still rejected (it boxes).
+func TestFinalResolverKotlinQualifiedTypes(t *testing.T) {
+	empty := map[string]bool{}
+	for _, typ := range []string{
+		"kotlin.String", "kotlin.collections.List<String>",
+		"kotlin.collections.MutableList<kotlin.String>",
+		"kotlin.Int", "kotlin.Unit", "kotlin.Any",
+		"List<kotlin.String>", "kotlin.collections.List<kotlin.Int>",
+	} {
+		if ok, reason := yailTypeOK(typ, "kotlin", nil, empty, empty); !ok {
+			t.Errorf("yailTypeOK(%q, kotlin) = false (%s), want true", typ, reason)
+		}
+	}
+	if ok, _ := yailTypeOK("kotlin.Int?", "kotlin", nil, empty, empty); ok {
+		t.Errorf("yailTypeOK(kotlin.Int?, kotlin) = true, want false (nullable Int boxes)")
+	}
+	if ok, _ := yailTypeOK("kotlin.Array<String>", "kotlin", nil, empty, empty); ok {
+		t.Errorf("yailTypeOK(kotlin.Array<String>, kotlin) = true, want false (arrays are not block types)")
+	}
+}

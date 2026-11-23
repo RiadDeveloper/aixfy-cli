@@ -2113,6 +2113,18 @@ func yailTypeOK(raw, lang string, imports []string, optionEnums, projectComponen
 	}
 	base = strings.TrimSpace(base)
 	if lang == "kotlin" {
+		// Fully-qualified Kotlin spellings ("kotlin.String",
+		// "kotlin.collections.List") compile to the same JVM
+		// types as the simple names — kotlin.String is a
+		// typealias for java.lang.String, kotlin.collections.List
+		// for java.util.List — so the processor accepts them.
+		// The analyzer used to reject them: the map below only
+		// knew the simple names.
+		if strings.HasPrefix(base, "kotlin.collections.") {
+			base = strings.TrimPrefix(base, "kotlin.collections.")
+		} else if strings.HasPrefix(base, "kotlin.") {
+			base = strings.TrimPrefix(base, "kotlin.")
+		}
 		if mapped, ok := kotlinTypeMap[base]; ok {
 			if nullable {
 				// A nullable primitive compiles to its boxed type
