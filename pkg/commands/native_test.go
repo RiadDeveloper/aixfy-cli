@@ -546,7 +546,7 @@ func TestAixSizeWarning(t *testing.T) {
 	if err := os.WriteFile(small, []byte("tiny"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if w := aixSizeWarning(small, nil); w != "" {
+	if w := aixSizeWarning(small, nil, true); w != "" {
 		t.Errorf("small .aix warned: %q", w)
 	}
 	// An oversize .aix: a real zip holding one big STORED entry,
@@ -577,7 +577,7 @@ func TestAixSizeWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	native := []NativeLib{{Entry: "jni/arm64-v8a/libbig.so", ABI: "arm64-v8a", Name: "libbig.so", StrippedSize: 3 * 1024 * 1024}}
-	w := aixSizeWarning(big, native)
+	w := aixSizeWarning(big, native, true)
 	if w == "" {
 		t.Fatal("oversize .aix produced no warning")
 	}
@@ -588,6 +588,19 @@ func TestAixSizeWarning(t *testing.T) {
 	}
 	if strings.Contains(w, "fail") {
 		t.Errorf("oversize warning must not say the build fails: %q", w)
+	}
+	// The fingerprint-skip path re-reports an oversize .aix it did
+	// not publish: its warning must say nothing was rebuilt and
+	// must not claim the file was published in this run.
+	skipW := aixSizeWarning(big, native, false)
+	if skipW == "" {
+		t.Fatal("skip-path oversize .aix produced no warning")
+	}
+	if strings.Contains(skipW, "was published") {
+		t.Errorf("skip-path warning must not say the file was published: %q", skipW)
+	}
+	if !strings.Contains(skipW, "Nothing was rebuilt") {
+		t.Errorf("skip-path warning must say nothing was rebuilt: %q", skipW)
 	}
 }
 

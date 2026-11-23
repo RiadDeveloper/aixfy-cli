@@ -533,7 +533,11 @@ func filterNativeBuildInfos(path string, targetABIs []string) (bool, error) {
 // published — the Designer refuses extensions over 4 MB, so the
 // author must shrink it (strip the .so files, ship fewer ABIs,
 // shrink the Java side with R8) before it can be imported.
-func aixSizeWarning(aixPath string, nativeLibs []NativeLib) string {
+// published says whether this run published the file (a full
+// build) or is re-reporting the .aix a previous build published
+// (the fingerprint-skip path, which publishes nothing) — the
+// wording must not claim a skipped run published anything.
+func aixSizeWarning(aixPath string, nativeLibs []NativeLib, published bool) string {
 	fi, err := os.Stat(aixPath)
 	if err != nil {
 		return ""
@@ -542,7 +546,12 @@ func aixSizeWarning(aixPath string, nativeLibs []NativeLib) string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, ".aix is %s, OVER the 4 MB Designer limit (%d bytes) — the Designer refuses extensions over 4 MB, so this .aix cannot be imported until you shrink it. The build succeeded and the file was published", formatBytes(fi.Size()), MaxAixSizeBytes)
+	fmt.Fprintf(&b, ".aix is %s, OVER the 4 MB Designer limit (%d bytes) — the Designer refuses extensions over 4 MB, so this .aix cannot be imported until you shrink it. ", formatBytes(fi.Size()), MaxAixSizeBytes)
+	if published {
+		fmt.Fprintf(&b, "The build succeeded and the file was published")
+	} else {
+		fmt.Fprintf(&b, "Nothing was rebuilt in this run — this is the .aix the last build published")
+	}
 	if len(nativeLibs) > 0 {
 		var nativeTotal int64
 		fmt.Fprintf(&b, "; native libraries:")
