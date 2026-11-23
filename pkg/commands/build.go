@@ -2591,8 +2591,9 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 			return fmt.Errorf("failed to restore .kotlin_module metadata to R8 output: %w", err)
 		}
 	}
-	// Strip SourceFile / LineNumberTable / LocalVariableTable debug
-	// attributes from the shrunk classes. R8 cannot do this itself:
+	// Strip SourceFile / SourceDebugExtension / LineNumberTable /
+	// LocalVariableTable debug attributes from the shrunk classes.
+	// R8 cannot do this itself:
 	// `-keepattributes !SourceFile,!LineNumberTable` parses but is
 	// a no-op (R8's pg-compat parser accepts `!` and
 	// ProguardKeepAttributes.update() only lets `!` block a later
@@ -2605,7 +2606,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// the bundled R8 9.1.31, 2026-11-23; see
 	// ~/workspace/aixfy-cli-go-analysis/r8-strip/). The ASM
 	// SKIP_DEBUG pass is therefore the mechanism: it drops exactly
-	// those four attributes and nothing else (annotations,
+	// those five attributes and nothing else (annotations,
 	// Signature, InnerClasses and StackMapTable pass through).
 	// Measured on AdMob's shrunk jar: 1,503,440 B -> 1,256,286 B
 	// (-247,154 B). Tradeoff, deliberate: stack traces from the

@@ -1,8 +1,14 @@
 package commands
 
 // stripDebugJava is the ASM pass that removes debug attributes
-// (SourceFile, LineNumberTable, LocalVariableTable,
-// LocalVariableTypeTable) from every class in a jar, in place. It
+// (SourceFile, SourceDebugExtension, LineNumberTable,
+// LocalVariableTable, LocalVariableTypeTable) from every class in
+// a jar, in place. ClassReader.SKIP_DEBUG drops all five —
+// SourceDebugExtension is the SMAP attribute (Kotlin inline
+// functions carry one). The SMAP text itself survives inside the
+// kotlin.jvm.internal.SourceDebugExtension runtime annotation,
+// which the pass keeps, so the only loss is debugger stepping
+// into inlined Kotlin code. It
 // runs as a single-file Java program
 // (java -cp asm-9.11.1.jar StripDebug.java <jar>), the same shape
 // as obfuscateStringsJava: the tool is embedded here so it ships
@@ -32,7 +38,7 @@ package commands
 //     output), making the jar BIGGER — so no allowlist is added.
 //
 // The ASM pass is therefore the mechanism: ClassReader.SKIP_DEBUG
-// drops exactly the four debug attributes and nothing else.
+// drops exactly the five debug attributes and nothing else.
 // Measured on AdMob's R8-shrunk AndroidRuntime.jar: 1,503,440 B
 // -> 1,256,286 B (-247,154 B, -16%) with annotations, Signature
 // and InnerClasses untouched (javap -v verified).
@@ -114,9 +120,9 @@ public class StripDebug {
         try {
             ClassReader cr = new ClassReader(classBytes);
             ClassWriter cw = new ClassWriter(0);
-            // SKIP_DEBUG drops SourceFile, LineNumberTable,
-            // LocalVariableTable and LocalVariableTypeTable, and
-            // nothing else. Flag 0 (no COMPUTE_MAXS/FRAMES):
+            // SKIP_DEBUG drops SourceFile, SourceDebugExtension,
+            // LineNumberTable, LocalVariableTable and
+            // LocalVariableTypeTable, and nothing else. Flag 0 (no COMPUTE_MAXS/FRAMES):
             // the code is untouched, so max stack/locals and the
             // StackMapTable pass through exactly as written.
             cr.accept(cw, ClassReader.SKIP_DEBUG);

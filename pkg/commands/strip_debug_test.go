@@ -13,8 +13,8 @@ import (
 )
 
 // The R8 debug-attribute strip must remove exactly the debug
-// attributes (SourceFile, LineNumberTable, LocalVariableTable,
-// LocalVariableTypeTable) and nothing else — Signature,
+// attributes (SourceFile, SourceDebugExtension, LineNumberTable,
+// LocalVariableTable, LocalVariableTypeTable) and nothing else — Signature,
 // InnerClasses and RuntimeVisibleAnnotations survive, the class
 // still runs identically, and two strips of the same input are
 // byte-identical.

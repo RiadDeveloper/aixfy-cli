@@ -9,9 +9,9 @@ import (
 )
 
 // stripDebugAttributes runs the embedded ASM pass (stripDebugJava)
-// over a jar in place: SourceFile, LineNumberTable,
-// LocalVariableTable and LocalVariableTypeTable are removed from
-// every class, and nothing else is touched. It runs only on the
+// over a jar in place: SourceFile, SourceDebugExtension,
+// LineNumberTable, LocalVariableTable and LocalVariableTypeTable
+// are removed from every class, and nothing else is touched. It runs only on the
 // R8 path, after execR8 installs the shrunk jar (and after the
 // .kotlin_module restore, so the jar that ships is exactly the
 // jar that was stripped). The single-file Java launch needs
