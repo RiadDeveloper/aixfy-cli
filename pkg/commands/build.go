@@ -423,7 +423,11 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 				// build succeeded — but the Designer cannot
 				// import it until it is under 4 MB. The skip
 				// still applies; the warning just says so.
-				if w := aixSizeWarning(st.AixFile, nil, false); w != "" {
+				// The skip path has no validated native list, so
+				// re-derive it from the .aix itself — otherwise
+				// the warning omits the native itemisation the
+				// full-build warning carries.
+				if w := aixSizeWarning(st.AixFile, nativeLibsFromAix(st.AixFile), false); w != "" {
 					bc.lgr.Warn(w)
 				}
 				bc.outputAix = st.AixFile

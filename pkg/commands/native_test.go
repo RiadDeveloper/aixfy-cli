@@ -604,6 +604,66 @@ func TestAixSizeWarning(t *testing.T) {
 	}
 }
 
+func TestNativeLibsFromAix(t *testing.T) {
+	dir := t.TempDir()
+	// A big .aix holding one .so per ABI plus decoys: a text file
+	// under files/, a .so at the wrong depth, and a non-native ABI
+	// dir. Only the three real staged .so entries may come back.
+	raw := filepath.Join(dir, "rawfile.bin")
+	blob := make([]byte, MaxAixSizeBytes+1024)
+	for i := range blob {
+		blob[i] = byte(i)
+	}
+	if err := os.WriteFile(raw, blob, 0644); err != nil {
+		t.Fatal(err)
+	}
+	aixPath := filepath.Join(dir, "big.aix")
+	out, err := os.Create(aixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(out)
+	for _, p := range []string{
+		"com.example.big/files/arm64-v8a/libbig.so",
+		"com.example.big/files/armeabi-v7a/libbig.so",
+		"com.example.big/files/x86_64/libbig.so",
+		"com.example.big/files/arm64-v8a/readme.txt",
+		"com.example.big/files/libtop.so",
+		"com.example.big/files/mips/libbig.so",
+		"com.example.big/files/AndroidRuntime.jar",
+	} {
+		if err := writeStoredZipEntry(zw, p, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	libs := nativeLibsFromAix(aixPath)
+	if len(libs) != 3 {
+		t.Fatalf("nativeLibsFromAix returned %d libs, want 3: %+v", len(libs), libs)
+	}
+	for _, lib := range libs {
+		if lib.Name != "libbig.so" || lib.StrippedSize != int64(len(blob)) {
+			t.Errorf("unexpected lib: %+v", lib)
+		}
+	}
+	// End to end for the skip path: the warning built from the
+	// re-derived list itemises the natives, like the full build.
+	w := aixSizeWarning(aixPath, libs, false)
+	for _, want := range []string{"native total", "arm64-v8a", "armeabi-v7a", "x86_64"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("skip-path warning %q does not name %q", w, want)
+		}
+	}
+	if got := nativeLibsFromAix(filepath.Join(dir, "missing.aix")); got != nil {
+		t.Errorf("nativeLibsFromAix(missing file) = %v, want nil", got)
+	}
+}
+
 func TestFindNDK(t *testing.T) {
 	// A fake NDK root with two versions: the higher one wins, and
 	// the comparison is numeric ("10" beats "9"), not lexicographic.

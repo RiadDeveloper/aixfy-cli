@@ -571,6 +571,39 @@ func aixSizeWarning(aixPath string, nativeLibs []NativeLib, published bool) stri
 	return b.String()
 }
 
+// nativeLibsFromAix re-derives the staged native libraries from
+// a finished .aix: entries at <package>/files/<abi>/<name>.so
+// (the phase-1 staging layout, see aixZipMethod). The
+// fingerprint-skip path has no validated native list — the build
+// that staged them is long gone — so the oversize warning
+// re-reads them from the file it is warning about instead of
+// passing nil. Sizes are the uncompressed entry sizes, i.e. the
+// stripped sizes as shipped. A non-zip or .so-less file yields
+// nil, and the warning simply omits the itemisation.
+func nativeLibsFromAix(aixPath string) []NativeLib {
+	r, err := zip.OpenReader(aixPath)
+	if err != nil {
+		return nil
+	}
+	defer r.Close()
+	var libs []NativeLib
+	for _, f := range r.File {
+		parts := strings.Split(f.Name, "/")
+		if len(parts) != 4 || parts[1] != "files" || !isNativeABI(parts[2]) ||
+			!strings.HasSuffix(strings.ToLower(parts[3]), ".so") {
+			continue
+		}
+		libs = append(libs, NativeLib{ABI: parts[2], Name: parts[3], StrippedSize: int64(f.UncompressedSize64)})
+	}
+	sort.Slice(libs, func(i, j int) bool {
+		if libs[i].ABI != libs[j].ABI {
+			return libs[i].ABI < libs[j].ABI
+		}
+		return libs[i].Name < libs[j].Name
+	})
+	return libs
+}
+
 // largestZipEntries lists the biggest entries of a zip file by
 // uncompressed size, most first.
 type zipEntrySize struct {
