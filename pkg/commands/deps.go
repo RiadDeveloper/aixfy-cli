@@ -1885,27 +1885,6 @@ const (
 )
 
 // RunTree displays the dependency hierarchy.
-// sameCoord reports whether a config coordinate names the same artifact
-// as a box coordinate. A plain g:a:v root and a Gradle-stored g:a:aar:v
-// key are the same artifact: compare the group:artifact:version triple
-// (the same rule boxHasCoord and deleteRemoteDeps use). Legacy mangled
-// keys (g:a:v:aar) parse with version "aar", so they deliberately do
-// NOT match here.
-func sameCoord(dep, coord string) bool {
-	if dep == coord {
-		return true
-	}
-	d, err := resolver.ParseArtifactCoordinate(dep)
-	if err != nil {
-		return false
-	}
-	c, err := resolver.ParseArtifactCoordinate(coord)
-	if err != nil {
-		return false
-	}
-	return d.GroupID == c.GroupID && d.ArtifactID == c.ArtifactID && d.Version == c.Version
-}
-
 func (dc *DepsCommand) RunTree() int {
 	cfg, err := config.LoadConfig(dc.fs.ConfigFile())
 	if err != nil {
@@ -1968,13 +1947,23 @@ func (dc *DepsCommand) RunTree() int {
 // provided_dependencies or compile_time. Shared roots used to be
 // missing here, so `aixfy deps tree` printed nothing at all for a
 // project whose only roots were shared_deps (J15). Coordinates are
-// compared parsed (group:artifact:version), not as raw strings:
-// the box keys AAR roots as g:a:aar:v, while aixfy.yml lists them
-// as g:a:v, so a string comparison hid every AAR root from the
-// tree.
+// compared by group:artifact, not by full version: conflict
+// resolution keeps the highest version, so a root declared as
+// 2.10.1 whose transitive branch wants 2.11.0 resolves to 2.11.0 —
+// and the old group:artifact:version comparison hid that winner
+// from the tree entirely (it appeared nowhere as a root, only
+// nested under the transitive parent, if at all). The resolved
+// winner of a declared root is still the root. AAR roots are
+// covered the same way: the box keys them g:a:aar:v while
+// aixfy.yml lists them as g:a:v.
 func isDirectDep(coord string, cfg *config.Config) bool {
+	c, err := resolver.ParseArtifactCoordinate(coord)
+	if err != nil {
+		return false
+	}
 	for _, dep := range append(append(append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...) {
-		if sameCoord(dep, coord) {
+		if d, err := resolver.ParseArtifactCoordinate(dep); err == nil &&
+			d.GroupID == c.GroupID && d.ArtifactID == c.ArtifactID {
 			return true
 		}
 	}

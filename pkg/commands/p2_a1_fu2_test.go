@@ -87,11 +87,15 @@ func TestIsDirectDepIncludesSharedDeps(t *testing.T) {
 	if !isDirectDep("androidx.appcompat:appcompat:aar:1.6.1", cfg) {
 		t.Errorf("isDirectDep(appcompat aar-key) = false, want true")
 	}
-	if !sameCoord("androidx.appcompat:appcompat:1.6.1", "androidx.appcompat:appcompat:aar:1.6.1") {
-		t.Errorf("sameCoord should ignore the packaging spelling")
+	if isDirectDep("com.squareup.okhttp3:okhttp-urlconnection:4.10.0", cfg) {
+		t.Errorf("isDirectDep must not confuse different artifacts")
 	}
-	if sameCoord("com.squareup.okhttp3:okhttp:4.10.0", "com.squareup.okhttp3:okhttp-urlconnection:4.10.0") {
-		t.Errorf("sameCoord must not confuse different artifacts")
+	// Final round (2026-11-23): a root declared as 2.10.1 whose
+	// transitive branch wants 2.11.0 resolves to 2.11.0 — the
+	// resolved winner is still the root and must appear in the
+	// tree, not vanish from it.
+	if !isDirectDep("com.google.code.gson:gson:2.11.0", cfg) {
+		t.Errorf("isDirectDep(gson winner 2.11.0) = false, want true")
 	}
 }
 
