@@ -6,6 +6,8 @@ package analyzer
 import (
 	"strings"
 	"testing"
+
+	"aixfy/pkg/config"
 )
 
 func audit23Diags(t *testing.T, path, lang, src string, rule SourceRule) []Diagnostic {
@@ -217,6 +219,81 @@ public class Ev extends AndroidNonvisibleComponent {
 	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: decls}
 	if diags := (&DispatchEventRule{}).Check(ctx); len(diags) != 1 {
 		t.Fatalf("wrong arg count after a text-block annotation must error, got %+v", diags)
+	}
+}
+
+// P1-5: a wildcard import plus an unqualified use must flag.
+func TestAudit23MinSdkWildcardImport(t *testing.T) {
+	cfg := &config.Config{MinSDK: 7}
+	ctx := &SourceContext{Cfg: cfg, Files: []SourceFile{
+		{Path: "A.java", Lang: "java", Lines: []string{
+			"package x;",
+			"import java.util.stream.*;",
+			"import java.time.*;",
+			"public class A {",
+			"  public void M(String text) { Stream.of(text).count(); LocalDate.now(); }",
+			"}",
+		}, Imports: []string{"java.util.stream.*", "java.time.*"}},
+	}}
+	diags := (&MinSdkApiRule{}).Check(ctx)
+	if len(diags) != 2 {
+		t.Fatalf("wildcard imports with unqualified use must flag both APIs, got %+v", diags)
+	}
+	// ... but a wildcard import with no use at all must not flag.
+	ctx.Files[0].Lines[4] = "  public void M(String text) { System.out.println(text); }"
+	if diags := (&MinSdkApiRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("unused wildcard imports must not flag, got %+v", diags)
+	}
+	// A wildcard import of an enclosing package (java.util.*) also
+	// covers the single-class APIs under it (Optional, Base64).
+	ctx.Files[0] = SourceFile{Path: "B.java", Lang: "java", Lines: []string{
+		"package x;",
+		"import java.util.*;",
+		"public class B {",
+		"  public void M() { Optional.empty(); }",
+		"}",
+	}, Imports: []string{"java.util.*"}}
+	if diags := (&MinSdkApiRule{}).Check(ctx); len(diags) != 1 || !strings.Contains(diags[0].Message, "java.util.Optional") {
+		t.Fatalf("java.util.* + Optional.empty() must flag Optional, got %+v", diags)
+	}
+}
+
+// P2-2: a same-named local shadowing the imported class must not flag.
+func TestAudit23MinSdkShadowedImport(t *testing.T) {
+	cfg := &config.Config{MinSDK: 7}
+	ctx := &SourceContext{Cfg: cfg, Files: []SourceFile{
+		{Path: "A.java", Lang: "java", Lines: []string{
+			"package x;",
+			"import java.time.LocalDate;",
+			"public class A {",
+			"  public String M() { String LocalDate = \"2024-01-01\"; return LocalDate; }",
+			"}",
+		}, Imports: []string{"java.time.LocalDate"}},
+	}}
+	if diags := (&MinSdkApiRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("shadowed import must not flag, got %+v", diags)
+	}
+	// A real use on another line still flags.
+	ctx.Files[0].Lines[3] = "  public String M() { String LocalDate = \"2024-01-01\"; return LocalDate.now().toString(); }"
+	// (LocalDate.now() here refers to the local String, not the
+	// class — so it must still NOT flag: the word is the variable.)
+	if diags := (&MinSdkApiRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("use of the shadowing variable must not flag, got %+v", diags)
+	}
+	ctx.Files[0].Lines[3] = "  public String M() { java.time.LocalDate d = java.time.LocalDate.now(); return d.toString(); }"
+	if diags := (&MinSdkApiRule{}).Check(ctx); len(diags) != 1 {
+		t.Fatalf("a fully-qualified use must still flag, got %+v", diags)
+	}
+	// A parameter named like the class shadows it on its own line.
+	ctx.Files[0] = SourceFile{Path: "B.java", Lang: "java", Lines: []string{
+		"package x;",
+		"import java.time.LocalDate;",
+		"public class B {",
+		"  public String M(String LocalDate) { return LocalDate; }",
+		"}",
+	}, Imports: []string{"java.time.LocalDate"}}
+	if diags := (&MinSdkApiRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("parameter shadowing the import must not flag, got %+v", diags)
 	}
 }
 

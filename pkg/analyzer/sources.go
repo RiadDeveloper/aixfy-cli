@@ -2398,11 +2398,71 @@ func codeBodyText(lines []string) string {
 	return b.String()
 }
 
+// wildcardApiTypes is the well-known top-level type names of each
+// package API in apisByLevel, for wildcard imports: `import
+// java.time.*` followed by a bare `LocalDate.now()` is the exact
+// shape real code takes, and the simple names are the only thing a
+// wildcard import leaves behind. Only names that actually exist in
+// the package are listed, so a same-named user type is the one
+// accepted false-positive risk (documented in apiUsedLine): a
+// word match here is treated like a named import's word match.
+var wildcardApiTypes = map[string][]string{
+	"java.time.": {
+		"LocalDate", "LocalTime", "LocalDateTime", "ZonedDateTime",
+		"OffsetDateTime", "OffsetTime", "Instant", "Duration", "Period",
+		"Year", "YearMonth", "MonthDay", "ZoneId", "ZoneOffset",
+		"DayOfWeek", "Month", "DateTimeFormatter", "Clock",
+		"ChronoUnit", "ChronoField", "TemporalAccessor", "TemporalAdjuster",
+	},
+	"java.util.stream.": {
+		"Stream", "IntStream", "LongStream", "DoubleStream",
+		"Collectors", "Collector", "StreamSupport",
+	},
+	"java.util.function.": {
+		"Function", "BiFunction", "Consumer", "BiConsumer", "Supplier",
+		"Predicate", "BiPredicate", "UnaryOperator", "BinaryOperator",
+		"ToIntFunction", "ToLongFunction", "ToDoubleFunction",
+		"IntFunction", "LongFunction", "DoubleFunction",
+		"IntConsumer", "LongConsumer", "DoubleConsumer",
+		"IntPredicate", "LongPredicate", "DoublePredicate",
+		"IntSupplier", "LongSupplier", "DoubleSupplier",
+		"IntUnaryOperator", "LongUnaryOperator", "DoubleUnaryOperator",
+		"IntBinaryOperator", "LongBinaryOperator", "DoubleBinaryOperator",
+	},
+	"java.nio.file.": {
+		"Path", "Paths", "Files", "FileSystem", "FileSystems",
+		"FileVisitor", "SimpleFileVisitor", "WatchService", "WatchKey",
+		"WatchEvent", "LinkOption", "StandardOpenOption",
+		"StandardCopyOption", "DirectoryStream", "FileStore", "PathMatcher",
+	},
+	"java.lang.invoke.": {
+		"MethodHandle", "MethodHandles", "MethodType",
+		"MethodHandleProxies", "CallSite", "MutableCallSite",
+		"VolatileCallSite", "ConstantCallSite", "LambdaMetafactory",
+		"SwitchPoint", "VarHandle",
+	},
+}
+
+// declaresName reports whether line declares a local variable, field
+// or parameter of the given name ("String LocalDate = ...",
+// "foo(String LocalDate)"), so a same-named local shadowing the
+// imported class does not count as a use of the class. It only looks
+// at this line: a declaration on an earlier line does not hide a use
+// on a later line, and a line that both declares the name and uses
+// the class for something else (a type position, "LocalDate d = ...")
+// still counts as a use.
+func declaresName(line, name string) bool {
+	re := regexp.MustCompile(`\b[\w$][\w$.<>]*\s+` + regexp.QuoteMeta(name) + `\s*(?:=|;|,|\)|\[)`)
+	return re.MatchString(line)
+}
+
 // apiUsedLine reports whether an API is actually used in the body and
 // the 1-based line of its first use: either through an import whose
 // simple name appears as a word in the body, through a wildcard import
-// (only a qualified use can prove that), or through a fully-qualified
-// reference with no import at all.
+// (whose well-known type names are matched the same way — a
+// same-named user type is the accepted false-positive risk, see
+// wildcardApiTypes), or through a fully-qualified reference with no
+// import at all.
 func apiUsedLine(imports []string, body, prefix string) (bool, int) {
 	for ln, line := range strings.Split(body, "\n") {
 		// Fully-qualified use, with or without an import.
@@ -2410,15 +2470,35 @@ func apiUsedLine(imports []string, body, prefix string) (bool, int) {
 			return true, ln + 1
 		}
 		for _, imp := range imports {
+			// Wildcard import of the API's package
+			// ("java.time.*") or of an enclosing package
+			// ("java.util.*" for java.util.Optional): the
+			// API's well-known type names are the provable uses.
+			if strings.HasSuffix(imp, ".*") {
+				pkg := strings.TrimSuffix(imp, "*")
+				if !strings.HasPrefix(prefix, pkg) {
+					continue
+				}
+				var candidates []string
+				if strings.HasSuffix(prefix, ".") {
+					candidates = wildcardApiTypes[prefix]
+				} else {
+					trimmed := strings.TrimSuffix(prefix, ".")
+					if idx := strings.LastIndex(trimmed, "."); idx >= 0 {
+						candidates = []string{trimmed[idx+1:]}
+					}
+				}
+				for _, cand := range candidates {
+					if cand != "" && wordInText(line, cand) && !declaresName(line, cand) {
+						return true, ln + 1
+					}
+				}
+				continue
+			}
 			if !strings.HasPrefix(imp, prefix) {
 				continue
 			}
 			rest := strings.TrimPrefix(imp, prefix)
-			if strings.HasPrefix(rest, "*") {
-				// "import java.time.*": the simple names are unknown,
-				// so only a qualified use counts — already checked above.
-				continue
-			}
 			// Simple name(s) of the imported class: the first segment
 			// after the prefix ("LocalDate" from java.time.LocalDate),
 			// or — when the import IS the API (java.util.Optional) — the
@@ -2441,7 +2521,7 @@ func apiUsedLine(imports []string, body, prefix string) (bool, int) {
 				}
 			}
 			for _, simple := range simples {
-				if simple != "" && wordInText(line, simple) {
+				if simple != "" && wordInText(line, simple) && !declaresName(line, simple) {
 					return true, ln + 1
 				}
 			}
