@@ -1,6 +1,10 @@
 # Aixfy
 
-Aixfy is a command-line tool for building MIT App Inventor extensions. Write your extension in Java or Kotlin, run one command, and get a ready-to-import `.aix` file — manifest, blocks, documentation and icon included.
+**Build MIT App Inventor extensions the easy way.**
+
+Aixfy is a command-line tool for building MIT App Inventor extensions. Write your extension in Java, Kotlin, or Xtend, run one command, and get a ready-to-import `.aix` file — manifest, blocks, documentation, and icon included.
+
+Extensions built with Aixfy come out much smaller than with other tools.
 
 ## Install
 
@@ -69,7 +73,7 @@ This updates the `aixfy` binary and its tool files to the latest release. Your p
 
 Download the latest release here: https://github.com/RiadDeveloper/aixfy-cli/releases
 
-Each release has builds for Windows, Linux and macOS (x86_64 and arm64).
+Each release has builds for Windows, Linux, macOS (x86_64 and arm64), and Android (Termux).
 
 ## License
 
