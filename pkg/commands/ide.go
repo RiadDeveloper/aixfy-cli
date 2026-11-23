@@ -684,6 +684,7 @@ var aixfySnippets = map[string]vscodeSnippet{
 		Scope:  "java,kotlin",
 		Body: []string{
 			"@UsesNativeLibraries(",
+			"    libraries = \"${1:libfoo.so}\",",
 			"    v7aLibraries = \"${1:libfoo.so}\",",
 			"    v8aLibraries = \"${1:libfoo.so}\",",
 			"    x86_64Libraries = \"${1:libfoo.so}\")",
@@ -705,6 +706,30 @@ var aixfySnippets = map[string]vscodeSnippet{
 			"@UsesPermissions(value = [\"${1:android.permission.CAMERA}\"])",
 		},
 		Description: "MIT @UsesPermissions: permissions this component (or, on a block, that block) needs — merged into the build-info \"permissions\" key; a permission also in src/AndroidManifest.xml is emitted once (Kotlin).",
+	},
+	"UsesPermissions (conditional)": {
+		Prefix: "@UsesPermissions",
+		Scope:  "java",
+		Body: []string{
+			"@UsesPermissions(",
+			"    value = {\"${1:android.permission.CAMERA}\"},",
+			"    constraints = {",
+			"        @PermissionConstraint(name = \"${2:android.permission.WRITE_EXTERNAL_STORAGE}\", maxSdkVersion = ${3:28})",
+			"    })",
+		},
+		Description: "MIT @UsesPermissions with a @PermissionConstraint: a permission that only applies below a max SDK version — merged into the build-info \"permissionConstraints\" key.",
+	},
+	"UsesPermissions (conditional) (Kotlin)": {
+		Prefix: "@UsesPermissions",
+		Scope:  "kotlin",
+		Body: []string{
+			"@UsesPermissions(",
+			"    value = [\"${1:android.permission.CAMERA}\"],",
+			"    constraints = [",
+			"        @PermissionConstraint(name = \"${2:android.permission.WRITE_EXTERNAL_STORAGE}\", maxSdkVersion = ${3:28})",
+			"    ])",
+		},
+		Description: "MIT @UsesPermissions with a @PermissionConstraint: a permission that only applies below a max SDK version — merged into the build-info \"permissionConstraints\" key (Kotlin).",
 	},
 	"UsesLibraries": {
 		Prefix: "@UsesLibraries",
@@ -806,7 +831,10 @@ var aixfySnippets = map[string]vscodeSnippet{
 		Prefix: "@UsesQueries",
 		Scope:  "java",
 		Body: []string{
-			"@UsesQueries(packageNames = {\"${1:com.example.other}\"})",
+			"@UsesQueries(",
+			"    packageNames = {\"${1:com.example.other}\"},",
+			"    intents = {@IntentFilterElement(actionElements = {@ActionElement(name = \"${2:android.intent.action.VIEW}\")})},",
+			"    providers = {@ProviderElement(name = \"${3:.MyProvider}\", authorities = \"${4:com.example.provider}\")})",
 		},
 		Description: "MIT @UsesQueries: <queries> entries (packages, intents, providers) for the app manifest — merged into the build-info \"queries\" key.",
 	},
@@ -814,7 +842,10 @@ var aixfySnippets = map[string]vscodeSnippet{
 		Prefix: "@UsesQueries",
 		Scope:  "kotlin",
 		Body: []string{
-			"@UsesQueries(packageNames = [\"${1:com.example.other}\"])",
+			"@UsesQueries(",
+			"    packageNames = [\"${1:com.example.other}\"],",
+			"    intents = [@IntentFilterElement(actionElements = [@ActionElement(name = \"${2:android.intent.action.VIEW}\")])],",
+			"    providers = [@ProviderElement(name = \"${3:.MyProvider}\", authorities = \"${4:com.example.provider}\")])",
 		},
 		Description: "MIT @UsesQueries: <queries> entries (packages, intents, providers) for the app manifest — merged into the build-info \"queries\" key (Kotlin).",
 	},
