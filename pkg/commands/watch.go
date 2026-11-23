@@ -126,7 +126,14 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 		lgr.Log(color.YellowString("  ⚠ Last build failed — fix the error, save, and it will rebuild."))
 	}
 
-	// Stop cleanly on Ctrl+C / SIGTERM.
+	// Stop cleanly on Ctrl+C (os.Interrupt). SIGTERM is
+	// registered too, but it can never arrive on Windows — Go
+	// only delivers os.Interrupt (Ctrl+C / Ctrl+Break) there —
+	// so on Windows Ctrl+C is the only way to stop the watcher.
+	// Registering SIGTERM is harmless on Windows (Go ignores
+	// undeliverable signals), so no build tag is needed; the
+	// comment used to promise "Ctrl+C / SIGTERM" on every OS,
+	// which overstated what Windows can deliver.
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(stop)

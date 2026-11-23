@@ -89,15 +89,27 @@ func ValidateResDir(projectDir string, xmls []string) ([]ResFile, error) {
 	}
 
 	// The res-relative paths `xmls:` already covers, normalized
-	// the same way ValidateXmls normalizes them.
+	// the same way ValidateXmls normalizes them. Keys are
+	// case-folded: a res/ file and an xmls: entry differing only
+	// by case embed the same resource on a case-insensitive
+	// filesystem (see the collision check below).
 	xmlsPaths := make(map[string]bool, len(xmls))
 	for _, x := range xmls {
 		rel := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(x, "\\", "/")))
 		if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
 			continue // ValidateXmls owns that error
 		}
-		xmlsPaths[rel] = true
+		xmlsPaths[strings.ToLower(rel)] = true
 	}
+
+	// Staged res-relative paths, case-folded: on Windows/macOS
+	// (case-insensitive filesystems) layout/mainA.xml and
+	// layout/maina.xml stage to the same file, so the second copy
+	// silently overwrites the first while the "xmls" array lists
+	// both — the same failure mode as the assets: validators.
+	// The walk is lexical, so the first-seen name in the error is
+	// deterministic.
+	seenRes := make(map[string]string)
 
 	// The walk itself cannot escape res/ — but a symlink inside
 	// res/ could point outside the project, so a linked file must
@@ -135,9 +147,13 @@ func ValidateResDir(projectDir string, xmls []string) ([]ResFile, error) {
 		if !resFilePathPattern.MatchString(rel) {
 			return fmt.Errorf("res file %q is not a valid Android resource path: the path must start with a resource directory — one of layout, values, drawable, mipmap, xml, color, menu, animator, anim (with an optional qualifier such as values-v21) — and the file name must start with a lowercase letter and contain only letters, digits, '-', '+' and '_'", rel)
 		}
-		if xmlsPaths[rel] {
+		if xmlsPaths[strings.ToLower(rel)] {
 			return fmt.Errorf("res file %q is also listed in xmls: — it would be staged twice; keep it in one place", rel)
 		}
+		if prev, ok := seenRes[strings.ToLower(rel)]; ok {
+			return fmt.Errorf("res files %q and %q differ only by case — on Windows/macOS (case-insensitive filesystems) they stage to the same file, so the second copy silently overwrites the first while the \"xmls\" array lists both; give them different file names", prev, rel)
+		}
+		seenRes[strings.ToLower(rel)] = rel
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return fmt.Errorf("res file %q cannot be read: %v", rel, err)

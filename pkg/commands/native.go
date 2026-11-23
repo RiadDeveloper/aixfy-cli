@@ -715,8 +715,13 @@ func writeStoredZipEntry(zw *zip.Writer, zipPath, srcPath string) error {
 // ANDROID_SDK_ROOT + ndk/<highest version>, then aixfy's
 // bundled-SDK location (~/workspace/tools/android-sdk/ndk/*),
 // then a user-managed ~/.aixfy/ndk, then the standard
-// ~/Android/Sdk/ndk/<highest version>. The highest version wins
-// by numeric comparison (compareBuildTools Version, shared with
+// ~/Android/Sdk/ndk/<highest version>, then — on Windows only —
+// the Android Studio default SDK root
+// %LOCALAPPDATA%\Android\Sdk\ndk\<highest version>. That last
+// step matters: a stock Android Studio install on Windows puts
+// the SDK there and sets no ANDROID_HOME, so without it a Windows
+// user with a complete SDK still got "no Android NDK found". The
+// highest version wins by numeric comparison (compareBuildTools Version, shared with
 // the AIDL tool lookup), never lexicographic — "9.x" must not
 // beat "10.x". A directory only counts when it holds
 // source.properties (a real NDK install), so a stray directory
@@ -739,6 +744,26 @@ func findNDK() (path, version string) {
 // environment (an explicit path that names nothing usable is
 // reported by the caller, not hidden here).
 func findNDKWithPath(explicit string) (path, version string) {
+	return findNDKWithPathForGOOS(explicit, runtime.GOOS)
+}
+
+// defaultWindowsSDKRoot is the Android Studio default SDK root
+// on Windows, %LOCALAPPDATA%\Android\Sdk — read from the
+// environment, never a hardcoded C:\Users\... prefix, so it
+// follows the user no matter where their profile lives. "" when
+// LOCALAPPDATA is unset.
+func defaultWindowsSDKRoot() string {
+	if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+		return filepath.Join(local, "Android", "Sdk")
+	}
+	return ""
+}
+
+// findNDKWithPathForGOOS is findNDKWithPath parameterised by
+// GOOS (same pattern as ndkHostPrebuiltDirsFor): the Windows
+// default-SDK probe only runs when goos is "windows", and tests
+// can exercise it on Linux by passing "windows".
+func findNDKWithPathForGOOS(explicit, goos string) (path, version string) {
 	if dir := strings.TrimSpace(explicit); dir != "" {
 		if v, ok := ndkVersion(dir); ok {
 			return dir, v
@@ -765,6 +790,13 @@ func findNDKWithPath(explicit string) (path, version string) {
 		}
 		if dir, v := newestNDKIn(filepath.Join(home, "Android", "Sdk", "ndk")); dir != "" {
 			return dir, v
+		}
+	}
+	if goos == "windows" {
+		if sdkRoot := defaultWindowsSDKRoot(); sdkRoot != "" {
+			if dir, v := newestNDKIn(filepath.Join(sdkRoot, "ndk")); dir != "" {
+				return dir, v
+			}
 		}
 	}
 	return "", ""

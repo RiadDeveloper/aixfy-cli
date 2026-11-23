@@ -59,10 +59,13 @@ func ValidateAppAssets(projectDir string, entries []string, assets []string) ([]
 	// not full paths: every asset stages as assets/<basename>, so a
 	// nested entry like img/logo.png collides with app asset logo.png
 	// — the full-path form never matched and let the collision through.
+	// Keys are case-folded: on Windows/macOS (case-insensitive
+	// filesystems) Logo.png and logo.png stage to the same file,
+	// so a case-only difference is a collision, not two assets.
 	assetNames := make(map[string]bool, len(assets))
 	for _, a := range assets {
 		rel := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(a, "\\", "/")))
-		assetNames[filepath.Base(rel)] = true
+		assetNames[strings.ToLower(filepath.Base(rel))] = true
 	}
 	seenEntry := make(map[string]bool, len(entries))
 	seenName := make(map[string]string, len(entries))
@@ -104,12 +107,16 @@ func ValidateAppAssets(projectDir string, entries []string, assets []string) ([]
 			return nil, fmt.Errorf("app asset %q cannot be resolved: %v", entry, err)
 		}
 		name := filepath.ToSlash(filepath.Base(rel))
-		if prev, ok := seenName[name]; ok {
-			return nil, fmt.Errorf("app assets %q and %q would both stage as assets/%s — give them different file names", prev, entry, name)
+		// The staged name is compared case-folded (see assetNames
+		// above): Logo.png vs logo.png collide on case-insensitive
+		// filesystems even though the listed paths differ.
+		foldedName := strings.ToLower(name)
+		if prev, ok := seenName[foldedName]; ok {
+			return nil, fmt.Errorf("app assets %q and %q would both stage as assets/%s — they differ only by case, so on Windows/macOS the second copy silently overwrites the first while components.json lists both names; give them different file names", prev, entry, name)
 		}
-		seenName[name] = entry
-		if assetNames[name] {
-			return nil, fmt.Errorf("app asset %q would stage as assets/%s, which is already provided by assets: — keep it in one place", entry, name)
+		seenName[foldedName] = entry
+		if assetNames[foldedName] {
+			return nil, fmt.Errorf("app asset %q would stage as assets/%s, which is already provided by assets: (possibly differing only by case) — keep it in one place", entry, name)
 		}
 		out = append(out, AppAsset{Entry: rel, Name: name})
 	}

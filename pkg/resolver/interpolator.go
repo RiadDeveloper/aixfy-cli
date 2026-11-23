@@ -22,6 +22,32 @@ type JavaSystemProperties struct {
 	UserDir       string
 }
 
+// resolveUserHome returns the home directory Maven's user.home
+// needs, parameterised by GOOS (same pattern as
+// ndkHostPrebuiltDirsFor in pkg/commands): on Windows it is
+// %USERPROFILE% — never $HOME, which under Git Bash/MSYS2 is a
+// Unix-style path (/c/Users/name) a JVM process cannot use as a
+// home directory. os.UserHomeDir on Windows reads %USERPROFILE%
+// (verified against Go 1.27.4's os/file.go), so the USERPROFILE
+// branch below is exactly what it returns; it is read directly
+// here so the Windows branch stays testable on Linux. The env
+// vars are only the fallback when the primary lookup comes back
+// empty.
+func resolveUserHome(goos string) string {
+	if goos == "windows" {
+		if home := strings.TrimSpace(os.Getenv("USERPROFILE")); home != "" {
+			return home
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	if home := strings.TrimSpace(os.Getenv("HOME")); home != "" {
+		return home
+	}
+	return strings.TrimSpace(os.Getenv("USERPROFILE"))
+}
+
 func NewJavaSystemProperties() JavaSystemProperties {
 	isWindows := runtime.GOOS == "windows"
 	fileSep := "/"
@@ -33,10 +59,7 @@ func NewJavaSystemProperties() JavaSystemProperties {
 		lineSep = "\r\n"
 	}
 
-	userHome := os.Getenv("HOME")
-	if userHome == "" {
-		userHome = os.Getenv("USERPROFILE")
-	}
+	userHome := resolveUserHome(runtime.GOOS)
 
 	userName := os.Getenv("USER")
 	if userName == "" {
