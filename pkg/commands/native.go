@@ -533,7 +533,11 @@ func filterNativeBuildInfos(path string, targetABIs []string) (bool, error) {
 // published — the Designer refuses extensions over 4 MB, so the
 // author must shrink it (strip the .so files, ship fewer ABIs,
 // shrink the Java side with R8) before it can be imported.
-func aixSizeWarning(aixPath string, nativeLibs []NativeLib) string {
+// published says whether this run published the file (a full
+// build) or is re-reporting the .aix a previous build published
+// (the fingerprint-skip path, which publishes nothing) — the
+// wording must not claim a skipped run published anything.
+func aixSizeWarning(aixPath string, nativeLibs []NativeLib, published bool) string {
 	fi, err := os.Stat(aixPath)
 	if err != nil {
 		return ""
@@ -542,7 +546,12 @@ func aixSizeWarning(aixPath string, nativeLibs []NativeLib) string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, ".aix is %s, OVER the 4 MB Designer limit (%d bytes) — the Designer refuses extensions over 4 MB, so this .aix cannot be imported until you shrink it. The build succeeded and the file was published", formatBytes(fi.Size()), MaxAixSizeBytes)
+	fmt.Fprintf(&b, ".aix is %s, OVER the 4 MB Designer limit (%d bytes) — the Designer refuses extensions over 4 MB, so this .aix cannot be imported until you shrink it. ", formatBytes(fi.Size()), MaxAixSizeBytes)
+	if published {
+		fmt.Fprintf(&b, "The build succeeded and the file was published")
+	} else {
+		fmt.Fprintf(&b, "Nothing was rebuilt in this run — this is the .aix the last build published")
+	}
 	if len(nativeLibs) > 0 {
 		var nativeTotal int64
 		fmt.Fprintf(&b, "; native libraries:")
@@ -560,6 +569,39 @@ func aixSizeWarning(aixPath string, nativeLibs []NativeLib) string {
 	}
 	fmt.Fprintf(&b, ". Shrink the extension: strip the .so files (on by default), ship fewer ABIs with native.target_abis (arm64-v8a alone is usually enough), or shrink the Java side with R8 (R8: true).")
 	return b.String()
+}
+
+// nativeLibsFromAix re-derives the staged native libraries from
+// a finished .aix: entries at <package>/files/<abi>/<name>.so
+// (the phase-1 staging layout, see aixZipMethod). The
+// fingerprint-skip path has no validated native list — the build
+// that staged them is long gone — so the oversize warning
+// re-reads them from the file it is warning about instead of
+// passing nil. Sizes are the uncompressed entry sizes, i.e. the
+// stripped sizes as shipped. A non-zip or .so-less file yields
+// nil, and the warning simply omits the itemisation.
+func nativeLibsFromAix(aixPath string) []NativeLib {
+	r, err := zip.OpenReader(aixPath)
+	if err != nil {
+		return nil
+	}
+	defer r.Close()
+	var libs []NativeLib
+	for _, f := range r.File {
+		parts := strings.Split(f.Name, "/")
+		if len(parts) != 4 || parts[1] != "files" || !isNativeABI(parts[2]) ||
+			!strings.HasSuffix(strings.ToLower(parts[3]), ".so") {
+			continue
+		}
+		libs = append(libs, NativeLib{ABI: parts[2], Name: parts[3], StrippedSize: int64(f.UncompressedSize64)})
+	}
+	sort.Slice(libs, func(i, j int) bool {
+		if libs[i].ABI != libs[j].ABI {
+			return libs[i].ABI < libs[j].ABI
+		}
+		return libs[i].Name < libs[j].Name
+	})
+	return libs
 }
 
 // largestZipEntries lists the biggest entries of a zip file by
@@ -613,8 +655,9 @@ func formatBytes(n int64) string {
 // STORED costs 65,432 B where DEFLATE costs 25,262 B, a 40,170 B
 // (61%) saving — STORED is ~2.6x the DEFLATE size, and the whole
 // payload counts against the 4 MB Designer limit. So a large
-// native library can fail the size gate here that would have fit
-// DEFLATED; ship fewer ABIs (native.target_abis) when that bites.
+// native library can trip the oversize warning here that would
+// have fit DEFLATED; ship fewer ABIs (native.target_abis) when
+// that bites.
 func aixZipMethod(zipPath string) uint16 {
 	parts := strings.Split(zipPath, "/")
 	// <package>/files/<abi>/<lib>.so — the package is the first

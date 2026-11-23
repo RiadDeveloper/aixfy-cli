@@ -54,7 +54,7 @@ Verify the rebuilt jar by building a real project and checking
   (support removed in r17) — the fixture covers 3 ABIs, like MIT's
   PhoneStatus; the armeabi path is unit-tested only. Fast's public
   topic/wiki document no NDK size control at all, so aixfy's
-  stripping/4 MB enforcement is its own, from NDK best practice.
+  stripping/4 MB warning is its own, from NDK best practice.
   Native libs are APK/AAB-only (no Companion path) — never
   `System.loadLibrary` from a static initializer.
 
@@ -640,7 +640,9 @@ including `lint.jar` inside an AAR, so `aixfy jetify` crashed on stock
 DepTest: `IllegalArgumentException` at
 `org.objectweb.asm.ClassReader.<init>(ClassReader.java:160)`, because
 `androidx.activity:activity:1.6.0` ships lint classes compiled to Java
-11 (major 55). ASM 9.11.1 caps at Java 25 (major 69); it replaced
+11 (major 55). ASM 9.11.1 parses class files up to at least major 71 (majors
+69–71 verified stripped live, 2026-11-23; majors 75 and 100 are
+copied through with a warning, never failing the build); it replaced
 ASM 9.7 (cap Java 23, major 67) in Batch B (2026-11-22), alongside
 `lib/tools/asm-9.6.jar` → `asm-9.11.1.jar` (the jar `obfuscate_strings`
 and `deannotate` run on), because ASM <9.11 carries CVE-2026-110263 /

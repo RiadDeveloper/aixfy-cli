@@ -423,7 +423,11 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 				// build succeeded — but the Designer cannot
 				// import it until it is under 4 MB. The skip
 				// still applies; the warning just says so.
-				if w := aixSizeWarning(st.AixFile, nil); w != "" {
+				// The skip path has no validated native list, so
+				// re-derive it from the .aix itself — otherwise
+				// the warning omits the native itemisation the
+				// full-build warning carries.
+				if w := aixSizeWarning(st.AixFile, nativeLibsFromAix(st.AixFile), false); w != "" {
 					bc.lgr.Warn(w)
 				}
 				bc.outputAix = st.AixFile
@@ -891,7 +895,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	if cfg.Native != nil {
 		bc.logNativeSizeBreakdown()
 	}
-	if w := aixSizeWarning(bc.outputAix, bc.validatedNative); w != "" {
+	if w := aixSizeWarning(bc.outputAix, bc.validatedNative, true); w != "" {
 		bc.lgr.Warn(w)
 	}
 
@@ -2591,8 +2595,9 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 			return fmt.Errorf("failed to restore .kotlin_module metadata to R8 output: %w", err)
 		}
 	}
-	// Strip SourceFile / LineNumberTable / LocalVariableTable debug
-	// attributes from the shrunk classes. R8 cannot do this itself:
+	// Strip SourceFile / SourceDebugExtension / LineNumberTable /
+	// LocalVariableTable debug attributes from the shrunk classes.
+	// R8 cannot do this itself:
 	// `-keepattributes !SourceFile,!LineNumberTable` parses but is
 	// a no-op (R8's pg-compat parser accepts `!` and
 	// ProguardKeepAttributes.update() only lets `!` block a later
@@ -2605,13 +2610,19 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// the bundled R8 9.1.31, 2026-11-23; see
 	// ~/workspace/aixfy-cli-go-analysis/r8-strip/). The ASM
 	// SKIP_DEBUG pass is therefore the mechanism: it drops exactly
-	// those four attributes and nothing else (annotations,
-	// Signature, InnerClasses and StackMapTable pass through).
+	// those five attributes and nothing else — annotations,
+	// Signature, InnerClasses and StackMapTable pass through when
+	// present. (On real R8 output they mostly are not present:
+	// the R8 rules keep only RuntimeVisibleAnnotations, so shipped
+	// classes carry no Signature/InnerClasses/Exceptions for the
+	// strip to preserve. The guarantee is that the strip does not
+	// remove them, proved on synthetic input by the unit test —
+	// not that R8 emits them.)
 	// Measured on AdMob's shrunk jar: 1,503,440 B -> 1,256,286 B
 	// (-247,154 B). Tradeoff, deliberate: stack traces from the
 	// shipped extension lose file names and line numbers (class
-	// and method still report, and R8's mapping file keeps the
-	// line mapping for retracing) — the same tradeoff the
+	// and method still report; no mapping file is retained, so
+	// there is nothing to retrace with) — the same tradeoff the
 	// ProGuard path already ships, since ProGuard strips these
 	// attributes by default. R8 path only: the ProGuard path
 	// needs no strip and is untouched.

@@ -546,7 +546,7 @@ func TestAixSizeWarning(t *testing.T) {
 	if err := os.WriteFile(small, []byte("tiny"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if w := aixSizeWarning(small, nil); w != "" {
+	if w := aixSizeWarning(small, nil, true); w != "" {
 		t.Errorf("small .aix warned: %q", w)
 	}
 	// An oversize .aix: a real zip holding one big STORED entry,
@@ -577,7 +577,7 @@ func TestAixSizeWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	native := []NativeLib{{Entry: "jni/arm64-v8a/libbig.so", ABI: "arm64-v8a", Name: "libbig.so", StrippedSize: 3 * 1024 * 1024}}
-	w := aixSizeWarning(big, native)
+	w := aixSizeWarning(big, native, true)
 	if w == "" {
 		t.Fatal("oversize .aix produced no warning")
 	}
@@ -588,6 +588,79 @@ func TestAixSizeWarning(t *testing.T) {
 	}
 	if strings.Contains(w, "fail") {
 		t.Errorf("oversize warning must not say the build fails: %q", w)
+	}
+	// The fingerprint-skip path re-reports an oversize .aix it did
+	// not publish: its warning must say nothing was rebuilt and
+	// must not claim the file was published in this run.
+	skipW := aixSizeWarning(big, native, false)
+	if skipW == "" {
+		t.Fatal("skip-path oversize .aix produced no warning")
+	}
+	if strings.Contains(skipW, "was published") {
+		t.Errorf("skip-path warning must not say the file was published: %q", skipW)
+	}
+	if !strings.Contains(skipW, "Nothing was rebuilt") {
+		t.Errorf("skip-path warning must say nothing was rebuilt: %q", skipW)
+	}
+}
+
+func TestNativeLibsFromAix(t *testing.T) {
+	dir := t.TempDir()
+	// A big .aix holding one .so per ABI plus decoys: a text file
+	// under files/, a .so at the wrong depth, and a non-native ABI
+	// dir. Only the three real staged .so entries may come back.
+	raw := filepath.Join(dir, "rawfile.bin")
+	blob := make([]byte, MaxAixSizeBytes+1024)
+	for i := range blob {
+		blob[i] = byte(i)
+	}
+	if err := os.WriteFile(raw, blob, 0644); err != nil {
+		t.Fatal(err)
+	}
+	aixPath := filepath.Join(dir, "big.aix")
+	out, err := os.Create(aixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(out)
+	for _, p := range []string{
+		"com.example.big/files/arm64-v8a/libbig.so",
+		"com.example.big/files/armeabi-v7a/libbig.so",
+		"com.example.big/files/x86_64/libbig.so",
+		"com.example.big/files/arm64-v8a/readme.txt",
+		"com.example.big/files/libtop.so",
+		"com.example.big/files/mips/libbig.so",
+		"com.example.big/files/AndroidRuntime.jar",
+	} {
+		if err := writeStoredZipEntry(zw, p, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	libs := nativeLibsFromAix(aixPath)
+	if len(libs) != 3 {
+		t.Fatalf("nativeLibsFromAix returned %d libs, want 3: %+v", len(libs), libs)
+	}
+	for _, lib := range libs {
+		if lib.Name != "libbig.so" || lib.StrippedSize != int64(len(blob)) {
+			t.Errorf("unexpected lib: %+v", lib)
+		}
+	}
+	// End to end for the skip path: the warning built from the
+	// re-derived list itemises the natives, like the full build.
+	w := aixSizeWarning(aixPath, libs, false)
+	for _, want := range []string{"native total", "arm64-v8a", "armeabi-v7a", "x86_64"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("skip-path warning %q does not name %q", w, want)
+		}
+	}
+	if got := nativeLibsFromAix(filepath.Join(dir, "missing.aix")); got != nil {
+		t.Errorf("nativeLibsFromAix(missing file) = %v, want nil", got)
 	}
 }
 

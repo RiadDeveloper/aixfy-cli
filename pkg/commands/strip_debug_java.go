@@ -1,8 +1,14 @@
 package commands
 
 // stripDebugJava is the ASM pass that removes debug attributes
-// (SourceFile, LineNumberTable, LocalVariableTable,
-// LocalVariableTypeTable) from every class in a jar, in place. It
+// (SourceFile, SourceDebugExtension, LineNumberTable,
+// LocalVariableTable, LocalVariableTypeTable) from every class in
+// a jar, in place. ClassReader.SKIP_DEBUG drops all five —
+// SourceDebugExtension is the SMAP attribute (Kotlin inline
+// functions carry one). The SMAP text itself survives inside the
+// kotlin.jvm.internal.SourceDebugExtension runtime annotation,
+// which the pass keeps, so the only loss is debugger stepping
+// into inlined Kotlin code. It
 // runs as a single-file Java program
 // (java -cp asm-9.11.1.jar StripDebug.java <jar>), the same shape
 // as obfuscateStringsJava: the tool is embedded here so it ships
@@ -32,21 +38,28 @@ package commands
 //     output), making the jar BIGGER — so no allowlist is added.
 //
 // The ASM pass is therefore the mechanism: ClassReader.SKIP_DEBUG
-// drops exactly the four debug attributes and nothing else.
+// drops exactly the five debug attributes and nothing else.
 // Measured on AdMob's R8-shrunk AndroidRuntime.jar: 1,503,440 B
-// -> 1,256,286 B (-247,154 B, -16%) with annotations, Signature
-// and InnerClasses untouched (javap -v verified).
+// -> 1,256,286 B (-247,154 B, -16%) with annotations untouched
+// (javap -v verified). Note Signature/InnerClasses are not in
+// real R8 output at all — the R8 rules keep only
+// RuntimeVisibleAnnotations — so there was nothing of those to
+// preserve there; the strip's guarantee is only that it does not
+// remove them when present (unit test, synthetic input).
 //
 // TRADEOFF (documented, deliberate): stack traces from the shipped
 // extension lose file names and line numbers — crashes still
-// report the class and method, and R8's mapping file still carries
-// the line mapping for retracing. This matches what the ProGuard
+// report the class and method. No mapping file is retained (the
+// build passes no --pg-map-output), so there is nothing to
+// retrace with afterwards. This matches what the ProGuard
 // path already ships (ProGuard strips these attributes by
 // default, which is why ProGuard builds run ~500 KB smaller than
 // R8 builds of the same classes).
 //
 // SAFETY: a class ASM cannot parse (a class-file version newer
-// than ASM 9.11.1's Java 25 cap) is copied through unchanged
+// than the bundled ASM 9.11.1 supports — majors up to 71 were
+// verified stripped live, 2026-11-23; 75 and 100 are copied
+// through with a warning) is copied through unchanged
 // with a warning, never failing the build — perfect working
 // comes first, size second. Entry order, entry times and all
 // non-class entries (.kotlin_module resources included) pass
@@ -58,8 +71,6 @@ import java.nio.file.*;
 import java.util.zip.*;
 
 public class StripDebug {
-    private static final long FIXED_TIME_MS = 315532800000L;
-
     public static void main(String[] args) throws Exception {
         Path jarPath = Paths.get(args[0]);
         long beforeBytes = Files.size(jarPath);
@@ -114,9 +125,9 @@ public class StripDebug {
         try {
             ClassReader cr = new ClassReader(classBytes);
             ClassWriter cw = new ClassWriter(0);
-            // SKIP_DEBUG drops SourceFile, LineNumberTable,
-            // LocalVariableTable and LocalVariableTypeTable, and
-            // nothing else. Flag 0 (no COMPUTE_MAXS/FRAMES):
+            // SKIP_DEBUG drops SourceFile, SourceDebugExtension,
+            // LineNumberTable, LocalVariableTable and
+            // LocalVariableTypeTable, and nothing else. Flag 0 (no COMPUTE_MAXS/FRAMES):
             // the code is untouched, so max stack/locals and the
             // StackMapTable pass through exactly as written.
             cr.accept(cw, ClassReader.SKIP_DEBUG);
