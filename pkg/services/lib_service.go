@@ -1252,6 +1252,14 @@ var toolDirNewName = map[string]string{
 	"proguard":        "optimizers/proguard",
 }
 
+// TranslateToolPath is the exported form of translateToolPath, for
+// callers outside services (e.g. the upgrade's cache-box rewrite)
+// that must translate an old-layout tool-tree-relative path with
+// exactly the same rules the runtime healing uses.
+func TranslateToolPath(remainder string) string {
+	return translateToolPath(remainder)
+}
+
 // translateToolPath maps the first segment of a tool-tree-relative
 // path (slash-separated) from its old-layout name to its new one,
 // and moves d8.jar/r8.jar from tools/ to optimizers/r8/. Names
@@ -1269,6 +1277,47 @@ func translateToolPath(remainder string) string {
 		return filepath.FromSlash(newSeg + "/" + rest)
 	}
 	return filepath.FromSlash(slash)
+}
+
+// oldToolDirs are the tool-tree dir names of the pre-Phase-2 layout,
+// as they appear under the old "lib/" wrapper. They are the only
+// segments a cross-root stale path may be healed through: a Maven
+// path's tool-like segments (com/google/android/...) never follow a
+// literal "lib" segment, so Maven-cache paths can never match (J12).
+var oldToolDirs = map[string]bool{
+	"android":         true,
+	"appinventor":     true,
+	"kotlin-compiler": true,
+	"xtend-compiler":  true,
+	"proguard":        true,
+	"tools":           true,
+	"dependencies":    true,
+	"cache":           true,
+}
+
+// healCrossRootPath tries to interpret path as an old-layout
+// tool-tree path written under a DIFFERENT install root than
+// libRoot (a stale CacheBox index: the repo tree's box read from a
+// temp-dir binary, or a per-user cache written by an old install
+// before a reinstall to a new directory). It scans the path's
+// segments for a "lib/<tool dir>/" pair, takes the remainder
+// starting at the tool dir, translates it with translateToolPath,
+// and joins it under the CURRENT libRoot. The first candidate
+// that exists on disk wins; "" means no healing applies. Callers
+// must only use the result when the stored path itself is missing.
+func healCrossRootPath(libRoot, path string) string {
+	segs := strings.Split(filepath.ToSlash(path), "/")
+	for i := 0; i+1 < len(segs); i++ {
+		if segs[i] != "lib" || !oldToolDirs[segs[i+1]] {
+			continue
+		}
+		remainder := strings.Join(segs[i+1:], "/")
+		candidate := filepath.Join(libRoot, translateToolPath(remainder))
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return ""
 }
 
 func (ls *LibService) adjustArtifactPaths(art *resolver.Artifact) {
@@ -1303,13 +1352,38 @@ func (ls *LibService) adjustArtifactPaths(art *resolver.Artifact) {
 		// which does not exist (J12 AarRes, Phase 4). Any
 		// cached artifact path containing a bare "android"
 		// segment (every com.google.android.* group) was
-		// mangled the same way. Paths outside the tool tree —
-		// Maven caches, user home dirs, other machines' roots —
-		// are left untouched: a missing file there is a real
-		// miss, and the sync check re-resolves it instead of
-		// silently pointing at a nonexistent platform/ path.
+		// mangled the same way. Paths outside the tool tree
+		// are healed only through healCrossRootPath below: a
+		// missing stored path that carries a literal
+		// "lib/<tool dir>/" tail is reinterpreted under the
+		// current libRoot, and only when the candidate exists.
+		// Anything else outside the tree — Maven caches, user
+		// home dirs, other machines' roots — is left untouched:
+		// a missing file there is a real miss, and the sync
+		// check re-resolves it instead of silently pointing at
+		// a nonexistent platform/ path.
 		rel, err := filepath.Rel(libRoot, path)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			// Cross-root stale path: the stored path lives under
+			// a different install root than the current one.
+			// A stored path that still exists on disk is valid
+			// as-is (a Maven-cache hit, or another live root);
+			// a missing one may be an old-layout tool-tree path
+			// from the other root — reinterpret its tool-tree
+			// tail under the current libRoot. Only a literal
+			// "lib/<tool dir>/" pair counts, and the candidate
+			// is used only when it exists, so a Maven path can
+			// never be rewritten (J12) and a miss still names
+			// the real file instead of a rewritten one.
+			if !filepath.IsAbs(path) {
+				return path
+			}
+			if _, err := os.Stat(path); err == nil {
+				return path
+			}
+			if healed := healCrossRootPath(libRoot, path); healed != "" {
+				return healed
+			}
 			return path
 		}
 		// The old layout kept the tree under lib/: strip that

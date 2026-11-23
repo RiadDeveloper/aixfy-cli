@@ -3,11 +3,14 @@ package commands
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 )
 
@@ -334,6 +337,40 @@ func TestMigrateOldLayout(t *testing.T) {
 	writeTestFile(t, home, "lib/tools/jetifier.jar", "jetifier")
 	writeTestFile(t, home, "lib/dependencies/com/example/foo/1.0/foo-1.0.jar", "dep")
 	writeTestFile(t, home, "lib/cache/ai2-provided-deps.json", "{}")
+	// A CacheBox index whose stored paths still point at lib/:
+	// the foo entry heals (its jar lands under dependencies/),
+	// the gone entry stays verbatim (no translated file exists),
+	// and the Maven-cache entry stays verbatim (no lib/ prefix).
+	boxJSON := fmt.Sprintf(`{
+  "com.example:foo:1.0": {
+    "coordinate": "com.example:foo:1.0",
+    "scope": "compile",
+    "artifactFile": %q,
+    "sourcesJar": "",
+    "dependencies": null,
+    "packaging": "jar"
+  },
+  "com.example:gone:1.0": {
+    "coordinate": "com.example:gone:1.0",
+    "scope": "compile",
+    "artifactFile": %q,
+    "sourcesJar": "",
+    "dependencies": null,
+    "packaging": "jar"
+  },
+  "com.google.android.material:material:1.9.0": {
+    "coordinate": "com.google.android.material:material:1.9.0",
+    "scope": "compile",
+    "artifactFile": %q,
+    "sourcesJar": "",
+    "dependencies": null,
+    "packaging": "jar"
+  }
+}`,
+		filepath.ToSlash(filepath.Join(home, "lib", "dependencies", "com", "example", "foo", "1.0", "foo-1.0.jar")),
+		filepath.ToSlash(filepath.Join(home, "lib", "dependencies", "com", "example", "gone", "1.0", "gone-1.0.jar")),
+		filepath.ToSlash(filepath.Join(home, "maven-cache", "maven2", "com", "google", "android", "material", "material", "1.9.0", "material-1.9.0.aar")))
+	writeTestFile(t, home, "lib/cache/build-libs.json", boxJSON)
 
 	migrated, err := migrateOldLayout(home)
 	if err != nil {
@@ -367,6 +404,27 @@ func TestMigrateOldLayout(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "tools", "d8.jar")); !os.IsNotExist(err) {
 		t.Error("d8.jar landed in tools/ instead of optimizers/r8/")
+	}
+
+	// The moved CacheBox index was rewritten in place: the entry
+	// whose jar exists at the new home points there now, the
+	// unhealable and Maven entries are byte-identical.
+	boxRaw, err := os.ReadFile(filepath.Join(home, "cache", "build-libs.json"))
+	if err != nil {
+		t.Fatalf("migrated build-libs.json missing: %v", err)
+	}
+	var box map[string]resolver.Artifact
+	if err := json.Unmarshal(boxRaw, &box); err != nil {
+		t.Fatalf("migrated build-libs.json does not parse: %v", err)
+	}
+	if got := filepath.Clean(box["com.example:foo:1.0"].ArtifactFile); got != filepath.Join(home, "dependencies", "com", "example", "foo", "1.0", "foo-1.0.jar") {
+		t.Errorf("box foo entry = %q, want the new-layout path", box["com.example:foo:1.0"].ArtifactFile)
+	}
+	if got := filepath.Clean(box["com.example:gone:1.0"].ArtifactFile); got != filepath.Join(home, "lib", "dependencies", "com", "example", "gone", "1.0", "gone-1.0.jar") {
+		t.Errorf("box gone entry was rewritten: %q", box["com.example:gone:1.0"].ArtifactFile)
+	}
+	if got := box["com.google.android.material:material:1.9.0"].ArtifactFile; !strings.Contains(got, filepath.Join("com", "google", "android", "material")) {
+		t.Errorf("box Maven entry was rewritten: %q", got)
 	}
 
 	// Second run: nothing left to move.

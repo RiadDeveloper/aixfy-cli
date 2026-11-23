@@ -11,7 +11,9 @@ import (
 	"sort"
 	"strings"
 
+	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 )
 
 // Tool-file updates for `aixfy upgrade`.
@@ -175,7 +177,78 @@ func migrateOldLayout(homeDir string) (bool, error) {
 	if entries, err := os.ReadDir(filepath.Join(homeDir, "lib")); err == nil && len(entries) == 0 {
 		_ = os.Remove(filepath.Join(homeDir, "lib"))
 	}
+	// The CacheBox indexes moved out of lib/ with the cache dir,
+	// but the artifact paths stored inside them still point at
+	// <homeDir>/lib/... — rewrite those to their new homes so an
+	// upgraded install leaves clean indexes behind. Best effort:
+	// the runtime healing in adjustArtifactPaths covers any entry
+	// this misses, so a failure here never blocks the upgrade.
+	rewriteStaleCacheBoxPaths(homeDir)
 	return moved, nil
+}
+
+// rewriteStaleCacheBoxPaths rewrites stored artifact paths in the
+// two CacheBox index files under <homeDir>/cache/ after an
+// old-layout migration: an entry whose ArtifactFile/SourcesJar
+// still starts with <homeDir>/lib/ is re-pointed at the translated
+// new-layout location — but only when the translated file actually
+// exists there. A file is written back only when at least one entry
+// changed, with the same MarshalIndent shape the CacheBox itself
+// writes, via temp file + rename. Files that do not parse as
+// artifact maps are left untouched.
+func rewriteStaleCacheBoxPaths(homeDir string) {
+	cacheDir := filepath.Join(homeDir, "cache")
+	oldPrefix := filepath.Join(homeDir, "lib") + string(filepath.Separator)
+	for _, name := range []string{utils.BuildLibsBoxName, utils.ProvidedDepsBoxName} {
+		rewriteCacheBoxPaths(filepath.Join(cacheDir, name+".json"), homeDir, oldPrefix)
+	}
+}
+
+func rewriteCacheBoxPaths(path, homeDir, oldPrefix string) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var data map[string]resolver.Artifact
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return
+	}
+	changed := false
+	rewrite := func(p string) string {
+		if !strings.HasPrefix(p, oldPrefix) {
+			return p
+		}
+		rel := strings.TrimPrefix(p, oldPrefix)
+		translated := filepath.Join(homeDir, services.TranslateToolPath(filepath.ToSlash(rel)))
+		if filepath.Clean(translated) == filepath.Clean(p) {
+			return p
+		}
+		if _, err := os.Stat(translated); err != nil {
+			return p
+		}
+		changed = true
+		return translated
+	}
+	for key, art := range data {
+		art.ArtifactFile = rewrite(art.ArtifactFile)
+		art.SourcesJar = rewrite(art.SourcesJar)
+		data[key] = art
+	}
+	if !changed {
+		return
+	}
+	out, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := fmt.Sprintf("%s.tmp.%d", path, os.Getpid())
+	if err := os.WriteFile(tmp, out, 0644); err != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+	}
 }
 
 // confinedToolPath resolves a manifest file key against libRoot and

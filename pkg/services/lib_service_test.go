@@ -218,6 +218,73 @@ func TestAdjustArtifactPathsMavenCacheAndroidGroup(t *testing.T) {
 	}
 }
 
+// A stale cross-root path heals: a CacheBox index written by an
+// old install (or the repo tree's box read from a temp-dir binary)
+// points at <other-root>/lib/dependencies/... while the current
+// libRoot holds the same jar under dependencies/... — the stored
+// path is missing, so the tool-tree tail is reinterpreted under
+// the current root. A Maven-cache path outside the root never
+// heals (no "lib/<tool dir>/" pair), and a stale path whose
+// candidate does not exist stays verbatim.
+func TestAdjustArtifactPathsCrossRootStaleLib(t *testing.T) {
+	tmpDir := t.TempDir()
+	// New-layout install root: platform/ marks the tool tree, and
+	// the jar lives under dependencies/ at the top level.
+	if err := os.MkdirAll(filepath.Join(tmpDir, "platform", "android-36"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "platform", "android-36", "android.jar"), []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The jar lives under the CURRENT root, new layout.
+	stdlibRel := filepath.Join("dependencies", "org", "jetbrains", "kotlin", "kotlin-stdlib", "2.4.21", "kotlin-stdlib-2.4.21.jar")
+	newPath := filepath.Join(tmpDir, stdlibRel)
+	if err := os.MkdirAll(filepath.Dir(newPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	lgr := NewLogger()
+	fs, err := NewFileService(tmpDir, lgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := &LibService{fs: fs, lgr: lgr}
+
+	oldRoot := t.TempDir()
+	stale := filepath.Join(oldRoot, "lib", stdlibRel)
+	art := &resolver.Artifact{
+		Coordinate:   "org.jetbrains.kotlin:kotlin-stdlib:2.4.21",
+		ArtifactFile: stale,
+		// A stale Maven-cache path outside the root: no
+		// "lib/<tool dir>/" pair, so it must stay verbatim
+		// even though the file is missing.
+		SourcesJar: filepath.Join(oldRoot, "maven-cache", "maven2", "com", "google", "android", "material", "material", "1.9.0", "material-1.9.0-sources.jar"),
+	}
+	ls.adjustArtifactPaths(art)
+	if filepath.Clean(art.ArtifactFile) != filepath.Clean(newPath) {
+		t.Errorf("stale cross-root path was not healed: got %s, want %s", art.ArtifactFile, newPath)
+	}
+	if !strings.Contains(art.SourcesJar, filepath.Join("com", "google", "android", "material")) {
+		t.Errorf("Maven-cache path was rewritten: got %s", art.SourcesJar)
+	}
+	if filepath.Clean(art.SourcesJar) != filepath.Join(oldRoot, "maven-cache", "maven2", "com", "google", "android", "material", "material", "1.9.0", "material-1.9.0-sources.jar") {
+		t.Errorf("Maven-cache path changed: got %s", art.SourcesJar)
+	}
+
+	// Stale path, candidate missing: stays verbatim so the
+	// failure names the real file.
+	art2 := &resolver.Artifact{
+		Coordinate:   "com.example:missing:1.0",
+		ArtifactFile: filepath.Join(oldRoot, "lib", "dependencies", "com", "example", "missing", "1.0", "missing-1.0.jar"),
+	}
+	ls.adjustArtifactPaths(art2)
+	if filepath.Clean(art2.ArtifactFile) != filepath.Join(oldRoot, "lib", "dependencies", "com", "example", "missing", "1.0", "missing-1.0.jar") {
+		t.Errorf("unhealable stale path was rewritten: got %s", art2.ArtifactFile)
+	}
+}
+
 // An old-layout path under the lib root is translated to its new
 // name — but only when the stored path is missing and the translated
 // one exists. A stored path that still resolves on disk (an
