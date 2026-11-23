@@ -50,6 +50,12 @@ import "sort"
 // empty the closure starts from every winner instead (keeps orphan
 // winners; strictly weaker, but never drops a root).
 //
+// A pom-packaged root (e.g. a Kotlin-multiplatform aggregator) has
+// no jar of its own: the resolver synthesizes a marker artifact for
+// it (Packaging "pom", Dependencies = its transitives), and the
+// marker IS the winner under the root's conflict key, so it seeds
+// the closure exactly like a jar root (C1).
+//
 // Artifacts whose coordinates do not parse are kept untouched under
 // their raw coordinate, so an unparseable entry is never dropped.
 // The input slice is not modified; the returned artifacts are copies

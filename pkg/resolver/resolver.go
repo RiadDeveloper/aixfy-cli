@@ -865,7 +865,36 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 	effective.Version = pom.Version
 	coordinate = effective.String()
 
-	if pom.Packaging != "pom" {
+	// A pom-packaged artifact has no jar of its own — its classes
+	// live in its dependencies (the Kotlin-multiplatform shape:
+	// kotlinx-coroutines-core:1.8.0 is <packaging>pom</packaging>
+	// and its only compile dependency is
+	// kotlinx-coroutines-core-jvm:1.8.0). The old code returned
+	// only the transitives, so nothing in the flat list carried
+	// the edge root -> transitive: DeduplicateVersions seeds its
+	// BFS only from roots that have a winner under their own
+	// conflict key, so the -jvm artifact was dropped at sync,
+	// dropped again at read-back, and the project re-synced on
+	// every build (C1). Synthesize a marker artifact for the pom
+	// root instead: no ArtifactFile jar, Packaging "pom", and the
+	// resolved transitives as its Dependencies, so the edge
+	// exists in the graph and every consumer sees it. The marker
+	// is stored in the box like any artifact (its ArtifactFile
+	// is the POM itself, which is why the sync's file-existence
+	// check already skips ".pom" files), and every consumer that
+	// needs classes skips it naturally: ClassesJar errors on
+	// "pom" packaging, the merge loop and the manifest/proguard
+	// collectors only act on jar/aar packaging, and the test
+	// tool resolver skips it when downloading jars.
+	if pom.Packaging == "pom" {
+		results = append([]Artifact{{
+			Coordinate:   coordinate,
+			Scope:        scope,
+			ArtifactFile: filepath.Join(ar.localRepo.RepositoryPath, effective.ArtifactFilePath("pom")),
+			Dependencies: depCoordinates,
+			Packaging:    "pom",
+		}}, results...)
+	} else {
 		pkgExt := packagingToExtension(pom.Packaging)
 		artifactFile := filepath.Join(ar.localRepo.RepositoryPath, effective.ArtifactFilePath(pkgExt))
 		sourcesFile := filepath.Join(ar.localRepo.RepositoryPath, effective.ArtifactFilePath("jar"))

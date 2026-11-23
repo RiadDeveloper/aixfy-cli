@@ -135,6 +135,12 @@ type SyncOptions struct {
 	// resolving (Gradle path and the Maven dev-deps path). Sources
 	// already on disk stay attached in the editor files.
 	NoSources bool
+	// SkipLocalDepsCheck skips the deps/-vs-aixfy.yml check (C4)
+	// in RunSyncWithOptions. The build runs the same check up
+	// front before deciding a sync is needed, so its own sync
+	// would otherwise warn about the same unlisted files twice
+	// in one run. A standalone `aixfy sync` never sets this.
+	SkipLocalDepsCheck bool
 }
 
 func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven bool) int {
@@ -605,6 +611,19 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		return 0
 	}
 
+	// Local deps/ files vs aixfy.yml (C4): a listed-but-missing
+	// local file fails the sync here, and an unlisted deps/*.jar
+	// /.aar is warned about loudly — the build ignores it. The
+	// build runs the same check up front, so a project that never
+	// syncs separately still hears about it.
+	if !onlyDev && !opts.SkipLocalDepsCheck {
+		if err := checkLocalDeps(dc.fs, cfg, func(msg string) { dc.lgr.Warn(msg) }); err != nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(err.Error())
+			return 1
+		}
+	}
+
 	// Project Dependencies Sync
 	extDeps, err := dc.lib.ExtensionDependencies(cfg, false, true, true)
 	if err != nil {
@@ -677,6 +696,17 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 					// Gradle launcher jar is unusable (e.g. an un-pulled Git
 					// LFS pointer in a fresh clone) — fall back to the
 					// built-in Maven instead of failing the sync.
+					//
+					// Deliberately NOT extended to Gradle *resolution*
+					// failures (C5, audit 2026-11-23): a resolution
+					// failure may have partially written Gradle-shape
+					// artifacts (no Dependencies edges) into the shared
+					// box, and a mid-sync engine switch would leave a
+					// mixed box Maven's closure walk cannot reason
+					// about — plus silently switching resolvers changes
+					// which versions resolve. So a resolution failure
+					// fails loudly with Gradle's error; the user retries
+					// explicitly with --maven.
 					dc.lgr.Warn("Gradle launcher jar is not usable, falling back to the built-in Maven. Run `git lfs pull` to enable Gradle.")
 					if err := dc.syncArtifactsWithMaven(cfg, extProvidedCoords, extCoords, opts.NoSources); err != nil {
 						dc.lgr.StopTask(false)
@@ -801,7 +831,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// dependency manifests out of the just-synced cache, so it
 	// must run after the sync, not before it.
 	if opts.Manifest {
-		if err := mergeProjectManifests(dc.fs, dc.lib, cfg, func(msg string) { dc.lgr.Dbg(msg) }); err != nil {
+		if err := mergeProjectManifests(dc.fs, dc.lib, cfg, func(msg string) { dc.lgr.Dbg(msg) }, func(msg string) { dc.lgr.Warn(msg) }); err != nil {
 			dc.lgr.Err("Manifest merge failed: " + err.Error())
 			return 1
 		}
@@ -1602,6 +1632,9 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 		var providedJars []string
 		var providedSources []string
 		for _, art := range provided {
+			if art.Packaging == "pom" {
+				continue // pom marker (C1): no classes of its own
+			}
 			jar, err := art.ClassesJar()
 			if err == nil {
 				providedJars = append(providedJars, filepath.ToSlash(jar))
@@ -1613,6 +1646,9 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 
 		libNames := []string{"provided-deps", "local-deps"}
 		for _, lib := range extension {
+			if lib.Packaging == "pom" {
+				continue // pom marker (C1): no library XML is ever written for it
+			}
 			libNames = append(libNames, lib.Coordinate)
 		}
 
@@ -1656,6 +1692,9 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 	var providedJars []string
 	var providedSources []string
 	for _, art := range provided {
+		if art.Packaging == "pom" {
+			continue // pom marker (C1): no classes of its own
+		}
 		jar, err := art.ClassesJar()
 		if err == nil {
 			providedJars = append(providedJars, filepath.ToSlash(jar))
@@ -1694,6 +1733,9 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 
 	// Create XML for each project dependency
 	for _, lib := range extension {
+		if lib.Packaging == "pom" {
+			continue // pom marker (C1): no classes of its own, no library XML
+		}
 		cleanName := strings.NewReplacer(":", "_", ".", "_").Replace(lib.Coordinate)
 		xmlFile := filepath.Join(libsDir, cleanName+".xml")
 

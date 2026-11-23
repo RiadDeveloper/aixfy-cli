@@ -170,8 +170,40 @@ func compareBuildToolsVersion(a, b string) int {
 	case len(an) > len(bn):
 		return 1
 	default:
-		return strings.Compare(a, b)
+		// Equal numeric components: a bare release sorts above
+		// the same version with a pre-release suffix (C8) —
+		// "36.0.0" beats "36.0.0-rc1" — and two suffixed versions
+		// keep the old lexical order ("36.0.0-rc1" < "36.0.0-rc2").
+		// The previous strings.Compare on the whole version put
+		// the longer RC string first, so findAidlInBuildTools
+		// picked an RC build-tools over the release of the same
+		// version. The doc comment above already claimed the
+		// release wins; now the code delivers it.
+		aPre, bPre := hasPreReleaseSuffix(a), hasPreReleaseSuffix(b)
+		switch {
+		case !aPre && bPre:
+			return 1
+		case aPre && !bPre:
+			return -1
+		default:
+			return strings.Compare(a, b)
+		}
 	}
+}
+
+// hasPreReleaseSuffix reports whether a version string carries a
+// pre-release suffix after its numeric components ("-rc1" in
+// "36.0.0-rc1"). Any component containing a non-digit character
+// counts; the numeric parse above already strips such tails.
+func hasPreReleaseSuffix(v string) bool {
+	for _, p := range strings.Split(v, ".") {
+		for _, r := range p {
+			if r < '0' || r > '9' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // compileAidlFiles runs the `aidl` tool over every .aidl file and

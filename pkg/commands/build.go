@@ -298,6 +298,17 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
+	// Validate local deps/ files up front, same as `xmls:`/`assets:`:
+	// a file listed in aixfy.yml but missing from deps/ fails here
+	// with the entry named (it used to surface later as a javac/zip
+	// error), and a deps/*.jar/.aar file listed nowhere is warned
+	// about loudly — the build ignores it entirely.
+	if err := checkLocalDeps(bc.fs, cfg, func(msg string) { bc.lgr.Warn(msg) }); err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+
 	// Phase 2 — compile C/C++ with CMake, before the prebuilt
 	// validation below: the compiled .so files join the same
 	// validated list as the prebuilt ones, so staging, stripping,
@@ -418,7 +429,10 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 	if needDevSync || needProjectSync {
 		dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
-		if code := dc.RunSync(false, false, false, useGradle, useMaven); code != 0 {
+		// The build already ran checkLocalDeps up front (see the
+		// validation block above), so the sync must not warn
+		// about the same unlisted files a second time.
+		if code := dc.RunSyncWithOptions(false, false, false, useGradle, useMaven, SyncOptions{SkipLocalDepsCheck: true}); code != 0 {
 			bc.logFinalLine(false)
 			return code
 		}
@@ -1151,7 +1165,7 @@ func (bc *BuildCommand) logFinalLine(success bool) {
 }
 
 func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
-	return mergeProjectManifests(bc.fs, bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) })
+	return mergeProjectManifests(bc.fs, bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) }, func(msg string) { bc.lgr.Warn(msg) })
 }
 
 func (bc *BuildCommand) compile(cfg *config.Config) error {
@@ -2009,8 +2023,20 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 		for _, jarPath := range requiredJars {
 			depZr, err := zip.OpenReader(jarPath)
 			if err != nil {
-				bc.lgr.Warn(fmt.Sprintf("Failed to read JAR: %s", jarPath))
-				continue
+				// Fail loudly, like every sibling error in this
+				// function and like mergeJarEntries below: a jar
+				// the merge cannot read must never be skipped
+				// silently, or the build ships an .aix missing
+				// that jar's classes. In the normal flow this is
+				// hard to reach — a corrupt compile-scope jar is
+				// rejected by javac/kotlinc first (C4) — but a
+				// runtime-scope jar is never on the compile
+				// classpath (compileClasspath takes compile/
+				// provided scope only) while this loop merges
+				// runtime scope too, so a corrupt runtime
+				// transitive (or a jar corrupted after compile)
+				// used to vanish here with only a warning.
+				return "", fmt.Errorf("failed to read dependency JAR %s for the merge into AndroidRuntime.jar (the .aix would ship without its classes): %w", jarPath, err)
 			}
 			if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, cfg, providedClasses, compressMethod); err != nil {
 				depZr.Close()
@@ -3797,6 +3823,22 @@ func (bc *BuildCommand) devDepsNeedSync(cfg *config.Config) bool {
 		}
 	}
 
+	// Xtend (C7): the same self-heal as Kotlin above. Without
+	// this check a lost Xtend toolchain (a hand-deleted or corrupt
+	// build-libs box — the 11-22 F1 wipe had exactly this shape)
+	// sailed past the sync check and failed later with "Xtend
+	// compiler not found … run aixfy sync first", while a Kotlin
+	// build in the same state re-synced itself. The core coord
+	// must be present and its whole compiler tree resolvable.
+	if cfg != nil && cfg.Xtend {
+		if art, err := bc.lib.BuildLibsBox.Get(services.XtendCoreCoord); err != nil || art == nil {
+			return true
+		}
+		if _, err := bc.lib.XtendCompilerJars(); err != nil {
+			return true
+		}
+	}
+
 	return false
 }
 
@@ -4441,9 +4483,28 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 		}
 		for _, art := range deps {
 			if art.Packaging == "aar" {
-				ruleTxt := filepath.Join(filepath.Dir(art.ArtifactFile), strings.TrimSuffix(filepath.Base(art.ArtifactFile), filepath.Ext(art.ArtifactFile)), "proguard.txt")
+				// Same layout rule as the manifest merger (C2):
+				// remote AARs extract next to the artifact
+				// file, local AARs (deps/) under
+				// .AIXFY/build/extracted-aars/. The old
+				// sibling-directory lookup never found a local
+				// AAR's proguard.txt, so the shrinker ran
+				// without the library author's own keep rules.
+				// A missing extraction is warned about, not
+				// skipped silently; a missing proguard.txt is
+				// normal (most AARs ship none) and stays silent.
+				dir := bc.extractedAarDir(art)
+				if dir == "" {
+					bc.lgr.Warn(fmt.Sprintf("No extracted AAR found for %s (%s) — its proguard.txt rules (if any) cannot be collected; run `aixfy sync` to re-extract it", art.Coordinate, art.ArtifactFile))
+					continue
+				}
+				ruleTxt := filepath.Join(dir, "proguard.txt")
 				if _, err := os.Stat(ruleTxt); err == nil {
-					content, _ := os.ReadFile(ruleTxt)
+					content, err := os.ReadFile(ruleTxt)
+					if err != nil {
+						bc.lgr.Warn(fmt.Sprintf("Could not read proguard.txt for AAR %s at %s: %v — its keep rules will be missing from the shrinker run", art.Coordinate, ruleTxt, err))
+						continue
+					}
 					rules = append(rules, string(content))
 				}
 			}
