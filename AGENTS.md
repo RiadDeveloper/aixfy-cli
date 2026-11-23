@@ -262,15 +262,36 @@ rules a future change must not break:
   @Asset, @Deprecated, OptionList<Integer>) and HelperTest3
   (multiple @Default, dep-jar enum).
 
-Known limitation (verified live by the K05 matrix project 2026-11-22):
-`@Options` with a project-defined Kotlin enum cannot work — kapt runs
-inside the Kotlin compile before kotlinc has written any classes, and
-`OptionListData` must load the enum class to call `toUnderlyingValue()`,
-so the build fails loudly with "OptionList Class: ... is not
-available". A Kotlin enum from a dependency jar works (already
-compiled). Fixing it needs a build-flow change — compile Kotlin first,
-then run the processor over the kapt stubs in a second javac pass —
-documented in `AixfyHelper.kt`. Same ordering reason breaks positional
+`@Options` with a project-defined Kotlin enum WORKS since 2026-11-23
+(fix-audit-hard): kapt runs stubs-only (`aptMode=stubs`, never
+`stubsAndApt`) and the annotation processor runs once afterwards, as
+a single deferred `javac -proc:only` pass over the Java sources plus
+the kapt stubs (`BuildCommand.runProcessorPass`, `javac_proc.args`),
+with the compiled classes on its `-cp` — so the enum class exists
+when `OptionListData` loads it. The old K05 analyzer ERROR
+diagnostic (`KotlinOptionsEnumRule`) was deleted with the fix: its
+premise is false now. That one pass also repairs the old mixed
+Java+Kotlin clobbering (the processor overwrites `components.json`
+per invocation, so the old kapt-run-then-javac-pass shape silently
+dropped the Kotlin components). Two things the implementer must not
+break: `apclasspath` must stay passed in stubs mode (without it the
+stubs run exits 0 and writes nothing, silently), and there must be
+exactly ONE processor invocation per build. The KaptCli fallback
+needs its own stage 2 (a plain kotlinc run after the stubs run):
+unlike AixfyC it has no in-process second stage, and in stubs mode
+the CLI kotlinc writes NO class files at all — the fallback was
+proven broken without it (verified live 2026-11-23). A Kotlin enum
+from a dependency jar works (already compiled).
+
+Residual, bounded (verified live 2026-11-23, documented on
+`runProcessorPass`): a getter-only Kotlin property whose `@Options`
+lives only on the return type still ships without a helper — kapt
+drops the return-type `@Options` from the stub AND kotlinc emits no
+`RuntimeVisibleTypeAnnotations` for it in the class file, so neither
+the stub pass nor a reflection fallback can see it. Workarounds:
+give the property a setter (the getter↔setter merge adopts its
+helper) or return the enum type directly (`fun Mode(): Speed`).
+Same ordering reason breaks positional
 `@Asset([".png", ".jpg"])` in Kotlin: `AndroidRuntime.jar` (MIT's Java
 `Asset`, `@Target(PARAMETER)` only) leads the classpath and shadows
 `annotations.jar`'s Kotlin `Asset`; the named form

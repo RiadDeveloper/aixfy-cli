@@ -1,11 +1,11 @@
-// override: — replace a provided library (aixfy.yml `override:`).
+// override: — replace a directly declared library (aixfy.yml `override:`).
 //
-// A provided library is one the extension compiles against but does
-// not ship: the jars bundled in lib/appinventor/ and anything listed
-// under provided_dependencies:/compile_time:. An override entry names
+// A directly declared library is one listed under `dependencies:`,
+// `shared_deps:`, `provided_dependencies:` or `compile_time:`, plus
+// the jars bundled in lib/appinventor/. An override entry names
 // its replacement — a Maven coordinate (group:artifact:version) or a
 // local .jar/.aar file in deps/ — and the replacement takes the
-// provided artifact's place in BOTH the compile classpath AND the
+// declared artifact's place in BOTH the compile classpath AND the
 // shipped runtime-jar merge, so a library that is also a compile
 // dependency is merged at the override version, not the declared
 // one. A file entry finds its target by the Maven identity the jar
@@ -16,7 +16,7 @@
 //
 // Two gates keep this loud instead of silent:
 //   - ValidateOverrides (build + sync) resolves every replacement
-//     and checks the named provided library exists; a missing
+//     and checks the named declared library exists; a missing
 //     target or an unresolvable replacement fails the build.
 //   - applyOverrides (lenient) does the actual substitution inside
 //     ProvidedDependencies and ExtensionDependencies, so every
@@ -221,15 +221,18 @@ func (ls *LibService) findBoxArtifact(groupID, artifactID string) *resolver.Arti
 	return nil
 }
 
-// providedTargetKeys lists what an override may replace: the
-// group:artifact of every remote provided/compile-time entry, and
-// the basename of every provided file (bundled lib/appinventor/
-// jars and local .jar/.aar files named under
-// provided_dependencies:/compile_time:).
-func (ls *LibService) providedTargetKeys(cfg *config.Config) (coords map[string]bool, basenames map[string]bool) {
+// overrideTargetKeys lists what an override may replace: the
+// group:artifact of every remote entry directly declared under
+// dependencies:/shared_deps:/provided_dependencies:/compile_time:,
+// and the basename of every local file directly declared under
+// those lists (plus the bundled lib/appinventor/ jars). Only
+// directly declared libraries are targets — a library that only
+// arrives transitively is still rejected, so a typo fails loudly
+// instead of silently overriding nothing.
+func (ls *LibService) overrideTargetKeys(cfg *config.Config) (coords map[string]bool, basenames map[string]bool) {
 	coords = make(map[string]bool)
 	basenames = make(map[string]bool)
-	for _, dep := range append(append([]string(nil), cfg.ProvidedDependencies...), cfg.CompileTime...) {
+	for _, dep := range append(append(append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...) {
 		if isOverrideFile(dep) {
 			basenames[filepath.Base(dep)] = true
 			continue
@@ -256,7 +259,7 @@ func (ls *LibService) providedTargetKeys(cfg *config.Config) (coords map[string]
 }
 
 // ValidateOverrides is the loud gate for `override:`: every entry
-// must resolve to a downloadable replacement, and the provided
+// must resolve to a downloadable replacement, and the declared
 // library it names must exist. Called by the build (after sync) and
 // by `aixfy sync` (after the project sync), so a bad override fails
 // before anything compiles. A project with no `override:` entries
@@ -269,13 +272,13 @@ func (ls *LibService) ValidateOverrides(cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
-	coordTargets, fileTargets := ls.providedTargetKeys(cfg)
+	coordTargets, fileTargets := ls.overrideTargetKeys(cfg)
 	seen := make(map[string]bool)
 	for _, p := range pairs {
 		var key string
 		if p.isFile {
 			// A file replacement names its target by basename
-			// (a bundled jar, or a provided_dependencies file)
+			// (a bundled jar, or a directly declared file)
 			// or — when the jar declares a Maven identity — by
 			// that identity (a coordinate-provided library).
 			if fileTargets[p.basename] {
@@ -290,17 +293,17 @@ func (ls *LibService) ValidateOverrides(cfg *config.Config) error {
 					}
 				}
 				if !matched {
-					return fmt.Errorf("override: %q names no provided library — no bundled jar and no provided_dependencies:/compile_time: file is called %q (declare the library under provided_dependencies: first, or check the file name)", p.entry, p.basename)
+					return fmt.Errorf("override: %q names no provided library — no bundled jar and no dependencies:/shared_deps:/provided_dependencies:/compile_time: file is called %q (declare the library under dependencies: or provided_dependencies: first, or check the file name)", p.entry, p.basename)
 				}
 			}
 		} else {
 			key = "coord:" + p.coord.GroupID + ":" + p.coord.ArtifactID
 			if !coordTargets[p.coord.GroupID+":"+p.coord.ArtifactID] {
-				return fmt.Errorf("override: %q names no provided library — no provided_dependencies:/compile_time: entry is %s:%s (declare the library under provided_dependencies: first, or check the group and artifact)", p.entry, p.coord.GroupID, p.coord.ArtifactID)
+				return fmt.Errorf("override: %q names no provided library — no dependencies:/shared_deps:/provided_dependencies:/compile_time: entry is %s:%s (declare the library under dependencies: or provided_dependencies: first, or check the group and artifact)", p.entry, p.coord.GroupID, p.coord.ArtifactID)
 			}
 		}
 		if seen[key] {
-			return fmt.Errorf("override: %q and another entry replace the same provided library (%s) — list each library once", p.entry, key)
+			return fmt.Errorf("override: %q and another entry replace the same declared library (%s) — list each library once", p.entry, key)
 		}
 		seen[key] = true
 	}

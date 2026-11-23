@@ -145,7 +145,19 @@ object KotlinCompiler {
                 options.add("plugin:org.jetbrains.kotlin.kapt3:classes=${kaptClasses.absolutePath}")
                 options.add("plugin:org.jetbrains.kotlin.kapt3:stubs=${kaptStubs.absolutePath}")
                 options.add("plugin:org.jetbrains.kotlin.kapt3:apclasspath=${args.kaptClasspath.joinToString(File.pathSeparator)}")
-                options.add("plugin:org.jetbrains.kotlin.kapt3:aptMode=stubsAndApt")
+                // Kapt runs in stubs-only mode (aptMode=stubs): it
+                // generates the Java stubs for the Kotlin sources and
+                // does NOT run the annotation processor. The processor
+                // runs afterwards, in a single deferred `javac
+                // -proc:only` pass over the Java sources plus these
+                // stubs (see BuildCommand.runProcessorPass) — that
+                // ordering is what lets it load project-defined
+                // Kotlin enums for @Options (K05): kapt runs before
+                // kotlinc has written any classes, so a processor run
+                // inside kapt can never load them. Keep passing
+                // apclasspath: without it the stubs-mode run exits 0
+                // and writes nothing at all, silently.
+                options.add("plugin:org.jetbrains.kotlin.kapt3:aptMode=stubs")
                 options.add("plugin:org.jetbrains.kotlin.kapt3:correctErrorTypes=true")
                 options.add("plugin:org.jetbrains.kotlin.kapt3:stripMetadata=true")
                 options.add("plugin:org.jetbrains.kotlin.kapt3:useLightAnalysis=true")
@@ -159,13 +171,14 @@ object KotlinCompiler {
 
                 compilerArguments.pluginOptions = options.toTypedArray()
             } else {
-                // Kapt is what runs the annotation processor: without it no
-                // components.json is generated and the build fails later
-                // with an obscure error. Fail here, loudly, instead of
-                // silently compiling without annotation processing.
+                // Kapt is what generates the stubs the deferred
+                // processor pass runs over: without it no
+                // components.json is generated and the build fails
+                // later with an obscure error. Fail here, loudly,
+                // instead of silently compiling without stubs.
                 AixfyLogger.err(
                     "Could not locate kotlin-annotation-processing-embeddable jar on the classpath, so Kapt cannot run. " +
-                    "Annotation processing is required (it generates components.json). Aborting instead of compiling without it."
+                    "Kapt generates the stubs the annotation processor runs over (it generates components.json). Aborting instead of compiling without it."
                 )
                 return CompileResult(success = false, exitCode = 1)
             }

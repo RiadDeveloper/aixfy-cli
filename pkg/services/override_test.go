@@ -272,6 +272,101 @@ func TestValidateOverridesCoordOK(t *testing.T) {
 	}
 }
 
+// (b, 2026-11-23): an override may replace a library declared only
+// under dependencies: — the substitution machinery already handled
+// compile-scope artifacts; only the validation gate excluded them.
+func TestValidateOverridesCoordTargetOnlyUnderDependencies(t *testing.T) {
+	ls := testOverrideLib(t, map[string]resolver.Artifact{
+		"com.google.code.gson:gson:2.15.0": {Coordinate: "com.google.code.gson:gson:2.15.0", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/gson-2.15.0.jar", Packaging: "jar"},
+	})
+	cfg := &config.Config{
+		Dependencies: []string{"com.google.code.gson:gson:2.10.1"},
+		Override:     []string{"com.google.code.gson:gson:2.15.0"},
+	}
+	if err := ls.ValidateOverrides(cfg); err != nil {
+		t.Errorf("coord override of a dependencies:-only library failed validation: %v", err)
+	}
+}
+
+func TestValidateOverridesCoordTargetOnlyUnderSharedDeps(t *testing.T) {
+	ls := testOverrideLib(t, map[string]resolver.Artifact{
+		"com.google.code.gson:gson:2.15.0": {Coordinate: "com.google.code.gson:gson:2.15.0", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/gson-2.15.0.jar", Packaging: "jar"},
+	})
+	cfg := &config.Config{
+		SharedDeps: []string{"com.google.code.gson:gson:2.10.1"},
+		Override:   []string{"com.google.code.gson:gson:2.15.0"},
+	}
+	if err := ls.ValidateOverrides(cfg); err != nil {
+		t.Errorf("coord override of a shared_deps:-only library failed validation: %v", err)
+	}
+}
+
+// A library that only arrives transitively is still not a target:
+// the target set is built from directly declared lists only.
+func TestValidateOverridesTransitiveOnlyTargetStillFails(t *testing.T) {
+	ls := testOverrideLib(t, map[string]resolver.Artifact{
+		"com.google.code.gson:gson:2.11.0": {Coordinate: "com.google.code.gson:gson:2.11.0", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/gson-2.11.0.jar", Packaging: "jar"},
+	})
+	cfg := &config.Config{
+		Dependencies: []string{"com.squareup.okhttp3:okhttp:4.10.0"},
+		Override:     []string{"com.google.code.gson:gson:2.11.0"},
+	}
+	err := ls.ValidateOverrides(cfg)
+	if err == nil {
+		t.Fatal("override of a library that is only a transitive dep passed validation")
+	}
+	if !strings.Contains(err.Error(), "no provided library") {
+		t.Errorf("error %q does not say the declared library is missing", err.Error())
+	}
+	if !strings.Contains(err.Error(), "dependencies: or provided_dependencies:") {
+		t.Errorf("error %q does not name the lists to declare the library under", err.Error())
+	}
+}
+
+// File override whose target is a local file listed only under
+// dependencies: (no pom.properties — basename match).
+func TestValidateOverridesFileTargetOnlyUnderDependencies(t *testing.T) {
+	ls := testOverrideLib(t, nil)
+	cfg := &config.Config{
+		Dependencies: []string{"annotations.jar"},
+		Override:     []string{"annotations.jar"},
+	}
+	if err := ls.ValidateOverrides(cfg); err != nil {
+		t.Errorf("file override of a dependencies:-only file failed validation: %v", err)
+	}
+}
+
+// File override with a pom.properties identity whose target is a
+// coordinate listed only under dependencies:.
+func TestValidateOverridesFileWithPomIDTargetOnlyUnderDependencies(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "lib", "appinventor"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "deps"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestJar(t, filepath.Join(dir, "deps", "gson-2.15.0.jar"),
+		"META-INF/maven/com.google.code.gson/gson/pom.properties",
+		"groupId=com.google.code.gson\nartifactId=gson\nversion=2.15.0\n")
+	fs, err := NewFileService(dir, NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := resolver.OpenCacheBox(t.TempDir(), "ext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := &LibService{fs: fs, lgr: NewLogger(), ExtensionDepsBox: box}
+	cfg := &config.Config{
+		Dependencies: []string{"com.google.code.gson:gson:2.10.1"},
+		Override:     []string{"gson-2.15.0.jar"},
+	}
+	if err := ls.ValidateOverrides(cfg); err != nil {
+		t.Errorf("file override with pom.properties of a dependencies:-only library failed validation: %v", err)
+	}
+}
+
 func TestValidateOverridesFileOK(t *testing.T) {
 	ls := testOverrideLib(t, nil)
 	cfg := &config.Config{Override: []string{"annotations.jar"}}

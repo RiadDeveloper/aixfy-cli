@@ -106,6 +106,13 @@ type BuildCommand struct {
 	// diag collects parsed compiler errors so a failed build can show a
 	// clean summary instead of only the raw log. Created in compile().
 	diag *diagnostics.Collector
+	// relocation is what relocateArtJar recorded about this build's
+	// relocation (original -> relocated class names, plus every
+	// class in the merged jar before relocation). gatherProguardRules
+	// rewrites the shrinker rules through it, so a local keep naming
+	// an original class still matches after the class moved — see
+	// proguard_rewrite.go. Nil when there is no `relocate:`.
+	relocation *relocationInfo
 }
 
 // logLine forwards one subprocess output line to the logger and, when a
@@ -1296,6 +1303,14 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		}
 	}
 
+	// The annotation processor runs once, here, over the Java
+	// sources plus the kapt stubs — see runProcessorPass. It must
+	// run after both compiles, never inside kapt and never as a
+	// second full javac pass over the Java files alone.
+	if err := bc.runProcessorPass(cfg, compileClasspath, javaFiles); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -1423,32 +1438,134 @@ func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string,
 	if err := writeArgsFile(preArgsFile, preArgsList); err != nil {
 		return err
 	}
-
-	prPre := &utils.ProcessRunner{LogCallback: bc.logLine}
-	if err := prPre.RunExecutable(bc.javacExe(), []string{"@" + getShortPath(preArgsFile)}, env); err != nil {
+	// The pre-compile args are also the javac.args the classpath
+	// check reads (see check_classpath.sh): its -cp — the compile
+	// classpath plus the processor jar — is exactly what the old
+	// second javac pass carried, so the editor include set still
+	// matches it. The processor pass writes its own args file
+	// (javac_proc.args): its -cp additionally carries the classes
+	// dir, which is not an editor library.
+	if err := writeArgsFile(bc.fs.JavacArgsFile(), preArgsList); err != nil {
 		return err
 	}
 
+	prPre := &utils.ProcessRunner{LogCallback: bc.logLine}
+	return prPre.RunExecutable(bc.javacExe(), []string{"@" + getShortPath(preArgsFile)}, env)
+}
+
+// collectKaptStubs returns every .java stub kapt generated under
+// <BuildKaptDir>/stubs, in lexical (walk) order — including
+// error/NonExistentClass.java, which kapt writes alongside the real
+// stubs and itself compiles. An absent stubs dir (a Java-only
+// project, where kapt never ran) yields nil.
+func (bc *BuildCommand) collectKaptStubs() ([]string, error) {
+	stubsDir := filepath.Join(bc.fs.BuildKaptDir(), "stubs")
+	if _, err := os.Stat(stubsDir); err != nil {
+		return nil, nil
+	}
+	var stubs []string
+	err := filepath.WalkDir(stubsDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.EqualFold(filepath.Ext(path), ".java") {
+			stubs = append(stubs, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list kapt stubs in %s: %w", stubsDir, err)
+	}
+	return stubs, nil
+}
+
+// runProcessorPass runs the annotation processor exactly once, over
+// the Java sources plus the kapt stubs, as a single `javac
+// -proc:only` pass. This is the K05 fix (@Options with a
+// project-defined Kotlin enum), and it also repairs a pre-existing
+// mixed-language bug:
+//
+//   - K05: kapt runs inside the Kotlin compile, before kotlinc has
+//     written any classes, so a processor run inside kapt can never
+//     load a project-defined Kotlin enum (OptionListData must load
+//     the enum class to call toUnderlyingValue()). Compiling Kotlin
+//     first (plain kotlinc, no kapt processing — aptMode=stubs) and
+//     then running the processor over the stubs, with the compiled
+//     classes on the classpath, lets it load the enum. A Java file
+//     referencing a Kotlin enum already worked the same way: the
+//     Java processor pass ran after kotlinc's stage 2.
+//   - Mixed Java+Kotlin components: the processor's
+//     MetadataGenerator OVERWRITES components.json /
+//     component_build_infos.json on every invocation, so the old
+//     shape — a kapt run writing the Kotlin components, then a
+//     second javac pass overwriting the files with the Java-only
+//     components — silently dropped the Kotlin components from
+//     mixed projects. One combined pass sees every component, in
+//     one round, and writes both files once. A third processor run
+//     would clobber again, so there must be exactly one.
+//
+// -cp is the compile classpath plus the classes dir: the Kotlin
+// classes kotlinc just wrote (and the Java pre-compile's output)
+// must resolve from stubs/Java sources that reference them. javac
+// prefers the stub *sources* for a same-FQN type, so the classes
+// dir only helps resolve Kotlin types referenced from Java/stubs.
+// -d points at a scratch dir: nothing is written there under
+// -proc:only.
+//
+// Residual (bounded, NOT fixed by this change): a getter-only
+// Kotlin property whose @Options lives only on the return type
+// still ships without a helper. kapt drops the return-type
+// @Options from the stub AND kotlinc emits no
+// RuntimeVisibleTypeAnnotations for it in the class file (both
+// verified live 2026-11-23), so neither the stub pass nor a
+// reflection fallback in the processor can see it. Workarounds for
+// authors: give the property a setter (the getter↔setter merge
+// adopts the setter's helper) or return the enum type directly
+// (`fun Mode(): Speed`).
+func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string, javaFiles []string) error {
+	procClasspath, err := bc.lib.ProcessorJar()
+	if err != nil {
+		return err
+	}
+	stubs, err := bc.collectKaptStubs()
+	if err != nil {
+		return err
+	}
+	files := append(append([]string(nil), javaFiles...), stubs...)
+	if len(files) == 0 {
+		return nil
+	}
+
+	// -proc:only writes no classes; point -d at a scratch dir.
+	procOnlyDir := filepath.Join(bc.fs.BuildFilesDir(), "proc-only")
+	if err := os.MkdirAll(procOnlyDir, 0755); err != nil {
+		return fmt.Errorf("failed to create processor scratch dir: %w", err)
+	}
+
+	langArgs := bc.javaLangArgs(cfg)
+	// The same env compileJavaFiles sets (processorEnv plus the
+	// dependency classpath for the processor's helper classloader).
+	env := append(bc.processorEnv(), "AIXFY_DEPENDENCY_CLASSPATH="+strings.Join(shortPaths(classpath), getCpSeparator()))
+
+	compileCp := append(append([]string(nil), classpath...), bc.fs.BuildClassesDir())
 	argsList := []string{}
 	argsList = append(argsList, langArgs...)
 	argsList = append(argsList,
 		"-encoding", "UTF8",
-		"-d", getShortPath(bc.fs.BuildClassesDir()),
-		"-cp", strings.Join(shortPaths(append(classpath, procClasspath)), getCpSeparator()),
+		"-proc:only",
+		"-d", getShortPath(procOnlyDir),
+		"-cp", strings.Join(shortPaths(compileCp), getCpSeparator()),
 		"-processorpath", getShortPath(procClasspath),
 	)
-	if bc.debugBuild {
-		argsList = append(argsList, "-g")
-	}
 	argsList = append(argsList, shortPaths(files)...)
 
-	// Save args to file
-	if err := writeArgsFile(bc.fs.JavacArgsFile(), argsList); err != nil {
+	argsFile := filepath.Join(bc.fs.BuildFilesDir(), "javac_proc.args")
+	if err := writeArgsFile(argsFile, argsList); err != nil {
 		return err
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	return pr.RunExecutable(bc.javacExe(), []string{"@" + getShortPath(bc.fs.JavacArgsFile())}, env)
+	return pr.RunExecutable(bc.javacExe(), []string{"@" + getShortPath(argsFile)}, env)
 }
 
 func (bc *BuildCommand) compileKtFiles(cfg *config.Config, classpath []string, ktVer string, files []string) error {
@@ -1622,7 +1739,14 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 		"-P", "plugin:org.jetbrains.kotlin.kapt3:classes=" + getShortPath(kaptClasses),
 		"-P", "plugin:org.jetbrains.kotlin.kapt3:stubs=" + getShortPath(kaptStubs),
 		"-P", "plugin:org.jetbrains.kotlin.kapt3:apclasspath=" + getShortPath(procClasspath),
-		"-P", "plugin:org.jetbrains.kotlin.kapt3:aptMode=stubsAndApt",
+		// Stubs only, not stubsAndApt: kapt generates the stubs and
+		// does NOT run the annotation processor — the processor runs
+		// afterwards, in the single deferred `javac -proc:only` pass
+		// over the Java sources plus these stubs (see
+		// runProcessorPass), so it can load project-defined Kotlin
+		// enums for @Options (K05). Keep apclasspath: without it
+		// the stubs-mode run exits 0 and writes nothing, silently.
+		"-P", "plugin:org.jetbrains.kotlin.kapt3:aptMode=stubs",
 		"-P", "plugin:org.jetbrains.kotlin.kapt3:correctErrorTypes=true",
 		"-P", "plugin:org.jetbrains.kotlin.kapt3:stripMetadata=true",
 		"-P", "plugin:org.jetbrains.kotlin.kapt3:useLightAnalysis=true",
@@ -1675,8 +1799,42 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 		"@"+getShortPath(argsFile),
 	)
 
+	// Stage 1: kapt in stubs-only mode — it generates the stubs and
+	// does NOT run the annotation processor (see the aptMode note
+	// above) — and, crucially, it does NOT write class files
+	// either: in stubs mode kotlinc stops after stub generation, so
+	// build/classes stays empty. The deferred processor pass needs
+	// the compiled Kotlin classes (that is the whole K05 point), so
+	// stage 2 below compiles the same sources plainly, without the
+	// kapt plugin — exactly the two stages AixfyC runs
+	// (KotlinCompiler.kt). A single kotlinc run cannot do both in
+	// stubs mode.
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	return pr.RunExecutable(bc.javaExe(), javaArgs, bc.processorEnv())
+	if err := pr.RunExecutable(bc.javaExe(), javaArgs, bc.processorEnv()); err != nil {
+		return err
+	}
+
+	// Stage 2: plain compile, no kapt plugin — writes the classes
+	// to the same output dir. Same classpath, jvm-target and
+	// language/api versions as stage 1; no -Xplugin, no -P options.
+	compileArgs := []string{
+		"-cp", strings.Join(shortPaths(append(classpath, procClasspath)), getCpSeparator()),
+		"-no-stdlib",
+		"-d", getShortPath(bc.fs.BuildClassesDir()),
+		"-jvm-target", cfg.JvmTarget(),
+	}
+	if langVer != "" {
+		compileArgs = append(compileArgs, "-language-version", langVer, "-api-version", langVer)
+	}
+	compileArgs = append(compileArgs, shortPaths(files)...)
+
+	compileArgsFile := filepath.Join(bc.fs.BuildFilesDir(), "kotlinc2.args")
+	if err := writeArgsFile(compileArgsFile, compileArgs); err != nil {
+		return err
+	}
+	javaArgs2 := append(append([]string(nil), javaArgs[:len(javaArgs)-1]...), "@"+getShortPath(compileArgsFile))
+	pr2 := &utils.ProcessRunner{LogCallback: bc.logLine}
+	return pr2.RunExecutable(bc.javaExe(), javaArgs2, bc.processorEnv())
 }
 
 // resolveKotlinLanguageVersion resolves the -language-version /
@@ -4515,45 +4673,65 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	rules = append(rules, "-dontnote com.google.devtools.build.android.desugar.runtime.ThrowableExtension")
 	rules = append(rules, "-dontnote kotlin.reflect.TypesJVMKt")
 
-	// Add local rules file from project if exists
+	// Add local rules file from project if exists. The text is kept
+	// for the matches-nothing warning at the end of this function.
 	localRules := filepath.Join(bc.fs.SrcDir(), "proguard-rules.pro")
+	localRulesContent := ""
 	if _, err := os.Stat(localRules); err == nil {
 		content, _ := os.ReadFile(localRules)
-		rules = append(rules, string(content))
+		localRulesContent = string(content)
+		rules = append(rules, localRulesContent)
 	}
 
-	// Add collected rules from AARs if collect_rules is enabled
+	// Add collected rules from AARs if collect_rules is enabled.
+	// collectedRules keeps the texts (and whether each AAR's classes
+	// were merged) for the matches-nothing warning at the end.
+	var collectedRules []collectedProguardRules
 	if cfg.CollectRules {
 		deps, err := bc.lib.ExtensionDependencies(cfg, false, false, true)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list extension dependencies for collected ProGuard rules: %w", err)
 		}
+		// An AAR ships whole when its path is in shippedAars (see
+		// the merge loop): its classes never reach the merged jar,
+		// so the matches-nothing warning does not apply to its
+		// rules — only their rewriting does.
+		shipped := make(map[string]bool, len(bc.shippedAars))
+		for _, p := range bc.shippedAars {
+			shipped[p] = true
+		}
 		for _, art := range deps {
-			if art.Packaging == "aar" {
-				// Same layout rule as the manifest merger (C2):
-				// remote AARs extract next to the artifact
-				// file, local AARs (deps/) under
-				// .AIXFY/build/extracted-aars/. The old
-				// sibling-directory lookup never found a local
-				// AAR's proguard.txt, so the shrinker ran
-				// without the library author's own keep rules.
-				// A missing extraction is warned about, not
-				// skipped silently; a missing proguard.txt is
-				// normal (most AARs ship none) and stays silent.
-				dir := bc.extractedAarDir(art)
-				if dir == "" {
-					bc.lgr.Warn(fmt.Sprintf("No extracted AAR found for %s (%s) — its proguard.txt rules (if any) cannot be collected; run `aixfy sync` to re-extract it", art.Coordinate, art.ArtifactFile))
+			if art.Packaging != "aar" {
+				continue
+			}
+			// Same layout rule as the manifest merger (C2):
+			// remote AARs extract next to the artifact
+			// file, local AARs (deps/) under
+			// .AIXFY/build/extracted-aars/. The old
+			// sibling-directory lookup never found a local
+			// AAR's proguard.txt, so the shrinker ran
+			// without the library author's own keep rules.
+			// A missing extraction is warned about, not
+			// skipped silently; a missing proguard.txt is
+			// normal (most AARs ship none) and stays silent.
+			dir := bc.extractedAarDir(art)
+			if dir == "" {
+				bc.lgr.Warn(fmt.Sprintf("No extracted AAR found for %s (%s) — its proguard.txt rules (if any) cannot be collected; run `aixfy sync` to re-extract it", art.Coordinate, art.ArtifactFile))
+				continue
+			}
+			ruleTxt := filepath.Join(dir, "proguard.txt")
+			if _, err := os.Stat(ruleTxt); err == nil {
+				content, err := os.ReadFile(ruleTxt)
+				if err != nil {
+					bc.lgr.Warn(fmt.Sprintf("Could not read proguard.txt for AAR %s at %s: %v — its keep rules will be missing from the shrinker run", art.Coordinate, ruleTxt, err))
 					continue
 				}
-				ruleTxt := filepath.Join(dir, "proguard.txt")
-				if _, err := os.Stat(ruleTxt); err == nil {
-					content, err := os.ReadFile(ruleTxt)
-					if err != nil {
-						bc.lgr.Warn(fmt.Sprintf("Could not read proguard.txt for AAR %s at %s: %v — its keep rules will be missing from the shrinker run", art.Coordinate, ruleTxt, err))
-						continue
-					}
-					rules = append(rules, string(content))
-				}
+				collectedRules = append(collectedRules, collectedProguardRules{
+					content: string(content),
+					coord:   art.Coordinate,
+					merged:  (art.Scope == resolver.ScopeCompile || art.Scope == resolver.ScopeRuntime) && !shipped[art.ArtifactFile],
+				})
+				rules = append(rules, string(content))
 			}
 		}
 	}
@@ -4585,6 +4763,23 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 		for _, cls := range manifestClasses {
 			rules = append(rules, fmt.Sprintf("-keep class %s { *; }", cls))
 		}
+	}
+
+	// Relocation already renamed the merged jar's classes, so a rule
+	// naming an original class name would match nothing in the
+	// shrinker's input. Rewrite the whole final list — local rules,
+	// collected AAR rules and generated keeps alike — through the
+	// relocation map (see proguard_rewrite.go), and warn loudly
+	// about what was rewritten and about rules matching no class
+	// in the pre-relocation jar at all. With no relocation the map
+	// is nil and the rules pass through byte-identical.
+	if info := bc.relocationForGather(); info != nil {
+		rewritten, changed := rewriteProguardRules(rules, info)
+		for _, ch := range changed {
+			bc.lgr.Info(fmt.Sprintf("ProGuard rule rewritten for relocation: %q -> %q", ch[0], ch[1]))
+		}
+		rules = rewritten
+		bc.warnProguardRulesMatchingNothing(localRulesContent, collectedRules, info)
 	}
 
 	return rules, nil
