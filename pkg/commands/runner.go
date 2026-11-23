@@ -112,6 +112,13 @@ var knownLongFlags = map[string]bool{
 	"case-sensitive": true, "self": true, "manifest": true,
 	"del-remote": true, "del-local": true, "no-sources": true,
 	"dry-run": true, "update": true,
+	// Cobra's shell-completion subcommands (bash/zsh/fish/
+	// powershell) define --no-descriptions; it only became visible
+	// to the tree when newRootCmd started forcing the default
+	// completion command into existence (final CLI audit 2026-11-23),
+	// and the knownLongFlags backstop test requires every defined
+	// long flag to be listed here.
+	"no-descriptions": true,
 }
 
 func normalizeArgs(args []string) []string {
@@ -288,6 +295,23 @@ Simply type aixfy help [path to command] for full details.`,
 
 	// Register Subcommands
 	registerSubcommands(rootCmd)
+
+	// Cobra's default completion command carries Args: NoArgs but no
+	// Run, so it is not runnable and `aixfy completion bogus` prints
+	// help and exits 0 instead of failing (cobra returns ErrHelp for
+	// a non-runnable command before validating args — same shape as
+	// the `deps bogus` bug above). Giving it a Run that prints help
+	// makes it runnable, so NoArgs is enforced: a bogus shell errors
+	// loudly, bare `aixfy completion` still shows help, and the real
+	// shell subcommands are unaffected (final CLI audit 2026-11-23).
+	rootCmd.InitDefaultCompletionCmd()
+	for _, sub := range rootCmd.Commands() {
+		if sub.Name() == "completion" {
+			sub.Run = func(cmd *cobra.Command, args []string) {
+				_ = cmd.Help()
+			}
+		}
+	}
 
 	return rootCmd
 }
@@ -495,6 +519,17 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var depsCmd = &cobra.Command{
 		Use:   "deps",
 		Short: "Work with project dependencies.",
+		// No Run used to mean cobra printed help and exited 0 for ANY
+		// argument, so `aixfy deps bogus` looked like success (a
+		// non-runnable command returns ErrHelp before arg validation).
+		// RunE keeps bare `aixfy deps` as help (exit 0) but fails
+		// loudly on an unknown subcommand (final CLI audit 2026-11-23).
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return fmt.Errorf("unknown command %q for %q — run `aixfy deps --help` for the command list", args[0], cmd.CommandPath())
+			}
+			return cmd.Help()
+		},
 	}
 
 	var devDepsFlag bool
@@ -695,17 +730,21 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVarP(&sbAlphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
 	syncBuildCmd.Flags().StringVar(&sbYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml, for both the sync and the build (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
-	syncBuildCmd.Flags().BoolVar(&sbSelfFlag, "self", false, "Not supported on sync build (the build that follows would auto-sync the project dependencies anyway) — run plain `aixfy sync --self` instead.")
+	// No backticks in these usage strings: pflag renders a backquoted
+	// span as the flag's value name in --help, so `aixfy sync --self`
+	// used to show up as "--self aixfy sync --self" (final CLI audit
+	// 2026-11-23). Plain text keeps the flag column clean.
+	syncBuildCmd.Flags().BoolVar(&sbSelfFlag, "self", false, "Not supported on sync build (the build that follows would auto-sync the project dependencies anyway) — run plain aixfy sync --self instead.")
 	syncBuildCmd.Flags().BoolVar(&sbManifestFlag, "manifest", false, "Merge src/AndroidManifest.xml with the dependency manifests after syncing, writing .AIXFY/build/files/AndroidManifest.xml (the same file a build writes).")
-	syncBuildCmd.Flags().BoolVar(&sbDelRemoteFlag, "del-remote", false, "Not supported on sync build (the build that follows would re-download what was just deleted) — run plain `aixfy sync --del-remote` instead.")
-	syncBuildCmd.Flags().BoolVar(&sbDelLocalFlag, "del-local", false, "Not supported on sync build (the build that follows would re-extract what was just deleted) — run plain `aixfy sync --del-local` instead.")
+	syncBuildCmd.Flags().BoolVar(&sbDelRemoteFlag, "del-remote", false, "Not supported on sync build (the build that follows would re-download what was just deleted) — run plain aixfy sync --del-remote instead.")
+	syncBuildCmd.Flags().BoolVar(&sbDelLocalFlag, "del-local", false, "Not supported on sync build (the build that follows would re-extract what was just deleted) — run plain aixfy sync --del-local instead.")
 	syncBuildCmd.Flags().BoolVar(&sbNoSourcesFlag, "no-sources", false, "Skip downloading -sources.jar artifacts while resolving. Sources already on disk stay attached in the editor files.")
 	// --dev-deps takes no shorthand here: -d is the build's --debug
 	// on this command. --project-deps keeps -p, as on `aixfy sync`.
 	// Both scope the build step's own auto-sync too: the build
 	// fails loudly instead of re-syncing the skipped side (P2-03).
-	syncBuildCmd.Flags().BoolVar(&sbDevDepsFlag, "dev-deps", false, "Sync only the dev-dependencies in the sync step (and in the build step's own auto-sync). The build fails loudly if the project dependencies still need syncing — drop the flag or run a plain `aixfy sync` first.")
-	syncBuildCmd.Flags().BoolVarP(&sbProjectDepsFlag, "project-deps", "p", false, "Sync only the project dependencies in the sync step (and in the build step's own auto-sync). The build fails loudly if the dev dependencies still need syncing — drop the flag or run a plain `aixfy sync` first.")
+	syncBuildCmd.Flags().BoolVar(&sbDevDepsFlag, "dev-deps", false, "Sync only the dev-dependencies in the sync step (and in the build step's own auto-sync). The build fails loudly if the project dependencies still need syncing — drop the flag or run a plain aixfy sync first.")
+	syncBuildCmd.Flags().BoolVarP(&sbProjectDepsFlag, "project-deps", "p", false, "Sync only the project dependencies in the sync step (and in the build step's own auto-sync). The build fails loudly if the dev dependencies still need syncing — drop the flag or run a plain aixfy sync first.")
 	syncCmd.AddCommand(syncBuildCmd)
 
 	var treeYmlFlag string
