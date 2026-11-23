@@ -322,11 +322,13 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	fmt.Fprintf(h, "source_date_epoch:%s\n", os.Getenv("SOURCE_DATE_EPOCH"))
 
 	// The tool jars: a rebuilt processor, desugarer, R8 (d8.jar),
-	// relocator, Gradle launcher or Kotlin compiler changes the
+	// relocator, Jetifier, ASM (R8 debug-attribute stripping,
+	// obfuscate_strings, deannotate), rt.jar (the desugar
+	// bootclasspath fallback) or Gradle launcher changes the
 	// output even when every project input is identical. Missing
 	// jars are skipped, not errors — a fresh install may not have
 	// them yet when the fingerprint is first computed.
-	for _, jar := range []string{"aixfy-processor.jar", "aixfy-desugar.jar", "d8.jar", "aixfy-relocator.jar", services.GradleLauncherJar} {
+	for _, jar := range []string{"aixfy-processor.jar", "aixfy-desugar.jar", "d8.jar", "aixfy-relocator.jar", "jetifier.jar", "asm-9.11.1.jar", "rt.jar", services.GradleLauncherJar} {
 		if path, err := fs.ResolveFilePath("tools", jar); err == nil {
 			if _, sha, err := HashFile(path); err == nil {
 				fmt.Fprintf(h, "tool:%s:%s\n", jar, sha)
@@ -344,6 +346,41 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 			break
 		}
 	}
+	// The Xtend compiler (AixfyXtend driver jar) is a tool jar too:
+	// the same reasoning as the Kotlin compiler above. Same
+	// versioned-then-unversioned lookup as AixfyXtendJar.
+	for _, name := range []string{"aixfy-xtend-compiler-" + services.XtendVersion + ".jar", "aixfy-xtend-compiler.jar"} {
+		if path, err := fs.ResolveFilePath("compilers", "xtend-compiler", name); err == nil {
+			if _, sha, err := HashFile(path); err == nil {
+				fmt.Fprintf(h, "tool:%s:%s\n", name, sha)
+			}
+			break
+		}
+	}
+	// ProGuard is a tool jar too (PgJars runs every jar under
+	// optimizers/proguard/): swapping it changed the shrunk
+	// output while the fingerprint stayed put, so a --proguard
+	// build skipped as "up to date" on the old shrinker's output.
+	// Fallback is the legacy tools/proguard.jar, mirroring PgJars.
+	if !hashToolJarDir(h, fs, "proguard", "optimizers", "proguard") {
+		if path, err := fs.ResolveFilePath("tools", "proguard.jar"); err == nil {
+			if _, sha, err := HashFile(path); err == nil {
+				fmt.Fprintf(h, "tool:proguard.jar:%s\n", sha)
+			}
+		}
+	}
+	// The stock kotlinc distribution (compilers/kotlinc/<ver>/lib)
+	// is what the KaptCli fallback compiles with when the AixfyC
+	// driver jar is absent: a swapped distribution changed the
+	// compiled classes while the fingerprint stayed put. The
+	// version is the project's pinned Kotlin version, defaulting
+	// to the engine default — the same version getKotlinLibDir
+	// resolves.
+	ktVer := utils.DefaultKtVersion
+	if cfg != nil && cfg.Kotlin.CompilerVersion != "" {
+		ktVer = cfg.Kotlin.CompilerVersion
+	}
+	hashToolJarDir(h, fs, "kotlinc", "compilers", "kotlinc", ktVer, "lib")
 
 	// The JDK: same sources, different javac, different classes.
 	// Hash the `java -version` output (cheap, and it names the exact
@@ -610,6 +647,42 @@ func hashDir(h io.Writer, dir string) error {
 		}
 	}
 	return nil
+}
+
+// hashToolJarDir feeds every .jar under a resolved tool dir into
+// h (sorted by file name, one `tool:<label>/<name>:<sha>` line per
+// jar) and reports whether at least one jar was hashed. A missing
+// dir, an unreadable dir, or a dir holding no jars hashes nothing
+// and reports false, so the caller can fall back to another
+// location — the same skip-not-error rule as the single-jar tool
+// loop in ComputeFingerprint.
+func hashToolJarDir(h io.Writer, fs *services.FileService, label string, subPaths ...string) bool {
+	dir, err := fs.ResolveFilePath(subPaths...)
+	if err != nil {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".jar") {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) == 0 {
+		return false
+	}
+	sort.Strings(names)
+	hashed := false
+	for _, name := range names {
+		if _, sha, err := HashFile(filepath.Join(dir, name)); err == nil {
+			fmt.Fprintf(h, "tool:%s/%s:%s\n", label, name, sha)
+			hashed = true
+		}
+	}
+	return hashed
 }
 
 // NormalizeVersion returns the version a build actually stamps: aixfy.yml

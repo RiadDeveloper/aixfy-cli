@@ -246,3 +246,51 @@ func TestFingerprintCoversCpp(t *testing.T) {
 		t.Fatalf("cpp content edit did not change the fingerprint")
 	}
 }
+
+// TestFingerprintCoversToolJars: swapping any output-changing tool
+// jar under the install must change the fingerprint, or the
+// incremental build would keep reporting the old .aix as up to
+// date while the new tool's output differs. The jars are faked
+// under the project dir, which the compilers/ + optimizers/ dirs
+// mark as a tool tree, so ResolveFilePath finds them there.
+func TestFingerprintCoversToolJars(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+	toolJars := map[string]string{
+		"tools/asm-9.11.1.jar": "asm-v1",
+		"tools/jetifier.jar":   "jetifier-v1",
+		"tools/rt.jar":         "rt-v1",
+		"compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar": "xtend-v1",
+		"optimizers/proguard/proguard-7.9.1.jar":                   "proguard-v1",
+		"compilers/kotlinc/2.4.21/lib/kotlin-compiler.jar":         "kotlinc-v1",
+	}
+	for rel, content := range toolJars {
+		p := filepath.Join(fs.Cwd, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatalf("mkdir for %s: %v", rel, err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+	for rel, content := range toolJars {
+		p := filepath.Join(fs.Cwd, filepath.FromSlash(rel))
+		if err := os.WriteFile(p, []byte(content+"-edited"), 0644); err != nil {
+			t.Fatalf("rewrite %s: %v", rel, err)
+		}
+		edited, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+		if err != nil {
+			t.Fatalf("ComputeFingerprint after editing %s: %v", rel, err)
+		}
+		if edited == base {
+			t.Fatalf("editing tool jar %s did not change the fingerprint", rel)
+		}
+		// Restore, so each case is measured against the same base.
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatalf("restore %s: %v", rel, err)
+		}
+	}
+}
