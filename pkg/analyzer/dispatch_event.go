@@ -80,6 +80,16 @@ func codeText(lines []string) string {
 				continue
 			}
 			if c == '"' || c == '\'' {
+				// An Xtend '''...''' template string is one
+				// literal: copy it verbatim so a '//' or a brace
+				// inside it is never read as a comment or code.
+				if c == '\'' && i+2 < len(line) && line[i+1] == '\'' && line[i+2] == '\'' {
+					end, _ := skipQuoted(line, i)
+					for ; i < end; i++ {
+						b.WriteByte(line[i])
+					}
+					continue
+				}
 				quote := c
 				b.WriteByte(c)
 				i++
@@ -126,8 +136,25 @@ func blankLiteralContents(text string) string {
 			continue
 		}
 		raw := c == '"' && i+2 < len(text) && text[i+1] == '"' && text[i+2] == '"'
+		tmpl := c == '\'' && i+2 < len(text) && text[i+1] == '\'' && text[i+2] == '\''
 		end, closed := skipQuoted(text, i)
-		if raw {
+		if tmpl {
+			b.WriteString(`'''`)
+			innerEnd := end
+			if closed {
+				innerEnd = end - 3
+			}
+			for j := i + 3; j < innerEnd; j++ {
+				if text[j] == '\n' {
+					b.WriteByte('\n')
+				} else {
+					b.WriteByte(' ')
+				}
+			}
+			if closed {
+				b.WriteString(`'''`)
+			}
+		} else if raw {
 			b.WriteString(`"""`)
 			innerEnd := end
 			if closed {
@@ -258,10 +285,64 @@ func parseCallArgs(text string, open int) ([]string, int, bool) {
 	return nil, 0, false
 }
 
-// stringLiteral unquotes a plain "..." literal (unescaping \" and
-// \\), or reports false when the argument is not a plain literal.
-func stringLiteral(arg string) (string, bool) {
+// splitConcat splits arg on top-level '+' operators outside string
+// literals (a compile-time constant concatenation like "Fir" + "ed").
+// A '+' inside parens/brackets/braces or inside a string is not a
+// top-level concatenation.
+func splitConcat(arg string) []string {
+	var parts []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(arg); {
+		c := arg[i]
+		if c == '"' || c == '\'' {
+			end, _ := skipQuoted(arg, i)
+			i = end
+			continue
+		}
+		switch c {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case '+':
+			if depth == 0 {
+				parts = append(parts, arg[start:i])
+				start = i + 1
+			}
+		}
+		i++
+	}
+	parts = append(parts, arg[start:])
+	return parts
+}
+
+// singleStringLiteral unquotes one plain "..." literal (unescaping \"
+// and \\) or one Kotlin raw string / Java text block """...""", or
+// reports false when the argument is not a plain literal. A result
+// that still contains a quote character is not a plain literal —
+// that is what a """Fired""" raw string used to misread as.
+func singleStringLiteral(arg string) (string, bool) {
 	arg = strings.TrimSpace(arg)
+	if strings.HasPrefix(arg, `"""`) {
+		if len(arg) < 6 || !strings.HasSuffix(arg, `"""`) {
+			return "", false
+		}
+		inner := arg[3 : len(arg)-3]
+		if strings.Contains(inner, "${") {
+			return "", false // interpolated: not a compile-time name
+		}
+		// A text block's incidental whitespace/newlines are not
+		// part of the value; an event name is one line, so
+		// anything still multi-line is not a plain name either.
+		inner = strings.Trim(inner, " \t\r\n")
+		if strings.ContainsAny(inner, "\"\n\r") {
+			return "", false
+		}
+		return inner, true
+	}
 	if len(arg) < 2 || arg[0] != '"' || arg[len(arg)-1] != '"' {
 		return "", false
 	}
@@ -274,7 +355,109 @@ func stringLiteral(arg string) (string, bool) {
 		}
 		b.WriteByte(arg[i])
 	}
+	if strings.Contains(b.String(), `"`) {
+		return "", false
+	}
 	return b.String(), true
+}
+
+// stringLiteral evaluates a string argument: a plain "..." literal, a
+// """...""" raw string / Java text block, or a '+'-concatenation of
+// plain literals ("Fir" + "ed" is the compile-time constant "Fired").
+// Anything else (a variable, a call, a concatenation with a
+// non-literal part, an interpolated raw string) reports false and the
+// caller skips the name check, as for computed names.
+func stringLiteral(arg string) (string, bool) {
+	arg = strings.TrimSpace(arg)
+	// A parenthesised literal ("Fired") is the same literal.
+	for len(arg) >= 2 && arg[0] == '(' && arg[len(arg)-1] == ')' {
+		inner := strings.TrimSpace(arg[1 : len(arg)-1])
+		if inner == arg {
+			break
+		}
+		arg = inner
+	}
+	parts := splitConcat(arg)
+	if len(parts) > 1 {
+		var b strings.Builder
+		for _, p := range parts {
+			v, ok := singleStringLiteral(strings.TrimSpace(p))
+			if !ok {
+				return "", false
+			}
+			b.WriteString(v)
+		}
+		return b.String(), true
+	}
+	return singleStringLiteral(arg)
+}
+
+// stripNamedArg strips a Kotlin named-argument prefix (component =
+// this, eventName = "Wrong", message = message) so the existing
+// checks see the value. A '==' comparison is not a named argument
+// and is left alone; a Java assignment expression (x = y) strips to
+// the assigned value, which is what dispatchEvent receives anyway.
+func stripNamedArg(arg string) string {
+	arg = strings.TrimSpace(arg)
+	for i := 0; i < len(arg); i++ {
+		c := arg[i]
+		if c == '"' || c == '\'' {
+			end, _ := skipQuoted(arg, i)
+			i = end
+			continue
+		}
+		if c == '=' {
+			if i+1 < len(arg) && arg[i+1] == '=' {
+				return arg
+			}
+			name := strings.TrimSpace(arg[:i])
+			if dispatchIdentRe.MatchString(name) {
+				return strings.TrimSpace(arg[i+1:])
+			}
+			return arg
+		}
+		if c == '(' || c == '[' || c == '{' || c == '.' || c == ',' {
+			return arg
+		}
+	}
+	return arg
+}
+
+// expandVarargs expands a single trailing argument that is a varargs
+// array into the values the dispatcher actually receives: Java
+// `new Object[]{a, b}` carries two values, not one, and Kotlin
+// `*arrayOf(a, b)` spreads the same way. A single array variable
+// cannot be counted, so it is left as one value.
+func expandVarargs(values []string) []string {
+	if len(values) != 1 {
+		return values
+	}
+	arg := strings.TrimSpace(values[0])
+	if strings.HasPrefix(arg, "*") {
+		rest := strings.TrimSpace(arg[1:])
+		if strings.HasPrefix(rest, "arrayOf") {
+			open := strings.Index(rest, "(")
+			if open >= 0 && strings.HasSuffix(rest, ")") {
+				inner := strings.TrimSpace(rest[open+1 : len(rest)-1])
+				if inner == "" {
+					return nil
+				}
+				return splitParams(inner)
+			}
+		}
+		return values
+	}
+	if strings.HasPrefix(arg, "new ") {
+		open := strings.Index(arg, "{")
+		if open >= 0 && strings.HasSuffix(arg, "}") {
+			inner := strings.TrimSpace(arg[open+1 : len(arg)-1])
+			if inner == "" {
+				return nil
+			}
+			return splitParams(inner)
+		}
+	}
+	return values
 }
 
 func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
@@ -338,24 +521,57 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 			if !ok || len(args) < 2 {
 				continue
 			}
+			// Kotlin named arguments (component = this, eventName =
+			// "Wrong", message = message) carry a `name =` prefix
+			// on each value; strip it so the checks below see the
+			// values, not the parameter names.
+			for i := range args {
+				args[i] = stripNamedArg(args[i])
+			}
 			fileRef := fmt.Sprintf("%s:%d", d.File, callLine)
+			// The parameters the values are meant for: the
+			// enclosing event's, unless the name turns out to be a
+			// different event that exists in this component — then
+			// the count/sequential checks use that event's
+			// parameters, not the enclosing event's.
+			params := d.ParamNames
+			var namedEvent *blockDecl
+			if name, ok := stringLiteral(args[1]); ok && name != d.Name {
+				for i := range ctx.Decls {
+					if ctx.Decls[i].Kind == "event" && ctx.Decls[i].Name == name {
+						namedEvent = &ctx.Decls[i]
+						params = namedEvent.ParamNames
+						break
+					}
+				}
+			}
 			// 1. Event-name mismatch (string literals only).
 			if name, ok := stringLiteral(args[1]); ok && name != d.Name {
+				msg := fmt.Sprintf("dispatchEvent in event %q passes the event name %q — the event never fires, because no event with that name exists. The name must be %q.", d.Name, name, d.Name)
+				if namedEvent != nil {
+					msg = fmt.Sprintf("dispatchEvent in event %q passes the event name %q — the name must match the enclosing event method, so it must be %q. %q is a different event in this component, and dispatching it from here is out of contract.", d.Name, name, d.Name, name)
+				}
 				diags = append(diags, Diagnostic{
 					Level:      "ERROR",
-					Message:    fmt.Sprintf("dispatchEvent in event %q passes the event name %q — the event never fires, because no event with that name exists. The name must be %q.", d.Name, name, d.Name),
+					Message:    msg,
 					File:       fileRef,
 					Suggestion: fmt.Sprintf("Change the event name argument to %q.", d.Name),
 				})
 			}
-			// 2. Arguments-count mismatch.
-			values := args[2:]
-			if len(values) != len(d.ParamNames) {
+			// 2. Arguments-count mismatch. A single
+			// `new Object[]{...}` varargs array carries as many
+			// values as it holds, not one.
+			values := expandVarargs(args[2:])
+			if len(values) != len(params) {
+				which := d.Name
+				if namedEvent != nil {
+					which = namedEvent.Name
+				}
 				diags = append(diags, Diagnostic{
 					Level:      "ERROR",
-					Message:    fmt.Sprintf("dispatchEvent in event %q passes %d argument(s) but the event declares %d parameter(s) — the event fires with the wrong data, or not at all.", d.Name, len(values), len(d.ParamNames)),
+					Message:    fmt.Sprintf("dispatchEvent in event %q passes %d argument(s) but the event %q declares %d parameter(s) — the event fires with the wrong data, or not at all.", d.Name, len(values), which, len(params)),
 					File:       fileRef,
-					Suggestion: fmt.Sprintf("Pass exactly %d argument(s), matching the event's parameters in order.", len(d.ParamNames)),
+					Suggestion: fmt.Sprintf("Pass exactly %d argument(s), matching the event's parameters in order.", len(params)),
 				})
 				continue
 			}
@@ -367,33 +583,45 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 			// legal: dispatchEvent just forwards values, so
 			// warning about a non-parameter identifier would tell
 			// the user to change correct code.
+			// One swapped pair is one warning, not two: the two
+			// misplaced slots describe the same swap.
+			slotOf := func(name string) int {
+				for i, p := range params {
+					if p == name {
+						return i
+					}
+				}
+				return -1
+			}
+			seenSlot := make([]bool, len(values))
 			for i, arg := range values {
+				if seenSlot[i] {
+					continue
+				}
 				arg = strings.TrimSpace(arg)
 				if !dispatchIdentRe.MatchString(arg) {
 					continue
 				}
-				expected := ""
-				if i < len(d.ParamNames) {
-					expected = d.ParamNames[i]
-				}
-				if expected == "" || arg == expected {
+				j := slotOf(arg)
+				if j < 0 || j == i {
 					continue
 				}
-				isParam := false
-				for _, p := range d.ParamNames {
-					if p == arg {
-						isParam = true
-						break
-					}
-				}
-				if !isParam {
+				other := strings.TrimSpace(values[j])
+				if j < len(values) && dispatchIdentRe.MatchString(other) && slotOf(other) == i {
+					seenSlot[i], seenSlot[j] = true, true
+					diags = append(diags, Diagnostic{
+						Level:      "WARNING",
+						Message:    fmt.Sprintf("dispatchEvent in event %q passes %q and %q swapped — %q sits in the slot of parameter %q and %q sits in the slot of parameter %q, so the arguments are out of order and the event receives the values swapped.", d.Name, arg, other, arg, params[i], other, params[j]),
+						File:       fileRef,
+						Suggestion: fmt.Sprintf("Pass the parameters in declaration order: %s.", strings.Join(params, ", ")),
+					})
 					continue
 				}
 				diags = append(diags, Diagnostic{
 					Level:      "WARNING",
-					Message:    fmt.Sprintf("dispatchEvent in event %q passes %q in the slot of parameter %q — the arguments are out of order, so the event receives the values swapped.", d.Name, arg, expected),
+					Message:    fmt.Sprintf("dispatchEvent in event %q passes %q in the slot of parameter %q — the arguments are out of order, so the event receives the values swapped.", d.Name, arg, params[i]),
 					File:       fileRef,
-					Suggestion: fmt.Sprintf("Pass the parameters in declaration order: %s.", strings.Join(d.ParamNames, ", ")),
+					Suggestion: fmt.Sprintf("Pass the parameters in declaration order: %s.", strings.Join(params, ", ")),
 				})
 			}
 		}
