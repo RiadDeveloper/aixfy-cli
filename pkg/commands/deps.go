@@ -2143,7 +2143,67 @@ func gradleRepositoriesBlock(customRepos []string) string {
 	b.WriteString("\tgoogle()\n")
 	b.WriteString("\tmavenLocal()\n")
 	for _, r := range customRepos {
-		b.WriteString(fmt.Sprintf("\tmaven { url = %q }\n", r))
+		b.WriteString(fmt.Sprintf("\tmaven { url = %s }\n", groovyDoubleQuoted(r)))
+	}
+	return b.String()
+}
+
+// groovyDoubleQuoted renders s as a Groovy double-quoted string
+// literal. Go's %q escapes quotes and backslashes but not "$",
+// which Groovy would still interpolate as a GString expression
+// (a repository URL carrying a "$" would resolve to the wrong
+// URL — or fail on an undefined variable). Escape it too, so the
+// value is taken verbatim.
+func groovyDoubleQuoted(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, c := range s {
+		switch c {
+		case '\\', '"', '$':
+			b.WriteByte('\\')
+			b.WriteRune(c)
+		default:
+			b.WriteRune(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// gradleExcludeRules renders cfg.Excludes as configuration-level
+// exclude rules for the generated Gradle resolver script. Gradle's
+// exclude keys are each optional (docs: "the optional group" /
+// "the optional module name"), so a group-only entry excludes the
+// whole group and a module-only entry excludes that module in any
+// group — the old code required two parts and silently dropped a
+// group-only exclusion, while the Maven path honoured it
+// (exclusionMatches, one segment = group). A version/classifier
+// segment (g:a:v) has no meaning in a Gradle exclude rule and is
+// ignored, like Gradle's own POM-exclusion mapping; surrounding
+// whitespace is trimmed, like the Maven path.
+func gradleExcludeRules(excludes []string) string {
+	var b strings.Builder
+	for _, ex := range excludes {
+		parts := strings.Split(ex, ":")
+		if len(parts) == 0 {
+			continue
+		}
+		group := strings.TrimSpace(parts[0])
+		module := ""
+		if len(parts) >= 2 {
+			module = strings.TrimSpace(parts[1])
+		}
+		if group == "" && module == "" {
+			continue
+		}
+		switch {
+		case group != "" && module != "":
+			b.WriteString(fmt.Sprintf("\t\texclude group: %q, module: %q\n", group, module))
+		case group != "":
+			b.WriteString(fmt.Sprintf("\t\texclude group: %q\n", group))
+		default:
+			b.WriteString(fmt.Sprintf("\t\texclude module: %q\n", module))
+		}
 	}
 	return b.String()
 }
@@ -2239,13 +2299,7 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 
 	reposBlock := gradleRepositoriesBlock(cfg.Repositories)
 
-	var excludesBuilder strings.Builder
-	for _, ex := range cfg.Excludes {
-		parts := strings.Split(ex, ":")
-		if len(parts) >= 2 {
-			excludesBuilder.WriteString(fmt.Sprintf("\t\texclude group: %q, module: %q\n", parts[0], parts[1]))
-		}
-	}
+	excludesBlock := gradleExcludeRules(cfg.Excludes)
 
 	depsBlock, err := gradleDependenciesBlock(compileCoords, providedCoords)
 	if err != nil {
@@ -2261,9 +2315,9 @@ repositories {
 
 configurations {
     downloadDependencies {
-` + excludesBuilder.String() + `    }
+` + excludesBlock + `    }
     downloadProvided {
-` + excludesBuilder.String() + `    }
+` + excludesBlock + `    }
 }
 
 dependencies {
