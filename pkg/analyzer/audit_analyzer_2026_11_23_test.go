@@ -552,6 +552,58 @@ class KtChar(container: ComponentContainer) : AndroidNonvisibleComponent(contain
 	}
 }
 
+// P2-9: @Uses* annotations get fail-fast source coverage.
+func TestAudit23UsesAnnotations(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets", "good.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := `package com.example;
+import com.google.appinventor.components.annotations.*;
+@DesignerComponent(version = 1, description = "")
+@UsesAssets(fileNames = "good.txt, missing.txt")
+@UsesLibraries(libraries = "lib.jar, notes.txt")
+@UsesPermission(value = "android.permission.CAMERA")
+public class UsesProbe extends AndroidNonvisibleComponent {
+  public UsesProbe(ComponentContainer container) { super(container); }
+  @SimpleFunction(description = "")
+  public String Go() { return ""; }
+}`
+	sf := scanTestFile(t, "UsesProbe.java", "java", src)
+	ctx := &SourceContext{FS: &services.FileService{Cwd: dir}, Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	diags := (&UsesAnnotationsRule{}).Check(ctx)
+	var missingAsset, badLib, unknown bool
+	for _, d := range diags {
+		switch {
+		case strings.Contains(d.Message, "missing.txt"):
+			missingAsset = d.Level == "ERROR"
+		case strings.Contains(d.Message, "notes.txt"):
+			badLib = d.Level == "ERROR"
+		case strings.Contains(d.Message, "@UsesPermission"):
+			unknown = d.Level == "WARNING"
+		}
+	}
+	if !missingAsset || !badLib || !unknown {
+		t.Fatalf("Uses checks: missingAsset=%v badLib=%v unknown=%v; got %+v", missingAsset, badLib, unknown, diags)
+	}
+	if len(diags) != 3 {
+		t.Fatalf("want exactly 3 Uses diagnostics (good.txt and lib.jar pass), got %+v", diags)
+	}
+	// A nested asset path errors too, and a clean file passes.
+	src2 := strings.Replace(src, `"good.txt, missing.txt"`, `"sub/good.txt"`, 1)
+	src2 = strings.Replace(src2, `libraries = "lib.jar, notes.txt"`, `libraries = "lib.aar"`, 1)
+	src2 = strings.Replace(src2, "@UsesPermission(value = \"android.permission.CAMERA\")\n", "", 1)
+	sf2 := scanTestFile(t, "UsesProbe2.java", "java", src2)
+	ctx2 := &SourceContext{FS: &services.FileService{Cwd: dir}, Files: []SourceFile{sf2}, Decls: scanBlocks(sf2)}
+	diags = (&UsesAnnotationsRule{}).Check(ctx2)
+	if len(diags) != 1 || !strings.Contains(diags[0].Message, "nested path") {
+		t.Fatalf("nested asset path: want exactly 1 nested-path ERROR, got %+v", diags)
+	}
+}
+
 // P2-8: one swapped pair produces exactly one warning.
 func TestAudit23SwapIsOneWarning(t *testing.T) {
 	diags := audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", grade, name);`), &DispatchEventRule{})
