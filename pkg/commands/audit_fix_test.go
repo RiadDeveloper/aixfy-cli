@@ -28,7 +28,7 @@ func auditSymlinkOutside(t *testing.T, dir, rel, content string) {
 		t.Fatalf("mkdir %s: %v", filepath.Dir(link), err)
 	}
 	if err := os.Symlink(target, link); err != nil {
-		t.Fatalf("symlink %s -> %s: %v", link, target, err)
+		t.Skip("cannot create symlinks here: " + err.Error())
 	}
 }
 
@@ -47,7 +47,7 @@ func TestAuditFixXmlsSymlinkInsideProjectOK(t *testing.T) {
 	writeXmlTestFile(t, dir, "xml/real.xml", "<root/>")
 	link := filepath.Join(dir, "xml", "link.xml")
 	if err := os.Symlink(filepath.Join(dir, "xml", "real.xml"), link); err != nil {
-		t.Fatalf("symlink: %v", err)
+		t.Skip("cannot create symlinks here: " + err.Error())
 	}
 	if _, err := ValidateXmls(dir, []string{"xml/link.xml"}); err != nil {
 		t.Fatalf("a symlink to a file inside the project must pass: %v", err)
@@ -69,7 +69,7 @@ func TestAuditFixAppAssetsSymlinkInsideProjectOK(t *testing.T) {
 	writeAppAssetTestFile(t, dir, "app_assets/real.txt", "data")
 	link := filepath.Join(dir, "app_assets", "link.txt")
 	if err := os.Symlink(filepath.Join(dir, "app_assets", "real.txt"), link); err != nil {
-		t.Fatalf("symlink: %v", err)
+		t.Skip("cannot create symlinks here: " + err.Error())
 	}
 	if _, err := ValidateAppAssets(dir, []string{"app_assets/link.txt"}, nil); err != nil {
 		t.Fatalf("a symlink to a file inside the project must pass: %v", err)
@@ -96,7 +96,7 @@ func TestAuditFixAssetsSymlinkInsideProjectOK(t *testing.T) {
 		t.Fatalf("write real.txt: %v", err)
 	}
 	if err := os.Symlink(filepath.Join(assetsDir, "real.txt"), filepath.Join(assetsDir, "link.txt")); err != nil {
-		t.Fatalf("symlink: %v", err)
+		t.Skip("cannot create symlinks here: " + err.Error())
 	}
 	if err := ValidateAssets(dir, []string{"link.txt"}); err != nil {
 		t.Fatalf("a symlink to a file inside the project must pass: %v", err)

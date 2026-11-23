@@ -100,7 +100,7 @@ func TestP2_A2_CopyDirCopiesSymlinkedDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink("real", filepath.Join(src, "link")); err != nil {
-		t.Fatal(err)
+		t.Skip("cannot create symlinks here: " + err.Error())
 	}
 	dst := filepath.Join(tmp, "dst")
 	if err := CopyDir(src, dst); err != nil {
@@ -139,7 +139,7 @@ func TestP2_A2_CopyDirRejectsEscapingSymlink(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := os.Symlink(target, filepath.Join(src, "link")); err != nil {
-			t.Fatal(err)
+			t.Skip("cannot create symlinks here: " + err.Error())
 		}
 		err := CopyDir(src, filepath.Join(tmp, "dst"))
 		if err == nil {

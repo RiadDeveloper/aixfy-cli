@@ -202,6 +202,26 @@ func TestCompileCppNativeFailures(t *testing.T) {
 		t.Errorf("invalid ndk_path gave %v, want a 'not a valid NDK directory' error", err)
 	}
 
+	// A leading "~" in ndk_path expands to the home dir: a fake
+	// NDK under ~/.aixfy/ndk must pass the validity check (and
+	// fail later, at the missing toolchain file — not at "not a
+	// valid NDK directory", which is what an unexpanded "~"
+	// produced before the fix).
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	fakeNDK := filepath.Join(home, ".aixfy", "ndk")
+	if err := os.MkdirAll(fakeNDK, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeNDK, "source.properties"), []byte("Pkg.Revision = 28.2.13676358\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Native.NdkPath = "~/.aixfy/ndk"
+	if _, err := compileCppNative(dir, cfg); err == nil || !strings.Contains(err.Error(), "android.toolchain.cmake") {
+		t.Errorf("tilde ndk_path gave %v, want a toolchain error (proving ~ expanded to the fake NDK)", err)
+	}
+
 	// An armeabi-only target_abis with compile: true: loud
 	// failure naming armeabi — never a silent success with no
 	// native code (audit 2026-11-22 NDK slice, P1-4). The check

@@ -12,6 +12,12 @@ import (
 func fingerprintTestFS(t *testing.T) (*services.FileService, *config.Config) {
 	t.Helper()
 	dir := t.TempDir()
+	// Hermetic: NewFileService falls back to ambient AIXFY_HOME when
+	// neither the exe dir nor the cwd holds a tool tree, so a set
+	// AIXFY_HOME would make the fingerprint read the REAL shared
+	// cache box instead of the fixture's, and tests asserting on
+	// fixture-only state would fail on the machine's environment.
+	t.Setenv("AIXFY_HOME", dir)
 	fs, err := services.NewFileService(dir, services.NewLogger())
 	if err != nil {
 		t.Fatalf("NewFileService: %v", err)
@@ -196,7 +202,7 @@ func TestHashDirFailsOnUnreadable(t *testing.T) {
 	}
 	// A dangling symlink: WalkDir lists it, ReadFile fails.
 	if err := os.Symlink(filepath.Join(dir, "missing-target"), filepath.Join(dir, "broken.txt")); err != nil {
-		t.Fatalf("symlink: %v", err)
+		t.Skip("cannot create symlinks here: " + err.Error())
 	}
 	h := discardWriter{}
 	if err := hashDir(h, dir); err == nil {

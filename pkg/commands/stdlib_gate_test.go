@@ -302,7 +302,7 @@ func buildAixfyBinary(t *testing.T, root, tmp string) string {
 			}
 		}
 		if err := os.Symlink(filepath.Join(root, d), filepath.Join(binDir, d)); err != nil {
-			t.Fatal(err)
+			t.Skip("cannot create symlinks here: " + err.Error())
 		}
 	}
 	return bin

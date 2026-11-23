@@ -33,7 +33,7 @@ func TestDesugarJdkLibsConfigExtractsRealConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(toolsDir, filepath.Join(libDir, "tools")); err != nil {
-		t.Fatal(err)
+		t.Skip("cannot create symlinks here: " + err.Error())
 	}
 	fs, err := NewFileService(root, NewLogger())
 	if err != nil {

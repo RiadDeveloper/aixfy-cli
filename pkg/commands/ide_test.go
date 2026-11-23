@@ -67,7 +67,7 @@ func symlinkRepoToolTree(t *testing.T, root, dir string) {
 	t.Helper()
 	for _, d := range []string{"platform", "runtime", "compilers", "optimizers", "tools"} {
 		if err := os.Symlink(filepath.Join(root, d), filepath.Join(dir, d)); err != nil {
-			t.Fatal(err)
+			t.Skip("cannot create symlinks here: " + err.Error())
 		}
 	}
 }

@@ -282,7 +282,7 @@ func TestApplyToolUpdateBackupStatErrorFailsLoudly(t *testing.T) {
 	}
 	// Symlink loop: Stat follows it and fails with ELOOP.
 	if err := os.Symlink(loop, loop); err != nil {
-		t.Fatalf("symlink loop: %v", err)
+		t.Skip("cannot create symlinks here: " + err.Error())
 	}
 	writeTestFile(t, extractDir, "tools/a.jar", "new-a")
 

@@ -21,7 +21,7 @@ func TestFixE_CheckNativeNamesUnreadableSo(t *testing.T) {
 	// A dangling symlink: ReadFile fails, so the old code skipped it
 	// silently and reported no offenders.
 	if err := os.Symlink(filepath.Join(dir, "does-not-exist.so"), filepath.Join(jniDir, "libfoo.so")); err != nil {
-		t.Fatal(err)
+		t.Skip("cannot create symlinks here: " + err.Error())
 	}
 	writeFixEClassesJar(t, filepath.Join(dir, "classes.jar"), "com/foo/Bar.class")
 	bc := &BuildCommand{lgr: services.NewLogger()}
