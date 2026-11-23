@@ -164,11 +164,14 @@ func TestFix_RelocationFollowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("relocated artifact must resolve: %v", err)
 	}
-	if len(arts) != 1 || arts[0].Coordinate != "com.example:lib2:1.5.0" {
-		t.Fatalf("expected the relocated coordinates, got %+v", arts)
+	// A relocation marker under the requested coordinates edges to
+	// the relocated artifact (relocation seed-miss fix): the
+	// relocated jar must be second, not first.
+	if len(arts) != 2 || arts[0].Coordinate != "com.example:lib:1.5.0" || arts[1].Coordinate != "com.example:lib2:1.5.0" {
+		t.Fatalf("expected marker + relocated coordinates, got %+v", arts)
 	}
-	if !strings.HasSuffix(arts[0].ArtifactFile, filepath.Join("com", "example", "lib2", "1.5.0", "lib2-1.5.0.jar")) {
-		t.Fatalf("artifact file must be the relocated jar, got %s", arts[0].ArtifactFile)
+	if !strings.HasSuffix(arts[1].ArtifactFile, filepath.Join("com", "example", "lib2", "1.5.0", "lib2-1.5.0.jar")) {
+		t.Fatalf("artifact file must be the relocated jar, got %s", arts[1].ArtifactFile)
 	}
 }
 

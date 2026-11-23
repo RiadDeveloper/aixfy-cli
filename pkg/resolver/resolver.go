@@ -859,6 +859,10 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 	// The POM may have been relocated (or inherited its group/version
 	// from a parent): the artifact lives under the POM's effective
 	// coordinates, not the coordinates it was requested as.
+	// Keep the requested coordinates: when the effective ones
+	// differ, the graph needs a marker edge from the requested
+	// coordinates to the effective ones (see below).
+	requestedCoord := coordinate
 	effective := coord
 	effective.GroupID = pom.GroupID
 	effective.ArtifactID = pom.ArtifactID
@@ -908,6 +912,39 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 			SourcesJar:   sourcesFile,
 			Dependencies: depCoordinates,
 			Packaging:    pkgExt,
+		}}, results...)
+	}
+
+	// A relocated artifact lives under its effective coordinates,
+	// but the edge that led here names the requested ones — and
+	// nothing else in the flat list carries the edge requested ->
+	// effective. That is the same seed-miss shape as C1 (a
+	// pom-packaged root has no winner under its own conflict key):
+	// DeduplicateVersions seeds its BFS only from roots that have
+	// a winner under their own conflict key, so a relocated direct
+	// root (and its whole closure) was dropped at sync, dropped
+	// again at read-back, and the project re-synced on every build.
+	// Synthesize a marker artifact under the requested coordinates
+	// (Packaging "pom", Dependencies = [effective coordinate]),
+	// exactly like the C1 pom marker, so the edge exists in the
+	// graph: the marker is the winner under the requested conflict
+	// key, so it seeds the closure at sync and at read-back, and
+	// boxHasCoord finds the requested root in the box. The marker
+	// carries no classes (its ArtifactFile is the requested POM,
+	// ClassesJar refuses "pom" packaging), so the compile
+	// classpath, the merge loop and the manifest/proguard
+	// collectors skip it naturally. Only the group/artifact/
+	// version parts are compared: the packaging/classifier in the
+	// coordinate come from the request in both cases (String()
+	// normalises an explicit ":jar:" away), so a string comparison
+	// would fire spuriously on a 4-part request.
+	if effective.GroupID != coord.GroupID || effective.ArtifactID != coord.ArtifactID || effective.Version != coord.Version {
+		results = append([]Artifact{{
+			Coordinate:   requestedCoord,
+			Scope:        scope,
+			ArtifactFile: filepath.Join(ar.localRepo.RepositoryPath, coord.ArtifactFilePath("pom")),
+			Dependencies: []string{coordinate},
+			Packaging:    "pom",
 		}}, results...)
 	}
 
