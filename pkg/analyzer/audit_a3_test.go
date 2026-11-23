@@ -329,8 +329,9 @@ public class DispLocal extends AndroidNonvisibleComponent {
 func TestA3_P1_6_SwappedParamsStillWarn(t *testing.T) {
 	ctx, _ := a3Ctx(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", grade, name);`))
 	diags := (&DispatchEventRule{}).Check(ctx)
-	if len(diags) != 2 || !a3Has(diags, "WARNING", "out of order") {
-		t.Fatalf("swapped parameters must still warn twice, got %+v", diags)
+	// One swapped pair is one warning (2026-11-23 audit P2-8).
+	if len(diags) != 1 || !a3Has(diags, "WARNING", "out of order") {
+		t.Fatalf("swapped parameters must still warn once, got %+v", diags)
 	}
 }
 

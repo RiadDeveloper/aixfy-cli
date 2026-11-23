@@ -60,9 +60,9 @@ func TestDispatchEventRuleSequentialIsWarning(t *testing.T) {
 		want string
 		n    int
 	}{
-		// Swapping two arguments is wrong in both slots, so it
-		// warns twice — once per misplaced argument.
-		{`    EventDispatcher.dispatchEvent(this, "Graded", grade, name);`, "out of order", 2},
+		// Swapping two arguments is one swap, so it warns once —
+		// the two misplaced slots describe the same mistake.
+		{`    EventDispatcher.dispatchEvent(this, "Graded", grade, name);`, "out of order", 1},
 	}
 	for _, c := range cases {
 		sf := scanTestFile(t, "Ev.java", "java", dispatchTestSrc(c.body))
@@ -145,8 +145,8 @@ class EvKt(container: ComponentContainer) : AndroidNonvisibleComponent(container
 			warnings++
 		}
 	}
-	if errors != 1 || warnings != 2 {
-		t.Fatalf("Kotlin bad call: want 1 ERROR (name) + 2 WARNINGS (both slots swapped), got %+v", diags)
+	if errors != 1 || warnings != 1 {
+		t.Fatalf("Kotlin bad call: want 1 ERROR (name) + 1 WARNING (one swapped pair), got %+v", diags)
 	}
 }
 

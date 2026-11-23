@@ -1,0 +1,148 @@
+package analyzer
+
+// Regression tests for the 2026-11-23 analyzer audit
+// (audit-2026-11-23-analyzer.md): 7 P1 + 9 P2 findings.
+
+import (
+	"strings"
+	"testing"
+)
+
+func audit23Diags(t *testing.T, path, lang, src string, rule SourceRule) []Diagnostic {
+	t.Helper()
+	sf := scanTestFile(t, path, lang, src)
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	return rule.Check(ctx)
+}
+
+// P1-1: a concatenated string literal "Fir" + "ed" is the
+// compile-time constant "Fired" — it must pass.
+func TestAudit23ConcatEventNamePasses(t *testing.T) {
+	diags := audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Grad" + "ed", name, grade);`), &DispatchEventRule{})
+	if len(diags) != 0 {
+		t.Fatalf("concatenated event name must pass, got %+v", diags)
+	}
+	// ... but a concatenation that still spells the wrong name errors.
+	diags = audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Grad" + "e", name, grade);`), &DispatchEventRule{})
+	if len(diags) != 1 || diags[0].Level != "ERROR" || !strings.Contains(diags[0].Message, `"Grade"`) {
+		t.Fatalf("wrong concatenated name: want one ERROR naming \"Grade\", got %+v", diags)
+	}
+	// A concatenation with a non-literal part skips the name check.
+	diags = audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Grad" + suffix, name, grade);`), &DispatchEventRule{})
+	if len(diags) != 0 {
+		t.Fatalf("non-literal concatenation must skip the name check, got %+v", diags)
+	}
+}
+
+// P1-2: a single `new Object[]{...}` varargs array carries both
+// values — it must not count as one argument.
+func TestAudit23VarargsArrayPasses(t *testing.T) {
+	diags := audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", new Object[]{name, grade});`), &DispatchEventRule{})
+	if len(diags) != 0 {
+		t.Fatalf("new Object[]{name, grade} must pass, got %+v", diags)
+	}
+	diags = audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", new Object[]{name});`), &DispatchEventRule{})
+	if len(diags) != 1 || !strings.Contains(diags[0].Message, "1 argument(s)") {
+		t.Fatalf("one-element varargs array: want one count ERROR, got %+v", diags)
+	}
+}
+
+// P1-3: a Kotlin raw string / Java text block """Graded""" is the
+// name Graded — it must pass.
+func TestAudit23RawStringEventNamePasses(t *testing.T) {
+	src := `package com.example
+import com.google.appinventor.components.annotations.*
+import com.google.appinventor.components.runtime.EventDispatcher
+@DesignerComponent(version = 1, description = "")
+class EvKt(container: ComponentContainer) : AndroidNonvisibleComponent(container) {
+  @SimpleEvent(description = "")
+  fun Graded(name: String, grade: Int) {
+    EventDispatcher.dispatchEvent(this, """Graded""", name, grade)
+  }
+}`
+	diags := audit23Diags(t, "EvKt.kt", "kotlin", src, &DispatchEventRule{})
+	if len(diags) != 0 {
+		t.Fatalf("raw-string event name must pass, got %+v", diags)
+	}
+	bad := strings.Replace(src, `"""Graded"""`, `"""Grade"""`, 1)
+	diags = audit23Diags(t, "EvKt.kt", "kotlin", bad, &DispatchEventRule{})
+	if len(diags) != 1 || diags[0].Level != "ERROR" || !strings.Contains(diags[0].Message, `"Grade"`) {
+		t.Fatalf("wrong raw-string name: want one ERROR naming \"Grade\", got %+v", diags)
+	}
+}
+
+// P1-4: Kotlin named arguments must not skip the checks.
+func TestAudit23KotlinNamedArgumentsChecked(t *testing.T) {
+	src := `package com.example
+import com.google.appinventor.components.annotations.*
+import com.google.appinventor.components.runtime.EventDispatcher
+@DesignerComponent(version = 1, description = "")
+class EvKt(container: ComponentContainer) : AndroidNonvisibleComponent(container) {
+  @SimpleEvent(description = "")
+  fun Graded(name: String, grade: Int) {
+    EventDispatcher.dispatchEvent(component = this, eventName = "Wrong", message = name, grade = grade)
+  }
+}`
+	// Note: the event's params are (name, grade); the named args
+	// above use the wrong event name, so at least the name ERROR
+	// must fire. (Kotlin named args use the call-site parameter
+	// names of dispatchEvent itself — component/eventName — for the
+	// first two; the trailing ones are the event's values.)
+	diags := audit23Diags(t, "EvKt.kt", "kotlin", src, &DispatchEventRule{})
+	var errors int
+	for _, d := range diags {
+		if d.Level == "ERROR" {
+			errors++
+		}
+	}
+	if errors < 1 {
+		t.Fatalf("named-argument call with wrong event name must error, got %+v", diags)
+	}
+	for _, d := range diags {
+		if strings.Contains(d.Message, `"Wrong"`) {
+			return
+		}
+	}
+	t.Fatalf("no diagnostic names the wrong event name \"Wrong\": %+v", diags)
+}
+
+// P2-3: when the named event exists, the message must not claim it
+// does not exist, and the count is checked against that event.
+func TestAudit23CrossEventMessage(t *testing.T) {
+	src := dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Other", name, grade);`)
+	// Add a second event "Other" with one parameter to the file.
+	src = strings.Replace(src, `  @SimpleFunction(description = "")`, `  @SimpleEvent(description = "")
+  public void Other(String only) {
+    EventDispatcher.dispatchEvent(this, "Other", only);
+  }
+  @SimpleFunction(description = "")`, 1)
+	diags := audit23Diags(t, "Ev.java", "java", src, &DispatchEventRule{})
+	// Two args against Other's one parameter: the name ERROR plus a
+	// count ERROR measured against Other's parameters, not Graded's.
+	if len(diags) != 2 {
+		t.Fatalf("cross-event dispatch: want 2 diagnostics (name + count against Other), got %+v", diags)
+	}
+	for _, d := range diags {
+		if d.Level != "ERROR" {
+			t.Fatalf("cross-event diagnostics must be errors, got %+v", diags)
+		}
+		if strings.Contains(d.Message, "no event with that name exists") {
+			t.Fatalf("message must not claim the named event does not exist: %q", d.Message)
+		}
+	}
+	joined := diags[0].Message + "\n" + diags[1].Message
+	if !strings.Contains(joined, `"Other"`) || !strings.Contains(joined, `"Graded"`) {
+		t.Fatalf("diagnostics must name both events: %q", joined)
+	}
+	if !strings.Contains(joined, `event "Other" declares 1 parameter(s)`) {
+		t.Fatalf("count check must use Other's 1 parameter, not Graded's 2: %q", joined)
+	}
+}
+
+// P2-8: one swapped pair produces exactly one warning.
+func TestAudit23SwapIsOneWarning(t *testing.T) {
+	diags := audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", grade, name);`), &DispatchEventRule{})
+	if len(diags) != 1 || diags[0].Level != "WARNING" || !strings.Contains(diags[0].Message, "swapped") {
+		t.Fatalf("one swap: want exactly 1 WARNING mentioning the swap, got %+v", diags)
+	}
+}
