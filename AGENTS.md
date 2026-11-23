@@ -165,6 +165,17 @@ Lesson: unqualified `Deprecated` in Kotlin means
 `import java.lang.Deprecated` (block/Base.kt); a missing one
 silently dropped the flag on Java `@Deprecated` methods.
 
+The desugar core was rewritten the same way (single 1,433-line
+`Desugar.kt` → 12 files: `Desugar.kt` now only `fail()` + `main`,
+plus `core/` `model/` `visit/`; terse internal names, contract
+comments kept). Guava dependency kept (unused, for jar stability);
+`$$Lambda$` numbering still iterates the HashMap (sorted iteration
+was proven to change output). New jar 180,814 B (was 160,495 B);
+ASM stays repackaged under `desugarcore.internal.*`, zero `j$`;
+all 14 fixture pins byte-identical. Known latent limitation,
+reproduced not fixed: a lambda capturing `this` yields a
+`VerifyError` on JVM 17 in both old and new output.
+
 ## Native libraries (NDK phase 1 — prebuilt .so, 2026-11-21)
 
 - `@UsesNativeLibraries` (MIT's annotation, copied field-for-field)
