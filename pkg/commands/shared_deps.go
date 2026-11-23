@@ -75,7 +75,10 @@ func sharedDepConflictKey(coord string) string {
 //     not exist),
 //   - two entries name the same library (same group:artifact, even
 //     at different versions — only one version of a library can ship
-//     in an extension).
+//     in an extension),
+//   - an entry resolves to a pom-packaged marker (a
+//     Kotlin-multiplatform aggregator or a relocation marker),
+//     which ships no classes of its own.
 //
 // An entry that is also in `dependencies:` is fine: it matches the
 // same artifact and is simply shipped whole instead of merged.
@@ -146,6 +149,15 @@ func resolveSharedDeps(cfg *config.Config, deps []resolver.Artifact) (map[string
 			if art == nil {
 				return nil, fmt.Errorf("shared_deps: dependency %q could not be resolved (no artifact was downloaded for it) — check the coordinate and run `aixfy sync`", entry)
 			}
+		}
+		// A pom-packaged match (a Kotlin-multiplatform aggregator
+		// marker, or a relocation marker) ships no classes of its
+		// own — sharing it whole is meaningless, and the merge
+		// loop used to fail on it only after minutes of compiling
+		// ("unexpected packaging"). Fail here, up front, naming
+		// the artifact that carries the classes instead.
+		if art.Packaging == "pom" {
+			return nil, fmt.Errorf("shared_deps: %q is pom-packaged and ships no classes of its own — only AAR/JAR artifacts can be shared whole (share the artifact that carries the classes, e.g. the -jvm variant of a Kotlin multiplatform library)", entry)
 		}
 		// Local entries go through the same duplicate check, keyed
 		// by file name (their conflict key).
