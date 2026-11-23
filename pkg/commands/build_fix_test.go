@@ -486,3 +486,73 @@ func TestIncrementComponentVersionsBumpsInfos(t *testing.T) {
 		t.Fatalf("component_build_infos.json was not bumped: %s", data)
 	}
 }
+
+// P2-01 (audit 2026-11-23 CLI): contradictory shrinker /
+// resolver choices used to be resolved by a silent if/else
+// precedence — `build -r -s` ran R8 and dropped ProGuard, and
+// `build --gradle --maven` picked Gradle (only when a sync ran,
+// so the same command rejected one day and silently picked
+// Gradle the next). All three now fail loudly at the top of
+// Run, before any work starts. The rejection fires before the
+// sync, so these tests need no lib/, no JDK tools and no
+// network — just a parseable aixfy.yml.
+func TestBuildRejectsConflictingShrinkerAndResolver(t *testing.T) {
+	cases := []struct {
+		name   string
+		yml    string
+		pg, r8 bool
+		gradle bool
+		maven  bool
+		needle string
+	}{
+		{
+			name:   "proguard plus r8 flags",
+			yml:    "name: P201Test\n",
+			pg:     true,
+			r8:     true,
+			needle: "--proguard (-r) and --r8 (-s) cannot be combined",
+		},
+		{
+			name:   "gradle plus maven flags",
+			yml:    "name: P201Test\n",
+			gradle: true,
+			maven:  true,
+			needle: "--gradle and --maven cannot be combined",
+		},
+		{
+			name:   "R8 and proguard both on in aixfy.yml",
+			yml:    "name: P201Test\nR8: true\nproguard: true\n",
+			needle: "aixfy.yml sets both R8: true and proguard: true",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte(tc.yml), 0644); err != nil {
+				t.Fatal(err)
+			}
+			fs, err := services.NewFileService(dir, services.NewLogger())
+			if err != nil {
+				t.Fatalf("NewFileService: %v", err)
+			}
+			lib, err := services.NewLibService(fs, services.NewLogger())
+			if err != nil {
+				t.Fatalf("NewLibService: %v", err)
+			}
+			bc := NewBuildCommand(fs, services.NewLogger(), lib)
+			var code int
+			out := captureStdout(t, func() {
+				// Run(debug, proguard, r8, zipOptimize, r8Dex,
+				// blocks, keepManifest, gradle, maven, minSdk, kt,
+				// versionedAix, alphabetical).
+				code = bc.Run(false, tc.pg, tc.r8, false, false, false, false, tc.gradle, tc.maven, 0, false, false, false)
+			})
+			if code == 0 {
+				t.Fatalf("build with %s succeeded, want a loud rejection", tc.name)
+			}
+			if !strings.Contains(out, tc.needle) {
+				t.Fatalf("build output does not name the conflict %q; output was:\n%s", tc.needle, out)
+			}
+		})
+	}
+}

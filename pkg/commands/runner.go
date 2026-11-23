@@ -272,8 +272,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 	buildCmd.Flags().BoolVarP(&debugFlag, "debug", "d", false, "Debug build: keeps intermediate files (sources.jar, desugar output) and compiles Java with -g debug info, instead of stripping them.")
-	buildCmd.Flags().BoolVarP(&pgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file.")
-	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file.")
+	buildCmd.Flags().BoolVarP(&pgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file. Cannot be combined with --r8.")
+	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file. Cannot be combined with --proguard.")
 	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
 	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8.")
 	buildCmd.Flags().BoolVarP(&blocksFlag, "blocks", "b", false, "This argument indicates to generate blocks as SVG for each platform.")
@@ -571,8 +571,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 		},
 	}
 	syncBuildCmd.Flags().BoolVarP(&sbDebugFlag, "debug", "d", false, "Debug build: keeps intermediate files (sources.jar, desugar output) and compiles Java with -g debug info, instead of stripping them.")
-	syncBuildCmd.Flags().BoolVarP(&sbPgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file.")
-	syncBuildCmd.Flags().BoolVarP(&sbR8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file.")
+	syncBuildCmd.Flags().BoolVarP(&sbPgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file. Cannot be combined with --r8.")
+	syncBuildCmd.Flags().BoolVarP(&sbR8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file. Cannot be combined with --proguard.")
 	syncBuildCmd.Flags().BoolVarP(&sbOptimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
 	syncBuildCmd.Flags().BoolVarP(&sbR8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8.")
 	syncBuildCmd.Flags().BoolVarP(&sbBlocksFlag, "blocks", "b", false, "This argument indicates to generate blocks as SVG for each platform.")

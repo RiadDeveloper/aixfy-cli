@@ -199,6 +199,35 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 	bc.lgr.StopTask(true)
 
+	// Contradictory shrinker / resolver choices fail loudly here
+	// (P2-01), before any work starts. Each used to be resolved
+	// by a silent if/else precedence, so the user's explicit
+	// choice was dropped without a word: with -r -s R8 ran and
+	// ProGuard never did, and --gradle --maven picked Gradle —
+	// the latter only when a sync ran, so the same command
+	// rejected one day and silently picked Gradle the next,
+	// depending on cache state. The config-only case is the
+	// same hole: R8: true + proguard: true in aixfy.yml with no
+	// CLI flag. (When either CLI shrinker flag is given the
+	// config values are ignored for both — see the runR8 /
+	// runProguard computation below — so a CLI flag plus the
+	// other shrinker in config cannot conflict.)
+	if pgBuild && r8Build {
+		bc.lgr.Err("--proguard (-r) and --r8 (-s) cannot be combined: pick one shrinker")
+		bc.logFinalLine(false)
+		return 1
+	}
+	if !pgBuild && !r8Build && cfg.R8 && cfg.Proguard != nil && *cfg.Proguard {
+		bc.lgr.Err("aixfy.yml sets both R8: true and proguard: true: pick one shrinker")
+		bc.logFinalLine(false)
+		return 1
+	}
+	if useGradle && useMaven {
+		bc.lgr.Err("--gradle and --maven cannot be combined: pick one resolver")
+		bc.logFinalLine(false)
+		return 1
+	}
+
 	// Validate `xmls:` up front: a missing, malformed, duplicate or
 	// escaping XML file must fail the build here with the file named,
 	// not halfway through compilation with a processor stack trace.
