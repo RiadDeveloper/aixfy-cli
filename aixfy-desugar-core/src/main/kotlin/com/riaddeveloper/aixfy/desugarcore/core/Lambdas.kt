@@ -101,7 +101,29 @@ class Lb(private val cx: Cx) {
             Opcodes.H_INVOKESTATIC -> Opcodes.INVOKESTATIC
             Opcodes.H_INVOKEVIRTUAL -> Opcodes.INVOKEVIRTUAL
             Opcodes.H_INVOKEINTERFACE -> Opcodes.INVOKEINTERFACE
-            Opcodes.H_INVOKESPECIAL, Opcodes.H_NEWINVOKESPECIAL -> Opcodes.INVOKESPECIAL
+            Opcodes.H_NEWINVOKESPECIAL -> Opcodes.INVOKESPECIAL
+            Opcodes.H_INVOKESPECIAL -> {
+                // A private instance implementation (javac: REF_invokeSpecial
+                // to `lambda$...` in the enclosing class, or to a private
+                // method named by `this::` / wrapped `super::`) had its
+                // ACC_PRIVATE stripped by Cv.visitMethod so the generated
+                // $$Lambda$ class can call it — but an invokespecial to a
+                // non-private, non-<init>, non-super method is only legal
+                // when the current class is a subclass of the reference
+                // class, and $$Lambda$N extends Object, so the verifier
+                // rejects it ("Bad invokespecial instruction: current
+                // class isn't assignable to reference class"). The method
+                // is now a package-private virtual method in the same
+                // package as the lambda class, so call it with
+                // INVOKEVIRTUAL — exactly what D8 does for the same input
+                // (it also drops PRIVATE and calls invoke-virtual).
+                // Only when the implementation lives in the enclosing
+                // class itself (impl.owner == the class the lambda class
+                // was generated for): any other owner keeps INVOKESPECIAL
+                // and its previous behaviour.
+                if (impl.owner == lc.substringBeforeLast("\$\$Lambda\$")) Opcodes.INVOKEVIRTUAL
+                else Opcodes.INVOKESPECIAL
+            }
             else -> throw IllegalArgumentException("Unsupported lambda method tag: $tag")
         }
         val isCtor = (tag == Opcodes.H_NEWINVOKESPECIAL)
