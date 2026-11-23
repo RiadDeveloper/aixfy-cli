@@ -6,7 +6,7 @@ driving Eclipse's Xtend 2.38.0 engine in-process.
 - Package: `com.riaddeveloper.aixfy.xtendcompiler`
 - Main class: `com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt`
 - Version: 1.0.0 — Xtend engine: 2.38.0
-- Output: `lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar`
+- Output: `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar`
   (fat jar: driver + engine, ~26 MB)
 
 ## What is ours, what is Eclipse's
@@ -54,7 +54,7 @@ deterministic 1980-01-01 timestamps), and smoke-checks the jar
 ## Use
 
 ```
-java -jar lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar \
+java -jar compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar \
   --cp <project-classpath> --out <gen-dir> <src-dirs>
 ```
 
