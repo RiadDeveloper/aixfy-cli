@@ -1,0 +1,77 @@
+package com.riaddeveloper.aixfy.xtendcompiler
+
+import org.apache.log4j.BasicConfigurator
+import org.eclipse.xtend.core.XtendInjectorSingleton
+import org.eclipse.xtend.core.compiler.batch.XtendBatchCompiler
+import org.eclipse.xtend.core.macro.AnnotationProcessor
+import org.eclipse.xtext.diagnostics.Severity
+import org.eclipse.xtext.validation.Issue
+
+/**
+ * AixfyXtendDriver — the engine driver. Owns the Xtend compiler's
+ * entry point: same Guice wiring Eclipse's batch Main uses
+ * (XtendInjectorSingleton.INJECTOR), same compiler (XtendBatchCompiler),
+ * but the failure signal is ours. Main exits 1 only when compile()
+ * returns false, and compile() can return true while ERROR issues were
+ * reported (a missing xbase.lib logs errors yet exits 0 with no
+ * output) — so this subclass counts ERROR issues in reportIssues and
+ * fails the run when any were reported, even if compile() said true.
+ * Warnings never fail a build; only ERROR does.
+ */
+object AixfyXtendDriver {
+    private const val ENGINE = "2.38.0"
+
+    private class CountingCompiler : XtendBatchCompiler() {
+        var errors = 0
+            private set
+
+        override fun reportIssues(issues: Iterable<Issue>) {
+            super.reportIssues(issues)
+            errors += issues.count { it.severity == Severity.ERROR }
+        }
+    }
+
+    fun run(a: XtendCompilerArgs): Int {
+        BasicConfigurator.configure()
+        AixfyXtendLogger.verbose = a.verbose
+        AixfyXtendLogger.dbg("AixfyXtend 1.0.0 starting (engine $ENGINE)")
+        // Explicit setter calls, not Kotlin property syntax: the
+        // compiler declares protected fields with the same names as
+        // its public setters, and Kotlin resolves property access to
+        // the (inaccessible) field instead of the setter.
+        val c = XtendInjectorSingleton.INJECTOR.getInstance(CountingCompiler::class.java)
+        if (a.classpath.isNotEmpty()) c.setClassPath(a.classpath)
+        c.setOutputPath(a.outputDir)
+        c.setFileEncoding(a.encoding)
+        // Source roots are one path-separator-joined string, exactly
+        // as Eclipse's Main builds it from its positional args:
+        // getSourcePathDirectories() derives a fresh list from that
+        // string on every call, so adding to the list is a no-op.
+        c.setSourcePath(a.sources.joinToString(java.io.File.pathSeparator))
+        c.setVerbose(a.verbose)
+        if (a.javaSourceVersion.isNotEmpty()) c.setJavaSourceVersion(a.javaSourceVersion)
+        if (a.tempDir.isNotEmpty()) c.setTempDirectory(a.tempDir)
+        if (a.noSuppressWarnings) c.setGenerateSyntheticSuppressWarnings(false)
+        if (a.noUseXbaseGenerated) c.setUseXbaseGenerated(false)
+        if (a.generateGeneratedAnnotation) c.setGenerateGeneratedAnnotation(true)
+        if (a.includeDateInGeneratedAnnotation) c.setIncludeDateInGeneratedAnnotation(true)
+        if (a.generatedAnnotationComment.isNotEmpty()) c.setGeneratedAnnotationComment(a.generatedAnnotationComment)
+        if (a.useCurrentClassLoader) c.setUseCurrentClassLoaderAsParent(true)
+        if (a.writeTraceFiles) c.setWriteTraceFiles(true)
+        AixfyXtendLogger.dbg("  Output dir : ${a.outputDir}")
+        AixfyXtendLogger.dbg("  Sources    : ${a.sources}")
+        val ok = try {
+            c.compile()
+        } catch (t: Throwable) {
+            AixfyXtendLogger.err("Xtend compiler failed: ${t.message ?: t.javaClass.name}")
+            return 1
+        }
+        if (!ok || c.errors > 0) {
+            if (c.errors > 0) AixfyXtendLogger.err("Xtend compilation failed with ${c.errors} error(s)")
+            return 1
+        }
+        XtendInjectorSingleton.INJECTOR
+            .getInstance(AnnotationProcessor.CancellationObserver::class.java).stop()
+        return 0
+    }
+}

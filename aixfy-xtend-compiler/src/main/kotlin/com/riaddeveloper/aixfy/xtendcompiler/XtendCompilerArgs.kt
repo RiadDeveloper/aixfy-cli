@@ -1,0 +1,90 @@
+package com.riaddeveloper.aixfy.xtendcompiler
+
+/**
+ * CLI surface for the AixfyXtend driver. Mirrors the flags Eclipse's
+ * batch Main accepts, with aixfy-style long options first: Go invokes
+ * the driver exactly the way it used to invoke Main, so the only
+ * thing that changes on the Go side is the entry point.
+ *
+ *   --cp <path>                 project classpath (also -cp)
+ *   --out <dir>                 generated-Java output dir (also -d)
+ *   --src <dir>                 source root, repeatable; positionals count too
+ *   --encoding <name>           source encoding, default UTF-8
+ *   --java-source-version <v>   e.g. 11, 17
+ *   --tempdir <dir>             temp dir for stubs/classes (also -td)
+ *   --noSuppressWarningsAnnotation | --noUseXbaseGenerated
+ *   --generateGeneratedAnnotation | --includeDateInGeneratedAnnnotation
+ *   --generateAnnotationComment <text>
+ *   --useCurrentClassLoader | --writeTraceFiles | --verbose
+ *   --version | --help
+ */
+data class XtendCompilerArgs(
+    val classpath: String = "",
+    val outputDir: String = "",
+    val sources: List<String> = emptyList(),
+    val encoding: String = "UTF-8",
+    val javaSourceVersion: String = "",
+    val tempDir: String = "",
+    val noSuppressWarnings: Boolean = false,
+    val noUseXbaseGenerated: Boolean = false,
+    val generateGeneratedAnnotation: Boolean = false,
+    val includeDateInGeneratedAnnotation: Boolean = false,
+    val generatedAnnotationComment: String = "",
+    val useCurrentClassLoader: Boolean = false,
+    val writeTraceFiles: Boolean = false,
+    val verbose: Boolean = false,
+    val version: Boolean = false,
+) {
+    companion object {
+        fun usage(): String = """
+            AixfyXtend 1.0.0 (Xtend engine 2.38.0) — Aixfy's own Xtend compiler driver.
+            Usage: aixfy-xtend-compiler [options] <source dirs>
+              --cp <path>    project classpath (also -cp)
+              --out <dir>    generated-Java output directory (also -d)
+              --src <dir>    source root (repeatable; bare paths count too)
+              --encoding <name>  source encoding (default UTF-8)
+              --java-source-version <v>
+              --tempdir <dir>    temp directory (also -td)
+              --noSuppressWarningsAnnotation  --noUseXbaseGenerated
+              --generateGeneratedAnnotation  --includeDateInGeneratedAnnnotation
+              --generateAnnotationComment <text>
+              --useCurrentClassLoader  --writeTraceFiles  --verbose
+              --version  --help
+        """.trimIndent()
+
+        fun parse(raw: Array<String>): XtendCompilerArgs {
+            var cp = ""; var out = ""; var enc = "UTF-8"; var jsv = ""; var td = ""
+            var ns = false; var nx = false; var ga = false; var id = false; var gac = ""
+            var uc = false; var wt = false; var vb = false; var ver = false
+            val src = mutableListOf<String>()
+            var i = 0
+            fun need(flag: String): String {
+                if (i + 1 >= raw.size) throw IllegalArgumentException("Missing value for $flag")
+                return raw[++i]
+            }
+            while (i < raw.size) {
+                when (val a = raw[i]) {
+                    "--cp", "-cp" -> cp = need(a)
+                    "--out", "-d" -> out = need(a)
+                    "--src" -> src += need(a)
+                    "--encoding" -> enc = need(a)
+                    "--java-source-version" -> jsv = need(a)
+                    "--tempdir", "-td" -> td = need(a)
+                    "--noSuppressWarningsAnnotation" -> ns = true
+                    "--noUseXbaseGenerated" -> nx = true
+                    "--generateGeneratedAnnotation" -> ga = true
+                    "--includeDateInGeneratedAnnnotation" -> id = true
+                    "--generateAnnotationComment" -> gac = need(a)
+                    "--useCurrentClassLoader" -> uc = true
+                    "--writeTraceFiles" -> wt = true
+                    "--verbose" -> vb = true
+                    "--version" -> ver = true
+                    "--help", "-h" -> { println(usage()); kotlin.system.exitProcess(0) }
+                    else -> if (a.startsWith("-")) throw IllegalArgumentException("Unknown option: $a") else src += a
+                }
+                i++
+            }
+            return XtendCompilerArgs(cp, out, src, enc, jsv, td, ns, nx, ga, id, gac, uc, wt, vb, ver)
+        }
+    }
+}
