@@ -602,6 +602,19 @@ public class UsesProbe extends AndroidNonvisibleComponent {
 	if len(diags) != 1 || !strings.Contains(diags[0].Message, "nested path") {
 		t.Fatalf("nested asset path: want exactly 1 nested-path ERROR, got %+v", diags)
 	}
+	// "@Uses*" mentioned inside a string literal (a description) is
+	// example text, not an annotation — it must not flag.
+	src3 := `package com.example;
+import com.google.appinventor.components.annotations.*;
+@DesignerComponent(version = 1, description = "Fixture for the @Uses* annotations.")
+public class UsesProbe3 extends AndroidNonvisibleComponent {
+  public UsesProbe3(ComponentContainer container) { super(container); }
+}`
+	sf3 := scanTestFile(t, "UsesProbe3.java", "java", src3)
+	ctx3 := &SourceContext{FS: &services.FileService{Cwd: dir}, Files: []SourceFile{sf3}, Decls: scanBlocks(sf3)}
+	if diags := (&UsesAnnotationsRule{}).Check(ctx3); len(diags) != 0 {
+		t.Fatalf("@Uses* inside a string literal must not flag, got %+v", diags)
+	}
 }
 
 // P2-8: one swapped pair produces exactly one warning.

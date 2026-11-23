@@ -41,8 +41,28 @@ var knownUsesAnnotations = map[string]bool{
 	"UsesXmls": true, "UsesFeatures": true, "UsesNativeLibraries": true,
 }
 
+// insideStringLiteral reports whether the byte offset pos in text
+// falls inside a string, char or raw/template literal: a match
+// there is example text (e.g. "@Uses* annotations" in a
+// description), not code.
+func insideStringLiteral(text string, pos int) bool {
+	for i := 0; i < pos && i < len(text); {
+		c := text[i]
+		if c == '"' || c == '\'' {
+			end, _ := skipQuoted(text, i)
+			if pos < end {
+				return true
+			}
+			i = end
+			continue
+		}
+		i++
+	}
+	return false
+}
+
 var (
-	usesAnnotationRe = regexp.MustCompile(`@Uses([A-Za-z]*)`)
+	usesAnnotationRe = regexp.MustCompile(`@Uses([A-Za-z]+)`)
 	usesStringRe     = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
 )
 
@@ -74,6 +94,9 @@ func (r *UsesAnnotationsRule) Check(ctx *SourceContext) []Diagnostic {
 			at := searchFrom + loc[0]
 			name := "Uses" + text[searchFrom+loc[2]:searchFrom+loc[3]]
 			searchFrom = at + len(name)
+			if insideStringLiteral(text, at) {
+				continue
+			}
 			line := 1 + strings.Count(text[:at], "\n")
 			if !knownUsesAnnotations[name] {
 				add("WARNING", f.Path, line,

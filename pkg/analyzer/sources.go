@@ -2408,6 +2408,9 @@ func (r *KotlinOptionsEnumRule) Check(ctx *SourceContext) []Diagnostic {
 			}
 			at := searchFrom + idx
 			searchFrom = at + len("@Options")
+			if insideStringLiteral(text, at) {
+				continue
+			}
 			j := at + len("@Options")
 			for j < len(text) && (text[j] == ' ' || text[j] == '\t' || text[j] == '\n' || text[j] == '\r') {
 				j++
