@@ -51,7 +51,7 @@ func TestAuditD11AI2LibraryCopyFailureFails(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0755); err != nil {
 		t.Fatal(err)
 	}
-	_, err := MigrateTemplateAI2(filepath.Join(tmpl, "build.xml"), aixPath, 0, cwd, nil, nil)
+	_, err := MigrateTemplateAI2(filepath.Join(tmpl, "build.xml"), aixPath, false, 0, cwd, nil, nil)
 	if err == nil {
 		t.Fatal("expected migration to fail loudly on the library copy failure, but it reported success")
 	}
@@ -108,7 +108,7 @@ func TestAuditD11AI2LowercaseTofileMappingWorks(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0755); err != nil {
 		t.Fatal(err)
 	}
-	dest, err := MigrateTemplateAI2(filepath.Join(tmpl, "build.xml"), aixPath, 0, cwd, nil, nil)
+	dest, err := MigrateTemplateAI2(filepath.Join(tmpl, "build.xml"), aixPath, false, 0, cwd, nil, nil)
 	if err != nil {
 		t.Fatalf("migration failed: %v", err)
 	}

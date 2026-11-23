@@ -896,7 +896,7 @@ func TestP2_D_AI2DuplicateTofileFailsLoudly(t *testing.T) {
 		},
 		map[string]string{"foo.jar": "foo-bytes", "bar.jar": "bar-bytes"},
 	)
-	_, err := MigrateTemplateAI2(buildXmlPath, aixPath, 0, cwd, nil, nil)
+	_, err := MigrateTemplateAI2(buildXmlPath, aixPath, false, 0, cwd, nil, nil)
 	if err == nil {
 		t.Fatal("AI2 migration succeeded with two sources mapped to the same toFile — expected a loud error naming the duplicate")
 	}
@@ -914,7 +914,7 @@ func TestP2_D_AI2UnknownPropertyFailsLoudly(t *testing.T) {
 		map[string]string{"${unknown.dir}/dup.jar": "dup.jar"},
 		map[string]string{"dup.jar": "dup-bytes"},
 	)
-	_, err := MigrateTemplateAI2(buildXmlPath, aixPath, 0, cwd, nil, nil)
+	_, err := MigrateTemplateAI2(buildXmlPath, aixPath, false, 0, cwd, nil, nil)
 	if err == nil {
 		t.Fatal("AI2 migration succeeded with an unknown ${...} property in build.xml — expected a loud error")
 	}
@@ -930,7 +930,7 @@ func TestP2_D_AI2PublicDepsDirResolves(t *testing.T) {
 		map[string]string{"${public.deps.dir}/dup.jar": "dup.jar"},
 		map[string]string{"dup.jar": "dup-bytes"},
 	)
-	dest, err := MigrateTemplateAI2(buildXmlPath, aixPath, 0, cwd, nil, nil)
+	dest, err := MigrateTemplateAI2(buildXmlPath, aixPath, false, 0, cwd, nil, nil)
 	if err != nil {
 		t.Fatalf("migration with ${public.deps.dir} failed: %v", err)
 	}
@@ -973,7 +973,7 @@ func TestP2_D_LegacyKeepsMissingLibInYml(t *testing.T) {
 		t.Fatal(err)
 	}
 	// No lib/deps directory at all: the lib is missing.
-	dest, err := MigrateTemplateLegacy(filepath.Join(tmpl, "build.xml"), aixPath, 0, cwd, nil, nil)
+	dest, err := MigrateTemplateLegacy(filepath.Join(tmpl, "build.xml"), aixPath, false, 0, cwd, nil, nil)
 	if err != nil {
 		t.Fatalf("legacy migration failed: %v", err)
 	}
@@ -1004,7 +1004,7 @@ func TestP2_D_TemplateMinSdkFloorIsSeven(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0755); err != nil {
 		t.Fatal(err)
 	}
-	dest, err := MigrateTemplateLegacy(filepath.Join(tmpl, "build.xml"), aixPath, 0, cwd, nil, nil)
+	dest, err := MigrateTemplateLegacy(filepath.Join(tmpl, "build.xml"), aixPath, false, 0, cwd, nil, nil)
 	if err != nil {
 		t.Fatalf("migration failed: %v", err)
 	}

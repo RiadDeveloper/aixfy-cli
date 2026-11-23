@@ -42,7 +42,7 @@ func TestAuditD10ExtractAssetsFailureWarns(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Stderr = w
-	_, migErr := MigrateTemplateLegacy(filepath.Join(tmpl, "build.xml"), aixPath, 0, cwd, nil, nil)
+	_, migErr := MigrateTemplateLegacy(filepath.Join(tmpl, "build.xml"), aixPath, false, 0, cwd, nil, nil)
 	w.Close()
 	os.Stderr = oldStderr
 	var buf bytes.Buffer

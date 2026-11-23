@@ -147,7 +147,7 @@ var importRe = regexp.MustCompile(`^\s*import\s+(?:static\s+)?([A-Za-z0-9_.*]+)`
 func extractImports(lines []string) []string {
 	var imports []string
 	inBlock := false
-	inRaw := false
+	inRaw := ""
 	for _, line := range lines {
 		code, next, nextRaw := cleanCodeLine(line, inBlock, inRaw)
 		inBlock, inRaw = next, nextRaw
@@ -243,33 +243,63 @@ func skipTemplate(text string, i int) int {
 	return n
 }
 
+// rawClose returns the index just past the closing delimiter of a
+// multi-line literal that opened on an earlier line, searching from
+// line[i]. delim is `"""`, three single quotes, or `"`. A `"` closes on the next
+// unescaped quote; the triple forms close on the next triple quote
+// (no escapes). -1 when the literal runs past this line.
+func rawClose(line string, i int, delim string) int {
+	if delim == `"` {
+		for j := i; j < len(line); j++ {
+			if line[j] == '\\' && j+1 < len(line) {
+				j++
+				continue
+			}
+			if line[j] == '"' {
+				return j + 1
+			}
+		}
+		return -1
+	}
+	if idx := strings.Index(line[i:], delim); idx >= 0 {
+		return i + idx + len(delim)
+	}
+	return -1
+}
+
 // cleanCodeLine strips // and /* */ comments from one line and blanks
 // the contents of string and char literals, so annotations inside
 // comments or strings are invisible to the scanner and parens inside
 // strings cannot unbalance multi-line signature joining. inBlock is
 // whether the previous line left us inside a /* */ comment, inRaw
-// whether it left us inside a """ raw string / Java text block; the
-// returned bools are the states for the next line. String quotes are
-// kept (as "") so the text stays parseable. A raw string that spans
-// lines is tracked across lines: without the inRaw state, the closing
-// """) line would be read as a fresh opening raw string and the ')'
-// after it swallowed, hiding the member that follows.
-func cleanCodeLine(line string, inBlock, inRaw bool) (string, bool, bool) {
+// which multi-line literal it left us inside ("" for none, `"""` for
+// a Kotlin raw string / Java text block, three single quotes for an Xtend template,
+// `"` for a multi-line "..." string — legal Xtend, and an unclosed
+// "..." in Java/Kotlin is broken code anyway); the returned values
+// are the states for the next line. String quotes are kept (as "")
+// so the text stays parseable. A raw string that spans lines is
+// tracked across lines: without the inRaw state, the closing """)
+// line would be read as a fresh opening raw string and the ')'
+// after it swallowed, hiding the member that follows. The same
+// shape holds for an Xtend template string or a multi-line "..."
+// string inside an annotation (P1-03): the closing line's quotes
+// read as a fresh opening literal and the annotation's ')' is lost.
+func cleanCodeLine(line string, inBlock bool, inRaw string) (string, bool, string) {
 	var b strings.Builder
 	i := 0
 	for i < len(line) {
-		if inRaw {
-			// Inside a """ raw string carried from an earlier
-			// line: blank everything up to the closing """.
-			if idx := strings.Index(line[i:], `"""`); idx >= 0 {
-				b.WriteString(strings.Repeat(" ", idx))
-				b.WriteString(`"""`)
-				i += idx + 3
-				inRaw = false
+		if inRaw != "" {
+			// Inside a multi-line literal carried from an earlier
+			// line: blank everything up to the closing delimiter.
+			if end := rawClose(line, i, inRaw); end >= 0 {
+				b.WriteString(strings.Repeat(" ", end-len(inRaw)-i))
+				b.WriteString(inRaw)
+				i = end
+				inRaw = ""
 				continue
 			}
 			b.WriteString(strings.Repeat(" ", len(line)-i))
-			return b.String(), inBlock, true
+			return b.String(), inBlock, inRaw
 		}
 		if inBlock {
 			if idx := strings.Index(line[i:], "*/"); idx >= 0 {
@@ -277,7 +307,7 @@ func cleanCodeLine(line string, inBlock, inRaw bool) (string, bool, bool) {
 				inBlock = false
 				continue
 			}
-			return b.String(), true, false // rest of the line is comment
+			return b.String(), true, "" // rest of the line is comment
 		}
 		c := line[i]
 		if c == '/' && i+1 < len(line) && line[i+1] == '/' {
@@ -294,7 +324,8 @@ func cleanCodeLine(line string, inBlock, inRaw bool) (string, bool, bool) {
 			// as a whole, and a plain "..." string may hold a
 			// ${...} interpolation with quotes inside it — both
 			// are skipped by skipQuoted, so no quote inside either
-			// can end the literal early.
+			// can end the literal early. An Xtend ''' template is
+			// the same shape with single quotes.
 			if c == '"' && i+2 < len(line) && line[i+1] == '"' && line[i+2] == '"' {
 				b.WriteString(`"""`)
 				end, closed := skipQuoted(line, i)
@@ -302,7 +333,19 @@ func cleanCodeLine(line string, inBlock, inRaw bool) (string, bool, bool) {
 					b.WriteString(`"""`)
 				} else {
 					// The raw string runs past this line.
-					inRaw = true
+					inRaw = `"""`
+				}
+				i = end
+				continue
+			}
+			if c == '\'' && i+2 < len(line) && line[i+1] == '\'' && line[i+2] == '\'' {
+				b.WriteString(`'''`)
+				end, closed := skipQuoted(line, i)
+				if closed {
+					b.WriteString(`'''`)
+				} else {
+					// The template runs past this line.
+					inRaw = `'''`
 				}
 				i = end
 				continue
@@ -312,6 +355,12 @@ func cleanCodeLine(line string, inBlock, inRaw bool) (string, bool, bool) {
 			end, closed := skipQuoted(line, i)
 			if closed {
 				b.WriteByte(quote)
+			} else if quote == '"' {
+				// A "..." string that runs past this line (legal
+				// Xtend): the closing quote is on a later line.
+				// A char literal cannot span lines, so an
+				// unclosed '\'' is broken code, not state.
+				inRaw = `"`
 			}
 			i = end
 			continue
@@ -363,7 +412,7 @@ var (
 // unbalance the scan.
 func stripAnnotations(line string) string {
 	depth := 0
-	inRaw := false
+	inRaw := ""
 	return stripAnnotationsDepth(line, &depth, &inRaw)
 }
 
@@ -377,21 +426,23 @@ func stripAnnotations(line string) string {
 // the paren depth sits at -1 forever and the member is silently
 // dropped. The caller (scanBlocks) keeps one depth across the lines of
 // a pending declaration and resets it when the annotation is consumed.
-func stripAnnotationsDepth(line string, depth *int, inRaw *bool) string {
+// *inRaw is the same idea for a multi-line literal inside the
+// annotation: `"""` (P1-6), an Xtend template string, or a multi-line
+// `"..."` string (legal Xtend) — "" when no literal is open. Without
+// it the closing line's quotes read as a fresh opening literal, the
+// ')' after them is swallowed, and the member after the annotation
+// goes invisible.
+func stripAnnotationsDepth(line string, depth *int, inRaw *string) string {
 	var b strings.Builder
 	i := 0
 	for i < len(line) {
-		if *inRaw {
-			// Inside a """ raw string carried from an earlier
-			// line: skip to its closing """ — a ')' after it
-			// still closes the annotation parens. Without
-			// this, the closing line's """ reads as a fresh
-			// opening string, the ')' is swallowed, and the
-			// depth never returns to 0, hiding every member
-			// that follows the annotation.
-			if idx := strings.Index(line[i:], `"""`); idx >= 0 {
-				i += idx + 3
-				*inRaw = false
+		if *inRaw != "" {
+			// Inside a multi-line literal carried from an earlier
+			// line: skip to its closing delimiter — a ')' after it
+			// still closes the annotation parens.
+			if end := rawClose(line, i, *inRaw); end >= 0 {
+				i = end
+				*inRaw = ""
 				continue
 			}
 			return b.String()
@@ -406,12 +457,26 @@ func stripAnnotationsDepth(line string, depth *int, inRaw *bool) string {
 				if c == '"' && i+2 < len(line) && line[i+1] == '"' && line[i+2] == '"' {
 					end, closed := skipQuoted(line, i)
 					if !closed {
-						*inRaw = true
+						*inRaw = `"""`
 					}
 					i = end
 					continue
 				}
-				end, _ := skipQuoted(line, i)
+				if c == '\'' && i+2 < len(line) && line[i+1] == '\'' && line[i+2] == '\'' {
+					end, closed := skipQuoted(line, i)
+					if !closed {
+						*inRaw = `'''`
+					}
+					i = end
+					continue
+				}
+				end, closed := skipQuoted(line, i)
+				if !closed && c == '"' {
+					// A multi-line "..." string (legal Xtend):
+					// its closing quote — and the ')' after it —
+					// are on a later line.
+					*inRaw = `"`
+				}
 				i = end
 				continue
 			}
@@ -430,7 +495,18 @@ func stripAnnotationsDepth(line string, depth *int, inRaw *bool) string {
 			end, closed := skipQuoted(line, i)
 			b.WriteString(line[i:end])
 			if !closed {
-				*inRaw = true
+				*inRaw = `"""`
+			}
+			i = end
+			continue
+		}
+		if c == '\'' && i+2 < len(line) && line[i+1] == '\'' && line[i+2] == '\'' {
+			// An Xtend template outside annotation parens: same
+			// shape as a raw string.
+			end, closed := skipQuoted(line, i)
+			b.WriteString(line[i:end])
+			if !closed {
+				*inRaw = `'''`
 			}
 			i = end
 			continue
@@ -439,6 +515,7 @@ func stripAnnotationsDepth(line string, depth *int, inRaw *bool) string {
 			// Copy a string literal verbatim.
 			b.WriteByte(c)
 			i++
+			closed := false
 			for i < len(line) && line[i] != '"' {
 				if line[i] == '\\' && i+1 < len(line) {
 					b.WriteByte(line[i])
@@ -450,6 +527,12 @@ func stripAnnotationsDepth(line string, depth *int, inRaw *bool) string {
 			if i < len(line) {
 				b.WriteByte(line[i])
 				i++
+				closed = true
+			}
+			if !closed {
+				// A multi-line "..." string (legal Xtend): the
+				// closing quote is on a later line.
+				*inRaw = `"`
 			}
 			continue
 		}
@@ -590,16 +673,22 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 	accStartLine := 0
 	accLines := 0
 	inBlockComment := false
-	inRawString := false
+	inRawString := ""
 	// annoDepth is the open-paren depth of an annotation whose '('
 	// opened on an earlier line and has not closed yet (a wrapped
 	// description or @DesignerProperty): stripAnnotationsDepth
 	// carries it across lines so the member stays visible.
-	// annoRaw is the same idea for a """ raw string inside that
-	// annotation: without it the closing """) line swallows the ')'
-	// and the member after the annotation goes invisible (P1-6).
+	// annoRaw is the same idea for a multi-line literal inside that
+	// annotation: `"""`, an Xtend template string, or a multi-line
+	// `"..."` string — "" when no literal is open. Without it the
+	// closing line's quotes swallow the ')' and the member after
+	// the annotation goes invisible (P1-6, P1-03).
 	annoDepth := 0
-	annoRaw := false
+	annoRaw := ""
+	// braceDepth is the brace depth at the start of the current line:
+	// only a class declaration at depth 0 sets the component name
+	// (see the class tracking below).
+	braceDepth := 0
 
 	parenDepth := func(s string) int {
 		depth := 0
@@ -620,7 +709,7 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 		acc.Reset()
 		accLines = 0
 		annoDepth = 0
-		annoRaw = false
+		annoRaw = ""
 	}
 	// tryMatch runs the declaration regexes on the accumulated text.
 	tryMatch := func(text string, line int) (blockDecl, bool) {
@@ -675,13 +764,23 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 		inBlockComment, inRawString = nextBlock, nextRaw
 
 		// Track the enclosing class (one component per file in practice).
-		if sf.Lang == "java" {
-			if m := javaClassRe.FindStringSubmatch(line); m != nil {
+		// Only a top-level class declaration sets the component name:
+		// the braces of the enclosing class are counted, so an inner
+		// class or enum nested inside it cannot hijack every later
+		// member's attribution (P2-02). A top-level enum in the same
+		// file still sets it when it opens at depth 0 — but a member
+		// after it cannot belong to the component class then, so
+		// that layout is not a component file at all.
+		if braceDepth == 0 {
+			if sf.Lang == "java" {
+				if m := javaClassRe.FindStringSubmatch(line); m != nil {
+					className = m[1]
+				}
+			} else if m := ktClassRe.FindStringSubmatch(line); m != nil {
 				className = m[1]
 			}
-		} else if m := ktClassRe.FindStringSubmatch(line); m != nil {
-			className = m[1]
 		}
+		braceDepth += strings.Count(line, "{") - strings.Count(line, "}")
 
 		kind := ""
 		switch {
@@ -712,7 +811,7 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 			acc.Reset()
 			accLines = 0
 			annoDepth = 0
-			annoRaw = false
+			annoRaw = ""
 		}
 		if pendingKind == "" {
 			continue
@@ -1041,7 +1140,7 @@ type sourceFileInfo struct {
 func cleanedSourceText(lines []string) string {
 	var b strings.Builder
 	inBlock := false
-	inRaw := false
+	inRaw := ""
 	for _, line := range lines {
 		code, next, nextRaw := cleanCodeLine(line, inBlock, inRaw)
 		inBlock, inRaw = next, nextRaw
@@ -2405,6 +2504,52 @@ var apisByLevel = []struct {
 	{"java.util.Optional", "java.util.Optional", 24, true},
 	{"java.util.Base64", "java.util.Base64", 26, false},
 	{"java.util.concurrent.CompletableFuture", "java.util.concurrent.CompletableFuture", 24, false},
+	// API-24/26 additions, audited once (2026-11-23) against the
+	// bundled android-36 api-versions.xml instead of one at a time.
+	// Levels are the `since` values there — note Flow is API 30,
+	// not 26 (the audit's example had it wrong; ApiSince=30 on the
+	// Xamarin bindings agrees). `desugared` is whether the bundled
+	// desugar_jdk_libs 2.1.5 config rewrites the class (checked
+	// against META-INF/desugar/d8/desugar.json, same method as the
+	// controls above: Optional/Stream/LocalDate in, CompletableFuture
+	// out). Deliberately NOT listed: nested types (Spliterator.OfInt,
+	// Locale.Category — the enclosing top-level name already flags
+	// them), annotations (FunctionalInterface, Repeatable — an
+	// annotation use does not crash at runtime), and types that only
+	// gained new methods (Comparator, Map — the type itself is old).
+	{"java.util.Spliterator", "java.util.Spliterator", 24, true},
+	{"java.util.Spliterators", "java.util.Spliterators", 24, true},
+	{"java.util.PrimitiveIterator", "java.util.PrimitiveIterator", 24, true},
+	{"java.util.StringJoiner", "java.util.StringJoiner", 24, true},
+	{"java.util.OptionalInt", "java.util.OptionalInt", 24, true},
+	{"java.util.OptionalLong", "java.util.OptionalLong", 24, true},
+	{"java.util.OptionalDouble", "java.util.OptionalDouble", 24, true},
+	{"java.util.IntSummaryStatistics", "java.util.IntSummaryStatistics", 24, true},
+	{"java.util.LongSummaryStatistics", "java.util.LongSummaryStatistics", 24, true},
+	{"java.util.DoubleSummaryStatistics", "java.util.DoubleSummaryStatistics", 24, true},
+	{"java.util.SplittableRandom", "java.util.SplittableRandom", 24, false},
+	{"java.util.concurrent.CompletionStage", "java.util.concurrent.CompletionStage", 24, false},
+	{"java.util.concurrent.CompletionException", "java.util.concurrent.CompletionException", 24, false},
+	{"java.util.concurrent.CountedCompleter", "java.util.concurrent.CountedCompleter", 24, false},
+	{"java.util.concurrent.locks.StampedLock", "java.util.concurrent.locks.StampedLock", 24, false},
+	{"java.util.concurrent.atomic.LongAdder", "java.util.concurrent.atomic.LongAdder", 24, false},
+	{"java.util.concurrent.atomic.DoubleAdder", "java.util.concurrent.atomic.DoubleAdder", 24, false},
+	{"java.util.concurrent.atomic.LongAccumulator", "java.util.concurrent.atomic.LongAccumulator", 24, false},
+	{"java.util.concurrent.atomic.DoubleAccumulator", "java.util.concurrent.atomic.DoubleAccumulator", 24, false},
+	{"java.nio.channels.SeekableByteChannel", "java.nio.channels.SeekableByteChannel", 24, false},
+	{"java.nio.channels.NetworkChannel", "java.nio.channels.NetworkChannel", 24, false},
+	{"java.nio.channels.AsynchronousByteChannel", "java.nio.channels.AsynchronousByteChannel", 26, false},
+	{"java.nio.channels.AsynchronousChannel", "java.nio.channels.AsynchronousChannel", 26, false},
+	{"java.nio.channels.AsynchronousChannelGroup", "java.nio.channels.AsynchronousChannelGroup", 26, false},
+	{"java.nio.channels.AsynchronousFileChannel", "java.nio.channels.AsynchronousFileChannel", 26, false},
+	{"java.nio.channels.AsynchronousServerSocketChannel", "java.nio.channels.AsynchronousServerSocketChannel", 26, false},
+	{"java.nio.channels.AsynchronousSocketChannel", "java.nio.channels.AsynchronousSocketChannel", 26, false},
+	{"java.nio.channels.CompletionHandler", "java.nio.channels.CompletionHandler", 26, false},
+	{"java.nio.channels.MembershipKey", "java.nio.channels.MembershipKey", 26, false},
+	{"java.nio.channels.MulticastChannel", "java.nio.channels.MulticastChannel", 26, false},
+	{"java.lang.reflect.Executable", "java.lang.reflect.Executable", 26, false},
+	{"java.lang.reflect.Parameter", "java.lang.reflect.Parameter", 26, false},
+	{"java.util.concurrent.Flow", "java.util.concurrent.Flow", 30, true},
 }
 
 func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
@@ -2415,9 +2560,9 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 	if minSdk == 0 {
 		minSdk = 7 // the build default
 	}
-	if minSdk >= 26 {
-		return nil
-	}
+	// No early return on minSdk here: the table holds levels above
+	// 26 now (Flow is 30), so a minSdk of 26 must still flag them —
+	// the per-API `minSdk >= api.level` skip below does the work.
 	var diags []Diagnostic
 	for _, f := range ctx.Files {
 		// Usage is detected in the file body (comments and strings
@@ -2462,7 +2607,7 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 func codeBodyText(lines []string) string {
 	var b strings.Builder
 	inBlock := false
-	inRaw := false
+	inRaw := ""
 	for _, line := range lines {
 		code, next, nextRaw := cleanCodeLine(line, inBlock, inRaw)
 		inBlock, inRaw = next, nextRaw
@@ -2521,17 +2666,27 @@ var wildcardApiTypes = map[string][]string{
 	},
 }
 
-// declaresName reports whether line declares a local variable, field
-// or parameter of the given name ("String LocalDate = ...",
-// "foo(String LocalDate)"), so a same-named local shadowing the
-// imported class does not count as a use of the class. It only looks
-// at this line: a declaration on an earlier line does not hide a use
-// on a later line, and a line that both declares the name and uses
-// the class for something else (a type position, "LocalDate d = ...")
-// still counts as a use.
-func declaresName(line, name string) bool {
-	re := regexp.MustCompile(`\b[\w$][\w$.<>]*\s+` + regexp.QuoteMeta(name) + `\s*(?:=|;|,|\)|\[)`)
-	return re.MatchString(line)
+// declaresNameRe is the precompiled form of the declaration pattern:
+// a declaration of name on a line ("String LocalDate = ...",
+// "foo(String LocalDate)"). Precompiled because apiUsedLine tests
+// many names against many lines.
+func declaresNameRe(name string) *regexp.Regexp {
+	return regexp.MustCompile(`\b[\w$][\w$.<>]*\s+` + regexp.QuoteMeta(name) + `\s*(?:=|;|,|\)|\[)`)
+}
+
+// importMatchesPrefix reports whether import imp can be a use of the
+// API named by prefix: the prefix must match on a segment boundary.
+// A plain string prefix used to match too much — "java.util.Optional"
+// matched the import "java.util.OptionalInt" (rest "Int"), so a
+// Kotlin `Int` flagged java.util.Optional. A trailing-dot prefix
+// (a package) matches by string prefix; a bare class name matches
+// only itself or a longer name below it (a nested class or a static
+// member import, "java.util.Optional.of").
+func importMatchesPrefix(imp, prefix string) bool {
+	if strings.HasSuffix(prefix, ".") {
+		return strings.HasPrefix(imp, prefix)
+	}
+	return imp == prefix || strings.HasPrefix(imp, prefix+".")
 }
 
 // apiUsedLine reports whether an API is actually used in the body and
@@ -2542,74 +2697,97 @@ func declaresName(line, name string) bool {
 // wildcardApiTypes), or through a fully-qualified reference with no
 // import at all.
 func apiUsedLine(imports []string, body, prefix string) (bool, int) {
+	// The simple names this API can be used by, collected once from
+	// the imports. A named import counts ONLY through its type name
+	// — the last segment. The first segment after the prefix used to
+	// count too, so `import java.time.format.DateTimeFormatter`
+	// (never used) plus an unrelated `String.format(...)` flagged
+	// java.time: `format` is a package segment, not a type (P1-01).
+	// The last segment is also right for a static import
+	// (java.time.LocalDate.now is used through `now`).
+	var names []string
+	addName := func(n string) {
+		if n != "" {
+			names = append(names, n)
+		}
+	}
+	for _, imp := range imports {
+		// Wildcard import of the API's package
+		// ("java.time.*") or of an enclosing package
+		// ("java.util.*" for java.util.Optional): the
+		// API's well-known type names are the provable uses.
+		if strings.HasSuffix(imp, ".*") {
+			pkg := strings.TrimSuffix(imp, "*")
+			if !strings.HasPrefix(prefix, pkg) {
+				continue
+			}
+			if strings.HasSuffix(prefix, ".") {
+				names = append(names, wildcardApiTypes[prefix]...)
+			} else {
+				trimmed := strings.TrimSuffix(prefix, ".")
+				if idx := strings.LastIndex(trimmed, "."); idx >= 0 {
+					addName(trimmed[idx+1:])
+				}
+			}
+			continue
+		}
+		if !importMatchesPrefix(imp, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(imp, prefix)
+		// Simple name(s) of the imported class: when the import IS
+		// the API (java.util.Optional) it is the last segment of
+		// the prefix itself ("Optional"); otherwise it is the last
+		// segment of the import below the prefix — the type name,
+		// never an intermediate package segment.
+		if rest == "" {
+			trimmed := strings.TrimSuffix(prefix, ".")
+			if idx := strings.LastIndex(trimmed, "."); idx >= 0 {
+				addName(trimmed[idx+1:])
+			} else {
+				addName(trimmed)
+			}
+			continue
+		}
+		parts := strings.Split(strings.TrimPrefix(rest, "."), ".")
+		addName(parts[len(parts)-1])
+	}
+	// One compiled word/declares matcher per name: the table holds
+	// dozens of APIs now, each tested against every line.
+	wordRes := make(map[string]*regexp.Regexp, len(names))
+	declRes := make(map[string]*regexp.Regexp, len(names))
+	for _, name := range names {
+		if _, ok := wordRes[name]; !ok {
+			wordRes[name] = regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`)
+			declRes[name] = declaresNameRe(name)
+		}
+	}
+	// A name declared as a local, field or parameter on an earlier
+	// line shadows the import for the rest of the file: a later
+	// bare-word use is the local, not the class (P2-01). The
+	// declaration check runs after the use check on each line, so a
+	// use before its declaration still counts, and a same-line
+	// declaration still hides the use (declaresNameRe on the line).
+	shadowed := make(map[string]bool)
 	for ln, line := range strings.Split(body, "\n") {
-		// Fully-qualified use, with or without an import.
+		// Fully-qualified use, with or without an import: a
+		// qualified name cannot be shadowed by a local.
 		if strings.Contains(line, prefix) {
 			return true, ln + 1
 		}
-		for _, imp := range imports {
-			// Wildcard import of the API's package
-			// ("java.time.*") or of an enclosing package
-			// ("java.util.*" for java.util.Optional): the
-			// API's well-known type names are the provable uses.
-			if strings.HasSuffix(imp, ".*") {
-				pkg := strings.TrimSuffix(imp, "*")
-				if !strings.HasPrefix(prefix, pkg) {
-					continue
-				}
-				var candidates []string
-				if strings.HasSuffix(prefix, ".") {
-					candidates = wildcardApiTypes[prefix]
-				} else {
-					trimmed := strings.TrimSuffix(prefix, ".")
-					if idx := strings.LastIndex(trimmed, "."); idx >= 0 {
-						candidates = []string{trimmed[idx+1:]}
-					}
-				}
-				for _, cand := range candidates {
-					if cand != "" && wordInText(line, cand) && !declaresName(line, cand) {
-						return true, ln + 1
-					}
-				}
+		for _, name := range names {
+			if shadowed[name] {
 				continue
 			}
-			if !strings.HasPrefix(imp, prefix) {
-				continue
+			if wordRes[name].MatchString(line) && !declRes[name].MatchString(line) {
+				return true, ln + 1
 			}
-			rest := strings.TrimPrefix(imp, prefix)
-			// Simple name(s) of the imported class: the first segment
-			// after the prefix ("LocalDate" from java.time.LocalDate),
-			// or — when the import IS the API (java.util.Optional) — the
-			// last segment of the prefix itself ("Optional"). A static
-			// import (java.time.LocalDate.now) is used through its last
-			// segment ("now"), so that counts too.
-			var simples []string
-			if rest == "" {
-				trimmed := strings.TrimSuffix(prefix, ".")
-				if idx := strings.LastIndex(trimmed, "."); idx >= 0 {
-					simples = append(simples, trimmed[idx+1:])
-				} else {
-					simples = append(simples, trimmed)
-				}
-			} else {
-				parts := strings.Split(rest, ".")
-				simples = append(simples, parts[0])
-				if len(parts) > 1 {
-					simples = append(simples, parts[len(parts)-1])
-				}
-			}
-			for _, simple := range simples {
-				if simple != "" && wordInText(line, simple) && !declaresName(line, simple) {
-					return true, ln + 1
-				}
+		}
+		for _, name := range names {
+			if declRes[name].MatchString(line) {
+				shadowed[name] = true
 			}
 		}
 	}
 	return false, 0
-}
-
-// wordInText reports whether word appears as a whole word in text.
-func wordInText(text, word string) bool {
-	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)
-	return re.MatchString(text)
 }

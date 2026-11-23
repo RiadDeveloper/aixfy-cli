@@ -640,7 +640,12 @@ MIT; getter+setter conditionals are UNIONED (MIT overwrites).
 Go-side loud failures: `@UsesLibraries` naming a file with no
 staged `.aar` (raw `aars/`) or `.jar` (raw `files/`) behind it;
 `@UsesAssets` naming a missing file, or a nested/absolute/
-escaping path, under `assets/`. Annotation-declared classes
+escaping path, under `assets/`. `@UsesAssets` splits its
+`fileNames` string on commas — the comma is the separator, so a
+comma in a file name is unsupported (MIT does not split; aixfy's
+comma shorthand is load-bearing — the UsesTest fixture itself
+declares two files in one string — so the behaviour stays and the
+limit is documented in README instead). Annotation-declared classes
 (including conditional + legacy-receiver ones) are merged into
 the ProGuard/R8 keep rules by `getBuildInfoClasses` — verified
 live with an R8 build of the fixture: all 9 classes survive.

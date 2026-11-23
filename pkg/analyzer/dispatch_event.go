@@ -392,12 +392,12 @@ func stringLiteral(arg string) (string, bool) {
 	return singleStringLiteral(arg)
 }
 
-// stripNamedArg strips a Kotlin named-argument prefix (component =
-// this, eventName = "Wrong", message = message) so the existing
-// checks see the value. A '==' comparison is not a named argument
-// and is left alone; a Java assignment expression (x = y) strips to
-// the assigned value, which is what dispatchEvent receives anyway.
-func stripNamedArg(arg string) string {
+// splitNamedArg splits a Kotlin named argument ("name = value") into
+// its parameter name and value. It reports false for a positional
+// argument (no top-level '=' with an identifier before it) and for
+// '==' comparisons. A Java assignment expression (x = y) splits the
+// same way, which is what dispatchEvent receives anyway.
+func splitNamedArg(arg string) (name, value string, named bool) {
 	arg = strings.TrimSpace(arg)
 	for i := 0; i < len(arg); i++ {
 		c := arg[i]
@@ -408,26 +408,99 @@ func stripNamedArg(arg string) string {
 		}
 		if c == '=' {
 			if i+1 < len(arg) && arg[i+1] == '=' {
-				return arg
+				return "", arg, false
 			}
-			name := strings.TrimSpace(arg[:i])
-			if dispatchIdentRe.MatchString(name) {
-				return strings.TrimSpace(arg[i+1:])
+			n := strings.TrimSpace(arg[:i])
+			if dispatchIdentRe.MatchString(n) {
+				return n, strings.TrimSpace(arg[i+1:]), true
 			}
-			return arg
+			return "", arg, false
 		}
 		if c == '(' || c == '[' || c == '{' || c == '.' || c == ',' {
-			return arg
+			return "", arg, false
 		}
 	}
+	return "", arg, false
+}
+
+// stripNamedArg strips a Kotlin named-argument prefix (component =
+// this, eventName = "Wrong", message = message) so the existing
+// checks see the value. A '==' comparison is not a named argument
+// and is left alone; a Java assignment expression (x = y) strips to
+// the assigned value, which is what dispatchEvent receives anyway.
+func stripNamedArg(arg string) string {
+	if _, value, named := splitNamedArg(arg); named {
+		return value
+	}
 	return arg
+}
+
+// reorderDispatchArgs resolves Kotlin named arguments by parameter
+// name into the canonical dispatchEvent order — component, eventName,
+// then the event's parameters — so the checks below can read args[1]
+// and args[2:] positionally. Kotlin named arguments may arrive in
+// any order, and reading them positionally used to skip every check
+// on a reordered call (P1-02). Positional arguments fill the slots
+// in order, as before. It returns nil when an argument cannot be
+// placed at all (an unknown or duplicate name, a positional argument
+// after a named one, or more arguments than slots): the caller then
+// checks only the event name — and only when it was given by name —
+// and skips the count and sequential checks rather than running them
+// on the wrong slots. Otherwise it returns the placed values in slot
+// order ("" for a slot no argument filled) and whether every slot
+// was filled: a call that placed all its arguments but left a slot
+// empty is still countable — a named argument is one value, so the
+// placed values are fewer than the parameters — but the sequential
+// check needs the full order and is skipped then.
+func reorderDispatchArgs(args []string, params []string) ([]string, bool) {
+	slots := make([]string, 0, len(params)+2)
+	slots = append(slots, "component", "eventName")
+	slots = append(slots, params...)
+	slotIndex := make(map[string]int, len(slots))
+	for i, s := range slots {
+		slotIndex[s] = i
+	}
+	ordered := make([]string, len(slots))
+	filled := make([]bool, len(slots))
+	seenNamed := false
+	pos := 0
+	for _, arg := range args {
+		if name, value, named := splitNamedArg(arg); named {
+			seenNamed = true
+			idx, ok := slotIndex[name]
+			if !ok || filled[idx] {
+				return nil, false
+			}
+			ordered[idx] = value
+			filled[idx] = true
+			continue
+		}
+		if seenNamed {
+			return nil, false // positional after named: not valid Kotlin
+		}
+		if pos >= len(slots) {
+			return nil, false
+		}
+		ordered[pos] = stripNamedArg(arg)
+		filled[pos] = true
+		pos++
+	}
+	for _, f := range filled {
+		if !f {
+			return ordered, false
+		}
+	}
+	return ordered, true
 }
 
 // expandVarargs expands a single trailing argument that is a varargs
 // array into the values the dispatcher actually receives: Java
 // `new Object[]{a, b}` carries two values, not one, and Kotlin
 // `*arrayOf(a, b)` spreads the same way. A single array variable
-// cannot be counted, so it is left as one value.
+// cannot be counted, so it is left as one value. A cast in front of
+// the array (`(Object[]) new Object[]{a, b}` — legal Java, used to
+// pin the array type) is stripped first, or the cast value counts
+// as one argument instead of two (P2-03).
 func expandVarargs(values []string) []string {
 	if len(values) != 1 {
 		return values
@@ -447,6 +520,31 @@ func expandVarargs(values []string) []string {
 		}
 		return values
 	}
+	// Strip leading (Type) / (Type[]) casts: a cast is a balanced
+	// parenthesised type name, not an expression — `(a + b)` is not
+	// a type, so it is left alone.
+	for strings.HasPrefix(arg, "(") {
+		depth := 0
+		end := -1
+		for i := 0; i < len(arg); i++ {
+			switch arg[i] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					end = i
+				}
+			}
+			if end >= 0 {
+				break
+			}
+		}
+		if end < 0 || !castTypeRe.MatchString(strings.TrimSpace(arg[1:end])) {
+			break
+		}
+		arg = strings.TrimSpace(arg[end+1:])
+	}
 	if strings.HasPrefix(arg, "new ") {
 		open := strings.Index(arg, "{")
 		if open >= 0 && strings.HasSuffix(arg, "}") {
@@ -459,6 +557,10 @@ func expandVarargs(values []string) []string {
 	}
 	return values
 }
+
+// castTypeRe is a Java type name as it appears in a cast: a dotted
+// identifier with optional [] suffixes, no operators or spaces.
+var castTypeRe = regexp.MustCompile(`^[\p{L}_$][\p{L}\p{N}_$.]*(\[\])*$`)
 
 func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 	var diags []Diagnostic
@@ -522,11 +624,55 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 				continue
 			}
 			// Kotlin named arguments (component = this, eventName =
-			// "Wrong", message = message) carry a `name =` prefix
-			// on each value; strip it so the checks below see the
-			// values, not the parameter names.
-			for i := range args {
-				args[i] = stripNamedArg(args[i])
+			// "Wrong", message = message) may arrive in any order:
+			// resolve them by parameter name into the canonical
+			// order (component, eventName, then the event's
+			// parameters) before the checks below read args[1] /
+			// args[2:] positionally — reading a reordered call
+			// positionally used to skip every check (P1-02). When
+			// the order cannot be established, only the event name
+			// is checked — and only when it was given by name —
+			// and the count and sequential checks are skipped
+			// rather than run on the wrong slots.
+			orderOK := true
+			countOnly := false
+			nameArg := ""
+			nameKnown := false
+			anyNamed := false
+			for _, a := range args {
+				if _, _, named := splitNamedArg(a); named {
+					anyNamed = true
+					break
+				}
+			}
+			if anyNamed {
+				ordered, complete := reorderDispatchArgs(args, d.ParamNames)
+				if ordered == nil {
+					orderOK = false
+					for _, a := range args {
+						if n, v, named := splitNamedArg(a); named && n == "eventName" {
+							nameArg, nameKnown = v, true
+							break
+						}
+					}
+					if !nameKnown {
+						continue // cannot establish anything about this call
+					}
+				} else {
+					args = ordered
+					nameArg, nameKnown = args[1], true
+					if !complete {
+						// Placed but a slot is empty: countable (a
+						// named argument is one value) but not
+						// sequentially checkable.
+						countOnly = true
+					}
+				}
+			} else {
+				for i := range args {
+					args[i] = stripNamedArg(args[i])
+				}
+				nameArg, nameKnown = args[1], true
 			}
 			fileRef := fmt.Sprintf("%s:%d", d.File, callLine)
 			// The parameters the values are meant for: the
@@ -536,7 +682,7 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 			// parameters, not the enclosing event's.
 			params := d.ParamNames
 			var namedEvent *blockDecl
-			if name, ok := stringLiteral(args[1]); ok && name != d.Name {
+			if name, ok := stringLiteral(nameArg); ok && name != d.Name {
 				for i := range ctx.Decls {
 					if ctx.Decls[i].Kind == "event" && ctx.Decls[i].Name == name {
 						namedEvent = &ctx.Decls[i]
@@ -546,7 +692,7 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 				}
 			}
 			// 1. Event-name mismatch (string literals only).
-			if name, ok := stringLiteral(args[1]); ok && name != d.Name {
+			if name, ok := stringLiteral(nameArg); ok && name != d.Name {
 				msg := fmt.Sprintf("dispatchEvent in event %q passes the event name %q — the event never fires, because no event with that name exists. The name must be %q.", d.Name, name, d.Name)
 				if namedEvent != nil {
 					msg = fmt.Sprintf("dispatchEvent in event %q passes the event name %q — the name must match the enclosing event method, so it must be %q. %q is a different event in this component, and dispatching it from here is out of contract.", d.Name, name, d.Name, name)
@@ -558,10 +704,29 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 					Suggestion: fmt.Sprintf("Change the event name argument to %q.", d.Name),
 				})
 			}
+			// The order could not be established (reordered named
+			// arguments that do not resolve): the name check above
+			// is all that can be said — the count and sequential
+			// checks need the values in slot order.
+			if !orderOK {
+				continue
+			}
 			// 2. Arguments-count mismatch. A single
 			// `new Object[]{...}` varargs array carries as many
-			// values as it holds, not one.
-			values := expandVarargs(args[2:])
+			// values as it holds, not one — unless the call used
+			// named arguments and left a slot empty (countOnly):
+			// a named argument is one value, so the placed values
+			// are counted as they stand, with no expansion.
+			var values []string
+			if countOnly {
+				for _, v := range args[2:] {
+					if v != "" {
+						values = append(values, v)
+					}
+				}
+			} else {
+				values = expandVarargs(args[2:])
+			}
 			if len(values) != len(params) {
 				which := d.Name
 				if namedEvent != nil {
@@ -573,6 +738,12 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 					File:       fileRef,
 					Suggestion: fmt.Sprintf("Pass exactly %d argument(s), matching the event's parameters in order.", len(params)),
 				})
+				continue
+			}
+			// A placed-but-incomplete named-args call has no full
+			// order to check sequentially — the count check above
+			// is all that can be said about it.
+			if countOnly {
 				continue
 			}
 			// 3. Sequential variable names (warning): a plain

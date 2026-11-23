@@ -88,6 +88,19 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 		tc.lgr.Err("Robolectric support is not in this version yet — tests that touch android.* cannot run on a plain JVM. Keep the logic in pure-Java helpers so `aixfy test` can cover it.")
 		return 1
 	}
+	// Two flag pairs that used to be silently ignored (P2-02): --init
+	// scaffolds tests and never compiles anything, so --list (list
+	// the tests already there) and --no-build (skip a build that
+	// never happens) have nothing to do beside it. Fail loudly
+	// instead of running one half and dropping the other.
+	if init && list {
+		tc.lgr.Err("`aixfy test --init --list` makes no sense: --init scaffolds tests, --list lists the ones already there. Run one or the other.")
+		return 1
+	}
+	if init && noBuild {
+		tc.lgr.Err("`aixfy test --init --no-build` makes no sense: --init only scaffolds test files and never compiles anything, so there is no build to skip.")
+		return 1
+	}
 
 	cfg, err := config.LoadConfig(tc.fs.ConfigFile())
 	if err != nil {
@@ -108,7 +121,7 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 	}
 
 	if init {
-		return tc.runInit(cfg)
+		return tc.runInit(cfg, filter)
 	}
 
 	tests, err := tc.discoverTests()
@@ -120,13 +133,11 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 		tc.lgr.Log("No tests found under test/ — run `aixfy test --init` to scaffold a first test.")
 		return 1
 	}
-	if list {
-		for _, t := range tests {
-			tc.lgr.Log("  " + t.fqcn())
-		}
-		return 0
-	}
 
+	// --filter applies to --list too: it used to be ignored there,
+	// so `aixfy test --list --filter Helper` listed every test
+	// (P2-02). Same matching as the run path — class name or
+	// package-qualified name contains the filter.
 	selected := tests
 	if filter != "" {
 		selected = nil
@@ -139,6 +150,13 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 			tc.lgr.Err(fmt.Sprintf("No test matches %q.", filter))
 			return 1
 		}
+	}
+
+	if list {
+		for _, t := range selected {
+			tc.lgr.Log("  " + t.fqcn())
+		}
+		return 0
 	}
 
 	bc := NewBuildCommand(tc.fs, tc.lgr, tc.lib)
@@ -269,12 +287,34 @@ type componentInfo struct {
 // runInit scaffolds a first test for every component in the project
 // under test/. It never overwrites an existing test file — those are
 // reported as skipped. It fails only when no component is found or a
-// new test file cannot be written.
-func (tc *TestCommand) runInit(cfg *config.Config) int {
+// new test file cannot be written. A non-empty filter scaffolds only
+// the components whose class name or package-qualified name contains
+// it (same matching as test selection): `aixfy test --init --filter
+// Helper` used to scaffold every component and silently drop the
+// filter (P2-02). A filter that matches nothing fails loudly instead
+// of scaffolding nothing and reporting success.
+func (tc *TestCommand) runInit(cfg *config.Config, filter string) int {
 	comps, err := tc.findComponents()
 	if err != nil {
 		tc.lgr.Err(err.Error())
 		return 1
+	}
+	if filter != "" {
+		selected := comps[:0]
+		for _, comp := range comps {
+			fqcn := comp.class
+			if comp.pkg != "" {
+				fqcn = comp.pkg + "." + comp.class
+			}
+			if strings.Contains(comp.class, filter) || strings.Contains(fqcn, filter) {
+				selected = append(selected, comp)
+			}
+		}
+		if len(selected) == 0 {
+			tc.lgr.Err(fmt.Sprintf("No component matches %q.", filter))
+			return 1
+		}
+		comps = selected
 	}
 	if err := os.MkdirAll(tc.fs.TestDir(), 0755); err != nil {
 		tc.lgr.Err(fmt.Sprintf("Could not create test/: %v", err))
