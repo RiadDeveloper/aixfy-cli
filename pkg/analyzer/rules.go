@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -17,6 +18,76 @@ import (
 // ==========================================
 // 1. Property Alignment Rule
 // ==========================================
+
+// findComponentSource locates a component's source file under src/
+// by simple class name and returns its project-relative path plus
+// the line of the member named member (a method/property, matched
+// as `member(` or a Kotlin `var/val member`), or — when member is
+// "" — the line of the class declaration. It reports false when no
+// source file matches, so callers can say so instead of pointing
+// at a bare component name.
+func findComponentSource(fs *services.FileService, compName, member string) (string, int, bool) {
+	if fs == nil {
+		return "", 0, false
+	}
+	srcDir := fs.SrcDir()
+	var foundPath string
+	err := filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || foundPath != "" {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".java" && ext != ".kt" && ext != ".xtend" {
+			return nil
+		}
+		if strings.TrimSuffix(d.Name(), ext) != compName {
+			return nil
+		}
+		foundPath = path
+		return nil
+	})
+	if err != nil || foundPath == "" {
+		return "", 0, false
+	}
+	data, err := os.ReadFile(foundPath)
+	if err != nil {
+		return "", 0, false
+	}
+	rel, err := filepath.Rel(fs.Cwd, foundPath)
+	if err != nil {
+		rel = foundPath
+	}
+	rel = filepath.ToSlash(rel)
+	lines := strings.Split(string(data), "\n")
+	classRe := regexp.MustCompile(`\b(?:class|object)\s+` + regexp.QuoteMeta(compName) + `\b`)
+	var memberRe *regexp.Regexp
+	if member != "" {
+		memberRe = regexp.MustCompile(`\b(?:var|val)\s+` + regexp.QuoteMeta(member) + `\b|\b` + regexp.QuoteMeta(member) + `\s*\(`)
+	}
+	classLine := 0
+	for i, line := range lines {
+		if classLine == 0 && classRe.MatchString(line) {
+			classLine = i + 1
+		}
+		if memberRe != nil && i+1 >= classLine && memberRe.MatchString(line) {
+			return rel, i + 1, true
+		}
+	}
+	if classLine > 0 {
+		return rel, classLine, true
+	}
+	return rel, 1, true
+}
+
+// sourceRef formats a file:line for a component diagnostic, or ""
+// when the source cannot be resolved (the caller then says so in
+// the message instead of pointing at a bare component name).
+func sourceRef(fs *services.FileService, compName, member string) string {
+	if path, line, ok := findComponentSource(fs, compName, member); ok {
+		return fmt.Sprintf("%s:%d", path, line)
+	}
+	return ""
+}
 
 type PropertyAlignmentRule struct{}
 
@@ -29,6 +100,14 @@ func (r *PropertyAlignmentRule) Check(fs *services.FileService, cfg *config.Conf
 
 	for _, comp := range comps {
 		for _, prop := range comp.BlockProperties {
+			// The diagnostic points at the property's source
+			// line, not at the bare component name: the source
+			// file is resolved by class name under src/.
+			ref := sourceRef(fs, comp.Name, prop.Name)
+			unresolved := ""
+			if ref == "" {
+				unresolved = fmt.Sprintf(" (no source file found under src/ for component '%s')", comp.Name)
+			}
 			// Validate if property Name is capitalized properly (App Inventor properties should be PascalCase)
 			// First rune, not first byte: string(prop.Name[0]) breaks
 			// on a multi-byte first character.
@@ -37,8 +116,8 @@ func (r *PropertyAlignmentRule) Check(fs *services.FileService, cfg *config.Conf
 				if !unicode.IsUpper(first) {
 					diags = append(diags, Diagnostic{
 						Level:      "WARNING",
-						Message:    fmt.Sprintf("Component '%s', Property '%s' should start with an uppercase letter (PascalCase).", comp.Name, prop.Name),
-						File:       comp.Name,
+						Message:    fmt.Sprintf("Component '%s', Property '%s' should start with an uppercase letter (PascalCase).%s", comp.Name, prop.Name, unresolved),
+						File:       ref,
 						Suggestion: "Rename the property to start with a capital letter (e.g. " + utils.TitleCase(prop.Name) + ").",
 					})
 				}
@@ -51,8 +130,8 @@ func (r *PropertyAlignmentRule) Check(fs *services.FileService, cfg *config.Conf
 					if lower != "true" && lower != "false" {
 						diags = append(diags, Diagnostic{
 							Level:      "WARNING",
-							Message:    fmt.Sprintf("Component '%s', Property '%s' has default value '%s' but type is boolean.", comp.Name, prop.Name, prop.DefaultValue),
-							File:       comp.Name,
+							Message:    fmt.Sprintf("Component '%s', Property '%s' has default value '%s' but type is boolean.%s", comp.Name, prop.Name, prop.DefaultValue, unresolved),
+							File:       ref,
 							Suggestion: "Change default value to 'true' or 'false'.",
 						})
 					}
@@ -65,8 +144,8 @@ func (r *PropertyAlignmentRule) Check(fs *services.FileService, cfg *config.Conf
 					if _, err := strconv.ParseFloat(prop.DefaultValue, 64); err != nil {
 						diags = append(diags, Diagnostic{
 							Level:      "WARNING",
-							Message:    fmt.Sprintf("Component '%s', Property '%s' has default value '%s' but type is %s.", comp.Name, prop.Name, prop.DefaultValue, prop.Type),
-							File:       comp.Name,
+							Message:    fmt.Sprintf("Component '%s', Property '%s' has default value '%s' but type is %s.%s", comp.Name, prop.Name, prop.DefaultValue, prop.Type, unresolved),
+							File:       ref,
 							Suggestion: fmt.Sprintf("Change default value to a number."),
 						})
 					}
@@ -168,11 +247,18 @@ func (r *NamespaceConflictRule) Check(fs *services.FileService, cfg *config.Conf
 	seenExact := make(map[string]string) // exact name -> package type
 	seenLower := make(map[string]string) // lowercase name -> first exact name
 	for _, comp := range comps {
+		// The diagnostic points at the component's source file,
+		// not at the bare component name.
+		ref := sourceRef(fs, comp.Name, "")
+		unresolved := ""
+		if ref == "" {
+			unresolved = fmt.Sprintf(" (no source file found under src/ for component '%s')", comp.Name)
+		}
 		if fqcn, exists := seenExact[comp.Name]; exists {
 			diags = append(diags, Diagnostic{
 				Level:      "ERROR",
-				Message:    fmt.Sprintf("Duplicate component name conflict detected! Both '%s' and '%s' use the component name '%s'.", fqcn, comp.Type, comp.Name),
-				File:       comp.Name,
+				Message:    fmt.Sprintf("Duplicate component name conflict detected! Both '%s' and '%s' use the component name '%s'.%s", fqcn, comp.Type, comp.Name, unresolved),
+				File:       ref,
 				Suggestion: "Rename one of the component classes to be unique across your package.",
 			})
 			continue
@@ -182,8 +268,8 @@ func (r *NamespaceConflictRule) Check(fs *services.FileService, cfg *config.Conf
 		if first, exists := seenLower[lowerName]; exists && first != comp.Name {
 			diags = append(diags, Diagnostic{
 				Level:      "WARNING",
-				Message:    fmt.Sprintf("Components '%s' and '%s' differ only by case, which is confusing in the blocks editor.", first, comp.Name),
-				File:       comp.Name,
+				Message:    fmt.Sprintf("Components '%s' and '%s' differ only by case, which is confusing in the blocks editor.%s", first, comp.Name, unresolved),
+				File:       ref,
 				Suggestion: "Give them clearly different names.",
 			})
 		} else {

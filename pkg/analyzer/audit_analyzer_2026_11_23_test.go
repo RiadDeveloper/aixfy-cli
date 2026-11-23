@@ -4,10 +4,14 @@ package analyzer
 // (audit-2026-11-23-analyzer.md): 7 P1 + 9 P2 findings.
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"aixfy/pkg/blocks"
 	"aixfy/pkg/config"
+	"aixfy/pkg/services"
 )
 
 func audit23Diags(t *testing.T, path, lang, src string, rule SourceRule) []Diagnostic {
@@ -480,6 +484,49 @@ public class mycomp extends AndroidNonvisibleComponent {
 	}
 	if !gotURL || !gotFetcher || !gotComp {
 		t.Fatalf("want GetURL + MyURLFetcher + component suggestions, got %+v", diags)
+	}
+}
+
+// P2-6: metadata diagnostics point at a source file:line, and say
+// so in the message when the source cannot be resolved.
+func TestAudit23MetadataRulesPointAtSource(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src", "com", "example")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := `package com.example;
+import com.google.appinventor.components.annotations.*;
+@DesignerComponent(version = 1, description = "")
+public class Comp extends AndroidNonvisibleComponent {
+  public Comp(ComponentContainer container) { super(container); }
+  @SimpleProperty(description = "")
+  public String text() { return ""; }
+}`
+	if err := os.WriteFile(filepath.Join(srcDir, "Comp.java"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fs := &services.FileService{Cwd: dir}
+	diags := (&PropertyAlignmentRule{}).Check(fs, nil,
+		[]blocks.ComponentMetadata{{Name: "Comp", Type: "com.example.Comp", BlockProperties: []blocks.ComponentProperty{{Name: "text"}}}}, nil)
+	if len(diags) != 1 {
+		t.Fatalf("want 1 property warning, got %+v", diags)
+	}
+	if diags[0].File != "src/com/example/Comp.java:7" {
+		t.Fatalf("property warning must point at the getter line, got File=%q", diags[0].File)
+	}
+	// A duplicate component name points at the second component's file.
+	diags = (&NamespaceConflictRule{}).Check(fs, nil,
+		[]blocks.ComponentMetadata{{Name: "Comp", Type: "com.example.Comp"}, {Name: "Comp", Type: "com.other.Comp"}}, nil)
+	if len(diags) != 1 || diags[0].File != "src/com/example/Comp.java:4" {
+		t.Fatalf("namespace conflict must point at the class line, got %+v", diags)
+	}
+	// Unresolvable: no bare component name as File, and the message
+	// says the source was not found.
+	diags = (&PropertyAlignmentRule{}).Check(fs, nil,
+		[]blocks.ComponentMetadata{{Name: "Ghost", BlockProperties: []blocks.ComponentProperty{{Name: "text"}}}}, nil)
+	if len(diags) != 1 || diags[0].File != "" || !strings.Contains(diags[0].Message, "no source file found") {
+		t.Fatalf("unresolvable component: want empty File + note in message, got %+v", diags)
 	}
 }
 
