@@ -26,6 +26,53 @@ Gradle is also slow here (~60 s warm, ~150–240 s cold for a
 2-coordinate sync: every invocation cold-starts a JVM and a daemon
 on a 1.5-CPU sandbox); that is not a defect either.
 
+## AixfyXtend driver (Phase 1, 2026-11-23)
+
+Xtend no longer needs a sync fetch: the compiler ships bundled as
+`lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` — our own
+driver (`com.riaddeveloper.aixfy.xtendcompiler`, project
+`aixfy-xtend-compiler/`) whose main class subclasses Eclipse's
+`XtendBatchCompiler` and counts ERROR issues itself, exiting 1 on
+any ERROR even when `compile()` returns true (Eclipse's own Main
+does not do that). Honest line: the ENGINE is still Eclipse's
+2.38.0 code (EPL-2.0), redistributed unmodified inside the fat
+jar; only the driver is ours. A from-scratch Xtend compiler was
+researched first and judged not feasible (Xtext/Xbase/EMF/Guice
+stack, two-phase JVM model inference, active-annotation macros —
+multi-year work; design doc
+`~/workspace/aixfy-cli-go-analysis/xtend-compiler-design-2026-11-23.md`).
+Rebuild the jar by hand with `scripts/rebuild-aixfyxtend-jar.sh`
+(Gradle daemon TCP is blocked in this sandbox, same as the
+processor jar): it merges the 42 engine jars (list in
+`~/workspace/aixfy-cli-go-analysis/xtend-compiler-jars-2.38.0.txt`)
+plus kotlin-stdlib 2.4.21, first-wins, META-INF/services
+concatenated+deduped, signatures and module-info dropped,
+deterministic 1980-01-01 timestamps, and a generated
+`META-INF/AIXFYXTEND-NOTICE.txt` listing every component. LICENSE
+and NOTICE files are KEPT (unlike aixfyc, which strips them).
+Driver gotchas, all proven live: call the public setters
+explicitly — Kotlin property syntax resolves to the protected
+fields; `getSourcePathDirectories()` returns a FRESH list each
+call, so set the source path with `setSourcePath(dirs.joinToString
+(File.pathSeparator))` exactly like Eclipse's Main; the JVM does
+NOT expand `@arg-files` after the main class, so the driver
+expands them itself (one arg per line, outer quotes stripped),
+mirroring AixfyC. The Go side (`pkg/commands/xtend.go`,
+`pkg/services/lib_service.go` `AixfyXtendJar()`) tries the driver
+first and falls back to the sync-box jars (Eclipse Main) when the
+bundled jar is missing — the fallback was verified byte-identical
+on XtendTest. `aixfy sync` and the C7 self-heal skip the Xtend
+compiler fetch whenever the bundled jar exists (see
+`TestDevDepsNeedSyncXtendBundledJar`); the two small runtime libs
+(xtend.lib, xbase.lib) still resolve as project dependencies.
+The engine logs noisy `MissingResourceException:
+'_UI_DiagnosticRoot_diagnostic'` ERROR lines during validate() —
+pre-existing engine noise, appears in both paths, rc=0, output
+identical; not a defect. Verification pins: XtendTest `--maven`
+9,077 B / SHA `2405a2fb7c785a03…` (driver, fallback, and baseline
+all byte-identical); YamlTools 206,729 B / `91059a93…`, HtmlReport
+23,071 B / `dfda126e…` (byte-identical to the shipped .aix files).
+
 ## Processor jar rebuild (no Gradle)
 Gradle 7.4.2 cannot run in this sandbox: the runtime blocks Java
 localhost TCP, so the Gradle daemon handshake fails ("Unexpected type

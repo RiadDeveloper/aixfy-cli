@@ -410,14 +410,18 @@ func (d *DoctorCommand) checkDesugarLibs() []doctorCheck {
 	return checks
 }
 
-// checkXtendCompiler verifies the Xtend compiler jars for a project
-// that sets `xtend: true`. They resolve through the build-libs box
+// checkXtendCompiler verifies the Xtend compiler for a project
+// that sets `xtend: true`. The bundled AixfyXtend driver jar counts
+// first; without it the jars resolve through the build-libs box
 // that `aixfy sync` fills, so a missing set means sync has not run
 // (or failed). Returns nil for any other project.
 func (d *DoctorCommand) checkXtendCompiler() *doctorCheck {
 	cfg, err := config.LoadConfig(d.fs.ConfigFile())
 	if err != nil || cfg == nil || !cfg.Xtend {
 		return nil
+	}
+	if jar, err := d.lib.AixfyXtendJar(); err == nil && jar != "" {
+		return &doctorCheck{"Xtend compiler", "ok", "bundled AixfyXtend driver jar", ""}
 	}
 	jars, err := d.lib.XtendCompilerJars()
 	if err != nil || len(jars) == 0 {

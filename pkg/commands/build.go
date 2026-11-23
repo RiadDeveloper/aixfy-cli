@@ -4035,12 +4035,17 @@ func (bc *BuildCommand) devDepsNeedSync(cfg *config.Config) bool {
 	// compiler not found … run aixfy sync first", while a Kotlin
 	// build in the same state re-synced itself. The core coord
 	// must be present and its whole compiler tree resolvable.
+	// The bundled AixfyXtend driver jar counts as the toolchain:
+	// with it present the box entry is not needed, so a missing
+	// one must not trigger a re-sync.
 	if cfg != nil && cfg.Xtend {
-		if art, err := bc.lib.BuildLibsBox.Get(services.XtendCoreCoord); err != nil || art == nil {
-			return true
-		}
-		if _, err := bc.lib.XtendCompilerJars(); err != nil {
-			return true
+		if _, err := bc.lib.AixfyXtendJar(); err != nil {
+			if art, err := bc.lib.BuildLibsBox.Get(services.XtendCoreCoord); err != nil || art == nil {
+				return true
+			}
+			if _, err := bc.lib.XtendCompilerJars(); err != nil {
+				return true
+			}
 		}
 	}
 

@@ -304,9 +304,13 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		)
 	}
 	// Same for Xtend: without local tools the compiler has to come
-	// from the resolver, so it joins the dev coordinates.
+	// from the resolver, so it joins the dev coordinates. The
+	// bundled AixfyXtend driver jar counts as local: with it
+	// present there is nothing to fetch.
 	if cfg != nil && cfg.Xtend {
-		toolsCoord = append(toolsCoord, services.XtendCoreCoord)
+		if _, err := dc.lib.AixfyXtendJar(); err != nil {
+			toolsCoord = append(toolsCoord, services.XtendCoreCoord)
+		}
 	}
 
 	// Scan missing files to fetch
@@ -502,23 +506,27 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// Xtend batch compiler, a build tool like kotlinc — fetch it
 	// into the build-libs box. (The two small runtime libraries
 	// are project dependencies instead; they sync with the
-	// project deps below, not here.)
+	// project deps below, not here.) The bundled AixfyXtend
+	// driver jar counts as local: with it present there is
+	// nothing to fetch, so the whole scan is skipped.
 	if hasLocalTools && cfg != nil && cfg.Xtend {
-		xtendCoord := services.XtendCoreCoord
-		found := false
-		var xtendArt *resolver.Artifact
-		for i := range buildList {
-			if buildList[i].Coordinate == xtendCoord {
-				found = true
-				xtendArt = &buildList[i]
-				break
+		if _, err := dc.lib.AixfyXtendJar(); err != nil {
+			xtendCoord := services.XtendCoreCoord
+			found := false
+			var xtendArt *resolver.Artifact
+			for i := range buildList {
+				if buildList[i].Coordinate == xtendCoord {
+					found = true
+					xtendArt = &buildList[i]
+					break
+				}
 			}
-		}
-		if !found {
-			toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], xtendCoord)
-		} else if xtendArt != nil {
-			if _, err := os.Stat(xtendArt.ArtifactFile); os.IsNotExist(err) {
+			if !found {
 				toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], xtendCoord)
+			} else if xtendArt != nil {
+				if _, err := os.Stat(xtendArt.ArtifactFile); os.IsNotExist(err) {
+					toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], xtendCoord)
+				}
 			}
 		}
 	}
