@@ -335,7 +335,7 @@ type Config struct {
 	Homepage             string   `yaml:"homepage"`
 	License              string   `yaml:"license"`
 	ProvidedDependencies []string `yaml:"provided_dependencies"`
-	// Override replaces a provided library with another version (or
+	// Override replaces a directly declared library with another version (or
 	// a local file) — e.g. to use a newer gson than the one the
 	// App Inventor runtime ships:
 	//
@@ -345,12 +345,13 @@ type Config struct {
 	//
 	// Each entry is a Maven coordinate (group:artifact:version) or
 	// a local .jar/.aar file in deps/. An override replaces the
-	// provided artifact with the same group:artifact (coordinate)
+	// declared artifact with the same group:artifact (coordinate)
 	// or the same basename (file) in BOTH the compile classpath
 	// AND the shipped runtime-jar merge — so a library that is
 	// also a compile dependency is merged at the override version,
-	// not the declared one. The named provided library must exist
-	// (declare it under provided_dependencies:, or override a jar
+	// not the declared one. The named declared library must exist
+	// (declare it under dependencies:, shared_deps:,
+	// provided_dependencies: or compile_time:, or override a jar
 	// bundled in lib/appinventor/) and the replacement must
 	// resolve (run `aixfy sync` for a remote coordinate, or put
 	// the file in deps/) — otherwise the build fails loudly.

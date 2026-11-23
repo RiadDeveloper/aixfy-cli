@@ -186,9 +186,9 @@ java_version: 17
 
 Allowed values are `11`, `17` and `21`. It wires `javac --release <v>` (which also pins the bootclasspath to that release, so you cannot accidentally use APIs the device does not have) and Kotlin `--jvm-target <v>`. Anything else — `8` (just omit the key), `25`, a float like `17.5` — fails at config load with the allowed list named. Two honest limits: `java_version: 21` needs a JDK 21+ to compile, and it needs R8 8.x or newer to dex — the bundled R8 is 9.1.31 since Batch B, so Java 21 dexes with it (proved in Phase 3 on 8.13.25 and re-proved on 9.1.31); with an older R8 a 21 build fails fast with that reason named instead of dying in D8. `11` and `17` work with the bundled R8 today.
 
-### Overriding a provided library (`override`)
+### Overriding a declared library (`override`)
 
-A *provided* library is one the extension compiles against but does not ship — the jars bundled in `lib/appinventor/` and anything under `provided_dependencies:` / `compile_time:`. When the runtime ships an old version and you need a newer one, list the replacement under `override:`:
+A *directly declared* library is one listed under `dependencies:`, `shared_deps:`, `provided_dependencies:` or `compile_time:` — plus the jars bundled in `lib/appinventor/`. When the runtime ships an old version and you need a newer one, list the replacement under `override:`:
 
 ```yaml
 provided_dependencies:
@@ -197,7 +197,7 @@ override:
   - 'com.google.code.gson:gson:2.11.0'
 ```
 
-Each entry is a Maven coordinate (`group:artifact:version`) or a local `.jar` / `.aar` file in `deps/`. The replacement takes the provided library's place in both the compile classpath *and* the shipped runtime-jar merge — so a library that is also listed under `dependencies:` is merged at the override version, not the declared one. Two loud failures instead of silent surprises: the build stops if the named provided library does not exist (declare it under `provided_dependencies:` first), or if the replacement cannot be resolved (run `aixfy sync` for a remote coordinate, or put the file in `deps/`). One honest limit, from how the Gradle resolver works: it keeps the newest version of a library, so an override to an *older* version than the declared one can never win there — the build fails loudly and names the version that won. Pick a newer version, or switch that project to the Maven resolver.
+Each entry is a Maven coordinate (`group:artifact:version`) or a local `.jar` / `.aar` file in `deps/`. The replacement takes the declared library's place in both the compile classpath *and* the shipped runtime-jar merge — so a library that is also listed under `dependencies:` is merged at the override version, not the declared one. Two loud failures instead of silent surprises: the build stops if the named declared library does not exist (declare it under `dependencies:` or `provided_dependencies:` first), or if the replacement cannot be resolved (run `aixfy sync` for a remote coordinate, or put the file in `deps/`). A library that only arrives transitively cannot be overridden — declare it directly first. One honest limit, from how the Gradle resolver works: it keeps the newest version of a library, so an override to an *older* version than the declared one can never win there — the build fails loudly and names the version that won. Pick a newer version, or switch that project to the Maven resolver.
 
 ### Repackaging resource AARs (`repackage_aars`)
 
