@@ -195,6 +195,16 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		dc.lgr.Err("--self and --project-deps contradict each other outside a project: --self syncs only the tool's own jars, --project-deps needs a project — run inside an extension project, or drop --project-deps")
 		return 1
 	}
+	// Same shape (P2-02): --manifest merges the project's
+	// manifests, so outside a project there is nothing to merge
+	// and the flag used to be silently dropped by the early
+	// return below. Reject it the way --del-remote/--del-local
+	// already are.
+	if cfg == nil && opts.Manifest {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err("--self and --manifest contradict each other outside a project: --manifest merges this project's manifests — run inside an extension project, or drop --manifest")
+		return 1
+	}
 	if cfg != nil {
 		dc.fs.SetJavaHome(cfg.JavaHome)
 		// Fail fast on a bad `java_home` instead of silently falling

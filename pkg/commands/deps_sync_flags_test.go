@@ -31,6 +31,26 @@ func TestSyncOutsideProjectFailsWithoutSelf(t *testing.T) {
 	}
 }
 
+// P2-02 (audit 2026-11-23 CLI): `sync --self --manifest`
+// outside a project silently dropped --manifest — the merge
+// needs a project and the no-project early return fired first.
+// Rejected loudly instead, like --del-remote/--del-local.
+func TestSyncSelfManifestOutsideProjectRejected(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), lib)
+	if code := dc.RunSyncWithOptions(false, false, false, false, false, SyncOptions{Self: true, Manifest: true}); code == 0 {
+		t.Fatalf("sync --self --manifest outside a project succeeded, want a loud rejection")
+	}
+}
+
 // P1-01 (audit 2026-11-23 CLI): `sync --self --project-deps`
 // outside a project syncs nothing yet printed "Sync complete."
 // and exited 0 — --project-deps skips the dev fetch and the
