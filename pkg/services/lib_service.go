@@ -69,6 +69,9 @@ const (
 	XtendCoreCoord = "org.eclipse.xtend:org.eclipse.xtend.core:2.38.0"
 	XtendLibCoord  = "org.eclipse.xtend:org.eclipse.xtend.lib:2.38.0"
 	XbaseLibCoord  = "org.eclipse.xtext:org.eclipse.xtext.xbase.lib:2.38.0"
+	// AixfyXtendMainClass is the driver entry point inside the
+	// AixfyXtend fat jar (aixfy-xtend-compiler/).
+	AixfyXtendMainClass = "com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt"
 )
 
 const KotlinGroupId = "org.jetbrains.kotlin"
@@ -826,6 +829,27 @@ func (ls *LibService) AixfycJar() (string, error) {
 		return path, nil
 	}
 	return "", fmt.Errorf("kotlin-compiler-%s.jar not found (expected at lib/kotlin-compiler/)", KotlinEngineVersion)
+}
+
+// AixfyXtendJar returns the path to our custom AixfyXtend compiler driver JAR (aixfy-xtend-compiler-<version>.jar).
+//
+// AixfyXtend is the Xtend compiler driver built and owned by the Aixfy project.
+// It is a fat JAR containing our driver plus the Eclipse Xtend 2.38.0 engine.
+// Source lives at:  aixfy-xtend-compiler/src/...
+// Output lives at:  lib/xtend-compiler/aixfy-xtend-compiler-<version>.jar
+func (ls *LibService) AixfyXtendJar() (string, error) {
+	// Primary: versioned path lib/xtend-compiler/aixfy-xtend-compiler-<version>.jar
+	if path, err := ls.fs.ResolveFilePath("xtend-compiler", "aixfy-xtend-compiler-"+XtendVersion+".jar"); err == nil {
+		return path, nil
+	}
+	// Fallback: unversioned lib/xtend-compiler/aixfy-xtend-compiler.jar.
+	// Say so: the unversioned jar may be an older compiler than the
+	// versioned one the build expects.
+	if path, err := ls.fs.ResolveFilePath("xtend-compiler", "aixfy-xtend-compiler.jar"); err == nil {
+		ls.lgr.Warn(fmt.Sprintf("Using unversioned aixfy-xtend-compiler.jar (expected aixfy-xtend-compiler-%s.jar) — it may be an older compiler.", XtendVersion))
+		return path, nil
+	}
+	return "", fmt.Errorf("aixfy-xtend-compiler-%s.jar not found (expected at lib/xtend-compiler/)", XtendVersion)
 }
 
 func (ls *LibService) PgJars() ([]string, error) {

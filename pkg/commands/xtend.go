@@ -25,11 +25,20 @@ import (
 // live: an Xtend-written component builds a valid .aix with its
 // methods in components.json).
 //
-// The compiler is a build tool, like kotlinc: `aixfy sync` fetches
-// it into the build-libs box when a project sets `xtend: true`
-// (42 artifacts, ~27 MB — Xtext, EMF, Guice, ECJ), and the build
-// fails loudly with the sync hint when it is not there yet. The
-// two small runtime libraries the generated code may need
+// The compiler is a build tool, like kotlinc, and it is ours:
+// AixfyXtend (`aixfy-xtend-compiler/`, package
+// com.riaddeveloper.aixfy.xtendcompiler) drives Eclipse's Xtend
+// 2.38.0 engine in-process from a single bundled fat jar
+// (lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar), so `xtend:
+// true` builds offline with no sync step — the same shape as
+// AixfyC for Kotlin. The driver also fixes the failure signal:
+// Eclipse's Main exits 0 while errors were reported in some cases,
+// and the driver exits 1 whenever ERROR issues were reported. When
+// the bundled jar is absent (a minimal install), the build falls
+// back to the Eclipse batch compiler from the build-libs box, which
+// `aixfy sync` fills when a project sets `xtend: true` (42
+// artifacts, ~27 MB — Xtext, EMF, Guice, ECJ). The two small
+// runtime libraries the generated code may need
 // (org.eclipse.xtend.lib, org.eclipse.xtext.xbase.lib) resolve as
 // ordinary compile-scope project dependencies instead, so they land
 // on the compile classpath and merge into AndroidRuntime.jar —
@@ -109,6 +118,50 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir
 	return output, nil
 }
 
+// runAixfyXtendCompiler runs OUR Xtend compiler driver (AixfyXtend,
+// lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar) over a project's
+// src/ directory: driverJar is the single fat jar (AixfyXtendJar),
+// projectCp the classpath the generated code compiles against, srcDirs
+// the source roots, genDir where the generated Java goes. The driver
+// is invoked by main class + args file, like AixfyC, and exits 1
+// whenever ERROR issues were reported — even when the engine's
+// compile() returns true. The fallback path (runXtendCompiler over
+// the sync-box jars) stays for installs without the bundled jar.
+func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []string, genDir string, javaExe string, argsFile string, logFn func(string)) ([]string, error) {
+	driverArgs := []string{
+		"--cp", strings.Join(projectCp, getCpSeparator()),
+		// UTF-8, always: string templates use « » for interpolation,
+		// and the platform default encoding reads them as invalid
+		// bytes (U+FFFD) — the template then compiles to a literal
+		// string with the interpolation silently lost.
+		"--encoding", "UTF-8",
+		"--out", getShortPath(genDir),
+	}
+	for _, srcDir := range srcDirs {
+		driverArgs = append(driverArgs, getShortPath(srcDir))
+	}
+	if err := writeArgsFile(argsFile, driverArgs); err != nil {
+		return nil, fmt.Errorf("failed to write Xtend driver args file %s: %w", argsFile, err)
+	}
+	args := []string{
+		"-cp", getShortPath(driverJar),
+		services.AixfyXtendMainClass,
+		"@" + getShortPath(argsFile),
+	}
+	var output []string
+	collecting := func(line string) {
+		output = append(output, line)
+		if logFn != nil {
+			logFn(line)
+		}
+	}
+	pr := &utils.ProcessRunner{LogCallback: collecting}
+	if err := pr.RunExecutable(javaExe, args, nil); err != nil {
+		return nil, fmt.Errorf("Xtend compiler failed: %w\ncompiler output:\n%s", err, strings.Join(output, "\n"))
+	}
+	return output, nil
+}
+
 // xtendSrcDirs is the list of source roots the Xtend batch
 // compiler reads: the project src/ first, then every generated
 // source root that already holds .java files at this point in the
@@ -145,18 +198,15 @@ func dirHasJavaFiles(dir string) bool {
 	return found
 }
 
-// compileXtendFiles runs the Xtend batch compiler over every .xtend
-// file and returns the generated .java files, which the caller feeds
-// into the normal javac pipeline. A missing compiler (no `aixfy
-// sync` yet) fails loudly with the sync hint; a .xtend file that
-// produces no Java fails loudly with the file named and the compiler
-// log attached.
+// compileXtendFiles runs the Xtend compiler over every .xtend file
+// and returns the generated .java files, which the caller feeds into
+// the normal javac pipeline. Our own driver (AixfyXtend, bundled fat
+// jar) runs first; the Eclipse batch compiler from the sync box is
+// the fallback when the bundled jar is absent. A missing compiler
+// fails loudly with the sync hint; a .xtend file that produces no
+// Java fails loudly with the file named and the compiler log
+// attached.
 func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []string, compileClasspath []string) ([]string, error) {
-	compilerJars, err := bc.lib.XtendCompilerJars()
-	if err != nil {
-		return nil, fmt.Errorf("Xtend compiler not found (%v) — run `aixfy sync` first: with `xtend: true` it fetches %s from Maven Central", err, services.XtendCoreCoord)
-	}
-
 	genDir := bc.fs.BuildGenXtendDir()
 	if err := os.RemoveAll(genDir); err != nil {
 		return nil, fmt.Errorf("failed to clean Xtend output dir %s: %w", genDir, err)
@@ -179,9 +229,21 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 		expected = append(expected, filepath.Join(genDir, strings.TrimSuffix(rel, filepath.Ext(rel))+".java"))
 	}
 
-	output, err := runXtendCompiler(compilerJars, compileClasspath, bc.xtendSrcDirs(), genDir, bc.javaExe(), bc.logLine)
-	if err != nil {
-		return nil, err
+	var output []string
+	if driverJar, err := bc.lib.AixfyXtendJar(); err == nil && driverJar != "" {
+		output, err = runAixfyXtendCompiler(driverJar, compileClasspath, bc.xtendSrcDirs(), genDir, bc.javaExe(), filepath.Join(bc.fs.BuildFilesDir(), "xtendc.args"), bc.logLine)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		compilerJars, err := bc.lib.XtendCompilerJars()
+		if err != nil {
+			return nil, fmt.Errorf("Xtend compiler not found (no bundled lib/xtend-compiler/aixfy-xtend-compiler-%s.jar, and %v) — run `aixfy sync` first: with `xtend: true` it fetches %s from Maven Central", services.XtendVersion, err, services.XtendCoreCoord)
+		}
+		output, err = runXtendCompiler(compilerJars, compileClasspath, bc.xtendSrcDirs(), genDir, bc.javaExe(), bc.logLine)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var missing []string

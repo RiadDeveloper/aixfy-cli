@@ -52,7 +52,11 @@ data class XtendCompilerArgs(
               --version  --help
         """.trimIndent()
 
-        fun parse(raw: Array<String>): XtendCompilerArgs {
+        fun parse(rawArgs: Array<String>): XtendCompilerArgs {
+            // The JVM does NOT expand @arg-files after the main class,
+            // so the driver expands them itself, exactly like AixfyC:
+            // one arg per line, outer quotes stripped.
+            val raw = expandArgs(rawArgs)
             var cp = ""; var out = ""; var enc = "UTF-8"; var jsv = ""; var td = ""
             var ns = false; var nx = false; var ga = false; var id = false; var gac = ""
             var uc = false; var wt = false; var vb = false; var ver = false
@@ -85,6 +89,30 @@ data class XtendCompilerArgs(
                 i++
             }
             return XtendCompilerArgs(cp, out, src, enc, jsv, td, ns, nx, ga, id, gac, uc, wt, vb, ver)
+        }
+
+        private fun expandArgs(args: Array<String>): List<String> {
+            val result = mutableListOf<String>()
+            for (arg in args) {
+                if (arg.startsWith("@")) {
+                    val file = java.io.File(arg.substring(1))
+                    if (file.isFile) {
+                        file.readLines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { line ->
+                            val cleaned = when {
+                                line.startsWith("\"") && line.endsWith("\"") -> line.substring(1, line.length - 1)
+                                line.startsWith("'") && line.endsWith("'") -> line.substring(1, line.length - 1)
+                                else -> line
+                            }
+                            result.add(cleaned)
+                        }
+                    } else {
+                        result.add(arg)
+                    }
+                } else {
+                    result.add(arg)
+                }
+            }
+            return result
         }
     }
 }

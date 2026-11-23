@@ -142,6 +142,87 @@ func TestRunXtendCompiler(t *testing.T) {
 	}
 }
 
+// TestRunAixfyXtendCompiler runs OUR driver (AixfyXtend, the bundled
+// fat jar) over a good .xtend file and a broken one — same shape as
+// TestRunXtendCompiler, but through the driver entry point and the
+// args file. Skips when the bundled jar is not in the repo (it is
+// built by scripts/rebuild-aixfyxtend-jar.sh).
+func TestRunAixfyXtendCompiler(t *testing.T) {
+	driverJar := "../../lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar"
+	if _, err := os.Stat(driverJar); err != nil {
+		t.Skip("no bundled AixfyXtend jar in the repo, skipping driver test")
+	}
+	absJar, err := filepath.Abs(driverJar)
+	if err != nil {
+		t.Fatalf("abs driver jar: %v", err)
+	}
+	javaExe := "/home/hatch/workspace/tools/jdk-17/bin/java"
+	if _, err := os.Stat(javaExe); err != nil {
+		t.Skip("no JDK 17 in the sandbox, skipping driver test")
+	}
+	// The two runtime libraries are the whole project classpath
+	// here — the good file is plain Xtend, no Android classes.
+	xbase := "../../lib/dependencies/org/eclipse/xtext/org.eclipse.xtext.xbase.lib/2.38.0/org.eclipse.xtext.xbase.lib-2.38.0.jar"
+	xlib := "../../lib/dependencies/org/eclipse/xtend/org.eclipse.xtend.lib/2.38.0/org.eclipse.xtend.lib-2.38.0.jar"
+	for _, j := range []string{xbase, xlib} {
+		if _, err := os.Stat(j); err != nil {
+			t.Skip("Xtend runtime lib missing from lib/dependencies, skipping driver test")
+		}
+	}
+	abs := func(p string) string {
+		a, err := filepath.Abs(p)
+		if err != nil {
+			t.Fatalf("abs %s: %v", p, err)
+		}
+		return a
+	}
+	projectCp := []string{abs(xbase), abs(xlib)}
+
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src", "com", "example", "xtendtest")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	good := filepath.Join(srcDir, "Greeter.xtend")
+	if err := os.WriteFile(good, []byte("package com.example.xtendtest\n\nclass Greeter {\n  def String greet(String name) {\n    return '''Hello «name»'''\n  }\n}\n"), 0644); err != nil {
+		t.Fatalf("write .xtend: %v", err)
+	}
+	genDir := filepath.Join(dir, "gen")
+	argsFile := filepath.Join(dir, "xtendc.args")
+	if _, err := runAixfyXtendCompiler(absJar, projectCp, []string{filepath.Join(dir, "src")}, genDir, javaExe, argsFile, nil); err != nil {
+		t.Fatalf("runAixfyXtendCompiler (good file): %v", err)
+	}
+	generated := filepath.Join(genDir, "com", "example", "xtendtest", "Greeter.java")
+	data, err := os.ReadFile(generated)
+	if err != nil {
+		t.Fatalf("read generated Java: %v", err)
+	}
+	if !strings.Contains(string(data), "public String greet(final String name)") {
+		t.Fatalf("generated Java is missing the greet method:\n%s", string(data))
+	}
+	if strings.Contains(string(data), "\uFFFD") {
+		t.Fatalf("generated template Java has U+FFFD — the « » interpolation was lost:\n%s", string(data))
+	}
+
+	// Broken file: the driver must exit 1 and name the problem.
+	// (This is the driver's improvement over Eclipse's Main, which
+	// can exit 0 while errors were reported.)
+	brokenDir := filepath.Join(dir, "broken-src", "com", "example", "broken")
+	if err := os.MkdirAll(brokenDir, 0755); err != nil {
+		t.Fatalf("mkdir broken src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(brokenDir, "Broken.xtend"), []byte("package com.example.broken\n\nclass Broken {\n  def String greet(String name) {\n    return \"Hello, \" + name + unknownVariable\n  }\n}\n"), 0644); err != nil {
+		t.Fatalf("write broken .xtend: %v", err)
+	}
+	brokenGen := filepath.Join(dir, "broken-gen")
+	brokenArgs := filepath.Join(dir, "xtendc-broken.args")
+	if _, err := runAixfyXtendCompiler(absJar, projectCp, []string{filepath.Join(dir, "broken-src")}, brokenGen, javaExe, brokenArgs, nil); err == nil {
+		t.Fatal("expected the driver to fail on a broken .xtend file, got nil error")
+	} else if !strings.Contains(err.Error(), "unknownVariable") {
+		t.Fatalf("driver error must name the problem, got: %v", err)
+	}
+}
+
 // TestCompileXtendFilesMissingCompiler: with no compiler in the
 // build-libs box the build step must fail loudly with the sync
 // hint — never a silent skip, and never a bare "not found".
