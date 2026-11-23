@@ -13,6 +13,7 @@ import (
 	"aixfy/pkg/utils"
 
 	"github.com/fatih/color"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
@@ -65,6 +66,16 @@ func noPositionalArgs(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("unexpected argument %q — %s takes flags only", args[0], cmd.CommandPath())
 	}
 	return nil
+}
+
+// stdinIsTerminal reports whether stdin is a real terminal.
+// /dev/null is a character device too, so a ModeCharDevice
+// check cannot tell it from a TTY — `create ... </dev/null`
+// used to pass the non-TTY guard and die on the first prompt
+// instead (P2-15). Kept as a helper so the check is testable
+// without going through the create Run closure (which exits).
+func stdinIsTerminal() bool {
+	return isatty.IsTerminal(os.Stdin.Fd())
 }
 
 // minSdkFlagError validates an explicitly passed --minSdk value.
@@ -435,7 +446,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// Without a TTY and with flags missing, fail loudly
 			// and say which flags to pass instead.
 			if packageOpt == "" || authorOpt == "" || languageOpt == "" {
-				if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+				// A ModeCharDevice check is not enough here: /dev/null
+				// is a character device too, so `create ... </dev/null`
+				// slipped past the guard and died on the first prompt
+				// instead (P2-15). stdinIsTerminal asks the OS.
+				if !stdinIsTerminal() {
 					fmt.Fprintln(os.Stderr, "create needs --package, --author and --language in scripts (no terminal to prompt on).")
 					os.Exit(1)
 				}

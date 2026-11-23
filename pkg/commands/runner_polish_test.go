@@ -183,3 +183,37 @@ func TestMigrateInPlaceHelpShowsDefaultOnce(t *testing.T) {
 		}
 	}
 }
+
+// P2-15 (audit 2026-11-23 CLI): the create non-TTY guard checked
+// ModeCharDevice, but /dev/null IS a character device, so
+// `create ... </dev/null` passed the guard and died on the
+// first prompt instead. stdinIsTerminal asks the OS, so
+// /dev/null (and a pipe, and a redirected file) all report
+// non-terminal. A real TTY cannot be faked in a test, so the
+// cases here are the non-terminal ones — the regression is
+// /dev/null, which the old check passed.
+func TestStdinIsTerminal(t *testing.T) {
+	oldStdin := os.Stdin
+	defer func() { os.Stdin = oldStdin }()
+
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("open /dev/null: %v", err)
+	}
+	defer devNull.Close()
+	os.Stdin = devNull
+	if stdinIsTerminal() {
+		t.Fatal("stdinIsTerminal() with stdin=/dev/null = true, want false")
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	defer r.Close()
+	defer w.Close()
+	os.Stdin = r
+	if stdinIsTerminal() {
+		t.Fatal("stdinIsTerminal() with piped stdin = true, want false")
+	}
+}
