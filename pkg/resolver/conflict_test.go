@@ -235,6 +235,51 @@ func TestDeduplicateVersionsUnparseableKept(t *testing.T) {
 	}
 }
 
+// A root spelled without packaging (bare g:a:v, the aixfy.yml form)
+// seeds the closure even when the resolved artifact is an AAR:
+// the bare root parses with packaging "jar", so its conflict key
+// (g:a:jar) matches no winner under g:a:aar, the seed lookup used
+// to miss, and the whole closure came back empty — every
+// dependency silently dropped (J12 AarRes, Phase 4: a Maven build
+// with two AAR roots shipped a 4 KB .aix with "libraries": []).
+func TestDeduplicateVersionsBareAarRoot(t *testing.T) {
+	in := []Artifact{
+		testArt("androidx.appcompat:appcompat:aar:1.6.1", "androidx.appcompat:appcompat-resources:aar:1.6.1", "androidx.core:core:aar:1.9.0"),
+		testArt("androidx.appcompat:appcompat-resources:aar:1.6.1"),
+		testArt("androidx.core:core:aar:1.9.0"),
+		testArt("com.google.android.material:material:aar:1.9.0", "androidx.appcompat:appcompat:aar:1.6.1"),
+	}
+	out := DeduplicateVersions(in, []string{
+		"androidx.appcompat:appcompat:1.6.1",
+		"com.google.android.material:material:1.9.0",
+	})
+	kept := coordsOf(t, out)
+	for _, want := range []string{
+		"androidx.appcompat:appcompat:aar:1.6.1",
+		"androidx.appcompat:appcompat-resources:aar:1.6.1",
+		"androidx.core:core:aar:1.9.0",
+		"com.google.android.material:material:aar:1.9.0",
+	} {
+		if !kept[want] {
+			t.Errorf("expected %s to be kept, got %v", want, kept)
+		}
+	}
+}
+
+// The triple fallback applies only to bare coordinates: an
+// explicitly-packaged root must never be substituted with another
+// packaging of the same g:a:v — jar and aar variants are distinct
+// artifacts.
+func TestDeduplicateVersionsExplicitPackagingNoSubstitution(t *testing.T) {
+	in := []Artifact{
+		testArt("com.example:lib:1.0"),
+	}
+	out := DeduplicateVersions(in, []string{"com.example:lib:aar:1.0"})
+	if len(out) != 0 {
+		t.Errorf("explicit aar root must not seed from a jar winner, got %v", coordsOf(t, out))
+	}
+}
+
 func TestDeduplicateVersionsInputNotMutated(t *testing.T) {
 	in := []Artifact{
 		testArt("com.example:app:1.0", "com.example:lib:1.0"),

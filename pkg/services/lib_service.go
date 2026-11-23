@@ -377,16 +377,48 @@ func (ls *LibService) ExtensionDependencies(
 	// compile root therefore forces compile scope here; a library
 	// listed ONLY as provided is untouched by this set.
 	compileRootKeys := make(map[string]bool)
+	// Bare g:a:v roots (no packaging spelled) also match by
+	// group:artifact:version triple: a resolved AAR carries
+	// g:a:aar:v while the root's conflict key says g:a:jar, so
+	// the key alone would miss it and the root would keep its
+	// box scope instead of being forced to compile (same shape
+	// as the J12 seed-miss; see findArtifactByCoordOrKey).
+	compileRootTriples := make(map[string]bool)
 	for _, dep := range append(append([]string(nil), compileDeps...), cfg.SharedDeps...) {
 		if HasExtFold(dep, ".jar") || HasExtFold(dep, ".aar") {
 			continue // local files are compile scope already
 		}
 		compileRootKeys[artifactConflictKey(dep)] = true
+		if coordIsBare(dep) {
+			compileRootTriples[artifactTriple(dep)] = true
+		}
+	}
+	isCompileRoot := func(coord string) bool {
+		if compileRootKeys[artifactConflictKey(coord)] {
+			return true
+		}
+		return compileRootTriples[artifactTriple(coord)]
 	}
 
-	if cfg != nil && cfg.Resolver == "gradle" {
+	// A box written without dependency edges (Gradle-shaped: the
+	// Gradle sync stores no Dependencies edges) cannot feed the
+	// Maven branch's edge closure below — the closure would keep
+	// only the direct roots and silently drop every transitive
+	// (J12 AarRes: the Maven build shipped a 4 KB .aix with
+	// "libraries": []). Fall back to the Gradle branch's
+	// full-box collection, which is exactly the set a Gradle
+	// build would merge.
+	mavenBoxHasEdges := false
+	for _, art := range allExtRemote {
+		if len(art.Dependencies) > 0 {
+			mavenBoxHasEdges = true
+			break
+		}
+	}
+
+	if cfg != nil && (cfg.Resolver == "gradle" || !mavenBoxHasEdges) {
 		for _, art := range allExtRemote {
-			if compileRootKeys[artifactConflictKey(art.Coordinate)] {
+			if isCompileRoot(art.Coordinate) {
 				// Clone: the artifact object is shared with
 				// allExtRemote, and only this map's copy changes
 				// scope.
@@ -566,10 +598,17 @@ func (ls *LibService) ExtensionDependencies(
 // findArtifactByCoordOrKey returns the artifact with the exact
 // coordinate, or — when conflict resolution replaced that version
 // with a higher one — the highest-version artifact with the same
-// group:artifact[:classifier]. It returns nil when the key is absent.
+// group:artifact:type[:classifier]. It returns nil when the key is absent.
 // A direct dependency that loses to a higher transitive version must
 // still resolve (to the winner); an exact-coordinate lookup would
 // silently drop it.
+// A bare g:a:v coordinate (no packaging spelled, the aixfy.yml
+// form) also matches by group:artifact:version triple: it parses
+// with packaging "jar", so its conflict key (g:a:jar) never matches
+// a resolved AAR (g:a:aar:v) — without the triple fallback a direct
+// AAR root resolved to nothing and the build shipped an .aix with
+// an empty "libraries" list (J12 AarRes, Phase 4). An explicitly
+// packaged coordinate never takes the triple fallback.
 func findArtifactByCoordOrKey(all []resolver.Artifact, coord string) *resolver.Artifact {
 	var best *resolver.Artifact
 	var bestVer resolver.MavenVersion
@@ -585,7 +624,37 @@ func findArtifactByCoordOrKey(all []resolver.Artifact, coord string) *resolver.A
 			best, bestVer = art, v
 		}
 	}
+	if best != nil || !coordIsBare(coord) {
+		return best
+	}
+	for i := range all {
+		art := &all[i]
+		if artifactTriple(art.Coordinate) != artifactTriple(coord) {
+			continue
+		}
+		if v := artifactVersion(art.Coordinate); best == nil || v.GreaterThan(bestVer) {
+			best, bestVer = art, v
+		}
+	}
 	return best
+}
+
+// coordIsBare reports whether a coordinate spells no packaging
+// (exactly three colon-separated parts, g:a:v). A bare coordinate
+// takes the packaging the POM declares; an explicit one does not.
+func coordIsBare(coord string) bool {
+	return len(strings.Split(coord, ":")) == 3
+}
+
+// artifactTriple returns the group:artifact:version triple of a
+// coordinate (packaging-agnostic), or the raw coordinate when it
+// does not parse.
+func artifactTriple(coord string) string {
+	c, err := resolver.ParseArtifactCoordinate(coord)
+	if err != nil {
+		return coord
+	}
+	return c.GroupID + ":" + c.ArtifactID + ":" + c.Version
 }
 
 // collapseByConflictKey keeps one artifact per conflict key
@@ -1220,30 +1289,51 @@ func (ls *LibService) adjustArtifactPaths(art *resolver.Artifact) {
 			return ""
 		}
 
-		// Find a tool-tree segment in the path ("dependencies",
-		// "repository", "libs", "tools", "cache", "appinventor",
-		// "android", "runtime", "platform", "compilers",
-		// "optimizers", "kotlin-compiler", "xtend-compiler",
-		// "proguard"). Old segments are translated to their new
-		// names by translateToolPath, so CacheBox indexes written
-		// before the 2026-11-23 layout redesign keep resolving:
-		// "repository" is kept for indexes written before the
-		// store was renamed to "dependencies", same idea.
-		parts := []string{"dependencies", "repository", "libs", "tools", "cache", "appinventor", "android", "runtime", "platform", "compilers", "optimizers", "kotlin-compiler", "xtend-compiler", "proguard"}
-		for _, part := range parts {
-			// Check with the OS separator, then with a forward
-			// slash just in case the index was written on
-			// another OS.
-			for _, sep := range []string{string(filepath.Separator), "/"} {
-				sepPart := sep + part + sep
-				if idx := strings.Index(path, sepPart); idx != -1 {
-					// remainder is "<segment>/..." without the
-					// leading separator.
-					return filepath.Join(libRoot, translateToolPath(path[idx+1:]))
-				}
-			}
+		// Only translate a path that actually lives under the
+		// tool tree: the tool-tree segment must be the FIRST
+		// segment of the path relative to the lib root (after
+		// an optional old "lib/" wrapper), and it is translated
+		// by translateToolPath only. The old code scanned the
+		// whole string for a tool-tree segment anywhere and
+		// rewrote from there — so a Maven-cache path such as
+		// .../maven2/com/google/android/material/material/1.9.0/
+		// material-1.9.0.aar matched "/android/" inside the
+		// Maven group path com/google/android/material and was
+		// rewritten to <libRoot>/platform/material/...,
+		// which does not exist (J12 AarRes, Phase 4). Any
+		// cached artifact path containing a bare "android"
+		// segment (every com.google.android.* group) was
+		// mangled the same way. Paths outside the tool tree —
+		// Maven caches, user home dirs, other machines' roots —
+		// are left untouched: a missing file there is a real
+		// miss, and the sync check re-resolves it instead of
+		// silently pointing at a nonexistent platform/ path.
+		rel, err := filepath.Rel(libRoot, path)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return path
 		}
-
+		// The old layout kept the tree under lib/: strip that
+		// wrapper so the first segment is the tool dir itself.
+		if first, rest, _ := strings.Cut(filepath.ToSlash(rel), "/"); first == "lib" {
+			rel = rest
+		}
+		translated := filepath.Join(libRoot, translateToolPath(rel))
+		if filepath.Clean(translated) == filepath.Clean(path) {
+			return path
+		}
+		// A stored path that already resolves on disk is valid
+		// as-is — an unmigrated old-layout install keeps its
+		// files under the old names, and translating them would
+		// break what works. Only move a path when the stored
+		// one is missing AND the translated one exists; anything
+		// else stays verbatim so the failure names the real
+		// file instead of a rewritten one.
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+		if _, err := os.Stat(translated); err == nil {
+			return translated
+		}
 		return path
 	}
 

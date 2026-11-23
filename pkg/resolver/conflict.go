@@ -1,6 +1,9 @@
 package resolver
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // Conflict resolution for the built-in Maven resolver.
 //
@@ -124,7 +127,7 @@ func DeduplicateVersions(arts []Artifact, roots []string) []Artifact {
 		}
 	} else {
 		for _, root := range roots {
-			if w, ok := winner[conflictKeyOf(root)]; ok {
+			for _, w := range winnerFor(winner, root) {
 				addSeed(w)
 			}
 		}
@@ -145,12 +148,10 @@ func DeduplicateVersions(arts []Artifact, roots []string) []Artifact {
 		kept[art.Coordinate] = cp
 		order = append(order, art.Coordinate)
 		for _, depCoord := range cp.Dependencies {
-			w, ok := winner[conflictKeyOf(depCoord)]
-			if !ok {
-				continue // edge to an artifact that is not in the input
-			}
-			if _, done := kept[w.Coordinate]; !done {
-				queue = append(queue, w)
+			for _, w := range winnerFor(winner, depCoord) {
+				if _, done := kept[w.Coordinate]; !done {
+					queue = append(queue, w)
+				}
 			}
 		}
 	}
@@ -212,9 +213,64 @@ func conflictKeyOf(coordinate string) string {
 	return coord.ConflictKey()
 }
 
+// winnerFor resolves a coordinate to its winning artifact: first
+// by exact conflict key (group:artifact:type[:classifier]), then —
+// only for a root/edge spelled WITHOUT packaging (bare g:a:v, the
+// aixfy.yml form) — by the group:artifact:version triple. A bare
+// coordinate parses with packaging "jar", so its conflict key is
+// g:a:jar; when the resolved artifact is an AAR the winner lives
+// under g:a:aar instead, the seed lookup missed, the BFS started
+// from nothing, and DeduplicateVersions returned an empty list —
+// every dependency silently dropped (J12 AarRes, Phase 4: a Maven
+// build with two AAR roots shipped a 4 KB .aix with "libraries":
+// [] and exit 0). The packaging is read from the POM, so a bare
+// root means "whatever packaging the module declares". An
+// explicitly-packaged coordinate (4/5-part) never takes the triple
+// fallback: jar and aar variants of the same g:a:v are distinct
+// artifacts and must not be substituted for each other.
+func winnerFor(winner map[string]Artifact, coord string) []Artifact {
+	if w, ok := winner[conflictKeyOf(coord)]; ok {
+		return []Artifact{w}
+	}
+	if len(splitCoord(coord)) != 3 {
+		return nil
+	}
+	triple := tripleOf(coord)
+	var out []Artifact
+	for _, w := range winner {
+		if tripleOf(w.Coordinate) == triple {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// splitCoord splits a coordinate on ":". This is only a part-count
+// check for the bare-coordinate test above, so a plain split is
+// enough; a placeholder containing ":" would only ever suppress
+// the fallback, never mis-apply it.
+func splitCoord(coord string) []string {
+	return strings.Split(coord, ":")
+}
+
+// tripleOf returns the group:artifact:version triple of a
+// coordinate (packaging-agnostic), or the raw coordinate when it
+// does not parse.
+func tripleOf(coordinate string) string {
+	coord, err := ParseArtifactCoordinate(coordinate)
+	if err != nil {
+		return coordinate
+	}
+	return coord.GroupID + ":" + coord.ArtifactID + ":" + coord.Version
+}
+
 // rewriteDeps rewrites each dependency edge to the winning coordinate
 // of its conflict key. Edges whose key has no winner (the target is
-// not in the resolved set) are left untouched.
+// not in the resolved set) are left untouched — except a bare g:a:v
+// edge, which takes the same packaging-agnostic triple fallback as
+// winnerFor (see there): a 3-part edge naming an AAR module must
+// rewrite to the aar winner, not stay pointing at a coordinate no
+// winner carries.
 func rewriteDeps(deps []string, winnerCoord map[string]string) []string {
 	if len(deps) == 0 {
 		return deps
@@ -223,7 +279,20 @@ func rewriteDeps(deps []string, winnerCoord map[string]string) []string {
 	for i, dep := range deps {
 		if w, ok := winnerCoord[conflictKeyOf(dep)]; ok {
 			out[i] = w
-		} else {
+			continue
+		}
+		rewritten := false
+		if len(strings.Split(dep, ":")) == 3 {
+			triple := tripleOf(dep)
+			for _, w := range winnerCoord {
+				if tripleOf(w) == triple {
+					out[i] = w
+					rewritten = true
+					break
+				}
+			}
+		}
+		if !rewritten {
 			out[i] = dep
 		}
 	}
