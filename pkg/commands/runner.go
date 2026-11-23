@@ -521,6 +521,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var sbDelRemoteFlag bool
 	var sbDelLocalFlag bool
 	var sbNoSourcesFlag bool
+	var sbDevDepsFlag bool
+	var sbProjectDepsFlag bool
 	var syncBuildCmd = &cobra.Command{
 		Use:   "build",
 		Short: "Syncs dependencies, then builds the extension project in the current working directory.",
@@ -572,7 +574,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			builder.forceRebuild = sbForceFlag
 			os.Exit(runSyncThenBuild(
 				func() int {
-					code := deps.RunSyncWithOptions(false, false, sbForceFlag, sbGradleFlag, sbMavenFlag, SyncOptions{
+					code := deps.RunSyncWithOptions(sbDevDepsFlag, sbProjectDepsFlag, sbForceFlag, sbGradleFlag, sbMavenFlag, SyncOptions{
 						Self:      sbSelfFlag,
 						Manifest:  sbManifestFlag,
 						DelRemote: sbDelRemoteFlag,
@@ -615,6 +617,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVar(&sbDelRemoteFlag, "del-remote", false, "Not supported on sync build (the build that follows would re-download what was just deleted) — run plain `aixfy sync --del-remote` instead.")
 	syncBuildCmd.Flags().BoolVar(&sbDelLocalFlag, "del-local", false, "Not supported on sync build (the build that follows would re-extract what was just deleted) — run plain `aixfy sync --del-local` instead.")
 	syncBuildCmd.Flags().BoolVar(&sbNoSourcesFlag, "no-sources", false, "Skip downloading -sources.jar artifacts while resolving. Sources already on disk stay attached in the editor files.")
+	// --dev-deps takes no shorthand here: -d is the build's --debug
+	// on this command. --project-deps keeps -p, as on `aixfy sync`.
+	syncBuildCmd.Flags().BoolVar(&sbDevDepsFlag, "dev-deps", false, "Sync only the dev-dependencies in the sync step.")
+	syncBuildCmd.Flags().BoolVarP(&sbProjectDepsFlag, "project-deps", "p", false, "Sync only the project dependencies in the sync step.")
 	syncCmd.AddCommand(syncBuildCmd)
 
 	var treeYmlFlag string

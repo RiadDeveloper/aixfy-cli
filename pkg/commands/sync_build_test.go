@@ -1,8 +1,11 @@
 package commands
 
 import (
+	"io"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 // `aixfy sync build` must behave exactly like running `aixfy sync`
@@ -87,5 +90,46 @@ func TestSyncBuildSyncFlagsError(t *testing.T) {
 				t.Fatalf("syncBuildSyncFlagsError = %q, want it to point at plain `aixfy sync`", got)
 			}
 		})
+	}
+}
+
+// P2-13 (audit 2026-11-23 CLI): `sync build` had no
+// --dev-deps / --project-deps, so its sync step was always a
+// full sync. Both flags now exist on sync build and are
+// threaded into RunSyncWithOptions (whose onlyDev &&
+// onlyProject rejection already covers the bad combination).
+func TestSyncBuildHasDevAndProjectDepsFlags(t *testing.T) {
+	root := &cobra.Command{Use: "aixfy"}
+	root.PersistentFlags().StringVar(&dirFlag, "dir", "", "Pass to manually specify project directory.")
+	root.PersistentFlags().BoolVarP(&verboseFlag, "verbose", "v", false, "Turns on verbose logging.")
+	root.PersistentFlags().BoolVarP(&colorFlag, "color", "c", true, "Whether output should be colorized or not (false forces plain output).")
+	registerSubcommands(root)
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	root.SilenceErrors = true
+	root.SilenceUsage = true
+
+	cmd, _, err := root.Find([]string{"sync", "build"})
+	if err != nil {
+		t.Fatalf("Find(sync build): %v", err)
+	}
+	dev := cmd.Flags().Lookup("dev-deps")
+	if dev == nil {
+		t.Fatal("sync build has no --dev-deps flag")
+	}
+	if dev.Shorthand != "" {
+		t.Fatalf("sync build --dev-deps has shorthand %q, want none (-d is --debug here)", dev.Shorthand)
+	}
+	proj := cmd.Flags().Lookup("project-deps")
+	if proj == nil {
+		t.Fatal("sync build has no --project-deps flag")
+	}
+	if proj.Shorthand != "p" {
+		t.Fatalf("sync build --project-deps shorthand = %q, want \"p\" (as on `aixfy sync`)", proj.Shorthand)
+	}
+	// --help must still work (flag merge, no shorthand collision).
+	root.SetArgs([]string{"sync", "build", "--help"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("aixfy sync build --help: %v", err)
 	}
 }
