@@ -503,6 +503,22 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
+	// Sweep stale scratch files out of the staging dir BEFORE the
+	// fingerprint is computed: a build killed mid-relocation (or
+	// mid-copy, mid-normalize) leaves a temp file in
+	// .AIXFY/build/raw/ — the relocator's
+	// `.AndroidRuntime.jar.relocated.*.tmp`, Go's `.aixfy-copy-*` /
+	// `.aixfy-jar-*` — and no step ever recreates or removes it.
+	// Sweeping here means the fingerprint below sees the cleaned
+	// staging dir, so a leftover alone never forces a rebuild: the
+	// previous .aix is still valid and the skip stays correct.
+	// The sweep runs on every build, including one that ends up
+	// skipping — a poisoned staging dir is healed even when
+	// nothing else changed. assemble() sweeps again and skips
+	// scratch files while packing, so a stray that appears
+	// mid-build still cannot ship.
+	bc.sweepStaleScratchFiles()
+
 	// Round 6 — incremental build + pre-compile source checks.
 	// The fingerprint covers sources, assets, local deps, the last sync
 	// (which remote versions were resolved) and the build flags. Two
@@ -1011,10 +1027,29 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// failure here must never fail a successful build. The .aix size
 	// and hash are recorded so the skip path can verify the file is
 	// still the one this build produced (see VerifyLastBuildAix).
+	//
+	// The recorded fingerprint is recomputed AFTER the build, not
+	// the pre-build fingerprint above: the fingerprint covers the
+	// staging dir (.AIXFY/build/raw), and the build itself rewrites
+	// it — a build whose inputs changed stages new files, so the
+	// pre-build fingerprint describes the staging state BEFORE
+	// this build, which the next build would never reproduce. It
+	// would rebuild once more for nothing, every time. The
+	// post-build fingerprint describes the state that produced
+	// this .aix, which is exactly what the next build recomputes
+	// when nothing changed — so the skip works. On a recompute
+	// failure the pre-build fingerprint is recorded instead: a
+	// stale fingerprint only costs a rebuild, never a bad skip.
 	if fpErr == nil && bc.outputAix != "" {
+		recordFp := fp
+		if postFp, postErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts); postErr == nil {
+			recordFp = postFp
+		} else {
+			bc.lgr.Dbg(fmt.Sprintf("Could not recompute the build fingerprint after the build (%v); recording the pre-build fingerprint instead.", postErr))
+		}
 		lastBuild := buildstate.LastBuild{
 			Version:     cfg.Version,
-			Fingerprint: fp,
+			Fingerprint: recordFp,
 			AixFile:     bc.outputAix,
 		}
 		if size, sha, err := buildstate.HashFile(bc.outputAix); err == nil {
@@ -3075,6 +3110,45 @@ func restoreKotlinModuleEntries(jarPath string, modules map[string][]byte) error
 	return nil
 }
 
+// sweepStaleScratchFiles deletes scratch/temp files left in the
+// build staging dir (.AIXFY/build/raw/) by an interrupted build —
+// the Java relocator's `.AndroidRuntime.jar.relocated.*.tmp`, Go's
+// `.aixfy-copy-*` / `.aixfy-jar-*` / `.aixfy-kotlinmod-*` temps and
+// the other shapes in utils.IsBuildScratchFile. A kill mid-step
+// cannot run any cleanup, so without this sweep the next build
+// would pack the leftover into the .aix (assemble() zips the whole
+// staging dir) — a stale 9 MB relocator temp once turned a 6 KB
+// .aix into an 11 MB one.
+//
+// Only scratch names are removed, never real outputs: the
+// predicate matches a known temp suffix or prefix, so
+// AndroidRuntime.jar, components.json, staged .aar/.jar/.so files
+// and assets are never touched. A file that cannot be removed is
+// warned about, not fatal: assemble() skips scratch files while
+// packing anyway, so the build still ships clean. Best-effort by
+// design — the sweep must never fail a build.
+func (bc *BuildCommand) sweepStaleScratchFiles() {
+	rawDir := bc.fs.BuildRawDir()
+	_ = filepath.WalkDir(rawDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if !utils.IsBuildScratchFile(d.Name()) {
+			return nil
+		}
+		rel, relErr := filepath.Rel(rawDir, path)
+		if relErr != nil {
+			rel = path
+		}
+		if err := os.Remove(path); err != nil {
+			bc.lgr.Warn(fmt.Sprintf("Could not remove stale scratch file %s left by an interrupted build (%v) — it will be skipped while packaging, but delete it by hand if builds keep warning about it.", rel, err))
+			return nil
+		}
+		bc.lgr.Info(fmt.Sprintf("Removed stale scratch file left by an interrupted build: %s", rel))
+		return nil
+	})
+}
+
 // assemble packages the compiled extension into out/<org>.aix — or, when
 // versioned output is on (config `versioned_aix` or the --versioned-aix
 // flag), into out/<org>-v<version>.aix so older versions are not
@@ -3180,6 +3254,13 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 		}
 	}()
 
+	// Sweep again right before packing: a step in this build may
+	// have died leaving a temp behind after the start-of-build
+	// sweep ran (and a concurrent stale file is possible too).
+	// The WalkDir below also skips scratch files outright, so
+	// even a file the sweep could not delete never ships.
+	bc.sweepStaleScratchFiles()
+
 	rawDir := bc.fs.BuildRawDir()
 	err = filepath.WalkDir(rawDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -3188,6 +3269,16 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 		if !d.IsDir() {
 			rel, _ := filepath.Rel(rawDir, path)
 			rel = strings.ReplaceAll(rel, "\\", "/")
+
+			// Scratch files are never part of the extension, even
+			// if one survived the sweep (e.g. undeletable): a
+			// stale relocator temp packed here once inflated a
+			// 6 KB .aix past the 4 MB Designer limit. Skip it
+			// loudly instead of shipping it.
+			if utils.IsBuildScratchFile(d.Name()) {
+				bc.lgr.Warn(fmt.Sprintf("Skipping stale scratch file in the build staging dir (left by an interrupted build, not part of the extension): %s", rel))
+				return nil
+			}
 
 			// Store in subfolder matching package path inside zip
 			zipPath := org + "/" + rel

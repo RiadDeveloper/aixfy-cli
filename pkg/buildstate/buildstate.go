@@ -362,6 +362,23 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 		write("jetified.json", jetifiedBytes)
 	}
 
+	// The staging dir (.AIXFY/build/raw — everything assemble()
+	// zips into the .aix): a build killed mid-relocation once left
+	// a stale `.AndroidRuntime.jar.relocated.*.tmp` in
+	// raw/files/, and neither the sweep (there was none) nor the
+	// fingerprint (it stopped at the inputs) noticed — the next
+	// rebuild packed the 9 MB stray into the .aix, and the build
+	// after that skipped as "up to date" because the fingerprint
+	// still matched. Hash the staged files themselves, so any
+	// unexpected change in the staging dir defeats the skip and
+	// forces a rebuild (which sweeps the stray and repacks clean).
+	// Scratch files are excluded from the hash: they are swept
+	// before packaging and never ship, so a crash leftover must
+	// not churn the fingerprint (see hashStagingDir).
+	if err := hashStagingDir(h, fs.BuildRawDir()); err != nil {
+		return "", err
+	}
+
 	// Build flags and config knobs that change the output.
 	fmt.Fprintf(h, "flags: debug=%v proguard=%v r8=%v zipOptimize=%v r8Dex=%v blocks=%v kt=%v versionedAix=%v alphabetical=%v minSdk=%d\n",
 		opts.Debug, opts.Proguard, opts.R8, opts.ZipOptimize, opts.R8Dex,
@@ -498,6 +515,57 @@ func hashCachedArtifacts(h io.Writer, fs *services.FileService) {
 		i := strings.IndexByte(f, 0)
 		hashOne(f[:i], f[i+1:])
 	}
+}
+
+// hashStagingDir feeds every real file under the build staging dir
+// (.AIXFY/build/raw) into h, sorted, as `staging:<rel>:<sha>` — the
+// same shape as hashDir, but with its own label so a staged file can
+// never collide with a same-named source, asset or local-dep file
+// (hashDir writes all of those as `file:<rel>`).
+//
+// Scratch/temp files (see utils.IsBuildScratchFile) are skipped:
+// they are swept before packaging and never ship, so a leftover
+// from a killed build must not change the fingerprint — the sweep
+// already removes it, and hashing it would only make the next
+// build rebuild once for a file that is gone by then. A missing
+// staging dir is not an error (fresh project, nothing staged yet).
+// An unreadable real file IS an error, like hashDir: silently
+// skipping it would certify a stale .aix as up to date.
+func hashStagingDir(h io.Writer, dir string) error {
+	if info, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	} else if !info.IsDir() {
+		return fmt.Errorf("not a directory: %s", dir)
+	}
+	var files []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && !utils.IsBuildScratchFile(d.Name()) {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	sort.Strings(files)
+	for _, path := range files {
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			rel = path
+		}
+		if _, sha, err := HashFile(path); err != nil {
+			return fmt.Errorf("failed to read %s for fingerprint: %w", path, err)
+		} else {
+			fmt.Fprintf(h, "staging:%s:%s\n", filepath.ToSlash(rel), sha)
+		}
+	}
+	return nil
 }
 
 // hashDir feeds every regular file under dir (sorted, relative paths)
