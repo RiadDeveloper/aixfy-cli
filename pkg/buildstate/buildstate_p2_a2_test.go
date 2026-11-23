@@ -15,7 +15,7 @@ import (
 
 func TestP2_A2_FingerprintCoversRuntimeJars(t *testing.T) {
 	fs, cfg := fingerprintTestFS(t)
-	androidJar := filepath.Join(fs.Cwd, "lib", "android", "android-35", "android.jar")
+	androidJar := filepath.Join(fs.Cwd, "lib", "android", "android-36", "android.jar")
 	runtimeJar := filepath.Join(fs.Cwd, "lib", "appinventor", "AndroidRuntime.jar")
 	for _, p := range []string{androidJar, runtimeJar} {
 		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {

@@ -195,7 +195,7 @@ for %%j in (
     "lib\tools\asm-9.6.jar"
     "lib\proguard\proguard-7.9.1.jar"
     "lib\tools\rt.jar"
-    "lib\android\android-35\android.jar"
+    "lib\android\android-36\android.jar"
 ) do (
     if not exist "%DIST_DIR%\%%~j" (
         echo [ERROR] Missing in dist: %%~j

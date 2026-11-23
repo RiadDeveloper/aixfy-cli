@@ -443,6 +443,14 @@ func (d *DoctorCommand) checkCompileSDK() doctorCheck {
 		cfg = c
 	}
 	if cfg != nil && cfg.CompileSDK != 0 {
+		// Android 35 was removed from the install: unlike any
+		// other unbundled level, the build does NOT try to
+		// download it — it fails loudly telling the author to
+		// set 36. Doctor must say the same, not the generic
+		// "no bundled jar (the build would download it)" warn.
+		if cfg.CompileSDK == 35 {
+			return doctorCheck{name, "fail", "API 35 configured, but Android 35 was removed from this install — API 36 is the cumulative superset of API 35 and the only bundled level. Set compile_sdk: 36 in aixfy.yml (or remove the compile_sdk line).", ""}
+		}
 		bundled := false
 		for _, l := range d.lib.BundledAndroidLevels() {
 			if l == int(cfg.CompileSDK) {

@@ -39,15 +39,15 @@ func compileSDKFixture(t *testing.T, levels ...int) *LibService {
 
 // The bundled default is the HIGHEST bundled level, not the stale
 // platform constant: an install shipping android-33 (legacy) and
-// android-35 must compile against 35.
+// android-36 must compile against 36.
 func TestAndroidJarPathPrefersHighestBundledLevel(t *testing.T) {
-	ls := compileSDKFixture(t, 33, 35)
+	ls := compileSDKFixture(t, 33, 36)
 	path, err := ls.AndroidJarPath()
 	if err != nil {
 		t.Fatalf("AndroidJarPath() failed: %v", err)
 	}
-	if !strings.HasSuffix(path, filepath.Join("android-35", "android.jar")) {
-		t.Errorf("AndroidJarPath() = %s, want the android-35 jar", path)
+	if !strings.HasSuffix(path, filepath.Join("android-36", "android.jar")) {
+		t.Errorf("AndroidJarPath() = %s, want the android-36 jar", path)
 	}
 
 	// With only 33 bundled, 33 is still the default.
@@ -81,8 +81,8 @@ func TestAndroidJarPathNoBundledJarError(t *testing.T) {
 // bundledDefaultLevel: highest bundled level, else the platform
 // constant as a last resort.
 func TestBundledDefaultLevel(t *testing.T) {
-	if got := compileSDKFixture(t, 33, 35).bundledDefaultLevel(); got != 35 {
-		t.Errorf("bundledDefaultLevel() = %d, want 35", got)
+	if got := compileSDKFixture(t, 33, 36).bundledDefaultLevel(); got != 36 {
+		t.Errorf("bundledDefaultLevel() = %d, want 36", got)
 	}
 	if got := compileSDKFixture(t, 33).bundledDefaultLevel(); got != 33 {
 		t.Errorf("bundledDefaultLevel() = %d, want 33", got)
@@ -95,9 +95,9 @@ func TestBundledDefaultLevel(t *testing.T) {
 // Bundled levels win: an exact lib/android/android-<level>/android.jar
 // is used, and 0 (unset) keeps the old bundled-default behaviour.
 func TestAndroidJarPathForBundled(t *testing.T) {
-	ls := compileSDKFixture(t, 34, 35)
+	ls := compileSDKFixture(t, 34, 36)
 
-	for _, level := range []int{34, 35} {
+	for _, level := range []int{34, 36} {
 		path, err := ls.AndroidJarPathFor(level, nil)
 		if err != nil {
 			t.Fatalf("AndroidJarPathFor(%d) failed: %v", level, err)
@@ -123,19 +123,19 @@ func TestAndroidJarPathForBundled(t *testing.T) {
 
 // BundledAndroidLevels only lists levels that actually ship a jar.
 func TestBundledAndroidLevels(t *testing.T) {
-	ls := compileSDKFixture(t, 34, 35)
+	ls := compileSDKFixture(t, 34, 36)
 	// A folder with no android.jar inside, and a non-numeric name,
 	// must not be listed.
 	tmpDir := ls.fs.Cwd
-	if err := os.MkdirAll(filepath.Join(tmpDir, "lib", "android", "android-36"), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(tmpDir, "lib", "android", "android-37"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(tmpDir, "lib", "android", "android-x"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	levels := ls.BundledAndroidLevels()
-	if len(levels) != 2 || levels[0] != 34 || levels[1] != 35 {
-		t.Fatalf("BundledAndroidLevels() = %v, want [34 35]", levels)
+	if len(levels) != 2 || levels[0] != 34 || levels[1] != 36 {
+		t.Fatalf("BundledAndroidLevels() = %v, want [34 36]", levels)
 	}
 }
 
@@ -143,7 +143,7 @@ func TestBundledAndroidLevels(t *testing.T) {
 // naming the level and the levels that ARE available — and it fails
 // before any network is involved (no artifact version exists for it).
 func TestAndroidJarPathForUnavailable(t *testing.T) {
-	ls := compileSDKFixture(t, 35)
+	ls := compileSDKFixture(t, 36)
 	for _, level := range []int{34, 99} {
 		_, err := ls.AndroidJarPathFor(level, nil)
 		if err == nil {
@@ -154,8 +154,8 @@ func TestAndroidJarPathForUnavailable(t *testing.T) {
 		if !strings.Contains(msg, fmt.Sprintf("compile_sdk %d is not available", level)) {
 			t.Errorf("AndroidJarPathFor(%d) error %q should name the level", level, msg)
 		}
-		if !strings.Contains(msg, "35") {
-			t.Errorf("AndroidJarPathFor(%d) error %q should list the bundled level 35", level, msg)
+		if !strings.Contains(msg, "36") {
+			t.Errorf("AndroidJarPathFor(%d) error %q should list the bundled level 36", level, msg)
 		}
 		if !strings.Contains(msg, "16") {
 			t.Errorf("AndroidJarPathFor(%d) error %q should list the downloadable levels", level, msg)
@@ -228,31 +228,49 @@ func TestAndroidJarPathForDownload(t *testing.T) {
 // ResolveCompileSDK: the configured level wins; unset means the level
 // of the bundled jar actually used; an unobtainable level errors.
 func TestResolveCompileSDK(t *testing.T) {
-	ls := compileSDKFixture(t, 35)
+	ls := compileSDKFixture(t, 36)
 
 	level, jar, err := ls.ResolveCompileSDK(nil)
 	if err != nil {
 		t.Fatalf("ResolveCompileSDK(nil) failed: %v", err)
 	}
-	if level != 35 {
-		t.Errorf("ResolveCompileSDK(nil) level = %d, want 35", level)
+	if level != 36 {
+		t.Errorf("ResolveCompileSDK(nil) level = %d, want 36", level)
 	}
-	if !strings.HasSuffix(jar, filepath.Join("android-35", "android.jar")) {
+	if !strings.HasSuffix(jar, filepath.Join("android-36", "android.jar")) {
 		t.Errorf("ResolveCompileSDK(nil) jar = %s", jar)
 	}
 
 	cfg := config.NewDefaultConfig()
-	cfg.CompileSDK = 35
+	cfg.CompileSDK = 36
 	level, jar, err = ls.ResolveCompileSDK(cfg)
 	if err != nil {
-		t.Fatalf("ResolveCompileSDK(35) failed: %v", err)
+		t.Fatalf("ResolveCompileSDK(36) failed: %v", err)
 	}
-	if level != 35 || !strings.HasSuffix(jar, filepath.Join("android-35", "android.jar")) {
-		t.Errorf("ResolveCompileSDK(35) = (%d, %s)", level, jar)
+	if level != 36 || !strings.HasSuffix(jar, filepath.Join("android-36", "android.jar")) {
+		t.Errorf("ResolveCompileSDK(36) = (%d, %s)", level, jar)
 	}
 
 	cfg.CompileSDK = 34
 	if _, _, err := ls.ResolveCompileSDK(cfg); err == nil {
 		t.Errorf("ResolveCompileSDK(34) should have failed (no bundled jar, no artifact)")
+	}
+}
+
+// Android 35 was removed from the install: an explicit compile_sdk:
+// 35 must fail loudly naming the fix (set 36), even when a 36 jar
+// is bundled — it must never fall through to the generic
+// "not available" error.
+func TestAndroidJarPathFor35Removed(t *testing.T) {
+	ls := compileSDKFixture(t, 36)
+	_, err := ls.AndroidJarPathFor(35, nil)
+	if err == nil {
+		t.Fatal("AndroidJarPathFor(35) should have failed — Android 35 was removed")
+	}
+	msg := err.Error()
+	for _, want := range []string{"compile_sdk 35", "no longer supported", "36"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("compile_sdk 35 error should name the fix (%q): %q", want, msg)
+		}
 	}
 }

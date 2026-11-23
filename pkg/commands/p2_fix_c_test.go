@@ -593,11 +593,20 @@ func TestP2C_DoctorShowsCompileSDK(t *testing.T) {
 		t.Fatalf("compile_sdk detail = %q, want the bundled level (36) and the jar", check.detail)
 	}
 	// An explicit bundled level is reported as-is.
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\ncompile_sdk: 36\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if check := d.checkCompileSDK(); check.status != "ok" || !strings.Contains(check.detail, "36") {
+		t.Fatalf("compile_sdk 36 check = %q %q, want ok with 36", check.status, check.detail)
+	}
+	// Android 35 was removed: an explicit 35 fails (the build
+	// would fail too), naming 36 as the fix — never the generic
+	// "no bundled jar" warn.
 	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\ncompile_sdk: 35\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if check := d.checkCompileSDK(); check.status != "ok" || !strings.Contains(check.detail, "35") {
-		t.Fatalf("compile_sdk 35 check = %q %q, want ok with 35", check.status, check.detail)
+	if check := d.checkCompileSDK(); check.status != "fail" || !strings.Contains(check.detail, "35") || !strings.Contains(check.detail, "36") {
+		t.Fatalf("compile_sdk 35 check = %q %q, want fail naming 35 and 36", check.status, check.detail)
 	}
 	// An explicit level with no bundled jar warns (doctor never
 	// downloads the jar itself — it only reports).
