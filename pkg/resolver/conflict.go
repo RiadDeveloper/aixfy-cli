@@ -242,6 +242,12 @@ func winnerFor(winner map[string]Artifact, coord string) []Artifact {
 			out = append(out, w)
 		}
 	}
+	// The winner map iterates in random order: when several
+	// non-jar winners share one triple (an aar plus a classified
+	// aar, or an aar plus a pom marker), the returned order (and
+	// with it the BFS queue order in DeduplicateVersions) changed
+	// on every run. Sort so the result is deterministic.
+	sort.Slice(out, func(i, j int) bool { return out[i].Coordinate < out[j].Coordinate })
 	return out
 }
 
@@ -284,12 +290,27 @@ func rewriteDeps(deps []string, winnerCoord map[string]string) []string {
 		rewritten := false
 		if len(strings.Split(dep, ":")) == 3 {
 			triple := tripleOf(dep)
+			var matches []string
 			for _, w := range winnerCoord {
 				if tripleOf(w) == triple {
-					out[i] = w
-					rewritten = true
-					break
+					matches = append(matches, w)
 				}
+			}
+			// The winner map iterates in random order: with several
+			// non-jar winners under one triple (an aar plus a
+			// classified aar, or an aar plus a pom marker) the
+			// edge rewrote to whichever one the iteration visited
+			// first. Sort and take the first — "aar" sorts before
+			// "pom" and before a classified variant, so a bare
+			// edge follows the module's AAR packaging, which is
+			// what Maven resolves a bare coordinate to. (A jar
+			// winner never reaches this loop: the exact-key
+			// lookup above matches a bare coordinate's jar key
+			// first.)
+			if len(matches) > 0 {
+				sort.Strings(matches)
+				out[i] = matches[0]
+				rewritten = true
 			}
 		}
 		if !rewritten {
