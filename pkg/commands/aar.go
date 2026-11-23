@@ -13,6 +13,7 @@ import (
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
+	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
 )
 
@@ -74,7 +75,11 @@ func dirHasEntries(path string) bool {
 // extractedAarDir finds where an AAR was unpacked. Remote AARs are
 // extracted next to the artifact file; local AARs (from deps/) under the
 // build's extracted-aars directory. It returns "" when neither exists.
-func (bc *BuildCommand) extractedAarDir(art resolver.Artifact) string {
+// This is the one layout lookup for AAR extractions: the manifest
+// merger (C2) and the ProGuard-rule collector (C3) must use it too,
+// never the sibling-directory computation — that layout is only true
+// for remote AARs, and both sites silently skipped local AARs.
+func extractedAarDirFor(fs *services.FileService, art resolver.Artifact) string {
 	name := strings.TrimSuffix(filepath.Base(art.ArtifactFile), filepath.Ext(art.ArtifactFile))
 	remote := filepath.Join(filepath.Dir(art.ArtifactFile), name)
 	if _, err := os.Stat(filepath.Join(remote, "AndroidManifest.xml")); err == nil {
@@ -83,17 +88,21 @@ func (bc *BuildCommand) extractedAarDir(art resolver.Artifact) string {
 	// Local AARs extract under BuildAarsDir with the disambiguated
 	// name (see resolver.LocalAarExtractName); the plain stem is
 	// still probed for extractions made before that existed.
-	if rel, err := filepath.Rel(bc.fs.LocalDepsDir(), art.ArtifactFile); err == nil && !strings.HasPrefix(rel, "..") {
-		local := filepath.Join(bc.fs.BuildAarsDir(), resolver.LocalAarExtractName(rel))
+	if rel, err := filepath.Rel(fs.LocalDepsDir(), art.ArtifactFile); err == nil && !strings.HasPrefix(rel, "..") {
+		local := filepath.Join(fs.BuildAarsDir(), resolver.LocalAarExtractName(rel))
 		if _, err := os.Stat(filepath.Join(local, "AndroidManifest.xml")); err == nil {
 			return local
 		}
 	}
-	local := filepath.Join(bc.fs.BuildAarsDir(), name)
+	local := filepath.Join(fs.BuildAarsDir(), name)
 	if _, err := os.Stat(filepath.Join(local, "AndroidManifest.xml")); err == nil {
 		return local
 	}
 	return ""
+}
+
+func (bc *BuildCommand) extractedAarDir(art resolver.Artifact) string {
+	return extractedAarDirFor(bc.fs, art)
 }
 
 // stageShippedAars copies the resource-bearing AARs into the raw build

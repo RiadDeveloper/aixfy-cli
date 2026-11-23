@@ -1151,7 +1151,7 @@ func (bc *BuildCommand) logFinalLine(success bool) {
 }
 
 func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
-	return mergeProjectManifests(bc.fs, bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) })
+	return mergeProjectManifests(bc.fs, bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) }, func(msg string) { bc.lgr.Warn(msg) })
 }
 
 func (bc *BuildCommand) compile(cfg *config.Config) error {
@@ -4441,9 +4441,28 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 		}
 		for _, art := range deps {
 			if art.Packaging == "aar" {
-				ruleTxt := filepath.Join(filepath.Dir(art.ArtifactFile), strings.TrimSuffix(filepath.Base(art.ArtifactFile), filepath.Ext(art.ArtifactFile)), "proguard.txt")
+				// Same layout rule as the manifest merger (C2):
+				// remote AARs extract next to the artifact
+				// file, local AARs (deps/) under
+				// .AIXFY/build/extracted-aars/. The old
+				// sibling-directory lookup never found a local
+				// AAR's proguard.txt, so the shrinker ran
+				// without the library author's own keep rules.
+				// A missing extraction is warned about, not
+				// skipped silently; a missing proguard.txt is
+				// normal (most AARs ship none) and stays silent.
+				dir := bc.extractedAarDir(art)
+				if dir == "" {
+					bc.lgr.Warn(fmt.Sprintf("No extracted AAR found for %s (%s) — its proguard.txt rules (if any) cannot be collected; run `aixfy sync` to re-extract it", art.Coordinate, art.ArtifactFile))
+					continue
+				}
+				ruleTxt := filepath.Join(dir, "proguard.txt")
 				if _, err := os.Stat(ruleTxt); err == nil {
-					content, _ := os.ReadFile(ruleTxt)
+					content, err := os.ReadFile(ruleTxt)
+					if err != nil {
+						bc.lgr.Warn(fmt.Sprintf("Could not read proguard.txt for AAR %s at %s: %v — its keep rules will be missing from the shrinker run", art.Coordinate, ruleTxt, err))
+						continue
+					}
 					rules = append(rules, string(content))
 				}
 			}

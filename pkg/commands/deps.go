@@ -801,7 +801,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// dependency manifests out of the just-synced cache, so it
 	// must run after the sync, not before it.
 	if opts.Manifest {
-		if err := mergeProjectManifests(dc.fs, dc.lib, cfg, func(msg string) { dc.lgr.Dbg(msg) }); err != nil {
+		if err := mergeProjectManifests(dc.fs, dc.lib, cfg, func(msg string) { dc.lgr.Dbg(msg) }, func(msg string) { dc.lgr.Warn(msg) }); err != nil {
 			dc.lgr.Err("Manifest merge failed: " + err.Error())
 			return 1
 		}

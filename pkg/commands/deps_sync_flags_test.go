@@ -180,7 +180,7 @@ func TestMergeProjectManifestsCopiesThroughWithNoDeps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewLibService: %v", err)
 	}
-	if err := mergeProjectManifests(fs, lib, config.NewDefaultConfig(), nil); err != nil {
+	if err := mergeProjectManifests(fs, lib, config.NewDefaultConfig(), nil, nil); err != nil {
 		t.Fatalf("mergeProjectManifests: %v", err)
 	}
 	out, err := os.ReadFile(filepath.Join(fs.BuildFilesDir(), "AndroidManifest.xml"))

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/manifest"
@@ -24,7 +23,10 @@ import (
 // skips straight to compiling). The output is identical either way:
 // the build re-merges unconditionally, so a sync-time merge is never
 // stale — it is just early.
-func mergeProjectManifests(fs *services.FileService, lib *services.LibService, cfg *config.Config, log func(string)) error {
+//
+// log carries informational lines, warn carries the missing-manifest
+// warning; either may be nil.
+func mergeProjectManifests(fs *services.FileService, lib *services.LibService, cfg *config.Config, log func(string), warn func(string)) error {
 	mainManifest := filepath.Join(fs.SrcDir(), "AndroidManifest.xml")
 	outputManifest := filepath.Join(fs.BuildFilesDir(), "AndroidManifest.xml")
 
@@ -51,9 +53,19 @@ func mergeProjectManifests(fs *services.FileService, lib *services.LibService, c
 	for _, art := range deps {
 		if art.Scope == resolver.ScopeRuntime || art.Scope == resolver.ScopeCompile {
 			if art.Packaging == "aar" {
-				manifestPath := filepath.Join(filepath.Dir(art.ArtifactFile), strings.TrimSuffix(filepath.Base(art.ArtifactFile), filepath.Ext(art.ArtifactFile)), "AndroidManifest.xml")
-				if _, err := os.Stat(manifestPath); err == nil {
-					manifests = append(manifests, manifestPath)
+				// The extraction layout depends on where the AAR
+				// came from: remote AARs extract next to the
+				// artifact file, local AARs (deps/) under
+				// .AIXFY/build/extracted-aars/. The old code
+				// used the sibling-directory layout for both,
+				// so a local AAR's manifest was silently
+				// skipped and its components lost their
+				// shrinker keep rules (C2). extractedAarDirFor
+				// is the one layout lookup; use it here.
+				if dir := extractedAarDirFor(fs, art); dir != "" {
+					manifests = append(manifests, filepath.Join(dir, "AndroidManifest.xml"))
+				} else if warn != nil {
+					warn(fmt.Sprintf("No manifest found for AAR dependency %s (%s) — its activities, services, receivers and providers will get no ProGuard/R8 keep rules; run `aixfy sync` to re-extract it", art.Coordinate, art.ArtifactFile))
 				}
 			}
 		}
