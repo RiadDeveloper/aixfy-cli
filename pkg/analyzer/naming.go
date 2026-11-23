@@ -93,33 +93,43 @@ func isEnumConst(name string) bool {
 }
 
 // toUpperCamel converts a name to its UpperCamelCase form: split on
-// underscores and lower->Upper boundaries, TitleCase each word.
+// underscores and on lower->Upper boundaries, TitleCase each word.
+// An acronym boundary (URLFetcher -> URL + Fetcher) splits too, and
+// a word that is already all-caps (URL, HTTP) is preserved as-is —
+// lowercasing it wholesale used to suggest GetUrl for getURL, when
+// MIT's own convention keeps the initialism (GetURL).
 func toUpperCamel(name string) string {
+	runes := []rune(name)
 	var words []string
-	var cur strings.Builder
-	for i, c := range name {
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, string(cur))
+			cur = nil
+		}
+	}
+	for i, c := range runes {
 		if c == '_' {
-			if cur.Len() > 0 {
-				words = append(words, cur.String())
-				cur.Reset()
-			}
+			flush()
 			continue
 		}
-		if i > 0 && unicode.IsUpper(c) && cur.Len() > 0 {
-			prev := []rune(cur.String())
-			if unicode.IsLower(prev[len(prev)-1]) {
-				words = append(words, cur.String())
-				cur.Reset()
+		if len(cur) > 0 {
+			prev := cur[len(cur)-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsUpper(c) && (unicode.IsLower(prev) || (unicode.IsUpper(prev) && nextLower)) {
+				flush()
 			}
 		}
-		cur.WriteRune(c)
+		cur = append(cur, c)
 	}
-	if cur.Len() > 0 {
-		words = append(words, cur.String())
-	}
+	flush()
 	var b strings.Builder
 	for _, w := range words {
 		if w == "" {
+			continue
+		}
+		if isAllCapsWord(w) {
+			b.WriteString(w)
 			continue
 		}
 		r := []rune(strings.ToLower(w))
@@ -127,6 +137,21 @@ func toUpperCamel(name string) string {
 		b.WriteString(string(r))
 	}
 	return b.String()
+}
+
+// isAllCapsWord reports whether w is more than one character and all
+// upper-case letters (digits allowed): an acronym to preserve.
+func isAllCapsWord(w string) bool {
+	runes := []rune(w)
+	if len(runes) <= 1 {
+		return false
+	}
+	for _, r := range runes {
+		if !unicode.IsUpper(r) && !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // toLowerCamel converts a name to its lowerCamelCase form.
@@ -161,11 +186,12 @@ func toUpperSnake(name string) string {
 
 func (r *NamingConventionRule) Check(ctx *SourceContext) []Diagnostic {
 	var diags []Diagnostic
-	warn := func(file string, line int, format string, args ...any) {
+	warn := func(file string, line int, suggestion, format string, args ...any) {
 		diags = append(diags, Diagnostic{
-			Level:   "WARNING",
-			Message: fmt.Sprintf(format, args...),
-			File:    fmt.Sprintf("%s:%d", file, line),
+			Level:      "WARNING",
+			Message:    fmt.Sprintf(format, args...),
+			File:       fmt.Sprintf("%s:%d", file, line),
+			Suggestion: suggestion,
 		})
 	}
 
@@ -179,7 +205,7 @@ func (r *NamingConventionRule) Check(ctx *SourceContext) []Diagnostic {
 		}
 		seenClass[d.Class] = true
 		if !isUpperCamelCase(d.Class) {
-			warn(d.File, d.Line, "Component name %q should be UpperCamelCase (e.g. %q) — MIT's naming conventions (community topic 22186) ask for a capital first letter and no underscores.", d.Class, toUpperCamel(d.Class))
+			warn(d.File, d.Line, fmt.Sprintf("Rename it to %q.", toUpperCamel(d.Class)), "Component name %q should be UpperCamelCase (e.g. %q) — MIT's naming conventions (community topic 22186) ask for a capital first letter and no underscores.", d.Class, toUpperCamel(d.Class))
 		}
 	}
 
@@ -228,7 +254,7 @@ func (r *NamingConventionRule) Check(ctx *SourceContext) []Diagnostic {
 				continue // not an OptionList enum — not a helper block
 			}
 			if !isUpperCamelCase(e.name) {
-				warn(f.Path, e.line, "Helper-block enum %q should be UpperCamelCase (e.g. %q) — it names the dropdown shown in the Designer.", e.name, toUpperCamel(e.name))
+				warn(f.Path, e.line, fmt.Sprintf("Rename it to %q.", toUpperCamel(e.name)), "Helper-block enum %q should be UpperCamelCase (e.g. %q) — it names the dropdown shown in the Designer.", e.name, toUpperCamel(e.name))
 			}
 			for _, c := range e.consts {
 				if !isEnumConst(c.name) {

@@ -105,4 +105,17 @@ func TestNamingCaseHelpers(t *testing.T) {
 	if got := toUpperSnake("bannerSize"); got != "BANNER_SIZE" {
 		t.Fatalf("toUpperSnake(bannerSize) = %q", got)
 	}
+	// P2-4 (2026-11-23 audit): acronyms are preserved, not mangled.
+	if got := toUpperCamel("getURL"); got != "GetURL" {
+		t.Fatalf("toUpperCamel(getURL) = %q, want GetURL", got)
+	}
+	if got := toUpperCamel("myURLFetcher"); got != "MyURLFetcher" {
+		t.Fatalf("toUpperCamel(myURLFetcher) = %q, want MyURLFetcher", got)
+	}
+	if got := toUpperCamel("URLFetcher"); got != "URLFetcher" {
+		t.Fatalf("toUpperCamel(URLFetcher) = %q, want URLFetcher", got)
+	}
+	if got := toLowerCamel("getURL"); got != "getURL" {
+		t.Fatalf("toLowerCamel(getURL) = %q, want getURL", got)
+	}
 }

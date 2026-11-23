@@ -442,6 +442,47 @@ public class JOpts extends AndroidNonvisibleComponent {
 	}
 }
 
+// P2-4 + P2-5: acronym suggestions keep the acronym, and the
+// component-name warning carries a Suggestion like every sibling.
+func TestAudit23NamingAcronymAndSuggestion(t *testing.T) {
+	src := `package com.example;
+import com.google.appinventor.components.annotations.*;
+@DesignerComponent(version = 1, description = "")
+public class mycomp extends AndroidNonvisibleComponent {
+  public mycomp(ComponentContainer container) { super(container); }
+  @SimpleFunction(description = "")
+  public String getURL(String userName) { return ""; }
+  @SimpleFunction(description = "")
+  public String myURLFetcher(String userName) { return ""; }
+}`
+	sf := scanTestFile(t, "MyComp.java", "java", src)
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	diags := (&NamingConventionRule{}).Check(ctx)
+	for _, d := range diags {
+		if d.Suggestion == "" {
+			t.Fatalf("every naming warning must carry a Suggestion, got %+v", d)
+		}
+		if strings.Contains(d.Message, `"GetUrl"`) || strings.Contains(d.Message, `"MyUrlfetcher"`) {
+			t.Fatalf("suggestion must not mangle the acronym: %q", d.Message)
+		}
+	}
+	var gotURL, gotFetcher, gotComp bool
+	for _, d := range diags {
+		if strings.Contains(d.Message, `"GetURL"`) {
+			gotURL = true
+		}
+		if strings.Contains(d.Message, `"MyURLFetcher"`) {
+			gotFetcher = true
+		}
+		if strings.Contains(d.Message, `Component name "mycomp"`) && strings.Contains(d.Suggestion, `"Mycomp"`) {
+			gotComp = true
+		}
+	}
+	if !gotURL || !gotFetcher || !gotComp {
+		t.Fatalf("want GetURL + MyURLFetcher + component suggestions, got %+v", diags)
+	}
+}
+
 // P2-8: one swapped pair produces exactly one warning.
 func TestAudit23SwapIsOneWarning(t *testing.T) {
 	diags := audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", grade, name);`), &DispatchEventRule{})
