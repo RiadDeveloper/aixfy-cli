@@ -696,6 +696,17 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 					// Gradle launcher jar is unusable (e.g. an un-pulled Git
 					// LFS pointer in a fresh clone) — fall back to the
 					// built-in Maven instead of failing the sync.
+					//
+					// Deliberately NOT extended to Gradle *resolution*
+					// failures (C5, audit 2026-11-23): a resolution
+					// failure may have partially written Gradle-shape
+					// artifacts (no Dependencies edges) into the shared
+					// box, and a mid-sync engine switch would leave a
+					// mixed box Maven's closure walk cannot reason
+					// about — plus silently switching resolvers changes
+					// which versions resolve. So a resolution failure
+					// fails loudly with Gradle's error; the user retries
+					// explicitly with --maven.
 					dc.lgr.Warn("Gradle launcher jar is not usable, falling back to the built-in Maven. Run `git lfs pull` to enable Gradle.")
 					if err := dc.syncArtifactsWithMaven(cfg, extProvidedCoords, extCoords, opts.NoSources); err != nil {
 						dc.lgr.StopTask(false)

@@ -1,5 +1,31 @@
 # aixfy-cli-go — working notes
 
+## Gradle resolver in this sandbox (C5, audit 2026-11-23)
+
+In this sandbox, `aixfy sync` with the Gradle resolver only works for
+artifacts already in the on-disk stores (`lib/dependencies`,
+`~/workspace/maven-cache`). The Gradle home's init scripts redirect
+repository access to a local caching proxy on
+`http://127.0.0.1:18080` (`~/workspace/tools/maven-proxy/proxy.py`),
+and two things break that path here: the proxy is not started
+automatically (nothing listens on 18080 — start it with
+`python3 ~/workspace/tools/maven-proxy/proxy.py 18080`), and even
+with it running, Java processes in this sandbox cannot reach
+localhost TCP services (Gradle fails with `Could not GET
+'http://127.0.0.1:18080/…'` / `ClientProtocolException` while `curl`
+to the same URL returns 200) — the runtime intercepts Java's
+localhost connections. This is a sandbox limitation, not an aixfy
+bug: on a normal machine Gradle reaches the real repositories
+directly. Workaround in this sandbox: `aixfy sync --maven` /
+`aixfy build --maven` (the built-in Maven engine is unaffected), or
+keep every dependency pre-cached. A Gradle sync that needs a new
+artifact fails loudly; it does not fall back to Maven automatically
+(the fallback covers only a missing/unusable Gradle launcher jar —
+see the comment at the fallback in `pkg/commands/deps.go`, RunSync).
+Gradle is also slow here (~60 s warm, ~150–240 s cold for a
+2-coordinate sync: every invocation cold-starts a JVM and a daemon
+on a 1.5-CPU sandbox); that is not a defect either.
+
 ## Processor jar rebuild (no Gradle)
 Gradle 7.4.2 cannot run in this sandbox: the runtime blocks Java
 localhost TCP, so the Gradle daemon handshake fails ("Unexpected type
