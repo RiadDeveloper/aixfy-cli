@@ -161,3 +161,48 @@ func TestFinalResolverActiveByDefaultAppliesWhenAlone(t *testing.T) {
 		t.Errorf("conditional profile's dependency merged even though its condition did not hold")
 	}
 }
+
+// Maven ComparableVersion canonical orderings (final round):
+func TestFinalResolverVersionOrdering(t *testing.T) {
+	// Each pair must satisfy LessThan in order (from Maven's
+	// ComparableVersionTest / maven-versioning docs).
+	ordered := [][]string{
+		{"1-alpha1", "1-alpha2"},
+		{"1-alpha1", "1-beta1"},
+		{"1.0-alpha-1", "1.0"},
+		{"1.0-alpha", "1.0-beta"},
+		{"1.0-beta", "1.0-milestone"},
+		{"1.0-milestone", "1.0-rc"},
+		{"1.0-rc", "1.0-SNAPSHOT"},
+		{"1.0-SNAPSHOT", "1.0"},
+		{"1.0", "1.0-sp"},
+		{"1.0-1", "1.0-2"},
+		{"1.0", "1.1"},
+		{"1.0.1", "1.1"},
+		{"2.0", "10.0"},
+		{"1.0-alpha1", "1.0-alpha.1"},
+		{"1.0.0", "1.0.1"},
+		{"1.0-SNAPSHOT", "1.0-sp"},
+	}
+	for _, p := range ordered {
+		a, b := ParseMavenVersion(p[0]), ParseMavenVersion(p[1])
+		if !a.LessThan(b) {
+			t.Errorf("want %s < %s (canonical %q vs %q)", p[0], p[1], a.Canonical, b.Canonical)
+		}
+	}
+	equal := [][]string{
+		{"1.0", "1.0.0"},
+		{"1.0-alpha-1", "1.0-a1"},
+		{"1.0-ga", "1.0"},
+		{"1.0-final", "1.0"},
+		{"1.0.0.0", "1.0"},
+		{"1.0-a1", "1.0-alpha-1"},
+		{"1.0-cr1", "1.0-rc1"},
+	}
+	for _, p := range equal {
+		a, b := ParseMavenVersion(p[0]), ParseMavenVersion(p[1])
+		if !a.Equal(b) {
+			t.Errorf("want %s == %s (canonical %q vs %q)", p[0], p[1], a.Canonical, b.Canonical)
+		}
+	}
+}
