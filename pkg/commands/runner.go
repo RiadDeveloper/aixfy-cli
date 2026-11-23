@@ -769,7 +769,7 @@ you already have is refused unless --force is given.`,
 			}
 		},
 	}
-	migrateCmd.PersistentFlags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, backing up old folders. (default true; pass --in-place=false for out-of-place)")
+	migrateCmd.PersistentFlags().BoolVarP(&inPlaceFlag, "in-place", "i", true, "Performs migration in-place, backing up old folders (pass --in-place=false for out-of-place)")
 	migrateCmd.PersistentFlags().IntVarP(&minSdkOverride, "min-sdk", "m", 0, "Overrides the minimum Android SDK api level.")
 
 	var migrateRushCmd = &cobra.Command{
