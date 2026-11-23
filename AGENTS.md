@@ -54,7 +54,7 @@ Verify the rebuilt jar by building a real project and checking
   (support removed in r17) — the fixture covers 3 ABIs, like MIT's
   PhoneStatus; the armeabi path is unit-tested only. Fast's public
   topic/wiki document no NDK size control at all, so aixfy's
-  stripping/4 MB enforcement is its own, from NDK best practice.
+  stripping/4 MB warning is its own, from NDK best practice.
   Native libs are APK/AAB-only (no Companion path) — never
   `System.loadLibrary` from a static initializer.
 

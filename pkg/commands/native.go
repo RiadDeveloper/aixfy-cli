@@ -655,8 +655,9 @@ func formatBytes(n int64) string {
 // STORED costs 65,432 B where DEFLATE costs 25,262 B, a 40,170 B
 // (61%) saving — STORED is ~2.6x the DEFLATE size, and the whole
 // payload counts against the 4 MB Designer limit. So a large
-// native library can fail the size gate here that would have fit
-// DEFLATED; ship fewer ABIs (native.target_abis) when that bites.
+// native library can trip the oversize warning here that would
+// have fit DEFLATED; ship fewer ABIs (native.target_abis) when
+// that bites.
 func aixZipMethod(zipPath string) uint16 {
 	parts := strings.Split(zipPath, "/")
 	// <package>/files/<abi>/<lib>.so — the package is the first

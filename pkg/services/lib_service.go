@@ -37,7 +37,7 @@ const (
 	// oversize is now a loud warning, not a failure (see
 	// aixSizeWarning), so an oversize build succeeds anyway and
 	// the author decides whether to shrink. Keep reporting the
-	// size in the gate — the warning is the reporting.
+	// size in the warning — the warning is the reporting.
 	R8Coord = "com.android.tools:r8:9.1.31"
 	// GradleLauncherJar is the bundled Gradle launcher jar the
 	// Gradle resolver runs (P2-16): one constant, next to R8Coord,
