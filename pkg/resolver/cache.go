@@ -18,6 +18,12 @@ type CacheBox struct {
 	name     string
 	filepath string
 	data     map[string]Artifact
+	// dirty marks keys this handle wrote since it was opened (or
+	// since the last save): only these are merged over the on-disk
+	// state by a merged save, so a concurrent Retain in another
+	// process is never undone by re-adding keys this handle merely
+	// loaded and never touched.
+	dirty map[string]bool
 }
 
 func OpenCacheBox(dirPath string, name string) (*CacheBox, error) {
@@ -31,6 +37,7 @@ func OpenCacheBox(dirPath string, name string) (*CacheBox, error) {
 		name:     name,
 		filepath: boxFile,
 		data:     make(map[string]Artifact),
+		dirty:    make(map[string]bool),
 	}
 
 	if err := box.load(); err != nil {
@@ -43,6 +50,7 @@ func OpenCacheBox(dirPath string, name string) (*CacheBox, error) {
 func (b *CacheBox) load() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.dirty = make(map[string]bool)
 
 	if _, err := os.Stat(b.filepath); os.IsNotExist(err) {
 		b.data = make(map[string]Artifact)
@@ -99,7 +107,9 @@ func (b *CacheBox) lockPath() string {
 // writes to a unique temp file (PID + nanosecond timestamp) and
 // renames it atomically — two interleaved writers can only lose one
 // update, never tear the file. The lock is therefore an optimisation
-// that reduces lost updates, not a correctness requirement.
+// that reduces lost updates, not a correctness requirement — and
+// saveMerged goes further, re-reading the file under the lock so a
+// concurrent Put/PutAll is merged rather than lost (see there).
 func (b *CacheBox) acquireLock() (release func()) {
 	release = func() {}
 	deadline := time.Now().Add(10 * time.Second)
@@ -132,16 +142,72 @@ func (b *CacheBox) acquireLock() (release func()) {
 }
 
 func (b *CacheBox) save() error {
-	bytes, err := json.MarshalIndent(b.data, "", "  ")
+	return b.saveWithMerge(false)
+}
+
+// saveMerged writes the box merging this handle's own writes over
+// whatever another process saved since this handle was opened:
+// under the cross-process lock it re-reads the file, overlays only
+// the dirty keys (see CacheBox.dirty), and writes the union, so two
+// concurrent syncs (watch mode + a manual build) no longer lose
+// each other's Put/PutAll entries — the old save overwrote the file
+// with this handle's stale in-memory map and silently dropped the
+// other writer's entries. Only dirty keys are overlaid, so keys a
+// concurrent Retain deleted stay deleted instead of being
+// resurrected from this handle's loaded-but-untouched map. The
+// in-memory map is refreshed to the merged state. When the lock
+// cannot be taken (or the on-disk file cannot be re-read) it falls
+// back to the plain overwrite, exactly as before.
+func (b *CacheBox) saveMerged() error {
+	return b.saveWithMerge(true)
+}
+
+// readBoxFileUnlocked reads a box JSON file without taking b.mu:
+// the caller (saveWithMerge) already holds the write lock.
+func readBoxFileUnlocked(path string) (map[string]Artifact, error) {
+	bytes, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	if len(bytes) == 0 {
+		return make(map[string]Artifact), nil
+	}
+	var data map[string]Artifact
+	if err := json.Unmarshal(bytes, &data); err != nil {
+		return nil, err
+	}
+	if data == nil {
+		data = make(map[string]Artifact)
+	}
+	return data, nil
+}
+
+func (b *CacheBox) saveWithMerge(merge bool) error {
 	// Atomic write: temp file in the same directory + rename, so a
 	// concurrent reader (or a crash mid-write) never sees a torn file.
 	// The rename is atomic on Unix and replaces the destination on
 	// Windows too.
 	release := b.acquireLock()
 	defer release()
+	data := b.data
+	if merge && len(b.dirty) > 0 {
+		if disk, err := readBoxFileUnlocked(b.filepath); err == nil {
+			merged := make(map[string]Artifact, len(disk)+len(b.dirty))
+			for k, v := range disk {
+				merged[k] = v
+			}
+			for k := range b.dirty {
+				if v, ok := b.data[k]; ok {
+					merged[k] = v
+				}
+			}
+			data = merged
+		}
+	}
+	bytes, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return err
+	}
 	// Unique temp name (PID + timestamp): two processes saving at the
 	// same time must not share one ".tmp" file and clobber each other.
 	tmpFile := fmt.Sprintf("%s.tmp.%d.%d", b.filepath, os.Getpid(), time.Now().UnixNano())
@@ -155,6 +221,11 @@ func (b *CacheBox) save() error {
 		_ = os.Remove(tmpFile)
 		return err
 	}
+	// What is on disk now is what this handle knows: refresh the
+	// in-memory map (a merged save may have picked up another
+	// process's keys) and clear the dirty set.
+	b.data = data
+	b.dirty = make(map[string]bool)
 	return nil
 }
 
@@ -185,7 +256,8 @@ func (b *CacheBox) Put(key string, art Artifact) error {
 	defer b.mu.Unlock()
 
 	b.data[key] = art
-	return b.save()
+	b.dirty[key] = true
+	return b.saveMerged()
 }
 
 func (b *CacheBox) PutAll(items map[string]Artifact) error {
@@ -194,8 +266,9 @@ func (b *CacheBox) PutAll(items map[string]Artifact) error {
 
 	for k, v := range items {
 		b.data[k] = v
+		b.dirty[k] = true
 	}
-	return b.save()
+	return b.saveMerged()
 }
 
 // Retain drops every entry whose key parses as a Maven coordinate and is
