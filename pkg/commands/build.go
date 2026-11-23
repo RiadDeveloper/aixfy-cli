@@ -2036,6 +2036,27 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 		for _, jarPath := range requiredJars {
 			depZr, err := zip.OpenReader(jarPath)
 			if err != nil {
+				// A missing classes.jar inside an otherwise valid
+				// AAR is legitimate, not corruption: some AARs
+				// ship no code at all (androidx.sqlite:sqlite:
+				// 2.7.0 carries only AndroidManifest.xml +
+				// META-INF/ + LICENSE — SHA-256 verified against
+				// Maven Central). ClassesJar() computes the path
+				// without checking it exists, so for a code-less
+				// AAR the file simply is not there — there is
+				// nothing to merge, and skipping is correct.
+				// The parent dir must exist (the AAR was
+				// extracted); anything else missing is a real
+				// problem and still fails loudly below. A jar
+				// that EXISTS but cannot be opened is genuinely
+				// corrupt and still fails loudly (C6) — the
+				// distinction is exists-but-unreadable vs absent.
+				if os.IsNotExist(err) && filepath.Base(jarPath) == "classes.jar" {
+					if info, statErr := os.Stat(filepath.Dir(jarPath)); statErr == nil && info.IsDir() {
+						bc.lgr.Info(fmt.Sprintf("Skipping %s: the AAR carries no classes.jar (code-less AAR), nothing to merge", jarPath))
+						continue
+					}
+				}
 				// Fail loudly, like every sibling error in this
 				// function and like mergeJarEntries below: a jar
 				// the merge cannot read must never be skipped
