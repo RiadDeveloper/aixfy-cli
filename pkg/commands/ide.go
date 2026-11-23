@@ -627,6 +627,14 @@ var aixfySnippets = map[string]vscodeSnippet{
 		},
 		Description: "Short @Component: alias for @DesignerComponent, same attributes, for an extension class.",
 	},
+	"Extension": {
+		Prefix: "@Extension",
+		Scope:  "java,kotlin",
+		Body: []string{
+			"@Extension(description = \"${1:What this extension does}\", icon = \"${2:icon.png}\")",
+		},
+		Description: "MIT @Extension annotation for an extension class (description and icon).",
+	},
 	"SimpleFunction": {
 		Prefix: "@SimpleFunction",
 		Scope:  "java",

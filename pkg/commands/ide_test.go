@@ -879,6 +879,7 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 	wantPrefixes := map[string]string{
 		"DesignerComponent annotation":      "@DesignerComponent",
 		"Component annotation":              "@Component",
+		"Extension":                         "@Extension",
 		"SimpleFunction":                    "@SimpleFunction",
 		"Function":                          "@Function",
 		"SimpleFunction (Kotlin)":           "@SimpleFunction",
@@ -932,6 +933,7 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 	wantScopes := map[string]string{
 		"DesignerComponent annotation":      "java,kotlin",
 		"Component annotation":              "java,kotlin",
+		"Extension":                         "java,kotlin",
 		"SimpleFunction":                    "java",
 		"Function":                          "java",
 		"SimpleFunction (Kotlin)":           "kotlin",
