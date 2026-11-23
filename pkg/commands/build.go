@@ -118,11 +118,24 @@ func (bc *BuildCommand) logLine(line string) {
 }
 
 func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *services.LibService) *BuildCommand {
-	return &BuildCommand{
+	bc := &BuildCommand{
 		fs:  fs,
 		lgr: lgr,
 		lib: lib,
 	}
+	// On Windows, getShortPath silently no-ops where 8.3 names are
+	// disabled (P2-4): wire its warning to this build's logger so
+	// a long path that could not be shortened warns loudly here
+	// instead of failing later inside javac with a path-too-long
+	// error. Builds are single-threaded CLI runs, so a
+	// package-level hook is safe; on non-Windows getShortPath
+	// never calls it.
+	if lgr != nil {
+		warnShortPathNoop = func(path string) {
+			lgr.Warn(fmt.Sprintf("path could not be shortened to an 8.3 short name (8.3 names may be disabled on this volume) and is %d characters long — javac may fail with a path-too-long error: move the project to a shorter location, e.g. C:\\work\\<project>: %s", len(path), path))
+		}
+	}
+	return bc
 }
 
 func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool, alphabetical bool) int {
