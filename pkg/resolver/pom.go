@@ -328,11 +328,39 @@ func (p *Pom) applyActivatedProfiles(basedir string) {
 	if len(p.Profiles) == 0 {
 		return
 	}
-	for _, prof := range p.Profiles {
-		active, whyNot := profileActive(prof.Activation, p, basedir)
+	// Maven's DefaultProfileSelector (getActiveProfiles): a profile
+	// whose conditions hold is active; a profile with
+	// <activeByDefault> is collected separately and only activates
+	// when NO other profile in this POM activated through its
+	// conditions. The old code returned true for activeByDefault
+	// unconditionally, so a POM with a conditional profile AND a
+	// default profile merged BOTH — Maven merges only the
+	// conditional one, and the default profile's dependencies
+	// (which Maven would never include) silently entered the
+	// build. Note the fallback is by-default-only: a profile with
+	// activeByDefault AND a failing condition still activates
+	// through the fallback when nothing else is active (Maven's
+	// else-if checks isActiveByDefault alone), so the fallback
+	// must not require the conditions to hold.
+	conditionActive := make([]bool, len(p.Profiles))
+	whyNot := make([]string, len(p.Profiles))
+	anyConditionActive := false
+	for i, prof := range p.Profiles {
+		active, why := profileActive(prof.Activation, p, basedir)
+		conditionActive[i] = active
+		whyNot[i] = why
+		if active {
+			anyConditionActive = true
+		}
+	}
+	for i, prof := range p.Profiles {
+		active := conditionActive[i]
+		if !active && !anyConditionActive && prof.Activation != nil && prof.Activation.ActiveByDefault {
+			active = true
+		}
 		if !active {
-			if whyNot != "" {
-				fmt.Fprintf(os.Stderr, "Warning: skipping profile '%s' in %s:%s — %s.\n", prof.ID, p.GroupID, p.ArtifactID, whyNot)
+			if whyNot[i] != "" {
+				fmt.Fprintf(os.Stderr, "Warning: skipping profile '%s' in %s:%s — %s.\n", prof.ID, p.GroupID, p.ArtifactID, whyNot[i])
 			}
 			continue
 		}
@@ -366,15 +394,19 @@ func hasDependency(deps []Dependency, want Dependency) bool {
 	return false
 }
 
-// profileActive evaluates one <activation>. It returns (false, reason)
-// when the profile is inactive for a reason worth warning about, and
+// profileActive evaluates one <activation>'s CONDITIONS only
+// (JDK/OS/property/file, all present conditions must hold). It
+// deliberately does NOT honour <activeByDefault>: Maven applies
+// that as a fallback in DefaultProfileSelector.getActiveProfiles
+// (only when no other profile in the POM activated), and
+// applyActivatedProfiles implements the fallback there. A profile
+// with no conditions at all is inactive here (false, ""), so the
+// fallback can still pick it up. It returns (false, reason) when
+// the profile is inactive for a reason worth warning about, and
 // (false, "") for a plain non-match.
 func profileActive(act *ProfileActivation, pom *Pom, basedir string) (bool, string) {
 	if act == nil {
 		return false, ""
-	}
-	if act.ActiveByDefault {
-		return true, ""
 	}
 	anyCondition := false
 	if act.JDK != "" {

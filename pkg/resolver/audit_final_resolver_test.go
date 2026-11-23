@@ -87,3 +87,77 @@ func TestFinalResolverCacheBoxMergeKeepsRetain(t *testing.T) {
 		t.Errorf("ccc entry lost")
 	}
 }
+
+// --- Maven <activeByDefault> (final round) ---
+
+// profilePom builds a POM whose profiles are a default profile
+// (activeByDefault, dependency default-dep) and a conditional
+// profile (property mytest=yes, dependency cond-dep). When withProp
+// is true the POM defines <mytest>yes</mytest>, so the conditional
+// profile's condition holds.
+func profilePom(withProp bool) *Pom {
+	props := ""
+	if withProp {
+		props = "<properties><mytest>yes</mytest></properties>"
+	}
+	xml := `<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId><artifactId>prof</artifactId><version>1.0</version>
+  ` + props + `
+  <profiles>
+    <profile><id>default</id>
+      <activation><activeByDefault>true</activeByDefault></activation>
+      <dependencies><dependency>
+        <groupId>com.example</groupId><artifactId>default-dep</artifactId><version>1.0</version>
+      </dependency></dependencies>
+    </profile>
+    <profile><id>cond</id>
+      <activation><property><name>mytest</name><value>yes</value></property></activation>
+      <dependencies><dependency>
+        <groupId>com.example</groupId><artifactId>cond-dep</artifactId><version>1.0</version>
+      </dependency></dependencies>
+    </profile>
+  </profiles>
+</project>`
+	pom, err := ParsePom([]byte(xml))
+	if err != nil {
+		panic(err)
+	}
+	return pom
+}
+
+func pomHasDep(pom *Pom, artifact string) bool {
+	for _, d := range pom.Dependencies {
+		if d.ArtifactID == artifact {
+			return true
+		}
+	}
+	return false
+}
+
+// Maven's DefaultProfileSelector: an <activeByDefault> profile
+// activates only when no other profile in the POM activated. When
+// the conditional profile's condition holds, only its dependency
+// may be merged — the default profile's dependency used to leak in.
+func TestFinalResolverActiveByDefaultYieldsToConditional(t *testing.T) {
+	pom := profilePom(true)
+	pom.applyActivatedProfiles("")
+	if !pomHasDep(pom, "cond-dep") {
+		t.Errorf("conditional profile's dependency missing")
+	}
+	if pomHasDep(pom, "default-dep") {
+		t.Errorf("activeByDefault profile's dependency merged even though another profile activated (Maven would not include it)")
+	}
+}
+
+// With nothing else active, the <activeByDefault> profile applies.
+func TestFinalResolverActiveByDefaultAppliesWhenAlone(t *testing.T) {
+	pom := profilePom(false)
+	pom.applyActivatedProfiles("")
+	if !pomHasDep(pom, "default-dep") {
+		t.Errorf("activeByDefault profile's dependency missing when no other profile is active")
+	}
+	if pomHasDep(pom, "cond-dep") {
+		t.Errorf("conditional profile's dependency merged even though its condition did not hold")
+	}
+}
