@@ -52,6 +52,45 @@ func TestYmlFlagExistsOnBuildSyncAndSyncBuild(t *testing.T) {
 	}
 }
 
+// --yml (deps tree / test / ide / doctor / jetify): the same
+// alternate-config flag build / sync / sync build already had
+// (P2-12). An alt-config project could build with --yml alt.yml
+// but not be inspected with the same file, so these commands
+// read a different config (or failed with "aixfy.yml is missing").
+func TestYmlFlagExistsOnTreeTestIdeDoctorJetify(t *testing.T) {
+	root := &cobra.Command{Use: "aixfy"}
+	root.PersistentFlags().StringVar(&dirFlag, "dir", "", "Pass to manually specify project directory.")
+	root.PersistentFlags().BoolVarP(&verboseFlag, "verbose", "v", false, "Turns on verbose logging.")
+	root.PersistentFlags().BoolVarP(&colorFlag, "color", "c", true, "Whether output should be colorized or not (false forces plain output).")
+	registerSubcommands(root)
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	root.SilenceErrors = true
+	root.SilenceUsage = true
+
+	for _, path := range [][]string{{"deps", "tree"}, {"test"}, {"ide"}, {"doctor"}, {"jetify"}} {
+		cmd, _, err := root.Find(path)
+		if err != nil {
+			t.Fatalf("Find(%v): %v", path, err)
+		}
+		f := cmd.Flags().Lookup("yml")
+		if f == nil {
+			t.Fatalf("aixfy %v has no --yml flag", path)
+		}
+		if f.Shorthand != "" {
+			t.Fatalf("aixfy %v --yml has shorthand %q, want none", path, f.Shorthand)
+		}
+		if f.Value.Type() != "string" {
+			t.Fatalf("aixfy %v --yml is %q, want a string flag", path, f.Value.Type())
+		}
+		// --help must still work for each command (flag merge).
+		root.SetArgs(append(append([]string{}, path...), "--help"))
+		if err := root.Execute(); err != nil {
+			t.Fatalf("aixfy %v --help: %v", path, err)
+		}
+	}
+}
+
 func TestApplyYmlFlag(t *testing.T) {
 	dir := t.TempDir()
 	fs, err := services.NewFileService(dir, services.NewLogger())

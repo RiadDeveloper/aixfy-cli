@@ -617,6 +617,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVar(&sbNoSourcesFlag, "no-sources", false, "Skip downloading -sources.jar artifacts while resolving. Sources already on disk stay attached in the editor files.")
 	syncCmd.AddCommand(syncBuildCmd)
 
+	var treeYmlFlag string
 	var treeCmd = &cobra.Command{
 		Use:   "tree",
 		Short: "Prints the dependency graph of the current extension project.",
@@ -632,6 +633,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
+			if err := applyYmlFlag(fs, treeYmlFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
 			lib, err := services.NewLibService(fs, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -642,6 +647,8 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			os.Exit(deps.RunTree())
 		},
 	}
+
+	treeCmd.Flags().StringVar(&treeYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	depsCmd.AddCommand(treeCmd)
 
@@ -874,6 +881,7 @@ you already have is refused unless --force is given.`,
 	// Jetify Command
 	var jetifyGradleFlag bool
 	var jetifyMavenFlag bool
+	var jetifyYmlFlag string
 	var jetifyCmd = &cobra.Command{
 		Use:   "jetify",
 		Short: "Migrates support libraries in dependencies to AndroidX.",
@@ -889,6 +897,10 @@ you already have is refused unless --force is given.`,
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
+			if err := applyYmlFlag(fs, jetifyYmlFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
 			lib, err := services.NewLibService(fs, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -900,9 +912,11 @@ you already have is refused unless --force is given.`,
 	}
 	jetifyCmd.Flags().BoolVar(&jetifyGradleFlag, "gradle", false, "Use Gradle to resolve project dependencies for jetification.")
 	jetifyCmd.Flags().BoolVar(&jetifyMavenFlag, "maven", false, "Use Maven to resolve project dependencies for jetification.")
+	jetifyCmd.Flags().StringVar(&jetifyYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// Doctor Command — checks the machine and the install for everything a
 	// build needs, and says exactly what is broken and how to fix it.
+	var doctorYmlFlag string
 	var doctorCmd = &cobra.Command{
 		Use:   "doctor",
 		Short: "Checks your setup (JDK, jars, config, network) and reports problems with fixes.",
@@ -919,6 +933,10 @@ you already have is refused unless --force is given.`,
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
+			if err := applyYmlFlag(fs, doctorYmlFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
 			lib, err := services.NewLibService(fs, lgr)
 			if err != nil {
 				lgr.Err(err.Error())
@@ -929,6 +947,8 @@ you already have is refused unless --force is given.`,
 			os.Exit(doctor.Run())
 		},
 	}
+
+	doctorCmd.Flags().StringVar(&doctorYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	var copyComponentFlag, copyTypeFlag string
 	var copyPrintFlag bool
@@ -987,6 +1007,7 @@ you already have is refused unless --force is given.`,
 	// Test Command
 	var testFilterFlag string
 	var testInitFlag, testNoBuildFlag, testListFlag, testRobolectricFlag bool
+	var testYmlFlag string
 	var testCmd = &cobra.Command{
 		Use:   "test [filter]",
 		Short: "Runs the project's JUnit tests (test/*Test.java or *Test.kt) on a plain JVM — no phone needed.",
@@ -997,6 +1018,10 @@ you already have is refused unless --force is given.`,
 			cwd := getCwd()
 			fs, err := services.NewFileService(cwd, lgr)
 			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			if err := applyYmlFlag(fs, testYmlFlag); err != nil {
 				lgr.Err(err.Error())
 				os.Exit(1)
 			}
@@ -1020,6 +1045,7 @@ you already have is refused unless --force is given.`,
 	testCmd.Flags().BoolVar(&testNoBuildFlag, "no-build", false, "Skip compiling the extension; use the classes from the last build.")
 	testCmd.Flags().BoolVar(&testListFlag, "list", false, "List the discovered tests and exit.")
 	testCmd.Flags().BoolVar(&testRobolectricFlag, "robolectric", false, "Run tests under Robolectric (not in this version yet).")
+	testCmd.Flags().StringVar(&testYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// CI Command — generates the GitHub Actions workflow for the
 	// current project (gap 21). Explicit and opt-in: generation is
