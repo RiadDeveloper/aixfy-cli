@@ -245,13 +245,13 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 		fix     string
 	}
 	jars := []jarCheck{
-		{"Annotation processor jar", d.lib.ProcessorJar, "Rebuild it: ./package.sh (or restore lib/tools/aixfy-processor.jar from git)."},
-		{"Desugar jar", d.lib.DesugarJar, "Rebuild it: ./package.sh (or restore lib/tools/aixfy-desugar.jar from git)."},
-		{"Relocator jar", d.lib.RelocatorJar, "Rebuild it: cd aixfy-relocator && ./gradlew copyRelocatorJar (or restore lib/tools/aixfy-relocator.jar from git)."},
-		{"R8/D8 jar", d.lib.R8Jar, "Restore lib/tools/d8.jar from git."},
-		{"Jetifier jar", d.lib.JetifierJar, "Restore lib/tools/jetifier.jar from git."},
-		{"AixfyC Kotlin compiler jar", d.lib.AixfycJar, "Rebuild it: ./package.sh (or restore lib/kotlin-compiler/ from git)."},
-		{"Android runtime jar", d.lib.AndroidJarPath, "Restore lib/ from git."},
+		{"Annotation processor jar", d.lib.ProcessorJar, "Rebuild it: ./package.sh (or restore tools/aixfy-processor.jar from git)."},
+		{"Desugar jar", d.lib.DesugarJar, "Rebuild it: ./package.sh (or restore tools/aixfy-desugar.jar from git)."},
+		{"Relocator jar", d.lib.RelocatorJar, "Rebuild it: cd aixfy-relocator && ./gradlew copyRelocatorJar (or restore tools/aixfy-relocator.jar from git)."},
+		{"R8/D8 jar", d.lib.R8Jar, "Restore optimizers/r8/d8.jar from git."},
+		{"Jetifier jar", d.lib.JetifierJar, "Restore tools/jetifier.jar from git."},
+		{"AixfyC Kotlin compiler jar", d.lib.AixfycJar, "Rebuild it: ./package.sh (or restore compilers/kotlin-compiler/ from git)."},
+		{"Android runtime jar", d.lib.AndroidJarPath, "Restore the tool tree from git."},
 	}
 
 	var checks []doctorCheck
@@ -264,14 +264,14 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 		checks = append(checks, d.checkJarFile(j.name, path, j.fix))
 	}
 
-	// ProGuard ships as several jars in lib/proguard/.
+	// ProGuard ships as several jars in optimizers/proguard/.
 	if pgJars, err := d.lib.PgJars(); err != nil || len(pgJars) == 0 {
-		checks = append(checks, doctorCheck{"ProGuard jars", "fail", "none found", "Restore lib/proguard/ from git."})
+		checks = append(checks, doctorCheck{"ProGuard jars", "fail", "none found", "Restore optimizers/proguard/ from git."})
 	} else {
 		bad := false
 		for _, p := range pgJars {
 			if !isValidJarFile(p) {
-				checks = append(checks, doctorCheck{"ProGuard jars", "fail", filepath.Base(p) + " is not a valid jar", "Restore lib/proguard/ from git."})
+				checks = append(checks, doctorCheck{"ProGuard jars", "fail", filepath.Base(p) + " is not a valid jar", "Restore optimizers/proguard/ from git."})
 				bad = true
 				break
 			}
@@ -362,14 +362,14 @@ func (d *DoctorCommand) checkR8Version() *doctorCheck {
 	}
 	version := strings.Fields(rest)[0]
 	if major < 8 {
-		return &doctorCheck{"R8 version", "warn", "R8 " + version + " — too old for java_version: 21 (needs R8 8.x+)", "Restore lib/tools/d8.jar from git (the bundled R8 9.1.31)."}
+		return &doctorCheck{"R8 version", "warn", "R8 " + version + " — too old for java_version: 21 (needs R8 8.x+)", "Restore optimizers/r8/d8.jar from git (the bundled R8 9.1.31)."}
 	}
 	return &doctorCheck{"R8 version", "ok", "R8 " + version, ""}
 }
 
 // checkDesugarLibs verifies the two files a desugar build needs: the
 // desugared JDK library implementations jar and its configuration
-// jar. Both ship bundled in lib/tools/ like d8.jar; the jar also has
+// jar. Both ship bundled in tools/ like d8.jar; the jar also has
 // a build-libs-box fallback (the same one the build uses), and the
 // config jar is looked up there too — without extracting anything,
 // so doctor stays read-only. A missing pair is a failure: the jars
@@ -378,9 +378,9 @@ func (d *DoctorCommand) checkDesugarLibs() []doctorCheck {
 	name := "Desugar JDK-libs jar"
 	jar, err := d.lib.DesugarJdkLibsJar()
 	if err != nil {
-		return []doctorCheck{{name, "fail", "missing: " + err.Error(), "Restore lib/tools/desugar_jdk_libs-2.1.5.jar from git, or run `aixfy sync`."}}
+		return []doctorCheck{{name, "fail", "missing: " + err.Error(), "Restore tools/desugar_jdk_libs-2.1.5.jar from git, or run `aixfy sync`."}}
 	}
-	checks := []doctorCheck{d.checkJarFile(name, jar, "Restore lib/tools/desugar_jdk_libs-2.1.5.jar from git.")}
+	checks := []doctorCheck{d.checkJarFile(name, jar, "Restore tools/desugar_jdk_libs-2.1.5.jar from git.")}
 
 	configName := "Desugar JDK-libs config"
 	configJar, err := d.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-2.1.5.jar")
@@ -402,11 +402,11 @@ func (d *DoctorCommand) checkDesugarLibs() []doctorCheck {
 			}
 		}
 		if configJar == "" {
-			checks = append(checks, doctorCheck{configName, "fail", "missing: desugar_jdk_libs_configuration jar not found", "Restore lib/tools/desugar_jdk_libs_configuration-2.1.5.jar from git, or run `aixfy sync`."})
+			checks = append(checks, doctorCheck{configName, "fail", "missing: desugar_jdk_libs_configuration jar not found", "Restore tools/desugar_jdk_libs_configuration-2.1.5.jar from git, or run `aixfy sync`."})
 			return checks
 		}
 	}
-	checks = append(checks, d.checkJarFile(configName, configJar, "Restore lib/tools/desugar_jdk_libs_configuration-2.1.5.jar from git."))
+	checks = append(checks, d.checkJarFile(configName, configJar, "Restore tools/desugar_jdk_libs_configuration-2.1.5.jar from git."))
 	return checks
 }
 
@@ -459,12 +459,12 @@ func (d *DoctorCommand) checkCompileSDK() doctorCheck {
 			}
 		}
 		if !bundled {
-			return doctorCheck{name, "warn", fmt.Sprintf("API %d configured, no bundled android.jar (the build would download it)", cfg.CompileSDK), "Copy that platform's android.jar to lib/android/android-" + strconv.Itoa(int(cfg.CompileSDK)) + "/android.jar, or pick a bundled level."}
+			return doctorCheck{name, "warn", fmt.Sprintf("API %d configured, no bundled android.jar (the build would download it)", cfg.CompileSDK), "Copy that platform's android.jar to platform/android-" + strconv.Itoa(int(cfg.CompileSDK)) + "/android.jar, or pick a bundled level."}
 		}
 	}
 	level, jar, err := d.lib.ResolveCompileSDK(cfg)
 	if err != nil {
-		return doctorCheck{name, "fail", err.Error(), "Restore lib/ from git."}
+		return doctorCheck{name, "fail", err.Error(), "Restore the tool tree from git."}
 	}
 	detail := fmt.Sprintf("API %d", level)
 	if jar != "" {

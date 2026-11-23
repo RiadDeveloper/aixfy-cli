@@ -10,7 +10,7 @@ import (
 // TestDeduplicateStrictClasspathJarsKeepsUniqueClasses: the strict
 // dedup must drop a jar only when EVERY class in it is already on the
 // classpath. The old rule dropped any jar with a single duplicate
-// class, which silently lost unique classes — lib/appinventor/
+// class, which silently lost unique classes — runtime/
 // annotations.jar shares most classes with AndroidRuntime.jar but is
 // the only jar carrying the short annotations Component/Designer/
 // Event/Function/Property, so R8 failed every short-annotation build

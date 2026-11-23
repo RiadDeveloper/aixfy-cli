@@ -315,3 +315,124 @@ func TestRestoreToolBackupIgnoresNonManagedFiles(t *testing.T) {
 		t.Fatalf("rollback did not restore the managed file: tools/a.jar = %q", got)
 	}
 }
+
+// Layout redesign (2026-11-23): `aixfy upgrade` migrates an old
+// lib/ install to the new layout in place before comparing the
+// manifest. Tool dirs move to their new homes (d8.jar/r8.jar to
+// optimizers/r8/, not tools/), user data moves out of lib/ too, the
+// empty lib/ wrapper is removed, and a second run is a no-op.
+func TestMigrateOldLayout(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, home, "lib/android/android-36/android.jar", "android")
+	writeTestFile(t, home, "lib/appinventor/AndroidRuntime.jar", "runtime")
+	writeTestFile(t, home, "lib/appinventor/annotations.jar", "annotations")
+	writeTestFile(t, home, "lib/kotlin-compiler/kotlin-compiler-2.4.21.jar", "kotlinc")
+	writeTestFile(t, home, "lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar", "xtend")
+	writeTestFile(t, home, "lib/proguard/proguard-7.9.1.jar", "proguard")
+	writeTestFile(t, home, "lib/tools/aixfy-processor.jar", "processor")
+	writeTestFile(t, home, "lib/tools/d8.jar", "d8")
+	writeTestFile(t, home, "lib/tools/jetifier.jar", "jetifier")
+	writeTestFile(t, home, "lib/dependencies/com/example/foo/1.0/foo-1.0.jar", "dep")
+	writeTestFile(t, home, "lib/cache/ai2-provided-deps.json", "{}")
+
+	migrated, err := migrateOldLayout(home)
+	if err != nil {
+		t.Fatalf("migrateOldLayout: %v", err)
+	}
+	if !migrated {
+		t.Fatal("migrateOldLayout returned false on an old-layout tree")
+	}
+	for rel, want := range map[string]string{
+		"platform/android-36/android.jar":                          "android",
+		"runtime/AndroidRuntime.jar":                               "runtime",
+		"runtime/annotations.jar":                                  "annotations",
+		"compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar":     "kotlinc",
+		"compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar": "xtend",
+		"optimizers/proguard/proguard-7.9.1.jar":                   "proguard",
+		"tools/aixfy-processor.jar":                                "processor",
+		"optimizers/r8/d8.jar":                                     "d8",
+		"tools/jetifier.jar":                                       "jetifier",
+		"dependencies/com/example/foo/1.0/foo-1.0.jar":             "dep",
+		"cache/ai2-provided-deps.json":                             "{}",
+	} {
+		got, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Errorf("migrated file missing: %s (%v)", rel, err)
+		} else if string(got) != want {
+			t.Errorf("migrated file %s = %q, want %q", rel, got, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "lib")); !os.IsNotExist(err) {
+		t.Errorf("lib/ still exists after migration (err %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "tools", "d8.jar")); !os.IsNotExist(err) {
+		t.Error("d8.jar landed in tools/ instead of optimizers/r8/")
+	}
+
+	// Second run: nothing left to move.
+	migrated, err = migrateOldLayout(home)
+	if err != nil {
+		t.Fatalf("second migrateOldLayout: %v", err)
+	}
+	if migrated {
+		t.Error("second migrateOldLayout returned true, want a no-op")
+	}
+}
+
+// A legacy non-portable install has the old dir names at the data
+// dir's top level (no lib/ wrapper) — those rename in place too.
+func TestMigrateOldLayoutLegacyTopLevel(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, home, "android/android-36/android.jar", "android")
+	writeTestFile(t, home, "appinventor/AndroidRuntime.jar", "runtime")
+	writeTestFile(t, home, "tools/aixfy-processor.jar", "processor")
+	writeTestFile(t, home, "tools/d8.jar", "d8")
+
+	migrated, err := migrateOldLayout(home)
+	if err != nil {
+		t.Fatalf("migrateOldLayout: %v", err)
+	}
+	if !migrated {
+		t.Fatal("migrateOldLayout returned false on a legacy top-level tree")
+	}
+	for _, rel := range []string{
+		"platform/android-36/android.jar",
+		"runtime/AndroidRuntime.jar",
+		"tools/aixfy-processor.jar",
+		"optimizers/r8/d8.jar",
+	} {
+		if _, err := os.Stat(filepath.Join(home, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("migrated file missing: %s (%v)", rel, err)
+		}
+	}
+	for _, rel := range []string{"android", "appinventor"} {
+		if _, err := os.Stat(filepath.Join(home, rel)); !os.IsNotExist(err) {
+			t.Errorf("old dir %s/ still exists after migration", rel)
+		}
+	}
+}
+
+// A new home that already exists is never clobbered: the old dir
+// stays in place (the resolver's old-layout fallback still finds
+// it) and the migration reports no move for it.
+func TestMigrateOldLayoutNeverClobbers(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, home, "platform/android-36/android.jar", "new-android")
+	writeTestFile(t, home, "lib/android/android-36/android.jar", "old-android")
+
+	migrated, err := migrateOldLayout(home)
+	if err != nil {
+		t.Fatalf("migrateOldLayout: %v", err)
+	}
+	if migrated {
+		t.Error("migrateOldLayout reported a move when the new home already existed")
+	}
+	got, err := os.ReadFile(filepath.Join(home, "platform", "android-36", "android.jar"))
+	if err != nil || string(got) != "new-android" {
+		t.Errorf("new-layout jar = %q, want new-android", got)
+	}
+	got, err = os.ReadFile(filepath.Join(home, "lib", "android", "android-36", "android.jar"))
+	if err != nil || string(got) != "old-android" {
+		t.Errorf("old-layout jar = %q, want old-android", got)
+	}
+}

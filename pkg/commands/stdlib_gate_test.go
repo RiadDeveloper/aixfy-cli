@@ -242,7 +242,7 @@ func TestCheckKotlinStdlibGate(t *testing.T) {
 // --- Live gate test: build KtDeps and assert Intrinsics is in the
 // shipped jar and dex. ---
 //
-// The build needs the full toolchain (JDK, kotlinc, lib/) and the
+// The build needs the full toolchain (JDK, kotlinc, tool tree) and the
 // test-project fixtures, so the test skips when either is absent.
 // It builds the aixfy binary from this repo into a temp dir, copies
 // the KtDeps fixture there, and runs a D8 build with the Maven
@@ -286,9 +286,13 @@ func buildAixfyBinary(t *testing.T, root, tmp string) string {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building aixfy binary: %v\n%s", err, out)
 	}
-	// The binary resolves lib/ next to itself.
-	if err := os.Symlink(filepath.Join(root, "lib"), filepath.Join(binDir, "lib")); err != nil {
-		t.Fatal(err)
+	// The binary resolves the tool tree next to itself — plus the
+	// dependency store and the cache boxes, which the build reads
+	// from the install root just like the tool jars.
+	for _, d := range []string{"platform", "runtime", "compilers", "optimizers", "tools", "dependencies", "cache"} {
+		if err := os.Symlink(filepath.Join(root, d), filepath.Join(binDir, d)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return bin
 }

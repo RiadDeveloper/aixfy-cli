@@ -19,7 +19,7 @@ import (
 
 const (
 	AIXFYApCoord = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
-	// R8 9.1.31 (2026-11-22, Batch B item 1b): the bundled lib/tools/d8.jar
+	// R8 9.1.31 (2026-11-22, Batch B item 1b): the bundled optimizers/r8/d8.jar
 	// and this coordinate must stay in sync — see
 	// TestR8CoordMatchesBundledJar. 9.1.29 is the minimum R8 Google's
 	// table pairs with Kotlin 2.4, but it was never published on Google
@@ -134,15 +134,15 @@ func (ls *LibService) bundledDefaultLevel() int {
 }
 
 func (ls *LibService) AndroidJarPath() (string, error) {
-	// 1. Try the highest bundled SDK version folder (e.g. android/android-36/android.jar)
+	// 1. Try the highest bundled SDK version folder (e.g. platform/android-36/android.jar)
 	defaultLevel := ls.bundledDefaultLevel()
-	exactPath := filepath.Join("android", "android-"+strconv.Itoa(defaultLevel), "android.jar")
+	exactPath := filepath.Join("platform", "android-"+strconv.Itoa(defaultLevel), "android.jar")
 	if path, err := ls.fs.ResolveFilePath(exactPath); err == nil {
 		return path, nil
 	}
 
-	// 2. Try any folder under android/ (e.g. android/android-36/android.jar)
-	parentDir, err := ls.fs.ResolveFilePath("android")
+	// 2. Try any folder under platform/ (e.g. platform/android-36/android.jar)
+	parentDir, err := ls.fs.ResolveFilePath("platform")
 	if err == nil {
 		entries, err := os.ReadDir(parentDir)
 		if err == nil {
@@ -162,8 +162,8 @@ func (ls *LibService) AndroidJarPath() (string, error) {
 		return path, nil
 	}
 
-	// 4. Fallback: check appinventor/android-<level>.jar (or libs/)
-	if path, err := ls.fs.ResolveFilePath("appinventor", "android-"+strconv.Itoa(defaultLevel)+".jar"); err == nil {
+	// 4. Fallback: check runtime/android-<level>.jar (or libs/)
+	if path, err := ls.fs.ResolveFilePath("runtime", "android-"+strconv.Itoa(defaultLevel)+".jar"); err == nil {
 		return path, nil
 	}
 
@@ -173,8 +173,8 @@ func (ls *LibService) AndroidJarPath() (string, error) {
 func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artifact, error) {
 	var local []resolver.Artifact
 
-	// Determine the appinventor libraries folder
-	appinventorDir, err := ls.fs.ResolveFilePath("appinventor")
+	// Determine the runtime libraries folder
+	appinventorDir, err := ls.fs.ResolveFilePath("runtime")
 	if err != nil {
 		// Fallback to legacy "libs" directory
 		appinventorDir, _ = ls.fs.ResolveFilePath("libs")
@@ -236,7 +236,7 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 		// returning an empty list that fails much later with a
 		// confusing error. Cached deps alone are enough to proceed.
 		if len(cached) == 0 && len(local) == 0 {
-			return nil, fmt.Errorf("no appinventor libraries found and no android.jar: %v (is lib/ present next to the aixfy binary? run `aixfy doctor`)", androidErr)
+			return nil, fmt.Errorf("no runtime libraries found and no android.jar: %v (is the tool tree present next to the aixfy binary? run `aixfy doctor`)", androidErr)
 		}
 		return append(cached, local...), nil
 	}
@@ -309,7 +309,7 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 		deduped = append(deduped, art)
 	}
 	if len(deduped) == 0 && appinventorDir == "" && androidErr != nil {
-		return nil, fmt.Errorf("no appinventor libraries found and no android.jar: %v (is lib/ present next to the aixfy binary? run `aixfy doctor`)", androidErr)
+		return nil, fmt.Errorf("no runtime libraries found and no android.jar: %v (is the tool tree present next to the aixfy binary? run `aixfy doctor`)", androidErr)
 	}
 	// An `override:` entry replaces its provided library here too,
 	// so the compile classpath, D8/R8 library jars and the desugar
@@ -768,10 +768,10 @@ func (ls *LibService) ProcessorJar() (string, error) {
 }
 
 func (ls *LibService) R8Jar() (string, error) {
-	if path, err := ls.fs.ResolveFilePath("tools", "d8.jar"); err == nil {
+	if path, err := ls.fs.ResolveFilePath("optimizers", "r8", "d8.jar"); err == nil {
 		return path, nil
 	}
-	if path, err := ls.fs.ResolveFilePath("tools", "r8.jar"); err == nil {
+	if path, err := ls.fs.ResolveFilePath("optimizers", "r8", "r8.jar"); err == nil {
 		return path, nil
 	}
 	art, err := ls.findArtifact(ls.BuildLibsBox, R8Coord)
@@ -815,20 +815,20 @@ func (ls *LibService) findCachedJarByArtifact(substr string) (string, error) {
 // AixfyC is the Kotlin compiler driver built and owned by the Aixfy project.
 // It is now a fat JAR containing the entire Kotlin compiler engine.
 // Source lives at:  aixfy-kotlin-compiler/src/...
-// Output lives at:  lib/kotlin-compiler/kotlin-compiler-<version>.jar
+// Output lives at:  compilers/kotlin-compiler/kotlin-compiler-<version>.jar
 func (ls *LibService) AixfycJar() (string, error) {
-	// Primary: versioned path lib/kotlin-compiler/kotlin-compiler-<version>.jar
-	if path, err := ls.fs.ResolveFilePath("kotlin-compiler", "kotlin-compiler-"+KotlinEngineVersion+".jar"); err == nil {
+	// Primary: versioned path compilers/kotlin-compiler/kotlin-compiler-<version>.jar
+	if path, err := ls.fs.ResolveFilePath("compilers", "kotlin-compiler", "kotlin-compiler-"+KotlinEngineVersion+".jar"); err == nil {
 		return path, nil
 	}
-	// Fallback: unversioned lib/kotlin-compiler/kotlin-compiler.jar.
+	// Fallback: unversioned compilers/kotlin-compiler/kotlin-compiler.jar.
 	// Say so: the unversioned jar may be an older compiler than the
 	// versioned one the build expects.
-	if path, err := ls.fs.ResolveFilePath("kotlin-compiler", "kotlin-compiler.jar"); err == nil {
+	if path, err := ls.fs.ResolveFilePath("compilers", "kotlin-compiler", "kotlin-compiler.jar"); err == nil {
 		ls.lgr.Warn(fmt.Sprintf("Using unversioned kotlin-compiler.jar (expected kotlin-compiler-%s.jar) — it may be an older compiler.", KotlinEngineVersion))
 		return path, nil
 	}
-	return "", fmt.Errorf("kotlin-compiler-%s.jar not found (expected at lib/kotlin-compiler/)", KotlinEngineVersion)
+	return "", fmt.Errorf("kotlin-compiler-%s.jar not found (expected at compilers/kotlin-compiler/)", KotlinEngineVersion)
 }
 
 // AixfyXtendJar returns the path to our custom AixfyXtend compiler driver JAR (aixfy-xtend-compiler-<version>.jar).
@@ -836,24 +836,24 @@ func (ls *LibService) AixfycJar() (string, error) {
 // AixfyXtend is the Xtend compiler driver built and owned by the Aixfy project.
 // It is a fat JAR containing our driver plus the Eclipse Xtend 2.38.0 engine.
 // Source lives at:  aixfy-xtend-compiler/src/...
-// Output lives at:  lib/xtend-compiler/aixfy-xtend-compiler-<version>.jar
+// Output lives at:  compilers/xtend-compiler/aixfy-xtend-compiler-<version>.jar
 func (ls *LibService) AixfyXtendJar() (string, error) {
-	// Primary: versioned path lib/xtend-compiler/aixfy-xtend-compiler-<version>.jar
-	if path, err := ls.fs.ResolveFilePath("xtend-compiler", "aixfy-xtend-compiler-"+XtendVersion+".jar"); err == nil {
+	// Primary: versioned path compilers/xtend-compiler/aixfy-xtend-compiler-<version>.jar
+	if path, err := ls.fs.ResolveFilePath("compilers", "xtend-compiler", "aixfy-xtend-compiler-"+XtendVersion+".jar"); err == nil {
 		return path, nil
 	}
-	// Fallback: unversioned lib/xtend-compiler/aixfy-xtend-compiler.jar.
+	// Fallback: unversioned compilers/xtend-compiler/aixfy-xtend-compiler.jar.
 	// Say so: the unversioned jar may be an older compiler than the
 	// versioned one the build expects.
-	if path, err := ls.fs.ResolveFilePath("xtend-compiler", "aixfy-xtend-compiler.jar"); err == nil {
+	if path, err := ls.fs.ResolveFilePath("compilers", "xtend-compiler", "aixfy-xtend-compiler.jar"); err == nil {
 		ls.lgr.Warn(fmt.Sprintf("Using unversioned aixfy-xtend-compiler.jar (expected aixfy-xtend-compiler-%s.jar) — it may be an older compiler.", XtendVersion))
 		return path, nil
 	}
-	return "", fmt.Errorf("aixfy-xtend-compiler-%s.jar not found (expected at lib/xtend-compiler/)", XtendVersion)
+	return "", fmt.Errorf("aixfy-xtend-compiler-%s.jar not found (expected at compilers/xtend-compiler/)", XtendVersion)
 }
 
 func (ls *LibService) PgJars() ([]string, error) {
-	if dir, err := ls.fs.ResolveFilePath("proguard"); err == nil {
+	if dir, err := ls.fs.ResolveFilePath("optimizers", "proguard"); err == nil {
 		var jars []string
 		entries, err := os.ReadDir(dir)
 		if err == nil {
@@ -894,7 +894,7 @@ func (ls *LibService) DesugarJar() (string, error) {
 // DesugarJdkLibsJar returns the desugared JDK library implementations
 // jar (com.android.tools:desugar_jdk_libs:2.1.5): the java.time /
 // List.of / streams classes D8 rewrites program references to.
-// Primary: lib/tools/desugar_jdk_libs-2.1.5.jar, shipped with the CLI
+// Primary: tools/desugar_jdk_libs-2.1.5.jar, shipped with the CLI
 // like d8.jar. Fallback: the same coordinate in the build-libs box,
 // for a CLI installed without the bundled jar.
 func (ls *LibService) DesugarJdkLibsJar() (string, error) {
@@ -915,7 +915,7 @@ func (ls *LibService) DesugarJdkLibsJar() (string, error) {
 // (META-INF/desugar/d8/desugar.json) and is extracted into the
 // project's build files dir, so the path is stable for the D8
 // invocation and cleaned with the build. Primary: the bundled
-// lib/tools/desugar_jdk_libs_configuration-2.1.5.jar; fallback: the
+// tools/desugar_jdk_libs_configuration-2.1.5.jar; fallback: the
 // same coordinate in the build-libs box.
 func (ls *LibService) DesugarJdkLibsConfig() (string, error) {
 	configJar := ""
@@ -970,7 +970,7 @@ func (ls *LibService) RelocatorJar() (string, error) {
 	if path, err := ls.findCachedJarByArtifact("relocator"); err == nil {
 		return path, nil
 	}
-	return "", fmt.Errorf("aixfy-relocator.jar not found (expected at lib/tools/)")
+	return "", fmt.Errorf("aixfy-relocator.jar not found (expected at tools/)")
 }
 
 func (ls *LibService) HasLocalKotlin(ktVersion string) bool {
@@ -1171,6 +1171,37 @@ func (ls *LibService) buildClasspathIndex(all []resolver.Artifact) map[string]*r
 	return idx
 }
 
+// toolDirNewName maps an old-layout tool-dir segment to its new
+// name (layout redesign 2026-11-23). Names that did not change
+// (tools, dependencies, cache, libs) are absent: they map to
+// themselves.
+var toolDirNewName = map[string]string{
+	"android":         "platform",
+	"appinventor":     "runtime",
+	"kotlin-compiler": "compilers/kotlin-compiler",
+	"xtend-compiler":  "compilers/xtend-compiler",
+	"proguard":        "optimizers/proguard",
+}
+
+// translateToolPath maps the first segment of a tool-tree-relative
+// path (slash-separated) from its old-layout name to its new one,
+// and moves d8.jar/r8.jar from tools/ to optimizers/r8/. Names
+// that did not change pass through untouched.
+func translateToolPath(remainder string) string {
+	slash := filepath.ToSlash(remainder)
+	seg, rest, _ := strings.Cut(slash, "/")
+	if seg == "tools" && (rest == "d8.jar" || rest == "r8.jar") {
+		return filepath.Join("optimizers", "r8", rest)
+	}
+	if newSeg, ok := toolDirNewName[seg]; ok {
+		if rest == "" {
+			return filepath.FromSlash(newSeg)
+		}
+		return filepath.FromSlash(newSeg + "/" + rest)
+	}
+	return filepath.FromSlash(slash)
+}
+
 func (ls *LibService) adjustArtifactPaths(art *resolver.Artifact) {
 	if art == nil {
 		return
@@ -1189,25 +1220,27 @@ func (ls *LibService) adjustArtifactPaths(art *resolver.Artifact) {
 			return ""
 		}
 
-		// Find folder name like "dependencies", "repository", "libs",
-		// "tools", "cache", "appinventor" in the path. "repository" is
-		// kept for CacheBox indexes written before the store was
-		// renamed to "dependencies": an old index entry still points
-		// at the old segment and must keep resolving.
-		parts := []string{"dependencies", "repository", "libs", "tools", "cache", "appinventor"}
+		// Find a tool-tree segment in the path ("dependencies",
+		// "repository", "libs", "tools", "cache", "appinventor",
+		// "android", "runtime", "platform", "compilers",
+		// "optimizers", "kotlin-compiler", "xtend-compiler",
+		// "proguard"). Old segments are translated to their new
+		// names by translateToolPath, so CacheBox indexes written
+		// before the 2026-11-23 layout redesign keep resolving:
+		// "repository" is kept for indexes written before the
+		// store was renamed to "dependencies", same idea.
+		parts := []string{"dependencies", "repository", "libs", "tools", "cache", "appinventor", "android", "runtime", "platform", "compilers", "optimizers", "kotlin-compiler", "xtend-compiler", "proguard"}
 		for _, part := range parts {
-			// Check if the path contains "/part/" or "\part\"
-			sepPart := string(filepath.Separator) + part + string(filepath.Separator)
-			idx := strings.Index(path, sepPart)
-			if idx != -1 {
-				return filepath.Join(libRoot, path[idx+1:])
-			}
-
-			// Fallback: check with forward slash just in case
-			forwardSepPart := "/" + part + "/"
-			idx = strings.Index(path, forwardSepPart)
-			if idx != -1 {
-				return filepath.Join(libRoot, filepath.FromSlash(path[idx+1:]))
+			// Check with the OS separator, then with a forward
+			// slash just in case the index was written on
+			// another OS.
+			for _, sep := range []string{string(filepath.Separator), "/"} {
+				sepPart := sep + part + sep
+				if idx := strings.Index(path, sepPart); idx != -1 {
+					// remainder is "<segment>/..." without the
+					// leading separator.
+					return filepath.Join(libRoot, translateToolPath(path[idx+1:]))
+				}
 			}
 		}
 

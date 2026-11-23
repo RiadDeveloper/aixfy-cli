@@ -207,7 +207,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// The runtime jars: android.jar (the compile SDK) and the
 	// provided App Inventor runtime jars (AndroidRuntime.jar and
 	// friends) are compiled and linked into every .aix, but neither
-	// was hashed — swapping one under the build (a manual lib/
+	// was hashed — swapping one under the build (a manual tool-tree
 	// update, a changed cached jar) left the fingerprint unchanged
 	// and the next build skipped as "up to date" with a stale .aix.
 	// Hash the whole trees; a missing dir is skipped, not an error
@@ -424,7 +424,7 @@ func loadCacheBox(path string) map[string]string {
 	return out
 }
 
-// cacheDir returns the shared dependency-cache directory: lib/cache
+// cacheDir returns the shared dependency-cache directory: cache/
 // next to the binary (portable install) or <home>/cache.
 func cacheDir(fs *services.FileService) string {
 	if p, ok := fs.ResolveLibPath("cache"); ok {

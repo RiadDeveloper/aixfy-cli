@@ -62,7 +62,7 @@ func TestJetifierReadsModernClassFiles(t *testing.T) {
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
-	jar := filepath.Join(filepath.Dir(thisFile), "..", "..", "lib", "tools", "jetifier.jar")
+	jar := filepath.Join(filepath.Dir(thisFile), "..", "..", "tools", "jetifier.jar")
 	if _, err := os.Stat(jar); err != nil {
 		t.Skipf("bundled jetifier.jar not present: %v", err)
 	}

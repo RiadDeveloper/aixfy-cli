@@ -369,11 +369,9 @@ func TestDoctorToolJarVersions(t *testing.T) {
 	_ = testJavaExe(t) // skips when no java is available
 	dir := t.TempDir()
 	// Reuse the real-repo lib fixture (ide_test precedent): the
-	// bundled jars resolve from <project>/lib.
+	// bundled jars resolve from the <project>/ tool dirs.
 	root := ideRepoRoot(t)
-	if err := os.Symlink(filepath.Join(root, "lib"), filepath.Join(dir, "lib")); err != nil {
-		t.Fatal(err)
-	}
+	symlinkRepoToolTree(t, root, dir)
 	fs, err := services.NewFileService(dir, services.NewLogger())
 	if err != nil {
 		t.Fatalf("NewFileService: %v", err)

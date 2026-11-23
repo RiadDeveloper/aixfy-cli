@@ -60,15 +60,25 @@ func makeTestJar(t *testing.T, path, classEntry string) {
 	}
 }
 
-// realRepoLib wires a LibService at a temp project dir whose lib/
-// symlinks to the real checkout lib/, so ProvidedDependencies(nil)
-// returns the real appinventor jars and android.jar.
+// symlinkRepoToolTree links the checkout's new-layout tool dirs
+// (platform/, runtime/, compilers/, optimizers/, tools/) into dir,
+// so a LibService rooted at dir resolves the real bundled jars.
+func symlinkRepoToolTree(t *testing.T, root, dir string) {
+	t.Helper()
+	for _, d := range []string{"platform", "runtime", "compilers", "optimizers", "tools"} {
+		if err := os.Symlink(filepath.Join(root, d), filepath.Join(dir, d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// realRepoLib wires a LibService at a temp project dir whose tool
+// dirs symlink to the real checkout, so ProvidedDependencies(nil)
+// returns the real runtime jars and android.jar.
 func realRepoLib(t *testing.T, projectDir string) *services.LibService {
 	t.Helper()
 	root := ideRepoRoot(t)
-	if err := os.Symlink(filepath.Join(root, "lib"), filepath.Join(projectDir, "lib")); err != nil {
-		t.Fatal(err)
-	}
+	symlinkRepoToolTree(t, root, projectDir)
 	fs, err := services.NewFileService(projectDir, services.NewLogger())
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +113,7 @@ func TestCompileClasspathFromRealRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(jars) < 50 {
-		t.Fatalf("expected most of lib/appinventor on the classpath, got %d jars", len(jars))
+		t.Fatalf("expected most of runtime on the classpath, got %d jars", len(jars))
 	}
 	seen := make(map[string]bool)
 	var androidJar, runtimeJar string
@@ -157,7 +167,7 @@ func TestClasspathSourcesSeededCache(t *testing.T) {
 	// Seed the provided-deps cache with one artifact that carries a
 	// sources jar pointing at a real jar in the checkout.
 	root := ideRepoRoot(t)
-	realJar := filepath.Join(root, "lib", "appinventor", "AndroidRuntime.jar")
+	realJar := filepath.Join(root, "runtime", "AndroidRuntime.jar")
 	srcJar := filepath.Join(t.TempDir(), "AndroidRuntime-sources.jar")
 	makeTestJar(t, srcJar, "com/google/appinventor/components/runtime/Foo.java")
 	art := map[string]resolver.Artifact{
@@ -580,9 +590,7 @@ func TestRefreshIDEFiles(t *testing.T) {
 	// Reuse the real-repo lib fixture, but refreshIDEFiles needs the
 	// FileService for the same project dir.
 	root := ideRepoRoot(t)
-	if err := os.Symlink(filepath.Join(root, "lib"), filepath.Join(projectDir, "lib")); err != nil {
-		t.Fatal(err)
-	}
+	symlinkRepoToolTree(t, root, projectDir)
 	fs, err := services.NewFileService(projectDir, services.NewLogger())
 	if err != nil {
 		t.Fatal(err)
@@ -767,7 +775,7 @@ func TestRelativePathsInEditorFiles(t *testing.T) {
 	inSrc := filepath.Join(projectDir, "deps", "local-1.0-sources.jar")
 	makeTestJar(t, inSrc, "com/example/Local.java")
 	root := ideRepoRoot(t)
-	outJar := filepath.Join(root, "lib", "appinventor", "AndroidRuntime.jar")
+	outJar := filepath.Join(root, "runtime", "AndroidRuntime.jar")
 	jars := []string{inJar, outJar}
 	sources := map[string]string{inJar: inSrc}
 

@@ -42,7 +42,7 @@ dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
 
     // App Inventor runtime — compile-time only for type resolution
-    compileOnly files('../lib/appinventor/AndroidRuntime.jar')
+    compileOnly files('../runtime/AndroidRuntime.jar')
 }
 
 configurations.implementation.setCanBeResolved(true)
@@ -82,9 +82,9 @@ task obfuscateProcessorJar(type: proguard.gradle.ProGuardTask, dependsOn: shadow
     configuration 'proguard-rules.pro'
 }
 
-// Deploy the obfuscated JAR to lib/tools/ where the Go CLI picks it up
+// Deploy the obfuscated JAR to tools/ where the Go CLI picks it up
 task copyProcessorJar(type: Copy, dependsOn: obfuscateProcessorJar) {
-    def toolsDir = file("${rootProject.projectDir}/../lib/tools")
+    def toolsDir = file("${rootProject.projectDir}/../tools")
     doFirst { toolsDir.mkdirs() }
     from "${buildDir}/libs/aixfy-processor-obfuscated.jar"
     into toolsDir

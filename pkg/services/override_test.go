@@ -106,7 +106,7 @@ func TestOverridePairMatchesIgnoresUnparseableCoords(t *testing.T) {
 }
 
 // testOverrideLib builds a LibService over a temp project dir with a
-// bundled lib/appinventor jar, a deps/ file and an extension box
+// bundled runtime jar, a deps/ file and an extension box
 // holding the given artifacts.
 func testOverrideLib(t *testing.T, boxArts map[string]resolver.Artifact) *LibService {
 	t.Helper()

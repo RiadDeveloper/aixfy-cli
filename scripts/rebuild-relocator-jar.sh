@@ -144,11 +144,11 @@ with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr(zi, open(path, "rb").read())
 PYEOF
 echo "relocator jar: $(du -h "$WORK/aixfy-relocator.jar" | cut -f1) bytes: $(stat -c %s "$WORK/aixfy-relocator.jar")"
-cp "$WORK/aixfy-relocator.jar" "$REPO_ROOT/lib/tools/aixfy-relocator.jar"
-ls -la "$REPO_ROOT/lib/tools/aixfy-relocator.jar"
+cp "$WORK/aixfy-relocator.jar" "$REPO_ROOT/tools/aixfy-relocator.jar"
+ls -la "$REPO_ROOT/tools/aixfy-relocator.jar"
 
 echo "=== smoke check ==="
-OUT_JAR="$REPO_ROOT/lib/tools/aixfy-relocator.jar"
+OUT_JAR="$REPO_ROOT/tools/aixfy-relocator.jar"
 "$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.relocator.RelocatorKt >/dev/null \
   || { echo "SMOKE FAIL: RelocatorKt class not found in rebuilt jar"; exit 1; }
 echo "RelocatorKt class OK"

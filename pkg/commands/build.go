@@ -2003,7 +2003,7 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 // classpath for the compilers — MIT does not ship them, so they must
 // never be filtered out of the merged jar. Matches the full
 // group:artifact prefix, so kotlin-stdlib-jdk7/-jdk8 variants are
-// covered too; a lib/appinventor file named "annotations.jar" does
+// covered too; a runtime file named "annotations.jar" does
 // not match (its coordinate is the bare file name).
 func isKotlinStdlibProvided(coordinate string) bool {
 	return strings.HasPrefix(coordinate, "org.jetbrains.kotlin:kotlin-stdlib") ||
@@ -4304,7 +4304,7 @@ func writeTrimmedJar(src *zip.ReadCloser, dst string, seen map[string]bool) erro
 // classpath for R8/ProGuard/D8: a jar is dropped only when EVERY one
 // of its classes is already provided by an earlier jar. The old rule
 // dropped any jar with even a single duplicate class, which silently
-// lost the jar's unique classes: lib/appinventor/annotations.jar
+// lost the jar's unique classes: runtime/annotations.jar
 // shares most classes with AndroidRuntime.jar (SimpleFunction,
 // SimpleProperty, ...) but is the ONLY jar carrying the short
 // annotations Component/Designer/Event/Function/Property, so R8

@@ -10,7 +10,7 @@ import (
 )
 
 // TestR8CoordMatchesBundledJar guards the two places the R8 version
-// lives: the bundled lib/tools/d8.jar and the R8Coord fallback
+// lives: the bundled optimizers/r8/d8.jar and the R8Coord fallback
 // coordinate (used when the bundled jar is absent, e.g. a CLI
 // installed without it). If they drift, a fallback install silently
 // shrinks with a different R8 than a bundled install — different

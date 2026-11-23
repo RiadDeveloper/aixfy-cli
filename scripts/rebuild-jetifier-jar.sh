@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild lib/tools/jetifier.jar from Google's official Jetifier 1.0.0-beta10
+# Rebuild tools/jetifier.jar from Google's official Jetifier 1.0.0-beta10
 # standalone distribution, with its ASM 8.0.1 replaced by ASM 9.11.1.
 #
 # Why this exists (2026-11-19): the jetifier.jar previously shipped in
@@ -23,7 +23,7 @@
 #
 # What it builds: a single fat jar with
 # Main-Class: com.android.tools.build.jetifier.standalone.Main
-# so the Go code can keep running `java -jar lib/tools/jetifier.jar -i -o`.
+# so the Go code can keep running `java -jar tools/jetifier.jar -i -o`.
 # Contents (all from Maven Central / dl.google.com, hashes verified below):
 #   jetifier-standalone 1.0.0-beta10  (Main + TopOfTreeBuilder)
 #   jetifier-processor   1.0.0-beta10
@@ -33,11 +33,11 @@
 #   commons-cli 1.3.1, annotations 13.0
 #
 # Usage (run from the repo root):
-#   scripts/rebuild-jetifier-jar.sh [--out lib/tools/jetifier.jar]
+#   scripts/rebuild-jetifier-jar.sh [--out tools/jetifier.jar]
 # Requires: curl, unzip, sha1sum/sha256sum, python3, JDK `jar` on PATH.
 set -euo pipefail
 
-OUT="lib/tools/jetifier.jar"
+OUT="tools/jetifier.jar"
 if [[ "${1:-}" == "--out" ]]; then OUT="${2:?}"; fi
 # Resolve the output path before changing directory.
 ABS_OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"

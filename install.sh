@@ -5,24 +5,28 @@
 #   $HOME/.aixfy            (or $AIXFY_INSTALL / --install-dir)
 #     aixfy                 the binary (aixfy.exe on Windows — see install.ps1)
 #     icon.png              the default extension icon shipped with aixfy
-#     lib/                  the tool tree (tools/, kotlin-compiler/,
-#                            proguard/, android/, appinventor/)
-#   The binary and lib/ sit side by side in ONE directory, exactly like
-#   the portable dist/ folder (package.sh). That is deliberate: aixfy
-#   locates lib/ next to its own executable, so a bin/ + sibling lib/
-#   layout would not work without changing the resolution. PATH points
-#   at the install root itself.
+#     platform/             the bundled compile SDK (android-<level>/android.jar)
+#     runtime/              the App Inventor runtime jars (AndroidRuntime.jar, ...)
+#     compilers/            the Kotlin + Xtend compilers
+#     optimizers/           ProGuard + R8/D8
+#     tools/                processor, desugar, relocator, Gradle launcher, ...
+#   The binary and the tool dirs sit side by side in ONE directory,
+#   exactly like the portable dist/ folder (package.sh). That is
+#   deliberate: aixfy locates the tool tree next to its own
+#   executable, so a bin/ + sibling tool-dirs layout would not work
+#   without changing the resolution. PATH points at the install root
+#   itself.
 #
 # User data lives in the install root too (portable mode: the tool
 # treats the executable's directory as its home), and is never
 # touched here:
-#   <install root>/lib/dependencies/   downloaded extension dependencies
+#   <install root>/dependencies/      downloaded extension dependencies
 #   <install root>/cache/              CacheBox indexes
 #   <install root>/icon.png           the user's own default icon — the
 #     installer only writes this file when it does not exist yet
 #   <install root>/temp/              upgrade staging
-#   A legacy non-portable install (binary somewhere else, no lib/
-#   next to it) keeps the same files under the per-user data dir
+#   A legacy non-portable install (binary somewhere else, no tool
+#   tree next to it) keeps the same files under the per-user data dir
 #   instead (Linux ~/.config/aixfy, macOS ~/Library/Application
 #   Support/aixfy, Windows %APPDATA%\aixfy).
 #   Gradle keeps its own module cache in ~/.aixfy-gradle.
@@ -33,7 +37,7 @@
 #   ./install.sh [--install-dir DIR] [--version vX.Y.Z] [--from-dir dist/]
 #                [-y|--yes|--setup-path] [--no-modify-path] [--force]
 #
-#   --from-dir DIR   install from a local dist/ tree (binary + lib/) —
+#   --from-dir DIR   install from a local dist/ tree (binary + tool dirs) —
 #                    no download. Used for local testing and air-gapped
 #                    installs: ./package.sh && ./install.sh --from-dir dist/
 #   --version vX.Y.Z install that release (default: latest release).
@@ -190,18 +194,20 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
 if [ -n "$FROM_DIR" ]; then
-  # Local install: the dist/ tree package.sh builds (binary + lib/ +
-  # icon.png). No download, no version to resolve.
+  # Local install: the dist/ tree package.sh builds (binary + tool
+  # dirs + icon.png). No download, no version to resolve.
   if [ ! -f "$FROM_DIR/aixfy" ]; then
     echo "Error: $FROM_DIR/aixfy not found — --from-dir needs a dist/ tree (run ./package.sh first, or point at one)."
     exit 1
   fi
-  if [ ! -d "$FROM_DIR/lib" ]; then
-    echo "Error: $FROM_DIR/lib not found — --from-dir needs a dist/ tree with lib/."
+  if [ ! -d "$FROM_DIR/platform" ] && [ ! -d "$FROM_DIR/tools" ]; then
+    echo "Error: $FROM_DIR has no tool dirs — --from-dir needs a dist/ tree with the tool tree (platform/, runtime/, ...)."
     exit 1
   fi
   cp "$FROM_DIR/aixfy" "$STAGE/aixfy"
-  cp -R "$FROM_DIR/lib" "$STAGE/lib"
+  for tool_dir in platform runtime compilers optimizers tools; do
+    if [ -d "$FROM_DIR/$tool_dir" ]; then cp -R "$FROM_DIR/$tool_dir" "$STAGE/"; fi
+  done
   if [ -f "$FROM_DIR/icon.png" ]; then cp "$FROM_DIR/icon.png" "$STAGE/icon.png"; fi
   VERSION="local"
 else
@@ -250,18 +256,19 @@ else
   fi
   verify_checksum "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_SUM" "$TOOLS_ARCHIVE"
   unzip -q -o "$STAGE/$ARCHIVE" -d "$STAGE/bin-extract"
-  mkdir -p "$STAGE/lib"
-  unzip -q -o "$STAGE/$TOOLS_ARCHIVE" -d "$STAGE/lib"
+  # The tools archive holds the tool dirs at its top level
+  # (platform/, runtime/, compilers/, optimizers/, tools/).
+  unzip -q -o "$STAGE/$TOOLS_ARCHIVE" -d "$STAGE"
   mv "$STAGE/bin-extract/aixfy" "$STAGE/aixfy"
   rm -rf "$STAGE/bin-extract" "$STAGE/$ARCHIVE" "$STAGE/$TOOLS_ARCHIVE"
 fi
 chmod 755 "$STAGE/aixfy"
 
 # Install into place. Only the distribution's own files are replaced
-# (binary, icon.png, and the managed lib/ dirs); anything else under
+# (binary, icon.png, and the managed tool dirs); anything else under
 # the install root is left alone — including a legacy portable
-# dependency store (lib/dependencies/ or lib/repository/) and
-# lib/cache/, which are user data.
+# dependency store (dependencies/ or repository/) and cache/, which
+# are user data.
 mkdir -p "$INSTALL_DIR"
 # Copy to a temp name and rename over the old binary: cp truncates
 # the destination in place, so replacing a binary that is currently
@@ -275,28 +282,27 @@ mv "$INSTALL_DIR/aixfy.new" "$INSTALL_DIR/aixfy"
 # portable install the user's own default icon lives at this same
 # path (<install root>/icon.png), and reinstalling must not clobber it.
 if [ -f "$STAGE/icon.png" ] && [ ! -f "$INSTALL_DIR/icon.png" ]; then cp "$STAGE/icon.png" "$INSTALL_DIR/icon.png"; fi
-mkdir -p "$INSTALL_DIR/lib"
-for sub in tools kotlin-compiler proguard android appinventor; do
-  if [ -d "$STAGE/lib/$sub" ]; then
+for sub in platform runtime compilers optimizers tools; do
+  if [ -d "$STAGE/$sub" ]; then
     # Copy to a temp name first and only then swap it in: the old
     # code deleted the installed dir BEFORE copying, so a failed
     # copy (disk full, I/O error) left the install broken with no
     # way back. A failed copy now aborts with the old dir untouched.
-    rm -rf "$INSTALL_DIR/lib/$sub.new" "$INSTALL_DIR/lib/$sub.old"
-    if ! cp -R "$STAGE/lib/$sub" "$INSTALL_DIR/lib/$sub.new"; then
-      echo "Error: failed to install lib/$sub."
-      rm -rf "$INSTALL_DIR/lib/$sub.new"
+    rm -rf "$INSTALL_DIR/$sub.new" "$INSTALL_DIR/$sub.old"
+    if ! cp -R "$STAGE/$sub" "$INSTALL_DIR/$sub.new"; then
+      echo "Error: failed to install $sub/."
+      rm -rf "$INSTALL_DIR/$sub.new"
       exit 1
     fi
-    if [ -d "$INSTALL_DIR/lib/$sub" ]; then
-      mv "$INSTALL_DIR/lib/$sub" "$INSTALL_DIR/lib/$sub.old"
+    if [ -d "$INSTALL_DIR/$sub" ]; then
+      mv "$INSTALL_DIR/$sub" "$INSTALL_DIR/$sub.old"
     fi
-    if ! mv "$INSTALL_DIR/lib/$sub.new" "$INSTALL_DIR/lib/$sub"; then
-      echo "Error: failed to install lib/$sub."
-      mv "$INSTALL_DIR/lib/$sub.old" "$INSTALL_DIR/lib/$sub" 2>/dev/null
+    if ! mv "$INSTALL_DIR/$sub.new" "$INSTALL_DIR/$sub"; then
+      echo "Error: failed to install $sub/."
+      mv "$INSTALL_DIR/$sub.old" "$INSTALL_DIR/$sub" 2>/dev/null
       exit 1
     fi
-    rm -rf "$INSTALL_DIR/lib/$sub.old"
+    rm -rf "$INSTALL_DIR/$sub.old"
   fi
 done
 rm -rf "$STAGE"

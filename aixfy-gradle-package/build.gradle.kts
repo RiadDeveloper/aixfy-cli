@@ -56,7 +56,7 @@ tasks.named<ShadowJar>("shadowJar") {
     archiveVersion.set("")
     
     // Output directly to the Go CLI tools directory
-    destinationDirectory.set(file("../lib/tools"))
+    destinationDirectory.set(file("../tools"))
     
     manifest {
         attributes["Main-Class"] = "com.riaddeveloper.aixfy.gradlepackage.MainKt"

@@ -2,7 +2,7 @@
 //
 // A directly declared library is one listed under `dependencies:`,
 // `shared_deps:`, `provided_dependencies:` or `compile_time:`, plus
-// the jars bundled in lib/appinventor/. An override entry names
+// the jars bundled in runtime/. An override entry names
 // its replacement — a Maven coordinate (group:artifact:version) or a
 // local .jar/.aar file in deps/ — and the replacement takes the
 // declared artifact's place in BOTH the compile classpath AND the
@@ -225,7 +225,7 @@ func (ls *LibService) findBoxArtifact(groupID, artifactID string) *resolver.Arti
 // group:artifact of every remote entry directly declared under
 // dependencies:/shared_deps:/provided_dependencies:/compile_time:,
 // and the basename of every local file directly declared under
-// those lists (plus the bundled lib/appinventor/ jars). Only
+// those lists (plus the bundled runtime/ jars). Only
 // directly declared libraries are targets — a library that only
 // arrives transitively is still rejected, so a typo fails loudly
 // instead of silently overriding nothing.
@@ -241,7 +241,7 @@ func (ls *LibService) overrideTargetKeys(cfg *config.Config) (coords map[string]
 			coords[c.GroupID+":"+c.ArtifactID] = true
 		}
 	}
-	// The bundled provided jars: lib/appinventor/*.jar|aar.
+	// The bundled provided jars: runtime/*.jar|aar.
 	if dir, err := ls.fs.ResolveFilePath("appinventor"); err == nil {
 		if entries, err := os.ReadDir(dir); err == nil {
 			for _, e := range entries {

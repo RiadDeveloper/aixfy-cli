@@ -251,7 +251,7 @@ func absSlash(path string) string {
 // editorRelPath returns the path to write into a generated editor file:
 // a project-relative forward-slash path when the file lives inside the
 // project (deps/, .AIXFY/), an absolute forward-slash path otherwise
-// (tool lib/, per-user caches). Editor files are committed, so a
+// (tool tree, per-user caches). Editor files are committed, so a
 // relative path keeps them working on another machine; a path outside
 // the project cannot be made relative, and `aixfy ide` (or a build)
 // refreshes it after a fresh clone.
@@ -566,7 +566,7 @@ type vscodeSnippet struct {
 
 // aixfySnippets is the content of .vscode/aixfy.code-snippets: VS Code
 // snippets for the MIT annotations that actually ship in the bundled
-// jars, verified with javap against lib/appinventor/annotations.jar
+// jars, verified with javap against runtime/annotations.jar
 // (Asset, DesignerProperty, Extension, Options, SimpleEvent,
 // SimpleFunction, SimpleProperty, UsesNativeLibraries, and since
 // 2026-11-21 the full @Uses* set — UsesPermissions, UsesLibraries,

@@ -57,7 +57,7 @@ SCRIPT_RT=$(find_jar "kotlin-script-runtime-2.4.21.jar")
 DAEMON=$(find_jar "kotlin-daemon-embeddable-2.4.21.jar")
 COROUTINES=$(find_jar "kotlinx-coroutines-core-jvm-1.8.0.jar")
 SHADED_JSON="$PROJ/libs/shaded-json.jar"
-ANDROID_RT="$REPO_ROOT/lib/appinventor/AndroidRuntime.jar"
+ANDROID_RT="$REPO_ROOT/runtime/AndroidRuntime.jar"
 PROGUARD=$(find_jar "proguard-base-7.4.2.jar")
 PROGUARD_CORE=$(find_jar "proguard-core-9.1.1.jar")
 PG_STDLIB8=$(find_jar "kotlin-stdlib-jdk8-1.7.20.jar")
@@ -126,11 +126,11 @@ cat > "$WORK/proguard.conf" <<EOF
 EOF
 java -cp "$PROGUARD:$PROGUARD_CORE:$PG_STDLIB8:$PG_GSON:$PG_LOG4J_API:$PG_LOG4J_CORE:$PG_JSON" proguard.ProGuard @"$WORK/proguard.conf"
 echo "obfuscated jar: $(du -h "$WORK/obfuscated.jar" | cut -f1) bytes: $(stat -c %s "$WORK/obfuscated.jar")"
-cp "$WORK/obfuscated.jar" "$REPO_ROOT/lib/tools/aixfy-processor.jar"
-ls -la "$REPO_ROOT/lib/tools/aixfy-processor.jar"
+cp "$WORK/obfuscated.jar" "$REPO_ROOT/tools/aixfy-processor.jar"
+ls -la "$REPO_ROOT/tools/aixfy-processor.jar"
 
 echo "=== smoke check ==="
-OUT_JAR="$REPO_ROOT/lib/tools/aixfy-processor.jar"
+OUT_JAR="$REPO_ROOT/tools/aixfy-processor.jar"
 # javac discovers the processor through this services file; a rebuild
 # that lost it would silently produce no components.json.
 unzip -p "$OUT_JAR" META-INF/services/javax.annotation.processing.Processor | grep -q AixfyProcessor \

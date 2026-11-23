@@ -74,9 +74,9 @@ func TestP2C_JetifyOneWrapsWaitError(t *testing.T) {
 // is now restored after the rename.
 func TestP2C_JetifyOneRestoresOriginalMode(t *testing.T) {
 	javaExe := testJavaExe(t)
-	jetifierJar := filepath.Join(ideRepoRoot(t), "lib", "tools", "jetifier.jar")
+	jetifierJar := filepath.Join(ideRepoRoot(t), "tools", "jetifier.jar")
 	if _, err := os.Stat(jetifierJar); err != nil {
-		t.Skip("no jetifier.jar in the repo lib/")
+		t.Skip("no jetifier.jar in the repo tools/")
 	}
 	dir := t.TempDir()
 	f := filepath.Join(dir, "demo.jar")
@@ -554,7 +554,7 @@ func TestP2C_DoctorGitLFSWarnsWhenLauncherMissing(t *testing.T) {
 	}
 	d.lib = lib
 	if !d.gradleLauncherNeedsLFS() {
-		t.Fatal("test setup: with no lib/ anywhere the launcher jar should be missing")
+		t.Fatal("test setup: with no tool tree anywhere the launcher jar should be missing")
 	}
 	check := d.checkGitLFS(d.gradleLauncherNeedsLFS())
 	if gitLFSAvailable() {

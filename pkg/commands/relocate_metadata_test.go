@@ -116,9 +116,9 @@ func TestRelocateRewritesKotlinMetadataDescriptors(t *testing.T) {
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
-	relocatorJar := filepath.Join(filepath.Dir(thisFile), "..", "..", "lib", "tools", "aixfy-relocator.jar")
+	relocatorJar := filepath.Join(filepath.Dir(thisFile), "..", "..", "tools", "aixfy-relocator.jar")
 	if _, err := os.Stat(relocatorJar); err != nil {
-		t.Fatalf("aixfy-relocator.jar is missing from lib/tools: %v", err)
+		t.Fatalf("aixfy-relocator.jar is missing from tools/: %v", err)
 	}
 	compilerCp, stdlib := testKotlincClasspath(t)
 

@@ -1275,7 +1275,7 @@ func pickMigrateTarget(cwd string, args []string) migrateTarget {
 		_, errComp := os.Stat(filepath.Join(parent, "components", "build.xml"))
 		_, errMeta := os.Stat(filepath.Join(parent, "src", "META-INF", "services"))
 
-		// Template legacy has lib/appinventor, but not components/build.xml or src/META-INF/services
+		// Template legacy has runtime, but not components/build.xml or src/META-INF/services
 		if errLib == nil && os.IsNotExist(errComp) && os.IsNotExist(errMeta) {
 			return migrateTarget{kind: "template", path: args[0], aix: args[1]}
 		}

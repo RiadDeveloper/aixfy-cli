@@ -254,8 +254,8 @@ func TestApplyComponentOrderLeavesNoTempFile(t *testing.T) {
 // A9: manifest keys must stay confined to the install root and the
 // managed tool dirs.
 func TestConfinedToolPath(t *testing.T) {
-	root := "/opt/aixfy/lib"
-	ok := []string{"tools/a.jar", "kotlin-compiler/lib/x.jar", "appinventor/AndroidRuntime.jar"}
+	root := "/opt/aixfy"
+	ok := []string{"tools/a.jar", "compilers/kotlin-compiler/x.jar", "runtime/AndroidRuntime.jar"}
 	for _, name := range ok {
 		if _, err := confinedToolPath(root, name); err != nil {
 			t.Errorf("confinedToolPath(%q) rejected: %v", name, err)
@@ -268,6 +268,8 @@ func TestConfinedToolPath(t *testing.T) {
 		"dependencies/x.jar", // user data, not a managed dir
 		"cache/index.json",
 		"icon.png",
+		"appinventor/AndroidRuntime.jar", // old-layout name, not managed anymore
+		"kotlin-compiler/lib/x.jar",      // old-layout name, not managed anymore
 		"",
 	}
 	for _, name := range bad {

@@ -19,7 +19,7 @@ The main execution flow is implemented in Go. When `aixfy build` is invoked, the
 
 ### 2. The annotation processor (`aixfy-annotation-processor/`)
 
-Because App Inventor relies heavily on Java annotations (`@SimpleFunction`, `@SimpleEvent`, `@DesignerProperty`), Aixfy bundles a custom annotation processor (plain `javax.annotation.processing`). Kotlin sources compile with AixfyC, Aixfy's own Kotlin compiler driver (KaptCli is only the fallback when the AixfyC jar is absent); Java never uses Kapt. The processor also accepts Aixfy's short aliases for the MIT annotations (`@Component`, `@Designer`, `@Property`, `@Function`, `@Event` — same package, same attributes, same output); both spellings of one annotation on the same element is a build error. The short annotation classes live in the processor sources and are also added to `lib/appinventor/annotations.jar`, so they resolve on the extension compile classpath and in the editor exactly like the MIT ones.
+Because App Inventor relies heavily on Java annotations (`@SimpleFunction`, `@SimpleEvent`, `@DesignerProperty`), Aixfy bundles a custom annotation processor (plain `javax.annotation.processing`). Kotlin sources compile with AixfyC, Aixfy's own Kotlin compiler driver (KaptCli is only the fallback when the AixfyC jar is absent); Java never uses Kapt. The processor also accepts Aixfy's short aliases for the MIT annotations (`@Component`, `@Designer`, `@Property`, `@Function`, `@Event` — same package, same attributes, same output); both spellings of one annotation on the same element is a build error. The short annotation classes live in the processor sources and are also added to `runtime/annotations.jar`, so they resolve on the extension compile classpath and in the editor exactly like the MIT ones.
 
 - `aixfy-annotation-processor/src/main/kotlin/` — the source code for the custom annotation processor.
 - How it works: during the `javac` or `kotlinc` phase, this processor reads the AST of the user's extension code and writes its definitions into `components.json`. Types that crash at runtime (like `java.util.List`/`Map` in block signatures) are caught before compiling by the Go analyzer's `BlockReturnTypeRule`, not by the processor itself.
@@ -30,13 +30,16 @@ One of the most important architectural improvements in Aixfy is `pkg/analyzer`.
 
 Instead of letting `javac` blindly succeed and producing an `.aix` that crashes in App Inventor at runtime, the analyzer steps in twice. Before compiling, the source rules run: `BlockReturnTypeRule` rejects block signatures using types App Inventor cannot represent (for example `java.util.List` or `java.util.Map`), `DuplicateBlockRule` catches duplicate block names, `VersionBumpRule` checks version bumps, `MinSdkApiRule` flags APIs newer than the project's min SDK, `NamingConventionRule` warns when component, block or parameter names break MIT's UpperCamelCase convention, and `DispatchEventRule` fails the build when an event method's `dispatchEvent` call names the wrong event or passes the wrong number of arguments. After the annotation processor finishes, the post-compile rules run over `components.json`: `PropertyAlignmentRule` (property naming and default values), `AssetIntegrityRule` (icons and declared assets actually exist), and `NamespaceConflictRule` (component name collisions). An ERROR rule aborts the build with a fatal error; WARNING rules only warn.
 
-### 4. Bundled toolchain (`lib/`)
+### 4. Bundled toolchain (the install root)
 
 Aixfy bundles most of its own toolchain instead of relying on system-installed SDKs. It ships the exact versions of the tools it needs — except `javac`, which comes from your own JDK (`JAVA_HOME`/PATH), and `aixfy doctor` likewise needs a JDK installed to check against. (Building the CLI itself from source needs Go.)
 
-- `lib/tools/` — `d8.jar` (the modern Android dexer), the annotation processor jar, the desugarer, the Jetifier, and the relocator. ProGuard lives separately in `lib/proguard/` (`proguard-7.9.1.jar`).
-- `lib/kotlin-compiler/` — the AixfyC Kotlin compiler driver (fat jar wrapping kotlin-compiler-embeddable 2.4.21).
-- `lib/appinventor/` — the App Inventor runtime APIs (e.g., `annotations.jar`, `AndroidRuntime.jar`).
+- `tools/` — the annotation processor jar, the desugarer, the Jetifier, and the relocator.
+- `optimizers/r8/d8.jar` — the modern Android dexer (R8/D8 9.1.31). ProGuard lives separately in `optimizers/proguard/` (`proguard-7.9.1.jar`).
+- `compilers/kotlin-compiler/` — the AixfyC Kotlin compiler driver (fat jar wrapping kotlin-compiler-embeddable 2.4.21).
+- `compilers/xtend-compiler/` — the AixfyXtend Xtend compiler driver (fat jar driving Eclipse's 2.38.0 engine).
+- `platform/` — the bundled compile SDK (`android-36/android.jar`).
+- `runtime/` — the App Inventor runtime APIs (e.g., `annotations.jar`, `AndroidRuntime.jar`).
 - `javac` comes from the user's own JDK (`JAVA_HOME`/PATH); there is no bundled `javac` or `aapt2`.
 
 ## Where the features live

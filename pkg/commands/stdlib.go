@@ -27,7 +27,7 @@ import (
 
 // isKotlinStdlibCoord reports whether a dependency coordinate is the
 // Kotlin standard library (kotlin-stdlib and its -jdk7/-jdk8/-common
-// variants share the prefix; a lib/appinventor file named
+// variants share the prefix; a runtime file named
 // "annotations.jar" does not match — its coordinate is the bare file
 // name). This is narrower than isKotlinStdlibProvided (build.go),
 // which also matches org.jetbrains:annotations: the annotations jar

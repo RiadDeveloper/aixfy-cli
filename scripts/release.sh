@@ -19,8 +19,8 @@
 #   AIXFY-arm64-apple-darwin.zip   (contains aixfy)
 #   AIXFY-arm64-android.zip        (contains aixfy; Termux on Android)
 #   ... plus a <name>.sha256 checksum file for each archive.
-#   AIXFY-tools-<version>.zip (+ .sha256) — the whole lib/ tool tree
-#   (tools/, kotlin-compiler/, proguard/, android/, appinventor/),
+#   AIXFY-tools-<version>.zip (+ .sha256) — the whole tool tree
+#   (platform/, runtime/, compilers/, optimizers/, tools/),
 #   platform-independent, so ONE file serves all six binary zips.
 #   AIXFY-tools-<version>.manifest.json — path -> SHA-256 for every
 #   file in the tools archive. `aixfy upgrade` downloads the manifest
@@ -29,9 +29,8 @@
 #   own: the archive is verified against its .sha256, and every
 #   extracted file is verified against the manifest before install.
 #   User data is never in the tools archive: the dependency store
-#   (lib/dependencies/, old name lib/repository/) and lib/cache/ are
-#   machine-local and excluded here, exactly as package.sh excludes
-#   them from dist/.
+#   (dependencies/, old name repository/) and cache/ are machine-local
+#   and excluded here, exactly as package.sh excludes them from dist/.
 #
 # Requirements: go, zip, sha256sum (or shasum). Publishing also needs
 # gh (authenticated). --dry-run never touches gh.
@@ -169,12 +168,12 @@ build_and_zip darwin  arm64 "AIXFY-arm64-apple-darwin.zip"  "aixfy"
 # release host, same as the Windows/macOS/arm64 archives.
 build_and_zip android arm64 "AIXFY-arm64-android.zip"       "aixfy"
 
-# Tools archive: the lib/ tree `aixfy upgrade` updates, minus user
-# data. Built from the repo's lib/ as-is (run package.sh first if the
-# Kotlin tool jars need rebuilding). A fresh clone without
-# `git lfs pull` only has a 134-byte LFS pointer for the Gradle
-# launcher jar — fail fast instead of shipping the pointer.
-GRADLE_JAR="lib/tools/aixfy-gradle-9.9.2.jar"
+# Tools archive: the tool tree `aixfy upgrade` updates, minus user
+# data. Built from the repo's top-level tool dirs as-is (run
+# package.sh first if the Kotlin tool jars need rebuilding). A fresh
+# clone without `git lfs pull` only has a 134-byte LFS pointer for
+# the Gradle launcher jar — fail fast instead of shipping the pointer.
+GRADLE_JAR="tools/aixfy-gradle-9.9.2.jar"
 if [ -f "$GRADLE_JAR" ]; then
   if [ "$(wc -c < "$GRADLE_JAR" | tr -d ' ')" -le 1000 ]; then
     echo "Error: $GRADLE_JAR is an LFS pointer, not the real jar. Run 'git lfs pull' first."
@@ -189,16 +188,16 @@ TOOLS_MANIFEST="AIXFY-tools-$VERSION.manifest.json"
 echo "Building $TOOLS_ARCHIVE ..."
 TOOLS_STAGE="$OUT_DIR/stage-tools"
 mkdir -p "$TOOLS_STAGE"
-for sub in tools kotlin-compiler proguard android appinventor; do
-  if [ -d "lib/$sub" ]; then
-    cp -R "lib/$sub" "$TOOLS_STAGE/"
+# Exactly the five managed dirs: dependencies/ and cache/ live at
+# the root next to them but are user data and are never copied.
+for sub in platform runtime compilers optimizers tools; do
+  if [ -d "$sub" ]; then
+    cp -R "$sub" "$TOOLS_STAGE/"
   else
-    echo "Error: lib/$sub not found — cannot build the tools archive."
+    echo "Error: $sub/ not found — cannot build the tools archive."
     exit 1
   fi
 done
-# Machine-local user data must never ship (see header comment).
-rm -rf "$TOOLS_STAGE/dependencies" "$TOOLS_STAGE/repository" "$TOOLS_STAGE/cache"
 (cd "$TOOLS_STAGE" && zip -qr "../$TOOLS_ARCHIVE" .)
 echo "$(sha256_file "$OUT_DIR/$TOOLS_ARCHIVE")  $TOOLS_ARCHIVE" > "$OUT_DIR/$TOOLS_ARCHIVE.sha256"
 # Manifest: {"version": "...", "files": {"tools/x.jar": "<sha256>", ...}},

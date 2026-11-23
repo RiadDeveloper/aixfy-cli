@@ -3,12 +3,12 @@ package services
 // Dynamic compile_sdk: which android.jar the build compiles against.
 //
 // The default (no `compile_sdk:` key) is the bundled android.jar,
-// exactly as before — whatever lib/android/android-*/android.jar the
+// exactly as before — whatever platform/android-*/android.jar the
 // install ships. A `compile_sdk:` level is resolved in this order:
 //
 //  1. A bundled jar for that exact level:
-//     lib/android/android-<level>/android.jar (or the legacy
-//     libs/android-<level>.jar / appinventor/android-<level>.jar).
+//     platform/android-<level>/android.jar (or the legacy
+//     libs/android-<level>.jar / runtime/android-<level>.jar).
 //  2. The per-user dependency store: a jar downloaded earlier for the
 //     level is reused without any network.
 //  3. Download through the existing Maven resolver
@@ -25,7 +25,7 @@ package services
 // levels that ARE available, instead of compiling against the wrong
 // API or dying later in javac. To use such a level, copy that
 // platform's android.jar from an Android SDK into
-// lib/android/android-<level>/android.jar.
+// platform/android-<level>/android.jar.
 
 import (
 	"fmt"
@@ -72,24 +72,24 @@ func androidJarCoordinate(level int) string {
 // bundledAndroidJarPath returns the bundled android.jar for an exact
 // API level, or an error when the install ships no jar for it.
 func (ls *LibService) bundledAndroidJarPath(level int) (string, error) {
-	if path, err := ls.fs.ResolveFilePath("android", fmt.Sprintf("android-%d", level), "android.jar"); err == nil {
+	if path, err := ls.fs.ResolveFilePath("platform", fmt.Sprintf("android-%d", level), "android.jar"); err == nil {
 		return path, nil
 	}
 	if path, err := ls.fs.ResolveFilePath("libs", fmt.Sprintf("android-%d.jar", level)); err == nil {
 		return path, nil
 	}
-	if path, err := ls.fs.ResolveFilePath("appinventor", fmt.Sprintf("android-%d.jar", level)); err == nil {
+	if path, err := ls.fs.ResolveFilePath("runtime", fmt.Sprintf("android-%d.jar", level)); err == nil {
 		return path, nil
 	}
 	return "", fmt.Errorf("no bundled android.jar for API %d", level)
 }
 
 // BundledAndroidLevels lists the API levels the install ships a
-// bundled android.jar for (lib/android/android-<level>/android.jar,
-// plus the legacy libs/ and appinventor/ jars), ascending.
+// bundled android.jar for (platform/android-<level>/android.jar,
+// plus the legacy libs/ and runtime/ jars), ascending.
 func (ls *LibService) BundledAndroidLevels() []int {
 	seen := make(map[int]bool)
-	if dir, err := ls.fs.ResolveFilePath("android"); err == nil {
+	if dir, err := ls.fs.ResolveFilePath("platform"); err == nil {
 		if entries, err := os.ReadDir(dir); err == nil {
 			for _, entry := range entries {
 				if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "android-") {
@@ -103,7 +103,7 @@ func (ls *LibService) BundledAndroidLevels() []int {
 			}
 		}
 	}
-	for _, parent := range []string{"libs", "appinventor"} {
+	for _, parent := range []string{"libs", "runtime"} {
 		if dir, err := ls.fs.ResolveFilePath(parent); err == nil {
 			if entries, err := os.ReadDir(dir); err == nil {
 				for _, entry := range entries {
@@ -155,7 +155,7 @@ func (ls *LibService) availableCompileSDKLevels() string {
 // no bundled jar and no published artifact: it names the level and
 // lists every level that IS available, plus the escape hatch.
 func (ls *LibService) unavailableCompileSDKError(level int) error {
-	return fmt.Errorf("compile_sdk %d is not available: no android.jar for API %d is bundled with this install, and com.google.android:android publishes no artifact for API %d on Maven Central or the Google Maven repo (only old API levels were ever published). Available compile_sdk levels — %s. To use API %d, copy that platform's android.jar from an Android SDK into lib/android/android-%d/android.jar",
+	return fmt.Errorf("compile_sdk %d is not available: no android.jar for API %d is bundled with this install, and com.google.android:android publishes no artifact for API %d on Maven Central or the Google Maven repo (only old API levels were ever published). Available compile_sdk levels — %s. To use API %d, copy that platform's android.jar from an Android SDK into platform/android-%d/android.jar",
 		level, level, level, ls.availableCompileSDKLevels(), level, level)
 }
 

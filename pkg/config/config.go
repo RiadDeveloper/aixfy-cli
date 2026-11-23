@@ -226,7 +226,7 @@ type Config struct {
 	// extension compiles against. 0 (absent) means the bundled
 	// android.jar, exactly as before. Any other value must be a real
 	// API level (1-37) at least min_sdk; a level with a bundled jar
-	// (lib/android/android-<level>/) uses that jar, otherwise the jar
+	// (platform/android-<level>/) uses that jar, otherwise the jar
 	// is downloaded through the resolver (see
 	// LibService.AndroidJarPathFor) and the build fails loudly when
 	// the level cannot be obtained.
@@ -352,7 +352,7 @@ type Config struct {
 	// not the declared one. The named declared library must exist
 	// (declare it under dependencies:, shared_deps:,
 	// provided_dependencies: or compile_time:, or override a jar
-	// bundled in lib/appinventor/) and the replacement must
+	// bundled in runtime/) and the replacement must
 	// resolve (run `aixfy sync` for a remote coordinate, or put
 	// the file in deps/) — otherwise the build fails loudly.
 	// With the Gradle resolver, an override to an OLDER version

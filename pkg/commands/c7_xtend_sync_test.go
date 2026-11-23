@@ -73,9 +73,9 @@ func TestDevDepsNeedSyncNoXtendNoCheck(t *testing.T) {
 // sync even when the build-libs box is empty.
 func TestDevDepsNeedSyncXtendBundledJar(t *testing.T) {
 	dir := t.TempDir()
-	jarDir := filepath.Join(dir, "lib", "xtend-compiler")
+	jarDir := filepath.Join(dir, "compilers", "xtend-compiler")
 	if err := os.MkdirAll(jarDir, 0755); err != nil {
-		t.Fatalf("mkdir lib/xtend-compiler: %v", err)
+		t.Fatalf("mkdir compilers/xtend-compiler: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(jarDir, "aixfy-xtend-compiler-2.38.0.jar"), []byte("fake"), 0644); err != nil {
 		t.Fatalf("write fake driver jar: %v", err)

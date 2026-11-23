@@ -32,7 +32,7 @@ repo.
 
 A fresh install downloads two things: the small binary zip for your
 OS/arch, and the tools archive (`AIXFY-tools-<version>.zip`, ~300 MB
-compressed) with the whole `lib/` tool tree. Both are SHA-256 verified
+compressed) with the whole tool tree. Both are SHA-256 verified
 against the release's `.sha256` files; an unverified download is refused
 unless `--force` is given. The installer then verifies itself: it runs the
 installed `aixfy --help` from a fresh shell in an unrelated directory.
@@ -62,14 +62,15 @@ a JDK.
 
 One layout, identical on every OS: same folder names, same file names,
 same relative places. The install dir is the portable `dist/` folder
-(binary + `lib/` side by side). Because the installers create a
-portable-style install — `lib/` sits next to the binary — the tool
-treats the install root as its home, so user data lives under the
-install root too (and in a legacy non-portable install, where the binary
-has no `lib/` next to it, the same files live under the per-user data
-dir instead: Linux `~/.config/aixfy`, macOS
-`~/Library/Application Support/aixfy`, Windows `%APPDATA%\aixfy`).
-Neither an install nor an update ever replaces user data.
+(the binary plus the tool dirs side by side). The installers create a
+portable-style install — the tool dirs sit next to the binary — so the
+tool treats the install root as its home, and user data lives under
+the install root too. A legacy non-portable install, where the binary
+has no tool tree next to it, keeps the same files under the per-user
+data dir instead (Linux `~/.config/aixfy`, macOS
+`~/Library/Application Support/aixfy`, Windows `%APPDATA%\aixfy`) —
+same layout, different root. Neither an install nor an update ever
+replaces user data.
 
 ```
 Install root  ($HOME/.aixfy, %USERPROFILE%\.aixfy, or $AIXFY_INSTALL)
@@ -78,28 +79,29 @@ Install root  ($HOME/.aixfy, %USERPROFILE%\.aixfy, or $AIXFY_INSTALL)
                         when absent: in this layout the user's own default
                         icon lives at this same path, and reinstalling
                         must not clobber it.
-  lib/
-    tools/              aixfy-processor.jar, aixfy-desugar.jar, aixfy-relocator.jar,
-                        aixfy-gradle-9.9.2.jar (Gradle launcher), d8.jar, jetifier.jar, ...
-    kotlin-compiler/    kotlin-compiler-2.4.21.jar (AixfyC driver)
-    proguard/           proguard-7.9.1.jar
-    android/            android-36/android.jar (compile SDK)
-    appinventor/        AndroidRuntime.jar, annotations.jar, ...
-    dependencies/       the dependency store: downloaded Maven artifacts in
+  platform/             android-36/android.jar (compile SDK)
+  runtime/              AndroidRuntime.jar, annotations.jar, ...
+  compilers/            kotlin-compiler/kotlin-compiler-2.4.21.jar (AixfyC driver)
+                        xtend-compiler/aixfy-xtend-compiler-2.38.0.jar (AixfyXtend driver)
+                        kotlinc/ (stock kotlinc distribution, fetched by `aixfy sync`)
+  optimizers/           proguard/proguard-7.9.1.jar
+                        r8/d8.jar (R8/D8 9.1.31)
+  tools/                aixfy-processor.jar, aixfy-desugar.jar, aixfy-relocator.jar,
+                        aixfy-gradle-9.9.2.jar (Gradle launcher), jetifier.jar, ...
+  dependencies/         the dependency store: downloaded Maven artifacts in
                         Maven layout (group/artifact/version/...). This is
                         the built-in Maven engine's cache. Old installs had
                         this folder under the name `repository/`; it is moved
                         once to `dependencies/` on first use (see below).
-    .aixfy-tools-manifest.json   what `aixfy upgrade` last installed (internal)
   cache/                CacheBox indexes (provided deps, build tools,
                         extension deps) — indexes, not the jars themselves
   temp/                 upgrade staging (removed after a successful upgrade)
+  .aixfy-tools-manifest.json   what `aixfy upgrade` last installed (internal)
 
-Legacy non-portable install (binary with no lib/ next to it):
-  same files, but the tool dirs sit at the top level of the data dir
+Legacy non-portable install (binary with no tool tree next to it):
+  same files, same layout, under the data dir instead
   (Linux ~/.config/aixfy, macOS ~/Library/Application Support/aixfy,
-  Windows %APPDATA%\aixfy): tools/, kotlin-compiler/, proguard/,
-  android/, appinventor/, dependencies/, cache/, icon.png, temp/.
+  Windows %APPDATA%\aixfy).
 
 Gradle home (all OSes): ~/.aixfy-gradle
   caches/modules-2/     Gradle's own module cache — the Gradle engine's
@@ -113,10 +115,29 @@ Deno (`~/.deno`), Bun (`~/.bun`), Flyctl (`~/.fly`) and Turso (`~/.turso`)
 and it keeps the install root distinct from the data dir. The data dir
 follows the OS config-dir convention (`os.UserConfigDir()`): XDG config on
 Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows.
-The binary and `lib/` sit side by side (not `bin/` + sibling `lib/`)
-because aixfy locates `lib/` next to its own executable; a `bin/` layout
-would need a second resolution path and would make the installed tree
-differ from the portable `dist/` tree.
+The binary and the tool dirs sit side by side (not `bin/` + sibling
+tool dirs) because aixfy locates the tool tree next to its own
+executable; a `bin/` layout would need a second resolution path and
+would make the installed tree differ from the portable `dist/` tree.
+
+### The old `lib/` layout
+
+Before this redesign the tool dirs lived under one `lib/` wrapper
+(`lib/tools/`, `lib/kotlin-compiler/`, `lib/proguard/`,
+`lib/android/`, `lib/appinventor/`, `lib/dependencies/`,
+`lib/cache/`). A new binary still builds against an unmigrated old
+install: path resolution tries the new layout first and falls back
+to the old `lib/` names, and `aixfy upgrade` migrates an old tree in
+place (tool dirs to their new homes, user data out of `lib/`) before
+comparing the manifest. The migration never clobbers a new-layout
+dir that already exists and is safe to re-run.
+
+One honest limit: the OLD binary (v1.0.0) cannot upgrade to a
+new-layout release — its upgrader rejects manifest paths outside
+its old managed dirs, and a released binary cannot be changed.
+Upgrading from v1.0.0 to a new-layout release means reinstalling
+with the new installer (one command: the installer replaces only
+the distribution's own files and never touches user data).
 
 ### The `repository/` → `dependencies/` rename
 
@@ -147,9 +168,11 @@ exactly what changed:
    `AIXFY-tools-<version>.zip` (one platform-independent file per release),
    verifies its SHA-256, verifies every extracted file against the
    manifest, and copies **only the changed/new files** under the managed
-   dirs (`tools/`, `kotlin-compiler/`, `proguard/`, `android/`,
-   `appinventor/`). Files the release no longer ships are removed from
+   dirs (`platform/`, `runtime/`, `compilers/`, `optimizers/`,
+   `tools/`). Files the release no longer ships are removed from
    those dirs. Unchanged files are untouched (same bytes, same mtime).
+   Before comparing the manifest, an old `lib/` install is migrated
+   in place to the new layout (see above).
 3. It replaces the binary and prints exactly what changed (binary
    version, which tool files, how many were already up to date).
 
@@ -168,7 +191,7 @@ token support (`--access-token` / `-t`).
 
 **Release shape and size cost** (`scripts/release.sh`): seven small
 binary-only zips (six OS/arch plus the Android/Termux one) plus ONE tools archive
-(the current 397 MB `lib/` tree — jars are
+(the current 397 MB tool tree — jars are
 already compressed, so zip barely shrinks them) plus its `.sha256` and
 the manifest. A delta (changed-jars-only) archive was considered and
 rejected: it would need release.sh to diff against the previous
@@ -209,11 +232,11 @@ the cached files before/after. Projects A and B declare the same dep
 at the same version; C declares a newer version of the same dep.
 
 **Maven engine** (`aixfy sync --maven`, gson via real Maven Central
-through the logging proxy; store `lib/dependencies/`):
+through the logging proxy; store `dependencies/`):
 
 | Run | Proxy traffic | Result |
 |---|---|---|
-| A — `gson:2.10.1` | 2 CONNECTs to repo1.maven.org, 481,508 B down | downloaded; `lib/dependencies/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar` (283,367 B) cached |
+| A — `gson:2.10.1` | 2 CONNECTs to repo1.maven.org, 481,508 B down | downloaded; `dependencies/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar` (283,367 B) cached |
 | B — same `gson:2.10.1` | **0 new proxy lines** | no re-download; jar mtime+size unchanged (mtime 1795045257); full `aixfy build --maven` then produced `com.example.cacheb-v1.0.aix` (363.9 KB) |
 | C — `gson:2.11.0` | 2 CONNECTs, 579,052 B down | v2 downloaded; v1 jar mtime unchanged, both versions cached side by side |
 
@@ -232,7 +255,7 @@ localhost TCP (the Gradle daemon never sees requests to 127.0.0.1 —
 the proxy logs stay empty and Java fails with `Connection reset` /
 `The server failed to respond with a valid HTTP response`). That is
 why the Gradle leg resolves from the sandbox's on-disk Maven mirrors
-(`~/workspace/maven-cache/maven2`, `~/workspace/aixfy-cli-go/lib/dependencies`)
+(`~/workspace/maven-cache/maven2`, `~/workspace/aixfy-cli-go/dependencies`)
 via the init scripts in `~/.aixfy-gradle/init.d/`, and why Gradle's
 `modules-2/files-2.1/` stays empty for these artifacts: for `file://`
 repos Gradle records metadata only and references the file in place.

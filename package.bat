@@ -22,7 +22,6 @@ echo ==^> Structuring dist/ directory...
 set "DIST_DIR=dist"
 if exist "%DIST_DIR%" rd /s /q "%DIST_DIR%"
 mkdir "%DIST_DIR%"
-mkdir "%DIST_DIR%\lib"
 
 :: Copy executable and default files
 :: Only delete the build output once the copy succeeded: an unchecked
@@ -42,7 +41,7 @@ if exist "%AIXFY_HOME%\icon.png" (
 
 :: 3. Rebuild the bundled Kotlin tools so dist/ ships fresh jars.
 :: (Same steps as package.sh: annotation processor, desugarer,
-:: relocator and Gradle launcher, whose jars live in lib/tools/.)
+:: relocator and Gradle launcher, whose jars live in tools/.)
 :: Uses the Gradle wrapper of each module; needs network on first run.
 :: NOTE: %errorlevel% must be captured into a variable immediately
 :: after each `call gradlew.bat`, BEFORE popd: popd resets %errorlevel%
@@ -61,7 +60,7 @@ if exist "%AIXFY_HOME%\aixfy-annotation-processor\gradlew.bat" (
         exit /b %GRADLE_ERR%
     )
 ) else (
-    echo [WARNING] gradlew.bat not found in aixfy-annotation-processor; using the existing lib\tools\aixfy-processor.jar
+    echo [WARNING] gradlew.bat not found in aixfy-annotation-processor; using the existing tools\aixfy-processor.jar
 )
 
 if exist "%AIXFY_HOME%\aixfy-desugar-core\gradlew.bat" (
@@ -75,7 +74,7 @@ if exist "%AIXFY_HOME%\aixfy-desugar-core\gradlew.bat" (
         exit /b %GRADLE_ERR%
     )
 ) else (
-    echo [WARNING] gradlew.bat not found in aixfy-desugar-core; using the existing lib\tools\aixfy-desugar.jar
+    echo [WARNING] gradlew.bat not found in aixfy-desugar-core; using the existing tools\aixfy-desugar.jar
 )
 
 if exist "%AIXFY_HOME%\aixfy-relocator\gradlew.bat" (
@@ -89,7 +88,7 @@ if exist "%AIXFY_HOME%\aixfy-relocator\gradlew.bat" (
         exit /b %GRADLE_ERR%
     )
 ) else (
-    echo [WARNING] gradlew.bat not found in aixfy-relocator; using the existing lib\tools\aixfy-relocator.jar
+    echo [WARNING] gradlew.bat not found in aixfy-relocator; using the existing tools\aixfy-relocator.jar
 )
 
 if exist "%AIXFY_HOME%\aixfy-gradle-package\gradlew.bat" (
@@ -103,7 +102,7 @@ if exist "%AIXFY_HOME%\aixfy-gradle-package\gradlew.bat" (
         exit /b %GRADLE_ERR%
     )
 ) else (
-    echo [WARNING] gradlew.bat not found in aixfy-gradle-package; using the existing lib\tools\aixfy-gradle-9.9.2.jar
+    echo [WARNING] gradlew.bat not found in aixfy-gradle-package; using the existing tools\aixfy-gradle-9.9.2.jar
 )
 
 :: 4. Build AixfyC compiler driver
@@ -121,63 +120,62 @@ if exist "%AIXFY_HOME%\aixfy-kotlin-compiler\gradlew.bat" (
         exit /b %GRADLE_ERR%
     )
 
-    if not exist "%AIXFY_HOME%\lib\kotlin-compiler" mkdir "%AIXFY_HOME%\lib\kotlin-compiler"
+    if not exist "%AIXFY_HOME%\compilers\kotlin-compiler" mkdir "%AIXFY_HOME%\compilers\kotlin-compiler"
     :: Verify the freshly built jar exists BEFORE deleting the old one:
     :: if the Gradle build produced nothing (rename/failure), deleting
-    :: first would leave lib\ with no kotlin-compiler jar at all.
+    :: first would leave compilers\ with no kotlin-compiler jar at all.
     if not exist "%AIXFY_HOME%\aixfy-kotlin-compiler\build\libs\kotlin-compiler-*.jar" (
         echo [ERROR] No kotlin-compiler-*.jar found in build output.
         exit /b 1
     )
     :: Delete any stale versioned jars so only the freshly built one remains
-    del /Q "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" 2>nul
+    del /Q "%AIXFY_HOME%\compilers\kotlin-compiler\kotlin-compiler-*.jar" 2>nul
     :: Copy the newly built fat jar (Gradle names it based on archiveVersion in build.gradle.kts)
     for %%f in ("%AIXFY_HOME%\aixfy-kotlin-compiler\build\libs\kotlin-compiler-*.jar") do (
-        copy /Y "%%f" "%AIXFY_HOME%\lib\kotlin-compiler\" > nul
+        copy /Y "%%f" "%AIXFY_HOME%\compilers\kotlin-compiler\" > nul
         set "COPY_ERR=!errorlevel!"
         if !COPY_ERR! neq 0 (
-            echo [ERROR] Failed to copy %%~nxf to lib\kotlin-compiler\.
+            echo [ERROR] Failed to copy %%~nxf to compilers\kotlin-compiler\.
             exit /b !COPY_ERR!
         )
         echo ==^> Installed: %%~nxf
     )
-    if not exist "%AIXFY_HOME%\lib\kotlin-compiler\kotlin-compiler-*.jar" (
-        echo [ERROR] Failed to install kotlin-compiler jar into lib\kotlin-compiler\.
+    if not exist "%AIXFY_HOME%\compilers\kotlin-compiler\kotlin-compiler-*.jar" (
+        echo [ERROR] Failed to install kotlin-compiler jar into compilers\kotlin-compiler\.
         exit /b 1
     )
 ) else (
-    echo [WARNING] gradlew.bat not found in aixfy-kotlin-compiler; using the existing lib\kotlin-compiler\kotlin-compiler-*.jar
+    echo [WARNING] gradlew.bat not found in aixfy-kotlin-compiler; using the existing compilers\kotlin-compiler\kotlin-compiler-*.jar
 )
 
 :: The Gradle launcher jar is a Git LFS file: a fresh clone without
 :: `git lfs pull` only has a 134-byte pointer for it — fail fast instead
 :: of shipping the pointer in dist/ (same guard as scripts/release.sh).
-if not exist "%AIXFY_HOME%\lib\tools\aixfy-gradle-9.9.2.jar" (
-    echo [ERROR] lib\tools\aixfy-gradle-9.9.2.jar not found — cannot package. Run 'git lfs pull' first.
+if not exist "%AIXFY_HOME%\tools\aixfy-gradle-9.9.2.jar" (
+    echo [ERROR] tools\aixfy-gradle-9.9.2.jar not found — cannot package. Run 'git lfs pull' first.
     exit /b 1
 )
-for %%F in ("%AIXFY_HOME%\lib\tools\aixfy-gradle-9.9.2.jar") do set "GRADLE_JAR_SIZE=%%~zF"
+for %%F in ("%AIXFY_HOME%\tools\aixfy-gradle-9.9.2.jar") do set "GRADLE_JAR_SIZE=%%~zF"
 if !GRADLE_JAR_SIZE! LEQ 1000 (
-    echo [ERROR] lib\tools\aixfy-gradle-9.9.2.jar is only !GRADLE_JAR_SIZE! bytes — it is an LFS pointer, not the real jar. Run 'git lfs pull' first.
+    echo [ERROR] tools\aixfy-gradle-9.9.2.jar is only !GRADLE_JAR_SIZE! bytes — it is an LFS pointer, not the real jar. Run 'git lfs pull' first.
     exit /b 1
 )
 
-:: 5. Copy compiler & dependencies from project root.
-:: lib\dependencies\ is the machine-local dependency store (rebuilt by
-:: `aixfy sync`) — it must not ship in dist/.
+:: 5. Copy the tool tree from the project root: exactly the five
+:: managed dirs (platform\, runtime\, compilers\, optimizers\,
+:: tools\). dependencies\ and cache\ are machine-local user data
+:: (the dependency store, rebuilt by `aixfy sync`, and the CacheBox
+:: indexes) -- they live at the root next to the tool dirs but must
+:: never ship in dist/.
 echo ==^> Bundling local compilers and libraries...
-xcopy /E /I /Y "%AIXFY_HOME%\lib" "%DIST_DIR%\lib" > nul
-set "XCOPY_ERR=!errorlevel!"
-if !XCOPY_ERR! neq 0 (
-    echo [ERROR] Failed to copy lib\ directory to dist\ ^(xcopy error !XCOPY_ERR!^).
-    exit /b !XCOPY_ERR!
+for %%d in (platform runtime compilers optimizers tools) do (
+    xcopy /E /I /Y "%AIXFY_HOME%\%%d" "%DIST_DIR%\%%d" > nul
+    set "XCOPY_ERR=!errorlevel!"
+    if !XCOPY_ERR! neq 0 (
+        echo [ERROR] Failed to copy %%d\ directory to dist\ ^(xcopy error !XCOPY_ERR!^).
+        exit /b !XCOPY_ERR!
+    )
 )
-if exist "%DIST_DIR%\lib\dependencies" rd /s /q "%DIST_DIR%\lib\dependencies"
-:: Defensive: a working tree synced by an older aixfy still has
-:: the store under its old name.
-if exist "%DIST_DIR%\lib\repository" rd /s /q "%DIST_DIR%\lib\repository"
-:: Machine-local user data must never ship in dist/.
-if exist "%DIST_DIR%\lib\cache" rd /s /q "%DIST_DIR%\lib\cache"
 
 :: 6. Smoke test: the built executable and every jar the Go code
 :: resolves must exist in dist/ (the executable used to be missing
@@ -186,16 +184,16 @@ echo ==^> Verifying packaged tools...
 set "MISSING=0"
 for %%j in (
     "aixfy.exe"
-    "lib\tools\aixfy-processor.jar"
-    "lib\tools\aixfy-desugar.jar"
-    "lib\tools\aixfy-relocator.jar"
-    "lib\tools\aixfy-gradle-9.9.2.jar"
-    "lib\tools\d8.jar"
-    "lib\tools\jetifier.jar"
-    "lib\tools\asm-9.6.jar"
-    "lib\proguard\proguard-7.9.1.jar"
-    "lib\tools\rt.jar"
-    "lib\android\android-36\android.jar"
+    "tools\aixfy-processor.jar"
+    "tools\aixfy-desugar.jar"
+    "tools\aixfy-relocator.jar"
+    "tools\aixfy-gradle-9.9.2.jar"
+    "optimizers\r8\d8.jar"
+    "tools\jetifier.jar"
+    "tools\asm-9.11.1.jar"
+    "optimizers\proguard\proguard-7.9.1.jar"
+    "tools\rt.jar"
+    "platform\android-36\android.jar"
 ) do (
     if not exist "%DIST_DIR%\%%~j" (
         echo [ERROR] Missing in dist: %%~j
@@ -207,14 +205,14 @@ for %%j in (
 :: hardcoded name here drifted after the Phase 4 bump to 2.4.21
 :: (package.sh was updated, this file was not) and failed every
 :: Windows package run at the last step.
-if not exist "%DIST_DIR%\lib\kotlin-compiler\kotlin-compiler-*.jar" (
-    echo [ERROR] Missing in dist: lib\kotlin-compiler\kotlin-compiler-*.jar
+if not exist "%DIST_DIR%\compilers\kotlin-compiler\kotlin-compiler-*.jar" (
+    echo [ERROR] Missing in dist: compilers\kotlin-compiler\kotlin-compiler-*.jar
     set "MISSING=1"
 )
-:: lib\appinventor\ is a whole tree, not one file: require at least
+:: runtime\ is a whole tree, not one file: require at least
 :: one jar in it (AndroidRuntime.jar at minimum).
-if not exist "%DIST_DIR%\lib\appinventor\*.jar" (
-    echo [ERROR] Missing in dist: lib\appinventor\ (no jars)
+if not exist "%DIST_DIR%\runtime\*.jar" (
+    echo [ERROR] Missing in dist: runtime\ (no jars)
     set "MISSING=1"
 )
 if "%MISSING%"=="1" (
@@ -228,5 +226,5 @@ echo ============================================================
 echo [SUCCESS] Portable Go CLI package created under dist/
 echo Folder contains:
 echo   - dist/aixfy.exe
-echo   - dist/lib/
+echo   - dist/platform/ dist/runtime/ dist/compilers/ dist/optimizers/ dist/tools/
 echo ============================================================

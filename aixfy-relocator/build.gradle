@@ -48,7 +48,7 @@ shadowJar {
 }
 
 task copyRelocatorJar(type: Copy, dependsOn: shadowJar) {
-    def toolsDir = file("${rootProject.projectDir}/../lib/tools")
+    def toolsDir = file("${rootProject.projectDir}/../tools")
     doFirst {
         toolsDir.mkdirs()
     }

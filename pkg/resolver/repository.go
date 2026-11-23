@@ -219,20 +219,52 @@ func dependencyStorePath(parent string) string {
 func DefaultLocalRepository() *LocalRepository {
 	hasLocalLib := false
 	var localRepoPath string
+	// The dependency store lives under the tool tree: in the new
+	// layout at <install root>/dependencies, in the old layout at
+	// <install root>/dependencies. isToolTreeDir mirrors the
+	// portable detection in services (this package cannot import
+	// it): any new-layout tool dir (platform/, runtime/,
+	// compilers/, optimizers/), the processor jar under tools/ (a
+	// bare tools/ dir alone is not a marker), or a lib/ dir marks
+	// the new or old layout respectively.
+	isToolTreeDir := func(dir string) bool {
+		for _, sub := range []string{"platform", "runtime", "compilers", "optimizers"} {
+			if fi, err := os.Stat(filepath.Join(dir, sub)); err == nil && fi.IsDir() {
+				return true
+			}
+		}
+		if fi, err := os.Stat(filepath.Join(dir, "tools", "aixfy-processor.jar")); err == nil && !fi.IsDir() {
+			return true
+		}
+		if fi, err := os.Stat(filepath.Join(dir, "lib")); err == nil && fi.IsDir() {
+			return true
+		}
+		return false
+	}
+	toolTreeParent := func(dir string) string {
+		if _, err := os.Stat(filepath.Join(dir, "lib")); err == nil {
+			if _, err := os.Stat(filepath.Join(dir, "platform")); err != nil {
+				if _, err := os.Stat(filepath.Join(dir, "tools", "aixfy-processor.jar")); err != nil {
+					return filepath.Join(dir, "lib")
+				}
+			}
+		}
+		return dir
+	}
 	exePath, errExe := os.Executable()
 	if errExe == nil {
 		exeDir := filepath.Dir(exePath)
-		if _, errStat := os.Stat(filepath.Join(exeDir, "lib")); errStat == nil {
+		if isToolTreeDir(exeDir) {
 			hasLocalLib = true
-			localRepoPath = dependencyStorePath(filepath.Join(exeDir, "lib"))
+			localRepoPath = dependencyStorePath(toolTreeParent(exeDir))
 		}
 	}
 	if !hasLocalLib {
 		cwd, errCwd := os.Getwd()
 		if errCwd == nil {
-			if _, errStat := os.Stat(filepath.Join(cwd, "lib")); errStat == nil {
+			if isToolTreeDir(cwd) {
 				hasLocalLib = true
-				localRepoPath = dependencyStorePath(filepath.Join(cwd, "lib"))
+				localRepoPath = dependencyStorePath(toolTreeParent(cwd))
 			}
 		}
 	}

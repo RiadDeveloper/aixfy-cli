@@ -57,7 +57,7 @@ fast_decompiled_temp/
 fastclidefaultvaluetest/
 scratch/
 *_bytecode.txt
-lib/tools/fast.jar
+tools/fast.jar
 
 # ─── Gradle and Build Globals ──────────────────────────────────────────
 .gradle/
@@ -84,7 +84,7 @@ id_rsa*
 
 # Local Maven repository cache (downloaded dependencies, machine-local).
 # Never commit — it is rebuilt by `aixfy sync`.
-# The store is lib/dependencies/ (renamed from lib/repository/ in
+# The store is dependencies/ (renamed from repository/ in
 # 2026-11; the old name stays ignored for older working trees).
-/lib/dependencies/
-/lib/repository/
+/dependencies/
+/repository/

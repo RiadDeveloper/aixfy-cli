@@ -1,5 +1,5 @@
 #!/bin/bash
-# Manual rebuild of the Gradle launcher jar (lib/tools/aixfy-gradle-9.9.2.jar)
+# Manual rebuild of the Gradle launcher jar (tools/aixfy-gradle-9.9.2.jar)
 # without Gradle (Gradle daemon TCP is blocked by the sandbox runtime).
 # Mirrors aixfy-gradle-package/build.gradle.kts (kotlinc, jvmToolchain 11,
 # shadowJar of gradle-tooling-api + slf4j-simple + stdlib, embedding the
@@ -124,8 +124,8 @@ java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT" org.jetbrains.kotlin.cli.jv
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
 echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
 
-BASE_JAR="$REPO_ROOT/lib/tools/aixfy-gradle-$PREV_VERSION.jar"
-OUT_JAR="$REPO_ROOT/lib/tools/aixfy-gradle-$GRADLE_VERSION.jar"
+BASE_JAR="$REPO_ROOT/tools/aixfy-gradle-$PREV_VERSION.jar"
+OUT_JAR="$REPO_ROOT/tools/aixfy-gradle-$GRADLE_VERSION.jar"
 [ -f "$BASE_JAR" ] || { echo "MISSING shipped jar to patch: $BASE_JAR"; exit 1; }
 cp "$BASE_JAR" "$WORK/orig.jar"
 

@@ -81,7 +81,7 @@ task obfuscateDesugarJar(type: proguard.gradle.ProGuardTask, dependsOn: shadowJa
 }
 
 task copyDesugarJar(type: Copy, dependsOn: obfuscateDesugarJar) {
-    def toolsDir = file("${rootProject.projectDir}/../lib/tools")
+    def toolsDir = file("${rootProject.projectDir}/../tools")
     doFirst {
         toolsDir.mkdirs()
     }

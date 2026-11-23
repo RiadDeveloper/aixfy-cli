@@ -1,6 +1,6 @@
 #!/bin/bash
 # Manual rebuild of the AixfyXtend driver jar
-# (lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar) without Gradle
+# (compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar) without Gradle
 # (Gradle daemon TCP is blocked by the sandbox runtime).
 # Mirrors aixfy-xtend-compiler/build.gradle.kts and
 # scripts/rebuild-aixfyc-jar.sh (kotlinc, jvmTarget 11 — the shipped
@@ -11,7 +11,7 @@
 # replacement). The 42 engine jars are the exact set the tool's own
 # resolver returns for XtendCoreCoord (verified: COUNT=42, ~26 MB);
 # they are resolved here from the on-disk Maven-layout stores by
-# coordinate, in store order (repo lib/dependencies first, then the
+# coordinate, in store order (repo dependencies/ first, then the
 # user store, then the local Maven cache, then the Gradle cache).
 # Merge order is the coordinate list below, first wins on duplicates:
 # driver classes are merged last so they win over any same-named
@@ -46,7 +46,7 @@ PROJ="$REPO_ROOT/aixfy-xtend-compiler"
 M2="$HOME_DIR/.gradle/caches/modules-2/files-2.1"
 MVN="$HOME_DIR/workspace/maven-cache/maven2"
 USTORE="$HOME_DIR/.config/aixfy/dependencies"
-RSTORE="$REPO_ROOT/lib/dependencies"
+RSTORE="$REPO_ROOT/dependencies"
 WORK="$HOME_DIR/workspace/aixfy-rebuild-work/aixfyxtend"
 rm -rf "$WORK"; mkdir -p "$WORK/classes"
 
@@ -166,7 +166,7 @@ java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT:$DAEMON:$COROUTINES" org.jet
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
 echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
 
-OUT_JAR="$REPO_ROOT/lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar"
+OUT_JAR="$REPO_ROOT/compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar"
 mkdir -p "$(dirname "$OUT_JAR")"
 
 echo "=== building shadow jar ==="

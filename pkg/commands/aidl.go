@@ -37,7 +37,7 @@ import (
 // have. findAidlTool looks in ANDROID_HOME/ANDROID_SDK_ROOT, then
 // — on Windows only — the Android Studio default SDK root
 // %LOCALAPPDATA%\Android\Sdk, then on PATH, then in a bundled
-// `lib/build-tools/` (for a future release that ships one), and
+// `build-tools/` (for a future release that ships one), and
 // fails loudly — naming every place checked and how to install
 // it — when no tool is found. A project with no .aidl files never
 // looks for the tool at all.
@@ -56,7 +56,7 @@ func aidlExeName() string {
 // Android Studio default SDK root %LOCALAPPDATA%\Android\Sdk
 // (a stock Studio install sets no ANDROID_HOME, so without this
 // step aidl was never found there), then `aidl` on PATH, then a
-// bundled lib/build-tools/ copy. The highest build-tools version
+// bundled build-tools/ copy. The highest build-tools version
 // wins — newer aidl understands newer AIDL syntax, and the tool is
 // backwards compatible with older .aidl files.
 func findAidlTool(fs *services.FileService) (string, error) {

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Manual rebuild of the AixfyC driver jar (lib/kotlin-compiler/kotlin-compiler-2.4.21.jar)
+# Manual rebuild of the AixfyC driver jar (compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar)
 # without Gradle (Gradle daemon TCP is blocked by the sandbox runtime).
 # Mirrors aixfy-kotlin-compiler/build.gradle.kts (kotlinc, jvmTarget 11
 # — the shipped jar's classes are major version 55 — shadowJar of the
@@ -94,7 +94,7 @@ java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT:$DAEMON:$COROUTINES" org.jet
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
 echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
 
-OUT_JAR="$REPO_ROOT/lib/kotlin-compiler/kotlin-compiler-2.4.21.jar"
+OUT_JAR="$REPO_ROOT/compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar"
 
 echo "=== building shadow jar ==="
 python3 - "$WORK/new.jar" "$WORK/classes" "$KOTLINC" "$KAPT" "$STDLIB" "$REFLECT" "$DAEMON" "$SCRIPT_RT" "$COROUTINES" "$TROVE" "$ANNOT" <<'PYEOF'

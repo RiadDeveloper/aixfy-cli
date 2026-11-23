@@ -107,9 +107,9 @@ func testObfuscateMarker(t *testing.T, javacArgs ...string) ([]byte, []byte) {
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
-	asmJar := filepath.Join(filepath.Dir(thisFile), "..", "..", "lib", "tools", "asm-9.11.1.jar")
+	asmJar := filepath.Join(filepath.Dir(thisFile), "..", "..", "tools", "asm-9.11.1.jar")
 	if _, err := os.Stat(asmJar); err != nil {
-		t.Fatalf("asm-9.11.1.jar is missing from lib/tools: %v", err)
+		t.Fatalf("asm-9.11.1.jar is missing from tools/: %v", err)
 	}
 
 	dir := t.TempDir()

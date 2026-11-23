@@ -18,7 +18,7 @@ import (
 //
 // The release carries, next to the small per-OS binary zips, ONE
 // platform-independent tools archive (AIXFY-tools-<version>.zip) with
-// the whole lib/ tree minus user data, plus a small manifest
+// the whole tool tree minus user data, plus a small manifest
 // (AIXFY-tools-<version>.manifest.json) mapping each tool file to its
 // SHA-256. The tools archive is ~300 MB compressed (the jars are
 // already compressed, so zip barely shrinks them) — downloading it on
@@ -28,17 +28,17 @@ import (
 // and then the upgrade is just the binary.
 //
 // Only the managed tool dirs are ever written or deleted:
-// tools/, kotlin-compiler/, proguard/, android/, appinventor/.
+// platform/, runtime/, compilers/, optimizers/, tools/.
 // User data is never touched: the dependency store (dependencies/),
 // cache/ (CacheBox indexes), the user's icon.png, and any other user
 // file under the install dir are preserved by construction — the code
 // below only copies files listed in the manifest and only deletes
 // files under a managed dir that the manifest no longer lists.
 
-// managedToolDirs are the lib/ subdirectories an upgrade owns. Anything
-// else under the install root (dependencies/, cache/, icon.png, user
-// files) is preserved.
-var managedToolDirs = []string{"tools", "kotlin-compiler", "proguard", "android", "appinventor"}
+// managedToolDirs are the install-root subdirectories an upgrade
+// owns. Anything else under the install root (dependencies/,
+// cache/, icon.png, user files) is preserved.
+var managedToolDirs = []string{"platform", "runtime", "compilers", "optimizers", "tools"}
 
 // installedToolsManifestFile is the manifest of the tool files
 // currently installed, written next to the managed dirs after every
@@ -47,8 +47,8 @@ var managedToolDirs = []string{"tools", "kotlin-compiler", "proguard", "android"
 const installedToolsManifestFile = ".aixfy-tools-manifest.json"
 
 // toolsManifest is the release's list of tool files and their hashes.
-// Paths are slash-separated and relative to the lib root (the dir
-// containing tools/, kotlin-compiler/, ...).
+// Paths are slash-separated and relative to the install root (the dir
+// containing platform/, runtime/, ...).
 type toolsManifest struct {
 	Version string            `json:"version"`
 	Files   map[string]string `json:"files"`
@@ -68,16 +68,114 @@ func toolsManifestName(version string) string {
 }
 
 // installLibRoot returns the directory that holds the managed tool
-// dirs: exeDir/lib (or cwd/lib) in a portable install, the data dir
-// itself in a legacy non-portable install, where the tool dirs sit at
-// the data dir's top level. It is the same resolution the rest of the
-// tool uses (ResolveLibPath, then the AIXFY_HOME fallback), so an
-// upgrade updates the files the running binary actually uses.
+// dirs: the install root itself (exe dir or cwd in a portable
+// install, the data dir in a legacy install — the tool dirs sit at
+// the top level in both cases now). It is the same resolution the
+// rest of the tool uses (ResolveLibPath), so an upgrade updates the
+// files the running binary actually uses. For an unmigrated
+// old-layout install it returns the lib/ subdirectory instead;
+// migrateOldLayout moves the tree first, so by the time the manifest
+// is compared the root is the new one.
 func installLibRoot(fs *services.FileService) string {
 	if libRoot, ok := fs.ResolveLibPath(); ok {
 		return libRoot
 	}
 	return fs.AIXFYHomeDir
+}
+
+// oldLayoutMoves maps each old-layout tool dir to its new home at
+// the install root (layout redesign 2026-11-23). The move sources
+// are looked up in two places: under lib/ (portable old install)
+// and directly at the root (legacy non-portable old install, whose
+// tool dirs already sat at the data-dir top level).
+var oldLayoutMoves = [][2]string{
+	{"android", "platform"},
+	{"appinventor", "runtime"},
+	{"kotlin-compiler", "compilers/kotlin-compiler"},
+	{"xtend-compiler", "compilers/xtend-compiler"},
+	{"proguard", "optimizers/proguard"},
+	{"tools", "tools"},
+}
+
+// oldLayoutUserData lists the user-data dirs that also move out of
+// lib/ during a migration (same rename, same filesystem, so it is
+// cheap). A failed move is tolerated — the resolver finds them in
+// place through the old-layout fallback — but a successful one
+// leaves no lib/ behind at all.
+var oldLayoutUserData = [][2]string{
+	{"dependencies", "dependencies"},
+	{"cache", "cache"},
+}
+
+// migrateOldLayout moves an old-layout tool tree to the new layout,
+// in place, under homeDir (the install root). Each old dir moves
+// only when its new home does not exist yet — a new home that
+// already exists is never clobbered, and the old dir is left in
+// place for the resolver's old-layout fallback, so an interrupted
+// migration is safe to re-run and never loses files. d8.jar/r8.jar
+// move from tools/ to optimizers/r8/ instead of following tools/.
+// The lib/ dir is removed when it ends up empty. A fresh or
+// already-migrated install is a no-op (returns false, nil).
+func migrateOldLayout(homeDir string) (bool, error) {
+	moved := false
+	move := func(src, dst string) error {
+		if _, err := os.Stat(dst); err == nil {
+			return nil // new home already exists — never clobber
+		}
+		if _, err := os.Stat(src); err != nil {
+			return nil // nothing to move
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			return err
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return err
+		}
+		moved = true
+		return nil
+	}
+	// d8.jar/r8.jar first: they live in tools/ in the old layout
+	// but in optimizers/r8/ in the new one.
+	for _, jar := range []string{"d8.jar", "r8.jar"} {
+		for _, base := range []string{filepath.Join(homeDir, "lib", "tools"), filepath.Join(homeDir, "tools")} {
+			src := filepath.Join(base, jar)
+			if _, err := os.Stat(src); err != nil {
+				continue
+			}
+			if err := move(src, filepath.Join(homeDir, "optimizers", "r8", jar)); err != nil {
+				return moved, fmt.Errorf("migrating %s: %w", src, err)
+			}
+			break
+		}
+	}
+	for _, mv := range oldLayoutMoves {
+		old, newHome := mv[0], mv[1]
+		for _, src := range []string{filepath.Join(homeDir, "lib", old), filepath.Join(homeDir, old)} {
+			if _, err := os.Stat(src); err != nil {
+				continue // nothing here — try the next source
+			}
+			if err := move(src, filepath.Join(homeDir, newHome)); err != nil {
+				return moved, fmt.Errorf("migrating %s: %w", src, err)
+			}
+			// Moved (or the new home already existed) — done
+			// with this dir.
+			break
+		}
+	}
+	for _, mv := range oldLayoutUserData {
+		old, newHome := mv[0], mv[1]
+		src := filepath.Join(homeDir, "lib", old)
+		if err := move(src, filepath.Join(homeDir, newHome)); err != nil {
+			// User data must never block an upgrade: warn by
+			// leaving it in place (the resolver still finds it).
+			continue
+		}
+	}
+	// Drop the lib/ wrapper when nothing is left in it.
+	if entries, err := os.ReadDir(filepath.Join(homeDir, "lib")); err == nil && len(entries) == 0 {
+		_ = os.Remove(filepath.Join(homeDir, "lib"))
+	}
+	return moved, nil
 }
 
 // confinedToolPath resolves a manifest file key against libRoot and
@@ -336,7 +434,7 @@ func restoreToolBackup(libRoot, backupDir string, applied []string) {
 		if !backedUp[name] {
 			// Only ever remove a confined tool path: applied names
 			// come from the manifest, so a hostile key must not
-			// turn the rollback into a delete outside lib/.
+			// turn the rollback into a delete outside the install root.
 			p, err := confinedToolPath(libRoot, name)
 			if err != nil {
 				continue

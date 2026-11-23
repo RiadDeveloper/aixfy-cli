@@ -975,7 +975,7 @@ func remoteConfigRoots(cfg *config.Config) []string {
 // to walk), so the same flag removed a different set depending on
 // `resolver:`. Only the box index entries are dropped (the same as
 // Retain after a sync); the artifact files stay in the shared
-// lib/dependencies cache, where other projects may still use them, and
+// dependencies cache, where other projects may still use them, and
 // the next sync re-indexes what it needs. Local files
 // (deps/*.jar/.aar) are never coordinates, so they are untouched.
 func (dc *DepsCommand) deleteRemoteDeps(cfg *config.Config) int {

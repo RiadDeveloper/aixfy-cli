@@ -18,7 +18,7 @@ import (
 func fakeDist(t *testing.T) string {
 	t.Helper()
 	dist := filepath.Join(t.TempDir(), "dist")
-	if err := os.MkdirAll(filepath.Join(dist, "lib", "tools"), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dist, "tools"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	// A stand-in for the real binary: it only needs to run --help.
@@ -26,7 +26,7 @@ func fakeDist(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dist, "aixfy"), []byte(fake), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dist, "lib", "tools", "dummy.jar"), []byte("jar"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dist, "tools", "dummy.jar"), []byte("jar"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dist, "icon.png"), []byte("png"), 0644); err != nil {
@@ -133,8 +133,8 @@ func TestInstallShFromDistIdempotent(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(installDir, "aixfy")); err != nil {
 		t.Errorf("installed binary missing: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(installDir, "lib", "tools", "dummy.jar")); err != nil {
-		t.Errorf("installed lib/ missing: %v", err)
+	if _, err := os.Stat(filepath.Join(installDir, "tools", "dummy.jar")); err != nil {
+		t.Errorf("installed tools/ missing: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(installDir, "icon.png")); err != nil {
 		t.Errorf("installed icon.png missing: %v", err)

@@ -148,7 +148,7 @@ func TestRunXtendCompiler(t *testing.T) {
 // args file. Skips when the bundled jar is not in the repo (it is
 // built by scripts/rebuild-aixfyxtend-jar.sh).
 func TestRunAixfyXtendCompiler(t *testing.T) {
-	driverJar := "../../lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar"
+	driverJar := "../../compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar"
 	if _, err := os.Stat(driverJar); err != nil {
 		t.Skip("no bundled AixfyXtend jar in the repo, skipping driver test")
 	}
@@ -162,11 +162,11 @@ func TestRunAixfyXtendCompiler(t *testing.T) {
 	}
 	// The two runtime libraries are the whole project classpath
 	// here — the good file is plain Xtend, no Android classes.
-	xbase := "../../lib/dependencies/org/eclipse/xtext/org.eclipse.xtext.xbase.lib/2.38.0/org.eclipse.xtext.xbase.lib-2.38.0.jar"
-	xlib := "../../lib/dependencies/org/eclipse/xtend/org.eclipse.xtend.lib/2.38.0/org.eclipse.xtend.lib-2.38.0.jar"
+	xbase := "../../dependencies/org/eclipse/xtext/org.eclipse.xtext.xbase.lib/2.38.0/org.eclipse.xtext.xbase.lib-2.38.0.jar"
+	xlib := "../../dependencies/org/eclipse/xtend/org.eclipse.xtend.lib/2.38.0/org.eclipse.xtend.lib-2.38.0.jar"
 	for _, j := range []string{xbase, xlib} {
 		if _, err := os.Stat(j); err != nil {
-			t.Skip("Xtend runtime lib missing from lib/dependencies, skipping driver test")
+			t.Skip("Xtend runtime lib missing from dependencies/, skipping driver test")
 		}
 	}
 	abs := func(p string) string {

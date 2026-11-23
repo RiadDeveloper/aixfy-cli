@@ -187,7 +187,7 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	providedDepSourcesMap := make(map[string]string)
 	var kotlinStdlibJar string
 	if err != nil {
-		// A broken/absent lib/ used to fail silently here and
+		// A broken/absent tool tree used to fail silently here and
 		// scaffold editor files with no provided jars at all.
 		c.lgr.Warn(fmt.Sprintf("Could not resolve provided dependencies: %v — editor files will omit provided libraries; run `aixfy ide` after fixing the toolchain.", err))
 	} else {
@@ -678,7 +678,7 @@ min_sdk: 7
 # The Android API level to compile against (which android.jar javac
 # sees). Leave it out to use the bundled android.jar. Set e.g.
 # compile_sdk: 36 to use another level: a level with a bundled jar
-# (lib/android/android-<level>/) uses that jar; otherwise Aixfy
+# (platform/android-<level>/) uses that jar; otherwise Aixfy
 # downloads com.google.android:android for the level from Maven
 # Central when one is published there (only old levels, up to API 16)
 # and the build fails loudly with the available levels when there is

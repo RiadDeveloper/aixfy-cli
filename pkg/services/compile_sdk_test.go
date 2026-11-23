@@ -92,7 +92,7 @@ func TestBundledDefaultLevel(t *testing.T) {
 	}
 }
 
-// Bundled levels win: an exact lib/android/android-<level>/android.jar
+// Bundled levels win: an exact platform/android-<level>/android.jar
 // is used, and 0 (unset) keeps the old bundled-default behaviour.
 func TestAndroidJarPathForBundled(t *testing.T) {
 	ls := compileSDKFixture(t, 34, 36)

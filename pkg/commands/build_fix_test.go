@@ -495,7 +495,7 @@ func TestIncrementComponentVersionsBumpsInfos(t *testing.T) {
 // so the same command rejected one day and silently picked
 // Gradle the next). All three now fail loudly at the top of
 // Run, before any work starts. The rejection fires before the
-// sync, so these tests need no lib/, no JDK tools and no
+// sync, so these tests need no tool tree, no JDK tools and no
 // network — just a parseable aixfy.yml.
 func TestBuildRejectsConflictingShrinkerAndResolver(t *testing.T) {
 	cases := []struct {
@@ -564,7 +564,7 @@ func TestBuildRejectsConflictingShrinkerAndResolver(t *testing.T) {
 // check, because LoadConfig validates before the override is
 // applied and nothing re-validated after. Both now fail loudly
 // at the top of Run. The rejection fires before the sync, so
-// these tests need no lib/, no JDK tools and no network.
+// these tests need no tool tree, no JDK tools and no network.
 func TestBuildRejectsOutOfRangeMinSdk(t *testing.T) {
 	for _, minSdk := range []int{-1, 99, 1000} {
 		t.Run(fmt.Sprintf("minSdk %d", minSdk), func(t *testing.T) {

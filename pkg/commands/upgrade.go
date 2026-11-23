@@ -323,13 +323,28 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	}
 
 	// Tool files: the manifest (a few KB) says whether anything under
-	// lib/ changed at all, so the ~300 MB tools archive is only
+	// the install root changed at all, so the ~300 MB tools archive is only
 	// downloaded when it must be. The tool update runs BEFORE the
 	// binary swap, and every replaced file is backed up first, so a
 	// failure at any point rolls the whole update back — binary and
 	// tools together — instead of leaving a new binary on old tools
 	// (or vice versa).
 	libRoot := installLibRoot(u.fs)
+	// An unmigrated old-layout install (tool dirs under lib/) is
+	// moved to the new layout first, so the manifest comparison
+	// below sees the new tree. The migration is idempotent and
+	// never clobbers: see migrateOldLayout. The root is
+	// re-resolved afterwards — it changes when the tree moves.
+	if manifestURL != "" {
+		if migrated, err := migrateOldLayout(u.fs.AIXFYHomeDir); err != nil {
+			u.lgr.Err(fmt.Sprintf("Failed to migrate the old install layout: %v", err))
+			os.Remove(archivePath)
+			return 1
+		} else if migrated {
+			u.lgr.Info("Migrated the install to the new layout (platform/, runtime/, compilers/, optimizers/, tools/).")
+			libRoot = installLibRoot(u.fs)
+		}
+	}
 	toolsBackupDir := filepath.Join(tempDir, "tools-backup")
 	var toolChanges *toolChangeSet
 	var appliedTools []string

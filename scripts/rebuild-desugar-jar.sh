@@ -136,11 +136,11 @@ cat > "$WORK/proguard.conf" <<EOF
 EOF
 java -cp "$PROGUARD:$PROGUARD_CORE:$PG_STDLIB8:$PG_GSON:$PG_LOG4J_API:$PG_LOG4J_CORE:$PG_JSON" proguard.ProGuard @"$WORK/proguard.conf"
 echo "obfuscated jar: $(du -h "$WORK/obfuscated.jar" | cut -f1) bytes: $(stat -c %s "$WORK/obfuscated.jar")"
-cp "$WORK/obfuscated.jar" "$REPO_ROOT/lib/tools/aixfy-desugar.jar"
-ls -la "$REPO_ROOT/lib/tools/aixfy-desugar.jar"
+cp "$WORK/obfuscated.jar" "$REPO_ROOT/tools/aixfy-desugar.jar"
+ls -la "$REPO_ROOT/tools/aixfy-desugar.jar"
 
 echo "=== smoke check ==="
-OUT_JAR="$REPO_ROOT/lib/tools/aixfy-desugar.jar"
+OUT_JAR="$REPO_ROOT/tools/aixfy-desugar.jar"
 # The entry point must survive ProGuard (kept by the rules above).
 "$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.desugarcore.DesugarKt >/dev/null \
   || { echo "SMOKE FAIL: DesugarKt class not found in rebuilt jar"; exit 1; }

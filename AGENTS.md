@@ -1,9 +1,73 @@
 # aixfy-cli-go — working notes
 
+## Install layout (redesigned 2026-11-23, Phase 2)
+
+The install root holds the tool tree at its top level — no `lib/`
+wrapper anymore. Same layout on every OS, and the repo mirrors the
+installed tree exactly:
+
+- `platform/android-36/android.jar` — the bundled compile SDK
+  (Android 35 was removed the same round; an explicit
+  `compile_sdk: 35` fails loudly naming 36 as the fix).
+- `runtime/` — the 82 MIT jars (`AndroidRuntime.jar`,
+  `annotations.jar`, ...).
+- `compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar` (AixfyC),
+  `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar`
+  (AixfyXtend), `compilers/kotlinc/` (stock kotlinc distribution,
+  fetched by `aixfy sync` — NOT in the repo).
+- `optimizers/proguard/proguard-7.9.1.jar`,
+  `optimizers/r8/d8.jar` (R8/D8 9.1.31).
+- `tools/` — processor, desugar, relocator, Gradle launcher,
+  jetifier, asm, rt, desugar libs.
+- `dependencies/` (Maven store, user data), `cache/` (CacheBox
+  indexes, user data), `temp/`, `.aixfy-tools-manifest.json` — also
+  at the install root. Portable and legacy non-portable installs
+  now have the SAME layout (the old lib/ split is gone).
+
+Backward compat, all in `pkg/services/file_service.go`
+(`legacyToolSubpath`, `ResolveLibPath`/`ResolveFilePath`,
+`toolRoot`, `isToolTreeDir`): the new layout resolves first, the
+old `lib/` layout is a fallback, so a new binary still builds
+against an unmigrated old install. Two resolver rules that bit
+during the redesign — do not re-break them:
+- A candidate root only counts when it actually holds a tool tree
+  (`isToolTreeDir`): any of `platform/`/`runtime/`/`compilers/`/
+  `optimizers/`, the processor jar under `tools/` (a bare `tools/`
+  dir alone is NOT a marker), or the old `lib/` wrapper. Without
+  the gate, a user-data dir under the data dir
+  (`~/.aixfy/cache`) shadows the project's own `lib/` tree for
+  the same names. User-data dirs (`dependencies/`, `cache/`) never
+  mark a tree.
+- Callers pass slash-joined single strings
+  (`"platform/android-36/android.jar"`); `ResolveLibPath`
+  flattens them into segments BEFORE the layout translation
+  switches on the first segment, or the fallback never matches.
+`pkg/services/lib_service.go` `adjustArtifactPaths` translates
+old CacheBox index segments to new names (incl. `tools/d8.jar` →
+`optimizers/r8/`); `pkg/resolver/repository.go`
+`DefaultLocalRepository` mirrors the new/old detection for the
+store. `pkg/commands/upgrade_tools.go`: `managedToolDirs` is the
+five new dirs; `migrateOldLayout` moves an old tree in place
+before the manifest comparison (never clobbers an existing new
+home, idempotent, user data moves out of `lib/` too, `lib/`
+removed when empty). Honest limit (documented in INSTALL.md):
+the OLD binary (v1.0.0) cannot upgrade to a new-layout release —
+its upgrader rejects manifest paths outside its old managed dirs;
+that upgrade means reinstalling with the new installer.
+`pkg/commands/upgrade.go` recomputes the lib root after the
+migration. Tests: `TestResolveLibPathNewLayout`,
+`TestResolveLibPathNewLayoutWinsOverOld` (services),
+`TestMigrateOldLayout` + legacy-top-level + never-clobbers
+(commands). Fixtures that still pin the OLD layout on purpose:
+`fakeKotlincLib` (`lib/compilers/kotlinc/`), the desugar test's
+`lib/tools` symlink, `TestResolveLibPath`/`TestAdjustArtifactPaths`
+(`tmpDir/lib`), `TestInstallLibRoot` (cwd `lib/`), the
+aarrename fixture (`lib/appinventor/`).
+
 ## Gradle resolver in this sandbox (C5, audit 2026-11-23)
 
 In this sandbox, `aixfy sync` with the Gradle resolver only works for
-artifacts already in the on-disk stores (`lib/dependencies`,
+artifacts already in the on-disk stores (`dependencies`,
 `~/workspace/maven-cache`). The Gradle home's init scripts redirect
 repository access to a local caching proxy on
 `http://127.0.0.1:18080` (`~/workspace/tools/maven-proxy/proxy.py`),
@@ -29,7 +93,7 @@ on a 1.5-CPU sandbox); that is not a defect either.
 ## AixfyXtend driver (Phase 1, 2026-11-23)
 
 Xtend no longer needs a sync fetch: the compiler ships bundled as
-`lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` — our own
+`compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` — our own
 driver (`com.riaddeveloper.aixfy.xtendcompiler`, project
 `aixfy-xtend-compiler/`) whose main class subclasses Eclipse's
 `XtendBatchCompiler` and counts ERROR issues itself, exiting 1 on
@@ -76,7 +140,7 @@ all byte-identical); YamlTools 206,729 B / `91059a93…`, HtmlReport
 ## Processor jar rebuild (no Gradle)
 Gradle 7.4.2 cannot run in this sandbox: the runtime blocks Java
 localhost TCP, so the Gradle daemon handshake fails ("Unexpected type
-tag 109"). Rebuild `lib/tools/aixfy-processor.jar` by hand instead:
+tag 109"). Rebuild `tools/aixfy-processor.jar` by hand instead:
 `scripts/rebuild-processor-jar.sh` — kotlinc 2.4.21 (embeddable, from
 the Gradle cache) with the serialization plugin, then a manual shadow
 jar, then ProGuard 7.4.2 + proguard-core 9.1.1 (that is the version
@@ -88,8 +152,8 @@ Verify the rebuilt jar by building a real project and checking
 
 - `@UsesNativeLibraries` (MIT's annotation, copied field-for-field)
   lives in `aixfy-annotation-processor/.../annotations/UsesNativeLibraries.kt`,
-  is compiled into both `lib/tools/aixfy-processor.jar` (rebuild with
-  `scripts/rebuild-processor-jar.sh`) and `lib/appinventor/annotations.jar`
+  is compiled into both `tools/aixfy-processor.jar` (rebuild with
+  `scripts/rebuild-processor-jar.sh`) and `runtime/annotations.jar`
   (compile the one file with kotlinc 2.4.21 and add the class with a
   1980-01-01 timestamp — there is no script for annotations.jar).
   The processor reads it via annotation mirrors (plus superclasses,
@@ -367,7 +431,7 @@ dependencies as resolved right now. Both take
   `deps` name named no library.
 - Paths in the editor files are project-relative when the jar lives
   inside the project (`deps/`, `.AIXFY/`), absolute otherwise
-  (tool `lib/`, per-user caches). Per format, all verified live
+  (tool tree, per-user caches). Per format, all verified live
   2026-11-18: VS Code relative entries resolve from the workspace
   root (JDT LS 1.64.0 re-proof: all 6 probes pass on a regenerated
   project, gson resolving through relative `deps/gson-2.10.1.jar`);
@@ -436,7 +500,7 @@ dependencies as resolved right now. Both take
 - Invariants a future change must not break:
   - VS Code `java.project.referencedLibraries.include` IS the exact
     javac compile classpath (`buildCompileClasspath` in build.go:
-    `android.jar` + all `lib/appinventor/` jars + resolved
+    `android.jar` + all `runtime/` jars + resolved
     dependencies + Kotlin stdlib when enabled). The editor must
     never suggest something the build cannot compile, or miss
     something it can.
@@ -458,7 +522,7 @@ dependencies as resolved right now. Both take
     it from the workspace root, not from `.vscode/`.
   - No `R.java` is ever generated. There is no `R` class for the
     extension or for the App Inventor runtime at
-    extension-compile time: `lib/appinventor/AndroidRuntime.jar`
+    extension-compile time: `runtime/AndroidRuntime.jar`
     contains no `R.class` at all (verified 2026-11-18), and
     `com/google/appinventor/components/runtime/R.class` does not
     exist. The real `R` is generated by the App Inventor build
@@ -556,8 +620,8 @@ from extension code in a way R8 can see — the shared jar is
 never merged, so R8 fails with "Missing class"; the fixture's
 `LibHello()` was removed for exactly that reason.
 
-Jars: `lib/tools/aixfy-processor.jar` rebuilt with
-`scripts/rebuild-processor-jar.sh`; `lib/appinventor/
+Jars: `tools/aixfy-processor.jar` rebuilt with
+`scripts/rebuild-processor-jar.sh`; `runtime/
 annotations.jar` gained the 27 new classes (kotlinc 1.9.24,
 1980-01-01 timestamps, existing entries untouched, javap-verified
 against MIT's signatures).
@@ -734,15 +798,15 @@ byte-identical to before. The old note in "Config keys the build
 parses but ignores" claiming it was never implemented predated the
 decision round and was wrong.
 
-## Jetifier (`aixfy jetify`, lib/tools/jetifier.jar)
+## Jetifier (`aixfy jetify`, tools/jetifier.jar)
 
-`lib/tools/jetifier.jar` is a fat jar rebuilt from Google's official
+`tools/jetifier.jar` is a fat jar rebuilt from Google's official
 Jetifier 1.0.0-beta10 standalone distribution — NOT the jar as Google
 ships it: see `scripts/rebuild-jetifier-jar.sh` (it downloads the
 official zip + ASM 9.11.1 from Maven Central, verifies hashes, and merges
 them with `Main-Class:
 com.android.tools.build.jetifier.standalone.Main`, so `java -jar
-lib/tools/jetifier.jar -i -o` keeps working). Re-run that script to
+tools/jetifier.jar -i -o` keeps working). Re-run that script to
 rebuild the jar; never hand-edit the jar.
 
 Why ASM 9.11.1 instead of the ASM 8.0.1 beta10 ships: Jetifier is frozen
@@ -757,7 +821,7 @@ DepTest: `IllegalArgumentException` at
 69–71 verified stripped live, 2026-11-23; majors 75 and 100 are
 copied through with a warning, never failing the build); it replaced
 ASM 9.7 (cap Java 23, major 67) in Batch B (2026-11-22), alongside
-`lib/tools/asm-9.6.jar` → `asm-9.11.1.jar` (the jar `obfuscate_strings`
+`tools/asm-9.6.jar` → `asm-9.11.1.jar` (the jar `obfuscate_strings`
 and `deannotate` run on), because ASM <9.11 carries CVE-2026-110263 /
 CVE-2026-110258 (local-only exposure: ASM parses class files from the
 developer's own builds). The swap is safe:

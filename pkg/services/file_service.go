@@ -60,6 +60,36 @@ func (fs *FileService) SetConfigFile(path string) {
 	fs.configFileOverride = filepath.Clean(path)
 }
 
+// isToolTreeDir reports whether dir holds an aixfy tool tree: the
+// new layout (tool dirs at the top level — platform/ is
+// distinctive, and tools/aixfy-processor.jar is unambiguous) or
+// the old layout (a lib/ dir). Used for portable detection: a
+// project directory that merely happens to contain a tools/ folder
+// must not count, so a bare tools/ dir alone is not a marker.
+// isToolTreeDir reports whether dir holds (part of) an aixfy tool
+// tree: any of the new-layout tool dirs (platform/, runtime/,
+// compilers/, optimizers/), the processor jar under tools/ (a bare
+// tools/ dir alone is NOT a marker — too generic a name), or the
+// old-layout lib/ wrapper. A partial tree still counts: the marker
+// only says "look here", every resolution still stats the exact
+// file it wants. User-data dirs (dependencies/, cache/) never mark
+// a tree — without that, ~/.aixfy would shadow a project's own
+// lib/ tree for those same names.
+func isToolTreeDir(dir string) bool {
+	for _, sub := range []string{"platform", "runtime", "compilers", "optimizers"} {
+		if fi, err := os.Stat(filepath.Join(dir, sub)); err == nil && fi.IsDir() {
+			return true
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "tools", "aixfy-processor.jar")); err == nil && !fi.IsDir() {
+		return true
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "lib")); err == nil && fi.IsDir() {
+		return true
+	}
+	return false
+}
+
 func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
 	var homeDir string
 	var exeDir string
@@ -68,23 +98,20 @@ func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
 		exeDir = filepath.Dir(exePath)
 	}
 
-	// First, check if a local "lib" folder exists next to the executable or in cwd.
-	// If it does, we are in portable mode and prioritize the local installation directory.
+	// First, check if a tool tree exists next to the executable or
+	// in cwd. If it does, we are in portable mode and prioritize
+	// the local installation directory.
 	isPortable := false
-	if exeDir != "" {
-		if fi, err := os.Stat(filepath.Join(exeDir, "lib")); err == nil && fi.IsDir() {
-			homeDir = exeDir
-			isPortable = true
-		}
+	if exeDir != "" && isToolTreeDir(exeDir) {
+		homeDir = exeDir
+		isPortable = true
 	}
-	if !isPortable {
-		if fi, err := os.Stat(filepath.Join(cwd, "lib")); err == nil && fi.IsDir() {
-			// lib/ was found in the cwd, so the cwd IS the home
-			// dir — not the executable dir, which may live
-			// elsewhere entirely.
-			homeDir = cwd
-			isPortable = true
-		}
+	if !isPortable && isToolTreeDir(cwd) {
+		// The tool tree was found in the cwd, so the cwd IS the
+		// home dir — not the executable dir, which may live
+		// elsewhere entirely.
+		homeDir = cwd
+		isPortable = true
 	}
 
 	if !isPortable {
@@ -200,23 +227,160 @@ func (fs *FileService) TestClassesDir() string {
 	return fs.ensureDir(filepath.Join(fs.BuildDir(), "test-classes"))
 }
 
-func (fs *FileService) ResolveLibPath(subPaths ...string) (string, bool) {
-	// 1. Check next to executable
-	exePath, err := os.Executable()
-	if err == nil {
-		exeDir := filepath.Dir(exePath)
-		path := filepath.Join(append([]string{exeDir, "lib"}, subPaths...)...)
-		if _, err := os.Stat(path); err == nil {
-			return path, true
+// legacyToolSubpath maps a new-layout tool sub-path to the path it
+// had in the old lib/ layout, or nil when there is no old
+// equivalent. The new layout (2026-11-23) renamed the tool dirs by
+// role — platform (was android), runtime (was appinventor),
+// compilers/kotlin-compiler (was kotlin-compiler),
+// compilers/xtend-compiler (was xtend-compiler),
+// optimizers/proguard (was proguard) — and moved d8.jar/r8.jar
+// from tools/ to optimizers/r8/. tools/, dependencies/, cache/,
+// temp/, libs/ and build-tools/ kept their names; compilers/kotlinc
+// (a stock kotlinc distribution dir) never existed in the old
+// layout, so it has no translation.
+func legacyToolSubpath(subPaths []string) []string {
+	if len(subPaths) == 0 {
+		return nil
+	}
+	rest := func(first ...string) []string {
+		return append(append([]string{}, first...), subPaths[1:]...)
+	}
+	switch subPaths[0] {
+	case "platform":
+		return rest("android")
+	case "runtime":
+		return rest("appinventor")
+	case "compilers":
+		if len(subPaths) >= 2 {
+			switch subPaths[1] {
+			case "kotlin-compiler":
+				return append([]string{"kotlin-compiler"}, subPaths[2:]...)
+			case "xtend-compiler":
+				return append([]string{"xtend-compiler"}, subPaths[2:]...)
+			}
+			// Anything else under compilers/ — the stock kotlinc
+			// distribution (compilers/kotlinc) — was already
+			// nested under compilers/ inside lib/, so the name
+			// is unchanged; the lib/ loop below finds it.
+			return subPaths
+		}
+		return nil
+	case "optimizers":
+		if len(subPaths) >= 2 {
+			switch subPaths[1] {
+			case "proguard":
+				return append([]string{"proguard"}, subPaths[2:]...)
+			case "r8":
+				return append([]string{"tools"}, subPaths[2:]...)
+			}
+		}
+		return nil
+	}
+	// tools, dependencies, cache, temp, libs, build-tools: same name.
+	return subPaths
+}
+
+// toolRoot returns the directory that holds the tool dirs: the
+// install root itself in the new layout, or its lib/ subdirectory
+// in the old layout. exeDir wins over cwd, cwd over the data dir —
+// the same priority NewFileService uses for the home dir.
+func (fs *FileService) toolRoot() (string, bool) {
+	exeDir := ""
+	if exePath, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(exePath)
+	}
+	for _, base := range []string{exeDir, fs.Cwd, fs.AIXFYHomeDir} {
+		if base == "" {
+			continue
+		}
+		if isToolTreeDir(base) {
+			if fi, err := os.Stat(filepath.Join(base, "lib")); err == nil && fi.IsDir() {
+				// Old layout — but only when the new-layout
+				// markers are absent: an install mid-migration
+				// (or a checkout) may carry both, and the new
+				// layout always wins.
+				if _, err := os.Stat(filepath.Join(base, "platform")); err != nil {
+					if _, err := os.Stat(filepath.Join(base, "tools", "aixfy-processor.jar")); err != nil {
+						return filepath.Join(base, "lib"), true
+					}
+				}
+			}
+			return base, true
 		}
 	}
+	return "", false
+}
 
-	// 2. Check in current working directory
-	path := filepath.Join(append([]string{fs.Cwd, "lib"}, subPaths...)...)
-	if _, err := os.Stat(path); err == nil {
-		return path, true
+// ResolveLibPath resolves a path under the tool tree: the new
+// layout first (tool dirs at the install root), the old lib/
+// layout as a fallback, so a new binary still builds against an
+// unmigrated old install. With no sub-paths it returns the tool
+// root itself (install root, or its lib/ in the old layout) —
+// that is what installLibRoot and the local-lib-mode check use.
+// The name is historical (the tree used to live under lib/);
+// the tree it resolves is the tool tree, whatever its shape.
+func (fs *FileService) ResolveLibPath(subPaths ...string) (string, bool) {
+	if len(subPaths) == 0 {
+		return fs.toolRoot()
 	}
-
+	exeDir := ""
+	if exePath, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(exePath)
+	}
+	// Flatten: callers sometimes pass one slash-joined string
+	// ("platform/android-36/android.jar") instead of segments —
+	// the layout translation below switches on the first segment,
+	// so it must see the segments, not the joined string.
+	segments := []string{}
+	for _, sp := range subPaths {
+		for _, seg := range strings.Split(filepath.ToSlash(sp), "/") {
+			if seg != "" {
+				segments = append(segments, seg)
+			}
+		}
+	}
+	if len(segments) == 0 {
+		return fs.toolRoot()
+	}
+	// Only a directory that actually holds a tool tree can be a
+	// root: without this gate a user-data dir under the data dir
+	// (cache/, dependencies/) would shadow the project's own tool
+	// tree for those same names — e.g. ~/.aixfy/cache winning over
+	// <project>/lib/cache.
+	roots := []string{}
+	for _, base := range []string{exeDir, fs.Cwd, fs.AIXFYHomeDir} {
+		if base != "" && isToolTreeDir(base) {
+			roots = append(roots, base)
+		}
+	}
+	stat := func(parts ...string) (string, bool) {
+		p := filepath.Join(parts...)
+		if _, err := os.Stat(p); err == nil {
+			return p, true
+		}
+		return "", false
+	}
+	// 1. New layout: tool dirs at the top level of the install root.
+	for _, base := range roots {
+		if p, ok := stat(append([]string{base}, segments...)...); ok {
+			return p, true
+		}
+	}
+	// 2. Old layout fallback: the same dirs with their old names at
+	// the top level (legacy non-portable install), or under lib/
+	// (portable install or checkout).
+	if legacy := legacyToolSubpath(segments); legacy != nil {
+		for _, base := range roots {
+			if p, ok := stat(append([]string{base}, legacy...)...); ok {
+				return p, true
+			}
+		}
+		for _, base := range roots {
+			if p, ok := stat(append([]string{base, "lib"}, legacy...)...); ok {
+				return p, true
+			}
+		}
+	}
 	return "", false
 }
 
@@ -450,11 +614,11 @@ func (fs *FileService) JavacExe() string {
 // for the annotation processor's helper classloader (see
 // AixfyHelper.kt), or "" when annotations.jar cannot be resolved.
 // Best effort: the processor falls back to
-// $AIXFY_HOME/lib/appinventor/annotations.jar when the variable is
+// $AIXFY_HOME/runtime/annotations.jar when the variable is
 // unset, so a failure here only keeps the old behaviour — it never
 // breaks a build.
 func (fs *FileService) AnnotationsJarEnv() string {
-	if path, err := fs.ResolveFilePath("appinventor", "annotations.jar"); err == nil {
+	if path, err := fs.ResolveFilePath("runtime", "annotations.jar"); err == nil {
 		return "AIXFY_ANNOTATIONS_JAR=" + path
 	}
 	return ""
@@ -470,14 +634,11 @@ func AppendAnnotationsJarEnv(env []string, fs *FileService) []string {
 }
 
 func (fs *FileService) ResolveFilePath(subPaths ...string) (string, error) {
-	// First check in portable lib directory
+	// ResolveLibPath already tries the install root, the cwd and
+	// the data dir, new layout first and the old lib/ layout as a
+	// fallback — there is no further place to look.
 	if path, ok := fs.ResolveLibPath(subPaths...); ok {
 		return path, nil
-	}
-	// Fallback to home directory
-	homePath := filepath.Join(append([]string{fs.AIXFYHomeDir}, subPaths...)...)
-	if _, err := os.Stat(homePath); err == nil {
-		return homePath, nil
 	}
 	return "", fmt.Errorf("unable to resolve path: %s", filepath.Join(subPaths...))
 }

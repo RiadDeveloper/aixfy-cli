@@ -33,7 +33,7 @@ func (m *MigrateCommand) getProvidedDeps() ([]string, []string) {
 	var providedDepJars []string
 	var providedDepSources []string
 	if err != nil {
-		// A broken/absent lib/ used to fail silently here and
+		// A broken/absent tool tree used to fail silently here and
 		// scaffold editor files with no provided jars at all
 		// behind a "MIGRATED SUCCESSFULLY!" banner.
 		m.lgr.Warn(fmt.Sprintf("Could not resolve provided dependencies: %v — editor files will omit provided libraries; run `aixfy ide` after fixing the toolchain.", err))

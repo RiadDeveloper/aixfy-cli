@@ -5,24 +5,28 @@
 #   $env:USERPROFILE\.aixfy   (or $env:AIXFY_INSTALL / -InstallDir)
 #     aixfy.exe               the binary
 #     icon.png                the default extension icon shipped with aixfy
-#     lib\                    the tool tree (tools\, kotlin-compiler\,
-#                              proguard\, android\, appinventor\)
-#   The binary and lib\ sit side by side in ONE directory, exactly like
-#   the portable dist\ folder (package.bat). That is deliberate: aixfy
-#   locates lib\ next to its own executable, so a bin\ + sibling lib\
-#   layout would not work without changing the resolution. PATH points
-#   at the install root itself.
+#     platform\               the bundled compile SDK (android-<level>\android.jar)
+#     runtime\                the App Inventor runtime jars (AndroidRuntime.jar, ...)
+#     compilers\              the Kotlin + Xtend compilers
+#     optimizers\             ProGuard + R8/D8
+#     tools\                  processor, desugar, relocator, Gradle launcher, ...
+#   The binary and the tool dirs sit side by side in ONE directory,
+#   exactly like the portable dist\ folder (package.bat). That is
+#   deliberate: aixfy locates the tool tree next to its own
+#   executable, so a bin\ + sibling tool-dirs layout would not work
+#   without changing the resolution. PATH points at the install root
+#   itself.
 #
 # User data lives in the install root too (portable mode: the tool
 # treats the executable's directory as its home), and is never
 # touched here:
-#   <install root>\lib\dependencies\   downloaded extension dependencies
+#   <install root>\dependencies\      downloaded extension dependencies
 #   <install root>\cache\              CacheBox indexes
 #   <install root>\icon.png           the user's own default icon -- the
 #     installer only writes this file when it does not exist yet
 #   <install root>\temp\              upgrade staging
-#   A legacy non-portable install (binary somewhere else, no lib\
-#   next to it) keeps the same files under the per-user data dir
+#   A legacy non-portable install (binary somewhere else, no tool
+#   tree next to it) keeps the same files under the per-user data dir
 #   instead (%APPDATA%\aixfy).
 #   Gradle keeps its own module cache in $env:USERPROFILE\.aixfy-gradle.
 #   See docs/INSTALL.md for the full layout.
@@ -35,7 +39,7 @@
 #   blocks running .ps1 files (it runs this script with -ExecutionPolicy
 #   Bypass for this one invocation only).
 #
-#   -FromDir DIR    install from a local dist\ tree (aixfy.exe + lib\) --
+#   -FromDir DIR    install from a local dist\ tree (aixfy.exe + tool dirs) --
 #                   no download. Used for local testing: build with
 #                   package.bat, then .\install.ps1 -FromDir dist\
 #   -Version vX.Y.Z install that release (default: latest release).
@@ -107,16 +111,19 @@ New-Item -ItemType Directory -Path $Stage | Out-Null
 
 if ($FromDir) {
     # Local install: the dist\ tree package.bat builds (aixfy.exe +
-    # lib\ + icon.png). No download, no version to resolve.
+    # tool dirs + icon.png). No download, no version to resolve.
     $exe = Join-Path $FromDir "aixfy.exe"
     if (-not (Test-Path $exe)) {
         throw "$exe not found -- -FromDir needs a dist\ tree (run package.bat first, or point at one)."
     }
-    if (-not (Test-Path (Join-Path $FromDir "lib"))) {
-        throw "No lib\ under $FromDir -- -FromDir needs a dist\ tree with lib\."
+    if ((-not (Test-Path (Join-Path $FromDir "platform"))) -and (-not (Test-Path (Join-Path $FromDir "tools")))) {
+        throw "No tool dirs under $FromDir -- -FromDir needs a dist\ tree with the tool tree (platform\, runtime\, ...)."
     }
     Copy-Item $exe (Join-Path $Stage "aixfy.exe")
-    Copy-Item (Join-Path $FromDir "lib") (Join-Path $Stage "lib") -Recurse
+    foreach ($toolDir in @("platform", "runtime", "compilers", "optimizers", "tools")) {
+        $src = Join-Path $FromDir $toolDir
+        if (Test-Path $src) { Copy-Item $src (Join-Path $Stage $toolDir) -Recurse }
+    }
     $icon = Join-Path $FromDir "icon.png"
     if (Test-Path $icon) { Copy-Item $icon (Join-Path $Stage "icon.png") }
     $Version = "local"
@@ -165,18 +172,19 @@ if ($FromDir) {
     }
     Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
     Expand-Archive -Path (Join-Path $Stage $archive) -DestinationPath (Join-Path $Stage "bin-extract") -Force
-    New-Item -ItemType Directory -Path (Join-Path $Stage "lib") | Out-Null
-    Expand-Archive -Path (Join-Path $Stage $toolsArchive) -DestinationPath (Join-Path $Stage "lib") -Force
+    # The tools archive holds the tool dirs at its top level
+    # (platform\, runtime\, compilers\, optimizers\, tools\).
+    Expand-Archive -Path (Join-Path $Stage $toolsArchive) -DestinationPath $Stage -Force
     Move-Item (Join-Path $Stage "bin-extract\aixfy.exe") (Join-Path $Stage "aixfy.exe")
     Remove-Item (Join-Path $Stage "bin-extract") -Recurse -Force
     Remove-Item (Join-Path $Stage $archive), (Join-Path $Stage $toolsArchive) -Force
 }
 
 # Install into place. Only the distribution's own files are replaced
-# (binary, icon.png, and the managed lib\ dirs); anything else under
+# (binary, icon.png, and the managed tool dirs); anything else under
 # the install root is left alone -- including a legacy portable
-# dependency store (lib\dependencies\ or lib\repository\) and
-# lib\cache\, which are user data.
+# dependency store (dependencies\ or repository\) and cache\, which
+# are user data.
 if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Path $InstallDir | Out-Null }
 Copy-Item (Join-Path $Stage "aixfy.exe") (Join-Path $InstallDir "aixfy.exe") -Force
 # The shipped icon is installed only when there is none yet: in a
@@ -184,11 +192,9 @@ Copy-Item (Join-Path $Stage "aixfy.exe") (Join-Path $InstallDir "aixfy.exe") -Fo
 # path (<install root>\icon.png), and reinstalling must not clobber it.
 $stageIcon = Join-Path $Stage "icon.png"
 if ((Test-Path $stageIcon) -and (-not (Test-Path (Join-Path $InstallDir "icon.png")))) { Copy-Item $stageIcon (Join-Path $InstallDir "icon.png") -Force }
-$libDir = Join-Path $InstallDir "lib"
-if (-not (Test-Path $libDir)) { New-Item -ItemType Directory -Path $libDir | Out-Null }
-foreach ($sub in @("tools", "kotlin-compiler", "proguard", "android", "appinventor")) {
-    $target = Join-Path $libDir $sub
-    $source = Join-Path $Stage "lib\$sub"
+foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
+    $target = Join-Path $InstallDir $sub
+    $source = Join-Path $Stage $sub
     if (Test-Path $source) {
         # Copy to a temp name first and only then swap it in: the old
         # code deleted the installed dir BEFORE copying, so a failed

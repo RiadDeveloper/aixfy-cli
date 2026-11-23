@@ -29,7 +29,7 @@ import (
 // AixfyXtend (`aixfy-xtend-compiler/`, package
 // com.riaddeveloper.aixfy.xtendcompiler) drives Eclipse's Xtend
 // 2.38.0 engine in-process from a single bundled fat jar
-// (lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar), so `xtend:
+// (compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar), so `xtend:
 // true` builds offline with no sync step — the same shape as
 // AixfyC for Kotlin. The driver also fixes the failure signal:
 // Eclipse's Main exits 0 while errors were reported in some cases,
@@ -119,7 +119,7 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir
 }
 
 // runAixfyXtendCompiler runs OUR Xtend compiler driver (AixfyXtend,
-// lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar) over a project's
+// compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar) over a project's
 // src/ directory: driverJar is the single fat jar (AixfyXtendJar),
 // projectCp the classpath the generated code compiles against, srcDirs
 // the source roots, genDir where the generated Java goes. The driver
@@ -238,7 +238,7 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 	} else {
 		compilerJars, err := bc.lib.XtendCompilerJars()
 		if err != nil {
-			return nil, fmt.Errorf("Xtend compiler not found (no bundled lib/xtend-compiler/aixfy-xtend-compiler-%s.jar, and %v) — run `aixfy sync` first: with `xtend: true` it fetches %s from Maven Central", services.XtendVersion, err, services.XtendCoreCoord)
+			return nil, fmt.Errorf("Xtend compiler not found (no bundled compilers/xtend-compiler/aixfy-xtend-compiler-%s.jar, and %v) — run `aixfy sync` first: with `xtend: true` it fetches %s from Maven Central", services.XtendVersion, err, services.XtendCoreCoord)
 		}
 		output, err = runXtendCompiler(compilerJars, compileClasspath, bc.xtendSrcDirs(), genDir, bc.javaExe(), bc.logLine)
 		if err != nil {

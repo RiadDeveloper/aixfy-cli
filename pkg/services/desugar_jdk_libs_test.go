@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// The bundled desugar_jdk_libs jars (lib/tools/) are the source of
+// The bundled desugar_jdk_libs jars (tools/) are the source of
 // truth for the D8 step: the implementations jar and the
 // configuration jar whose desugar.json D8 needs. The extraction must
 // pull the real config out of the real jar, not a hand-written copy.
@@ -17,15 +17,16 @@ func TestDesugarJdkLibsConfigExtractsRealConfig(t *testing.T) {
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
-	toolsDir := filepath.Join(filepath.Dir(thisFile), "..", "..", "lib", "tools")
+	toolsDir := filepath.Join(filepath.Dir(thisFile), "..", "..", "tools")
 	for _, name := range []string{"desugar_jdk_libs-2.1.5.jar", "desugar_jdk_libs_configuration-2.1.5.jar"} {
 		if _, err := os.Stat(filepath.Join(toolsDir, name)); err != nil {
-			t.Fatalf("bundled %s is missing from lib/tools: %v", name, err)
+			t.Fatalf("bundled %s is missing from tools/: %v", name, err)
 		}
 	}
 
-	// A LibService rooted at a temp dir whose lib/ is a symlink to
-	// the real lib/tools, so ResolveFilePath finds the bundled jars.
+	// A LibService rooted at a temp dir whose lib/tools is a symlink
+	// to the real tools/, so ResolveFilePath finds the bundled jars
+	// through the old-layout fallback.
 	root := t.TempDir()
 	libDir := filepath.Join(root, "lib")
 	if err := os.MkdirAll(libDir, 0755); err != nil {
