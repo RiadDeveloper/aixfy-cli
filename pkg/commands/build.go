@@ -227,6 +227,18 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
+	// --minSdk is an override, not a suggestion: it is applied
+	// after LoadConfig validated the file, so an out-of-range
+	// CLI value used to escape validation entirely (P2-06):
+	// --minSdk -1 was silently ignored and --minSdk 99 sailed
+	// past the 1-37 range check. 0 means "flag not passed" (the
+	// default); an explicitly passed 0 is rejected in the
+	// command wiring, where cobra can tell it apart from unset.
+	if minSdk != 0 && (minSdk < 1 || minSdk > 37) {
+		bc.lgr.Err(fmt.Sprintf("--minSdk %d is out of range (1-37)", minSdk))
+		bc.logFinalLine(false)
+		return 1
+	}
 
 	// Validate `xmls:` up front: a missing, malformed, duplicate or
 	// escaping XML file must fail the build here with the file named,

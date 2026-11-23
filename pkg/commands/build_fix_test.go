@@ -2,6 +2,7 @@ package commands
 
 import (
 	"archive/zip"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -554,5 +555,74 @@ func TestBuildRejectsConflictingShrinkerAndResolver(t *testing.T) {
 				t.Fatalf("build output does not name the conflict %q; output was:\n%s", tc.needle, out)
 			}
 		})
+	}
+}
+
+// P2-06 (audit 2026-11-23 CLI): a --minSdk override used to
+// escape the validation aixfy.yml values get — --minSdk -1 was
+// silently ignored and --minSdk 99 sailed past the 1-37 range
+// check, because LoadConfig validates before the override is
+// applied and nothing re-validated after. Both now fail loudly
+// at the top of Run. The rejection fires before the sync, so
+// these tests need no lib/, no JDK tools and no network.
+func TestBuildRejectsOutOfRangeMinSdk(t *testing.T) {
+	for _, minSdk := range []int{-1, 99, 1000} {
+		t.Run(fmt.Sprintf("minSdk %d", minSdk), func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: P206Test\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			fs, err := services.NewFileService(dir, services.NewLogger())
+			if err != nil {
+				t.Fatalf("NewFileService: %v", err)
+			}
+			lib, err := services.NewLibService(fs, services.NewLogger())
+			if err != nil {
+				t.Fatalf("NewLibService: %v", err)
+			}
+			bc := NewBuildCommand(fs, services.NewLogger(), lib)
+			var code int
+			out := captureStdout(t, func() {
+				code = bc.Run(false, false, false, false, false, false, false, false, false, minSdk, false, false, false)
+			})
+			if code == 0 {
+				t.Fatalf("build --minSdk %d succeeded, want a loud rejection", minSdk)
+			}
+			// The message carries the value: "--minSdk 99 is out
+			// of range (1-37)".
+			if !strings.Contains(out, "is out of range (1-37)") {
+				t.Fatalf("build --minSdk %d output does not name the range; output was:\n%s", minSdk, out)
+			}
+		})
+	}
+}
+
+// minSdkFlagError covers the case Run cannot see: the flag
+// defaults to 0 ("not passed"), so only the command wiring —
+// via cmd.Flags().Changed("minSdk") — can tell an explicit
+// --minSdk 0 from an unset flag. 0 is not an API level, so an
+// explicit 0 is an error; an unset flag is fine.
+func TestMinSdkFlagError(t *testing.T) {
+	cases := []struct {
+		changed bool
+		value   int
+		wantErr bool
+	}{
+		{changed: false, value: 0, wantErr: false},
+		{changed: true, value: 24, wantErr: false},
+		{changed: true, value: 1, wantErr: false},
+		{changed: true, value: 37, wantErr: false},
+		{changed: true, value: 0, wantErr: true},
+		{changed: true, value: -1, wantErr: true},
+		{changed: true, value: 99, wantErr: true},
+	}
+	for _, tc := range cases {
+		err := minSdkFlagError(tc.changed, tc.value)
+		if tc.wantErr && err == nil {
+			t.Errorf("minSdkFlagError(changed=%v, value=%d) = nil, want an error", tc.changed, tc.value)
+		}
+		if !tc.wantErr && err != nil {
+			t.Errorf("minSdkFlagError(changed=%v, value=%d) = %v, want nil", tc.changed, tc.value, err)
+		}
 	}
 }

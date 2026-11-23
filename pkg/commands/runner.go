@@ -54,6 +54,19 @@ func applyYmlFlag(fs *services.FileService, yml string) error {
 	return nil
 }
 
+// minSdkFlagError validates an explicitly passed --minSdk value.
+// The flag defaults to 0 ("not passed"), so BuildCommand.Run
+// cannot tell an explicit --minSdk 0 from an unset flag — but 0
+// is not an API level, so passing it explicitly is an error
+// (P2-06). The command wiring calls this with
+// cmd.Flags().Changed("minSdk").
+func minSdkFlagError(changed bool, value int) error {
+	if changed && (value < 1 || value > 37) {
+		return fmt.Errorf("--minSdk %d is out of range (1-37): pass an API level 1–37 or omit the flag", value)
+	}
+	return nil
+}
+
 // knownLongFlags is every long flag aixfy defines. normalizeArgs only
 // rewrites a single-dash arg when it names one of these — anything else
 // starting with "-" is a positional value or a combined short-flag
@@ -263,6 +276,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				r8DexFlag = false
 			}
 
+			if err := minSdkFlagError(cmd.Flags().Changed("minSdk"), minSdkFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = forceFlag
 			if watchFlag {
@@ -280,7 +298,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVar(&dxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8.")
 	buildCmd.Flags().BoolVar(&gradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
 	buildCmd.Flags().BoolVar(&mavenFlag, "maven", false, "This argument indicates to use Maven as resolver.")
-	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level.")
+	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level (1-37).")
 	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
 	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Compatibility-only: manifest classes are always kept (see the build docs), so this flag no longer changes anything.")
 	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/ and aixfy.yml for changes and rebuild automatically. Stop with Ctrl+C.")
@@ -544,6 +562,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				sbR8DexFlag = false
 			}
 
+			if err := minSdkFlagError(cmd.Flags().Changed("minSdk"), sbMinSdkFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
 			deps := NewDepsCommand(fs, lgr, lib)
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = sbForceFlag
@@ -579,7 +602,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVar(&sbDxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8.")
 	syncBuildCmd.Flags().BoolVar(&sbGradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver (for both the sync and the build).")
 	syncBuildCmd.Flags().BoolVar(&sbMavenFlag, "maven", false, "This argument indicates to use Maven as resolver (for both the sync and the build).")
-	syncBuildCmd.Flags().IntVar(&sbMinSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level.")
+	syncBuildCmd.Flags().IntVar(&sbMinSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level (1-37).")
 	syncBuildCmd.Flags().BoolVar(&sbKtFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
 	syncBuildCmd.Flags().BoolVarP(&sbKeepManifestFlag, "keep-manifest", "m", false, "Compatibility-only: manifest classes are always kept (see the build docs), so this flag no longer changes anything.")
 	syncBuildCmd.Flags().BoolVar(&sbVersionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
