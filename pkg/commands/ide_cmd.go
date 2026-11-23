@@ -1,8 +1,10 @@
 package commands
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"aixfy/pkg/config"
@@ -68,6 +70,68 @@ func ideEditorNames(editor int) string {
 	}
 }
 
+// ideSyncDrift describes how aixfy.yml's dependency lists differ from
+// the last sync recorded in .AIXFY/last_sync.json, or "" when they
+// match. A missing or unreadable last_sync.json also yields "" — a
+// fresh project has no box yet, so there is nothing stale to warn
+// about. `aixfy ide` regenerates from the last synced resolution, so a
+// dependency added to or removed from aixfy.yml is invisible to it
+// until the next sync; the caller warns with this instead of silently
+// writing editor files for the old set.
+func ideSyncDrift(fs *services.FileService, cfg *config.Config) string {
+	metaBytes, err := os.ReadFile(filepath.Join(fs.DotAIXFYDir(), "last_sync.json"))
+	if err != nil {
+		return ""
+	}
+	var lastMeta SyncMetadata
+	if err := json.Unmarshal(metaBytes, &lastMeta); err != nil {
+		return ""
+	}
+	var parts []string
+	diff := func(label string, now, was []string) {
+		added, removed := listDiff(now, was)
+		if len(added) > 0 {
+			parts = append(parts, label+" added: "+strings.Join(added, ", "))
+		}
+		if len(removed) > 0 {
+			parts = append(parts, label+" removed: "+strings.Join(removed, ", "))
+		}
+	}
+	diff("dependencies", cfg.Dependencies, lastMeta.Dependencies)
+	diff("shared_deps", cfg.SharedDeps, lastMeta.SharedDeps)
+	diff("provided_dependencies", cfg.ProvidedDependencies, lastMeta.ProvidedDependencies)
+	diff("compile_time", cfg.CompileTime, lastMeta.CompileTime)
+	diff("override", cfg.Override, lastMeta.Overrides)
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "; ")
+}
+
+// listDiff returns the set differences between two string lists
+// (order- and duplicate-insensitive, like slicesEqual).
+func listDiff(now, was []string) (added, removed []string) {
+	nowSet := make(map[string]bool, len(now))
+	for _, s := range now {
+		nowSet[s] = true
+	}
+	wasSet := make(map[string]bool, len(was))
+	for _, s := range was {
+		wasSet[s] = true
+	}
+	for _, s := range now {
+		if !wasSet[s] {
+			added = append(added, s)
+		}
+	}
+	for _, s := range was {
+		if !nowSet[s] {
+			removed = append(removed, s)
+		}
+	}
+	return added, removed
+}
+
 func newIdeCmd() *cobra.Command {
 	var ideOpt string
 	var ideYmlFlag string
@@ -88,6 +152,11 @@ vscode, the VS Code files are created; IntelliJ and Eclipse files
 are created when missing and refreshed when present. Pass --ide
 intellij|eclipse|vscode|all (default all)
 to regenerate only one editor's files.
+
+The files reflect the last sync, not aixfy.yml as edited: run
+aixfy sync (or build) first after changing dependencies, or
+aixfy ide warns that the yml changed since the last sync and
+names the added/removed dependencies.
 
 VS Code notes: open the project folder root in VS Code (not a
 subfolder), and use the Hybrid or Standard Java language server mode —
@@ -190,6 +259,18 @@ func (c *IdeCommand) Run() int {
 	wantVSCode := c.editor == editorVSCode || c.editor == editorAll
 
 	deps := NewDepsCommand(c.fs, c.lgr, c.lib)
+
+	// `aixfy ide` regenerates from the last synced resolution, not
+	// from aixfy.yml as edited: a dependency removed from (or added
+	// to) aixfy.yml stays in (or out of) the editor files until the
+	// next sync, because ExtensionDependencies reads the cached box
+	// — and the Gradle-shaped branch collects the whole box. Say so
+	// loudly instead of silently writing stale files; a build syncs
+	// when it needs to, so building clears this too.
+	if drift := ideSyncDrift(c.fs, cfg); drift != "" {
+		c.lgr.Warn("aixfy.yml changed since the last sync (" + drift + ") — run `aixfy sync` (or build) first: these editor files still reflect the last sync.")
+	}
+
 	if wantIntellij || wantEclipse {
 		if err := deps.ensureEditorFiles(providedList, extDeps, c.editor); err != nil {
 			c.lgr.StopTask(false)

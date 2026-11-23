@@ -737,6 +737,68 @@ func TestIdeCommandAbortsBeforePruneOnResolveError(t *testing.T) {
 	}
 }
 
+func TestIdeSyncDrift(t *testing.T) {
+	// `aixfy ide` regenerates from the last synced resolution, so a
+	// dependency added to or removed from aixfy.yml after the last
+	// sync must produce a warning naming it — otherwise the editor
+	// files silently keep the old set (a removed dep stays listed:
+	// the Gradle-shaped branch of ExtensionDependencies collects
+	// the whole cached box).
+	projectDir := t.TempDir()
+	yml := "dependencies:\n  - 'com.google.code.gson:gson:2.10.1'\n"
+	if err := os.WriteFile(filepath.Join(projectDir, "aixfy.yml"), []byte(yml), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(projectDir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(filepath.Join(projectDir, "aixfy.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLastSync := func(t *testing.T, deps []string) {
+		t.Helper()
+		meta := SyncMetadata{Dependencies: deps, Resolver: "maven"}
+		b, err := json.Marshal(meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(fs.DotAIXFYDir(), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fs.DotAIXFYDir(), "last_sync.json"), b, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// No last_sync.json yet: nothing stale to warn about.
+	if got := ideSyncDrift(fs, cfg); got != "" {
+		t.Errorf("ideSyncDrift without last_sync.json = %q, want empty", got)
+	}
+	// Last sync matches the yml: no drift.
+	writeLastSync(t, []string{"com.google.code.gson:gson:2.10.1"})
+	if got := ideSyncDrift(fs, cfg); got != "" {
+		t.Errorf("ideSyncDrift in sync = %q, want empty", got)
+	}
+	// The yml lost a dep the last sync had: removed is named.
+	writeLastSync(t, []string{"com.google.code.gson:gson:2.10.1", "org.jetbrains.kotlin:kotlin-stdlib:2.4.21"})
+	if got := ideSyncDrift(fs, cfg); !strings.Contains(got, "removed") || !strings.Contains(got, "kotlin-stdlib:2.4.21") {
+		t.Errorf("ideSyncDrift after removal = %q, want it to name the removed kotlin-stdlib", got)
+	}
+	// The yml gained a dep the last sync lacks: added is named.
+	writeLastSync(t, []string{"org.jetbrains.kotlin:kotlin-stdlib:2.4.21"})
+	if got := ideSyncDrift(fs, cfg); !strings.Contains(got, "added") || !strings.Contains(got, "gson:2.10.1") {
+		t.Errorf("ideSyncDrift after addition = %q, want it to name the added gson", got)
+	}
+	// Reordering alone is not drift (same set, different order).
+	cfg.Dependencies = append(cfg.Dependencies, "org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
+	writeLastSync(t, []string{"org.jetbrains.kotlin:kotlin-stdlib:2.4.21", "com.google.code.gson:gson:2.10.1"})
+	if got := ideSyncDrift(fs, cfg); got != "" {
+		t.Errorf("ideSyncDrift after reorder = %q, want empty", got)
+	}
+}
+
 func TestEditorRelPath(t *testing.T) {
 	projectDir := filepath.Join(t.TempDir(), "proj")
 	// An absolute path outside the project stays absolute — on
@@ -885,110 +947,114 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 	// starts with `@`) inserts a second one (`@@SimpleFunction...`).
 	// The file-level skeleton keeps its bare prefix (no `@` involved).
 	wantPrefixes := map[string]string{
-		"DesignerComponent annotation":      "@DesignerComponent",
-		"Component annotation":              "@Component",
-		"Extension":                         "@Extension",
-		"SimpleFunction":                    "@SimpleFunction",
-		"Function":                          "@Function",
-		"SimpleFunction (Kotlin)":           "@SimpleFunction",
-		"Function (Kotlin)":                 "@Function",
-		"SimpleProperty getter":             "@SimpleProperty",
-		"Property getter":                   "@Property",
-		"SimpleProperty getter (Kotlin)":    "@SimpleProperty",
-		"Property getter (Kotlin)":          "@Property",
-		"SimpleProperty setter":             "@SimpleProperty setter",
-		"Property setter":                   "@Property setter",
-		"SimpleProperty setter (Kotlin)":    "@SimpleProperty setter",
-		"Property setter (Kotlin)":          "@Property setter",
-		"SimpleEvent":                       "@SimpleEvent",
-		"Event":                             "@Event",
-		"SimpleEvent (Kotlin)":              "@SimpleEvent",
-		"Event (Kotlin)":                    "@Event",
-		"DesignerProperty":                  "@DesignerProperty",
-		"Designer":                          "@Designer",
-		"Options":                           "@Options",
-		"Options (Kotlin)":                  "@Options",
-		"Asset":                             "@Asset",
-		"UsesNativeLibraries":               "@UsesNativeLibraries",
-		"UsesPermissions":                   "@UsesPermissions",
-		"UsesPermissions (Kotlin)":          "@UsesPermissions",
-		"UsesLibraries":                     "@UsesLibraries",
-		"UsesAssets":                        "@UsesAssets",
-		"UsesActivities":                    "@UsesActivities",
-		"UsesActivities (Kotlin)":           "@UsesActivities",
-		"UsesApplicationMetadata":           "@UsesApplicationMetadata",
-		"UsesApplicationMetadata (Kotlin)":  "@UsesApplicationMetadata",
-		"UsesActivityMetadata":              "@UsesActivityMetadata",
-		"UsesActivityMetadata (Kotlin)":     "@UsesActivityMetadata",
-		"UsesBroadcastReceivers":            "@UsesBroadcastReceivers",
-		"UsesBroadcastReceivers (Kotlin)":   "@UsesBroadcastReceivers",
-		"UsesQueries":                       "@UsesQueries",
-		"UsesQueries (Kotlin)":              "@UsesQueries",
-		"UsesServices":                      "@UsesServices",
-		"UsesServices (Kotlin)":             "@UsesServices",
-		"UsesContentProviders":              "@UsesContentProviders",
-		"UsesContentProviders (Kotlin)":     "@UsesContentProviders",
-		"UsesXmls":                          "@UsesXmls",
-		"UsesXmls (Kotlin)":                 "@UsesXmls",
-		"UsesFeatures":                      "@UsesFeatures",
-		"UsesFeatures (Kotlin)":             "@UsesFeatures",
-		"SimpleBroadcastReceiver":           "@SimpleBroadcastReceiver",
-		"Component class skeleton":          "aixfy-component",
-		"Component class skeleton (Kotlin)": "aixfy-component",
+		"DesignerComponent annotation":           "@DesignerComponent",
+		"Component annotation":                   "@Component",
+		"Extension":                              "@Extension",
+		"SimpleFunction":                         "@SimpleFunction",
+		"Function":                               "@Function",
+		"SimpleFunction (Kotlin)":                "@SimpleFunction",
+		"Function (Kotlin)":                      "@Function",
+		"SimpleProperty getter":                  "@SimpleProperty",
+		"Property getter":                        "@Property",
+		"SimpleProperty getter (Kotlin)":         "@SimpleProperty",
+		"Property getter (Kotlin)":               "@Property",
+		"SimpleProperty setter":                  "@SimpleProperty setter",
+		"Property setter":                        "@Property setter",
+		"SimpleProperty setter (Kotlin)":         "@SimpleProperty setter",
+		"Property setter (Kotlin)":               "@Property setter",
+		"SimpleEvent":                            "@SimpleEvent",
+		"Event":                                  "@Event",
+		"SimpleEvent (Kotlin)":                   "@SimpleEvent",
+		"Event (Kotlin)":                         "@Event",
+		"DesignerProperty":                       "@DesignerProperty",
+		"Designer":                               "@Designer",
+		"Options":                                "@Options",
+		"Options (Kotlin)":                       "@Options",
+		"Asset":                                  "@Asset",
+		"UsesNativeLibraries":                    "@UsesNativeLibraries",
+		"UsesPermissions":                        "@UsesPermissions",
+		"UsesPermissions (Kotlin)":               "@UsesPermissions",
+		"UsesPermissions (conditional)":          "@UsesPermissions",
+		"UsesPermissions (conditional) (Kotlin)": "@UsesPermissions",
+		"UsesLibraries":                          "@UsesLibraries",
+		"UsesAssets":                             "@UsesAssets",
+		"UsesActivities":                         "@UsesActivities",
+		"UsesActivities (Kotlin)":                "@UsesActivities",
+		"UsesApplicationMetadata":                "@UsesApplicationMetadata",
+		"UsesApplicationMetadata (Kotlin)":       "@UsesApplicationMetadata",
+		"UsesActivityMetadata":                   "@UsesActivityMetadata",
+		"UsesActivityMetadata (Kotlin)":          "@UsesActivityMetadata",
+		"UsesBroadcastReceivers":                 "@UsesBroadcastReceivers",
+		"UsesBroadcastReceivers (Kotlin)":        "@UsesBroadcastReceivers",
+		"UsesQueries":                            "@UsesQueries",
+		"UsesQueries (Kotlin)":                   "@UsesQueries",
+		"UsesServices":                           "@UsesServices",
+		"UsesServices (Kotlin)":                  "@UsesServices",
+		"UsesContentProviders":                   "@UsesContentProviders",
+		"UsesContentProviders (Kotlin)":          "@UsesContentProviders",
+		"UsesXmls":                               "@UsesXmls",
+		"UsesXmls (Kotlin)":                      "@UsesXmls",
+		"UsesFeatures":                           "@UsesFeatures",
+		"UsesFeatures (Kotlin)":                  "@UsesFeatures",
+		"SimpleBroadcastReceiver":                "@SimpleBroadcastReceiver",
+		"Component class skeleton":               "aixfy-component",
+		"Component class skeleton (Kotlin)":      "aixfy-component",
 	}
 	// Java and Kotlin bodies are separate entries scoped to their
 	// language; the single-line annotations are valid in both.
 	wantScopes := map[string]string{
-		"DesignerComponent annotation":      "java,kotlin",
-		"Component annotation":              "java,kotlin",
-		"Extension":                         "java,kotlin",
-		"SimpleFunction":                    "java",
-		"Function":                          "java",
-		"SimpleFunction (Kotlin)":           "kotlin",
-		"Function (Kotlin)":                 "kotlin",
-		"SimpleProperty getter":             "java",
-		"Property getter":                   "java",
-		"SimpleProperty getter (Kotlin)":    "kotlin",
-		"Property getter (Kotlin)":          "kotlin",
-		"SimpleProperty setter":             "java",
-		"Property setter":                   "java",
-		"SimpleProperty setter (Kotlin)":    "kotlin",
-		"Property setter (Kotlin)":          "kotlin",
-		"SimpleEvent":                       "java",
-		"Event":                             "java",
-		"SimpleEvent (Kotlin)":              "kotlin",
-		"Event (Kotlin)":                    "kotlin",
-		"DesignerProperty":                  "java,kotlin",
-		"Designer":                          "java,kotlin",
-		"Options":                           "java",
-		"Options (Kotlin)":                  "kotlin",
-		"Asset":                             "java,kotlin",
-		"UsesNativeLibraries":               "java,kotlin",
-		"UsesPermissions":                   "java",
-		"UsesPermissions (Kotlin)":          "kotlin",
-		"UsesLibraries":                     "java,kotlin",
-		"UsesAssets":                        "java,kotlin",
-		"UsesActivities":                    "java",
-		"UsesActivities (Kotlin)":           "kotlin",
-		"UsesApplicationMetadata":           "java",
-		"UsesApplicationMetadata (Kotlin)":  "kotlin",
-		"UsesActivityMetadata":              "java",
-		"UsesActivityMetadata (Kotlin)":     "kotlin",
-		"UsesBroadcastReceivers":            "java",
-		"UsesBroadcastReceivers (Kotlin)":   "kotlin",
-		"UsesQueries":                       "java",
-		"UsesQueries (Kotlin)":              "kotlin",
-		"UsesServices":                      "java",
-		"UsesServices (Kotlin)":             "kotlin",
-		"UsesContentProviders":              "java",
-		"UsesContentProviders (Kotlin)":     "kotlin",
-		"UsesXmls":                          "java",
-		"UsesXmls (Kotlin)":                 "kotlin",
-		"UsesFeatures":                      "java",
-		"UsesFeatures (Kotlin)":             "kotlin",
-		"SimpleBroadcastReceiver":           "java,kotlin",
-		"Component class skeleton":          "java",
-		"Component class skeleton (Kotlin)": "kotlin",
+		"DesignerComponent annotation":           "java,kotlin",
+		"Component annotation":                   "java,kotlin",
+		"Extension":                              "java,kotlin",
+		"SimpleFunction":                         "java",
+		"Function":                               "java",
+		"SimpleFunction (Kotlin)":                "kotlin",
+		"Function (Kotlin)":                      "kotlin",
+		"SimpleProperty getter":                  "java",
+		"Property getter":                        "java",
+		"SimpleProperty getter (Kotlin)":         "kotlin",
+		"Property getter (Kotlin)":               "kotlin",
+		"SimpleProperty setter":                  "java",
+		"Property setter":                        "java",
+		"SimpleProperty setter (Kotlin)":         "kotlin",
+		"Property setter (Kotlin)":               "kotlin",
+		"SimpleEvent":                            "java",
+		"Event":                                  "java",
+		"SimpleEvent (Kotlin)":                   "kotlin",
+		"Event (Kotlin)":                         "kotlin",
+		"DesignerProperty":                       "java,kotlin",
+		"Designer":                               "java,kotlin",
+		"Options":                                "java",
+		"Options (Kotlin)":                       "kotlin",
+		"Asset":                                  "java,kotlin",
+		"UsesNativeLibraries":                    "java,kotlin",
+		"UsesPermissions":                        "java",
+		"UsesPermissions (Kotlin)":               "kotlin",
+		"UsesPermissions (conditional)":          "java",
+		"UsesPermissions (conditional) (Kotlin)": "kotlin",
+		"UsesLibraries":                          "java,kotlin",
+		"UsesAssets":                             "java,kotlin",
+		"UsesActivities":                         "java",
+		"UsesActivities (Kotlin)":                "kotlin",
+		"UsesApplicationMetadata":                "java",
+		"UsesApplicationMetadata (Kotlin)":       "kotlin",
+		"UsesActivityMetadata":                   "java",
+		"UsesActivityMetadata (Kotlin)":          "kotlin",
+		"UsesBroadcastReceivers":                 "java",
+		"UsesBroadcastReceivers (Kotlin)":        "kotlin",
+		"UsesQueries":                            "java",
+		"UsesQueries (Kotlin)":                   "kotlin",
+		"UsesServices":                           "java",
+		"UsesServices (Kotlin)":                  "kotlin",
+		"UsesContentProviders":                   "java",
+		"UsesContentProviders (Kotlin)":          "kotlin",
+		"UsesXmls":                               "java",
+		"UsesXmls (Kotlin)":                      "kotlin",
+		"UsesFeatures":                           "java",
+		"UsesFeatures (Kotlin)":                  "kotlin",
+		"SimpleBroadcastReceiver":                "java,kotlin",
+		"Component class skeleton":               "java",
+		"Component class skeleton (Kotlin)":      "kotlin",
 	}
 	if len(snippets) != len(wantPrefixes) {
 		t.Fatalf("got %d snippets, want %d: %v", len(snippets), len(wantPrefixes), snippets)
@@ -1069,8 +1135,30 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 	if !strings.Contains(joined("UsesPermissions (Kotlin)"), `@UsesPermissions(value = ["`) {
 		t.Error("Kotlin UsesPermissions snippet body is wrong")
 	}
+	// The conditional form shows the constraints member, with the
+	// nested @PermissionConstraint — the plain form only shows value.
+	if !strings.Contains(joined("UsesPermissions (conditional)"), "@PermissionConstraint(name = ") ||
+		!strings.Contains(joined("UsesPermissions (conditional)"), "maxSdkVersion = ") {
+		t.Error("UsesPermissions (conditional) snippet body is wrong")
+	}
+	if !strings.Contains(joined("UsesPermissions (conditional) (Kotlin)"), "@PermissionConstraint(name = ") ||
+		!strings.Contains(joined("UsesPermissions (conditional) (Kotlin)"), "constraints = [") {
+		t.Error("Kotlin UsesPermissions (conditional) snippet body is wrong")
+	}
 	if !strings.Contains(joined("UsesQueries"), "packageNames = {") || !strings.Contains(joined("UsesQueries (Kotlin)"), "packageNames = [") {
 		t.Error("UsesQueries snippet bodies are wrong")
+	}
+	// @UsesQueries shows all three members, not just packageNames.
+	if !strings.Contains(joined("UsesQueries"), "intents = {@IntentFilterElement") ||
+		!strings.Contains(joined("UsesQueries"), "providers = {@ProviderElement") ||
+		!strings.Contains(joined("UsesQueries (Kotlin)"), "intents = [@IntentFilterElement") ||
+		!strings.Contains(joined("UsesQueries (Kotlin)"), "providers = [@ProviderElement") {
+		t.Error("UsesQueries snippet bodies are missing the intents/providers members")
+	}
+	// @UsesNativeLibraries shows the unsuffixed all-ABI member too.
+	if !strings.Contains(joined("UsesNativeLibraries"), `libraries = "`) ||
+		!strings.Contains(joined("UsesNativeLibraries"), "v7aLibraries = ") {
+		t.Error("UsesNativeLibraries snippet body is wrong")
 	}
 	if !strings.Contains(joined("UsesXmls"), `@XmlElement(dir = "xml"`) || !strings.Contains(joined("UsesXmls (Kotlin)"), `@XmlElement(dir = "xml"`) {
 		t.Error("UsesXmls snippet bodies are wrong")

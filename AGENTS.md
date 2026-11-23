@@ -489,7 +489,16 @@ dependencies as resolved right now. Both take
   A fresh clone runs `aixfy ide` once to refresh the
   machine-specific absolute paths; sync regenerates the files
   (and a build does so when it syncs), so staleness self-heals
-  after a sync.
+  after a sync. `aixfy ide` regenerates from the last synced
+  resolution, NOT from `aixfy.yml` as edited — a dependency added
+  to or removed from the yml is invisible to it until the next
+  sync (the cached box is the source, and the Gradle-shaped branch
+  of `ExtensionDependencies` collects the whole box, so a removed
+  dep stays listed). `ide` warns loudly when the yml lists differ
+  from `.AIXFY/last_sync.json` (`ideSyncDrift` in
+  `pkg/commands/ide_cmd.go`, final-ide round 2026-11-23) instead
+  of silently writing stale files; the warning names the added /
+  removed coords and points at `aixfy sync`.
 - `workspace.json` format (JetBrains kotlin-lsp, proven live
   against server 271.2085.0 — evidence in
   `~/workspace/aixfy-ide-check/kotlin-lsp-proof/REPORT.md` and
@@ -677,8 +686,18 @@ Fixture: `~/workspace/aixfy-test-projects/UsesTest/` uses EVERY
 `component_build_infos.json` + `components.json` key-by-key
 against the MIT mapping (28 checks). Go tests:
 `pkg/commands/uses_annotations_test.go` (10 tests). Snippets in
-`pkg/commands/ide.go` (23 @Uses* entries, prefixes start with
-`@`, Java `{...}` vs Kotlin `[...]`).
+`pkg/commands/ide.go` (25 @Uses* entries — the 13 annotations,
+plus a second `@UsesPermissions (conditional)` form showing
+`constraints` / `@PermissionConstraint`, each split Java/Kotlin —
+prefixes start with
+`@`, Java `{...}` vs Kotlin `[...]`). The `@UsesQueries` bodies
+show all three members (`packageNames`, `intents`,
+`providers`) and `@UsesNativeLibraries` shows all four
+(`libraries`, `v7aLibraries`, `v8aLibraries`,
+`x86_64Libraries`); the nested member annotations
+(`@PermissionConstraint`, `@IntentFilterElement`,
+`@ActionElement`, …) have no standalone snippets — they only
+make sense nested inside their parent annotation's member.
 
 ## Custom XML (`xmls:` in aixfy.yml)
 

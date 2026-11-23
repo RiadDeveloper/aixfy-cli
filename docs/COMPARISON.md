@@ -24,7 +24,7 @@ anyone's word for it.
 | Repackaging resource AARs | Yes — `repackage_aars:` renames classes, resources (prefix `<ext-pkg-with-dots-as-underscores>_repacked_`, e.g. `com_example_ext_repacked_`) and manifest under your own package | Yes — private AARs repacked (`<ext-pkg>_repacked_` resources) | — |
 | Shared dependencies | Yes — `shared_deps:` ships a library whole (AAR under `<package>/aars/`, plain JAR under `<package>/files/`), so several extensions in one app share one copy | — | Yes — since Fast 8.0.0 |
 | Override a dependency version | Yes — `override:` replaces a provided library (compile classpath and merge) | — | Yes — `override:` since Fast 8.0.0 |
-| Incremental builds | Yes — unchanged projects skip in ~0.1s with the built-in Maven resolver, ~3–8s with the Gradle resolver; `--force` rebuilds take ~15–30s (PropTest/DepTest) to ~90s (AdMob) | — | — |
+| Incremental builds | Yes — unchanged projects skip in ~1s with the built-in Maven resolver, ~3–8s with the Gradle resolver; `--force` rebuilds take ~15–30s (PropTest/DepTest) to ~90s (AdMob) | — | — |
 | Unit tests (`aixfy test`) | Yes — JUnit 5 console runner, JUnit 4 tests too, `--init` scaffolds one test file per component | — | — |
 | `deps outdated` | Yes — lists newer stable versions, `-u` updates `aixfy.yml` and re-syncs | — | — |
 | Source analyzer rules | Yes — duplicate blocks, bad block types, version bumps, min-SDK API use, naming conventions, dispatchEvent errors, before compiling | — | — |
@@ -52,8 +52,7 @@ anywhere, so it is corrected here. Fast 8.0.0 (same topic, post #555,
 Build times re-measured 2026-11-19 (binary built from HEAD `c1beb2e`,
 Go 1.27.4 / JDK 17, Linux sandbox, 1.5 shared CPUs): skip timed on
 unchanged projects, 2–5 runs each — Maven resolver 0.07–0.3s, Gradle
-resolver 2.8–7.8s. The old "~0.1–0.15s" figure only holds for the
-Maven resolver; with the Gradle resolver the skip costs seconds,
+resolver 2.8–7.8s. Re-measured 2026-11-23 (HEAD 8944feb, Linux sandbox, 6 runs, two binaries): the Maven skip now takes ~1.0–1.4s, not 0.07–0.3s — the table above uses the new figure, and the old "~0.1–0.15s" figure no longer holds. With the Gradle resolver the skip costs seconds,
 because the pre-skip dependency-sync check goes through Gradle.
 `--force` rebuilds with dependencies already cached, 2–5 runs each:
 PropTest 13–28s, DepTest 29–34s, AdMob 86–89s. A first build on a

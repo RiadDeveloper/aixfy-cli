@@ -24,7 +24,7 @@
 #   platform-independent, so ONE file serves all six binary zips.
 #   AIXFY-tools-<version>.manifest.json — path -> SHA-256 for every
 #   file in the tools archive. `aixfy upgrade` downloads the manifest
-#   first (a few KB) and fetches the ~300 MB tools archive only when
+#   first (a few KB) and fetches the ~350 MB tools archive only when
 #   a file actually changed. The manifest needs no checksum of its
 #   own: the archive is verified against its .sha256, and every
 #   extracted file is verified against the manifest before install.
