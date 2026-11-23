@@ -144,9 +144,10 @@ var importRe = regexp.MustCompile(`^\s*import\s+(?:static\s+)?([A-Za-z0-9_.*]+)`
 func extractImports(lines []string) []string {
 	var imports []string
 	inBlock := false
+	inRaw := false
 	for _, line := range lines {
-		code, next := cleanCodeLine(line, inBlock)
-		inBlock = next
+		code, next, nextRaw := cleanCodeLine(line, inBlock, inRaw)
+		inBlock, inRaw = next, nextRaw
 		if m := importRe.FindStringSubmatch(code); m != nil {
 			imports = append(imports, m[1])
 		}
@@ -232,20 +233,37 @@ func skipTemplate(text string, i int) int {
 // the contents of string and char literals, so annotations inside
 // comments or strings are invisible to the scanner and parens inside
 // strings cannot unbalance multi-line signature joining. inBlock is
-// whether the previous line left us inside a /* */ comment; the
-// returned bool is the state for the next line. String quotes are kept
-// (as "") so the text stays parseable.
-func cleanCodeLine(line string, inBlock bool) (string, bool) {
+// whether the previous line left us inside a /* */ comment, inRaw
+// whether it left us inside a """ raw string / Java text block; the
+// returned bools are the states for the next line. String quotes are
+// kept (as "") so the text stays parseable. A raw string that spans
+// lines is tracked across lines: without the inRaw state, the closing
+// """) line would be read as a fresh opening raw string and the ')'
+// after it swallowed, hiding the member that follows.
+func cleanCodeLine(line string, inBlock, inRaw bool) (string, bool, bool) {
 	var b strings.Builder
 	i := 0
 	for i < len(line) {
+		if inRaw {
+			// Inside a """ raw string carried from an earlier
+			// line: blank everything up to the closing """.
+			if idx := strings.Index(line[i:], `"""`); idx >= 0 {
+				b.WriteString(strings.Repeat(" ", idx))
+				b.WriteString(`"""`)
+				i += idx + 3
+				inRaw = false
+				continue
+			}
+			b.WriteString(strings.Repeat(" ", len(line)-i))
+			return b.String(), inBlock, true
+		}
 		if inBlock {
 			if idx := strings.Index(line[i:], "*/"); idx >= 0 {
 				i += idx + 2
 				inBlock = false
 				continue
 			}
-			return b.String(), true // rest of the line is comment
+			return b.String(), true, false // rest of the line is comment
 		}
 		c := line[i]
 		if c == '/' && i+1 < len(line) && line[i+1] == '/' {
@@ -268,6 +286,9 @@ func cleanCodeLine(line string, inBlock bool) (string, bool) {
 				end, closed := skipQuoted(line, i)
 				if closed {
 					b.WriteString(`"""`)
+				} else {
+					// The raw string runs past this line.
+					inRaw = true
 				}
 				i = end
 				continue
@@ -284,7 +305,7 @@ func cleanCodeLine(line string, inBlock bool) (string, bool) {
 		b.WriteByte(c)
 		i++
 	}
-	return b.String(), inBlock
+	return b.String(), inBlock, inRaw
 }
 
 // --- source scanning -------------------------------------------------
@@ -321,7 +342,8 @@ var (
 // unbalance the scan.
 func stripAnnotations(line string) string {
 	depth := 0
-	return stripAnnotationsDepth(line, &depth)
+	inRaw := false
+	return stripAnnotationsDepth(line, &depth, &inRaw)
 }
 
 // stripAnnotationsDepth is stripAnnotations with the annotation-paren
@@ -334,10 +356,25 @@ func stripAnnotations(line string) string {
 // the paren depth sits at -1 forever and the member is silently
 // dropped. The caller (scanBlocks) keeps one depth across the lines of
 // a pending declaration and resets it when the annotation is consumed.
-func stripAnnotationsDepth(line string, depth *int) string {
+func stripAnnotationsDepth(line string, depth *int, inRaw *bool) string {
 	var b strings.Builder
 	i := 0
 	for i < len(line) {
+		if *inRaw {
+			// Inside a """ raw string carried from an earlier
+			// line: skip to its closing """ — a ')' after it
+			// still closes the annotation parens. Without
+			// this, the closing line's """ reads as a fresh
+			// opening string, the ')' is swallowed, and the
+			// depth never returns to 0, hiding every member
+			// that follows the annotation.
+			if idx := strings.Index(line[i:], `"""`); idx >= 0 {
+				i += idx + 3
+				*inRaw = false
+				continue
+			}
+			return b.String()
+		}
 		c := line[i]
 		if *depth > 0 {
 			// Inside annotation parens carried from an earlier
@@ -345,6 +382,14 @@ func stripAnnotationsDepth(line string, depth *int) string {
 			// char-aware so a paren inside a literal cannot
 			// close the annotation early.
 			if c == '"' || c == '\'' {
+				if c == '"' && i+2 < len(line) && line[i+1] == '"' && line[i+2] == '"' {
+					end, closed := skipQuoted(line, i)
+					if !closed {
+						*inRaw = true
+					}
+					i = end
+					continue
+				}
 				end, _ := skipQuoted(line, i)
 				i = end
 				continue
@@ -355,6 +400,18 @@ func stripAnnotationsDepth(line string, depth *int) string {
 				*depth--
 			}
 			i++
+			continue
+		}
+		if c == '"' && i+2 < len(line) && line[i+1] == '"' && line[i+2] == '"' {
+			// A raw string outside annotation parens: copy it
+			// verbatim, and remember it when it runs past
+			// this line.
+			end, closed := skipQuoted(line, i)
+			b.WriteString(line[i:end])
+			if !closed {
+				*inRaw = true
+			}
+			i = end
 			continue
 		}
 		if c == '"' {
@@ -512,11 +569,16 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 	accStartLine := 0
 	accLines := 0
 	inBlockComment := false
+	inRawString := false
 	// annoDepth is the open-paren depth of an annotation whose '('
 	// opened on an earlier line and has not closed yet (a wrapped
 	// description or @DesignerProperty): stripAnnotationsDepth
 	// carries it across lines so the member stays visible.
+	// annoRaw is the same idea for a """ raw string inside that
+	// annotation: without it the closing """) line swallows the ')'
+	// and the member after the annotation goes invisible (P1-6).
 	annoDepth := 0
+	annoRaw := false
 
 	parenDepth := func(s string) int {
 		depth := 0
@@ -537,6 +599,7 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 		acc.Reset()
 		accLines = 0
 		annoDepth = 0
+		annoRaw = false
 	}
 	// tryMatch runs the declaration regexes on the accumulated text.
 	tryMatch := func(text string, line int) (blockDecl, bool) {
@@ -575,8 +638,8 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 	}
 
 	for i, rawLine := range sf.Lines {
-		line, nextBlock := cleanCodeLine(rawLine, inBlockComment)
-		inBlockComment = nextBlock
+		line, nextBlock, nextRaw := cleanCodeLine(rawLine, inBlockComment, inRawString)
+		inBlockComment, inRawString = nextBlock, nextRaw
 
 		// Track the enclosing class (one component per file in practice).
 		if sf.Lang == "java" {
@@ -616,6 +679,7 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 			acc.Reset()
 			accLines = 0
 			annoDepth = 0
+			annoRaw = false
 		}
 		if pendingKind == "" {
 			continue
@@ -628,7 +692,7 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 		// the original line above. The strip is stateful across
 		// lines: a wrapped annotation's parens may close on a
 		// later line (see stripAnnotationsDepth).
-		declText := strings.TrimSpace(stripAnnotationsDepth(line, &annoDepth))
+		declText := strings.TrimSpace(stripAnnotationsDepth(line, &annoDepth, &annoRaw))
 		if declText == "" {
 			continue // annotation-only, blank or comment-only line
 		}
@@ -671,9 +735,10 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 				// (": Type"): keep accumulating when the next
 				// non-empty line starts with ':'.
 				inBlock := inBlockComment
+				inRaw := inRawString
 				for j := i + 1; j < len(sf.Lines) && j < i+4; j++ {
-					next, nb := cleanCodeLine(sf.Lines[j], inBlock)
-					inBlock = nb
+					next, nb, nr := cleanCodeLine(sf.Lines[j], inBlock, inRaw)
+					inBlock, inRaw = nb, nr
 					next = strings.TrimSpace(next)
 					if next == "" {
 						continue
@@ -913,9 +978,10 @@ type sourceFileInfo struct {
 func cleanedSourceText(lines []string) string {
 	var b strings.Builder
 	inBlock := false
+	inRaw := false
 	for _, line := range lines {
-		code, next := cleanCodeLine(line, inBlock)
-		inBlock = next
+		code, next, nextRaw := cleanCodeLine(line, inBlock, inRaw)
+		inBlock, inRaw = next, nextRaw
 		b.WriteString(code)
 		b.WriteString("\n")
 	}
@@ -2318,9 +2384,10 @@ func (r *MinSdkApiRule) Check(ctx *SourceContext) []Diagnostic {
 func codeBodyText(lines []string) string {
 	var b strings.Builder
 	inBlock := false
+	inRaw := false
 	for _, line := range lines {
-		code, next := cleanCodeLine(line, inBlock)
-		inBlock = next
+		code, next, nextRaw := cleanCodeLine(line, inBlock, inRaw)
+		inBlock, inRaw = next, nextRaw
 		if importRe.MatchString(code) {
 			b.WriteString("\n")
 			continue

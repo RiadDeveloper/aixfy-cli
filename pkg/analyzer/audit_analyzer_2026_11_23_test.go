@@ -139,6 +139,87 @@ func TestAudit23CrossEventMessage(t *testing.T) {
 	}
 }
 
+// P1-6: a multi-line raw-string annotation must not swallow the
+// member that follows it — the member stays visible to every rule.
+func TestAudit23RawStringAnnotationKeepsMember(t *testing.T) {
+	src := `package com.example
+import com.google.appinventor.components.annotations.*
+import com.google.appinventor.components.runtime.EventDispatcher
+@DesignerComponent(version = 1, description = "")
+class EvKt(container: ComponentContainer) : AndroidNonvisibleComponent(container) {
+  @SimpleEvent(description = """
+    A very long description
+    spanning several lines
+    to shift the line count.
+    """)
+  fun Fired(message: String) {
+    EventDispatcher.dispatchEvent(this, "Fired", message, message)
+  }
+  @SimpleFunction(description = "")
+  fun lowercase_name(text: String): String { return text }
+}`
+	sf := scanTestFile(t, "EvKt.kt", "kotlin", src)
+	decls := scanBlocks(sf)
+	var found bool
+	for _, d := range decls {
+		if d.Name == "Fired" && d.Kind == "event" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("event Fired after a raw-string annotation must still be scanned, got decls %+v", decls)
+	}
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: decls}
+	diags := (&DispatchEventRule{}).Check(ctx)
+	if len(diags) != 1 || diags[0].Level != "ERROR" || !strings.Contains(diags[0].Message, "2 argument(s)") {
+		t.Fatalf("wrong arg count after a raw-string annotation must error, got %+v", diags)
+	}
+	// The naming rule must also see the member after it.
+	ndiags := (&NamingConventionRule{}).Check(ctx)
+	var named bool
+	for _, d := range ndiags {
+		if strings.Contains(d.Message, "lowercase_name") {
+			named = true
+		}
+	}
+	if !named {
+		t.Fatalf("naming rule must still see lowercase_name, got %+v", ndiags)
+	}
+}
+
+// P1-6 (Java text block): the same shape in Java.
+func TestAudit23TextBlockAnnotationKeepsMember(t *testing.T) {
+	src := `package com.example;
+import com.google.appinventor.components.annotations.*;
+import com.google.appinventor.components.runtime.EventDispatcher;
+@DesignerComponent(version = 1, description = "")
+public class Ev extends AndroidNonvisibleComponent {
+  public Ev(ComponentContainer container) { super(container); }
+  @SimpleEvent(description = """
+    A very long description
+    spanning several lines.
+    """)
+  public void Fired(String message) {
+    EventDispatcher.dispatchEvent(this, "Fired", message, message);
+  }
+}`
+	sf := scanTestFile(t, "Ev.java", "java", src)
+	decls := scanBlocks(sf)
+	var found bool
+	for _, d := range decls {
+		if d.Name == "Fired" && d.Kind == "event" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("event Fired after a text-block annotation must still be scanned, got decls %+v", decls)
+	}
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: decls}
+	if diags := (&DispatchEventRule{}).Check(ctx); len(diags) != 1 {
+		t.Fatalf("wrong arg count after a text-block annotation must error, got %+v", diags)
+	}
+}
+
 // P2-8: one swapped pair produces exactly one warning.
 func TestAudit23SwapIsOneWarning(t *testing.T) {
 	diags := audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", grade, name);`), &DispatchEventRule{})
