@@ -166,9 +166,9 @@ download (refused unverified unless `--force`), truncated-download
 detection (download size must match `Content-Length`), and private-repo
 token support (`--access-token` / `-t`).
 
-**Release shape and size cost** (`scripts/release.sh`): six small
-binary-only zips (one per OS/arch, as before) plus ONE tools archive
-(~304 MiB compressed for the current 361 MB `lib/` tree — jars are
+**Release shape and size cost** (`scripts/release.sh`): seven small
+binary-only zips (six OS/arch plus the Android/Termux one) plus ONE tools archive
+(the current 397 MB `lib/` tree — jars are
 already compressed, so zip barely shrinks them) plus its `.sha256` and
 the manifest. A delta (changed-jars-only) archive was considered and
 rejected: it would need release.sh to diff against the previous
@@ -261,7 +261,7 @@ above automatically — no manual step. The project tree is:
   src/                 extension sources (+ AndroidManifest.xml)
   deps/                project-local jars/aars (NOT the shared cache)
   assets/              extension assets, incl. icon.png
-  blocks/              generated block images (after build)
+  out/blocks/          generated block images (after build -b)
   out/                 the built .aix (+ documentation.md when gen_docs is on)
   .AIXFY/              build state, caches, editor-file inputs (regenerated)
   .idea/ .classpath .vscode/ workspace.json   editor files (commit them)

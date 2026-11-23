@@ -82,9 +82,10 @@ dependencies: IntelliJ (.idea/libraries), Eclipse (.classpath) and
 VS Code (.vscode/settings.json).
 
 Useful for old projects created before VS Code support, or after
-hand-editing the editor files. VS Code files are always created;
-IntelliJ and Eclipse files are created when missing and refreshed
-when present. Pass --ide intellij|eclipse|vscode|all (default all)
+hand-editing the editor files. With --ide all (default) or --ide
+vscode, the VS Code files are created; IntelliJ and Eclipse files
+are created when missing and refreshed when present. Pass --ide
+intellij|eclipse|vscode|all (default all)
 to regenerate only one editor's files.
 
 VS Code notes: open the project folder root in VS Code (not a
