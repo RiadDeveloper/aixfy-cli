@@ -530,6 +530,28 @@ public class Comp extends AndroidNonvisibleComponent {
 	}
 }
 
+// P2-7: Kotlin Char gets the specific char hint, like Java char.
+func TestAudit23KotlinCharHint(t *testing.T) {
+	src := `package com.example
+import com.google.appinventor.components.annotations.*
+@DesignerComponent(version = 1, description = "")
+class KtChar(container: ComponentContainer) : AndroidNonvisibleComponent(container) {
+  @SimpleFunction(description = "")
+  fun EchoChar(c: Char): Char { return c }
+}`
+	sf := scanTestFile(t, "KtChar.kt", "kotlin", src)
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	diags := (&BlockReturnTypeRule{}).Check(ctx)
+	if len(diags) == 0 {
+		t.Fatalf("Char return type must error, got no diagnostics")
+	}
+	for _, d := range diags {
+		if !strings.Contains(d.Message, "char is not a block type") {
+			t.Fatalf("Char must get the specific char hint, got %+v", diags)
+		}
+	}
+}
+
 // P2-8: one swapped pair produces exactly one warning.
 func TestAudit23SwapIsOneWarning(t *testing.T) {
 	diags := audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", grade, name);`), &DispatchEventRule{})

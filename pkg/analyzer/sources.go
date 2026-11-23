@@ -1947,6 +1947,7 @@ func (r *classReader) u4() (uint32, bool) {
 var kotlinTypeMap = map[string]string{
 	"Int": "int", "Long": "long", "Float": "float", "Double": "double",
 	"Short": "short", "Byte": "byte", "Boolean": "boolean",
+	"Char":   "char",
 	"String": "String", "Unit": "void", "Any": "Object",
 	"List": "java.util.List", "MutableList": "java.util.List",
 	"YailList": "YailList", "YailDictionary": "YailDictionary",
