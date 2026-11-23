@@ -3823,6 +3823,22 @@ func (bc *BuildCommand) devDepsNeedSync(cfg *config.Config) bool {
 		}
 	}
 
+	// Xtend (C7): the same self-heal as Kotlin above. Without
+	// this check a lost Xtend toolchain (a hand-deleted or corrupt
+	// build-libs box — the 11-22 F1 wipe had exactly this shape)
+	// sailed past the sync check and failed later with "Xtend
+	// compiler not found … run aixfy sync first", while a Kotlin
+	// build in the same state re-synced itself. The core coord
+	// must be present and its whole compiler tree resolvable.
+	if cfg != nil && cfg.Xtend {
+		if art, err := bc.lib.BuildLibsBox.Get(services.XtendCoreCoord); err != nil || art == nil {
+			return true
+		}
+		if _, err := bc.lib.XtendCompilerJars(); err != nil {
+			return true
+		}
+	}
+
 	return false
 }
 
