@@ -220,6 +220,17 @@ reproduced not fixed: a lambda capturing `this` yields a
   The fixture `~/workspace/aixfy-test-projects/NativeTest/` (real
   ELF .so per ABI, built with NDK r28c `-g -Oz`) builds to 14,252 B
   stripped vs 70,020 B with `strip: false`.
+- Unlisted staged .so (Phase 4 fix, 2026-11-23): a .so file sitting
+  in a staging ABI directory (`jni/<abi>/`) but missing from
+  `native.jni_libs` used to be silently ignored — never validated,
+  never staged, never cross-checked — so the N04 mutation (c)
+  built successfully. `ValidateNativeLibs` now scans every ABI
+  directory under each staging root (plus the conventional `jni/`
+  root when `jni_libs` is empty) and fails loudly naming the file
+  and ABI. Non-.so files and directories named `*.so` do not trip
+  it. This was pre-existing, never a regression: the
+  `validateNativeBuildInfos` undeclared check only ever saw the
+  listed entries.
 - Honest limits: no armeabi (ARMv5) .so can be built with NDK r28c
   (support removed in r17) — the fixture covers 3 ABIs, like MIT's
   PhoneStatus; the armeabi path is unit-tested only. Fast's public

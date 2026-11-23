@@ -135,6 +135,13 @@ func TestValidateNativeLibsValid(t *testing.T) {
 	writeNativeFixture(t, dir, "jni/armeabi-v7a/libfoo.so", false, 40) // EM_ARM
 	writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183)   // EM_AARCH64
 	writeNativeFixture(t, dir, "jni/x86_64/libfoo.so", true, 62)       // EM_X86_64
+	// Neither a stray non-.so file nor a directory named *.so in a
+	// staging ABI dir is a library — neither may trip the
+	// unlisted-.so check.
+	_ = os.WriteFile(filepath.Join(dir, "jni", "arm64-v8a", "README.txt"), []byte("notes"), 0644)
+	if err := os.MkdirAll(filepath.Join(dir, "jni", "arm64-v8a", "libdir.so"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &config.NativeConfig{JniLibs: []string{
 		"jni/armeabi-v7a/libfoo.so",
 		"jni/arm64-v8a/libfoo.so",
@@ -244,6 +251,27 @@ func TestValidateNativeLibsFailures(t *testing.T) {
 			"directory, not a file",
 			func(dir string) { _ = os.MkdirAll(filepath.Join(dir, "jni", "arm64-v8a", "libfoo.so"), 0755) },
 			[]string{"jni/arm64-v8a/libfoo.so"}, "is a directory",
+		},
+		{
+			"unlisted .so in the same ABI dir",
+			func(dir string) {
+				writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183)
+				writeNativeFixture(t, dir, "jni/arm64-v8a/libextra.so", true, 183)
+			},
+			[]string{"jni/arm64-v8a/libfoo.so"}, "not listed in native.jni_libs",
+		},
+		{
+			"unlisted .so in another ABI dir under the same root",
+			func(dir string) {
+				writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183)
+				writeNativeFixture(t, dir, "jni/armeabi-v7a/libextra.so", false, 40)
+			},
+			[]string{"jni/arm64-v8a/libfoo.so"}, "not listed in native.jni_libs",
+		},
+		{
+			"whole jni tree with no jni_libs entries",
+			func(dir string) { writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183) },
+			[]string{}, "not listed in native.jni_libs",
 		},
 	}
 	for _, tc := range cases {

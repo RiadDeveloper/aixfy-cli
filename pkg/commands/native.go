@@ -160,8 +160,9 @@ type NativeLib struct {
 // from aixfy.yml. Every failure names the file and the problem — a
 // missing file, a directory, a non-.so file, an unknown ABI
 // directory, a duplicate (ABI, name), a path escaping the project,
-// or a .so whose ELF machine does not match its ABI directory
-// fails the build loudly here, never silently skipped. A nil config
+// a .so whose ELF machine does not match its ABI directory, or a
+// .so sitting in a staging ABI directory but missing from
+// jni_libs fails the build loudly here, never silently skipped. A nil config
 // returns (nil, nil) and changes nothing.
 //
 // The ABI comes from the entry's immediate parent directory
@@ -245,7 +246,76 @@ func ValidateNativeLibs(projectDir string, cfg *config.NativeConfig) ([]NativeLi
 			StrippedSize: info.Size(),
 		})
 	}
+	// A .so file sitting in a staging ABI directory but missing
+	// from jni_libs is invisible to every check above: it is
+	// never validated, never staged, and never cross-checked
+	// against @UsesNativeLibraries, so the build succeeds while
+	// silently dropping a library the author meant to ship (or
+	// leaving a stale one behind). Scan the staging directories
+	// and fail loudly on the first unlisted .so — before
+	// anything is packaged.
+	if err := checkNoUnlistedStagedLibs(projectDir, cfg, seen); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// checkNoUnlistedStagedLibs scans the ABI directories under
+// each staging root for .so files that no jni_libs entry lists.
+// A staging root is the parent of an ABI directory — "jni" for
+// "jni/arm64-v8a/libfoo.so", "." for a bare
+// "arm64-v8a/libfoo.so". Every known ABI directory under each
+// root is scanned, not just the ones with listed entries: a
+// stray .so in another ABI's directory is the same mistake.
+// With no listed entries at all, the conventional "jni" root is
+// scanned when it exists, so a whole staging tree forgotten
+// from jni_libs fails loudly too instead of building an
+// extension with no native libraries.
+//
+// Only direct children of a known ABI directory count — a file
+// anywhere else is not in a staging location. Non-.so files are
+// ignored (a README next to the .so files is not a library),
+// and a directory named *.so is not a file. The scan fails on
+// the first unlisted .so, naming its project-relative path and
+// ABI.
+func checkNoUnlistedStagedLibs(projectDir string, cfg *config.NativeConfig, listed map[string]string) error {
+	roots := make(map[string]bool, len(cfg.JniLibs)+1)
+	for _, entry := range cfg.JniLibs {
+		rel := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(entry, "\\", "/")))
+		roots[filepath.Dir(filepath.Dir(rel))] = true
+	}
+	if len(cfg.JniLibs) == 0 {
+		roots["jni"] = true
+	}
+	sortedRoots := make([]string, 0, len(roots))
+	for root := range roots {
+		sortedRoots = append(sortedRoots, root)
+	}
+	sort.Strings(sortedRoots)
+	for _, root := range sortedRoots {
+		for _, abi := range NativeABIs {
+			dir := filepath.Join(projectDir, filepath.FromSlash(root), abi)
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				continue // No such ABI directory — nothing staged for it.
+			}
+			for _, e := range entries {
+				name := e.Name()
+				if !strings.HasSuffix(strings.ToLower(name), ".so") {
+					continue
+				}
+				if info, err := os.Stat(filepath.Join(dir, name)); err == nil && info.IsDir() {
+					continue
+				}
+				if _, ok := listed[abi+"/"+name]; ok {
+					continue
+				}
+				rel := filepath.ToSlash(filepath.Join(root, abi, name))
+				return fmt.Errorf("native library %q (%s) is in the staging directory but is not listed in native.jni_libs — it is never staged into the .aix: add %q to jni_libs in aixfy.yml (and declare it with @UsesNativeLibraries), or remove the file", rel, abi, rel)
+			}
+		}
+	}
+	return nil
 }
 
 // checkELFMatchesABI verifies that the file at path is a real ELF
