@@ -181,6 +181,20 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		dc.lgr.Warn("Not in an AIXFY project. Syncing only the tool's own jars (--self).")
 		cfg = nil
 	}
+
+	// Outside a project (--self is the only way to get here) the
+	// only thing a sync can do is fetch the tool's own jars:
+	// --project-deps needs a project, so combining it with --self
+	// here syncs nothing yet used to print "Sync complete." and
+	// exit 0 (P1-01, same class as the fixed --dev-deps +
+	// --project-deps hole). Inside a project the combination is
+	// fine — the project section runs — so the rejection is
+	// scoped to the no-project case.
+	if cfg == nil && onlyProject {
+		dc.lgr.StopTask(false)
+		dc.lgr.Err("--self and --project-deps contradict each other outside a project: --self syncs only the tool's own jars, --project-deps needs a project — run inside an extension project, or drop --project-deps")
+		return 1
+	}
 	if cfg != nil {
 		dc.fs.SetJavaHome(cfg.JavaHome)
 		// Fail fast on a bad `java_home` instead of silently falling

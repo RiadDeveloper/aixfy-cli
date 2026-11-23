@@ -31,6 +31,29 @@ func TestSyncOutsideProjectFailsWithoutSelf(t *testing.T) {
 	}
 }
 
+// P1-01 (audit 2026-11-23 CLI): `sync --self --project-deps`
+// outside a project syncs nothing yet printed "Sync complete."
+// and exited 0 — --project-deps skips the dev fetch and the
+// no-project early return fires before the project section.
+// The combination is rejected loudly instead. Inside a project
+// it is fine (the project section runs), so only the
+// no-project case is covered here.
+func TestSyncSelfProjectDepsOutsideProjectRejected(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), lib)
+	if code := dc.RunSyncWithOptions(false, true, false, false, false, SyncOptions{Self: true}); code == 0 {
+		t.Fatalf("sync --self --project-deps outside a project succeeded, want a loud rejection")
+	}
+}
+
 func TestDeleteRemoteDepsRemovesOnlyProjectClosure(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: DelTest\n"), 0644); err != nil {
