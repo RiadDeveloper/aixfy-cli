@@ -290,6 +290,17 @@ func buildAixfyBinary(t *testing.T, root, tmp string) string {
 	// dependency store and the cache boxes, which the build reads
 	// from the install root just like the tool jars.
 	for _, d := range []string{"platform", "runtime", "compilers", "optimizers", "tools", "dependencies", "cache"} {
+		// cache/ and dependencies/ are gitignored user-data dirs:
+		// a fresh worktree has neither, and a symlink to a missing
+		// target dangles — the built binary's MkdirAll on it then
+		// fails with "mkdir .../bin/cache: file exists". Create
+		// them so the link always points at a real dir (running
+		// aixfy from this root would create them anyway).
+		if d == "cache" || d == "dependencies" {
+			if err := os.MkdirAll(filepath.Join(root, d), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := os.Symlink(filepath.Join(root, d), filepath.Join(binDir, d)); err != nil {
 			t.Fatal(err)
 		}

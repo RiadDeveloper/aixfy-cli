@@ -885,8 +885,105 @@ func processMigratedSources(srcPkgDir string, compMap map[string]ComponentMetada
 	return allUsesLibs, isKotlin, nil
 }
 
+// backupTemplateInPlace moves the named entries of templateDir (dirs
+// or files, relative to templateDir) into
+// <templateDir>/<backupName>, copying then removing the originals,
+// and returns the backup dir. Entries that do not exist are skipped,
+// so the caller can list every entry the migration might read or
+// overwrite and let the missing ones fall away. A pre-existing
+// non-empty backup dir fails loudly instead of merging with a stale
+// backup — the migration must never silently mix two projects' files.
+func backupTemplateInPlace(templateDir, backupName string, entries []string) (string, error) {
+	backupDir := filepath.Join(templateDir, backupName)
+	if fi, err := os.Stat(backupDir); err == nil {
+		if !fi.IsDir() {
+			return "", fmt.Errorf("backup path %s already exists as a file — remove it or migrate out of place", backupDir)
+		}
+		if subs, err := os.ReadDir(backupDir); err == nil && len(subs) > 0 {
+			return "", fmt.Errorf("backup directory %s already exists and is not empty — remove it or migrate out of place", backupDir)
+		}
+	}
+	if err := os.MkdirAll(backupDir, 0755); err != nil {
+		return "", fmt.Errorf("failed to create %s folder: %v", backupName, err)
+	}
+	for _, e := range entries {
+		src := filepath.Join(templateDir, e)
+		fi, err := os.Stat(src)
+		if err != nil {
+			continue
+		}
+		dst := filepath.Join(backupDir, e)
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			return "", fmt.Errorf("failed to back up %s: %v", e, err)
+		}
+		if fi.IsDir() {
+			if err := CopyDir(src, dst); err != nil {
+				return "", fmt.Errorf("failed to back up directory %s: %v", e, err)
+			}
+		} else {
+			if err := CopyFile(src, dst); err != nil {
+				return "", fmt.Errorf("failed to back up %s: %v", e, err)
+			}
+		}
+		if err := os.RemoveAll(src); err != nil {
+			return "", fmt.Errorf("failed to remove original %s after backup: %v", e, err)
+		}
+	}
+	return backupDir, nil
+}
+
+// rollbackTemplateInPlace undoes an in-place template/AI2 migration
+// whose backup phase already succeeded and whose later step failed:
+// it removes the partial destination outputs (src/assets/deps), drops
+// the scaffold files (restoring any it overwrote from their
+// .pre-aixfy.bak copies), copies the backed-up entries back, and
+// removes the backup dir. On any restore failure it returns an error
+// and leaves the backup dir in place so the author can restore by
+// hand. Same shape as rollbackInPlaceMigration, but the backup holds
+// the template's own entries (components/src/lib/build.xml/.aix)
+// instead of src/assets/deps/out + a yml file.
+func rollbackTemplateInPlace(templateDir, backupDir string, backedUp []string, preexisting map[string]bool) error {
+	// 1. Remove the partial dest outputs.
+	for _, d := range []string{"src", "assets", "deps"} {
+		if err := os.RemoveAll(filepath.Join(templateDir, d)); err != nil {
+			return fmt.Errorf("rollback: failed to remove partial %s: %v", d, err)
+		}
+	}
+	for _, f := range migrateScaffoldRootFiles {
+		if err := restoreScaffoldedFile(filepath.Join(templateDir, f), preexisting[f]); err != nil {
+			return err
+		}
+	}
+	if err := rollbackIdeaDir(filepath.Join(templateDir, ".idea"), preexisting); err != nil {
+		return err
+	}
+	// 2. Copy the backup contents back.
+	for _, e := range backedUp {
+		src := filepath.Join(backupDir, e)
+		fi, err := os.Stat(src)
+		if err != nil {
+			continue
+		}
+		dst := filepath.Join(templateDir, e)
+		if fi.IsDir() {
+			if err := CopyDir(src, dst); err != nil {
+				return fmt.Errorf("rollback: failed to restore %s from backup: %v", e, err)
+			}
+		} else {
+			if err := CopyFile(src, dst); err != nil {
+				return fmt.Errorf("rollback: failed to restore %s from backup: %v", e, err)
+			}
+		}
+	}
+	// 3. Remove the backup dir.
+	if err := os.RemoveAll(backupDir); err != nil {
+		return fmt.Errorf("rollback: failed to remove backup dir %s: %v", backupDir, err)
+	}
+	return nil
+}
+
 // MigrateTemplateLegacy migrates a legacy template project to the AIXFY layout
-func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride int, cwd string, providedJars, providedSources []string) (destProjectDir string, err error) {
+func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, inPlace bool, minSdkOverride int, cwd string, providedJars, providedSources []string) (destProjectDir string, err error) {
 	// On failure, remove the half-migrated destination instead of
 	// leaving a broken project behind. The path is kept in a
 	// separate local: every error return is `return "", ...`, which
@@ -914,24 +1011,72 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 	if strings.ContainsAny(projectName, `/\`) || projectName == "" || projectName == "." || projectName == ".." {
 		return "", fmt.Errorf("invalid component name %q in .aix metadata", projectName)
 	}
-	destProjectDir = filepath.Join(cwd, projectName)
-
-	if _, err := os.Stat(destProjectDir); err == nil {
-		if entries, err := os.ReadDir(destProjectDir); err == nil && len(entries) > 0 {
-			return "", fmt.Errorf("destination directory %s already exists and is not empty", destProjectDir)
+	// The template dir (absolute: buildXmlPath may be relative).
+	absBuildXml, err := filepath.Abs(buildXmlPath)
+	if err != nil {
+		absBuildXml = buildXmlPath
+	}
+	templateDir := filepath.Dir(absBuildXml)
+	absAix, _ := filepath.Abs(extensionAixPath)
+	aixInside := filepath.Dir(absAix) == templateDir
+	// The root the migration reads sources and libraries from: the
+	// template dir out of place, the backup dir in place (the
+	// originals were moved there).
+	srcRoot := templateDir
+	if inPlace {
+		// Migrate inside the source dir, like rush/fast: the
+		// template dir becomes the project dir, and the legacy
+		// entries move into Template-LegacySource first (P1-02).
+		// assets/deps are backed up too — the migration creates
+		// them, and a rollback that removes them must never delete
+		// an original.
+		destProjectDir = templateDir
+		backedUp := []string{"src", "lib", "assets", "deps", "build.xml"}
+		if aixInside {
+			backedUp = append(backedUp, filepath.Base(absAix))
 		}
-	}
+		var backupDir string
+		backupDir, err = backupTemplateInPlace(templateDir, "Template-LegacySource", backedUp)
+		if err != nil {
+			return "", err
+		}
+		// The backup phase succeeded: from here on, any failure
+		// rolls the project back to its original layout instead
+		// of leaving it half-moved (see MigrateFast). The
+		// half-migrated-destination cleanup above stays armed
+		// but never fires in place (createdDest stays false).
+		scaffoldPreexisting := snapshotScaffoldTargets(templateDir)
+		defer func() {
+			if err != nil {
+				if rerr := rollbackTemplateInPlace(templateDir, backupDir, backedUp, scaffoldPreexisting); rerr != nil {
+					err = fmt.Errorf("%v; rollback failed: %v (originals are in %s — restore them by hand)", err, rerr, backupDir)
+				} else {
+					err = fmt.Errorf("%v (project restored to its original layout)", err)
+				}
+			}
+		}()
+		srcRoot = backupDir
+		if aixInside {
+			extensionAixPath = filepath.Join(backupDir, filepath.Base(absAix))
+		}
+	} else {
+		destProjectDir = filepath.Join(cwd, projectName)
 
-	if err := os.MkdirAll(destProjectDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create destination dir: %v", err)
-	}
-	createdDest = true
-	destToClean = destProjectDir
+		if _, err := os.Stat(destProjectDir); err == nil {
+			if entries, err := os.ReadDir(destProjectDir); err == nil && len(entries) > 0 {
+				return "", fmt.Errorf("destination directory %s already exists and is not empty", destProjectDir)
+			}
+		}
 
-	templateDir := filepath.Dir(buildXmlPath)
+		if err := os.MkdirAll(destProjectDir, 0755); err != nil {
+			return "", fmt.Errorf("failed to create destination dir: %v", err)
+		}
+		createdDest = true
+		destToClean = destProjectDir
+	}
 
 	// 3. Copy src files
-	templateSrc := filepath.Join(templateDir, "src")
+	templateSrc := filepath.Join(srcRoot, "src")
 	destSrc := filepath.Join(destProjectDir, "src")
 	if fi, err := os.Stat(templateSrc); err == nil && fi.IsDir() {
 		if err := CopyDir(templateSrc, destSrc); err != nil {
@@ -977,7 +1122,7 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 	}
 
 	// 6. Copy dependencies
-	templateDeps := filepath.Join(templateDir, "lib", "deps")
+	templateDeps := filepath.Join(srcRoot, "lib", "deps")
 	destDeps := filepath.Join(destProjectDir, "deps")
 	if err := os.MkdirAll(destDeps, 0755); err != nil {
 		return "", fmt.Errorf("failed to create deps folder: %v", err)
@@ -1056,7 +1201,7 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, minSdkOverride
 }
 
 // MigrateTemplateAI2 migrates an AI2 source-style project using the build.xml libraries mapping
-func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride int, cwd string, providedJars, providedSources []string) (destProjectDir string, err error) {
+func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, inPlace bool, minSdkOverride int, cwd string, providedJars, providedSources []string) (destProjectDir string, err error) {
 	// On failure, remove the half-migrated destination instead of
 	// leaving a broken project behind. The path is kept in a
 	// separate local: every error return is `return "", ...`, which
@@ -1084,30 +1229,82 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, minSdkOverride in
 	if strings.ContainsAny(projectName, `/\`) || projectName == "" || projectName == "." || projectName == ".." {
 		return "", fmt.Errorf("invalid component name %q in .aix metadata", projectName)
 	}
-	destProjectDir = filepath.Join(cwd, projectName)
-
-	if _, err := os.Stat(destProjectDir); err == nil {
-		if entries, err := os.ReadDir(destProjectDir); err == nil && len(entries) > 0 {
-			return "", fmt.Errorf("destination directory %s already exists and is not empty", destProjectDir)
+	// The template dir (absolute: buildXmlPath may be relative).
+	absBuildXml, err := filepath.Abs(buildXmlPath)
+	if err != nil {
+		absBuildXml = buildXmlPath
+	}
+	templateDir := filepath.Dir(absBuildXml)
+	absAix, _ := filepath.Abs(extensionAixPath)
+	aixInside := filepath.Dir(absAix) == templateDir
+	// The root the migration reads sources and libraries from: the
+	// template dir out of place, the backup dir in place (the
+	// originals were moved there).
+	srcRoot := templateDir
+	if inPlace {
+		// Migrate inside the source dir, like rush/fast: the
+		// template dir becomes the project dir, and the legacy
+		// entries move into AI2-LegacySource first (P1-02). lib is
+		// backed up only when the components dir exists — that is
+		// the only layout where lib lives inside the template dir;
+		// otherwise libDir is the parent's lib and stays untouched.
+		destProjectDir = templateDir
+		backedUp := []string{"components", "src", "assets", "deps", "build.xml"}
+		if _, err := os.Stat(filepath.Join(templateDir, "components")); err == nil {
+			backedUp = append(backedUp, "lib")
 		}
-	}
+		if aixInside {
+			backedUp = append(backedUp, filepath.Base(absAix))
+		}
+		var backupDir string
+		backupDir, err = backupTemplateInPlace(templateDir, "AI2-LegacySource", backedUp)
+		if err != nil {
+			return "", err
+		}
+		// The backup phase succeeded: from here on, any failure
+		// rolls the project back to its original layout instead
+		// of leaving it half-moved (see MigrateFast).
+		scaffoldPreexisting := snapshotScaffoldTargets(templateDir)
+		defer func() {
+			if err != nil {
+				if rerr := rollbackTemplateInPlace(templateDir, backupDir, backedUp, scaffoldPreexisting); rerr != nil {
+					err = fmt.Errorf("%v; rollback failed: %v (originals are in %s — restore them by hand)", err, rerr, backupDir)
+				} else {
+					err = fmt.Errorf("%v (project restored to its original layout)", err)
+				}
+			}
+		}()
+		srcRoot = backupDir
+		// The build.xml copy-mappings parse and the .aix asset
+		// extraction below read from the backup now.
+		buildXmlPath = filepath.Join(backupDir, "build.xml")
+		if aixInside {
+			extensionAixPath = filepath.Join(backupDir, filepath.Base(absAix))
+		}
+	} else {
+		destProjectDir = filepath.Join(cwd, projectName)
 
-	if err := os.MkdirAll(destProjectDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create destination dir: %v", err)
-	}
-	createdDest = true
-	destToClean = destProjectDir
+		if _, err := os.Stat(destProjectDir); err == nil {
+			if entries, err := os.ReadDir(destProjectDir); err == nil && len(entries) > 0 {
+				return "", fmt.Errorf("destination directory %s already exists and is not empty", destProjectDir)
+			}
+		}
 
-	templateDir := filepath.Dir(buildXmlPath)
+		if err := os.MkdirAll(destProjectDir, 0755); err != nil {
+			return "", fmt.Errorf("failed to create destination dir: %v", err)
+		}
+		createdDest = true
+		destToClean = destProjectDir
+	}
 
 	// Determine where components/src or root src is
 	var templateSrc string
 	var libDir string
-	if _, err := os.Stat(filepath.Join(templateDir, "components")); err == nil {
-		templateSrc = filepath.Join(templateDir, "components", "src")
-		libDir = filepath.Join(templateDir, "lib")
+	if _, err := os.Stat(filepath.Join(srcRoot, "components")); err == nil {
+		templateSrc = filepath.Join(srcRoot, "components", "src")
+		libDir = filepath.Join(srcRoot, "lib")
 	} else {
-		templateSrc = filepath.Join(templateDir, "src")
+		templateSrc = filepath.Join(srcRoot, "src")
 		libDir = filepath.Join(filepath.Dir(templateDir), "lib")
 	}
 

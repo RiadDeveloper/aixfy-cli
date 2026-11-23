@@ -46,6 +46,13 @@ type BuildCommand struct {
 	// forceRebuild ignores the incremental-build cache (see Run). Set
 	// from the --force flag.
 	forceRebuild bool
+	// syncOnlyDev / syncOnlyProject scope the build's own auto-sync
+	// (see Run): set only by `aixfy sync build`, which passes its
+	// --dev-deps/--project-deps through so the build step does not
+	// re-sync the side the sync step just scoped out. A plain
+	// `aixfy build` leaves both false (sync whatever is needed).
+	syncOnlyDev     bool
+	syncOnlyProject bool
 	// shippedAars holds the .aar files that ship whole inside the .aix
 	// (under <package>/aars/), because they carry resources. Set during
 	// the merge; staged by assemble(). See aar.go.
@@ -448,11 +455,30 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 
 	if needDevSync || needProjectSync {
+		// A scoped sync build cannot skip a side the build needs:
+		// --dev-deps with project deps still missing (or
+		// --project-deps with dev deps still missing) would compile
+		// against an incomplete classpath. Re-syncing silently
+		// would defeat the flag, so fail loudly and tell the user
+		// to drop it or run a plain `aixfy sync` first — the same
+		// shape as the --self/--del-* rejection on sync build
+		// (P2-03). The sync step already scoped itself; this is
+		// the build step honouring the same scope.
+		if bc.syncOnlyDev && needProjectSync {
+			bc.lgr.Err("`aixfy sync build --dev-deps` cannot build: the project dependencies still need syncing, and the build cannot compile without them — drop --dev-deps or run a plain `aixfy sync` first")
+			bc.logFinalLine(false)
+			return 1
+		}
+		if bc.syncOnlyProject && needDevSync {
+			bc.lgr.Err("`aixfy sync build --project-deps` cannot build: the dev dependencies still need syncing, and the build cannot compile without them — drop --project-deps or run a plain `aixfy sync` first")
+			bc.logFinalLine(false)
+			return 1
+		}
 		dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
 		// The build already ran checkLocalDeps up front (see the
 		// validation block above), so the sync must not warn
 		// about the same unlisted files a second time.
-		if code := dc.RunSyncWithOptions(false, false, false, useGradle, useMaven, SyncOptions{SkipLocalDepsCheck: true}); code != 0 {
+		if code := dc.RunSyncWithOptions(bc.syncOnlyDev, bc.syncOnlyProject, false, useGradle, useMaven, SyncOptions{SkipLocalDepsCheck: true}); code != 0 {
 			bc.logFinalLine(false)
 			return code
 		}

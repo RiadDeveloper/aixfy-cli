@@ -240,7 +240,10 @@ func newRootCmd() *cobra.Command {
 		if !colorFlag {
 			color.NoColor = true
 		}
-		if versionFlag {
+		// The help command wins over --version: `aixfy help
+		// --version` used to print the version instead of help
+		// (P2-05). Every other command still answers --version here.
+		if versionFlag && cmd.Name() != "help" {
 			fmt.Printf("Running on version %s\n", color.CyanString(utils.PackageVersion))
 			os.Exit(0)
 		}
@@ -647,6 +650,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			deps := NewDepsCommand(fs, lgr, lib)
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = sbForceFlag
+			// The build step's own auto-sync honours the same
+			// scope (P2-03): without this the build re-synced
+			// everything the sync step had just scoped out.
+			builder.syncOnlyDev = sbDevDepsFlag
+			builder.syncOnlyProject = sbProjectDepsFlag
 			os.Exit(runSyncThenBuild(
 				func() int {
 					code := deps.RunSyncWithOptions(sbDevDepsFlag, sbProjectDepsFlag, sbForceFlag, sbGradleFlag, sbMavenFlag, SyncOptions{
@@ -694,8 +702,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVar(&sbNoSourcesFlag, "no-sources", false, "Skip downloading -sources.jar artifacts while resolving. Sources already on disk stay attached in the editor files.")
 	// --dev-deps takes no shorthand here: -d is the build's --debug
 	// on this command. --project-deps keeps -p, as on `aixfy sync`.
-	syncBuildCmd.Flags().BoolVar(&sbDevDepsFlag, "dev-deps", false, "Sync only the dev-dependencies in the sync step.")
-	syncBuildCmd.Flags().BoolVarP(&sbProjectDepsFlag, "project-deps", "p", false, "Sync only the project dependencies in the sync step.")
+	// Both scope the build step's own auto-sync too: the build
+	// fails loudly instead of re-syncing the skipped side (P2-03).
+	syncBuildCmd.Flags().BoolVar(&sbDevDepsFlag, "dev-deps", false, "Sync only the dev-dependencies in the sync step (and in the build step's own auto-sync). The build fails loudly if the project dependencies still need syncing — drop the flag or run a plain `aixfy sync` first.")
+	syncBuildCmd.Flags().BoolVarP(&sbProjectDepsFlag, "project-deps", "p", false, "Sync only the project dependencies in the sync step (and in the build step's own auto-sync). The build fails loudly if the dev dependencies still need syncing — drop the flag or run a plain `aixfy sync` first.")
 	syncCmd.AddCommand(syncBuildCmd)
 
 	var treeYmlFlag string
@@ -840,9 +850,9 @@ you already have is refused unless --force is given.`,
 			case "rush":
 				os.Exit(migrator.RunRush(target.path, inPlaceFlag, minSdkOverride))
 			case "template":
-				os.Exit(migrator.RunTemplate(target.path, target.aix, minSdkOverride))
+				os.Exit(migrator.RunTemplate(target.path, target.aix, inPlaceFlag, minSdkOverride))
 			case "ai2":
-				os.Exit(migrator.RunAI2(target.path, target.aix, minSdkOverride))
+				os.Exit(migrator.RunAI2(target.path, target.aix, inPlaceFlag, minSdkOverride))
 			default:
 				// No target matched: help alone is not an answer —
 				// a mistyped target used to print help and exit 0,
@@ -902,7 +912,7 @@ you already have is refused unless --force is given.`,
 			}
 
 			migrator := NewMigrateCommand(fs, lgr, lib)
-			os.Exit(migrator.RunTemplate(args[0], args[1], minSdkOverride))
+			os.Exit(migrator.RunTemplate(args[0], args[1], inPlaceFlag, minSdkOverride))
 		},
 	}
 
@@ -925,7 +935,7 @@ you already have is refused unless --force is given.`,
 			}
 
 			migrator := NewMigrateCommand(fs, lgr, lib)
-			os.Exit(migrator.RunAI2(args[0], args[1], minSdkOverride))
+			os.Exit(migrator.RunAI2(args[0], args[1], inPlaceFlag, minSdkOverride))
 		},
 	}
 
@@ -1238,7 +1248,10 @@ func migrateNoTargetError(args []string) string {
 // Explicit arguments always win over the current directory: a cwd
 // that happens to hold a fast.yml/rush.yml used to swallow an
 // explicit target entirely, so the argument forms are checked first
-// and the cwd auto-detection only runs when no argument matched.
+// and the cwd auto-detection only runs when no argument was given
+// at all — an unmatched explicit argument (a typo, a lone build.xml)
+// used to fall through to the auto-detection and migrate the cwd
+// project instead of failing (P1-03).
 func pickMigrateTarget(cwd string, args []string) migrateTarget {
 	// 1. An explicit target: a directory holding fast.yml/rush.yml.
 	if len(args) >= 1 {
@@ -1282,12 +1295,17 @@ func pickMigrateTarget(cwd string, args []string) migrateTarget {
 		return migrateTarget{kind: "ai2", path: args[0], aix: args[1]}
 	}
 
-	// 4. No explicit target: auto-detect fast.yml/rush.yml in cwd.
-	if _, err := os.Stat(filepath.Join(cwd, "fast.yml")); err == nil {
-		return migrateTarget{kind: "fast", path: cwd}
-	}
-	if _, err := os.Stat(filepath.Join(cwd, "rush.yml")); err == nil {
-		return migrateTarget{kind: "rush", path: cwd}
+	// 4. No arguments at all: auto-detect fast.yml/rush.yml in cwd.
+	// Any argument that reached here matched no migration form, so
+	// it must fail loudly in the caller (migrateNoTargetError)
+	// instead of migrating whatever happens to sit in cwd.
+	if len(args) == 0 {
+		if _, err := os.Stat(filepath.Join(cwd, "fast.yml")); err == nil {
+			return migrateTarget{kind: "fast", path: cwd}
+		}
+		if _, err := os.Stat(filepath.Join(cwd, "rush.yml")); err == nil {
+			return migrateTarget{kind: "rush", path: cwd}
+		}
 	}
 	return migrateTarget{}
 }

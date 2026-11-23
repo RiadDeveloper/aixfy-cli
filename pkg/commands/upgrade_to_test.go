@@ -212,6 +212,9 @@ func TestNormalizeReleaseTag(t *testing.T) {
 		{"v1.0.1", "v1.0.1"},
 		{"V1.0.1", "v1.0.1"},
 		{"  1.0.1  ", "v1.0.1"},
+		// Pre-release / build suffixes are real versions too.
+		{"1.0.1-rc.1", "v1.0.1-rc.1"},
+		{"1.0.1+build", "v1.0.1+build"},
 	}
 	for _, c := range cases {
 		got, err := normalizeReleaseTag(c.in)
@@ -221,7 +224,10 @@ func TestNormalizeReleaseTag(t *testing.T) {
 			t.Errorf("normalizeReleaseTag(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
-	for _, bad := range []string{"v", "1.0.1/x", "1.0.1 2", "vv1.0", "VV1.0", "vV1.0"} {
+	// P2-04 (batch 2): a bare word like "abc" is not a version — it
+	// used to become the tag "vabc" and fail at the network lookup
+	// with a misleading token hint. Rejected locally now.
+	for _, bad := range []string{"v", "1.0.1/x", "1.0.1 2", "vv1.0", "VV1.0", "vV1.0", "abc", "1.0.x", "1..0"} {
 		if _, err := normalizeReleaseTag(bad); err == nil {
 			t.Errorf("normalizeReleaseTag(%q): accepted an invalid version", bad)
 		}

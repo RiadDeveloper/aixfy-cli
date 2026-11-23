@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -109,6 +110,11 @@ func fetchRelease(url, token string, client *http.Client) (*GitHubRelease, error
 	return &release, nil
 }
 
+// versionShapeRe is what a --to version looks like: digits and dots,
+// optionally with a pre-release or build suffix (1.0.1, 1.0.1-rc.1,
+// 1.0.1+build). A bare word like "abc" is not a version at all.
+var versionShapeRe = regexp.MustCompile(`^\d+(\.\d+)*([-+][0-9A-Za-z.-]+)?$`)
+
 // normalizeReleaseTag turns a user-supplied version ("1.0.1" or
 // "v1.0.1") into the release tag form the GitHub API uses
 // ("v1.0.1"). An empty string means "no specific version" and a
@@ -132,6 +138,13 @@ func normalizeReleaseTag(version string) (string, error) {
 		return "", fmt.Errorf("invalid version %q: use a plain version number like 1.0.1", version)
 	}
 	if strings.ContainsAny(v, " /\\") {
+		return "", fmt.Errorf("invalid version %q: use a plain version number like 1.0.1", version)
+	}
+	// The shape itself: "abc" used to become the tag "vabc" and fail
+	// at the network lookup with a misleading token hint (P2-04) —
+	// no token would help, because "abc" is not a version. Fail
+	// locally, before any network call.
+	if !versionShapeRe.MatchString(v) {
 		return "", fmt.Errorf("invalid version %q: use a plain version number like 1.0.1", version)
 	}
 	return "v" + v, nil

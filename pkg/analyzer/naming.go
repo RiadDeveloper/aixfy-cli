@@ -231,6 +231,13 @@ func (r *NamingConventionRule) Check(ctx *SourceContext) []Diagnostic {
 			if p == "" {
 				continue
 			}
+			// A parameter named `_` (or only underscores) is the
+			// conventional unused name in Kotlin: warning about it
+			// suggests renaming it to "" — an empty suggestion
+			// that cannot be followed (P2-05).
+			if strings.Trim(p, "_") == "" {
+				continue
+			}
 			if !isLowerCamelCase(p) {
 				diags = append(diags, Diagnostic{
 					Level:      "WARNING",

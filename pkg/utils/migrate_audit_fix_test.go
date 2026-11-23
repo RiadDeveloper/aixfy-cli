@@ -112,7 +112,7 @@ func TestAuditD9LegacySubpackageAnnotationsStripped(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0755); err != nil {
 		t.Fatal(err)
 	}
-	dest, err := MigrateTemplateLegacy(filepath.Join(tmpl, "build.xml"), aixPath, 0, cwd, nil, nil)
+	dest, err := MigrateTemplateLegacy(filepath.Join(tmpl, "build.xml"), aixPath, false, 0, cwd, nil, nil)
 	if err != nil {
 		t.Fatalf("migration failed: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestAuditD9AI2SubpackageAnnotationsStripped(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0755); err != nil {
 		t.Fatal(err)
 	}
-	dest, err := MigrateTemplateAI2(filepath.Join(tmpl, "build.xml"), aixPath, 0, cwd, nil, nil)
+	dest, err := MigrateTemplateAI2(filepath.Join(tmpl, "build.xml"), aixPath, false, 0, cwd, nil, nil)
 	if err != nil {
 		t.Fatalf("migration failed: %v", err)
 	}

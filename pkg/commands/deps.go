@@ -276,6 +276,17 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 	}
 
+	// Inside a project, plain --self means the tool's own jars only
+	// (dev-deps): the in-project path never consulted opts.Self, so
+	// a --self run synced the project dependencies too,
+	// contradicting its own help text (P1-01). --self --project-deps
+	// keeps its blessed meaning (the project section runs) and
+	// --self --dev-deps is already dev-only, so only plain --self
+	// is scoped here — it behaves exactly like --dev-deps.
+	if cfg != nil && opts.Self && !onlyDev && !onlyProject {
+		onlyDev = true
+	}
+
 	// NOTE (P1-14): --force used to clear the caches up front, so a
 	// failed sync destroyed the previously-good cache. Caches are
 	// now pruned to the freshly resolved set only AFTER a successful
@@ -752,70 +763,81 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 	}
 
-	// Update IDE Configuration. Resolve the dependency lists first and
-	// abort on any resolution failure BEFORE touching the IDE files:
-	// updateIntellijLibIndex prunes stale library files and rewrites
-	// provided-deps.xml, and updateEclipseClasspath rewrites
-	// .classpath, so a half-resolved list would wipe good files and
-	// only fail afterwards.
-	dc.lgr.StartTask("Adding resolved dependencies to your IDE's lib index")
+	// A dev-only sync (--dev-deps, or --self in a project, which
+	// scopes to dev-deps) skips this whole refresh: every file
+	// it writes describes the project's compile classpath,
+	// which a dev-only sync does not change — and refreshing it
+	// resolves and extracts project artifacts this run never
+	// downloaded, failing loudly on the first missing file (a
+	// project whose project deps were never synced). The
+	// project sync that owns those artifacts refreshes the IDE
+	// files when it runs; the build regenerates them too.
+	if !onlyDev {
+		// Update IDE Configuration. Resolve the dependency lists first and
+		// abort on any resolution failure BEFORE touching the IDE files:
+		// updateIntellijLibIndex prunes stale library files and rewrites
+		// provided-deps.xml, and updateEclipseClasspath rewrites
+		// .classpath, so a half-resolved list would wipe good files and
+		// only fail afterwards.
+		dc.lgr.StartTask("Adding resolved dependencies to your IDE's lib index")
 
-	extDeps, err = dc.lib.ExtensionDependencies(cfg, false, true, true)
-	if err != nil {
-		dc.lgr.StopTask(false)
-		dc.lgr.Err(fmt.Sprintf("Failed to resolve project dependencies: %v", err))
-		return 1
-	}
-	var projectAars []string
-	for _, art := range extDeps {
-		if services.HasExtFold(art.ArtifactFile, ".aar") {
-			projectAars = append(projectAars, art.ArtifactFile)
-		}
-	}
-	if len(projectAars) > 0 {
-		if err := dc.lib.ExtractAars(projectAars); err != nil {
+		extDeps, err = dc.lib.ExtensionDependencies(cfg, false, true, true)
+		if err != nil {
 			dc.lgr.StopTask(false)
-			dc.lgr.Err(fmt.Sprintf("Failed to extract project AARs: %v", err))
+			dc.lgr.Err(fmt.Sprintf("Failed to resolve project dependencies: %v", err))
 			return 1
 		}
-	}
+		var projectAars []string
+		for _, art := range extDeps {
+			if services.HasExtFold(art.ArtifactFile, ".aar") {
+				projectAars = append(projectAars, art.ArtifactFile)
+			}
+		}
+		if len(projectAars) > 0 {
+			if err := dc.lib.ExtractAars(projectAars); err != nil {
+				dc.lgr.StopTask(false)
+				dc.lgr.Err(fmt.Sprintf("Failed to extract project AARs: %v", err))
+				return 1
+			}
+		}
 
-	providedList, err = dc.lib.ProvidedDependencies(cfg)
-	if err != nil {
-		dc.lgr.StopTask(false)
-		dc.lgr.Err(fmt.Sprintf("Failed to resolve provided dependencies: %v", err))
-		return 1
-	}
-	// Stdlib version collapse (F6), same as the compile classpath:
-	// the editor lists must never show a provided stdlib version
-	// the build does not compile against.
-	providedList = collapseProvidedStdlib(dc.lib, cfg, providedList, func(msg string) { dc.lgr.Warn(msg) })
+		providedList, err = dc.lib.ProvidedDependencies(cfg)
+		if err != nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(fmt.Sprintf("Failed to resolve provided dependencies: %v", err))
+			return 1
+		}
+		// Stdlib version collapse (F6), same as the compile classpath:
+		// the editor lists must never show a provided stdlib version
+		// the build does not compile against.
+		providedList = collapseProvidedStdlib(dc.lib, cfg, providedList, func(msg string) { dc.lgr.Warn(msg) })
 
-	if err := dc.ensureEditorFiles(providedList, extDeps, editorAll); err != nil {
-		dc.lgr.StopTask(false)
-		dc.lgr.Err(fmt.Sprintf("Failed to create editor files: %v", err))
-		return 1
-	}
+		if err := dc.ensureEditorFiles(providedList, extDeps, editorAll); err != nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(fmt.Sprintf("Failed to create editor files: %v", err))
+			return 1
+		}
 
-	if err := dc.updateIntellijLibIndex(providedList, extDeps); err != nil {
-		dc.lgr.StopTask(false)
-		dc.lgr.Err(fmt.Sprintf("Failed to update IntelliJ library files: %v", err))
-		return 1
-	}
+		if err := dc.updateIntellijLibIndex(providedList, extDeps); err != nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(fmt.Sprintf("Failed to update IntelliJ library files: %v", err))
+			return 1
+		}
 
-	if err := dc.updateEclipseClasspath(providedList, extDeps); err != nil {
-		dc.lgr.StopTask(false)
-		dc.lgr.Err(fmt.Sprintf("Failed to update Eclipse classpath: %v", err))
-		return 1
-	}
+		if err := dc.updateEclipseClasspath(providedList, extDeps); err != nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(fmt.Sprintf("Failed to update Eclipse classpath: %v", err))
+			return 1
+		}
 
-	if err := refreshIDEFiles(dc.fs, dc.lib, cfg); err != nil {
-		dc.lgr.StopTask(false)
-		dc.lgr.Err(fmt.Sprintf("Failed to update VS Code configuration: %v", err))
-		return 1
-	}
+		if err := refreshIDEFiles(dc.fs, dc.lib, cfg); err != nil {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err(fmt.Sprintf("Failed to update VS Code configuration: %v", err))
+			return 1
+		}
 
-	dc.lgr.StopTask(true)
+		dc.lgr.StopTask(true)
+	}
 
 	// Save sync metadata to .AIXFY/last_sync.json
 	meta := SyncMetadata{

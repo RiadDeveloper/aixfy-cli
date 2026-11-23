@@ -27,6 +27,20 @@ func NewMigrateCommand(fs *services.FileService, lgr *services.Logger, lib *serv
 	}
 }
 
+// minSdkOverrideError validates an explicitly passed --min-sdk value
+// for migrate: the flag defaults to 0 ("not passed"), and the utils
+// treat any value <= 0 as unset. An out-of-range value used to be
+// written verbatim into the migrated aixfy.yml while the migration
+// still reported success — the failure only surfaced at the next
+// `aixfy build` (P2-01). Same 1–37 range and message as build
+// --minSdk (minSdkFlagError).
+func minSdkOverrideError(value int) error {
+	if value != 0 && (value < 1 || value > 37) {
+		return fmt.Errorf("--min-sdk %d is out of range (1-37): pass an API level 1–37 or omit the flag", value)
+	}
+	return nil
+}
+
 // getProvidedDeps resolves compiler and runtime dependencies provided by App Inventor
 func (m *MigrateCommand) getProvidedDeps() ([]string, []string) {
 	artifacts, err := m.lib.ProvidedDependencies(nil)
@@ -122,6 +136,10 @@ func editorFilesNote() {
 
 // RunRush migrates a Rush project to AIXFY
 func (m *MigrateCommand) RunRush(projectDir string, inPlace bool, minSdkOverride int) int {
+	if err := minSdkOverrideError(minSdkOverride); err != nil {
+		m.lgr.Err(err.Error())
+		return 1
+	}
 	if strings.HasSuffix(strings.ToLower(projectDir), "rush.yml") {
 		projectDir = filepath.Dir(projectDir)
 	}
@@ -167,7 +185,11 @@ func (m *MigrateCommand) RunRush(projectDir string, inPlace bool, minSdkOverride
 }
 
 // RunTemplate migrates a legacy extension template project to AIXFY
-func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, minSdkOverride int) int {
+func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, inPlace bool, minSdkOverride int) int {
+	if err := minSdkOverrideError(minSdkOverride); err != nil {
+		m.lgr.Err(err.Error())
+		return 1
+	}
 	if _, err := os.Stat(buildXmlPath); err != nil {
 		m.lgr.Err(fmt.Sprintf("build.xml file not found at: %s", buildXmlPath))
 		return 1
@@ -181,7 +203,7 @@ func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, minS
 
 	providedJars, providedSources := m.getProvidedDeps()
 
-	destDir, err := utils.MigrateTemplateLegacy(buildXmlPath, extensionAixPath, minSdkOverride, m.fs.Cwd, providedJars, providedSources)
+	destDir, err := utils.MigrateTemplateLegacy(buildXmlPath, extensionAixPath, inPlace, minSdkOverride, m.fs.Cwd, providedJars, providedSources)
 	if err != nil {
 		m.lgr.StopTask(false)
 		m.lgr.Err(fmt.Sprintf("Migration failed: %v", err))
@@ -211,7 +233,11 @@ func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, minS
 }
 
 // RunAI2 migrates an AI2 source-style project using target mappings
-func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, minSdkOverride int) int {
+func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, inPlace bool, minSdkOverride int) int {
+	if err := minSdkOverrideError(minSdkOverride); err != nil {
+		m.lgr.Err(err.Error())
+		return 1
+	}
 	if _, err := os.Stat(buildXmlPath); err != nil {
 		m.lgr.Err(fmt.Sprintf("build.xml file not found at: %s", buildXmlPath))
 		return 1
@@ -225,7 +251,7 @@ func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, minSdkOve
 
 	providedJars, providedSources := m.getProvidedDeps()
 
-	destDir, err := utils.MigrateTemplateAI2(buildXmlPath, extensionAixPath, minSdkOverride, m.fs.Cwd, providedJars, providedSources)
+	destDir, err := utils.MigrateTemplateAI2(buildXmlPath, extensionAixPath, inPlace, minSdkOverride, m.fs.Cwd, providedJars, providedSources)
 	if err != nil {
 		m.lgr.StopTask(false)
 		m.lgr.Err(fmt.Sprintf("Migration failed: %v", err))
@@ -256,6 +282,10 @@ func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, minSdkOve
 
 // RunFast migrates a FAST-CLI project to AIXFY
 func (m *MigrateCommand) RunFast(projectDir string, inPlace bool, minSdkOverride int) int {
+	if err := minSdkOverrideError(minSdkOverride); err != nil {
+		m.lgr.Err(err.Error())
+		return 1
+	}
 	if strings.HasSuffix(strings.ToLower(projectDir), "fast.yml") {
 		projectDir = filepath.Dir(projectDir)
 	}
