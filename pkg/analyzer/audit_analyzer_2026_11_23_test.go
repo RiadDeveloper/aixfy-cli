@@ -297,6 +297,100 @@ func TestAudit23MinSdkShadowedImport(t *testing.T) {
 	}
 }
 
+// P1-7: Xtend sources are scanned like Java/Kotlin ones — the
+// audit's three injected violations must all be caught.
+func TestAudit23XtendScanned(t *testing.T) {
+	src := `package com.example
+import com.google.appinventor.components.annotations.*
+import com.google.appinventor.components.runtime.EventDispatcher
+@DesignerComponent(version = 1, description = "")
+class XtendProbe extends AndroidNonvisibleComponent {
+  new(ComponentContainer container) {
+    super(container)
+  }
+  @SimpleFunction(description = "Greets.")
+  def String greet(String name) {
+    return "Hi, " + name
+  }
+  @SimpleFunction(description = "DUPLICATE of greet.")
+  def String greet(String name) {
+    return "Hi, " + name
+  }
+  @SimpleFunction(description = "Bad return type.")
+  def java.util.HashMap<String, String> badType() {
+    return null
+  }
+  @SimpleFunction(description = "lowercase name.")
+  def String lowercase_name(String text) {
+    return text
+  }
+  @SimpleEvent(description = "Fired.")
+  def void Fired(String message) {
+    EventDispatcher.dispatchEvent(this, "Fired", message, message)
+  }
+}`
+	sf := scanTestFile(t, "XtendProbe.xtend", "xtend", src)
+	decls := scanBlocks(sf)
+	if len(decls) != 5 {
+		t.Fatalf("Xtend file: want 5 decls, got %+v", decls)
+	}
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: decls}
+	var dup, badType, naming, dispatch bool
+	for _, d := range (&DuplicateBlockRule{}).Check(ctx) {
+		if strings.Contains(d.Message, "greet") {
+			dup = true
+		}
+	}
+	for _, d := range (&BlockReturnTypeRule{}).Check(ctx) {
+		if strings.Contains(d.Message, "badType") {
+			badType = true
+		}
+	}
+	for _, d := range (&NamingConventionRule{}).Check(ctx) {
+		if strings.Contains(d.Message, "lowercase_name") {
+			naming = true
+		}
+	}
+	for _, d := range (&DispatchEventRule{}).Check(ctx) {
+		if d.Level == "ERROR" && strings.Contains(d.Message, "2 argument(s)") {
+			dispatch = true
+		}
+	}
+	if !dup || !badType || !naming || !dispatch {
+		t.Fatalf("Xtend violations: dup=%v badType=%v naming=%v dispatch=%v", dup, badType, naming, dispatch)
+	}
+}
+
+// P1-7: a correct Xtend file passes, including a dispatchEvent and
+// a template string (which must not unbalance the body scan).
+func TestAudit23XtendCorrectPasses(t *testing.T) {
+	src := `package com.example
+import com.google.appinventor.components.annotations.*
+import com.google.appinventor.components.runtime.EventDispatcher
+@DesignerComponent(version = 1, description = "")
+class XtendOk extends AndroidNonvisibleComponent {
+  new(ComponentContainer container) {
+    super(container)
+  }
+  @SimpleFunction(description = "Greets.")
+  def String Greet(String name) {
+    val msg = '''Hello «name» — with a } brace and // slashes inside'''
+    return msg
+  }
+  @SimpleEvent(description = "Fired.")
+  def void Fired(String message) {
+    EventDispatcher.dispatchEvent(this, "Fired", message)
+  }
+}`
+	sf := scanTestFile(t, "XtendOk.xtend", "xtend", src)
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	for _, rule := range []SourceRule{&DuplicateBlockRule{}, &BlockReturnTypeRule{}, &NamingConventionRule{}, &DispatchEventRule{}} {
+		if diags := rule.Check(ctx); len(diags) != 0 {
+			t.Fatalf("correct Xtend file: rule %s must pass, got %+v", rule.Name(), diags)
+		}
+	}
+}
+
 // P2-8: one swapped pair produces exactly one warning.
 func TestAudit23SwapIsOneWarning(t *testing.T) {
 	diags := audit23Diags(t, "Ev.java", "java", dispatchTestSrc(`    EventDispatcher.dispatchEvent(this, "Graded", grade, name);`), &DispatchEventRule{})

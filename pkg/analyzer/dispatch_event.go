@@ -80,6 +80,16 @@ func codeText(lines []string) string {
 				continue
 			}
 			if c == '"' || c == '\'' {
+				// An Xtend '''...''' template string is one
+				// literal: copy it verbatim so a '//' or a brace
+				// inside it is never read as a comment or code.
+				if c == '\'' && i+2 < len(line) && line[i+1] == '\'' && line[i+2] == '\'' {
+					end, _ := skipQuoted(line, i)
+					for ; i < end; i++ {
+						b.WriteByte(line[i])
+					}
+					continue
+				}
 				quote := c
 				b.WriteByte(c)
 				i++
@@ -126,8 +136,25 @@ func blankLiteralContents(text string) string {
 			continue
 		}
 		raw := c == '"' && i+2 < len(text) && text[i+1] == '"' && text[i+2] == '"'
+		tmpl := c == '\'' && i+2 < len(text) && text[i+1] == '\'' && text[i+2] == '\''
 		end, closed := skipQuoted(text, i)
-		if raw {
+		if tmpl {
+			b.WriteString(`'''`)
+			innerEnd := end
+			if closed {
+				innerEnd = end - 3
+			}
+			for j := i + 3; j < innerEnd; j++ {
+				if text[j] == '\n' {
+					b.WriteByte('\n')
+				} else {
+					b.WriteByte(' ')
+				}
+			}
+			if closed {
+				b.WriteString(`'''`)
+			}
+		} else if raw {
 			b.WriteString(`"""`)
 			innerEnd := end
 			if closed {

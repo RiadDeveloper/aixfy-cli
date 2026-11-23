@@ -107,6 +107,8 @@ func AnalyzeSources(fs *services.FileService, cfg *config.Config, fingerprint st
 			lang = "java"
 		case ".kt":
 			lang = "kotlin"
+		case ".xtend":
+			lang = "xtend"
 		default:
 			return nil
 		}
@@ -171,6 +173,17 @@ func skipQuoted(text string, i int) (int, bool) {
 		j := i + 3
 		for j < n {
 			if text[j] == '"' && j+2 < n && text[j+1] == '"' && text[j+2] == '"' {
+				return j + 3, true
+			}
+			j++
+		}
+		return n, false
+	}
+	if text[i] == '\'' && i+2 < n && text[i+1] == '\'' && text[i+2] == '\'' {
+		// Xtend template string: runs to the next ''', no escapes.
+		j := i + 3
+		for j < n {
+			if text[j] == '\'' && j+2 < n && text[j+1] == '\'' && text[j+2] == '\'' {
 				return j + 3, true
 			}
 			j++
@@ -331,6 +344,13 @@ var (
 	// Kotlin var/val property declarations (a @SimpleProperty on a
 	// property, not a fun).
 	ktPropertyRe = regexp.MustCompile(`^\s*(?:(?:public|private|internal|protected|open|override|lateinit|const)\s+)*(?:var|val)\s+([\p{L}_][\p{L}\p{N}_]*)\s*:\s*(.+?)\s*$`)
+	// Xtend method declarations: `def String greet(String name)`,
+	// `def void Greeted(String message)`, or with no return type at
+	// all (`def greet(String name)`) — the return type is inferred
+	// then, so group 1 is optional. Modifiers are the Java-like set;
+	// Xtend has no visibility keyword requirement, so `def` alone
+	// is a public method.
+	xtendDefRe = regexp.MustCompile(`^\s*(?:(?:public|protected|private|override|static|final|abstract|synchronized)\s+)*def\s+(?:([\p{L}_$][\p{L}\p{N}_.$<>\[\], ?]*?)\s+)?([\p{L}_$][\p{L}\p{N}_$]*)\s*\(([^)]*)\)`)
 )
 
 // stripAnnotations removes @Annotation and @Annotation(...) tokens from
@@ -603,6 +623,18 @@ func scanBlocksDiags(sf SourceFile) ([]blockDecl, []Diagnostic) {
 	}
 	// tryMatch runs the declaration regexes on the accumulated text.
 	tryMatch := func(text string, line int) (blockDecl, bool) {
+		if sf.Lang == "xtend" {
+			if m := xtendDefRe.FindStringSubmatch(text); m != nil {
+				ret := strings.TrimSpace(m[1])
+				types, names := javaParams(stripXtendDefaults(m[3]))
+				return blockDecl{
+					Class: className, Kind: pendingKind, Name: m[2],
+					ReturnType: ret, Params: types, ParamNames: names,
+					File: sf.Path, Line: line,
+				}, true
+			}
+			return blockDecl{}, false
+		}
 		if sf.Lang == "java" {
 			if m := javaMethodRe.FindStringSubmatch(text); m != nil {
 				ret, name, params := strings.TrimSpace(m[1]), m[2], m[3]
@@ -861,6 +893,36 @@ func javaParams(list string) (types, names []string) {
 		names = append(names, strings.TrimPrefix(strings.TrimSuffix(fields[len(fields)-1], "..."), "..."))
 	}
 	return types, names
+}
+
+// stripXtendDefaults drops "= default" values from an Xtend parameter
+// list ("String name = \"x\"" -> "String name"), so javaParams sees
+// the type and name instead of taking the default value for the name.
+// The '=' is found outside string/template literals, so a default
+// containing '=' (or '==') is not cut in the wrong place.
+func stripXtendDefaults(list string) string {
+	var parts []string
+	for _, p := range splitParams(list) {
+		cut := -1
+		for i := 0; i < len(p); {
+			c := p[i]
+			if c == '"' || c == '\'' {
+				end, _ := skipQuoted(p, i)
+				i = end
+				continue
+			}
+			if c == '=' && (i+1 >= len(p) || p[i+1] != '=') && (i == 0 || p[i-1] != '=') {
+				cut = i
+				break
+			}
+			i++
+		}
+		if cut >= 0 {
+			p = p[:cut]
+		}
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // kotlinParams splits a Kotlin parameter list into parallel type and
