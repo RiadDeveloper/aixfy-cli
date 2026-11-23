@@ -31,7 +31,7 @@ checksum file is missing). `GITHUB_TOKEN` supplies a token for the private
 repo.
 
 A fresh install downloads two things: the small binary zip for your
-OS/arch, and the tools archive (`AIXFY-tools-<version>.zip`, ~300 MB
+OS/arch, and the tools archive (`AIXFY-tools-<version>.zip`, ~350 MB
 compressed) with the whole tool tree. Both are SHA-256 verified
 against the release's `.sha256` files; an unverified download is refused
 unless `--force` is given. The installer then verifies itself: it runs the
@@ -163,7 +163,7 @@ exactly what changed:
 1. It fetches the release's tools manifest first (`AIXFY-tools-<version>
    .manifest.json`, a few KB) and checksum-compares it against the
    installed tool files.
-2. If nothing changed, the ~300 MB tools archive is never downloaded —
+2. If nothing changed, the ~350 MB tools archive is never downloaded —
    the upgrade is just the binary. If something changed, it downloads
    `AIXFY-tools-<version>.zip` (one platform-independent file per release),
    verifies its SHA-256, verifies every extracted file against the
@@ -191,7 +191,7 @@ token support (`--access-token` / `-t`).
 
 **Release shape and size cost** (`scripts/release.sh`): seven small
 binary-only zips (six OS/arch plus the Android/Termux one) plus ONE tools archive
-(the current 397 MB tool tree — jars are
+(the current 400 MB tool tree — jars are
 already compressed, so zip barely shrinks them) plus its `.sha256` and
 the manifest. A delta (changed-jars-only) archive was considered and
 rejected: it would need release.sh to diff against the previous
@@ -209,7 +209,7 @@ There are TWO dependency caches, and they are separate by design:
 
 | Engine | Cache | Where |
 |---|---|---|
-| Built-in Maven (`--maven`, or `resolver: maven`) | Dependency store | `<data dir>/dependencies/` (Maven layout) |
+| Built-in Maven (`--maven`, or `resolver: maven`) | Dependency store | `<install root>/dependencies/` (Maven layout; a legacy non-portable install keeps it under the per-user data dir instead) |
 | Gradle (`--gradle`, or `resolver: gradle`) | Gradle module cache | `~/.aixfy-gradle/caches/modules-2/` |
 
 A dependency fetched by one engine is invisible to the other — they do
