@@ -567,3 +567,43 @@ func TestExtensionDependenciesMavenBranchBareAarRoots(t *testing.T) {
 		}
 	}
 }
+
+// Final round (2026-11-23): a bare `override:` coordinate for an
+// AAR-packaged library ("androidx.appcompat:appcompat:1.6.1") must
+// resolve — the box stores it under its real packaging
+// ("...:aar:1.6.1"), and the old exact-key lookup missed it and
+// blamed the version ("the resolver kept ...:aar:1.6.1 instead")
+// when the resolver had kept exactly the version asked for. Same
+// bare-coordinate seed-miss shape as J12.
+func TestValidateOverridesBareCoordMatchesAarBoxKey(t *testing.T) {
+	ls := testOverrideLib(t, map[string]resolver.Artifact{
+		"androidx.appcompat:appcompat:aar:1.6.1": {Coordinate: "androidx.appcompat:appcompat:aar:1.6.1", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/appcompat-1.6.1.aar", Packaging: "aar"},
+	})
+	cfg := &config.Config{
+		Dependencies: []string{"androidx.appcompat:appcompat:1.6.1"},
+		Override:     []string{"androidx.appcompat:appcompat:1.6.1"},
+	}
+	if err := ls.ValidateOverrides(cfg); err != nil {
+		t.Errorf("bare override coordinate for an AAR failed validation: %v", err)
+	}
+}
+
+// The triple fallback must not rescue a genuinely older version:
+// the box holds 2.10.1, the override asks 2.9.0 — still the
+// winner-naming error, not a silent match.
+func TestValidateOverridesBareCoordOlderVersionStillNamesWinner(t *testing.T) {
+	ls := testOverrideLib(t, map[string]resolver.Artifact{
+		"com.google.code.gson:gson:2.10.1": {Coordinate: "com.google.code.gson:gson:2.10.1", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/gson-2.10.1.jar", Packaging: "jar"},
+	})
+	cfg := &config.Config{
+		ProvidedDependencies: []string{"com.google.code.gson:gson:2.10.1"},
+		Override:             []string{"com.google.code.gson:gson:2.9.0"},
+	}
+	err := ls.ValidateOverrides(cfg)
+	if err == nil {
+		t.Fatal("override to an older version passed validation")
+	}
+	if !strings.Contains(err.Error(), "kept com.google.code.gson:gson:2.10.1 instead") {
+		t.Errorf("error %q does not name the version the resolver kept", err.Error())
+	}
+}

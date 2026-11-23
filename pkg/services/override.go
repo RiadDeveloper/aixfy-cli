@@ -41,6 +41,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"aixfy/pkg/config"
@@ -177,8 +178,8 @@ func (ls *LibService) resolveOverrideReplacements(cfg *config.Config) ([]overrid
 		if ls.ExtensionDepsBox == nil {
 			return nil, fmt.Errorf("override: %q has not been downloaded yet — run `aixfy sync`", entry)
 		}
-		art, err := ls.ExtensionDepsBox.Get(entry)
-		if err != nil || art == nil {
+		art := ls.findBoxArtifactByCoord(entry)
+		if art == nil {
 			// The resolver may have kept a different version of
 			// the same library instead: Gradle resolves one
 			// configuration and keeps the newest version, and the
@@ -199,6 +200,44 @@ func (ls *LibService) resolveOverrideReplacements(cfg *config.Config) ([]overrid
 		})
 	}
 	return pairs, nil
+}
+
+// findBoxArtifactByCoord returns the box artifact for an `override:`
+// coordinate entry: the exact key first, then — only for a bare
+// g:a:v entry (the aixfy.yml form, no packaging spelled) — the
+// group:artifact:version triple. A bare entry parses as packaging
+// "jar", so its key never matches a resolved AAR (g:a:aar:v) or a
+// classified variant, and the old raw Get missed it and blamed the
+// version instead ("the resolver kept g:a:aar:1.6.1") when the
+// resolver had kept exactly the version asked for, under its real
+// packaging — the same bare-coordinate seed-miss as J12. An
+// explicitly packaged entry never takes the triple fallback. Box
+// keys are scanned in sorted order so the match is deterministic
+// when two variants share one triple.
+func (ls *LibService) findBoxArtifactByCoord(entry string) *resolver.Artifact {
+	if ls.ExtensionDepsBox == nil {
+		return nil
+	}
+	if art, err := ls.ExtensionDepsBox.Get(entry); err == nil && art != nil {
+		return art
+	}
+	coord, err := resolver.ParseArtifactCoordinate(entry)
+	if err != nil || len(strings.Split(entry, ":")) != 3 {
+		return nil
+	}
+	keys := ls.ExtensionDepsBox.Keys()
+	sort.Strings(keys)
+	for _, key := range keys {
+		art, err := ls.ExtensionDepsBox.Get(key)
+		if err != nil || art == nil {
+			continue
+		}
+		if c, err := resolver.ParseArtifactCoordinate(art.Coordinate); err == nil &&
+			c.GroupID == coord.GroupID && c.ArtifactID == coord.ArtifactID && c.Version == coord.Version {
+			return art
+		}
+	}
+	return nil
 }
 
 // findBoxArtifact returns the box artifact with the given
