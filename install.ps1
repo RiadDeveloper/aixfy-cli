@@ -131,8 +131,14 @@ if ($FromDir) {
         $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Version" -Headers (Get-ApiHeaders)
     }
     $os = "windows"
+    # Under 32-bit (WOW64) PowerShell on ARM64 Windows,
+    # PROCESSOR_ARCHITECTURE reports x86 — the real architecture
+    # is in PROCESSOR_ARCHITEW6432, which is only set under WOW64.
+    # Check it first, or the installer silently downloads the
+    # x86_64 build (which only runs emulated) on ARM64 machines.
+    $procArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $arch = if ([Environment]::Is64BitOperatingSystem) {
-        if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x86_64" }
+        if ($procArch -eq "ARM64") { "arm64" } else { "x86_64" }
     } else { throw "32-bit Windows is not supported -- no AIXFY release for it." }
     $archive = "AIXFY-$arch-$os.zip"
     $toolsArchive = "AIXFY-tools-$Version.zip"
