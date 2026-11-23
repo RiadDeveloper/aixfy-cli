@@ -56,6 +56,13 @@ import "sort"
 // marker IS the winner under the root's conflict key, so it seeds
 // the closure exactly like a jar root (C1).
 //
+// A relocated root is the same shape: the artifact lives under its
+// effective (relocated) coordinates, so the resolver synthesizes a
+// marker artifact under the requested coordinates (Packaging "pom",
+// Dependencies = [effective coordinate]), and the marker IS the
+// winner under the root's conflict key, so it seeds the closure
+// exactly like a jar root (relocation seed-miss fix).
+//
 // Artifacts whose coordinates do not parse are kept untouched under
 // their raw coordinate, so an unparseable entry is never dropped.
 // The input slice is not modified; the returned artifacts are copies
