@@ -363,6 +363,13 @@ if $REPLACE; then
     fi
   done
 fi
+# gh release create refuses a local tag that is not on the remote, and
+# --replace deletes the remote tag first — so always (re)point the tag
+# at HEAD (the release is built from the last commit) and push it
+# before creating the release. Without this, a --replace run deletes
+# both releases and then fails to recreate either of them.
+git tag -f "$VERSION" HEAD
+git push origin "$VERSION" --force
 gh release create "$VERSION" \
   "$OUT_DIR/AIXFY-x86_64-windows.zip" \
   "$OUT_DIR/AIXFY-x86_64-windows.zip.sha256" \
