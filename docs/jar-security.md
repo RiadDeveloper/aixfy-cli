@@ -202,7 +202,7 @@ failure is the untrusted chain, not the timestamp. The gate is
 `jarsec_verify_jar` in `scripts/jar-security-keys.sh`); the keystore
 is `signing/jar-sign-keystore/aixfy-signing.p12` and the signer
 cert fingerprint is
-`0B:65:8C:6F:82:6C:07:9A:C8:3E:40:97:97:AF:22:2C:44:57:BA:EA:C0:13:2C:E4:A8:50:AB:C5:45:98:69:48`
+`61:EC:F7:FD:FB:71:29:20:32:89:08:E5:5C:91:DC:BC:56:28:7B:1C:E2:EE:BC:CF:D7:09:4D:71:D2:90:B5:62`
 (CN=Aixfy, O=Riad Developer, C=BD).
 
 This is provenance, not enforcement: the JVM does not refuse unsigned or
@@ -261,7 +261,7 @@ new key):
    `keystore-pass` file next to the keystore, never on a command
    line (visible in process lists) and never hardcoded in a
    script. Signer cert SHA-256 fingerprint:
-   `0B:65:8C:6F:82:6C:07:9A:C8:3E:40:97:97:AF:22:2C:44:57:BA:EA:C0:13:2C:E4:A8:50:AB:C5:45:98:69:48`.
+   `61:EC:F7:FD:FB:71:29:20:32:89:08:E5:5C:91:DC:BC:56:28:7B:1C:E2:EE:BC:CF:D7:09:4D:71:D2:90:B5:62`.
 
 The build-time plumbing lives in `scripts/jar-security-keys.sh` (resolves the
 keys directory, generates the Go embed file, injects the secret into jar
