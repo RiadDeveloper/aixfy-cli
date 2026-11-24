@@ -1,5 +1,5 @@
-﻿# install.ps1 -- install AIXFY (Windows), per-user, no admin.
-# NOTE: this file intentionally carries a UTF-8 BOM (PowerShell 5.1/7 read it natively) - do not strip it.
+# install.ps1 -- install AIXFY (Windows), per-user, no admin.
+# NOTE: this file is pure ASCII with NO BOM, so irm | iex works on Windows PowerShell 5.1 (a BOM breaks it) and PS 5.1 reads it identically as ANSI or UTF-8 - do not add non-ASCII chars or a BOM.
 #
 # What it installs, and where:
 #   $env:USERPROFILE\.aixfy   (or $env:AIXFY_INSTALL / -InstallDir)
@@ -139,7 +139,7 @@ if ($FromDir) {
     }
     $os = "windows"
     # Under 32-bit (WOW64) PowerShell on ARM64 Windows,
-    # PROCESSOR_ARCHITECTURE reports x86 — the real architecture
+    # PROCESSOR_ARCHITECTURE reports x86 -- the real architecture
     # is in PROCESSOR_ARCHITEW6432, which is only set under WOW64.
     # Check it first, or the installer silently downloads the
     # x86_64 build (which only runs emulated) on ARM64 machines.
