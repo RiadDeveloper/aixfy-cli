@@ -5,24 +5,28 @@
 #   $HOME/.aixfy            (or $AIXFY_INSTALL / --install-dir)
 #     aixfy                 the binary (aixfy.exe on Windows — see install.ps1)
 #     icon.png              the default extension icon shipped with aixfy
-#     lib/                  the tool tree (tools/, kotlin-compiler/,
-#                            proguard/, android/, appinventor/)
-#   The binary and lib/ sit side by side in ONE directory, exactly like
-#   the portable dist/ folder (package.sh). That is deliberate: aixfy
-#   locates lib/ next to its own executable, so a bin/ + sibling lib/
-#   layout would not work without changing the resolution. PATH points
-#   at the install root itself.
+#     platform/             the bundled compile SDK (android-<level>/android.jar)
+#     runtime/              the App Inventor runtime jars (AndroidRuntime.jar, ...)
+#     compilers/            the Kotlin + Xtend compilers
+#     optimizers/           ProGuard + R8/D8
+#     tools/                processor, desugar, relocator, Gradle launcher, ...
+#   The binary and the tool dirs sit side by side in ONE directory,
+#   exactly like the portable dist/ folder (package.sh). That is
+#   deliberate: aixfy locates the tool tree next to its own
+#   executable, so a bin/ + sibling tool-dirs layout would not work
+#   without changing the resolution. PATH points at the install root
+#   itself.
 #
 # User data lives in the install root too (portable mode: the tool
 # treats the executable's directory as its home), and is never
 # touched here:
-#   <install root>/lib/dependencies/   downloaded extension dependencies
+#   <install root>/dependencies/      downloaded extension dependencies
 #   <install root>/cache/              CacheBox indexes
 #   <install root>/icon.png           the user's own default icon — the
 #     installer only writes this file when it does not exist yet
 #   <install root>/temp/              upgrade staging
-#   A legacy non-portable install (binary somewhere else, no lib/
-#   next to it) keeps the same files under the per-user data dir
+#   A legacy non-portable install (binary somewhere else, no tool
+#   tree next to it) keeps the same files under the per-user data dir
 #   instead (Linux ~/.config/aixfy, macOS ~/Library/Application
 #   Support/aixfy, Windows %APPDATA%\aixfy).
 #   Gradle keeps its own module cache in ~/.aixfy-gradle.
@@ -33,7 +37,7 @@
 #   ./install.sh [--install-dir DIR] [--version vX.Y.Z] [--from-dir dist/]
 #                [-y|--yes|--setup-path] [--no-modify-path] [--force]
 #
-#   --from-dir DIR   install from a local dist/ tree (binary + lib/) —
+#   --from-dir DIR   install from a local dist/ tree (binary + tool dirs) —
 #                    no download. Used for local testing and air-gapped
 #                    installs: ./package.sh && ./install.sh --from-dir dist/
 #   --version vX.Y.Z install that release (default: latest release).
@@ -41,7 +45,7 @@
 #   --no-modify-path do not touch shell rc files; print the manual line.
 #   --force          install even if a checksum file is missing.
 #   AIXFY_INSTALL    install location (overrides the default).
-#   GITHUB_TOKEN     optional GitHub token (raises API rate limits).
+#   GITHUB_TOKEN     token for the private repo (release downloads).
 #
 # PATH handling (follows Deno/Bun/Flyctl): on a TTY it asks before
 # editing your rc file (default yes); with -y, --no-modify-path or a
@@ -142,7 +146,7 @@ verify_checksum() {
 }
 
 # github_api <path>: GET the GitHub API, with a token when one is set
-# No token is needed for public repos.
+# (the repo is private).
 github_api() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
     curl -fsSL -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com$1"
@@ -152,8 +156,8 @@ github_api() {
 }
 
 # github_asset <api-asset-url> <dest>: download a release asset. The
-# API URL (not browser_download_url) works with a token when one is
-# set; the octet-stream Accept header makes GitHub return the file
+# API URL (not browser_download_url) works for private repos with a
+# token; the octet-stream Accept header makes GitHub return the file
 # bytes instead of JSON metadata.
 github_asset() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
@@ -167,7 +171,20 @@ github_asset() {
 # or empty when the release has no such asset.
 asset_url() {
   python3 -c "import json,sys; d=json.load(open('$1')); print(next((a['url'] for a in d.get('assets',[]) if a['name']=='$2'),''))" 2>/dev/null \
-    || grep -o "\"url\": *\"[^\"]*\"[^}]*\"name\": *\"$2\"" "$1" | head -n 1 | sed -E 's/.*"url": *"([^"]*)".*/\1/'
+    || {
+      # No python3: grep the JSON. The old fallback only matched when
+      # "url" came before "name" on the same line, so it failed on
+      # pretty-printed API responses (one field per line) and on any
+      # response listing "name" first - and then reported the asset as
+      # missing. Flatten the newlines first, then try both field
+      # orders within one asset object.
+      flat=$(tr -d '\n' < "$1")
+      url=$(printf '%s' "$flat" | grep -o "\"url\": *\"[^\"]*\"[^}]*\"name\": *\"$2\"" | head -n 1 | sed -E 's/.*"url": *"([^"]*)".*/\1/')
+      if [ -z "$url" ]; then
+        url=$(printf '%s' "$flat" | grep -o "\"name\": *\"$2\"[^}]*\"url\": *\"[^\"]*\"" | head -n 1 | sed -E 's/.*"url": *"([^"]*)".*/\1/')
+      fi
+      printf '%s' "$url"
+    }
 }
 
 # Stage next to the install root (same filesystem, so moves are cheap)
@@ -177,18 +194,20 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
 if [ -n "$FROM_DIR" ]; then
-  # Local install: the dist/ tree package.sh builds (binary + lib/ +
-  # icon.png). No download, no version to resolve.
+  # Local install: the dist/ tree package.sh builds (binary + tool
+  # dirs + icon.png). No download, no version to resolve.
   if [ ! -f "$FROM_DIR/aixfy" ]; then
     echo "Error: $FROM_DIR/aixfy not found — --from-dir needs a dist/ tree (run ./package.sh first, or point at one)."
     exit 1
   fi
-  if [ ! -d "$FROM_DIR/lib" ]; then
-    echo "Error: $FROM_DIR/lib not found — --from-dir needs a dist/ tree with lib/."
+  if [ ! -d "$FROM_DIR/platform" ] && [ ! -d "$FROM_DIR/tools" ]; then
+    echo "Error: $FROM_DIR has no tool dirs — --from-dir needs a dist/ tree with the tool tree (platform/, runtime/, ...)."
     exit 1
   fi
   cp "$FROM_DIR/aixfy" "$STAGE/aixfy"
-  cp -R "$FROM_DIR/lib" "$STAGE/lib"
+  for tool_dir in platform runtime compilers optimizers tools; do
+    if [ -d "$FROM_DIR/$tool_dir" ]; then cp -R "$FROM_DIR/$tool_dir" "$STAGE/"; fi
+  done
   if [ -f "$FROM_DIR/icon.png" ]; then cp "$FROM_DIR/icon.png" "$STAGE/icon.png"; fi
   VERSION="local"
 else
@@ -199,7 +218,7 @@ else
     VERSION=$(python3 -c "import json; print(json.load(open('$RELEASE_JSON'))['tag_name'])" 2>/dev/null \
       || grep -o '"tag_name": *"[^"]*"' "$RELEASE_JSON" | head -n 1 | sed -E 's/.*"([^"]*)"$/\1/')
     if [ -z "$VERSION" ]; then
-      echo "Error: could not determine the latest release (check your connection or set GITHUB_TOKEN)."
+      echo "Error: could not determine the latest release (is the repo private? set GITHUB_TOKEN)."
       exit 1
     fi
   else
@@ -237,30 +256,53 @@ else
   fi
   verify_checksum "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_SUM" "$TOOLS_ARCHIVE"
   unzip -q -o "$STAGE/$ARCHIVE" -d "$STAGE/bin-extract"
-  mkdir -p "$STAGE/lib"
-  unzip -q -o "$STAGE/$TOOLS_ARCHIVE" -d "$STAGE/lib"
+  # The tools archive holds the tool dirs at its top level
+  # (platform/, runtime/, compilers/, optimizers/, tools/).
+  unzip -q -o "$STAGE/$TOOLS_ARCHIVE" -d "$STAGE"
   mv "$STAGE/bin-extract/aixfy" "$STAGE/aixfy"
   rm -rf "$STAGE/bin-extract" "$STAGE/$ARCHIVE" "$STAGE/$TOOLS_ARCHIVE"
 fi
 chmod 755 "$STAGE/aixfy"
 
 # Install into place. Only the distribution's own files are replaced
-# (binary, icon.png, and the managed lib/ dirs); anything else under
+# (binary, icon.png, and the managed tool dirs); anything else under
 # the install root is left alone — including a legacy portable
-# dependency store (lib/dependencies/ or lib/repository/) and
-# lib/cache/, which are user data.
+# dependency store (dependencies/ or repository/) and cache/, which
+# are user data.
 mkdir -p "$INSTALL_DIR"
-cp "$STAGE/aixfy" "$INSTALL_DIR/aixfy"
-chmod 755 "$INSTALL_DIR/aixfy"
+# Copy to a temp name and rename over the old binary: cp truncates
+# the destination in place, so replacing a binary that is currently
+# running fails with "Text file busy" (or worse, corrupts it
+# mid-write); rename swaps the name atomically and the running
+# process keeps its old inode.
+cp "$STAGE/aixfy" "$INSTALL_DIR/aixfy.new"
+chmod 755 "$INSTALL_DIR/aixfy.new"
+mv "$INSTALL_DIR/aixfy.new" "$INSTALL_DIR/aixfy"
 # The shipped icon is installed only when there is none yet: in a
 # portable install the user's own default icon lives at this same
 # path (<install root>/icon.png), and reinstalling must not clobber it.
 if [ -f "$STAGE/icon.png" ] && [ ! -f "$INSTALL_DIR/icon.png" ]; then cp "$STAGE/icon.png" "$INSTALL_DIR/icon.png"; fi
-mkdir -p "$INSTALL_DIR/lib"
-for sub in tools kotlin-compiler proguard android appinventor; do
-  rm -rf "$INSTALL_DIR/lib/$sub"
-  if [ -d "$STAGE/lib/$sub" ]; then
-    cp -R "$STAGE/lib/$sub" "$INSTALL_DIR/lib/$sub"
+for sub in platform runtime compilers optimizers tools; do
+  if [ -d "$STAGE/$sub" ]; then
+    # Copy to a temp name first and only then swap it in: the old
+    # code deleted the installed dir BEFORE copying, so a failed
+    # copy (disk full, I/O error) left the install broken with no
+    # way back. A failed copy now aborts with the old dir untouched.
+    rm -rf "$INSTALL_DIR/$sub.new" "$INSTALL_DIR/$sub.old"
+    if ! cp -R "$STAGE/$sub" "$INSTALL_DIR/$sub.new"; then
+      echo "Error: failed to install $sub/."
+      rm -rf "$INSTALL_DIR/$sub.new"
+      exit 1
+    fi
+    if [ -d "$INSTALL_DIR/$sub" ]; then
+      mv "$INSTALL_DIR/$sub" "$INSTALL_DIR/$sub.old"
+    fi
+    if ! mv "$INSTALL_DIR/$sub.new" "$INSTALL_DIR/$sub"; then
+      echo "Error: failed to install $sub/."
+      mv "$INSTALL_DIR/$sub.old" "$INSTALL_DIR/$sub" 2>/dev/null
+      exit 1
+    fi
+    rm -rf "$INSTALL_DIR/$sub.old"
   fi
 done
 rm -rf "$STAGE"
@@ -326,8 +368,12 @@ else
   if [ "$do_setup" = "yes" ]; then
     mkdir -p "$(dirname "$RC_FILE")"
     touch "$RC_FILE"
-    if grep -q "Added by aixfy installer" "$RC_FILE"; then
-      echo "PATH block already present in $RC_FILE — not duplicated."
+    # The old check only looked for the marker comment, so reinstalling
+    # to a different location found the marker from the first install
+    # and never added the new dir to PATH. Check for this install
+    # dir's own line instead.
+    if grep -qF "$PATH_LINE" "$RC_FILE"; then
+      echo "PATH already includes $INSTALL_DIR in $RC_FILE — not duplicated."
     else
       {
         echo ""
@@ -357,7 +403,13 @@ fi
 # not at the first build. ---
 echo ""
 if [ -x "$INSTALL_DIR/aixfy" ]; then
-  "$INSTALL_DIR/aixfy" --help >/dev/null && echo "Verified: $INSTALL_DIR/aixfy runs."
+  if "$INSTALL_DIR/aixfy" --help >/dev/null; then
+    echo "Verified: $INSTALL_DIR/aixfy runs."
+  else
+    code=$?
+    echo "Error: $INSTALL_DIR/aixfy --help failed (exit $code) — the installed binary does not run. Remove $INSTALL_DIR and re-run the installer."
+    exit 1
+  fi
 else
   echo "Error: $INSTALL_DIR/aixfy is not executable after install."
   exit 1

@@ -1,27 +1,32 @@
 # install.ps1 -- install AIXFY (Windows), per-user, no admin.
+# NOTE: this file is pure ASCII with NO BOM, so irm | iex works on Windows PowerShell 5.1 (a BOM breaks it) and PS 5.1 reads it identically as ANSI or UTF-8 - do not add non-ASCII chars or a BOM.
 #
 # What it installs, and where:
 #   $env:USERPROFILE\.aixfy   (or $env:AIXFY_INSTALL / -InstallDir)
 #     aixfy.exe               the binary
 #     icon.png                the default extension icon shipped with aixfy
-#     lib\                    the tool tree (tools\, kotlin-compiler\,
-#                              proguard\, android\, appinventor\)
-#   The binary and lib\ sit side by side in ONE directory, exactly like
-#   the portable dist\ folder (package.bat). That is deliberate: aixfy
-#   locates lib\ next to its own executable, so a bin\ + sibling lib\
-#   layout would not work without changing the resolution. PATH points
-#   at the install root itself.
+#     platform\               the bundled compile SDK (android-<level>\android.jar)
+#     runtime\                the App Inventor runtime jars (AndroidRuntime.jar, ...)
+#     compilers\              the Kotlin + Xtend compilers
+#     optimizers\             ProGuard + R8/D8
+#     tools\                  processor, desugar, relocator, Gradle launcher, ...
+#   The binary and the tool dirs sit side by side in ONE directory,
+#   exactly like the portable dist\ folder (package.bat). That is
+#   deliberate: aixfy locates the tool tree next to its own
+#   executable, so a bin\ + sibling tool-dirs layout would not work
+#   without changing the resolution. PATH points at the install root
+#   itself.
 #
 # User data lives in the install root too (portable mode: the tool
 # treats the executable's directory as its home), and is never
 # touched here:
-#   <install root>\lib\dependencies\   downloaded extension dependencies
+#   <install root>\dependencies\      downloaded extension dependencies
 #   <install root>\cache\              CacheBox indexes
 #   <install root>\icon.png           the user's own default icon -- the
 #     installer only writes this file when it does not exist yet
 #   <install root>\temp\              upgrade staging
-#   A legacy non-portable install (binary somewhere else, no lib\
-#   next to it) keeps the same files under the per-user data dir
+#   A legacy non-portable install (binary somewhere else, no tool
+#   tree next to it) keeps the same files under the per-user data dir
 #   instead (%APPDATA%\aixfy).
 #   Gradle keeps its own module cache in $env:USERPROFILE\.aixfy-gradle.
 #   See docs/INSTALL.md for the full layout.
@@ -34,14 +39,14 @@
 #   blocks running .ps1 files (it runs this script with -ExecutionPolicy
 #   Bypass for this one invocation only).
 #
-#   -FromDir DIR    install from a local dist\ tree (aixfy.exe + lib\) --
+#   -FromDir DIR    install from a local dist\ tree (aixfy.exe + tool dirs) --
 #                   no download. Used for local testing: build with
 #                   package.bat, then .\install.ps1 -FromDir dist\
 #   -Version vX.Y.Z install that release (default: latest release).
 #   -NoPathUpdate   do not touch the user PATH; print the manual step.
 #   -Force          install even if a checksum file is missing.
 #   $env:AIXFY_INSTALL  install location (overrides the default).
-#   $env:GITHUB_TOKEN   optional GitHub token (raises API rate limits).
+#   $env:GITHUB_TOKEN   token for the private repo (release downloads).
 #
 # PATH handling (follows Deno/Bun/Flyctl): the install dir is appended
 # to the USER PATH (HKCU\Environment, never the machine PATH -- no
@@ -106,16 +111,19 @@ New-Item -ItemType Directory -Path $Stage | Out-Null
 
 if ($FromDir) {
     # Local install: the dist\ tree package.bat builds (aixfy.exe +
-    # lib\ + icon.png). No download, no version to resolve.
+    # tool dirs + icon.png). No download, no version to resolve.
     $exe = Join-Path $FromDir "aixfy.exe"
     if (-not (Test-Path $exe)) {
         throw "$exe not found -- -FromDir needs a dist\ tree (run package.bat first, or point at one)."
     }
-    if (-not (Test-Path (Join-Path $FromDir "lib"))) {
-        throw "No lib\ under $FromDir -- -FromDir needs a dist\ tree with lib\."
+    if ((-not (Test-Path (Join-Path $FromDir "platform"))) -and (-not (Test-Path (Join-Path $FromDir "tools")))) {
+        throw "No tool dirs under $FromDir -- -FromDir needs a dist\ tree with the tool tree (platform\, runtime\, ...)."
     }
     Copy-Item $exe (Join-Path $Stage "aixfy.exe")
-    Copy-Item (Join-Path $FromDir "lib") (Join-Path $Stage "lib") -Recurse
+    foreach ($toolDir in @("platform", "runtime", "compilers", "optimizers", "tools")) {
+        $src = Join-Path $FromDir $toolDir
+        if (Test-Path $src) { Copy-Item $src (Join-Path $Stage $toolDir) -Recurse }
+    }
     $icon = Join-Path $FromDir "icon.png"
     if (Test-Path $icon) { Copy-Item $icon (Join-Path $Stage "icon.png") }
     $Version = "local"
@@ -124,14 +132,20 @@ if ($FromDir) {
         Write-Host "Finding the latest release ..."
         $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers (Get-ApiHeaders)
         $Version = $release.tag_name
-        if (-not $Version) { throw "Could not determine the latest release (check your connection or set `$env:GITHUB_TOKEN)." }
+        if (-not $Version) { throw "Could not determine the latest release (is the repo private? set `$env:GITHUB_TOKEN)." }
     } else {
         Write-Host "Installing $Version ..."
         $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Version" -Headers (Get-ApiHeaders)
     }
     $os = "windows"
+    # Under 32-bit (WOW64) PowerShell on ARM64 Windows,
+    # PROCESSOR_ARCHITECTURE reports x86 -- the real architecture
+    # is in PROCESSOR_ARCHITEW6432, which is only set under WOW64.
+    # Check it first, or the installer silently downloads the
+    # x86_64 build (which only runs emulated) on ARM64 machines.
+    $procArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $arch = if ([Environment]::Is64BitOperatingSystem) {
-        if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x86_64" }
+        if ($procArch -eq "ARM64") { "arm64" } else { "x86_64" }
     } else { throw "32-bit Windows is not supported -- no AIXFY release for it." }
     $archive = "AIXFY-$arch-$os.zip"
     $toolsArchive = "AIXFY-tools-$Version.zip"
@@ -158,18 +172,19 @@ if ($FromDir) {
     }
     Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
     Expand-Archive -Path (Join-Path $Stage $archive) -DestinationPath (Join-Path $Stage "bin-extract") -Force
-    New-Item -ItemType Directory -Path (Join-Path $Stage "lib") | Out-Null
-    Expand-Archive -Path (Join-Path $Stage $toolsArchive) -DestinationPath (Join-Path $Stage "lib") -Force
+    # The tools archive holds the tool dirs at its top level
+    # (platform\, runtime\, compilers\, optimizers\, tools\).
+    Expand-Archive -Path (Join-Path $Stage $toolsArchive) -DestinationPath $Stage -Force
     Move-Item (Join-Path $Stage "bin-extract\aixfy.exe") (Join-Path $Stage "aixfy.exe")
     Remove-Item (Join-Path $Stage "bin-extract") -Recurse -Force
     Remove-Item (Join-Path $Stage $archive), (Join-Path $Stage $toolsArchive) -Force
 }
 
 # Install into place. Only the distribution's own files are replaced
-# (binary, icon.png, and the managed lib\ dirs); anything else under
+# (binary, icon.png, and the managed tool dirs); anything else under
 # the install root is left alone -- including a legacy portable
-# dependency store (lib\dependencies\ or lib\repository\) and
-# lib\cache\, which are user data.
+# dependency store (dependencies\ or repository\) and cache\, which
+# are user data.
 if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Path $InstallDir | Out-Null }
 Copy-Item (Join-Path $Stage "aixfy.exe") (Join-Path $InstallDir "aixfy.exe") -Force
 # The shipped icon is installed only when there is none yet: in a
@@ -177,13 +192,35 @@ Copy-Item (Join-Path $Stage "aixfy.exe") (Join-Path $InstallDir "aixfy.exe") -Fo
 # path (<install root>\icon.png), and reinstalling must not clobber it.
 $stageIcon = Join-Path $Stage "icon.png"
 if ((Test-Path $stageIcon) -and (-not (Test-Path (Join-Path $InstallDir "icon.png")))) { Copy-Item $stageIcon (Join-Path $InstallDir "icon.png") -Force }
-$libDir = Join-Path $InstallDir "lib"
-if (-not (Test-Path $libDir)) { New-Item -ItemType Directory -Path $libDir | Out-Null }
-foreach ($sub in @("tools", "kotlin-compiler", "proguard", "android", "appinventor")) {
-    $target = Join-Path $libDir $sub
-    if (Test-Path $target) { Remove-Item $target -Recurse -Force }
-    $source = Join-Path $Stage "lib\$sub"
-    if (Test-Path $source) { Copy-Item $source $target -Recurse }
+foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
+    $target = Join-Path $InstallDir $sub
+    $source = Join-Path $Stage $sub
+    if (Test-Path $source) {
+        # Copy to a temp name first and only then swap it in: the old
+        # code deleted the installed dir BEFORE copying, so a failed
+        # copy (disk full, I/O error) left the install broken with no
+        # way back. A failed copy now aborts (ErrorActionPreference
+        # is Stop) with the old dir untouched (same pattern as
+        # install.sh).
+        $newTarget = "$target.new"
+        $oldTarget = "$target.old"
+        if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
+        if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
+        try {
+            Copy-Item $source $newTarget -Recurse
+        } catch {
+            if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
+            throw
+        }
+        if (Test-Path $target) { Move-Item $target $oldTarget }
+        try {
+            Move-Item $newTarget $target
+        } catch {
+            if (Test-Path $oldTarget) { Move-Item $oldTarget $target }
+            throw
+        }
+        if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
+    }
 }
 Remove-Item $Stage -Recurse -Force
 
@@ -195,7 +232,12 @@ if (-not $NoPathUpdate) {
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if (-not $userPath) { $userPath = "" }
     $entries = $userPath -split ';' | Where-Object { $_ }
-    if ($entries -contains $InstallDir) {
+    # -contains is case-insensitive, but a trailing '\' still differs:
+    # an existing entry like C:\tools\aixfy\ would not match
+    # C:\tools\aixfy and the dir would be appended a second time.
+    # ($InstallDir itself is already TrimEnd'd at the top of the file.)
+    $normEntries = $entries | ForEach-Object { $_.TrimEnd('\', '/') }
+    if ($normEntries -contains $InstallDir) {
         Write-Host "aixfy is already on PATH."
     } else {
         $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
