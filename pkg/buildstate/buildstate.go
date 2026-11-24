@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
 // LastBuild records the inputs of the last successful build. It lives in
@@ -118,9 +117,22 @@ func WriteLastBuild(fs *services.FileService, st LastBuild) error {
 	}
 	// Atomic write (tmp + rename, as LocalRepository.Save does): a
 	// crash mid-write must never leave a torn last-build.json.
+	// Unpredictable temp name (os.CreateTemp, O_EXCL): the old
+	// PID+timestamp name was guessable, and os.WriteFile follows a
+	// pre-planted symlink at that name.
 	path := lastBuildPath(fs)
-	tmp := fmt.Sprintf("%s.tmp.%d.%d", path, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), ".aixfy-save-*")
+	if err != nil {
+		return err
+	}
+	tmp := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		tmpFile.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {

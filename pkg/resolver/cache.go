@@ -208,17 +208,29 @@ func (b *CacheBox) saveWithMerge(merge bool) error {
 	if err != nil {
 		return err
 	}
-	// Unique temp name (PID + timestamp): two processes saving at the
-	// same time must not share one ".tmp" file and clobber each other.
-	tmpFile := fmt.Sprintf("%s.tmp.%d.%d", b.filepath, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmpFile, bytes, 0644); err != nil {
-		_ = os.Remove(tmpFile)
+	// Unpredictable temp name (os.CreateTemp, O_EXCL): the old
+	// PID+timestamp name was guessable, and os.WriteFile follows a
+	// pre-planted symlink at that name, redirecting the index
+	// write elsewhere. Two processes saving at the same time must
+	// not share one temp file and clobber each other.
+	tmpFile, err := os.CreateTemp(filepath.Dir(b.filepath), ".aixfy-save-*")
+	if err != nil {
+		return err
+	}
+	tmpFileName := tmpFile.Name()
+	if _, err := tmpFile.Write(bytes); err != nil {
+		tmpFile.Close()
+		_ = os.Remove(tmpFileName)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpFileName)
 		return err
 	}
 	// A failed rename used to leave the temp file behind, littering
 	// the cache dir with orphaned .tmp files on every retry.
-	if err := os.Rename(tmpFile, b.filepath); err != nil {
-		_ = os.Remove(tmpFile)
+	if err := os.Rename(tmpFileName, b.filepath); err != nil {
+		_ = os.Remove(tmpFileName)
 		return err
 	}
 	// What is on disk now is what this handle knows: refresh the

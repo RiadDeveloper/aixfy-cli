@@ -665,6 +665,18 @@ func (c *Config) Validate() error {
 		if ver == "" {
 			continue
 		}
+		// A pin is a version, never a path: parseKotlinVersion
+		// only reads the first two segments, so a pin like
+		// "2.4.21/../../../evil" used to pass this check — and
+		// the pin is later joined into a directory path
+		// (getKotlinLibDir), so the "../" segments escaped the
+		// tool tree and put attacker jars on an executed
+		// classpath (aixfy test, KaptCli fallback). Reject
+		// anything that is not dotted numbers (one "-RC" style
+		// suffix tolerated) before anything else reads it.
+		if !validKotlinVersionPin(ver) {
+			return fmt.Errorf("kotlin_version %q is not a version like \"2.4.21\"", ver)
+		}
 		major, _, ok := parseKotlinVersion(ver)
 		if !ok {
 			return fmt.Errorf("kotlin_version %q is not a version like \"2.4.21\"", ver)
@@ -843,6 +855,36 @@ func compareKotlinVersion(a, b string) (int, bool) {
 	default:
 		return 0, true
 	}
+}
+
+// validKotlinVersionPin reports whether ver is a plain dotted version
+// like "2.4.21" (quotes and one trailing "-RC" style suffix tolerated).
+// A pin is a version, never a path: it must contain no "/" or "\"
+// and no "..", and the part before any suffix must be dotted numbers
+// only. Anything else is rejected before the pin reaches a path join
+// (see getKotlinLibDir) or a version compare.
+func validKotlinVersionPin(ver string) bool {
+	ver = strings.Trim(strings.TrimSpace(ver), `"'`)
+	if ver == "" || strings.ContainsAny(ver, `/\`) || strings.Contains(ver, "..") {
+		return false
+	}
+	if i := strings.IndexAny(ver, "-+"); i >= 0 {
+		ver = ver[:i]
+	}
+	if ver == "" {
+		return false
+	}
+	for _, p := range strings.Split(ver, ".") {
+		if p == "" {
+			return false
+		}
+		for _, r := range p {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // parseKotlinVersion splits a version like "2.4.21" (quotes and a

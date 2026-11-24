@@ -311,6 +311,12 @@ func ExtractAixAssets(aixPath string, destAssetsDir string) error {
 	if len(r.File) == 0 {
 		return fmt.Errorf("empty aix zip file")
 	}
+	// Same zip-bomb budget as Unzip: a crafted .aix with millions
+	// of tiny entries, or entries expanding far past the archive
+	// size, used to fill the disk unchecked.
+	if len(r.File) > MaxUnzipEntries {
+		return fmt.Errorf("%s: %d entries exceeds the %d-entry limit", aixPath, len(r.File), MaxUnzipEntries)
+	}
 	// The root directory is the directory holding the assets/ or
 	// aiwebres/ tree, not the first zip entry: a zip whose first
 	// entry is a stray file used to extract nothing at all, silently.
@@ -346,6 +352,7 @@ func ExtractAixAssets(aixPath string, destAssetsDir string) error {
 		aiwebresPrefix = "aiwebres/"
 	}
 
+	var total int64
 	for _, f := range r.File {
 		if f.FileInfo().IsDir() {
 			continue
@@ -367,6 +374,12 @@ func ExtractAixAssets(aixPath string, destAssetsDir string) error {
 		if !strings.HasPrefix(filepath.Clean(destPath), cleanDest) && filepath.Clean(destPath) != filepath.Clean(destAssetsDir) {
 			return fmt.Errorf("aix entry %q escapes the assets directory", f.Name)
 		}
+		// A pre-existing symlink in any parent component would be
+		// followed by MkdirAll and by the temp file below, landing
+		// the extracted asset outside the destination.
+		if err := checkNoSymlinkParents(destAssetsDir, filepath.Dir(destPath)); err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
 			return err
 		}
@@ -386,13 +399,23 @@ func ExtractAixAssets(aixPath string, destAssetsDir string) error {
 			return err
 		}
 		tmpName := tmp.Name()
-		_, err = io.Copy(tmp, rc)
+		// Cap the copy at the remaining budget (+1 so an entry
+		// that would push the total over the limit is detected
+		// instead of silently truncated).
+		remaining := MaxUnzipBytes - total
+		written, err := io.Copy(tmp, io.LimitReader(rc, remaining+1))
 		rc.Close()
 		if err != nil {
 			tmp.Close()
 			os.Remove(tmpName)
 			return err
 		}
+		if written > remaining {
+			tmp.Close()
+			os.Remove(tmpName)
+			return fmt.Errorf("%s: uncompressed size exceeds the %d-byte limit", aixPath, MaxUnzipBytes)
+		}
+		total += written
 		if mode := f.Mode().Perm(); mode != 0 {
 			tmp.Chmod(mode)
 		}

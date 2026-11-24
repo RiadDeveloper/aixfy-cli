@@ -413,10 +413,22 @@ func (l *LocalRepository) Save(path string, content []byte) (string, error) {
 	}
 	// Atomic write (tmp + rename, as CacheBox does): a crash or a
 	// concurrent writer must never leave a half-written jar/pom in the
-	// cache. The temp name is unique per process + timestamp so two
-	// writers never share one.
-	tmp := fmt.Sprintf("%s.tmp.%d.%d", full, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, content, 0644); err != nil {
+	// cache. The temp file is created with O_EXCL under an
+	// unpredictable name: the old PID+timestamp name was guessable,
+	// and os.WriteFile follows a pre-planted symlink at that name,
+	// redirecting the cached file write elsewhere.
+	tmpFile, err := os.CreateTemp(filepath.Dir(full), ".aixfy-save-*")
+	if err != nil {
+		return "", err
+	}
+	tmp := tmpFile.Name()
+	if _, err := tmpFile.Write(content); err != nil {
+		tmpFile.Close()
+		os.Remove(tmp)
+		return "", err
+	}
+	if err := tmpFile.Close(); err != nil {
+		os.Remove(tmp)
 		return "", err
 	}
 	if err := os.Rename(tmp, full); err != nil {

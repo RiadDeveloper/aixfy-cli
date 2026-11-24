@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 )
 
 const (
@@ -750,10 +750,22 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 	}
 
 	// Atomic write (tmp + rename): a kill mid-write must never leave
-	// a torn merged manifest in the build dir.
-	tmpPath := fmt.Sprintf("%s.tmp.%d.%d", outputPath, os.Getpid(), time.Now().UnixNano())
-	err = os.WriteFile(tmpPath, []byte(mergedXML), 0644)
+	// a torn merged manifest in the build dir. Unpredictable temp
+	// name (os.CreateTemp, O_EXCL): the old PID+timestamp name was
+	// guessable, and os.WriteFile follows a pre-planted symlink at
+	// that name.
+	tmpFile, err := os.CreateTemp(filepath.Dir(outputPath), ".aixfy-save-*")
 	if err != nil {
+		return fmt.Errorf("failed to write merged manifest: %v", err)
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write([]byte(mergedXML)); err != nil {
+		tmpFile.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("failed to write merged manifest: %v", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		os.Remove(tmpPath)
 		return fmt.Errorf("failed to write merged manifest: %v", err)
 	}
 	if err := os.Rename(tmpPath, outputPath); err != nil {

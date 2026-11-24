@@ -42,6 +42,14 @@ var httpDownloadClient = &http.Client{Timeout: 30 * time.Minute}
 // for this Go CLI at all.)
 const upgradeRepo = "RiadDeveloper/aixfy-cli-go"
 
+// maxSmallDownloadBytes caps the small metadata downloads in the
+// upgrade flow (tools manifest, its detached signature, checksum
+// files). The real ones are a few KB at most; the cap exists so a
+// compromised or malicious server (the API base is user-overridable
+// via AIXFY_UPGRADE_API_BASE) cannot OOM the upgrader with an
+// unbounded body before the Ed25519 signature is ever checked.
+const maxSmallDownloadBytes = 1 << 20 // 1 MiB
+
 type GitHubRelease struct {
 	TagName string `json:"tag_name"`
 	HTMLURL string `json:"html_url"`
@@ -571,9 +579,12 @@ func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token string) (*tool
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil, nil, false, fmt.Errorf("bad status: %s", resp.Status)
 	}
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSmallDownloadBytes+1))
 	if err != nil {
 		return nil, nil, nil, false, fmt.Errorf("failed to read tools manifest: %w", err)
+	}
+	if int64(len(data)) > maxSmallDownloadBytes {
+		return nil, nil, nil, false, fmt.Errorf("tools manifest exceeds the %d-byte limit", maxSmallDownloadBytes)
 	}
 	var m toolsManifest
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -594,9 +605,12 @@ func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token string) (*tool
 	if sigResp.StatusCode != http.StatusOK {
 		return nil, nil, nil, false, fmt.Errorf("tools manifest signature download returned status %s", sigResp.Status)
 	}
-	sig, err := io.ReadAll(sigResp.Body)
+	sig, err := io.ReadAll(io.LimitReader(sigResp.Body, maxSmallDownloadBytes+1))
 	if err != nil {
 		return nil, nil, nil, false, fmt.Errorf("failed to read tools manifest signature: %w", err)
+	}
+	if int64(len(sig)) > maxSmallDownloadBytes {
+		return nil, nil, nil, false, fmt.Errorf("tools manifest signature exceeds the %d-byte limit", maxSmallDownloadBytes)
 	}
 	if err := jarsecurity.VerifyManifestSignature(data, string(sig)); err != nil {
 		return nil, nil, nil, false, fmt.Errorf("tools manifest signature verification failed — refusing an untrusted manifest: %w", err)
@@ -680,9 +694,12 @@ func (u *UpgradeCommand) verifyChecksum(path, checksumURL, token string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("checksum download returned status %s", resp.Status)
 	}
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSmallDownloadBytes+1))
 	if err != nil {
 		return fmt.Errorf("failed to read checksum: %w", err)
+	}
+	if int64(len(data)) > maxSmallDownloadBytes {
+		return fmt.Errorf("checksum file exceeds the %d-byte limit", maxSmallDownloadBytes)
 	}
 	fields := strings.Fields(string(data))
 	if len(fields) == 0 {

@@ -1156,9 +1156,24 @@ func (ls *LibService) HasLocalKotlin(ktVersion string) bool {
 }
 
 func (ls *LibService) getKotlinLibDir(ktVersion string) (string, error) {
+	// A Kotlin pin comes from aixfy.yml, so a crafted one used to
+	// escape the tool tree: "2.4.21/../../../evil" joined into
+	// compilers/kotlinc/<pin>/lib climbs out of the install root,
+	// and every jar in the attacker's directory then landed on an
+	// executed classpath (aixfy test, KaptCli fallback). A pin is a
+	// single directory name, never a path — reject anything that
+	// looks like one, and verify the resolved directory really
+	// sits under compilers/kotlinc before returning it.
+	if ktVersion == "" || strings.ContainsAny(ktVersion, `/\`) || strings.Contains(ktVersion, "..") {
+		return "", fmt.Errorf("invalid Kotlin version %q", ktVersion)
+	}
 	exactPath := filepath.Join("compilers", "kotlinc", ktVersion, "lib")
 	if dir, err := ls.fs.ResolveFilePath(exactPath); err == nil {
-		return dir, nil
+		if parent, perr := ls.fs.ResolveFilePath("compilers", "kotlinc"); perr == nil {
+			if rel, rerr := filepath.Rel(parent, dir); rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return dir, nil
+			}
+		}
 	}
 
 	// The old fallback returned the FIRST directory under

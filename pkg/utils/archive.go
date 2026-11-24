@@ -18,6 +18,33 @@ import (
 var MaxUnzipBytes int64 = 1 << 30 // 1 GiB
 var MaxUnzipEntries = 100000
 
+// checkNoSymlinkParents walks every component of path below root and
+// refuses when one is a symlink. MkdirAll and the temp-file rename in
+// Unzip follow a symlink already sitting in a parent component, so a
+// planted link in a destination that persists across runs (extracted
+// AARs, the tools tree) would turn a later extraction of a legitimate
+// archive into a write outside dest. Components that do not exist yet
+// are fine — only existing symlinks are refused. The root itself is
+// never checked: it is the caller's chosen destination, which may
+// legitimately sit under a symlinked parent.
+func checkNoSymlinkParents(root, path string) error {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return err
+	}
+	cur := filepath.Clean(root)
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		if seg == "." || seg == "" {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s: parent component %s is a symlink", path, cur)
+		}
+	}
+	return nil
+}
+
 // Unzip extracts a ZIP file from src to dest directory.
 func Unzip(src string, dest string) error {
 	r, err := zip.OpenReader(src)
@@ -50,6 +77,12 @@ func Unzip(src string, dest string) error {
 		}
 
 		if f.FileInfo().IsDir() {
+			// A pre-existing symlink at this path would be
+			// followed by MkdirAll, creating directories
+			// outside dest.
+			if err := checkNoSymlinkParents(dest, fpath); err != nil {
+				return err
+			}
 			// Make Folder
 			if err := os.MkdirAll(fpath, os.ModePerm); err != nil {
 				return err
@@ -57,6 +90,12 @@ func Unzip(src string, dest string) error {
 			continue
 		}
 
+		// A pre-existing symlink in any parent component would
+		// be followed by MkdirAll and by the temp file below,
+		// landing the extracted file outside dest.
+		if err := checkNoSymlinkParents(dest, filepath.Dir(fpath)); err != nil {
+			return err
+		}
 		// Make File
 		if err = os.MkdirAll(filepath.Dir(fpath), os.ModePerm); err != nil {
 			return err

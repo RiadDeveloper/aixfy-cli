@@ -253,8 +253,20 @@ func rewriteCacheBoxPaths(path, homeDir, oldPrefix string) {
 	if err != nil {
 		return
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d", path, os.Getpid())
-	if err := os.WriteFile(tmp, out, 0644); err != nil {
+	// Unpredictable temp name (os.CreateTemp, O_EXCL): the old
+	// PID-only name was guessable, and os.WriteFile follows a
+	// pre-planted symlink at that name.
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), ".aixfy-save-*")
+	if err != nil {
+		return
+	}
+	tmp := tmpFile.Name()
+	if _, err := tmpFile.Write(out); err != nil {
+		tmpFile.Close()
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := tmpFile.Close(); err != nil {
 		_ = os.Remove(tmp)
 		return
 	}

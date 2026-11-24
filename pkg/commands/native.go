@@ -741,18 +741,32 @@ func aixZipMethod(zipPath string) uint16 {
 
 // writeStoredZipEntry writes one STORED (uncompressed) entry: the
 // zip writer needs the CRC-32 and both sizes up front, so the file
-// is read once to hash it, then again to copy it. Used only for
-// native .so entries (see aixZipMethod).
+// is hashed and copied into a temp file beside it in a single pass,
+// and the entry is then written from that temp file. The file is
+// read exactly once: the old code opened it twice (hash, then
+// copy), so a file that changed between the two passes produced an
+// entry whose CRC did not match its bytes. Used only for native .so
+// entries (see aixZipMethod).
 func writeStoredZipEntry(zw *zip.Writer, zipPath, srcPath string) error {
 	f, err := os.Open(srcPath)
 	if err != nil {
 		return err
 	}
-	h := crc32.NewIEEE()
-	size, err := io.Copy(h, f)
-	f.Close()
+	defer f.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(srcPath), ".aixfy-stored-*")
 	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	h := crc32.NewIEEE()
+	size, err := io.Copy(io.MultiWriter(tmp, h), f)
+	if err != nil {
+		tmp.Close()
 		return fmt.Errorf("failed to read %s for the .aix: %w", srcPath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return err
 	}
 	hdr := &zip.FileHeader{
 		Name:               zipPath,
@@ -766,12 +780,12 @@ func writeStoredZipEntry(zw *zip.Writer, zipPath, srcPath string) error {
 	if err != nil {
 		return err
 	}
-	f, err = os.Open(srcPath)
+	tf, err := os.Open(tmpName)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if _, err := io.Copy(w, f); err != nil {
+	defer tf.Close()
+	if _, err := io.Copy(w, tf); err != nil {
 		return fmt.Errorf("failed to write %s into the .aix: %w", zipPath, err)
 	}
 	return nil

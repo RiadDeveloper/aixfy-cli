@@ -18,8 +18,13 @@ import (
 func fakeDist(t *testing.T) string {
 	t.Helper()
 	dist := filepath.Join(t.TempDir(), "dist")
-	if err := os.MkdirAll(filepath.Join(dist, "tools"), 0755); err != nil {
-		t.Fatal(err)
+	// A real dist/ tree carries all five tool dirs (install.sh's
+	// --from-dir check and post-install verification both require
+	// them), so the fake one does too — only tools/ holds a file.
+	for _, dir := range []string{"platform", "runtime", "compilers", "optimizers", "tools"} {
+		if err := os.MkdirAll(filepath.Join(dist, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// A stand-in for the real binary: it only needs to run --help.
 	fake := "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo \"aixfy test binary\"; exit 0; fi\necho \"aixfy test binary\"\n"
