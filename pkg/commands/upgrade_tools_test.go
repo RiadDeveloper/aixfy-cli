@@ -132,6 +132,48 @@ func TestApplyToolUpdatePreservesUserData(t *testing.T) {
 	}
 }
 
+// The installed manifest must be the exact downloaded bytes, not a
+// re-serialization: the .sig covers the downloaded bytes, and
+// re-marshaling drops the trailing newline release.sh writes —
+// which made the installed manifest fail its own signature on the
+// next run, so every build after an upgrade failed with "manifest
+// signature is INVALID".
+func TestApplyToolUpdateWithSigInstallsManifestVerbatim(t *testing.T) {
+	libRoot := t.TempDir()
+	extractDir := t.TempDir()
+	backupDir := filepath.Join(t.TempDir(), "backup")
+
+	writeTestFile(t, extractDir, "tools/a.jar", "new-a")
+	// release.sh format: MarshalIndent shape plus a trailing newline.
+	raw := "{\n  \"version\": \"v1.1.0\",\n  \"files\": {\n    \"tools/a.jar\": \"" + sha256Hex([]byte("new-a")) + "\"\n  }\n}\n"
+	var manifest toolsManifest
+	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := selectToolChanges(libRoot, &manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := []byte("ZHVtbXktc2lnbmF0dXJl") // dummy base64; stored, not verified here
+	if _, err := applyToolUpdateWithSig(libRoot, extractDir, backupDir, &manifest, []byte(raw), cs, sig, true); err != nil {
+		t.Fatalf("applyToolUpdateWithSig: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(libRoot, installedToolsManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != raw {
+		t.Fatalf("installed manifest differs from the downloaded bytes:\n got %q\nwant %q", got, raw)
+	}
+	gotSig, err := os.ReadFile(filepath.Join(libRoot, installedToolsManifestSigFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotSig) != string(sig) {
+		t.Fatalf("installed .sig = %q, want %q", gotSig, sig)
+	}
+}
+
 // TestApplyToolUpdateRollback: when a later file fails mid-update,
 // restoreToolBackup puts the already-replaced files back.
 func TestApplyToolUpdateRollback(t *testing.T) {

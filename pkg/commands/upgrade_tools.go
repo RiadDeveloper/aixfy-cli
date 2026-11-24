@@ -385,7 +385,7 @@ func selectToolChanges(libRoot string, manifest *toolsManifest) (*toolChangeSet,
 // the new installed manifest last, so a failed update never claims
 // files it did not install. It returns the list of files it changed.
 func applyToolUpdate(libRoot, extractDir, backupDir string, manifest *toolsManifest, changes *toolChangeSet) ([]string, error) {
-	return applyToolUpdateWithSig(libRoot, extractDir, backupDir, manifest, changes, nil, false)
+	return applyToolUpdateWithSig(libRoot, extractDir, backupDir, manifest, nil, changes, nil, false)
 }
 
 // applyToolUpdateWithSig is applyToolUpdate plus the manifest
@@ -396,7 +396,14 @@ func applyToolUpdate(libRoot, extractDir, backupDir string, manifest *toolsManif
 // did not install. With no signature from the release, a stale
 // installed .sig is removed — it belongs to the old manifest and
 // would fail verification against the new one.
-func applyToolUpdateWithSig(libRoot, extractDir, backupDir string, manifest *toolsManifest, changes *toolChangeSet, sig []byte, sigPresent bool) ([]string, error) {
+//
+// manifestRaw is the manifest bytes exactly as downloaded. They
+// are installed verbatim, never re-serialized: the .sig covers
+// those exact bytes, and re-marshaling drops the trailing newline
+// (release.sh writes one, MarshalIndent does not), which would make
+// the installed manifest fail its own signature on the next run.
+// A nil manifestRaw (the unsigned path) falls back to MarshalIndent.
+func applyToolUpdateWithSig(libRoot, extractDir, backupDir string, manifest *toolsManifest, manifestRaw []byte, changes *toolChangeSet, sig []byte, sigPresent bool) ([]string, error) {
 	if err := os.MkdirAll(backupDir, 0755); err != nil {
 		return nil, err
 	}
@@ -472,9 +479,21 @@ func applyToolUpdateWithSig(libRoot, extractDir, backupDir string, manifest *too
 		}
 		applied = append(applied, name+" (removed)")
 	}
-	data, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return applied, err
+	// Write the manifest bytes exactly as downloaded, not a
+	// re-serialization: the .sig covers the downloaded bytes, so
+	// re-marshaling (which drops the trailing newline) would make
+	// the installed manifest fail its own signature on the next
+	// run. Only the unsigned fallback path re-serializes, where
+	// no signature has to match.
+	var data []byte
+	if manifestRaw != nil {
+		data = manifestRaw
+	} else {
+		var err error
+		data, err = json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			return applied, err
+		}
 	}
 	if err := os.WriteFile(filepath.Join(libRoot, installedToolsManifestFile), data, 0644); err != nil {
 		return applied, fmt.Errorf("writing installed tools manifest: %w", err)

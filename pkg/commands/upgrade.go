@@ -375,7 +375,7 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		// missing .sig (old release) only warns — the jars are
 		// still hash-checked against the manifest itself, and the
 		// download was checksum-verified above.
-		manifest, manifestSig, manifestSigPresent, err := u.downloadToolsManifest(manifestURL, manifestSigURL, token)
+		manifest, manifestRaw, manifestSig, manifestSigPresent, err := u.downloadToolsManifest(manifestURL, manifestSigURL, token)
 		if err != nil {
 			u.lgr.Err(fmt.Sprintf("Failed to download tools manifest: %v", err))
 			os.Remove(archivePath)
@@ -425,7 +425,7 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 				os.Remove(archivePath)
 				return 1
 			}
-			appliedTools, err = applyToolUpdateWithSig(libRoot, toolsExtractDir, toolsBackupDir, manifest, toolChanges, manifestSig, manifestSigPresent)
+			appliedTools, err = applyToolUpdateWithSig(libRoot, toolsExtractDir, toolsBackupDir, manifest, manifestRaw, toolChanges, manifestSig, manifestSigPresent)
 			os.Remove(toolsPath)
 			os.RemoveAll(toolsExtractDir)
 			if err != nil {
@@ -544,46 +544,54 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 //   - signature absent (old release) → a loud warning, and the caller
 //     proceeds: the jars are still hash-checked against the manifest,
 //     and the download itself was checksum-verified by the caller.
-func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token string) (*toolsManifest, []byte, bool, error) {
+//
+// downloadToolsManifest fetches the release tools manifest and,
+// when the release ships one, its detached Ed25519 signature.
+// The signature is verified over the exact downloaded bytes
+// before the manifest is trusted at all. It returns the parsed
+// manifest, the raw downloaded bytes (installed verbatim by
+// applyToolUpdateWithSig — the .sig covers those exact bytes),
+// the signature bytes, and whether the release shipped one.
+func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token string) (*toolsManifest, []byte, []byte, bool, error) {
 	resp, err := u.getWithToken(url, token)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, false, fmt.Errorf("bad status: %s", resp.Status)
+		return nil, nil, nil, false, fmt.Errorf("bad status: %s", resp.Status)
 	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to read tools manifest: %w", err)
+		return nil, nil, nil, false, fmt.Errorf("failed to read tools manifest: %w", err)
 	}
 	var m toolsManifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, nil, false, fmt.Errorf("failed to decode tools manifest: %w", err)
+		return nil, nil, nil, false, fmt.Errorf("failed to decode tools manifest: %w", err)
 	}
 	if len(m.Files) == 0 {
-		return nil, nil, false, fmt.Errorf("tools manifest lists no files")
+		return nil, nil, nil, false, fmt.Errorf("tools manifest lists no files")
 	}
 	if sigURL == "" {
 		u.lgr.Warn("This release ships no tools-manifest signature (.sig) — the manifest is UNVERIFIED (jars are still hash-checked against it). Upgrade to a signed release when one is available.")
-		return &m, nil, false, nil
+		return &m, data, nil, false, nil
 	}
 	sigResp, err := u.getWithToken(sigURL, token)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to download tools manifest signature: %w", err)
+		return nil, nil, nil, false, fmt.Errorf("failed to download tools manifest signature: %w", err)
 	}
 	defer sigResp.Body.Close()
 	if sigResp.StatusCode != http.StatusOK {
-		return nil, nil, false, fmt.Errorf("tools manifest signature download returned status %s", sigResp.Status)
+		return nil, nil, nil, false, fmt.Errorf("tools manifest signature download returned status %s", sigResp.Status)
 	}
 	sig, err := io.ReadAll(sigResp.Body)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to read tools manifest signature: %w", err)
+		return nil, nil, nil, false, fmt.Errorf("failed to read tools manifest signature: %w", err)
 	}
 	if err := jarsecurity.VerifyManifestSignature(data, string(sig)); err != nil {
-		return nil, nil, false, fmt.Errorf("tools manifest signature verification failed — refusing an untrusted manifest: %w", err)
+		return nil, nil, nil, false, fmt.Errorf("tools manifest signature verification failed — refusing an untrusted manifest: %w", err)
 	}
-	return &m, sig, true, nil
+	return &m, data, sig, true, nil
 }
 
 // getWithToken fetches a URL, sending the GitHub token when one was
