@@ -350,6 +350,31 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	}
 
 	if !hasLocalTools {
+		// A bundled own jar that exists but fails its manifest
+		// check must fail loudly here with the verification
+		// error. Falling through to the fetch path hides the
+		// tamper behind a confusing Maven 404 (the runtime
+		// coordinate is not published), and the build then dies
+		// far from the cause. A genuinely missing jar still
+		// falls through to fetching.
+		for _, jarName := range []string{"aixfy-processor.jar", "aixfy-desugar.jar"} {
+			if _, statErr := dc.fs.ResolveFilePath("tools", jarName); statErr == nil {
+				var resolveErr error
+				if jarName == "aixfy-processor.jar" {
+					_, resolveErr = dc.lib.ProcessorJar()
+				} else {
+					_, resolveErr = dc.lib.DesugarJar()
+				}
+				if resolveErr != nil {
+					dc.lgr.StopTask(false)
+					dc.lgr.Err(fmt.Sprintf("Failed to sync provided dev deps: %v", resolveErr))
+					return 1
+				}
+			}
+		}
+	}
+
+	if !hasLocalTools {
 		hasRuntime := false
 		for _, art := range providedList {
 			if art.Coordinate == ai2RuntimeCoord {
