@@ -6,6 +6,10 @@
 #   ./scripts/release.sh [version]        e.g. ./scripts/release.sh v1.0.0
 #   ./scripts/release.sh --dry-run        build + zip only, do not publish
 #   ./scripts/release.sh --yes            skip the confirmation prompts
+#   ./scripts/release.sh --replace        delete an existing release of the
+#                                         same version and recreate it from
+#                                         the current HEAD (same version =
+#                                         replace, per the mirror rule)
 #
 # Without a version argument the version is read from
 # pkg/utils/constants.go (PackageVersion) and prefixed with "v".
@@ -21,7 +25,7 @@
 #   ... plus a <name>.sha256 checksum file for each archive.
 #   AIXFY-tools-<version>.zip (+ .sha256) — the whole tool tree
 #   (platform/, runtime/, compilers/, optimizers/, tools/),
-#   platform-independent, so ONE file serves all six binary zips.
+#   platform-independent, so ONE file serves all seven binary zips.
 #   AIXFY-tools-<version>.manifest.json — path -> SHA-256 for every
 #   file in the tools archive. `aixfy upgrade` downloads the manifest
 #   first (a few KB) and fetches the ~350 MB tools archive only when
@@ -48,12 +52,14 @@ cd "$(dirname "$0")/.."
 
 DRY_RUN=false
 YES=false
+REPLACE=false
 VERSION=""
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=true ;;
     --yes|--force) YES=true ;;
-    -*) echo "Error: unknown option '$arg' (see --dry-run / --yes)."; exit 1 ;;
+    --replace) REPLACE=true ;;
+    -*) echo "Error: unknown option '$arg' (see --dry-run / --yes / --replace)."; exit 1 ;;
     *) VERSION="$arg" ;;
   esac
 done
@@ -124,9 +130,13 @@ sha256_file() {
   fi
 }
 
+# Mirror rule: every release goes to BOTH private repos (aixfy-cli-go
+# and aixfy-cli) with identical assets. Same version = replace.
+MIRROR_REPO="RiadDeveloper/aixfy-cli"
+release_exists() { gh release view "$VERSION" --repo "$1" >/dev/null 2>&1; }
 if ! $DRY_RUN; then
-  if gh release view "$VERSION" >/dev/null 2>&1; then
-    echo "Error: release $VERSION already exists. Bump the version in pkg/utils/constants.go first."
+  if { release_exists "RiadDeveloper/aixfy-cli-go" || release_exists "$MIRROR_REPO"; } && ! $REPLACE; then
+    echo "Error: release $VERSION already exists on one of the repos. Pass --replace to delete and recreate it from the current HEAD (same version = replace), or bump the version in pkg/utils/constants.go first."
     exit 1
   fi
   if ! git diff --quiet || ! git diff --cached --quiet; then
@@ -204,11 +214,17 @@ for sub in platform runtime compilers optimizers tools; do
 done
 (cd "$TOOLS_STAGE" && zip -qr "../$TOOLS_ARCHIVE" .)
 echo "$(sha256_file "$OUT_DIR/$TOOLS_ARCHIVE")  $TOOLS_ARCHIVE" > "$OUT_DIR/$TOOLS_ARCHIVE.sha256"
-# Manifest: {"version": "...", "files": {"tools/x.jar": "<sha256>", ...}},
+# The manifest carries the Ed25519 key id (docs/jar-security.md §1):
+# the Go tool selects the verification key from it. Source the keys
+# helper here so jarsec_kid is available to the writer; the check
+# fails loudly when the keys are missing, before anything ships.
+source scripts/jar-security-keys.sh
+jarsec_check_keys
+# Manifest: {"version": "...", "key_id": "...", "files": {"tools/x.jar": "<sha256>", ...}},
 # paths slash-separated and sorted, so two builds of the same tree
 # produce the same file.
 {
-  printf '{\n  "version": "%s",\n  "files": {\n' "$VERSION"
+  printf '{\n  "version": "%s",\n  "key_id": "%s",\n  "files": {\n' "$VERSION" "$(jarsec_kid)"
   first=1
   (cd "$TOOLS_STAGE" && find . -type f | sort) | while IFS= read -r f; do
     rel="${f#./}"
@@ -229,8 +245,6 @@ echo "  tools archive: $(wc -c < "$OUT_DIR/$TOOLS_ARCHIVE" | tr -d ' ') bytes, m
 # .sig ships alongside the manifest in the release; `aixfy upgrade`
 # verifies it before trusting the manifest. Fails loudly when the
 # signing keys are missing — never publish an unsigned manifest.
-source scripts/jar-security-keys.sh
-jarsec_check_keys
 jarsec_sign_manifest "$OUT_DIR/$TOOLS_MANIFEST"
 jarsec_verify_manifest "$OUT_DIR/$TOOLS_MANIFEST"
 
@@ -245,6 +259,14 @@ if command -v unzip >/dev/null 2>&1; then
   trap 'rm -rf "$SMOKE_DIR"' EXIT
   for archive in "${ARCHIVES[@]}"; do
     unzip -t -q "$OUT_DIR/$archive"
+    # Exactly one entry, named the binary `aixfy upgrade` expects.
+    want="aixfy"; case "$archive" in *windows*) want="aixfy.exe" ;; esac
+    entries=$(unzip -Z1 "$OUT_DIR/$archive")
+    if [ "$entries" != "$want" ]; then
+      echo "Error: $archive must contain exactly one entry ($want), got:"
+      printf '%s\n' "$entries"
+      exit 1
+    fi
     rm -rf "$SMOKE_DIR/extract"
     mkdir -p "$SMOKE_DIR/extract"
     unzip -q "$OUT_DIR/$archive" -d "$SMOKE_DIR/extract"
@@ -318,12 +340,29 @@ if $DRY_RUN; then
 fi
 
 echo "Publishing release $VERSION ..."
-NOTES="AIXFY $VERSION
+# v1.0.0 description is a short intro only: no Added/Updated/Fixed,
+# no commit IDs, no code explanations (mirror rule).
+NOTES="# Aixfy CLI $VERSION
 
-Built from commit $(git rev-parse --short HEAD).
+**Build MIT App Inventor extensions the easy way.**
 
-Install / upgrade:
-  aixfy upgrade"
+Write your extension in Java, Kotlin, or Xtend — Aixfy turns it into a ready-to-use \`.aix\` file. Need native power? Add C/C++ libraries with built-in NDK support and call them straight from your extension.
+
+Dependencies resolve with Gradle or Maven — your choice.
+
+And the best part: extensions built with Aixfy come out much smaller than with other tools.
+
+Available for Linux, Windows, macOS, and Android (Termux)."
+if $REPLACE; then
+  for repo in "RiadDeveloper/aixfy-cli-go" "$MIRROR_REPO"; do
+    if release_exists "$repo"; then
+      echo "Deleting existing release $VERSION on $repo (--replace) ..."
+      gh release delete "$VERSION" --repo "$repo" --yes --cleanup-tag
+    elif gh api "repos/$repo/git/ref/tags/$VERSION" >/dev/null 2>&1; then
+      gh api -X DELETE "repos/$repo/git/refs/tags/$VERSION" >/dev/null
+    fi
+  done
+fi
 gh release create "$VERSION" \
   "$OUT_DIR/AIXFY-x86_64-windows.zip" \
   "$OUT_DIR/AIXFY-x86_64-windows.zip.sha256" \
@@ -346,4 +385,30 @@ gh release create "$VERSION" \
   --title "AIXFY $VERSION" \
   --notes "$NOTES"
 
+# Mirror: the same 18 assets on RiadDeveloper/aixfy-cli, which holds
+# only release files. The tag there points at that repo's own HEAD.
+gh release create "$VERSION" \
+  "$OUT_DIR/AIXFY-x86_64-windows.zip" \
+  "$OUT_DIR/AIXFY-x86_64-windows.zip.sha256" \
+  "$OUT_DIR/AIXFY-x86_64-linux.zip" \
+  "$OUT_DIR/AIXFY-x86_64-linux.zip.sha256" \
+  "$OUT_DIR/AIXFY-x86_64-apple-darwin.zip" \
+  "$OUT_DIR/AIXFY-x86_64-apple-darwin.zip.sha256" \
+  "$OUT_DIR/AIXFY-arm64-windows.zip" \
+  "$OUT_DIR/AIXFY-arm64-windows.zip.sha256" \
+  "$OUT_DIR/AIXFY-arm64-linux.zip" \
+  "$OUT_DIR/AIXFY-arm64-linux.zip.sha256" \
+  "$OUT_DIR/AIXFY-arm64-apple-darwin.zip" \
+  "$OUT_DIR/AIXFY-arm64-apple-darwin.zip.sha256" \
+  "$OUT_DIR/AIXFY-arm64-android.zip" \
+  "$OUT_DIR/AIXFY-arm64-android.zip.sha256" \
+  "$OUT_DIR/$TOOLS_ARCHIVE" \
+  "$OUT_DIR/$TOOLS_ARCHIVE.sha256" \
+  "$OUT_DIR/$TOOLS_MANIFEST" \
+  "$OUT_DIR/$TOOLS_MANIFEST.sig" \
+  --repo "$MIRROR_REPO" \
+  --title "AIXFY $VERSION" \
+  --notes "$NOTES"
+
 echo "Done: $(gh release view "$VERSION" --json url -q .url)"
+echo "Mirror: $(gh release view "$VERSION" --repo "$MIRROR_REPO" --json url -q .url)"

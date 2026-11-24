@@ -56,8 +56,7 @@ if exist "%AIXFY_HOME%\aixfy-annotation-processor\gradlew.bat" (
     set "GRADLE_ERR=!errorlevel!"
     popd
     if %GRADLE_ERR% neq 0 (
-        echo [ERROR] Annotation processor Gradle build failed.
-        exit /b %GRADLE_ERR%
+        echo [WARNING] Annotation processor Gradle build failed; keeping the existing tools\aixfy-processor.jar
     )
 ) else (
     echo [WARNING] gradlew.bat not found in aixfy-annotation-processor; using the existing tools\aixfy-processor.jar
@@ -70,8 +69,7 @@ if exist "%AIXFY_HOME%\aixfy-desugar-core\gradlew.bat" (
     set "GRADLE_ERR=!errorlevel!"
     popd
     if %GRADLE_ERR% neq 0 (
-        echo [ERROR] Desugar Gradle build failed.
-        exit /b %GRADLE_ERR%
+        echo [WARNING] Desugar Gradle build failed; keeping the existing tools\aixfy-desugar.jar
     )
 ) else (
     echo [WARNING] gradlew.bat not found in aixfy-desugar-core; using the existing tools\aixfy-desugar.jar
@@ -84,8 +82,7 @@ if exist "%AIXFY_HOME%\aixfy-relocator\gradlew.bat" (
     set "GRADLE_ERR=!errorlevel!"
     popd
     if %GRADLE_ERR% neq 0 (
-        echo [ERROR] Relocator Gradle build failed.
-        exit /b %GRADLE_ERR%
+        echo [WARNING] Relocator Gradle build failed; keeping the existing tools\aixfy-relocator.jar
     )
 ) else (
     echo [WARNING] gradlew.bat not found in aixfy-relocator; using the existing tools\aixfy-relocator.jar
@@ -98,8 +95,7 @@ if exist "%AIXFY_HOME%\aixfy-gradle-package\gradlew.bat" (
     set "GRADLE_ERR=!errorlevel!"
     popd
     if %GRADLE_ERR% neq 0 (
-        echo [ERROR] Gradle launcher build failed.
-        exit /b %GRADLE_ERR%
+        echo [WARNING] Gradle launcher build failed; keeping the existing tools\aixfy-gradle-9.9.2.jar
     )
 ) else (
     echo [WARNING] gradlew.bat not found in aixfy-gradle-package; using the existing tools\aixfy-gradle-9.9.2.jar
@@ -112,12 +108,15 @@ if exist "%AIXFY_HOME%\aixfy-gradle-package\gradlew.bat" (
 if exist "%AIXFY_HOME%\aixfy-kotlin-compiler\gradlew.bat" (
     echo ==^> Compiling and packaging custom AixfyC compiler driver...
     pushd "%AIXFY_HOME%\aixfy-kotlin-compiler"
+    :: Drop any stale build output first: if gradlew fails, the
+    :: missing-jar check below must fire instead of installing a
+    :: stale jar from a previous successful build.
+    del /Q "%AIXFY_HOME%\aixfy-kotlin-compiler\build\libs\kotlin-compiler-*.jar" 2>nul
     call gradlew.bat clean shadowJar --no-daemon -q
     set "GRADLE_ERR=!errorlevel!"
     popd
     if %GRADLE_ERR% neq 0 (
-        echo [ERROR] AixfyC Gradle build failed.
-        exit /b %GRADLE_ERR%
+        echo [WARNING] AixfyC Gradle build failed; keeping the existing compilers\kotlin-compiler\kotlin-compiler-*.jar
     )
 
     if not exist "%AIXFY_HOME%\compilers\kotlin-compiler" mkdir "%AIXFY_HOME%\compilers\kotlin-compiler"
@@ -207,6 +206,14 @@ for %%j in (
 :: Windows package run at the last step.
 if not exist "%DIST_DIR%\compilers\kotlin-compiler\kotlin-compiler-*.jar" (
     echo [ERROR] Missing in dist: compilers\kotlin-compiler\kotlin-compiler-*.jar
+    set "MISSING=1"
+)
+:: The Xtend driver jar is rebuilt by scripts/rebuild-aixfyxtend-jar.sh
+:: (manual, needs the signing keys) — package.bat never rebuilds it, so
+:: at minimum fail loudly when it is missing instead of shipping a
+:: dist\ whose Xtend builds fail at runtime.
+if not exist "%DIST_DIR%\compilers\xtend-compiler\*.jar" (
+    echo [ERROR] Missing in dist: compilers\xtend-compiler\*.jar (rebuild with scripts/rebuild-aixfyxtend-jar.sh)
     set "MISSING=1"
 )
 :: runtime\ is a whole tree, not one file: require at least

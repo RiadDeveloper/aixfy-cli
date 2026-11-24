@@ -108,6 +108,22 @@ jobs:
         shell: bash
         run: go test ./...
 
+      - name: Release dry run (all 7 binaries + tools archive + signed manifest)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          # Throwaway keys only: the real signing keys never exist in CI.
+          # This exercises scripts/release.sh end to end (cross-compile,
+          # tools archive, manifest + Ed25519 signature + smoke tests).
+          KEYDIR=$(mktemp -d)
+          openssl genpkey -algorithm ed25519 -out "$KEYDIR/ed25519-private.pem" 2>/dev/null
+          openssl pkey -in "$KEYDIR/ed25519-private.pem" -pubout -out "$KEYDIR/ed25519-public.pem" 2>/dev/null
+          openssl rand 32 | openssl base64 -A > "$KEYDIR/hmac-secret.b64"
+          printf 'ci-test-kid' > "$KEYDIR/hmac-kid"
+          AIXFY_KEY_DIR="$KEYDIR" ./scripts/release.sh --dry-run --yes
+          ls dist-release/*.manifest.json.sig >/dev/null
+          rm -rf "$KEYDIR" dist-release
+
       - name: Build the CLI binary
         shell: bash
         # Same flags as scripts/release.sh (-trimpath -ldflags "-s -w"):

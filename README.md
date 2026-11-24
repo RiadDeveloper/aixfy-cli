@@ -334,7 +334,7 @@ The level must be a real API level (1–37) and at least `min_sdk`, or the build
 
 Only `android-36` is bundled — Android 35 was removed (API 36 is the cumulative superset of 35's APIs, and Play requires target 36 since 2026-08-31), so an explicit `compile_sdk: 35` fails loudly telling you to set 36; 37 passes validation but has no jar to resolve against — it fails at resolve unless you copy that platform's `android.jar` into `platform/android-37/` first (see the limit below).
 
-A level with a bundled jar uses that jar; otherwise Aixfy downloads `com.google.android:android` for the level through the normal Maven resolver (same repositories, same checksum verification, cached in the per-user dependency store).
+A level with a bundled jar uses that jar; otherwise Aixfy tries `com.google.android:android` for the level through the normal Maven resolver (same repositories, same checksum verification, cached in the per-user dependency store) — but Google only ever published that artifact up to API 16, so for API 17+ the download cannot succeed (see the limit below).
 
 One honest limit: Google only ever published that artifact for old Android releases (up to 4.1.1.4, API 16), so API 17+ has no downloadable `android.jar` on Maven Central or the Google Maven repo — a level with no bundled jar and no published artifact fails the build loudly, listing the levels that are available. To use such a level, copy that platform's `android.jar` from an Android SDK into `platform/android-<level>/android.jar`.
 

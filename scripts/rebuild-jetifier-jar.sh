@@ -34,7 +34,7 @@
 #
 # Usage (run from the repo root):
 #   scripts/rebuild-jetifier-jar.sh [--out tools/jetifier.jar]
-# Requires: curl, unzip, sha1sum/sha256sum, python3, JDK `jar` on PATH.
+# Requires: curl, unzip, sha1sum/sha256sum (or shasum on macOS), python3, JDK `jar` on PATH.
 set -euo pipefail
 
 OUT="tools/jetifier.jar"
@@ -52,16 +52,17 @@ trap 'rm -rf "$WORK"' EXIT
 cd "$WORK"
 
 echo "== downloading Jetifier standalone 1.0.0-beta10 =="
-curl -sSL --max-time 120 -o jetifier-standalone.zip "$JETIFIER_ZIP_URL"
-echo "$JETIFIER_ZIP_SHA256  jetifier-standalone.zip" | sha256sum -c -
+curl -fsSL --max-time 120 -o jetifier-standalone.zip "$JETIFIER_ZIP_URL"
+# Portable hash check: macOS ships shasum, not sha256sum.
+if command -v sha256sum >/dev/null 2>&1; then echo "$JETIFIER_ZIP_SHA256  jetifier-standalone.zip" | sha256sum -c -; else echo "$JETIFIER_ZIP_SHA256  jetifier-standalone.zip" | shasum -a 256 -c -; fi
 
 echo "== downloading ASM $ASM_VERSION (sha1 verified against Maven Central) =="
 for art in asm asm-tree asm-util asm-commons asm-analysis; do
-    curl -sSL --max-time 60 -o "$art-$ASM_VERSION.jar" \
+    curl -fsSL --max-time 60 -o "$art-$ASM_VERSION.jar" \
         "$MAVEN_CENTRAL/$art/$ASM_VERSION/$art-$ASM_VERSION.jar"
-    expect="$(curl -sSL --max-time 60 \
+    expect="$(curl -fsSL --max-time 60 \
         "$MAVEN_CENTRAL/$art/$ASM_VERSION/$art-$ASM_VERSION.jar.sha1")"
-    echo "$expect  $art-$ASM_VERSION.jar" | sha1sum -c -
+    if command -v sha1sum >/dev/null 2>&1; then echo "$expect  $art-$ASM_VERSION.jar" | sha1sum -c -; else echo "$expect  $art-$ASM_VERSION.jar" | shasum -a 1 -c -; fi
 done
 
 echo "== merging into one fat jar =="

@@ -63,9 +63,11 @@ jarsec_check_keys() {
 
 # Raw Ed25519 public key (32 bytes), base64, no newlines.
 # Ed25519 SPKI DER is 44 bytes: a 12-byte prefix + the 32-byte key.
+# base64 via openssl, not the base64(1) tool: macOS base64 has no -w flag
+# (and its -d differs), while openssl is already required by this file.
 jarsec_pubkey_b64() {
   openssl pkey -in "$KEY_DIR/ed25519-private.pem" -pubout -outform DER 2>/dev/null \
-    | tail -c 32 | base64 -w0
+    | tail -c 32 | openssl base64 -A
 }
 
 jarsec_kid() {
@@ -160,7 +162,7 @@ jarsec_sign_manifest() {
   local manifest="$1"
   [ -f "$manifest" ] || { echo "jar-security: no such manifest: $manifest" >&2; return 1; }
   openssl pkeyutl -sign -inkey "$KEY_DIR/ed25519-private.pem" -rawin \
-    -in "$manifest" 2>/dev/null | base64 -w0 > "$manifest.sig"
+    -in "$manifest" 2>/dev/null | openssl base64 -A > "$manifest.sig"
   echo "signed $manifest -> $manifest.sig"
 }
 
@@ -170,7 +172,7 @@ jarsec_verify_manifest() {
   [ -f "$manifest.sig" ] || { echo "jar-security: no signature file: $manifest.sig" >&2; return 1; }
   local sig_tmp
   sig_tmp="$(mktemp)"
-  base64 -d "$manifest.sig" > "$sig_tmp"
+  openssl base64 -d -A -in "$manifest.sig" -out "$sig_tmp"
   openssl pkeyutl -verify -pubin -inkey "$KEY_DIR/ed25519-public.pem" -rawin \
     -in "$manifest" -sigfile "$sig_tmp" >/dev/null 2>&1
   local rc=$?

@@ -41,14 +41,30 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOME_DIR="${AIXFY_HOME_DIR:-$HOME}"
-export JAVA_HOME="$HOME_DIR/workspace/tools/jdk-17"
+# Respect a JAVA_HOME the caller already set; otherwise fall back to the
+# sandbox JDK when it exists (the hardcoded path is sandbox-only and
+# does not exist on a normal dev machine).
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
+  if [ -x "$HOME_DIR/workspace/tools/jdk-17/bin/java" ]; then
+    export JAVA_HOME="$HOME_DIR/workspace/tools/jdk-17"
+  else
+    echo "Error: no usable JDK found (set JAVA_HOME to a JDK 17+)." >&2
+    exit 1
+  fi
+fi
 export PATH="$JAVA_HOME/bin:$PATH"
 unset JDK_JAVA_OPTIONS
 
 PROJ="$REPO_ROOT/aixfy-xtend-compiler"
 M2="$HOME_DIR/.gradle/caches/modules-2/files-2.1"
 MVN="$HOME_DIR/workspace/maven-cache/maven2"
-USTORE="$HOME_DIR/.config/aixfy/dependencies"
+# The user dependency store: os.UserConfigDir() in the Go code, which is
+# ~/.config/aixfy on Linux but ~/Library/Application Support/aixfy on macOS.
+if [ "$(uname -s)" = "Darwin" ]; then
+  USTORE="$HOME_DIR/Library/Application Support/aixfy/dependencies"
+else
+  USTORE="$HOME_DIR/.config/aixfy/dependencies"
+fi
 RSTORE="$REPO_ROOT/dependencies"
 WORK="$HOME_DIR/workspace/aixfy-rebuild-work/aixfyxtend"
 rm -rf "$WORK"; mkdir -p "$WORK/classes"
@@ -125,7 +141,12 @@ find_jar() {
   if [ "$count" -gt 1 ]; then
     echo "find_jar: $count copies of $1 in caches; using newest by mtime" >&2
   fi
-  picked=$(printf '%s\n' "$matches" | while read -r f; do stat -c '%Y %n' "$f"; done | sort -rn -k1,1 -k2 | head -1 | cut -d' ' -f2-)
+  # Newest by mtime with plain -nt (POSIX): GNU stat -c does not exist
+  # on macOS, and the sort pipeline also breaks on spaces in paths.
+  picked=""
+  while IFS= read -r f; do
+    if [ -z "$picked" ] || [ "$f" -nt "$picked" ]; then picked="$f"; fi
+  done < <(printf '%s\n' "$matches")
   echo "$picked"
 }
 
@@ -148,9 +169,7 @@ find_engine_jar() {
 }
 
 KOTLINC=$(find_jar "kotlin-compiler-embeddable-2.4.21.jar")
-KAPT=$(find_jar "kotlin-annotation-processing-embeddable-2.4.21.jar")
 STDLIB=$(find_jar "kotlin-stdlib-2.4.21.jar")
-REFLECT=$(find_jar "kotlin-reflect-2.4.21.jar")
 TROVE=$(find_jar "trove4j-1.0.20200330.jar")
 ANNOT=$(find_jar "annotations-13.0.jar")
 SCRIPT_RT=$(find_jar "kotlin-script-runtime-2.4.21.jar")
@@ -310,7 +329,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
     zout.writestr(zi, notice)
 print(f"shadow jar: {len(seen)} entries + {len(service_order)} merged services")
 PYEOF
-echo "rebuilt jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(stat -c %s "$WORK/new.jar")"
+echo "rebuilt jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(wc -c < "$WORK/new.jar" | tr -d ' ')"
 cp "$WORK/new.jar" "$OUT_JAR"
 ls -la "$OUT_JAR"
 

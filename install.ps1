@@ -116,8 +116,9 @@ if ($FromDir) {
     if (-not (Test-Path $exe)) {
         throw "$exe not found -- -FromDir needs a dist\ tree (run package.bat first, or point at one)."
     }
-    if ((-not (Test-Path (Join-Path $FromDir "platform"))) -and (-not (Test-Path (Join-Path $FromDir "tools")))) {
-        throw "No tool dirs under $FromDir -- -FromDir needs a dist\ tree with the tool tree (platform\, runtime\, ...)."
+    $missingDirs = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path (Join-Path $FromDir $_)) }
+    if ($missingDirs) {
+        throw "Missing tool dirs under $FromDir: $($missingDirs -join ', ') -- -FromDir needs a dist\ tree with the full tool tree."
     }
     Copy-Item $exe (Join-Path $Stage "aixfy.exe")
     foreach ($toolDir in @("platform", "runtime", "compilers", "optimizers", "tools")) {
@@ -128,14 +129,31 @@ if ($FromDir) {
     if (Test-Path $icon) { Copy-Item $icon (Join-Path $Stage "icon.png") }
     $Version = "local"
 } else {
+    # The releases live on both private repos (aixfy-cli-go and the
+    # aixfy-cli mirror, identical assets); if the primary has no
+    # release (it vanished twice before), fall back to the mirror.
+    $MirrorRepo = "RiadDeveloper/aixfy-cli"
+    function Get-Release {
+        param([string]$RepoName, [string]$Tag)
+        $uri = if ($Tag) { "https://api.github.com/repos/$RepoName/releases/tags/$Tag" } else { "https://api.github.com/repos/$RepoName/releases/latest" }
+        try {
+            return Invoke-RestMethod -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing
+        } catch {
+            return $null
+        }
+    }
     if (-not $Version) {
         Write-Host "Finding the latest release ..."
-        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers (Get-ApiHeaders)
+        $release = Get-Release $Repo ""
+        if (-not $release) { $release = Get-Release $MirrorRepo "" }
+        if (-not $release) { throw "Could not determine the latest release (is the repo private? set `$env:GITHUB_TOKEN)." }
         $Version = $release.tag_name
         if (-not $Version) { throw "Could not determine the latest release (is the repo private? set `$env:GITHUB_TOKEN)." }
     } else {
         Write-Host "Installing $Version ..."
-        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Version" -Headers (Get-ApiHeaders)
+        $release = Get-Release $Repo $Version
+        if (-not $release) { $release = Get-Release $MirrorRepo $Version }
+        if (-not $release) { throw "Could not fetch release $Version (is the repo private? set `$env:GITHUB_TOKEN)." }
     }
     $os = "windows"
     # Under 32-bit (WOW64) PowerShell on ARM64 Windows,
@@ -156,18 +174,18 @@ if ($FromDir) {
     if (-not $binAsset) { throw "Release $Version has no $archive asset." }
     if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset -- a fresh install needs the full tool tree, not just the binary." }
     Write-Host "Downloading $archive ($Version) ..."
-    Invoke-WebRequest -Uri $binAsset.url -Headers (Get-AssetHeaders) -OutFile (Join-Path $Stage $archive)
+    Invoke-WebRequest -Uri $binAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage $archive)
     $binSum = ""
     if ($binSumAsset) {
-        Invoke-WebRequest -Uri $binSumAsset.url -Headers (Get-AssetHeaders) -OutFile (Join-Path $Stage "$archive.sha256")
+        Invoke-WebRequest -Uri $binSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage "$archive.sha256")
         $binSum = ((Get-Content (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $archive) -Expected $binSum -Label $archive
     Write-Host "Downloading $toolsArchive (~300 MB; the full tool tree) ..."
-    Invoke-WebRequest -Uri $toolsAsset.url -Headers (Get-AssetHeaders) -OutFile (Join-Path $Stage $toolsArchive)
+    Invoke-WebRequest -Uri $toolsAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage $toolsArchive)
     $toolsSum = ""
     if ($toolsSumAsset) {
-        Invoke-WebRequest -Uri $toolsSumAsset.url -Headers (Get-AssetHeaders) -OutFile (Join-Path $Stage "$toolsArchive.sha256")
+        Invoke-WebRequest -Uri $toolsSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage "$toolsArchive.sha256")
         $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
@@ -186,7 +204,18 @@ if ($FromDir) {
 # dependency store (dependencies\ or repository\) and cache\, which
 # are user data.
 if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Path $InstallDir | Out-Null }
-Copy-Item (Join-Path $Stage "aixfy.exe") (Join-Path $InstallDir "aixfy.exe") -Force
+# Copy to a temp name and rename over the old binary, like install.sh:
+# Copy-Item truncates the destination in place, so replacing a binary
+# that is currently running fails (or corrupts it mid-write); a rename
+# swaps the name and the running process keeps its old file.
+$newExe = Join-Path $InstallDir "aixfy.exe.new"
+Copy-Item (Join-Path $Stage "aixfy.exe") $newExe -Force
+try {
+    Move-Item $newExe (Join-Path $InstallDir "aixfy.exe") -Force
+} catch {
+    Remove-Item $newExe -Force -ErrorAction SilentlyContinue
+    throw "Could not replace aixfy.exe -- is another aixfy process running? Close it and run the installer again. ($($_.Exception.Message))"
+}
 # The shipped icon is installed only when there is none yet: in a
 # portable install the user's own default icon lives at this same
 # path (<install root>\icon.png), and reinstalling must not clobber it.
@@ -221,6 +250,13 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
         }
         if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
     }
+}
+# Verify the install actually landed: a partial copy must fail loudly
+# here, not surface later as a mysterious build failure.
+$missingInstalled = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path (Join-Path $InstallDir $_)) }
+if (-not (Test-Path (Join-Path $InstallDir "aixfy.exe"))) { $missingInstalled += "aixfy.exe" }
+if ($missingInstalled) {
+    throw "Install incomplete -- missing under $InstallDir: $($missingInstalled -join ', ')."
 }
 Remove-Item $Stage -Recurse -Force
 

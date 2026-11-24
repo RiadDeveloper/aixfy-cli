@@ -33,7 +33,17 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOME_DIR="${AIXFY_HOME_DIR:-$HOME}"
-export JAVA_HOME="$HOME_DIR/workspace/tools/jdk-17"
+# Respect a JAVA_HOME the caller already set; otherwise fall back to the
+# sandbox JDK when it exists (the hardcoded path is sandbox-only and
+# does not exist on a normal dev machine).
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
+  if [ -x "$HOME_DIR/workspace/tools/jdk-17/bin/java" ]; then
+    export JAVA_HOME="$HOME_DIR/workspace/tools/jdk-17"
+  else
+    echo "Error: no usable JDK found (set JAVA_HOME to a JDK 17+)." >&2
+    exit 1
+  fi
+fi
 export PATH="$JAVA_HOME/bin:$PATH"
 unset JDK_JAVA_OPTIONS
 
@@ -68,7 +78,12 @@ find_jar() {
   if [ "$count" -gt 1 ]; then
     echo "find_jar: $count copies of $1 in caches; using newest by mtime" >&2
   fi
-  picked=$(printf '%s\n' "$matches" | while read -r f; do stat -c '%Y %n' "$f"; done | sort -rn -k1,1 -k2 | head -1 | cut -d' ' -f2-)
+  # Newest by mtime with plain -nt (POSIX): GNU stat -c does not exist
+  # on macOS, and the sort pipeline also breaks on spaces in paths.
+  picked=""
+  while IFS= read -r f; do
+    if [ -z "$picked" ] || [ "$f" -nt "$picked" ]; then picked="$f"; fi
+  done < <(printf '%s\n' "$matches")
   echo "$picked"
 }
 KOTLINC=$(find_jar "kotlin-compiler-embeddable-2.4.21.jar")
@@ -225,7 +240,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
         zout.writestr(zi, body)
 print(f"shadow jar: {len(seen)} entries + {len(service_order)} merged services")
 PYEOF
-echo "rebuilt jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(stat -c %s "$WORK/new.jar")"
+echo "rebuilt jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(wc -c < "$WORK/new.jar" | tr -d ' ')"
 cp "$WORK/new.jar" "$OUT_JAR"
 ls -la "$OUT_JAR"
 

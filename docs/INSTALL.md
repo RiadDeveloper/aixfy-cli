@@ -191,7 +191,7 @@ token support (`--access-token` / `-t`).
 
 **Release shape and size cost** (`scripts/release.sh`): seven small
 binary-only zips (six OS/arch plus the Android/Termux one) plus ONE tools archive
-(the current 400 MB tool tree — jars are
+(the current ~350 MB tool tree — jars are
 already compressed, so zip barely shrinks them) plus its `.sha256` and
 the manifest. A delta (changed-jars-only) archive was considered and
 rejected: it would need release.sh to diff against the previous

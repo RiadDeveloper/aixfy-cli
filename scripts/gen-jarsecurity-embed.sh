@@ -29,6 +29,12 @@ jarsec_check_keys
 PUBKEY_B64="$(jarsec_pubkey_b64)"
 KID="$(jarsec_kid)"
 OBSCURED_B64="$(jarsec_hmac_secret_obscured_b64)"
+# Fail loudly on an empty value: an openssl/python failure here would
+# otherwise bake empty constants that still compile and only fail
+# later at runtime manifest verification.
+for v in "$PUBKEY_B64" "$KID" "$OBSCURED_B64"; do
+  [ -n "$v" ] || { echo "jar-security: refusing to generate $OUT with an empty secret value" >&2; exit 1; }
+done
 
 OUT="$ROOT/pkg/jarsecurity/keys.go"
 mkdir -p "$(dirname "$OUT")"

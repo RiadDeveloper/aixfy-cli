@@ -12,7 +12,17 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOME_DIR="${AIXFY_HOME_DIR:-$HOME}"
-export JAVA_HOME="$HOME_DIR/workspace/tools/jdk-17"
+# Respect a JAVA_HOME the caller already set; otherwise fall back to the
+# sandbox JDK when it exists (the hardcoded path is sandbox-only and
+# does not exist on a normal dev machine).
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
+  if [ -x "$HOME_DIR/workspace/tools/jdk-17/bin/java" ]; then
+    export JAVA_HOME="$HOME_DIR/workspace/tools/jdk-17"
+  else
+    echo "Error: no usable JDK found (set JAVA_HOME to a JDK 17+)." >&2
+    exit 1
+  fi
+fi
 export PATH="$JAVA_HOME/bin:$PATH"
 unset JDK_JAVA_OPTIONS
 
@@ -47,7 +57,12 @@ find_jar() {
   if [ "$count" -gt 1 ]; then
     echo "find_jar: $count copies of $1 in cache; using newest by mtime" >&2
   fi
-  picked=$(printf '%s\n' "$matches" | while read -r f; do stat -c '%Y %n' "$f"; done | sort -rn -k1,1 -k2 | head -1 | cut -d' ' -f2-)
+  # Newest by mtime with plain -nt (POSIX): GNU stat -c does not exist
+  # on macOS, and the sort pipeline also breaks on spaces in paths.
+  picked=""
+  while IFS= read -r f; do
+    if [ -z "$picked" ] || [ "$f" -nt "$picked" ]; then picked="$f"; fi
+  done < <(printf '%s\n' "$matches")
   echo "$picked"
 }
 KOTLINC=$(find_jar "kotlin-compiler-embeddable-2.4.21.jar")
@@ -66,12 +81,25 @@ ensure_asm() {
   [ -f "$dest" ] && return 0
   echo "downloading org.ow2.asm:$art:9.11.1 from Maven Central ..."
   mkdir -p "$(dirname "$dest")"
-  curl -sSL --max-time 60 -o "$dest" \
-    "https://repo1.maven.org/maven2/org/ow2/asm/$art/9.11.1/$art-9.11.1.jar"
+  # Download to a temp file and verify BEFORE moving into place: curl
+  # without -f writes an error page to $dest on a 404/network failure,
+  # and the `[ -f $dest ]` fast path above would then trust the corrupt
+  # file forever (a failed verify must never poison the persistent cache).
+  local tmp="$dest.tmp.$$"
+  rm -f "$tmp"
+  curl -fsSL --max-time 60 -o "$tmp" \
+    "https://repo1.maven.org/maven2/org/ow2/asm/$art/9.11.1/$art-9.11.1.jar" \
+    || { echo "download failed for org.ow2.asm:$art:9.11.1"; rm -f "$tmp"; exit 1; }
   local expect
-  expect=$(curl -sSL --max-time 60 \
+  expect=$(curl -fsSL --max-time 60 \
     "https://repo1.maven.org/maven2/org/ow2/asm/$art/9.11.1/$art-9.11.1.jar.sha1")
-  echo "$expect  $dest" | sha1sum -c -
+  sha1sum_cmd=sha1sum; command -v sha1sum >/dev/null 2>&1 || sha1sum_cmd="shasum -a 1"
+  if ! echo "$expect  $tmp" | $sha1sum_cmd -c -; then
+    echo "SHA-1 mismatch for org.ow2.asm:$art:9.11.1 — removing the corrupt download"
+    rm -f "$tmp"
+    exit 1
+  fi
+  mv "$tmp" "$dest"
 }
 for art in asm asm-commons asm-tree; do ensure_asm "$art"; done
 ASM=$(find_jar "asm-9.11.1.jar")
@@ -162,7 +190,7 @@ with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
             zi.external_attr = 0o644 << 16
             z.writestr(zi, open(path, "rb").read())
 PYEOF
-echo "relocator jar: $(du -h "$WORK/aixfy-relocator.jar" | cut -f1) bytes: $(stat -c %s "$WORK/aixfy-relocator.jar")"
+echo "relocator jar: $(du -h "$WORK/aixfy-relocator.jar" | cut -f1) bytes: $(wc -c < "$WORK/aixfy-relocator.jar" | tr -d ' ')"
 
 echo "=== proguard ==="
 cat > "$WORK/proguard.conf" <<EOF
@@ -172,7 +200,7 @@ cat > "$WORK/proguard.conf" <<EOF
 -include $PROJ/proguard-rules.pro
 EOF
 java -cp "$PROGUARD:$PROGUARD_CORE:$PG_STDLIB8:$PG_GSON:$PG_LOG4J_API:$PG_LOG4J_CORE:$PG_JSON" proguard.ProGuard @"$WORK/proguard.conf"
-echo "obfuscated jar: $(du -h "$WORK/obfuscated.jar" | cut -f1) bytes: $(stat -c %s "$WORK/obfuscated.jar")"
+echo "obfuscated jar: $(du -h "$WORK/obfuscated.jar" | cut -f1) bytes: $(wc -c < "$WORK/obfuscated.jar" | tr -d ' ')"
 
 # ProGuard does not promise to keep the manifest Main-Class or the
 # multi-release module-info entry: restore both deterministically

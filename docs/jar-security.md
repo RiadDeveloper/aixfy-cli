@@ -50,7 +50,8 @@ detached Ed25519 signature over the exact manifest bytes, shipped alongside
 it, and verified by the Go tool at runtime:
 
 - Release time: sign the manifest with the Ed25519 private key. The signature
-  file travels with the manifest in the tools zip and in the install dir.
+  file ships alongside the manifest as a separate release asset, and
+  `aixfy upgrade` copies both into the install dir.
 - Install time (`aixfy upgrade`): verify the manifest signature before
   trusting the manifest; extracted files are already verified against the
   manifest (existing behaviour).
@@ -241,7 +242,8 @@ reject jars signed with a replacement key unless they also pin the
 new key):
 
 1. **Ed25519 keypair** — signs the tools manifest. Private key used only at
-   release time; public key embedded in the Go binary (committed constant).
+   release time; public key embedded in the Go binary at build time
+   (generated, never committed).
    Stored **outside the repo** in a protected directory on the build
    machine (0700, files 0600).
 2. **HMAC token secret** (32 random bytes) + key-id — shared by the Go
@@ -255,7 +257,7 @@ new key):
    `CN=Aixfy, O=Riad Developer, C=BD`, valid 2026-11-24 to
    2051-11-18) — but the `.p12` itself is gitignored and NEVER
    committed (see that directory's README.md). Keystore password
-   is the default `Android` (storepass and keypass), read from the
+   is the user's chosen word (storepass and keypass), read from the
    `keystore-pass` file next to the keystore, never on a command
    line (visible in process lists) and never hardcoded in a
    script. Signer cert SHA-256 fingerprint:
@@ -373,7 +375,7 @@ No behaviour change besides the security checks.
 - **Signing without a TSA timestamp (2026-11-24):** the jars in the
   tree ARE signed with `jarsigner` (RSA 3072, `SHA256withRSA`) from
   the keystore at `signing/jar-sign-keystore/aixfy-signing.p12`
-  (default password `Android`, alias `aixfy`), but WITHOUT a TSA
+  (password read from `keystore-pass`, alias `aixfy`), but WITHOUT a TSA
   timestamp: Java TCP is blocked in this sandbox, so
   both timestamp servers are unreachable from Java (curl reaches
   them fine). The rebuild scripts try the TSA first and fall back

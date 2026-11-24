@@ -60,6 +60,10 @@
 set -euo pipefail
 
 REPO="RiadDeveloper/aixfy-cli-go"
+# Mirror repo: holds the same releases with identical assets. If the
+# primary has no release (it vanished twice before), the installer
+# falls back to the mirror instead of failing.
+MIRROR_REPO="RiadDeveloper/aixfy-cli"
 DEFAULT_INSTALL_DIR="${AIXFY_INSTALL:-$HOME/.aixfy}"
 INSTALL_DIR="$DEFAULT_INSTALL_DIR"
 VERSION=""
@@ -200,8 +204,12 @@ if [ -n "$FROM_DIR" ]; then
     echo "Error: $FROM_DIR/aixfy not found — --from-dir needs a dist/ tree (run ./package.sh first, or point at one)."
     exit 1
   fi
-  if [ ! -d "$FROM_DIR/platform" ] && [ ! -d "$FROM_DIR/tools" ]; then
-    echo "Error: $FROM_DIR has no tool dirs — --from-dir needs a dist/ tree with the tool tree (platform/, runtime/, ...)."
+  missing=""
+  for sub in platform runtime compilers optimizers tools; do
+    if [ ! -d "$FROM_DIR/$sub" ]; then missing="$missing $sub"; fi
+  done
+  if [ -n "$missing" ]; then
+    echo "Error: $FROM_DIR is missing tool dirs:$missing — --from-dir needs a dist/ tree with the full tool tree."
     exit 1
   fi
   cp "$FROM_DIR/aixfy" "$STAGE/aixfy"
@@ -214,7 +222,13 @@ else
   if [ -z "$VERSION" ]; then
     echo "Finding the latest release ..."
     RELEASE_JSON="$STAGE/release.json"
-    github_api "/repos/$REPO/releases/latest" > "$RELEASE_JSON"
+    if ! github_api "/repos/$REPO/releases/latest" > "$RELEASE_JSON"; then
+      echo "Warning: could not fetch the latest release from $REPO — trying the aixfy-cli mirror ..."
+      if ! github_api "/repos/$MIRROR_REPO/releases/latest" > "$RELEASE_JSON"; then
+        echo "Error: could not reach the GitHub release API (is the repo private? set GITHUB_TOKEN)."
+        exit 1
+      fi
+    fi
     VERSION=$(python3 -c "import json; print(json.load(open('$RELEASE_JSON'))['tag_name'])" 2>/dev/null \
       || grep -o '"tag_name": *"[^"]*"' "$RELEASE_JSON" | head -n 1 | sed -E 's/.*"([^"]*)"$/\1/')
     if [ -z "$VERSION" ]; then
@@ -224,7 +238,13 @@ else
   else
     echo "Installing $VERSION ..."
     RELEASE_JSON="$STAGE/release.json"
-    github_api "/repos/$REPO/releases/tags/$VERSION" > "$RELEASE_JSON"
+    if ! github_api "/repos/$REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
+      echo "Warning: could not fetch release $VERSION from $REPO — trying the aixfy-cli mirror ..."
+      if ! github_api "/repos/$MIRROR_REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
+        echo "Error: could not fetch release $VERSION from GitHub (is the repo private? set GITHUB_TOKEN)."
+        exit 1
+      fi
+    fi
   fi
   TOOLS_ARCHIVE="AIXFY-tools-$VERSION.zip"
   echo "Downloading $ARCHIVE ($VERSION) ..."
@@ -306,6 +326,18 @@ for sub in platform runtime compilers optimizers tools; do
   fi
 done
 rm -rf "$STAGE"
+
+# Verify the install actually landed: a partial copy must fail loudly
+# here, not surface later as a mysterious build failure.
+missing=""
+[ -f "$INSTALL_DIR/aixfy" ] || missing="$missing aixfy"
+for sub in platform runtime compilers optimizers tools; do
+  if [ ! -d "$INSTALL_DIR/$sub" ]; then missing="$missing $sub"; fi
+done
+if [ -n "$missing" ]; then
+  echo "Error: install incomplete — missing under $INSTALL_DIR:$missing."
+  exit 1
+fi
 
 echo "Installed AIXFY $VERSION to $INSTALL_DIR"
 

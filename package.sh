@@ -34,10 +34,15 @@ fi
 # processor, the desugarer, the relocator and the Gradle launcher,
 # whose jars live in tools/.)
 # Uses the Gradle wrapper of each module; needs network on first run.
+# A failed Gradle rebuild warns and keeps the existing jar instead of
+# aborting the whole package run (Gradle cannot run in some sandboxes,
+# and the manual scripts/rebuild-*.sh scripts exist for that case).
 GRADLEW="$AIXFY_HOME/aixfy-annotation-processor/gradlew"
 if [ -f "$GRADLEW" ]; then
     echo "==> Rebuilding annotation processor jar..."
-    (cd "$AIXFY_HOME/aixfy-annotation-processor" && ./gradlew copyProcessorJar --no-daemon -q)
+    if ! (cd "$AIXFY_HOME/aixfy-annotation-processor" && ./gradlew copyProcessorJar --no-daemon -q); then
+        echo "[WARNING] Gradle rebuild of the annotation processor failed; keeping the existing tools/aixfy-processor.jar"
+    fi
 else
     echo "[WARNING] gradlew not found in aixfy-annotation-processor; using the existing tools/aixfy-processor.jar"
 fi
@@ -45,7 +50,9 @@ fi
 DESUGAR_GRADLEW="$AIXFY_HOME/aixfy-desugar-core/gradlew"
 if [ -f "$DESUGAR_GRADLEW" ]; then
     echo "==> Rebuilding desugar jar..."
-    (cd "$AIXFY_HOME/aixfy-desugar-core" && ./gradlew copyDesugarJar --no-daemon -q)
+    if ! (cd "$AIXFY_HOME/aixfy-desugar-core" && ./gradlew copyDesugarJar --no-daemon -q); then
+        echo "[WARNING] Gradle rebuild of the desugar jar failed; keeping the existing tools/aixfy-desugar.jar"
+    fi
 else
     echo "[WARNING] gradlew not found in aixfy-desugar-core; using the existing tools/aixfy-desugar.jar"
 fi
@@ -53,7 +60,9 @@ fi
 RELOCATOR_GRADLEW="$AIXFY_HOME/aixfy-relocator/gradlew"
 if [ -f "$RELOCATOR_GRADLEW" ]; then
     echo "==> Rebuilding relocator jar..."
-    (cd "$AIXFY_HOME/aixfy-relocator" && ./gradlew copyRelocatorJar --no-daemon -q)
+    if ! (cd "$AIXFY_HOME/aixfy-relocator" && ./gradlew copyRelocatorJar --no-daemon -q); then
+        echo "[WARNING] Gradle rebuild of the relocator jar failed; keeping the existing tools/aixfy-relocator.jar"
+    fi
 else
     echo "[WARNING] gradlew not found in aixfy-relocator; using the existing tools/aixfy-relocator.jar"
 fi
@@ -61,7 +70,9 @@ fi
 GRADLE_PKG_GRADLEW="$AIXFY_HOME/aixfy-gradle-package/gradlew"
 if [ -f "$GRADLE_PKG_GRADLEW" ]; then
     echo "==> Rebuilding Gradle launcher jar..."
-    (cd "$AIXFY_HOME/aixfy-gradle-package" && ./gradlew shadowJar --no-daemon -q)
+    if ! (cd "$AIXFY_HOME/aixfy-gradle-package" && ./gradlew shadowJar --no-daemon -q); then
+        echo "[WARNING] Gradle rebuild of the Gradle launcher jar failed; keeping the existing tools/aixfy-gradle-9.9.2.jar"
+    fi
 else
     echo "[WARNING] gradlew not found in aixfy-gradle-package; using the existing tools/aixfy-gradle-9.9.2.jar"
 fi
@@ -69,7 +80,7 @@ fi
 AIXFYC_GRADLEW="$AIXFY_HOME/aixfy-kotlin-compiler/gradlew"
 if [ -f "$AIXFYC_GRADLEW" ]; then
     echo "==> Compiling and packaging custom AixfyC compiler driver..."
-    (cd "$AIXFY_HOME/aixfy-kotlin-compiler" && ./gradlew clean shadowJar --no-daemon -q)
+    if (cd "$AIXFY_HOME/aixfy-kotlin-compiler" && ./gradlew clean shadowJar --no-daemon -q); then
     mkdir -p "$AIXFY_HOME/compilers/kotlin-compiler"
     # Verify the freshly built jar exists BEFORE deleting the old one:
     # if the Gradle build produced nothing (rename/failure), deleting
@@ -89,6 +100,9 @@ if [ -f "$AIXFYC_GRADLEW" ]; then
     if ! ls "$AIXFY_HOME/compilers/kotlin-compiler/kotlin-compiler-"*.jar >/dev/null 2>&1; then
         echo "[ERROR] Failed to install kotlin-compiler jar into compilers/kotlin-compiler."
         exit 1
+    fi
+    else
+        echo "[WARNING] Gradle rebuild of the kotlin-compiler driver failed; keeping the existing compilers/kotlin-compiler/kotlin-compiler-*.jar"
     fi
 else
     # Same warning+fallback as the other four rebuilds above: keep the
@@ -152,6 +166,14 @@ done
 # at the last step. Keep both scripts globbing it.
 if ! ls "$DIST_DIR/compilers/kotlin-compiler/"kotlin-compiler-*.jar >/dev/null 2>&1; then
     echo "[ERROR] Missing in dist: compilers/kotlin-compiler/kotlin-compiler-*.jar"
+    MISSING=1
+fi
+# The Xtend driver jar is rebuilt by scripts/rebuild-aixfyxtend-jar.sh
+# (manual, needs the signing keys) — package.sh never rebuilds it, so
+# at minimum fail loudly when it is missing instead of shipping a
+# dist/ whose Xtend builds fail at runtime.
+if ! ls "$DIST_DIR/compilers/xtend-compiler/"*.jar >/dev/null 2>&1; then
+    echo "[ERROR] Missing in dist: compilers/xtend-compiler/*.jar (rebuild with scripts/rebuild-aixfyxtend-jar.sh)"
     MISSING=1
 fi
 # tools/rt.jar is the bootclasspath fallback on JDK 9+ (no rt.jar

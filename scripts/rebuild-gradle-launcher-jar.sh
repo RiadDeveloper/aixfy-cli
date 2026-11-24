@@ -66,9 +66,23 @@ TOOLING_API_SHA1="5a34432c70ccca685eba009056adb30b7882d2a2"
 # https://services.gradle.org/distributions/ (checksumUrl beside it).
 GRADLE_ZIP_SHA256="971fcd7150ca4ba04852c0b2ca0d2d0ab9468e14b03473eab19528809914c76b"
 
+# Portable file hashes: macOS ships shasum, not sha1sum/sha256sum.
+sha1_file() { if command -v sha1sum >/dev/null 2>&1; then sha1sum < "$1" | awk '{print $1}'; else shasum -a 1 < "$1" | awk '{print $1}'; fi; }
+sha256_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | awk '{print $1}'; else shasum -a 256 < "$1" | awk '{print $1}'; fi; }
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOME_DIR="${AIXFY_HOME_DIR:-$HOME}"
-export JAVA_HOME="$HOME_DIR/workspace/tools/jdk-17"
+# Respect a JAVA_HOME the caller already set; otherwise fall back to the
+# sandbox JDK when it exists (the hardcoded path is sandbox-only and
+# does not exist on a normal dev machine).
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
+  if [ -x "$HOME_DIR/workspace/tools/jdk-17/bin/java" ]; then
+    export JAVA_HOME="$HOME_DIR/workspace/tools/jdk-17"
+  else
+    echo "Error: no usable JDK found (set JAVA_HOME to a JDK 17+)." >&2
+    exit 1
+  fi
+fi
 export PATH="$JAVA_HOME/bin:$PATH"
 unset JDK_JAVA_OPTIONS
 
@@ -100,7 +114,12 @@ find_jar() {
   if [ "$count" -gt 1 ]; then
     echo "find_jar: $count copies of $1 in cache; using newest by mtime" >&2
   fi
-  picked=$(printf '%s\n' "$matches" | while read -r f; do stat -c '%Y %n' "$f"; done | sort -rn -k1,1 -k2 | head -1 | cut -d' ' -f2-)
+  # Newest by mtime with plain -nt (POSIX): GNU stat -c does not exist
+  # on macOS, and the sort pipeline also breaks on spaces in paths.
+  picked=""
+  while IFS= read -r f; do
+    if [ -z "$picked" ] || [ "$f" -nt "$picked" ]; then picked="$f"; fi
+  done < <(printf '%s\n' "$matches")
   echo "$picked"
 }
 KOTLINC=$(find_jar "kotlin-compiler-embeddable-1.9.24.jar")
@@ -129,9 +148,9 @@ echo "all jars found (old tooling-api: $OLD_TOOLING_API)"
 # is) and is not on Maven Central — download it from Gradle's own repo
 # and verify its SHA-1 before trusting it.
 TOOLING_API="$WORK/gradle-tooling-api-$GRADLE_VERSION.jar"
-curl -sL -o "$TOOLING_API" "https://repo.gradle.org/gradle/libs-releases/org/gradle/gradle-tooling-api/$GRADLE_VERSION/gradle-tooling-api-$GRADLE_VERSION.jar"
+curl -fsSL -o "$TOOLING_API" "https://repo.gradle.org/gradle/libs-releases/org/gradle/gradle-tooling-api/$GRADLE_VERSION/gradle-tooling-api-$GRADLE_VERSION.jar"
 [ -s "$TOOLING_API" ] || { echo "MISSING: download of gradle-tooling-api-$GRADLE_VERSION.jar failed"; exit 1; }
-GOT_SHA1=$(sha1sum "$TOOLING_API" | cut -d' ' -f1)
+GOT_SHA1=$(sha1_file "$TOOLING_API")
 [ "$GOT_SHA1" = "$TOOLING_API_SHA1" ] || { echo "SHA1 MISMATCH for gradle-tooling-api-$GRADLE_VERSION.jar: got $GOT_SHA1, want $TOOLING_API_SHA1"; exit 1; }
 echo "tooling-api $GRADLE_VERSION downloaded, SHA-1 OK"
 
@@ -140,7 +159,7 @@ echo "tooling-api $GRADLE_VERSION downloaded, SHA-1 OK"
 # SHA-256 here so a bad resource can never be baked into the jar.
 EMBEDDED_ZIP="$PROJ/src/main/resources/gradle-$GRADLE_VERSION-bin.zip"
 [ -f "$EMBEDDED_ZIP" ] || { echo "MISSING: $EMBEDDED_ZIP (replace the LFS resource first)"; exit 1; }
-GOT_SHA256=$(sha256sum "$EMBEDDED_ZIP" | cut -d' ' -f1)
+GOT_SHA256=$(sha256_file "$EMBEDDED_ZIP")
 [ "$GOT_SHA256" = "$GRADLE_ZIP_SHA256" ] || { echo "SHA256 MISMATCH for gradle-$GRADLE_VERSION-bin.zip: got $GOT_SHA256, want $GRADLE_ZIP_SHA256"; exit 1; }
 echo "embedded distribution SHA-256 OK"
 
@@ -282,7 +301,7 @@ with zipfile.ZipFile(new, "w", zipfile.ZIP_DEFLATED) as zout:
         zout.writestr(info, data)
 print(f"kept {len(kept)} entries, added {len(new_items)} new/changed entries")
 PYEOF
-echo "rebuilt jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(stat -c %s "$WORK/new.jar")"
+echo "rebuilt jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(wc -c < "$WORK/new.jar" | tr -d ' ')"
 cp "$WORK/new.jar" "$OUT_JAR"
 ls -la "$OUT_JAR"
 
@@ -309,8 +328,12 @@ jarsec_verify_jar "$OUT_JAR"
 unzip -l "$OUT_JAR" > "$WORK/jar-list.txt"
 grep -q "gradle-$GRADLE_VERSION-bin.zip" "$WORK/jar-list.txt" \
   || { echo "SMOKE FAIL: embedded gradle-$GRADLE_VERSION-bin.zip missing"; exit 1; }
-grep -q "gradle-$PREV_VERSION-bin.zip" "$WORK/jar-list.txt" \
-  && { echo "SMOKE FAIL: old gradle-$PREV_VERSION-bin.zip still embedded"; exit 1; }
+# Same-version rebuilds (PREV == GRADLE) legitimately embed the same zip
+# the new build needs, so the old-zip check only applies on a version bump.
+if [ "$PREV_VERSION" != "$GRADLE_VERSION" ]; then
+  grep -q "gradle-$PREV_VERSION-bin.zip" "$WORK/jar-list.txt" \
+    && { echo "SMOKE FAIL: old gradle-$PREV_VERSION-bin.zip still embedded"; exit 1; }
+fi
 unzip -p "$OUT_JAR" META-INF/maven/org.gradle/gradle-tooling-api/pom.properties | grep -q "version=$GRADLE_VERSION" \
   || { echo "SMOKE FAIL: tooling-api pom.properties does not say $GRADLE_VERSION"; exit 1; }
 echo "embedded distribution + tooling-api $GRADLE_VERSION OK"

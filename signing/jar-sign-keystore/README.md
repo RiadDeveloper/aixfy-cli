@@ -18,8 +18,7 @@ least two places (same rule as the Android release keystore).
 - **Validity:** 2026-11-24 to 2051-11-18 (25 years)
 - **SHA-256 fingerprint:**
   `8E:C6:DD:65:DF:6E:8D:80:58:6D:38:91:AC:1B:2C:C7:48:00:02:DD:00:14:65:9A:27:A6:F0:79:3E:E7:0A:16`
-- **Default password:** `Android` (storepass and keypass — the same
-  word for both). The password is read from the `keystore-pass`
+- **Password:** the user's chosen word (storepass and keypass — the same word for both). It is read from the `keystore-pass`
   file next to the keystore, never hardcoded in a script.
 
 ## How jars are signed
