@@ -15,7 +15,7 @@
 # latest release; there is no newer one), and beta10 as Google ships it
 # bundles ASM 8.0.1, which caps at Java 14 (major 58). AndroidX lint
 # classes are already compiled with newer JDKs than that, so this script
-# swaps in ASM 9.11.1 (caps at Java 25, major 69) instead. That swap is safe:
+# swaps in ASM 9.11.1 (parses class files up to at least major 71) instead. That swap is safe:
 # the Jetifier processor only uses the stable ASM surface — ClassReader,
 # ClassWriter, ClassVisitor and commons ClassRemapper — which is unchanged
 # between ASM 8 and ASM 9, and ASM 9's ClassVisitor still accepts the ASM8

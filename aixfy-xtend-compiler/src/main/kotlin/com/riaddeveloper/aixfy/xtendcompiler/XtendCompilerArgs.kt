@@ -13,7 +13,7 @@ package com.riaddeveloper.aixfy.xtendcompiler
  *   --java-source-version <v>   e.g. 11, 17
  *   --tempdir <dir>             temp dir for stubs/classes (also -td)
  *   --noSuppressWarningsAnnotation | --noUseXbaseGenerated
- *   --generateGeneratedAnnotation | --includeDateInGeneratedAnnnotation
+ *   --generateGeneratedAnnotation | --includeDateInGeneratedAnnotation
  *   --generateAnnotationComment <text>
  *   --useCurrentClassLoader | --writeTraceFiles | --verbose
  *   --version | --help
@@ -46,7 +46,7 @@ data class XtendCompilerArgs(
               --java-source-version <v>
               --tempdir <dir>    temp directory (also -td)
               --noSuppressWarningsAnnotation  --noUseXbaseGenerated
-              --generateGeneratedAnnotation  --includeDateInGeneratedAnnnotation
+              --generateGeneratedAnnotation  --includeDateInGeneratedAnnotation
               --generateAnnotationComment <text>
               --useCurrentClassLoader  --writeTraceFiles  --verbose
               --version  --help
@@ -77,7 +77,10 @@ data class XtendCompilerArgs(
                     "--noSuppressWarningsAnnotation" -> ns = true
                     "--noUseXbaseGenerated" -> nx = true
                     "--generateGeneratedAnnotation" -> ga = true
-                    "--includeDateInGeneratedAnnnotation" -> id = true
+                    // The correctly spelled flag; the triple-n
+                    // misspelling stays accepted as an alias, so
+                    // anything that learned the typo keeps working.
+                    "--includeDateInGeneratedAnnotation", "--includeDateInGeneratedAnnnotation" -> id = true
                     "--generateAnnotationComment" -> gac = need(a)
                     "--useCurrentClassLoader" -> uc = true
                     "--writeTraceFiles" -> wt = true

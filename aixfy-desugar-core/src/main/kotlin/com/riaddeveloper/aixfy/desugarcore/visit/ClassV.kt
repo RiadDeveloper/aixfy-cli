@@ -1,6 +1,8 @@
 package com.riaddeveloper.aixfy.desugarcore.visit
 
 import com.riaddeveloper.aixfy.desugarcore.core.Cx
+import com.riaddeveloper.aixfy.desugarcore.core.infoOf
+import com.riaddeveloper.aixfy.desugarcore.core.need
 import com.riaddeveloper.aixfy.desugarcore.core.wr
 import com.riaddeveloper.aixfy.desugarcore.model.Ci
 import org.objectweb.asm.ClassVisitor
@@ -21,6 +23,24 @@ class Cv(
 ) : ClassVisitor(api, cv) {
     private var ccGen = false
     private var ccW: ClassWriter? = null
+
+    // Nestmates (Java 11+): recorded from the class attributes, judged
+    // at visitEnd once every method has been seen. Only a class that
+    // actually touches a private member of a nestmate needs the nest
+    // (see nestPrivateAccess); the rest drop the attributes silently.
+    private var nestHost: String? = null
+    private val nestMembers = HashSet<String>()
+    private var nestPrivateAccess = false
+
+    /**
+     * Reports one field/method reference to the nest check: set when
+     * this class touches a private member of a nestmate. Passed to
+     * every Mv this visitor creates, so the references inside
+     * companion copies count too.
+     */
+    private val onNestRef: (String, String, String, Boolean) -> Unit = { ow, nm, ds, isF ->
+        if (isNestPrivateAccess(ow, nm, ds, isF)) nestPrivateAccess = true
+    }
 
     /**
      * Handle rewrites for lambda implementations that move into this
@@ -109,33 +129,99 @@ class Cv(
     // private member of its enclosing class (or vice versa) through
     // the NestHost/NestMembers attributes, which the JVM only honors
     // at class version 55+. Forcing the class to V1_7 (see visit
-    // above) drops the attributes, so the access fails at runtime
-    // with IllegalAccessError — a silently broken .aix. There is no
-    // faithful V1_7 form: a synthetic access$ bridge cannot help,
-    // because the bridge itself would need the same dead nestmate
-    // access (proven by the lambda-body repro). Fail here, loudly,
-    // instead. Both sides are covered: a nest member carries
-    // NestHost, the host carries NestMembers.
+    // above) drops the attributes, so such an access fails at runtime
+    // with IllegalAccessError — a silently broken .aix. But the
+    // attributes are only load-bearing for classes that actually
+    // touch a private member of a nestmate: a static inner class
+    // that accesses nothing private (the common case — every Java
+    // 11+-compiled nested class carries NestHost, including ones in
+    // third-party dependency jars where "set java_version: 8" cannot
+    // help) desugars fine with the attributes dropped. So record
+    // the nest here, do not forward the attribute, and decide at
+    // visitEnd, once every method has been seen: only a class that
+    // really accesses a private nestmate member fails loudly. Both
+    // sides are covered: a nest member carries NestHost, the host
+    // carries NestMembers.
     override fun visitNestHost(nestHost: String?) {
-        throw IllegalStateException(
-            "Desugar cannot desugar $cn: it is a nest member (nest host $nestHost) — nestmate access " +
-                "needs class version 55 (Java 11) or higher, but this desugarer forces every class down " +
-                "to class version 1.7, which drops the NestHost attribute, so accessing a private member " +
-                "of the enclosing class from here would fail at runtime with IllegalAccessError. " +
-                "Set java_version: 8 in aixfy.yml (no nestmates are emitted), or raise min_sdk to 24+ " +
-                "(the desugarer is skipped and D8 handles nestmates natively)."
-        )
+        this.nestHost = nestHost
     }
 
     override fun visitNestMember(nestMember: String?) {
-        throw IllegalStateException(
-            "Desugar cannot desugar $cn: it is a nest host (nest member $nestMember) — nestmate access " +
-                "needs class version 55 (Java 11) or higher, but this desugarer forces every class down " +
-                "to class version 1.7, which drops the NestMembers attribute, so accessing a private member " +
-                "of a nest member class from here would fail at runtime with IllegalAccessError. " +
-                "Set java_version: 8 in aixfy.yml (no nestmates are emitted), or raise min_sdk to 24+ " +
-                "(the desugarer is skipped and D8 handles nestmates natively)."
-        )
+        if (nestMember != null) nestMembers.add(nestMember)
+    }
+
+    /**
+     * The classes that share this class's nest: the host plus the
+     * host's members (when this class is a member), and this class's
+     * own members (when it is a host). The host's member list comes
+     * from the host's own class info, resolved through the run's
+     * classpath like everything else.
+     */
+    private fun nestmates(): Set<String> {
+        val out = HashSet<String>()
+        nestHost?.let { h ->
+            out.add(h)
+            infoOf(cx, h)?.nestMembers?.let { out.addAll(it) }
+        }
+        out.addAll(nestMembers)
+        return out
+    }
+
+    /**
+     * Access flags of a field/method as the JVM would resolve it from
+     * [owner]: the owner's own declaration first, then its superclass
+     * chain, then (methods only) its superinterfaces. Null when the
+     * member cannot be resolved at all — the caller treats that as
+     * "assume private" and fails loudly rather than shipping a class
+     * that may die at runtime with IllegalAccessError.
+     */
+    private fun resolveMemberAccess(owner: String, name: String, desc: String, isField: Boolean): Int? {
+        // Fields: javac names the declaring class as the owner, so
+        // the field is on the owner or one of its superclasses.
+        var c: String? = owner
+        val seen = HashSet<String>()
+        while (c != null && seen.add(c)) {
+            val ci = infoOf(cx, c) ?: return null
+            if (isField) {
+                ci.fields[name + desc]?.let { return it }
+            } else {
+                ci.all[name + desc]?.let { return it.access }
+            }
+            c = ci.sp
+        }
+        if (!isField) {
+            // A method invoked on a nestmate may be declared on one
+            // of its superinterfaces (e.g. a default method called
+            // through the implementing class).
+            val ifSeen = HashSet<String>()
+            fun scanIfs(cn: String): Int? {
+                if (!ifSeen.add(cn)) return null
+                val ci = infoOf(cx, cn) ?: return null
+                ci.all[name + desc]?.let { return it.access }
+                for (f in ci.ifs) {
+                    scanIfs(f)?.let { return it }
+                }
+                ci.sp?.let { scanIfs(it)?.let { v -> return v } }
+                return null
+            }
+            return scanIfs(owner)
+        }
+        return null
+    }
+
+    /**
+     * True when a reference from this class to [owner].[name][desc]
+     * needs nestmate access: the owner is a nestmate of this class
+     * (and not this class itself — same-class access never needs a
+     * nest) and the referenced member is private (or unresolvable,
+     * which is treated as private so the build fails loudly instead
+     * of shipping a class that may die with IllegalAccessError).
+     */
+    private fun isNestPrivateAccess(owner: String, name: String, desc: String, isField: Boolean): Boolean {
+        if (owner == cn) return false
+        if (owner !in nestmates()) return false
+        val acc = resolveMemberAccess(owner, name, desc, isField) ?: return true
+        return (acc and Opcodes.ACC_PRIVATE) != 0
     }
 
     override fun visitMethod(access: Int, name: String, desc: String, signature: String?, exceptions: Array<String>?): MethodVisitor? {
@@ -182,7 +268,7 @@ class Cv(
                 val cc = "$cn\$-CC"
                 if (isSt) {
                     val mvCc = ccW!!.visitMethod(eff, name, desc, signature, exceptions)
-                    return Mv(api, mvCc, cc, rew, cx)
+                    return Mv(api, mvCc, cc, rew, cx, onNestRef)
                 } else {
                     val args = Type.getArgumentTypes(desc)
                     val na = arrayOf(Type.getObjectType(cn), *args)
@@ -190,7 +276,7 @@ class Cv(
                     val na2 = (eff and Opcodes.ACC_PUBLIC.inv()) or Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC
                     val mvCc = ccW!!.visitMethod(na2, name, cd, signature, exceptions)
                     super.visitMethod(eff or Opcodes.ACC_ABSTRACT, name, desc, signature, exceptions)?.visitEnd()
-                    return Mv(api, mvCc, cc, rew, cx)
+                    return Mv(api, mvCc, cc, rew, cx, onNestRef)
                 }
             }
 
@@ -204,7 +290,7 @@ class Cv(
                 val cd = Type.getMethodDescriptor(Type.getReturnType(desc), *na)
                 val na2 = (access and Opcodes.ACC_PRIVATE.inv() and Opcodes.ACC_PUBLIC.inv()) or Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC
                 val mvCc = ccW!!.visitMethod(na2, name, cd, signature, exceptions)
-                return Mv(api, mvCc, cc, rew, cx)
+                return Mv(api, mvCc, cc, rew, cx, onNestRef)
             }
 
             // A genuine private instance method (Java 9+) that is not
@@ -225,10 +311,30 @@ class Cv(
         }
 
         val mv = super.visitMethod(eff, name, desc, signature, exceptions) ?: return null
-        return Mv(api, mv, cn, emptyMap(), cx)
+        return Mv(api, mv, cn, emptyMap(), cx, onNestRef)
     }
 
     override fun visitEnd() {
+        // Nestmates, decided now that every method has been seen:
+        // dropping NestHost/NestMembers is only safe when this class
+        // never touches a private member of a nestmate. If it does,
+        // fail loudly — the V1_7 output has no nest, so the access
+        // would die at runtime with IllegalAccessError. There is no
+        // faithful V1_7 form: a synthetic access$ bridge cannot help,
+        // because the bridge itself would need the same dead nestmate
+        // access (proven by the lambda-body repro).
+        if (nestPrivateAccess) {
+            throw IllegalStateException(
+                "Desugar cannot desugar $cn: it accesses a private member of a nestmate " +
+                    "(nest host ${nestHost ?: cn}) — nestmate access needs class version 55 (Java 11) " +
+                    "or higher, but this desugarer forces every class down to class version 1.7, which " +
+                    "drops the NestHost/NestMembers attributes, so the access would fail at runtime with " +
+                    "IllegalAccessError. Make the member package-private, set java_version: 8 in aixfy.yml " +
+                    "(no nestmates are emitted), or raise min_sdk to 24+ (the desugarer is skipped and " +
+                    "D8 handles nestmates natively)."
+            )
+        }
+
         if (ccGen && ccW != null) {
             val cc = "$cn\$-CC"
             ccW!!.visitEnd()
@@ -241,6 +347,17 @@ class Cv(
                 val mn = dmi.mn
                 val k = mn.name + mn.desc
                 if (!ci.dec.contains(k)) {
+                    // The bridge below calls the owner's $-CC
+                    // companion. For an in-jar interface that
+                    // companion is generated by the interface's own
+                    // transform; for a library interface it is only
+                    // synthesised when somebody registers need() —
+                    // and a bridge generated here never did, so a
+                    // default reached only through interface dispatch
+                    // pointed at a class that did not exist
+                    // (NoClassDefFoundError at runtime). Register it:
+                    // need() no-ops for in-jar owners.
+                    cx.need(dmi.ow, k)
                     val cc = "${dmi.ow}\$-CC"
                     val args = Type.getArgumentTypes(mn.desc)
                     val na = arrayOf(Type.getObjectType(dmi.ow), *args)

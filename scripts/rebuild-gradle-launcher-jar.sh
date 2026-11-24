@@ -30,9 +30,14 @@
 #   3. this module's own classes + .kotlin_module, freshly compiled
 #      with kotlinc against the new tooling-api (Main.kt's default
 #      version is 9.9.2).
-# Everything else — kotlin-stdlib 1.9.24, slf4j-simple 1.7.36,
-# slf4j-api 2.0.17, the manifest — is byte-identical to the shipped
-# jar, because those versions did not change.
+#   4. the kotlin-stdlib payload: the base jar was built against
+#      1.9.24, the module's build file pins 2.4.21, so the old stdlib
+#      entries are dropped and the 2.4.21 ones added — the same
+#      surgical swap as the tooling-api (the tooling-api carries no
+#      kotlin/ entries, so the two payloads cannot overlap).
+# Everything else — slf4j-simple 1.7.36, slf4j-api 2.0.17, the
+# manifest — is byte-identical to the shipped jar, because those
+# versions did not change.
 #
 # The replacement is done with Python's zipfile, NOT the `jar` tool:
 # `jar xf`/`jar cfm` mangle non-ASCII entry names and synthesize a
@@ -88,6 +93,10 @@ unset JDK_JAVA_OPTIONS
 
 PROJ="$REPO_ROOT/aixfy-gradle-package"
 M2="$HOME_DIR/.gradle/caches/modules-2/files-2.1"
+# The local Maven cache holds the Kotlin 2.4.21 artifacts (the Gradle
+# cache tops out at 2.4.0 here) — same two-cache lookup as the desugar
+# rebuild script.
+MVN="$HOME_DIR/workspace/maven-cache/maven2"
 WORK="$HOME_DIR/workspace/aixfy-rebuild-work/gradle-launcher"
 rm -rf "$WORK"; mkdir -p "$WORK/classes"
 
@@ -105,7 +114,7 @@ jarsec_generate_token_secret com.riaddeveloper.aixfy.gradlepackage \
 # Deterministic jar lookup: newest by mtime wins, ties broken by path.
 find_jar() {
   local matches count picked
-  matches=$(find "$M2" -name "$1" 2>/dev/null | grep -v sources | sort)
+  matches=$(find "$M2" "$MVN" -name "$1" 2>/dev/null | grep -v sources | sort)
   count=$(printf '%s' "$matches" | grep -c . || true)
   if [ "$count" -eq 0 ]; then
     echo ""
@@ -122,13 +131,24 @@ find_jar() {
   done < <(printf '%s\n' "$matches")
   echo "$picked"
 }
-KOTLINC=$(find_jar "kotlin-compiler-embeddable-1.9.24.jar")
-STDLIB=$(find_jar "kotlin-stdlib-1.9.24.jar")
+KOTLINC=$(find_jar "kotlin-compiler-embeddable-2.4.21.jar")
+STDLIB=$(find_jar "kotlin-stdlib-2.4.21.jar")
+# The stdlib payload baked into the shipped jar is still 1.9.24
+# (build.gradle.kts pins 2.4.21): its entries are the drop set for
+# the stdlib swap below.
+OLD_STDLIB=$(find_jar "kotlin-stdlib-1.9.24.jar")
 SLF4J_SIMPLE=$(find_jar "slf4j-simple-1.7.36.jar")
 SLF4J_API=$(find_jar "slf4j-api-2.0.17.jar")
 TROVE=$(find_jar "trove4j-1.0.20200330.jar")
 ANNOT=$(find_jar "annotations-13.0.jar")
-SCRIPT_RT=$(find_jar "kotlin-script-runtime-1.9.24.jar")
+SCRIPT_RT=$(find_jar "kotlin-script-runtime-2.4.21.jar")
+# 2.4.21's compiler needs kotlinx-coroutines (and the daemon client)
+# on its own classpath — every other rebuild script already has
+# these; this one was still on the 1.9.24 shape without them, so the
+# kotlinc invocation died with NoClassDefFoundError:
+# kotlinx/coroutines/CoroutineScope.
+DAEMON=$(find_jar "kotlin-daemon-embeddable-2.4.21.jar")
+COROUTINES=$(find_jar "kotlinx-coroutines-core-jvm-1.8.0.jar")
 PROGUARD=$(find_jar "proguard-base-7.4.2.jar")
 PROGUARD_CORE=$(find_jar "proguard-core-9.1.1.jar")
 PG_STDLIB8=$(find_jar "kotlin-stdlib-jdk8-1.7.20.jar")
@@ -139,20 +159,32 @@ PG_JSON=$(find_jar "json-20220924.jar")
 # The old tooling-api jar (entry set to drop) comes from the Gradle cache.
 OLD_TOOLING_API=$(find_jar "gradle-tooling-api-$PREV_VERSION.jar")
 
-for j in "$KOTLINC" "$STDLIB" "$SLF4J_SIMPLE" "$SLF4J_API" "$TROVE" "$ANNOT" "$SCRIPT_RT" "$OLD_TOOLING_API" "$PROGUARD" "$PROGUARD_CORE" "$PG_STDLIB8" "$PG_GSON" "$PG_LOG4J_API" "$PG_LOG4J_CORE" "$PG_JSON"; do
-  [ -f "$j" ] || { echo "MISSING: $j"; exit 1; }
-done
-echo "all jars found (old tooling-api: $OLD_TOOLING_API)"
-
 # The new tooling-api jar is not in the Gradle cache (only $PREV_VERSION
 # is) and is not on Maven Central — download it from Gradle's own repo
-# and verify its SHA-1 before trusting it.
+# and verify its SHA-1 before trusting it. Downloaded BEFORE the jar
+# check below, because on a same-version rebuild the old and new jars
+# are the same file and the download is the drop set's only source.
 TOOLING_API="$WORK/gradle-tooling-api-$GRADLE_VERSION.jar"
 curl -fsSL -o "$TOOLING_API" "https://repo.gradle.org/gradle/libs-releases/org/gradle/gradle-tooling-api/$GRADLE_VERSION/gradle-tooling-api-$GRADLE_VERSION.jar"
 [ -s "$TOOLING_API" ] || { echo "MISSING: download of gradle-tooling-api-$GRADLE_VERSION.jar failed"; exit 1; }
 GOT_SHA1=$(sha1_file "$TOOLING_API")
 [ "$GOT_SHA1" = "$TOOLING_API_SHA1" ] || { echo "SHA1 MISMATCH for gradle-tooling-api-$GRADLE_VERSION.jar: got $GOT_SHA1, want $TOOLING_API_SHA1"; exit 1; }
 echo "tooling-api $GRADLE_VERSION downloaded, SHA-1 OK"
+if [ -z "$OLD_TOOLING_API" ]; then
+  if [ "$PREV_VERSION" = "$GRADLE_VERSION" ]; then
+    # Same-version rebuild: the cache no longer holds the old jar, and
+    # the downloaded jar has the identical entry set — use it as the
+    # drop set (the swap is a no-op at the same version anyway).
+    OLD_TOOLING_API="$TOOLING_API"
+  else
+    echo "MISSING: gradle-tooling-api-$PREV_VERSION.jar not in cache (needed as the drop set)"; exit 1
+  fi
+fi
+
+for j in "$KOTLINC" "$STDLIB" "$OLD_STDLIB" "$SLF4J_SIMPLE" "$SLF4J_API" "$TROVE" "$ANNOT" "$SCRIPT_RT" "$DAEMON" "$COROUTINES" "$OLD_TOOLING_API" "$PROGUARD" "$PROGUARD_CORE" "$PG_STDLIB8" "$PG_GSON" "$PG_LOG4J_API" "$PG_LOG4J_CORE" "$PG_JSON"; do
+  [ -f "$j" ] || { echo "MISSING: $j"; exit 1; }
+done
+echo "all jars found (old tooling-api: $OLD_TOOLING_API)"
 
 # The embedded distribution comes from the LFS-tracked resource in the
 # package (already replaced by hand with the new zip); verify its
@@ -167,7 +199,7 @@ CP="$TOOLING_API:$SLF4J_SIMPLE:$STDLIB"
 
 echo "=== compiling ==="
 # shellcheck disable=SC2046
-java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
+java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT:$DAEMON:$COROUTINES" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
   -cp "$CP" -d "$WORK/classes" -jvm-target 11 -module-name aixfy-gradle-package \
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
 echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
@@ -213,9 +245,9 @@ echo "=== swapping tooling-api payload + embedded distribution + module classes 
 # The module classes merged in are the OBFUSCATED ones (see the
 # proguard step above); the .kotlin_module is carried over from the
 # plain classes dir when ProGuard drops it, so the jar keeps it.
-python3 - "$WORK/orig.jar" "$WORK/new.jar" "$WORK/classes" "$WORK/driver-obfuscated.jar" "$OLD_TOOLING_API" "$TOOLING_API" "$EMBEDDED_ZIP" "$PREV_VERSION" "$GRADLE_VERSION" <<'PYEOF'
+python3 - "$WORK/orig.jar" "$WORK/new.jar" "$WORK/classes" "$WORK/driver-obfuscated.jar" "$OLD_TOOLING_API" "$TOOLING_API" "$EMBEDDED_ZIP" "$PREV_VERSION" "$GRADLE_VERSION" "$OLD_STDLIB" "$STDLIB" <<'PYEOF'
 import os, sys, zipfile
-orig, new, classes_dir, obfuscated, old_tapi, new_tapi, embedded_zip, prev_ver, ver = sys.argv[1:10]
+orig, new, classes_dir, obfuscated, old_tapi, new_tapi, embedded_zip, prev_ver, ver, old_std, new_std = sys.argv[1:12]
 PKG = "com/riaddeveloper/aixfy/gradlepackage/"
 MODULE = "META-INF/aixfy-gradle-package.kotlin_module"
 MANIFEST = "META-INF/MANIFEST.MF"
@@ -226,14 +258,25 @@ with zipfile.ZipFile(old_tapi) as z:
     old_names = {i.filename for i in z.infolist() if not i.is_dir()}
 with zipfile.ZipFile(new_tapi) as z:
     new_entries = {i.filename: (i, z.read(i.filename)) for i in z.infolist() if not i.is_dir()}
-# The only entry the tooling-api shares with another merged jar is the
+# The stdlib payload is swapped the same way (see the header): the
+# base jar was built against 1.9.24, the build file pins 2.4.21.
+# The tooling-api carries no kotlin/ entries, so the two payloads
+# cannot overlap — the duplicate-entry asserts below would catch it
+# if that ever changed.
+with zipfile.ZipFile(old_std) as z:
+    old_names |= {i.filename for i in z.infolist() if not i.is_dir()}
+with zipfile.ZipFile(new_std) as z:
+    for i in z.infolist():
+        if not i.is_dir():
+            new_entries[i.filename] = (i, z.read(i.filename))
+# The only entry either payload shares with another merged jar is the
 # manifest (the shadow jar's own) — never drop or replace it.
 old_names.discard(MANIFEST)
 new_entries.pop(MANIFEST, None)
 drop = old_names - set(new_entries)
 add = set(new_entries) - old_names
 replace = old_names & set(new_entries)
-print(f"tooling-api: dropping {len(drop)} stale entries, adding {len(add)} new, replacing {len(replace)}")
+print(f"payload swap: dropping {len(drop)} stale entries, adding {len(add)} new, replacing {len(replace)}")
 
 with zipfile.ZipFile(orig) as zin:
     kept = []

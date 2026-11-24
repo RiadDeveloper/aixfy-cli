@@ -24,8 +24,26 @@ class Mv(
      * descriptor.
      */
     private val rw: Map<String, Handle> = emptyMap(),
-    private val cx: Cx
+    private val cx: Cx,
+    /**
+     * Called for every field/method reference this method makes
+     * (owner, name, desc, isField). The class visitor uses it to
+     * notice private accesses to nestmates (see Cv): a reference to
+     * a nestmate's private member means the NestHost/NestMembers
+     * attributes cannot simply be dropped.
+     */
+    private val onRef: ((String, String, String, Boolean) -> Unit)? = null
 ) : MethodVisitor(api, mv) {
+    override fun visitFieldInsn(opcode: Int, owner: String, name: String, descriptor: String) {
+        onRef?.invoke(owner, name, descriptor, true)
+        super.visitFieldInsn(opcode, owner, name, descriptor)
+    }
+
+    override fun visitLdcInsn(value: Any?) {
+        if (value is Handle) onRef?.invoke(value.owner, value.name, value.desc, false)
+        super.visitLdcInsn(value)
+    }
+
     override fun visitInvokeDynamicInsn(name: String, descriptor: String, bsm: Handle, vararg bsmArgs: Any) {
         if (bsm.owner == "java/lang/invoke/LambdaMetafactory") {
             val lc = cn + "\$\$Lambda\$" + (cx.lc++)
@@ -35,6 +53,11 @@ class Mv(
 
             val samT = bsmArgs[0] as Type
             val raw = bsmArgs[1] as Handle
+            // The lambda implementation handle may point at a private
+            // method of a nestmate (javac emits the synthetic impl
+            // method in the enclosing class); report it like any
+            // other method reference.
+            onRef?.invoke(raw.owner, raw.name, raw.desc, false)
             val rk = raw.owner + "#" + raw.name + raw.desc
             val impl = rw[rk] ?: raw
 
@@ -61,11 +84,17 @@ class Mv(
             val fd = Type.getMethodDescriptor(fi, *caps)
             super.visitMethodInsn(Opcodes.INVOKESTATIC, lc, "get\$Lambda", fd, false)
         } else {
+            for (a in bsmArgs) {
+                if (a is Handle) onRef?.invoke(a.owner, a.name, a.desc, false)
+            }
             super.visitInvokeDynamicInsn(name, descriptor, bsm, *bsmArgs)
         }
     }
 
     override fun visitMethodInsn(opcode: Int, owner: String, name: String, descriptor: String, isInterface: Boolean) {
+        // Report the reference as written, before any rewriting
+        // below redirects it to a $-CC companion.
+        onRef?.invoke(owner, name, descriptor, false)
         if (opcode == Opcodes.INVOKESTATIC && isInterface) {
             val ci = infoOf(cx, owner)
             if (ci != null && ci.st.containsKey(name + descriptor)) {

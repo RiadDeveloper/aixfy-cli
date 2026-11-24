@@ -129,6 +129,11 @@ internal class DocsGen(
                 }
                 destIcon.apply {
                     if (this.exists()) this.delete()
+                    // copyTo creates no parent directories: an icon
+                    // in a subdirectory (icons/x.png) used to fail
+                    // the build with FileNotFoundException because
+                    // aiwebres/icons/ was never created.
+                    parentFile.mkdirs()
                     origIcon.copyTo(this)
                 }
                 o.put("iconName", "aiwebres/$icon")

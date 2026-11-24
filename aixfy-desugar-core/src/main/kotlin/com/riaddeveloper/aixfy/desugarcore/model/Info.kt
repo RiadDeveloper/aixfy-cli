@@ -17,6 +17,12 @@ class Ci {
     var isIf: Boolean = false
     /** True when the class comes from the input jar (not the classpath). */
     var fromIn: Boolean = false
+    /** Nest host (from NestHost), if this class is a nest member. */
+    var nestHost: String? = null
+    /** Nest members (from NestMembers), if this class is a nest host. */
+    val nestMembers = ArrayList<String>()
+    /** Declared fields: name + desc -> access flags (for nestmate checks). */
+    val fields = HashMap<String, Int>()
     val dec = HashSet<String>() // name + desc
     val all = HashMap<String, MethodNode>() // name + desc -> node (all methods)
     val def = HashMap<String, MethodNode>() // name + desc -> node
@@ -50,6 +56,11 @@ fun mkCi(cn: ClassNode, fromIn: Boolean = false): Ci {
                 ci.def[k] = mn
             }
         }
+    }
+    ci.nestHost = cn.nestHostClass
+    cn.nestMembers?.let { ci.nestMembers.addAll(it) }
+    for (fn in cn.fields) {
+        ci.fields[fn.name + fn.desc] = fn.access
     }
     return ci
 }

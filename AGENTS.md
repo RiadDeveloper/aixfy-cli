@@ -172,9 +172,11 @@ comments kept). Guava dependency kept (unused, for jar stability);
 `$$Lambda$` numbering still iterates the HashMap (sorted iteration
 was proven to change output). New jar 180,814 B (was 160,495 B);
 ASM stays repackaged under `desugarcore.internal.*`, zero `j$`;
-all 14 fixture pins byte-identical. Known latent limitation,
-reproduced not fixed: a lambda capturing `this` yields a
-`VerifyError` on JVM 17 in both old and new output.
+all 14 fixture pins byte-identical. (The old latent limitation — a
+lambda capturing `this` yielding a `VerifyError` on JVM 17 — was
+fixed in 814d919, Phase 4: the desugarer now emits invokevirtual
+instead of invokespecial when the lambda impl lives in the enclosing
+class itself, same as D8 does; the Cap fixture runs on JVM 17/21/25.)
 
 ## Native libraries (NDK phase 1 — prebuilt .so, 2026-11-21)
 

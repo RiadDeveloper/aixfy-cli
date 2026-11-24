@@ -68,6 +68,13 @@ data class CompilerArgs(
                             System.err.println("warning: unknown option '--$key' ignored")
                         }
                         val value = when {
+                            // An unknown flag takes no value: the old
+                            // code ran the generic value logic for it
+                            // too, so `--bogus src/MyExt.kt` silently
+                            // ate the source file and the build failed
+                            // with "no source files". The next token
+                            // is a positional/source as usual.
+                            key !in KNOWN_FLAGS -> ""
                             inlineValue != null -> inlineValue
                             key in BOOLEAN_FLAGS -> ""
                             i + 1 < expanded.size && !expanded[i + 1].startsWith("--") -> {

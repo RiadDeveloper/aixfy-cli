@@ -79,7 +79,7 @@ data class AixfyYaml(
     @SerialName("comptime_dependencies") val compileDeps: List<String> = listOf(),
     @SerialName("min_sdk") val minSdk: Int = 7,
     val author: String = "",
-    @SerialName("compile_sdk") val compileSdkField: Int = 35,
+    @SerialName("compile_sdk") val compileSdkField: Int = 36,
     val syntax: Boolean = false,
     @SerialName("desugar_dex") val desugarDex: Boolean = false,
     @SerialName("R8") val r8: Boolean = false,
