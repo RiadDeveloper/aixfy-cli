@@ -570,7 +570,18 @@ func (r *RemoteRepository) ListVersions(groupId, artifactId string) ([]MavenVers
 	metadataPath := groupPath + "/" + artifactId + "/maven-metadata.xml"
 
 	metaResult, err := r.FetchRaw(metadataPath)
-	if err != nil || metaResult == nil {
+	if err != nil {
+		// A failed fetch is not a miss: swallowing the error here
+		// made `deps outdated` report a present artifact as "not
+		// found in the repository" after a timeout or rate-limit,
+		// and made resolveRangeVersion silently skip a repo that
+		// was merely unreachable. Only a nil result (a 404) is a
+		// miss. Callers already handle an error: the composite
+		// only surfaces it when no repo produced versions, and
+		// resolveRangeVersion skips the failing repo.
+		return nil, err
+	}
+	if metaResult == nil {
 		return nil, nil
 	}
 

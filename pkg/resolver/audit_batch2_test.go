@@ -88,3 +88,34 @@ func TestAuditListVersionsKeepsOneAndOneZeroOverHTTP(t *testing.T) {
 		t.Fatalf("BUG: ListVersions lost a version: %v", versions)
 	}
 }
+
+// A metadata fetch that FAILS (500 after retries) must surface as an
+// error, not as an empty list: the empty list used to mean "artifact
+// not in this repo", so `deps outdated` reported a present artifact
+// as "not found in the repository" after a timeout or rate-limit.
+// A genuine 404 still means a miss (empty list, no error).
+func TestAuditListVersionsFetchFailureIsAnError(t *testing.T) {
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer failing.Close()
+	remote := NewRemoteRepository(failing.URL, "failing", NewLocalRepository(t.TempDir(), "local"))
+	defer remote.Close()
+	if _, err := remote.ListVersions("com.example", "demo"); err == nil {
+		t.Fatal("ListVersions on a failing repo returned no error — a failed fetch must not look like a miss")
+	}
+
+	missing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer missing.Close()
+	remote2 := NewRemoteRepository(missing.URL, "missing", NewLocalRepository(t.TempDir(), "local"))
+	defer remote2.Close()
+	versions, err := remote2.ListVersions("com.example", "demo")
+	if err != nil {
+		t.Fatalf("ListVersions on a 404 repo returned an error: %v", err)
+	}
+	if len(versions) != 0 {
+		t.Fatalf("ListVersions on a 404 repo returned %d versions, want 0", len(versions))
+	}
+}
