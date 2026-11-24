@@ -23,9 +23,19 @@ import (
 	"github.com/fatih/color"
 )
 
-// httpClient is used for all upgrade requests. The default client has no
+// httpClient is used for the small upgrade requests (release API,
+// tools manifest, signature, checksums). The default client has no
 // timeout, so a hung connection would block the upgrade forever.
 var httpClient = &http.Client{Timeout: 30 * time.Second}
+
+// httpDownloadClient is used for the large archive downloads (binary
+// zip, tools zip). The 30s API timeout is right for a small JSON
+// response but far too short for a ~350 MB tools archive on a normal
+// connection — with it, the upgrade could never fetch the tools at
+// all (it timed out after 30s every time). 30 minutes covers the
+// tools archive down to ~200 KB/s; a hung connection still fails
+// instead of blocking forever.
+var httpDownloadClient = &http.Client{Timeout: 30 * time.Minute}
 
 // upgradeRepo is the GitHub repo releases are published from. (It used to
 // point at RiadDeveloper/aixfy-cli, the old Dart CLI, which has no releases
@@ -600,6 +610,13 @@ func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token string) (*tool
 // header makes the API asset endpoint return the file bytes (via a
 // redirect to signed storage) instead of JSON metadata about the asset.
 func (u *UpgradeCommand) getWithToken(url, token string) (*http.Response, error) {
+	return u.getWithTokenClient(url, token, httpClient)
+}
+
+// getWithTokenClient is getWithToken with an explicit HTTP client: the
+// small requests use the 30s API client, the large archive downloads
+// use the long-timeout download client (see httpDownloadClient).
+func (u *UpgradeCommand) getWithTokenClient(url, token string, client *http.Client) (*http.Response, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -608,11 +625,14 @@ func (u *UpgradeCommand) getWithToken(url, token string) (*http.Response, error)
 		req.Header.Set("Authorization", "token "+token)
 	}
 	req.Header.Set("Accept", "application/octet-stream")
-	return httpClient.Do(req)
+	return client.Do(req)
 }
 
 func (u *UpgradeCommand) downloadFile(url string, dest string, token string) error {
-	resp, err := u.getWithToken(url, token)
+	// Large archives (the tools zip is ~350 MB) download through the
+	// long-timeout client: the 30s API client cannot fetch them on a
+	// normal connection (see httpDownloadClient).
+	resp, err := u.getWithTokenClient(url, token, httpDownloadClient)
 	if err != nil {
 		return err
 	}

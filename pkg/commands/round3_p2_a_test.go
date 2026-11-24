@@ -315,6 +315,44 @@ func TestDownloadFileRemovesPartialOnTruncation(t *testing.T) {
 	}
 }
 
+// F7 (2026-11-24): archive downloads must not share the 30s API
+// timeout. The tools zip is ~350 MB — with the API client's 30s
+// total timeout the upgrade timed out on every normal connection
+// and could never fetch the tools at all. Downloads go through a
+// long-timeout client instead.
+func TestDownloadFileUsesLongTimeoutClient(t *testing.T) {
+	// Pin the value: a future change back to seconds breaks this.
+	if httpDownloadClient.Timeout < 10*time.Minute {
+		t.Fatalf("httpDownloadClient timeout is %v, want at least 10m (a ~350 MB tools archive cannot download in seconds)", httpDownloadClient.Timeout)
+	}
+	// Prove the wiring: a server that stalls 100ms before the body
+	// must FAIL when the download client is swapped for a 1ms one
+	// (so downloadFile really uses httpDownloadClient, not the
+	// 30s API client) and SUCCEED with the real client.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(100 * time.Millisecond)
+		w.Header().Set("Content-Length", "10")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("0123456789"))
+	}))
+	defer srv.Close()
+	u := &UpgradeCommand{}
+	old := httpDownloadClient
+	httpDownloadClient = &http.Client{Timeout: time.Millisecond}
+	defer func() { httpDownloadClient = old }()
+	if err := u.downloadFile(srv.URL, filepath.Join(t.TempDir(), "slow.zip"), ""); err == nil {
+		t.Fatalf("downloadFile succeeded with a 1ms download client — it is not using httpDownloadClient")
+	}
+	httpDownloadClient = old
+	dest := filepath.Join(t.TempDir(), "slow-ok.zip")
+	if err := u.downloadFile(srv.URL, dest, ""); err != nil {
+		t.Fatalf("downloadFile failed with the real download client: %v", err)
+	}
+	if got, err := os.ReadFile(dest); err != nil || string(got) != "0123456789" {
+		t.Fatalf("downloaded body = %q, err = %v, want 0123456789", got, err)
+	}
+}
+
 // A12: two shipped AARs sharing a file name must not silently collide
 // in planRepackage — the file-name lookup has to fail and point at
 // the coordinate form.
