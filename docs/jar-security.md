@@ -187,8 +187,22 @@ Rules per jar type:
 Every final shaded jar is also signed with `jarsigner` **after** shading and
 obfuscation (shade first, sign last — shading breaks signatures; the rebuild
 scripts already drop incoming signatures, which stays correct). RSA 3072,
-`SHA256withRSA`, with a TSA timestamp (without it the signature dies the day
-the certificate expires). CI gates on `jarsigner -verify -strict`.
+`SHA256withRSA`. The rebuild scripts try a TSA timestamp first; when both
+timestamp servers are unreachable (an offline sandbox blocks Java TCP),
+they sign WITHOUT a timestamp and say so loudly — never a silent skip.
+An untimestamped signature is still valid, but only until the
+certificate expires (2051-11-18 for the Aixfy cert).
+Verification is against the PINNED cert, not the default trust store:
+the Aixfy cert is self-signed, so plain `jarsigner -verify -strict`
+always fails with a PKIX chain error ("jar verified, with signer
+errors", exit 4) — a TSA timestamp would not change that, because the
+failure is the untrusted chain, not the timestamp. The gate is
+`jarsigner -verify -strict -keystore <aixfy-signing.p12>` (see
+`jarsec_verify_jar` in `scripts/jar-security-keys.sh`); the keystore
+is `signing/jar-sign-keystore/aixfy-signing.p12` and the signer
+cert fingerprint is
+`8E:C6:DD:65:DF:6E:8D:80:58:6D:38:91:AC:1B:2C:C7:48:00:02:DD:00:14:65:9A:27:A6:F0:79:3E:E7:0A:16`
+(CN=Aixfy, O=Riad Developer, C=BD).
 
 This is provenance, not enforcement: the JVM does not refuse unsigned or
 tampered jars by default, and the old `SecurityManager` enforcement is gone
@@ -219,22 +233,33 @@ casual reuse without new launchers, new failure modes, or behaviour risk.
 
 ## Keys
 
-Three pieces of key material, all created once, all stored **outside the
-repo** in a protected directory on the build machine (0700, files 0600),
-**never committed**, backed up encrypted offline in at least two places
-(same rule as the Android release keystore — losing them means new jars can
-never be signed with the same identity, and already-shipped binaries will
-reject jars signed with a replacement key unless they also pin the new key):
+Three pieces of key material, all created once, **never committed**,
+backed up encrypted offline in at least two places (same rule as the
+Android release keystore — losing them means new jars can never be
+signed with the same identity, and already-shipped binaries will
+reject jars signed with a replacement key unless they also pin the
+new key):
 
 1. **Ed25519 keypair** — signs the tools manifest. Private key used only at
    release time; public key embedded in the Go binary (committed constant).
+   Stored **outside the repo** in a protected directory on the build
+   machine (0700, files 0600).
 2. **HMAC token secret** (32 random bytes) + key-id — shared by the Go
    binary and all six jars; injected at build time, XOR-obscured, never a
    plaintext literal. Rotation via `kid`; jars accept current + previous
-   for one transition release.
+   for one transition release. Stored **outside the repo** with the
+   Ed25519 keypair.
 3. **RSA keystore (PKCS12, 3072-bit, 25-year validity)** — `jarsigner`
-   code signing. Keystore password is itself stored as a protected file,
-   never on a command line (visible in process lists) and never committed.
+   code signing. It lives IN the repo at
+   `signing/jar-sign-keystore/aixfy-signing.p12` (alias `aixfy`,
+   `CN=Aixfy, O=Riad Developer, C=BD`, valid 2026-11-24 to
+   2051-11-18) — but the `.p12` itself is gitignored and NEVER
+   committed (see that directory's README.md). Keystore password
+   is the default `Android` (storepass and keypass), read from the
+   `keystore-pass` file next to the keystore, never on a command
+   line (visible in process lists) and never hardcoded in a
+   script. Signer cert SHA-256 fingerprint:
+   `8E:C6:DD:65:DF:6E:8D:80:58:6D:38:91:AC:1B:2C:C7:48:00:02:DD:00:14:65:9A:27:A6:F0:79:3E:E7:0A:16`.
 
 The build-time plumbing lives in `scripts/jar-security-keys.sh` (resolves the
 keys directory, generates the Go embed file, injects the secret into jar
@@ -345,16 +370,23 @@ No behaviour change besides the security checks.
 
 ## Integration notes (2026-11-24)
 
-- **Sandbox signing limit (honest):** `jarsigner` needs a TSA timestamp,
-  and Java TCP is blocked in this sandbox, so the timestamp servers are
-  unreachable from Java (curl reaches them fine). The rebuild scripts
-  stay strict — they fail loudly rather than shipping an untimestamped
-  jar — so the jars in the tree after this round are UNSIGNED. The
-  signing step itself is implemented and syntax-checked; a rebuild on a
-  normal machine must re-run the rebuild scripts so signing +
-  `jarsigner -verify -strict` pass. The manifest check (§1) is the
-  runtime enforcement and does not depend on jarsigner; jarsigner is
-  provenance only.
+- **Signing without a TSA timestamp (2026-11-24):** the jars in the
+  tree ARE signed with `jarsigner` (RSA 3072, `SHA256withRSA`) from
+  the keystore at `signing/jar-sign-keystore/aixfy-signing.p12`
+  (default password `Android`, alias `aixfy`), but WITHOUT a TSA
+  timestamp: Java TCP is blocked in this sandbox, so
+  both timestamp servers are unreachable from Java (curl reaches
+  them fine). The rebuild scripts try the TSA first and fall back
+  to no-TSA signing with a loud warning — never a silent skip.
+  The signatures are valid until the certificate expires
+  (2051-11-18). Plain `jarsigner -verify -strict` still fails for
+  these jars (PKIX chain error, exit 4) because the cert is
+  self-signed — a TSA timestamp would NOT fix that; verification
+  is against the pinned cert (`jarsec_verify_jar`). A rebuild on
+  a normal machine re-runs the same scripts and gets a TSA
+  timestamp automatically when the servers are reachable. The
+  manifest check (§1) is the runtime enforcement and does not
+  depend on jarsigner; jarsigner is provenance only.
 - **Manifest is install state, not source:** the signed manifest +
   `.sig` are installed by `aixfy upgrade` (or generated locally for a
   developer checkout) and live at the install root as

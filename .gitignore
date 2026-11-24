@@ -104,3 +104,10 @@ pkg/jarsecurity/keys.go
 # not source — it is regenerated whenever a jar changes.
 .aixfy-tools-manifest.json
 .aixfy-tools-manifest.json.sig
+
+# Jar security: the jarsigner keystore + its password file live in
+# signing/jar-sign-keystore/ but are NEVER committed — the keystore
+# is the signing identity, and a committed key lives in git history
+# forever. Only the README.md in that directory is committed.
+signing/jar-sign-keystore/aixfy-signing.p12
+signing/jar-sign-keystore/keystore-pass
