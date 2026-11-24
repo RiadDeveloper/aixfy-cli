@@ -1,0 +1,375 @@
+# Jar security — design
+
+**Status:** implemented 2026-11-24 (HEAD: see `git log --oneline -1`). Read this
+before touching any of the six own jars, the manifest, or the signing keys.
+
+## Goal
+
+The tool's own jars must never run outside the aixfy CLI. If someone takes a
+jar file, they must not be able to use it. Every own jar carries a signature;
+a jar whose signature is missing or tampered must refuse to run. Decompiled
+jar code must be unreadable. Everything must keep working exactly as before.
+
+Own jars (scope — only these):
+
+| Jar | Source | Shipped as |
+| --- | --- | --- |
+| Annotation processor | `aixfy-annotation-processor/` | `tools/aixfy-processor.jar` |
+| Desugar core | `aixfy-desugar-core/` | `tools/aixfy-desugar.jar` |
+| Relocator | `aixfy-relocator/` | `tools/aixfy-relocator.jar` |
+| Gradle launcher | `aixfy-gradle-package/` | `tools/aixfy-gradle-9.9.2.jar` |
+| Kotlin driver (AixfyC) | `aixfy-kotlin-compiler/` | `compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar` |
+| Xtend driver (AixfyXtend) | `aixfy-xtend-compiler/` | `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` |
+
+NOT in scope: third-party engines (JetBrains Kotlin compiler engine, Eclipse
+Xtend/Xtext engine — EPL-2.0, redistributed unmodified, attribution kept),
+R8/D8, ProGuard, ASM, Jetifier, `desugar_jdk_libs`. Only our own driver /
+wrapper code around them is hardened. Never obfuscate, encrypt, or re-sign
+a third-party engine.
+
+## Honest limits — read first
+
+No client-side check can make a jar *impossible* to run for a determined,
+skilled attacker with time. The jar must be readable on the machine to run at
+all, so such an attacker can decompile it, patch the check out, extract a key
+from the Go binary, or dump JVM memory. This design stops **casual reuse**
+(someone copying a jar and running it) — the 99% case — and makes tampering
+detectable. It is not DRM and must never be described as unbreakable. Do not
+add a network check, licence server, or online activation to "fix" this limit
+— that would change the tool's offline nature and create a new failure mode.
+
+## Three layers
+
+### 1. Signed hash manifest (enforcement — Go side)
+
+The release already ships a tools manifest,
+`AIXFY-tools-<version>.manifest.json`, in the format
+`{"version": "...", "files": {"tools/x.jar": "<sha256>", ...}}` (see
+`scripts/release.sh`). The manifest lists every own jar. This design adds a
+detached Ed25519 signature over the exact manifest bytes, shipped alongside
+it, and verified by the Go tool at runtime:
+
+- Release time: sign the manifest with the Ed25519 private key. The signature
+  file travels with the manifest in the tools zip and in the install dir.
+- Install time (`aixfy upgrade`): verify the manifest signature before
+  trusting the manifest; extracted files are already verified against the
+  manifest (existing behaviour).
+- Runtime: before invoking any own jar, the Go tool verifies the manifest
+  signature with the Ed25519 **public key embedded in the Go binary** (a
+  public key is not a secret — it may be committed), then SHA-256-hashes the
+  jar on disk and compares it to the manifest. Any missing jar, hash
+  mismatch, or bad manifest signature → loud failure, non-zero exit, `java`
+  is never invoked.
+- The manifest carries a key-id; the binary embeds a small key-id → public
+  key map, so rotation is possible (accept old + new during one transition
+  release, then drop the old key).
+
+Why a signed manifest instead of verifying native `jarsigner` signatures in
+Go: Go's stdlib has no PKCS#7 parser, so native verification needs a
+third-party library and is easy to get subtly wrong (partial verification,
+unsigned entries, expiry). The manifest check is ~100 lines, stdlib-only
+(`crypto/ed25519`, `crypto/sha256`), deterministic, and trivially testable.
+
+### 2. Per-spawn token handshake (Go → jar)
+
+Every time the Go tool spawns a child JVM that loads an own jar, it mints a
+fresh one-time token and the jar validates it first thing, before any work.
+Without a valid token the jar exits non-zero immediately and does nothing.
+
+**Token format** (one token per spawn, not per run — a leak compromises one
+spawn, not the whole build):
+
+```
+v1.<kid>.<base64url(nonce 32B)>.<unix-exp>.<jar-id>.<base64url(HMAC-SHA256)>
+```
+
+- `kid` — key id (rotation, see above).
+- `nonce` — 32 random bytes from `crypto/rand`, fresh per spawn.
+- `exp` — unix expiry, `now + 300s`. Validation happens at process start,
+  so a long build needs no long-lived token.
+- `jar-id` — binds the token to one jar/purpose, so a token minted for
+  desugar cannot be replayed to the processor. Values: `processor`,
+  `desugar`, `relocator`, `gradle-package`, `kotlin-driver`, `xtend-driver`.
+- HMAC-SHA256 over the domain-separated string
+  `aixfy-v1|<kid>|<nonce-b64>|<exp>|<jar-id>`. Never HMAC the raw nonce alone.
+
+**Validation (Java, first thing at startup, before any work):**
+
+1. Parse strictly; malformed / missing / empty token → exit non-zero
+   immediately, generic error, **never echo the token** in logs or stderr.
+2. `kid` known, `jar-id` matches this jar, `exp` in the future and not more
+   than 60 s ahead (clock-skew allowance).
+3. Recompute the HMAC and compare with `MessageDigest.isEqual`
+   (constant-time). Never `String.equals` — it short-circuits and leaks the
+   match prefix via timing.
+4. On success, zero the token bytes after validation; don't keep it in a
+   field that survives into heap dumps.
+
+**Channel:** anonymous pipe on extra FD 3 on Linux — Go `os.Pipe()` +
+`cmd.ExtraFiles`, Java reads one line from `/proc/self/fd/3`. Not in the
+command line, not in the environment, not on disk. Env-var fallback
+(`AIXFY_TOKEN`) on Windows and macOS, where FD inheritance for `java.exe` /
+`javac.exe` is not reliable — same token format, documented as the weaker
+path. Never pass the token as a command-line argument or a `-D` property
+on a process command line (both are visible via `ps`). The processor reads
+the token inside the `javac` JVM (in `AixfyProcessor.init()`); `javac`
+itself is not expected to pass anything through.
+
+**In-JVM handoff (kapt):** AixfyC and the processor run in ONE JVM (kapt
+runs in-process inside the aixfyc JVM), and one spawn carries one
+`kotlin-driver` token. The driver validates the token from FD 3, then
+hands it to the in-JVM processor via the `aixfy.token` system property
+set at runtime (`System.setProperty` — NOT a `-D` command-line flag, so
+it never appears in `ps`). The processor fully re-validates the token
+from the property (HMAC, expiry, jar-id) exactly as if it came from FD
+or env — the property is a *channel*, not a trust flag, and a forged
+value fails the HMAC. A consumer that validated FROM the property clears
+it, so it is single-use inside the JVM. The processor accepts a valid
+`processor` OR `kotlin-driver` token (dual jar-id acceptance — the
+honest fix for the shared JVM; the token is still per-spawn and
+time-bound). Every other jar accepts only its own jar-id.
+
+**Channel fall-through:** the Java reader tries FD → env → property in
+order, and a candidate that fails validation falls through to the next
+channel (FD 3 may be open to unrelated data in some environments — a
+present-but-invalid candidate must not mask a valid token on another
+channel). Acceptance always requires a fully valid token, so falling
+through is sound. Token lines are capped at 4 KB (a token is ~112
+chars; longer input is unrelated data).
+
+**Shared secret:** embedded in the Go binary and in each jar, XOR-obscured
+(never a plaintext literal — `strings` recovers those in minutes). Treat it
+as **obscured, not secret**: a skilled attacker can extract it (Go string
+recovery tooling exists; a debugger breakpoint after de-obscuring works too).
+The secret alone is not enough — the attacker must also patch or bypass the
+jar-side check. Never commit the secret or the key files; they are injected
+at build time (see "Keys" below). A missing key at build time is a hard
+failure, never a silent bypass or a committed test key.
+
+**Replay:** a token captured within its 5-minute window *can* be replayed by
+a same-UID attacker who already has ptrace/memory access. Accepted residual
+risk, mitigated by the short window, the FD-3 channel, and per-spawn /
+per-jar binding.
+
+### 3. Obfuscation (ProGuard — own code only)
+
+ProGuard renames/shrinks our classes so decompiled output is unreadable.
+Rules per jar type:
+
+- **Common:** keep entry points, `META-INF/services` files, and anything
+  resolved by name at runtime (`ServiceLoader`, `Class.forName`,
+  reflection, manifest `Main-Class`, annotation string values). Keep the
+  mapping file (`-printmapping`) private, **never shipped** — it undoes the
+  obfuscation. ProGuard does **not** encrypt string constants; secret
+  material needs separate literal handling (see above).
+- **Annotation processor (highest risk):** keep the processor class fully
+  unrenamed (its FQCN is in `META-INF/services/javax.annotation.processing.Processor`);
+  keep every annotation type the processor reads, including member names
+  (matched by name via `getAnnotation()`); keep anything reached via
+  `javax.lang.model` / `com.sun.source` reflectively. Since JDK 23, `javac`
+  no longer auto-runs processors found on the classpath — they must be named
+  explicitly; passing `-processor <fqcn>` is both the robust invocation and
+  the obfuscation-safe one.
+- **Jars run via `java -cp` with a `main` (desugar, relocator,
+  gradle-package):** keep the main class FQCN + `main(String[])`, and the
+  manifest `Main-Class` when launched via `java -jar`.
+- **Driver jars (Kotlin, Xtend):** `-injars` = our driver classes only;
+  `-libraryjars` = the engine jars + JDK. Never put engine jars in
+  `-injars` — ProGuard would rename/shrink engine internals, break the
+  engines, and (for EPL-licensed Xtend code) create redistribution problems.
+  Keep the driver entry point and every method the engine calls back into.
+- Processor + desugar were already obfuscated before this round; this round
+  extends the same pattern to relocator, gradle-package (own classes only —
+  the jar is ~140 MB of Gradle tooling API), and the two driver classes.
+
+### jarsigner (provenance, not enforcement)
+
+Every final shaded jar is also signed with `jarsigner` **after** shading and
+obfuscation (shade first, sign last — shading breaks signatures; the rebuild
+scripts already drop incoming signatures, which stays correct). RSA 3072,
+`SHA256withRSA`, with a TSA timestamp (without it the signature dies the day
+the certificate expires). CI gates on `jarsigner -verify -strict`.
+
+This is provenance, not enforcement: the JVM does not refuse unsigned or
+tampered jars by default, and the old `SecurityManager` enforcement is gone
+(deprecated Java 17, removed JDK 24). The Go-side manifest check (§1) is the
+enforcement point. Signing is still worth doing — tampering becomes
+detectable by standard tools and by the JVM's lazy class-load check.
+
+### Encryption — verdict: NOT done
+
+Encrypted-at-rest jars were researched and deliberately **not** implemented:
+
+- `javac` loads the processor through its own classloader from a real jar
+  path — there is no hook to inject in-memory decrypted classes into
+  javac's processor loader. The only workarounds are decrypting to a temp
+  file (the plaintext jar is then on disk for the whole run — defeats the
+  purpose) or reimplementing the compile via `javax.tools.JavaCompiler`
+  in-process (a rewrite of the javac invocation that risks changing
+  diagnostics, `-proc:only` behaviour, and classpath handling).
+- A custom classloader for the other jars needs a bootstrap that holds the
+  key (same extraction problem), plaintext bytecode exists in JVM memory
+  (dumpable via `jmap` / heap dump / JVMTI agent), and it loses the
+  `JarFile` signature verification a normal loader gives for free.
+- The key lives on the same machine as the ciphertext, so a determined
+  attacker extracts the key and decrypts offline anyway.
+
+Obfuscation + handshake + Go-side hash check is the right trade: it stops
+casual reuse without new launchers, new failure modes, or behaviour risk.
+
+## Keys
+
+Three pieces of key material, all created once, all stored **outside the
+repo** in a protected directory on the build machine (0700, files 0600),
+**never committed**, backed up encrypted offline in at least two places
+(same rule as the Android release keystore — losing them means new jars can
+never be signed with the same identity, and already-shipped binaries will
+reject jars signed with a replacement key unless they also pin the new key):
+
+1. **Ed25519 keypair** — signs the tools manifest. Private key used only at
+   release time; public key embedded in the Go binary (committed constant).
+2. **HMAC token secret** (32 random bytes) + key-id — shared by the Go
+   binary and all six jars; injected at build time, XOR-obscured, never a
+   plaintext literal. Rotation via `kid`; jars accept current + previous
+   for one transition release.
+3. **RSA keystore (PKCS12, 3072-bit, 25-year validity)** — `jarsigner`
+   code signing. Keystore password is itself stored as a protected file,
+   never on a command line (visible in process lists) and never committed.
+
+The build-time plumbing lives in `scripts/jar-security-keys.sh` (resolves the
+keys directory, generates the Go embed file, injects the secret into jar
+builds). Builds fail loudly if the key material is missing. The exact
+location is recorded there, not in this doc — do not copy key paths into
+docs, issues, or release notes.
+
+## Where the checks live (Go)
+
+- **Manifest + hash verification** in the jar resolvers
+  (`pkg/services/lib_service.go`: `ProcessorJar`, `DesugarJar`,
+  `RelocatorJar`, `AixfycJar`, `XtendCompilerJars`, and the Gradle launcher
+  lookup) — verify after resolving, before returning, so every caller gets
+  a verified path. Verify the manifest signature once per process, then
+  SHA-256 per jar. Cost is tens of ms.
+- **Box fallbacks:** if the bundled jar is absent, the resolvers fall back
+  to a cache-box artifact (existing behaviour, Maven checksum-verified).
+  Those jars are outside the signed manifest — log a warning, do not fail.
+  An attacker who can delete the bundled jar *and* plant a box artifact
+  was already outside this design's threat model.
+- **Token minting:** one token per child spawn, at each invocation site
+  (`build.go` javac/desugar/aixfyc, `xtend.go`, `relocate.go`,
+  `aarrename.go`, `deps.go` Gradle launcher, `test.go` Kotlin tests).
+  The token rides FD 3 (Linux) or `AIXFY_TOKEN` (Windows/macOS).
+
+### Go implementation notes (2026-11-24, HEAD: see `git log --oneline -1`)
+
+All in `pkg/jarsecurity` (stdlib only), `pkg/utils/process_runner.go`
+(`RunExecutableWithToken`), the resolvers, and the upgrade flow.
+No behaviour change besides the security checks.
+
+- **Key embed:** `pkg/jarsecurity/keys.go` is generated by
+  `scripts/gen-jarsecurity-embed.sh` (`go generate
+  ./pkg/jarsecurity`), sourcing `scripts/jar-security-keys.sh`. It
+  holds the Ed25519 public key (base64), the kid (`k1`), the
+  XOR-obscured HMAC secret, and the XOR key constant. The file is
+  gitignored and never committed; a build without it fails at
+  compile time. The public key is a single-entry key-id → key map
+  (`embeddedPublicKeys`); rotation adds a second const pair.
+- **Manifest field:** the manifest gains `"key_id"` (optional).
+  A manifest without one verifies against the single embedded key.
+- **VerifyJar policy** (`pkg/jarsecurity.VerifyJar`, cached verified
+  manifest per process per install root): hash mismatch or bad
+  manifest signature → hard error, the jar never runs. Three
+  no-manifest cases only warn once per process and proceed — no
+  manifest file (`ErrNoManifest`), manifest present but its `.sig`
+  absent (`ErrNoManifestSignature`, hash still checked), jar not
+  listed (`ErrNoManifestEntry`, e.g. the unversioned compiler
+  fallback or a CacheBox artifact). Rationale: developer checkouts
+  and pre-signing installs have no manifest; failing them would
+  break every build that predates signing. Deleting the manifest
+  to bypass the check is outside the threat model, same as
+  planting a box artifact.
+- **Upgrade policy:** the release's `<manifest>.sig` asset is
+  downloaded and verified over the exact manifest bytes *before*
+  the manifest is trusted; a bad signature refuses the upgrade.
+  No `.sig` in the release → loud warning, proceed (jars are still
+  hash-checked against the manifest, download checksum-verified).
+  The `.sig` is stored next to the installed manifest
+  (`.aixfy-tools-manifest.json.sig`); a stale one is removed when
+  a release ships none. `applyToolUpdate` keeps its old signature
+  for existing callers; `applyToolUpdateWithSig` carries the sig.
+- **Token channel:** `TokenChildSetup` — Linux: `os.Pipe`, token +
+  `"\n"` written, write end closed, read end in `ExtraFiles`
+  (FD 3), env `AIXFY_TOKEN_FD=3`; parent read end closed right
+  after `Start`. Windows/macOS: env `AIXFY_TOKEN`. Never a
+  command-line argument or `-D` property. `VerifyToken` is the Go
+  mirror of the Java validation (constant-time HMAC compare);
+  the Java side is the enforcement point.
+- **One token, two jars:** AixfyC and the processor run in ONE
+  JVM (processor via kapt), so one spawn carries one token bound
+  to `kotlin-driver`. The Java side must resolve that: the driver
+  validates the token, the processor trusts the in-process
+  validation (it cannot also demand a `processor` token from the
+  same FD). The KaptCli fallback mints `processor` instead (the
+  stock kotlinc engine validates nothing). Same shape in `test.go`.
+- **Verified but tokenless:** `deannotateSources` hash-checks the
+  desugar jar but mints no token — it runs `java Deannotate.java`
+  (generated code), not the desugar jar's code.
+- **Deliberately skipped (no own-jar code runs there):** ProGuard /
+  R8 / D8 and the R8 `--version` probe, the stock kotlinc/kapt
+  fallback, the Eclipse Xtend-engine fallback, Jetifier, the ASM
+  one-shot tools (`obfuscate_strings`, `strip_debug`,
+  `deannotate`), the JUnit console runner, `compileJavaTests`
+  (`-proc:none`), and the `java -version` probes. `XtendCompilerJars`
+  (sync-box Eclipse engine) is not manifest-verified either.
+
+## Verification (must pass before any commit touching this)
+
+- `gofmt` + `go vet` clean; full `go test ./...` green (12 pkgs).
+- Byte-identical rebuild pins: AdMob --r8 1,642,869 B / `77bab0ad…`,
+  OneSignal --r8 3,827,339 B / `3c44d80e…`, OneSignal --proguard
+  3,973,597 B / `810c5204…`, XtendTest 9,077 B / `2405a2fb…`,
+  PropTest --r8 6,091 B. (`--maven` resolver; sandbox Gradle is broken
+  environmentally. `TMPDIR=~/workspace/.tmp`,
+  `JAVA_HOME=~/workspace/tools/jdk-17`.)
+- Negative tests, all must hold: (a) running an own jar directly with
+  `java -jar` / `java -cp` without a token fails loudly and does nothing;
+  (b) a tampered jar (one byte changed) is refused by the tool; (c) a jar
+  with the signature stripped is refused; (d) decompiled output of an
+  obfuscated jar is unreadable (spot-check with `javap` / a decompiler —
+  names scrambled).
+- 50-project matrix subset covering Java, Kotlin, Xtend, Native and
+  Lifecycle (full matrix if time allows). Windows/macOS compile-check only,
+  never claim run-tested.
+- If any piece cannot be done safely without breaking behaviour, leave it
+  out and say so honestly — never force it.
+
+## Integration notes (2026-11-24)
+
+- **Sandbox signing limit (honest):** `jarsigner` needs a TSA timestamp,
+  and Java TCP is blocked in this sandbox, so the timestamp servers are
+  unreachable from Java (curl reaches them fine). The rebuild scripts
+  stay strict — they fail loudly rather than shipping an untimestamped
+  jar — so the jars in the tree after this round are UNSIGNED. The
+  signing step itself is implemented and syntax-checked; a rebuild on a
+  normal machine must re-run the rebuild scripts so signing +
+  `jarsigner -verify -strict` pass. The manifest check (§1) is the
+  runtime enforcement and does not depend on jarsigner; jarsigner is
+  provenance only.
+- **Manifest is install state, not source:** the signed manifest +
+  `.sig` are installed by `aixfy upgrade` (or generated locally for a
+  developer checkout) and live at the install root as
+  `.aixfy-tools-manifest.json` / `.aixfy-tools-manifest.json.sig`. They
+  are NOT committed — a developer checkout has no manifest and the tool
+  warns once and proceeds (hash-checking is skipped, not faked). The
+  enforcement activates when a signed manifest is installed, i.e. at
+  the next release. Regenerate the manifest whenever a jar changes, or
+  the tool refuses to run the changed jar (hash mismatch) — that is the
+  check working, not a bug.
+- **Gradle launcher rebuild is same-version:** `scripts/rebuild-gradle-launcher-jar.sh`
+  uses the current shipped jar as its own base (there is no 9.9.1 jar in
+  the tree). At the same version the tooling-api/distribution swaps are
+  no-ops; only the module's own classes change. To bump Gradle, set
+  PREV_VERSION to the shipped version and GRADLE_VERSION to the new one.
+- **Gradle `shadowJar` wiring for the three driver-obfuscation tasks**
+  is in place in the build files but unverified (Gradle cannot run in
+  this sandbox); the rebuild scripts are the tested path.

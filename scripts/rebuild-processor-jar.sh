@@ -20,6 +20,17 @@ MVN="$HOME_DIR/workspace/maven-cache/maven2"
 WORK="$HOME_DIR/workspace/aixfy-rebuild-work/processor"
 rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/uber"
 
+# Jar security (docs/jar-security.md §2): the HMAC key material is
+# injected at build time as a generated source file; the build fails
+# loudly when the keys are missing, and the generated file is
+# gitignored (never committed). Regenerate every run so a stale
+# secret can never survive a key change.
+source "$REPO_ROOT/scripts/jar-security-keys.sh"
+jarsec_check_keys
+rm -f "$PROJ/src/main/kotlin/com/riaddeveloper/aixfy/annotationprocessor/TokenSecret.kt"
+jarsec_generate_token_secret com.riaddeveloper.aixfy.annotationprocessor \
+  "$PROJ/src/main/kotlin/com/riaddeveloper/aixfy/annotationprocessor/TokenSecret.kt"
+
 # Deterministic jar lookup: the Gradle cache can hold the same jar under
 # several hash dirs, and `head -1` on find output picked whichever the
 # filesystem returned first. Pick the newest by mtime (ties broken by
@@ -129,6 +140,12 @@ echo "obfuscated jar: $(du -h "$WORK/obfuscated.jar" | cut -f1) bytes: $(stat -c
 cp "$WORK/obfuscated.jar" "$REPO_ROOT/tools/aixfy-processor.jar"
 ls -la "$REPO_ROOT/tools/aixfy-processor.jar"
 
+echo "=== signing ==="
+# Shade first, sign last (docs/jar-security.md: jarsigner is
+# provenance, not enforcement — the Go-side manifest check is).
+# Fails loudly when the TSA is unreachable: never ship unsigned.
+jarsec_sign_jar "$REPO_ROOT/tools/aixfy-processor.jar"
+
 echo "=== smoke check ==="
 OUT_JAR="$REPO_ROOT/tools/aixfy-processor.jar"
 # javac discovers the processor through this services file; a rebuild
@@ -157,4 +174,21 @@ PYEOF
   | grep -Eq "^ +#[0-9]+ = Integer +14$" \
   || { echo "SMOKE FAIL: DesignerComponent androidMinSdk default is not 14"; exit 1; }
 echo "DesignerComponent androidMinSdk default 14 OK"
+# jarsigner provenance: the shipped jar must carry a valid signature.
+jarsec_verify_jar "$OUT_JAR"
+# No-token refusal: the processor must fail loudly without a token
+# (init runs even with no annotated elements, so a trivial source
+# is enough to exercise the gate).
+SMOKE_PROC="$WORK/no-token"
+mkdir -p "$SMOKE_PROC"
+printf 'public class Empty { }\n' > "$SMOKE_PROC/Empty.java"
+if "$JAVA_HOME/bin/javac" -cp "$OUT_JAR" \
+    -processor com.riaddeveloper.aixfy.annotationprocessor.AixfyProcessor \
+    -proc:only -d "$SMOKE_PROC" "$SMOKE_PROC/Empty.java" > "$WORK/no-token.log" 2>&1; then
+  echo "SMOKE FAIL: processor ran without a token (expected refusal)"
+  exit 1
+fi
+grep -q "refusing to run" "$WORK/no-token.log" \
+  || { echo "SMOKE FAIL: processor failure did not name the token refusal"; cat "$WORK/no-token.log"; exit 1; }
+echo "no-token refusal OK"
 echo "smoke check passed"

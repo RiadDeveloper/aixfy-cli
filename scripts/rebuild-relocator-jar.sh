@@ -1,8 +1,9 @@
 #!/bin/bash
 # Manual rebuild of aixfy-relocator.jar without Gradle (Gradle daemon TCP is
 # blocked by the sandbox runtime). Mirrors aixfy-relocator/build.gradle:
-#   kotlinc (jvmTarget 1.8) -> shadow uber jar (no ProGuard: the relocator
-#   jar is shipped unobfuscated, Main-Class RelocatorKt)
+#   kotlinc (jvmTarget 1.8) -> shadow uber jar -> ProGuard 7.4.2
+#   (dontwarn/dontnote, repackageclasses to ...relocator.internal,
+#    keep the RelocatorKt main entrypoint)
 #
 # Paths: the repo root is derived from this script's location, and the home
 # directory (Gradle cache, JDKs) defaults to $HOME and can be overridden
@@ -20,6 +21,17 @@ M2="$HOME_DIR/.gradle/caches/modules-2/files-2.1"
 MVN="$HOME_DIR/workspace/maven-cache/maven2"
 WORK="$HOME_DIR/workspace/aixfy-rebuild-work/relocator"
 rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/uber"
+
+# Jar security (docs/jar-security.md §2): the HMAC key material is
+# injected at build time as a generated source file; the build fails
+# loudly when the keys are missing, and the generated file is
+# gitignored (never committed). Regenerate every run so a stale
+# secret can never survive a key change.
+source "$REPO_ROOT/scripts/jar-security-keys.sh"
+jarsec_check_keys
+rm -f "$PROJ/src/main/kotlin/com/riaddeveloper/aixfy/relocator/TokenSecret.kt"
+jarsec_generate_token_secret com.riaddeveloper.aixfy.relocator \
+  "$PROJ/src/main/kotlin/com/riaddeveloper/aixfy/relocator/TokenSecret.kt"
 
 # Deterministic jar lookup across the Gradle cache and the local Maven
 # cache (asm-commons 9.11.1 lives in the Maven cache here): newest by
@@ -75,8 +87,15 @@ TROVE=$(find_jar "trove4j-1.0.20200330.jar")
 SCRIPT_RT=$(find_jar "kotlin-script-runtime-2.4.21.jar")
 DAEMON=$(find_jar "kotlin-daemon-embeddable-2.4.21.jar")
 COROUTINES=$(find_jar "kotlinx-coroutines-core-jvm-1.8.0.jar")
+PROGUARD=$(find_jar "proguard-base-7.4.2.jar")
+PROGUARD_CORE=$(find_jar "proguard-core-9.1.1.jar")
+PG_STDLIB8=$(find_jar "kotlin-stdlib-jdk8-1.7.20.jar")
+PG_GSON=$(find_jar "gson-2.9.0.jar")
+PG_LOG4J_API=$(find_jar "log4j-api-2.19.0.jar")
+PG_LOG4J_CORE=$(find_jar "log4j-core-2.19.0.jar")
+PG_JSON=$(find_jar "json-20220924.jar")
 
-for j in "$KOTLINC" "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$ASM" "$ASM_COMMONS" "$ASM_TREE" "$TROVE" "$SCRIPT_RT" "$DAEMON" "$COROUTINES"; do
+for j in "$KOTLINC" "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$ASM" "$ASM_COMMONS" "$ASM_TREE" "$TROVE" "$SCRIPT_RT" "$DAEMON" "$COROUTINES" "$PROGUARD" "$PROGUARD_CORE" "$PG_STDLIB8" "$PG_GSON" "$PG_LOG4J_API" "$PG_LOG4J_CORE" "$PG_JSON"; do
   [ -f "$j" ] || { echo "MISSING: $j"; exit 1; }
 done
 echo "all jars found"
@@ -144,14 +163,64 @@ with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr(zi, open(path, "rb").read())
 PYEOF
 echo "relocator jar: $(du -h "$WORK/aixfy-relocator.jar" | cut -f1) bytes: $(stat -c %s "$WORK/aixfy-relocator.jar")"
-cp "$WORK/aixfy-relocator.jar" "$REPO_ROOT/tools/aixfy-relocator.jar"
+
+echo "=== proguard ==="
+cat > "$WORK/proguard.conf" <<EOF
+-injars $WORK/aixfy-relocator.jar
+-outjars $WORK/obfuscated.jar
+-libraryjars $JAVA_HOME/jmods(!**.jar;!module-info.class)
+-include $PROJ/proguard-rules.pro
+EOF
+java -cp "$PROGUARD:$PROGUARD_CORE:$PG_STDLIB8:$PG_GSON:$PG_LOG4J_API:$PG_LOG4J_CORE:$PG_JSON" proguard.ProGuard @"$WORK/proguard.conf"
+echo "obfuscated jar: $(du -h "$WORK/obfuscated.jar" | cut -f1) bytes: $(stat -c %s "$WORK/obfuscated.jar")"
+
+# ProGuard does not promise to keep the manifest Main-Class or the
+# multi-release module-info entry: restore both deterministically
+# (the manifest gets Main-Class back when it is missing; the
+# versions/9 module-info is always stdlib-jdk7's 247-byte file).
+python3 - "$WORK/obfuscated.jar" "$STDLIB7" "$WORK/final.jar" <<'PYEOF'
+import sys, zipfile
+src, stdlib7, dst = sys.argv[1:4]
+with zipfile.ZipFile(stdlib7) as z:
+    modinfo = z.read("META-INF/versions/9/module-info.class")
+with zipfile.ZipFile(src) as zin:
+    items = [(i, zin.read(i.filename)) for i in zin.infolist() if i.filename != "module-info.class"]
+names = {i.filename for i, _ in items}
+manifest = None
+for i, data in items:
+    if i.filename == "META-INF/MANIFEST.MF":
+        manifest = data
+if manifest is None:
+    manifest = b"Manifest-Version: 1.0\r\n"
+if b"Main-Class:" not in manifest:
+    manifest = manifest.rstrip(b"\r\n") + b"\r\nMain-Class: com.riaddeveloper.aixfy.relocator.RelocatorKt\r\n\r\n"
+with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+    for info, data in items:
+        if info.filename == "META-INF/MANIFEST.MF":
+            data = manifest
+        zout.writestr(info, data)
+    zi = zipfile.ZipInfo("META-INF/versions/9/module-info.class", date_time=(1980, 1, 1, 0, 0, 0))
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zi.external_attr = 0o644 << 16
+    zout.writestr(zi, modinfo)
+print("post-processed: Main-Class + versions/9 module-info restored")
+PYEOF
+cp "$WORK/final.jar" "$REPO_ROOT/tools/aixfy-relocator.jar"
 ls -la "$REPO_ROOT/tools/aixfy-relocator.jar"
+
+echo "=== signing ==="
+# Shade first, sign last (docs/jar-security.md: jarsigner is
+# provenance, not enforcement — the Go-side manifest check is).
+# Fails loudly when the TSA is unreachable: never ship unsigned.
+jarsec_sign_jar "$REPO_ROOT/tools/aixfy-relocator.jar"
 
 echo "=== smoke check ==="
 OUT_JAR="$REPO_ROOT/tools/aixfy-relocator.jar"
 "$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.relocator.RelocatorKt >/dev/null \
   || { echo "SMOKE FAIL: RelocatorKt class not found in rebuilt jar"; exit 1; }
 echo "RelocatorKt class OK"
+# jarsigner provenance: the shipped jar must carry a valid signature.
+jarsec_verify_jar "$OUT_JAR"
 # The shipped jar carries no root module-info.class and keeps
 # stdlib-jdk7's 247-byte META-INF/versions/9/module-info.class (2.4.21
 # stdlib; the pre-B3 jar's 257-byte file was the 1.9.24-era stdlib —
@@ -166,15 +235,26 @@ info = z.getinfo("META-INF/versions/9/module-info.class")
 assert info.file_size == 247, f"SMOKE FAIL: versions/9 module-info is {info.file_size} bytes, expected 247"
 print("module-info layout OK")
 PYEOF
-# A trivial relocation must rename a class and its entry.
+# A trivial relocation must rename a class and its entry. The jar
+# refuses to run without a per-spawn token, so mint one for the
+# smoke run and pass it on FD 3 (the Linux channel the Go tool uses).
+SMOKE_TOKEN="$(jarsec_mint_token relocator)"
 SMOKE_DIR="$WORK/smoke"
 mkdir -p "$SMOKE_DIR/com/foo"
 printf 'package com.foo;\npublic class Bar { public String who() { return "bar"; } }\n' > "$SMOKE_DIR/Bar.java"
 "$JAVA_HOME/bin/javac" -d "$SMOKE_DIR" "$SMOKE_DIR/Bar.java"
 (cd "$SMOKE_DIR" && "$JAVA_HOME/bin/jar" cf in.jar com/foo/Bar.class)
 printf 'prefix com/example/repacked/\nclass com/foo/Bar\n' > "$SMOKE_DIR/spec.txt"
-java -jar "$OUT_JAR" "$SMOKE_DIR/in.jar" "$SMOKE_DIR/out.jar" "$SMOKE_DIR/spec.txt" \
+java -jar "$OUT_JAR" "$SMOKE_DIR/in.jar" "$SMOKE_DIR/out.jar" "$SMOKE_DIR/spec.txt" 3<<<"$SMOKE_TOKEN" \
   || { echo "SMOKE FAIL: relocator run failed"; exit 1; }
 "$JAVA_HOME/bin/jar" tf "$SMOKE_DIR/out.jar" | grep -q "com/example/repacked/com/foo/Bar.class" \
   || { echo "SMOKE FAIL: relocated entry missing"; exit 1; }
+# No-token refusal: the same run without a token must fail loudly.
+if java -jar "$OUT_JAR" "$SMOKE_DIR/in.jar" "$SMOKE_DIR/out2.jar" "$SMOKE_DIR/spec.txt" > "$WORK/no-token.log" 2>&1; then
+  echo "SMOKE FAIL: relocator ran without a token (expected refusal)"
+  exit 1
+fi
+grep -q "refusing to run" "$WORK/no-token.log" \
+  || { echo "SMOKE FAIL: relocator failure did not name the token refusal"; cat "$WORK/no-token.log"; exit 1; }
+echo "no-token refusal OK"
 echo "smoke check passed"

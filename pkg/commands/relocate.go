@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/utils"
 )
 
@@ -127,7 +128,8 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 	outPath := artJarPath + ".relocated"
 	args := []string{"-jar", relocatorJar, artJarPath, outPath, specPath}
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
+	// Token "relocator": the relocator jar's main validates it.
+	if err := pr.RunExecutableWithToken(bc.javaExe(), args, nil, jarsecurity.JarIDRelocator); err != nil {
 		os.Remove(outPath)
 		return fmt.Errorf("relocation failed: %w", err)
 	}

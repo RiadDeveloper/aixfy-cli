@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/utils"
 )
@@ -924,7 +925,8 @@ func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Confi
 	relocatedJar := filepath.Join(workDir, stem+".relocated.jar")
 	args := []string{"-jar", relocatorJar, inJar, relocatedJar, specPath}
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
+	// Token "relocator": the relocator jar's main validates it.
+	if err := pr.RunExecutableWithToken(bc.javaExe(), args, nil, jarsecurity.JarIDRelocator); err != nil {
 		os.Remove(relocatedJar)
 		return "", fmt.Errorf("relocation of %s failed: %w", plan.origName, err)
 	}

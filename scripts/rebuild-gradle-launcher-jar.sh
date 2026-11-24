@@ -3,15 +3,18 @@
 # without Gradle (Gradle daemon TCP is blocked by the sandbox runtime).
 # Mirrors aixfy-gradle-package/build.gradle.kts (kotlinc, jvmToolchain 11,
 # shadowJar of gradle-tooling-api + slf4j-simple + stdlib, embedding the
-# gradle-9.9.2-bin.zip resource).
+# gradle-9.9.2-bin.zip resource). The module's own classes are obfuscated
+# with ProGuard 7.4.2 (own code only — the ~140 MB tooling API stays a
+# library jar) and the final jar is signed with jarsigner
+# (docs/jar-security.md §3).
 #
 # Method: surgical replacement. The shipped jar is a ~140 MB shadow jar
 # whose dependency merges come from the Gradle shadow plugin, and the
 # plugin itself cannot resolve in this sandbox (Gradle Central is
 # unreachable from Java here), so re-running the real shadowJar build
-# is not an option. Instead this script starts from the previous
-# shipped jar (9.9.1) and swaps exactly the parts that changed with
-# the Gradle version:
+# is not an option. Instead this script starts from the shipped jar
+# (same version — see PREV_VERSION below) and swaps exactly the parts
+# that changed with the Gradle version:
 #   1. the gradle-tooling-api payload (2,394 entries in 9.9.2): every
 #      entry of the old tooling-api jar is dropped, every entry of the
 #      new one is added. Safe because the shadow build does no
@@ -46,7 +49,14 @@
 set -euo pipefail
 
 GRADLE_VERSION="9.9.2"
-PREV_VERSION="9.9.1"
+# Same-version rebuild: the base is the current shipped jar itself
+# (there is no 9.9.1 jar in the tree — it was never committed). At the
+# same version the tooling-api swap (0 dropped, 0 added, all replaced)
+# and the embedded-distribution swap are no-ops; only this module's
+# own classes (freshly compiled + obfuscated) change. To bump the
+# Gradle version, set PREV_VERSION to the currently shipped version
+# and GRADLE_VERSION to the new one.
+PREV_VERSION="9.9.2"
 # SHA-1 of gradle-tooling-api-$GRADLE_VERSION.jar as published on
 # repo.gradle.org (Gradle's own repo; the artifact is NOT on Maven
 # Central). Verify with: sha1sum <jar> (the .sha1 file beside it on
@@ -67,6 +77,17 @@ M2="$HOME_DIR/.gradle/caches/modules-2/files-2.1"
 WORK="$HOME_DIR/workspace/aixfy-rebuild-work/gradle-launcher"
 rm -rf "$WORK"; mkdir -p "$WORK/classes"
 
+# Jar security (docs/jar-security.md §2): the HMAC key material is
+# injected at build time as a generated source file; the build fails
+# loudly when the keys are missing, and the generated file is
+# gitignored (never committed). Regenerate every run so a stale
+# secret can never survive a key change.
+source "$REPO_ROOT/scripts/jar-security-keys.sh"
+jarsec_check_keys
+rm -f "$PROJ/src/main/kotlin/com/riaddeveloper/aixfy/gradlepackage/TokenSecret.kt"
+jarsec_generate_token_secret com.riaddeveloper.aixfy.gradlepackage \
+  "$PROJ/src/main/kotlin/com/riaddeveloper/aixfy/gradlepackage/TokenSecret.kt"
+
 # Deterministic jar lookup: newest by mtime wins, ties broken by path.
 find_jar() {
   local matches count picked
@@ -85,13 +106,21 @@ find_jar() {
 KOTLINC=$(find_jar "kotlin-compiler-embeddable-1.9.24.jar")
 STDLIB=$(find_jar "kotlin-stdlib-1.9.24.jar")
 SLF4J_SIMPLE=$(find_jar "slf4j-simple-1.7.36.jar")
+SLF4J_API=$(find_jar "slf4j-api-2.0.17.jar")
 TROVE=$(find_jar "trove4j-1.0.20200330.jar")
 ANNOT=$(find_jar "annotations-13.0.jar")
 SCRIPT_RT=$(find_jar "kotlin-script-runtime-1.9.24.jar")
+PROGUARD=$(find_jar "proguard-base-7.4.2.jar")
+PROGUARD_CORE=$(find_jar "proguard-core-9.1.1.jar")
+PG_STDLIB8=$(find_jar "kotlin-stdlib-jdk8-1.7.20.jar")
+PG_GSON=$(find_jar "gson-2.9.0.jar")
+PG_LOG4J_API=$(find_jar "log4j-api-2.19.0.jar")
+PG_LOG4J_CORE=$(find_jar "log4j-core-2.19.0.jar")
+PG_JSON=$(find_jar "json-20220924.jar")
 # The old tooling-api jar (entry set to drop) comes from the Gradle cache.
 OLD_TOOLING_API=$(find_jar "gradle-tooling-api-$PREV_VERSION.jar")
 
-for j in "$KOTLINC" "$STDLIB" "$SLF4J_SIMPLE" "$TROVE" "$ANNOT" "$SCRIPT_RT" "$OLD_TOOLING_API"; do
+for j in "$KOTLINC" "$STDLIB" "$SLF4J_SIMPLE" "$SLF4J_API" "$TROVE" "$ANNOT" "$SCRIPT_RT" "$OLD_TOOLING_API" "$PROGUARD" "$PROGUARD_CORE" "$PG_STDLIB8" "$PG_GSON" "$PG_LOG4J_API" "$PG_LOG4J_CORE" "$PG_JSON"; do
   [ -f "$j" ] || { echo "MISSING: $j"; exit 1; }
 done
 echo "all jars found (old tooling-api: $OLD_TOOLING_API)"
@@ -124,15 +153,50 @@ java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT" org.jetbrains.kotlin.cli.jv
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
 echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
 
+echo "=== proguard (own classes only) ==="
+# Obfuscate ONLY this module's classes (docs/jar-security.md §3):
+# the ~140 MB Gradle tooling API + slf4j + stdlib stay -libraryjars,
+# never -injars. The obfuscated classes are merged into the big jar
+# by the swap step below, in place of the plain ones.
+python3 - "$WORK/classes" "$WORK/driver-classes.jar" <<'PYEOF'
+import os, sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+    for root, dirs, files in os.walk(src):
+        dirs.sort()
+        for f in sorted(files):
+            path = os.path.join(root, f)
+            arc = os.path.relpath(path, src).replace(os.sep, "/")
+            zi = zipfile.ZipInfo(arc, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o644 << 16
+            z.writestr(zi, open(path, "rb").read())
+PYEOF
+cat > "$WORK/proguard.conf" <<EOF
+-injars $WORK/driver-classes.jar
+-outjars $WORK/driver-obfuscated.jar
+-libraryjars $TOOLING_API
+-libraryjars $SLF4J_SIMPLE
+-libraryjars $SLF4J_API
+-libraryjars $STDLIB
+-libraryjars $JAVA_HOME/jmods(!**.jar;!module-info.class)
+-include $PROJ/proguard-driver.pro
+EOF
+java -cp "$PROGUARD:$PROGUARD_CORE:$PG_STDLIB8:$PG_GSON:$PG_LOG4J_API:$PG_LOG4J_CORE:$PG_JSON" proguard.ProGuard @"$WORK/proguard.conf"
+echo "obfuscated driver classes: $(du -h "$WORK/driver-obfuscated.jar" | cut -f1)"
+
 BASE_JAR="$REPO_ROOT/tools/aixfy-gradle-$PREV_VERSION.jar"
 OUT_JAR="$REPO_ROOT/tools/aixfy-gradle-$GRADLE_VERSION.jar"
 [ -f "$BASE_JAR" ] || { echo "MISSING shipped jar to patch: $BASE_JAR"; exit 1; }
 cp "$BASE_JAR" "$WORK/orig.jar"
 
 echo "=== swapping tooling-api payload + embedded distribution + module classes ==="
-python3 - "$WORK/orig.jar" "$WORK/new.jar" "$WORK/classes" "$OLD_TOOLING_API" "$TOOLING_API" "$EMBEDDED_ZIP" "$PREV_VERSION" "$GRADLE_VERSION" <<'PYEOF'
+# The module classes merged in are the OBFUSCATED ones (see the
+# proguard step above); the .kotlin_module is carried over from the
+# plain classes dir when ProGuard drops it, so the jar keeps it.
+python3 - "$WORK/orig.jar" "$WORK/new.jar" "$WORK/classes" "$WORK/driver-obfuscated.jar" "$OLD_TOOLING_API" "$TOOLING_API" "$EMBEDDED_ZIP" "$PREV_VERSION" "$GRADLE_VERSION" <<'PYEOF'
 import os, sys, zipfile
-orig, new, classes_dir, old_tapi, new_tapi, embedded_zip, prev_ver, ver = sys.argv[1:9]
+orig, new, classes_dir, obfuscated, old_tapi, new_tapi, embedded_zip, prev_ver, ver = sys.argv[1:10]
 PKG = "com/riaddeveloper/aixfy/gradlepackage/"
 MODULE = "META-INF/aixfy-gradle-package.kotlin_module"
 MANIFEST = "META-INF/MANIFEST.MF"
@@ -170,16 +234,21 @@ with zipfile.ZipFile(orig) as zin:
         kept.append((i, zin.read(i.filename)))
 kept_names = {i.filename for i, _ in kept}
 # Fresh classes get a fixed timestamp, so the rebuilt jar is reproducible.
+# These are the OBFUSCATED driver classes (ProGuard output); the
+# manifest ProGuard writes is dropped — the shadow jar keeps its own.
 new_items = []
-for root, dirs, files in os.walk(classes_dir):
-    dirs.sort()
-    for f in sorted(files):
-        path = os.path.join(root, f)
-        arc = os.path.relpath(path, classes_dir).replace(os.sep, "/")
-        zi = zipfile.ZipInfo(arc, date_time=(1980, 1, 1, 0, 0, 0))
+with zipfile.ZipFile(obfuscated) as zob:
+    for info in zob.infolist():
+        if info.filename == MANIFEST:
+            continue
+        new_items.append((info, zob.read(info.filename)))
+if MODULE not in {i.filename for i, _ in new_items}:
+    mod_path = os.path.join(classes_dir, MODULE)
+    if os.path.isfile(mod_path):
+        zi = zipfile.ZipInfo(MODULE, date_time=(1980, 1, 1, 0, 0, 0))
         zi.compress_type = zipfile.ZIP_DEFLATED
         zi.external_attr = 0o644 << 16
-        new_items.append((zi, open(path, "rb").read()))
+        new_items.append((zi, open(mod_path, "rb").read()))
 # Tooling-api entries keep the ZipInfo they ship with (the shadow
 # plugin embeds dependency entries as published).
 for name in sorted(new_entries):
@@ -217,16 +286,26 @@ echo "rebuilt jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(stat -c %s "$WORK
 cp "$WORK/new.jar" "$OUT_JAR"
 ls -la "$OUT_JAR"
 
+echo "=== signing ==="
+# Shade first, sign last (docs/jar-security.md: jarsigner is
+# provenance, not enforcement — the Go-side manifest check is).
+# Fails loudly when the TSA is unreachable: never ship unsigned.
+jarsec_sign_jar "$OUT_JAR"
+
 echo "=== smoke check ==="
 "$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.gradlepackage.MainKt >/dev/null \
   || { echo "SMOKE FAIL: MainKt class not found in rebuilt jar"; exit 1; }
 echo "MainKt class OK"
+# jarsigner provenance: the shipped jar must carry a valid signature.
+jarsec_verify_jar "$OUT_JAR"
 # The embedded distribution must be the new one (and the old one gone),
-# the tooling-api pom.properties must name the new version, and the new
-# listEmbeddedGradleDistributions function must be in the class.
+# the tooling-api pom.properties must name the new version.
 # (List to a file first: `unzip -l | grep -q` on a 3,700-entry jar
 # lets grep exit early, unzip dies with SIGPIPE, and pipefail turns
 # that into a failure even though the entry is there.)
+# (The old check also grepped javap for listEmbeddedGradleDistributions;
+# ProGuard renames it now — the missing-resource run below exercises
+# it at runtime instead.)
 unzip -l "$OUT_JAR" > "$WORK/jar-list.txt"
 grep -q "gradle-$GRADLE_VERSION-bin.zip" "$WORK/jar-list.txt" \
   || { echo "SMOKE FAIL: embedded gradle-$GRADLE_VERSION-bin.zip missing"; exit 1; }
@@ -234,14 +313,16 @@ grep -q "gradle-$PREV_VERSION-bin.zip" "$WORK/jar-list.txt" \
   && { echo "SMOKE FAIL: old gradle-$PREV_VERSION-bin.zip still embedded"; exit 1; }
 unzip -p "$OUT_JAR" META-INF/maven/org.gradle/gradle-tooling-api/pom.properties | grep -q "version=$GRADLE_VERSION" \
   || { echo "SMOKE FAIL: tooling-api pom.properties does not say $GRADLE_VERSION"; exit 1; }
-"$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.gradlepackage.MainKt | grep -q "listEmbeddedGradleDistributions" \
-  || { echo "SMOKE FAIL: listEmbeddedGradleDistributions not in rebuilt MainKt"; exit 1; }
-echo "embedded distribution + tooling-api $GRADLE_VERSION + new function OK"
+echo "embedded distribution + tooling-api $GRADLE_VERSION OK"
+# The jar refuses to run without a per-spawn token, so mint one for
+# the smoke runs and pass it on FD 3 (the Linux channel the Go tool
+# uses). The token is captured into a variable, never echoed.
+SMOKE_TOKEN="$(jarsec_mint_token gradle-package)"
 # An unknown flag must now fail fast (before any extraction happens).
 # (Capture to a file first: the JVM exits 1 by design, and with
 # pipefail a `java ... | grep -q` pipeline reports that 1 even when
 # grep matched.)
-java -jar "$OUT_JAR" -p "$WORK/smoke-proj" --bogus-flag printDependencyPaths > "$WORK/unknown-flag.log" 2>&1 || true
+java -jar "$OUT_JAR" -p "$WORK/smoke-proj" --bogus-flag printDependencyPaths > "$WORK/unknown-flag.log" 2>&1 3<<<"$SMOKE_TOKEN" || true
 if grep -q "unknown flag" "$WORK/unknown-flag.log"; then
   echo "unknown-flag failure OK"
 else
@@ -250,10 +331,19 @@ fi
 # A missing distribution must name the embedded one(s) in the error.
 # (The project dir must exist: main() checks it before extracting.)
 mkdir -p "$WORK/smoke-proj"
-java -jar "$OUT_JAR" -p "$WORK/smoke-proj" -v 9.9.9 printDependencyPaths > "$WORK/missing-dist.log" 2>&1 || true
+java -jar "$OUT_JAR" -p "$WORK/smoke-proj" -v 9.9.9 printDependencyPaths > "$WORK/missing-dist.log" 2>&1 3<<<"$SMOKE_TOKEN" || true
 if grep -q "gradle-$GRADLE_VERSION-bin.zip" "$WORK/missing-dist.log"; then
   echo "missing-resource error lists embedded distributions OK"
 else
   echo "SMOKE FAIL: missing-resource error does not list embedded distributions"; cat "$WORK/missing-dist.log"; exit 1
 fi
+# No-token refusal: the same unknown-flag run without a token must
+# fail on the token gate, not on the flag.
+if java -jar "$OUT_JAR" -p "$WORK/smoke-proj" --bogus-flag printDependencyPaths > "$WORK/no-token.log" 2>&1; then
+  echo "SMOKE FAIL: launcher ran without a token (expected refusal)"
+  exit 1
+fi
+grep -q "refusing to run" "$WORK/no-token.log" \
+  || { echo "SMOKE FAIL: launcher failure did not name the token refusal"; cat "$WORK/no-token.log"; exit 1; }
+echo "no-token refusal OK"
 echo "smoke check passed"

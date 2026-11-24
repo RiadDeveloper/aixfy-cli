@@ -25,6 +25,7 @@ import (
 	"aixfy/pkg/config"
 	"aixfy/pkg/diagnostics"
 	"aixfy/pkg/docs"
+	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
@@ -1532,7 +1533,11 @@ func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string,
 	}
 
 	prPre := &utils.ProcessRunner{LogCallback: bc.logLine}
-	return prPre.RunExecutable(bc.javacExe(), []string{"@" + getShortPath(preArgsFile)}, env)
+	// Token "processor": the processor jar is on this javac's
+	// classpath (the -proc:none pre-pass never runs it, but the
+	// same JVM shape carries it — one token per spawn, bound to
+	// the jar on the classpath).
+	return prPre.RunExecutableWithToken(bc.javacExe(), []string{"@" + getShortPath(preArgsFile)}, env, jarsecurity.JarIDProcessor)
 }
 
 // collectKaptStubs returns every .java stub kapt generated under
@@ -1647,7 +1652,9 @@ func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string,
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	return pr.RunExecutable(bc.javacExe(), []string{"@" + getShortPath(argsFile)}, env)
+	// Token "processor": this is the single javac -proc:only pass
+	// that runs the annotation processor.
+	return pr.RunExecutableWithToken(bc.javacExe(), []string{"@" + getShortPath(argsFile)}, env, jarsecurity.JarIDProcessor)
 }
 
 func (bc *BuildCommand) compileKtFiles(cfg *config.Config, classpath []string, ktVer string, files []string) error {
@@ -1730,7 +1737,12 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar s
 	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	return pr.RunExecutable(bc.javaExe(), javaArgs, bc.processorEnv())
+	// Token "kotlin-driver": AixfyC validates it on startup. The
+	// processor also runs inside this JVM (via kapt), so the two
+	// own jars share one spawn and one token — the Java side must
+	// resolve that (driver validates, processor trusts the
+	// in-process validation); see docs/jar-security.md.
+	return pr.RunExecutableWithToken(bc.javaExe(), javaArgs, bc.processorEnv(), jarsecurity.JarIDKotlinDriver)
 }
 
 // compileKtFilesWithKaptCli is the fallback compilation path when
@@ -1892,7 +1904,9 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 	// (KotlinCompiler.kt). A single kotlinc run cannot do both in
 	// stubs mode.
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	if err := pr.RunExecutable(bc.javaExe(), javaArgs, bc.processorEnv()); err != nil {
+	// Token "processor": the processor runs inside this JVM via
+	// kapt (the stock kotlinc engine itself validates no token).
+	if err := pr.RunExecutableWithToken(bc.javaExe(), javaArgs, bc.processorEnv(), jarsecurity.JarIDProcessor); err != nil {
 		return err
 	}
 
@@ -1916,7 +1930,8 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 	}
 	javaArgs2 := append(append([]string(nil), javaArgs[:len(javaArgs)-1]...), "@"+getShortPath(compileArgsFile))
 	pr2 := &utils.ProcessRunner{LogCallback: bc.logLine}
-	return pr2.RunExecutable(bc.javaExe(), javaArgs2, bc.processorEnv())
+	// Token "processor": same JVM shape as stage 1 (see above).
+	return pr2.RunExecutableWithToken(bc.javaExe(), javaArgs2, bc.processorEnv(), jarsecurity.JarIDProcessor)
 }
 
 // resolveKotlinLanguageVersion resolves the -language-version /
@@ -2657,10 +2672,10 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	return pr.RunExecutable(bc.javaExe(), args, nil)
+	// Token "desugar": the desugar jar's main runs in this JVM.
+	return pr.RunExecutableWithToken(bc.javaExe(), args, nil, jarsecurity.JarIDDesugar)
 }
 
-// providedLibraryJars returns the provided dependencies' classpath
 // jars for a shrinker (ProGuard, R8, or D8 --lib): the same list all
 // three used to build inline, now shared so the stdlib collapse
 // below applies to all of them at once. The Kotlin stdlib is
@@ -4009,6 +4024,15 @@ func (bc *BuildCommand) deannotateSources(sourcesJarPath string, cfg *config.Con
 	desugarJar, err := bc.fs.ResolveFilePath("tools", "aixfy-desugar.jar")
 	if err != nil {
 		return fmt.Errorf("failed to locate aixfy-desugar.jar: %w", err)
+	}
+	// Hash-check the desugar jar against the signed manifest. No
+	// token here: this step runs `java Deannotate.java ...` — the
+	// generated Deannotate main, not the desugar jar's code — so
+	// no own-jar code executes in this JVM (the desugar jar is
+	// only on the classpath, and Deannotate's ASM classes come
+	// from asmJar, not from it).
+	if err := verifyOwnJarFile(bc.fs, bc.lgr, desugarJar); err != nil {
+		return err
 	}
 	// Deannotate.java imports org.objectweb.asm.*. The desugar jar does not
 	// contain ASM classes (ProGuard repackaged them under

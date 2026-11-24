@@ -5,6 +5,13 @@ import java.io.File
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
+    // Token gate FIRST: this jar only runs under the aixfy CLI.
+    try {
+        TokenGate.requireValidToken()
+    } catch (e: IllegalStateException) {
+        System.err.println(e.message)
+        exitProcess(1)
+    }
     var projectDirStr = ""
     var gradleUserHomeStr = ""
     val tasks = mutableListOf<String>()

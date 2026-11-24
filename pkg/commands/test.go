@@ -2,6 +2,7 @@ package commands
 
 import (
 	"aixfy/pkg/config"
+	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
@@ -951,12 +952,15 @@ func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, aixfycJar,
 		"@"+getShortPath(argsFile),
 	)
 	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
-	return pr.RunExecutable(bc.javaExe(), javaArgs, services.AppendAnnotationsJarEnv([]string{
+	// Token "kotlin-driver": AixfyC validates it on startup (same
+	// dual-jar note as the build's compileKtFilesWithAixfyC — the
+	// processor also runs inside this JVM via kapt).
+	return pr.RunExecutableWithToken(bc.javaExe(), javaArgs, services.AppendAnnotationsJarEnv([]string{
 		"AIXFY_PROJECT_ROOT=" + tc.fs.Cwd,
 		"AIXFY_VERSION=" + utils.PackageVersion,
 		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
 		"AIXFY_HOME=" + tc.fs.AIXFYHomeDir,
-	}, tc.fs))
+	}, tc.fs), jarsecurity.JarIDKotlinDriver)
 }
 
 func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, testCp, files []string, outDir, ktVer string) error {

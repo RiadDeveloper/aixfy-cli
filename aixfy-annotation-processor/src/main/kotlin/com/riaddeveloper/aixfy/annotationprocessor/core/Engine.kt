@@ -74,6 +74,12 @@ class AixfyProcessor : AbstractProcessor() {
 
     @Synchronized
     override fun init(processingEnv: ProcessingEnvironment) {
+        // Token gate FIRST: this jar only runs under the aixfy CLI.
+        // Throws (failing the build loudly) without a valid token.
+        // Runs inside the javac JVM; also under kapt inside the
+        // aixfyc JVM, where it accepts the kotlin-driver token
+        // (see TokenGate) — env/FD propagate there.
+        TokenGate.requireValidToken()
         super.init(processingEnv)
         messager = processingEnv.messager
         elementUtils = processingEnv.elementUtils

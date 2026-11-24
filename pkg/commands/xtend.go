@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
 )
@@ -112,6 +113,9 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir
 		}
 	}
 	pr := &utils.ProcessRunner{LogCallback: collecting}
+	// No token here: this is the Eclipse-engine fallback, which
+	// runs third-party engine jars from the sync box, not our
+	// AixfyXtend driver.
 	if err := pr.RunExecutable(javaExe, args, nil); err != nil {
 		return nil, fmt.Errorf("Xtend compiler failed: %w\ncompiler output:\n%s", err, strings.Join(output, "\n"))
 	}
@@ -156,7 +160,9 @@ func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []strin
 		}
 	}
 	pr := &utils.ProcessRunner{LogCallback: collecting}
-	if err := pr.RunExecutable(javaExe, args, nil); err != nil {
+	// Token "xtend-driver": the AixfyXtend driver validates it on
+	// startup.
+	if err := pr.RunExecutableWithToken(javaExe, args, nil, jarsecurity.JarIDXtendDriver); err != nil {
 		return nil, fmt.Errorf("Xtend compiler failed: %w\ncompiler output:\n%s", err, strings.Join(output, "\n"))
 	}
 	return output, nil

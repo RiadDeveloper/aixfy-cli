@@ -35,6 +35,24 @@ compileKotlin {
     }
 }
 
+// Jar security (docs/jar-security.md §2): the HMAC key material is
+// injected at build time as a generated source file (TokenSecret.kt);
+// the build fails loudly when the keys are missing, and the
+// generated file is gitignored (never committed). The rebuild script
+// (scripts/rebuild-desugar-jar.sh) does the same generation.
+task generateTokenSecret {
+    doLast {
+        def outFile = file("src/main/kotlin/com/riaddeveloper/aixfy/desugarcore/TokenSecret.kt")
+        outFile.parentFile.mkdirs()
+        exec {
+            commandLine "bash", "-c",
+                "source \"${rootProject.projectDir}/../scripts/jar-security-keys.sh\" && " +
+                "jarsec_generate_token_secret com.riaddeveloper.aixfy.desugarcore \"${outFile.absolutePath}\""
+        }
+    }
+}
+compileKotlin.dependsOn generateTokenSecret
+
 shadowJar {
     archiveBaseName.set('aixfy-desugar')
     archiveClassifier.set('')

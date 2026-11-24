@@ -28,6 +28,10 @@
 #   a file actually changed. The manifest needs no checksum of its
 #   own: the archive is verified against its .sha256, and every
 #   extracted file is verified against the manifest before install.
+#   AIXFY-tools-<version>.manifest.json.sig — the detached Ed25519
+#   signature over the exact manifest bytes (docs/jar-security.md
+#   §1). `aixfy upgrade` verifies it before trusting the manifest;
+#   the release fails loudly here when the signing keys are missing.
 #   User data is never in the tools archive: the dependency store
 #   (dependencies/, old name repository/) and cache/ are machine-local
 #   and excluded here, exactly as package.sh excludes them from dist/.
@@ -220,6 +224,15 @@ echo "$(sha256_file "$OUT_DIR/$TOOLS_ARCHIVE")  $TOOLS_ARCHIVE" > "$OUT_DIR/$TOO
 } > "$OUT_DIR/$TOOLS_MANIFEST"
 rm -rf "$TOOLS_STAGE"
 echo "  tools archive: $(wc -c < "$OUT_DIR/$TOOLS_ARCHIVE" | tr -d ' ') bytes, manifest: $(wc -l < "$OUT_DIR/$TOOLS_MANIFEST" | tr -d ' ') lines"
+# Jar security (docs/jar-security.md §1): sign the tools manifest
+# with the Ed25519 key and verify the signature right away. The
+# .sig ships alongside the manifest in the release; `aixfy upgrade`
+# verifies it before trusting the manifest. Fails loudly when the
+# signing keys are missing — never publish an unsigned manifest.
+source scripts/jar-security-keys.sh
+jarsec_check_keys
+jarsec_sign_manifest "$OUT_DIR/$TOOLS_MANIFEST"
+jarsec_verify_manifest "$OUT_DIR/$TOOLS_MANIFEST"
 
 # Smoke test the archives that were actually built — not a separately
 # built binary. Every zip must list cleanly and contain exactly the
@@ -329,6 +342,7 @@ gh release create "$VERSION" \
   "$OUT_DIR/$TOOLS_ARCHIVE" \
   "$OUT_DIR/$TOOLS_ARCHIVE.sha256" \
   "$OUT_DIR/$TOOLS_MANIFEST" \
+  "$OUT_DIR/$TOOLS_MANIFEST.sig" \
   --title "AIXFY $VERSION" \
   --notes "$NOTES"
 

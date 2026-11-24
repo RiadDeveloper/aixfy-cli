@@ -349,6 +349,13 @@ fun remapServiceName(name: String, spec: RelocationSpec): String {
 }
 
 fun main(args: Array<String>) {
+    // Token gate FIRST: this jar only runs under the aixfy CLI.
+    try {
+        TokenGate.requireValidToken()
+    } catch (e: IllegalStateException) {
+        System.err.println(e.message)
+        exitProcess(1)
+    }
     if (args.size != 3) {
         System.err.println("Usage: relocator.jar <input.jar> <output.jar> <spec.txt>")
         exitProcess(2)

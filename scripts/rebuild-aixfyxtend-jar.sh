@@ -23,7 +23,10 @@
 # unmodified, so their attribution travels with the jar; a generated
 # META-INF/AIXFYXTEND-NOTICE.txt lists every bundled component with
 # its license, so attribution is complete even where duplicate
-# license files collapse to one.
+# license files collapse to one. The driver's own classes are
+# obfuscated with ProGuard 7.4.2 (driver only — the engine jars stay
+# -libraryjars) and the final jar is signed with jarsigner
+# (docs/jar-security.md §3).
 #
 # The merge is done with Python's zipfile, NOT the `jar` tool:
 # `jar xf`/`jar cfm` mangle non-ASCII entry names and synthesize a
@@ -49,6 +52,17 @@ USTORE="$HOME_DIR/.config/aixfy/dependencies"
 RSTORE="$REPO_ROOT/dependencies"
 WORK="$HOME_DIR/workspace/aixfy-rebuild-work/aixfyxtend"
 rm -rf "$WORK"; mkdir -p "$WORK/classes"
+
+# Jar security (docs/jar-security.md §2): the HMAC key material is
+# injected at build time as a generated source file; the build fails
+# loudly when the keys are missing, and the generated file is
+# gitignored (never committed). Regenerate every run so a stale
+# secret can never survive a key change.
+source "$REPO_ROOT/scripts/jar-security-keys.sh"
+jarsec_check_keys
+rm -f "$PROJ/src/main/kotlin/com/riaddeveloper/aixfy/xtendcompiler/TokenSecret.kt"
+jarsec_generate_token_secret com.riaddeveloper.aixfy.xtendcompiler \
+  "$PROJ/src/main/kotlin/com/riaddeveloper/aixfy/xtendcompiler/TokenSecret.kt"
 
 # The 42 engine artifacts (group:artifact:version), exactly as the
 # tool's resolver returns them for org.eclipse.xtend.core 2.38.0.
@@ -146,6 +160,16 @@ COROUTINES=$(find_jar "kotlinx-coroutines-core-jvm-1.8.0.jar")
 for j in "$KOTLINC" "$STDLIB" "$TROVE" "$ANNOT" "$SCRIPT_RT" "$DAEMON" "$COROUTINES"; do
   [ -f "$j" ] || { echo "MISSING kotlinc jar: $j"; exit 1; }
 done
+PROGUARD=$(find_jar "proguard-base-7.4.2.jar")
+PROGUARD_CORE=$(find_jar "proguard-core-9.1.1.jar")
+PG_STDLIB8=$(find_jar "kotlin-stdlib-jdk8-1.7.20.jar")
+PG_GSON=$(find_jar "gson-2.9.0.jar")
+PG_LOG4J_API=$(find_jar "log4j-api-2.19.0.jar")
+PG_LOG4J_CORE=$(find_jar "log4j-core-2.19.0.jar")
+PG_JSON=$(find_jar "json-20220924.jar")
+for j in "$PROGUARD" "$PROGUARD_CORE" "$PG_STDLIB8" "$PG_GSON" "$PG_LOG4J_API" "$PG_LOG4J_CORE" "$PG_JSON"; do
+  [ -f "$j" ] || { echo "MISSING proguard jar: $j"; exit 1; }
+done
 
 ENGINE_JARS=()
 for coord in "${ENGINE_COORDS[@]}"; do
@@ -166,15 +190,48 @@ java -cp "$KOTLINC:$STDLIB:$TROVE:$SCRIPT_RT:$ANNOT:$DAEMON:$COROUTINES" org.jet
   $(find "$PROJ/src/main/kotlin" -name '*.kt' | sort)
 echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
 
+echo "=== proguard (driver classes only) ==="
+# Obfuscate ONLY the driver classes (docs/jar-security.md §3): the
+# 42 engine jars stay -libraryjars, never -injars. The obfuscated
+# classes are merged into the shadow jar below, in place of the
+# plain ones.
+python3 - "$WORK/classes" "$WORK/driver-classes.jar" <<'PYEOF'
+import os, sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+    for root, dirs, files in os.walk(src):
+        dirs.sort()
+        for f in sorted(files):
+            path = os.path.join(root, f)
+            arc = os.path.relpath(path, src).replace(os.sep, "/")
+            zi = zipfile.ZipInfo(arc, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o644 << 16
+            z.writestr(zi, open(path, "rb").read())
+PYEOF
+{
+  printf -- '-injars %s\n' "$WORK/driver-classes.jar"
+  printf -- '-outjars %s\n' "$WORK/driver-obfuscated.jar"
+  for ej in "${ENGINE_JARS[@]}" "$STDLIB"; do printf -- '-libraryjars %s\n' "$ej"; done
+  printf -- '-libraryjars %s\n' "$JAVA_HOME/jmods(!**.jar;!module-info.class)"
+  printf -- '-include %s\n' "$PROJ/proguard-driver.pro"
+} > "$WORK/proguard.conf"
+java -cp "$PROGUARD:$PROGUARD_CORE:$PG_STDLIB8:$PG_GSON:$PG_LOG4J_API:$PG_LOG4J_CORE:$PG_JSON" proguard.ProGuard @"$WORK/proguard.conf"
+echo "obfuscated driver classes: $(du -h "$WORK/driver-obfuscated.jar" | cut -f1)"
+
 OUT_JAR="$REPO_ROOT/compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar"
 mkdir -p "$(dirname "$OUT_JAR")"
 
 echo "=== building shadow jar ==="
 # The coordinate list is passed through for the generated NOTICE file.
-python3 - "$WORK/new.jar" "$WORK/classes" "${ENGINE_JARS[@]}" "$STDLIB" <<PYEOF
+# The obfuscated driver classes are merged in place of the plain
+# ones (they win over any same-named entry, none expected); the
+# .kotlin_module is carried over from the plain classes dir when
+# ProGuard drops it, so the jar keeps it.
+python3 - "$WORK/new.jar" "$WORK/classes" "$WORK/driver-obfuscated.jar" "${ENGINE_JARS[@]}" "$STDLIB" <<PYEOF
 import os, sys, zipfile
-out, classes_dir = sys.argv[1], sys.argv[2]
-inputs = sys.argv[3:]
+out, classes_dir, obfuscated = sys.argv[1], sys.argv[2], sys.argv[3]
+inputs = sys.argv[4:]
 coords = """$(printf '%s\n' "${ENGINE_COORDS[@]}")"""
 seen = {}          # name -> (data, source jar)
 services = {}      # service name -> [lines in first-seen order]
@@ -206,12 +263,17 @@ for src in inputs:
             if name not in seen:
                 seen[name] = zin.read(name)
 # AixfyXtend's own classes win over any same-named entry (none expected).
-for root, dirs, files in os.walk(classes_dir):
-    dirs.sort()
-    for f in sorted(files):
-        path = os.path.join(root, f)
-        arc = os.path.relpath(path, classes_dir).replace(os.sep, "/")
-        seen[arc] = open(path, "rb").read()
+# These are the OBFUSCATED driver classes (ProGuard output); the
+# manifest ProGuard writes is dropped — the shadow jar has its own.
+with zipfile.ZipFile(obfuscated) as zob:
+    for info in zob.infolist():
+        if info.filename == "META-INF/MANIFEST.MF":
+            continue
+        seen[info.filename] = zob.read(info.filename)
+if "META-INF/aixfyxtend.kotlin_module" not in seen:
+    mod_path = os.path.join(classes_dir, "META-INF/aixfyxtend.kotlin_module")
+    if os.path.isfile(mod_path):
+        seen["META-INF/aixfyxtend.kotlin_module"] = open(mod_path, "rb").read()
 manifest = ("Manifest-Version: 1.0\r\n"
             "Main-Class: com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt\r\n"
             "AixfyXtend-Version: 1.0.0\r\n"
@@ -252,11 +314,23 @@ echo "rebuilt jar: $(du -h "$WORK/new.jar" | cut -f1) bytes: $(stat -c %s "$WORK
 cp "$WORK/new.jar" "$OUT_JAR"
 ls -la "$OUT_JAR"
 
+echo "=== signing ==="
+# Shade first, sign last (docs/jar-security.md: jarsigner is
+# provenance, not enforcement — the Go-side manifest check is).
+# Fails loudly when the TSA is unreachable: never ship unsigned.
+jarsec_sign_jar "$OUT_JAR"
+
 echo "=== smoke check ==="
 "$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.xtendcompiler.AixfyXtendCompilerKt >/dev/null \
   || { echo "SMOKE FAIL: AixfyXtendCompilerKt class not found in rebuilt jar"; exit 1; }
 echo "AixfyXtendCompilerKt class OK"
-java -jar "$OUT_JAR" --version | grep -q "AixfyXtend 1.0.0" \
+# jarsigner provenance: the shipped jar must carry a valid signature.
+jarsec_verify_jar "$OUT_JAR"
+# The jar refuses to run without a per-spawn token, so mint one for
+# the smoke runs and pass it on FD 3 (the Linux channel the Go tool
+# uses). The token is captured into a variable, never echoed.
+SMOKE_TOKEN="$(jarsec_mint_token xtend-driver)"
+java -jar "$OUT_JAR" --version 3<<<"$SMOKE_TOKEN" | grep -q "AixfyXtend 1.0.0" \
   || { echo "SMOKE FAIL: --version did not print AixfyXtend 1.0.0"; exit 1; }
 echo "--version OK"
 # A good file must compile and emit Java; a broken file must exit 1
@@ -272,7 +346,7 @@ class Smoke {
   }
 }
 XEOF
-java -jar "$OUT_JAR" --cp "$STDLIB" --out "$SMOKE_DIR/out" "$SMOKE_DIR/src" \
+java -jar "$OUT_JAR" --cp "$STDLIB" --out "$SMOKE_DIR/out" "$SMOKE_DIR/src" 3<<<"$SMOKE_TOKEN" \
   || { echo "SMOKE FAIL: good file did not compile"; exit 1; }
 [ -f "$SMOKE_DIR/out/com/example/Smoke.java" ] \
   || { echo "SMOKE FAIL: no generated Java for good file"; exit 1; }
@@ -288,9 +362,17 @@ class Bad {
   }
 }
 XEOF
-if java -jar "$OUT_JAR" --cp "$STDLIB" --out "$SMOKE_DIR/bad/out" "$SMOKE_DIR/bad/src" 2>/dev/null; then
+if java -jar "$OUT_JAR" --cp "$STDLIB" --out "$SMOKE_DIR/bad/out" "$SMOKE_DIR/bad/src" 3<<<"$SMOKE_TOKEN" 2>/dev/null; then
   echo "SMOKE FAIL: broken file exited 0"
   exit 1
 fi
 echo "broken-file exit-1 OK"
+# No-token refusal: the --version run without a token must fail loudly.
+if java -jar "$OUT_JAR" --version > "$WORK/no-token.log" 2>&1; then
+  echo "SMOKE FAIL: xtend driver ran without a token (expected refusal)"
+  exit 1
+fi
+grep -q "refusing to run" "$WORK/no-token.log" \
+  || { echo "SMOKE FAIL: xtend failure did not name the token refusal"; cat "$WORK/no-token.log"; exit 1; }
+echo "no-token refusal OK"
 echo "smoke check passed"

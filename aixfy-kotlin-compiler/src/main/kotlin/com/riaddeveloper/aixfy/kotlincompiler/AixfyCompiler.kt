@@ -17,6 +17,13 @@ import kotlin.system.exitProcess
  * See CompilerArgs.usage() for full option reference.
  */
 fun main(rawArgs: Array<String>) {
+    // Token gate FIRST: this jar only runs under the aixfy CLI.
+    try {
+        TokenGate.requireValidToken()
+    } catch (e: IllegalStateException) {
+        System.err.println(e.message)
+        exitProcess(1)
+    }
     if (rawArgs.isEmpty() || rawArgs.any { it == "--help" || it == "-h" }) {
         println(CompilerArgs.usage())
         exitProcess(0)

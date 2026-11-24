@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"aixfy/pkg/jarsecurity"
 	"errors"
 	"strings"
 	"testing"
@@ -45,5 +46,24 @@ func TestRunExecutableTimeoutNeverMalformed(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), "%!w(") {
 			t.Fatalf("RunExecutable timeout error malformed: %q", err.Error())
 		}
+	}
+}
+
+// RunExecutableWithToken: the minted token must arrive in the child
+// on FD 3 (Linux), and must verify for the jar-id it was minted
+// for. The child reads one line from fd 3 and echoes it back; the
+// test never logs the token itself.
+func TestRunExecutableWithTokenDeliversOnFD3(t *testing.T) {
+	var got []string
+	pr := &ProcessRunner{LogCallback: func(line string) { got = append(got, line) }}
+	err := pr.RunExecutableWithToken("/bin/sh", []string{"-c", "IFS= read -r line <&3; printf '%s\n' \"$line\""}, nil, "processor")
+	if err != nil {
+		t.Fatalf("RunExecutableWithToken: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("child echoed %d lines, want 1: %v", len(got), got)
+	}
+	if err := jarsecurity.VerifyToken(got[0], "processor"); err != nil {
+		t.Fatalf("token delivered on FD 3 did not verify: %v", err)
 	}
 }

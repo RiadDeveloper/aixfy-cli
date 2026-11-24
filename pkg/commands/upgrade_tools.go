@@ -48,11 +48,23 @@ var managedToolDirs = []string{"platform", "runtime", "compilers", "optimizers",
 // without hashing the whole tree twice.
 const installedToolsManifestFile = ".aixfy-tools-manifest.json"
 
+// installedToolsManifestSigFile is the detached Ed25519 signature
+// over the exact installed-manifest bytes (base64, one line),
+// stored next to the installed manifest. The release ships it as
+// <manifest>.sig; the upgrade verifies it before trusting the
+// manifest and stores it here so runtime verification can check
+// the manifest it actually installed.
+const installedToolsManifestSigFile = ".aixfy-tools-manifest.json.sig"
+
 // toolsManifest is the release's list of tool files and their hashes.
 // Paths are slash-separated and relative to the install root (the dir
-// containing platform/, runtime/, ...).
+// containing platform/, runtime/, ...). KeyID names the Ed25519 key
+// the manifest was signed with (see pkg/jarsecurity); older
+// manifests carry no key id and verify against the single embedded
+// key.
 type toolsManifest struct {
 	Version string            `json:"version"`
+	KeyID   string            `json:"key_id,omitempty"`
 	Files   map[string]string `json:"files"`
 }
 
@@ -373,6 +385,18 @@ func selectToolChanges(libRoot string, manifest *toolsManifest) (*toolChangeSet,
 // the new installed manifest last, so a failed update never claims
 // files it did not install. It returns the list of files it changed.
 func applyToolUpdate(libRoot, extractDir, backupDir string, manifest *toolsManifest, changes *toolChangeSet) ([]string, error) {
+	return applyToolUpdateWithSig(libRoot, extractDir, backupDir, manifest, changes, nil, false)
+}
+
+// applyToolUpdateWithSig is applyToolUpdate plus the manifest
+// signature: sig is the detached signature bytes exactly as
+// downloaded (base64 text) and sigPresent says the release shipped
+// one. The .sig is written next to the installed manifest, after
+// it, so a failed update never claims a signature for files it
+// did not install. With no signature from the release, a stale
+// installed .sig is removed — it belongs to the old manifest and
+// would fail verification against the new one.
+func applyToolUpdateWithSig(libRoot, extractDir, backupDir string, manifest *toolsManifest, changes *toolChangeSet, sig []byte, sigPresent bool) ([]string, error) {
 	if err := os.MkdirAll(backupDir, 0755); err != nil {
 		return nil, err
 	}
@@ -454,6 +478,16 @@ func applyToolUpdate(libRoot, extractDir, backupDir string, manifest *toolsManif
 	}
 	if err := os.WriteFile(filepath.Join(libRoot, installedToolsManifestFile), data, 0644); err != nil {
 		return applied, fmt.Errorf("writing installed tools manifest: %w", err)
+	}
+	if sigPresent {
+		if err := os.WriteFile(filepath.Join(libRoot, installedToolsManifestSigFile), sig, 0644); err != nil {
+			return applied, fmt.Errorf("writing installed tools manifest signature: %w", err)
+		}
+	} else {
+		// No signature shipped: drop a stale one from the old
+		// manifest rather than leaving a .sig that fails against
+		// the new manifest. A missing file is not an error.
+		_ = os.Remove(filepath.Join(libRoot, installedToolsManifestSigFile))
 	}
 	return applied, nil
 }

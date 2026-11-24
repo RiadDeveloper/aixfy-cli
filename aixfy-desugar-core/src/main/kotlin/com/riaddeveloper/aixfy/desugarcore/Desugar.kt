@@ -14,6 +14,13 @@ fun fail(msg: String): Nothing {
 }
 
 fun main(args: Array<String>) {
+    // Token gate FIRST: this jar only runs under the aixfy CLI.
+    try {
+        TokenGate.requireValidToken()
+    } catch (e: IllegalStateException) {
+        System.err.println(e.message)
+        System.exit(1)
+    }
     val ex = ArrayList<String>()
     for (arg in args) {
         if (arg.startsWith("@")) {

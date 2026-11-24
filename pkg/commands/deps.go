@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
@@ -2288,6 +2289,12 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	if !isValidJarFile(gradleJar) {
 		return fmt.Errorf("%w: %s is not a valid jar file", errGradleJarUnavailable, gradleJar)
 	}
+	// Hash-check the launcher against the signed manifest. A
+	// mismatch or a bad manifest signature fails loudly; the
+	// no-manifest cases only warn (see verifyOwnJarFile).
+	if err := verifyOwnJarFile(dc.fs, dc.lgr, gradleJar); err != nil {
+		return err
+	}
 
 	reposBlock := gradleRepositoriesBlock(cfg.Repositories)
 
@@ -2378,8 +2385,24 @@ task printDependencyPaths {
 		args = append(args, "--gradle-user-home", filepath.Join(userHome, ".aixfy-gradle"))
 	}
 
+	// Token "gradle-package": the Gradle launcher jar validates it
+	// on startup. This site drives exec.Command directly (it needs
+	// CombinedOutput), so the token channel is set up by hand: the
+	// pipe read end goes in ExtraFiles (FD 3 on Linux), the env
+	// marker in Env, and cleanup closes the parent's read end
+	// after CombinedOutput returns (the child reads one line, so
+	// it never waits on EOF).
+	token, err := jarsecurity.MintToken(jarsecurity.JarIDGradlePackage)
+	if err != nil {
+		return err
+	}
+	tokenFiles, tokenEnv, tokenCleanup := jarsecurity.TokenChildSetup(token)
+	defer tokenCleanup()
+
 	cmd := exec.Command(javaExe, args...)
 	cmd.Dir = resolverDir
+	cmd.Env = append(os.Environ(), tokenEnv...)
+	cmd.ExtraFiles = tokenFiles
 
 	dc.lgr.Info("Resolving dependencies with Gradle...")
 	output, err := cmd.CombinedOutput()

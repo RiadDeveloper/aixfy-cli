@@ -2,6 +2,7 @@ package services
 
 import (
 	"archive/zip"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,8 +10,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/utils"
 
@@ -827,13 +830,23 @@ func (ls *LibService) findArtifact(box *resolver.CacheBox, coord string) (*resol
 
 func (ls *LibService) ProcessorJar() (string, error) {
 	if path, err := ls.fs.ResolveFilePath("tools", "aixfy-processor.jar"); err == nil {
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	art, err := ls.findArtifact(ls.BuildLibsBox, AIXFYApCoord)
 	if err != nil {
 		return "", err
 	}
-	return art.ClassesJar()
+	jar, err := art.ClassesJar()
+	if err != nil {
+		return "", err
+	}
+	// CacheBox fallback: outside the signed manifest (Maven
+	// checksum-verified instead) — warn, do not fail.
+	ls.warnJarOutsideManifest(jar)
+	return jar, nil
 }
 
 func (ls *LibService) R8Jar() (string, error) {
@@ -888,6 +901,9 @@ func (ls *LibService) findCachedJarByArtifact(substr string) (string, error) {
 func (ls *LibService) AixfycJar() (string, error) {
 	// Primary: versioned path compilers/kotlin-compiler/kotlin-compiler-<version>.jar
 	if path, err := ls.fs.ResolveFilePath("compilers", "kotlin-compiler", "kotlin-compiler-"+KotlinEngineVersion+".jar"); err == nil {
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	// Fallback: unversioned compilers/kotlin-compiler/kotlin-compiler.jar.
@@ -895,6 +911,9 @@ func (ls *LibService) AixfycJar() (string, error) {
 	// versioned one the build expects.
 	if path, err := ls.fs.ResolveFilePath("compilers", "kotlin-compiler", "kotlin-compiler.jar"); err == nil {
 		ls.lgr.Warn(fmt.Sprintf("Using unversioned kotlin-compiler.jar (expected kotlin-compiler-%s.jar) — it may be an older compiler.", KotlinEngineVersion))
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	return "", fmt.Errorf("kotlin-compiler-%s.jar not found (expected at compilers/kotlin-compiler/)", KotlinEngineVersion)
@@ -909,6 +928,9 @@ func (ls *LibService) AixfycJar() (string, error) {
 func (ls *LibService) AixfyXtendJar() (string, error) {
 	// Primary: versioned path compilers/xtend-compiler/aixfy-xtend-compiler-<version>.jar
 	if path, err := ls.fs.ResolveFilePath("compilers", "xtend-compiler", "aixfy-xtend-compiler-"+XtendVersion+".jar"); err == nil {
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	// Fallback: unversioned compilers/xtend-compiler/aixfy-xtend-compiler.jar.
@@ -916,6 +938,9 @@ func (ls *LibService) AixfyXtendJar() (string, error) {
 	// versioned one the build expects.
 	if path, err := ls.fs.ResolveFilePath("compilers", "xtend-compiler", "aixfy-xtend-compiler.jar"); err == nil {
 		ls.lgr.Warn(fmt.Sprintf("Using unversioned aixfy-xtend-compiler.jar (expected aixfy-xtend-compiler-%s.jar) — it may be an older compiler.", XtendVersion))
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	return "", fmt.Errorf("aixfy-xtend-compiler-%s.jar not found (expected at compilers/xtend-compiler/)", XtendVersion)
@@ -951,13 +976,23 @@ func (ls *LibService) PgJars() ([]string, error) {
 
 func (ls *LibService) DesugarJar() (string, error) {
 	if path, err := ls.fs.ResolveFilePath("tools", "aixfy-desugar.jar"); err == nil {
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	art, err := ls.findArtifact(ls.BuildLibsBox, DesugarCoord)
 	if err != nil {
 		return "", err
 	}
-	return art.ClassesJar()
+	jar, err := art.ClassesJar()
+	if err != nil {
+		return "", err
+	}
+	// CacheBox fallback: outside the signed manifest (Maven
+	// checksum-verified instead) — warn, do not fail.
+	ls.warnJarOutsideManifest(jar)
+	return jar, nil
 }
 
 // DesugarJdkLibsJar returns the desugared JDK library implementations
@@ -1034,12 +1069,82 @@ func (ls *LibService) DesugarJdkLibsConfig() (string, error) {
 
 func (ls *LibService) RelocatorJar() (string, error) {
 	if path, err := ls.fs.ResolveFilePath("tools", "aixfy-relocator.jar"); err == nil {
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	if path, err := ls.findCachedJarByArtifact("relocator"); err == nil {
+		// CacheBox fallback: outside the signed manifest (Maven
+		// checksum-verified instead) — warn, do not fail.
+		ls.warnJarOutsideManifest(path)
 		return path, nil
 	}
 	return "", fmt.Errorf("aixfy-relocator.jar not found (expected at tools/)")
+}
+
+// verifyOwnJar checks one bundled own jar against the signed tools
+// manifest (pkg/jarsecurity.VerifyJar). A hash mismatch or a bad
+// manifest signature fails loudly — the jar is never run. The
+// no-manifest cases (no manifest file, unsigned manifest, jar not
+// listed) only warn once per process: a developer checkout or a
+// legacy install has no signed manifest yet, and failing those
+// would break every build that predates manifest signing. See
+// jarsecurity.VerifyJar for the exact policy.
+func (ls *LibService) verifyOwnJar(path string) error {
+	root, ok := ls.fs.ResolveLibPath()
+	if !ok {
+		ls.warnJarVerificationOnce("no-install-root", "jar security: cannot resolve the install root — skipping manifest verification")
+		return nil
+	}
+	err := jarsecurity.VerifyJar(root, path)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, jarsecurity.ErrNoManifest) || errors.Is(err, jarsecurity.ErrNoManifestSignature) || errors.Is(err, jarsecurity.ErrNoManifestEntry) {
+		ls.warnJarVerificationOnce(errKind(err), fmt.Sprintf("jar security: %v — proceeding without full manifest verification for %s", err, path))
+		return nil
+	}
+	return err
+}
+
+// errKind maps a sentinel VerifyJar error to a stable dedup key
+// for the once-per-process warning.
+func errKind(err error) string {
+	switch {
+	case errors.Is(err, jarsecurity.ErrNoManifest):
+		return "no-manifest"
+	case errors.Is(err, jarsecurity.ErrNoManifestSignature):
+		return "no-manifest-signature"
+	case errors.Is(err, jarsecurity.ErrNoManifestEntry):
+		return "no-manifest-entry"
+	default:
+		return "other"
+	}
+}
+
+// warnJarOutsideManifest warns (once per process) that a jar came
+// from the CacheBox fallback instead of the signed install tree.
+func (ls *LibService) warnJarOutsideManifest(path string) {
+	ls.warnJarVerificationOnce("box-fallback", fmt.Sprintf("jar security: %s is outside the signed manifest (CacheBox fallback, Maven checksum-verified) — proceeding without manifest verification", path))
+}
+
+var (
+	jarWarnMu sync.Mutex
+	jarWarned = map[string]bool{}
+)
+
+// warnJarVerificationOnce logs a jar-security warning at most once
+// per process per key: a build resolves the same jars many times,
+// and repeating the warning on every call would spam the log.
+func (ls *LibService) warnJarVerificationOnce(key, msg string) {
+	jarWarnMu.Lock()
+	defer jarWarnMu.Unlock()
+	if jarWarned[key] {
+		return
+	}
+	jarWarned[key] = true
+	ls.lgr.Warn(msg)
 }
 
 func (ls *LibService) HasLocalKotlin(ktVersion string) bool {

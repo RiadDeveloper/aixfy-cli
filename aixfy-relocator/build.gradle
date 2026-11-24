@@ -47,12 +47,30 @@ shadowJar {
     exclude 'LICENSE'
 }
 
-task copyRelocatorJar(type: Copy, dependsOn: shadowJar) {
+task obfuscateRelocatorJar(type: proguard.gradle.ProGuardTask, dependsOn: shadowJar) {
+    injars shadowJar.archiveFile
+    outjars "${buildDir}/libs/aixfy-relocator-obfuscated.jar"
+
+    def javaHome = System.getProperty("java.home")
+    def rtJar = file("${javaHome}/lib/rt.jar")
+    if (rtJar.exists()) {
+        libraryjars rtJar
+    } else {
+        def jmodsDir = file("${javaHome}/jmods")
+        if (jmodsDir.exists()) {
+            libraryjars jmodsDir, jarfilter: '!**.jar', classfilter: '!module-info.class'
+        }
+    }
+
+    configuration 'proguard-rules.pro'
+}
+
+task copyRelocatorJar(type: Copy, dependsOn: obfuscateRelocatorJar) {
     def toolsDir = file("${rootProject.projectDir}/../tools")
     doFirst {
         toolsDir.mkdirs()
     }
-    from "${buildDir}/libs/aixfy-relocator.jar"
+    from "${buildDir}/libs/aixfy-relocator-obfuscated.jar"
     into toolsDir
     rename { 'aixfy-relocator.jar' }
 }

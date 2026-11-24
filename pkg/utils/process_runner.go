@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"aixfy/pkg/jarsecurity"
 )
 
 // ProcessRunner handles executing external commands and forwarding stdout/stderr to a callback.
@@ -20,6 +22,13 @@ type ProcessRunner struct {
 	// not hang it forever. Set it lower only for commands known to be
 	// quick; javac, R8 and the resolvers can legitimately take minutes.
 	Timeout time.Duration
+	// ExtraFiles, when set, are inherited by the child process
+	// (ExtraFiles[0] becomes FD 3 there, and so on). Callers that
+	// set this own the files: close the parent's copies after
+	// Start — RunExecutableWithToken does this for the token pipe
+	// via its cleanup. Plain RunExecutable callers pass nil, and
+	// their behaviour is unchanged.
+	ExtraFiles []*os.File
 }
 
 // defaultProcessTimeout is the cap applied when Timeout is unset.
@@ -27,6 +36,32 @@ const defaultProcessTimeout = 30 * time.Minute
 
 // RunExecutable starts the specified executable with arguments and extra environment variables.
 func (pr *ProcessRunner) RunExecutable(exe string, args []string, extraEnv []string) error {
+	return pr.runExecutable(exe, args, extraEnv, pr.ExtraFiles, nil)
+}
+
+// RunExecutableWithToken is RunExecutable for a child JVM that
+// loads one of the tool's own jars (docs/jar-security.md §2): it
+// mints a fresh one-time token for jarID, hands it to the child
+// over FD 3 (Linux) or the AIXFY_TOKEN environment variable
+// (Windows/macOS), and closes the parent's copy of the pipe after
+// the child has started. A minting failure fails before anything
+// is spawned. Callers that do not pass a token keep the old
+// behaviour exactly — RunExecutable never mints one.
+func (pr *ProcessRunner) RunExecutableWithToken(exe string, args []string, extraEnv []string, jarID string) error {
+	token, err := jarsecurity.MintToken(jarID)
+	if err != nil {
+		return err
+	}
+	extraFiles, tokenEnv, cleanup := jarsecurity.TokenChildSetup(token)
+	env := append(append([]string(nil), extraEnv...), tokenEnv...)
+	files := append(append([]*os.File(nil), pr.ExtraFiles...), extraFiles...)
+	// cleanup runs after Start (the child holds its own dup of
+	// the read end by then) and on a Start failure; it must not
+	// run before Start, or the child inherits a closed fd.
+	return pr.runExecutable(exe, args, env, files, cleanup)
+}
+
+func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []string, extraFiles []*os.File, afterStart func()) error {
 	timeout := pr.Timeout
 	if timeout <= 0 {
 		timeout = defaultProcessTimeout
@@ -38,6 +73,9 @@ func (pr *ProcessRunner) RunExecutable(exe string, args []string, extraEnv []str
 	// Configure environment variables
 	cmd.Env = os.Environ()
 	cmd.Env = append(cmd.Env, extraEnv...)
+	if len(extraFiles) > 0 {
+		cmd.ExtraFiles = extraFiles
+	}
 
 	// Pipe output
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -50,13 +88,22 @@ func (pr *ProcessRunner) RunExecutable(exe string, args []string, extraEnv []str
 	}
 
 	if err := cmd.Start(); err != nil {
+		if afterStart != nil {
+			afterStart()
+		}
 		return err
 	}
+	if afterStart != nil {
+		afterStart()
+	}
 
-	// Read output concurrently. cmd.Wait() only waits for the process to
-	// exit, NOT for the pipes to drain — so wait for both readers to
-	// finish too, or the last lines of output (often the actual error)
-	// can be lost when the caller moves on.
+	// Read output concurrently, and drain the readers BEFORE
+	// cmd.Wait(). Go's Wait closes the parent's pipe ends when it
+	// sees the child exit, so calling Wait first races the readers
+	// and loses the tail of the output (the last lines — often the
+	// actual error). The readers reach EOF when the child exits
+	// (its pipe write ends close), so waiting for them first does
+	// not deadlock; only then is the child reaped with Wait.
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -68,8 +115,8 @@ func (pr *ProcessRunner) RunExecutable(exe string, args []string, extraEnv []str
 		pr.streamOutput(stderrPipe)
 	}()
 
-	waitErr := cmd.Wait()
 	wg.Wait()
+	waitErr := cmd.Wait()
 	if ctx.Err() == context.DeadlineExceeded {
 		return timeoutError(exe, timeout, waitErr)
 	}

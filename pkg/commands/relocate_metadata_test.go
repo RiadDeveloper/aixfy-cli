@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"aixfy/pkg/jarsecurity"
 )
 
 // Regression test for the relocator's Kotlin @Metadata blind spot
@@ -193,7 +195,19 @@ func TestRelocateRewritesKotlinMetadataDescriptors(t *testing.T) {
 		t.Fatal(err)
 	}
 	outJar := filepath.Join(dir, "out.jar")
+	// The relocator jar only runs under the aixfy CLI
+	// (docs/jar-security.md): mint a one-time token for this spawn,
+	// exactly as the production relocator call does — FD 3 on Linux,
+	// env fallback elsewhere.
+	token, err := jarsecurity.MintToken("relocator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenFiles, tokenEnv, tokenCleanup := jarsecurity.TokenChildSetup(token)
+	defer tokenCleanup()
 	cmd = exec.Command(java, "-jar", relocatorJar, inJar, outJar, specPath)
+	cmd.Env = append(os.Environ(), tokenEnv...)
+	cmd.ExtraFiles = tokenFiles
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("relocator failed: %v\n%s", err, out)
 	}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
@@ -278,7 +279,7 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	}
 	manifestName := toolsManifestName(releaseVersion)
 	toolsName := toolsArchiveName(releaseVersion)
-	var downloadURL, checksumURL, manifestURL, toolsURL, toolsChecksumURL string
+	var downloadURL, checksumURL, manifestURL, manifestSigURL, toolsURL, toolsChecksumURL string
 	for _, asset := range release.Assets {
 		switch asset.Name {
 		case archiveName:
@@ -287,6 +288,8 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 			checksumURL = asset.URL
 		case manifestName:
 			manifestURL = asset.URL
+		case manifestName + ".sig":
+			manifestSigURL = asset.URL
 		case toolsName:
 			toolsURL = asset.URL
 		case toolsName + ".sha256":
@@ -366,7 +369,13 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		// only: leave the tool files exactly as they are.
 		u.lgr.Info("This release has no tools manifest — tool files left as-is.")
 	} else {
-		manifest, err := u.downloadToolsManifest(manifestURL, token)
+		// The manifest signature is verified inside
+		// downloadToolsManifest before the manifest is trusted at
+		// all: a bad signature refuses the upgrade outright. A
+		// missing .sig (old release) only warns — the jars are
+		// still hash-checked against the manifest itself, and the
+		// download was checksum-verified above.
+		manifest, manifestSig, manifestSigPresent, err := u.downloadToolsManifest(manifestURL, manifestSigURL, token)
 		if err != nil {
 			u.lgr.Err(fmt.Sprintf("Failed to download tools manifest: %v", err))
 			os.Remove(archivePath)
@@ -416,7 +425,7 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 				os.Remove(archivePath)
 				return 1
 			}
-			appliedTools, err = applyToolUpdate(libRoot, toolsExtractDir, toolsBackupDir, manifest, toolChanges)
+			appliedTools, err = applyToolUpdateWithSig(libRoot, toolsExtractDir, toolsBackupDir, manifest, toolChanges, manifestSig, manifestSigPresent)
 			os.Remove(toolsPath)
 			os.RemoveAll(toolsExtractDir)
 			if err != nil {
@@ -526,23 +535,55 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 }
 
 // downloadToolsManifest fetches and parses a release's tools manifest.
-func (u *UpgradeCommand) downloadToolsManifest(url, token string) (*toolsManifest, error) {
+// It also fetches the detached manifest signature (sigURL, empty when
+// the release ships none) and verifies it over the exact manifest
+// bytes before trusting the manifest at all. It returns the manifest,
+// the raw signature bytes, and whether a signature was present:
+//   - signature present and valid → trusted, sig returned for storage.
+//   - signature present and INVALID → error, the upgrade refuses.
+//   - signature absent (old release) → a loud warning, and the caller
+//     proceeds: the jars are still hash-checked against the manifest,
+//     and the download itself was checksum-verified by the caller.
+func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token string) (*toolsManifest, []byte, bool, error) {
 	resp, err := u.getWithToken(url, token)
 	if err != nil {
-		return nil, err
+		return nil, nil, false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("bad status: %s", resp.Status)
+		return nil, nil, false, fmt.Errorf("bad status: %s", resp.Status)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("failed to read tools manifest: %w", err)
 	}
 	var m toolsManifest
-	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
-		return nil, fmt.Errorf("failed to decode tools manifest: %w", err)
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, nil, false, fmt.Errorf("failed to decode tools manifest: %w", err)
 	}
 	if len(m.Files) == 0 {
-		return nil, fmt.Errorf("tools manifest lists no files")
+		return nil, nil, false, fmt.Errorf("tools manifest lists no files")
 	}
-	return &m, nil
+	if sigURL == "" {
+		u.lgr.Warn("This release ships no tools-manifest signature (.sig) — the manifest is UNVERIFIED (jars are still hash-checked against it). Upgrade to a signed release when one is available.")
+		return &m, nil, false, nil
+	}
+	sigResp, err := u.getWithToken(sigURL, token)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("failed to download tools manifest signature: %w", err)
+	}
+	defer sigResp.Body.Close()
+	if sigResp.StatusCode != http.StatusOK {
+		return nil, nil, false, fmt.Errorf("tools manifest signature download returned status %s", sigResp.Status)
+	}
+	sig, err := io.ReadAll(sigResp.Body)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("failed to read tools manifest signature: %w", err)
+	}
+	if err := jarsecurity.VerifyManifestSignature(data, string(sig)); err != nil {
+		return nil, nil, false, fmt.Errorf("tools manifest signature verification failed — refusing an untrusted manifest: %w", err)
+	}
+	return &m, sig, true, nil
 }
 
 // getWithToken fetches a URL, sending the GitHub token when one was

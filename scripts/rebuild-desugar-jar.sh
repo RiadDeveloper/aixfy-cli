@@ -22,6 +22,17 @@ MVN="$HOME_DIR/workspace/maven-cache/maven2"
 WORK="$HOME_DIR/workspace/aixfy-rebuild-work/desugar"
 rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/uber"
 
+# Jar security (docs/jar-security.md §2): the HMAC key material is
+# injected at build time as a generated source file; the build fails
+# loudly when the keys are missing, and the generated file is
+# gitignored (never committed). Regenerate every run so a stale
+# secret can never survive a key change.
+source "$REPO_ROOT/scripts/jar-security-keys.sh"
+jarsec_check_keys
+rm -f "$PROJ/src/main/kotlin/com/riaddeveloper/aixfy/desugarcore/TokenSecret.kt"
+jarsec_generate_token_secret com.riaddeveloper.aixfy.desugarcore \
+  "$PROJ/src/main/kotlin/com/riaddeveloper/aixfy/desugarcore/TokenSecret.kt"
+
 # Deterministic jar lookup: the Gradle cache can hold the same jar under
 # several hash dirs; pick the newest by mtime (ties broken by path),
 # and say so when there was more than one candidate.
@@ -139,13 +150,24 @@ echo "obfuscated jar: $(du -h "$WORK/obfuscated.jar" | cut -f1) bytes: $(stat -c
 cp "$WORK/obfuscated.jar" "$REPO_ROOT/tools/aixfy-desugar.jar"
 ls -la "$REPO_ROOT/tools/aixfy-desugar.jar"
 
+echo "=== signing ==="
+# Shade first, sign last (docs/jar-security.md: jarsigner is
+# provenance, not enforcement — the Go-side manifest check is).
+# Fails loudly when the TSA is unreachable: never ship unsigned.
+jarsec_sign_jar "$REPO_ROOT/tools/aixfy-desugar.jar"
+
 echo "=== smoke check ==="
 OUT_JAR="$REPO_ROOT/tools/aixfy-desugar.jar"
 # The entry point must survive ProGuard (kept by the rules above).
 "$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.desugarcore.DesugarKt >/dev/null \
   || { echo "SMOKE FAIL: DesugarKt class not found in rebuilt jar"; exit 1; }
 echo "DesugarKt class OK"
-# A trivial desugar run must work end to end.
+# jarsigner provenance: the shipped jar must carry a valid signature.
+jarsec_verify_jar "$OUT_JAR"
+# A trivial desugar run must work end to end. The jar refuses to
+# run without a per-spawn token, so mint one for the smoke run and
+# pass it on FD 3 (the Linux channel the Go tool uses).
+SMOKE_TOKEN="$(jarsec_mint_token desugar)"
 SMOKE_DIR="$WORK/smoke"
 mkdir -p "$SMOKE_DIR"
 printf 'public class Smoke { public static void main(String[] a) { System.out.println("smoke"); } }\n' > "$SMOKE_DIR/Smoke.java"
@@ -153,8 +175,18 @@ printf 'public class Smoke { public static void main(String[] a) { System.out.pr
 (cd "$SMOKE_DIR" && "$JAVA_HOME/bin/jar" cf in.jar Smoke.class)
 java -cp "$OUT_JAR" com.riaddeveloper.aixfy.desugarcore.DesugarKt \
   --input "$SMOKE_DIR/in.jar" --output "$SMOKE_DIR/out.jar" \
-  --bootclasspath_entry "$JAVA_HOME/jmods/java.base.jmod" --min_sdk_version 19 >/dev/null \
+  --bootclasspath_entry "$JAVA_HOME/jmods/java.base.jmod" --min_sdk_version 19 >/dev/null 3<<<"$SMOKE_TOKEN" \
   || { echo "SMOKE FAIL: desugar run failed"; exit 1; }
 java -cp "$SMOKE_DIR/out.jar" Smoke | grep -q smoke \
   || { echo "SMOKE FAIL: desugared Smoke class did not run"; exit 1; }
+# No-token refusal: the same run without a token must fail loudly.
+if java -cp "$OUT_JAR" com.riaddeveloper.aixfy.desugarcore.DesugarKt \
+    --input "$SMOKE_DIR/in.jar" --output "$SMOKE_DIR/out2.jar" \
+    --bootclasspath_entry "$JAVA_HOME/jmods/java.base.jmod" --min_sdk_version 19 > "$WORK/no-token.log" 2>&1; then
+  echo "SMOKE FAIL: desugar ran without a token (expected refusal)"
+  exit 1
+fi
+grep -q "refusing to run" "$WORK/no-token.log" \
+  || { echo "SMOKE FAIL: desugar failure did not name the token refusal"; cat "$WORK/no-token.log"; exit 1; }
+echo "no-token refusal OK"
 echo "smoke check passed"
