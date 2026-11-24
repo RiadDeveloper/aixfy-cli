@@ -17,7 +17,7 @@ least two places (same rule as the Android release keystore).
 - **Subject:** `CN=Aixfy, O=Riad Developer, C=BD`
 - **Validity:** 2026-11-24 to 2051-11-18 (25 years)
 - **SHA-256 fingerprint:**
-  `8E:C6:DD:65:DF:6E:8D:80:58:6D:38:91:AC:1B:2C:C7:48:00:02:DD:00:14:65:9A:27:A6:F0:79:3E:E7:0A:16`
+  `0B:65:8C:6F:82:6C:07:9A:C8:3E:40:97:97:AF:22:2C:44:57:BA:EA:C0:13:2C:E4:A8:50:AB:C5:45:98:69:48`
 - **Password:** the user's chosen word (storepass and keypass — the same word for both). It is read from the `keystore-pass`
   file next to the keystore, never hardcoded in a script.
 
