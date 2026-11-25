@@ -244,7 +244,15 @@ func (d *DoctorCommand) checkAndroid() doctorCheck {
 	}
 	runner := d.fs.JavaExe()
 	if _, err := os.Stat(runner); err != nil {
-		return doctorCheck{name, "fail", "jvm-runner not found at " + runner, "Reinstall the app — the Android bundle must contain the jvm-runner (AIXFY_JVM_RUNNER, or tools/aixfy-jvm-runner in the tool tree)."}
+		// The runner may be a bare name on PATH (the jvmRunnerExe
+		// fallback) — a bare name never stats, so resolve it
+		// before failing, or doctor false-fails on a working
+		// bridge.
+		if p, lerr := exec.LookPath(runner); lerr == nil {
+			runner = p
+		} else {
+			return doctorCheck{name, "fail", "jvm-runner not found at " + runner, "Reinstall the app — the Android bundle must contain the jvm-runner (AIXFY_JVM_RUNNER, or tools/aixfy-jvm-runner in the tool tree)."}
+		}
 	}
 	ver := ""
 	if data, err := os.ReadFile(filepath.Join(jdk, "release")); err == nil {
@@ -260,6 +268,15 @@ func (d *DoctorCommand) checkAndroid() doctorCheck {
 		detail += " " + ver
 	}
 	detail += " (" + jdk + "), jvm-runner present"
+	// Actually run the bridge once: a present-but-broken runner
+	// (bad libjvm, missing JDK) used to pass this check and fail
+	// only at build time. A failed probe is a warning, not a
+	// failure — the static checks above already passed — and it
+	// is capped at a minute so a hung runner cannot stall doctor.
+	pr := &utils.ProcessRunner{Timeout: time.Minute}
+	if _, err := pr.RunOutput(runner, []string{"-version"}, nil); err != nil {
+		return doctorCheck{name, "warn", detail + ", jvm-runner -version probe failed: " + err.Error(), "The bridge is present but would not start — builds may fail; reinstall the app if they do."}
+	}
 	return doctorCheck{name, "ok", detail, ""}
 }
 

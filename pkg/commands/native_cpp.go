@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/paths"
@@ -493,7 +495,12 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 // combined output. The working directory is the project dir so
 // relative paths in the output read sensibly.
 func runCMake(cmakePath string, args []string, projectDir string) (string, error) {
-	cmd := exec.Command(cmakePath, args...)
+	// Capped at the same 30 minutes every ProcessRunner spawn
+	// gets: a hung cmake used to hang the build forever, with no
+	// timeout anywhere on this path.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cmakePath, args...)
 	cmd.Dir = projectDir
 	out, err := cmd.CombinedOutput()
 	return string(out), err

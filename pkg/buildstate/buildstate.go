@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // LastBuild records the inputs of the last successful build. It lives in
@@ -429,8 +430,11 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// probe goes through ProcessRunner's capture form, not
 	// exec.Command directly: on Android `java` is the jvm-runner,
 	// and the runner's argv handling lives behind that funnel.
+	// The probe is capped at a minute: it should answer in well
+	// under a second, and the ProcessRunner default (30 minutes)
+	// would stall the build on a hung runner.
 	if javaExe := fs.JavaExe(); javaExe != "" {
-		pr := &utils.ProcessRunner{}
+		pr := &utils.ProcessRunner{Timeout: time.Minute}
 		if out, err := pr.RunOutput(javaExe, []string{"-version"}, nil); err == nil {
 			write("jdk", []byte(out))
 		}

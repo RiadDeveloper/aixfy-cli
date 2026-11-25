@@ -1417,7 +1417,10 @@ func (bc *BuildCommand) checkJavaVersionR8(cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
-	pr := &utils.ProcessRunner{}
+	// The probe is capped at a minute: R8 --version should answer
+	// in seconds, and the ProcessRunner default (30 minutes) would
+	// stall the build on a hung JVM.
+	pr := &utils.ProcessRunner{Timeout: time.Minute}
 	outStr, err := pr.RunOutput(bc.javaExe(), []string{"-cp", r8Jar, "com.android.tools.r8.R8", "--version"}, nil)
 	if err != nil {
 		bc.lgr.Warn(fmt.Sprintf("Could not check the bundled R8 version (%v); java_version: 21 needs R8 8.x or newer to dex — the build will fail at the D8 step if this R8 is too old.", err))
@@ -4337,8 +4340,11 @@ func (bc *BuildCommand) getJavaMajorVersionE() (int, error) {
 	// runner's argv translation (plus its -version handling)
 	// lives behind that funnel. The output is the same either
 	// way — `java -version` writes to stderr, and RunOutput
-	// captures stdout+stderr combined.
-	pr := &utils.ProcessRunner{}
+	// captures stdout+stderr combined. Capped at a minute: the
+	// probe should answer in well under a second, and the
+	// ProcessRunner default (30 minutes) would stall the build
+	// on a hung runner.
+	pr := &utils.ProcessRunner{Timeout: time.Minute}
 	outStr, err := pr.RunOutput(bc.javaExe(), []string{"-version"}, nil)
 	if err != nil {
 		return 0, fmt.Errorf("failed to run %s -version: %w", bc.javaExe(), err)
