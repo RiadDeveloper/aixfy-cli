@@ -8,6 +8,13 @@
 #   ./scripts/release.sh --android-bundle  also build aixfy-android-bundle.zip
 #                                         (the one-file Android bundle for
 #                                         the Flutter app — see below)
+#   Environment (Android bundle only):
+#     AIXFY_ANDROID_JDK_DIR  extracted Termux OpenJDK 17 (default:
+#                            $HOME/workspace/tools/openjdk-android/
+#                            extracted/.../java-17-openjdk)
+#     AIXFY_TERMUX_DEPS_DIR  Termux support libs libjvm.so links against
+#                            (default: $HOME/workspace/tools/
+#                            openjdk-android/deps/.../usr/lib)
 #   ./scripts/release.sh --yes            skip the confirmation prompts
 #   ./scripts/release.sh --replace        delete an existing release of the
 #                                         same version and recreate it from
@@ -326,13 +333,25 @@ if $ANDROID_BUNDLE; then
   # Bundled OpenJDK, pruned: jmods (60 MB of jlink modules) and
   # demo/man are never needed at runtime — the runner only needs
   # lib/ (modules jimage + libjvm.so), bin/, conf/, legal/.
+  # The copy must NOT swallow failure: a partial JDK (a missing
+  # lib/ or release file) used to ship silently inside the bundle
+  # and fail only on the phone.
   mkdir -p "$BUNDLE_STAGE/jdk"
-  cp -R "$ANDROID_JDK_DIR"/bin "$ANDROID_JDK_DIR"/conf "$ANDROID_JDK_DIR"/legal "$ANDROID_JDK_DIR"/lib "$ANDROID_JDK_DIR"/release "$ANDROID_JDK_DIR"/include "$ANDROID_JDK_DIR"/etc "$BUNDLE_STAGE/jdk/" 2>/dev/null || true
+  if ! cp -R "$ANDROID_JDK_DIR"/bin "$ANDROID_JDK_DIR"/conf "$ANDROID_JDK_DIR"/legal "$ANDROID_JDK_DIR"/lib "$ANDROID_JDK_DIR"/release "$ANDROID_JDK_DIR"/include "$ANDROID_JDK_DIR"/etc "$BUNDLE_STAGE/jdk/"; then
+    echo "Error: copying the bundled OpenJDK into the bundle failed — the JDK at $ANDROID_JDK_DIR is incomplete." >&2
+    exit 1
+  fi
+  for jdkfile in lib/server/libjvm.so lib/modules release; do
+    if [ ! -e "$BUNDLE_STAGE/jdk/$jdkfile" ]; then
+      echo "Error: bundled OpenJDK in the bundle stage is missing jdk/$jdkfile — the source JDK at $ANDROID_JDK_DIR is incomplete." >&2
+      exit 1
+    fi
+  done
   # Termux support libs libjvm.so links against (not in the JDK):
   # libandroid-shmem.so, libandroid-spawn.so, libiconv.so (+
   # libcharset.so). The runner prepends jdk/lib/termux to
   # LD_LIBRARY_PATH before dlopen.
-  TERMUX_DEPS="$HOME/workspace/tools/openjdk-android/deps/data/data/com.termux/files/usr/lib"
+  TERMUX_DEPS="${AIXFY_TERMUX_DEPS_DIR:-$HOME/workspace/tools/openjdk-android/deps/data/data/com.termux/files/usr/lib}"
   mkdir -p "$BUNDLE_STAGE/jdk/lib/termux"
   for lib in libandroid-shmem.so libandroid-spawn.so libiconv.so libcharset.so; do
     if [ -f "$TERMUX_DEPS/$lib" ]; then cp "$TERMUX_DEPS/$lib" "$BUNDLE_STAGE/jdk/lib/termux/"; fi
@@ -346,6 +365,12 @@ if $ANDROID_BUNDLE; then
   cp "$OUT_DIR/$TOOLS_MANIFEST.sig" "$BUNDLE_STAGE/.aixfy-tools-manifest.json.sig"
   # Bundle manifest: every file in the stage, sorted, same shape
   # as the tools manifest (the writer above, reused by hand).
+  # It cannot list itself or its own .sig: neither exists yet
+  # when it is written (the .sig is created by the signing step
+  # below, and the manifest is copied into the stage after that).
+  # The zip therefore holds exactly the manifest's files plus
+  # those two — the smoke test asserts exactly that, so a missing
+  # or extra file in the bundle cannot slip through.
   {
     printf '{\n  "version": "%s",\n  "key_id": "%s",\n  "files": {\n' "$VERSION" "$(jarsec_kid)"
     first=1
@@ -456,6 +481,58 @@ if command -v unzip >/dev/null 2>&1; then
     exit 1
   fi
   echo "  smoke test: tools archive OK ($ZIP_COUNT files, manifest hashes match)"
+  # Android bundle: the one artifact the Flutter app depends on.
+  # Same checks as the tools archive, plus the entries the app
+  # cannot run without. The bundle manifest cannot list itself
+  # or its .sig (see the writer above), so the zip must hold
+  # exactly the manifest's files plus those two.
+  if $ANDROID_BUNDLE; then
+    unzip -t -q "$OUT_DIR/$BUNDLE_ARCHIVE"
+    rm -rf "$SMOKE_DIR/bundle"
+    mkdir -p "$SMOKE_DIR/bundle"
+    unzip -q "$OUT_DIR/$BUNDLE_ARCHIVE" -d "$SMOKE_DIR/bundle"
+    for need in aixfy tools/aixfy-jvm-runner tools/deannotate/Deannotate.class jdk/lib/server/libjvm.so platform/android-36/android.jar .aixfy-tools-manifest.json .aixfy-tools-manifest.json.sig "$BUNDLE_MANIFEST" "$BUNDLE_MANIFEST.sig"; do
+      if [ ! -f "$SMOKE_DIR/bundle/$need" ]; then
+        echo "Error: android bundle is missing $need."
+        exit 1
+      fi
+    done
+    BUNDLE_MANIFEST_COUNT=$(grep -c '^    "' "$OUT_DIR/$BUNDLE_MANIFEST")
+    BUNDLE_ZIP_COUNT=$( (cd "$SMOKE_DIR/bundle" && find . -type f | wc -l | tr -d ' ') )
+    if [ "$BUNDLE_ZIP_COUNT" -ne $((BUNDLE_MANIFEST_COUNT + 2)) ]; then
+      echo "Error: bundle manifest lists $BUNDLE_MANIFEST_COUNT files but the archive holds $BUNDLE_ZIP_COUNT (want the manifest's files + the manifest + its .sig)."
+      exit 1
+    fi
+    BUNDLE_HASH_BAD=0
+    while IFS= read -r mline; do
+      rel=$(printf '%s' "$mline" | sed -E -n 's/^    "((\\.|[^"\\])*)": "([0-9a-f]{64})",?$/\1/p')
+      want=$(printf '%s' "$mline" | sed -E -n 's/^    "((\\.|[^"\\])*)": "([0-9a-f]{64})",?$/\3/p')
+      if [ -z "$rel" ] || [ -z "$want" ]; then
+        echo "Error: cannot parse bundle manifest line: $mline"
+        BUNDLE_HASH_BAD=1
+        continue
+      fi
+      rel=$(printf '%s' "$rel" | sed -e 's/\\"/"/g' -e 's/\\\\/\\/g')
+      if [ ! -f "$SMOKE_DIR/bundle/$rel" ]; then
+        echo "Error: bundle manifest lists $rel but it is not in the archive."
+        BUNDLE_HASH_BAD=1
+        continue
+      fi
+      got=$(sha256_file "$SMOKE_DIR/bundle/$rel")
+      if [ "$got" != "$want" ]; then
+        echo "Error: $rel hash mismatch (manifest $want, archive $got)."
+        BUNDLE_HASH_BAD=1
+      fi
+    done < <(grep '^    "' "$OUT_DIR/$BUNDLE_MANIFEST")
+    if [ "$BUNDLE_HASH_BAD" -ne 0 ]; then
+      echo "Error: bundle manifest hash check failed."
+      exit 1
+    fi
+    # unzip -t only checks CRCs, so a swapped manifest+sig pair
+    # would pass it: verify the signature over the zipped copies.
+    jarsec_verify_manifest "$SMOKE_DIR/bundle/$BUNDLE_MANIFEST"
+    echo "  smoke test: android bundle OK ($BUNDLE_ZIP_COUNT files, manifest hashes + signature match)"
+  fi
 else
   echo "Warning: unzip not found — skipping the archive smoke test."
 fi
@@ -498,6 +575,14 @@ fi
 # both releases and then fails to recreate either of them.
 git tag -f "$VERSION" HEAD
 git push origin "$VERSION" --force
+# The mirror release needs the same tag: gh release create on the
+# mirror would otherwise create the tag at that repo's own HEAD,
+# and the mirror's v1.0.0 would point at an unrelated commit instead
+# of the released one (that is what happened to the live v1.0.0
+# mirror tag — it points at the mirror's README-era HEAD, not the
+# release commit). Pushing the tag also transfers the commit
+# objects; the mirror's branches are untouched.
+git push "https://github.com/RiadDeveloper/aixfy-cli.git" "$VERSION" --force
 gh release create "$VERSION" \
   "$OUT_DIR/AIXFY-x86_64-windows.zip" \
   "$OUT_DIR/AIXFY-x86_64-windows.zip.sha256" \
@@ -522,7 +607,8 @@ gh release create "$VERSION" \
   --notes "$NOTES"
 
 # Mirror: the same assets on RiadDeveloper/aixfy-cli, which holds
-# only release files. The tag there points at that repo's own HEAD.
+# only release files. The tag was pushed to the mirror above, so it
+# points at the released commit in both repos.
 gh release create "$VERSION" \
   "$OUT_DIR/AIXFY-x86_64-windows.zip" \
   "$OUT_DIR/AIXFY-x86_64-windows.zip.sha256" \
