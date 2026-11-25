@@ -457,6 +457,38 @@ func (fs *FileService) JavaHomeDir() (string, error) {
 // override, and interleaved restores could even lose the override
 // permanently.
 func (fs *FileService) javaHomeDirWithOverride(override string) (string, error) {
+	// Android: no system JDK exists, so the bundled OpenJDK is
+	// the JDK — JavaHomeDir must succeed when it is present, or
+	// `aixfy sync`/`build` fail up front on a missing JDK that
+	// was never missing (they call JavaHomeDir to validate
+	// java_home/JAVA_HOME). The check is existence of the JDK
+	// tree plus its libjvm.so, not bin/javac: the JDK is never
+	// executed directly on a phone (the jvm-runner dlopens
+	// libjvm.so), and bin/javac is only a launcher the runner
+	// replaces with com.sun.tools.javac.Main.
+	//
+	// This branch runs BEFORE the java_home override check below:
+	// a project `java_home` cannot point at a runnable JDK on a
+	// phone — JavaExe()/JavacExe() ignore it entirely (the runner
+	// is the only path) — so validating it here would fail every
+	// sync/build of a project that sets java_home for its desktop
+	// builds. On Android the bundled JDK is the JDK, full stop:
+	// there is no fallthrough to JAVA_HOME/PATH probing below,
+	// which could only produce a misleading "java binary not
+	// found in PATH" on a phone where PATH java can never exist.
+	if runtime.GOOS == "android" {
+		if jdk := fs.BundledJDKHome(); jdk != "" {
+			if _, err := os.Stat(filepath.Join(jdk, "lib", "server", "libjvm.so")); err == nil {
+				return jdk, nil
+			}
+			return "", fmt.Errorf("bundled OpenJDK at %q has no lib/server/libjvm.so — the Android bundle is incomplete", jdk)
+		}
+		if v := strings.TrimSpace(os.Getenv("AIXFY_JDK_HOME")); v != "" {
+			return "", fmt.Errorf("AIXFY_JDK_HOME %q is not a directory — the Android bundle's OpenJDK is missing", v)
+		}
+		return "", fmt.Errorf("no bundled OpenJDK found — the Android bundle is incomplete (set AIXFY_JDK_HOME to the bundled JDK, or ship jdk/ under the tool tree)")
+	}
+
 	// A project-level `java_home` wins over everything: it pins the JDK
 	// that compiles this project.
 	if override != "" {
@@ -479,24 +511,6 @@ func (fs *FileService) javaHomeDirWithOverride(override string) (string, error) 
 			return "", fmt.Errorf("java_home %q: %v", override, err)
 		}
 		return home, nil
-	}
-
-	// Android: no system JDK exists, so the bundled OpenJDK is
-	// the JDK — JavaHomeDir must succeed when it is present, or
-	// `aixfy sync`/`build` fail up front on a missing JDK that
-	// was never missing (they call JavaHomeDir to validate
-	// java_home/JAVA_HOME). The check is existence of the JDK
-	// tree plus its libjvm.so, not bin/javac: the JDK is never
-	// executed directly on a phone (the jvm-runner dlopens
-	// libjvm.so), and bin/javac is only a launcher the runner
-	// replaces with com.sun.tools.javac.Main.
-	if runtime.GOOS == "android" {
-		if jdk := fs.BundledJDKHome(); jdk != "" {
-			if _, err := os.Stat(filepath.Join(jdk, "lib", "server", "libjvm.so")); err == nil {
-				return jdk, nil
-			}
-			return "", fmt.Errorf("bundled OpenJDK at %q has no lib/server/libjvm.so — the Android bundle is incomplete", jdk)
-		}
 	}
 
 	// JAVA_HOME is validated the same way as java_home: a stale path, a
