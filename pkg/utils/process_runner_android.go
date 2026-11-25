@@ -3,7 +3,6 @@
 package utils
 
 import (
-	"path/filepath"
 	"strings"
 )
 
@@ -16,13 +15,20 @@ import (
 // heuristic in the runner: every `java` invocation the CLI makes
 // starts with a dash flag (`-cp`, `-jar`, `-D…`, `-version`),
 // never with `@file`, so the two shapes cannot be confused.
-// Non-runner executables (aidl, strip, cmake — all disabled or
-// native on Android anyway) pass through untouched.
+//
+// The translation keys on the ARG SHAPE, not the executable's
+// basename: the runner reaches the CLI under whatever name the
+// app ships it as (nativeLibraryDir requires lib*.so names, e.g.
+// libaixfy_jvm_runner.so, and AIXFY_JVM_RUNNER points at that
+// file verbatim), so a basename gate silently skips the
+// translation exactly when the app runs the runner under its
+// real name — and the untranslated `@argsfile` then reaches the
+// runner as a main-class name and fails cryptically. A leading
+// `@file` first argument can only be a javac invocation on
+// Android: the other executables the CLI spawns there (strip,
+// git, …) never take an @file first argument.
 func androidTranslateArgs(exe string, args []string) []string {
-	base := filepath.Base(exe)
-	if base != "aixfy-jvm-runner" && base != "aixfy-javac-runner" {
-		return args
-	}
+	_ = exe // the exe name is deliberately ignored: see above.
 	if len(args) > 0 && strings.HasPrefix(args[0], "@") {
 		out := make([]string, 0, len(args)+1)
 		out = append(out, "--javac")
