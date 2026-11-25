@@ -448,9 +448,21 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 	}
 
-	// Ensure R8/D8 dependency is synced if local tools are not used
+	// Ensure R8/D8 dependency is synced if local tools are not used.
+	// d8.jar lives under optimizers/r8/ in the new layout (tools/
+	// in the old one); ResolveFilePath translates the new name to
+	// the old one, so the optimizers/ lookup covers both, and the
+	// tools/ lookup is the fallback for an old tree whose shape
+	// the translation misses. A tools/-only lookup used to be here,
+	// which resolved to nothing on a new-layout install, so every
+	// fresh install re-downloaded com.android.tools:r8 from Maven
+	// even though d8.jar is bundled.
 	hasLocalR8 := false
-	if _, err := dc.fs.ResolveFilePath("tools", "d8.jar"); err == nil {
+	if _, err := dc.fs.ResolveFilePath("optimizers", "r8", "d8.jar"); err == nil {
+		hasLocalR8 = true
+	} else if _, err := dc.fs.ResolveFilePath("optimizers", "r8", "r8.jar"); err == nil {
+		hasLocalR8 = true
+	} else if _, err := dc.fs.ResolveFilePath("tools", "d8.jar"); err == nil {
 		hasLocalR8 = true
 	} else if _, err := dc.fs.ResolveFilePath("tools", "r8.jar"); err == nil {
 		hasLocalR8 = true
