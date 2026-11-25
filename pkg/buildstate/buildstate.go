@@ -224,7 +224,15 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// Hash the whole trees; a missing dir is skipped, not an error
 	// (a fresh install resolves them later, and the build fails
 	// loudly then if they are really absent).
-	for _, dir := range []string{"android", "appinventor"} {
+	// New-layout names first (platform/android-36, runtime); the
+	// old names (android, appinventor) are the fallback for an
+	// unmigrated install — ResolveFilePath already translates the
+	// new names to the old ones, but listing both is harmless and
+	// covers an old tree whose shape the translation misses. The
+	// old names alone used to be listed here, which resolved to
+	// nothing on a new-layout install and silently skipped both
+	// trees.
+	for _, dir := range []string{"platform/android-36", "runtime", "android", "appinventor"} {
 		if path, err := fs.ResolveFilePath(dir); err == nil {
 			if err := hashDir(h, path); err != nil {
 				return "", err
@@ -339,18 +347,40 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// output even when every project input is identical. Missing
 	// jars are skipped, not errors — a fresh install may not have
 	// them yet when the fingerprint is first computed.
-	for _, jar := range []string{"aixfy-processor.jar", "aixfy-desugar.jar", "d8.jar", "aixfy-relocator.jar", "jetifier.jar", "asm-9.11.1.jar", "rt.jar", services.GradleLauncherJar} {
+	// d8.jar is NOT in this list: it lives under optimizers/r8/
+	// in the new layout (tools/ in the old one) and is hashed
+	// separately below.
+	for _, jar := range []string{"aixfy-processor.jar", "aixfy-desugar.jar", "aixfy-relocator.jar", "jetifier.jar", "asm-9.11.1.jar", "rt.jar", services.GradleLauncherJar} {
 		if path, err := fs.ResolveFilePath("tools", jar); err == nil {
 			if _, sha, err := HashFile(path); err == nil {
 				fmt.Fprintf(h, "tool:%s:%s\n", jar, sha)
 			}
 		}
 	}
+	// R8/D8: optimizers/r8/d8.jar in the new layout, tools/d8.jar
+	// in the old one. ResolveFilePath translates the new name to
+	// the old one, so the first lookup covers both; the explicit
+	// tools/ fallback covers an old tree whose shape the
+	// translation misses. A tools/d8.jar lookup alone used to be
+	// here, which resolved to nothing on a new-layout install.
+	if path, err := fs.ResolveFilePath("optimizers", "r8", "d8.jar"); err == nil {
+		if _, sha, err := HashFile(path); err == nil {
+			fmt.Fprintf(h, "tool:d8.jar:%s\n", sha)
+		}
+	} else if path, err := fs.ResolveFilePath("tools", "d8.jar"); err == nil {
+		if _, sha, err := HashFile(path); err == nil {
+			fmt.Fprintf(h, "tool:d8.jar:%s\n", sha)
+		}
+	}
 	// The Kotlin compiler (AixfyC driver jar) is a tool jar too: a
 	// compiler update changes the compiled classes. Try the
 	// versioned name first, then the unversioned fallback name.
+	// The lookup is under compilers/ (new layout); ResolveFilePath
+	// translates it to the old top-level kotlin-compiler/ name.
+	// A bare "kotlin-compiler" lookup used to be here, which
+	// resolved to nothing on a new-layout install.
 	for _, name := range []string{"kotlin-compiler-" + services.KotlinEngineVersion + ".jar", "kotlin-compiler.jar"} {
-		if path, err := fs.ResolveFilePath("kotlin-compiler", name); err == nil {
+		if path, err := fs.ResolveFilePath("compilers", "kotlin-compiler", name); err == nil {
 			if _, sha, err := HashFile(path); err == nil {
 				fmt.Fprintf(h, "tool:%s:%s\n", name, sha)
 			}

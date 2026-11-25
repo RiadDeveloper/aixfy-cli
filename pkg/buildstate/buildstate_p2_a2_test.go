@@ -51,6 +51,52 @@ func TestP2_A2_FingerprintCoversRuntimeJars(t *testing.T) {
 	}
 }
 
+// TestP2_A2_FingerprintCoversRuntimeJarsNewLayout is the new-layout
+// twin of TestP2_A2_FingerprintCoversRuntimeJars: on a new-layout
+// install the runtime trees live at platform/android-36 and runtime/,
+// d8.jar at optimizers/r8/d8.jar and the Kotlin compiler at
+// compilers/kotlin-compiler/. The old code hashed the OLD-layout
+// names (android, appinventor, tools/d8.jar, kotlin-compiler), which
+// resolve to nothing on a new-layout install, so swapping any of
+// those jars left the fingerprint unchanged and the next build
+// skipped as "up to date" on a stale .aix.
+func TestP2_A2_FingerprintCoversRuntimeJarsNewLayout(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+	files := map[string]string{
+		"platform/android-36/android.jar":                      "android-v1",
+		"runtime/AndroidRuntime.jar":                           "runtime-v1",
+		"optimizers/r8/d8.jar":                                 "d8-v1",
+		"compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar": "kotlinc-v1",
+	}
+	for rel, content := range files {
+		p := filepath.Join(fs.Cwd, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+	for rel, content := range files {
+		p := filepath.Join(fs.Cwd, filepath.FromSlash(rel))
+		if err := os.WriteFile(p, []byte(content+"-edited"), 0644); err != nil {
+			t.Fatalf("rewrite %s: %v", rel, err)
+		}
+		edited, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+		if err != nil {
+			t.Fatalf("ComputeFingerprint after %s edit: %v", rel, err)
+		}
+		if edited == base {
+			t.Fatalf("%s content edit did not change the fingerprint", rel)
+		}
+		base = edited
+	}
+}
+
 func TestP2_A2_FingerprintCoversCachedArtifacts(t *testing.T) {
 	fs, cfg := fingerprintTestFS(t)
 	// A cached remote artifact: last_sync.json names the coordinate,
