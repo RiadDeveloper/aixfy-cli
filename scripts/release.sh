@@ -39,6 +39,11 @@
 #   signature over the exact manifest bytes (docs/jar-security.md
 #   §1). `aixfy upgrade` verifies it before trusting the manifest;
 #   the release fails loudly here when the signing keys are missing.
+#   aixfy-android-bundle.zip (+ .sha256) — only with --android-bundle:
+#   the one-file Android bundle the Flutter app ships in
+#   assets/cli/ (arm64 binary + tool tree + bundled OpenJDK +
+#   jvm-runner). The app's one-file update model downloads it from
+#   the release and replaces the one file in assets/cli/.
 #   User data is never in the tools archive: the dependency store
 #   (dependencies/, old name repository/) and cache/ are machine-local
 #   and excluded here, exactly as package.sh excludes them from dist/.
@@ -281,9 +286,12 @@ jarsec_verify_manifest "$OUT_DIR/$TOOLS_MANIFEST"
 #                          shape as the tools manifest, so the app
 #                          can verify the extraction.
 # The 7 existing release targets and the tools archive above are
-# unchanged by this block. The bundle is NOT a release asset
-# (it is not published by gh release create below) — the app repo
-# takes the file from dist-release/ directly.
+# unchanged by this block. The bundle IS a release asset (published
+# by gh release create below, on both repos): the Flutter app's
+# one-file update model downloads it from the release and replaces
+# the one file in assets/cli/, so it must be obtainable there —
+# dist-release/ exists only on the release machine.
+BUNDLE_ASSETS=()
 if $ANDROID_BUNDLE; then
   echo "Building Android bundle ..."
   ANDROID_JDK_DIR="${AIXFY_ANDROID_JDK_DIR:-$HOME/workspace/tools/openjdk-android/extracted/data/data/com.termux/files/usr/lib/jvm/java-17-openjdk}"
@@ -363,6 +371,7 @@ if $ANDROID_BUNDLE; then
   # zip stores empty directories encountered during recursion.
   (cd "$BUNDLE_STAGE" && zip -qr "../$BUNDLE_ARCHIVE" .)
   echo "$(sha256_file "$OUT_DIR/$BUNDLE_ARCHIVE")  $BUNDLE_ARCHIVE" > "$OUT_DIR/$BUNDLE_ARCHIVE.sha256"
+  BUNDLE_ASSETS=("$OUT_DIR/$BUNDLE_ARCHIVE" "$OUT_DIR/$BUNDLE_ARCHIVE.sha256")
   rm -rf "$BUNDLE_STAGE"
   echo "  android bundle: $(wc -c < "$OUT_DIR/$BUNDLE_ARCHIVE" | tr -d ' ') bytes"
 fi
@@ -508,10 +517,11 @@ gh release create "$VERSION" \
   "$OUT_DIR/$TOOLS_ARCHIVE.sha256" \
   "$OUT_DIR/$TOOLS_MANIFEST" \
   "$OUT_DIR/$TOOLS_MANIFEST.sig" \
+  "${BUNDLE_ASSETS[@]}" \
   --title "AIXFY $VERSION" \
   --notes "$NOTES"
 
-# Mirror: the same 18 assets on RiadDeveloper/aixfy-cli, which holds
+# Mirror: the same assets on RiadDeveloper/aixfy-cli, which holds
 # only release files. The tag there points at that repo's own HEAD.
 gh release create "$VERSION" \
   "$OUT_DIR/AIXFY-x86_64-windows.zip" \
@@ -532,6 +542,7 @@ gh release create "$VERSION" \
   "$OUT_DIR/$TOOLS_ARCHIVE.sha256" \
   "$OUT_DIR/$TOOLS_MANIFEST" \
   "$OUT_DIR/$TOOLS_MANIFEST.sig" \
+  "${BUNDLE_ASSETS[@]}" \
   --repo "$MIRROR_REPO" \
   --title "AIXFY $VERSION" \
   --notes "$NOTES"
