@@ -17,6 +17,7 @@ import (
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 
 	"github.com/fatih/color"
 )
@@ -46,8 +47,16 @@ func (d *DoctorCommand) Run() int {
 	d.lgr.Log(color.CyanString("🩺 AIXFY Doctor — checking your setup"))
 	d.lgr.Log("")
 
-	checks := []doctorCheck{
-		d.checkJava(),
+	checks := []doctorCheck{}
+	if runtime.GOOS == "android" {
+		// On Android there is no system JDK to check: Java runs
+		// through the bundled OpenJDK + jvm-runner, so the JDK
+		// check is the bundled-JDK check below (and `git lfs`
+		// is never relevant — the tool tree arrives in the app
+		// bundle, never via a git checkout).
+		checks = append(checks, d.checkAndroid())
+	} else {
+		checks = append(checks, d.checkJava())
 	}
 	if isTermux() {
 		// Termux ships no JDK: `aixfy doctor` on a phone must say
@@ -63,7 +72,9 @@ func (d *DoctorCommand) Run() int {
 	checks = append(checks, d.checkCompileSDK())
 	checks = append(checks, d.checkNDK())
 	checks = append(checks, d.checkEditorFiles())
-	checks = append(checks, d.checkGitLFS(d.gradleLauncherNeedsLFS()))
+	if runtime.GOOS != "android" {
+		checks = append(checks, d.checkGitLFS(d.gradleLauncherNeedsLFS()))
+	}
 	checks = append(checks, d.checkNetwork())
 	checks = append(checks, d.checkWritable())
 
@@ -213,6 +224,43 @@ func (d *DoctorCommand) checkJava() doctorCheck {
 		return doctorCheck{name, "warn", ver + " but `java` is missing", "Your JDK install looks incomplete — reinstall it."}
 	}
 	return doctorCheck{name, "ok", ver, ""}
+}
+
+// checkAndroid runs only on Android (GOOS=android, the Flutter
+// app): it verifies the two things a build needs that no system
+// provides on a phone — the bundled OpenJDK (jdk/ under the tool
+// tree, with libjvm.so the runner dlopens) and the jvm-runner
+// binary itself. A missing JDK or runner is a failure; a JDK
+// whose release file cannot be read only warns (the version is
+// informational here — the build probes it through the runner).
+func (d *DoctorCommand) checkAndroid() doctorCheck {
+	name := "Bundled OpenJDK + JVM bridge"
+	jdk := d.fs.BundledJDKHome()
+	if jdk == "" {
+		return doctorCheck{name, "fail", "no bundled OpenJDK found (looked for jdk/ under the tool tree, AIXFY_JDK_HOME)", "Reinstall the app — the Android bundle must contain the bundled OpenJDK under jdk/."}
+	}
+	if _, err := os.Stat(filepath.Join(jdk, "lib", "server", "libjvm.so")); err != nil {
+		return doctorCheck{name, "fail", "bundled OpenJDK at " + jdk + " has no lib/server/libjvm.so", "Reinstall the app — the Android bundle's OpenJDK is incomplete."}
+	}
+	runner := d.fs.JavaExe()
+	if _, err := os.Stat(runner); err != nil {
+		return doctorCheck{name, "fail", "jvm-runner not found at " + runner, "Reinstall the app — the Android bundle must contain the jvm-runner (AIXFY_JVM_RUNNER, or tools/aixfy-jvm-runner in the tool tree)."}
+	}
+	ver := ""
+	if data, err := os.ReadFile(filepath.Join(jdk, "release")); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "JAVA_VERSION=") {
+				ver = strings.Trim(strings.TrimPrefix(line, "JAVA_VERSION="), "\"")
+				break
+			}
+		}
+	}
+	detail := "OpenJDK"
+	if ver != "" {
+		detail += " " + ver
+	}
+	detail += " (" + jdk + "), jvm-runner present"
+	return doctorCheck{name, "ok", detail, ""}
 }
 
 // isTermux reports whether Aixfy is running inside Termux (Android):
@@ -366,11 +414,15 @@ func (d *DoctorCommand) checkR8Version() *doctorCheck {
 	if err != nil {
 		return nil
 	}
-	out, err := exec.Command(d.fs.JavaExe(), "-cp", r8Jar, "com.android.tools.r8.R8", "--version").Output()
+	// The probe goes through ProcessRunner's capture form, not
+	// exec.Command directly: on Android `java` is the jvm-runner,
+	// and the runner's argv handling lives behind that funnel.
+	pr := &utils.ProcessRunner{}
+	outStr, err := pr.RunOutput(d.fs.JavaExe(), []string{"-cp", r8Jar, "com.android.tools.r8.R8", "--version"}, nil)
 	if err != nil {
 		return &doctorCheck{"R8 version", "warn", "could not run `R8 --version`", "Make sure `java` runs — the bundled R8 version could not be verified."}
 	}
-	ver := strings.TrimSpace(string(out))
+	ver := strings.TrimSpace(outStr)
 	if !strings.HasPrefix(ver, "R8 ") {
 		return &doctorCheck{"R8 version", "warn", "unexpected `R8 --version` output: " + ver, ""}
 	}

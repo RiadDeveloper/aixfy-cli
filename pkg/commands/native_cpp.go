@@ -303,6 +303,16 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 	if !nativeCppEnabled(projectDir, cfg) {
 		return nil, nil
 	}
+	// Android: CMake/NDK compilation is DISABLED. No NDK ships
+	// in the app (hundreds of MB, and cmake cannot run under the
+	// JVM bridge) — native code ships prebuilt only, via
+	// native.jni_libs (the phase-1 path, unchanged). A project
+	// that asks for compilation on the phone fails loudly here,
+	// naming the prebuilt alternative, instead of dying later
+	// inside cmake with a missing-toolchain error.
+	if runtime.GOOS == "android" {
+		return nil, fmt.Errorf("native C/C++ compilation (CMake/NDK) is not available on Android: no NDK ships in the app — ship prebuilt .so files instead, via `native.jni_libs` in aixfy.yml (see the NativeTest fixture), or build this project on desktop")
+	}
 	cppDir := filepath.Join(projectDir, "cpp")
 	cmakeLists := filepath.Join(cppDir, "CMakeLists.txt")
 	if _, err := os.Stat(cmakeLists); err != nil {

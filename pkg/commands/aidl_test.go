@@ -250,3 +250,53 @@ func TestFindAidlInBuildToolsNoExecBit(t *testing.T) {
 		t.Fatalf("findAidlInBuildTools with a mode-0644 %s returned %q, want the tool", aidlExeName(), got)
 	}
 }
+
+// Android (Phase 1): with no bundled build-tools in the tool
+// tree, findAidlToolForGOOS("android") must fail loudly naming
+// the limitation — never fall through to the desktop SDK/PATH
+// probes, whose results would be meaningless on a phone.
+func TestFindAidlToolAndroidWithoutBundledTool(t *testing.T) {
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	fs, err := services.NewFileService(t.TempDir(), services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	if _, err := findAidlToolForGOOS(fs, "android"); err == nil {
+		t.Fatal("findAidlToolForGOOS(android) without a bundled aidl must fail")
+	} else if !strings.Contains(err.Error(), "not supported yet on Android") {
+		t.Fatalf("android aidl error = %q, want it to say AIDL is not supported yet on Android", err.Error())
+	}
+}
+
+// Android: a bundled build-tools/aidl IS used when present.
+func TestFindAidlToolAndroidBundledTool(t *testing.T) {
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	home := t.TempDir()
+	// build-tools/ alone does not mark a tool tree (see
+	// isToolTreeDir) — add a platform/ marker so ResolveLibPath
+	// can resolve the bundled dir from this fixture.
+	if err := os.MkdirAll(filepath.Join(home, "platform"), 0755); err != nil {
+		t.Fatalf("mkdir platform: %v", err)
+	}
+	dir := filepath.Join(home, "build-tools", "36.0.0")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	tool := filepath.Join(dir, aidlExeName())
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatalf("write fake aidl: %v", err)
+	}
+	fs, err := services.NewFileService(home, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	got, err := findAidlToolForGOOS(fs, "android")
+	if err != nil {
+		t.Fatalf("findAidlToolForGOOS(android) with a bundled aidl: %v", err)
+	}
+	if got != tool {
+		t.Fatalf("findAidlToolForGOOS(android) = %q, want %q", got, tool)
+	}
+}

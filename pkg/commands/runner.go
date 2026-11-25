@@ -22,6 +22,7 @@ var (
 	colorFlag   bool
 	versionFlag bool
 	dirFlag     string
+	formatFlag  string
 )
 
 func getCwd() string {
@@ -97,7 +98,8 @@ func minSdkFlagError(changed bool, value int) error {
 // cluster (-vd), and must be left alone for pflag to handle.
 var knownLongFlags = map[string]bool{
 	"verbose": true, "color": true, "version": true, "dir": true,
-	"debug": true, "proguard": true, "r8": true, "optimize": true,
+	"format": true,
+	"debug":  true, "proguard": true, "r8": true, "optimize": true,
 	"r8-dex": true, "blocks": true, "dx": true, "gradle": true,
 	"maven": true, "minSdk": true, "kt": true, "keep-manifest": true,
 	"watch": true, "versioned-aix": true, "force": true, "all": true,
@@ -232,6 +234,13 @@ func newRootCmd() *cobra.Command {
 	// (TTY, NO_COLOR, TERM=dumb) is left alone — forcing color on
 	// would spray ANSI codes into piped logs.
 	rootCmd.PersistentFlags().BoolVarP(&colorFlag, "color", "c", true, "Whether output should be colorized or not (false forces plain output).")
+	// --format is persistent so every subcommand accepts it.
+	// "json" switches the logger to one JSON object per line
+	// (level + message, task start/done events) for machine
+	// parsing — the Android app's log parser. It changes only
+	// the log sink, never build logic; the default (empty) output
+	// is unchanged.
+	rootCmd.PersistentFlags().StringVar(&formatFlag, "format", "", "Output format: empty (human-readable, default) or \"json\" (one JSON object per log line).")
 	// --version is persistent (P2-14): a root-local flag worked on
 	// `aixfy --version` but `build --version` failed with
 	// "unknown flag: --version". PersistentPreRun answers it
@@ -246,6 +255,15 @@ func newRootCmd() *cobra.Command {
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
 		if !colorFlag {
 			color.NoColor = true
+		}
+		switch formatFlag {
+		case "":
+		case "json":
+			color.NoColor = true
+			services.JSONFormat = true
+		default:
+			fmt.Fprintf(os.Stderr, "Error: unknown --format %q (want \"\" or \"json\")\n", formatFlag)
+			os.Exit(1)
 		}
 		// The help command wins over --version: `aixfy help
 		// --version` used to print the version instead of help

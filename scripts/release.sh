@@ -5,6 +5,9 @@
 # Usage:
 #   ./scripts/release.sh [version]        e.g. ./scripts/release.sh v1.0.0
 #   ./scripts/release.sh --dry-run        build + zip only, do not publish
+#   ./scripts/release.sh --android-bundle  also build aixfy-android-bundle.zip
+#                                         (the one-file Android bundle for
+#                                         the Flutter app — see below)
 #   ./scripts/release.sh --yes            skip the confirmation prompts
 #   ./scripts/release.sh --replace        delete an existing release of the
 #                                         same version and recreate it from
@@ -53,10 +56,12 @@ cd "$(dirname "$0")/.."
 DRY_RUN=false
 YES=false
 REPLACE=false
+ANDROID_BUNDLE=false
 VERSION=""
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=true ;;
+    --android-bundle) ANDROID_BUNDLE=true ;;
     --yes|--force) YES=true ;;
     --replace) REPLACE=true ;;
     -*) echo "Error: unknown option '$arg' (see --dry-run / --yes / --replace)."; exit 1 ;;
@@ -247,6 +252,120 @@ echo "  tools archive: $(wc -c < "$OUT_DIR/$TOOLS_ARCHIVE" | tr -d ' ') bytes, m
 # signing keys are missing — never publish an unsigned manifest.
 jarsec_sign_manifest "$OUT_DIR/$TOOLS_MANIFEST"
 jarsec_verify_manifest "$OUT_DIR/$TOOLS_MANIFEST"
+
+# Android bundle (--android-bundle): the ONE file the Flutter app
+# takes as its CLI input (assets/cli/aixfy-android-bundle.zip).
+# Layout, at the zip root (this IS the AIXFY_HOME the app extracts):
+#   aixfy                  arm64 Go binary (from AIXFY-arm64-android.zip)
+#   jdk/                   bundled OpenJDK 17 (Termux, arm64, pruned:
+#                          no jmods/demo/man) + lib/termux/*.so
+#                          (libandroid-shmem/spawn, libiconv — the
+#                          Termux libs libjvm.so links against)
+#   platform/ runtime/ compilers/ optimizers/ tools/
+#                          the tool tree, MINUS the 140 MB Gradle
+#                          launcher jar (Maven-only in Phase 1;
+#                          Gradle-on-device is a later phase)
+#   tools/aixfy-jvm-runner the native JVM bridge (NDK clang, arm64)
+#   tools/deannotate/      the precompiled Deannotate class
+#   dependencies/ cache/   empty dirs (user data lives here at runtime)
+#   .aixfy-tools-manifest.json + .sig
+#                          the signed tools manifest (jar-security:
+#                          the Go binary verifies its own jars
+#                          against it on the phone, exactly as on
+#                          desktop — a missing Gradle-jar entry
+#                          never matters, only invoked jars are
+#                          checked)
+#   aixfy-android-bundle.manifest.json + .sig
+#                          the bundle's own signed manifest: every
+#                          file in this zip with its SHA-256, same
+#                          shape as the tools manifest, so the app
+#                          can verify the extraction.
+# The 7 existing release targets and the tools archive above are
+# unchanged by this block. The bundle is NOT a release asset
+# (it is not published by gh release create below) — the app repo
+# takes the file from dist-release/ directly.
+if $ANDROID_BUNDLE; then
+  echo "Building Android bundle ..."
+  ANDROID_JDK_DIR="${AIXFY_ANDROID_JDK_DIR:-$HOME/workspace/tools/openjdk-android/extracted/data/data/com.termux/files/usr/lib/jvm/java-17-openjdk}"
+  if [ ! -f "$ANDROID_JDK_DIR/lib/server/libjvm.so" ]; then
+    echo "Error: bundled OpenJDK not found at \$ANDROID_JDK_DIR ($ANDROID_JDK_DIR) — download the Termux openjdk-17 aarch64 .deb and extract it there, or set AIXFY_ANDROID_JDK_DIR to an extracted Termux JDK." >&2
+    exit 1
+  fi
+  # jvm-runner (NDK clang, arm64) into tools/ — the Go binary's
+  # JavaExe()/JavacExe() resolve it from there on Android.
+  if ! ./scripts/build-jvm-runner.sh; then
+    echo "Error: building aixfy-jvm-runner failed." >&2
+    exit 1
+  fi
+  BUNDLE_ARCHIVE="aixfy-android-bundle.zip"
+  BUNDLE_MANIFEST="aixfy-android-bundle.manifest.json"
+  BUNDLE_STAGE="$OUT_DIR/stage-android-bundle"
+  rm -rf "$BUNDLE_STAGE"
+  mkdir -p "$BUNDLE_STAGE"
+  for sub in platform runtime compilers optimizers tools; do
+    cp -R "$sub" "$BUNDLE_STAGE/"
+  done
+  rm -f "$BUNDLE_STAGE/tools/aixfy-gradle-9.9.2.jar"
+  # The android binary, from the archive built above. OUT_DIR is
+  # relative to the repo root, so resolve it to an absolute path
+  # before changing directory (a relative path breaks after cd).
+  ANDROID_ZIP="$PWD/$OUT_DIR/AIXFY-arm64-android.zip"
+  mkdir -p "$BUNDLE_STAGE/.bundle-tmp"
+  (cd "$BUNDLE_STAGE/.bundle-tmp" && unzip -q -o "$ANDROID_ZIP")
+  cp "$BUNDLE_STAGE/.bundle-tmp/aixfy" "$BUNDLE_STAGE/aixfy"
+  chmod 755 "$BUNDLE_STAGE/aixfy"
+  rm -rf "$BUNDLE_STAGE/.bundle-tmp"
+  # Bundled OpenJDK, pruned: jmods (60 MB of jlink modules) and
+  # demo/man are never needed at runtime — the runner only needs
+  # lib/ (modules jimage + libjvm.so), bin/, conf/, legal/.
+  mkdir -p "$BUNDLE_STAGE/jdk"
+  cp -R "$ANDROID_JDK_DIR"/bin "$ANDROID_JDK_DIR"/conf "$ANDROID_JDK_DIR"/legal "$ANDROID_JDK_DIR"/lib "$ANDROID_JDK_DIR"/release "$ANDROID_JDK_DIR"/include "$ANDROID_JDK_DIR"/etc "$BUNDLE_STAGE/jdk/" 2>/dev/null || true
+  # Termux support libs libjvm.so links against (not in the JDK):
+  # libandroid-shmem.so, libandroid-spawn.so, libiconv.so (+
+  # libcharset.so). The runner prepends jdk/lib/termux to
+  # LD_LIBRARY_PATH before dlopen.
+  TERMUX_DEPS="$HOME/workspace/tools/openjdk-android/deps/data/data/com.termux/files/usr/lib"
+  mkdir -p "$BUNDLE_STAGE/jdk/lib/termux"
+  for lib in libandroid-shmem.so libandroid-spawn.so libiconv.so libcharset.so; do
+    if [ -f "$TERMUX_DEPS/$lib" ]; then cp "$TERMUX_DEPS/$lib" "$BUNDLE_STAGE/jdk/lib/termux/"; fi
+  done
+  if [ ! -f "$BUNDLE_STAGE/jdk/lib/termux/libandroid-shmem.so" ]; then
+    echo "Error: libandroid-shmem.so not found under $TERMUX_DEPS — extract the Termux libandroid-shmem .deb there (see ~/workspace/tools/openjdk-android)." >&2
+    exit 1
+  fi
+  mkdir -p "$BUNDLE_STAGE/dependencies" "$BUNDLE_STAGE/cache"
+  cp "$OUT_DIR/$TOOLS_MANIFEST" "$BUNDLE_STAGE/.aixfy-tools-manifest.json"
+  cp "$OUT_DIR/$TOOLS_MANIFEST.sig" "$BUNDLE_STAGE/.aixfy-tools-manifest.json.sig"
+  # Bundle manifest: every file in the stage, sorted, same shape
+  # as the tools manifest (the writer above, reused by hand).
+  {
+    printf '{\n  "version": "%s",\n  "key_id": "%s",\n  "files": {\n' "$VERSION" "$(jarsec_kid)"
+    first=1
+    # find -L: the Termux JDK's legal/ LICENSE files are symlinks
+    # to ../java.base/* — plain -type f skips them, but zip
+    # dereferences them into real files, so the manifest would
+    # otherwise cover fewer files than the zip contains.
+    (cd "$BUNDLE_STAGE" && find -L . -type f | sort) | while IFS= read -r f; do
+      rel="${f#./}"
+      sum=$(sha256_file "$BUNDLE_STAGE/$rel")
+      if [ "$first" -eq 1 ]; then first=0; else printf ',\n'; fi
+      esc="${rel//\\/\\\\}"
+      esc="${esc//\"/\\\"}"
+      printf '    "%s": "%s"' "$esc" "$sum"
+    done
+    printf '\n  }\n}\n'
+  } > "$OUT_DIR/$BUNDLE_MANIFEST"
+  jarsec_sign_manifest "$OUT_DIR/$BUNDLE_MANIFEST"
+  jarsec_verify_manifest "$OUT_DIR/$BUNDLE_MANIFEST"
+  cp "$OUT_DIR/$BUNDLE_MANIFEST" "$BUNDLE_STAGE/$BUNDLE_MANIFEST"
+  cp "$OUT_DIR/$BUNDLE_MANIFEST.sig" "$BUNDLE_STAGE/$BUNDLE_MANIFEST.sig"
+  # Zip the stage. Empty dirs (dependencies/, cache/) are kept:
+  # zip stores empty directories encountered during recursion.
+  (cd "$BUNDLE_STAGE" && zip -qr "../$BUNDLE_ARCHIVE" .)
+  echo "$(sha256_file "$OUT_DIR/$BUNDLE_ARCHIVE")  $BUNDLE_ARCHIVE" > "$OUT_DIR/$BUNDLE_ARCHIVE.sha256"
+  rm -rf "$BUNDLE_STAGE"
+  echo "  android bundle: $(wc -c < "$OUT_DIR/$BUNDLE_ARCHIVE" | tr -d ' ') bytes"
+fi
 
 # Smoke test the archives that were actually built — not a separately
 # built binary. Every zip must list cleanly and contain exactly the

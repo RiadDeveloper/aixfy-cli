@@ -170,6 +170,16 @@ func normalizeReleaseTag(version string) (string, error) {
 }
 
 func (u *UpgradeCommand) Run(force bool, token string, target string) int {
+	// Android: DISABLED. The binary lives inside the APK and
+	// cannot self-replace — there is no writable binary to swap,
+	// and the tools update with the app. A new version arrives
+	// as a new APK from GitHub (the app's own updater); `aixfy
+	// upgrade` inside the app must refuse loudly instead of
+	// downloading a binary it can never install.
+	if runtime.GOOS == "android" {
+		u.lgr.Err("`aixfy upgrade` is not available on Android: the CLI lives inside the app (APK) and cannot replace itself. Install the new APK from GitHub — the app checks for updates itself and the new CLI comes with it.")
+		return 1
+	}
 	targetTag, err := normalizeReleaseTag(target)
 	if err != nil {
 		u.lgr.Err(err.Error())

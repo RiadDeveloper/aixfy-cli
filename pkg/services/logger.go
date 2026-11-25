@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
@@ -27,10 +28,60 @@ type Logger struct {
 	hasTaskLogged bool
 	taskTitle     string
 	taskStart     time.Time
+	// JSON, when true, makes Log/StartTask/StopTask emit one JSON
+	// object per line instead of human text — the machine-readable
+	// output mode for the Android app's log parser
+	// (--format=json). It changes only the sink: no build logic
+	// reads it, and the default (false) output is byte-identical
+	// to before. Set from services.JSONFormat by NewLogger.
+	JSON bool
 }
 
+// JSONFormat is the process-wide switch for --format=json: the
+// cobra PersistentPreRun sets it before any command builds its
+// Logger, and NewLogger copies it. A package var (not a flag on
+// Logger) because every command constructs its Logger locally
+// through NewLogger.
+var JSONFormat bool
+
 func NewLogger() *Logger {
-	return &Logger{}
+	return &Logger{JSON: JSONFormat}
+}
+
+// ansiRe strips ANSI colour escapes, so a JSON line never carries
+// colour codes even if a caller enabled JSON without disabling
+// colour first.
+var ansiRe = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+// jsonLevel derives the machine-readable level from the human
+// prefix the call sites already pass (info/warn/error/debug);
+// a bare log line (compiler output, no prefix) is "log".
+func jsonLevel(prefix string) string {
+	p := ansiRe.ReplaceAllString(prefix, "")
+	switch {
+	case strings.Contains(p, "error"):
+		return "error"
+	case strings.Contains(p, "warn"):
+		return "warn"
+	case strings.Contains(p, "info"):
+		return "info"
+	case strings.Contains(p, "debug"):
+		return "debug"
+	default:
+		return "log"
+	}
+}
+
+// logJSON writes one JSON object for a log line. Encoding errors
+// cannot happen for a string map, so a failure falls back to the
+// plain line instead of dropping the message.
+func (l *Logger) logJSON(level, msg string) {
+	b, err := json.Marshal(map[string]string{"level": level, "message": msg})
+	if err != nil {
+		fmt.Println(msg)
+		return
+	}
+	fmt.Println(string(b))
 }
 
 func (l *Logger) Dbg(msg string) {
@@ -126,6 +177,13 @@ func (l *Logger) Log(message string, prefix ...string) {
 		pref = prefix[0]
 	}
 
+	// JSON mode: one object per line, no task decoration, no
+	// cursor escapes — the app's parser reads level + message.
+	if l.JSON {
+		l.logJSON(jsonLevel(pref), strings.TrimRight(message, "\r\n"))
+		return
+	}
+
 	if !l.hasTaskLogged && l.isTaskRunning && stdoutIsTTY() {
 		// Overwrite the "..." line
 		fmt.Print("\033[1A\033[2K")
@@ -141,6 +199,20 @@ func (l *Logger) Log(message string, prefix ...string) {
 }
 
 func (l *Logger) StartTask(title string) {
+	if l.JSON {
+		if l.isTaskRunning {
+			l.logJSON("warn", "StartTask called while a task is already running — ignoring")
+			return
+		}
+		l.isTaskRunning = true
+		l.taskTitle = title
+		l.taskStart = time.Now()
+		b, err := json.Marshal(map[string]any{"event": "task_start", "task": title})
+		if err == nil {
+			fmt.Println(string(b))
+		}
+		return
+	}
 	if l.isTaskRunning {
 		// A stray StartTask used to panic and hide the real error,
 		// mirroring the old StopTask behaviour. Like StopTask's
@@ -170,6 +242,15 @@ func (l *Logger) StopTask(success ...bool) {
 	}
 
 	elapsed := time.Since(l.taskStart).Seconds()
+	if l.JSON {
+		b, err := json.Marshal(map[string]any{"event": "task_done", "task": l.taskTitle, "ok": ok, "elapsed_s": elapsed})
+		if err == nil {
+			fmt.Println(string(b))
+		}
+		l.isTaskRunning = false
+		l.hasTaskLogged = false
+		return
+	}
 	timeStr := fmt.Sprintf("(%.2fs)", elapsed)
 
 	var line string

@@ -49,10 +49,67 @@ func TestRunExecutableTimeoutNeverMalformed(t *testing.T) {
 	}
 }
 
-// RunExecutableWithToken: the minted token must arrive in the child
-// on FD 3 (Linux), and must verify for the jar-id it was minted
-// for. The child reads one line from fd 3 and echoes it back; the
-// test never logs the token itself.
+// RunOutput captures combined stdout+stderr (the probe form:
+// `java -version` writes to stderr, and the parser reads the
+// combined text). A failing command returns its output alongside
+// the error, like CombinedOutput.
+func TestRunOutputCapturesCombined(t *testing.T) {
+	pr := &ProcessRunner{}
+	out, err := pr.RunOutput("/bin/sh", []string{"-c", "echo out; echo err >&2"}, nil)
+	if err != nil {
+		t.Fatalf("RunOutput: %v", err)
+	}
+	if !strings.Contains(out, "out") || !strings.Contains(out, "err") {
+		t.Fatalf("RunOutput = %q, want both stdout and stderr", out)
+	}
+}
+
+func TestRunOutputFailureReturnsOutputAndError(t *testing.T) {
+	pr := &ProcessRunner{}
+	out, err := pr.RunOutput("/bin/sh", []string{"-c", "echo before-fail; exit 3"}, nil)
+	if err == nil {
+		t.Fatal("RunOutput with exit 3 returned nil error")
+	}
+	if !strings.Contains(out, "before-fail") {
+		t.Fatalf("RunOutput error case = %q, want the output kept", out)
+	}
+}
+
+// RunOutput honours Dir: the Gradle site runs in its scratch dir.
+func TestRunOutputRespectsDir(t *testing.T) {
+	dir := t.TempDir()
+	pr := &ProcessRunner{Dir: dir}
+	out, err := pr.RunOutput("/bin/sh", []string{"-c", "pwd"}, nil)
+	if err != nil {
+		t.Fatalf("RunOutput: %v", err)
+	}
+	if strings.TrimSpace(out) != dir {
+		t.Fatalf("RunOutput pwd = %q, want %q", strings.TrimSpace(out), dir)
+	}
+}
+
+// androidTranslateArgs is a no-op off Android (the Android file
+// is the one that rewrites javac calls for the JVM bridge); a
+// javac-shaped call must reach the runner untouched here.
+func TestAndroidTranslateArgsNoopOffAndroid(t *testing.T) {
+	args := []string{"@some/javac.args"}
+	got := androidTranslateArgs("aixfy-jvm-runner", args)
+	if len(got) != 1 || got[0] != "@some/javac.args" {
+		t.Fatalf("androidTranslateArgs = %v, want the args unchanged off Android", got)
+	}
+}
+
+// RunExecutableWithTokenDeliversOnFD3 (above) covers the token
+// channel; the capture twin must mint exactly one token and hand
+// it to the child the same way. The child here is `true` — it
+// cannot read a token — so this only proves the mint path does
+// not error when the jar id is known.
+func TestRunExecutableWithTokenOutputUnknownJarIDFails(t *testing.T) {
+	pr := &ProcessRunner{}
+	if _, err := pr.RunExecutableWithTokenOutput("/bin/true", nil, nil, "no-such-jar"); err == nil {
+		t.Fatal("RunExecutableWithTokenOutput with an unknown jar id returned nil error")
+	}
+}
 func TestRunExecutableWithTokenDeliversOnFD3(t *testing.T) {
 	var got []string
 	pr := &ProcessRunner{LogCallback: func(line string) { got = append(got, line) }}

@@ -22,6 +22,11 @@ type ProcessRunner struct {
 	// not hang it forever. Set it lower only for commands known to be
 	// quick; javac, R8 and the resolvers can legitimately take minutes.
 	Timeout time.Duration
+	// Dir, when set, is the child's working directory (cmd.Dir).
+	// Unset means the parent's directory. Only the Gradle resolver
+	// site needs a working directory (its generated build script
+	// lives in a scratch dir); every other caller leaves it empty.
+	Dir string
 	// ExtraFiles, when set, are inherited by the child process
 	// (ExtraFiles[0] becomes FD 3 there, and so on). Callers that
 	// set this own the files: close the parent's copies after
@@ -68,7 +73,14 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// On Android the JVM bridge needs the explicit --javac marker
+	// for javac invocations (see process_runner_android.go); off
+	// Android this is a no-op.
+	args = androidTranslateArgs(exe, args)
 	cmd := exec.CommandContext(ctx, exe, args...)
+	if pr.Dir != "" {
+		cmd.Dir = pr.Dir
+	}
 
 	// Configure environment variables
 	cmd.Env = os.Environ()
@@ -132,6 +144,63 @@ func timeoutError(exe string, timeout time.Duration, waitErr error) error {
 		return fmt.Errorf("%s timed out after %s: %w", exe, timeout, waitErr)
 	}
 	return fmt.Errorf("%s timed out after %s", exe, timeout)
+}
+
+// RunOutput runs exe and returns its combined stdout+stderr output.
+// It is the capture form of RunExecutable, for the small probes
+// (`java -version`, `R8 --version`) that need to parse a child's
+// output instead of streaming it to the log. The timeout, working
+// directory and Android JVM-bridge translation apply exactly as in
+// runExecutable; no token is minted (probes never load an own jar).
+func (pr *ProcessRunner) RunOutput(exe string, args []string, extraEnv []string) (string, error) {
+	return pr.runCombined(exe, args, extraEnv, nil, nil)
+}
+
+// RunExecutableWithTokenOutput is RunOutput for a child JVM that
+// loads one of the tool's own jars: it mints the one-time token
+// first (same rules as RunExecutableWithToken) and returns the
+// child's combined output. The Gradle resolver site is the only
+// caller — it needs CombinedOutput plus a working directory.
+func (pr *ProcessRunner) RunExecutableWithTokenOutput(exe string, args []string, extraEnv []string, jarID string) (string, error) {
+	token, err := jarsecurity.MintToken(jarID)
+	if err != nil {
+		return "", err
+	}
+	extraFiles, tokenEnv, cleanup := jarsecurity.TokenChildSetup(token)
+	env := append(append([]string(nil), extraEnv...), tokenEnv...)
+	files := append(append([]*os.File(nil), pr.ExtraFiles...), extraFiles...)
+	return pr.runCombined(exe, args, env, files, cleanup)
+}
+
+// runCombined is the CombinedOutput twin of runExecutable: same
+// timeout, env, ExtraFiles and Dir handling, but the child's
+// stdout+stderr are captured into one string instead of streamed
+// line-by-line to LogCallback.
+func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []string, extraFiles []*os.File, afterStart func()) (string, error) {
+	timeout := pr.Timeout
+	if timeout <= 0 {
+		timeout = defaultProcessTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	args = androidTranslateArgs(exe, args)
+	cmd := exec.CommandContext(ctx, exe, args...)
+	if pr.Dir != "" {
+		cmd.Dir = pr.Dir
+	}
+	cmd.Env = os.Environ()
+	cmd.Env = append(cmd.Env, extraEnv...)
+	if len(extraFiles) > 0 {
+		cmd.ExtraFiles = extraFiles
+	}
+	out, err := cmd.CombinedOutput()
+	if afterStart != nil {
+		afterStart()
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		return string(out), timeoutError(exe, timeout, err)
+	}
+	return string(out), err
 }
 
 func (pr *ProcessRunner) streamOutput(r io.Reader) {

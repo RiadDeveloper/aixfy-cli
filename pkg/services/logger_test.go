@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"strings"
@@ -105,5 +106,48 @@ func TestParseAndLog_WarningAndPlainLines(t *testing.T) {
 	}
 	if !strings.Contains(out, "just a plain build line") {
 		t.Fatalf("plain line lost its text: %q", out)
+	}
+}
+
+// --format=json: Log emits one JSON object per line with a level
+// derived from the prefix, and no colour codes or task
+// decoration. The default (JSON=false) path is unchanged.
+func TestLoggerJSONMode(t *testing.T) {
+	lgr := NewLogger()
+	lgr.JSON = true
+	out := captureStdout(t, func() {
+		lgr.Info("hello json")
+		lgr.Warn("a warning")
+		lgr.Log("plain line")
+	})
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("JSON mode printed %d lines, want 3: %q", len(lines), out)
+	}
+	var first map[string]string
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatalf("first JSON line is not JSON: %q: %v", lines[0], err)
+	}
+	if first["level"] != "info" || first["message"] != "hello json" {
+		t.Fatalf("first JSON line = %v, want level=info message='hello json'", first)
+	}
+	var second map[string]string
+	if err := json.Unmarshal([]byte(lines[1]), &second); err != nil {
+		t.Fatalf("second JSON line is not JSON: %v", err)
+	}
+	if second["level"] != "warn" {
+		t.Fatalf("second JSON line level = %q, want warn", second["level"])
+	}
+	var third map[string]string
+	if err := json.Unmarshal([]byte(lines[2]), &third); err != nil {
+		t.Fatalf("third JSON line is not JSON: %v", err)
+	}
+	if third["level"] != "log" {
+		t.Fatalf("third JSON line level = %q, want log", third["level"])
+	}
+	for _, ln := range lines {
+		if strings.Contains(ln, "\x1b[") {
+			t.Fatalf("JSON line carries ANSI colour codes: %q", ln)
+		}
 	}
 }

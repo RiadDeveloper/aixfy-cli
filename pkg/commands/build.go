@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -1418,12 +1417,13 @@ func (bc *BuildCommand) checkJavaVersionR8(cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
-	out, err := exec.Command(bc.javaExe(), "-cp", r8Jar, "com.android.tools.r8.R8", "--version").Output()
+	pr := &utils.ProcessRunner{}
+	outStr, err := pr.RunOutput(bc.javaExe(), []string{"-cp", r8Jar, "com.android.tools.r8.R8", "--version"}, nil)
 	if err != nil {
 		bc.lgr.Warn(fmt.Sprintf("Could not check the bundled R8 version (%v); java_version: 21 needs R8 8.x or newer to dex — the build will fail at the D8 step if this R8 is too old.", err))
 		return nil
 	}
-	ver := strings.TrimSpace(string(out))
+	ver := strings.TrimSpace(outStr)
 	if !strings.HasPrefix(ver, "R8 ") {
 		return nil
 	}
@@ -4171,18 +4171,42 @@ public class Deannotate {
     }
 }`
 
-	javaFile := filepath.Join(bc.fs.BuildFilesDir(), "Deannotate.java")
-	if err := os.WriteFile(javaFile, []byte(deannotateCode), 0644); err != nil {
-		return err
-	}
-	defer os.Remove(javaFile)
-
 	env := []string{
 		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
 		"AIXFY_VERSION=" + utils.PackageVersion,
 		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
 		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
 	}
+
+	// Precompiled Deannotate (tools/deannotate/Deannotate.class,
+	// built by scripts/build-deannotate-class.sh from
+	// aixfy-deannotate/Deannotate.java): running the class is the
+	// only form the Android JVM bridge supports — the old
+	// `java Deannotate.java` single-file launch does not exist
+	// under the bridge (or on ART). The class is also used on
+	// desktop when present: same source, same ASM, same output
+	// (verified by the byte-identical matrix pins). Only when
+	// the class is missing (a checkout that predates it) does
+	// the build fall back to writing Deannotate.java and
+	// launching it as a source file, exactly as before.
+	if classDir, err := bc.fs.ResolveFilePath("tools", "deannotate"); err == nil {
+		if _, err := os.Stat(filepath.Join(classDir, "Deannotate.class")); err == nil {
+			pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+			cp := desugarJar + string(filepath.ListSeparator) + asmJar + string(filepath.ListSeparator) + classDir
+			args := []string{
+				"-cp", cp,
+				"Deannotate",
+				sourcesJarPath,
+			}
+			return pr.RunExecutable(bc.javaExe(), args, env)
+		}
+	}
+
+	javaFile := filepath.Join(bc.fs.BuildFilesDir(), "Deannotate.java")
+	if err := os.WriteFile(javaFile, []byte(deannotateCode), 0644); err != nil {
+		return err
+	}
+	defer os.Remove(javaFile)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	args := []string{
@@ -4300,13 +4324,18 @@ func writeArgsFile(path string, args []string) error {
 // desugarer need on JDK 9+, and the build then failed later with a
 // cryptic module error instead of saying the JDK could not be read.
 func (bc *BuildCommand) getJavaMajorVersionE() (int, error) {
-	cmd := exec.Command(bc.javaExe(), "-version")
-	var out bytes.Buffer
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
+	// The probe goes through ProcessRunner, not exec.Command
+	// directly: on Android `java` is the jvm-runner, and the
+	// runner's argv translation (plus its -version handling)
+	// lives behind that funnel. The output is the same either
+	// way — `java -version` writes to stderr, and RunOutput
+	// captures stdout+stderr combined.
+	pr := &utils.ProcessRunner{}
+	outStr, err := pr.RunOutput(bc.javaExe(), []string{"-version"}, nil)
+	if err != nil {
 		return 0, fmt.Errorf("failed to run %s -version: %w", bc.javaExe(), err)
 	}
-	output := out.String()
+	output := outStr
 	idx := strings.Index(output, "version \"")
 	if idx == -1 {
 		return 0, fmt.Errorf("could not parse a version from %s -version output: %q", bc.javaExe(), output)

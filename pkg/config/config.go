@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -422,6 +423,18 @@ type Config struct {
 // NewDefaultConfig returns a Config with default values.
 func NewDefaultConfig() *Config {
 	proguardDefault := false
+	// Android: the default resolver is Maven, not Gradle. The
+	// Maven engine is pure Go (no JVM, no daemon), so sync works
+	// on the phone on day one; Gradle-on-device is a later phase
+	// (its launcher jar is not in the Android bundle and its
+	// daemon cannot run under the JVM bridge yet). An explicit
+	// `resolver: gradle` in aixfy.yml is still honoured by the
+	// validator — the sync command refuses it loudly on Android
+	// instead of silently switching.
+	resolver := "gradle"
+	if runtime.GOOS == "android" {
+		resolver = "maven"
+	}
 	return &Config{
 		MinSDK:               7,
 		Desugar:              false,
@@ -431,7 +444,7 @@ func NewDefaultConfig() *Config {
 		R8:                   false,
 		Proguard:             &proguardDefault,
 		CollectRules:         false,
-		Resolver:             "gradle",
+		Resolver:             resolver,
 		TargetPlatform:       "appinventor",
 		GenDocs:              true,
 		Components:           []string{},

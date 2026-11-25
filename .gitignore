@@ -5,6 +5,10 @@
 /main.exe
 *.exe
 *.exe~
+# aixfy-jvm-runner is a build product (scripts/build-jvm-runner.sh
+# rebuilds it from aixfy-jvm-runner/jvm_runner.c with the NDK);
+# release.sh --android-bundle builds it before bundling.
+/tools/aixfy-jvm-runner
 # Test binaries left by `go test -c` in the repo root (B2 F12):
 # the Windows ones were masked by *.exe above, the Linux ones
 # (e.g. commands.test) were not ignored at all.

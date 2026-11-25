@@ -115,24 +115,37 @@ func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
 	}
 
 	if !isPortable {
-		if val := os.Getenv("AIXFY_HOME"); val != "" {
-			homeDir = ExpandHome(val)
-		} else if val := os.Getenv("AIXFY_DATA_DIR"); val != "" {
-			lgr.Warn("AIXFY_DATA_DIR env var is deprecated. Use AIXFY_HOME instead.")
-			homeDir = ExpandHome(val)
-		} else {
-			// Per-user data directory, always user-writable. The old
-			// fallback (the executable's directory) breaks every
-			// command on a system-wide install — C:\Program Files,
-			// /usr/local/bin and friends are not writable by a
-			// normal user — so it is only the last resort when no
-			// user config dir can be determined at all.
-			homeDir = DefaultAixfyHomeDir()
-			if homeDir == "" {
-				if exeDir != "" {
-					homeDir = exeDir
-				} else {
-					homeDir = cwd
+		// Android (Flutter app / Termux): AIXFY_ANDROID_HOME is
+		// the app-private tool-tree dir the app extracts the
+		// bundle into. It wins over AIXFY_HOME on Android only —
+		// desktop never reads it — so the app can point the CLI
+		// at its private tree without disturbing a desktop
+		// AIXFY_HOME the user may also have set.
+		if runtime.GOOS == "android" {
+			if val := os.Getenv("AIXFY_ANDROID_HOME"); val != "" {
+				homeDir = ExpandHome(val)
+			}
+		}
+		if homeDir == "" {
+			if val := os.Getenv("AIXFY_HOME"); val != "" {
+				homeDir = ExpandHome(val)
+			} else if val := os.Getenv("AIXFY_DATA_DIR"); val != "" {
+				lgr.Warn("AIXFY_DATA_DIR env var is deprecated. Use AIXFY_HOME instead.")
+				homeDir = ExpandHome(val)
+			} else {
+				// Per-user data directory, always user-writable. The old
+				// fallback (the executable's directory) breaks every
+				// command on a system-wide install — C:\Program Files,
+				// /usr/local/bin and friends are not writable by a
+				// normal user — so it is only the last resort when no
+				// user config dir can be determined at all.
+				homeDir = DefaultAixfyHomeDir()
+				if homeDir == "" {
+					if exeDir != "" {
+						homeDir = exeDir
+					} else {
+						homeDir = cwd
+					}
 				}
 			}
 		}
@@ -468,6 +481,24 @@ func (fs *FileService) javaHomeDirWithOverride(override string) (string, error) 
 		return home, nil
 	}
 
+	// Android: no system JDK exists, so the bundled OpenJDK is
+	// the JDK — JavaHomeDir must succeed when it is present, or
+	// `aixfy sync`/`build` fail up front on a missing JDK that
+	// was never missing (they call JavaHomeDir to validate
+	// java_home/JAVA_HOME). The check is existence of the JDK
+	// tree plus its libjvm.so, not bin/javac: the JDK is never
+	// executed directly on a phone (the jvm-runner dlopens
+	// libjvm.so), and bin/javac is only a launcher the runner
+	// replaces with com.sun.tools.javac.Main.
+	if runtime.GOOS == "android" {
+		if jdk := fs.BundledJDKHome(); jdk != "" {
+			if _, err := os.Stat(filepath.Join(jdk, "lib", "server", "libjvm.so")); err == nil {
+				return jdk, nil
+			}
+			return "", fmt.Errorf("bundled OpenJDK at %q has no lib/server/libjvm.so — the Android bundle is incomplete", jdk)
+		}
+	}
+
 	// JAVA_HOME is validated the same way as java_home: a stale path, a
 	// JRE, or a typo used to fail late as a bare exec error. An invalid
 	// JAVA_HOME now errors here, so JavaExe()/JavacExe() fall back to
@@ -528,7 +559,58 @@ func checkJavac(home string) error {
 }
 
 func (fs *FileService) JavaExe() string {
+	// Android: there is no JDK on disk and no `java` binary the
+	// app may exec — Java runs through the bundled OpenJDK via
+	// the native jvm-runner (aixfy-jvm-runner/). The runner takes
+	// argv shaped like the `java` launcher, so every caller keeps
+	// passing `java` argv unchanged. A project `java_home` cannot
+	// point at a runnable JDK on a phone, so it is ignored here
+	// (the runner is the only path); the same applies to
+	// JAVA_HOME. Desktop behaviour is untouched.
+	if runtime.GOOS == "android" {
+		return fs.jvmRunnerExe()
+	}
 	return fs.javaExeWithOverride(fs.javaHomeOverride)
+}
+
+// jvmRunnerExe resolves the JVM bridge executable on Android:
+// AIXFY_JVM_RUNNER (the Flutter app sets it to the runner in
+// nativeLibraryDir, the only place Android 10+ lets an app exec
+// from), else tools/aixfy-jvm-runner under the tool tree
+// (Termux-style installs, where exec from the home dir works),
+// else the bare name on PATH.
+func (fs *FileService) jvmRunnerExe() string {
+	if v := strings.TrimSpace(os.Getenv("AIXFY_JVM_RUNNER")); v != "" {
+		return ExpandHome(v)
+	}
+	if p, ok := fs.ResolveLibPath("tools", "aixfy-jvm-runner"); ok {
+		return p
+	}
+	return "aixfy-jvm-runner"
+}
+
+// BundledJDKHome returns the bundled OpenJDK's home directory on
+// Android (the Termux OpenJDK 17 the bundle ships under jdk/),
+// or "" when no bundled JDK is present. AIXFY_JDK_HOME overrides
+// the location. Desktop always returns "" — there the JDK comes
+// from java_home / JAVA_HOME / PATH, never from a bundle.
+func (fs *FileService) BundledJDKHome() string {
+	if runtime.GOOS != "android" {
+		return ""
+	}
+	if v := strings.TrimSpace(os.Getenv("AIXFY_JDK_HOME")); v != "" {
+		if fi, err := os.Stat(ExpandHome(v)); err == nil && fi.IsDir() {
+			return ExpandHome(v)
+		}
+		return ""
+	}
+	if p, ok := fs.ResolveLibPath("jdk"); ok {
+		return p
+	}
+	if fi, err := os.Stat(filepath.Join(fs.AIXFYHomeDir, "jdk")); err == nil && fi.IsDir() {
+		return filepath.Join(fs.AIXFYHomeDir, "jdk")
+	}
+	return ""
 }
 
 // javaExeWithOverride is JavaExe with the project JDK override
@@ -575,10 +657,22 @@ func (fs *FileService) javaExeWithOverride(override string) string {
 // this: the daemon needs JDK 17+, and resolving dependencies does not
 // depend on which JDK compiles the extension.
 func (fs *FileService) SystemJavaExe() string {
+	// Android: the system JDK is the bundled one, reached through
+	// the runner like every other `java` invocation.
+	if runtime.GOOS == "android" {
+		return fs.jvmRunnerExe()
+	}
 	return fs.javaExeWithOverride("")
 }
 
 func (fs *FileService) JavacExe() string {
+	// Android: javac is the same jvm-runner binary — the runner
+	// translates the call into com.sun.tools.javac.Main (see
+	// pkg/utils/process_runner_android.go, which marks the call
+	// with --javac). Desktop behaviour is untouched.
+	if runtime.GOOS == "android" {
+		return fs.jvmRunnerExe()
+	}
 	// Same rule as JavaExe: an explicitly configured JDK never
 	// silently falls back to PATH.
 	if fs.javaHomeOverride != "" {

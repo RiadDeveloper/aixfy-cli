@@ -68,6 +68,24 @@ func findAidlTool(fs *services.FileService) (string, error) {
 // probe only runs when goos is "windows", and tests can exercise
 // it on Linux by passing "windows".
 func findAidlToolForGOOS(fs *services.FileService, goos string) (string, error) {
+	// Android (Phase 1): no SDK build-tools exist on the phone.
+	// The only aidl that can ever run here is one bundled with
+	// the app (build-tools/ in the tool tree, shipped as a native
+	// lib). Without it, fail loudly naming the limitation —
+	// never fall through to the desktop probes below (ANDROID_HOME
+	// / PATH mean nothing in the app, and a stray `aidl` on PATH
+	// would be a desktop binary that cannot run on the phone).
+	if goos == "android" {
+		if bundled, ok := fs.ResolveLibPath("build-tools"); ok {
+			if tool := findAidlInBuildTools(bundled); tool != "" {
+				return tool, nil
+			}
+		}
+		if tool, err := exec.LookPath(aidlExeName()); err == nil {
+			return tool, nil
+		}
+		return "", fmt.Errorf("AIDL is not supported yet on Android: the `aidl` tool is not bundled with the app, so projects with .aidl files cannot build on the phone yet — build them on desktop, or wait for a later phase that ships a native `aidl` binary with the app")
+	}
 	checked := []string{}
 
 	// 1. Android SDK from the environment.

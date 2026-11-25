@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -396,10 +395,14 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 
 	// The JDK: same sources, different javac, different classes.
 	// Hash the `java -version` output (cheap, and it names the exact
-	// runtime); on failure the fingerprint simply omits it.
+	// runtime); on failure the fingerprint simply omits it. The
+	// probe goes through ProcessRunner's capture form, not
+	// exec.Command directly: on Android `java` is the jvm-runner,
+	// and the runner's argv handling lives behind that funnel.
 	if javaExe := fs.JavaExe(); javaExe != "" {
-		if out, err := exec.Command(javaExe, "-version").CombinedOutput(); err == nil {
-			write("jdk", out)
+		pr := &utils.ProcessRunner{}
+		if out, err := pr.RunOutput(javaExe, []string{"-version"}, nil); err == nil {
+			write("jdk", []byte(out))
 		}
 	}
 
