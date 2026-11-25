@@ -223,6 +223,38 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 	}
 
+	// Android (Phase 1): Gradle-on-device is not ready — its
+	// launcher jar is not in the Android bundle and its daemon
+	// cannot run under the JVM bridge yet — so Maven is the only
+	// resolver. An explicit --gradle is a loud refusal (the user
+	// asked for something that cannot work); a `resolver: gradle`
+	// in aixfy.yml falls back to Maven with a warning, so a
+	// project written on desktop still syncs on the phone.
+	//
+	// This gate runs BEFORE the cache-clearing flags below:
+	// --del-remote/--del-local are destructive, and the old
+	// order deleted the remote deps first and only then
+	// refused --gradle.
+	//
+	// The yml fallback is a local flag, NOT a cfg.Resolver
+	// mutation: cfg.Resolver is the yml/flag value and
+	// saveSyncMetadata records it — mutating it here used to
+	// save "maven" to last_sync.json, so a later desktop sync
+	// saw a resolver mismatch vs the yml and re-synced for no
+	// reason.
+	androidMavenFallback := false
+	if runtime.GOOS == "android" {
+		if useGradle {
+			dc.lgr.StopTask(false)
+			dc.lgr.Err("The Gradle resolver is not available on Android yet (Phase 1 ships Maven-only: the Gradle launcher jar is not in the Android bundle and the Gradle daemon cannot run under the JVM bridge). Use --maven, or remove `resolver: gradle` from aixfy.yml.")
+			return 1
+		}
+		if cfg != nil && cfg.Resolver == "gradle" {
+			dc.lgr.Warn("`resolver: gradle` in aixfy.yml is not available on Android yet — syncing with Maven instead (Gradle-on-device is a later phase).")
+			androidMavenFallback = true
+		}
+	}
+
 	// The cache-clearing flags are terminal: deleting the cache and
 	// then syncing would immediately re-download everything that
 	// was just deleted. They need a project (the cache they clear
@@ -273,25 +305,6 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		if useGradle {
 			cfg.Resolver = "gradle"
 		} else if useMaven {
-			cfg.Resolver = "maven"
-		}
-	}
-
-	// Android (Phase 1): Gradle-on-device is not ready — its
-	// launcher jar is not in the Android bundle and its daemon
-	// cannot run under the JVM bridge yet — so Maven is the only
-	// resolver. An explicit --gradle is a loud refusal (the user
-	// asked for something that cannot work); a `resolver: gradle`
-	// in aixfy.yml falls back to Maven with a warning, so a
-	// project written on desktop still syncs on the phone.
-	if runtime.GOOS == "android" {
-		if useGradle {
-			dc.lgr.StopTask(false)
-			dc.lgr.Err("The Gradle resolver is not available on Android yet (Phase 1 ships Maven-only: the Gradle launcher jar is not in the Android bundle and the Gradle daemon cannot run under the JVM bridge). Use --maven, or remove `resolver: gradle` from aixfy.yml.")
-			return 1
-		}
-		if cfg != nil && cfg.Resolver == "gradle" {
-			dc.lgr.Warn("`resolver: gradle` in aixfy.yml is not available on Android yet — syncing with Maven instead (Gradle-on-device is a later phase).")
 			cfg.Resolver = "maven"
 		}
 	}
@@ -766,7 +779,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 			}
 		}
 
-		if cfg.Resolver == "gradle" {
+		if cfg.Resolver == "gradle" && !androidMavenFallback {
 			if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, extProvidedCoords, extCoords, opts.NoSources); err != nil {
 				if errors.Is(err, errGradleJarUnavailable) {
 					// Gradle launcher jar is unusable (e.g. an un-pulled Git
