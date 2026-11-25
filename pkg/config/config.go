@@ -428,9 +428,10 @@ func NewDefaultConfig() *Config {
 	// on the phone on day one; Gradle-on-device is a later phase
 	// (its launcher jar is not in the Android bundle and its
 	// daemon cannot run under the JVM bridge yet). An explicit
-	// `resolver: gradle` in aixfy.yml is still honoured by the
-	// validator — the sync command refuses it loudly on Android
-	// instead of silently switching.
+	// `resolver: gradle` in aixfy.yml is still accepted by the
+	// validator — the sync command warns and falls back to Maven
+	// on Android instead of refusing it (only an explicit
+	// --gradle flag is refused loudly there).
 	resolver := "gradle"
 	if runtime.GOOS == "android" {
 		resolver = "maven"

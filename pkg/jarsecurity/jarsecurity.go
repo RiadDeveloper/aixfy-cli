@@ -382,9 +382,10 @@ func VerifyToken(token, wantJarID string) error {
 		return err
 	}
 	defer zeroBytes(secret)
-	if _, err := publicKeysFunc(); err != nil {
-		return err
-	}
+	// NOTE: no publicKeysFunc() call here — token verification
+	// uses only the HMAC secret. The embedded public keys are
+	// validated by verifyManifestSignature, which runs before any
+	// jar spawn (and therefore before any token is verified).
 	return verifyTokenWithSecret(token, wantJarID, embeddedKeyID, secret, time.Now())
 }
 

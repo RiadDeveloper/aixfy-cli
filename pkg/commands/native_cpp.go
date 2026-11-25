@@ -295,12 +295,12 @@ func ndkInstallInstructions() string {
 // reports success with stale or missing .so files.
 //
 // Build outputs live under .AIXFY/build/native/<abi>/ (build
-// intermediates, wiped and reconfigured on every build — cmake
-// is fast on the small sources extensions ship, and a stale
-// cache dir has caused wrong-ABI .so files in other tools, so
-// aixfy never reuses one). The project's own cpp/ tree is never
-// written to: build outputs stay out of the source tree, so a
-// stale compiled .so can never be packaged by accident.
+// intermediates, reconfigured only when the configure inputs
+// change — a .aixfy-configure-args stamp records them — and
+// otherwise rebuilt incrementally by ninja/make). The project's
+// own cpp/ tree is never written to: build outputs stay out of
+// the source tree, so a stale compiled .so can never be packaged
+// by accident.
 func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error) {
 	if !nativeCppEnabled(projectDir, cfg) {
 		return nil, nil

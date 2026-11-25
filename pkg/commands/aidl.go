@@ -39,8 +39,11 @@ import (
 // %LOCALAPPDATA%\Android\Sdk, then on PATH, then in a bundled
 // `build-tools/` (for a future release that ships one), and
 // fails loudly — naming every place checked and how to install
-// it — when no tool is found. A project with no .aidl files never
-// looks for the tool at all.
+// it — when no tool is found. On Android the order is different
+// (see findAidlToolForGOOS): a bundled build-tools/ first, then
+// PATH for a Termux-style install, and the ANDROID_HOME probes
+// are skipped — there are no SDK build-tools on a phone. A
+// project with no .aidl files never looks for the tool at all.
 
 // aidlExeName is the tool's file name on this OS.
 func aidlExeName() string {
