@@ -4202,6 +4202,14 @@ public class Deannotate {
 		}
 	}
 
+	// Android: the source-file fallback below cannot run under
+	// the JVM bridge (`java File.java` source launch does not
+	// exist there) — fail loudly naming the missing precompiled
+	// class instead of dying cryptically inside the runner.
+	if runtime.GOOS == "android" {
+		return fmt.Errorf("tools/deannotate/Deannotate.class is missing — the Android bundle is incomplete (reinstall the app)")
+	}
+
 	javaFile := filepath.Join(bc.fs.BuildFilesDir(), "Deannotate.java")
 	if err := os.WriteFile(javaFile, []byte(deannotateCode), 0644); err != nil {
 		return err
