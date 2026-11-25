@@ -320,16 +320,23 @@ static char **expand_argfile(const char *path, int *out_count) {
     while ((r = getline(&line, &n, f)) != -1) {
         while (r > 0 && (line[r-1] == '\n' || line[r-1] == '\r')) line[--r] = '\0';
         if (r == 0) continue;
-        if (r >= 2 && line[0] == '"' && line[r-1] == '"') {
-            line[r-1] = '\0';
-            line++;
+        /* Strip surrounding double quotes WITHOUT moving the
+         * getline buffer: `line` must stay the malloc'd pointer
+         * getline manages (the next getline() call reallocs it
+         * and free() releases it). Advancing `line` itself used
+         * to corrupt the heap on any quoted arg — e.g. a path
+         * with a space, which writeArgsFile always quotes. */
+        char *s = line;
+        if (r >= 2 && s[0] == '"' && s[r-1] == '"') {
+            s[r-1] = '\0';
+            s++;
         }
         if (count == cap) {
             cap = cap ? cap * 2 : 16;
             args = realloc(args, cap * sizeof(*args));
             if (!args) die("out of memory");
         }
-        args[count++] = xstrdup(line);
+        args[count++] = xstrdup(s);
     }
     free(line);
     fclose(f);
@@ -389,32 +396,43 @@ static void ensure_ld_path(const char *jdk) {
     /* Re-exec with the same argv; /proc/self/exe keeps working. */
     extern char **environ;
     (void)environ;
-    /* Build argv from the original command line via /proc/self/cmdline. */
+    /* Build argv from the original command line via /proc/self/cmdline.
+     * Read it in a loop: proc files report size 0, so fseek to the
+     * end + ftell (the old sizing) always returned 0 and the re-exec
+     * never happened — leaving the new LD_LIBRARY_PATH unset for
+     * dlopen, which then could not resolve the Termux support libs
+     * (libandroid-shmem et al.) on the phone. */
     FILE *f = fopen("/proc/self/cmdline", "r");
     if (!f) return;
     char **argv = NULL;
     int argc = 0, cap = 0;
     char *buf = NULL;
-    /* cmdline is NUL-separated; read it whole. */
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz > 0) {
-        buf = malloc(sz);
-        if (buf && fread(buf, 1, sz, f) == (size_t)sz) {
-            char *p = buf, *end = buf + sz;
-            while (p < end) {
-                if (argc == cap) {
-                    cap = cap ? cap * 2 : 16;
-                    argv = realloc(argv, (cap + 1) * sizeof(*argv));
-                }
-                argv[argc++] = p;
-                p += strlen(p) + 1;
-            }
+    size_t len = 0, bcap = 0;
+    for (;;) {
+        if (len == bcap) {
+            bcap = bcap ? bcap * 2 : 256;
+            char *nb = realloc(buf, bcap);
+            if (!nb) { free(buf); fclose(f); return; }
+            buf = nb;
         }
+        size_t r = fread(buf + len, 1, bcap - len, f);
+        if (r == 0) break;
+        len += r;
     }
     fclose(f);
-    if (!argv) return;
+    if (!buf || len == 0) { free(buf); return; }
+    {
+        char *p = buf, *end = buf + len;
+        while (p < end) {
+            if (argc == cap) {
+                cap = cap ? cap * 2 : 16;
+                argv = realloc(argv, (cap + 1) * sizeof(*argv));
+                if (!argv) { free(buf); return; }
+            }
+            argv[argc++] = p;
+            p += strlen(p) + 1;
+        }
+    }
     argv[argc] = NULL;
     char exe[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
