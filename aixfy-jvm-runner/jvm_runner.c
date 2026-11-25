@@ -119,6 +119,22 @@ static char *find_jdk_home(void) {
         if (file_exists(jdk)) return jdk;
         free(jdk);
     }
+    /* The Go side locates the tool tree through AIXFY_ANDROID_HOME
+     * (Android, set by the app) or AIXFY_HOME — the runner must
+     * agree: when it runs from the app's nativeLibraryDir, the
+     * exe-relative jdk/ lookup above resolves to <lib>/jdk and
+     * misses, so without these the runner dies with "no bundled
+     * OpenJDK found" unless the app also sets AIXFY_JDK_HOME. */
+    for (int i = 0; i < 2; i++) {
+        env = getenv(i == 0 ? "AIXFY_ANDROID_HOME" : "AIXFY_HOME");
+        if (env && *env) {
+            char *base = real_path(env);
+            char *h = join_path(base, "jdk");
+            free(base);
+            if (file_exists(h)) return h;
+            free(h);
+        }
+    }
     env = getenv("JAVA_HOME");
     if (env && *env) {
         char *h = real_path(env);
@@ -174,7 +190,12 @@ static void print_version(const char *jdk, bool to_stdout) {
         fclose(f);
     }
     free(release);
-    if (!*version) snprintf(version, sizeof(version), "17.0.0");
+    /* No fabricated defaults: a JDK without a readable release
+     * file (or without JAVA_VERSION in it) is broken, and the
+     * old 17.0.0/2025-01-01 stand-ins let version gates (R8 vs
+     * java_version, the fingerprint JDK probe) pass against an
+     * unknown JDK instead of failing loudly. */
+    if (!*version) die("cannot read JAVA_VERSION from %s/release — the bundled OpenJDK is incomplete", jdk);
     if (!*date) snprintf(date, sizeof(date), "2025-01-01");
     if (!*runtime) snprintf(runtime, sizeof(runtime), "%s+0", version);
     FILE *out = to_stdout ? stdout : stderr;
@@ -256,12 +277,18 @@ static unsigned char *read_zip_entry(const char *jar, const char *want,
                             zs.avail_in = (uInt)csize;
                             zs.next_out = plain;
                             zs.avail_out = (uInt)usize;
-                            if (inflateInit2(&zs, -MAX_WBITS) == Z_OK &&
-                                inflate(&zs, Z_FINISH) == Z_STREAM_END) {
-                                found = plain;
-                                found_len = usize;
+                            /* inflateEnd only on a stream whose
+                             * init succeeded: calling it on a
+                             * failed init is undefined (the
+                             * memset above only makes it
+                             * accidentally harmless). */
+                            if (inflateInit2(&zs, -MAX_WBITS) == Z_OK) {
+                                if (inflate(&zs, Z_FINISH) == Z_STREAM_END) {
+                                    found = plain;
+                                    found_len = usize;
+                                } else free(plain);
+                                inflateEnd(&zs);
                             } else free(plain);
-                            inflateEnd(&zs);
                         }
                         free(comp);
                     } else free(comp);
@@ -297,6 +324,21 @@ static char *jar_main_class(const char *jar) {
             char *v = line + 11;
             while (*v == ' ' || *v == '\t') v++;
             main = xstrdup(v);
+            /* Continuation lines: a following line starting with
+             * a single space is appended to the value (minus the
+             * space) — the manifest format wraps values longer
+             * than 72 bytes this way. */
+            for (char *cont = strtok_r(NULL, "\n", &save); cont; cont = strtok_r(NULL, "\n", &save)) {
+                size_t cl = strlen(cont);
+                if (cl && cont[cl-1] == '\r') cont[--cl] = '\0';
+                if (cl == 0 || cont[0] != ' ') break;
+                size_t old = strlen(main);
+                char *nm = realloc(main, old + cl);
+                if (!nm) die("out of memory");
+                main = nm;
+                memcpy(main + old, cont + 1, cl - 1);
+                main[old + cl - 1] = '\0';
+            }
             break;
         }
     }
@@ -306,10 +348,15 @@ static char *jar_main_class(const char *jar) {
 
 /* ---- @argsfile expansion ---- */
 
-/* Read an @file: one argument per line, surrounding double quotes
- * stripped, blank lines skipped. (Mirrors what javac does with
- * @arg-files; the CLI writes one arg per line.) */
-static char **expand_argfile(const char *path, int *out_count) {
+/* Read an @file: one argument per line, surrounding double (or
+ * single) quotes stripped with \" (and \\) unescaped inside,
+ * blank lines skipped. A line starting with @ expands that file
+ * in place (nested @files, like javac), capped at 8 deep so a
+ * cyclic @file cannot recurse forever. (Mirrors what javac does
+ * with @arg-files; the CLI writes one arg per line, double
+ * quoting args with spaces and escaping inner quotes — see
+ * writeArgsFile in build.go.) */
+static char **expand_argfile_depth(const char *path, int *out_count, int depth) {
     FILE *f = fopen(path, "r");
     if (!f) die("cannot read argument file %s: %s", path, strerror(errno));
     char **args = NULL;
@@ -320,28 +367,63 @@ static char **expand_argfile(const char *path, int *out_count) {
     while ((r = getline(&line, &n, f)) != -1) {
         while (r > 0 && (line[r-1] == '\n' || line[r-1] == '\r')) line[--r] = '\0';
         if (r == 0) continue;
-        /* Strip surrounding double quotes WITHOUT moving the
-         * getline buffer: `line` must stay the malloc'd pointer
-         * getline manages (the next getline() call reallocs it
-         * and free() releases it). Advancing `line` itself used
-         * to corrupt the heap on any quoted arg — e.g. a path
-         * with a space, which writeArgsFile always quotes. */
+        /* Nested @file: expand in place, like javac. Relative
+         * paths resolve against the current directory. */
+        if (line[0] == '@') {
+            if (depth >= 8) die("argument file %s nests @files too deeply", path);
+            int nc = 0;
+            char **nested = expand_argfile_depth(line + 1, &nc, depth + 1);
+            for (int k = 0; k < nc; k++) {
+                if (count == cap) {
+                    cap = cap ? cap * 2 : 16;
+                    args = realloc(args, cap * sizeof(*args));
+                    if (!args) die("out of memory");
+                }
+                args[count++] = nested[k];
+            }
+            free(nested);
+            continue;
+        }
+        /* Strip surrounding quotes WITHOUT moving the getline
+         * buffer: `line` must stay the malloc'd pointer getline
+         * manages (the next getline() call reallocs it and
+         * free() releases it). Advancing `line` itself used to
+         * corrupt the heap on any quoted arg — e.g. a path with
+         * a space, which writeArgsFile always quotes. */
         char *s = line;
-        if (r >= 2 && s[0] == '"' && s[r-1] == '"') {
+        char quote = '\0';
+        if (r >= 2 && (s[0] == '"' || s[0] == '\'') && s[r-1] == s[0]) {
+            quote = s[0];
             s[r-1] = '\0';
             s++;
+        }
+        /* Unescape \" (and \\) inside a quoted arg — writeArgsFile
+         * escapes inner double quotes exactly this way, and the
+         * old code kept the backslash, corrupting the arg. */
+        char *unesc = xstrdup(s);
+        if (quote) {
+            char *w = unesc;
+            for (char *p = unesc; *p; p++) {
+                if (*p == '\\' && (p[1] == quote || p[1] == '\\')) p++;
+                *w++ = *p;
+            }
+            *w = '\0';
         }
         if (count == cap) {
             cap = cap ? cap * 2 : 16;
             args = realloc(args, cap * sizeof(*args));
             if (!args) die("out of memory");
         }
-        args[count++] = xstrdup(s);
+        args[count++] = unesc;
     }
     free(line);
     fclose(f);
     *out_count = count;
     return args;
+}
+
+static char **expand_argfile(const char *path, int *out_count) {
+    return expand_argfile_depth(path, out_count, 0);
 }
 
 /* ---- JVM bootstrap ---- */
