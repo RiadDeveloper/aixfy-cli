@@ -280,9 +280,20 @@ func (ls *LibService) overrideTargetKeys(cfg *config.Config) (coords map[string]
 			coords[c.GroupID+":"+c.ArtifactID] = true
 		}
 	}
-	// The bundled provided jars: runtime/*.jar|aar.
-	if dir, err := ls.fs.ResolveFilePath("appinventor"); err == nil {
-		if entries, err := os.ReadDir(dir); err == nil {
+	// The bundled provided jars: runtime/*.jar|aar. New-layout
+	// name first, old appinventor/ name as fallback — a bare
+	// "appinventor" lookup used to be here, which resolved to
+	// nothing on a new-layout install, so override: entries
+	// naming a bundled runtime jar were never recognised as
+	// valid targets there.
+	runtimeDir := ""
+	if dir, err := ls.fs.ResolveFilePath("runtime"); err == nil {
+		runtimeDir = dir
+	} else if dir, err := ls.fs.ResolveFilePath("appinventor"); err == nil {
+		runtimeDir = dir
+	}
+	if runtimeDir != "" {
+		if entries, err := os.ReadDir(runtimeDir); err == nil {
 			for _, e := range entries {
 				if e.IsDir() {
 					continue

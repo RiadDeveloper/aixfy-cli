@@ -607,3 +607,27 @@ func TestValidateOverridesBareCoordOlderVersionStillNamesWinner(t *testing.T) {
 		t.Errorf("error %q does not name the version the resolver kept", err.Error())
 	}
 }
+
+// New-layout install: the bundled runtime jars live at runtime/, not
+// lib/appinventor/. overrideTargetKeys must list a runtime jar's
+// basename as an override target there — the old code resolved only
+// "appinventor", which is nothing on a new-layout install, so an
+// override: naming a bundled runtime jar failed validation there.
+func TestOverrideTargetKeysNewLayoutRuntime(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "runtime"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "runtime", "annotations.jar"), []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := NewFileService(dir, NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := &LibService{fs: fs, lgr: NewLogger()}
+	_, basenames := ls.overrideTargetKeys(&config.Config{})
+	if !basenames["annotations.jar"] {
+		t.Errorf("runtime/annotations.jar not listed as an override target on a new-layout install")
+	}
+}
