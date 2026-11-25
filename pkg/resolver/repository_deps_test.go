@@ -179,3 +179,17 @@ func TestLocalRepositoryCacheReuseNoRedownload(t *testing.T) {
 		t.Errorf("v2 not cached after fetch: %v", err)
 	}
 }
+
+// DefaultLocalRepository's fallback puts the store under
+// AIXFY_HOME/dependencies when set. (The Android branch prefers
+// AIXFY_ANDROID_HOME first — same rule as services.NewFileService
+// — but that branch is GOOS-gated and cannot run in this test.)
+func TestDefaultLocalRepositoryHonoursAixfyHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AIXFY_HOME", home)
+	t.Setenv("AIXFY_ANDROID_HOME", "")
+	got := DefaultLocalRepository()
+	if got.Location() != filepath.Join(home, "dependencies") {
+		t.Errorf("DefaultLocalRepository().Location() = %q, want %q", got.Location(), filepath.Join(home, "dependencies"))
+	}
+}

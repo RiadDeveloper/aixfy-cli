@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -221,12 +222,13 @@ func DefaultLocalRepository() *LocalRepository {
 	var localRepoPath string
 	// The dependency store lives under the tool tree: in the new
 	// layout at <install root>/dependencies, in the old layout at
-	// <install root>/dependencies. isToolTreeDir mirrors the
-	// portable detection in services (this package cannot import
-	// it): any new-layout tool dir (platform/, runtime/,
-	// compilers/, optimizers/), the processor jar under tools/ (a
-	// bare tools/ dir alone is not a marker), or a lib/ dir marks
-	// the new or old layout respectively.
+	// <install root>/lib/dependencies (toolTreeParent below maps
+	// the old root). isToolTreeDir mirrors the portable detection
+	// in services (this package cannot import it): any new-layout
+	// tool dir (platform/, runtime/, compilers/, optimizers/),
+	// the processor jar under tools/ (a bare tools/ dir alone is
+	// not a marker), or a lib/ dir marks the new or old layout
+	// respectively.
 	isToolTreeDir := func(dir string) bool {
 		for _, sub := range []string{"platform", "runtime", "compilers", "optimizers"} {
 			if fi, err := os.Stat(filepath.Join(dir, sub)); err == nil && fi.IsDir() {
@@ -242,7 +244,7 @@ func DefaultLocalRepository() *LocalRepository {
 		return false
 	}
 	toolTreeParent := func(dir string) string {
-		if _, err := os.Stat(filepath.Join(dir, "lib")); err == nil {
+		if fi, err := os.Stat(filepath.Join(dir, "lib")); err == nil && fi.IsDir() {
 			if _, err := os.Stat(filepath.Join(dir, "platform")); err != nil {
 				if _, err := os.Stat(filepath.Join(dir, "tools", "aixfy-processor.jar")); err != nil {
 					return filepath.Join(dir, "lib")
@@ -277,17 +279,28 @@ func DefaultLocalRepository() *LocalRepository {
 	// directory — a system-wide install (C:\Program Files,
 	// /usr/local/bin) is not user-writable, so a cache next to the
 	// exe would fail every sync at startup. AIXFY_HOME wins when set.
-	// We completely avoid any global system maven folders (e.g. ~/.m2).
+	// On Android AIXFY_ANDROID_HOME wins over AIXFY_HOME, mirroring
+	// services.NewFileService: it is the app-private tool-tree root
+	// the app sets, and without it the store would land outside
+	// that tree. We completely avoid any global system maven
+	// folders (e.g. ~/.m2).
 	var repoPath string
-	if home := paths.ExpandHome(os.Getenv("AIXFY_HOME")); home != "" {
-		repoPath = dependencyStorePath(home)
-	} else if home := paths.DefaultAixfyHomeDir(); home != "" {
-		repoPath = dependencyStorePath(home)
-	} else if exePath, errExe := os.Executable(); errExe == nil {
-		repoPath = dependencyStorePath(filepath.Dir(exePath))
-	} else {
-		cwd, _ := os.Getwd()
-		repoPath = dependencyStorePath(cwd)
+	if runtime.GOOS == "android" {
+		if home := paths.ExpandHome(os.Getenv("AIXFY_ANDROID_HOME")); home != "" {
+			repoPath = dependencyStorePath(home)
+		}
+	}
+	if repoPath == "" {
+		if home := paths.ExpandHome(os.Getenv("AIXFY_HOME")); home != "" {
+			repoPath = dependencyStorePath(home)
+		} else if home := paths.DefaultAixfyHomeDir(); home != "" {
+			repoPath = dependencyStorePath(home)
+		} else if exePath, errExe := os.Executable(); errExe == nil {
+			repoPath = dependencyStorePath(filepath.Dir(exePath))
+		} else {
+			cwd, _ := os.Getwd()
+			repoPath = dependencyStorePath(cwd)
+		}
 	}
 
 	return NewLocalRepository(repoPath, "local")
