@@ -71,10 +71,11 @@ func findAidlToolForGOOS(fs *services.FileService, goos string) (string, error) 
 	// Android (Phase 1): no SDK build-tools exist on the phone.
 	// The only aidl that can ever run here is one bundled with
 	// the app (build-tools/ in the tool tree, shipped as a native
-	// lib). Without it, fail loudly naming the limitation —
-	// never fall through to the desktop probes below (ANDROID_HOME
-	// / PATH mean nothing in the app, and a stray `aidl` on PATH
-	// would be a desktop binary that cannot run on the phone).
+	// lib), or one on PATH (a Termux-style install, where it is a
+	// native ARM binary that can run). The ANDROID_HOME /
+	// ANDROID_SDK_ROOT probes below are skipped — they mean
+	// nothing in the app. Without either, fail loudly naming the
+	// limitation.
 	if goos == "android" {
 		if bundled, ok := fs.ResolveLibPath("build-tools"); ok {
 			if tool := findAidlInBuildTools(bundled); tool != "" {
