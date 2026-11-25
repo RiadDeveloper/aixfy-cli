@@ -124,6 +124,16 @@ func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
 		if runtime.GOOS == "android" {
 			if val := os.Getenv("AIXFY_ANDROID_HOME"); val != "" {
 				homeDir = ExpandHome(val)
+				// Say so loudly when the app points at a directory
+				// that holds no tool tree: without this, a wrong
+				// value fails much later with a confusing error
+				// (missing android.jar, missing JDK) that never
+				// names the env var as the cause. A directory that
+				// does not exist yet stays silent — extraction
+				// simply has not run on first launch.
+				if fi, err := os.Stat(homeDir); err == nil && fi.IsDir() && !isToolTreeDir(homeDir) {
+					lgr.Warn("AIXFY_ANDROID_HOME points at " + homeDir + ", which holds no Aixfy tool tree (no platform/, runtime/, compilers/, optimizers/ or tools/aixfy-processor.jar) — the app may have extracted the bundle elsewhere, or extraction failed.")
+				}
 			}
 		}
 		if homeDir == "" {
