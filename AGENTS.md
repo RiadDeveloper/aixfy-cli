@@ -16,7 +16,7 @@ installed tree exactly:
   (AixfyXtend), `compilers/kotlinc/` (stock kotlinc distribution,
   fetched by `aixfy sync` — NOT in the repo).
 - `optimizers/proguard/proguard-7.9.1.jar`,
-  `optimizers/r8/d8.jar` (R8/D8 9.1.31).
+  `optimizers/r8/d8.jar` (R8/D8 9.5.33).
 - `tools/` — processor, desugar, relocator, Gradle launcher,
   jetifier, asm, rt, desugar libs.
 - `dependencies/` (Maven store, user data), `cache/` (CacheBox

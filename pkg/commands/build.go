@@ -1401,7 +1401,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 // class file major version 65"), so a 21 build with that R8 could only
 // die in D8 after a full compile. Probe the R8 the build would
 // actually use (`R8 --version` prints "R8 3.3.75 (build …)" or
-// "R8 9.1.31 (…)", the bundled version since Batch B) and refuse 21
+// "R8 9.5.33 (…)", the bundled version since the second-pass round) and refuse 21
 // while the major version is below 8. Probing the real jar means the
 // gate opens by itself the day the bundled R8 is upgraded — no version
 // constant to update — and closes again if the jar is ever downgraded.
@@ -3001,7 +3001,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// keeps line numbers for retracing through its debug-info
 	// pipeline, and InternalOptions never consults
 	// keepAttributes.lineNumberTable at all (verified live against
-	// the bundled R8 9.1.31, 2026-11-23; see
+	// the bundled R8 9.5.33, 2026-11-26; see
 	// ~/workspace/aixfy-cli-go-analysis/r8-strip/). The ASM
 	// SKIP_DEBUG pass is therefore the mechanism: it drops exactly
 	// those five attributes and nothing else — annotations,

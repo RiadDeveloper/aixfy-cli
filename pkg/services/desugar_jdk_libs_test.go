@@ -63,7 +63,7 @@ func TestDesugarJdkLibsConfigExtractsRealConfig(t *testing.T) {
 	// "identifier" field instead of group_id/artifact_id/version,
 	// and the synthesized prefix is "j$/" in slash notation
 	// (1.1.5 wrote "j$." in dot notation) — the DEX shows it as
-	// j$/time/... either way. R8/D8 9.1.31 parses format 200 fine
+	// j$/time/... either way. R8/D8 9.5.33 parses format 200 fine
 	// (Batch B item 3: live D8 + R8 builds of a desugar project);
 	// the old bundled R8 3.3.75 could not parse it, which is why
 	// 1.1.5 was the pin until then.

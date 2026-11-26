@@ -22,12 +22,14 @@ import (
 
 const (
 	AIXFYApCoord = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
-	// R8 9.1.31 (2026-11-22, Batch B item 1b): the bundled optimizers/r8/d8.jar
+	// R8 9.5.33 (2026-11-26, second-pass round): the bundled optimizers/r8/d8.jar
 	// and this coordinate must stay in sync — see
 	// TestR8CoordMatchesBundledJar. 9.1.29 is the minimum R8 Google's
 	// table pairs with Kotlin 2.4, but it was never published on Google
-	// Maven (404); 9.1.31 is the earliest published 9.1.x and satisfies
-	// the requirement. Known history (kept so nobody re-litigates
+	// Maven (404); 9.1.31 was the earliest published 9.1.x and satisfied
+	// the requirement, and it was the bundled version from Batch B
+	// (2026-11-22) until this bump to 9.5.33 (Google Maven latest
+	// stable). Known history (kept so nobody re-litigates
 	// it): OneSignal --r8 used to build to 4.28 MB, over the 4 MB
 	// Designer limit, because R8 keeps ~500 KB more of the OneSignal
 	// SDK tree than ProGuard (shrunk jar 3,444,701 B vs 2,938,625 B);
@@ -41,7 +43,7 @@ const (
 	// aixSizeWarning), so an oversize build succeeds anyway and
 	// the author decides whether to shrink. Keep reporting the
 	// size in the warning — the warning is the reporting.
-	R8Coord = "com.android.tools:r8:9.1.31"
+	R8Coord = "com.android.tools:r8:9.5.33"
 	// GradleLauncherJar is the bundled Gradle launcher jar the
 	// Gradle resolver runs (P2-16): one constant, next to R8Coord,
 	// instead of a hardcoded filename at every use site.

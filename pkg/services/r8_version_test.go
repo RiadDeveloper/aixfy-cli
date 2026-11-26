@@ -23,7 +23,7 @@ func TestR8CoordMatchesBundledJar(t *testing.T) {
 		t.Fatal("runtime.Caller failed")
 	}
 	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
-	jar := filepath.Join(repoRoot, "lib", "tools", "d8.jar")
+	jar := filepath.Join(repoRoot, "optimizers", "r8", "d8.jar")
 	if _, err := os.Stat(jar); err != nil {
 		t.Skipf("bundled d8.jar not present at %s", jar)
 	}

@@ -230,7 +230,7 @@ min_sdk: 26
 desugar_jdk_libs: true
 ```
 
-It wires `com.android.tools:desugar_jdk_libs:2.1.5` — the version is deliberate, not stale: 2.x's config uses format version 200, which the old bundled R8 3.3.75 could not parse — that blocker is gone with the R8 9.1.31 upgrade.
+It wires `com.android.tools:desugar_jdk_libs:2.1.5` — the version is deliberate, not stale: 2.x's config uses format version 200, which the old bundled R8 3.3.75 could not parse — that blocker is gone with the R8 9.1.31 upgrade (bundled R8 is now 9.5.33).
 
 Two honest limits: only `java.time`, `java.util.stream`, `java.util.function` and `java.util.Optional` are in the desugar config at all — `java.nio.file`, `java.lang.invoke`, `java.util.Base64` and `CompletableFuture` are not in the config, so the analyzer still stops the build for those below their API level; and even the covered ones are not bundled, as above.
 
@@ -244,7 +244,7 @@ java_version: 17
 
 Allowed values are `11`, `17` and `21`. It wires `javac --release <v>` (which also pins the bootclasspath to that release, so you cannot accidentally use APIs the device does not have) and Kotlin `--jvm-target <v>`. Anything else — `8` (just omit the key), `25`, a float like `17.5` — fails at config load with the allowed list named.
 
-Two honest limits: `java_version: 21` needs a JDK 21+ to compile, and it needs R8 8.x or newer to dex — the bundled R8 is 9.1.31 since Batch B, so Java 21 dexes with it (proved in Phase 3 on 8.13.25 and re-proved on 9.1.31); with an older R8 a 21 build fails fast with that reason named instead of dying in D8.
+Two honest limits: `java_version: 21` needs a JDK 21+ to compile, and it needs R8 8.x or newer to dex — the bundled R8 is 9.5.33 since the second-pass round, so Java 21 dexes with it (proved in Phase 3 on 8.13.25 and re-proved on 9.1.31 and 9.5.33); with an older R8 a 21 build fails fast with that reason named instead of dying in D8.
 
 `11` and `17` work with the bundled R8 today.
 

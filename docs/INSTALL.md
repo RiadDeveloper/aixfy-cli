@@ -85,7 +85,7 @@ Install root  ($HOME/.aixfy, %USERPROFILE%\.aixfy, or $AIXFY_INSTALL)
                         xtend-compiler/aixfy-xtend-compiler-2.38.0.jar (AixfyXtend driver)
                         kotlinc/ (stock kotlinc distribution, fetched by `aixfy sync`)
   optimizers/           proguard/proguard-7.9.1.jar
-                        r8/d8.jar (R8/D8 9.1.31)
+                        r8/d8.jar (R8/D8 9.5.33)
   tools/                aixfy-processor.jar, aixfy-desugar.jar, aixfy-relocator.jar,
                         aixfy-gradle-9.9.2.jar (Gradle launcher), jetifier.jar, ...
   dependencies/         the dependency store: downloaded Maven artifacts in

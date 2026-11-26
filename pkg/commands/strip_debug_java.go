@@ -16,7 +16,7 @@ package commands
 //
 // WHY THIS EXISTS — R8 cannot strip these attributes itself, and
 // the obvious config cannot either (verified live against the
-// bundled R8 9.1.31, 2026-11-23, see
+// bundled R8 9.5.33, 2026-11-26, see
 // ~/workspace/aixfy-cli-go-analysis/r8-strip/):
 //   - `-keepattributes !SourceFile,!LineNumberTable` parses but
 //     does nothing: R8's pg-compat parser accepts `!` tokens and
