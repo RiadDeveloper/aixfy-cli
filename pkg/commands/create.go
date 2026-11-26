@@ -126,6 +126,14 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 			c.lgr.Err(fmt.Sprintf("Cannot create %s because it already exists and is not empty.", projectDir))
 			return 1
 		}
+	} else if err == nil {
+		// A pre-existing FILE (or anything that is not a directory)
+		// with the project name: the rename below used to silently
+		// delete it (os.Remove on a file) and replace it with the
+		// project directory. Refuse instead — deleting user data
+		// on a `create` is never acceptable.
+		c.lgr.Err(fmt.Sprintf("Cannot create %s because a file with that name already exists.", projectDir))
+		return 1
 	}
 
 	camelCasedName := toCamelCase(name)
@@ -331,9 +339,14 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		c.lgr.Err(writeErr.Error())
 		return 1
 	}
-	if _, err := os.Stat(projectDir); err == nil {
-		// Empty pre-existing dir (checked above): rename needs it gone.
-		_ = os.Remove(projectDir)
+	if info, err := os.Stat(projectDir); err == nil {
+		// Empty pre-existing dir (checked above): rename needs it
+		// gone. Only a directory is ever removed here — a file
+		// that appeared between the guard and this point must
+		// never be deleted by a `create`.
+		if info.IsDir() {
+			_ = os.Remove(projectDir)
+		}
 	}
 	if err := os.Rename(tmpDir, projectDir); err != nil {
 		_ = os.RemoveAll(tmpDir)
@@ -594,6 +607,15 @@ func pgRules(org string) string {
 `
 }
 
+// yamlSingleQuoted escapes a value for a single-quoted YAML scalar:
+// a single quote doubles (O'Brien -> O”Brien). Without this, an
+// author name containing ' broke the generated aixfy.yml
+// (author: 'O'Brien' is invalid YAML) and the project could never
+// build.
+func yamlSingleQuoted(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
 func configYml(enableKt bool, pkg string, author string) string {
 	ktPart := ""
 	if enableKt {
@@ -659,7 +681,7 @@ dependencies:
 # ---------------------------------------------------------------------------
 
 # The name of the extension developer.
-author: '` + author + `'
+author: '` + yamlSingleQuoted(author) + `'
 
 # The extension version. Used for the output file name when versioned_aix
 # is on, e.g. com.example.myext-v1.0.aix.

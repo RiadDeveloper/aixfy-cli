@@ -221,15 +221,6 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
-	// java_version 21 needs an R8 that can read Java 21 class files.
-	// Fail fast here, before the sync and compile, with the reason
-	// named — instead of compiling for a minute and then dying in D8.
-	if err := bc.checkJavaVersionR8(cfg); err != nil {
-		bc.lgr.StopTask(false)
-		bc.lgr.Err(err.Error())
-		bc.logFinalLine(false)
-		return 1
-	}
 	bc.lgr.StopTask(true)
 
 	// Contradictory shrinker / resolver choices fail loudly here
@@ -271,6 +262,16 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.Err(fmt.Sprintf("--minSdk %d is out of range (1-37)", minSdk))
 		bc.logFinalLine(false)
 		return 1
+	}
+	// Apply the override HERE, before anything compiles: the native
+	// C++ compile below derives its platform from cfg.MinSDK
+	// (native.platform defaults to max(21, min_sdk)), so applying
+	// it after the native step — the old position — built the .so
+	// for the yml min_sdk while the rest of the build used the
+	// flag. Every later reader (fingerprint, analyzer, manifest)
+	// sees the same overridden value either way.
+	if minSdk > 0 {
+		cfg.MinSDK = minSdk
 	}
 
 	// Validate `xmls:` up front: a missing, malformed, duplicate or
@@ -424,9 +425,6 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	} else if useMaven {
 		cfg.Resolver = "maven"
 	}
-	if minSdk > 0 {
-		cfg.MinSDK = minSdk
-	}
 
 	// Resolve compile_sdk up front: a level that cannot be obtained
 	// must fail the build here, loudly, instead of dying halfway
@@ -484,6 +482,20 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		}
 	}
 
+	// java_version 21 needs an R8 that can read Java 21 class files.
+	// This check runs AFTER the auto-sync above, not before it: on a
+	// fresh/partial install R8 is not on disk yet, so the old
+	// position failed the build here instead of letting the sync
+	// fetch R8 first. It still fails fast, before the compile, with
+	// the reason named — instead of compiling for a minute and then
+	// dying in D8. (No task is running here, so a failure must not
+	// call StopTask.)
+	if err := bc.checkJavaVersionR8(cfg); err != nil {
+		bc.lgr.Err(err.Error())
+		bc.logFinalLine(false)
+		return 1
+	}
+
 	// Validate `shared_deps:` up front, same as `xmls:`/`app_assets:`:
 	// an entry that cannot be resolved, or that duplicates another
 	// shared entry, must fail the build here with the entry named.
@@ -533,7 +545,13 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		Alphabetical: alphabetical,
 	}
 	fp, fpErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts)
-	if fpErr == nil && !bc.forceRebuild {
+	// auto_version defeats the skip on purpose: the feature's whole
+	// point is that every build ships a NEW version, so "nothing
+	// changed" can never be true for it — skipping would freeze the
+	// version at the first bumped value forever (P1-1). The
+	// incremental skip only applies to builds whose output is a
+	// pure function of the inputs.
+	if fpErr == nil && !bc.forceRebuild && !cfg.AutoVersion {
 		if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil && st.Fingerprint == fp {
 			// A fingerprint match is not enough on its own: the
 			// recorded .aix may have been deleted, truncated or
@@ -925,6 +943,8 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 	// --debug keeps the intermediate sources jar for inspection.
+	// It lives under build/debug/ (outside the staging tree), so
+	// keeping it can never leak into the .aix.
 	if !bc.debugBuild {
 		os.Remove(sourcesJarPath)
 	} else {
@@ -2036,7 +2056,13 @@ func writeJavaUTF(buf *bytes.Buffer, s string) {
 }
 
 func (bc *BuildCommand) packageSourcesJar() (string, error) {
-	sourcesJarPath := filepath.Join(bc.fs.BuildRawDir(), "files", "sources.jar")
+	// The intermediate jar lives under build/debug/, NOT under
+	// raw/files/: assemble() zips the whole staging tree wholesale,
+	// so a --debug build used to ship files/sources.jar (and the
+	// desugarer's sources.dsgr.jar) inside the .aix — dead weight
+	// the Designer never reads, and a stale copy of the extension's
+	// own classes. Outside raw/ the --debug keep is safe.
+	sourcesJarPath := filepath.Join(bc.fs.BuildDir(), "debug", "sources.jar")
 	os.MkdirAll(filepath.Dir(sourcesJarPath), 0755)
 
 	out, err := os.Create(sourcesJarPath)
@@ -2569,7 +2595,10 @@ func checkKotlinStdlibGate(sourcesJarPath string, addedPaths map[string]bool) er
 }
 
 func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config) error {
-	outputJar := filepath.Join(bc.fs.BuildRawDir(), "files", "sources.dsgr.jar")
+	// Sibling of the sources jar (build/debug/), never under
+	// raw/files/: see packageSourcesJar — a --debug build used to
+	// ship this file inside the .aix.
+	outputJar := filepath.Join(filepath.Dir(sourcesJarPath), "sources.dsgr.jar")
 	if err := bc.runDesugarer(sourcesJarPath, outputJar, cfg); err != nil {
 		return err
 	}
@@ -3926,6 +3955,42 @@ func (bc *BuildCommand) copyXmls(cfg *config.Config) error {
 // components.json (and component_build_infos.json) by one and returns
 // the new version of the first component ("" when nothing was bumped),
 // so the output filename can use the bumped version.
+// compareVersions compares two version strings segment by segment:
+// numeric segments compare numerically ("2" > "1.1", "1.10" >
+// "1.9"), non-numeric segments lexically, and a shorter version
+// with an equal prefix is smaller. Returns -1, 0 or 1. It exists
+// only to pick the higher base for an auto_version bump.
+func compareVersions(a, b string) int {
+	as := strings.Split(a, ".")
+	bs := strings.Split(b, ".")
+	for i := 0; i < len(as) && i < len(bs); i++ {
+		an, aErr := strconv.Atoi(as[i])
+		bn, bErr := strconv.Atoi(bs[i])
+		switch {
+		case aErr == nil && bErr == nil:
+			if an != bn {
+				if an < bn {
+					return -1
+				}
+				return 1
+			}
+		case as[i] != bs[i]:
+			if as[i] < bs[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case len(as) < len(bs):
+		return -1
+	case len(as) > len(bs):
+		return 1
+	default:
+		return 0
+	}
+}
+
 func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 	componentsFile := filepath.Join(bc.fs.BuildRawDir(), "components.json")
 	if _, err := os.Stat(componentsFile); os.IsNotExist(err) {
@@ -3978,9 +4043,29 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 		return ""
 	}
 
+	// auto_version must count UP across builds. The processor
+	// regenerates components.json from the base version (the
+	// @DesignerComponent version in the sources) on every build,
+	// so bumping the fresh value alone always yields base+1
+	// (1 -> 2, 2, 2, ...) — the version never moves past the
+	// first bump. The last built version (recorded in
+	// last-build.json) is the floor: bump from whichever base is
+	// higher, so 2 -> 3 -> 4 ...; raising the base in the sources
+	// still wins when it passes the last built version.
+	lastBuilt := ""
+	if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil {
+		lastBuilt = st.Version
+	}
+	bumpVersion := func(v interface{}) interface{} {
+		if lastBuilt != "" && compareVersions(formatVersion(v), lastBuilt) < 0 {
+			return incrVersion(lastBuilt)
+		}
+		return incrVersion(v)
+	}
+
 	for _, comp := range comps {
 		if v, ok := comp["version"]; ok {
-			comp["version"] = incrVersion(v)
+			comp["version"] = bumpVersion(v)
 		}
 	}
 
@@ -4007,7 +4092,7 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 		}
 		for _, infoMap := range buildInfos {
 			if v, ok := infoMap["version"]; ok {
-				infoMap["version"] = incrVersion(v)
+				infoMap["version"] = bumpVersion(v)
 			}
 		}
 		updatedInfoBytes, err := json.MarshalIndent(buildInfos, "", "  ")
@@ -4150,6 +4235,19 @@ public class Deannotate {
             }
 
             @Override
+            public AnnotationVisitor visitTypeAnnotation(int typeRef, TypePath typePath, String desc, boolean visible) {
+                // TYPE_USE annotations live here, not in
+                // visitAnnotation: a @Options/@Asset on a return
+                // type (or a type parameter, or a field's type)
+                // used to survive deannotate and leak designer
+                // metadata into the shipped jar.
+                if (shouldStrip(desc)) {
+                    return null;
+                }
+                return super.visitTypeAnnotation(typeRef, typePath, desc, visible);
+            }
+
+            @Override
             public FieldVisitor visitField(int access, String name, String desc, String signature, Object value) {
                 FieldVisitor fv = super.visitField(access, name, desc, signature, value);
                 return new FieldVisitor(Opcodes.ASM9, fv) {
@@ -4159,6 +4257,14 @@ public class Deannotate {
                             return null;
                         }
                         return super.visitAnnotation(desc, visible);
+                    }
+
+                    @Override
+                    public AnnotationVisitor visitTypeAnnotation(int typeRef, TypePath typePath, String desc, boolean visible) {
+                        if (shouldStrip(desc)) {
+                            return null;
+                        }
+                        return super.visitTypeAnnotation(typeRef, typePath, desc, visible);
                     }
                 };
             }
@@ -4173,6 +4279,25 @@ public class Deannotate {
                             return null;
                         }
                         return super.visitAnnotation(desc, visible);
+                    }
+
+                    @Override
+                    public AnnotationVisitor visitParameterAnnotation(int parameter, String desc, boolean visible) {
+                        // A @Options/@Asset on a parameter used to
+                        // survive: parameter annotations are a
+                        // separate visit from method annotations.
+                        if (shouldStrip(desc)) {
+                            return null;
+                        }
+                        return super.visitParameterAnnotation(parameter, desc, visible);
+                    }
+
+                    @Override
+                    public AnnotationVisitor visitTypeAnnotation(int typeRef, TypePath typePath, String desc, boolean visible) {
+                        if (shouldStrip(desc)) {
+                            return null;
+                        }
+                        return super.visitTypeAnnotation(typeRef, typePath, desc, visible);
                     }
                 };
             }

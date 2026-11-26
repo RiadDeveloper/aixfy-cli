@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"aixfy/pkg/buildstate"
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
 )
@@ -235,6 +236,56 @@ func TestIncrementComponentVersionsFilename(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"version": 2`) {
 		t.Fatalf("components.json was not bumped: %s", data)
+	}
+}
+
+// TestIncrementComponentVersionsCumulative checks the P1-1 fix: the
+// processor regenerates components.json from the base version on
+// every build, so without the last-built version as a floor the bump
+// always yields base+1 (1 -> 2, 2, 2, ...). With a last build at
+// version 5, a fresh version 1 must bump to 6, not 2.
+func TestIncrementComponentVersionsCumulative(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := os.MkdirAll(filepath.Join(fs.BuildRawDir(), "files"), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	comps := `[{"type": "com.example.Foo", "version": 1}]`
+	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "components.json"), []byte(comps), 0644); err != nil {
+		t.Fatalf("write components.json: %v", err)
+	}
+	if err := buildstate.WriteLastBuild(fs, buildstate.LastBuild{Version: "5", Fingerprint: "x"}); err != nil {
+		t.Fatalf("write last build: %v", err)
+	}
+	ver, err := bc.incrementComponentVersions()
+	if err != nil {
+		t.Fatalf("incrementComponentVersions: %v", err)
+	}
+	if ver != "6" {
+		t.Fatalf("expected cumulative bumped version %q, got %q", "6", ver)
+	}
+}
+
+// TestCompareVersions pins the dotted-numeric ordering used by the
+// auto_version floor.
+func TestCompareVersions(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"1", "2", -1}, {"2", "2", 0}, {"2", "1", 1},
+		{"1.10", "1.9", 1}, {"1.9", "1.10", -1},
+		{"1.0", "1", 1}, {"1", "1.0", -1},
+		{"1.0-beta", "1.0", 1},
+	}
+	for _, c := range cases {
+		if got := compareVersions(c.a, c.b); got != c.want {
+			t.Fatalf("compareVersions(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
+		}
 	}
 }
 

@@ -191,3 +191,24 @@ func TestMergeProjectManifestsCopiesThroughWithNoDeps(t *testing.T) {
 		t.Fatalf("merged manifest = %q, want the extension manifest copied through unchanged", string(out))
 	}
 }
+
+// TestAnyScopeToFetch pins the P1-5 fix: the dev-deps fetch gate
+// used to check ScopeCompile only, so a missing provided jar
+// (recorded under ScopeProvided) never triggered a re-fetch.
+func TestAnyScopeToFetch(t *testing.T) {
+	if anyScopeToFetch(nil) {
+		t.Fatalf("empty map must not trigger a fetch")
+	}
+	if anyScopeToFetch(map[resolver.Scope][]string{resolver.ScopeCompile: {}}) {
+		t.Fatalf("empty scope lists must not trigger a fetch")
+	}
+	if !anyScopeToFetch(map[resolver.Scope][]string{resolver.ScopeCompile: {"g:a:1.0"}}) {
+		t.Fatalf("a compile-scope entry must trigger a fetch")
+	}
+	if !anyScopeToFetch(map[resolver.Scope][]string{resolver.ScopeProvided: {"g:a:1.0"}}) {
+		t.Fatalf("a provided-scope entry must trigger a fetch (P1-5)")
+	}
+	if !anyScopeToFetch(map[resolver.Scope][]string{resolver.ScopeRuntime: {"g:a:1.0"}}) {
+		t.Fatalf("a runtime-scope entry must trigger a fetch")
+	}
+}

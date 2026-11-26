@@ -93,6 +93,19 @@ public class Deannotate {
             }
 
             @Override
+            public AnnotationVisitor visitTypeAnnotation(int typeRef, TypePath typePath, String desc, boolean visible) {
+                // TYPE_USE annotations live here, not in
+                // visitAnnotation: a @Options/@Asset on a return
+                // type (or a type parameter, or a field's type)
+                // used to survive deannotate and leak designer
+                // metadata into the shipped jar.
+                if (shouldStrip(desc)) {
+                    return null;
+                }
+                return super.visitTypeAnnotation(typeRef, typePath, desc, visible);
+            }
+
+            @Override
             public FieldVisitor visitField(int access, String name, String desc, String signature, Object value) {
                 FieldVisitor fv = super.visitField(access, name, desc, signature, value);
                 return new FieldVisitor(Opcodes.ASM9, fv) {
@@ -102,6 +115,14 @@ public class Deannotate {
                             return null;
                         }
                         return super.visitAnnotation(desc, visible);
+                    }
+
+                    @Override
+                    public AnnotationVisitor visitTypeAnnotation(int typeRef, TypePath typePath, String desc, boolean visible) {
+                        if (shouldStrip(desc)) {
+                            return null;
+                        }
+                        return super.visitTypeAnnotation(typeRef, typePath, desc, visible);
                     }
                 };
             }
@@ -116,6 +137,25 @@ public class Deannotate {
                             return null;
                         }
                         return super.visitAnnotation(desc, visible);
+                    }
+
+                    @Override
+                    public AnnotationVisitor visitParameterAnnotation(int parameter, String desc, boolean visible) {
+                        // A @Options/@Asset on a parameter used to
+                        // survive: parameter annotations are a
+                        // separate visit from method annotations.
+                        if (shouldStrip(desc)) {
+                            return null;
+                        }
+                        return super.visitParameterAnnotation(parameter, desc, visible);
+                    }
+
+                    @Override
+                    public AnnotationVisitor visitTypeAnnotation(int typeRef, TypePath typePath, String desc, boolean visible) {
+                        if (shouldStrip(desc)) {
+                            return null;
+                        }
+                        return super.visitTypeAnnotation(typeRef, typePath, desc, visible);
                     }
                 };
             }

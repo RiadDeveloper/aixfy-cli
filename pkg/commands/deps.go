@@ -148,6 +148,18 @@ func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven 
 	return dc.RunSyncWithOptions(onlyDev, onlyProject, force, useGradle, useMaven, SyncOptions{})
 }
 
+// anyScopeToFetch reports whether a scope-keyed fetch map holds any
+// coordinate at all, in any scope. The fetch gate used to check only
+// ScopeCompile, so provided-scope entries never triggered a fetch.
+func anyScopeToFetch(m map[resolver.Scope][]string) bool {
+	for _, coords := range m {
+		if len(coords) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle, useMaven bool, opts SyncOptions) int {
 	dc.lgr.StartTask("Initializing dependency synchronization")
 
@@ -614,8 +626,12 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 
 	dc.lgr.StopTask(true)
 
-	// Fetch dev dependencies
-	if !onlyProject && (len(ai2ProvidedToFetch[resolver.ScopeCompile]) > 0 || len(toolsToFetch[resolver.ScopeCompile]) > 0) {
+	// Fetch dev dependencies. The gate must count EVERY scope, not
+	// just ScopeCompile: a missing provided jar is recorded under
+	// ScopeProvided (see the verify loop above), so the old
+	// ScopeCompile-only gate never fired for it — the sync reported
+	// success and the build then failed on the missing jar.
+	if !onlyProject && (anyScopeToFetch(ai2ProvidedToFetch) || anyScopeToFetch(toolsToFetch)) {
 		dc.lgr.StartTask("Syncing dev-dependencies")
 
 		var userRepos []string
@@ -655,13 +671,14 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		if force {
 			// Only prune a box that actually fetched something: an
 			// empty resolved set means "nothing to fetch", not
-			// "nothing is needed".
-			if len(ai2ProvidedToFetch[resolver.ScopeCompile]) > 0 {
+			// "nothing is needed". Same all-scopes rule as the
+			// fetch gate above — a provided-scope fetch prunes too.
+			if anyScopeToFetch(ai2ProvidedToFetch) {
 				if err := dc.pruneSupersededDevVersions(dc.lib.Ai2ProvidedDepsBox, providedSynced); err != nil {
 					dc.lgr.Warn(fmt.Sprintf("Could not prune provided dev deps cache: %v", err))
 				}
 			}
-			if len(toolsToFetch[resolver.ScopeCompile]) > 0 {
+			if anyScopeToFetch(toolsToFetch) {
 				if err := dc.pruneSupersededDevVersions(dc.lib.BuildLibsBox, toolsSynced); err != nil {
 					dc.lgr.Warn(fmt.Sprintf("Could not prune build tools cache: %v", err))
 				}

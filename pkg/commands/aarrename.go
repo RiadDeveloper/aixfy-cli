@@ -236,6 +236,14 @@ func (bc *BuildCommand) planRepackage(cfg *config.Config) ([]repackagePlan, erro
 				// the real problem. Fail with the cause named.
 				return nil, fmt.Errorf("original_names: could not list classes of %s: %w", plan.origName, err)
 			}
+			// listAarClasses treats a missing classes.jar as an
+			// empty class set (resource-only AARs repackage
+			// fine) — but here the user explicitly named classes
+			// to keep, so "no classes at all" is the real problem
+			// and must be reported as such, not as a typo below.
+			if _, statErr := os.Stat(filepath.Join(plan.extracted, "classes.jar")); os.IsNotExist(statErr) {
+				return nil, fmt.Errorf("original_names: could not list classes of %s: the AAR has no classes.jar", plan.origName)
+			}
 			for _, pkg := range cfg.OriginalNames {
 				// The used-set key must be the trimmed name: the
 				// check below looks up strings.TrimSpace(pkg), so
