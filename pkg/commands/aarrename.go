@@ -120,8 +120,12 @@ func (bc *BuildCommand) repackageAars(cfg *config.Config) error {
 		}
 	}
 	if len(classMaps) > 0 {
+		// A failed rename must fail the build: with the classes
+		// relocated but build-infos still naming the old ones,
+		// the shipped .aix is wrong and only fails at MIT
+		// app-build time. A warning is not enough.
 		if err := bc.renameBuildInfosClasses(classMaps); err != nil {
-			bc.lgr.Warn(fmt.Sprintf("Could not rename classes in component_build_infos.json: %v", err))
+			return fmt.Errorf("could not rename classes in component_build_infos.json: %w", err)
 		}
 	}
 	return nil
@@ -324,11 +328,17 @@ func aarManifestPackage(extractedDir string) (string, error) {
 }
 
 // listAarClasses returns the .class entries of an AAR's classes.jar
-// as internal names without the .class suffix.
+// as internal names without the .class suffix. A resource-only AAR
+// has no classes.jar: that is an empty class set, not an error —
+// repackaging it (resources + manifest only) must work. A present
+// but corrupt classes.jar still fails loudly.
 func listAarClasses(extractedDir string) (map[string]bool, error) {
 	classes := make(map[string]bool)
 	zr, err := zip.OpenReader(filepath.Join(extractedDir, "classes.jar"))
 	if err != nil {
+		if os.IsNotExist(err) {
+			return classes, nil
+		}
 		return nil, err
 	}
 	defer zr.Close()

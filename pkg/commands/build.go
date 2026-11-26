@@ -3543,7 +3543,16 @@ func copyFile(src, dst string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, 0644); err != nil {
+	// Preserve the source's exec bits: a forced 0644 used to strip
+	// them off executable tool files (tools/aixfy-jvm-runner) on
+	// upgrade install and on rollback, so the Android JVM bridge
+	// could no longer run. Plain files stay 0644; executables keep
+	// their bits.
+	mode := os.FileMode(0644)
+	if info, err := os.Stat(src); err == nil {
+		mode |= info.Mode().Perm() & 0111
+	}
+	if err := os.Chmod(tmpName, mode); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpName, dst); err != nil {

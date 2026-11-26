@@ -274,6 +274,42 @@ func TestCopyFileAtomic(t *testing.T) {
 	}
 }
 
+// TestCopyFilePreservesExecBits verifies the P1-1 fix: copyFile used
+// to chmod every copy to 0644, stripping the exec bit off executable
+// tool files (tools/aixfy-jvm-runner) on upgrade install and rollback.
+func TestCopyFilePreservesExecBits(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "runner")
+	if err := os.WriteFile(src, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatalf("write src: %v", err)
+	}
+	dst := filepath.Join(dir, "dst-runner")
+	if err := copyFile(src, dst); err != nil {
+		t.Fatalf("copyFile: %v", err)
+	}
+	info, err := os.Stat(dst)
+	if err != nil {
+		t.Fatalf("stat dst: %v", err)
+	}
+	if info.Mode().Perm()&0111 == 0 {
+		t.Fatalf("copyFile stripped the exec bit: dst mode %o, want executable", info.Mode().Perm())
+	}
+	// A plain file stays 0644.
+	plain := filepath.Join(dir, "plain.jar")
+	if err := os.WriteFile(plain, []byte("jar"), 0644); err != nil {
+		t.Fatalf("write plain: %v", err)
+	}
+	plainDst := filepath.Join(dir, "plain-dst.jar")
+	if err := copyFile(plain, plainDst); err != nil {
+		t.Fatalf("copyFile plain: %v", err)
+	}
+	if info, err := os.Stat(plainDst); err != nil {
+		t.Fatalf("stat plain dst: %v", err)
+	} else if info.Mode().Perm() != 0644 {
+		t.Fatalf("plain copy mode %o, want 0644", info.Mode().Perm())
+	}
+}
+
 // TestGatherProguardRulesKeepsUmpAndAdsIdentifier verifies the tool
 // keeps Google's UMP consent SDK and the Advertising ID client: R8
 // drops them even though extension code calls them directly (their

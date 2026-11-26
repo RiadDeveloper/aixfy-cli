@@ -249,13 +249,13 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 		}
 	}
 	if len(javaTests) > 0 {
-		if err := tc.compileJavaTests(bc, testCp, javaTests, testClassesDir); err != nil {
+		if err := tc.compileJavaTests(bc, cfg, testCp, javaTests, testClassesDir); err != nil {
 			tc.lgr.Err(fmt.Sprintf("Failed to compile test sources: %v", err))
 			return 1
 		}
 	}
 	if len(ktTests) > 0 {
-		if err := tc.compileKotlinTests(bc, testCp, ktTests, testClassesDir, ktVer); err != nil {
+		if err := tc.compileKotlinTests(bc, cfg, testCp, ktTests, testClassesDir, ktVer); err != nil {
 			tc.lgr.Err(fmt.Sprintf("Failed to compile test sources: %v", err))
 			return 1
 		}
@@ -889,21 +889,23 @@ func (tc *TestCommand) discoverTests() ([]testFile, error) {
 }
 
 // compileJavaTests compiles Java test sources with javac, no annotation
-// processing (test sources are never components).
-func (tc *TestCommand) compileJavaTests(bc *BuildCommand, testCp []string, tests []testFile, outDir string) error {
+// processing (test sources are never components). The language level
+// follows the configured java_version (via javaLangArgs): the old
+// hardcoded -source/-target 1.8 rejected text blocks and other modern
+// features in tests whenever the project built at a newer java_version.
+func (tc *TestCommand) compileJavaTests(bc *BuildCommand, cfg *config.Config, testCp []string, tests []testFile, outDir string) error {
 	var files []string
 	for _, t := range tests {
 		files = append(files, t.path)
 	}
-	argsList := []string{
-		"-source", "1.8",
-		"-target", "1.8",
+	argsList := bc.javaLangArgs(cfg)
+	argsList = append(argsList,
 		"-encoding", "UTF8",
 		"-proc:none",
 		"-nowarn",
 		"-d", getShortPath(outDir),
 		"-cp", strings.Join(shortPaths(testCp), getCpSeparator()),
-	}
+	)
 	argsList = append(argsList, shortPaths(files)...)
 	argsFile := filepath.Join(tc.fs.BuildFilesDir(), "javac_test.args")
 	if err := writeArgsFile(argsFile, argsList); err != nil {
@@ -915,8 +917,11 @@ func (tc *TestCommand) compileJavaTests(bc *BuildCommand, testCp []string, tests
 
 // compileKotlinTests compiles Kotlin test sources with AixfyC — the same
 // compiler driver the build uses — pointed at the test-classes dir. It
-// falls back to plain kotlinc when AixfyC is unavailable.
-func (tc *TestCommand) compileKotlinTests(bc *BuildCommand, testCp []string, tests []testFile, outDir string, ktVer string) error {
+// falls back to plain kotlinc when AixfyC is unavailable. The JVM target
+// follows the configured java_version (the old hardcoded 1.8 failed
+// test sources that use newer Kotlin features whenever the project
+// built at a newer java_version).
+func (tc *TestCommand) compileKotlinTests(bc *BuildCommand, cfg *config.Config, testCp []string, tests []testFile, outDir string, ktVer string) error {
 	var files []string
 	for _, t := range tests {
 		files = append(files, t.path)
@@ -924,19 +929,19 @@ func (tc *TestCommand) compileKotlinTests(bc *BuildCommand, testCp []string, tes
 	if aixfycJar, err := tc.lib.AixfycJar(); err == nil && aixfycJar != "" {
 		procClasspath, err := tc.lib.ProcessorJar()
 		if err == nil {
-			return tc.compileKotlinTestsWithAixfyC(bc, aixfycJar, procClasspath, testCp, files, outDir, ktVer)
+			return tc.compileKotlinTestsWithAixfyC(bc, cfg, aixfycJar, procClasspath, testCp, files, outDir, ktVer)
 		}
 	}
-	return tc.compileKotlinTestsWithKotlinc(bc, testCp, files, outDir, ktVer)
+	return tc.compileKotlinTestsWithKotlinc(bc, cfg, testCp, files, outDir, ktVer)
 }
 
-func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, aixfycJar, procClasspath string, testCp, files []string, outDir, ktVer string) error {
+func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, cfg *config.Config, aixfycJar, procClasspath string, testCp, files []string, outDir, ktVer string) error {
 	aixfycArgs := []string{
 		"--out", getShortPath(outDir),
 		"--cp", strings.Join(shortPaths(testCp), getCpSeparator()),
 		"--kapt-cp", getShortPath(procClasspath),
 		"--kapt-out", getShortPath(tc.fs.BuildKaptDir()),
-		"--jvm-target", "1.8",
+		"--jvm-target", cfg.JvmTarget(),
 		"--kotlin-ver", ktVer,
 		"--src",
 	}
@@ -963,7 +968,7 @@ func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, aixfycJar,
 	}, tc.fs), jarsecurity.JarIDKotlinDriver)
 }
 
-func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, testCp, files []string, outDir, ktVer string) error {
+func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, cfg *config.Config, testCp, files []string, outDir, ktVer string) error {
 	kotlincJars, err := tc.lib.KotlincJars(ktVer)
 	if err != nil || len(kotlincJars) == 0 {
 		return fmt.Errorf("kotlin compiler jars not found: %v", err)
@@ -973,7 +978,7 @@ func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, testCp, f
 		"org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
 		"-cp", strings.Join(shortPaths(testCp), getCpSeparator()),
 		"-d", getShortPath(outDir),
-		"-jvm-target", "1.8",
+		"-jvm-target", cfg.JvmTarget(),
 		"-no-stdlib",
 	}
 	args = append(args, shortPaths(files)...)

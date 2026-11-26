@@ -181,6 +181,13 @@ func rewriteResourceXML(data []byte, rename func(typ, name string) (string, bool
 					if newName, ok := rename("attr", a.Name.Local); ok {
 						t.Attr[i].Name.Local = newName
 					}
+					// The value is a plain reference too: without
+					// this rewrite a value like
+					// app:customAttr="@drawable/icon" keeps the
+					// old resource name while the file itself is
+					// renamed, leaving a dangling reference in
+					// the repacked AAR.
+					t.Attr[i].Value = rewritePlainAttrValue(a.Value, rename, classRename)
 					continue
 				}
 				if valuesFile && a.Name.Local == "name" && a.Name.Space == "" {
