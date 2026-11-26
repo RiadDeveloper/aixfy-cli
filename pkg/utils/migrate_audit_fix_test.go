@@ -155,3 +155,31 @@ func TestAuditD9AI2SubpackageAnnotationsStripped(t *testing.T) {
 		t.Fatalf("legacy annotations survived migration in subpackage helper:\n%s", helper)
 	}
 }
+
+// TestDistinctPackagePaths pins the D-P1-5 fix: template migration
+// used to process only buildInfos[0]'s package, so a multi-package
+// .aix left the other packages' sources unprocessed.
+func TestDistinctPackagePaths(t *testing.T) {
+	infos := []ComponentBuildInfo{
+		{Type: "com.example.a.Foo"},
+		{Type: "com.example.a.Bar"},
+		{Type: "com.other.b.Baz"},
+		{Type: "com.example.a.Qux"},
+	}
+	got := distinctPackagePaths(infos)
+	want := []string{
+		filepath.Join("com", "example", "a"),
+		filepath.Join("com", "other", "b"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("distinctPackagePaths = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("distinctPackagePaths = %v, want %v", got, want)
+		}
+	}
+	if len(distinctPackagePaths(nil)) != 0 {
+		t.Fatalf("empty infos must yield no paths")
+	}
+}

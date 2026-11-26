@@ -100,3 +100,80 @@ func TestResolveCoordVersionNoMatchErrors(t *testing.T) {
 		t.Fatalf("expected empty version on error, got %q", got)
 	}
 }
+
+// TestInterpolateVersionNearestParentWins pins the D-P1-1 fix:
+// parentsOfDepPom is nearest-first, so a farthest-ancestor-wins
+// iteration inverted Maven's nearest-definition-wins rule.
+func TestInterpolateVersionNearestParentWins(t *testing.T) {
+	ar := &ArtifactResolver{}
+	depPom := &Pom{Properties: map[string]string{}}
+	parents := []Pom{
+		{Properties: map[string]string{"v": "near"}},
+		{Properties: map[string]string{"v": "far"}},
+	}
+	got, err := ar.interpolateVersion("${v}", depPom, parents)
+	if err != nil {
+		t.Fatalf("interpolateVersion: %v", err)
+	}
+	if got != "near" {
+		t.Fatalf("nearest parent must win: got %q, want %q", got, "near")
+	}
+	// The dependent POM's own property beats every parent.
+	depPom.Properties["v"] = "own"
+	got, err = ar.interpolateVersion("${v}", depPom, parents)
+	if err != nil {
+		t.Fatalf("interpolateVersion: %v", err)
+	}
+	if got != "own" {
+		t.Fatalf("dependent POM must win: got %q, want %q", got, "own")
+	}
+}
+
+// TestResolveCoordVersionMatchesType pins the D-P1-4 fix:
+// dependencyManagement matches on group:artifact:type:classifier,
+// so an aar-managed version must not leak into a jar dependency.
+func TestResolveCoordVersionMatchesType(t *testing.T) {
+	ar := &ArtifactResolver{
+		repos:           nil,
+		localRepo:       NewLocalRepository(t.TempDir(), "local"),
+		alreadyResolved: make(map[string]bool),
+	}
+	depPom := &Pom{
+		DependencyManagement: []Dependency{
+			{GroupID: "g", ArtifactID: "a", Type: "aar", Version: "2.0"},
+			{GroupID: "g", ArtifactID: "a", Type: "jar", Version: "1.0"},
+		},
+	}
+	got, err := ar.resolveCoordVersion("g:a:aar:", depPom, nil)
+	if err != nil {
+		t.Fatalf("resolveCoordVersion (aar): %v", err)
+	}
+	if got != "2.0" {
+		t.Fatalf("aar coord must take the aar-managed version: got %q, want %q", got, "2.0")
+	}
+	got, err = ar.resolveCoordVersion("g:a:", depPom, nil)
+	if err != nil {
+		t.Fatalf("resolveCoordVersion (jar): %v", err)
+	}
+	if got != "1.0" {
+		t.Fatalf("jar coord must take the jar-managed version: got %q, want %q", got, "1.0")
+	}
+}
+
+// TestPropertyMatchesIgnoresPomProperties pins the D-P1-3 fix:
+// Maven's <property> activation never consults the POM's own
+// <properties> — only user/system properties.
+func TestPropertyMatchesIgnoresPomProperties(t *testing.T) {
+	pom := &Pom{Properties: map[string]string{"my.flag": "yes"}}
+	if propertyMatches(&ProfileProperty{Name: "my.flag"}, pom) {
+		t.Fatalf("a property defined only in the POM's <properties> must not activate the profile")
+	}
+	// An environment variable of the same name DOES activate it.
+	t.Setenv("my.flag", "yes")
+	if !propertyMatches(&ProfileProperty{Name: "my.flag", Value: "yes"}, pom) {
+		t.Fatalf("an environment property with the matching value must activate the profile")
+	}
+	if propertyMatches(&ProfileProperty{Name: "my.flag", Value: "no"}, pom) {
+		t.Fatalf("an environment property with a different value must not activate the profile")
+	}
+}

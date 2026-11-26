@@ -92,18 +92,16 @@ func TestFinalResolverCacheBoxMergeKeepsRetain(t *testing.T) {
 
 // profilePom builds a POM whose profiles are a default profile
 // (activeByDefault, dependency default-dep) and a conditional
-// profile (property mytest=yes, dependency cond-dep). When withProp
-// is true the POM defines <mytest>yes</mytest>, so the conditional
-// profile's condition holds.
-func profilePom(withProp bool) *Pom {
-	props := ""
-	if withProp {
-		props = "<properties><mytest>yes</mytest></properties>"
-	}
+// profile (property mytest=yes, dependency cond-dep). The property
+// is deliberately NOT defined in the POM's own <properties>:
+// Maven's <property> activation only looks at user/system
+// properties, never the POM's own properties — defining it in the
+// POM would pin the old wrong behaviour (D-P1-3). Callers that
+// want the condition to hold set it in the environment instead.
+func profilePom() *Pom {
 	xml := `<project>
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.example</groupId><artifactId>prof</artifactId><version>1.0</version>
-  ` + props + `
   <profiles>
     <profile><id>default</id>
       <activation><activeByDefault>true</activeByDefault></activation>
@@ -140,7 +138,11 @@ func pomHasDep(pom *Pom, artifact string) bool {
 // the conditional profile's condition holds, only its dependency
 // may be merged — the default profile's dependency used to leak in.
 func TestFinalResolverActiveByDefaultYieldsToConditional(t *testing.T) {
-	pom := profilePom(true)
+	// The property comes from the environment (a user/system
+	// property, as Maven requires) — never from the POM's own
+	// <properties> (D-P1-3).
+	t.Setenv("mytest", "yes")
+	pom := profilePom()
 	pom.applyActivatedProfiles("")
 	if !pomHasDep(pom, "cond-dep") {
 		t.Errorf("conditional profile's dependency missing")
@@ -152,7 +154,7 @@ func TestFinalResolverActiveByDefaultYieldsToConditional(t *testing.T) {
 
 // With nothing else active, the <activeByDefault> profile applies.
 func TestFinalResolverActiveByDefaultAppliesWhenAlone(t *testing.T) {
-	pom := profilePom(false)
+	pom := profilePom()
 	pom.applyActivatedProfiles("")
 	if !pomHasDep(pom, "default-dep") {
 		t.Errorf("activeByDefault profile's dependency missing when no other profile is active")

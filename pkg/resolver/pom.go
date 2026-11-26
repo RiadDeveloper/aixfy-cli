@@ -574,28 +574,24 @@ func osMatches(osAct *ProfileOS) bool {
 }
 
 // propertyMatches implements Maven's <property> activation: the named
-// property must be defined (in the POM's own properties, a Java system
-// property, or the environment) and, when a value is given, equal it.
+// property must be defined as a user or system property and, when a
+// value is given, equal it. Maven NEVER consults the POM's own
+// <properties> here — the old code checked them first, so a profile
+// activated whenever the POM itself defined the property, even with
+// no -D flag and no such system property.
 func propertyMatches(prop *ProfileProperty, pom *Pom) bool {
 	if prop.Name == "" {
 		return false
 	}
 	val, ok := "", false
-	if pom != nil {
-		if v, exists := pom.Properties[prop.Name]; exists {
+	if strings.HasPrefix(prop.Name, "env.") {
+		if v, exists := os.LookupEnv(prop.Name[4:]); exists {
 			val, ok = v, true
 		}
-	}
-	if !ok {
-		if strings.HasPrefix(prop.Name, "env.") {
-			if v, exists := os.LookupEnv(prop.Name[4:]); exists {
-				val, ok = v, true
-			}
-		} else if v := NewJavaSystemProperties().GetProperty(prop.Name); v != "" {
-			val, ok = v, true
-		} else if v, exists := os.LookupEnv(prop.Name); exists {
-			val, ok = v, true
-		}
+	} else if v := NewJavaSystemProperties().GetProperty(prop.Name); v != "" {
+		val, ok = v, true
+	} else if v, exists := os.LookupEnv(prop.Name); exists {
+		val, ok = v, true
 	}
 	if !ok {
 		return false

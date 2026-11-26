@@ -850,6 +850,28 @@ func BuildDesignerComponentString(meta ComponentMetadata) string {
 // annotations that are not in annotations.jar — and the migrated
 // project failed to compile. A missing srcPkgDir is not an error
 // (the old code skipped it silently); a walk error is.
+// distinctPackagePaths returns the distinct package directories
+// (slash-joined, in first-seen order) of every component in the
+// build infos. A multi-package .aix has components in more than
+// one package; processing only buildInfos[0]'s package left the
+// others' sources copied but never cleaned up.
+func distinctPackagePaths(buildInfos []ComponentBuildInfo) []string {
+	seen := make(map[string]bool)
+	var paths []string
+	for _, info := range buildInfos {
+		lastDot := strings.LastIndex(info.Type, ".")
+		if lastDot < 0 {
+			continue
+		}
+		p := filepath.Join(strings.Split(info.Type[:lastDot], ".")...)
+		if !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
 func processMigratedSources(srcPkgDir string, compMap map[string]ComponentMetadata) (allUsesLibs map[string]bool, isKotlin bool, err error) {
 	allUsesLibs = make(map[string]bool)
 	if _, err := os.Stat(srcPkgDir); err != nil {
@@ -1122,26 +1144,33 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, inPlace bool, 
 		fmt.Fprintf(os.Stderr, "warning: failed to extract assets from %s: %v — migrated project will have no icon/assets\n", extensionAixPath, err)
 	}
 
-	// 5. Parse components and clean up files
-	firstType := buildInfos[0].Type
-	lastDot := strings.LastIndex(firstType, ".")
-	packageName := firstType[:lastDot]
-	packagePath := filepath.Join(strings.Split(packageName, ".")...)
-
+	// 5. Parse components and clean up files. Every distinct
+	// package in the .aix is processed, not just buildInfos[0]'s:
+	// a multi-package extension used to leave the other packages'
+	// sources copied but never processed (no annotation cleanup,
+	// no UsesLibs collection, no aiwebres removal).
 	compMap := make(map[string]ComponentMetadata)
 	for _, comp := range components {
 		compMap[comp.Name] = comp
 	}
 
-	srcPkgDir := filepath.Join(destSrc, packagePath)
-	allUsesLibs, isKotlin, err := processMigratedSources(srcPkgDir, compMap)
-	if err != nil {
-		return "", err
-	}
+	allUsesLibs := make(map[string]bool)
+	isKotlin := false
+	for _, packagePath := range distinctPackagePaths(buildInfos) {
+		srcPkgDir := filepath.Join(destSrc, packagePath)
+		libs, kotlin, err := processMigratedSources(srcPkgDir, compMap)
+		if err != nil {
+			return "", err
+		}
+		for lib := range libs {
+			allUsesLibs[lib] = true
+		}
+		isKotlin = isKotlin || kotlin
 
-	// Delete template aiwebres if copied
-	if err := os.RemoveAll(filepath.Join(srcPkgDir, "aiwebres")); err != nil {
-		return "", fmt.Errorf("failed to remove template aiwebres directory: %v", err)
+		// Delete template aiwebres if copied
+		if err := os.RemoveAll(filepath.Join(srcPkgDir, "aiwebres")); err != nil {
+			return "", fmt.Errorf("failed to remove template aiwebres directory: %v", err)
+		}
 	}
 
 	// 6. Copy dependencies
@@ -1354,26 +1383,33 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, inPlace bool, min
 		fmt.Fprintf(os.Stderr, "warning: failed to extract assets from %s: %v — migrated project will have no icon/assets\n", extensionAixPath, err)
 	}
 
-	// 5. Parse components and clean up files
-	firstType := buildInfos[0].Type
-	lastDot := strings.LastIndex(firstType, ".")
-	packageName := firstType[:lastDot]
-	packagePath := filepath.Join(strings.Split(packageName, ".")...)
-
+	// 5. Parse components and clean up files. Every distinct
+	// package in the .aix is processed, not just buildInfos[0]'s:
+	// a multi-package extension used to leave the other packages'
+	// sources copied but never processed (no annotation cleanup,
+	// no UsesLibs collection, no aiwebres removal).
 	compMap := make(map[string]ComponentMetadata)
 	for _, comp := range components {
 		compMap[comp.Name] = comp
 	}
 
-	srcPkgDir := filepath.Join(destSrc, packagePath)
-	allUsesLibs, isKotlin, err := processMigratedSources(srcPkgDir, compMap)
-	if err != nil {
-		return "", err
-	}
+	allUsesLibs := make(map[string]bool)
+	isKotlin := false
+	for _, packagePath := range distinctPackagePaths(buildInfos) {
+		srcPkgDir := filepath.Join(destSrc, packagePath)
+		libs, kotlin, err := processMigratedSources(srcPkgDir, compMap)
+		if err != nil {
+			return "", err
+		}
+		for lib := range libs {
+			allUsesLibs[lib] = true
+		}
+		isKotlin = isKotlin || kotlin
 
-	// Delete template aiwebres if copied
-	if err := os.RemoveAll(filepath.Join(srcPkgDir, "aiwebres")); err != nil {
-		return "", fmt.Errorf("failed to remove template aiwebres directory: %v", err)
+		// Delete template aiwebres if copied
+		if err := os.RemoveAll(filepath.Join(srcPkgDir, "aiwebres")); err != nil {
+			return "", fmt.Errorf("failed to remove template aiwebres directory: %v", err)
+		}
 	}
 
 	// 6. Copy libraries using build.xml copy mappings

@@ -306,11 +306,16 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 
 	version := coord.Version
 	if version == "" || version == "null" {
-		// Look up in dependencyManagement of dependent POM
+		// Look up in dependencyManagement of dependent POM.
+		// The match is the full ConflictKey (group:artifact:
+		// type:classifier), not just group:artifact: a managed
+		// aar entry must not supply the version for a jar
+		// dependency (and vice versa) — Maven matches on all
+		// four parts, with an absent type defaulting to jar.
 		found := false
 		if dependentPom != nil {
 			for _, m := range dependentPom.DependencyManagement {
-				if m.GroupID == coord.GroupID && m.ArtifactID == coord.ArtifactID {
+				if m.ConflictKey() == coord.ConflictKey() {
 					version = m.Version
 					found = true
 					break
@@ -322,7 +327,7 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 			// Look up in parents
 			for _, parent := range parentsOfDepPom {
 				for _, m := range parent.DependencyManagement {
-					if m.GroupID == coord.GroupID && m.ArtifactID == coord.ArtifactID {
+					if m.ConflictKey() == coord.ConflictKey() {
 						version = m.Version
 						found = true
 						break
@@ -527,8 +532,13 @@ func plusVersionToRange(version string) (VersionRange, error) {
 // the passes is an error, as before.
 func (ar *ArtifactResolver) interpolateVersion(version string, dependentPom *Pom, parentsOfDepPom []Pom) (string, error) {
 	props := make(map[string]string)
-	for _, parent := range parentsOfDepPom {
-		for k, v := range parent.Properties {
+	// parentsOfDepPom is nearest-first (poms[1:] of
+	// resolvePomAndParents), so iterate farthest-first: a nearer
+	// definition must win, and later writes overwrite. The old
+	// order let the farthest ancestor win — the exact inverse of
+	// Maven's nearest-definition-wins rule.
+	for i := len(parentsOfDepPom) - 1; i >= 0; i-- {
+		for k, v := range parentsOfDepPom[i].Properties {
 			props[k] = v
 		}
 	}
@@ -793,8 +803,14 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 			continue // Skip optional
 		}
 
-		// Filter scopes
-		if scope == ScopeCompile || scope == ScopeRuntime {
+		// Filter scopes. A provided root is compile-visible, so its
+		// compile/runtime transitives belong on the compile
+		// classpath too: the old condition only ran for a compile
+		// or runtime root, so resolving a provided artifact left
+		// filteredDeps empty and its transitives never entered the
+		// box/classpath. (Provided/test/system-declared transitives
+		// stay excluded, as before.)
+		if scope == ScopeCompile || scope == ScopeRuntime || scope == ScopeProvided {
 			if dep.Scope == ScopeCompileMediated || dep.Scope == ScopeRuntimeMediated {
 				filteredDeps = append(filteredDeps, dep)
 			}
