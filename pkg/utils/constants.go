@@ -14,11 +14,14 @@ const (
 	DefaultKtVersion = "2.4.21"
 
 	AnnotationProcVersion = "1.0.0"
-	// MIT nb207 runtime, rebuilt from appinventor-sources @ 006ad27d
-	// (ant AndroidRuntime -Dlang.version=8): YaVersion 239,
-	// BLOCKS_LANGUAGE_VERSION 40. The old pin "nb190b.1" was already
-	// stale versus the bundled jar it named, whose YaVersion was 233.
-	Ai2RuntimeVersion    = "239"
+	// MIT nb208 runtime, rebuilt from appinventor-sources @ bff9f43
+	// (ant AndroidRuntime -Dlang.version=8 + ant BuildServer):
+	// YaVersion 240, BLOCKS_LANGUAGE_VERSION 41. The 239→240
+	// change is only the blocks-language bump; the runtime classes
+	// are otherwise the same 1161 classes (GeoJSONUtil lost the
+	// parseColorOrNull helper, Barcode gained 3 anonymous classes,
+	// webrtc is a newer upstream version: 396 classes vs 297).
+	Ai2RuntimeVersion    = "240"
 	Ai2AnnotationVersion = "1.0.0"
 
 	// Fallback platform SDK version, used only when the install ships
