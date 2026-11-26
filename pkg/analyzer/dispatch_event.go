@@ -597,6 +597,17 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 				break
 			}
 			callAt := searchFrom + idx
+			// Word boundary first: without it, "dispatchEvent"
+			// matches inside longer identifiers (myDispatchEvent,
+			// redispatchEvent) and the "call" that follows is
+			// parsed as an event dispatch.
+			if callAt > 0 {
+				if c := blankBody[callAt-1]; c == '_' || c == '$' ||
+					(c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+					searchFrom = callAt + len("dispatchEvent")
+					continue
+				}
+			}
 			// The qualifier, if any, ends right before the name.
 			// Whitespace is collapsed first, so a qualifier
 			// split across lines ("EventDispatcher\n    .") still
@@ -604,10 +615,28 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 			before := strings.TrimRight(blankBody[:callAt], " \t\n\r")
 			before = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\r", "").Replace(before)
 			otherQualifier := false
-			if strings.HasSuffix(before, "EventDispatcher.") {
-				// The MIT dispatcher — checked.
-			} else if strings.HasSuffix(before, ".") {
-				otherQualifier = true
+			if strings.HasSuffix(before, ".") {
+				// The full dotted qualifier, not a suffix of it:
+				// "com.other.EventDispatcher." used to pass the
+				// old HasSuffix("EventDispatcher.") check, so a
+				// foreign dispatcher was parsed as MIT's. Only
+				// the bare name and MIT's fully-qualified name
+				// count.
+				qual := before[:len(before)-1]
+				i := len(qual)
+				for i > 0 {
+					c := qual[i-1]
+					if c == '.' || c == '_' || c == '$' ||
+						(c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+						i--
+					} else {
+						break
+					}
+				}
+				qual = qual[i:]
+				if qual != "EventDispatcher" && qual != "com.google.appinventor.components.runtime.EventDispatcher" {
+					otherQualifier = true
+				}
 			}
 			after := callAt + len("dispatchEvent")
 			j := after

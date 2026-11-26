@@ -120,13 +120,57 @@ func ParseXML(data []byte) (*Node, error) {
 }
 
 // Serialize converts a Node tree back into a formatted XML string.
-// Namespace prefixes declared on the root (xmlns:foo="uri") are
-// preserved: Go's decoder resolves prefixes to URIs, so without the
-// recorded mapping an unknown namespace would serialize as a bare
-// local name and the prefix would be lost.
+// Namespace prefixes declared anywhere in the tree
+// (xmlns:foo="uri") are preserved: Go's decoder resolves prefixes
+// to URIs, so without the recorded mapping an unknown namespace
+// would serialize as a bare local name and the prefix would be
+// lost. The map used to be built from the root element's attrs
+// only, so a prefix declared on a non-root element (a library
+// manifest declaring xmlns:app on <application>) lost its prefix
+// on serialization — app:foo came out as plain foo.
 func Serialize(node *Node, indent int) string {
 	var buf bytes.Buffer
 	prefixes := map[string]string{}
+	collectPrefixes(node, prefixes)
+	serializeNode(&buf, node, levelIndent(indent), 0, prefixes)
+	return buf.String()
+}
+
+// carryNamespaces appends every xmlns:prefix="uri" declaration
+// found anywhere in src's tree onto dst's attrs, unless dst
+// already declares that URI (first declaration per URI wins, same
+// rule as the old root-only loop). Used by Merge so a library
+// prefix declared on a non-root element survives serialization.
+func carryNamespaces(dst, src *Node) {
+	if src == nil || dst == nil {
+		return
+	}
+	for _, attr := range src.Attrs {
+		if attr.Name.Space == "xmlns" && attr.Name.Local != "" {
+			declared := false
+			for _, dstAttr := range dst.Attrs {
+				if dstAttr.Name.Space == "xmlns" && dstAttr.Value == attr.Value {
+					declared = true
+					break
+				}
+			}
+			if !declared {
+				dst.Attrs = append(dst.Attrs, attr)
+			}
+		}
+	}
+	for _, child := range src.Children {
+		carryNamespaces(dst, child)
+	}
+}
+
+// collectPrefixes records every xmlns:prefix="uri" declaration in
+// the tree, first declaration per URI wins (same rule the old
+// root-only loop used, extended to the whole tree).
+func collectPrefixes(node *Node, prefixes map[string]string) {
+	if node == nil {
+		return
+	}
 	for _, attr := range node.Attrs {
 		if attr.Name.Space == "xmlns" && attr.Name.Local != "" {
 			if _, ok := prefixes[attr.Value]; !ok {
@@ -134,8 +178,9 @@ func Serialize(node *Node, indent int) string {
 			}
 		}
 	}
-	serializeNode(&buf, node, levelIndent(indent), 0, prefixes)
-	return buf.String()
+	for _, child := range node.Children {
+		collectPrefixes(child, prefixes)
+	}
 }
 
 func levelIndent(spaces int) string {
@@ -598,21 +643,14 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 		// Carry the library's namespace declarations onto the merged
 		// root, so elements/attributes in those namespaces keep their
 		// prefix when serialized (see formatName). A URI the main
-		// manifest already declares keeps the main prefix.
-		for _, attr := range libRoot.Attrs {
-			if attr.Name.Space == "xmlns" && attr.Name.Local != "" {
-				declared := false
-				for _, mainAttr := range mainRoot.Attrs {
-					if mainAttr.Name.Space == "xmlns" && mainAttr.Value == attr.Value {
-						declared = true
-						break
-					}
-				}
-				if !declared {
-					mainRoot.Attrs = append(mainRoot.Attrs, attr)
-				}
-			}
-		}
+		// manifest already declares keeps the main prefix. The
+		// declarations are collected from the WHOLE library tree,
+		// not just its root: a prefix declared on a non-root
+		// element (a library manifest declaring xmlns:app on
+		// <application>) used to be dropped here AND by the
+		// application-merge below (which skips xmlns attrs), so
+		// app:foo serialized as plain foo.
+		carryNamespaces(mainRoot, libRoot)
 
 		for _, libChild := range libRoot.Children {
 			switch libChild.Name.Local {

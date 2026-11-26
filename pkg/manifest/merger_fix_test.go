@@ -304,3 +304,21 @@ func TestMergeApplicationNotNamespaced(t *testing.T) {
 		t.Errorf("no <application> element created:\n%s", out2)
 	}
 }
+
+// TestMergeNonRootNamespacePrefix pins the C-P1-2 fix: a namespace
+// declared on a non-root element (xmlns:app on <application>)
+// kept its prefix after serialization — the old code built the
+// prefix map from the root element's attrs only, so app:foo came
+// out as plain foo.
+func TestMergeNonRootNamespacePrefix(t *testing.T) {
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <application xmlns:app="http://schemas.android.com/apk/res-auto">
+        <activity android:name=".LibActivity" app:customAttr="1" />
+    </application>
+</manifest>`
+	out := mergeForTest(t, mergerTestMain, lib)
+	if !strings.Contains(out, `app:customAttr="1"`) {
+		t.Errorf("non-root namespace prefix was lost:\n%s", out)
+	}
+}

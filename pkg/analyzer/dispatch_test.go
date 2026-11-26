@@ -243,3 +243,33 @@ public class Ev extends AndroidNonvisibleComponent {
 		t.Fatalf("real mismatch must name the enclosing event AdImpression, got %+v", diags)
 	}
 }
+
+// TestDispatchEventRuleLongerIdentifierSkipped pins the C-P1-1 fix:
+// "dispatchEvent" inside a longer identifier (myDispatchEvent,
+// redispatchEvent) is not an MIT dispatch — the old code matched
+// the substring and parsed the call, so a wrong event name inside
+// such a method reported a spurious mismatch.
+func TestDispatchEventRuleLongerIdentifierSkipped(t *testing.T) {
+	for _, body := range []string{
+		`    myDispatchEvent(this, "Grade", name, grade);`,
+		`    redispatchEvent(this, "Grade", name, grade);`,
+		`    com.other.EventDispatcher.dispatchEvent(this, "Grade", name, grade);`,
+		`    foo.dispatchEvent(this, "Grade", name, grade);`,
+	} {
+		sf := scanTestFile(t, "Ev.java", "java", dispatchTestSrc(body))
+		ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+		if diags := (&DispatchEventRule{}).Check(ctx); len(diags) != 0 {
+			t.Fatalf("body %q: non-MIT dispatch must be skipped, got %+v", body, diags)
+		}
+	}
+}
+
+// TestDispatchEventRuleFullyQualifiedMitPasses: MIT's own
+// fully-qualified dispatcher name is still accepted.
+func TestDispatchEventRuleFullyQualifiedMitPasses(t *testing.T) {
+	sf := scanTestFile(t, "Ev.java", "java", dispatchTestSrc(`    com.google.appinventor.components.runtime.EventDispatcher.dispatchEvent(this, "Graded", name, grade);`))
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	if diags := (&DispatchEventRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("fully-qualified MIT dispatch must pass, got %+v", diags)
+	}
+}
