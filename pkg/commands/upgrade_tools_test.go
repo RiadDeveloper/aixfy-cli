@@ -373,7 +373,7 @@ func TestMigrateOldLayout(t *testing.T) {
 	writeTestFile(t, home, "lib/appinventor/annotations.jar", "annotations")
 	writeTestFile(t, home, "lib/kotlin-compiler/kotlin-compiler-2.4.21.jar", "kotlinc")
 	writeTestFile(t, home, "lib/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar", "xtend")
-	writeTestFile(t, home, "lib/proguard/proguard-7.9.1.jar", "proguard")
+	writeTestFile(t, home, "lib/proguard/proguard-7.10.0.jar", "proguard")
 	writeTestFile(t, home, "lib/tools/aixfy-processor.jar", "processor")
 	writeTestFile(t, home, "lib/tools/d8.jar", "d8")
 	writeTestFile(t, home, "lib/tools/jetifier.jar", "jetifier")
@@ -427,7 +427,7 @@ func TestMigrateOldLayout(t *testing.T) {
 		"runtime/annotations.jar":                                  "annotations",
 		"compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar":     "kotlinc",
 		"compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar": "xtend",
-		"optimizers/proguard/proguard-7.9.1.jar":                   "proguard",
+		"optimizers/proguard/proguard-7.10.0.jar":                  "proguard",
 		"tools/aixfy-processor.jar":                                "processor",
 		"optimizers/r8/d8.jar":                                     "d8",
 		"tools/jetifier.jar":                                       "jetifier",

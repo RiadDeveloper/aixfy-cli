@@ -260,7 +260,7 @@ func TestFingerprintCoversToolJars(t *testing.T) {
 		"tools/jetifier.jar":   "jetifier-v1",
 		"tools/rt.jar":         "rt-v1",
 		"compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar": "xtend-v1",
-		"optimizers/proguard/proguard-7.9.1.jar":                   "proguard-v1",
+		"optimizers/proguard/proguard-7.10.0.jar":                  "proguard-v1",
 		"compilers/kotlinc/2.4.21/lib/kotlin-compiler.jar":         "kotlinc-v1",
 	}
 	for rel, content := range toolJars {

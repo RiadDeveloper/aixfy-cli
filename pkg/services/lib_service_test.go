@@ -61,7 +61,7 @@ func TestResolveLibPathNewLayout(t *testing.T) {
 		"tools/aixfy-processor.jar":                                "processor",
 		"compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar":     "kotlinc",
 		"compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar": "xtend",
-		"optimizers/proguard/proguard-7.9.1.jar":                   "proguard",
+		"optimizers/proguard/proguard-7.10.0.jar":                  "proguard",
 		"optimizers/r8/d8.jar":                                     "d8",
 	}
 	for rel := range files {

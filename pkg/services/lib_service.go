@@ -50,7 +50,7 @@ const (
 	GradleLauncherJar         = "aixfy-gradle-9.9.2.jar"
 	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:2.1.5"
 	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:2.1.5"
-	PgCoord                   = "com.guardsquare:proguard-base:7.9.1"
+	PgCoord                   = "com.guardsquare:proguard-base:7.10.0"
 	DesugarCoord              = "io.github.RiadDeveloper:desugar:1.0.0"
 
 	// AixfyC — our custom Kotlin compiler driver.

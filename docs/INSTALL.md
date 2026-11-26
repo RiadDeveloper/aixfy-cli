@@ -84,7 +84,7 @@ Install root  ($HOME/.aixfy, %USERPROFILE%\.aixfy, or $AIXFY_INSTALL)
   compilers/            kotlin-compiler/kotlin-compiler-2.4.21.jar (AixfyC driver)
                         xtend-compiler/aixfy-xtend-compiler-2.38.0.jar (AixfyXtend driver)
                         kotlinc/ (stock kotlinc distribution, fetched by `aixfy sync`)
-  optimizers/           proguard/proguard-7.9.1.jar
+  optimizers/           proguard/proguard-7.10.0.jar
                         r8/d8.jar (R8/D8 9.5.33)
   tools/                aixfy-processor.jar, aixfy-desugar.jar, aixfy-relocator.jar,
                         aixfy-gradle-9.9.2.jar (Gradle launcher), jetifier.jar, ...

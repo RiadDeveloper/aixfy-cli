@@ -151,7 +151,7 @@ for jar in \
     "optimizers/r8/d8.jar" \
     "tools/jetifier.jar" \
     "tools/asm-9.11.1.jar" \
-    "optimizers/proguard/proguard-7.9.1.jar" \
+    "optimizers/proguard/proguard-7.10.0.jar" \
     "tools/rt.jar" \
     "platform/android-36/android.jar" ; do
     if [ ! -f "$DIST_DIR/$jar" ]; then
