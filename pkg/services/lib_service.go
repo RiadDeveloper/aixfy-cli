@@ -405,14 +405,17 @@ func (ls *LibService) ExtensionDependencies(
 		return compileRootTriples[artifactTriple(coord)]
 	}
 
-	// A box written without dependency edges (Gradle-shaped: the
-	// Gradle sync stores no Dependencies edges) cannot feed the
-	// Maven branch's edge closure below — the closure would keep
-	// only the direct roots and silently drop every transitive
-	// (J12 AarRes: the Maven build shipped a 4 KB .aix with
-	// "libraries": []). Fall back to the Gradle branch's
-	// full-box collection, which is exactly the set a Gradle
-	// build would merge.
+	// A box written without dependency edges (an old Gradle sync:
+	// the Gradle sync used to store no Dependencies edges) cannot
+	// feed the Maven branch's edge closure below — the closure
+	// would keep only the direct roots and silently drop every
+	// transitive (J12 AarRes: the Maven build shipped a 4 KB .aix
+	// with "libraries": []). The Gradle sync now stores the graph
+	// (printDependencyGraph task + attachGradleDepGraph), so a fresh
+	// sync has edges; this fallback stays for boxes synced before
+	// that fix. Fall back to the Gradle branch's full-box
+	// collection, which is exactly the set a Gradle build would
+	// merge.
 	mavenBoxHasEdges := false
 	for _, art := range allExtRemote {
 		if len(art.Dependencies) > 0 {
@@ -444,8 +447,11 @@ func (ls *LibService) ExtensionDependencies(
 		// twice. Collapse each map by conflict key keeping the
 		// highest version, Gradle's own rule (and the Maven
 		// branch's). DeduplicateVersions is not used here: its
-		// BFS closure walks Dependencies edges, which Gradle-box
-		// artifacts do not carry, so it would drop transitives.
+		// BFS closure walks Dependencies edges, which old
+		// Gradle-box artifacts do not carry (fresh Gradle syncs
+		// store them since the graph fix, but an old box must
+		// still not drop transitives), so it would drop
+		// transitives.
 		requiredMap = collapseByConflictKey(requiredMap)
 		requiredProvidedMap = collapseByConflictKey(requiredProvidedMap)
 	} else {

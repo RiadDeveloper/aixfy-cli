@@ -1327,6 +1327,69 @@ func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, n
 	return out, nil
 }
 
+// parseGradleDepGraph reads the parent>child edge file the
+// printDependencyGraph Gradle task writes: one edge per line, both
+// ends in the canonical box-key form (see gradleBoxKey). A missing
+// file is an error: the task always writes it, so a missing file
+// means the task did not run — and silently storing an edgeless box
+// would bring the flat `deps tree` straight back. Duplicate edges
+// collapse; children come out sorted, so the stored order is
+// deterministic across runs.
+func parseGradleDepGraph(path string) (map[string][]string, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("gradle did not produce %s: %v", filepath.Base(path), err)
+	}
+	edges := make(map[string][]string)
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(string(content), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || seen[line] {
+			continue
+		}
+		seen[line] = true
+		parent, child, ok := strings.Cut(line, ">")
+		if !ok || parent == "" || child == "" {
+			continue
+		}
+		edges[parent] = append(edges[parent], child)
+	}
+	for parent := range edges {
+		sort.Strings(edges[parent])
+	}
+	return edges, nil
+}
+
+// attachGradleDepGraph sets Dependencies on each artifact in arts
+// from the parsed graph edges. An edge naming an artifact the flat
+// list never produced (a pom-packaged module, which has no file) is
+// skipped: the tree prints file artifacts only, and a dangling edge
+// would miss the tree's child lookup anyway. A parent whose children
+// all dangle keeps no Dependencies — same as a leaf.
+func attachGradleDepGraph(path string, arts map[string]resolver.Artifact) error {
+	edges, err := parseGradleDepGraph(path)
+	if err != nil {
+		return err
+	}
+	for parent, children := range edges {
+		art, ok := arts[parent]
+		if !ok {
+			continue
+		}
+		var kept []string
+		for _, child := range children {
+			if _, ok := arts[child]; ok {
+				kept = append(kept, child)
+			}
+		}
+		if len(kept) > 0 {
+			art.Dependencies = kept
+			arts[parent] = art
+		}
+	}
+	return nil
+}
+
 // collapseGradleDepScopes merges the compile and provided closures
 // of one Gradle sync into a single box map: one version per
 // conflict key (group:artifact[:classifier]), the highest version
@@ -2003,6 +2066,24 @@ func (dc *DepsCommand) RunTree() int {
 	remoteExtDepIndex, _ := dc.lib.ExtensionDependencies(cfg, false, true, false)
 	noRemoteDeps := len(remoteExtDepIndex) == 0
 
+	// A box synced before the Gradle graph fix carries no
+	// Dependencies edges at all, so the tree below would print every
+	// module as a root. Say so once, instead of showing a flat tree
+	// with no explanation — one `aixfy sync` refreshes the box with
+	// edges, and the tree then nests transitives under their parents.
+	if !noRemoteDeps {
+		hasEdges := false
+		for _, art := range remoteExtDepIndex {
+			if len(art.Dependencies) > 0 {
+				hasEdges = true
+				break
+			}
+		}
+		if !hasEdges {
+			dc.lgr.Warn("dependency graph has no edges (this box was synced before the Gradle graph fix) — run `aixfy sync` once to refresh it, then the tree shows transitives nested under their parents")
+		}
+	}
+
 	localGraph := dc.buildLocalDepGraph(directLocal, false, noRemoteDeps && len(providedLocal) == 0)
 	if localGraph != "" {
 		dc.lgr.Log(localGraph)
@@ -2436,6 +2517,57 @@ task printDependencyPaths {
         }
     }
 }
+
+task printDependencyGraph {
+    doLast {
+        // The flat resolvedArtifacts list above throws the graph away:
+        // every artifact lands in the box with no Dependencies edges,
+        // so aixfy deps tree printed every module as a root (flat).
+        // Walk firstLevelModuleDependencies instead and write one
+        // parent>child edge per line, with each key in the same
+        // canonical form the Go side stores in the box (g:a:v for a
+        // plain jar, g:a:packaging:v otherwise,
+        // g:a:packaging:classifier:v when classified — see
+        // gradleBoxKey in Go). A module with no file artifact (a
+        // pom-packaged parent) has no key in the flat list, so its
+        // edges name the plain g:a:v and the Go side skips them as
+        // dangling — the tree shows the file artifacts only.
+        def writeGraph = { config, fileName ->
+            def keys = [:]
+            config.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+                def id = artifact.moduleVersion.id
+                def gav = "${id.group}:${id.name}:${id.version}"
+                def key = "${id.group}:${id.name}"
+                if (artifact.extension != "jar" || (artifact.classifier ?: "") != "") {
+                    key += ":${artifact.extension}"
+                    if ((artifact.classifier ?: "") != "") key += ":${artifact.classifier}"
+                }
+                key += ":${id.version}"
+                keys[gav] = key
+            }
+            def outFile = new File(fileName)
+            outFile.text = ""
+            def seen = new HashSet()
+            def walk
+            walk = { dep, parentKey, path ->
+                def id = dep.moduleVersion.id
+                def gav = "${id.group}:${id.name}:${id.version}"
+                def key = keys[gav] ?: gav
+                if (key in path) return
+                if (parentKey != null) {
+                    def edge = "${parentKey}>${key}"
+                    if (seen.add(edge)) outFile.append(edge + "\n")
+                }
+                def next = new HashSet(path)
+                next.add(key)
+                dep.children.each { walk(it, key, next) }
+            }
+            config.resolvedConfiguration.firstLevelModuleDependencies.each { walk(it, null, new HashSet()) }
+        }
+        writeGraph(configurations.downloadDependencies, "dependencies-graph.txt")
+        writeGraph(configurations.downloadProvided, "provided-dependencies-graph.txt")
+    }
+}
 `
 	if err := os.WriteFile(filepath.Join(resolverDir, "build.gradle"), []byte(buildGradle), 0644); err != nil {
 		return err
@@ -2461,6 +2593,7 @@ task printDependencyPaths {
 		"-jar", gradleJar,
 		"-p", resolverDir,
 		"printDependencyPaths",
+		"printDependencyGraph",
 		"--parallel",
 		"--no-problems-report",
 		"-q",
@@ -2497,6 +2630,18 @@ task printDependencyPaths {
 	}
 	providedArts, err := parseGradleDepFile(filepath.Join(resolverDir, "provided-dependencies.txt"), resolver.ScopeProvided, cfg, noSources)
 	if err != nil {
+		return err
+	}
+	// The graph files carry the parent>child edges the flat artifact
+	// lists threw away (see the printDependencyGraph task above):
+	// attach them before the collapse, so the stored artifacts feed
+	// `aixfy deps tree` and the edge-walking consumers
+	// (collectRequiredDeps, DeduplicateVersions) like Maven-synced
+	// boxes do. Without this the tree printed every module as a root.
+	if err := attachGradleDepGraph(filepath.Join(resolverDir, "dependencies-graph.txt"), compileArts); err != nil {
+		return err
+	}
+	if err := attachGradleDepGraph(filepath.Join(resolverDir, "provided-dependencies-graph.txt"), providedArts); err != nil {
 		return err
 	}
 	toPut := collapseGradleDepScopes(compileArts, providedArts)
