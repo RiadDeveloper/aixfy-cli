@@ -58,6 +58,8 @@ func TestFindCppSources(t *testing.T) {
 	dir := t.TempDir()
 	writeCppFile(t, dir, "cpp/native.cpp", "int f();")
 	writeCppFile(t, dir, "cpp/sub/deep.c", "int g();")
+	writeCppFile(t, dir, "cpp/upper.CPP", "int h();")
+	writeCppFile(t, dir, "cpp/mixed.Cxx", "int i();")
 	writeCppFile(t, dir, "cpp/header.h", "// header, not a source")
 	writeCppFile(t, dir, "cpp/notes.txt", "not code")
 	writeCppFile(t, dir, "cpp/CMakeLists.txt", "cmake_minimum_required(VERSION 3.10)")
@@ -65,8 +67,8 @@ func TestFindCppSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("findCppSources: %v", err)
 	}
-	if len(sources) != 2 || sources[0] != "cpp/native.cpp" || sources[1] != "cpp/sub/deep.c" {
-		t.Errorf("sources = %v, want [cpp/native.cpp cpp/sub/deep.c]", sources)
+	if len(sources) != 4 || sources[0] != "cpp/mixed.Cxx" || sources[1] != "cpp/native.cpp" || sources[2] != "cpp/sub/deep.c" || sources[3] != "cpp/upper.CPP" {
+		t.Errorf("sources = %v, want [cpp/mixed.Cxx cpp/native.cpp cpp/sub/deep.c cpp/upper.CPP]", sources)
 	}
 
 	// No cpp/ dir at all: zero sources, no error (the caller

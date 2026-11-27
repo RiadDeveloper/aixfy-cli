@@ -121,7 +121,10 @@ import (
 // cppSourceExts are the C/C++ source extensions recognised under
 // cpp/. Headers (.h/.hpp) are not listed — CMakeLists.txt names
 // them, and a header-only change still rebuilds because the
-// fingerprint hashes the whole cpp/ tree.
+// fingerprint hashes the whole cpp/ tree. The lookup lowercases
+// the extension first: .CPP/.Cxx/.CC are valid C++ sources too,
+// and a file with an uppercase extension was silently skipped
+// from the build.
 var cppSourceExts = map[string]bool{
 	".c": true, ".cpp": true, ".cc": true, ".cxx": true, ".C": true,
 }
@@ -163,7 +166,7 @@ func findCppSources(projectDir string) ([]string, error) {
 		if d.IsDir() {
 			return nil
 		}
-		if !cppSourceExts[filepath.Ext(d.Name())] {
+		if !cppSourceExts[strings.ToLower(filepath.Ext(d.Name()))] {
 			return nil
 		}
 		if _, err := resolveInsideProject(projectDir, path); err != nil {
