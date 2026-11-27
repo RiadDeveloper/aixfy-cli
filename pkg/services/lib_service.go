@@ -153,19 +153,15 @@ func (ls *LibService) AndroidJarPath() (string, error) {
 		return path, nil
 	}
 
-	// 2. Try any folder under platform/ (e.g. platform/android-36/android.jar)
+	// 2. Fallback: any folder under platform/ — the HIGHEST level
+	// present, the same preference as step 1 (see
+	// highestPlatformJar). This step runs when step 1's exact path
+	// misses — e.g. the default level came from a legacy
+	// libs/android-<level>.jar while platform/ holds other levels.
 	parentDir, err := ls.fs.ResolveFilePath("platform")
 	if err == nil {
-		entries, err := os.ReadDir(parentDir)
-		if err == nil {
-			for _, entry := range entries {
-				if entry.IsDir() && strings.HasPrefix(entry.Name(), "android-") {
-					candidate := filepath.Join(parentDir, entry.Name(), "android.jar")
-					if _, err := os.Stat(candidate); err == nil {
-						return candidate, nil
-					}
-				}
-			}
+		if candidate, ok := highestPlatformJar(parentDir); ok {
+			return candidate, nil
 		}
 	}
 
@@ -180,6 +176,47 @@ func (ls *LibService) AndroidJarPath() (string, error) {
 	}
 
 	return "", fmt.Errorf("unable to locate android.jar (tried SDK %d; bundled levels: %s)", defaultLevel, formatLevels(ls.BundledAndroidLevels()))
+}
+
+// highestPlatformJar scans a platform/ directory for
+// android-<level>/android.jar entries and returns the jar of the
+// HIGHEST level present.
+//
+// D-P2-7: the old step-2 loop returned the first entry in
+// os.ReadDir order, which is sorted by NAME — the
+// lexicographically smallest ("android-16" before "android-36",
+// and "android-16" before "android-9"), i.e. nearly always the
+// smallest level. The documented intent is the highest: step 1
+// takes the highest bundled level, bundledDefaultLevel takes the
+// highest, and TestAndroidJarPathPrefersHighestBundledLevel pins
+// it — a fallback that silently downgraded the SDK would compile
+// against older APIs than the install ships. Levels are compared
+// numerically, so android-9 sorts below android-16; dirs without
+// an android.jar and non-numeric names are skipped.
+func highestPlatformJar(parentDir string) (string, bool) {
+	entries, err := os.ReadDir(parentDir)
+	if err != nil {
+		return "", false
+	}
+	bestLevel := -1
+	best := ""
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "android-") {
+			continue
+		}
+		level, err := strconv.Atoi(strings.TrimPrefix(entry.Name(), "android-"))
+		if err != nil {
+			continue
+		}
+		candidate := filepath.Join(parentDir, entry.Name(), "android.jar")
+		if _, err := os.Stat(candidate); err != nil {
+			continue
+		}
+		if level > bestLevel {
+			bestLevel, best = level, candidate
+		}
+	}
+	return best, best != ""
 }
 
 func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artifact, error) {

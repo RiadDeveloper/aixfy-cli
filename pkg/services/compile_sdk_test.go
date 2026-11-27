@@ -287,6 +287,91 @@ func TestAndroidJarPathFor35Bundled(t *testing.T) {
 	}
 }
 
+// D-P2-7: highestPlatformJar picks the HIGHEST level numerically
+// — levels 9, 16 and 21 must yield 21, not the lexicographically
+// first "android-16" the old first-match loop returned. A folder
+// with no android.jar inside, a non-numeric name and a stray file
+// must not be picked.
+func TestHighestPlatformJar(t *testing.T) {
+	dir := t.TempDir()
+	for _, level := range []int{9, 16, 21} {
+		d := filepath.Join(dir, fmt.Sprintf("android-%d", level))
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "android.jar"), []byte("fake"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// android-36 dir with no jar inside, android-x non-numeric,
+	// and a stray file named like a level dir.
+	if err := os.MkdirAll(filepath.Join(dir, "android-36"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "android-x"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "android-99"), []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	path, ok := highestPlatformJar(dir)
+	if !ok {
+		t.Fatal("highestPlatformJar found nothing")
+	}
+	if !strings.HasSuffix(path, filepath.Join("android-21", "android.jar")) {
+		t.Errorf("highestPlatformJar() = %s, want the android-21 jar", path)
+	}
+	if _, ok := highestPlatformJar(filepath.Join(dir, "android-36")); ok {
+		t.Error("highestPlatformJar must not pick a folder with no android.jar")
+	}
+	if _, ok := highestPlatformJar(filepath.Join(dir, "no-such-dir")); ok {
+		t.Error("highestPlatformJar must not pick from a missing dir")
+	}
+}
+
+// D-P2-7 end to end: step 2 of AndroidJarPath runs when step 1's
+// exact path misses — here the default level (33) comes from a
+// legacy libs/android-33.jar while platform/ holds 16 and 21.
+// Step 2 must return the HIGHEST platform level (21), matching
+// step 1's preference; the old loop returned the smallest (16).
+func TestAndroidJarPathStep2PicksHighestLevel(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("AIXFY_HOME", tmpDir)
+	// Legacy libs jar: sets the default level to 33, so step 1
+	// looks for platform/android-33/android.jar and misses.
+	if err := os.MkdirAll(filepath.Join(tmpDir, "lib", "libs"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "lib", "libs", "android-33.jar"), []byte("fake-android-jar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, level := range []int{16, 21} {
+		d := filepath.Join(tmpDir, "lib", "android", fmt.Sprintf("android-%d", level))
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "android.jar"), []byte("fake-android-jar"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lgr := NewLogger()
+	fs, err := NewFileService(tmpDir, lgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := &LibService{fs: fs, lgr: lgr}
+	if got := ls.bundledDefaultLevel(); got != 33 {
+		t.Fatalf("bundledDefaultLevel() = %d, want 33 (from the legacy libs jar)", got)
+	}
+	path, err := ls.AndroidJarPath()
+	if err != nil {
+		t.Fatalf("AndroidJarPath() failed: %v", err)
+	}
+	if !strings.HasSuffix(path, filepath.Join("android-21", "android.jar")) {
+		t.Errorf("AndroidJarPath() = %s, want the android-21 jar (highest platform level)", path)
+	}
+}
+
 // Android 35 was removed from the install: an explicit compile_sdk:
 // 35 must fail loudly naming the fix (set 36), even when a 36 jar
 // is bundled — it must never fall through to the generic
