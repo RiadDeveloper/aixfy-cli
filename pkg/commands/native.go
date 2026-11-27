@@ -273,12 +273,15 @@ func ValidateNativeLibs(projectDir string, cfg *config.NativeConfig) ([]NativeLi
 // from jni_libs fails loudly too instead of building an
 // extension with no native libraries.
 //
-// Only direct children of a known ABI directory count — a file
-// anywhere else is not in a staging location. Non-.so files are
-// ignored (a README next to the .so files is not a library),
-// and a directory named *.so is not a file. The scan fails on
-// the first unlisted .so, naming its project-relative path and
-// ABI.
+// Only .so files count — a file anywhere else is not in a
+// staging location. Non-.so files are ignored (a README next to
+// the .so files is not a library), and a directory named *.so is
+// not a file. The scan is recursive: a .so nested under an ABI
+// directory (jni/arm64-v8a/sub/libfoo.so) can never be a listed
+// entry — listing requires the .so's parent dir to be the ABI
+// dir — so it fails the same way a direct child does. The scan
+// fails on the first unlisted .so, naming its project-relative
+// path and ABI.
 func checkNoUnlistedStagedLibs(projectDir string, cfg *config.NativeConfig, listed map[string]string) error {
 	roots := make(map[string]bool, len(cfg.JniLibs)+1)
 	for _, entry := range cfg.JniLibs {
@@ -296,23 +299,31 @@ func checkNoUnlistedStagedLibs(projectDir string, cfg *config.NativeConfig, list
 	for _, root := range sortedRoots {
 		for _, abi := range NativeABIs {
 			dir := filepath.Join(projectDir, filepath.FromSlash(root), abi)
-			entries, err := os.ReadDir(dir)
-			if err != nil {
+			if _, err := os.Stat(dir); err != nil {
 				continue // No such ABI directory — nothing staged for it.
 			}
-			for _, e := range entries {
-				name := e.Name()
-				if !strings.HasSuffix(strings.ToLower(name), ".so") {
-					continue
+			err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+				if err != nil {
+					return err
 				}
-				if info, err := os.Stat(filepath.Join(dir, name)); err == nil && info.IsDir() {
-					continue
+				if d.IsDir() {
+					return nil
 				}
-				if _, ok := listed[abi+"/"+name]; ok {
-					continue
+				if !strings.HasSuffix(strings.ToLower(d.Name()), ".so") {
+					return nil
 				}
-				rel := filepath.ToSlash(filepath.Join(root, abi, name))
-				return fmt.Errorf("native library %q (%s) is in the staging directory but is not listed in native.jni_libs — it is never staged into the .aix: add %q to jni_libs in aixfy.yml (and declare it with @UsesNativeLibraries), or remove the file", rel, abi, rel)
+				rel, err := filepath.Rel(dir, path)
+				if err != nil {
+					return err
+				}
+				if _, ok := listed[abi+"/"+filepath.ToSlash(rel)]; ok {
+					return nil
+				}
+				relProj := filepath.ToSlash(filepath.Join(root, abi, rel))
+				return fmt.Errorf("native library %q (%s) is in the staging directory but is not listed in native.jni_libs — it is never staged into the .aix: add %q to jni_libs in aixfy.yml (and declare it with @UsesNativeLibraries), or remove the file", relProj, abi, relProj)
+			})
+			if err != nil {
+				return err
 			}
 		}
 	}

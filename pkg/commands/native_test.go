@@ -269,6 +269,22 @@ func TestValidateNativeLibsFailures(t *testing.T) {
 			[]string{"jni/arm64-v8a/libfoo.so"}, "not listed in native.jni_libs",
 		},
 		{
+			"unlisted .so nested under an ABI dir",
+			func(dir string) {
+				writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183)
+				writeNativeFixture(t, dir, "jni/arm64-v8a/sub/libextra.so", true, 183)
+			},
+			[]string{"jni/arm64-v8a/libfoo.so"}, "not listed in native.jni_libs",
+		},
+		{
+			"nested .so sharing a listed basename is still unlisted",
+			func(dir string) {
+				writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183)
+				writeNativeFixture(t, dir, "jni/arm64-v8a/sub/libfoo.so", true, 183)
+			},
+			[]string{"jni/arm64-v8a/libfoo.so"}, "not listed in native.jni_libs",
+		},
+		{
 			"whole jni tree with no jni_libs entries",
 			func(dir string) { writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183) },
 			[]string{}, "not listed in native.jni_libs",
