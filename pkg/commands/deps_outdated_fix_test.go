@@ -106,6 +106,35 @@ func TestAuditDepsOutdatedVersionsNote(t *testing.T) {
 	}
 }
 
+// B-P2-16: `aixfy deps outdated` never looked at the `override:`
+// section, so an override pinning an old version was never
+// reported. An override entry must show up under its own heading
+// like every other section — a local-file entry proves the
+// section is checked without needing any network.
+func TestRunOutdatedChecksOverrideSection(t *testing.T) {
+	dir := t.TempDir()
+	yml := "author: Test\nversion: '1.0'\noverride:\n  - 'my-fixed-lib.jar'\n"
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte(yml), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), nil)
+	out := captureStdout(t, func() {
+		if code := dc.RunOutdated(false); code != 0 {
+			t.Errorf("RunOutdated = %d, want 0", code)
+		}
+	})
+	if !strings.Contains(out, "override") {
+		t.Fatalf("RunOutdated output %q has no override section", out)
+	}
+	if !strings.Contains(out, "my-fixed-lib.jar") || !strings.Contains(out, "local file") {
+		t.Fatalf("RunOutdated output %q does not list the override entry", out)
+	}
+}
+
 // P2 T1 11e: a broken aixfy.yml must name the problem, not just say
 // the load failed.
 func TestAuditDepsOutdatedLoadConfigErrorHasDetail(t *testing.T) {

@@ -163,6 +163,10 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 		{"provided_dependencies", cfg.ProvidedDependencies},
 		{"compile_time", cfg.CompileTime},
 		{"shared_deps", cfg.SharedDeps},
+		// The override section was never checked: an override
+		// pinning an old version was never reported as outdated,
+		// even though it decides the version that actually ships.
+		{"override", cfg.Override},
 	}
 
 	var toUpdate []outdatedEntry
