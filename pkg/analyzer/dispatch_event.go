@@ -35,6 +35,12 @@ func (r *DispatchEventRule) Name() string { return "DispatchEvent" }
 
 var dispatchIdentRe = regexp.MustCompile(`^[\p{L}_$][\p{L}\p{N}_$]*$`)
 
+// stripWhitespace collapses a qualifier split across lines
+// ("EventDispatcher\n    .") for the qualifier check below. It is
+// built once: the old code constructed a new Replacer at every
+// dispatchEvent call site in the file.
+var stripWhitespace = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\r", "")
+
 // codeText strips // and /* */ comments from source lines, replacing
 // them with spaces so offsets and line numbers survive, while leaving
 // string and char literals intact — the event-name literal has to
@@ -195,13 +201,11 @@ func blankLiteralContents(text string) string {
 // eventMethodBody returns the brace body of an event method as code
 // text (comments stripped, strings intact), or "" when the method has
 // no brace body. startLine is the 1-based line the body opens on.
-func eventMethodBody(f SourceFile, d blockDecl) (string, int) {
-	text := codeText(f.Lines)
-	// Brace/paren scans run over the literal-blanked copy: a brace
-	// inside a string must not end or extend the body. Blanking
-	// preserves every offset and line number, so the body returned
-	// below is sliced from the unblanked text at the same offsets.
-	blank := blankLiteralContents(text)
+// text/blank are the file's codeText and its literal-blanked copy,
+// computed once per file by the caller — the strip is a whole-file
+// scan, so re-running it here for every event method in the file
+// re-paid it once per event.
+func eventMethodBody(f SourceFile, d blockDecl, text, blank string) (string, int) {
 	// Offset of the declaration line.
 	off := 0
 	for i := 0; i < d.Line-1 && i < len(f.Lines); i++ {
@@ -568,6 +572,11 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 	for _, f := range ctx.Files {
 		files[f.Path] = f
 	}
+	// The comment-strip + literal-blanking of a file is computed
+	// once per file, not once per event method in it: a file with
+	// N events used to pay N whole-file strips.
+	type strippedFile struct{ text, blank string }
+	stripped := make(map[string]strippedFile, len(ctx.Files))
 	for _, d := range ctx.Decls {
 		if d.Kind != "event" {
 			continue
@@ -576,7 +585,13 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 		if !ok {
 			continue
 		}
-		body, bodyLine := eventMethodBody(f, d)
+		sf, ok := stripped[d.File]
+		if !ok {
+			text := codeText(f.Lines)
+			sf = strippedFile{text: text, blank: blankLiteralContents(text)}
+			stripped[d.File] = sf
+		}
+		body, bodyLine := eventMethodBody(f, d, sf.text, sf.blank)
 		if body == "" {
 			continue
 		}
@@ -613,7 +628,7 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 			// split across lines ("EventDispatcher\n    .") still
 			// matches.
 			before := strings.TrimRight(blankBody[:callAt], " \t\n\r")
-			before = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\r", "").Replace(before)
+			before = stripWhitespace.Replace(before)
 			otherQualifier := false
 			if strings.HasSuffix(before, ".") {
 				// The full dotted qualifier, not a suffix of it:

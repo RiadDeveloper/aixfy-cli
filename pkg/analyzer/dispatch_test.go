@@ -273,3 +273,32 @@ func TestDispatchEventRuleFullyQualifiedMitPasses(t *testing.T) {
 		t.Fatalf("fully-qualified MIT dispatch must pass, got %+v", diags)
 	}
 }
+
+// C-IMP-3: two events in one file share one comment-strip +
+// literal-blanking of that file. The first event passes, the second
+// mismatches its name — both must still be judged correctly from
+// the shared stripped text (a per-file cache keyed wrong would read
+// the second event's body at the first event's offsets, or vice versa).
+func TestDispatchEventRuleTwoEventsShareOneStrip(t *testing.T) {
+	src := `package com.example;
+import com.google.appinventor.components.annotations.*;
+import com.google.appinventor.components.runtime.EventDispatcher;
+@DesignerComponent(version = 1, description = "")
+public class Ev extends AndroidNonvisibleComponent {
+  public Ev(ComponentContainer container) { super(container); }
+  @SimpleEvent(description = "")
+  public void First(String name) {
+    EventDispatcher.dispatchEvent(this, "First", name);
+  }
+  @SimpleEvent(description = "")
+  public void Second(String name) {
+    EventDispatcher.dispatchEvent(this, "Wrong", name);
+  }
+}`
+	sf := scanTestFile(t, "Ev.java", "java", src)
+	ctx := &SourceContext{Files: []SourceFile{sf}, Decls: scanBlocks(sf)}
+	diags := (&DispatchEventRule{}).Check(ctx)
+	if len(diags) != 1 || diags[0].Level != "ERROR" || !strings.Contains(diags[0].Message, `"Wrong"`) {
+		t.Fatalf("want exactly the Second-event name ERROR, got %+v", diags)
+	}
+}
