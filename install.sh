@@ -320,11 +320,29 @@ for sub in platform runtime compilers optimizers tools; do
       exit 1
     fi
     if [ -d "$INSTALL_DIR/$sub" ]; then
-      mv "$INSTALL_DIR/$sub" "$INSTALL_DIR/$sub.old"
+      # Moving the old dir aside must succeed first: if this mv
+      # fails and the swap below runs anyway, the new dir is nested
+      # INSIDE the old one ($sub/$sub.new) instead of replacing it,
+      # and the install looks complete while the layout is broken.
+      if ! mv "$INSTALL_DIR/$sub" "$INSTALL_DIR/$sub.old"; then
+        echo "Error: failed to install $sub/ (could not move the old $sub/ aside)."
+        rm -rf "$INSTALL_DIR/$sub.new"
+        exit 1
+      fi
     fi
     if ! mv "$INSTALL_DIR/$sub.new" "$INSTALL_DIR/$sub"; then
       echo "Error: failed to install $sub/."
-      mv "$INSTALL_DIR/$sub.old" "$INSTALL_DIR/$sub" 2>/dev/null
+      # The rollback must not fail silently: if the old dir cannot
+      # be restored either, the install is left with neither version
+      # in place, and the user must hear that — not assume the old
+      # install is still there.
+      if [ -d "$INSTALL_DIR/$sub.old" ]; then
+        if ! mv "$INSTALL_DIR/$sub.old" "$INSTALL_DIR/$sub"; then
+          echo "Error: ROLLBACK FAILED — could not restore the previous $sub/ from $sub.old. The install under $INSTALL_DIR is incomplete; restore $sub.old by hand or reinstall."
+        fi
+      else
+        echo "Error: ROLLBACK FAILED — the previous $sub/ is gone and no backup remains. The install under $INSTALL_DIR is incomplete; reinstall."
+      fi
       exit 1
     fi
     rm -rf "$INSTALL_DIR/$sub.old"
