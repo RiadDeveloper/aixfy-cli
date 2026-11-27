@@ -238,6 +238,14 @@ func TestValidateNativeLibsFailures(t *testing.T) {
 			[]string{"jni/arm64-v8a/libfoo.so", "other/arm64-v8a/libfoo.so"}, "both stage as files/arm64-v8a/libfoo.so",
 		},
 		{
+			"duplicate differing only by case",
+			func(dir string) {
+				writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183)
+				writeNativeFixture(t, dir, "other/arm64-v8a/LibFoo.so", true, 183)
+			},
+			[]string{"jni/arm64-v8a/libfoo.so", "other/arm64-v8a/LibFoo.so"}, "both stage as files/arm64-v8a/libfoo.so",
+		},
+		{
 			"absolute path",
 			nil,
 			[]string{"/tmp/libfoo.so"}, "not absolute",

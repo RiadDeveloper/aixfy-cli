@@ -207,7 +207,12 @@ func ValidateNativeLibs(projectDir string, cfg *config.NativeConfig) ([]NativeLi
 		if !strings.HasSuffix(strings.ToLower(name), ".so") {
 			return nil, fmt.Errorf("native library %q is not a .so file — only shared libraries (.so) can be packed as native libraries", entry)
 		}
-		key := abi + "/" + name
+		// The duplicate key is lowercased: on a case-insensitive
+		// filesystem (Windows, macOS) LibFoo.so and libfoo.so in
+		// the same ABI dir are the same staged file, so they must
+		// collide here instead of one silently overwriting the
+		// other at staging time.
+		key := abi + "/" + strings.ToLower(name)
 		if prev, ok := seen[key]; ok {
 			return nil, fmt.Errorf("native libraries %q and %q would both stage as files/%s — list each .so once per ABI", prev, entry, key)
 		}
@@ -316,7 +321,10 @@ func checkNoUnlistedStagedLibs(projectDir string, cfg *config.NativeConfig, list
 				if err != nil {
 					return err
 				}
-				if _, ok := listed[abi+"/"+filepath.ToSlash(rel)]; ok {
+				// The listed keys are lowercased (see
+				// ValidateNativeLibs: case-insensitive
+				// filesystems), so the lookup lowercases too.
+				if _, ok := listed[abi+"/"+strings.ToLower(filepath.ToSlash(rel))]; ok {
 					return nil
 				}
 				relProj := filepath.ToSlash(filepath.Join(root, abi, rel))
