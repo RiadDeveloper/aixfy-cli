@@ -50,6 +50,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // relocationInfo is what relocateArtJar records about one build's
@@ -404,6 +405,17 @@ func rewriteProguardHead(head string, info *relocationInfo) string {
 	return out.String()
 }
 
+// proguardPatternCache holds the compiled regexp for each ProGuard
+// class pattern seen so far (B-IMP-2): proguardPatternMatches used to
+// regexp.Compile the same pattern on every call, and the
+// matches-nothing warning checks every rule pattern against the whole
+// pre-relocation class set. Patterns are few and repeat across rules,
+// so the cache stays tiny; a pattern that fails to compile is never
+// cached (each call re-attempts it and reports no match, as before).
+// sync.Map: the matcher is called from the build path, and a compiled
+// *regexp.Regexp is safe for concurrent use.
+var proguardPatternCache sync.Map // map[string]*regexp.Regexp
+
 // proguardPatternMatches reports whether a ProGuard class pattern
 // matches any class in the given set of dotted class names. `*`
 // matches any part of a name except the package separator, `**`
@@ -415,6 +427,15 @@ func proguardPatternMatches(pattern string, classes map[string]bool) bool {
 	}
 	if pattern == "*" || pattern == "**" {
 		return true
+	}
+	if cached, ok := proguardPatternCache.Load(pattern); ok {
+		re := cached.(*regexp.Regexp)
+		for cls := range classes {
+			if re.MatchString(cls) {
+				return true
+			}
+		}
+		return false
 	}
 	var sb strings.Builder
 	sb.WriteString("^")
@@ -441,6 +462,7 @@ func proguardPatternMatches(pattern string, classes map[string]bool) bool {
 	if err != nil {
 		return false
 	}
+	proguardPatternCache.Store(pattern, re)
 	for cls := range classes {
 		if re.MatchString(cls) {
 			return true
