@@ -35,6 +35,13 @@ type Logger struct {
 	// reads it, and the default (false) output is byte-identical
 	// to before. Set from services.JSONFormat by NewLogger.
 	JSON bool
+	// Discard, when true, makes Log drop every message instead of
+	// printing it. NewDiscardingLogger builds one: the safe
+	// default when a caller passes a nil logger to a service
+	// (D-P2-2) — the service can warn on its own paths without
+	// panicking and without printing to a caller that asked for
+	// no logger at all.
+	Discard bool
 }
 
 // JSONFormat is the process-wide switch for --format=json: the
@@ -46,6 +53,15 @@ var JSONFormat bool
 
 func NewLogger() *Logger {
 	return &Logger{JSON: JSONFormat}
+}
+
+// NewDiscardingLogger returns a Logger that silently drops every
+// message (Warn/Err/Info/Log/ParseAndLog all funnel through Log).
+// Services default a nil logger to one of these, so a caller that
+// passes no logger never panics on a warn path and never gets
+// output it did not ask for.
+func NewDiscardingLogger() *Logger {
+	return &Logger{Discard: true}
 }
 
 // ansiRe strips ANSI colour escapes, so a JSON line never carries
@@ -172,6 +188,11 @@ func (l *Logger) ParseAndLog(chunk string) {
 }
 
 func (l *Logger) Log(message string, prefix ...string) {
+	// A discarding logger drops everything, including JSON lines
+	// and task decoration — it is the nil-logger default.
+	if l.Discard {
+		return
+	}
 	pref := ""
 	if len(prefix) > 0 {
 		pref = prefix[0]
@@ -199,6 +220,9 @@ func (l *Logger) Log(message string, prefix ...string) {
 }
 
 func (l *Logger) StartTask(title string) {
+	if l.Discard {
+		return
+	}
 	if l.JSON {
 		if l.isTaskRunning {
 			l.logJSON("warn", "StartTask called while a task is already running — ignoring")
@@ -229,6 +253,9 @@ func (l *Logger) StartTask(title string) {
 }
 
 func (l *Logger) StopTask(success ...bool) {
+	if l.Discard {
+		return
+	}
 	// P0-1: callers (e.g. deps RunSync) sometimes reach StopTask on an
 	// error path after the task was already stopped. A panic there
 	// hides the real error, so a stray StopTask is a silent no-op.

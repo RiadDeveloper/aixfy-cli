@@ -90,6 +90,13 @@ type LibService struct {
 }
 
 func NewLibService(fs *FileService, lgr *Logger) (*LibService, error) {
+	// A nil logger is legal: the jar-resolution paths log
+	// directly on ls.lgr (Err/Log/Warn, warnJarVerificationOnce),
+	// so default to a discarding logger instead of panicking on
+	// the first warning (D-P2-2). Same default in NewFileService.
+	if lgr == nil {
+		lgr = NewDiscardingLogger()
+	}
 	cacheDir := filepath.Join(fs.AIXFYHomeDir, "cache")
 	if localCache, ok := fs.ResolveLibPath("cache"); ok {
 		cacheDir = localCache

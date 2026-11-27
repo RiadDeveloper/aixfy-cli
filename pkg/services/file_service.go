@@ -91,6 +91,13 @@ func isToolTreeDir(dir string) bool {
 }
 
 func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
+	// A nil logger is legal: the constructor warns on its own
+	// paths (AIXFY_ANDROID_HOME / AIXFY_DATA_DIR), so default to
+	// a discarding logger instead of panicking on the first
+	// warning (D-P2-2). Same default in NewLibService.
+	if lgr == nil {
+		lgr = NewDiscardingLogger()
+	}
 	var homeDir string
 	var exeDir string
 	exePath, errExe := os.Executable()
