@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +39,127 @@ type ProcessRunner struct {
 
 // defaultProcessTimeout is the cap applied when Timeout is unset.
 const defaultProcessTimeout = 30 * time.Minute
+
+// NEW-9: every child JVM runs UTF-8, whatever the user's locale
+// is. The JVM derives its default charset from the locale (JDK 17
+// and older; JDK 18+ defaults to UTF-8 anyway), and under a POSIX
+// locale it is US-ASCII — javac then reads its @argfile, and
+// kotlinc/R8/ProGuard theirs, in ASCII, so a UTF-8 non-ASCII
+// source path (e.g. Café.java) fails with MalformedInputException
+// while the same build succeeds under LC_ALL=C.UTF-8. The fix
+// lives here, in the one place every JVM spawn funnels through,
+// so no call site can forget it: a -Dfile.encoding=UTF-8 launcher
+// flag on the argv (which also covers Windows, where locale
+// variables mean nothing to the JVM) plus a UTF-8 locale in the
+// child environment (which covers argfiles and drivers that read
+// their own @files with the default charset). Both are no-ops
+// when already in place, and both are skipped for non-JVM
+// children (aidl, cmake, git, …) and on Android, where java/javac
+// resolve to the jvm-runner binary — never java/javac — so the
+// basename gate below is false there: the bridge takes
+// java-launcher argv and a -J flag would reach javac's main as an
+// unknown option, and Android's default charset is UTF-8 anyway.
+
+// jvmExeBase is filepath.Base for JVM launcher paths on any OS:
+// filepath.Base only splits on the host separator, so a Windows
+// path (C:\jdk-17\bin\java.exe) needs the backslash split too.
+func jvmExeBase(exe string) string {
+	base := exe
+	if i := strings.LastIndexAny(base, "/\\"); i >= 0 {
+		base = base[i+1:]
+	}
+	return strings.TrimSuffix(base, ".exe")
+}
+
+// isJVMExe reports whether exe is a JVM launcher — java or javac,
+// with or without a Windows .exe suffix — matched by basename:
+// callers pass absolute JDK paths, bare names, or the tool's own
+// javaExe()/javacExe() values, and all of those end in the
+// launcher name.
+func isJVMExe(exe string) bool {
+	base := jvmExeBase(exe)
+	return base == "java" || base == "javac"
+}
+
+// jvmUTF8Args prepends the launcher flag that pins a child JVM's
+// default charset to UTF-8: -Dfile.encoding=UTF-8 for `java`,
+// -J-Dfile.encoding=UTF-8 for javac (the -J form is how a launcher
+// flag reaches javac's JVM). JVM options must precede the main
+// class, and every `java` argv this tool builds starts with a dash
+// flag (-cp, -jar, -D…, --add-opens, -version), so prepending is
+// always in the right position. A flag already present is never
+// duplicated, and a leading --javac marker (the Android bridge's
+// javac shape) keeps first position — a -J flag after it would be
+// handed to javac's main, which rejects it as unknown.
+func jvmUTF8Args(exe string, args []string) []string {
+	if !isJVMExe(exe) {
+		return args
+	}
+	base := jvmExeBase(exe)
+	if base == "javac" {
+		if len(args) > 0 && args[0] == "--javac" {
+			return args
+		}
+		for _, a := range args {
+			if strings.HasPrefix(a, "-J-Dfile.encoding=") {
+				return args
+			}
+		}
+		return append([]string{"-J-Dfile.encoding=UTF-8"}, args...)
+	}
+	for _, a := range args {
+		if strings.HasPrefix(a, "-Dfile.encoding=") {
+			return args
+		}
+	}
+	return append([]string{"-Dfile.encoding=UTF-8"}, args...)
+}
+
+// jvmUTF8Env appends LC_ALL=C.UTF-8 to a child JVM's environment
+// when the locale it would inherit is not UTF-8 already. LC_ALL
+// wins over LANG/LC_*, and Go's exec keeps the last value for a
+// duplicated key, so appending overrides an inherited POSIX
+// locale. A locale that already names UTF-8 is left alone:
+// forcing C.UTF-8 over e.g. en_US.UTF-8 would only change message
+// language, not charset. Precedence is LC_ALL, then LC_CTYPE,
+// then LANG; an empty value counts as unset.
+func jvmUTF8Env(exe string, env []string) []string {
+	if !isJVMExe(exe) {
+		return env
+	}
+	locale := ""
+	for _, key := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		if v, ok := lastEnvValue(env, key); ok && v != "" {
+			locale = v
+			break
+		}
+	}
+	if isUTF8Locale(locale) {
+		return env
+	}
+	return append(env, "LC_ALL=C.UTF-8")
+}
+
+// lastEnvValue returns the value for key in env, taking the last
+// occurrence — the one Go's exec actually uses when a key is
+// duplicated.
+func lastEnvValue(env []string, key string) (string, bool) {
+	prefix := key + "="
+	for i := len(env) - 1; i >= 0; i-- {
+		if strings.HasPrefix(env[i], prefix) {
+			return env[i][len(prefix):], true
+		}
+	}
+	return "", false
+}
+
+// isUTF8Locale reports whether a locale name selects UTF-8
+// (utf-8 or utf8, any case). An empty locale — unset, or the
+// bare "C"/"POSIX" default the JVM falls back to — is not UTF-8.
+func isUTF8Locale(locale string) bool {
+	upper := strings.ToUpper(locale)
+	return strings.Contains(upper, "UTF-8") || strings.Contains(upper, "UTF8")
+}
 
 // RunExecutable starts the specified executable with arguments and extra environment variables.
 func (pr *ProcessRunner) RunExecutable(exe string, args []string, extraEnv []string) error {
@@ -77,6 +199,8 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 	// for javac invocations (see process_runner_android.go); off
 	// Android this is a no-op.
 	args = androidTranslateArgs(exe, args)
+	// NEW-9: a child JVM always runs UTF-8, whatever the locale.
+	args = jvmUTF8Args(exe, args)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	if pr.Dir != "" {
 		cmd.Dir = pr.Dir
@@ -85,6 +209,7 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 	// Configure environment variables
 	cmd.Env = os.Environ()
 	cmd.Env = append(cmd.Env, extraEnv...)
+	cmd.Env = jvmUTF8Env(exe, cmd.Env)
 	if len(extraFiles) > 0 {
 		cmd.ExtraFiles = extraFiles
 	}
@@ -184,12 +309,15 @@ func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []strin
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	args = androidTranslateArgs(exe, args)
+	// NEW-9: a child JVM always runs UTF-8, whatever the locale.
+	args = jvmUTF8Args(exe, args)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	if pr.Dir != "" {
 		cmd.Dir = pr.Dir
 	}
 	cmd.Env = os.Environ()
 	cmd.Env = append(cmd.Env, extraEnv...)
+	cmd.Env = jvmUTF8Env(exe, cmd.Env)
 	if len(extraFiles) > 0 {
 		cmd.ExtraFiles = extraFiles
 	}
