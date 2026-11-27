@@ -103,3 +103,51 @@ func TestJetifierReadsModernClassFiles(t *testing.T) {
 		t.Fatalf("jetifier produced no output jar: %v", err)
 	}
 }
+
+// TestDedupeJetifyPaths (B-P2-22): the same jar spelled three ways
+// (clean, with ".." and "./" segments, through a symlinked parent
+// dir) dedups to one entry; a genuinely different jar survives.
+func TestDedupeJetifyPaths(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "deps")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	x := filepath.Join(sub, "x.jar")
+	y := filepath.Join(sub, "y.jar")
+	for _, p := range []string{x, y} {
+		if err := os.WriteFile(p, []byte("jar"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(sub, link); err != nil {
+		t.Fatal(err)
+	}
+	in := []string{
+		x,
+		filepath.Join(sub, "..", "deps", "x.jar"),
+		filepath.Join(sub, ".", "x.jar"),
+		filepath.Join(link, "x.jar"),
+		x, // exact duplicate
+		y,
+	}
+	got := dedupeJetifyPaths(in)
+	if len(got) != 2 {
+		t.Fatalf("dedupeJetifyPaths returned %d entries, want 2: %v", len(got), got)
+	}
+	wantX, err := filepath.EvalSymlinks(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0] != wantX {
+		t.Fatalf("first entry = %q, want canonical x.jar %q", got[0], wantX)
+	}
+	wantY, err := filepath.EvalSymlinks(y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[1] != wantY {
+		t.Fatalf("second entry = %q, want %q", got[1], wantY)
+	}
+}

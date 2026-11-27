@@ -52,6 +52,32 @@ type jetifiedManifest struct {
 	Files      []jetifiedEntry `json:"files"`
 }
 
+// dedupeJetifyPaths removes duplicate file paths, normalizing each
+// first: the three collection steps hand the same file to Run in
+// different spellings (filepath.Walk gives clean absolute paths, the
+// cache box can hold uncleaned ones with ".." segments or a symlinked
+// parent directory), and an exact-string dedup misses those
+// (B-P2-22) — the file would be jetified twice, with the backup and
+// manifest bookkeeping seeing two entries for one file. EvalSymlinks
+// resolves symlinked parents; when it fails (the file vanished
+// mid-run) Clean is the fallback. First-seen order is preserved,
+// and the normalized spelling is what downstream steps see.
+func dedupeJetifyPaths(paths []string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, p := range paths {
+		norm := filepath.Clean(p)
+		if resolved, err := filepath.EvalSymlinks(norm); err == nil {
+			norm = resolved
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
 func fileSHA256(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -153,15 +179,8 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		}
 	}
 
-	// Remove duplicates
-	uniqueFiles := make(map[string]bool)
-	var finalFiles []string
-	for _, f := range filesToJetify {
-		if !uniqueFiles[f] {
-			uniqueFiles[f] = true
-			finalFiles = append(finalFiles, f)
-		}
-	}
+	// Remove duplicates (normalizing first — see dedupeJetifyPaths).
+	finalFiles := dedupeJetifyPaths(filesToJetify)
 
 	if len(finalFiles) > 0 {
 		j.lgr.Info(fmt.Sprintf("- Jetifying total %d dependencies", len(finalFiles)))
