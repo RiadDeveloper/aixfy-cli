@@ -1635,16 +1635,18 @@ func (bc *BuildCommand) collectKaptStubs() ([]string, error) {
 // -d points at a scratch dir: nothing is written there under
 // -proc:only.
 //
-// Residual (bounded, NOT fixed by this change): a getter-only
-// Kotlin property whose @Options lives only on the return type
-// still ships without a helper. kapt drops the return-type
-// @Options from the stub AND kotlinc emits no
-// RuntimeVisibleTypeAnnotations for it in the class file (both
-// verified live 2026-11-23), so neither the stub pass nor a
-// reflection fallback in the processor can see it. Workarounds for
-// authors: give the property a setter (the getter↔setter merge
-// adopts the setter's helper) or return the enum type directly
-// (`fun Mode(): Speed`).
+// Residual FIXED 2026-11-27 (was bounded, NOT fixed by the 2026-11-23
+// change): a getter-only Kotlin property whose @Options lives only
+// on the return type now ships WITH a helper. kapt still drops the
+// return-type @Options from the stub and kotlinc still emits no
+// RuntimeVisibleTypeAnnotations for it in the class file, but kotlinc
+// DOES record the annotation in the compiled class's kotlin.Metadata,
+// and the processor recovers the enum from there with JetBrains'
+// kotlinx-metadata-jvm 0.9.0 (readLenient + the return type's JVM
+// extension annotations — helper/KotlinMetadata.kt, wired through
+// HTp/Hlp.tryFrom with Elements). The workarounds in the old comment
+// (a setter, or returning the enum type directly) still work, but are
+// no longer needed.
 func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string, javaFiles []string) error {
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {

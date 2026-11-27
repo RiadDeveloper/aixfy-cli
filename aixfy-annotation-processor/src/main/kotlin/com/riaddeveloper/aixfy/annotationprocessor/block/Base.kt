@@ -11,8 +11,14 @@ import shaded.org.json.JSONObject
 import java.lang.Deprecated
 import javax.lang.model.element.ExecutableElement
 import javax.lang.model.type.TypeKind
+import javax.lang.model.util.Elements
 
-abstract class Blk(val element: ExecutableElement) {
+// [elementUtils] feeds the K05 fallback only (Helpers.kt): a
+// getter-only Kotlin method whose @Options kapt dropped from the stub
+// is recovered from the compiled class's kotlin.Metadata, which needs
+// Elements to resolve the enum. Null (DPr) means the fallback is
+// skipped and behaviour is exactly as before.
+abstract class Blk(val element: ExecutableElement, protected val elementUtils: Elements? = null) {
 
     // Name of this block.
     val name: String
@@ -27,7 +33,7 @@ abstract class Blk(val element: ExecutableElement) {
     // this message, before the subclass getter is ever read.
     open val rt = if (element.returnType.kind != TypeKind.VOID) {
         try {
-            yail(element.returnType, HTp.tryFrom(element) != null)
+            yail(element.returnType, HTp.tryFrom(element, elementUtils) != null)
         } catch (e: Exception) {
             // Turn an opaque "Can't convert type ..." crash into an error
             // naming the block and the type, so the user knows what to fix.
@@ -40,7 +46,7 @@ abstract class Blk(val element: ExecutableElement) {
         null
     }
 
-    open val hlp = Hlp.tryFrom(element)
+    open val hlp = Hlp.tryFrom(element, elementUtils)
 
     // Whether this block is deprecated (Java or Kotlin annotation).
     val deprecated = element.getAnnotation(Deprecated::class.java) != null ||
@@ -54,10 +60,10 @@ abstract class Blk(val element: ExecutableElement) {
     abstract fun asJsonObject(): JSONObject
 }
 
-abstract class PBlk(element: ExecutableElement) : Blk(element) {
+abstract class PBlk(element: ExecutableElement, elementUtils: Elements? = null) : Blk(element, elementUtils) {
     // The parameters (or arguments) of this block.
     val params = this.element.parameters.map { param ->
-        val helper = Hlp.tryFrom(param)
+        val helper = Hlp.tryFrom(param, elementUtils)
 
         var isColorVal: Boolean? = null
         var shadowVal: String? = null

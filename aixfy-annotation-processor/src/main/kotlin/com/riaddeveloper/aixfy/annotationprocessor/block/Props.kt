@@ -30,8 +30,10 @@ class Prp(
     element: ExecutableElement,
     private val messager: Messager,
     private val prior: MutableList<Prp>,
-    private val elementUtils: Elements,
-) : Blk(element) {
+    // Plain param, not a property: Blk already holds elementUtils
+    // (protected), and a second `private val` here would hide it.
+    elementUtils: Elements,
+) : Blk(element, elementUtils) {
     // Mutable: the processor merges a getter and its setter into one
     // entry (MIT: one blockProperties item per name), so the access
     // type / visibility / deprecation / category / description / helper
@@ -84,7 +86,7 @@ class Prp(
                 // both live on the method, never on returnType.asElement().
                 this.element
             }
-            return Hlp.tryFrom(elem)
+            return Hlp.tryFrom(elem, elementUtils)
         }
 
     init {
@@ -161,7 +163,7 @@ class Prp(
             val sp = element.spInf()
             var ad = sp?.description ?: ""
             if (ad.isBlank()) {
-                ad = elementUtils.getDocComment(element) ?: ""
+                ad = elementUtils?.getDocComment(element) ?: ""
             }
             if (ad.isBlank() && partnerDesc != null) {
                 ad = partnerDesc!!
@@ -254,7 +256,7 @@ class Prp(
             val tn = ctn(tm)
 
             try {
-                HTp.tryFrom(he)?.apply {
+                HTp.tryFrom(he, elementUtils)?.apply {
                     return yail(tm, true)
                 }
                 return yail(tm, false)

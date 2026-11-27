@@ -14,6 +14,7 @@ import javax.lang.model.type.DeclaredType
 import javax.lang.model.type.MirroredTypeException
 import javax.lang.model.type.TypeKind
 import javax.lang.model.type.TypeMirror
+import javax.lang.model.util.Elements
 
 enum class HTp {
     OPTION_LIST, ASSET;
@@ -38,7 +39,7 @@ enum class HTp {
                 it.annotationType.asElement().simpleName.toString() == nm
             }
 
-        fun tryFrom(e: Element): HTp? {
+        fun tryFrom(e: Element, elements: Elements? = null): HTp? {
             if (e.getAnnotation(Asset::class.java) != null || findMirror(e, "Asset") != null) {
                 return ASSET
             }
@@ -46,12 +47,31 @@ enum class HTp {
                 return OPTION_LIST
             }
             val t = if (e is ExecutableElement) e.returnType else e.asType()
-            return if (t.kind == TypeKind.DECLARED) {
+            if (t.kind == TypeKind.DECLARED) {
                 val el = (t as DeclaredType).asElement() as TypeElement
-                if (olIf(el) != null) OPTION_LIST else null
-            } else {
-                null
+                if (olIf(el) != null) return OPTION_LIST
             }
+            // K05 residual fallback: a getter-only Kotlin method whose
+            // @Options lives only on the return type has no mirror at
+            // all (kapt drops it from the stub), but kotlinc records it
+            // in the compiled class's kotlin.Metadata — recover the
+            // enum from there (KotlinMetadata.kt).
+            if (e is ExecutableElement && optionsEnumElement(e, elements) != null) {
+                return OPTION_LIST
+            }
+            return null
+        }
+
+        // The @Options enum element for a getter-only Kotlin method
+        // whose annotation kapt dropped from the stub, recovered from
+        // the compiled class's kotlin.Metadata (KotlinMetadata.kt).
+        // Null when there is no such annotation, no Elements to
+        // resolve with, or the enum cannot be resolved — callers then
+        // behave exactly as before this fix.
+        fun optionsEnumElement(e: Element, elements: Elements?): Element? {
+            if (elements == null || e !is ExecutableElement) return null
+            val bin = KotlinMetadata.optionsEnumBinaryName(e) ?: return null
+            return elements.getTypeElement(bin)
         }
     }
 }
@@ -70,7 +90,10 @@ data class Hlp(
         // The enum TypeElement named by an @Options annotation on [e]
         // — either a declaration annotation (parameters) or a TYPE_USE
         // annotation on a method's return type. Null when there is none.
-        private fun optEnumEl(e: Element): Element? {
+        // [elements] feeds the K05 fallback only: a getter-only Kotlin
+        // method whose annotation kapt dropped from the stub, recovered
+        // from the compiled class's kotlin.Metadata.
+        private fun optEnumEl(e: Element, elements: Elements? = null): Element? {
             e.getAnnotation(Options::class.java)?.let {
                 try {
                     // This will always throw MirroredTypeException at compile time.
@@ -80,14 +103,17 @@ data class Hlp(
                     return (ex.typeMirror as DeclaredType).asElement()
                 }
             }
-            val m = HTp.findMirror(e, "Options") ?: return null
-            for ((k, v) in m.elementValues) {
-                if (k.simpleName.toString() == "value") {
-                    val vv = v.value
-                    if (vv is DeclaredType) return vv.asElement()
+            val m = HTp.findMirror(e, "Options")
+            if (m != null) {
+                for ((k, v) in m.elementValues) {
+                    if (k.simpleName.toString() == "value") {
+                        val vv = v.value
+                        if (vv is DeclaredType) return vv.asElement()
+                    }
                 }
             }
-            return null
+            // No mirror at all: K05 residual fallback (see HTp.tryFrom).
+            return HTp.optionsEnumElement(e, elements)
         }
 
         // The extension filter of an @Asset annotation on [e], from a
@@ -105,8 +131,8 @@ data class Hlp(
             return arrayOf()
         }
 
-        fun tryFrom(e: Element): Hlp? {
-            val ht = HTp.tryFrom(e)
+        fun tryFrom(e: Element, elements: Elements? = null): Hlp? {
+            val ht = HTp.tryFrom(e, elements)
             return when (ht) {
                 HTp.ASSET -> {
                     Hlp(
@@ -120,7 +146,7 @@ data class Hlp(
                     // When @Options is present, the annotated element's own type may be a
                     // primitive wrapper (String, int, etc.). We must use the enum type from
                     // the annotation instead.
-                    val enumEl = optEnumEl(e)
+                    val enumEl = optEnumEl(e, elements)
                     val effEl: Element
                     val nm: String
 

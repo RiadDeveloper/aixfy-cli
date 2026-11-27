@@ -2497,11 +2497,11 @@ func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 // the enum class exists by then (see BuildCommand.runProcessorPass).
 // The rule's premise is false now, so the rule is deleted, not
 // downgraded — keeping it would fail every working KtOptions build.
-// One bounded residual remains (documented on runProcessorPass):
-// a getter-only Kotlin property whose @Options lives only on the
-// return type still ships without a helper, because kapt drops the
-// annotation from the stub and kotlinc emits no
-// RuntimeVisibleTypeAnnotations for it in the class file.
+// The one bounded residual it left (a getter-only Kotlin property
+// whose @Options lives only on the return type shipped without a
+// helper) is FIXED 2026-11-27: the processor recovers the annotation
+// from the compiled class's kotlin.Metadata (see
+// helper/KotlinMetadata.kt), so the helper ships now.
 // ==========================================
 // 4. Min SDK API Rule
 // ==========================================

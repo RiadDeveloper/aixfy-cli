@@ -193,7 +193,8 @@ class itself, same as D8 does; the Cap fixture runs on JVM 17/21/25.)
   wrong (MIT never reads it) and is gone; every project's build infos
   changed by exactly that rename.
 - `native:` in aixfy.yml (`jni_libs:` paths with the ABI as parent
-  dir, `target_abis:` default all four, `strip:` default true).
+  dir, `target_abis:` default arm64-v8a + armeabi-v7a (decided
+  2026-11-27, was all four), `strip:` default true).
   Go validates up front (exists, `.so`, known ABI dir, ELF machine
   matches the ABI dir) and cross-checks staged files against the
   processor's `"native"` arrays after compile; both fail loudly.
@@ -335,15 +336,16 @@ class itself, same as D8 does; the Cap fixture runs on JVM 17/21/25.)
   install instructions); no cmake; failed configure/build
   (last 40 lines of cmake output in the error); missing .so
   for a target/ABI; wrong-ABI or misaligned .so.
-- OPEN DECISION for the phase-7 re-audit (do NOT change
-  silently here): the default target_abis. Phase 1 defaults to
-  all four ABIs; the deprecation researcher recommends arm64-v8a
-  ONLY (only ABI Play requires; each extra ABI multiplies the
-  payload). Recommended aligned default: arm64-v8a +
-  armeabi-v7a — Play requires arm64, v7a still covers a large
-  share of real 32-bit devices, x86_64 is emulator/Chromebook-
-  only (and native libs never work in the Companion/emulator
-  anyway), armeabi cannot be built at all. x86_64 stays opt-in.
+- DECIDED 2026-11-27 (fix-all round): the default target_abis is
+  arm64-v8a + armeabi-v7a, for shipping AND compiling
+  (`NativeTargetABIs` / `NativeCompileABIs` in pkg/config). Play
+  requires arm64, v7a still covers a large share of real 32-bit
+  devices, x86_64 is emulator/Chromebook-only (and native libs never
+  work in the Companion/emulator anyway), armeabi cannot be built at
+  all. x86_64 stays opt-in via an explicit target_abis. The old
+  all-four / three-buildable defaults are gone; the two fixtures
+  (NativeTest, NativeCppTest) list their three ABIs explicitly, so
+  their builds are unchanged.
 
 ## Manifest components must survive shrinking
 Two bugs (fixed 2026-11-18) silently dropped every AAR-declared
@@ -436,14 +438,30 @@ the CLI kotlinc writes NO class files at all — the fallback was
 proven broken without it (verified live 2026-11-23). A Kotlin enum
 from a dependency jar works (already compiled).
 
-Residual, bounded (verified live 2026-11-23, documented on
-`runProcessorPass`): a getter-only Kotlin property whose `@Options`
-lives only on the return type still ships without a helper — kapt
-drops the return-type `@Options` from the stub AND kotlinc emits no
-`RuntimeVisibleTypeAnnotations` for it in the class file, so neither
-the stub pass nor a reflection fallback can see it. Workarounds:
-give the property a setter (the getter↔setter merge adopts its
-helper) or return the enum type directly (`fun Mode(): Speed`).
+K05 residual FIXED 2026-11-27 (was bounded, verified live
+2026-11-23): a getter-only Kotlin property whose `@Options` lives
+only on the return type now ships WITH a helper. kapt still drops the
+return-type `@Options` from the stub and kotlinc still emits no
+`RuntimeVisibleTypeAnnotations` for it in the class file — but kotlinc
+DOES record the annotation in the compiled class's `kotlin.Metadata`,
+and the processor recovers the enum from there with JetBrains'
+kotlinx-metadata-jvm 0.9.0 (readLenient + the return type's JVM
+extension annotations — `helper/KotlinMetadata.kt`, wired through
+`HTp`/`Hlp.tryFrom` with `Elements`; the v1 hand-rolled d2-pool scan
+was WRONG in principle — d2 is a string pool, not a per-member record
+— and was replaced). The class bytes are read through the helper
+classloader; the class itself is never loaded. The old workarounds (a
+setter, or returning the enum type directly) still work but are no
+longer needed. ProGuard gotchas, all proven live 2026-11-27: (1)
+`kotlin.Metadata` method names must survive (`-keepnames`, NOT
+`-keep` — `-keep` arms ProGuard's Kotlin metadata support, which
+cannot read Kotlin 2.4 metadata at all); (2) kotlinx-metadata's
+ServiceLoader lookup needs its interface + implementation class
+names kept; (3) ProGuard's own classpath must carry
+kotlinx-metadata-jvm 0.6.0 (its declared dependency — 0.9.0 removed
+the getAnnotationData() it calls), and `.kotlin_module` files must
+be excluded from its input (0.9.0 refuses Kotlin 2.4.0 module
+files). See `scripts/rebuild-processor-jar.sh` + `proguard-rules.pro`.
 Same ordering reason breaks positional
 `@Asset([".png", ".jpg"])` in Kotlin: `AndroidRuntime.jar` (MIT's Java
 `Asset`, `@Target(PARAMETER)` only) leads the classpath and shadows

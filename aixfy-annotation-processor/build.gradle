@@ -56,6 +56,14 @@ dependencies {
     implementation 'com.charleskorn.kaml:kaml-jvm:0.47.0'
     implementation 'org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.4.0'
 
+    // Kotlin metadata (K05 fix): kotlinx-metadata-jvm 0.9.0 reads the
+    // @Options annotation off a getter-only Kotlin property/function's
+    // return type from the compiled class's kotlin.Metadata. Pinned
+    // to 0.9.0 — readLenient() is needed for Kotlin 2.4 metadata,
+    // which 0.6.0 refuses. The rebuild script (scripts/
+    // rebuild-processor-jar.sh) merges the same jar into the uber jar.
+    implementation 'org.jetbrains.kotlinx:kotlinx-metadata-jvm:0.9.0'
+
     // Shaded JSON libs (org.json shaded to avoid conflicts)
     implementation fileTree(dir: 'libs', include: ['*.jar'])
 

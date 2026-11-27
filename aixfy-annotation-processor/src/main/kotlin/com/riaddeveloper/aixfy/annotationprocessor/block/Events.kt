@@ -12,15 +12,17 @@ import javax.tools.Diagnostic
 class Evt(
     element: ExecutableElement,
     private val messager: Messager,
-    private val elementUtils: Elements,
-) : PBlk(element) {
+    // Plain param, not a property: Blk already holds elementUtils
+    // (protected), and a second `private val` here would hide it.
+    elementUtils: Elements,
+) : PBlk(element, elementUtils) {
     init { runChecks() }
 
     override val description: String
         get() {
             val se = element.seInf()
             val desc = se?.description ?: ""
-            return desc.ifBlank { elementUtils.getDocComment(element) ?: "" }
+            return desc.ifBlank { elementUtils?.getDocComment(element) ?: "" }
         }
 
     override fun runChecks() {

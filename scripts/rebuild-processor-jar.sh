@@ -27,6 +27,9 @@ unset JDK_JAVA_OPTIONS
 PROJ="$REPO_ROOT/aixfy-annotation-processor"
 M2="$HOME_DIR/.gradle/caches/modules-2/files-2.1"
 MVN="$HOME_DIR/workspace/maven-cache/maven2"
+# Older second maven-cache layout (holds kotlinx-metadata-jvm 0.6.0,
+# needed on ProGuard's own classpath — see KMETADATA06 below).
+MVN2="$HOME_DIR/workspace/maven-cache/m2"
 WORK="$HOME_DIR/workspace/aixfy-rebuild-work/processor"
 rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/uber"
 
@@ -47,7 +50,7 @@ jarsec_generate_token_secret com.riaddeveloper.aixfy.annotationprocessor \
 # path), and say so when there was more than one candidate.
 find_jar() {
   local matches count picked
-  matches=$( { find "$M2" "$MVN" -name "$1" 2>/dev/null | grep -v sources | sort; } )
+  matches=$( { find "$M2" "$MVN" "$MVN2" -name "$1" 2>/dev/null | grep -v sources | sort; } )
   count=$(printf '%s' "$matches" | grep -c . || true)
   if [ "$count" -eq 0 ]; then
     echo ""
@@ -76,6 +79,21 @@ TASKLIST_EXT=$(find_jar "commonmark-ext-task-list-items-0.19.0.jar")
 AUTOLINK=$(find_jar "autolink-0.10.0.jar")
 KAML=$(find_jar "kaml-jvm-0.47.0.jar")
 SER_CORE=$(find_jar "kotlinx-serialization-core-jvm-1.4.0.jar")
+# K05 fix: kotlinx-metadata-jvm 0.9.0 (pinned) reads @Options off a
+# getter-only Kotlin property/function's return type from the compiled
+# class's kotlin.Metadata. Verified SHA1 123e86fd82d3a49afd0a41df1288a40c969f11b2.
+KMETADATA=$(find_jar "kotlinx-metadata-jvm-0.9.0.jar")
+# ProGuard's OWN classpath (below) must use kotlinx-metadata-jvm
+# 0.6.0, NOT 0.9.0: proguard-core 9.1.1 declares 0.6.0 and calls
+# KotlinClassMetadata.getAnnotationData(), which 0.9.0 REMOVED — with
+# 0.9.0 on ProGuard's -cp the run dies with NoSuchMethodError. Two
+# different versions for two different jobs: 0.9.0 is bundled INTO
+# the processor (its readLenient() reads Kotlin 2.4 metadata, which
+# 0.6.0 refuses); 0.6.0 only ever runs ProGuard's own Kotlin
+# metadata reader, where its strict read returning null for 2.4
+# metadata is the same "no Kotlin info" state the pre-K05 builds
+# already shipped.
+KMETADATA06=$(find_jar "kotlinx-metadata-jvm-0.6.0.jar")
 SNAKE=$(find_jar "snakeyaml-engine-2.3.jar")
 AUTOSVC_ANN=$(find_jar "auto-service-annotations-1.0.1.jar")
 TROVE=$(find_jar "trove4j-1.0.20200330.jar")
@@ -92,12 +110,12 @@ PG_LOG4J_API=$(find_jar "log4j-api-2.19.0.jar")
 PG_LOG4J_CORE=$(find_jar "log4j-core-2.19.0.jar")
 PG_JSON=$(find_jar "json-20220924.jar")
 
-for j in "$KOTLINC" "$SER_PLUGIN" "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$COMMONMARK" "$AUTOLINK_EXT" "$TASKLIST_EXT" "$AUTOLINK" "$KAML" "$SER_CORE" "$SNAKE" "$AUTOSVC_ANN" "$SHADED_JSON" "$ANDROID_RT" "$PROGUARD" "$PROGUARD_CORE" "$PG_STDLIB8" "$PG_GSON" "$PG_LOG4J_API" "$PG_LOG4J_CORE" "$PG_JSON" "$TROVE" "$SCRIPT_RT" "$DAEMON" "$COROUTINES"; do
+for j in "$KOTLINC" "$SER_PLUGIN" "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$COMMONMARK" "$AUTOLINK_EXT" "$TASKLIST_EXT" "$AUTOLINK" "$KAML" "$SER_CORE" "$KMETADATA" "$KMETADATA06" "$SNAKE" "$AUTOSVC_ANN" "$SHADED_JSON" "$ANDROID_RT" "$PROGUARD" "$PROGUARD_CORE" "$PG_STDLIB8" "$PG_GSON" "$PG_LOG4J_API" "$PG_LOG4J_CORE" "$PG_JSON" "$TROVE" "$SCRIPT_RT" "$DAEMON" "$COROUTINES"; do
   [ -f "$j" ] || { echo "MISSING: $j"; exit 1; }
 done
 echo "all jars found"
 
-CP="$STDLIB:$STDLIB7:$STDLIB8:$ANNOT:$COMMONMARK:$AUTOLINK_EXT:$TASKLIST_EXT:$AUTOLINK:$KAML:$SER_CORE:$SNAKE:$AUTOSVC_ANN:$SHADED_JSON:$ANDROID_RT"
+CP="$STDLIB:$STDLIB7:$STDLIB8:$ANNOT:$COMMONMARK:$AUTOLINK_EXT:$TASKLIST_EXT:$AUTOLINK:$KAML:$SER_CORE:$KMETADATA:$SNAKE:$AUTOSVC_ANN:$SHADED_JSON:$ANDROID_RT"
 
 echo "=== compiling ==="
 # shellcheck disable=SC2046
@@ -109,7 +127,7 @@ echo "compile OK: $(find "$WORK/classes" -name '*.class' | wc -l) classes"
 
 echo "=== shadow uber jar ==="
 cd "$WORK/uber"
-for j in "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$COMMONMARK" "$AUTOLINK_EXT" "$TASKLIST_EXT" "$AUTOLINK" "$KAML" "$SER_CORE" "$SNAKE" "$SHADED_JSON"; do
+for j in "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$COMMONMARK" "$AUTOLINK_EXT" "$TASKLIST_EXT" "$AUTOLINK" "$KAML" "$SER_CORE" "$KMETADATA" "$SNAKE" "$SHADED_JSON"; do
   unzip -o -q "$j"
 done
 cp -r "$WORK/classes/"* .
@@ -144,13 +162,29 @@ PYEOF
 echo "uber jar: $(du -h "$WORK/uber.jar" | cut -f1)"
 
 echo "=== proguard ==="
+# .kotlin_module files are excluded from ProGuard's input: they are
+# only for the Kotlin compiler's incremental compilation, useless in
+# a shipped processor jar — and ProGuard's KotlinModuleReader parses
+# them with kotlinx-metadata 0.9.0 (max metadata 2.1.0), which
+# refuses the Kotlin 2.4.0 module files the stdlib ships
+# ("Provided Metadata instance has version 2.4.0, while maximum
+# supported version is 2.1.0"). Excluding them is the fix; the class
+# files' own @Metadata annotations are still read (leniently) by
+# ProGuard's KotlinMetadataInitializer.
 cat > "$WORK/proguard.conf" <<EOF
--injars $WORK/uber.jar
+-injars $WORK/uber.jar(!META-INF/*.kotlin_module)
 -outjars $WORK/obfuscated.jar
 -libraryjars $JAVA_HOME/jmods(!**.jar;!module-info.class)
 -include $PROJ/proguard-rules.pro
 EOF
-java -cp "$PROGUARD:$PROGUARD_CORE:$PG_STDLIB8:$PG_GSON:$PG_LOG4J_API:$PG_LOG4J_CORE:$PG_JSON" proguard.ProGuard @"$WORK/proguard.conf"
+# ProGuard 7.4.2 reads Kotlin @Metadata annotations through its
+# KotlinMetadataInitializer, which loads kotlinx-metadata AND
+# kotlin-stdlib classes on ProGuard's own classpath (NOT from the
+# -injars uber jar). Without them it dies with NoClassDefFoundError
+# while reading the input — so both jars ride on the -cp. NOTE the
+# version: KMETADATA06 (0.6.0, proguard-core's declared dependency),
+# NOT KMETADATA (0.9.0) — see the KMETADATA06 note above.
+java -cp "$PROGUARD:$PROGUARD_CORE:$PG_STDLIB8:$PG_GSON:$PG_LOG4J_API:$PG_LOG4J_CORE:$PG_JSON:$KMETADATA06:$STDLIB" proguard.ProGuard @"$WORK/proguard.conf"
 echo "obfuscated jar: $(du -h "$WORK/obfuscated.jar" | cut -f1) bytes: $(wc -c < "$WORK/obfuscated.jar" | tr -d ' ')"
 cp "$WORK/obfuscated.jar" "$REPO_ROOT/tools/aixfy-processor.jar"
 ls -la "$REPO_ROOT/tools/aixfy-processor.jar"

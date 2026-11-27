@@ -23,13 +23,14 @@ import java.nio.file.Paths
 // kapt stubs with compiled classes on -cp. The old KotlinOptionsEnumRule
 // ERROR diagnostic was deleted. Do NOT reintroduce any Kotlin-enum
 // rejection — a project-defined Kotlin enum MUST load here.
-// K05 residual (bounded, verified live 2026-11-23): a getter-only
-// Kotlin property whose @Options lives only on the return type still
-// ships WITHOUT a helper — kapt drops the return-type @Options from
-// the stub AND kotlinc emits no RuntimeVisibleTypeAnnotations for it
-// in the class file, so neither the stub pass nor a reflection
-// fallback can see it. Do NOT "fix" it by inventing a helper from
-// somewhere else.
+// K05 residual FIXED 2026-11-27: a getter-only Kotlin property
+// whose @Options lives only on the return type now ships WITH a
+// helper — the processor recovers the annotation from the compiled
+// class's kotlin.Metadata (helper/KotlinMetadata.kt), which kotlinc
+// does fill in even though it emits no RuntimeVisibleTypeAnnotations
+// for it. The enum itself is still loaded here, exactly as before;
+// the fix only recovers WHICH enum the annotation named, from the
+// real compiled class — never invented.
 internal object Hldr {
     // Stores OptionListData of enums already processed.
     val cache = mutableMapOf<String, OLd>()
