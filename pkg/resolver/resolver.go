@@ -980,13 +980,23 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 	// artifact path is the literal "g:a:${revision}" and can never
 	// exist. (Interpolate() is only ever run on BOMs, never on the
 	// resolved POM itself.)
-	{
-		interp := NewPomInterpolator()
-		props := interp.buildPropertyMap(pom, parentPoms, nil)
-		ctx := &ProjectContext{Pom: pom, ParentChain: parentPoms}
-		pom.GroupID = interp.interpolateValue(pom.GroupID, props, ctx)
-		pom.ArtifactID = interp.interpolateValue(pom.ArtifactID, props, ctx)
-		pom.Version = interp.interpolateValue(pom.Version, props, ctx)
+	interp := NewPomInterpolator()
+	props := interp.buildPropertyMap(pom, parentPoms, nil)
+	ctx := &ProjectContext{Pom: pom, ParentChain: parentPoms}
+	pom.GroupID = interp.interpolateValue(pom.GroupID, props, ctx)
+	pom.ArtifactID = interp.interpolateValue(pom.ArtifactID, props, ctx)
+	pom.Version = interp.interpolateValue(pom.Version, props, ctx)
+	// D-P2-14: a dependency's own groupId/artifactId/type/
+	// classifier placeholders were never interpolated here — only
+	// BOMs go through Interpolate, which does it — so a dep like
+	// ${lib.group}:${lib.artifact} resolved under the literal
+	// placeholder names and its POM fetch failed. Interpolate them
+	// against the same merged properties, before the management
+	// applier runs so its ConflictKey matching sees resolved
+	// values too. (The version stays for resolveCoordVersion,
+	// which interpolates it with its own error handling.)
+	for i := range pom.Dependencies {
+		pom.Dependencies[i] = interp.interpolateDependency(pom.Dependencies[i], props, ctx)
 	}
 
 	if pom.Version == "" || pom.GroupID == "" {
@@ -999,7 +1009,14 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 	// ignored entirely and managed versions were only consulted ad-hoc
 	// inside resolveCoordVersion. Parent management applies first;
 	// this POM's own entries win.
-	pom.Dependencies = DependencyManagementApplier{}.Apply(pom.Dependencies, effectiveManagement(pom, parentPoms))
+	// D-P2-14: managed entries carry placeholders too — interpolate
+	// their group/artifact/type/classifier the same way, so the
+	// applier's ConflictKey matching sees resolved values.
+	mgmt := effectiveManagement(pom, parentPoms)
+	for i := range mgmt {
+		mgmt[i] = interp.interpolateDependency(mgmt[i], props, ctx)
+	}
+	pom.Dependencies = DependencyManagementApplier{}.Apply(pom.Dependencies, mgmt)
 
 	// Resolve variables in dependencies and filter compile/runtime scopes
 	var filteredDeps []Dependency
