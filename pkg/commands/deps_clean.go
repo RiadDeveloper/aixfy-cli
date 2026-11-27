@@ -24,6 +24,19 @@ import (
 //   - the newest version directory of each group:artifact (a safety
 //     net for other projects on this machine, whose boxes this run
 //     cannot see),
+//   - every .pom file and its checksum sidecars, anywhere in the
+//     store: POMs are the resolution graph — the resolver needs a
+//     version's POM (plus its parent POM, also a .pom) to walk its
+//     transitive dependencies, even when the jar itself is cached.
+//     Deleting a kept jar's POM used to break re-resolution of
+//     exactly that version (NEW-7, 2026-11-27: `deps clean` pruned
+//     kotlin-stdlib 1.9.25 and error_prone_annotations 2.36.0,
+//     still pinned by other projects' boxes, and their builds
+//     could no longer sync). POMs are a few KB each; the jars are
+//     the bulk, so keeping them costs nothing.
+//   - the checksum sidecars (.sha1/.md5/.sha256) of every kept
+//     file: a kept artifact without its checksum forces a
+//     re-download or fails verification,
 //   - maven-metadata.xml files (tiny, and version listing needs
 //     them), and any directory whose name does not look like a
 //     version (a version starts with a digit — anything else under
@@ -34,6 +47,10 @@ import (
 // removed bottom-up. A removed file is not lost: the next sync
 // re-downloads it — but a project pinned to a removed version does
 // need the network for that, so the command says so loudly.
+// Honest limit: the keep set only sees this project's boxes, so a
+// jar pinned by ANOTHER project's box (and not the newest version)
+// can still be pruned; its POM survives (rule above), so the next
+// sync re-resolves from cache and fetches only the jar.
 // --dry-run reports the same numbers without deleting anything.
 // The store is a cache: only downloaded artifacts live there (the
 // tool's own jars are under runtime/, compilers/, tools/), so the
@@ -101,9 +118,11 @@ func (dc *DepsCommand) depStoreKeepFiles() map[string]bool {
 
 // cleanDepStore evicts unreferenced files from a Maven-layout store
 // at storePath, keeping the files in keepFiles, the newest version
-// directory of each group:artifact, maven-metadata files, and any
-// file outside a version directory. With dryRun set it only counts.
-// It returns the files removed, the bytes freed, and the files kept.
+// directory of each group:artifact, every .pom file and its checksum
+// sidecars, the checksum sidecars of every kept file,
+// maven-metadata files, and any file outside a version directory.
+// With dryRun set it only counts. It returns the files removed, the
+// bytes freed, and the files kept.
 func cleanDepStore(storePath string, keepFiles map[string]bool, dryRun bool) (removed int, freed int64, kept int, err error) {
 	var files []string
 	if err := filepath.WalkDir(storePath, func(path string, d os.DirEntry, err error) error {
@@ -169,6 +188,22 @@ func cleanDepStore(storePath string, keepFiles map[string]bool, dryRun bool) (re
 			kept++
 			continue
 		}
+		// NEW-7: POMs are the resolution graph and are never
+		// deleted — a version's POM (and its parent POM, also a
+		// .pom) is what the resolver walks to find transitive
+		// dependencies, even when the jar is already cached.
+		// Checksum sidecars of POMs go with them.
+		if isPomFile(base) {
+			kept++
+			continue
+		}
+		// A checksum sidecar of a kept file is kept with it.
+		if isChecksumSidecar(base) {
+			if keepFiles[filepath.Clean(strings.TrimSuffix(f, checksumSuffix(base)))] {
+				kept++
+				continue
+			}
+		}
 		dir := filepath.Dir(f)
 		// A file outside a version directory is metadata or an
 		// unknown layout entry: keep it.
@@ -199,6 +234,39 @@ func cleanDepStore(storePath string, keepFiles map[string]bool, dryRun bool) (re
 // Maven version: it starts with a digit.
 func looksLikeVersion(name string) bool {
 	return len(name) > 0 && name[0] >= '0' && name[0] <= '9'
+}
+
+// isPomFile reports whether a store file is a Maven POM or a
+// checksum sidecar of one. POMs are never deleted by clean: they
+// are the resolution graph (a version's own POM plus its parent
+// POMs), and they are tiny next to the jars.
+func isPomFile(base string) bool {
+	if strings.HasSuffix(base, ".pom") {
+		return true
+	}
+	for _, suffix := range []string{".pom.sha1", ".pom.md5", ".pom.sha256"} {
+		if strings.HasSuffix(base, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// checksumSuffix returns the checksum suffix of a sidecar file name
+// (".sha1", ".md5" or ".sha256"), or "" when it is not a sidecar.
+func checksumSuffix(base string) string {
+	for _, suffix := range []string{".sha1", ".md5", ".sha256"} {
+		if strings.HasSuffix(base, suffix) {
+			return suffix
+		}
+	}
+	return ""
+}
+
+// isChecksumSidecar reports whether a store file is a checksum
+// sidecar (.sha1/.md5/.sha256) of some artifact file.
+func isChecksumSidecar(base string) bool {
+	return checksumSuffix(base) != ""
 }
 
 // removeEmptyDirs deletes empty directories under root, deepest

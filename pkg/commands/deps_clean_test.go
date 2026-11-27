@@ -40,14 +40,16 @@ func TestCleanDepStoreDryRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if removed != 3 {
-		t.Fatalf("dry-run removed = %d, want 3 (lib 1.0.0 jar+pom, other 0.9.0 jar)", removed)
+	// NEW-7: the stale lib 1.0.0 POM is kept even though its jar is
+	// removed — POMs are the resolution graph and are never deleted.
+	if removed != 2 {
+		t.Fatalf("dry-run removed = %d, want 2 (lib 1.0.0 jar, other 0.9.0 jar)", removed)
 	}
 	if freed <= 0 {
 		t.Fatalf("dry-run freed = %d, want > 0", freed)
 	}
-	if kept != 6 {
-		t.Fatalf("dry-run kept = %d, want 6 (lib 2.0.0 jar+pom, metadata, other 1.0.0, snapshot, weird)", kept)
+	if kept != 7 {
+		t.Fatalf("dry-run kept = %d, want 7 (lib 1.0.0 pom, lib 2.0.0 jar+pom, metadata, other 1.0.0, snapshot, weird)", kept)
 	}
 	// Dry run deletes nothing.
 	if _, err := os.Stat(filepath.Join(store, "com/example/lib/1.0.0/lib-1.0.0.jar")); err != nil {
@@ -69,15 +71,15 @@ func TestCleanDepStoreReal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if removed != 3 {
-		t.Fatalf("removed = %d, want 3", removed)
+	// NEW-7: the stale lib 1.0.0 POM survives the real run too.
+	if removed != 2 {
+		t.Fatalf("removed = %d, want 2", removed)
 	}
-	if kept != 4 {
-		t.Fatalf("kept = %d, want 4 (lib 2.0.0 jar, metadata, other 1.0.0 jar, weird)", kept)
+	if kept != 5 {
+		t.Fatalf("kept = %d, want 5 (lib 1.0.0 pom, lib 2.0.0 jar, metadata, other 1.0.0 jar, weird)", kept)
 	}
 	for _, gone := range []string{
 		"com/example/lib/1.0.0/lib-1.0.0.jar",
-		"com/example/lib/1.0.0/lib-1.0.0.pom",
 		"com/example/other/0.9.0/other-0.9.0.jar",
 	} {
 		if _, err := os.Stat(filepath.Join(store, gone)); !os.IsNotExist(err) {
@@ -85,6 +87,7 @@ func TestCleanDepStoreReal(t *testing.T) {
 		}
 	}
 	for _, stay := range []string{
+		"com/example/lib/1.0.0/lib-1.0.0.pom",
 		"com/example/lib/2.0.0/lib-2.0.0.jar",
 		"com/example/lib/maven-metadata.xml",
 		"com/example/other/1.0.0/other-1.0.0.jar",
@@ -94,15 +97,66 @@ func TestCleanDepStoreReal(t *testing.T) {
 			t.Fatalf("%s was removed, want it kept: %v", stay, err)
 		}
 	}
-	// Empty version directories are removed, the artifact dir stays.
-	if _, err := os.Stat(filepath.Join(store, "com/example/lib/1.0.0")); !os.IsNotExist(err) {
-		t.Fatal("empty 1.0.0 dir still exists after clean")
+	// The 1.0.0 dir stays: its POM is still in it, so it is not empty.
+	if _, err := os.Stat(filepath.Join(store, "com/example/lib/1.0.0")); err != nil {
+		t.Fatal("1.0.0 dir was removed, want it kept (its POM is still there)")
 	}
 	if _, err := os.Stat(filepath.Join(store, "com/example/other/0.9.0")); !os.IsNotExist(err) {
 		t.Fatal("empty 0.9.0 dir still exists after clean")
 	}
 	if _, err := os.Stat(filepath.Join(store, "com/example/lib")); err != nil {
 		t.Fatal("artifact dir was removed, want it kept")
+	}
+}
+
+func TestCleanDepStoreKeepsPomsAndSidecars(t *testing.T) {
+	store := t.TempDir()
+	// NEW-7: a stale version's jar goes, but its POM and the POM's
+	// checksum stay — the resolver needs them to re-resolve.
+	writeStoreFile(t, filepath.Join(store, "com/example/lib/1.0.0/lib-1.0.0.jar"), "old-jar")
+	writeStoreFile(t, filepath.Join(store, "com/example/lib/1.0.0/lib-1.0.0.jar.sha1"), "old-jar-sha1")
+	writeStoreFile(t, filepath.Join(store, "com/example/lib/1.0.0/lib-1.0.0.pom"), "old-pom")
+	writeStoreFile(t, filepath.Join(store, "com/example/lib/1.0.0/lib-1.0.0.pom.sha1"), "old-pom-sha1")
+	writeStoreFile(t, filepath.Join(store, "com/example/lib/2.0.0/lib-2.0.0.jar"), "new-jar")
+	// A box-referenced jar keeps its own checksum sidecars too.
+	keep := map[string]bool{
+		filepath.Join(store, "com/example/other/1.0.0/other-1.0.0.jar"): true,
+	}
+	writeStoreFile(t, filepath.Join(store, "com/example/other/1.0.0/other-1.0.0.jar"), "kept-jar")
+	writeStoreFile(t, filepath.Join(store, "com/example/other/1.0.0/other-1.0.0.jar.sha1"), "kept-jar-sha1")
+	writeStoreFile(t, filepath.Join(store, "com/example/other/1.0.0/other-1.0.0.jar.md5"), "kept-jar-md5")
+	writeStoreFile(t, filepath.Join(store, "com/example/other/1.0.0/other-1.0.0.pom"), "kept-pom")
+
+	removed, _, kept, err := cleanDepStore(store, keep, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 2 {
+		t.Fatalf("removed = %d, want 2 (stale jar + its orphaned .sha1)", removed)
+	}
+	if kept != 7 {
+		t.Fatalf("kept = %d, want 7", kept)
+	}
+	for _, gone := range []string{
+		"com/example/lib/1.0.0/lib-1.0.0.jar",
+		"com/example/lib/1.0.0/lib-1.0.0.jar.sha1",
+	} {
+		if _, err := os.Stat(filepath.Join(store, gone)); !os.IsNotExist(err) {
+			t.Fatalf("%s still exists after clean", gone)
+		}
+	}
+	for _, stay := range []string{
+		"com/example/lib/1.0.0/lib-1.0.0.pom",
+		"com/example/lib/1.0.0/lib-1.0.0.pom.sha1",
+		"com/example/lib/2.0.0/lib-2.0.0.jar",
+		"com/example/other/1.0.0/other-1.0.0.jar",
+		"com/example/other/1.0.0/other-1.0.0.jar.sha1",
+		"com/example/other/1.0.0/other-1.0.0.jar.md5",
+		"com/example/other/1.0.0/other-1.0.0.pom",
+	} {
+		if _, err := os.Stat(filepath.Join(store, stay)); err != nil {
+			t.Fatalf("%s was removed, want it kept: %v", stay, err)
+		}
 	}
 }
 
