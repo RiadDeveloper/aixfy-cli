@@ -1268,3 +1268,20 @@ func TestUpdateVSCodeSnippets(t *testing.T) {
 		t.Errorf("Kotlin component skeleton has Java-only syntax:\n%s", ktSkel)
 	}
 }
+
+// TestJdkMajorVersionEA (A-P2-6): the `aixfy ide` probe shares the
+// split+Atoi parsing, so an Early Access JDK ("22-ea") failed it
+// the same way as the build probe.
+func TestJdkMajorVersionEA(t *testing.T) {
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "java"), []byte("#!/bin/sh\necho 'openjdk version \"22-ea\" 2024-03-19' >&2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if major, err := jdkMajorVersion(dir); err != nil || major != 22 {
+		t.Fatalf("jdkMajorVersion with java \"22-ea\" = %d, %v — want 22", major, err)
+	}
+}

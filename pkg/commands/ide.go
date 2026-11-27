@@ -21,7 +21,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"aixfy/pkg/config"
@@ -320,14 +319,14 @@ func jdkMajorVersion(jdkHome string) (int, error) {
 	if strings.HasPrefix(verStr, "1.") {
 		parts := strings.Split(verStr, ".")
 		if len(parts) > 1 {
-			if v, err := strconv.Atoi(parts[1]); err == nil {
+			if v, err := leadingMajor(parts[1]); err == nil {
 				return v, nil
 			}
 		}
 	} else {
 		parts := strings.Split(verStr, ".")
 		if len(parts) > 0 {
-			if v, err := strconv.Atoi(parts[0]); err == nil {
+			if v, err := leadingMajor(parts[0]); err == nil {
 				return v, nil
 			}
 		}

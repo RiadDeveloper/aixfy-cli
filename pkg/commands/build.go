@@ -4631,19 +4631,36 @@ func (bc *BuildCommand) getJavaMajorVersionE() (int, error) {
 	if strings.HasPrefix(verStr, "1.") {
 		parts := strings.Split(verStr, ".")
 		if len(parts) > 1 {
-			if v, err := strconv.Atoi(parts[1]); err == nil {
+			if v, err := leadingMajor(parts[1]); err == nil {
 				return v, nil
 			}
 		}
 	} else {
 		parts := strings.Split(verStr, ".")
 		if len(parts) > 0 {
-			if v, err := strconv.Atoi(parts[0]); err == nil {
+			if v, err := leadingMajor(parts[0]); err == nil {
 				return v, nil
 			}
 		}
 	}
 	return 0, fmt.Errorf("could not parse Java version %q from %s -version", verStr, bc.javaExe())
+}
+
+// leadingMajor parses the major version out of one dotted version
+// segment ("22-ea" -> 22, "22+35" -> 22): Early Access and build
+// numbers ride on the segment as a non-digit suffix, and a plain
+// Atoi on the whole segment fails on them (A-P2-6) — so `java
+// -version` reporting "22-ea" used to fail the whole build. An
+// empty leading run is not a version.
+func leadingMajor(segment string) (int, error) {
+	i := 0
+	for i < len(segment) && segment[i] >= '0' && segment[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return 0, fmt.Errorf("no leading digits in %q", segment)
+	}
+	return strconv.Atoi(segment[:i])
 }
 
 // getJavaMajorVersion is the legacy fallback used by callers outside

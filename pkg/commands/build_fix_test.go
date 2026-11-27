@@ -1024,3 +1024,64 @@ func TestIncrementComponentVersionsNoHTMLEscape(t *testing.T) {
 		t.Fatalf("description lost its literal < and &: %s", data)
 	}
 }
+
+// fakeEAJava writes a fake `java` that reports the given version
+// string on -version (to stderr, like a real JDK) and returns its
+// JDK home dir.
+func fakeEAJava(t *testing.T, version string) string {
+	t.Helper()
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	script := "#!/bin/sh\necho 'openjdk version \"" + version + "\" 2024-03-19' >&2\n"
+	if err := os.WriteFile(filepath.Join(binDir, "java"), []byte(script), 0755); err != nil {
+		t.Fatalf("write fake java: %v", err)
+	}
+	return dir
+}
+
+// TestLeadingMajor (A-P2-6): the segment parser behind
+// getJavaMajorVersionE — Early Access and build-number suffixes
+// ("22-ea", "22+35") must yield the leading digits.
+func TestLeadingMajor(t *testing.T) {
+	cases := map[string]int{
+		"22": 22, "22-ea": 22, "22+35": 22, "21": 21, "8": 8,
+	}
+	for in, want := range cases {
+		if got, err := leadingMajor(in); err != nil || got != want {
+			t.Fatalf("leadingMajor(%q) = %d, %v — want %d", in, got, err, want)
+		}
+	}
+	if _, err := leadingMajor("ea"); err == nil {
+		t.Fatalf("leadingMajor(%q): want an error, got none", "ea")
+	}
+}
+
+// TestGetJavaMajorVersionEA (A-P2-6): an Early Access JDK reports
+// `version "22-ea"`, and Atoi("22-ea") used to fail the whole
+// build. The major must parse to 22, as must build-numbered
+// versions ("22+35") and old-style ones ("1.8.0_392").
+func TestGetJavaMajorVersionEA(t *testing.T) {
+	cases := map[string]int{
+		"22-ea": 22, "22+35": 22, "21.0.2+13": 21, "17.0.9": 17,
+		"1.8.0_392": 8, "11.0.21+9-LTS": 11,
+	}
+	for version, want := range cases {
+		dir := t.TempDir()
+		fs, err := services.NewFileService(dir, services.NewLogger())
+		if err != nil {
+			t.Fatalf("NewFileService: %v", err)
+		}
+		fs.SetJavaHome(fakeEAJava(t, version))
+		bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+		got, err := bc.getJavaMajorVersionE()
+		if err != nil {
+			t.Fatalf("getJavaMajorVersionE with java %q: %v", version, err)
+		}
+		if got != want {
+			t.Fatalf("getJavaMajorVersionE with java %q = %d, want %d", version, got, want)
+		}
+	}
+}
