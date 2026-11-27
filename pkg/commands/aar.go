@@ -2,12 +2,12 @@ package commands
 
 import (
 	"archive/zip"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -258,7 +258,11 @@ func copyAarEntries(src, dest string, drop map[string]bool) error {
 				out.Close()
 				return err
 			}
-			if bytes.Contains(data, []byte("<id")) {
+			// A real bare <id> element only — the same
+			// element/comment-aware check aarNeedsIdFix uses, so
+			// <identifier> or a commented-out <id> does not
+			// trigger a needless rewrite of the entry.
+			if bareIDElementRe.Match(xmlCommentRe.ReplaceAll(data, nil)) {
 				data, err = fixShortIds(data)
 				if err != nil {
 					zw.Close()
@@ -389,6 +393,17 @@ func isValuesXML(name string) bool {
 // in any values XML file. Only such AARs need the zip-stream rewrite
 // in the plain-copy staging path; every other AAR ships
 // byte-identical.
+//
+// The match is a real element start only: "<id" followed by
+// whitespace, ">" or "/" — so <identifier>, <idfoo> and friends
+// never trigger it. XML comments are stripped first, so a
+// commented-out <id> does not trigger it either. (A literal "<id"
+// inside CDATA still would; values files do not use CDATA, and
+// the rewrite itself is tokenizer-based, so the worst case is a
+// needless rewrite of that one file, not a wrong one.)
+var bareIDElementRe = regexp.MustCompile(`<id(?:\s|>|/)`)
+var xmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
+
 func aarNeedsIdFix(path string) (bool, error) {
 	in, err := zip.OpenReader(path)
 	if err != nil {
@@ -408,7 +423,7 @@ func aarNeedsIdFix(path string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if bytes.Contains(data, []byte("<id")) {
+		if bareIDElementRe.Match(xmlCommentRe.ReplaceAll(data, nil)) {
 			return true, nil
 		}
 	}

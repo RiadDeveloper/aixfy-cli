@@ -387,6 +387,44 @@ func TestAarNeedsIdFix(t *testing.T) {
 	if need {
 		t.Fatalf("AAR with an already-long <item type=\"id\"> reported as needing the fix")
 	}
+
+	// <identifier> is not a bare <id> — it must not trigger the
+	// rewrite (the old "<id" substring matched it).
+	identifier := makeTestAar(t, map[string]string{
+		"res/values/values.xml": `<resources><identifier name="x"/></resources>`,
+	})
+	need, err = aarNeedsIdFix(identifier)
+	if err != nil {
+		t.Fatalf("aarNeedsIdFix: %v", err)
+	}
+	if need {
+		t.Fatalf("AAR with only <identifier> reported as needing the fix")
+	}
+
+	// A bare <id> inside an XML comment is not an element — it
+	// must not trigger the rewrite either.
+	commented := makeTestAar(t, map[string]string{
+		"res/values/values.xml": "<resources><!-- <id name=\"x\"/> --><string name=\"a\">hi</string></resources>",
+	})
+	need, err = aarNeedsIdFix(commented)
+	if err != nil {
+		t.Fatalf("aarNeedsIdFix: %v", err)
+	}
+	if need {
+		t.Fatalf("AAR with a commented-out <id> reported as needing the fix")
+	}
+
+	// A self-closing bare <id/> still needs the fix.
+	selfClosing := makeTestAar(t, map[string]string{
+		"res/values/values.xml": `<resources><id name="x"/></resources>`,
+	})
+	need, err = aarNeedsIdFix(selfClosing)
+	if err != nil {
+		t.Fatalf("aarNeedsIdFix: %v", err)
+	}
+	if !need {
+		t.Fatalf("AAR with a self-closing bare <id/> reported as not needing the fix")
+	}
 }
 
 // TestIsValuesXML: only res/values*/**.xml counts.
