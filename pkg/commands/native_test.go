@@ -752,6 +752,41 @@ func TestFindNDK(t *testing.T) {
 	}
 }
 
+// TestFindStripToolHonoursNdkPath (B-P2-10): an explicit
+// native.ndk_path must pick that NDK's llvm-strip — the old
+// findStripTool ignored it and used whatever NDK discovery found
+// (or none), so a project pointing at its own NDK stripped with
+// a different NDK's tool or not at all.
+func TestFindStripToolHonoursNdkPath(t *testing.T) {
+	hosts := ndkHostPrebuiltDirs()
+	if len(hosts) == 0 {
+		t.Skip("no NDK host toolchain can run on this host")
+	}
+	ndk := filepath.Join(t.TempDir(), "ndk")
+	strip := filepath.Join(ndk, "toolchains", "llvm", "prebuilt", hosts[0], "bin", stripExeName())
+	if err := os.MkdirAll(filepath.Dir(strip), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(strip, []byte("fake-strip"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ndk, "source.properties"), []byte("Pkg.Revision = 28.2.13676358\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Discovery must not see the fake NDK: no env NDK, and the
+	// fake lives under a temp dir, not on any discovery path.
+	t.Setenv("ANDROID_NDK_HOME", "")
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+
+	if got := findStripTool(ndk); got != strip {
+		t.Fatalf("findStripTool(explicit NDK) = %q, want %q", got, strip)
+	}
+	if got := findStripTool(""); got == strip {
+		t.Fatalf("findStripTool(\"\") returned the explicit NDK's strip tool without being asked: %q", got)
+	}
+}
+
 func TestNdkHostPrebuiltDirsFor(t *testing.T) {
 	// The NDK ships no host toolchain that runs on Android
 	// (Termux) or on arm64 Linux — its only Linux prebuilt dir

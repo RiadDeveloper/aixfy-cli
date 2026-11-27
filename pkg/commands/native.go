@@ -1006,15 +1006,19 @@ func ndkHostPrebuiltDirsFor(goos, goarch string) []string {
 }
 
 // findStripTool locates an llvm-strip binary for stripping staged
-// .so files: first the NDK's own llvm-strip (via findNDK, in each
-// host prebuilt dir), then llvm-strip on PATH, then plain `strip`
-// on PATH (GNU strip understands ELF too). It returns "" when no
-// strip tool is found anywhere — stripping is then skipped with a
-// loud warning, not a failure: phase 1 packs prebuilt .so files
-// and must work on a machine with no NDK installed. Existence is
-// checked, never the exec bit (Windows files report no exec bits).
-func findStripTool() string {
-	if dir, _ := findNDK(); dir != "" {
+// .so files: first the NDK's own llvm-strip (via findNDKWithPath,
+// so an explicit `native.ndk_path` wins exactly like it does for
+// compilation — a project that points at its own NDK must not get
+// a different NDK's strip tool, or no tool at all when the
+// configured NDK is the only one), then llvm-strip on PATH, then
+// plain `strip` on PATH (GNU strip understands ELF too). It
+// returns "" when no strip tool is found anywhere — stripping is
+// then skipped with a loud warning, not a failure: phase 1 packs
+// prebuilt .so files and must work on a machine with no NDK
+// installed. Existence is checked, never the exec bit (Windows
+// files report no exec bits).
+func findStripTool(ndkPath string) string {
+	if dir, _ := findNDKWithPath(ndkPath); dir != "" {
 		for _, host := range ndkHostPrebuiltDirs() {
 			candidate := filepath.Join(dir, "toolchains", "llvm", "prebuilt", host, "bin", stripExeName())
 			if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {

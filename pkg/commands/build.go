@@ -3860,7 +3860,7 @@ func (bc *BuildCommand) copyNativeLibs(cfg *config.Config) error {
 	}
 	stripTool := ""
 	if cfg.NativeStripEnabled() {
-		stripTool = findStripTool()
+		stripTool = findStripTool(cfg.Native.NdkPath)
 		if stripTool == "" {
 			var unstripped int64
 			for _, lib := range staged {
