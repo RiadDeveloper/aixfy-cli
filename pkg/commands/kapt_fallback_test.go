@@ -1,6 +1,10 @@
 package commands
 
-import "testing"
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+)
 
 // resolveKotlinLanguageVersion (P2-3): the KaptCli fallback must
 // apply the same kotlin_version pin logic AixfyC applies
@@ -70,6 +74,68 @@ func TestEncodeKaptJavacArgs(t *testing.T) {
 	for _, c := range cases {
 		if got := encodeKaptJavacArgs(c.pairs); got != c.want {
 			t.Errorf("encodeKaptJavacArgs(%v) = %q, want %q", c.pairs, got, c.want)
+		}
+	}
+}
+
+// TestEncodeKaptJavacArgsLargeBody (A-P2-13): past 255 body bytes
+// the encoder must switch to TC_BLOCKDATALONG (0x7A) with an 8-byte
+// length — the 1-byte TC_BLOCKDATA length used to truncate silently
+// (byte(300) == 44) and corrupt the stream. The check is
+// structural, per the Java Object Serialization Specification:
+// stream header, block-data tag, declared length, body.
+func TestEncodeKaptJavacArgsLargeBody(t *testing.T) {
+	decode := func(t *testing.T, enc string) []byte {
+		t.Helper()
+		raw, err := base64.StdEncoding.DecodeString(enc)
+		if err != nil {
+			t.Fatalf("base64 decode: %v", err)
+		}
+		return raw
+	}
+	// One pair {"-source", V}: body = 4 (count) + (2+7) + (2+len(V)).
+	// len(V) = 240 -> body 255 (BLOCKDATA); len(V) = 241 -> body 256
+	// (BLOCKDATALONG); len(V) = 300 -> body 315 (BLOCKDATALONG).
+	for _, tc := range []struct {
+		valueLen int
+		wantTag  byte
+		wantBody int
+	}{
+		{240, 0x77, 255},
+		{241, 0x7A, 256},
+		{300, 0x7A, 315},
+	} {
+		raw := decode(t, encodeKaptJavacArgs([][2]string{{"-source", strings.Repeat("x", tc.valueLen)}}))
+		if len(raw) < 5 || raw[0] != 0xAC || raw[1] != 0xED || raw[2] != 0x00 || raw[3] != 0x05 {
+			t.Fatalf("value len %d: bad stream header %x", tc.valueLen, raw[:4])
+		}
+		if raw[4] != tc.wantTag {
+			t.Fatalf("value len %d (body %d): tag 0x%02x, want 0x%02x", tc.valueLen, tc.wantBody, raw[4], tc.wantTag)
+		}
+		var declared, bodyOff int
+		if tc.wantTag == 0x77 {
+			declared = int(raw[5])
+			bodyOff = 6
+		} else {
+			for i := 0; i < 8; i++ {
+				declared = declared<<8 | int(raw[5+i])
+			}
+			bodyOff = 13
+		}
+		if declared != tc.wantBody {
+			t.Fatalf("value len %d: declared length %d, want %d", tc.valueLen, declared, tc.wantBody)
+		}
+		if len(raw)-bodyOff != tc.wantBody {
+			t.Fatalf("value len %d: %d body bytes follow the header, want %d (truncated?)", tc.valueLen, len(raw)-bodyOff, tc.wantBody)
+		}
+		// The body itself: int count 1, then writeUTF("-source"),
+		// then writeUTF(<valueLen> x's).
+		body := raw[bodyOff:]
+		if body[0] != 0 || body[1] != 0 || body[2] != 0 || body[3] != 1 {
+			t.Fatalf("value len %d: body count bytes %x, want 00 00 00 01", tc.valueLen, body[:4])
+		}
+		if !strings.Contains(string(body), "-source") || !strings.Contains(string(body), strings.Repeat("x", tc.valueLen)) {
+			t.Fatalf("value len %d: body does not contain the pair", tc.valueLen)
 		}
 	}
 }

@@ -2103,9 +2103,23 @@ func encodeKaptJavacArgs(pairs [][2]string) string {
 	var out bytes.Buffer
 	// STREAM_MAGIC + STREAM_VERSION.
 	out.Write([]byte{0xAC, 0xED, 0x00, 0x05})
-	// TC_BLOCKDATA + 1-byte length + body.
-	out.WriteByte(0x77)
-	out.WriteByte(byte(body.Len()))
+	// One block-data record holding the body. TC_BLOCKDATA carries
+	// a 1-byte length, so a body past 255 bytes used to truncate
+	// silently (byte(300) == 44) and the stream corrupted (A-P2-13).
+	// Past 255 bytes, write TC_BLOCKDATALONG (0x7A) with an 8-byte
+	// length instead — exactly what Java's ObjectOutputStream does
+	// for a large block — so the payload stays a valid stream at
+	// any size, and small payloads stay byte-identical to before.
+	if body.Len() <= 255 {
+		out.WriteByte(0x77)
+		out.WriteByte(byte(body.Len()))
+	} else {
+		out.WriteByte(0x7A)
+		n := body.Len()
+		for shift := 56; shift >= 0; shift -= 8 {
+			out.WriteByte(byte(n >> shift))
+		}
+	}
 	out.Write(body.Bytes())
 	return base64.StdEncoding.EncodeToString(out.Bytes())
 }
