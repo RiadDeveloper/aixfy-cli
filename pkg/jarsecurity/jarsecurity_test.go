@@ -360,3 +360,61 @@ func TestVerifyManifestSignatureKeyID(t *testing.T) {
 		t.Fatal("unknown kid verified, want an error")
 	}
 }
+
+// TestVerifyJarRelativeRoot (D-P2-1): a relative installRoot used to
+// make filepath.Rel fail, so VerifyJar returned ErrNoManifestEntry
+// and the caller warned-and-proceeded — the hash check never ran.
+// A relative root must verify exactly like an absolute one.
+func TestVerifyJarRelativeRoot(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "install")
+	jarRel := "tools/aixfy-processor.jar"
+	jarPath := filepath.Join(root, filepath.FromSlash(jarRel))
+	if err := os.MkdirAll(filepath.Dir(jarPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jarPath, []byte("processor-bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("processor-bytes"))
+	m := manifest{
+		Version: "v1.0.0",
+		KeyID:   "test-kid",
+		Files:   map[string]string{jarRel: hex.EncodeToString(sum[:])},
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, manifestFileName), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(priv, data)
+	if err := os.WriteFile(filepath.Join(root, manifestSigFileName), []byte(base64.StdEncoding.EncodeToString(sig)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	old := publicKeysFunc
+	publicKeysFunc = func() (map[string][]byte, error) {
+		return map[string][]byte{"test-kid": []byte(pub)}, nil
+	}
+	t.Cleanup(func() { publicKeysFunc = old })
+
+	t.Chdir(parent)
+
+	// Good jar, relative root and relative jar path: must verify.
+	if err := VerifyJar("install", filepath.Join("install", "tools", "aixfy-processor.jar")); err != nil {
+		t.Fatalf("relative root did not verify good jar: %v", err)
+	}
+	// Tampered jar, relative root: the hash check must actually run.
+	if err := os.WriteFile(jarPath, []byte("processor-bytes!"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err = VerifyJar("install", filepath.Join("install", "tools", "aixfy-processor.jar"))
+	if err == nil || !strings.Contains(err.Error(), "hash") {
+		t.Fatalf("tampered jar under relative root error = %v, want a hash error", err)
+	}
+}

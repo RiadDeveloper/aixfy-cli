@@ -252,17 +252,28 @@ func loadVerifiedManifest(installRoot string) (*manifest, bool, error) {
 // jarPath must be absolute; it is mapped back to a manifest key
 // (slash-separated, install-root-relative) via installRoot. A jar
 // outside the install root is not manifest-covered and yields
-// ErrNoManifestEntry.
+// ErrNoManifestEntry. installRoot is absolutized first: a relative
+// root used to make filepath.Rel fail, so VerifyJar returned
+// ErrNoManifestEntry and the caller warned-and-proceeded — the hash
+// check never ran at all (D-P2-1). A root that cannot be resolved
+// fails loudly instead of silently skipping verification.
 func VerifyJar(installRoot, jarPath string) error {
+	if strings.TrimSpace(installRoot) == "" {
+		return errors.New("jar security: install root is empty")
+	}
+	absRoot, err := filepath.Abs(installRoot)
+	if err != nil {
+		return fmt.Errorf("jar security: cannot resolve install root %s: %w", installRoot, err)
+	}
 	abs, err := filepath.Abs(jarPath)
 	if err != nil {
 		return fmt.Errorf("jar security: cannot resolve jar path %s: %w", jarPath, err)
 	}
-	m, sigOK, err := loadVerifiedManifest(installRoot)
+	m, sigOK, err := loadVerifiedManifest(absRoot)
 	if err != nil {
 		return err
 	}
-	rel, err := filepath.Rel(installRoot, abs)
+	rel, err := filepath.Rel(absRoot, abs)
 	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return fmt.Errorf("%w: %s is outside the install root", ErrNoManifestEntry, jarPath)
 	}
