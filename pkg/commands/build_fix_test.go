@@ -2,6 +2,7 @@ package commands
 
 import (
 	"archive/zip"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -747,5 +748,78 @@ func TestBuildKeepManifestWarnsDeprecated(t *testing.T) {
 	})
 	if !strings.Contains(out, "--keep-manifest is deprecated") {
 		t.Fatalf("build --keep-manifest printed no deprecation warning; output was:\n%s", out)
+	}
+}
+
+// testPreCompileProject builds a minimal project dir with one Java
+// source file and returns a BuildCommand wired to it.
+func testPreCompileProject(t *testing.T, javaSrc string) (*BuildCommand, *config.Config) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\nversion: '1.0'\nmin_sdk: 21\n"), 0644); err != nil {
+		t.Fatalf("write aixfy.yml: %v", err)
+	}
+	srcDir := filepath.Join(dir, "src", "com", "example", "dup")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "Dup.java"), []byte(javaSrc), 0644); err != nil {
+		t.Fatalf("write Dup.java: %v", err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	cfg, err := config.LoadConfig(fs.ConfigFile())
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	return &BuildCommand{fs: fs, lib: lib, lgr: services.NewLogger()}, cfg
+}
+
+const dupBlockJavaSrc = `package com.example.dup;
+public class Dup extends AndroidNonvisibleComponent {
+  @SimpleFunction(description = "Does it.")
+  public void DoIt() {}
+  @SimpleFunction(description = "Does it again.")
+  public void DoIt() {}
+}
+`
+
+const cleanBlockJavaSrc = `package com.example.dup;
+public class Dup extends AndroidNonvisibleComponent {
+  @SimpleFunction(description = "Does it.")
+  public void DoIt() {}
+}
+`
+
+// TestRunPreCompileChecksRunsWithoutFingerprint (A-P2-2): the
+// pre-compile analyzer must run even when the fingerprint could not
+// be computed — a fingerprint error used to skip the whole check,
+// so a duplicate block sailed through to the compiler. The
+// fingerprint only feeds the version-bump rule, which degrades
+// gracefully on an empty fingerprint.
+func TestRunPreCompileChecksRunsWithoutFingerprint(t *testing.T) {
+	bc, cfg := testPreCompileProject(t, dupBlockJavaSrc)
+	if !bc.runPreCompileChecks(cfg, "", errors.New("simulated fingerprint failure")) {
+		t.Fatalf("runPreCompileChecks with a fingerprint error returned false — the analyzer did not run, the duplicate block was missed")
+	}
+	// Same sources, valid fingerprint: still fails, as before.
+	if !bc.runPreCompileChecks(cfg, "deadbeef", nil) {
+		t.Fatalf("runPreCompileChecks with a valid fingerprint missed the duplicate block")
+	}
+}
+
+// TestRunPreCompileChecksCleanWithoutFingerprint is the control: a
+// clean source with a fingerprint error runs the analyzer and finds
+// nothing — the empty fingerprint must not itself error or panic.
+func TestRunPreCompileChecksCleanWithoutFingerprint(t *testing.T) {
+	bc, cfg := testPreCompileProject(t, cleanBlockJavaSrc)
+	if bc.runPreCompileChecks(cfg, "", errors.New("simulated fingerprint failure")) {
+		t.Fatalf("runPreCompileChecks on a clean source with a fingerprint error reported a failure")
 	}
 }

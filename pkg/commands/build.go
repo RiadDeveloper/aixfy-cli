@@ -605,29 +605,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// raw stack trace (bad block types, duplicate block names, APIs
 	// above min_sdk). No task is running here, so a failure must not
 	// call StopTask (it panics with no active task).
-	if fpErr == nil {
-		// The analyzer resolves OptionList enums from dependency jars,
-		// and the jars it must see are the resolved compile classpath
-		// — the same list javac gets. build.go used to hand that list
-		// to the annotation processor only as the javac child-process
-		// env (AIXFY_DEPENDENCY_CLASSPATH), which the analyzer — running
-		// before compilation, in this process — never saw, so a dep-jar
-		// enum was rejected as "cannot be a block" unless the user had
-		// exported the variable in their shell. Compute the classpath
-		// here and pass it in directly instead. On error the analyzer
-		// falls back to deps/ plus the env var, and compile() fails
-		// loudly with the real error right after. The warn callback
-		// stays silent (Dbg): compile() reports the same Kotlin
-		// runtime problem again through buildCompileClasspath.
-		depClasspath, cpErr := compileClasspath(bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) })
-		if cpErr != nil {
-			bc.lgr.Dbg(fmt.Sprintf("Could not compute the dependency classpath for the source checks (%v); checking deps/ only.", cpErr))
-			depClasspath = nil
-		}
-		if bc.printDiagnostics(analyzer.AnalyzeSources(bc.fs, cfg, fp, depClasspath)) {
-			bc.logFinalLine(false)
-			return 1
-		}
+	if bc.runPreCompileChecks(cfg, fp, fpErr) {
+		bc.logFinalLine(false)
+		return 1
 	}
 
 	bc.lgr.StartTask("Compiling sources")
@@ -1158,6 +1138,41 @@ func validComponentType(t string) bool {
 		}
 	}
 	return true
+}
+
+// runPreCompileChecks runs the pre-compile source analyzer and
+// reports whether a diagnostic fails the build. It runs even when
+// the fingerprint could not be computed (A-P2-2): the fingerprint
+// only feeds the analyzer's version-bump rule, which degrades
+// gracefully to no diagnostic on an empty fingerprint — every other
+// rule is fingerprint-independent. Gating the whole check on the
+// fingerprint used to silently drop the entire safety net exactly
+// when the inputs were already suspicious (an unreadable file in
+// the source tree). The fingerprint failure is warned about once
+// instead of hidden.
+func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr error) bool {
+	if fpErr != nil {
+		bc.lgr.Warn(fmt.Sprintf("Could not compute the build fingerprint (%v); running the pre-compile source checks without it.", fpErr))
+	}
+	// The analyzer resolves OptionList enums from dependency jars,
+	// and the jars it must see are the resolved compile classpath
+	// — the same list javac gets. build.go used to hand that list
+	// to the annotation processor only as the javac child-process
+	// env (AIXFY_DEPENDENCY_CLASSPATH), which the analyzer — running
+	// before compilation, in this process — never saw, so a dep-jar
+	// enum was rejected as "cannot be a block" unless the user had
+	// exported the variable in their shell. Compute the classpath
+	// here and pass it in directly instead. On error the analyzer
+	// falls back to deps/ plus the env var, and compile() fails
+	// loudly with the real error right after. The warn callback
+	// stays silent (Dbg): compile() reports the same Kotlin
+	// runtime problem again through buildCompileClasspath.
+	depClasspath, cpErr := compileClasspath(bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) })
+	if cpErr != nil {
+		bc.lgr.Dbg(fmt.Sprintf("Could not compute the dependency classpath for the source checks (%v); checking deps/ only.", cpErr))
+		depClasspath = nil
+	}
+	return bc.printDiagnostics(analyzer.AnalyzeSources(bc.fs, cfg, fp, depClasspath))
 }
 
 func (bc *BuildCommand) printDiagnostics(diagnostics []analyzer.Diagnostic) bool {
