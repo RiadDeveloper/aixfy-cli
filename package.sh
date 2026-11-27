@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 echo "============================================================"
 echo "  Aixfy Go CLI - Packaging Tool (macOS / Linux)"
@@ -34,47 +34,57 @@ fi
 # processor, the desugarer, the relocator and the Gradle launcher,
 # whose jars live in tools/.)
 # Uses the Gradle wrapper of each module; needs network on first run.
-# A failed Gradle rebuild warns and keeps the existing jar instead of
-# aborting the whole package run (Gradle cannot run in some sandboxes,
-# and the manual scripts/rebuild-*.sh scripts exist for that case).
+# A failed Gradle rebuild FAILS the run: keeping the existing jar and
+# printing [SUCCESS] shipped a stale jar as if freshly built. The
+# manual scripts/rebuild-*.sh scripts exist for environments where
+# Gradle cannot run — rebuild the failed jar with the matching one,
+# then re-run package.sh.
+GRADLE_FAILED=0
+GRADLE_FAILED_LIST=""
+note_gradle_failed() { # <jar> <reason>
+    echo "[ERROR] Gradle rebuild failed for $1: $2"
+    GRADLE_FAILED=1
+    GRADLE_FAILED_LIST="$GRADLE_FAILED_LIST $1"
+}
+
 GRADLEW="$AIXFY_HOME/aixfy-annotation-processor/gradlew"
 if [ -f "$GRADLEW" ]; then
     echo "==> Rebuilding annotation processor jar..."
     if ! (cd "$AIXFY_HOME/aixfy-annotation-processor" && ./gradlew copyProcessorJar --no-daemon -q); then
-        echo "[WARNING] Gradle rebuild of the annotation processor failed; keeping the existing tools/aixfy-processor.jar"
+        note_gradle_failed "tools/aixfy-processor.jar" "gradlew copyProcessorJar failed"
     fi
 else
-    echo "[WARNING] gradlew not found in aixfy-annotation-processor; using the existing tools/aixfy-processor.jar"
+    note_gradle_failed "tools/aixfy-processor.jar" "gradlew not found in aixfy-annotation-processor"
 fi
 
 DESUGAR_GRADLEW="$AIXFY_HOME/aixfy-desugar-core/gradlew"
 if [ -f "$DESUGAR_GRADLEW" ]; then
     echo "==> Rebuilding desugar jar..."
     if ! (cd "$AIXFY_HOME/aixfy-desugar-core" && ./gradlew copyDesugarJar --no-daemon -q); then
-        echo "[WARNING] Gradle rebuild of the desugar jar failed; keeping the existing tools/aixfy-desugar.jar"
+        note_gradle_failed "tools/aixfy-desugar.jar" "gradlew copyDesugarJar failed"
     fi
 else
-    echo "[WARNING] gradlew not found in aixfy-desugar-core; using the existing tools/aixfy-desugar.jar"
+    note_gradle_failed "tools/aixfy-desugar.jar" "gradlew not found in aixfy-desugar-core"
 fi
 
 RELOCATOR_GRADLEW="$AIXFY_HOME/aixfy-relocator/gradlew"
 if [ -f "$RELOCATOR_GRADLEW" ]; then
     echo "==> Rebuilding relocator jar..."
     if ! (cd "$AIXFY_HOME/aixfy-relocator" && ./gradlew copyRelocatorJar --no-daemon -q); then
-        echo "[WARNING] Gradle rebuild of the relocator jar failed; keeping the existing tools/aixfy-relocator.jar"
+        note_gradle_failed "tools/aixfy-relocator.jar" "gradlew copyRelocatorJar failed"
     fi
 else
-    echo "[WARNING] gradlew not found in aixfy-relocator; using the existing tools/aixfy-relocator.jar"
+    note_gradle_failed "tools/aixfy-relocator.jar" "gradlew not found in aixfy-relocator"
 fi
 
 GRADLE_PKG_GRADLEW="$AIXFY_HOME/aixfy-gradle-package/gradlew"
 if [ -f "$GRADLE_PKG_GRADLEW" ]; then
     echo "==> Rebuilding Gradle launcher jar..."
     if ! (cd "$AIXFY_HOME/aixfy-gradle-package" && ./gradlew shadowJar --no-daemon -q); then
-        echo "[WARNING] Gradle rebuild of the Gradle launcher jar failed; keeping the existing tools/aixfy-gradle-9.9.2.jar"
+        note_gradle_failed "tools/aixfy-gradle-9.9.2.jar" "gradlew shadowJar failed"
     fi
 else
-    echo "[WARNING] gradlew not found in aixfy-gradle-package; using the existing tools/aixfy-gradle-9.9.2.jar"
+    note_gradle_failed "tools/aixfy-gradle-9.9.2.jar" "gradlew not found in aixfy-gradle-package"
 fi
 
 AIXFYC_GRADLEW="$AIXFY_HOME/aixfy-kotlin-compiler/gradlew"
@@ -102,12 +112,22 @@ if [ -f "$AIXFYC_GRADLEW" ]; then
         exit 1
     fi
     else
-        echo "[WARNING] Gradle rebuild of the kotlin-compiler driver failed; keeping the existing compilers/kotlin-compiler/kotlin-compiler-*.jar"
+        note_gradle_failed "compilers/kotlin-compiler/kotlin-compiler-*.jar" "gradlew clean shadowJar failed"
     fi
 else
-    # Same warning+fallback as the other four rebuilds above: keep the
-    # existing jar instead of aborting the whole package run.
-    echo "[WARNING] gradlew not found in aixfy-kotlin-compiler; using the existing compilers/kotlin-compiler/kotlin-compiler-*.jar"
+    # Same failure as the other four rebuilds above: no gradlew
+    # means no rebuild, and a stale jar must not ship as SUCCESS.
+    note_gradle_failed "compilers/kotlin-compiler/kotlin-compiler-*.jar" "gradlew not found in aixfy-kotlin-compiler"
+fi
+
+# No stale jars ship as SUCCESS: if any rebuild failed, stop here —
+# before the tool tree is copied into dist/ — with the full list.
+# Rebuild the failed jars with the matching scripts/rebuild-*.sh
+# scripts (or fix Gradle) and re-run package.sh.
+if [ "$GRADLE_FAILED" -ne 0 ]; then
+    echo "[ERROR] Packaging aborted: Gradle rebuild failed for:$GRADLE_FAILED_LIST"
+    echo "[ERROR] dist/ was NOT packaged with fresh jars."
+    exit 1
 fi
 
 # The Gradle launcher jar is a Git LFS file: a fresh clone without
