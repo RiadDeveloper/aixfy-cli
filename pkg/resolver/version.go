@@ -286,7 +286,12 @@ func tokenize(s string) []token {
 	i := 0
 	for i < len(s) {
 		c := s[i]
-		if c == '.' || c == '-' || c == '_' {
+		// Only '.' and '-' are separators (Maven ComparableVersion).
+		// '_' is NOT one: it stays part of the surrounding string
+		// token, so "1.0_1" parses as [1, [_, [1]]] (canonical
+		// "1-_-1"), not as [1, [1]] like "1.0-1" — and 1.0_1 <
+		// 1.0-1, because a string sorts before a number.
+		if c == '.' || c == '-' {
 			tokens = append(tokens, token{text: string(c), isSep: true, sepChar: c})
 			i++
 			continue
@@ -296,7 +301,7 @@ func tokenize(s string) []token {
 		start := i
 		for i < len(s) {
 			nextC := s[i]
-			if nextC == '.' || nextC == '-' || nextC == '_' {
+			if nextC == '.' || nextC == '-' {
 				break
 			}
 			if isDigitChar(nextC) != isDigit {
@@ -331,7 +336,7 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 	for i := 0; i < len(tokens); i++ {
 		t := tokens[i]
 		if t.isSep {
-			if t.sepChar == '-' || t.sepChar == '_' {
+			if t.sepChar == '-' {
 				// Create sublist node
 				sub := &node{isList: true, list: []*node{}}
 				current.list = append(current.list, sub)
