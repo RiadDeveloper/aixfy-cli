@@ -1728,7 +1728,11 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 		return nil // Not an eclipse project
 	}
 
-	classes, sources := collectEditorJars(provided, extension)
+	classes, sources := collectEditorJars(provided, extension, func(msg string) {
+		if dc.lgr != nil {
+			dc.lgr.Warn(msg)
+		}
+	})
 
 	// .classpath lib entries are project-relative by format: jars
 	// inside the project stay relative, outside ones absolute.
@@ -1743,14 +1747,25 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 // collectEditorJars gathers the classes jars (deduped, provided first)
 // and the binary-jar -> sources-jar map for the IntelliJ/Eclipse
 // editor files, from the same artifact lists the update* calls take.
-func collectEditorJars(provided, extension []resolver.Artifact) ([]string, map[string]string) {
+// A "pom" artifact carries no classes and is skipped outright (C1,
+// like the IntelliJ sites). Any other ClassesJar() failure is warned
+// about through warn (A-P2-11) instead of silently dropping the
+// artifact from the editor classpath — a nil warn keeps the old
+// silent behaviour for callers that cannot log.
+func collectEditorJars(provided, extension []resolver.Artifact, warn func(string)) ([]string, map[string]string) {
 	var classes []string
 	sources := make(map[string]string)
 	seen := make(map[string]bool)
 	add := func(arts []resolver.Artifact) {
 		for _, art := range arts {
+			if art.Packaging == "pom" {
+				continue // pom marker (C1): no classes of its own
+			}
 			jar, err := art.ClassesJar()
 			if err != nil {
+				if warn != nil {
+					warn(fmt.Sprintf("Skipping dependency %s in editor files: %v", art.Coordinate, err))
+				}
 				continue
 			}
 			jar = filepath.ToSlash(jar)
@@ -1871,7 +1886,11 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 		if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".project"), dotProject(paramName)); err != nil {
 			return err
 		}
-		classes, sources := collectEditorJars(provided, extension)
+		classes, sources := collectEditorJars(provided, extension, func(msg string) {
+			if dc.lgr != nil {
+				dc.lgr.Warn(msg)
+			}
+		})
 		if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".classpath"), dotClasspath(relativizePaths(projectDir, classes), relativizePathMap(projectDir, sources))); err != nil {
 			return err
 		}

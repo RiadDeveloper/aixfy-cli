@@ -3,6 +3,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"aixfy/pkg/config"
@@ -410,5 +411,33 @@ func TestEnsureKotlinDevDepsWithoutLocalTools(t *testing.T) {
 	dc.ensureKotlinDevDeps(cfg, ktVer, nil, provided, cachedProvided, cachedTools)
 	if contains(cachedProvided[resolver.ScopeCompile], "org.jetbrains.kotlin:kotlin-stdlib:"+ktVer) {
 		t.Fatalf("already-cached stdlib was queued again: %v", cachedProvided)
+	}
+}
+
+// TestCollectEditorJarsWarnsOnClassesJarError (A-P2-11): a
+// dependency whose classes jar cannot be resolved must be warned
+// about, not silently dropped from the editor files. A "pom"
+// artifact carries no classes and is still skipped silently.
+func TestCollectEditorJarsWarnsOnClassesJarError(t *testing.T) {
+	jar := resolver.Artifact{Coordinate: "com.example:foo:1.0", ArtifactFile: "/tmp/foo-1.0.jar", Packaging: "jar", SourcesJar: "/tmp/foo-1.0-sources.jar"}
+	pom := resolver.Artifact{Coordinate: "com.example:bom:1.0", ArtifactFile: "/tmp/bom-1.0.pom", Packaging: "pom"}
+	weird := resolver.Artifact{Coordinate: "com.example:weird:1.0", ArtifactFile: "/tmp/weird-1.0.bundle", Packaging: "bundle"}
+	var warned []string
+	classes, sources := collectEditorJars([]resolver.Artifact{pom, weird}, []resolver.Artifact{jar}, func(msg string) { warned = append(warned, msg) })
+	if len(classes) != 1 || classes[0] != "/tmp/foo-1.0.jar" {
+		t.Fatalf("classes = %v, want [/tmp/foo-1.0.jar]", classes)
+	}
+	if sources["/tmp/foo-1.0.jar"] != "/tmp/foo-1.0-sources.jar" {
+		t.Fatalf("sources = %v, want the foo sources jar mapped", sources)
+	}
+	if len(warned) != 1 {
+		t.Fatalf("warnings = %v, want exactly one (for the bundle artifact, not the pom)", warned)
+	}
+	if !strings.Contains(warned[0], "com.example:weird:1.0") {
+		t.Fatalf("warning %q does not name the skipped artifact", warned[0])
+	}
+	// A nil warn callback must not panic.
+	if _, _ = collectEditorJars([]resolver.Artifact{weird}, nil, nil); true {
+		// no assertion beyond surviving the call
 	}
 }
