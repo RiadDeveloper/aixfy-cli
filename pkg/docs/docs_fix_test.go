@@ -130,3 +130,57 @@ func TestFix_MalformedEntriesDoNotPanic(t *testing.T) {
 		t.Fatalf("docs must still generate with malformed entries, got:\n%s", doc)
 	}
 }
+
+// C-P2-5: an unwritable output directory must fail loudly naming
+// the directory (the MkdirAll error used to be ignored), and the
+// docs file must be written atomically (temp file + rename), never
+// half-written.
+func TestFix_DocsMkdirErrorNamesOutputDir(t *testing.T) {
+	dir := t.TempDir()
+	raw := filepath.Join(dir, ".AIXFY", "build", "raw")
+	if err := os.MkdirAll(raw, 0755); err != nil {
+		t.Fatal(err)
+	}
+	comps := `[{"name":"PropTest","type":"com.example.props.proptest.PropTest","versionName":"1.0","author":"Test","helpString":"<p>P.</p>","events":[],"methods":[],"blockProperties":[],"properties":[]}]`
+	if err := os.WriteFile(filepath.Join(raw, "components.json"), []byte(comps), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Block the output directory: a regular file where out/ goes.
+	if err := os.WriteFile(filepath.Join(dir, "out"), []byte("not a dir"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := Generate(raw, dir, "appinventor")
+	if err == nil {
+		t.Fatal("Generate with a blocked output directory must fail")
+	}
+	if !strings.Contains(err.Error(), "output directory") {
+		t.Fatalf("error must name the output directory, got: %v", err)
+	}
+}
+
+func TestFix_DocsWriteIsAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "documentation.md")
+	if err := writeFileAtomic(path, []byte("hello")); err != nil {
+		t.Fatalf("writeFileAtomic: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("content = %q, err %v", data, err)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0644 {
+		t.Fatalf("mode = %v, err %v", st.Mode(), err)
+	}
+	if err := writeFileAtomic(path, []byte("hello2")); err != nil {
+		t.Fatalf("overwrite: %v", err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "hello2" {
+		t.Fatalf("overwrite content = %q", data)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".documentation-") {
+			t.Fatalf("temp file left behind: %s", e.Name())
+		}
+	}
+}

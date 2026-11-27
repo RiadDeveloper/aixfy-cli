@@ -65,7 +65,12 @@ func Generate(buildRawDir string, cwd string, targetPlatform string) error {
 	}
 
 	outDir := filepath.Join(cwd, "out")
-	os.MkdirAll(outDir, 0755)
+	// C-P2-5: the MkdirAll error used to be ignored — an
+	// unwritable output directory only surfaced later as a
+	// confusing write failure. Fail here, naming the directory.
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		return fmt.Errorf("docs: cannot create output directory %s: %w", outDir, err)
+	}
 	docFile := filepath.Join(outDir, "documentation.md")
 
 	var lines []string
@@ -645,7 +650,31 @@ func Generate(buildRawDir string, cwd string, targetPlatform string) error {
 	// same reason.)
 
 	outputContent := strings.Join(lines, "\n")
-	return os.WriteFile(docFile, []byte(outputContent), 0644)
+	return writeFileAtomic(docFile, []byte(outputContent))
+}
+
+// writeFileAtomic writes documentation.md via a temp file + rename,
+// so a failed or interrupted docs step never leaves a half-written
+// file behind (C-P2-5). Mirrors replaceFileAtomic in pkg/commands.
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".documentation-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 // primaryComponent selects the component the docs are about: the one
