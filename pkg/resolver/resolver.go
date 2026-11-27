@@ -220,8 +220,18 @@ func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visi
 
 	// Handle imports (BOMs) in dependencyManagement
 	interpolator := NewPomInterpolator()
+	bomProps := interpolator.buildPropertyMap(pom, parentChain, nil)
+	bomCtx := &ProjectContext{Pom: pom, ParentChain: parentChain}
 	var finalMgmt []Dependency
 	for _, dep := range pom.DependencyManagement {
+		// NEW-18: a BOM import's own groupId/artifactId/type/
+		// placeholders were never interpolated — D-P2-14 covered
+		// regular deps, not the import entry itself, and
+		// resolveCoordVersion only interpolates the version, so
+		// the BOM lookup failed on the literal placeholder name.
+		// Interpolate before the IsBomImport check, so a
+		// placeholder <type>pom</type> is recognised too.
+		dep = interpolator.interpolateDependency(dep, bomProps, bomCtx)
 		if dep.IsBomImport() {
 			// Resolve BOM version first
 			resolvedVer, err := ar.resolveCoordVersion(dep.GroupID+":"+dep.ArtifactID+":"+dep.Version, pom, parentChain)
