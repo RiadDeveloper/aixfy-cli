@@ -2,12 +2,17 @@ package resolver
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"golang.org/x/net/html/charset"
 )
@@ -463,14 +468,16 @@ func profileActive(act *ProfileActivation, pom *Pom, basedir string) (bool, stri
 
 // jdkVersionForActivation finds the JDK version the build runs with:
 // JAVA_VERSION wins, else the version number in JAVA_HOME's directory
-// name (jdk-17, java-21-openjdk, ...). "" means unknown.
+// name (jdk-17, java-21-openjdk, ...), else a bounded `java -version`
+// probe (D-P2-16: a JAVA_HOME without digits — or no JAVA_HOME at all
+// — used to leave ${java.version} unresolved). "" means unknown.
 func jdkVersionForActivation() string {
 	if v := strings.TrimSpace(os.Getenv("JAVA_VERSION")); v != "" {
 		return v
 	}
 	home := os.Getenv("JAVA_HOME")
 	if home == "" {
-		return ""
+		return probeJavaVersion()
 	}
 	base := home
 	for len(base) > 1 && (base[len(base)-1] == '/' || base[len(base)-1] == '\\') {
@@ -488,13 +495,88 @@ func jdkVersionForActivation() string {
 		}
 	}
 	if start < 0 {
-		return ""
+		return probeJavaVersion()
 	}
 	end := start
 	for end < len(base) && ((base[end] >= '0' && base[end] <= '9') || base[end] == '.') {
 		end++
 	}
 	return base[start:end]
+}
+
+// probeJavaVersionOnce caches the `java -version` probe:
+// jdkVersionForActivation runs per POM/profile activation, and
+// spawning java every time would be slow. One probe per process is
+// enough — the JDK does not change mid-run.
+var probeJavaVersionOnce sync.Once
+var probedJavaVersion string
+
+// javaVersionPattern matches the version in `java -version` output:
+// openjdk version "17.0.21" ... / java version "1.8.0_392" ...
+var javaVersionPattern = regexp.MustCompile(`version "([^"]+)"`)
+
+// probeJavaVersion runs `java -version` (bounded) and returns the
+// version it reports, or "" when no java runs.
+func probeJavaVersion() string {
+	probeJavaVersionOnce.Do(func() {
+		probedJavaVersion = runJavaVersionProbe()
+	})
+	return probedJavaVersion
+}
+
+func runJavaVersionProbe() string {
+	// $JAVA_HOME/bin/java wins when JAVA_HOME is set; when it
+	// cannot run (a JAVA_HOME with no bin/java in it), fall back
+	// to `java` from PATH instead of reporting nothing.
+	if home := strings.TrimSpace(os.Getenv("JAVA_HOME")); home != "" {
+		if v := runJavaVersionProbeExe(filepath.Join(home, "bin", "java")); v != "" {
+			return v
+		}
+	}
+	return runJavaVersionProbeExe("java")
+}
+
+func runJavaVersionProbeExe(javaExe string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, javaExe, "-version")
+	// `java -version` writes to stderr.
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	return parseJavaVersionOutput(string(out))
+}
+
+// parseJavaVersionOutput extracts the version number from
+// `java -version` output ("openjdk version \"17.0.21\" ...").
+// Without the quoted form it falls back to the first
+// dotted-number token, so an odd JVM banner still yields something.
+func parseJavaVersionOutput(out string) string {
+	if m := javaVersionPattern.FindStringSubmatch(out); m != nil {
+		return strings.TrimSpace(m[1])
+	}
+	for _, field := range strings.Fields(out) {
+		trimmed := strings.Trim(field, `",`)
+		if isDottedVersion(trimmed) {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// isDottedVersion reports whether s looks like a version number:
+// digits and dots only, starting with a digit.
+func isDottedVersion(s string) bool {
+	if s == "" || s[0] < '0' || s[0] > '9' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if (s[i] < '0' || s[i] > '9') && s[i] != '.' {
+			return false
+		}
+	}
+	return true
 }
 
 // jdkMatches implements Maven's <jdk> activation: a plain version
