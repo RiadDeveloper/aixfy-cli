@@ -125,6 +125,20 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 	if err := os.MkdirAll(aarsDir, 0755); err != nil {
 		return err
 	}
+	// Two shipped AARs with the same file name would stage to the
+	// same aars/<name>.aar and the second would silently overwrite
+	// the first — the .aix would ship one library's resources
+	// under the other's name. Fail loudly naming both paths
+	// instead. The key is lowercased: on a case-insensitive
+	// filesystem Foo.aar and foo.aar are the same staged file.
+	seenBasenames := make(map[string]string, len(bc.shippedAars))
+	for _, aar := range bc.shippedAars {
+		base := filepath.Base(aar)
+		if prev, ok := seenBasenames[strings.ToLower(base)]; ok {
+			return fmt.Errorf("two shipped AARs have the same file name %q (%s and %s) — they would both stage as aars/%s and one would silently overwrite the other; rename one of them (different versions of the same artifact, or two artifacts sharing a file name)", base, prev, aar, base)
+		}
+		seenBasenames[strings.ToLower(base)] = aar
+	}
 	for _, aar := range bc.shippedAars {
 		dest := filepath.Join(aarsDir, filepath.Base(aar))
 		// Repackaged AARs always ship whole (their relocated classes

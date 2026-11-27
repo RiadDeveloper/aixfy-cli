@@ -284,6 +284,47 @@ func TestStageShippedAarsKeepsSharedAarWholeWithOptimize(t *testing.T) {
 	}
 }
 
+// TestStageShippedAarsRejectsBasenameCollision (B-P2-11): two
+// shipped AARs with the same file name must fail loudly instead
+// of the second silently overwriting the first in aars/.
+func TestStageShippedAarsRejectsBasenameCollision(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	first := makeTestAar(t, map[string]string{
+		"classes.jar":         "first-classes",
+		"AndroidManifest.xml": "<manifest package=\"com.a\"/>",
+	})
+	// A second AAR with the same basename in another directory.
+	otherDir := filepath.Join(dir, "other")
+	if err := os.MkdirAll(otherDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(otherDir, "test.aar")
+	if err := copyFile(first, second); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	bc.shippedAars = []string{first, second}
+	if err := bc.stageShippedAars(cfg); err == nil {
+		t.Fatal("stageShippedAars accepted two AARs with the same basename, want a loud failure")
+	} else if !strings.Contains(err.Error(), "test.aar") {
+		t.Fatalf("stageShippedAars error %q does not name the colliding basename", err.Error())
+	}
+	// Same basename differing only by case collides too.
+	upper := filepath.Join(otherDir, "Test.aar")
+	if err := copyFile(first, upper); err != nil {
+		t.Fatal(err)
+	}
+	bc.shippedAars = []string{first, upper}
+	if err := bc.stageShippedAars(cfg); err == nil {
+		t.Fatal("stageShippedAars accepted two AARs whose basenames differ only by case, want a loud failure")
+	}
+}
+
 func aarHasEntry(t *testing.T, path, name string) bool {
 	t.Helper()
 	r, err := zip.OpenReader(path)
