@@ -279,7 +279,16 @@ func (ar *ArtifactResolver) resolveParentPom(pom *Pom, parentCoord, pomPath stri
 		if pom.Parent.RelativePath != nil {
 			relPath = *pom.Parent.RelativePath
 		}
-		candidate := filepath.Join(filepath.Dir(pomPath), relPath)
+		// An absolute <relativePath> is used as-is (D-P2-34):
+		// filepath.Join(dir, "/abs/pom.xml") does NOT discard
+		// the first element — it concatenates, so the old code
+		// looked for the parent under the child's directory
+		// and never found it. Maven treats an absolute
+		// relativePath as absolute.
+		candidate := relPath
+		if !filepath.IsAbs(relPath) {
+			candidate = filepath.Join(filepath.Dir(pomPath), relPath)
+		}
 		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
 			candidate = filepath.Join(candidate, "pom.xml")
 		}
