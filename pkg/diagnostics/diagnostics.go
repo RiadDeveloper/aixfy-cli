@@ -148,6 +148,19 @@ func NewCollector() *Collector {
 	return &Collector{seenXtend: make(map[string]bool)}
 }
 
+// add records one parsed diagnostic with its hint, on the errors
+// or the warnings list. Every Feed branch used to repeat these four
+// lines (build the Diagnostic, hintFor, append to the right list).
+func (c *Collector) add(file string, line, col int, msg string, warning bool) {
+	d := Diagnostic{File: file, Line: line, Col: col, Message: msg, Warning: warning}
+	d.Hint = hintFor(msg)
+	if warning {
+		c.warnings = append(c.warnings, d)
+	} else {
+		c.errors = append(c.errors, d)
+	}
+}
+
 // addXtend records one parsed Xtend issue, unless the engine already
 // logged the identical issue (it logs each one twice).
 func (c *Collector) addXtend(file string, line int, msg string, warning bool) {
@@ -156,13 +169,7 @@ func (c *Collector) addXtend(file string, line int, msg string, warning bool) {
 		return
 	}
 	c.seenXtend[key] = true
-	d := Diagnostic{File: file, Line: line, Message: msg, Warning: warning}
-	d.Hint = hintFor(msg)
-	if warning {
-		c.warnings = append(c.warnings, d)
-	} else {
-		c.errors = append(c.errors, d)
-	}
+	c.add(file, line, 0, msg, warning)
 }
 
 // Feed parses one output line. javac prints each error as a block — the
@@ -215,12 +222,9 @@ func (c *Collector) Feed(line string) {
 
 	if m := javacRe.FindStringSubmatch(line); m != nil {
 		ln, _ := strconv.Atoi(m[2])
-		d := Diagnostic{File: m[1], Line: ln, Message: strings.TrimSpace(m[4]), Warning: m[3] == "warning"}
-		d.Hint = hintFor(d.Message)
-		if d.Warning {
-			c.warnings = append(c.warnings, d)
-		} else {
-			c.errors = append(c.errors, d)
+		warning := m[3] == "warning"
+		c.add(m[1], ln, 0, strings.TrimSpace(m[4]), warning)
+		if !warning {
 			c.pending = &c.errors[len(c.errors)-1]
 			c.pendingLines = 4
 		}
@@ -230,13 +234,7 @@ func (c *Collector) Feed(line string) {
 	if m := kotlincRe.FindStringSubmatch(line); m != nil {
 		ln, _ := strconv.Atoi(m[3])
 		col, _ := strconv.Atoi(m[4])
-		d := Diagnostic{File: m[2], Line: ln, Col: col, Message: strings.TrimSpace(m[5]), Warning: m[1] == "w"}
-		d.Hint = hintFor(d.Message)
-		if d.Warning {
-			c.warnings = append(c.warnings, d)
-		} else {
-			c.errors = append(c.errors, d)
-		}
+		c.add(m[2], ln, col, strings.TrimSpace(m[5]), m[1] == "w")
 		return
 	}
 
@@ -244,13 +242,7 @@ func (c *Collector) Feed(line string) {
 	if m := kotlincColonRe.FindStringSubmatch(line); m != nil {
 		ln, _ := strconv.Atoi(m[3])
 		col, _ := strconv.Atoi(m[4])
-		d := Diagnostic{File: m[2], Line: ln, Col: col, Message: strings.TrimSpace(m[5]), Warning: m[1] == "w"}
-		d.Hint = hintFor(d.Message)
-		if d.Warning {
-			c.warnings = append(c.warnings, d)
-		} else {
-			c.errors = append(c.errors, d)
-		}
+		c.add(m[2], ln, col, strings.TrimSpace(m[5]), m[1] == "w")
 		return
 	}
 
@@ -258,18 +250,14 @@ func (c *Collector) Feed(line string) {
 	if m := toolErrorRe.FindStringSubmatch(line); m != nil {
 		msg := strings.TrimSpace(m[1])
 		if msg != "" {
-			d := Diagnostic{Message: msg}
-			d.Hint = hintFor(msg)
-			c.errors = append(c.errors, d)
+			c.add("", 0, 0, msg, false)
 			return
 		}
 	}
 	if m := gradleErrorRe.FindStringSubmatch(line); m != nil {
 		msg := strings.TrimSpace(m[1])
 		if msg != "" {
-			d := Diagnostic{Message: msg}
-			d.Hint = hintFor(msg)
-			c.errors = append(c.errors, d)
+			c.add("", 0, 0, msg, false)
 			return
 		}
 	}
@@ -282,9 +270,7 @@ func (c *Collector) Feed(line string) {
 		lower := strings.ToLower(msg)
 		for _, w := range errorWords {
 			if strings.Contains(lower, w) {
-				d := Diagnostic{File: m[1], Message: msg}
-				d.Hint = hintFor(msg)
-				c.errors = append(c.errors, d)
+				c.add(m[1], 0, 0, msg, false)
 				return
 			}
 		}
