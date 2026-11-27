@@ -71,13 +71,24 @@ FROM_DIR=""
 SETUP_PATH=""   # yes | no | "" (ask on TTY)
 FORCE=false
 
+# need_value <option> <value>: an option that takes a value must be
+# given one. Without this, `set -u` aborts on the unset $2 with a
+# bare "unbound variable" line and no hint what the user did wrong.
+# Callers pass "${2:-}" so the check itself never trips set -u.
+need_value() {
+  if [ -z "$2" ]; then
+    echo "Error: option '$1' needs a value (e.g. $1 <value>)."
+    exit 1
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --install-dir) INSTALL_DIR="$2"; shift 2 ;;
+    --install-dir) need_value "$1" "${2:-}"; INSTALL_DIR="$2"; shift 2 ;;
     --install-dir=*) INSTALL_DIR="${1#*=}"; shift ;;
-    --version) VERSION="$2"; shift 2 ;;
+    --version) need_value "$1" "${2:-}"; VERSION="$2"; shift 2 ;;
     --version=*) VERSION="${1#*=}"; shift ;;
-    --from-dir) FROM_DIR="$2"; shift 2 ;;
+    --from-dir) need_value "$1" "${2:-}"; FROM_DIR="$2"; shift 2 ;;
     --from-dir=*) FROM_DIR="${1#*=}"; shift ;;
     -y|--yes|--setup-path) SETUP_PATH="yes"; shift ;;
     --no-modify-path) SETUP_PATH="no"; shift ;;
@@ -86,6 +97,15 @@ while [ $# -gt 0 ]; do
     *) echo "Error: unknown option '$1' (see --help)."; exit 1 ;;
   esac
 done
+
+# An empty value via the --opt= form slips past need_value (that
+# check only covers the space form) — INSTALL_DIR must never be
+# empty, or every path below it breaks cryptically. (VERSION and
+# FROM_DIR may legitimately stay empty: latest release / download.)
+if [ -z "$INSTALL_DIR" ]; then
+  echo "Error: option '--install-dir' needs a value (e.g. --install-dir=<value>)."
+  exit 1
+fi
 
 # A leading ~ in --install-dir is the user's home, not a directory
 # literally named ~.
