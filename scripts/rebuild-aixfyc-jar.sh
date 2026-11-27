@@ -31,21 +31,9 @@
 # with AIXFY_HOME_DIR. No absolute /home/hatch paths are hardcoded.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HOME_DIR="${AIXFY_HOME_DIR:-$HOME}"
-# Respect a JAVA_HOME the caller already set; otherwise fall back to the
-# sandbox JDK when it exists (the hardcoded path is sandbox-only and
-# does not exist on a normal dev machine).
-if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
-  if [ -x "$HOME_DIR/workspace/tools/jdk-17/bin/java" ]; then
-    export JAVA_HOME="$HOME_DIR/workspace/tools/jdk-17"
-  else
-    echo "Error: no usable JDK found (set JAVA_HOME to a JDK 17+)." >&2
-    exit 1
-  fi
-fi
-export PATH="$JAVA_HOME/bin:$PATH"
-unset JDK_JAVA_OPTIONS
+# Shared JDK bootstrap (repo root, sandbox JDK fallback): scripts/common.sh.
+# shellcheck source=common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 PROJ="$REPO_ROOT/aixfy-kotlin-compiler"
 M2="$HOME_DIR/.gradle/caches/modules-2/files-2.1"
