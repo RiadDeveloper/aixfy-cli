@@ -166,6 +166,57 @@ func TestUpgradeToNonexistentVersionFailsCleanly(t *testing.T) {
 	}
 }
 
+// TestUpgradeFailedExtractionLeavesNoTempFiles (B-P2-13): when the
+// downloaded archive fails to extract, the upgrade must not leave
+// the multi-MB archive (or the partial extraction) behind in the
+// temp dir — several failure paths after the download used to
+// return without removing them.
+func TestUpgradeFailedExtractionLeavesNoTempFiles(t *testing.T) {
+	api := newFakeReleaseAPIServer(t)
+	// A server that answers the asset URL with bytes that are not
+	// a zip at all.
+	badZip := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("this is not a zip archive"))
+	}))
+	t.Cleanup(badZip.Close)
+
+	cmd := newUpgradeTestCommand(t, api)
+	archiveName, err := cmd.getArchiveName()
+	if err != nil {
+		t.Skip("no release archive for this platform: " + err.Error())
+	}
+	api.releases["v9.9.9"] = GitHubRelease{
+		TagName: "v9.9.9",
+		HTMLURL: api.server.URL + "/v9.9.9",
+		Assets: []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		}{{Name: archiveName, URL: badZip.URL}},
+	}
+
+	var code int
+	out := captureStdout(t, func() { code = cmd.Run(true, "", "9.9.9") })
+	if code == 0 {
+		t.Fatalf("upgrade with a corrupt archive succeeded, want failure: %q", out)
+	}
+	if !strings.Contains(out, "Extraction failed") {
+		t.Fatalf("upgrade with a corrupt archive: output %q does not say extraction failed", out)
+	}
+	home := os.Getenv("AIXFY_HOME")
+	entries, err := os.ReadDir(filepath.Join(home, "temp"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return // No temp dir at all: nothing leaked.
+		}
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() == archiveName || e.Name() == "extracted" {
+			t.Errorf("failed upgrade left %q behind under AIXFY_HOME/temp", e.Name())
+		}
+	}
+}
+
 func TestUpgradeToCurrentVersionNeedsForce(t *testing.T) {
 	currentTag := "v" + utils.PackageVersion
 	api := newFakeReleaseAPIServer(t)

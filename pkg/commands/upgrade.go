@@ -356,6 +356,21 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		return 1
 	}
 	archivePath := filepath.Join(tempDir, archiveName)
+	extractDir := filepath.Join(tempDir, "extracted")
+	// A failed upgrade must not leave the downloaded archive (or
+	// the extracted tree) behind in the temp dir: the failure
+	// paths below — extraction, missing executable, binary swap —
+	// used to return without removing them, leaking a multi-MB
+	// archive per failed run. downloadFile already removes a
+	// partial download itself; this covers everything after it.
+	// (The pattern mirrors downloadFile's failed-flag defer.)
+	upgradeFailed := true
+	defer func() {
+		if upgradeFailed {
+			os.Remove(archivePath)
+			os.RemoveAll(extractDir)
+		}
+	}()
 
 	if err := u.downloadFile(downloadURL, archivePath, token); err != nil {
 		u.lgr.Err(fmt.Sprintf("Failed to download update: %v", err))
@@ -482,7 +497,6 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	}
 
 	u.lgr.Info(fmt.Sprintf("Extracting %s...", archiveName))
-	extractDir := filepath.Join(tempDir, "extracted")
 	os.RemoveAll(extractDir)
 	if err := utils.Unzip(archivePath, extractDir); err != nil {
 		u.lgr.Err(fmt.Sprintf("Extraction failed: %v", err))
@@ -558,6 +572,7 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	// Clean up
 	os.RemoveAll(extractDir)
 	os.Remove(archivePath)
+	upgradeFailed = false
 
 	fmt.Printf("%s! AIXFY %s has been installed. 🎉\n\n", color.GreenString("Success"), releaseVersion)
 	if len(appliedTools) > 0 {
