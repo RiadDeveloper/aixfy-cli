@@ -34,18 +34,36 @@ type Node struct {
 	fromLib bool
 }
 
+// attr returns the value of the attribute with the given local name
+// whose namespace is one of spaces, or "" when absent. With no
+// spaces it matches any namespace. One scan serves the three
+// lookups below, which used to be three copies of the same loop:
+// androidAttr (android namespace, either spelling), GetAttr (one
+// exact namespace, or "*" for any) and GetAndroidName.
+func (n *Node) attr(local string, spaces ...string) string {
+	for _, attr := range n.Attrs {
+		if attr.Name.Local != local {
+			continue
+		}
+		if len(spaces) == 0 {
+			return attr.Value
+		}
+		for _, sp := range spaces {
+			if attr.Name.Space == sp {
+				return attr.Value
+			}
+		}
+	}
+	return ""
+}
+
 // androidAttr returns the value of an android-namespaced attribute,
 // "" when absent. Only the android namespace counts — a bare
 // attribute (or one in another namespace) is not the Android one,
 // so it must never stand in for android:required, android:authorities
 // or the SDK versions.
 func (n *Node) androidAttr(local string) string {
-	for _, attr := range n.Attrs {
-		if attr.Name.Local == local && (attr.Name.Space == AndroidNS || attr.Name.Space == "android") {
-			return attr.Value
-		}
-	}
-	return ""
+	return n.attr(local, AndroidNS, "android")
 }
 
 // GetAttr retrieves the value of the attribute with the given local name.
@@ -54,23 +72,16 @@ func (n *Node) androidAttr(local string) string {
 // attribute, not the namespaced one — a bare required="false" must
 // never read as android:required="false".
 func (n *Node) GetAttr(space, local string) string {
-	for _, attr := range n.Attrs {
-		if attr.Name.Local == local && (space == "*" || attr.Name.Space == space) {
-			return attr.Value
-		}
+	if space == "*" {
+		return n.attr(local)
 	}
-	return ""
+	return n.attr(local, space)
 }
 
 // GetAndroidName retrieves the value of the 'android:name' attribute.
 // An unprefixed name="..." is not the android:name attribute.
 func (n *Node) GetAndroidName() string {
-	for _, attr := range n.Attrs {
-		if attr.Name.Local == "name" && (attr.Name.Space == AndroidNS || attr.Name.Space == "android") {
-			return attr.Value
-		}
-	}
-	return ""
+	return n.androidAttr("name")
 }
 
 // ParseXML parses XML bytes into a Node tree. NOTE on lossy parts:
