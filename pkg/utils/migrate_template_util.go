@@ -689,7 +689,12 @@ func InjectDesignerComponent(filePath string, designerComponent string) error {
 		return err
 	}
 	lines := strings.Split(string(data), "\n")
-	codeLines := strings.Split(stripJavaComments(string(data)), "\n")
+	// The class search runs on comment- AND literal-stripped
+	// source: a `class <Name>` inside a string literal (or a text
+	// block line starting with `class <Name>`) is not a
+	// declaration, and matching it injected the annotation at the
+	// wrong place (D-P2-27).
+	codeLines := strings.Split(stripJavaLiterals(stripJavaComments(string(data))), "\n")
 
 	// The annotation belongs on the component class, which is named
 	// after the file — not on the first class line, which may be a
@@ -727,7 +732,9 @@ func InjectDesignerComponent(filePath string, designerComponent string) error {
 	srcContent := strings.Join(newLines, "\n")
 	// A comment mentioning the import used to count as the import,
 	// so no import was added and the annotation failed to compile.
-	if !strings.Contains(stripJavaComments(srcContent), "annotations.DesignerComponent") {
+	// A string literal mentioning it is the same blind spot
+	// (D-P2-27): only real code counts.
+	if !strings.Contains(stripJavaLiterals(stripJavaComments(srcContent)), "annotations.DesignerComponent") {
 		importStr := "import com.google.appinventor.components.annotations.DesignerComponent;"
 		if hasExtFold(filePath, ".kt") {
 			importStr = "import com.google.appinventor.components.annotations.DesignerComponent"

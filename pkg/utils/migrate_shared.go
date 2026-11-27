@@ -361,6 +361,93 @@ func stripJavaComments(src string) string {
 	return string(out)
 }
 
+// stripJavaLiterals blanks the contents of string, char and
+// raw-string literals in Java/Kotlin source, replacing every
+// character except newlines with a space — so a regex looking for
+// a real declaration (a class name, an import, an annotation)
+// never matches text that only occurs inside a literal. Line
+// numbers and the line count are unchanged, so the blanked text
+// can be searched line-by-line in parallel with the original.
+//
+// Run it AFTER stripJavaComments: comments are already blank, so
+// a quote inside a comment cannot open a phantom literal, and a
+// comment marker inside a string was never a comment. The scanner
+// itself needs no comment states. Kotlin ${...} templates hold
+// real code, but it is still inside a string literal — a `class`
+// there is not a declaration — so the whole string, templates
+// included, is blanked. Raw strings (`"""..."""`, Java text blocks
+// and Kotlin raw strings) are one literal: only the closing `"""`
+// ends them, and no escape handling is done inside, matching
+// stripJavaComments.
+func stripJavaLiterals(src string) string {
+	out := []byte(src)
+	const (
+		litCode = iota
+		litStr
+		litChar
+		litRawStr
+	)
+	state := litCode
+	blank := func(i int) {
+		if out[i] != '\n' {
+			out[i] = ' '
+		}
+	}
+	for i := 0; i < len(out); i++ {
+		c := out[i]
+		switch state {
+		case litCode:
+			switch {
+			case c == '"' && i+2 < len(out) && out[i+1] == '"' && out[i+2] == '"':
+				blank(i)
+				blank(i + 1)
+				blank(i + 2)
+				i += 2
+				state = litRawStr
+			case c == '"':
+				blank(i)
+				state = litStr
+			case c == '\'':
+				blank(i)
+				state = litChar
+			}
+		case litStr:
+			if c == '\\' && i+1 < len(out) {
+				blank(i)
+				blank(i + 1)
+				i++
+			} else if c == '"' {
+				blank(i)
+				state = litCode
+			} else {
+				blank(i)
+			}
+		case litChar:
+			if c == '\\' && i+1 < len(out) {
+				blank(i)
+				blank(i + 1)
+				i++
+			} else if c == '\'' {
+				blank(i)
+				state = litCode
+			} else {
+				blank(i)
+			}
+		case litRawStr:
+			if c == '"' && i+2 < len(out) && out[i+1] == '"' && out[i+2] == '"' {
+				blank(i)
+				blank(i + 1)
+				blank(i + 2)
+				i += 2
+				state = litCode
+			} else {
+				blank(i)
+			}
+		}
+	}
+	return string(out)
+}
+
 // Helper to check if string contains case-insensitive substring
 func ContainsIgnoreCase(s, substr string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(substr))

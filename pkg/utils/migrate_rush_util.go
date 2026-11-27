@@ -370,11 +370,12 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	}
 
 	lines := strings.Split(srcContent, "\n")
-	// Presence checks run on comment-stripped source: a comment
-	// mentioning @DesignerComponent or its import used to count as
-	// the real thing, so the injection was skipped and the migrated
-	// extension had no annotation at all.
-	codeLines := strings.Split(stripJavaComments(srcContent), "\n")
+	// Presence checks run on comment- and literal-stripped source:
+	// a comment mentioning @DesignerComponent or its import used to
+	// count as the real thing, so the injection was skipped and the
+	// migrated extension had no annotation at all — and a string
+	// literal mentioning either is the same blind spot (D-P2-27).
+	codeLines := strings.Split(stripJavaLiterals(stripJavaComments(srcContent)), "\n")
 	codeContent := strings.Join(codeLines, "\n")
 	importAdded := strings.Contains(codeContent, "annotations.DesignerComponent")
 	componentAdded := strings.Contains(codeContent, "@DesignerComponent")

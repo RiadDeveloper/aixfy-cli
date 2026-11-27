@@ -404,6 +404,51 @@ func TestP2_D_RushMissingIconWarnsOnly(t *testing.T) {
 	}
 }
 
+// D-P2-27: the same literal-blind class search lives inline in
+// MigrateRush (it matches `class MyRushExt` against
+// comment-stripped source): a string literal in a helper class
+// declared above the component used to steal the annotation.
+func TestP2_D_RushStringLiteralStealsAnnotation(t *testing.T) {
+	mainSrc := "package com.example.myrush;\n\n" +
+		"import com.google.appinventor.components.runtime.AndroidNonvisibleComponent;\n" +
+		"import com.google.appinventor.components.runtime.ComponentContainer;\n\n" +
+		"public class Helper {\n" +
+		"  public static final String NOTE = \"class MyRushExt\";\n" +
+		"}\n\n" +
+		"public class MyRushExt extends AndroidNonvisibleComponent {\n" +
+		"  public MyRushExt(ComponentContainer container) { super(container); }\n" +
+		"}\n"
+	tmpDir, projectDir, rushYmlPath := rushFixtureWithSrc(t, rushYmlV1, mainSrc)
+	if _, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil); err != nil {
+		t.Fatalf("MigrateRush: %v", err)
+	}
+	content := rushMigratedMain(t, projectDir)
+	lines := strings.Split(content, "\n")
+	noteIdx, classIdx, annIdx := -1, -1, -1
+	for i, l := range lines {
+		switch {
+		case strings.Contains(l, `"class MyRushExt"`):
+			noteIdx = i
+		case strings.Contains(l, "public class MyRushExt"):
+			classIdx = i
+		case strings.HasPrefix(strings.TrimSpace(l), "@DesignerComponent"):
+			annIdx = i
+		}
+	}
+	if noteIdx == -1 || classIdx == -1 || annIdx == -1 {
+		t.Fatalf("lines lost after migration (note=%d class=%d ann=%d):\n%s", noteIdx, classIdx, annIdx, content)
+	}
+	// The Rush annotation is a multi-line block, so the check is
+	// that it STARTS after the string literal and CLOSES directly
+	// above the real class — not that it is one line above it.
+	if annIdx < noteIdx {
+		t.Errorf("annotation starts at line %d, before the string literal at line %d — inside the helper class", annIdx, noteIdx)
+	}
+	if strings.TrimSpace(lines[classIdx-1]) != ")" {
+		t.Errorf("annotation block does not close directly above the real class at line %d (line above is %q, annotation starts at line %d)", classIdx, lines[classIdx-1], annIdx)
+	}
+}
+
 // P2 T3 (migrate): MigrateRush ignored MkdirAll errors when
 // creating the assets/deps directories — a project whose "assets"
 // entry is a file migrated "successfully" with no assets directory.

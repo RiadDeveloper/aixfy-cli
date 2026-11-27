@@ -132,6 +132,129 @@ public class TestComponent {
 	}
 }
 
+func TestInjectDesignerComponentStringLiteral(t *testing.T) {
+	// D-P2-27: the class search ran on comment-stripped source
+	// only, so `class TestComponent` inside a STRING literal
+	// matched and the annotation was injected before that string's
+	// line — inside the helper class — instead of on the real
+	// component class.
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "TestComponent.java")
+	mockContent := `package com.example;
+
+public class Helper {
+    public static final String NOTE = "class TestComponent";
+}
+
+public class TestComponent {
+}
+`
+	if err := os.WriteFile(filePath, []byte(mockContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InjectDesignerComponent(filePath, "@DesignerComponent(version = 1)"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	noteIdx, classIdx, annIdx := -1, -1, -1
+	for i, l := range lines {
+		switch {
+		case strings.Contains(l, `"class TestComponent"`):
+			noteIdx = i
+		case strings.Contains(l, "public class TestComponent"):
+			classIdx = i
+		case strings.HasPrefix(strings.TrimSpace(l), "@DesignerComponent"):
+			annIdx = i
+		}
+	}
+	if noteIdx == -1 || classIdx == -1 || annIdx == -1 {
+		t.Fatalf("lines lost after injection (note=%d class=%d ann=%d):\n%s", noteIdx, classIdx, annIdx, data)
+	}
+	if annIdx != classIdx-1 {
+		t.Errorf("annotation injected at line %d, want directly above the real class at line %d (string literal at line %d must not match)", annIdx, classIdx, noteIdx)
+	}
+	if annIdx < noteIdx {
+		t.Errorf("annotation landed before the string literal (line %d) — inside the helper class", noteIdx)
+	}
+}
+
+// D-P2-27: same defect through a text block — a line inside
+// `"""..."""` starting with `class Foo` matched both the named
+// search and the first-class fallback, so the annotation landed
+// inside the string. The file's class is not found by name here
+// (the file is Foo.java, the class is Bar), so the fallback path
+// is what must stay literal-aware.
+func TestInjectDesignerComponentTextBlock(t *testing.T) {
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "Foo.java")
+	mockContent := `package com.example;
+
+public class Bar {
+    public static final String DOC = """
+class Foo
+""";
+}
+`
+	if err := os.WriteFile(filePath, []byte(mockContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InjectDesignerComponent(filePath, "@DesignerComponent(version = 1)"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "class Foo\n\"\"\"") {
+		t.Errorf("text block was damaged by the injection:\n%s", content)
+	}
+	lines := strings.Split(content, "\n")
+	classIdx, annIdx := -1, -1
+	for i, l := range lines {
+		switch {
+		case strings.Contains(l, "public class Bar"):
+			classIdx = i
+		case strings.HasPrefix(strings.TrimSpace(l), "@DesignerComponent"):
+			annIdx = i
+		}
+	}
+	if annIdx != classIdx-1 {
+		t.Errorf("annotation injected at line %d, want directly above the real class at line %d (not inside the text block)", annIdx, classIdx)
+	}
+}
+
+// D-P2-27: the import presence check had the same blindness — a
+// string mentioning the import counted as the import, so no real
+// import was added and the injected annotation failed to compile.
+func TestInjectDesignerComponentStringMentionsImport(t *testing.T) {
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "TestComponent.java")
+	mockContent := `package com.example;
+
+public class TestComponent {
+    public static final String NOTE = "annotations.DesignerComponent";
+}
+`
+	if err := os.WriteFile(filePath, []byte(mockContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InjectDesignerComponent(filePath, "@DesignerComponent(version = 1)"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "import com.google.appinventor.components.annotations.DesignerComponent;") {
+		t.Errorf("real import was not added — the string mention counted as the import:\n%s", data)
+	}
+}
+
 func TestMigrateFast(t *testing.T) {
 	tmpDir := t.TempDir()
 	projectDir := filepath.Join(tmpDir, "MyFastExtension")
