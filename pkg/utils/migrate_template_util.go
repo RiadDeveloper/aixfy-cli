@@ -1600,6 +1600,19 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, inPlace bool, min
 					if strings.Contains(sourceRelPath, "${") {
 						return "", fmt.Errorf("copy entry for %q in build.xml uses unknown property in %q (known: ${public.deps.dir}, ${lib.dir})", toFileFilename, cp.File)
 					}
+					// A `..` segment in the mapped source is a
+					// traversal attempt even when Clean collapses
+					// it back inside the lib dir (same rule as
+					// the asset check in build.go): the build.xml
+					// author controls this path, and the copy
+					// reads it into the migrated project — a
+					// `../secret.jar` used to copy any file the
+					// builder could read into deps/.
+					for _, seg := range strings.Split(sourceRelPath, "/") {
+						if seg == ".." {
+							return "", fmt.Errorf("copy entry for %q in build.xml escapes the lib directory: %q contains a \"..\" segment", toFileFilename, cp.File)
+						}
+					}
 
 					if toFileFilename != "" && sourceRelPath != "" {
 						key := strings.ToLower(toFileFilename)
@@ -1639,6 +1652,22 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, inPlace bool, min
 				parts := strings.Split(relPath, "/")
 				srcLibPath := filepath.Join(append([]string{libDir}, parts...)...)
 				destLibPath := filepath.Join(destDeps, mappedKey)
+
+				// Belt and braces for the copy itself: the
+				// joined source must stay inside the lib dir
+				// and the destination inside deps/, whatever
+				// spelling the build.xml or the @UsesLibraries
+				// name used (the `..` segment check above
+				// rejects the obvious form at parse time; this
+				// guards the actual filesystem operation).
+				cleanLibDir := filepath.Clean(libDir)
+				if cleanSrc := filepath.Clean(srcLibPath); cleanSrc != cleanLibDir && !strings.HasPrefix(cleanSrc, cleanLibDir+string(filepath.Separator)) {
+					return "", fmt.Errorf("copy entry for %q in build.xml escapes the lib directory: %q resolves outside %s", mappedKey, relPath, libDir)
+				}
+				cleanDestDeps := filepath.Clean(destDeps)
+				if cleanDst := filepath.Clean(destLibPath); cleanDst != cleanDestDeps && !strings.HasPrefix(cleanDst, cleanDestDeps+string(filepath.Separator)) {
+					return "", fmt.Errorf("library %q escapes the deps directory", mappedKey)
+				}
 
 				if _, err := os.Stat(srcLibPath); err == nil {
 					// A failed copy used to be ignored and the

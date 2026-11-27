@@ -1224,6 +1224,46 @@ func TestP2_D_AI2PublicDepsDirResolves(t *testing.T) {
 	}
 }
 
+// D-P2-37: a build.xml copy entry with a `..` segment used to read
+// any file the builder could reach into deps/ as the library —
+// `${lib.dir}/../secret.jar` copied the template's secret.jar, not
+// a library. The copy must stay inside the lib dir.
+func TestP2_D_AI2CopyTraversalFailsLoudly(t *testing.T) {
+	buildXmlPath, aixPath, cwd := ai2Fixture(t,
+		map[string]string{"${lib.dir}/../secret.jar": "dup.jar"},
+		map[string]string{"dup.jar": "dup-bytes"},
+	)
+	// The file just outside the lib dir: pre-fix the migration
+	// copied it into deps/ as dup.jar.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(buildXmlPath), "secret.jar"), []byte("secret-bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := MigrateTemplateAI2(buildXmlPath, aixPath, false, 0, cwd, nil, nil)
+	if err == nil {
+		t.Fatal("AI2 migration succeeded with a build.xml copy escaping the lib dir — expected a loud error")
+	}
+	if !strings.Contains(err.Error(), "escapes") || !strings.Contains(err.Error(), "..") {
+		t.Errorf("error does not name the traversal: %v", err)
+	}
+}
+
+// D-P2-37: a `..` segment is a traversal attempt even when Clean
+// collapses it back inside the lib dir — `${lib.dir}/sub/../dup.jar`
+// resolves to a real library, and is still rejected.
+func TestP2_D_AI2CopyDotDotInsideFailsLoudly(t *testing.T) {
+	buildXmlPath, aixPath, cwd := ai2Fixture(t,
+		map[string]string{"${lib.dir}/sub/../dup.jar": "dup.jar"},
+		map[string]string{"dup.jar": "dup-bytes"},
+	)
+	_, err := MigrateTemplateAI2(buildXmlPath, aixPath, false, 0, cwd, nil, nil)
+	if err == nil {
+		t.Fatal("AI2 migration succeeded with a `..` segment in the build.xml copy — expected a loud error")
+	}
+	if !strings.Contains(err.Error(), "..") {
+		t.Errorf("error does not name the `..` segment: %v", err)
+	}
+}
+
 // P2 T3 (migrate) — F-12 VERIFIED FIXED by the D11 batch, pinned
 // here: Legacy kept a missing lib in aixfy.yml (loud fail at build)
 // while AI2 silently dropped it from depsList. After D11 the AI2
