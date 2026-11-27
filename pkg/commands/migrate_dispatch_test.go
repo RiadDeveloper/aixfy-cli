@@ -148,3 +148,49 @@ func TestPickMigrateTargetBuildXml(t *testing.T) {
 		t.Fatalf("pickMigrateTarget(AI2 build.xml) = %+v, want ai2", got)
 	}
 }
+
+// TestPickMigrateTargetLooseSuffix (A-P2-12): a file merely ENDING
+// in rush.yml/fast.yml ("myrush.yml") is not a rush/fast config —
+// only a file actually named rush.yml/fast.yml matches.
+func TestPickMigrateTargetLooseSuffix(t *testing.T) {
+	cwd := t.TempDir()
+	for _, name := range []string{"myrush.yml", "myfast.yml", "notfast.yml", "xrush.yml"} {
+		if got := pickMigrateTarget(cwd, []string{filepath.Join(cwd, name)}); got.kind != "" {
+			t.Fatalf("pickMigrateTarget([%s]) = %+v, want empty (loose suffix match)", name, got)
+		}
+	}
+	// Positive controls: the bare name and a name in a subdir still
+	// match, case-insensitively.
+	if got := pickMigrateTarget(cwd, []string{filepath.Join(cwd, "sub", "rush.yml")}); got.kind != "rush" {
+		t.Fatalf("pickMigrateTarget([sub/rush.yml]) = %+v, want rush", got)
+	}
+	if got := pickMigrateTarget(cwd, []string{filepath.Join(cwd, "RUSH.YML")}); got.kind != "rush" {
+		t.Fatalf("pickMigrateTarget([RUSH.YML]) = %+v, want rush", got)
+	}
+}
+
+// TestPickMigrateTargetBuildXmlNeedsAix (A-P2-12): the build.xml
+// pair form needs a real .aix second argument — anything else is
+// no target at all, not a migration with a bogus .aix path.
+func TestPickMigrateTargetBuildXmlNeedsAix(t *testing.T) {
+	cwd := t.TempDir()
+	legacy := filepath.Join(cwd, "legacy")
+	if err := os.MkdirAll(filepath.Join(legacy, "lib", "appinventor"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	buildXml := filepath.Join(legacy, "build.xml")
+	writeTestFile(t, legacy, "build.xml", "<project/>\n")
+	for _, second := range []string{"ext.txt", "ext.zip", "build.xml", "extaix", "ext.AIX.bak"} {
+		if got := pickMigrateTarget(cwd, []string{buildXml, filepath.Join(legacy, second)}); got.kind != "" {
+			t.Fatalf("pickMigrateTarget([build.xml, %s]) = %+v, want empty (second arg is not an .aix)", second, got)
+		}
+	}
+	// One argument only is no pair either.
+	if got := pickMigrateTarget(cwd, []string{buildXml}); got.kind != "" {
+		t.Fatalf("pickMigrateTarget([build.xml]) = %+v, want empty (no .aix arg)", got)
+	}
+	// Positive control: .AIX in caps still matches.
+	if got := pickMigrateTarget(cwd, []string{buildXml, filepath.Join(legacy, "ext.AIX")}); got.kind != "template" {
+		t.Fatalf("pickMigrateTarget([build.xml, ext.AIX]) = %+v, want template", got)
+	}
+}

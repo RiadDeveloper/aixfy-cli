@@ -1382,18 +1382,22 @@ func pickMigrateTarget(cwd string, args []string) migrateTarget {
 	}
 
 	// 2. An explicit target: a fast.yml/rush.yml file path.
+	// Basename match, not a suffix (A-P2-12): HasSuffix let
+	// "myrush.yml" pass as a rush config.
 	if len(args) >= 1 {
-		lowerArg := strings.ToLower(args[0])
-		if strings.HasSuffix(lowerArg, "rush.yml") {
+		base := filepath.Base(strings.ToLower(args[0]))
+		if base == "rush.yml" {
 			return migrateTarget{kind: "rush", path: args[0]}
 		}
-		if strings.HasSuffix(lowerArg, "fast.yml") {
+		if base == "fast.yml" {
 			return migrateTarget{kind: "fast", path: args[0]}
 		}
 	}
 
-	// 3. An explicit template/AI2 pair: build.xml + .aix.
-	if len(args) >= 2 && strings.HasSuffix(strings.ToLower(args[0]), "build.xml") {
+	// 3. An explicit template/AI2 pair: build.xml + .aix. The
+	// second argument must name an .aix file (A-P2-12): any second
+	// argument used to be accepted as the .aix path.
+	if len(args) >= 2 && strings.HasSuffix(strings.ToLower(args[0]), "build.xml") && strings.HasSuffix(strings.ToLower(args[1]), ".aix") {
 		absBuildXml, err := filepath.Abs(args[0])
 		if err != nil {
 			absBuildXml = args[0]
