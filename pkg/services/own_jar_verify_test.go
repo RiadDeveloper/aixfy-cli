@@ -129,6 +129,29 @@ func TestJetifierJarTamperedRefuses(t *testing.T) {
 	})
 }
 
+// NEW-16: a tampered d8.jar must be refused loudly; the
+// untampered jar still resolves. (The routing was proven in a
+// fixture by worker 7 but reverted before commit because the
+// signed manifest still pinned the pre-9.5.33 hash; the
+// manifest has now been regenerated + re-signed from the
+// current tree, so the routing is live.)
+func TestR8JarTamperedRefuses(t *testing.T) {
+	ls := ownJarFixture(t, map[string][]byte{
+		"optimizers/r8/d8.jar": []byte("d8-bytes"),
+	})
+	path, err := ls.R8Jar()
+	if err != nil {
+		t.Fatalf("R8Jar() with a good jar failed: %v", err)
+	}
+	if !strings.HasSuffix(path, "d8.jar") {
+		t.Fatalf("R8Jar() = %s, want the d8.jar path", path)
+	}
+	assertTamperedRefused(t, path, func() error {
+		_, err := ls.R8Jar()
+		return err
+	})
+}
+
 // D-P2-8: a tampered ProGuard jar must be refused loudly; the
 // untampered jars still resolve.
 func TestPgJarsTamperedRefuses(t *testing.T) {
@@ -150,9 +173,9 @@ func TestPgJarsTamperedRefuses(t *testing.T) {
 
 // D-P2-8: a ProGuard jar NOT listed in the manifest only warns
 // and still resolves (the warn-and-proceed policy for unlisted
-// jars) — this is the real tree's situation for
-// proguard-7.10.0.jar until the release flow refreshes the
-// manifest, so a build must not fail on it.
+// jars) — this was the real tree's situation for
+// proguard-7.10.0.jar until the manifest refresh (NEW-16), so a
+// build must not fail on it.
 func TestPgJarsUnlistedJarWarnsAndResolves(t *testing.T) {
 	ls := ownJarFixture(t, map[string][]byte{
 		"optimizers/proguard/proguard-7.10.0.jar": []byte("proguard-bytes"),

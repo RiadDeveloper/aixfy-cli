@@ -902,18 +902,22 @@ func (ls *LibService) ProcessorJar() (string, error) {
 }
 
 func (ls *LibService) R8Jar() (string, error) {
-	// NOT verifyOwnJar'd yet (D-P2-8, NEW-16): the signed tools
-	// manifest still pins the pre-9.5.33 d8.jar hash, so
-	// verifying here refuses the legitimate bundled 9.5.33 jar
-	// and breaks every --r8 build (proven live 2026-11-27). Route
-	// this through verifyOwnJar like JetifierJar/PgJars once the
-	// release flow has regenerated + re-signed the manifest with
-	// the current hashes — the routing itself was proven in a
-	// fixture (tampered d8.jar refused, good jar resolved).
+	// NEW-16: the signed tools manifest was regenerated +
+	// re-signed from the current tree (release.sh --dry-run,
+	// 2026-11-27), so the bundled 9.5.33 d8.jar hash now
+	// matches and this jar is hash-checked like
+	// JetifierJar/PgJars. A tampered d8.jar is refused; an
+	// unlisted r8.jar (legacy name) warns and resolves.
 	if path, err := ls.fs.ResolveFilePath("optimizers", "r8", "d8.jar"); err == nil {
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	if path, err := ls.fs.ResolveFilePath("optimizers", "r8", "r8.jar"); err == nil {
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	art, err := ls.findArtifact(ls.BuildLibsBox, R8Coord)
