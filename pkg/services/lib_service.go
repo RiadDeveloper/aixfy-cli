@@ -902,6 +902,14 @@ func (ls *LibService) ProcessorJar() (string, error) {
 }
 
 func (ls *LibService) R8Jar() (string, error) {
+	// NOT verifyOwnJar'd yet (D-P2-8, NEW-16): the signed tools
+	// manifest still pins the pre-9.5.33 d8.jar hash, so
+	// verifying here refuses the legitimate bundled 9.5.33 jar
+	// and breaks every --r8 build (proven live 2026-11-27). Route
+	// this through verifyOwnJar like JetifierJar/PgJars once the
+	// release flow has regenerated + re-signed the manifest with
+	// the current hashes — the routing itself was proven in a
+	// fixture (tampered d8.jar refused, good jar resolved).
 	if path, err := ls.fs.ResolveFilePath("optimizers", "r8", "d8.jar"); err == nil {
 		return path, nil
 	}
@@ -917,11 +925,20 @@ func (ls *LibService) R8Jar() (string, error) {
 
 func (ls *LibService) JetifierJar() (string, error) {
 	if path, err := ls.fs.ResolveFilePath("tools", "jetifier.jar"); err == nil {
+		// D-P2-8: the bundled jetifier jar runs unchecked no
+		// longer — it is hash-checked against the signed manifest
+		// like the other own jars.
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	// Cache fallback, like ProcessorJar/R8Jar/DesugarJar: a synced
 	// jetifier artifact in the build-libs box is usable too.
 	if path, err := ls.findCachedJarByArtifact("jetifier"); err == nil {
+		// CacheBox fallback: outside the signed manifest (Maven
+		// checksum-verified instead) — warn, do not fail.
+		ls.warnJarOutsideManifest(path)
 		return path, nil
 	}
 	return "", fmt.Errorf("jetifier library is absent")
@@ -1010,10 +1027,21 @@ func (ls *LibService) PgJars() ([]string, error) {
 			}
 		}
 		if len(jars) > 0 {
+			// D-P2-8: every bundled ProGuard jar is hash-checked
+			// against the signed manifest before it is run — a
+			// tampered jar in this dir used to load unchecked.
+			for _, jar := range jars {
+				if err := ls.verifyOwnJar(jar); err != nil {
+					return nil, err
+				}
+			}
 			return jars, nil
 		}
 	}
 	if path, err := ls.fs.ResolveFilePath("tools", "proguard.jar"); err == nil {
+		if err := ls.verifyOwnJar(path); err != nil {
+			return nil, err
+		}
 		return []string{path}, nil
 	}
 
@@ -1023,7 +1051,13 @@ func (ls *LibService) PgJars() ([]string, error) {
 	}
 	all, _ := ls.BuildLibArtifacts()
 	idx := ls.buildClasspathIndex(all)
-	return art.ClasspathJars(idx), nil
+	jars := art.ClasspathJars(idx)
+	if len(jars) > 0 {
+		// CacheBox fallback: outside the signed manifest (Maven
+		// checksum-verified instead) — warn, do not fail.
+		ls.warnJarOutsideManifest(jars[0])
+	}
+	return jars, nil
 }
 
 func (ls *LibService) DesugarJar() (string, error) {
@@ -1055,13 +1089,25 @@ func (ls *LibService) DesugarJar() (string, error) {
 // for a CLI installed without the bundled jar.
 func (ls *LibService) DesugarJdkLibsJar() (string, error) {
 	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs-2.1.5.jar"); err == nil {
+		// D-P2-8: hash-check the bundled jar against the signed
+		// manifest like the other own jars.
+		if err := ls.verifyOwnJar(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	art, err := ls.findArtifact(ls.BuildLibsBox, DesugarJdkLibsCoord)
 	if err != nil {
 		return "", err
 	}
-	return art.ClassesJar()
+	jar, err := art.ClassesJar()
+	if err != nil {
+		return "", err
+	}
+	// CacheBox fallback: outside the signed manifest (Maven
+	// checksum-verified instead) — warn, do not fail.
+	ls.warnJarOutsideManifest(jar)
+	return jar, nil
 }
 
 // DesugarJdkLibsConfig returns the path to the desugared-library
@@ -1075,8 +1121,10 @@ func (ls *LibService) DesugarJdkLibsJar() (string, error) {
 // same coordinate in the build-libs box.
 func (ls *LibService) DesugarJdkLibsConfig() (string, error) {
 	configJar := ""
+	bundled := false
 	if path, err := ls.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-2.1.5.jar"); err == nil {
 		configJar = path
+		bundled = true
 	} else {
 		art, err := ls.findArtifact(ls.BuildLibsBox, DesugarJdkLibsConfigCoord)
 		if err != nil {
@@ -1087,6 +1135,17 @@ func (ls *LibService) DesugarJdkLibsConfig() (string, error) {
 			return "", err
 		}
 		configJar = jar
+	}
+	// D-P2-8: the configuration jar is manifest-listed and its JSON
+	// drives D8's desugaring — hash-check the bundled jar before
+	// reading it; the CacheBox fallback is Maven-verified, warn
+	// like the other accessors.
+	if bundled {
+		if err := ls.verifyOwnJar(configJar); err != nil {
+			return "", err
+		}
+	} else {
+		ls.warnJarOutsideManifest(configJar)
 	}
 	outDir := ls.fs.BuildFilesDir()
 	if err := os.MkdirAll(outDir, 0755); err != nil {

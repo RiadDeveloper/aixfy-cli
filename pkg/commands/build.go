@@ -4399,6 +4399,11 @@ func (bc *BuildCommand) deannotateSources(sourcesJarPath string, cfg *config.Con
 	if err != nil {
 		return fmt.Errorf("failed to locate asm-9.11.1.jar (needed by deannotate): %w", err)
 	}
+	// D-P2-8: ASM runs on the JVM classpath here — hash-check it
+	// against the signed manifest like the desugar jar above.
+	if err := verifyOwnJarFile(bc.fs, bc.lgr, asmJar); err != nil {
+		return err
+	}
 
 	deannotateCode := `import org.objectweb.asm.*;
 import java.io.*;

@@ -48,6 +48,11 @@ func (bc *BuildCommand) runStripTool(jarPath string, extraArgs ...string) error 
 	if err != nil {
 		return fmt.Errorf("failed to locate asm-9.11.1.jar (needed by shrunk-jar stripping): %w", err)
 	}
+	// D-P2-8: ASM runs on the JVM classpath here — hash-check it
+	// against the signed manifest.
+	if err := verifyOwnJarFile(bc.fs, bc.lgr, asmJar); err != nil {
+		return err
+	}
 
 	javaFile := filepath.Join(bc.fs.BuildFilesDir(), "StripDebug.java")
 	if err := os.WriteFile(javaFile, []byte(stripDebugJava), 0644); err != nil {

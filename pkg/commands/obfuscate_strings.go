@@ -22,6 +22,11 @@ func (bc *BuildCommand) obfuscateStrings(sourcesJarPath string, cfg *config.Conf
 	if err != nil {
 		return fmt.Errorf("failed to locate asm-9.11.1.jar (needed by obfuscate_strings): %w", err)
 	}
+	// D-P2-8: ASM runs on the JVM classpath here — hash-check it
+	// against the signed manifest.
+	if err := verifyOwnJarFile(bc.fs, bc.lgr, asmJar); err != nil {
+		return err
+	}
 
 	javaFile := filepath.Join(bc.fs.BuildFilesDir(), "ObfuscateStrings.java")
 	if err := os.WriteFile(javaFile, []byte(obfuscateStringsJava), 0644); err != nil {
