@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // NamingConventionRule — MIT's naming conventions for extensions
@@ -358,6 +359,17 @@ func scanOptionEnums(f SourceFile) []optionEnum {
 					break scanBody
 				}
 				i++
+			case '\'':
+				// C-P2-2: a char literal must not end the
+				// constant list either — `SEMI(';')` holds a
+				// ';' at depth 1 that is data, not the
+				// terminator. Skip the literal whole.
+				end, _ := skipQuoted(body, i)
+				if end <= i {
+					i++
+				} else {
+					i = end
+				}
 			case '"':
 				i++
 				for i < len(body) && body[i] != '"' {
@@ -395,19 +407,79 @@ func parseEnumConsts(list string, baseLine int) []enumConst {
 		if part == "" {
 			continue
 		}
+		// C-P2-2: a constant may carry annotations
+		// (`@Deprecated SMALL`, `@A @B(1) MEDIUM`) — strip
+		// them first, or the anchored identifier regex sees
+		// the '@' and the constant is silently dropped.
+		stripped := stripLeadingAnnotations(part)
 		// Skip anything that is not a constant: a stray annotation
 		// or a constructor call fragment.
-		m := enumIdentRe.FindString(part)
+		m := enumIdentRe.FindString(stripped)
 		if m == "" {
 			continue
 		}
 		line := baseLine
 		if rel := strings.Index(list[cursor:], raw); rel >= 0 {
-			abs := cursor + rel + strings.Index(raw, part)
+			abs := cursor + rel + strings.Index(raw, part) + (len(part) - len(stripped))
 			line += strings.Count(list[:abs], "\n")
 			cursor += rel + len(raw)
 		}
 		consts = append(consts, enumConst{name: m, line: line})
 	}
 	return consts
+}
+
+// stripLeadingAnnotations removes Java/Kotlin annotations from the
+// start of an enum constant part: `@Deprecated SMALL`,
+// `@A @B(1, 2) MEDIUM`, `@field:JsonIgnore LARGE`. Each annotation is
+// '@' + a dotted name (a Kotlin use-site target such as `field:`
+// rides along) + an optional balanced argument list; whitespace
+// between annotations and the constant is skipped too.
+func stripLeadingAnnotations(s string) string {
+	for {
+		rest := strings.TrimLeft(s, " \t\r\n")
+		if !strings.HasPrefix(rest, "@") {
+			return rest
+		}
+		i := 1
+		for i < len(rest) {
+			r, w := utf8.DecodeRuneInString(rest[i:])
+			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '.' || r == ':' {
+				i += w
+				continue
+			}
+			break
+		}
+		if i == 1 {
+			// '@' with no name — not an annotation; leave it.
+			return rest
+		}
+		if i < len(rest) && rest[i] == '(' {
+			depth := 0
+			for i < len(rest) {
+				c := rest[i]
+				if c == '"' || c == '\'' {
+					end, _ := skipQuoted(rest, i)
+					if end <= i {
+						i++
+					} else {
+						i = end
+					}
+					continue
+				}
+				if c == '(' {
+					depth++
+				} else if c == ')' {
+					depth--
+					i++
+					if depth == 0 {
+						break
+					}
+					continue
+				}
+				i++
+			}
+		}
+		s = rest[i:]
+	}
 }

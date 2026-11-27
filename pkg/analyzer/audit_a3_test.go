@@ -414,6 +414,70 @@ public class EnumBody extends AndroidNonvisibleComponent {
 	}
 }
 
+// --- C-P2-2: annotated constants and char-literal ';' ---
+
+func TestA3_C_P2_2_AnnotatedEnumConstKept(t *testing.T) {
+	src := `package com.example;
+import com.google.appinventor.components.common.OptionList;
+public class EnumAnnot extends AndroidNonvisibleComponent {
+  public enum Size implements OptionList<String> {
+    @Deprecated SMALL,
+    @A @B(1, 2) medium,
+    LARGE
+  }
+}`
+	ctx, _ := a3Ctx(t, "EnumAnnot.java", "java", src)
+	var names []string
+	for _, e := range scanOptionEnums(ctx.Files[0]) {
+		for _, c := range e.consts {
+			names = append(names, c.name)
+		}
+	}
+	want := []string{"SMALL", "medium", "LARGE"}
+	if len(names) != len(want) {
+		t.Fatalf("annotated constants must be kept, got %v, want %v", names, want)
+	}
+	for i, w := range want {
+		if names[i] != w {
+			t.Fatalf("constant %d = %q, want %q (all: %v)", i, names[i], w, names)
+		}
+	}
+}
+
+func TestA3_C_P2_2_CharLiteralSemicolonKept(t *testing.T) {
+	src := `package com.example;
+import com.google.appinventor.components.common.OptionList;
+public class EnumSemi extends AndroidNonvisibleComponent {
+  public enum Sep implements OptionList<String> {
+    COMMA(','),
+    SEMI(';'),
+    colon(':')
+  }
+}`
+	ctx, _ := a3Ctx(t, "EnumSemi.java", "java", src)
+	var names []string
+	for _, e := range scanOptionEnums(ctx.Files[0]) {
+		for _, c := range e.consts {
+			names = append(names, c.name)
+		}
+	}
+	want := []string{"COMMA", "SEMI", "colon"}
+	if len(names) != len(want) {
+		t.Fatalf("';' inside a char literal must not cut the list, got %v, want %v", names, want)
+	}
+	for i, w := range want {
+		if names[i] != w {
+			t.Fatalf("constant %d = %q, want %q (all: %v)", i, names[i], w, names)
+		}
+	}
+	// The lowercase constant after the ';' literal must still be
+	// seen by the naming rule, proving the list was not truncated.
+	diags := (&NamingConventionRule{}).Check(ctx)
+	if !a3Has(diags, "WARNING", `"colon"`) {
+		t.Fatalf("lowercase choice colon after ';' literal must warn, got %+v", diags)
+	}
+}
+
 func TestA3_F7_EnumBraceInComment(t *testing.T) {
 	src := `package com.example;
 import com.google.appinventor.components.common.OptionList;
