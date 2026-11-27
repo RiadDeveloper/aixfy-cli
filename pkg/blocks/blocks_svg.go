@@ -455,6 +455,10 @@ func drawHelperMakeDictionary(tx, ty float64, pairs []string, platform string) (
 }
 
 func drawHelperColor(tx, ty, width float64, platform, color string) string {
+	// The colour is interpolated into a fill attribute below; escape
+	// it like every other interpolated value (a named colour passes
+	// through normalizeBlockColorHex unchanged).
+	color = html.EscapeString(color)
 	bg := "#7d7d7d"
 	switch platform {
 	case "kodular":
@@ -557,7 +561,7 @@ func GenerateEventSVG(platform string, componentName string, event *ComponentEve
 	if paramCount > 0 {
 		firstParam := event.Params[0].Name
 		paramWidth := MeasureTextWidth(firstParam)
-		paramTspans = fmt.Sprintf(`<tspan fill="black" x="24" dy="25">%s</tspan>`, firstParam)
+		paramTspans = fmt.Sprintf(`<tspan fill="black" x="24" dy="25">%s</tspan>`, html.EscapeString(firstParam))
 		totalParamWidth := 38.0 + paramWidth + 14.0
 		paramRects = fmt.Sprintf(`<rect fill="%s" x="18.0" rx="4" ry="4" y="30" height="16" width="%f"/>`, pillColor, paramWidth+14.0)
 		nextX := 18.0 + paramWidth + 26.0
@@ -568,7 +572,7 @@ func GenerateEventSVG(platform string, componentName string, event *ComponentEve
 			paramRects += fmt.Sprintf(`<rect fill="%s" x="%f" rx="4" ry="4" y="30" height="16" width="%f"/>`, pillColor, nextX, pw+14.0)
 			nextX += pw + 26.0
 			totalParamWidth += pw + 26.0
-			paramTspans += fmt.Sprintf(`<tspan fill="black" dx="26">%s</tspan>`, p)
+			paramTspans += fmt.Sprintf(`<tspan fill="black" dx="26">%s</tspan>`, html.EscapeString(p))
 		}
 
 		if totalParamWidth >= baseWidth {
@@ -582,12 +586,12 @@ func GenerateEventSVG(platform string, componentName string, event *ComponentEve
 			baseWidth, color, baseWidth, baseWidth, tagColor, compLabelWidth+26.0)
 		svg += paramRects
 		svg += fmt.Sprintf(`<text fill="white" x="9" y="18" font-family="Arial" font-size="11pt"><tspan>when</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan>`,
-			componentName, color, eventDotName)
+			html.EscapeString(componentName), color, html.EscapeString(eventDotName))
 		svg += paramTspans
 		svg += `<tspan fill="white" x="9" dy="25">do</tspan></text></svg>`
 	} else {
 		svg = fmt.Sprintf(`<svg width="%f" height="60" xmlns="http://www.w3.org/2000/svg"><path fill="%s" d="m0 8A8 8 0 0 1 8 0H%fv25H66.6l-6 4-3 0-6-4h-7a8 8 0 0 0-8 8v8a8 8 0 0 0 8 8H%fv10H8a8 8 0 0 1-8-8z"/><rect fill="%s" x="54" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="9" y="18" font-family="Arial" font-size="11pt"><tspan>when</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan><tspan x="9" dy="25">do</tspan></text></svg>`,
-			baseWidth, color, baseWidth, baseWidth, tagColor, compLabelWidth+26.0, componentName, color, eventDotName)
+			baseWidth, color, baseWidth, baseWidth, tagColor, compLabelWidth+26.0, html.EscapeString(componentName), color, html.EscapeString(eventDotName))
 	}
 
 	return svg
@@ -614,7 +618,7 @@ func GenerateGetterSVG(platform string, componentName string, prop *ComponentPro
 	baseWidth := compWidth + 61.0 + propWidth + MeasureTextWidth("▾▾.")
 
 	return fmt.Sprintf(`<svg width="%f" height="26" xmlns="http://www.w3.org/2000/svg"><path transform="translate(8,0)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect fill="%s" x="13" rx="4" ry="4" y="5" height="16" width="%f"/><rect fill="%s" x="%f" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="black" x="18" y="18" font-family="Arial" font-size="11pt"><tspan>%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan fill="white" dx="8">.</tspan><tspan dx="10">%s</tspan><tspan dx="4" fill="%s">▾</tspan></text></svg>`,
-		baseWidth, color, baseWidth, tagColor, compWidth+26.0, tagColor, compWidth+53.0, propWidth+26.0, componentName, color, propName, color)
+		baseWidth, color, baseWidth, tagColor, compWidth+26.0, tagColor, compWidth+53.0, propWidth+26.0, html.EscapeString(componentName), color, html.EscapeString(propName), color)
 }
 
 // GenerateMethodSVG renders a method call block. When shadow is on,
@@ -891,20 +895,20 @@ func GenerateMethodSVG(platform string, componentName string, method *ComponentM
 				svg += "v10c0 10-8-8-8 7.5s8-2.5 8 7.5"
 			}
 			svg += fmt.Sprintf(`v%fH0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect fill="%s" x="50" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="18" y="18" font-family="Arial" font-size="11pt"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan>`,
-				svgHeight-(20.0+float64(paramCount)*25.0), tagColor, compLabelWidth+26.0, componentName, color, methodDotName)
+				svgHeight-(20.0+float64(paramCount)*25.0), tagColor, compLabelWidth+26.0, html.EscapeString(componentName), color, html.EscapeString(methodDotName))
 
 			firstParam := method.Params[0].Name
 			paramWidth := MeasureTextWidth(firstParam)
-			svg += fmt.Sprintf(`<tspan x="%f" dy="25">%s</tspan>`, bodyWidth-paramWidth-13.0, firstParam)
+			svg += fmt.Sprintf(`<tspan x="%f" dy="25">%s</tspan>`, bodyWidth-paramWidth-13.0, html.EscapeString(firstParam))
 			for i := 1; i < paramCount; i++ {
 				p := method.Params[i].Name
 				pw := MeasureTextWidth(p)
-				svg += fmt.Sprintf(`<tspan x="%f" dy="25">%s</tspan>`, bodyWidth-pw-13.0, p)
+				svg += fmt.Sprintf(`<tspan x="%f" dy="25">%s</tspan>`, bodyWidth-pw-13.0, html.EscapeString(p))
 			}
 			svg += "</text>" + helpersXML + "</svg>"
 		} else {
 			svg = fmt.Sprintf(`<svg width="%f" height="26" xmlns="http://www.w3.org/2000/svg"><path transform="translate(8,0)" fill="%s" d="m0 0H%fv25H0V20c0-10-8 8-8-7.5s8 2.5 8-7.5z"/><rect fill="%s" x="50" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="18" y="18" font-family="Arial" font-size="11pt"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan></text></svg>`,
-				baseWidth, color, bodyWidth, tagColor, compLabelWidth+26.0, componentName, color, methodDotName)
+				baseWidth, color, bodyWidth, tagColor, compLabelWidth+26.0, html.EscapeString(componentName), color, html.EscapeString(methodDotName))
 		}
 	} else {
 		if paramCount > 0 {
@@ -914,21 +918,21 @@ func GenerateMethodSVG(platform string, componentName string, method *ComponentM
 				svg += "v10c0 10-8-8-8 7.5s8-2.5 8 7.5"
 			}
 			svg += fmt.Sprintf(`v%fH29.5l-6 4-3 0-6-4H8a8 8 0 0 1-8-8z"/><rect fill="%s" x="42" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan>`,
-				svgHeight-(25.0+float64(paramCount)*25.0), tagColor, compLabelWidth+26.0, componentName, color, methodDotName)
+				svgHeight-(25.0+float64(paramCount)*25.0), tagColor, compLabelWidth+26.0, html.EscapeString(componentName), color, html.EscapeString(methodDotName))
 
 			firstParam := method.Params[0].Name
 			paramWidth := MeasureTextWidth(firstParam)
-			svg += fmt.Sprintf(`<tspan x="%f" dy="25">%s</tspan>`, bodyWidth-paramWidth-20.0, firstParam)
+			svg += fmt.Sprintf(`<tspan x="%f" dy="25">%s</tspan>`, bodyWidth-paramWidth-20.0, html.EscapeString(firstParam))
 			for i := 1; i < paramCount; i++ {
 				p := method.Params[i].Name
 				pw := MeasureTextWidth(p)
-				svg += fmt.Sprintf(`<tspan x="%f" dy="25">%s</tspan>`, bodyWidth-pw-20.0, p)
+				svg += fmt.Sprintf(`<tspan x="%f" dy="25">%s</tspan>`, bodyWidth-pw-20.0, html.EscapeString(p))
 			}
 			svg += "</text>" + helpersXML + "</svg>"
 		} else {
 			baseWidth -= 8.0
 			svg = fmt.Sprintf(`<svg width="%f" height="30" xmlns="http://www.w3.org/2000/svg"><path fill="%s" d="m0 8A8 8 0 0 1 8 0H15l6 4 3 0 6-4H%fv25H29.5l-6 4-3 0-6-4H8a8 8 0 0 1-8-8z"/><rect fill="%s" x="42" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan>call</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="9">%s</tspan></text></svg>`,
-				baseWidth, color, bodyWidth, tagColor, compLabelWidth+26.0, componentName, color, methodDotName)
+				baseWidth, color, bodyWidth, tagColor, compLabelWidth+26.0, html.EscapeString(componentName), color, html.EscapeString(methodDotName))
 		}
 	}
 
@@ -1130,7 +1134,7 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 
 	totalWidth := baseWidth + valWidth
 	svg := fmt.Sprintf(`<svg width="%f" height="%f" xmlns="http://www.w3.org/2000/svg"><path fill="%s" d="m0 8A8 8 0 0 1 8 0H15l6 4 3 0 6-4H%fv5c0 10-8-8-8 7.5s8-2.5 8 7.5v%fH29.5l-6 4-3 0-6-4H8a8 8 0 0 1-8-8z"/><rect fill="%s" x="39" rx="4" ry="4" y="5" height="16" width="%f"/><rect fill="%s" x="%f" rx="4" ry="4" y="5" height="16" width="%f"/><text fill="white" x="10" y="18" font-family="Arial" font-size="11pt"><tspan>set</tspan><tspan fill="black" dx="15">%s1</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="8">.</tspan><tspan dx="10" fill="black">%s</tspan><tspan dx="4" fill="%s">▾</tspan><tspan dx="14">to</tspan></text>`,
-		totalWidth, height, color, baseWidth, height-25.0, tagColor, compWidth+26.0, tagColor, compWidth+79.0, propWidth+26.0, componentName, color, propName, color)
+		totalWidth, height, color, baseWidth, height-25.0, tagColor, compWidth+26.0, tagColor, compWidth+79.0, propWidth+26.0, html.EscapeString(componentName), color, html.EscapeString(propName), color)
 	svg += helpersXML + "</svg>"
 
 	return svg
@@ -1142,6 +1146,9 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 	defaultValue := prop.DefaultValue
 
 	nameWidth := int(15.0 + MeasureTextWidth(name))
+	// The property name is interpolated into the SVG text below;
+	// escape it once here (widths keep measuring the raw name).
+	escName := html.EscapeString(name)
 
 	var svg string
 	switch platform {
@@ -1149,7 +1156,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 		if editorType == "color" {
 			colorCode := "#" + html.EscapeString(sanitizeDesignerColorHex(defaultValue))
 			svg = fmt.Sprintf(`<svg fill="none" height="50" stroke="none" width="275" xmlns="http://www.w3.org/2000/svg"><rect fill="#f8f9f3" height="50" width="275" x="0" y="0"/> <text fill="#555555" font-family="Arial" font-size="14" x="5" y="18">%s</text><circle cx="%d" cy="8" fill="#ffffff" r="6" stroke="#bbbbb9" stroke-width="1"/><text fill="#808080" font-family="Arial" font-size="9" x="%f" y="12">?</text><circle cx="15" cy="35" r="9" fill="%s" stroke="#000000" stroke-width="1" /><text fill="#555555" font-family="Arial" font-size="12" x="35" y="39">Default</text></svg>`,
-				name, nameWidth, float64(nameWidth)-2.5, colorCode)
+				escName, nameWidth, float64(nameWidth)-2.5, colorCode)
 		} else if editorType == "boolean" {
 			isTrue := defaultValue == "True" || defaultValue == "true"
 			rectXML := `<rect x="5" y="25" width="16" height="16" rx="2" fill="#fff" stroke="#808080" stroke-width="1" />`
@@ -1159,7 +1166,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 				checkmarkXML = `<path d="M8 33 L12 37 L18 28" fill="none" stroke="#fff" stroke-width="2" />`
 			}
 			svg = fmt.Sprintf(`<svg fill="none" height="50" stroke="none" width="275" xmlns="http://www.w3.org/2000/svg"><rect fill="#f8f9f3" height="50" width="275" x="0" y="0"/> <text fill="#555555" font-family="Arial" font-size="14" x="5" y="18">%s</text><circle cx="%d" cy="8" fill="#ffffff" r="6" stroke="#bbbbb9" stroke-width="1"/><text fill="#808080" font-family="Arial" font-size="9" x="%f" y="12">?</text>%s%s</svg>`,
-				name, nameWidth, float64(nameWidth)-2.5, rectXML, checkmarkXML)
+				escName, nameWidth, float64(nameWidth)-2.5, rectXML, checkmarkXML)
 		} else if editorType == "choices" || editorType == "typeface" {
 			val := defaultValue
 			if editorType == "typeface" && defaultValue == "0" {
@@ -1168,7 +1175,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 			val = html.EscapeString(truncateVal(val, 23))
 			boxWidth := int(5.0 + MeasureTextWidth(val+" ▾") + 5.0)
 			svg = fmt.Sprintf(`<svg fill="none" height="60" stroke="none" width="275" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="275" height="60" fill="#f8f9f3" /><text fill="#555555" font-family="Arial" font-size="14" x="5" y="18">%s</text><circle cx="%d" cy="8" fill="#ffffff" r="6" stroke="#bbbbb9" stroke-width="1"/><text fill="#808080" font-family="Arial" font-size="9" x="%f" y="12">?</text><rect fill="#ffffff" height="25" width="%d" rx="2" ry="2" stroke="#bbbbb9" stroke-width="1" x="5" y="25"/><text fill="#555555" font-family="Arial" font-size="12" x="10" y="41">%s ▾</text></svg>`,
-				name, nameWidth, float64(nameWidth)-2.5, boxWidth, val)
+				escName, nameWidth, float64(nameWidth)-2.5, boxWidth, val)
 		} else {
 			val := defaultValue
 			if editorType == "asset" {
@@ -1176,7 +1183,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 			}
 			val = html.EscapeString(truncateVal(val, 20))
 			svg = fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="275" height="60" fill="none" stroke="none"><rect x="0" y="0" width="275" height="60" fill="#f8f9f3" /><rect x="5" y="25" width="175" height="30" rx="5" ry="5" fill="#ffffff" stroke="#cccccc" stroke-width="1" /><text x="10" y="18" font-family="Arial" font-size="12" fill="#555555">%s</text><circle cx="%d" cy="10" r="7" fill="#ffffff" stroke="#bbbbb9" stroke-width="1" /><text x="%f" y="14" font-family="Arial" font-size="10" fill="#808080">?</text><text x="15" y="45" font-family="Arial" font-size="12" fill="#555555">%s</text></svg>`,
-				name, nameWidth, float64(nameWidth)-2.5, val)
+				escName, nameWidth, float64(nameWidth)-2.5, val)
 		}
 
 	case "kodular":
@@ -1184,10 +1191,10 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 		if editorType == "color" {
 			colorCode := "#" + html.EscapeString(sanitizeDesignerColorHex(defaultValue))
 			svg = fmt.Sprintf(`<svg width="300" height="70" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="70" width="300" x="0" y="0" /><rect x="10" y="20" width="280" height="40" rx="6" ry="6" fill="#ffffff" stroke="#000000" stroke-width="1" /><rect x="25" y="10" width="%d" height="15" fill="#ffffff" /><text x="30" y="21" font-family="Arial" font-size="12" fill="#000000">%s</text><circle cx="25" cy="40" r="7" fill="%s" stroke="#bbbbb9" stroke-width="1" /><text x="42" y="43" font-family="Arial" font-size="14" fill="#000000">%sFF</text></svg>`,
-				nameWidth, name, colorCode, strings.ToUpper(colorCode))
+				nameWidth, escName, colorCode, strings.ToUpper(colorCode))
 		} else if editorType == "asset" {
 			svg = fmt.Sprintf(`<svg width="300" height="70" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="70" width="300" x="0" y="0" /><rect x="10" y="20" width="280" height="40" rx="6" ry="6" fill="#ffffff" stroke="#000000" stroke-width="1" /><rect x="25" y="10" width="%d" height="15" fill="#ffffff" /><text x="30" y="21" font-family="Arial" font-size="12" fill="#000000">%s</text><text x="15" y="45" font-family="Arial" font-size="14" fill="#000000">None</text><text x="175" y="45" font-family="Arial" font-size="14" fill="#000000">˅</text><line x1="200" y1="20" x2="200" y2="60" stroke="#000000" stroke-width="1"/><g transform="translate(210,24) scale(1.2)"><path d="M2 14.5C2 16.9853 4.01472 19 6.5 19H18.5C20.433 19 22 17.433 22 15.5C22 13.7367 20.6961 12.278 18.9999 12.0354C19.009 10.2322 18.3256 8.4261 16.9497 7.05025C14.2161 4.31658 9.78392 4.31658 7.05025 7.05025C6.15091 7.9496 5.54744 9.03278 5.23984 10.1788C3.36791 10.7238 2 12.4522 2 14.5Z" fill="#ffffff" stroke="#000000" stroke-width="2" stroke-linejoin="round"/><path d="M14.0002 11L12.0002 9M12.0002 9L10.0002 11M12.0002 9L12.0002 15" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(245,24) scale(1.3)"><path d="M10.7071 10.7071C10.3166 11.0976 9.68342 11.0976 9.29289 10.7071C8.90237 10.3166 8.90237 9.68342 9.29289 9.29289L15.2929 3.29289C15.6834 2.90237 16.3166 2.90237 16.7071 3.29289C17.0976 3.68342 17.0976 4.31658 16.7071 4.70711L10.7071 10.7071Z" fill="#000000"/><path d="M15 15V11.5C15 10.9477 15.4477 10.5 16 10.5C16.5523 10.5 17 10.9477 17 11.5V16C17 16.5523 16.5523 17 16 17H4C3.44772 17 3 16.5523 3 16V4C3 3.44772 3.44772 3 4 3H8.5C9.05228 3 9.5 3.44772 9.5 4C9.5 4.55228 9.05228 5 8.5 5H5V15H15Z" fill="#000000"/><path d="M17 8C17 8.55228 16.5523 9 16 9C15.4477 9 15 8.55228 15 8V4C15 3.44772 15.4477 3 16 3C16.5523 3 17 3.44772 17 4V8Z" fill="#000000"/><path d="M12 5C11.4477 5 11 4.55228 11 4C11 3.44772 11.4477 3 12 3H16C16.5523 3 17 3.44772 17 4C17 4.55228 16.5523 5 16 5H12Z" fill="#000000"/></g></svg>`,
-				nameWidth, name)
+				nameWidth, escName)
 		} else if editorType == "boolean" {
 			isTrue := defaultValue == "True" || defaultValue == "true"
 			rectXML := `<rect x="10" y="15" width="16" height="16" rx="2" fill="#fff" stroke="#808080" stroke-width="1" />`
@@ -1197,7 +1204,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 				checkmarkXML = `<path d="M12 20 L16 25 L23 19" fill="none" stroke="#fff" stroke-width="2" />`
 			}
 			svg = fmt.Sprintf(`<svg fill="none" height="40" stroke="none" width="300" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="40" width="300" x="0" y="0"/>%s%s<text fill="#555555" font-family="Arial" font-size="14" x="35" y="28">%s</text></svg>`,
-				rectXML, checkmarkXML, name)
+				rectXML, checkmarkXML, escName)
 		} else if editorType == "choices" || editorType == "typeface" {
 			val := defaultValue
 			if editorType == "typeface" && defaultValue == "0" {
@@ -1205,15 +1212,15 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 			}
 			val = html.EscapeString(truncateVal(val, 30))
 			svg = fmt.Sprintf(`<svg width="300" height="70" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="70" width="300" x="0" y="0" /><rect x="10" y="20" width="280" height="40" rx="6" ry="6" fill="#ffffff" stroke="#000000" stroke-width="1" /><rect x="25" y="10" width="%d" height="15" fill="#ffffff" /><text x="30" y="21" font-family="Arial" font-size="12" fill="#000000">%s</text><text x="15" y="43" font-family="Arial" font-size="14" fill="#000000">%s</text><text x="270" y="45" font-family="Arial" font-size="14" width="20" fill="#000000">˅</text></svg>`,
-				nameWidth, name, val)
+				nameWidth, escName, val)
 		} else {
 			val := html.EscapeString(truncateVal(defaultValue, 25))
 			if val != "" {
 				svg = fmt.Sprintf(`<svg width="300" height="70" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="70" width="300" x="0" y="0" /><rect x="10" y="20" width="280" height="40" rx="6" ry="6" fill="#ffffff" stroke="#000000" stroke-width="1" /><rect x="25" y="10" width="%d" height="15" fill="#ffffff" /><text x="30" y="21" font-family="Arial" font-size="12" fill="#000000">%s</text><text x="15" y="45" font-family="Arial" font-size="16" fill="#000000">%s</text></svg>`,
-					nameWidth, name, val)
+					nameWidth, escName, val)
 			} else {
 				svg = fmt.Sprintf(`<svg width="300" height="60" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="60" width="300" x="0" y="0" /><rect x="10" y="10" width="280" height="40" rx="6" ry="6" fill="#ffffff" stroke="#000000" stroke-width="1" /><text x="15" y="35" font-family="Arial" font-size="16" fill="#000000">%s</text></svg>`,
-					name)
+					escName)
 			}
 		}
 
@@ -1226,7 +1233,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 			// 01, nearly transparent.
 			colorCode := html.EscapeString(sanitizeDesignerColorHex(defaultValue))
 			svg = fmt.Sprintf(`<svg width="310" height="70" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="70" width="310" x="0" y="0" /><rect x="10" y="12" width="280" height="50" rx="2" ry="2" fill="#ffffff" stroke="#e1e1e1" stroke-width="2" /><rect x="25" y="11" width="%d" height="15" fill="#ffffff" /><text x="30" y="16" font-family="Arial" font-size="12" fill="#828282">%s</text><circle cx="299" cy="10" fill="#ffffff" r="5" stroke="#4a4a4a" stroke-width="2"/><text x="298" y="14" fill="#000000" font-family="Arial" font-size="11">i</text><circle cx="33" cy="40" r="8" fill="#%s" stroke="#000000" stroke-width="2" /><text x="53" y="43" font-family="Arial" font-size="14" fill="#000000">#%sFF</text></svg>`,
-				nameWidth, name, colorCode, strings.ToUpper(colorCode))
+				nameWidth, escName, colorCode, strings.ToUpper(colorCode))
 		} else if editorType == "boolean" {
 			isTrue := defaultValue == "True" || defaultValue == "true"
 			rectXML := `<rect x="23" y="15" width="16" height="16" rx="0" fill="#fff" stroke="#000000" stroke-width="1" />`
@@ -1236,7 +1243,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 				checkmarkXML = `<path d="M26 21 L29 27 L39 18" fill="none" stroke="#fff" stroke-width="2" />`
 			}
 			svg = fmt.Sprintf(`<svg fill="none" height="40" stroke="none" width="310" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="40" width="310" x="0" y="0"/>%s%s<text fill="#555555" font-family="Arial" font-size="14" x="53" y="28">%s</text><circle cx="%d" cy="11" fill="#ffffff" r="5" stroke="#4a4a4a" stroke-width="2"/><text x="%d" y="16" fill="#000000" font-family="Arial" font-size="11">i</text></svg>`,
-				rectXML, checkmarkXML, name, nameWidth+57, nameWidth+56)
+				rectXML, checkmarkXML, escName, nameWidth+57, nameWidth+56)
 		} else if editorType == "choices" || editorType == "asset" || editorType == "typeface" {
 			val := defaultValue
 			if editorType == "typeface" && defaultValue == "0" {
@@ -1249,21 +1256,21 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 			}
 			arrowX := int(30.0 + MeasureTextWidth(val) + 10.0)
 			svg = fmt.Sprintf(`<svg width="310" height="70" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="70" width="310" x="0" y="0" /><rect x="10" y="12" width="280" height="50" rx="2" ry="2" fill="#ffffff" stroke="#e1e1e1" stroke-width="2" /><rect x="25" y="11" width="%d" height="15" fill="#ffffff" /><text x="30" y="16" font-family="Arial" font-size="12" fill="#828282">%s</text><circle cx="299" cy="10" fill="#ffffff" r="5" stroke="#4a4a4a" stroke-width="2"/><text x="298" y="14" fill="#000000" font-family="Arial" font-size="11">i</text><text x="30" y="40" fill="#000000" font-family="Arial" font-size="15">%s</text><text x="%d" y="40" fill="#828282" font-family="Arial" font-size="14">˅</text></svg>`,
-				nameWidth, name, val, arrowX)
+				nameWidth, escName, val, arrowX)
 		} else if defaultValue != "" {
 			val := html.EscapeString(truncateVal(defaultValue, 25))
 			svg = fmt.Sprintf(`<svg width="310" height="70" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="70" width="310" x="0" y="0" /><rect x="10" y="12" width="280" height="50" rx="2" ry="2" fill="#ffffff" stroke="#e1e1e1" stroke-width="2" /><rect x="25" y="11" width="%d" height="15" fill="#ffffff" /><text x="30" y="16" font-family="Arial" font-size="12" fill="#828282">%s</text><circle cx="299" cy="10" fill="#ffffff" r="5" stroke="#4a4a4a" stroke-width="2"/><text x="298" y="14" fill="#000000" font-family="Arial" font-size="11">i</text><text x="30" y="43" fill="#000000" font-family="Arial" font-size="15">%s</text></svg>`,
-				nameWidth, name, val)
+				nameWidth, escName, val)
 		} else {
 			svg = fmt.Sprintf(`<svg width="310" height="70" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="70" width="310" x="0" y="0" /><rect x="10" y="12" width="280" height="50" rx="2" ry="2" fill="#ffffff" stroke="#e1e1e1" stroke-width="2" /><circle cx="299" cy="10" fill="#ffffff" r="5" stroke="#4a4a4a" stroke-width="2"/><text x="298" y="14" fill="#000000" font-family="Arial" font-size="11">i</text><text x="24" y="40" font-family="Arial" font-size="15" fill="#828282">%s</text></svg>`,
-				name)
+				escName)
 		}
 
 	case "androidbuilder":
 		if editorType == "color" {
 			colorCode := html.EscapeString(sanitizeDesignerColorHex(defaultValue))
 			svg = fmt.Sprintf(`<svg width="300" height="80" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="80" width="300" x="0" y="0" /><text x="10" y="20" font-family="Arial" font-size="14" fill="#000000">%s</text><rect x="10" y="30" width="280" height="40" rx="1" ry="1" fill="#ffffff" stroke="#000000" stroke-width="0.7" /><rect x="20" y="40" width="20" height="20" rx="1" ry="1" fill="#%s" stroke="#000000" stroke-width="0.3" /><text x="55" y="55" font-family="Arial" font-size="14" fill="#000000">#%sFF</text></svg>`,
-				name, colorCode, strings.ToUpper(colorCode))
+				escName, colorCode, strings.ToUpper(colorCode))
 		} else if editorType == "boolean" {
 			isTrue := defaultValue == "True" || defaultValue == "true"
 			rectXML := `<rect x="15" y="25" width="16" height="16" rx="2" fill="#fff" stroke="#808080" stroke-width="1" />`
@@ -1273,7 +1280,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 				checkmarkXML = `<path d="M17 30 L21 36 L30 28" fill="none" stroke="#fff" stroke-width="2" />`
 			}
 			svg = fmt.Sprintf(`<svg fill="none" height="50" stroke="none" width="300" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="50" width="300" x="0" y="0"/> <text fill="#555555" font-family="Arial" font-size="14" x="10" y="18">%s</text>%s%s</svg>`,
-				name, rectXML, checkmarkXML)
+				escName, rectXML, checkmarkXML)
 		} else {
 			val := defaultValue
 			if editorType == "asset" {
@@ -1289,7 +1296,7 @@ func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) strin
 				val = fmt.Sprintf(`<text x="20" y="55" font-family="Arial" font-size="14" fill="#000000">%s</text>`, val)
 			}
 			svg = fmt.Sprintf(`<svg width="300" height="80" xmlns="http://www.w3.org/2000/svg"><rect fill="#ffffff" height="80" width="300" x="0" y="0" /><text x="10" y="20" font-family="Arial" font-size="14" fill="#000000">%s</text><rect x="10" y="30" width="280" height="40" rx="1" ry="1" fill="#ffffff" stroke="#000000" stroke-width="0.7" />%s</svg>`,
-				name, val)
+				escName, val)
 		}
 	}
 
