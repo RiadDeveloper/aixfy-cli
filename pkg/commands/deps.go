@@ -79,17 +79,44 @@ func isLFSpointerFile(path string) bool {
 	return strings.HasPrefix(string(head[:n]), "version https://git-lfs.github.com/spec/v1")
 }
 
-// isValidJarFile reports whether path is a readable ZIP archive.
-// Magic bytes alone pass truncated/corrupt jars (the central
-// directory is what a truncated file is missing), so the file is
-// opened as a zip: a corrupt jar fails here instead of later, inside
-// javac or the Gradle launcher, with a confusing error.
+// isValidJarFile reports whether path is a readable ZIP archive
+// whose entries are intact. Opening the central directory alone
+// (the old check) passes a jar whose entry data is truncated: the
+// central directory says how big each entry is, but nothing
+// verified the bytes are actually there. So every entry is checked
+// too: DataOffset reads its local header and fails unless the
+// PK\x03\x04 signature is present at the recorded offset, and the
+// declared compressed size must fit inside the file. That catches
+// truncated/torn entries without decompressing anything: a
+// multi-MB jar is validated by reading only its headers. Entry
+// *contents* are still not verified — that needs a CRC pass over
+// the decompressed data — so corruption inside an entry is caught
+// later, when the entry is actually read.
 func isValidJarFile(path string) bool {
-	r, err := zip.OpenReader(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
-	_ = r.Close()
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	size := fi.Size()
+	r, err := zip.NewReader(f, size)
+	if err != nil {
+		return false
+	}
+	for _, fh := range r.File {
+		dataOff, err := fh.DataOffset()
+		if err != nil {
+			return false
+		}
+		// The declared compressed bytes must actually be in the file.
+		if dataOff > size || uint64(size-dataOff) < fh.CompressedSize64 {
+			return false
+		}
+	}
 	return true
 }
 
