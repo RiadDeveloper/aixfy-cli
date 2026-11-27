@@ -361,6 +361,29 @@ func TestRestoreToolBackupIgnoresNonManagedFiles(t *testing.T) {
 	}
 }
 
+// B-P2-8: a leftover backup from an earlier crashed run must not
+// be restored by this run's rollback — only files this run
+// applied are ever put back. Here the backup dir holds a stale
+// tools/b.jar (backed up by a crashed run, never touched by this
+// one) next to the applied tools/a.jar: after rollback, a.jar is
+// restored to its old bytes and b.jar keeps its good bytes.
+func TestRestoreToolBackupIgnoresStaleLeftovers(t *testing.T) {
+	libRoot := t.TempDir()
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	writeTestFile(t, backupDir, "tools/a.jar", "old-a")
+	writeTestFile(t, backupDir, "tools/b.jar", "stale-b")
+	writeTestFile(t, libRoot, "tools/a.jar", "new-a")
+	writeTestFile(t, libRoot, "tools/b.jar", "good-b")
+
+	restoreToolBackup(libRoot, backupDir, []string{"tools/a.jar"})
+	if got, _ := os.ReadFile(filepath.Join(libRoot, "tools", "a.jar")); string(got) != "old-a" {
+		t.Fatalf("rollback did not restore the applied file: tools/a.jar = %q, want old-a", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(libRoot, "tools", "b.jar")); string(got) != "good-b" {
+		t.Fatalf("rollback overwrote an untouched file from a stale backup: tools/b.jar = %q, want good-b", got)
+	}
+}
+
 // Layout redesign (2026-11-23): `aixfy upgrade` migrates an old
 // lib/ install to the new layout in place before comparing the
 // manifest. Tool dirs move to their new homes (d8.jar/r8.jar to

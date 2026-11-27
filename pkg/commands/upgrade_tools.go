@@ -530,15 +530,32 @@ func applyToolUpdateWithSig(libRoot, extractDir, backupDir string, manifest *too
 // It must be the applied list, NOT the full change set: a file the
 // update never got to (e.g. one that failed the pre-install checksum)
 // still holds its good old bytes, and "rolling it back" would delete
-// it. Best effort throughout: it is the rollback path, so a single
+// it. The same applies to leftovers in the backup dir from an
+// earlier crashed run: only files this run applied are ever
+// restored, so a stale backup never overwrites a good file. Best
+// effort throughout: it is the rollback path, so a single
 // unrestorable file must not stop the rest.
 func restoreToolBackup(libRoot, backupDir string, applied []string) {
+	// The applied set is the ONLY authority on what this run
+	// touched: the backup dir can hold leftovers from an earlier
+	// crashed run, and restoring those would overwrite good
+	// files this run never changed (or keep a half-new file the
+	// rollback should remove). Names carry a " (removed)" suffix
+	// for removals; the suffix is stripped here, since the
+	// backup file itself has the plain name.
+	appliedSet := make(map[string]bool, len(applied))
+	for _, entry := range applied {
+		appliedSet[strings.TrimSuffix(entry, " (removed)")] = true
+	}
 	_ = filepath.WalkDir(backupDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
 		rel, err := filepath.Rel(backupDir, path)
 		if err != nil {
+			return nil
+		}
+		if !appliedSet[filepath.ToSlash(rel)] {
 			return nil
 		}
 		// Only ever restore a confined tool path: the backup dir
@@ -561,7 +578,7 @@ func restoreToolBackup(libRoot, backupDir string, applied []string) {
 			return nil
 		}
 		rel, err := filepath.Rel(backupDir, path)
-		if err == nil {
+		if err == nil && appliedSet[filepath.ToSlash(rel)] {
 			backedUp[filepath.ToSlash(rel)] = true
 		}
 		return nil
