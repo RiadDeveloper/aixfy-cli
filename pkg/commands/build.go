@@ -3372,12 +3372,17 @@ func restoreKotlinModuleEntries(jarPath string, modules map[string][]byte) error
 // .aix into an 11 MB one.
 //
 // Only scratch names are removed, never real outputs: the
-// predicate matches a known temp suffix or prefix, so
-// AndroidRuntime.jar, components.json, staged .aar/.jar/.so files
-// and assets are never touched. A file that cannot be removed is
-// warned about, not fatal: assemble() skips scratch files while
-// packing anyway, so the build still ships clean. Best-effort by
-// design — the sweep must never fail a build.
+// predicate matches only the exact temp shapes the tool itself
+// produces (see utils.IsBuildScratchFile), so AndroidRuntime.jar,
+// components.json, staged .aar/.jar/.so files and assets are never
+// touched — including a user asset that happens to be called
+// `data.tmp` or `notes.temp` (D-P2-24). Note the sweep walks the
+// WHOLE staging dir, staged user assets under `raw/assets/` included:
+// what protects them is the narrowness of the matcher, not any
+// directory exclusion. A file that cannot be removed is warned
+// about, not fatal: assemble() skips scratch files while packing
+// anyway, so the build still ships clean. Best-effort by design —
+// the sweep must never fail a build.
 func (bc *BuildCommand) sweepStaleScratchFiles() {
 	rawDir := bc.fs.BuildRawDir()
 	_ = filepath.WalkDir(rawDir, func(path string, d os.DirEntry, err error) error {

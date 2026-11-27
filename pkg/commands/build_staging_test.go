@@ -51,7 +51,10 @@ func TestSweepStaleScratchFiles(t *testing.T) {
 	writeStagingFile(t, raw, "files/.AndroidRuntime.jar.relocated.987654321.tmp", "stale-relocator-temp")
 	writeStagingFile(t, raw, "files/.aixfy-copy-123456", "stale-copy-temp")
 	writeStagingFile(t, raw, ".aixfy-jar-789", "stale-jar-temp")
-	writeStagingFile(t, raw, "files/subdir/nested.tmp", "stale-nested-temp")
+	writeStagingFile(t, raw, "files/subdir/.gson.relocated.jar.42.tmp", "stale-nested-relocator-temp")
+	// D-P2-24: a plain .tmp file is a REAL file, not scratch — a user
+	// asset may be called data.tmp, and it must survive the sweep.
+	writeStagingFile(t, raw, "files/subdir/nested.tmp", "user-asset")
 
 	bc.sweepStaleScratchFiles()
 
@@ -59,7 +62,7 @@ func TestSweepStaleScratchFiles(t *testing.T) {
 		"files/.AndroidRuntime.jar.relocated.987654321.tmp",
 		"files/.aixfy-copy-123456",
 		".aixfy-jar-789",
-		"files/subdir/nested.tmp",
+		"files/subdir/.gson.relocated.jar.42.tmp",
 	} {
 		if _, err := os.Stat(filepath.Join(raw, gone)); !os.IsNotExist(err) {
 			t.Errorf("sweep left stale scratch file behind: %s", gone)
@@ -70,6 +73,7 @@ func TestSweepStaleScratchFiles(t *testing.T) {
 		"files/AndroidRuntime.jar",
 		"files/component_build_infos.json",
 		"classes.jar",
+		"files/subdir/nested.tmp",
 	} {
 		if _, err := os.Stat(filepath.Join(raw, kept)); err != nil {
 			t.Errorf("sweep removed a real output %s: %v", kept, err)
@@ -125,6 +129,52 @@ func TestAssembleSkipsStaleScratchFiles(t *testing.T) {
 	// the staging dir, so a later build cannot pick them up.
 	if _, err := os.Stat(filepath.Join(raw, "files", ".AndroidRuntime.jar.relocated.987654321.tmp")); !os.IsNotExist(err) {
 		t.Errorf("assemble left the stale .tmp in the staging dir")
+	}
+}
+
+// TestSweepKeepsUserTmpAsset (D-P2-24): the sweep walks the whole
+// staging dir INCLUDING raw/assets/, and IsBuildScratchFile used to
+// match any .tmp/.temp name — so a real user asset called data.tmp
+// was deleted before it could ship. The matcher is narrow now: the
+// asset must survive the sweep and land in the .aix.
+func TestSweepKeepsUserTmpAsset(t *testing.T) {
+	bc, dir := newStagingTestBuildCommand(t)
+	raw := bc.fs.BuildRawDir()
+	writeStagingFile(t, raw, "components.json", `[{"type":"com.example.proptest.PropTest","name":"PropTest"}]`)
+	writeStagingFile(t, raw, "files/component_build_infos.json", `[]`)
+	writeStagingFile(t, raw, "files/AndroidRuntime.jar", "runtime")
+	writeStagingFile(t, raw, "classes.jar", "dex")
+	writeStagingFile(t, raw, "assets/data.tmp", "user-asset-tmp")
+	writeStagingFile(t, raw, "assets/notes.temp", "user-asset-temp")
+
+	cfg := &config.Config{Version: "1.0"}
+	if err := bc.assemble(cfg); err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	for _, kept := range []string{"assets/data.tmp", "assets/notes.temp"} {
+		if _, err := os.Stat(filepath.Join(raw, kept)); err != nil {
+			t.Errorf("sweep deleted the user asset %s: %v", kept, err)
+		}
+	}
+	aixPath := filepath.Join(dir, "out", "com.example.proptest.aix")
+	zr, err := zip.OpenReader(aixPath)
+	if err != nil {
+		t.Fatalf("open built .aix: %v", err)
+	}
+	defer zr.Close()
+	for _, want := range []string{
+		"com.example.proptest/assets/data.tmp",
+		"com.example.proptest/assets/notes.temp",
+	} {
+		found := false
+		for _, f := range zr.File {
+			if f.Name == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("built .aix is missing the user asset %s", want)
+		}
 	}
 }
 
