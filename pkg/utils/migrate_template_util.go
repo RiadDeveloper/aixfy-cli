@@ -601,7 +601,40 @@ func GenerateAndroidManifest(buildInfos []ComponentBuildInfo, destProjectDir str
 	if err := os.MkdirAll(filepath.Dir(manifestPath), 0755); err != nil {
 		return err
 	}
-	return os.WriteFile(manifestPath, []byte(sb.String()), 0644)
+	// D-P2-32: back up a hand-written manifest before
+	// overwriting it — the old code destroyed it with no copy
+	// anywhere. backupIfExists keeps the first
+	// <path>.pre-aixfy.bak (the same convention the migration
+	// scaffold uses for README/.gitignore/editor files).
+	if err := backupIfExists(manifestPath); err != nil {
+		return err
+	}
+	if err := os.WriteFile(manifestPath, []byte(sb.String()), 0644); err != nil {
+		// The write failed midway (e.g. disk full) and may
+		// have truncated the original: put the backup back
+		// and say so, instead of leaving a half-written
+		// manifest behind.
+		if rerr := restoreManifestBackup(manifestPath); rerr != nil {
+			return fmt.Errorf("failed to write %s: %v (failed to restore backup: %v)", manifestPath, err, rerr)
+		}
+		return fmt.Errorf("failed to write %s: %v (original restored from backup)", manifestPath, err)
+	}
+	return nil
+}
+
+// restoreManifestBackup copies <path>.pre-aixfy.bak back over
+// path after a failed overwrite. CopyFile is atomic (temp file +
+// rename) and preserves the backup's permission bits. When the
+// backup predates this run (backupIfExists keeps the first one),
+// the restored content is that first backup — the hand-written
+// original — not the just-overwritten generated file, which a
+// re-run regenerates.
+func restoreManifestBackup(path string) error {
+	bak := path + ".pre-aixfy.bak"
+	if _, err := os.Stat(bak); err != nil {
+		return err
+	}
+	return CopyFile(bak, path)
 }
 
 // StripLegacyAnnotations removes legacy class annotations.

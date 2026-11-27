@@ -622,6 +622,90 @@ func TestExtractAixAssetsZipSlip(t *testing.T) {
 	}
 }
 
+func TestGenerateAndroidManifestBacksUpExisting(t *testing.T) {
+	// D-P2-32: a hand-written src/AndroidManifest.xml was
+	// overwritten with no backup anywhere. Generating over one
+	// must keep its content in <path>.pre-aixfy.bak.
+	tmpDir := t.TempDir()
+	manifestPath := filepath.Join(tmpDir, "src", "AndroidManifest.xml")
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	original := "<manifest><!-- hand-written, do not lose --></manifest>\n"
+	if err := os.WriteFile(manifestPath, []byte(original), 0644); err != nil {
+		t.Fatal(err)
+	}
+	infos := []ComponentBuildInfo{
+		{Type: "com.example.Foo", Activities: []string{`<activity android:name=".FooActivity"/>`}},
+	}
+	if err := GenerateAndroidManifest(infos, tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "FooActivity") {
+		t.Fatalf("generated manifest missing the new content:\n%s", data)
+	}
+	bak, err := os.ReadFile(manifestPath + ".pre-aixfy.bak")
+	if err != nil {
+		t.Fatalf("no backup of the hand-written manifest: %v", err)
+	}
+	if string(bak) != original {
+		t.Fatalf("backup holds %q, want the original %q", bak, original)
+	}
+}
+
+func TestRestoreManifestBackup(t *testing.T) {
+	// D-P2-32: the restore half — a manifest truncated by a
+	// failed write must come back from its backup byte-for-byte.
+	tmpDir := t.TempDir()
+	manifestPath := filepath.Join(tmpDir, "src", "AndroidManifest.xml")
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	original := "<manifest><!-- hand-written --></manifest>\n"
+	if err := os.WriteFile(manifestPath, []byte(original), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestPath+".pre-aixfy.bak", []byte(original), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the failed write: a half-written manifest.
+	if err := os.WriteFile(manifestPath, []byte("<manifest><appl"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreManifestBackup(manifestPath); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != original {
+		t.Fatalf("restored manifest is %q, want %q", data, original)
+	}
+}
+
+func TestGenerateAndroidManifestBackupFailure(t *testing.T) {
+	// D-P2-32: when the existing manifest cannot even be backed
+	// up (here it is a directory, unreadable as a file), the
+	// generation must fail loudly instead of overwriting it.
+	tmpDir := t.TempDir()
+	manifestPath := filepath.Join(tmpDir, "src", "AndroidManifest.xml")
+	if err := os.MkdirAll(manifestPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+	infos := []ComponentBuildInfo{{Type: "com.example.Foo"}}
+	if err := GenerateAndroidManifest(infos, tmpDir); err == nil {
+		t.Fatal("expected an error when the existing manifest cannot be backed up")
+	}
+	if fi, err := os.Stat(manifestPath); err != nil || !fi.IsDir() {
+		t.Fatal("the existing manifest directory must be left untouched")
+	}
+}
+
 func TestGenerateAndroidManifestMultiComponent(t *testing.T) {
 	// P0-6: two components -> one <application>, valid XML, no
 	// duplicated permissions, backslashes preserved.
