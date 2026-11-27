@@ -131,7 +131,12 @@ for j in "$STDLIB" "$STDLIB7" "$STDLIB8" "$ANNOT" "$COMMONMARK" "$AUTOLINK_EXT" 
   unzip -o -q "$j"
 done
 cp -r "$WORK/classes/"* .
-cp -r "$PROJ/src/main/resources/"* . 2>/dev/null || true
+# C-P2-1: the resources copy used to be `|| true` — a missing
+# resources dir (or a failed copy) silently shipped a processor jar
+# with no service registration. The service file must exist.
+SVC_FILE="$PROJ/src/main/resources/META-INF/services/javax.annotation.processing.Processor"
+[ -f "$SVC_FILE" ] || { echo "MISSING: $SVC_FILE (processor service registration)"; exit 1; }
+cp -r "$PROJ/src/main/resources/"* .
 # merge META-INF/services (append, dedupe) - only the processor service exists, keep as is
 rm -f META-INF/*.SF META-INF/*.DSA META-INF/*.RSA
 find . -name "LICENSE*" -o -name "NOTICE*" -o -name "about.html" -o -name "readme.txt" | xargs -r rm -f
