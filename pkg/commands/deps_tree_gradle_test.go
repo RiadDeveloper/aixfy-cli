@@ -138,3 +138,28 @@ func TestDepsTreeShowsGradleTransitives(t *testing.T) {
 		t.Errorf("edgeless box must print the re-sync hint:\n%s", flat)
 	}
 }
+
+// TestGradleResolverScriptAccessors pins the NEW-12 fix: the
+// printDependencyGraph task's walk closure read dep.moduleVersion.id,
+// but ResolvedDependency.getModuleVersion() returns the version
+// STRING itself — so every real Gradle sync died with "No such
+// property: id for class: java.lang.String". The group/name/version
+// live directly on the dependency. The template is rendered here
+// (no Gradle run) so this exact mistake cannot come back silently.
+func TestGradleResolverScriptAccessors(t *testing.T) {
+	script := gradleResolverBuildScript("mavenCentral()\n", "", "\tdownloadDependencies \"org.jetbrains.kotlin:kotlin-stdlib:2.4.21\"\n")
+	if !strings.Contains(script, "mavenCentral()") || !strings.Contains(script, "kotlin-stdlib:2.4.21") {
+		t.Fatalf("blocks were not interpolated into the script:\n%s", script)
+	}
+	for _, want := range []string{
+		"dep.moduleGroup", "dep.moduleName", "dep.moduleVersion",
+		"printDependencyGraph", "firstLevelModuleDependencies",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("script is missing %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, "def id = dep.moduleVersion.id") {
+		t.Errorf("script still reads dep.moduleVersion.id (dies on every Gradle sync):\n%s", script)
+	}
+}

@@ -2471,44 +2471,13 @@ func gradleDependenciesBlock(compileCoords, providedCoords []string) (string, er
 	return b.String(), nil
 }
 
-func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string, noSources bool) error {
-	resolverDir := filepath.Join(dc.fs.BuildDir(), "gradle-resolver")
-	if err := os.MkdirAll(resolverDir, 0755); err != nil {
-		return err
-	}
-	defer os.RemoveAll(resolverDir)
-
-	gradleJar, err := dc.fs.ResolveFilePath("tools", services.GradleLauncherJar)
-	if err != nil {
-		return fmt.Errorf("%w: %s not found in tools: %v", errGradleJarUnavailable, services.GradleLauncherJar, err)
-	}
-	// A fresh clone without `git lfs pull` only has the 134-byte LFS pointer
-	// here, not the real ~140 MB jar — java would fail with "corrupt jarfile".
-	// Detect that (and any other non-jar) up front so the caller can fall
-	// back to the built-in Maven instead.
-	if isLFSpointerFile(gradleJar) {
-		return fmt.Errorf("%w: %s is a Git LFS pointer, not the real jar (run `git lfs pull` to download it)", errGradleJarUnavailable, gradleJar)
-	}
-	if !isValidJarFile(gradleJar) {
-		return fmt.Errorf("%w: %s is not a valid jar file", errGradleJarUnavailable, gradleJar)
-	}
-	// Hash-check the launcher against the signed manifest. A
-	// mismatch or a bad manifest signature fails loudly; the
-	// no-manifest cases only warn (see verifyOwnJarFile).
-	if err := verifyOwnJarFile(dc.fs, dc.lgr, gradleJar); err != nil {
-		return err
-	}
-
-	reposBlock := gradleRepositoriesBlock(cfg.Repositories)
-
-	excludesBlock := gradleExcludeRules(cfg.Excludes)
-
-	depsBlock, err := gradleDependenciesBlock(compileCoords, providedCoords)
-	if err != nil {
-		return err
-	}
-
-	buildGradle := `plugins {
+// gradleResolverBuildScript renders the generated Gradle resolver
+// build script. The repositories/excludes/dependencies blocks are
+// passed in so the template itself is testable without running
+// Gradle (a wrong accessor in the graph task once broke every
+// real Gradle sync — see TestGradleResolverScriptAccessors).
+func gradleResolverBuildScript(reposBlock, excludesBlock, depsBlock string) string {
+	return `plugins {
     id 'java'
 }
 
@@ -2586,8 +2555,13 @@ task printDependencyGraph {
             def seen = new HashSet()
             def walk
             walk = { dep, parentKey, path ->
-                def id = dep.moduleVersion.id
-                def gav = "${id.group}:${id.name}:${id.version}"
+                // ResolvedDependency has no moduleVersion.id:
+                // getModuleVersion() returns the version STRING
+                // itself, so dep.moduleVersion.id died with "No such
+                // property: id for class: java.lang.String" on every
+                // real Gradle sync. The group/name/version live
+                // directly on the dependency.
+                def gav = "${dep.moduleGroup}:${dep.moduleName}:${dep.moduleVersion}"
                 def key = keys[gav] ?: gav
                 if (key in path) return
                 if (parentKey != null) {
@@ -2605,6 +2579,47 @@ task printDependencyGraph {
     }
 }
 `
+}
+
+func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string, noSources bool) error {
+	resolverDir := filepath.Join(dc.fs.BuildDir(), "gradle-resolver")
+	if err := os.MkdirAll(resolverDir, 0755); err != nil {
+		return err
+	}
+	defer os.RemoveAll(resolverDir)
+
+	gradleJar, err := dc.fs.ResolveFilePath("tools", services.GradleLauncherJar)
+	if err != nil {
+		return fmt.Errorf("%w: %s not found in tools: %v", errGradleJarUnavailable, services.GradleLauncherJar, err)
+	}
+	// A fresh clone without `git lfs pull` only has the 134-byte LFS pointer
+	// here, not the real ~140 MB jar — java would fail with "corrupt jarfile".
+	// Detect that (and any other non-jar) up front so the caller can fall
+	// back to the built-in Maven instead.
+	if isLFSpointerFile(gradleJar) {
+		return fmt.Errorf("%w: %s is a Git LFS pointer, not the real jar (run `git lfs pull` to download it)", errGradleJarUnavailable, gradleJar)
+	}
+	if !isValidJarFile(gradleJar) {
+		return fmt.Errorf("%w: %s is not a valid jar file", errGradleJarUnavailable, gradleJar)
+	}
+	// Hash-check the launcher against the signed manifest. A
+	// mismatch or a bad manifest signature fails loudly; the
+	// no-manifest cases only warn (see verifyOwnJarFile).
+	if err := verifyOwnJarFile(dc.fs, dc.lgr, gradleJar); err != nil {
+		return err
+	}
+
+	reposBlock := gradleRepositoriesBlock(cfg.Repositories)
+
+	excludesBlock := gradleExcludeRules(cfg.Excludes)
+
+	depsBlock, err := gradleDependenciesBlock(compileCoords, providedCoords)
+	if err != nil {
+		return err
+	}
+
+	buildGradle := gradleResolverBuildScript(reposBlock, excludesBlock, depsBlock)
+
 	if err := os.WriteFile(filepath.Join(resolverDir, "build.gradle"), []byte(buildGradle), 0644); err != nil {
 		return err
 	}
