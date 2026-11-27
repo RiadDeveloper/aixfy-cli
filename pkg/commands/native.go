@@ -2,6 +2,7 @@ package commands
 
 import (
 	"archive/zip"
+	"context"
 	"debug/elf"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/utils"
@@ -1044,4 +1046,25 @@ func exeNameFor(name string) string {
 		return name + ".exe"
 	}
 	return name
+}
+
+// toolVersion runs <path> --version and returns its first output
+// line (cmake prints "cmake version 3.22.1", llvm-strip "LLVM
+// version 19.0.1", GNU strip "GNU strip ... 2.42") — the version
+// identity the build fingerprint records (D-P2-3). "" when the tool
+// cannot run, prints nothing, or does not answer within 10s: a
+// missing/unrunnable tool contributes no version, like a missing
+// tool jar contributes no hash.
+func toolVersion(path string) string {
+	if path == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return ""
+	}
+	first, _, _ := strings.Cut(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
+	return strings.TrimSpace(first)
 }

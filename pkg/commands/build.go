@@ -538,12 +538,27 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// builds with the same fingerprint produce byte-identical output
 	// (reproducible builds), so when nothing changed the previous .aix
 	// is still valid and the whole build can be skipped.
+	// The native toolchain versions are fingerprint inputs
+	// (D-P2-3): a different NDK recompiles the C/C++ sources, a
+	// different CMake reconfigures them, a different strip tool
+	// restrips the staged .so files — all three change the .aix
+	// bytes while every project input stays identical. Resolved
+	// here, where NDK/CMake/strip discovery lives; an absent tool
+	// yields "" and contributes nothing.
+	ndkPath := ""
+	if cfg.Native != nil {
+		ndkPath = cfg.Native.NdkPath
+	}
+	ndkDir, ndkVersion := findNDKWithPath(ndkPath)
 	fpOpts := buildstate.FingerprintOptions{
 		Debug: debugBuild, Proguard: pgBuild, R8: r8Build,
 		ZipOptimize: zipOptimize, Blocks: blocks,
 		Kt:           kt,
 		VersionedAix: versionedAix || cfg.VersionedAix, MinSdk: cfg.MinSDK,
 		Alphabetical: alphabetical,
+		NDKVersion:   ndkVersion,
+		CMakeVersion: toolVersion(findCMake(ndkDir)),
+		StripVersion: toolVersion(findStripTool(ndkPath)),
 	}
 	fp, fpErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts)
 	// auto_version defeats the skip on purpose: the feature's whole

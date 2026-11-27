@@ -975,3 +975,31 @@ func TestDoctorCheckNDKRealSDK(t *testing.T) {
 		t.Errorf("real NDK detail %q does not name r28c and llvm-strip", check.detail)
 	}
 }
+
+// TestToolVersion (D-P2-3): the --version probe behind the
+// fingerprint's toolchain versions — first line only, "" for a
+// missing path or an unrunnable tool.
+func TestToolVersion(t *testing.T) {
+	if got := toolVersion(""); got != "" {
+		t.Fatalf("toolVersion(\"\") = %q, want \"\"", got)
+	}
+	if got := toolVersion(filepath.Join(t.TempDir(), "no-such-tool")); got != "" {
+		t.Fatalf("toolVersion(missing) = %q, want \"\"", got)
+	}
+	tool := filepath.Join(t.TempDir(), "fake-cmake")
+	script := "#!/bin/sh\necho 'cmake version 3.22.1'\necho 'second line ignored'\n"
+	if err := os.WriteFile(tool, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := toolVersion(tool); got != "cmake version 3.22.1" {
+		t.Fatalf("toolVersion(fake) = %q, want %q", got, "cmake version 3.22.1")
+	}
+	// A tool that exits non-zero contributes no version.
+	bad := filepath.Join(t.TempDir(), "fake-bad")
+	if err := os.WriteFile(bad, []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := toolVersion(bad); got != "" {
+		t.Fatalf("toolVersion(failing) = %q, want \"\"", got)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -173,6 +174,18 @@ type FingerprintOptions struct {
 	// the blocks in components.json, so it changes the output.
 	Alphabetical bool
 	MinSdk       int
+	// NDKVersion, CMakeVersion and StripVersion are the versions
+	// of the native toolchain the build would use (D-P2-3): the
+	// NDK's Pkg.Revision, cmake's --version first line and the
+	// strip tool's --version first line, as resolved by the build
+	// (pkg/commands). A toolchain change recompiles or restrips
+	// the .so files, so it must invalidate the incremental-build
+	// skip exactly like a tool-jar change does. Empty means the
+	// tool was not found — skipped, not an error, like a missing
+	// tool jar.
+	NDKVersion   string
+	CMakeVersion string
+	StripVersion string
 }
 
 // ComputeFingerprint hashes everything that determines the .aix content:
@@ -184,9 +197,14 @@ type FingerprintOptions struct {
 //   - .AIXFY/last_sync.json (which remote versions were resolved —
 //     covers version ranges resolving to a new release without any
 //     aixfy.yml change)
-//   - the license file (it is copied into the .aix), SOURCE_DATE_EPOCH
+//   - the license file (it is copied into the .aix — a `license:`
+//     URL's served content is hashed too, so a changed remote
+//     license invalidates the skip), SOURCE_DATE_EPOCH
 //     (it pins every artifact timestamp), the tool jars (processor,
 //     desugarer, R8, relocator) and the JDK (`java -version`)
+//   - the native toolchain versions (NDK, CMake, strip — see
+//     FingerprintOptions): a toolchain change recompiles or
+//     restrips the .so files staged into the .aix
 //   - android.jar (the compile SDK) and the provided App Inventor
 //     runtime jars (AndroidRuntime.jar and friends): they are compiled
 //     and linked into every .aix, so swapping one under the build
@@ -265,9 +283,22 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	hashCachedArtifacts(h, fs)
 
 	// The license file: editing it changes the .aix (it is copied
-	// into aiwebres/LICENSE), so it must invalidate the cache.
-	if cfg != nil && cfg.License != "" && !strings.HasPrefix(cfg.License, "http://") && !strings.HasPrefix(cfg.License, "https://") {
-		if data, err := os.ReadFile(filepath.Join(fs.Cwd, cfg.License)); err == nil {
+	// into aiwebres/LICENSE), so it must invalidate the cache. A
+	// `license:` URL is fetched and its served content hashed the
+	// same way (D-P2-3): the URL itself is already covered by the
+	// aixfy.yml bytes, but a changed remote license used to leave
+	// the fingerprint untouched. An unreachable URL or a fetch
+	// error is skipped, not an error — same rule as an unreadable
+	// local license file (the build validates the license up front
+	// and fails loudly before a stale fingerprint could be reused
+	// for a local file; a remote license never lands in the .aix,
+	// so a failed fetch cannot certify a stale one).
+	if cfg != nil && cfg.License != "" {
+		if strings.HasPrefix(cfg.License, "http://") || strings.HasPrefix(cfg.License, "https://") {
+			if data, err := fetchRemoteLicense(cfg.License); err == nil {
+				write("license", data)
+			}
+		} else if data, err := os.ReadFile(filepath.Join(fs.Cwd, cfg.License)); err == nil {
 			write("license", data)
 		}
 	}
@@ -451,6 +482,20 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 		}
 	}
 
+	// The native toolchain versions (D-P2-3): a different NDK
+	// recompiles the C/C++ sources, a different CMake reconfigures
+	// them, a different strip tool restrips the staged .so files —
+	// all three change the .aix bytes while every project input
+	// stays identical. The versions arrive through
+	// FingerprintOptions (resolved by the build, which owns NDK /
+	// CMake / strip discovery); an empty version means the tool
+	// was not found and contributes nothing, like a missing tool
+	// jar. No line at all when no toolchain was found, so a
+	// toolchain-less build keeps its old fingerprint.
+	if opts.NDKVersion != "" || opts.CMakeVersion != "" || opts.StripVersion != "" {
+		fmt.Fprintf(h, "toolchain: ndk=%s cmake=%s strip=%s\n", opts.NDKVersion, opts.CMakeVersion, opts.StripVersion)
+	}
+
 	// Jetification state (see jetify): a jetified dependency changes
 	// the output, and the jetified files themselves live in the shared
 	// cache, outside the hashed trees — so the marker file the jetify
@@ -498,6 +543,33 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	}
 
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// fetchRemoteLicense fetches a `license:` URL's content for the
+// fingerprint (D-P2-3). Bounded: a 10s timeout and a 1 MiB cap, so
+// a hung or huge response cannot stall or bloat the build — a
+// license text is small. Any error (or a non-200 status) is
+// returned so the caller can skip it, like an unreadable local
+// license file.
+func fetchRemoteLicense(url string) ([]byte, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("license URL %s returned %s", url, resp.Status)
+	}
+	const maxLicenseBytes = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxLicenseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxLicenseBytes {
+		return nil, fmt.Errorf("license URL %s is larger than %d bytes", url, maxLicenseBytes)
+	}
+	return data, nil
 }
 
 // syncManifest is the coordinate list .AIXFY/last_sync.json records
