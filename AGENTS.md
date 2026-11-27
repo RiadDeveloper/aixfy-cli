@@ -214,11 +214,24 @@ class itself, same as D8 does; the Cap fixture runs on JVM 17/21/25.)
   author decides whether to shrink further (ProGuard/R8). The
   warning is emitted by the post-assemble check in Run
   (aixSizeWarning) and again on the fingerprint-skip path; the
-  publish step itself no longer gates on size. R8 builds also run
-  an ASM post-pass stripping `SourceFile`/`SourceDebugExtension`
-  (SMAP)/`LineNumberTable`/`LocalVariableTable`/`LocalVariableTypeTable` from the shrunk jar
-  (R8 path only; ProGuard strips them by default already) —
-  AdMob `--r8` 1,913,651 → 1,642,869 B; shipped stack traces lose
+  publish step itself no longer gates on size. The R8 path runs
+  an ASM post-pass over the shrunk jar
+  (`stripDebugAttributes`) stripping
+  `SourceFile`/`SourceDebugExtension`
+  (SMAP)/`LineNumberTable`/`LocalVariableTable`/`LocalVariableTypeTable`
+  (ProGuard strips those by default already). Before either
+  shrinker runs, a metadata-only ASM pass
+  (`stripKotlinMetadata`, NEW-13, 2026-11-27) drops the
+  `kotlin.Metadata` annotation from every class except
+  `@Serializable` ones — and not at all when kotlin-reflect is
+  in the jar: A-P2-1's metadata keep cost OneSignal ~700 KB of
+  constant-pool strings plus ~50 extra Kotlin runtime classes
+  the shrinkers kept alive through the metadata, and pushed it
+  over the 4 MB limit; stripping before shrinking brings it
+  back under on both shrinkers, with nothing at runtime reading
+  the dropped annotations — OneSignal `--r8` 4,133,682 →
+  3,868,521 B, `--proguard` 4,668,321 → 3,980,349 B; AdMob
+  `--r8` 1,642,927 → 1,642,024 B. Shipped stack traces lose
   file/line info, and no mapping file is retained.
   The fixture `~/workspace/aixfy-test-projects/NativeTest/` (real
   ELF .so per ABI, built with NDK r28c `-g -Oz`) builds to 14,252 B

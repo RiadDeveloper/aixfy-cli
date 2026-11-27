@@ -945,12 +945,142 @@ func TestKtDepsBundlesStdlib(t *testing.T) {
 	assertKotlinMetadata(t, aixPath)
 }
 
-// TestKtDepsR8KeepsKotlinMetadata is the R8 half of the metadata
-// gate (NDK audit P1-1): an R8 build of KtDeps must keep @Metadata
-// on the component class and the .kotlin_module resources in the
-// shipped jar, and the annotation must also survive into
-// classes.dex. Before the fix R8 stripped all three silently.
-func TestKtDepsR8KeepsKotlinMetadata(t *testing.T) {
+// assertKotlinMetadataStripped is the NEW-13 counterpart of
+// assertKotlinMetadata for shrunk builds: the pre-shrink strip
+// drops @Metadata from the plain component class (it needs no
+// metadata at runtime — no reflection, no ::class, no
+// serialization), so the annotation must be ABSENT from
+// KtDeps.class in the jar and in classes.dex, while the
+// .kotlin_module resources and the kotlin.Metadata annotation
+// type itself still ship (the strip touches neither, and
+// @Serializable classes keep theirs — unit-tested in
+// strip_debug_test.go).
+func assertKotlinMetadataStripped(t *testing.T, aixPath string) {
+	t.Helper()
+	info, err := os.Stat(aixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() >= 4*1024*1024 {
+		t.Fatalf(".aix is %d bytes, over the 4 MB limit", info.Size())
+	}
+	z, err := zip.OpenReader(aixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	var jarName, clsName string
+	for _, f := range z.File {
+		if strings.HasSuffix(f.Name, "/files/AndroidRuntime.jar") {
+			jarName = f.Name
+		}
+		if strings.HasSuffix(f.Name, "/classes.jar") {
+			clsName = f.Name
+		}
+	}
+	if jarName == "" || clsName == "" {
+		t.Fatalf(".aix is missing AndroidRuntime.jar (%q) or classes.jar (%q)", jarName, clsName)
+	}
+	readEntry := func(name string) []byte {
+		for _, f := range z.File {
+			if f.Name == name {
+				rc, err := f.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rc.Close()
+				var buf bytes.Buffer
+				if _, err := buf.ReadFrom(rc); err != nil {
+					t.Fatal(err)
+				}
+				return buf.Bytes()
+			}
+		}
+		t.Fatalf("entry %s not found", name)
+		return nil
+	}
+	jarBytes := readEntry(jarName)
+	jz, err := zip.NewReader(bytes.NewReader(jarBytes), int64(len(jarBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ktDepsClass []byte
+	var hasModule, hasMetadataClass bool
+	for _, f := range jz.File {
+		switch f.Name {
+		case "META-INF/main.kotlin_module":
+			hasModule = true
+		case "kotlin/Metadata.class":
+			hasMetadataClass = true
+		case "com/example/ktdeps/KtDeps.class":
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if _, err := buf.ReadFrom(rc); err != nil {
+				t.Fatal(err)
+			}
+			rc.Close()
+			ktDepsClass = buf.Bytes()
+		}
+	}
+	if !hasModule {
+		t.Fatalf("META-INF/main.kotlin_module missing from AndroidRuntime.jar in %s (R8 strips it silently)", aixPath)
+	}
+	if !hasMetadataClass {
+		t.Fatalf("kotlin/Metadata.class missing from AndroidRuntime.jar in %s (the annotation type was renamed away)", aixPath)
+	}
+	if ktDepsClass == nil {
+		t.Fatalf("com/example/ktdeps/KtDeps.class missing from AndroidRuntime.jar in %s", aixPath)
+	}
+	if classHasRuntimeAnnotation(t, ktDepsClass, "Lkotlin/Metadata;") {
+		t.Fatalf("@Metadata still on KtDeps.class in AndroidRuntime.jar in %s (NEW-13 strip did not run)", aixPath)
+	}
+	clsBytes := readEntry(clsName)
+	cz, err := zip.NewReader(bytes.NewReader(clsBytes), int64(len(clsBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dex []byte
+	for _, f := range cz.File {
+		if f.Name == "classes.dex" {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if _, err := buf.ReadFrom(rc); err != nil {
+				t.Fatal(err)
+			}
+			rc.Close()
+			dex = buf.Bytes()
+			break
+		}
+	}
+	if dex == nil {
+		t.Fatalf("classes.dex missing from classes.jar in %s", aixPath)
+	}
+	if dexClassHasAnnotation(t, dex, "Lcom/example/ktdeps/KtDeps;", "Lkotlin/Metadata;") {
+		t.Fatalf("@Metadata still on KtDeps in classes.dex of %s (NEW-13 strip did not run)", aixPath)
+	}
+	t.Logf("%s: @Metadata stripped from component, .kotlin_module in jar", aixPath)
+}
+
+// TestKtDepsR8StripsUnneededKotlinMetadata is the NEW-13 update of
+// the old TestKtDepsR8KeepsKotlinMetadata gate (NDK audit P1-1):
+// an R8 build of KtDeps must still ship the .kotlin_module
+// resources and the kotlin.Metadata annotation type, but the
+// @Metadata annotation itself is now dropped from the plain
+// component class before shrinking — keeping it on every Kotlin
+// class cost OneSignal ~700 KB of constant-pool strings plus the
+// runtime classes the shrinkers kept alive through it, pushing
+// the .aix over the 4 MB Designer limit. The component needs no
+// metadata at runtime (no reflection, no ::class, no
+// serialization); @Serializable classes keep theirs and
+// kotlin-reflect builds skip the strip entirely (both covered by
+// strip_debug_test.go unit tests).
+func TestKtDepsR8StripsUnneededKotlinMetadata(t *testing.T) {
 	root := repoRoot(t)
 	fixture := filepath.Join(testProjectsDir(t), "KtDeps")
 	if _, err := os.Stat(filepath.Join(fixture, "aixfy.yml")); err != nil {
@@ -963,7 +1093,7 @@ func TestKtDepsR8KeepsKotlinMetadata(t *testing.T) {
 	// (kotlin/jvm/internal/Intrinsics.class becomes a repacked
 	// name), so the jar-path/dex-path Intrinsics checks do not
 	// apply to a shrunk build. Size + metadata are the R8 gate.
-	assertKotlinMetadata(t, aixPath)
+	assertKotlinMetadataStripped(t, aixPath)
 }
 
 // TestKtDepsOldShapeBundlesStdlib proves the merge fallback: a

@@ -996,6 +996,30 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.Warn("desugar_jdk_libs is on but the desugared library cannot be bundled into the .aix — java.time needs API 26+ (streams/Optional API 24+) at runtime on old devices; raise min_sdk, avoid those APIs, or use a repackaged backport")
 	}
 
+	// NEW-13: when Kotlin metadata is kept (keepKotlin — a Kotlin
+	// project, --kt, or A-P2-1's auto-flip for Kotlin in the
+	// dependencies), the merged jar carries a @Metadata annotation
+	// on every Kotlin class, and each one costs its full d1/d2
+	// strings in the constant pool (~700 KB in OneSignal — enough
+	// to push the .aix over the 4 MB Designer limit). Worse, the
+	// shrinkers keep extra code alive through the metadata (the
+	// Kotlin runtime classes it references), so stripping it only
+	// after shrinking recovers the strings but not the classes.
+	// Drop the unneeded annotations from the merged jar BEFORE
+	// either shrinker runs (see stripKotlinMetadata): @Serializable
+	// classes keep theirs, and nothing is stripped at all when
+	// kotlin-reflect is in the jar. Gated on keepKotlin so
+	// pure-Java builds — whose merged jar the shrinkers already
+	// reduce without any metadata — pay nothing for the pass.
+	if (runR8 || runProguard) && bc.keepKotlin {
+		bc.lgr.StartTask("Stripping unneeded Kotlin metadata")
+		if err := bc.stripKotlinMetadata(artJarPath); err != nil {
+			bc.catchAndStop(err)
+			return 1
+		}
+		bc.lgr.StopTask(true)
+	}
+
 	if runR8 {
 		bc.lgr.StartTask("Optimizing and obfuscating the bytecode using R8")
 		if err := bc.execR8(cfg, artJarPath); err != nil {
@@ -3145,8 +3169,11 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// and method still report; no mapping file is retained, so
 	// there is nothing to retrace with) — the same tradeoff the
 	// ProGuard path already ships, since ProGuard strips these
-	// attributes by default. R8 path only: the ProGuard path
-	// needs no strip and is untouched.
+	// attributes by default. The same pass also drops unneeded
+	// kotlin.Metadata annotations (NEW-13, see strip_debug.go) —
+	// on this path only as a backstop: the pre-shrink strip in
+	// Run already removed them before R8 ran, so only
+	// @Serializable classes still carry any.
 	if err := bc.stripDebugAttributes(artJarPath); err != nil {
 		return fmt.Errorf("failed to strip debug attributes from R8 output: %w", err)
 	}
