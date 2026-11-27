@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/xml"
 	"fmt"
 	"io"
 	"io/fs"
@@ -424,6 +425,17 @@ func relativizeForProject(projectDir, path string) string {
 	return filepath.ToSlash(abs)
 }
 
+// xmlEscape escapes a value for an XML text node or attribute value
+// (<, >, &, ' and " all become entities). Use it for every name or
+// path interpolated into a generated XML file: a project name or a
+// jar path with `&` or `<` in it otherwise produces malformed XML
+// that IntelliJ/Eclipse cannot read (D-P2-23).
+func xmlEscape(s string) string {
+	var b strings.Builder
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
+}
+
 // yamlQuote renders one scalar as YAML, quoting it when it contains
 // characters that would break a plain scalar (`:`, `#`, quotes...).
 func yamlQuote(v string) string {
@@ -787,11 +799,11 @@ authors:
 
 	var classes []string
 	for _, c := range providedJars {
-		classes = append(classes, `            <root url="jar://`+filepath.ToSlash(c)+`!/"/>`)
+		classes = append(classes, `            <root url="jar://`+xmlEscape(filepath.ToSlash(c))+`!/"/>`)
 	}
 	var sources []string
 	for _, s := range providedSources {
-		sources = append(sources, `            <root url="jar://`+filepath.ToSlash(s)+`!/"/>`)
+		sources = append(sources, `            <root url="jar://`+xmlEscape(filepath.ToSlash(s))+`!/"/>`)
 	}
 
 	ijProvidedDepsXml := fmt.Sprintf(`<component name="libraryTable">
@@ -849,7 +861,7 @@ authors:
         </modules>
     </component>
 </project>
-`, paramName, paramName)
+`, xmlEscape(paramName), xmlEscape(paramName))
 	if err := writeScaffoldFile(filepath.Join(ideaDir, "modules.xml"), []byte(ijModulesXml)); err != nil {
 		return err
 	}
@@ -870,7 +882,7 @@ authors:
         <nature>org.eclipse.jdt.core.javanature</nature>
     </natures>
 </projectDescription>
-`, paramName)
+`, xmlEscape(paramName))
 	if err := writeScaffoldFile(filepath.Join(projectDir, ".project"), []byte(dotProject)); err != nil {
 		return err
 	}
@@ -896,9 +908,9 @@ authors:
 		}
 		seenClasspath[rel] = true
 		if s, ok := sourcesByBinary[filepath.Base(c)]; ok && s != "" {
-			classpathentry = append(classpathentry, `    <classpathentry kind="lib" path="`+rel+`" sourcepath="`+relativizeForProject(projectDir, s)+`"/>`)
+			classpathentry = append(classpathentry, `    <classpathentry kind="lib" path="`+xmlEscape(rel)+`" sourcepath="`+xmlEscape(relativizeForProject(projectDir, s))+`"/>`)
 		} else {
-			classpathentry = append(classpathentry, `    <classpathentry kind="lib" path="`+rel+`"/>`)
+			classpathentry = append(classpathentry, `    <classpathentry kind="lib" path="`+xmlEscape(rel)+`"/>`)
 		}
 	}
 	dotClasspath := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
