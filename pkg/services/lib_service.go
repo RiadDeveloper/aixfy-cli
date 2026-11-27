@@ -949,20 +949,44 @@ func (ls *LibService) JetifierJar() (string, error) {
 }
 
 // findCachedJarByArtifact finds a cached artifact whose artifact id
-// contains substr (case-insensitive) and returns its classes jar.
-func (ls *LibService) findCachedJarByArtifact(substr string) (string, error) {
+// is exactly artifactID (case-insensitive) and returns its classes
+// jar. The old substring match could return any artifact merely
+// containing the name (e.g. "jetifier-processor" for "jetifier"),
+// and BuildLibArtifacts iterates the box in map order, so which one
+// won was random. Exact matches are now collected and sorted —
+// newest version first, full coordinate as tie-break — so the
+// winner is deterministic.
+func (ls *LibService) findCachedJarByArtifact(artifactID string) (string, error) {
 	arts, err := ls.BuildLibArtifacts()
 	if err != nil {
 		return "", err
 	}
-	for _, art := range arts {
-		if strings.Contains(strings.ToLower(art.ArtifactId()), strings.ToLower(substr)) {
-			if jar, err := art.ClassesJar(); err == nil && jar != "" {
-				return jar, nil
-			}
-		}
+	type match struct {
+		jar     string
+		coord   string
+		version resolver.MavenVersion
 	}
-	return "", fmt.Errorf("no cached artifact matching %q", substr)
+	var matches []match
+	for _, art := range arts {
+		if !strings.EqualFold(art.ArtifactId(), artifactID) {
+			continue
+		}
+		jar, err := art.ClassesJar()
+		if err != nil || jar == "" {
+			continue
+		}
+		matches = append(matches, match{jar: jar, coord: art.Coordinate, version: resolver.ParseMavenVersion(art.VersionStr())})
+	}
+	if len(matches) == 0 {
+		return "", fmt.Errorf("no cached artifact matching %q", artifactID)
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if c := matches[i].version.CompareTo(matches[j].version); c != 0 {
+			return c > 0 // newest version first
+		}
+		return matches[i].coord < matches[j].coord
+	})
+	return matches[0].jar, nil
 }
 
 // AixfycJar returns the path to our custom AixfyC Kotlin compiler driver JAR (kotlin-compiler-<version>.jar).
