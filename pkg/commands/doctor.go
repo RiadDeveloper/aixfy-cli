@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -222,6 +223,29 @@ func (d *DoctorCommand) checkJava() doctorCheck {
 	}
 	if _, err := os.Stat(javaExe); err != nil {
 		return doctorCheck{name, "warn", ver + " but `java` is missing", "Your JDK install looks incomplete — reinstall it."}
+	}
+	// javac existing is not enough: the build also runs `java`
+	// (R8, ProGuard, the processor jar), so a JDK whose `java`
+	// is broken, or a different major than javac, used to pass
+	// doctor and then fail the build. Probe it the same way
+	// javac is probed — with a short timeout, so a hung runtime
+	// cannot hang doctor (a `java` that never answers is itself
+	// a broken JDK).
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	javaOut, err := exec.CommandContext(ctx, javaExe, "-version").CombinedOutput()
+	if err != nil {
+		return doctorCheck{name, "warn", ver + " but `java -version` failed: " + strings.TrimSpace(string(javaOut)), "Your JDK install looks incomplete — reinstall it."}
+	}
+	javaMajor, ok := javaMajorFromVersionOutput(string(javaOut))
+	if !ok {
+		return doctorCheck{name, "warn", ver + " but the `java` version could not be parsed: " + strings.TrimSpace(string(javaOut)), ""}
+	}
+	if javaMajor < 11 {
+		return doctorCheck{name, "fail", ver + " but `java` is " + strconv.Itoa(javaMajor) + " (need JDK 11 or newer)", "Install a JDK 17+ (Temurin: https://adoptium.net/)."}
+	}
+	if javaMajor != major {
+		return doctorCheck{name, "warn", ver + " but `java` is " + strconv.Itoa(javaMajor) + " — javac and java come from different JDKs", "Make sure `java` and `javac` come from the same JDK 17+ install."}
 	}
 	return doctorCheck{name, "ok", ver, ""}
 }

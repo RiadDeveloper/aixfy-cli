@@ -3,6 +3,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"aixfy/pkg/services"
@@ -16,6 +17,75 @@ func testDoctorCommand(t *testing.T, dir string) *DoctorCommand {
 		t.Fatalf("NewFileService: %v", err)
 	}
 	return &DoctorCommand{fs: fs, lgr: lgr}
+}
+
+// TestCheckJavaProbesJavaVersion (B-P2-2): checkJava used to only
+// stat that a `java` exists next to javac, so a JDK whose `java`
+// was broken or a different major than javac passed doctor and
+// then failed the build. Now `java -version` is probed too:
+// a mismatched major warns, a `java` that cannot run warns, and
+// a `java` below 11 fails.
+func TestCheckJavaProbesJavaVersion(t *testing.T) {
+	writeFakeJDK := func(dir, javacVersion, javaVersion string, javaFails bool) {
+		t.Helper()
+		binDir := filepath.Join(dir, "bin")
+		if err := os.MkdirAll(binDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		javacScript := "#!/bin/sh\necho 'javac " + javacVersion + "' >&2\n"
+		if err := os.WriteFile(filepath.Join(binDir, "javac"), []byte(javacScript), 0755); err != nil {
+			t.Fatal(err)
+		}
+		javaScript := "#!/bin/sh\necho 'openjdk version \"" + javaVersion + "\"' >&2\n"
+		if javaFails {
+			javaScript = "#!/bin/sh\necho 'cannot run' >&2\nexit 1\n"
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "java"), []byte(javaScript), 0755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("JAVA_HOME", "")
+	}
+
+	base := t.TempDir()
+	dir := filepath.Join(base, "proj")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// javac 17 but java 11: warn, naming the mismatch.
+	writeFakeJDK(base, "17.0.9", "11.0.2", false)
+	check := testDoctorCommand(t, dir).checkJava()
+	if check.status != "warn" {
+		t.Fatalf("javac 17 + java 11: status = %q, want warn: %+v", check.status, check)
+	}
+	if !strings.Contains(check.detail, "different JDKs") {
+		t.Fatalf("javac 17 + java 11: detail %q does not name the mismatch", check.detail)
+	}
+
+	// javac 17 but java cannot run: warn, naming java -version.
+	writeFakeJDK(base, "17.0.9", "17.0.9", true)
+	check = testDoctorCommand(t, dir).checkJava()
+	if check.status != "warn" {
+		t.Fatalf("javac 17 + broken java: status = %q, want warn: %+v", check.status, check)
+	}
+	if !strings.Contains(check.detail, "java -version") {
+		t.Fatalf("javac 17 + broken java: detail %q does not name java -version", check.detail)
+	}
+
+	// javac 17 but java 8: fail — java is below the floor too.
+	writeFakeJDK(base, "17.0.9", "1.8.0_391", false)
+	check = testDoctorCommand(t, dir).checkJava()
+	if check.status != "fail" {
+		t.Fatalf("javac 17 + java 8: status = %q, want fail: %+v", check.status, check)
+	}
+
+	// Matching 17/17: ok.
+	writeFakeJDK(base, "17.0.9", "17.0.9", false)
+	check = testDoctorCommand(t, dir).checkJava()
+	if check.status != "ok" {
+		t.Fatalf("javac 17 + java 17: status = %q, want ok: %+v", check.status, check)
+	}
 }
 
 func TestCheckEditorFilesBogusWorkspace(t *testing.T) {

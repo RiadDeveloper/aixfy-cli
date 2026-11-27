@@ -311,9 +311,11 @@ func TestDoctorKotlinJdkBelow17Fails(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(binDir, "javac"), []byte(script), 0755); err != nil {
 			t.Fatal(err)
 		}
-		// checkJava also stats the `java` next to javac (same JDK)
-		// — it is never executed, so an empty executable stands in.
-		if err := os.WriteFile(filepath.Join(binDir, "java"), []byte("#!/bin/sh\n"), 0755); err != nil {
+		// checkJava also runs the `java` next to javac (same JDK)
+		// and requires its version to match javac's, so the fake
+		// answers with the same version.
+		javaScript := "#!/bin/sh\necho 'openjdk version \"" + version + "\"' >&2\n"
+		if err := os.WriteFile(filepath.Join(binDir, "java"), []byte(javaScript), 0755); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
