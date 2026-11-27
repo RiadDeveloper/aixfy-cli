@@ -174,7 +174,11 @@ github_asset() {
 # asset_url <release-json-file> <asset-name>: the API URL of an asset,
 # or empty when the release has no such asset.
 asset_url() {
-  python3 -c "import json,sys; d=json.load(open('$1')); print(next((a['url'] for a in d.get('assets',[]) if a['name']=='$2'),''))" 2>/dev/null \
+  # The file path and asset name travel as argv, never interpolated
+  # into the Python source: a quote in the install path (e.g. an
+  # --install-dir like ~/My 'Dir'/aixfy) used to break out of the
+  # string literal and kill the lookup, reporting the asset missing.
+  python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(next((a['url'] for a in d.get('assets',[]) if a['name']==sys.argv[2]),''))" "$1" "$2" 2>/dev/null \
     || {
       # No python3: grep the JSON. The old fallback only matched when
       # "url" came before "name" on the same line, so it failed on
@@ -229,7 +233,8 @@ else
         exit 1
       fi
     fi
-    VERSION=$(python3 -c "import json; print(json.load(open('$RELEASE_JSON'))['tag_name'])" 2>/dev/null \
+    # Same argv rule as asset_url: the path is data, not code.
+    VERSION=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['tag_name'])" "$RELEASE_JSON" 2>/dev/null \
       || grep -o '"tag_name": *"[^"]*"' "$RELEASE_JSON" | head -n 1 | sed -E 's/.*"([^"]*)"$/\1/')
     if [ -z "$VERSION" ]; then
       echo "Error: could not determine the latest release (is the repo private? set GITHUB_TOKEN)."
