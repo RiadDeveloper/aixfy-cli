@@ -459,20 +459,37 @@ func artifactIDOf(pom *Pom) string {
 // surface only later as a confusing "unable to find POM for …:[1.0,2.0)".
 func (ar *ArtifactResolver) resolveRangeVersion(coord ArtifactCoordinate, vr VersionRange) (string, error) {
 	var all []MavenVersion
+	// D-P2-12: per-repo errors used to be swallowed — a repo that
+	// timed out or 429'd looked exactly like a repo that 404'd,
+	// and the final error never said which. A failing repo still
+	// does not fail the resolution while another repo answers
+	// (that leniency stays); but when nothing matches anywhere,
+	// the error now names every repo that errored and why.
+	var attempts []string
 	if ar.localRepo != nil {
-		if versions, _ := ar.localRepo.ListVersions(coord.GroupID, coord.ArtifactID); len(versions) > 0 {
+		versions, err := ar.localRepo.ListVersions(coord.GroupID, coord.ArtifactID)
+		if err != nil {
+			attempts = append(attempts, localAttempt(err))
+		} else if len(versions) > 0 {
 			all = append(all, versions...)
 		}
 	}
 	for _, repo := range ar.repos {
 		remoteVersions, err := repo.ListVersions(coord.GroupID, coord.ArtifactID)
-		if err != nil || len(remoteVersions) == 0 {
+		if err != nil {
+			attempts = append(attempts, repoAttempt(repo, err))
+			continue
+		}
+		if len(remoteVersions) == 0 {
 			continue
 		}
 		all = append(all, remoteVersions...)
 	}
 	if best := vr.SelectBest(all); best != nil {
 		return best.String(), nil
+	}
+	if len(attempts) > 0 {
+		return "", fmt.Errorf("no version of %s:%s matches %s (%s)", coord.GroupID, coord.ArtifactID, vr.String(), strings.Join(attempts, "; "))
 	}
 	return "", fmt.Errorf("no version of %s:%s matches %s", coord.GroupID, coord.ArtifactID, vr.String())
 }
