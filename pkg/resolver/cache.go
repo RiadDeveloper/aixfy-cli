@@ -24,6 +24,13 @@ type CacheBox struct {
 	// process is never undone by re-adding keys this handle merely
 	// loaded and never touched.
 	dirty map[string]bool
+	// deleted marks keys this handle removed since it was opened
+	// (or since the last save): a merged save applies these
+	// deletions to the on-disk state, so Retain/Clear prune what
+	// they mean to prune without replacing the file with this
+	// handle's stale in-memory map and losing a concurrent
+	// writer's keys (D-P2-19). Like dirty, it is cleared on save.
+	deleted map[string]bool
 }
 
 func OpenCacheBox(dirPath string, name string) (*CacheBox, error) {
@@ -38,6 +45,7 @@ func OpenCacheBox(dirPath string, name string) (*CacheBox, error) {
 		filepath: boxFile,
 		data:     make(map[string]Artifact),
 		dirty:    make(map[string]bool),
+		deleted:  make(map[string]bool),
 	}
 
 	if err := box.load(); err != nil {
@@ -51,6 +59,7 @@ func (b *CacheBox) load() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.dirty = make(map[string]bool)
+	b.deleted = make(map[string]bool)
 
 	if _, err := os.Stat(b.filepath); os.IsNotExist(err) {
 		b.data = make(map[string]Artifact)
@@ -103,13 +112,14 @@ func (b *CacheBox) lockPath() string {
 // than 30s is treated as stale (its process died holding it) and
 // stolen. Best-effort by design: if the lock cannot be taken, the
 // write still proceeds. Failing here would break legitimate concurrent
-// use (watch mode + a manual build), and that is safe because save()
-// writes to a unique temp file (PID + nanosecond timestamp) and
-// renames it atomically — two interleaved writers can only lose one
-// update, never tear the file. The lock is therefore an optimisation
-// that reduces lost updates, not a correctness requirement — and
-// saveMerged goes further, re-reading the file under the lock so a
-// concurrent Put/PutAll is merged rather than lost (see there).
+// use (watch mode + a manual build), and that is safe because
+// saveWithMerge writes to a unique temp file (os.CreateTemp,
+// O_EXCL) and renames it atomically — two interleaved writers can
+// only lose one update, never tear the file. The lock is therefore
+// an optimisation that reduces lost updates, not a correctness
+// requirement — and saveMerged goes further, re-reading the file
+// under the lock so a concurrent Put/PutAll is merged rather than
+// lost (see there).
 func (b *CacheBox) acquireLock() (release func()) {
 	release = func() {}
 	deadline := time.Now().Add(10 * time.Second)
@@ -141,23 +151,22 @@ func (b *CacheBox) acquireLock() (release func()) {
 	}
 }
 
-func (b *CacheBox) save() error {
-	return b.saveWithMerge(false)
-}
-
 // saveMerged writes the box merging this handle's own writes over
 // whatever another process saved since this handle was opened:
-// under the cross-process lock it re-reads the file, overlays only
-// the dirty keys (see CacheBox.dirty), and writes the union, so two
-// concurrent syncs (watch mode + a manual build) no longer lose
-// each other's Put/PutAll entries — the old save overwrote the file
-// with this handle's stale in-memory map and silently dropped the
-// other writer's entries. Only dirty keys are overlaid, so keys a
+// under the cross-process lock it re-reads the file, applies this
+// handle's deletions, overlays only the dirty keys (see
+// CacheBox.dirty), and writes the result, so two concurrent syncs
+// (watch mode + a manual build) no longer lose each other's
+// Put/PutAll entries — the old save overwrote the file with this
+// handle's stale in-memory map and silently dropped the other
+// writer's entries. Only dirty keys are overlaid, so keys a
 // concurrent Retain deleted stay deleted instead of being
-// resurrected from this handle's loaded-but-untouched map. The
-// in-memory map is refreshed to the merged state. When the lock
-// cannot be taken (or the on-disk file cannot be re-read) it falls
-// back to the plain overwrite, exactly as before.
+// resurrected from this handle's loaded-but-untouched map, and only
+// keys this handle itself deleted (CacheBox.deleted) are removed,
+// so a concurrent writer's new keys survive a Retain/Clear
+// (D-P2-19). The in-memory map is refreshed to the merged state.
+// When the lock cannot be taken (or the on-disk file cannot be
+// re-read) it falls back to the plain overwrite, exactly as before.
 func (b *CacheBox) saveMerged() error {
 	return b.saveWithMerge(true)
 }
@@ -190,11 +199,18 @@ func (b *CacheBox) saveWithMerge(merge bool) error {
 	release := b.acquireLock()
 	defer release()
 	data := b.data
-	if merge && len(b.dirty) > 0 {
+	if merge && (len(b.dirty) > 0 || len(b.deleted) > 0) {
 		if disk, err := readBoxFileUnlocked(b.filepath); err == nil {
 			merged := make(map[string]Artifact, len(disk)+len(b.dirty))
 			for k, v := range disk {
 				merged[k] = v
+			}
+			// This handle's own deletions first, then its own
+			// writes over the top: a key deleted and then
+			// re-Put by this handle survives, and a key a
+			// concurrent writer added is never in deleted.
+			for k := range b.deleted {
+				delete(merged, k)
 			}
 			for k := range b.dirty {
 				if v, ok := b.data[k]; ok {
@@ -246,9 +262,10 @@ func (b *CacheBox) saveWithMerge(merge bool) error {
 	}
 	// What is on disk now is what this handle knows: refresh the
 	// in-memory map (a merged save may have picked up another
-	// process's keys) and clear the dirty set.
+	// process's keys) and clear the dirty and deleted sets.
 	b.data = data
 	b.dirty = make(map[string]bool)
+	b.deleted = make(map[string]bool)
 	return nil
 }
 
@@ -298,7 +315,10 @@ func (b *CacheBox) PutAll(items map[string]Artifact) error {
 // not in keep. Keys that are not Maven coordinates (e.g. local files)
 // are left alone. Used after a project sync so artifacts that were
 // removed from aixfy.yml — or excluded — do not linger in the box and
-// keep getting merged into the build.
+// keep getting merged into the build. The save is merged (D-P2-19):
+// the deletions are applied to the on-disk state under the lock, so
+// a key another process wrote concurrently survives instead of
+// being lost to this handle's stale in-memory map.
 func (b *CacheBox) Retain(keep map[string]bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -310,19 +330,25 @@ func (b *CacheBox) Retain(keep map[string]bool) error {
 		}
 		if !keep[k] {
 			delete(b.data, k)
+			b.deleted[k] = true
 			changed = true
 		}
 	}
 	if !changed {
 		return nil
 	}
-	return b.save()
+	return b.saveMerged()
 }
 
 func (b *CacheBox) Clear() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	// Wipe every key this handle knows; keys another process wrote
+	// concurrently survive the merged save (same rule as Retain).
+	for k := range b.data {
+		b.deleted[k] = true
+	}
 	b.data = make(map[string]Artifact)
-	return b.save()
+	return b.saveMerged()
 }
