@@ -2,6 +2,7 @@ package commands
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -1155,5 +1156,105 @@ func TestListSourceFilesFollowsSymlinkedSubdir(t *testing.T) {
 	}
 	if len(ktFiles) != 1 || filepath.Base(ktFiles[0]) != "Util.kt" {
 		t.Fatalf("kotlin files = %v, want [Util.kt]", basenames(ktFiles))
+	}
+}
+
+// TestComponentPackages (A-P2-8): the distinct packages of a
+// components.json, in first-seen order; entries without a usable
+// type are skipped.
+func TestComponentPackages(t *testing.T) {
+	comps := []map[string]interface{}{
+		{"type": "com.example.foo.Foo"},
+		{"type": "com.example.foo.Bar"},
+		{"type": "org.other.Baz"},
+		{"type": "com.example.foo.Qux"},
+		{"type": 42},
+		{"type": "NoPackage"},
+		{"other": "no type key"},
+	}
+	got := componentPackages(comps)
+	want := []string{"com.example.foo", "org.other"}
+	if len(got) != len(want) {
+		t.Fatalf("componentPackages = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("componentPackages[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if len(componentPackages(nil)) != 0 {
+		t.Fatalf("componentPackages(nil) = %v, want empty", componentPackages(nil))
+	}
+	if len(componentPackages([]map[string]interface{}{{"type": "com.example.foo.Only"}})) != 1 {
+		t.Fatalf("single-package components must yield one package")
+	}
+}
+
+// TestAssembleWarnsOnMixedPackages (A-P2-8): assemble() must WARN
+// (not fail) when components.json declares components in more than
+// one package. The fixture is a copy of MultiTest with a foreign
+// component added to its components.json; the control is the
+// unmodified copy, which must assemble with no such warning.
+func TestAssembleWarnsOnMixedPackages(t *testing.T) {
+	fixture := filepath.Join(testProjectsDir(t), "MultiTest")
+	if _, err := os.Stat(filepath.Join(fixture, ".AIXFY", "build", "raw", "components.json")); err != nil {
+		t.Skipf("MultiTest fixture has no built components.json at %s (run a build first)", fixture)
+	}
+	assembleCopy := func(t *testing.T, mixed bool) (string, error) {
+		t.Helper()
+		tmp := t.TempDir()
+		proj := filepath.Join(tmp, "MultiTest")
+		copyDir(t, fixture, proj)
+		if mixed {
+			compsPath := filepath.Join(proj, ".AIXFY", "build", "raw", "components.json")
+			data, err := os.ReadFile(compsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var comps []map[string]interface{}
+			if err := json.Unmarshal(data, &comps); err != nil {
+				t.Fatal(err)
+			}
+			comps = append(comps, map[string]interface{}{"type": "org.other.foreign.Foreign"})
+			updated, err := json.MarshalIndent(comps, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(compsPath, updated, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fs, err := services.NewFileService(proj, services.NewLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		lib, err := services.NewLibService(fs, services.NewLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.LoadConfig(fs.ConfigFile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		bc := &BuildCommand{fs: fs, lib: lib, lgr: services.NewLogger()}
+		var asmErr error
+		out := captureStdout(t, func() {
+			asmErr = bc.assemble(cfg)
+		})
+		return out, asmErr
+	}
+	out, err := assembleCopy(t, true)
+	if err != nil {
+		t.Fatalf("assemble with mixed packages failed: %v — the check must warn, not fail", err)
+	}
+	if !strings.Contains(out, "different packages") {
+		t.Fatalf("assemble with mixed packages did not warn: %q", out)
+	}
+	ctrlOut, err := assembleCopy(t, false)
+	if err != nil {
+		t.Fatalf("assemble with a single package failed: %v", err)
+	}
+	if strings.Contains(ctrlOut, "different packages") {
+		t.Fatalf("assemble with a single package warned anyway: %q", ctrlOut)
 	}
 }

@@ -3360,6 +3360,31 @@ func (bc *BuildCommand) cleanStagingDir() error {
 // flag), into out/<org>-v<version>.aix so older versions are not
 // overwritten. The version comes from aixfy.yml (`version:`), defaulting
 // to 1.0 when unset.
+// componentPackages returns the distinct packages of the components
+// in components.json, in first-seen order (A-P2-8). The package is
+// the component type minus its last segment; entries without a
+// usable type are skipped.
+func componentPackages(comps []map[string]interface{}) []string {
+	var pkgs []string
+	seen := make(map[string]bool)
+	for _, comp := range comps {
+		fullType, ok := comp["type"].(string)
+		if !ok {
+			continue
+		}
+		idx := strings.LastIndex(fullType, ".")
+		if idx == -1 {
+			continue
+		}
+		pkg := fullType[:idx]
+		if !seen[pkg] {
+			seen[pkg] = true
+			pkgs = append(pkgs, pkg)
+		}
+	}
+	return pkgs
+}
+
 func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	componentsFile := filepath.Join(bc.fs.BuildRawDir(), "components.json")
 	bytes, err := os.ReadFile(componentsFile)
@@ -3387,6 +3412,15 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 		return fmt.Errorf("invalid package type format")
 	}
 	org := fullType[:idx]
+
+	// A-P2-8: a loud check, NOT a fail — an .aix whose components
+	// live in more than one package is named after the first
+	// component's package only, which confuses the file name and
+	// any tooling that assumes one package per .aix. The build
+	// still succeeds.
+	if pkgs := componentPackages(comps); len(pkgs) > 1 {
+		bc.lgr.Warn(fmt.Sprintf("components.json declares components in %d different packages (%s) — the .aix is named after the first component's package (%s); keep all components in one package unless you mean this", len(pkgs), strings.Join(pkgs, ", "), pkgs[0]))
+	}
 
 	outDir := filepath.Join(bc.fs.Cwd, "out")
 	os.MkdirAll(outDir, 0755)
