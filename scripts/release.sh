@@ -4,6 +4,10 @@
 #
 # Usage:
 #   ./scripts/release.sh [version]        e.g. ./scripts/release.sh v1.0.0
+#                                         (exactly one version argument:
+#                                         a second one fails loudly —
+#                                         two versions used to silently
+#                                         last-win)
 #   ./scripts/release.sh --dry-run        build + zip only, do not publish
 #   ./scripts/release.sh --android-bundle  also build aixfy-android-bundle.zip
 #                                         (the one-file Android bundle for
@@ -20,6 +24,15 @@
 #                                         same version and recreate it from
 #                                         the current HEAD (same version =
 #                                         replace, per the mirror rule)
+#
+# Publishing is all-or-nothing across the two repos (aixfy-cli-go and
+# the aixfy-cli mirror): if any step fails after publishing starts,
+# the releases and tags this run created are deleted again and the
+# run fails loudly, so one repo is never left published while the
+# other is not. The one thing rollback cannot undo is a --replace
+# deletion (a deleted release is gone); if that happens the failure
+# message says so and re-running with --replace recreates both
+# releases from the freshly built archives.
 #
 # Without a version argument the version is read from
 # pkg/utils/constants.go (PackageVersion) and prefixed with "v".
@@ -77,7 +90,17 @@ for arg in "$@"; do
     --yes|--force) YES=true ;;
     --replace) REPLACE=true ;;
     -*) echo "Error: unknown option '$arg' (see --dry-run / --yes / --replace)."; exit 1 ;;
-    *) VERSION="$arg" ;;
+    *)
+      # Exactly one version argument: two used to silently last-win,
+      # so `./release.sh v1.0.0 v1.0.1` built v1.0.1 while the first
+      # version looked like the one being released. Fail loudly
+      # naming both instead — even when they are identical.
+      if [ -n "$VERSION" ]; then
+        echo "Error: two version arguments given ('$VERSION' and '$arg') — pass exactly one version."
+        exit 1
+      fi
+      VERSION="$arg"
+      ;;
   esac
 done
 
@@ -558,12 +581,82 @@ Dependencies resolve with Gradle or Maven — your choice.
 And the best part: extensions built with Aixfy come out much smaller than with other tools.
 
 Available for Linux, Windows, macOS, and Android (Termux)."
+
+# --- Mirror atomicity (C-P2-25) -------------------------------------------
+# Publishing touches two repos in several steps (delete old releases,
+# push the tag to both, create the release on both). A failure
+# mid-way used to leave a half-published state behind — e.g. the
+# source release created while the mirror create failed, or the
+# source release deleted by --replace while the mirror delete
+# failed. Everything below tracks what this run changed, and the
+# ERR trap armed just before the first mutation rolls it back:
+# releases this run created are deleted again, tags this run pushed
+# are deleted again (unless the tag already existed before this
+# run — a pre-existing tag is left alone and reported). A --replace
+# deletion cannot be undone, so the failure message names exactly
+# which repo lost its old release and says to re-run with --replace.
+SOURCE_REPO="RiadDeveloper/aixfy-cli-go"
+SOURCE_RELEASE_CREATED=false
+MIRROR_RELEASE_CREATED=false
+SOURCE_TAG_PUSHED=false
+MIRROR_TAG_PUSHED=false
+SOURCE_RELEASE_DELETED=false
+MIRROR_RELEASE_DELETED=false
+SOURCE_TAG_PREEXISTED=false
+MIRROR_TAG_PREEXISTED=false
+tag_exists() { gh api "repos/$1/git/ref/tags/$VERSION" >/dev/null 2>&1; }
+if tag_exists "$SOURCE_REPO"; then SOURCE_TAG_PREEXISTED=true; fi
+if tag_exists "$MIRROR_REPO"; then MIRROR_TAG_PREEXISTED=true; fi
+# Pre-flight: both repos must be reachable and authenticated BEFORE
+# anything is deleted or pushed — a dead token or network must fail
+# here, while nothing has changed yet, not halfway through.
+for repo in "$SOURCE_REPO" "$MIRROR_REPO"; do
+  if ! gh api "repos/$repo" >/dev/null 2>&1; then
+    echo "Error: cannot reach GitHub repo $repo (check gh auth and the network) — nothing has been published or deleted."
+    exit 1
+  fi
+done
+rollback_publish() {
+  # Best-effort only, and never fatal itself: the original failure
+  # is what the run reports, this only cleans up after it.
+  trap - ERR
+  echo "Error: publishing release $VERSION failed — rolling back, so neither repo is left half-published." >&2
+  local rb_failed=0
+  if $SOURCE_RELEASE_CREATED; then
+    echo "Rollback: deleting the release this run created on $SOURCE_REPO ..." >&2
+    gh release delete "$VERSION" --repo "$SOURCE_REPO" --yes --cleanup-tag >/dev/null 2>&1 || { echo "Error: rollback could NOT delete release $VERSION on $SOURCE_REPO — it is still published there." >&2; rb_failed=1; }
+  elif $SOURCE_TAG_PUSHED && ! $SOURCE_TAG_PREEXISTED; then
+    gh api -X DELETE "repos/$SOURCE_REPO/git/refs/tags/$VERSION" >/dev/null 2>&1 || { echo "Error: rollback could NOT delete tag $VERSION on $SOURCE_REPO — it still points at HEAD with no release." >&2; rb_failed=1; }
+  elif $SOURCE_TAG_PUSHED; then
+    echo "Note: tag $VERSION on $SOURCE_REPO already existed before this run — left as-is (it points at HEAD, with no release attached)." >&2
+  fi
+  if $MIRROR_RELEASE_CREATED; then
+    echo "Rollback: deleting the release this run created on $MIRROR_REPO ..." >&2
+    gh release delete "$VERSION" --repo "$MIRROR_REPO" --yes --cleanup-tag >/dev/null 2>&1 || { echo "Error: rollback could NOT delete release $VERSION on $MIRROR_REPO — it is still published there." >&2; rb_failed=1; }
+  elif $MIRROR_TAG_PUSHED && ! $MIRROR_TAG_PREEXISTED; then
+    gh api -X DELETE "repos/$MIRROR_REPO/git/refs/tags/$VERSION" >/dev/null 2>&1 || { echo "Error: rollback could NOT delete tag $VERSION on $MIRROR_REPO — it still points at HEAD with no release." >&2; rb_failed=1; }
+  elif $MIRROR_TAG_PUSHED; then
+    echo "Note: tag $VERSION on $MIRROR_REPO already existed before this run — left as-is (it points at HEAD, with no release attached)." >&2
+  fi
+  if $SOURCE_RELEASE_DELETED || $MIRROR_RELEASE_DELETED; then
+    echo "Error: --replace had already deleted the previous release on$(if $SOURCE_RELEASE_DELETED; then echo " $SOURCE_REPO"; fi)$(if $MIRROR_RELEASE_DELETED; then echo " $MIRROR_REPO"; fi) — a deleted release cannot be restored by rollback. Re-run ./scripts/release.sh $VERSION --replace to recreate both releases from the freshly built archives in dist-release/." >&2
+  fi
+  if [ "$rb_failed" -ne 0 ]; then
+    echo "Error: rollback was INCOMPLETE — see the lines above for what is still published. Fix that by hand (or re-run with --replace) before releasing again." >&2
+  fi
+  echo "Error: release $VERSION was NOT published (rolled back where possible)." >&2
+}
+# Arm the rollback for the mutation steps below; disarmed once both
+# releases exist. (The build and smoke test above are not covered:
+# they change nothing on either repo.)
+trap 'rollback_publish' ERR
 if $REPLACE; then
-  for repo in "RiadDeveloper/aixfy-cli-go" "$MIRROR_REPO"; do
+  for repo in "$SOURCE_REPO" "$MIRROR_REPO"; do
     if release_exists "$repo"; then
       echo "Deleting existing release $VERSION on $repo (--replace) ..."
       gh release delete "$VERSION" --repo "$repo" --yes --cleanup-tag
-    elif gh api "repos/$repo/git/ref/tags/$VERSION" >/dev/null 2>&1; then
+      if [ "$repo" = "$SOURCE_REPO" ]; then SOURCE_RELEASE_DELETED=true; else MIRROR_RELEASE_DELETED=true; fi
+    elif tag_exists "$repo"; then
       gh api -X DELETE "repos/$repo/git/refs/tags/$VERSION" >/dev/null
     fi
   done
@@ -575,6 +668,7 @@ fi
 # both releases and then fails to recreate either of them.
 git tag -f "$VERSION" HEAD
 git push origin "$VERSION" --force
+SOURCE_TAG_PUSHED=true
 # The mirror release needs the same tag: gh release create on the
 # mirror would otherwise create the tag at that repo's own HEAD,
 # and the mirror's v1.0.0 would point at an unrelated commit instead
@@ -583,6 +677,7 @@ git push origin "$VERSION" --force
 # release commit). Pushing the tag also transfers the commit
 # objects; the mirror's branches are untouched.
 git push "https://github.com/RiadDeveloper/aixfy-cli.git" "$VERSION" --force
+MIRROR_TAG_PUSHED=true
 gh release create "$VERSION" \
   "$OUT_DIR/AIXFY-x86_64-windows.zip" \
   "$OUT_DIR/AIXFY-x86_64-windows.zip.sha256" \
@@ -605,6 +700,7 @@ gh release create "$VERSION" \
   "${BUNDLE_ASSETS[@]}" \
   --title "AIXFY $VERSION" \
   --notes "$NOTES"
+SOURCE_RELEASE_CREATED=true
 
 # Mirror: the same assets on RiadDeveloper/aixfy-cli, which holds
 # only release files. The tag was pushed to the mirror above, so it
@@ -632,6 +728,10 @@ gh release create "$VERSION" \
   --repo "$MIRROR_REPO" \
   --title "AIXFY $VERSION" \
   --notes "$NOTES"
+MIRROR_RELEASE_CREATED=true
+# Both releases exist: publishing succeeded, so a later failure
+# (e.g. printing the URLs below) must NOT roll anything back.
+trap - ERR
 
 echo "Done: $(gh release view "$VERSION" --json url -q .url)"
 echo "Mirror: $(gh release view "$VERSION" --repo "$MIRROR_REPO" --json url -q .url)"
