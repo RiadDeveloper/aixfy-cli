@@ -28,22 +28,29 @@ const (
 	ScopeImportMediated   DependencyScope = "import"
 )
 
-func ParseDependencyScope(s string) DependencyScope {
-	switch strings.ToLower(s) {
-	case "compile":
-		return ScopeCompileMediated
+// ParseDependencyScope maps a POM <scope> string to a
+// DependencyScope. An absent/empty scope means compile (the
+// Maven default). Any other unknown value is an error, not a
+// silent compile (D-P2-33): Maven rejects unknown scopes, so
+// treating e.g. "compil" or "tests" as compile built a closure
+// Maven itself would refuse — and the typo stayed invisible
+// until the app build failed somewhere else entirely.
+func ParseDependencyScope(s string) (DependencyScope, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "compile":
+		return ScopeCompileMediated, nil
 	case "runtime":
-		return ScopeRuntimeMediated
+		return ScopeRuntimeMediated, nil
 	case "provided":
-		return ScopeProvidedMediated
+		return ScopeProvidedMediated, nil
 	case "test":
-		return ScopeTestMediated
+		return ScopeTestMediated, nil
 	case "system":
-		return ScopeSystemMediated
+		return ScopeSystemMediated, nil
 	case "import":
-		return ScopeImportMediated
+		return ScopeImportMediated, nil
 	default:
-		return ScopeCompileMediated // Default scope in Maven
+		return "", fmt.Errorf("unknown dependency scope %q (want compile, runtime, provided, test, system or import)", s)
 	}
 }
 
@@ -247,7 +254,11 @@ func (p *Pom) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 			dep.Type = "jar"
 		}
 		dep.ScopeExplicit = dep.ScopeStr != ""
-		dep.Scope = ParseDependencyScope(dep.ScopeStr)
+		scope, err := ParseDependencyScope(dep.ScopeStr)
+		if err != nil {
+			return fmt.Errorf("dependency %s:%s: %w", dep.GroupID, dep.ArtifactID, err)
+		}
+		dep.Scope = scope
 	}
 	for i := range p.DependencyManagement {
 		dep := &p.DependencyManagement[i]
@@ -255,7 +266,11 @@ func (p *Pom) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 			dep.Type = "jar"
 		}
 		dep.ScopeExplicit = dep.ScopeStr != ""
-		dep.Scope = ParseDependencyScope(dep.ScopeStr)
+		scope, err := ParseDependencyScope(dep.ScopeStr)
+		if err != nil {
+			return fmt.Errorf("dependencyManagement entry %s:%s: %w", dep.GroupID, dep.ArtifactID, err)
+		}
+		dep.Scope = scope
 	}
 	for i := range p.Profiles {
 		for j := range p.Profiles[i].Dependencies {
@@ -264,7 +279,11 @@ func (p *Pom) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 				dep.Type = "jar"
 			}
 			dep.ScopeExplicit = dep.ScopeStr != ""
-			dep.Scope = ParseDependencyScope(dep.ScopeStr)
+			scope, err := ParseDependencyScope(dep.ScopeStr)
+			if err != nil {
+				return fmt.Errorf("profile %s dependency %s:%s: %w", p.Profiles[i].ID, dep.GroupID, dep.ArtifactID, err)
+			}
+			dep.Scope = scope
 		}
 		for j := range p.Profiles[i].DependencyManagement {
 			dep := &p.Profiles[i].DependencyManagement[j]
@@ -272,7 +291,11 @@ func (p *Pom) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 				dep.Type = "jar"
 			}
 			dep.ScopeExplicit = dep.ScopeStr != ""
-			dep.Scope = ParseDependencyScope(dep.ScopeStr)
+			scope, err := ParseDependencyScope(dep.ScopeStr)
+			if err != nil {
+				return fmt.Errorf("profile %s dependencyManagement entry %s:%s: %w", p.Profiles[i].ID, dep.GroupID, dep.ArtifactID, err)
+			}
+			dep.Scope = scope
 		}
 	}
 	return nil
