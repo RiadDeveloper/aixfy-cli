@@ -264,6 +264,29 @@ func TestResolveCompileSDK(t *testing.T) {
 	}
 }
 
+// D-P2-6: the level-35 refusal must not fire before the bundled
+// check — a bundled android-35 jar (copied in by the user) is
+// used, and the refusal fires only when no bundled jar can
+// satisfy the request. The old order refused 35 outright, even
+// with the jar present.
+func TestAndroidJarPathFor35Bundled(t *testing.T) {
+	ls := compileSDKFixture(t, 35, 36)
+	path, err := ls.AndroidJarPathFor(35, nil)
+	if err != nil {
+		t.Fatalf("AndroidJarPathFor(35) with a bundled android-35 jar failed: %v", err)
+	}
+	if !strings.HasSuffix(path, filepath.Join("android-35", "android.jar")) {
+		t.Errorf("AndroidJarPathFor(35) = %s, want the bundled android-35 jar", path)
+	}
+
+	// Without the bundled 35 jar the refusal still fires loudly
+	// (the TestAndroidJarPathFor35Removed case).
+	ls36 := compileSDKFixture(t, 36)
+	if _, err := ls36.AndroidJarPathFor(35, nil); err == nil {
+		t.Fatal("AndroidJarPathFor(35) with no bundled android-35 jar should have failed")
+	}
+}
+
 // Android 35 was removed from the install: an explicit compile_sdk:
 // 35 must fail loudly naming the fix (set 36), even when a 36 jar
 // is bundled — it must never fall through to the generic

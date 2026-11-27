@@ -171,6 +171,15 @@ func (ls *LibService) AndroidJarPathFor(level int, userRepos []string) (string, 
 	if level <= 0 {
 		return ls.AndroidJarPath()
 	}
+	// D-P2-6: the bundled jar is checked FIRST. The level-35
+	// refusal below is about the install no longer SHIPPING a 35
+	// jar — but a user who copied a platform/android-35/android.jar
+	// in (the documented escape hatch) has a bundled jar for the
+	// request, and it must be used. The refusal fires only when no
+	// bundled jar can satisfy the request.
+	if path, err := ls.bundledAndroidJarPath(level); err == nil {
+		return path, nil
+	}
 	// Android 35 was removed from the install (2026-11-23): API 36
 	// is the cumulative superset of 35's APIs and the only bundled
 	// level, so an explicit compile_sdk: 35 must fail with the fix
@@ -178,9 +187,6 @@ func (ls *LibService) AndroidJarPathFor(level int, userRepos []string) (string, 
 	// would send the author hunting for a jar that no longer ships.
 	if level == 35 {
 		return "", fmt.Errorf("compile_sdk 35 is no longer supported: Android 35 was removed from this install — API 36 is the cumulative superset of API 35 and the only bundled level. Set compile_sdk: 36 in aixfy.yml (or remove the compile_sdk line to use the bundled default, 36)")
-	}
-	if path, err := ls.bundledAndroidJarPath(level); err == nil {
-		return path, nil
 	}
 	coord := androidJarCoordinate(level)
 	if coord == "" {
