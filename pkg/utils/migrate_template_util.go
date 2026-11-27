@@ -398,6 +398,16 @@ func ExtractAixAssets(aixPath string, destAssetsDir string) error {
 
 	var total int64
 	for _, f := range r.File {
+		// A symlink entry must never be extracted (same rule
+		// utils.Unzip uses, D-P2-31): its content is the link
+		// target, and a link pointing outside dest must not be
+		// materialised — even as a regular file carrying the
+		// target text, which is what the old code produced
+		// silently. Checked before the IsDir skip so a symlink
+		// directory entry is refused too.
+		if f.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s: symlink entries are not extracted", f.Name)
+		}
 		if f.FileInfo().IsDir() {
 			continue
 		}

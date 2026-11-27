@@ -564,6 +564,44 @@ func TestReadAixMetadataMissingBuildInfos(t *testing.T) {
 	}
 }
 
+func TestExtractAixAssetsSymlinkEntry(t *testing.T) {
+	// D-P2-31: ExtractAixAssets extracted a symlink zip entry
+	// as a regular file carrying the link-target text (the
+	// Unzip symlink rejection was never applied here). A
+	// symlink entry under assets/ must fail loudly instead.
+	tmpDir := t.TempDir()
+	aixPath := filepath.Join(tmpDir, "link.aix")
+	f, err := os.Create(aixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(f)
+	hdr := &zip.FileHeader{Name: "TestExt/assets/evil.txt", Method: zip.Store}
+	hdr.SetMode(os.ModeSymlink | 0777)
+	lw, err := w.CreateHeader(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lw.Write([]byte("/etc/passwd")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(tmpDir, "assets")
+	if err := ExtractAixAssets(aixPath, dest); err == nil {
+		t.Fatal("expected an error for a symlink entry")
+	} else if !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected a symlink error, got: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "evil.txt")); !os.IsNotExist(err) {
+		t.Fatal("symlink entry was materialised in the destination")
+	}
+}
+
 func TestExtractAixAssetsZipSlip(t *testing.T) {
 	// P0-5: an entry escaping the assets dir is rejected.
 	tmpDir := t.TempDir()
