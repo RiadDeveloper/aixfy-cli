@@ -227,57 +227,133 @@ func collectLocalDeps(depsDir string) ([]string, error) {
 // untouched — a URL in a string ("https://…") is not a comment.
 // Used when testing whether source really contains an import or
 // annotation: a mention inside a comment must not count.
+//
+// The scanner is a small stack machine, because strings nest:
+//   - `"""..."""` text blocks (Java) / raw strings (Kotlin) are one
+//     literal: `//`, `/*` and `"` inside them are content, and only
+//     the closing `"""` ends them. (A `\"""` sequence is the one
+//     case the two languages disagree on — an escape in a Java text
+//     block, a literal backslash + terminator in a Kotlin raw
+//     string — so no escape handling is done inside raw strings.)
+//   - Kotlin `${...}` templates inside a `"..."` string hold real
+//     code: a nested string in there (e.g. "${s.replace("/", "//")}")
+//     must not flip the scanner out of the outer string, and a `}`
+//     closes the template. Templates nest, and so do the strings
+//     and raw strings inside them.
 func stripJavaComments(src string) string {
 	out := []byte(src)
 	const (
-		code = iota
-		lineComment
-		blockComment
-		str
-		charLit
+		stCode = iota
+		stLineComment
+		stBlockComment
+		stStr
+		stCharLit
+		stRawStr
+		stTemplate
 	)
-	state := code
+	type frame struct {
+		state  int
+		braces int // stTemplate only: nested { depth inside ${...}
+	}
+	stack := []frame{{state: stCode}}
+	top := func() *frame { return &stack[len(stack)-1] }
+
+	// blank reports whether the byte at i is a comment opener and,
+	// when it is, blanks the opener and pushes the comment state.
+	pushComment := func(i int) bool {
+		if i+1 < len(out) && out[i+1] == '/' {
+			out[i], out[i+1] = ' ', ' '
+			stack = append(stack, frame{state: stLineComment})
+			return true
+		}
+		if i+1 < len(out) && out[i+1] == '*' {
+			out[i], out[i+1] = ' ', ' '
+			stack = append(stack, frame{state: stBlockComment})
+			return true
+		}
+		return false
+	}
+	// pushString reports whether the bytes at i open a string and,
+	// when they do, pushes its state: `"""` opens a raw string.
+	pushString := func(i int) bool {
+		if i+2 < len(out) && out[i+1] == '"' && out[i+2] == '"' {
+			stack = append(stack, frame{state: stRawStr})
+			return true
+		}
+		stack = append(stack, frame{state: stStr})
+		return true
+	}
+
 	for i := 0; i < len(out); i++ {
 		c := out[i]
-		switch state {
-		case code:
-			switch {
-			case c == '/' && i+1 < len(out) && out[i+1] == '/':
-				out[i], out[i+1] = ' ', ' '
-				i++
-				state = lineComment
-			case c == '/' && i+1 < len(out) && out[i+1] == '*':
-				out[i], out[i+1] = ' ', ' '
-				i++
-				state = blockComment
-			case c == '"':
-				state = str
-			case c == '\'':
-				state = charLit
+		switch top().state {
+		case stCode, stTemplate:
+			if top().state == stTemplate {
+				switch c {
+				case '{':
+					top().braces++
+					continue
+				case '}':
+					if top().braces == 0 {
+						stack = stack[:len(stack)-1]
+					} else {
+						top().braces--
+					}
+					continue
+				}
 			}
-		case lineComment:
+			switch {
+			case c == '/':
+				if pushComment(i) {
+					i++
+				}
+			case c == '"':
+				pushString(i)
+				if top().state == stRawStr {
+					i += 2
+				}
+			case c == '\'':
+				stack = append(stack, frame{state: stCharLit})
+			case c == '$' && top().state == stTemplate && i+1 < len(out) && out[i+1] == '{':
+				// A nested template inside a template expression.
+				stack = append(stack, frame{state: stTemplate})
+				i++
+			}
+		case stLineComment:
 			if c == '\n' {
-				state = code
+				stack = stack[:len(stack)-1]
 			} else {
 				out[i] = ' '
 			}
-		case blockComment:
+		case stBlockComment:
 			if c == '*' && i+1 < len(out) && out[i+1] == '/' {
 				out[i], out[i+1] = ' ', ' '
 				i++
-				state = code
+				stack = stack[:len(stack)-1]
 			} else if c != '\n' {
 				out[i] = ' '
 			}
-		case str, charLit:
-			quote := byte('"')
-			if state == charLit {
-				quote = '\''
-			}
+		case stStr:
 			if c == '\\' && i+1 < len(out) {
 				i++
-			} else if c == quote {
-				state = code
+			} else if c == '"' {
+				stack = stack[:len(stack)-1]
+			} else if c == '$' && i+1 < len(out) && out[i+1] == '{' {
+				stack = append(stack, frame{state: stTemplate})
+				i++
+			}
+		case stCharLit:
+			if c == '\\' && i+1 < len(out) {
+				i++
+			} else if c == '\'' {
+				stack = stack[:len(stack)-1]
+			}
+		case stRawStr:
+			// Everything is content until the closing delimiter;
+			// no escapes, no comments, no templates in here.
+			if c == '"' && i+2 < len(out) && out[i+1] == '"' && out[i+2] == '"' {
+				i += 2
+				stack = stack[:len(stack)-1]
 			}
 		}
 	}
