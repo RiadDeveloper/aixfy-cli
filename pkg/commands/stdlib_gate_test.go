@@ -995,3 +995,40 @@ func TestKtDepsOldShapeBundlesStdlib(t *testing.T) {
 	}
 	assertStdlibBundled(t, aixPath)
 }
+
+// TestMergedJarsContainKotlin (A-P2-1): the Kotlin detector behind
+// the keepKotlin flip — a jar counts as Kotlin when it carries a
+// .kotlin_module entry or the kotlin.Metadata class itself; a plain
+// Java jar, an empty list, and an unreadable jar do not.
+func TestMergedJarsContainKotlin(t *testing.T) {
+	dir := t.TempDir()
+	modJar := filepath.Join(dir, "mod.jar")
+	writeTestAar(t, modJar, map[string]string{
+		"META-INF/foo.kotlin_module": "module",
+		"com/example/Foo.class":      "fake-class",
+	})
+	metaJar := filepath.Join(dir, "meta.jar")
+	writeTestAar(t, metaJar, map[string]string{
+		"kotlin/Metadata.class": "fake-class",
+		"com/example/Bar.class": "fake-class",
+	})
+	plainJar := filepath.Join(dir, "plain.jar")
+	writeTestAar(t, plainJar, map[string]string{
+		"com/example/Baz.class": "fake-class",
+	})
+	if !mergedJarsContainKotlin([]string{modJar}) {
+		t.Fatalf("jar with .kotlin_module not detected as Kotlin")
+	}
+	if !mergedJarsContainKotlin([]string{metaJar}) {
+		t.Fatalf("jar with kotlin/Metadata.class not detected as Kotlin")
+	}
+	if mergedJarsContainKotlin([]string{plainJar}) {
+		t.Fatalf("plain Java jar detected as Kotlin")
+	}
+	if !mergedJarsContainKotlin([]string{plainJar, modJar}) {
+		t.Fatalf("mixed jar list with one Kotlin jar not detected as Kotlin")
+	}
+	if mergedJarsContainKotlin(nil) || mergedJarsContainKotlin([]string{filepath.Join(dir, "missing.jar")}) {
+		t.Fatalf("empty/missing jar list detected as Kotlin")
+	}
+}

@@ -2316,6 +2316,24 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 		}
 	}
 
+	// A-P2-1: keepKotlin was only set for Kotlin projects (--kt or
+	// Kotlin.Enabled), so a Java project whose dependencies contain
+	// Kotlin code had its @Metadata/.kotlin_module stripped by
+	// R8/ProGuard. Detect Kotlin in the jars actually being merged
+	// and keep it: any Kotlin code that needs its metadata at
+	// runtime (reflection, ::class, data/sealed-class machinery,
+	// kotlinx.serialization) breaks silently without it. The flip
+	// lands before the merge loop below, so the .kotlin_module
+	// entries survive the merge and the R8 snapshot + ProGuard
+	// rules (both after the merge) see it too. The sources jar was
+	// already packed with the old value, but a Java project's own
+	// classes never carry Kotlin metadata, and a Kotlin project
+	// already had keepKotlin set — nothing is lost there.
+	if !bc.keepKotlin && mergedJarsContainKotlin(requiredJars) {
+		bc.keepKotlin = true
+		bc.lgr.Log("Kotlin code found in dependencies — keeping Kotlin metadata (@Metadata, .kotlin_module) through R8/ProGuard")
+	}
+
 	if len(requiredJars) > 0 {
 		bc.lgr.Info("Merging dependencies into a single JAR...")
 
@@ -3098,6 +3116,39 @@ func readKotlinModuleEntries(jarPath string) (map[string][]byte, error) {
 		modules[file.Name] = data
 	}
 	return modules, nil
+}
+
+// mergedJarsContainKotlin reports whether any of the jars about to be
+// merged into AndroidRuntime.jar carries Kotlin code: a
+// META-INF/*.kotlin_module entry, or the kotlin.Metadata class itself
+// (A-P2-1). A Java project whose dependencies include Kotlin code —
+// a Kotlin-written library, or kotlin-stdlib arriving transitively —
+// needs the Kotlin metadata keeps even though the project itself has
+// no Kotlin sources. Only entry names are read (no decompression),
+// and a jar that cannot be opened is skipped: the merge loop fails
+// loudly on it moments later, so this never hides a corrupt jar.
+func mergedJarsContainKotlin(jarPaths []string) bool {
+	for _, jarPath := range jarPaths {
+		zr, err := zip.OpenReader(jarPath)
+		if err != nil {
+			continue
+		}
+		found := false
+		for _, f := range zr.File {
+			if f.FileInfo().IsDir() {
+				continue
+			}
+			if strings.HasSuffix(strings.ToLower(f.Name), ".kotlin_module") || f.Name == "kotlin/Metadata.class" {
+				found = true
+				break
+			}
+		}
+		zr.Close()
+		if found {
+			return true
+		}
+	}
+	return false
 }
 
 // restoreKotlinModuleEntries rewrites jarPath with the snapshotted
