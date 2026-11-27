@@ -261,6 +261,19 @@ func rewriteCacheBoxPaths(path, homeDir, oldPrefix string) {
 		return
 	}
 	tmp := tmpFile.Name()
+	// CreateTemp makes the temp file 0600; without a chmod the
+	// renamed CacheBox JSON ends up 0600 (it was 0644), so other
+	// local tools and users can no longer read the index.
+	// Preserve the original file's mode.
+	mode := os.FileMode(0644)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := tmpFile.Chmod(mode); err != nil {
+		tmpFile.Close()
+		_ = os.Remove(tmp)
+		return
+	}
 	if _, err := tmpFile.Write(out); err != nil {
 		tmpFile.Close()
 		_ = os.Remove(tmp)

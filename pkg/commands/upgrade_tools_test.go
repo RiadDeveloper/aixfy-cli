@@ -389,6 +389,60 @@ func TestRestoreToolBackupIgnoresStaleLeftovers(t *testing.T) {
 // manifest. Tool dirs move to their new homes (d8.jar/r8.jar to
 // optimizers/r8/, not tools/), user data moves out of lib/ too, the
 // empty lib/ wrapper is removed, and a second run is a no-op.
+// B-P2-14: rewriting a CacheBox index must keep the file's
+// permissions — the temp-file + rename write used to leave the
+// JSON at 0600 (CreateTemp's mode) instead of its original 0644.
+func TestRewriteCacheBoxPathsKeepsPermissions(t *testing.T) {
+	home := t.TempDir()
+	// The translated target must exist, or the entry is not
+	// rewritten at all: lib/tools/d8.jar -> optimizers/r8/d8.jar.
+	writeTestFile(t, home, "optimizers/r8/d8.jar", "d8")
+	oldPath := filepath.Join(home, "lib", "tools", "d8.jar")
+	newPath := filepath.Join(home, "optimizers", "r8", "d8.jar")
+
+	box := map[string]resolver.Artifact{
+		"com.example:d8:1.0": {Coordinate: "com.example:d8:1.0", ArtifactFile: oldPath},
+	}
+	raw, err := json.MarshalIndent(box, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	boxPath := filepath.Join(home, "cache", "build-libs.json")
+	if err := os.MkdirAll(filepath.Dir(boxPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(boxPath, raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The original mode (umask may narrow the 0644 above) is what
+	// the rewrite must preserve — the failure was 0600.
+	before, err := os.Stat(boxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rewriteCacheBoxPaths(boxPath, home, filepath.Join(home, "lib")+string(filepath.Separator))
+
+	fi, err := os.Stat(boxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != before.Mode().Perm() {
+		t.Fatalf("rewritten CacheBox JSON mode = %o, want the original %o", fi.Mode().Perm(), before.Mode().Perm())
+	}
+	after, err := os.ReadFile(boxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]resolver.Artifact
+	if err := json.Unmarshal(after, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["com.example:d8:1.0"].ArtifactFile != newPath {
+		t.Fatalf("ArtifactFile = %q, want %q", got["com.example:d8:1.0"].ArtifactFile, newPath)
+	}
+}
+
 func TestMigrateOldLayout(t *testing.T) {
 	home := t.TempDir()
 	writeTestFile(t, home, "lib/android/android-36/android.jar", "android")
