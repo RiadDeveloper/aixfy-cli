@@ -119,6 +119,57 @@ func jarMavenIDs(path string) []mavenID {
 	return ids
 }
 
+// pickJarMavenID chooses the jar's own Maven identity out of the
+// pom.properties it declares. A fat jar can carry several (its own
+// plus shaded dependencies'), and zip order is arbitrary, so
+// pomIDs[0] was a coin flip: the replacement coordinate could name
+// a shaded dependency instead of the jar itself. The identity
+// whose artifact matches the file name's stem (gson-2.15.0.jar
+// → gson) is the jar's own; otherwise the first in sorted
+// group:artifact:version order wins, so the choice is
+// deterministic either way.
+func pickJarMavenID(ids []mavenID, basename string) (mavenID, bool) {
+	if len(ids) == 0 {
+		return mavenID{}, false
+	}
+	sorted := make([]mavenID, len(ids))
+	copy(sorted, ids)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].group != sorted[j].group {
+			return sorted[i].group < sorted[j].group
+		}
+		if sorted[i].artifact != sorted[j].artifact {
+			return sorted[i].artifact < sorted[j].artifact
+		}
+		return sorted[i].version < sorted[j].version
+	})
+	stem := strings.TrimSuffix(basename, filepath.Ext(basename))
+	// Every dash followed by a digit starts a possible
+	// "<artifact>-<version>" split; the longest stem that matches
+	// a declared artifact wins (so "my-lib-2.0" prefers "my-lib"
+	// over "my", and "log4j-2-api-1.0" prefers "log4j-2-api").
+	best := ""
+	for i := 0; i+1 < len(stem); i++ {
+		if stem[i] != '-' || stem[i+1] < '0' || stem[i+1] > '9' {
+			continue
+		}
+		candidate := stem[:i]
+		for _, id := range sorted {
+			if id.artifact == candidate && len(candidate) > len(best) {
+				best = candidate
+			}
+		}
+	}
+	if best != "" {
+		for _, id := range sorted {
+			if id.artifact == best {
+				return id, true
+			}
+		}
+	}
+	return sorted[0], true
+}
+
 // isOverrideFile reports whether an `override:` entry names a local
 // file (ends .jar/.aar) rather than a Maven coordinate.
 func isOverrideFile(entry string) bool {
@@ -154,9 +205,25 @@ func (ls *LibService) resolveOverrideReplacements(cfg *config.Config) ([]overrid
 			// name.
 			pomIDs := jarMavenIDs(path)
 			coord := entry
-			if len(pomIDs) > 0 && pomIDs[0].version != "" {
-				coord = pomIDs[0].group + ":" + pomIDs[0].artifact + ":" + pomIDs[0].version
+			// D-P2-10: the replacement coordinate used to come
+			// from pomIDs[0] — zip order, so a fat jar carrying
+			// several pom.properties named a shaded dependency
+			// instead of itself. pickJarMavenID takes the jar's
+			// own identity (file-stem match, else first sorted),
+			// and the pair keeps the ids sorted so validation
+			// below is deterministic too.
+			if id, ok := pickJarMavenID(pomIDs, entry); ok && id.version != "" {
+				coord = id.group + ":" + id.artifact + ":" + id.version
 			}
+			sort.Slice(pomIDs, func(i, j int) bool {
+				if pomIDs[i].group != pomIDs[j].group {
+					return pomIDs[i].group < pomIDs[j].group
+				}
+				if pomIDs[i].artifact != pomIDs[j].artifact {
+					return pomIDs[i].artifact < pomIDs[j].artifact
+				}
+				return pomIDs[i].version < pomIDs[j].version
+			})
 			pairs = append(pairs, overridePair{
 				entry:    entry,
 				isFile:   true,
@@ -243,12 +310,16 @@ func (ls *LibService) findBoxArtifactByCoord(entry string) *resolver.Artifact {
 // findBoxArtifact returns the box artifact with the given
 // group:artifact (any version), or nil. Only the exact-coordinate
 // lookup above may pick a replacement; this is just for the
-// "a different version won" error.
+// "a different version won" error. Box keys are scanned in sorted
+// order (D-P2-10): Keys() is map order, so the old loop could name
+// a different winning version on every run.
 func (ls *LibService) findBoxArtifact(groupID, artifactID string) *resolver.Artifact {
 	if ls.ExtensionDepsBox == nil {
 		return nil
 	}
-	for _, key := range ls.ExtensionDepsBox.Keys() {
+	keys := ls.ExtensionDepsBox.Keys()
+	sort.Strings(keys)
+	for _, key := range keys {
 		art, err := ls.ExtensionDepsBox.Get(key)
 		if err != nil || art == nil {
 			continue
