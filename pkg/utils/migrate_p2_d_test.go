@@ -293,6 +293,117 @@ func TestP2_D_RushBackupFailureFailsLoudly(t *testing.T) {
 	}
 }
 
+// D-P2-26: a Rush project's icon usually sits at the project
+// root (`rush create` puts icon.png there, and rush.yml's
+// assets.icon names it root-relative) — but the migration only
+// copied the src/assets/deps/out dirs, so the root icon never
+// reached the migrated project's assets/ and the built extension
+// shipped without the icon the annotation names. It is copied
+// into the destination's assets/ now.
+func TestP2_D_RushRootIconCopied(t *testing.T) {
+	yml := rushYmlV1 + "assets:\n  icon: icon.png\n"
+	tmpDir, projectDir, rushYmlPath := rushFixtureWithYml(t, yml)
+	if err := os.WriteFile(filepath.Join(projectDir, "icon.png"), []byte("root-icon-bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil); err != nil {
+		t.Fatalf("MigrateRush: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(projectDir, "assets", "icon.png"))
+	if err != nil {
+		t.Fatalf("root icon was not copied into the migrated assets/: %v", err)
+	}
+	if string(got) != "root-icon-bytes" {
+		t.Errorf("migrated assets/icon.png = %q, want the root icon's bytes", got)
+	}
+	// Copy, not move: the original stays at the project root.
+	if _, err := os.Stat(filepath.Join(projectDir, "icon.png")); err != nil {
+		t.Errorf("migration moved the root icon instead of copying it: %v", err)
+	}
+	if !strings.Contains(rushMigratedMain(t, projectDir), `iconName = "icon.png"`) {
+		t.Errorf("migrated main source does not name the icon:\n%s", rushMigratedMain(t, projectDir))
+	}
+}
+
+// D-P2-26: an icon already inside assets/ comes along with the
+// assets-dir copy — the fix must not break that path, and must not
+// duplicate it elsewhere.
+func TestP2_D_RushAssetsIconAlreadyStaged(t *testing.T) {
+	yml := rushYmlV1 + "assets:\n  icon: icon.png\n"
+	tmpDir, projectDir, rushYmlPath := rushFixtureWithYml(t, yml)
+	if err := os.MkdirAll(filepath.Join(projectDir, "assets"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "assets", "icon.png"), []byte("assets-icon-bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil); err != nil {
+		t.Fatalf("MigrateRush: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(projectDir, "assets", "icon.png"))
+	if err != nil {
+		t.Fatalf("assets/icon.png missing after migration: %v", err)
+	}
+	if string(got) != "assets-icon-bytes" {
+		t.Errorf("migrated assets/icon.png = %q, want the original bytes", got)
+	}
+}
+
+// D-P2-26: a root icon in a subdirectory keeps its relative path
+// under the destination's assets/ (the annotation names the same
+// relative path), and the out-of-place mode copies it the same way.
+func TestP2_D_RushRootIconSubdirOutOfPlace(t *testing.T) {
+	yml := rushYmlV1 + "assets:\n  icon: images/myicon.png\n"
+	tmpDir, projectDir, rushYmlPath := rushFixtureWithYml(t, yml)
+	if err := os.MkdirAll(filepath.Join(projectDir, "images"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "images", "myicon.png"), []byte("subdir-icon-bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dest, err := MigrateRush(rushYmlPath, false, 0, filepath.Join(tmpDir, "out"), nil, nil)
+	if err != nil {
+		t.Fatalf("MigrateRush: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "assets", "images", "myicon.png"))
+	if err != nil {
+		t.Fatalf("root subdir icon was not copied into the migrated assets/: %v", err)
+	}
+	if string(got) != "subdir-icon-bytes" {
+		t.Errorf("migrated assets/images/myicon.png = %q, want the root icon's bytes", got)
+	}
+}
+
+// D-P2-26: an icon path escaping the project must fail loudly
+// instead of copying a file in from outside the project.
+func TestP2_D_RushIconTraversalRejected(t *testing.T) {
+	yml := rushYmlV1 + "assets:\n  icon: ../secret.png\n"
+	tmpDir, projectDir, rushYmlPath := rushFixtureWithYml(t, yml)
+	if err := os.WriteFile(filepath.Join(tmpDir, "secret.png"), []byte("secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil); err == nil {
+		t.Fatalf("MigrateRush succeeded with an icon path escaping the project — expected a loud error")
+	} else if !strings.Contains(err.Error(), "secret.png") {
+		t.Errorf("error does not name the escaping icon path: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(projectDir, "assets", "secret.png")); !os.IsNotExist(err) {
+		t.Errorf("escaping icon was copied into the migrated assets/")
+	}
+}
+
+// D-P2-26: a declared icon that is nowhere on disk warns but does
+// not fail the migration (same tone as the template migration's
+// missing-icon warning) — the build will fail loudly later if the
+// icon turns out to matter.
+func TestP2_D_RushMissingIconWarnsOnly(t *testing.T) {
+	yml := rushYmlV1 + "assets:\n  icon: icon.png\n"
+	tmpDir, _, rushYmlPath := rushFixtureWithYml(t, yml)
+	if _, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil); err != nil {
+		t.Fatalf("MigrateRush failed on a missing icon — expected a warning, not a failure: %v", err)
+	}
+}
+
 // P2 T3 (migrate): MigrateRush ignored MkdirAll errors when
 // creating the assets/deps directories — a project whose "assets"
 // entry is a file migrated "successfully" with no assets directory.

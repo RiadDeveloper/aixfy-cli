@@ -39,6 +39,56 @@ type RushConfig struct {
 	Deps []string `yaml:"deps"`
 }
 
+// copyRushIcon copies the extension icon named by rush.yml's
+// assets.icon into the migrated project's assets/ dir.
+//
+// Rush names the icon relative to the project root, and the
+// migration's folder copies only move src/assets/deps/out — so a
+// root icon never reached the migrated project and the built
+// extension shipped without the icon its @DesignerComponent names
+// (D-P2-26). The destination is assets/<icon> with a leading
+// "assets/" stripped: the annotation names the icon relative to
+// the extension's assets dir, so "assets/icon.png" in rush.yml
+// still lands at assets/icon.png (and when the file already sits
+// under assets/ it came along with the assets-dir copy, so there
+// is nothing more to do). A URL icon has no local file to copy
+// and is skipped; an absolute path or one escaping the project
+// fails loudly; a missing file warns and the migration continues
+// (the build fails loudly later if the icon matters — same tone
+// as the template migration's missing-icon warning).
+func copyRushIcon(rushDir, destProjectDir, icon string) error {
+	if icon == "" {
+		icon = "icon.png"
+	}
+	if strings.HasPrefix(icon, "http://") || strings.HasPrefix(icon, "https://") {
+		return nil
+	}
+	clean := filepath.Clean(icon)
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("invalid assets.icon %q: absolute paths and paths escaping the project are not allowed", icon)
+	}
+	rel := strings.TrimPrefix(filepath.ToSlash(clean), "assets/")
+	src := filepath.Join(rushDir, clean)
+	dst := filepath.Join(destProjectDir, "assets", rel)
+	if absSrc, err := filepath.Abs(src); err == nil {
+		if absDst, err := filepath.Abs(dst); err == nil && absSrc == absDst {
+			return nil
+		}
+	}
+	if _, err := os.Stat(src); err != nil {
+		// Already under assets/? The assets-dir copy staged it.
+		if _, err := os.Stat(dst); err == nil {
+			return nil
+		}
+		fmt.Fprintf(os.Stderr, "warning: assets.icon %q not found in the Rush project — the migrated extension will have no icon\n", icon)
+		return nil
+	}
+	if err := CopyFile(src, dst); err != nil {
+		return fmt.Errorf("failed to copy icon %s: %v", icon, err)
+	}
+	return nil
+}
+
 // MigrateRush handles the migration of a Rush extension project to the AIXFY layout.
 func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd string, providedJars []string, providedSources []string) (dest string, err error) {
 	// 1. Read rush.yml
@@ -223,6 +273,18 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		if err := CopyDir(srcOut, filepath.Join(destProjectDir, "out")); err != nil {
 			return "", fmt.Errorf("failed to copy out folder: %v", err)
 		}
+	}
+
+	// 2b. The extension icon (D-P2-26): Rush names it root-relative
+	// (`rush create` puts icon.png at the project root), but the
+	// folder copies above only move src/assets/deps/out — so a root
+	// icon never reached the migrated project's assets/ and the
+	// built extension shipped without the icon its
+	// @DesignerComponent names. Copy it into the destination's
+	// assets/ now (in place this runs under the armed rollback, so
+	// a failure here restores the project).
+	if err := copyRushIcon(rushDir, destProjectDir, rushCfg.Assets.Icon); err != nil {
+		return "", err
 	}
 
 	// 3. Manifest + main file were already validated (before any
