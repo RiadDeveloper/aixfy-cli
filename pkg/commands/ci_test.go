@@ -268,3 +268,50 @@ func TestRunCIDryRunForceWarns(t *testing.T) {
 		t.Fatalf("dry run wrote %s, want nothing written", target)
 	}
 }
+
+func TestCiNeedsNative(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	// No config at all, no CMakeLists: no NDK.
+	if ciNeedsNative(fs, nil) {
+		t.Fatal("nil config must not need the NDK")
+	}
+	// B-P2-21: a bare `native:` key with nothing in it needs no NDK.
+	if ciNeedsNative(fs, &config.Config{Native: &config.NativeConfig{}}) {
+		t.Fatal("empty native: key must not need the NDK")
+	}
+	// target_abis / strip / platform / ndk_path alone ship nothing.
+	if ciNeedsNative(fs, &config.Config{Native: &config.NativeConfig{TargetABIs: []string{"arm64-v8a"}, Platform: 24, NdkPath: "/opt/ndk"}}) {
+		t.Fatal("native: with only target_abis/platform/ndk_path must not need the NDK")
+	}
+	// Prebuilt .so files need the NDK (llvm-strip).
+	if !ciNeedsNative(fs, &config.Config{Native: &config.NativeConfig{JniLibs: []string{"jni/arm64-v8a/libfoo.so"}}}) {
+		t.Fatal("native: with jni_libs must need the NDK")
+	}
+	// compile:true needs the NDK even without a CMakeLists.txt.
+	if !ciNeedsNative(fs, &config.Config{Native: &config.NativeConfig{Compile: boolPtr(true)}}) {
+		t.Fatal("native.compile:true must need the NDK")
+	}
+	// compile absent + cpp/CMakeLists.txt present: auto-on, needs NDK.
+	if err := os.MkdirAll(filepath.Join(dir, "cpp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cpp", "CMakeLists.txt"), []byte("cmake_minimum_required(VERSION 3.22)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !ciNeedsNative(fs, &config.Config{Native: &config.NativeConfig{}}) {
+		t.Fatal("native: with cpp/CMakeLists.txt and compile absent must need the NDK")
+	}
+	// compile:false forces it off even with a CMakeLists.txt.
+	if ciNeedsNative(fs, &config.Config{Native: &config.NativeConfig{Compile: boolPtr(false)}}) {
+		t.Fatal("native.compile:false must not need the NDK even with cpp/CMakeLists.txt")
+	}
+	// No native: key at all, but a CMakeLists.txt exists: off (no
+	// target_abis, no annotation cross-check for built .so files).
+	if ciNeedsNative(fs, &config.Config{}) {
+		t.Fatal("no native: key must not need the NDK even with cpp/CMakeLists.txt")
+	}
+}

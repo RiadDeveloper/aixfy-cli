@@ -219,17 +219,23 @@ func ciJavaVersion(fs *services.FileService, cfg *config.Config) int {
 }
 
 // ciNeedsNative reports whether the generated workflow must install
-// the NDK and CMake (NDK P2-6): the project has `native:` configured
-// or a cpp/CMakeLists.txt. Without them a native project fails in CI
-// at the native compile step ("no Android NDK found").
+// the NDK and CMake (NDK P2-6): the project ships prebuilt .so
+// files (which CI strips with the NDK's llvm-strip) or compiles
+// C/C++ (compile:true, or compile absent with a cpp/CMakeLists.txt
+// — see nativeCppEnabled). A bare `native:` key with nothing in it
+// configures no native work, so it must not trigger the install
+// (B-P2-21); neither does target_abis / strip / platform / ndk_path
+// alone. Without the NDK a native project fails in CI at the native
+// compile step ("no Android NDK found").
 func ciNeedsNative(fs *services.FileService, cfg *config.Config) bool {
-	if cfg != nil && cfg.Native != nil {
+	// Prebuilt .so files: staging strips them with llvm-strip.
+	if cfg != nil && cfg.Native != nil && len(cfg.Native.JniLibs) > 0 {
 		return true
 	}
-	if fs == nil {
-		return false
-	}
-	if _, err := os.Stat(filepath.Join(fs.Cwd, "cpp", "CMakeLists.txt")); err == nil {
+	// C/C++ compilation: on when compile is true, or when compile
+	// is absent and cpp/CMakeLists.txt exists; compile:false
+	// forces it off even then.
+	if fs != nil && nativeCppEnabled(fs.Cwd, cfg) {
 		return true
 	}
 	return false
