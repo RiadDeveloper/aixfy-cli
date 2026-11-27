@@ -520,6 +520,29 @@ func checkUsesLibraryConflict(existing, incoming *Node) error {
 // whose android:required conflicts with the existing entry for the
 // same name is a hard error, not a silent pick (see
 // checkUsesLibraryConflict).
+// mergeNodeAttrs copies the attributes of src into dest that dest
+// does not already set. Existing attributes win — the main manifest
+// is authoritative. xmlns declarations are never copied (they are
+// carried separately by carryNamespaces).
+func mergeNodeAttrs(dest, src *Node) {
+	for _, a := range src.Attrs {
+		if a.Name.Space == "xmlns" {
+			continue
+		}
+		if hasAttr(dest, a.Name.Space, a.Name.Local) {
+			continue
+		}
+		// A theme coming from the library is rewritten like any
+		// other library-contributed theme (see the
+		// application-attribute merge): the @style/ it names does
+		// not exist in the built app.
+		if a.Name.Local == "theme" && (a.Name.Space == AndroidNS || a.Name.Space == "android" || a.Name.Space == "") && strings.HasPrefix(a.Value, "@style/") {
+			a.Value = "@android:style/Theme.Translucent.NoTitleBar"
+		}
+		dest.Attrs = append(dest.Attrs, a)
+	}
+}
+
 func mergeNamedChild(dest *Node, src *Node) error {
 	name := src.GetAndroidName()
 	if name != "" {
@@ -548,6 +571,17 @@ func mergeChildren(dest, src *Node) error {
 				// conflicts the same way as a manifest-level
 				// one (see checkUsesLibraryConflict).
 				if err := checkUsesLibraryConflict(duplicate, srcChild); err != nil {
+					return err
+				}
+				// Same android:name but different attributes:
+				// merge the library child's attributes the
+				// existing node lacks into it (main wins on
+				// conflict) and recurse into its children, so
+				// a library activity's extra intent-filter,
+				// exported flag or theme is not silently
+				// dropped with the whole element.
+				mergeNodeAttrs(duplicate, srcChild)
+				if err := mergeChildren(duplicate, srcChild); err != nil {
 					return err
 				}
 				continue

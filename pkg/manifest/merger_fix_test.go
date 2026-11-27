@@ -368,3 +368,65 @@ func TestMergeUsesPermissionSdkMaxSdk(t *testing.T) {
 		t.Errorf("expected exactly one INTERNET entry, got %d in:\n%s", n, out)
 	}
 }
+
+// TestMergeSameNameApplicationChild pins the C-P2-8 fix: when the
+// library declares an application child with the same android:name
+// as the main manifest but different attributes, the library's extra
+// attributes and children are merged in — the old code dropped the
+// whole element silently. Attributes the main manifest already sets
+// still win.
+func TestMergeSameNameApplicationChild(t *testing.T) {
+	main := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <application android:name=".MainApp">
+        <activity android:name="com.example.shared.MainActivity" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+            </intent-filter>
+        </activity>
+        <service android:name="com.example.shared.LibService" />
+    </application>
+</manifest>`
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <application>
+        <activity android:name="com.example.shared.MainActivity" android:exported="true" android:configChanges="orientation" android:theme="@style/LibTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+            </intent-filter>
+        </activity>
+        <service android:name="com.example.shared.LibService" android:enabled="true" />
+    </application>
+</manifest>`
+	out := mergeForTest(t, main, lib)
+	// One activity only — the duplicate was merged, not duplicated.
+	// (Both manifests use the same fully-qualified name: relative
+	// ".Foo" names resolve against each manifest's own package, so
+	// they never collide — the bug only bites on identical names.)
+	if n := strings.Count(out, `android:name="com.example.shared.MainActivity"`); n != 1 {
+		t.Errorf("expected exactly one shared MainActivity, got %d in:\n%s", n, out)
+	}
+	// Main wins on conflict: exported stays false.
+	if !strings.Contains(out, `android:exported="false"`) {
+		t.Errorf("main manifest's exported=false was overwritten in:\n%s", out)
+	}
+	// Library-only attributes survive.
+	for _, want := range []string{
+		`android:configChanges="orientation"`,
+		`android:enabled="true"`,
+		`android:name="android.intent.action.VIEW"`,
+		`android:name="android.intent.action.MAIN"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing merged attribute/child %s in:\n%s", want, out)
+		}
+	}
+	// A library theme on the merged activity is rewritten like any
+	// other library-contributed theme.
+	if strings.Contains(out, `@style/LibTheme`) {
+		t.Errorf("library theme was not rewritten in:\n%s", out)
+	}
+	if !strings.Contains(out, `@android:style/Theme.Translucent.NoTitleBar`) {
+		t.Errorf("rewritten theme missing in:\n%s", out)
+	}
+}
