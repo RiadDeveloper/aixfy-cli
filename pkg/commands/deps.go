@@ -302,17 +302,9 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		dc.lgr.StopTask(true)
 		return 0
 	}
-	if cfg != nil {
-		dc.fs.SetJavaHome(cfg.JavaHome)
-		// Fail fast on a bad `java_home` instead of silently falling
-		// back to the system JDK and building with the wrong one.
-		if _, err := dc.fs.JavaHomeDir(); err != nil {
-			dc.lgr.StopTask(false)
-			dc.lgr.Err("Invalid java_home in aixfy.yml: " + err.Error())
-			return 1
-		}
-	}
-
+	// (A-IMP-2: the java_home validation above is the only one —
+	// the old second copy here ran the same check again, and
+	// nothing between the two could change the result.)
 	if cfg != nil {
 		if useGradle {
 			cfg.Resolver = "gradle"
