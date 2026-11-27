@@ -952,6 +952,19 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 	bc.lgr.StopTask(true)
 
+	// Every class the manifest or the @Uses* annotations declare
+	// must exist in the jars the .aix ships, named exactly as it
+	// appears in the jar — a typo used to pass the build and
+	// crash the app at runtime. Check here, right after the
+	// merge and before relocation and R8/ProGuard rename
+	// anything (see manifest_classes.go). A missing class fails
+	// the build loudly with the closest real class names as
+	// suggestions.
+	if err := bc.validateManifestClasses(artJarPath); err != nil {
+		bc.catchAndStop(err)
+		return 1
+	}
+
 	if len(cfg.Relocate) > 0 {
 		bc.lgr.StartTask("Relocating private libraries")
 		if err := bc.relocateArtJar(artJarPath, cfg); err != nil {

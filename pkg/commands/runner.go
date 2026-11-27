@@ -1062,6 +1062,30 @@ you already have is refused unless --force is given.`,
 	jetifyCmd.Flags().BoolVar(&jetifyMavenFlag, "maven", false, "Use Maven to resolve project dependencies for jetification.")
 	jetifyCmd.Flags().StringVar(&jetifyYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
+	// Classes Command — lists the classes inside a jar, an AAR or
+	// a built .aix, so a developer writing a manifest (or an
+	// @UsesActivities / @UsesServices / ... annotation) can look
+	// up the exact fully-qualified name a jar carries instead of
+	// guessing it. Needs no project and no sync: the file is read
+	// as-is. See classes.go.
+	var classesCmd = &cobra.Command{
+		Use:   "classes <file> [filter]",
+		Short: "Lists the classes inside a jar, AAR or built .aix — the exact names a manifest may declare.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) < 1 || len(args) > 2 {
+				return fmt.Errorf("want `aixfy classes <file> [filter]` — file is a .jar, .aar or .aix; filter is a case-insensitive substring")
+			}
+			return nil
+		},
+		Run: func(cmd *cobra.Command, args []string) {
+			filter := ""
+			if len(args) == 2 {
+				filter = args[1]
+			}
+			os.Exit(runClassesCommand(args[0], filter))
+		},
+	}
+
 	// Doctor Command — checks the machine and the install for everything a
 	// build needs, and says exactly what is broken and how to fix it.
 	var doctorYmlFlag string
@@ -1240,7 +1264,7 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can
