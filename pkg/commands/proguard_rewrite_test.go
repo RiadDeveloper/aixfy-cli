@@ -30,6 +30,9 @@ func testRelocationInfo() *relocationInfo {
 			"com.google.gson.internal.Outer$In": "com.riaddeveloper.relocate.repacked.com.google.gson.internal.Outer$In",
 			"com.example.lib.Foo":               "com.riaddeveloper.relocate.repacked.com.example.lib.Foo",
 			"com.example.lib.Foo$Bar":           "com.riaddeveloper.relocate.repacked.com.example.lib.Foo$Bar",
+			// Inner class in the map with NO outer entry: the
+			// B-P2-18 case — only the longest $-prefix finds it.
+			"com.example.lib.Baz$Qux": "com.riaddeveloper.relocate.repacked.com.example.lib.Baz$Qux",
 		},
 		packages: map[string]bool{
 			"com.google.gson":          true,
@@ -47,6 +50,7 @@ func testRelocationInfo() *relocationInfo {
 			"com.google.gson.internal.Outer$In": true,
 			"com.example.lib.Foo":               true,
 			"com.example.lib.Foo$Bar":           true,
+			"com.example.lib.Baz$Qux":           true,
 			"com.other.Kept":                    true,
 		},
 	}
@@ -70,6 +74,36 @@ func TestRewriteProguardPatternExactAndInner(t *testing.T) {
 	for _, tc := range cases {
 		if got, changed := rewriteProguardPattern(tc.in, info); got != tc.want {
 			t.Errorf("rewriteProguardPattern(%q) = %q (changed=%v), want %q", tc.in, got, changed, tc.want)
+		}
+	}
+}
+
+// B-P2-18: a doubly-nested inner class (Outer$Inner$Deep) must
+// rewrite too. The old code only checked the part before the
+// FIRST $, so it missed the case where the map holds Outer$Inner
+// but not Outer itself.
+func TestRewriteProguardPatternNestedInnerClasses(t *testing.T) {
+	info := testRelocationInfo()
+	cases := []struct{ in, want string }{
+		// Map holds Outer$In, not Outer: the longest $-prefix wins.
+		{"com.google.gson.internal.Outer$In$Deep", "com.riaddeveloper.relocate.repacked.com.google.gson.internal.Outer$In$Deep"},
+		// Map holds both Foo and Foo$Bar: the deepest wins.
+		{"com.example.lib.Foo$Bar$Deep", "com.riaddeveloper.relocate.repacked.com.example.lib.Foo$Bar$Deep"},
+		// Three levels deep, still through the mapped inner class.
+		{"com.example.lib.Foo$Bar$Deep$Deeper", "com.riaddeveloper.relocate.repacked.com.example.lib.Foo$Bar$Deep$Deeper"},
+		// The real B-P2-18 repro: the map holds Baz$Qux but NOT
+		// Baz, so the old first-$-only check missed this entirely.
+		{"com.example.lib.Baz$Qux$Deep", "com.riaddeveloper.relocate.repacked.com.example.lib.Baz$Qux$Deep"},
+		// Wildcard over a doubly-nested inner class.
+		{"com.google.gson.internal.Outer$In$*", "com.riaddeveloper.relocate.repacked.com.google.gson.internal.Outer$In$*"},
+		// Wildcard over the Baz$Qux case: same first-$-only miss.
+		{"com.example.lib.Baz$Qux$*", "com.riaddeveloper.relocate.repacked.com.example.lib.Baz$Qux$*"},
+		// Nothing mapped here: stays put.
+		{"com.other.Outer$In$Deep", "com.other.Outer$In$Deep"},
+	}
+	for _, tc := range cases {
+		if got, _ := rewriteProguardPattern(tc.in, info); got != tc.want {
+			t.Errorf("rewriteProguardPattern(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

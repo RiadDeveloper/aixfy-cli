@@ -233,6 +233,24 @@ func scanProguardHead(head string, fn func(pos proguardClassPosition)) {
 	}
 }
 
+// longestMappedInnerPrefix returns the longest $-separated
+// prefix of tok that is a relocated class in the map, or "".
+// For "Outer$Inner$Deep" with Outer$Inner mapped it returns
+// "Outer$Inner"; with only Outer mapped, "Outer". The longest
+// prefix wins because a deeper inner class belongs to the
+// deepest relocated enclosing class.
+func longestMappedInnerPrefix(tok string, info *relocationInfo) string {
+	best := ""
+	for i := 0; i < len(tok); i++ {
+		if tok[i] == '$' && i > 0 {
+			if _, ok := info.classes[tok[:i]]; ok {
+				best = tok[:i]
+			}
+		}
+	}
+	return best
+}
+
 // rewriteProguardPattern rewrites one class/package pattern token
 // through the relocation map. It returns the rewritten token and
 // whether it changed.
@@ -256,12 +274,13 @@ func rewriteProguardPattern(tok string, info *relocationInfo) (string, bool) {
 	if mapped, ok := info.classes[tok]; ok {
 		return rewrite(mapped)
 	}
-	// Inner class of a relocated class, e.g. Outer$Inner where only
-	// Outer is in the map (or a wildcard over its members).
-	if idx := strings.Index(tok, "$"); idx > 0 {
-		if _, ok := info.classes[tok[:idx]]; ok {
-			return rewrite(info.prefix + tok)
-		}
+	// Inner class of a relocated class, e.g. Outer$Inner$Deep
+	// where Outer$Inner (or Outer) is in the map. The LONGEST
+	// $-prefix in the map wins: checking only the part before
+	// the FIRST $ missed Outer$Inner$Deep when the map held
+	// Outer$Inner but not Outer.
+	if longestMappedInnerPrefix(tok, info) != "" {
+		return rewrite(info.prefix + tok)
 	}
 	if strings.ContainsAny(tok, "*?") {
 		// Wildcard pattern: look at the literal part before the
@@ -269,10 +288,8 @@ func rewriteProguardPattern(tok string, info *relocationInfo) (string, bool) {
 		// $-branch above) or a package holding relocated classes,
 		// the whole pattern moves under the prefix.
 		lit := tok[:strings.IndexAny(tok, "*?")]
-		if idx := strings.Index(lit, "$"); idx > 0 {
-			if _, ok := info.classes[lit[:idx]]; ok {
-				return rewrite(info.prefix + tok)
-			}
+		if longestMappedInnerPrefix(lit, info) != "" {
+			return rewrite(info.prefix + tok)
 		}
 		base := wildcardBasePackage(lit)
 		if base != "" && info.packages[base] {
