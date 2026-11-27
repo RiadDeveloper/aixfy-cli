@@ -161,8 +161,27 @@ print('v1.' + kid + '.' + nonce_b64 + '.' + str(exp) + '.' + jar_id + '.' + mac_
 jarsec_sign_manifest() {
   local manifest="$1"
   [ -f "$manifest" ] || { echo "jar-security: no such manifest: $manifest" >&2; return 1; }
-  openssl pkeyutl -sign -inkey "$KEY_DIR/ed25519-private.pem" -rawin \
-    -in "$manifest" 2>/dev/null | openssl base64 -A > "$manifest.sig"
+  # Sign to a temp file first, and check both the signer and the
+  # output. The pipeline's status is base64's unless the caller's
+  # shell has pipefail set, so a failing signer used to leave an
+  # empty .sig behind that still printed "signed ...". The subshell
+  # sets pipefail for the pipeline itself, and the non-empty check
+  # catches a signer that exits 0 with no output. The .sig only
+  # appears by rename once it is known good.
+  local tmp_sig
+  tmp_sig="$(mktemp "${manifest}.sig.tmp.XXXXXX")" || return 1
+  if ! (set -o pipefail; openssl pkeyutl -sign -inkey "$KEY_DIR/ed25519-private.pem" -rawin \
+      -in "$manifest" 2>/dev/null | openssl base64 -A > "$tmp_sig"); then
+    rm -f "$tmp_sig"
+    echo "jar-security: failed to sign $manifest" >&2
+    return 1
+  fi
+  if [ ! -s "$tmp_sig" ]; then
+    rm -f "$tmp_sig"
+    echo "jar-security: signer produced an empty signature for $manifest" >&2
+    return 1
+  fi
+  mv "$tmp_sig" "$manifest.sig"
   echo "signed $manifest -> $manifest.sig"
 }
 
