@@ -414,6 +414,71 @@ func TestEnsureKotlinDevDepsWithoutLocalTools(t *testing.T) {
 	}
 }
 
+// TestEnsureXtendDevDepsWithoutLocalTools (NEW-10): on an install
+// without the own tool jars (fresh install — no processor/desugar
+// jar, so hasLocalTools is false) and without the bundled AixfyXtend
+// driver jar, an Xtend project must still have the Xtend batch
+// compiler queued for fetching. The old call site gated the whole
+// block on hasLocalTools, mirroring the Kotlin gate A-P2-10
+// removed; toolsCoord already queues the same coordinate on a
+// fresh install, and this helper keeps the decision ungated so the
+// two sites cannot drift apart again.
+func TestEnsureXtendDevDepsWithoutLocalTools(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.AixfyXtendJar(); err == nil {
+		t.Fatalf("fresh temp install unexpectedly has a bundled AixfyXtend jar — the test needs it absent")
+	}
+	dc := &DepsCommand{fs: fs, lib: lib, lgr: services.NewLogger()}
+	cfg := &config.Config{}
+	cfg.Xtend = true
+	contains := func(list []string, want string) bool {
+		for _, c := range list {
+			if c == want {
+				return true
+			}
+		}
+		return false
+	}
+	toolsToFetch := make(map[resolver.Scope][]string)
+	dc.ensureXtendDevDeps(cfg, nil, toolsToFetch)
+	if !contains(toolsToFetch[resolver.ScopeCompile], services.XtendCoreCoord) {
+		t.Fatalf("Xtend compiler not queued for the build box: %v", toolsToFetch)
+	}
+	// Control: Xtend disabled queues nothing.
+	cfg.Xtend = false
+	emptyTools := make(map[resolver.Scope][]string)
+	dc.ensureXtendDevDeps(cfg, nil, emptyTools)
+	if len(emptyTools) != 0 {
+		t.Fatalf("Xtend disabled but coords were queued: %v", emptyTools)
+	}
+	// Control: a compiler already cached on disk is not re-queued.
+	cfg.Xtend = true
+	xtendJar := filepath.Join(dir, "org.eclipse.xtend.core-2.38.0.jar")
+	if err := os.WriteFile(xtendJar, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	buildList := []resolver.Artifact{{Coordinate: services.XtendCoreCoord, ArtifactFile: xtendJar}}
+	cachedTools := make(map[resolver.Scope][]string)
+	dc.ensureXtendDevDeps(cfg, buildList, cachedTools)
+	if contains(cachedTools[resolver.ScopeCompile], services.XtendCoreCoord) {
+		t.Fatalf("already-cached Xtend compiler was queued again: %v", cachedTools)
+	}
+	// A box entry whose file is gone is re-queued.
+	missingTools := make(map[resolver.Scope][]string)
+	dc.ensureXtendDevDeps(cfg, []resolver.Artifact{{Coordinate: services.XtendCoreCoord, ArtifactFile: filepath.Join(dir, "gone.jar")}}, missingTools)
+	if !contains(missingTools[resolver.ScopeCompile], services.XtendCoreCoord) {
+		t.Fatalf("Xtend compiler with a missing file was not re-queued: %v", missingTools)
+	}
+}
+
 // TestCollectEditorJarsWarnsOnClassesJarError (A-P2-11): a
 // dependency whose classes jar cannot be resolved must be warned
 // about, not silently dropped from the editor files. A "pom"

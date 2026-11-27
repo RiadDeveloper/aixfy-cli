@@ -524,28 +524,9 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// are project dependencies instead; they sync with the
 	// project deps below, not here.) The bundled AixfyXtend
 	// driver jar counts as local: with it present there is
-	// nothing to fetch, so the whole scan is skipped.
-	if hasLocalTools && cfg != nil && cfg.Xtend {
-		if _, err := dc.lib.AixfyXtendJar(); err != nil {
-			xtendCoord := services.XtendCoreCoord
-			found := false
-			var xtendArt *resolver.Artifact
-			for i := range buildList {
-				if buildList[i].Coordinate == xtendCoord {
-					found = true
-					xtendArt = &buildList[i]
-					break
-				}
-			}
-			if !found {
-				toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], xtendCoord)
-			} else if xtendArt != nil {
-				if _, err := os.Stat(xtendArt.ArtifactFile); os.IsNotExist(err) {
-					toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], xtendCoord)
-				}
-			}
-		}
-	}
+	// nothing to fetch (see ensureXtendDevDeps). The fetch runs
+	// whether or not the own tool jars are local (NEW-10).
+	dc.ensureXtendDevDeps(cfg, buildList, toolsToFetch)
 
 	dc.lgr.StopTask(true)
 
@@ -987,6 +968,43 @@ func (dc *DepsCommand) ensureKotlinDevDeps(cfg *config.Config, ktVer string, bui
 			if _, err := os.Stat(reflectArt.ArtifactFile); os.IsNotExist(err) {
 				toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktReflectCoord)
 			}
+		}
+	}
+}
+
+// ensureXtendDevDeps adds the Xtend batch-compiler coordinate to
+// the dev-deps fetch list when Xtend is enabled and the bundled
+// AixfyXtend driver jar is absent. It runs whether or not the own
+// tool jars are local (NEW-10): the old call site gated the whole
+// block on hasLocalTools, so the fetch decision depended on the
+// processor/desugar jars being present — the same gate A-P2-10
+// removed from the Kotlin block. (The coordinate is also in
+// toolsCoord, which the !hasLocalTools scan queues on a fresh
+// install; syncArtifacts collapses duplicates by coordinate, so
+// listing it twice is harmless — same shape as the Kotlin
+// compiler/kapt pair.)
+func (dc *DepsCommand) ensureXtendDevDeps(cfg *config.Config, buildList []resolver.Artifact, toolsToFetch map[resolver.Scope][]string) {
+	if cfg == nil || !cfg.Xtend {
+		return
+	}
+	if _, err := dc.lib.AixfyXtendJar(); err == nil {
+		return // bundled driver jar: nothing to fetch
+	}
+	xtendCoord := services.XtendCoreCoord
+	found := false
+	var xtendArt *resolver.Artifact
+	for i := range buildList {
+		if buildList[i].Coordinate == xtendCoord {
+			found = true
+			xtendArt = &buildList[i]
+			break
+		}
+	}
+	if !found {
+		toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], xtendCoord)
+	} else if xtendArt != nil {
+		if _, err := os.Stat(xtendArt.ArtifactFile); os.IsNotExist(err) {
+			toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], xtendCoord)
 		}
 	}
 }
