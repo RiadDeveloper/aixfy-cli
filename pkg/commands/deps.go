@@ -513,87 +513,10 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 	}
 
-	// Even if hasLocalTools is true, if Kotlin is enabled we must ensure Kotlin compiler dependencies are synced
-	if hasLocalTools && cfg != nil && cfg.Kotlin.Enabled {
-		ktCompilerCoord := services.KotlinGroupId + ":kotlin-compiler-embeddable:" + ktVer
-		ktKaptCoord := services.KotlinGroupId + ":kotlin-annotation-processing-embeddable:" + ktVer
-		ktRuntimeCoord := "org.jetbrains.kotlin:kotlin-stdlib:" + ktVer
-		ktReflectCoord := services.KotlinGroupId + ":kotlin-reflect:" + ktVer
-
-		if !dc.lib.HasLocalKotlin(ktVer) {
-			// Check if Kotlin compiler is available in cache.
-			found := false
-			var compilerArt *resolver.Artifact
-			for i := range buildList {
-				if buildList[i].Coordinate == ktCompilerCoord {
-					found = true
-					compilerArt = &buildList[i]
-					break
-				}
-			}
-			if !found {
-				toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktCompilerCoord)
-			} else if compilerArt != nil {
-				if _, err := os.Stat(compilerArt.ArtifactFile); os.IsNotExist(err) {
-					toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktCompilerCoord)
-				}
-			}
-
-			// Check if Kapt is available in cache.
-			foundKapt := false
-			var kaptArt *resolver.Artifact
-			for i := range buildList {
-				if buildList[i].Coordinate == ktKaptCoord {
-					foundKapt = true
-					kaptArt = &buildList[i]
-					break
-				}
-			}
-			if !foundKapt {
-				toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktKaptCoord)
-			} else if kaptArt != nil {
-				if _, err := os.Stat(kaptArt.ArtifactFile); os.IsNotExist(err) {
-					toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktKaptCoord)
-				}
-			}
-
-			// Check if Kotlin runtime is available in cache.
-			foundRuntime := false
-			var runtimeArt *resolver.Artifact
-			for i := range providedList {
-				if providedList[i].Coordinate == ktRuntimeCoord {
-					foundRuntime = true
-					runtimeArt = &providedList[i]
-					break
-				}
-			}
-			if !foundRuntime {
-				ai2ProvidedToFetch[resolver.ScopeCompile] = append(ai2ProvidedToFetch[resolver.ScopeCompile], ktRuntimeCoord)
-			} else if runtimeArt != nil {
-				if _, err := os.Stat(runtimeArt.ArtifactFile); os.IsNotExist(err) {
-					ai2ProvidedToFetch[resolver.ScopeCompile] = append(ai2ProvidedToFetch[resolver.ScopeCompile], ktRuntimeCoord)
-				}
-			}
-
-			// Check if Kotlin reflect is available in cache.
-			foundReflect := false
-			var reflectArt *resolver.Artifact
-			for i := range buildList {
-				if buildList[i].Coordinate == ktReflectCoord {
-					foundReflect = true
-					reflectArt = &buildList[i]
-					break
-				}
-			}
-			if !foundReflect {
-				toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktReflectCoord)
-			} else if reflectArt != nil {
-				if _, err := os.Stat(reflectArt.ArtifactFile); os.IsNotExist(err) {
-					toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktReflectCoord)
-				}
-			}
-		}
-	}
+	// Kotlin compiler, kapt, stdlib and reflect are synced whenever
+	// Kotlin is enabled, whether or not the own tool jars are local
+	// (see ensureKotlinDevDeps).
+	dc.ensureKotlinDevDeps(cfg, ktVer, buildList, providedList, ai2ProvidedToFetch, toolsToFetch)
 
 	// Same deal for Xtend: with `xtend: true` the build needs the
 	// Xtend batch compiler, a build tool like kotlinc — fetch it
@@ -974,6 +897,100 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 // prune keyed on what this one sync fetched would delete other
 // projects' tools (F1). Keys that do not parse as coordinates are
 // left alone, as CacheBox.Retain does.
+// ensureKotlinDevDeps adds the Kotlin compiler, kapt, stdlib and
+// reflect coordinates to the dev-deps fetch lists when Kotlin is
+// enabled and the local Kotlin toolchain is absent. It runs whether
+// or not the own tool jars are local (A-P2-10): the old call site
+// gated the whole block on hasLocalTools, so on a fresh install
+// without the processor/desugar jars the stdlib and reflect were
+// never fetched — the sync reported complete and the build failed
+// later on the missing stdlib. (The compiler and kapt are also in
+// toolsCoord, so they may be listed twice; syncArtifacts collapses
+// duplicates by coordinate.)
+func (dc *DepsCommand) ensureKotlinDevDeps(cfg *config.Config, ktVer string, buildList, providedList []resolver.Artifact, ai2ProvidedToFetch, toolsToFetch map[resolver.Scope][]string) {
+	if cfg == nil || !cfg.Kotlin.Enabled {
+		return
+	}
+	ktCompilerCoord := services.KotlinGroupId + ":kotlin-compiler-embeddable:" + ktVer
+	ktKaptCoord := services.KotlinGroupId + ":kotlin-annotation-processing-embeddable:" + ktVer
+	ktRuntimeCoord := "org.jetbrains.kotlin:kotlin-stdlib:" + ktVer
+	ktReflectCoord := services.KotlinGroupId + ":kotlin-reflect:" + ktVer
+
+	if !dc.lib.HasLocalKotlin(ktVer) {
+		// Check if Kotlin compiler is available in cache.
+		found := false
+		var compilerArt *resolver.Artifact
+		for i := range buildList {
+			if buildList[i].Coordinate == ktCompilerCoord {
+				found = true
+				compilerArt = &buildList[i]
+				break
+			}
+		}
+		if !found {
+			toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktCompilerCoord)
+		} else if compilerArt != nil {
+			if _, err := os.Stat(compilerArt.ArtifactFile); os.IsNotExist(err) {
+				toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktCompilerCoord)
+			}
+		}
+
+		// Check if Kapt is available in cache.
+		foundKapt := false
+		var kaptArt *resolver.Artifact
+		for i := range buildList {
+			if buildList[i].Coordinate == ktKaptCoord {
+				foundKapt = true
+				kaptArt = &buildList[i]
+				break
+			}
+		}
+		if !foundKapt {
+			toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktKaptCoord)
+		} else if kaptArt != nil {
+			if _, err := os.Stat(kaptArt.ArtifactFile); os.IsNotExist(err) {
+				toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktKaptCoord)
+			}
+		}
+
+		// Check if Kotlin runtime is available in cache.
+		foundRuntime := false
+		var runtimeArt *resolver.Artifact
+		for i := range providedList {
+			if providedList[i].Coordinate == ktRuntimeCoord {
+				foundRuntime = true
+				runtimeArt = &providedList[i]
+				break
+			}
+		}
+		if !foundRuntime {
+			ai2ProvidedToFetch[resolver.ScopeCompile] = append(ai2ProvidedToFetch[resolver.ScopeCompile], ktRuntimeCoord)
+		} else if runtimeArt != nil {
+			if _, err := os.Stat(runtimeArt.ArtifactFile); os.IsNotExist(err) {
+				ai2ProvidedToFetch[resolver.ScopeCompile] = append(ai2ProvidedToFetch[resolver.ScopeCompile], ktRuntimeCoord)
+			}
+		}
+
+		// Check if Kotlin reflect is available in cache.
+		foundReflect := false
+		var reflectArt *resolver.Artifact
+		for i := range buildList {
+			if buildList[i].Coordinate == ktReflectCoord {
+				foundReflect = true
+				reflectArt = &buildList[i]
+				break
+			}
+		}
+		if !foundReflect {
+			toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktReflectCoord)
+		} else if reflectArt != nil {
+			if _, err := os.Stat(reflectArt.ArtifactFile); os.IsNotExist(err) {
+				toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], ktReflectCoord)
+			}
+		}
+	}
+}
+
 func (dc *DepsCommand) pruneSupersededDevVersions(box *resolver.CacheBox, synced map[string]resolver.Artifact) error {
 	if box == nil || len(synced) == 0 {
 		return nil

@@ -8,6 +8,7 @@ import (
 	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 )
 
 // Batch A4 (audit 2026-11-22): F1, F3, F6, P1-02, F5, F8, P2-02,
@@ -340,5 +341,74 @@ func TestDeleteRemoteDepsRemovesTransitiveClosure(t *testing.T) {
 	}
 	if art, _ := lib.ExtensionDepsBox.Get(otherArt.Coordinate); art == nil {
 		t.Fatalf("unrelated dependency %s was removed by --del-remote", otherArt.Coordinate)
+	}
+}
+
+// TestEnsureKotlinDevDepsWithoutLocalTools (A-P2-10): on an install
+// without the own tool jars (fresh install — no processor/desugar
+// jar, so hasLocalTools is false), a Kotlin project must still have
+// its stdlib and reflect queued for fetching. The old call site
+// gated the whole block on hasLocalTools, so the sync reported
+// complete and the build failed later on the missing stdlib.
+func TestEnsureKotlinDevDepsWithoutLocalTools(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lib.HasLocalKotlin(utils.DefaultKtVersion) {
+		t.Fatalf("fresh temp install unexpectedly has local Kotlin %s — the test needs hasLocalTools false", utils.DefaultKtVersion)
+	}
+	dc := &DepsCommand{fs: fs, lib: lib, lgr: services.NewLogger()}
+	cfg := &config.Config{}
+	cfg.Kotlin.Enabled = true
+	ai2ProvidedToFetch := make(map[resolver.Scope][]string)
+	toolsToFetch := make(map[resolver.Scope][]string)
+	dc.ensureKotlinDevDeps(cfg, utils.DefaultKtVersion, nil, nil, ai2ProvidedToFetch, toolsToFetch)
+	contains := func(list []string, want string) bool {
+		for _, c := range list {
+			if c == want {
+				return true
+			}
+		}
+		return false
+	}
+	ktVer := utils.DefaultKtVersion
+	if !contains(ai2ProvidedToFetch[resolver.ScopeCompile], "org.jetbrains.kotlin:kotlin-stdlib:"+ktVer) {
+		t.Fatalf("stdlib not queued for the provided box: %v", ai2ProvidedToFetch)
+	}
+	for _, want := range []string{
+		"org.jetbrains.kotlin:kotlin-reflect:" + ktVer,
+		"org.jetbrains.kotlin:kotlin-compiler-embeddable:" + ktVer,
+		"org.jetbrains.kotlin:kotlin-annotation-processing-embeddable:" + ktVer,
+	} {
+		if !contains(toolsToFetch[resolver.ScopeCompile], want) {
+			t.Fatalf("%s not queued for the build box: %v", want, toolsToFetch)
+		}
+	}
+	// Control: Kotlin disabled queues nothing.
+	cfg.Kotlin.Enabled = false
+	emptyProvided := make(map[resolver.Scope][]string)
+	emptyTools := make(map[resolver.Scope][]string)
+	dc.ensureKotlinDevDeps(cfg, ktVer, nil, nil, emptyProvided, emptyTools)
+	if len(emptyProvided) != 0 || len(emptyTools) != 0 {
+		t.Fatalf("Kotlin disabled but coords were queued: %v %v", emptyProvided, emptyTools)
+	}
+	// Control: a stdlib already cached on disk is not re-queued.
+	cfg.Kotlin.Enabled = true
+	stdlibJar := filepath.Join(dir, "kotlin-stdlib.jar")
+	if err := os.WriteFile(stdlibJar, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	provided := []resolver.Artifact{{Coordinate: "org.jetbrains.kotlin:kotlin-stdlib:" + ktVer, ArtifactFile: stdlibJar}}
+	cachedProvided := make(map[resolver.Scope][]string)
+	cachedTools := make(map[resolver.Scope][]string)
+	dc.ensureKotlinDevDeps(cfg, ktVer, nil, provided, cachedProvided, cachedTools)
+	if contains(cachedProvided[resolver.ScopeCompile], "org.jetbrains.kotlin:kotlin-stdlib:"+ktVer) {
+		t.Fatalf("already-cached stdlib was queued again: %v", cachedProvided)
 	}
 }
