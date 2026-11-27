@@ -529,18 +529,51 @@ typedef jint (*CreateJavaVM_t)(JavaVM **, void **, void *);
 static JavaVM *jvm;
 static JNIEnv *env;
 
+/* The --add-* options the `java` launcher accepts with a
+ * space-separated value (--add-opens <value>), not just the
+ * --opt=<value> form. One table serves both spellings: is_jvm_option
+ * matches name + '=' below, is_jvm_option_with_value matches the
+ * bare name. The two functions used to carry separate copies of
+ * this list, which had already drifted once (the space form was
+ * rejected outright before C-P2-18).
+ */
+static const char *add_option_names[] = {
+    "--add-modules", "--add-opens", "--add-exports",
+    "--add-reads", "--add-uses", "--patch-module", NULL,
+};
+
+/* Append one string to a growable array, doubling capacity. main
+ * used to repeat this grow-and-append block at every call site
+ * (JVM options and program args, both modes).
+ */
+static void push_str(char ***arr, int *n, int *cap, char *s) {
+    if (*n == *cap) {
+        *cap = *cap ? *cap * 2 : 16;
+        char **na = realloc(*arr, (size_t)*cap * sizeof(**arr));
+        if (!na) die("out of memory");
+        *arr = na;
+    }
+    (*arr)[(*n)++] = s;
+}
+
 /* Does the arg look like a JVM option (before the main class)?
  * -D, -X, --add-*, -ea/-da, -server/-client, -classpath/-cp are
  * handled by the caller; this is the pass-through set. */
 static bool is_jvm_option(const char *a) {
     static const char *prefixes[] = {
-        "-D", "-X", "--add-modules=", "--add-opens=", "--add-exports=",
-        "--add-reads=", "--add-uses=", "--patch-module=", "-ea", "-da",
+        "-D", "-X", "-ea", "-da",
         "-server", "-client", "--enable-preview", "-XX:", NULL,
     };
     for (int i = 0; prefixes[i]; i++) {
         size_t l = strlen(prefixes[i]);
         if (strncmp(a, prefixes[i], l) == 0) return true;
+    }
+    /* --add-* in --opt=value form only: the bare name is a
+     * space-separated value (is_jvm_option_with_value), not a
+     * complete option. */
+    for (int i = 0; add_option_names[i]; i++) {
+        size_t l = strlen(add_option_names[i]);
+        if (strncmp(a, add_option_names[i], l) == 0 && a[l] == '=') return true;
     }
     return false;
 }
@@ -550,12 +583,8 @@ static bool is_jvm_option(const char *a) {
  * The old code rejected the space form as an unsupported option,
  * even though real `java` accepts it. */
 static bool is_jvm_option_with_value(const char *a) {
-    static const char *names[] = {
-        "--add-modules", "--add-opens", "--add-exports",
-        "--add-reads", "--add-uses", "--patch-module", NULL,
-    };
-    for (int i = 0; names[i]; i++) {
-        if (strcmp(a, names[i]) == 0) return true;
+    for (int i = 0; add_option_names[i]; i++) {
+        if (strcmp(a, add_option_names[i]) == 0) return true;
     }
     return false;
 }
@@ -822,29 +851,17 @@ int main(int argc, char **argv) {
                 int n = 0;
                 char **exp = expand_argfile(a + 1, &n);
                 for (int k = 0; k < n; k++) {
-                    if (n_prog == cap_prog) {
-                        cap_prog = cap_prog ? cap_prog * 2 : 16;
-                        prog_args = realloc(prog_args, cap_prog * sizeof(*prog_args));
-                    }
-                    prog_args[n_prog++] = exp[k];
+                    push_str(&prog_args, &n_prog, &cap_prog, exp[k]);
                 }
                 free(exp);
             } else {
-                if (n_prog == cap_prog) {
-                    cap_prog = cap_prog ? cap_prog * 2 : 16;
-                    prog_args = realloc(prog_args, cap_prog * sizeof(*prog_args));
-                }
-                prog_args[n_prog++] = (char *)a;
+                push_str(&prog_args, &n_prog, &cap_prog, (char *)a);
             }
         }
         /* javac's own --add-opens flags live in the args file as
          * compiler args (they are javac args, not JVM args);
          * the JVM only needs the compiler module resolved. */
-        if (n_opts == cap_opts) {
-            cap_opts = 4;
-            jvm_opts = realloc(jvm_opts, cap_opts * sizeof(*jvm_opts));
-        }
-        jvm_opts[n_opts++] = "--add-modules=jdk.compiler";
+        push_str(&jvm_opts, &n_opts, &cap_opts, "--add-modules=jdk.compiler");
         main_class = "com.sun.tools.javac.Main";
     } else {
         for (; i < argc; i++) {
@@ -871,19 +888,11 @@ int main(int argc, char **argv) {
                     char *joined = malloc(need);
                     if (!joined) die("out of memory");
                     snprintf(joined, need, "%s=%s", a, val);
-                    if (n_opts == cap_opts) {
-                        cap_opts = cap_opts ? cap_opts * 2 : 16;
-                        jvm_opts = realloc(jvm_opts, cap_opts * sizeof(*jvm_opts));
-                    }
-                    jvm_opts[n_opts++] = joined;
+                    push_str(&jvm_opts, &n_opts, &cap_opts, joined);
                     continue;
                 }
                 if (is_jvm_option(a)) {
-                    if (n_opts == cap_opts) {
-                        cap_opts = cap_opts ? cap_opts * 2 : 16;
-                        jvm_opts = realloc(jvm_opts, cap_opts * sizeof(*jvm_opts));
-                    }
-                    jvm_opts[n_opts++] = (char *)a;
+                    push_str(&jvm_opts, &n_opts, &cap_opts, (char *)a);
                     continue;
                 }
                 if (a[0] == '-') die("unsupported java option: %s", a);
@@ -891,11 +900,7 @@ int main(int argc, char **argv) {
                 main_seen = true;
                 continue;
             }
-            if (n_prog == cap_prog) {
-                cap_prog = cap_prog ? cap_prog * 2 : 16;
-                prog_args = realloc(prog_args, cap_prog * sizeof(*prog_args));
-            }
-            prog_args[n_prog++] = (char *)a;
+            push_str(&prog_args, &n_prog, &cap_prog, (char *)a);
         }
         if (jar) {
             main_class = jar_main_class(jar);
