@@ -49,24 +49,10 @@ func WriteCombinedBlocksImageOrdered(compDir string, ordered []string) error {
 			paths = append(paths, entries...)
 		}
 	}
-	if len(paths) == 0 {
-		// No blocks left (a renamed/removed block, or every block
-		// gone): remove the stale combined image instead of leaving
-		// the old blocks.png in place.
-		_ = os.Remove(filepath.Join(compDir, "blocks.png"))
-		return nil
-	}
-
-	imgs, err := decodePNGs(paths)
-	if err != nil {
-		return err
-	}
-	if len(imgs) == 0 {
-		// Every PNG was unreadable: same as having no blocks.
-		_ = os.Remove(filepath.Join(compDir, "blocks.png"))
-		return nil
-	}
-	return writePNGAtomic(compDir, "blocks.png", stackImages(imgs))
+	// No blocks left (a renamed/removed block, or every block
+	// gone) is handled inside stackPathsToPNG: the stale combined
+	// image is removed instead of being left in place.
+	return stackPathsToPNG(compDir, "blocks.png", paths)
 }
 
 // WriteComponentsImage stacks every component's blocks.png in a
@@ -90,8 +76,20 @@ func WriteComponentsImage(platformDir string, compNames []string) error {
 		}
 		paths = append(paths, p)
 	}
+	// A component with no blocks (no blocks.png) is skipped above;
+	// when no component has blocks at all the stale components.png
+	// is removed inside stackPathsToPNG instead of being left.
+	return stackPathsToPNG(platformDir, "components.png", paths)
+}
+
+// stackPathsToPNG decodes the PNGs in paths, stacks them vertically
+// and writes the result atomically to dir/name. It is the shared
+// tail of the two stacking functions above, which used to repeat it:
+// when paths is empty — or every PNG is unreadable — a stale file at
+// the destination is removed instead of being left in place.
+func stackPathsToPNG(dir, name string, paths []string) error {
 	if len(paths) == 0 {
-		_ = os.Remove(filepath.Join(platformDir, "components.png"))
+		_ = os.Remove(filepath.Join(dir, name))
 		return nil
 	}
 	imgs, err := decodePNGs(paths)
@@ -99,10 +97,11 @@ func WriteComponentsImage(platformDir string, compNames []string) error {
 		return err
 	}
 	if len(imgs) == 0 {
-		_ = os.Remove(filepath.Join(platformDir, "components.png"))
+		// Every PNG was unreadable: same as having no blocks.
+		_ = os.Remove(filepath.Join(dir, name))
 		return nil
 	}
-	return writePNGAtomic(platformDir, "components.png", stackImages(imgs))
+	return writePNGAtomic(dir, name, stackImages(imgs))
 }
 
 // decodePNGs opens and decodes each PNG in paths, in order. A corrupt
