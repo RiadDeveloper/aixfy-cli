@@ -158,12 +158,15 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 		// would fail App Inventor's aapt (the merger copies the
 		// node verbatim), so such an AAR goes through the zip-stream
 		// rewrite instead. Every other AAR is copied byte-identical.
-		needsFix, err := aarNeedsIdFix(aar)
+		// The scan reads each values XML once and hands the bytes
+		// to the rewrite (7th/B-IMP: the old code read them a
+		// second time inside fixAarIds).
+		valuesData, needsFix, err := scanAarValues(aar)
 		if err != nil {
 			return fmt.Errorf("failed to inspect AAR %s: %w", aar, err)
 		}
 		if needsFix {
-			if err := fixAarIds(aar, dest); err != nil {
+			if err := fixAarIdsWithValues(aar, dest, valuesData); err != nil {
 				return fmt.Errorf("failed to fix short ids in AAR %s: %w", aar, err)
 			}
 			bc.lgr.Info(fmt.Sprintf("Fixed bare <id> in AAR: %s", filepath.Base(aar)))
@@ -195,6 +198,10 @@ var optimizeAarDrop = map[string]bool{
 // copyAarEntries copies an AAR zip to dest, dropping the entries in
 // drop (nil drops nothing) and rewriting bare <id> elements in values
 // XML files to the long <item type="id"> form (see fixShortIds).
+// preRead, when non-nil, holds values-XML bytes already read by the
+// caller (scanAarValues): those entries are used as-is instead of
+// being decompressed a second time (7th/B-IMP). Entries absent from
+// preRead are read normally, so stripAar (preRead nil) is unchanged.
 // Entry order, Unix mode bits (minus setuid/setgid/sticky, which must
 // never survive into a shipped artifact) and entry comments are
 // preserved, and every entry is stamped with the reproducible build
@@ -204,7 +211,7 @@ var optimizeAarDrop = map[string]bool{
 // (typically .so files under jni/, often with alignment extras) stay
 // Stored with their extras; only values-XML entries that actually
 // changed are re-deflated.
-func copyAarEntries(src, dest string, drop map[string]bool) error {
+func copyAarEntries(src, dest string, drop map[string]bool, preRead map[string][]byte) error {
 	in, err := zip.OpenReader(src)
 	if err != nil {
 		return err
@@ -258,19 +265,25 @@ func copyAarEntries(src, dest string, drop map[string]bool) error {
 		changed := false
 		if isValuesXML(f.Name) {
 			// Only values XML can carry a bare <id>; read it to
-			// find out whether it actually changes.
-			rc, err := f.Open()
-			if err != nil {
-				zw.Close()
-				out.Close()
-				return err
-			}
-			data, err = io.ReadAll(rc)
-			rc.Close()
-			if err != nil {
-				zw.Close()
-				out.Close()
-				return err
+			// find out whether it actually changes — or reuse
+			// bytes the caller already read (scanAarValues), so
+			// the entry is decompressed once, not twice.
+			if pre, ok := preRead[f.Name]; ok {
+				data = pre
+			} else {
+				rc, err := f.Open()
+				if err != nil {
+					zw.Close()
+					out.Close()
+					return err
+				}
+				data, err = io.ReadAll(rc)
+				rc.Close()
+				if err != nil {
+					zw.Close()
+					out.Close()
+					return err
+				}
 			}
 			// A real bare <id> element only — the same
 			// element/comment-aware check aarNeedsIdFix uses, so
@@ -403,10 +416,12 @@ func isValuesXML(name string) bool {
 	return strings.SplitN(dir, "-", 2)[0] == "values"
 }
 
-// aarNeedsIdFix reports whether an AAR contains a bare <id> element
-// in any values XML file. Only such AARs need the zip-stream rewrite
-// in the plain-copy staging path; every other AAR ships
-// byte-identical.
+// scanAarValues reads every values XML file in an AAR once and
+// reports whether any of them carries a bare <id> element, along
+// with the bytes that were read — so the plain-copy staging path
+// can hand them straight to the rewrite instead of decompressing
+// each values file a second time (7th/B-IMP: aarNeedsIdFix +
+// fixAarIds used to read them twice).
 //
 // The match is a real element start only: "<id" followed by
 // whitespace, ">" or "/" — so <identifier>, <idfoo> and friends
@@ -418,36 +433,47 @@ func isValuesXML(name string) bool {
 var bareIDElementRe = regexp.MustCompile(`<id(?:\s|>|/)`)
 var xmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
 
-func aarNeedsIdFix(path string) (bool, error) {
+func scanAarValues(path string) (values map[string][]byte, needsFix bool, err error) {
 	in, err := zip.OpenReader(path)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	defer in.Close()
+	values = make(map[string][]byte)
 	for _, f := range in.File {
 		if !isValuesXML(f.Name) {
 			continue
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
 		data, err := io.ReadAll(rc)
 		rc.Close()
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
+		values[f.Name] = data
 		if bareIDElementRe.Match(xmlCommentRe.ReplaceAll(data, nil)) {
-			return true, nil
+			needsFix = true
 		}
 	}
-	return false, nil
+	return values, needsFix, nil
+}
+
+// aarNeedsIdFix reports whether an AAR contains a bare <id> element
+// in any values XML file. Only such AARs need the zip-stream rewrite
+// in the plain-copy staging path; every other AAR ships
+// byte-identical.
+func aarNeedsIdFix(path string) (bool, error) {
+	_, needsFix, err := scanAarValues(path)
+	return needsFix, err
 }
 
 // stripAar rewrites an AAR without the optimizeAarDrop entries.
 // Values XML files also get the bare-<id> fix (see fixShortIds).
 func stripAar(src, dest string) error {
-	return copyAarEntries(src, dest, optimizeAarDrop)
+	return copyAarEntries(src, dest, optimizeAarDrop, nil)
 }
 
 // fixAarIds rewrites an AAR, keeping every entry, but converting bare
@@ -455,7 +481,14 @@ func stripAar(src, dest string) error {
 // form (see fixShortIds). Used for the plain-copy staging path; the
 // optimize path gets the same treatment inside stripAar.
 func fixAarIds(src, dest string) error {
-	return copyAarEntries(src, dest, nil)
+	return copyAarEntries(src, dest, nil, nil)
+}
+
+// fixAarIdsWithValues is fixAarIds over values-XML bytes the caller
+// already read (scanAarValues): the rewrite reuses them instead of
+// decompressing each values file a second time (7th/B-IMP).
+func fixAarIdsWithValues(src, dest string, valuesData map[string][]byte) error {
+	return copyAarEntries(src, dest, nil, valuesData)
 }
 
 // updateBuildInfosLibraries adds the shipped AAR file names — plus the

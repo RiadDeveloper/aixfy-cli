@@ -427,6 +427,52 @@ func TestAarNeedsIdFix(t *testing.T) {
 	}
 }
 
+// 7th/B-IMP (a): the plain-copy staging path used to read every
+// values XML twice — once in aarNeedsIdFix, once in fixAarIds.
+// scanAarValues reads them once and hands the bytes to
+// fixAarIdsWithValues; the single-pass output must be
+// byte-identical to the old two-pass one.
+func TestFixAarIdsWithScannedValuesMatchesFixAarIds(t *testing.T) {
+	src := makeTestAar(t, map[string]string{
+		"classes.jar":            "fake-classes",
+		"AndroidManifest.xml":    "<manifest/>",
+		"res/values/values.xml":  lifeValuesXML,
+		"res/values/strings.xml": `<resources><string name="a">hello</string></resources>`,
+	})
+	values, need, err := scanAarValues(src)
+	if err != nil {
+		t.Fatalf("scanAarValues: %v", err)
+	}
+	if !need {
+		t.Fatal("scanAarValues missed the bare <id>")
+	}
+	if got := string(values["res/values/values.xml"]); got != lifeValuesXML {
+		t.Fatalf("scanAarValues returned %q for values.xml, want the file bytes", got)
+	}
+	if _, ok := values["res/values/strings.xml"]; !ok {
+		t.Fatal("scanAarValues did not return every values file")
+	}
+	twoPass := filepath.Join(t.TempDir(), "twopass.aar")
+	if err := fixAarIds(src, twoPass); err != nil {
+		t.Fatalf("fixAarIds: %v", err)
+	}
+	onePass := filepath.Join(t.TempDir(), "onepass.aar")
+	if err := fixAarIdsWithValues(src, onePass, values); err != nil {
+		t.Fatalf("fixAarIdsWithValues: %v", err)
+	}
+	a, err := os.ReadFile(twoPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(onePass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(a, b) {
+		t.Fatalf("single-pass rewrite differs from two-pass rewrite (%d vs %d bytes)", len(a), len(b))
+	}
+}
+
 // TestIsValuesXML: only res/values*/**.xml counts.
 func TestIsValuesXML(t *testing.T) {
 	yes := []string{

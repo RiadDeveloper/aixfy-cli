@@ -127,7 +127,7 @@ func TestCopyAarEntriesPreservesStoredMethodAndExtra(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyAarEntries(src, dst, nil); err != nil {
+	if err := copyAarEntries(src, dst, nil, nil); err != nil {
 		t.Fatalf("copyAarEntries: %v", err)
 	}
 	zr, err := zip.OpenReader(dst)
@@ -504,7 +504,7 @@ func TestCopyAarEntriesDeflatedDirectoryEntry(t *testing.T) {
 	}
 	zr0.Close()
 
-	if err := copyAarEntries(src, dst, nil); err != nil {
+	if err := copyAarEntries(src, dst, nil, nil); err != nil {
 		t.Fatalf("copyAarEntries: %v", err)
 	}
 	zr, err := zip.OpenReader(dst)
