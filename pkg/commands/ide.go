@@ -494,18 +494,16 @@ func updateVSCodeSettings(projectDir string, jars []string, sources map[string]s
 	}
 	settings["java.project.sourcePaths"] = sourcePaths
 	settings["java.project.outputPath"] = ".AIXFY/build/classes"
-	if jdkHome != "" {
-		settings["java.configuration.runtimes"] = []any{
-			map[string]any{
-				"name":    javaRuntimeName(jdkHome),
-				"path":    absSlash(jdkHome),
-				"default": true,
-			},
-		}
-	} else {
-		// No JDK any more: drop the stale runtimes entry instead of
-		// leaving a runtime that points at a deleted JDK.
+	// java.configuration.runtimes is MERGED, never replaced (B-IMP-4):
+	// the old code wrote aixfy's single entry over the whole list
+	// when a JDK was configured, and deleted the whole list when
+	// none was — either way the user's hand-added runtimes vanished.
+	// mergeJavaRuntimes (below) only ever removes entries aixfy
+	// itself manages, and only when they are stale.
+	if merged := mergeJavaRuntimes(settings["java.configuration.runtimes"], jdkHome); merged == nil {
 		delete(settings, "java.configuration.runtimes")
+	} else {
+		settings["java.configuration.runtimes"] = merged
 	}
 	// java.awt has no place in an App Inventor extension: hide it from
 	// completion so it never gets imported by accident. The user's
@@ -538,6 +536,78 @@ func updateVSCodeSettings(projectDir string, jars []string, sources map[string]s
 	}
 
 	return writeJSONFile(settingsPath, settings)
+}
+
+// isStaleRuntimePath reports whether a runtimes entry's path no
+// longer points at a JDK home directory — the entry is stale.
+func isStaleRuntimePath(path string) bool {
+	fi, err := os.Stat(path)
+	return err != nil || !fi.IsDir()
+}
+
+// isAixfyManagedRuntime reports whether a runtimes entry is shaped
+// exactly like one aixfy writes: default:true, and a name equal to
+// the name aixfy would generate for its path (javaRuntimeName).
+// Callers only ask about stale entries: for a stale path the probe
+// inside javaRuntimeName fails fast and the base-name fallback
+// applies, so this costs no java invocation. A hand-written entry
+// that happens to carry the same name for the same path is
+// indistinguishable from aixfy's own and is treated the same way —
+// but only when its path is gone; a live entry is never removed
+// on this evidence alone.
+func isAixfyManagedRuntime(entry map[string]any, path string) bool {
+	name, _ := entry["name"].(string)
+	def, _ := entry["default"].(bool)
+	return name != "" && def && name == javaRuntimeName(path)
+}
+
+// mergeJavaRuntimes merges aixfy's JDK runtime into the existing
+// java.configuration.runtimes list (B-IMP-4). The user's entries
+// are kept verbatim: the only entries ever removed are
+// aixfy-managed ones whose path is gone (the stale-entry cleanup
+// the old delete-the-whole-list was for), plus an entry for the
+// very JDK being (re)written, which the fresh entry replaces.
+// When jdkHome is empty nothing is added and only stale
+// aixfy-managed entries are dropped. When it is set, the fresh
+// aixfy entry (default:true) is appended; another entry's
+// default:true is left alone, so a default the user chose keeps
+// working. A non-list value, or a list entry that is not an
+// object, is left untouched. Returns nil when the merged list is
+// empty (the caller deletes the key instead of writing []).
+func mergeJavaRuntimes(existing any, jdkHome string) []any {
+	var kept []any
+	if list, ok := existing.([]any); ok {
+		for _, e := range list {
+			entry, ok := e.(map[string]any)
+			if !ok {
+				kept = append(kept, e)
+				continue
+			}
+			path, _ := entry["path"].(string)
+			if path == "" {
+				kept = append(kept, e)
+				continue
+			}
+			if jdkHome != "" && filepath.ToSlash(filepath.Clean(path)) == filepath.ToSlash(filepath.Clean(jdkHome)) {
+				continue // replaced by the fresh entry below
+			}
+			if isStaleRuntimePath(path) && isAixfyManagedRuntime(entry, path) {
+				continue // stale aixfy entry: drop it
+			}
+			kept = append(kept, e)
+		}
+	}
+	if jdkHome != "" {
+		kept = append(kept, map[string]any{
+			"name":    javaRuntimeName(jdkHome),
+			"path":    absSlash(jdkHome),
+			"default": true,
+		})
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
 }
 
 // updateVSCodeExtensions writes/merges .vscode/extensions.json, keeping
