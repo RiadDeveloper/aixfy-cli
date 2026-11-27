@@ -20,20 +20,43 @@ import (
 // 1. Property Alignment Rule
 // ==========================================
 
-// findComponentSource locates a component's source file under src/
-// by simple class name and returns its project-relative path plus
-// the line of the member named member (a method/property, matched
-// as `member(` or a Kotlin `var/val member`), or — when member is
-// "" — the line of the class declaration. It reports false when no
-// source file matches, so callers can say so instead of pointing
-// at a bare component name.
-func findComponentSource(fs *services.FileService, compName, member string) (string, int, bool) {
-	if fs == nil {
-		return "", 0, false
+// componentSourceCache memoizes located component source files within
+// one Check call. PropertyAlignmentRule used to resolve every property
+// through findComponentSource, which re-walked src/ and re-read the
+// same file once per property — a component with N properties paid N
+// walks and N reads of one file. The cache walks and reads once per
+// component per Check; the member-line scan still runs per property,
+// over the cached lines.
+type componentSourceCache struct {
+	fs    *services.FileService
+	files map[string]*cachedComponentSource
+}
+
+type cachedComponentSource struct {
+	rel     string
+	lines   []string
+	classRe *regexp.Regexp
+	found   bool
+}
+
+func newComponentSourceCache(fs *services.FileService) *componentSourceCache {
+	return &componentSourceCache{fs: fs, files: make(map[string]*cachedComponentSource)}
+}
+
+// locate walks src/ once for compName and reads the file once; later
+// calls return the cached entry (found or not).
+func (c *componentSourceCache) locate(compName string) *cachedComponentSource {
+	if e, ok := c.files[compName]; ok {
+		return e
 	}
-	srcDir := fs.SrcDir()
+	e := &cachedComponentSource{}
+	c.files[compName] = e
+	if c.fs == nil {
+		return e
+	}
+	srcDir := c.fs.SrcDir()
 	var foundPath string
-	err := filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
+	_ = filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || foundPath != "" {
 			return nil
 		}
@@ -47,47 +70,52 @@ func findComponentSource(fs *services.FileService, compName, member string) (str
 		foundPath = path
 		return nil
 	})
-	if err != nil || foundPath == "" {
-		return "", 0, false
+	if foundPath == "" {
+		return e
 	}
 	data, err := os.ReadFile(foundPath)
 	if err != nil {
-		return "", 0, false
+		return e
 	}
-	rel, err := filepath.Rel(fs.Cwd, foundPath)
+	rel, err := filepath.Rel(c.fs.Cwd, foundPath)
 	if err != nil {
 		rel = foundPath
 	}
-	rel = filepath.ToSlash(rel)
-	lines := strings.Split(string(data), "\n")
-	classRe := regexp.MustCompile(`\b(?:class|object)\s+` + regexp.QuoteMeta(compName) + `\b`)
+	e.rel = filepath.ToSlash(rel)
+	e.lines = strings.Split(string(data), "\n")
+	e.classRe = regexp.MustCompile(`\b(?:class|object)\s+` + regexp.QuoteMeta(compName) + `\b`)
+	e.found = true
+	return e
+}
+
+// ref formats a file:line for a component (and, when member is given,
+// the line of that member — a method/property, matched as `member(`
+// or a Kotlin `var/val member` — or the class declaration line when
+// member is ""), or "" when no source file exists under src/ for the
+// component, so callers can say so instead of pointing at a bare
+// component name.
+func (c *componentSourceCache) ref(compName, member string) string {
+	e := c.locate(compName)
+	if !e.found {
+		return ""
+	}
 	var memberRe *regexp.Regexp
 	if member != "" {
 		memberRe = regexp.MustCompile(`\b(?:var|val)\s+` + regexp.QuoteMeta(member) + `\b|\b` + regexp.QuoteMeta(member) + `\s*\(`)
 	}
 	classLine := 0
-	for i, line := range lines {
-		if classLine == 0 && classRe.MatchString(line) {
+	for i, line := range e.lines {
+		if classLine == 0 && e.classRe.MatchString(line) {
 			classLine = i + 1
 		}
 		if memberRe != nil && i+1 >= classLine && memberRe.MatchString(line) {
-			return rel, i + 1, true
+			return fmt.Sprintf("%s:%d", e.rel, i+1)
 		}
 	}
 	if classLine > 0 {
-		return rel, classLine, true
+		return fmt.Sprintf("%s:%d", e.rel, classLine)
 	}
-	return rel, 1, true
-}
-
-// sourceRef formats a file:line for a component diagnostic, or ""
-// when the source cannot be resolved (the caller then says so in
-// the message instead of pointing at a bare component name).
-func sourceRef(fs *services.FileService, compName, member string) string {
-	if path, line, ok := findComponentSource(fs, compName, member); ok {
-		return fmt.Sprintf("%s:%d", path, line)
-	}
-	return ""
+	return fmt.Sprintf("%s:%d", e.rel, 1)
 }
 
 type PropertyAlignmentRule struct{}
@@ -99,12 +127,16 @@ func (r *PropertyAlignmentRule) Name() string {
 func (r *PropertyAlignmentRule) Check(fs *services.FileService, cfg *config.Config, comps []blocks.ComponentMetadata, buildInfos []utils.ComponentBuildInfo) []Diagnostic {
 	var diags []Diagnostic
 
+	// One cache for the whole Check: the source file of a component
+	// is walked + read once, not once per property.
+	srcCache := newComponentSourceCache(fs)
+
 	for _, comp := range comps {
 		for _, prop := range comp.BlockProperties {
 			// The diagnostic points at the property's source
 			// line, not at the bare component name: the source
 			// file is resolved by class name under src/.
-			ref := sourceRef(fs, comp.Name, prop.Name)
+			ref := srcCache.ref(comp.Name, prop.Name)
 			unresolved := ""
 			if ref == "" {
 				unresolved = fmt.Sprintf(" (no source file found under src/ for component '%s')", comp.Name)
@@ -315,10 +347,11 @@ func (r *NamespaceConflictRule) Check(fs *services.FileService, cfg *config.Conf
 	// confusing in the blocks editor, so they get a warning.
 	seenExact := make(map[string]string) // exact name -> package type
 	seenLower := make(map[string]string) // lowercase name -> first exact name
+	srcCache := newComponentSourceCache(fs)
 	for _, comp := range comps {
 		// The diagnostic points at the component's source file,
 		// not at the bare component name.
-		ref := sourceRef(fs, comp.Name, "")
+		ref := srcCache.ref(comp.Name, "")
 		unresolved := ""
 		if ref == "" {
 			unresolved = fmt.Sprintf(" (no source file found under src/ for component '%s')", comp.Name)
