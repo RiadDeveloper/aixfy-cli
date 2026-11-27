@@ -710,6 +710,107 @@ func TestP2_D_ParenDeltaEscapedBackslash(t *testing.T) {
 	}
 }
 
+// D-P2-29: StripLegacyAnnotations counts parens inside comments
+// and char literals. A `(` in a comment inside the skipped region
+// pushes the depth up, so the skip runs past the annotation's real
+// closing paren and deletes the code after it.
+func TestP2_D_StripLegacyCommentOpenParen(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "Foo.java")
+	src := "package com.example;\n" +
+		"@UsesLibraries(libraries = \"x\",\n" +
+		"    // note (see below\n" +
+		"    \"y\")\n" +
+		"@SimpleFunction\n" +
+		"public void foo() {}\n" +
+		"public class Foo {\n" +
+		"}\n"
+	if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := StripLegacyAnnotations(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "@UsesLibraries") {
+		t.Errorf("legacy annotation was not stripped:\n%s", got)
+	}
+	if !strings.Contains(string(got), "@SimpleFunction") {
+		t.Errorf("comment paren made the skip delete @SimpleFunction:\n%s", got)
+	}
+	if !strings.Contains(string(got), "public void foo() {}") {
+		t.Errorf("comment paren made the skip delete the method:\n%s", got)
+	}
+}
+
+// D-P2-29: the other direction — a `)` in a comment ends the skip
+// early, so the rest of the annotation is left behind as broken
+// code.
+func TestP2_D_StripLegacyCommentCloseParen(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "Foo.java")
+	src := "package com.example;\n" +
+		"@UsesLibraries(libraries = \"x\",\n" +
+		"    // ) end of note\n" +
+		"    \"y\")\n" +
+		"public class Foo {\n" +
+		"}\n"
+	if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := StripLegacyAnnotations(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), `"y")`) {
+		t.Errorf("comment paren ended the skip early — annotation tail left behind:\n%s", got)
+	}
+	if strings.Contains(string(got), "@UsesLibraries") {
+		t.Errorf("legacy annotation was not stripped:\n%s", got)
+	}
+	if !strings.Contains(string(got), "public class Foo {") {
+		t.Errorf("class line lost:\n%s", got)
+	}
+}
+
+// D-P2-29: a `(` inside a char literal is not a paren either —
+// it pushed the depth up and the skip ran on past the annotation.
+func TestP2_D_StripLegacyCharLiteralParen(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "Foo.java")
+	src := "package com.example;\n" +
+		"@UsesLibraries(libraries = \"x\", marker = '(')\n" +
+		"@SimpleFunction\n" +
+		"public void foo() {}\n" +
+		"public class Foo {\n" +
+		"}\n"
+	if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := StripLegacyAnnotations(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "@UsesLibraries") {
+		t.Errorf("legacy annotation was not stripped:\n%s", got)
+	}
+	if !strings.Contains(string(got), "@SimpleFunction") {
+		t.Errorf("char-literal paren made the skip delete @SimpleFunction:\n%s", got)
+	}
+	if !strings.Contains(string(got), "public void foo() {}") {
+		t.Errorf("char-literal paren made the skip delete the method:\n%s", got)
+	}
+}
+
 // P2 T3 (migrate) — ledger item NOT REPRODUCIBLE, pinned here:
 // the audit claimed the four Contains-based isLegacyAnnotation
 // checks delete comment lines mentioning a legacy annotation. They

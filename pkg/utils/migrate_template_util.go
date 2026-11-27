@@ -584,34 +584,32 @@ func StripLegacyAnnotations(filePath string) error {
 		return err
 	}
 	lines := strings.Split(string(data), "\n")
+	// Paren counting runs on comment- and literal-stripped source
+	// (D-P2-29): a paren inside a comment or a string/char literal
+	// is not a paren — counting it ended the skip too early (a
+	// `)` in a comment left the annotation's tail behind as broken
+	// code) or ran it too long (a `(` in a comment, or in `'('`,
+	// deleted the real code after the annotation). The stripped
+	// lines are only used for counting and for the class-declaration
+	// safety net; the original lines are what get kept or dropped,
+	// and the legacy import/annotation detection below still reads
+	// the original lines (a comment line never starts with `@`,
+	// so it cannot match there).
+	codeLines := strings.Split(stripJavaLiterals(stripJavaComments(string(data))), "\n")
 	var newLines []string
 	skipping := false
 	parenDepth := 0
 
-	// parenDelta counts unquoted '(' minus ')' on one line.
-	// A quote is escaped only when preceded by an ODD run of
-	// backslashes: in `"a\\"` the two backslashes escape each
-	// other, so the quote closes the string — the old check
-	// (previous char is a backslash) treated it as escaped, flipped
-	// the string state, and miscounted every paren after it.
+	// parenDelta counts '(' minus ')' on one already-stripped line
+	// — comments, strings, char literals and text blocks are blank
+	// there, so there is no string state left to track. (The old
+	// version tracked `"` state per line with an odd-backslash
+	// rule; that logic now lives in stripJavaLiterals, which
+	// handles escapes, char literals and multi-line raw strings.)
 	parenDelta := func(line string) int {
 		depth := 0
-		inStr := false
 		for i := 0; i < len(line); i++ {
-			c := line[i]
-			if c == '"' {
-				slashes := 0
-				for j := i - 1; j >= 0 && line[j] == '\\'; j-- {
-					slashes++
-				}
-				if slashes%2 == 0 {
-					inStr = !inStr
-				}
-			}
-			if inStr {
-				continue
-			}
-			switch c {
+			switch line[i] {
 			case '(':
 				depth++
 			case ')':
@@ -621,18 +619,21 @@ func StripLegacyAnnotations(filePath string) error {
 		return depth
 	}
 
-	for _, line := range lines {
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 
 		if skipping {
 			// Safety net: a class declaration ends the annotation
-			// block whatever its shape — keep the line.
-			if classLineRe.MatchString(trimmed) {
+			// block whatever its shape — keep the line. The check
+			// runs on the stripped line so a `class` mention
+			// inside a string or text block cannot end the skip
+			// early (same blindness as D-P2-27).
+			if classLineRe.MatchString(strings.TrimSpace(codeLines[i])) {
 				skipping = false
 				newLines = append(newLines, line)
 				continue
 			}
-			parenDepth += parenDelta(line)
+			parenDepth += parenDelta(codeLines[i])
 			if parenDepth <= 0 {
 				skipping = false
 			}
@@ -689,7 +690,7 @@ func StripLegacyAnnotations(filePath string) error {
 		}
 
 		if isLegacyAnnotation {
-			parenDepth = parenDelta(line)
+			parenDepth = parenDelta(codeLines[i])
 			if parenDepth > 0 {
 				// Multi-line annotation: skip until the parens balance.
 				skipping = true
