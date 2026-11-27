@@ -116,6 +116,32 @@ func TestRunOutputFailureReturnsOutputAndError(t *testing.T) {
 	}
 }
 
+// NEW-17: a child that exits at once while a grandchild keeps the
+// pipes open must not defeat the timeout. `sh -c 'sleep 6 &'`
+// exits immediately; the backgrounded sleep inherits both pipes,
+// so CombinedOutput's drain saw no EOF until it exited and the
+// call hung ~6 s past a 1 s timeout. The hand-built drain is
+// bounded by the same budget: the pipes close at the deadline
+// and RunOutput returns a timeout error naming the command.
+func TestRunOutputGrandchildHoldingPipeTimesOut(t *testing.T) {
+	pr := &ProcessRunner{Timeout: time.Second}
+	start := time.Now()
+	_, err := pr.RunOutput("/bin/sh", []string{"-c", "sleep 6 &"}, nil)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("RunOutput with a pipe-holding grandchild returned nil error")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("error = %q, want a timeout error naming the command", err.Error())
+	}
+	if !strings.Contains(err.Error(), "/bin/sh") {
+		t.Fatalf("error = %q, want it to name the command", err.Error())
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("RunOutput took %s with a 1s timeout — the pipe drain outlived the deadline", elapsed)
+	}
+}
+
 // RunOutput honours Dir: the Gradle site runs in its scratch dir.
 func TestRunOutputRespectsDir(t *testing.T) {
 	dir := t.TempDir()

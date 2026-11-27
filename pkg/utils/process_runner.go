@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -322,6 +323,20 @@ func (pr *ProcessRunner) RunExecutableWithTokenOutput(exe string, args []string,
 // timeout, env, ExtraFiles and Dir handling, but the child's
 // stdout+stderr are captured into one string instead of streamed
 // line-by-line to LogCallback.
+//
+// NEW-17: this used to be one call to cmd.CombinedOutput(), whose
+// drain is unbounded — the same shape D-P2-5 fixed in
+// runExecutable. CombinedOutput drains the pipes in goroutines
+// and Wait does not return until that drain finishes, so a
+// grandchild holding a pipe open keeps the call blocked past the
+// context deadline (the deadline kills the child, but nobody
+// reaps the drain). The capture is therefore built by hand
+// below: one pipe for both streams (so stdout+stderr interleave
+// exactly as CombinedOutput produced them), a single drain
+// goroutine into a buffer, bounded by the same timeout budget;
+// on expiry the read end is closed to unblock the drain and the
+// child is reaped below, returning a timeout error naming the
+// command.
 func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []string, extraFiles []*os.File, afterStart func()) (string, error) {
 	timeout := pr.Timeout
 	if timeout <= 0 {
@@ -342,14 +357,56 @@ func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []strin
 	if len(extraFiles) > 0 {
 		cmd.ExtraFiles = extraFiles
 	}
-	out, err := cmd.CombinedOutput()
+	// Both streams share one pipe, so their bytes interleave in
+	// write order — the same combined output CombinedOutput
+	// returned. When Stdout/Stderr are plain files (not
+	// StdoutPipe), exec spawns no copy goroutines of its own,
+	// so Wait below only waits for the process itself; the
+	// drain here is ours to bound.
+	pipeR, pipeW, err := os.Pipe()
+	if err != nil {
+		return "", err
+	}
+	cmd.Stdout = pipeW
+	cmd.Stderr = pipeW
+	if err := cmd.Start(); err != nil {
+		_ = pipeR.Close()
+		_ = pipeW.Close()
+		if afterStart != nil {
+			afterStart()
+		}
+		return "", err
+	}
 	if afterStart != nil {
 		afterStart()
 	}
-	if ctx.Err() == context.DeadlineExceeded {
-		return string(out), timeoutError(exe, timeout, err)
+	// The child holds its own dup of the write end now; close
+	// the parent's copy so the drain sees EOF when the child —
+	// and any grandchild it spawned — has closed the pipe.
+	_ = pipeW.Close()
+	var buf bytes.Buffer
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(&buf, pipeR)
+	}()
+	drained := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-ctx.Done():
+		_ = pipeR.Close()
+		<-drained
 	}
-	return string(out), err
+	waitErr := cmd.Wait()
+	if ctx.Err() == context.DeadlineExceeded {
+		return buf.String(), timeoutError(exe, timeout, waitErr)
+	}
+	return buf.String(), waitErr
 }
 
 func (pr *ProcessRunner) streamOutput(r io.Reader) {
