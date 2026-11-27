@@ -37,7 +37,16 @@ import (
 
 const (
 	consoleStandaloneCoord = "org.junit.platform:junit-platform-console-standalone:1.10.2"
-	junit4Coord            = "junit:junit:4.13.2"
+	// NOTE: no separate junit:junit:4.13.2 coordinate (7th/B-IMP):
+	// the console-standalone jar already bundles JUnit 4.13.2
+	// (org/junit/* byte-identical to junit-4.13.2.jar, plus
+	// hamcrest-core 1.3 and the vintage engine), so resolving it
+	// separately only put the same classes on the test classpath
+	// twice and cost an extra Maven fetch. JUnit 4 tests still run
+	// through the bundled vintage engine. If a future console
+	// bump drops the bundled JUnit 4, the regression test
+	// TestConsoleStandaloneBundlesJUnit4 fails loudly instead of
+	// silently breaking JUnit 4 tests.
 )
 
 type TestCommand struct {
@@ -222,15 +231,9 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 		tc.lgr.Err(fmt.Sprintf("Could not fetch the test runner (%s): %v", consoleStandaloneCoord, err))
 		return 1
 	}
-	junit4Jars, err := tc.resolveTool(res, junit4Coord)
-	if err != nil {
-		tc.lgr.Err(fmt.Sprintf("Could not fetch JUnit 4 (%s): %v", junit4Coord, err))
-		return 1
-	}
 	testCp := append([]string{}, compileClasspath...)
 	testCp = append(testCp, tc.fs.BuildClassesDir())
 	testCp = append(testCp, consoleJars...)
-	testCp = append(testCp, junit4Jars...)
 
 	// Compile the test sources into a fresh test-classes dir.
 	testClassesDir := tc.fs.TestClassesDir()

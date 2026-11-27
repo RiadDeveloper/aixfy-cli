@@ -1,8 +1,10 @@
 package commands
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -225,4 +227,99 @@ func TestRunTestsMissingConsoleJarFailsToStart(t *testing.T) {
 	if !strings.Contains(out, "failed to start") {
 		t.Fatalf("runTests(missing console jar) did not say the runner failed to start, got: %q", out)
 	}
+}
+
+// 7th/B-IMP (b): `aixfy test` used to resolve junit:junit:4.13.2
+// separately, but the console-standalone jar already bundles JUnit
+// 4.13.2 (plus hamcrest-core and the vintage engine) — the same
+// classes twice on the test classpath and a wasted Maven fetch.
+// The separate resolve is gone; this test pins the assumption it
+// rested on, so a future console bump that drops the bundled
+// JUnit 4 fails loudly here instead of silently breaking JUnit 4
+// tests (which run through the bundled vintage engine).
+func TestConsoleStandaloneBundlesJUnit4(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home dir")
+	}
+	consoleJar := filepath.Join(home, "workspace", "maven-cache", "maven2", "org", "junit", "platform", "junit-platform-console-standalone", "1.10.2", "junit-platform-console-standalone-1.10.2.jar")
+	if _, err := os.Stat(consoleJar); err != nil {
+		t.Skip("console-standalone jar not in the local Maven cache: " + consoleJar)
+	}
+	r, err := zip.OpenReader(consoleJar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	have := make(map[string]bool)
+	for _, f := range r.File {
+		have[f.Name] = true
+	}
+	for _, want := range []string{
+		"org/junit/Assert.class",
+		"org/junit/Test.class",
+		"org/junit/runner/JUnitCore.class",
+		"org/junit/vintage/engine/VintageTestEngine.class",
+		"org/hamcrest/CoreMatchers.class",
+	} {
+		if !have[want] {
+			t.Fatalf("console-standalone jar is missing bundled %s — JUnit 4 tests no longer run without a separate junit resolve", want)
+		}
+	}
+	// Best-effort byte check: when the old junit-4.13.2 jar is
+	// still in the cache, the bundled classes must be identical
+	// to it (that is what made the separate resolve a duplicate).
+	junit4Jar := filepath.Join(home, "workspace", "maven-cache", "maven2", "junit", "junit", "4.13.2", "junit-4.13.2.jar")
+	if _, err := os.Stat(junit4Jar); err != nil {
+		t.Log("junit-4.13.2.jar not in the cache; skipping the byte-identity check")
+		return
+	}
+	r4, err := zip.OpenReader(junit4Jar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r4.Close()
+	bundled := make(map[string][]byte)
+	for _, f := range r.File {
+		if !strings.HasPrefix(f.Name, "org/junit/") || !strings.HasSuffix(f.Name, ".class") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		bundled[f.Name] = data
+	}
+	checked := 0
+	for _, f := range r4.File {
+		if !strings.HasPrefix(f.Name, "org/junit/") || !strings.HasSuffix(f.Name, ".class") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := bundled[f.Name]
+		if !ok {
+			t.Fatalf("bundled console jar lacks %s from junit-4.13.2.jar", f.Name)
+		}
+		if string(got) != string(data) {
+			t.Fatalf("bundled %s differs from junit-4.13.2.jar", f.Name)
+		}
+		checked++
+	}
+	if checked == 0 {
+		t.Fatal("no org/junit classes found in junit-4.13.2.jar")
+	}
+	t.Logf("bundled JUnit 4 is byte-identical to junit-4.13.2.jar (%d classes checked)", checked)
 }
