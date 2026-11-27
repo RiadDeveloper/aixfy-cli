@@ -418,3 +418,44 @@ func TestVerifyJarRelativeRoot(t *testing.T) {
 		t.Fatalf("tampered jar under relative root error = %v, want a hash error", err)
 	}
 }
+
+// D-P2-38: the manifest cache was keyed by the install root exactly
+// as passed, so the same root reached through a symlink got a second
+// entry — and after a mid-process manifest replacement the two
+// spellings could verify jars against different manifests. Spelling
+// variants must share one entry.
+func TestManifestCacheSpellingVariantsShareEntry(t *testing.T) {
+	root, priv := testInstallRoot(t, "tools/aixfy-processor.jar", "processor-bytes", true)
+	if _, _, err := loadVerifiedManifest(root); err != nil {
+		t.Fatalf("load via real root: %v", err)
+	}
+	link := filepath.Join(t.TempDir(), "link-root")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the manifest on disk with a re-signed one listing a
+	// different hash for the same jar.
+	sum := sha256.Sum256([]byte("other-bytes"))
+	m := manifest{Version: "v1.0.0", KeyID: "test-kid", Files: map[string]string{"tools/aixfy-processor.jar": hex.EncodeToString(sum[:])}}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, manifestFileName), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(priv, data)
+	if err := os.WriteFile(filepath.Join(root, manifestSigFileName), []byte(base64.StdEncoding.EncodeToString(sig)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The symlinked spelling must see the CACHED manifest (the
+	// original hash), not the replaced one on disk.
+	got, _, err := loadVerifiedManifest(link)
+	if err != nil {
+		t.Fatalf("load via symlinked root: %v", err)
+	}
+	want := sha256.Sum256([]byte("processor-bytes"))
+	if got.Files["tools/aixfy-processor.jar"] != hex.EncodeToString(want[:]) {
+		t.Fatal("symlinked root saw the replaced manifest, not the cached one — the cache key is not canonicalized")
+	}
+}

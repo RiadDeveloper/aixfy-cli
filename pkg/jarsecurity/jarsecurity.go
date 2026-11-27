@@ -176,6 +176,27 @@ func verifyManifestSignature(manifestBytes []byte, keyID, sigB64 string) error {
 	return nil
 }
 
+// canonicalInstallRoot collapses spelling variants of one install
+// root to a single path, so the manifest cache holds one entry per
+// root. filepath.Abs alone leaves symlinked spellings distinct
+// (D-P2-1 absolutized, but /tmp/link-root and /tmp/real-root are
+// both absolute), so the same root loaded twice got two entries —
+// and after a mid-process manifest replacement the two spellings
+// could verify jars against different manifests. A root that
+// cannot be resolved (missing, dangling link) falls back to the
+// cleaned absolute path, and the manifest read below then fails
+// with ErrNoManifest exactly as before.
+func canonicalInstallRoot(installRoot string) string {
+	abs, err := filepath.Abs(installRoot)
+	if err != nil {
+		return installRoot
+	}
+	if canon, err := filepath.EvalSymlinks(abs); err == nil {
+		return canon
+	}
+	return abs
+}
+
 // loadVerifiedManifest reads and signature-checks the manifest at
 // installRoot, caching the verified result per process. It returns
 // the manifest and whether a valid .sig was present. A missing
@@ -185,6 +206,7 @@ func verifyManifestSignature(manifestBytes []byte, keyID, sigB64 string) error {
 // the policy (VerifyJar checks the jar hash against it anyway and
 // reports ErrNoManifestSignature).
 func loadVerifiedManifest(installRoot string) (*manifest, bool, error) {
+	installRoot = canonicalInstallRoot(installRoot)
 	manifestCacheMu.Lock()
 	if e, ok := manifestCache[installRoot]; ok {
 		manifestCacheMu.Unlock()

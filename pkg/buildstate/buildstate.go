@@ -134,6 +134,17 @@ func WriteLastBuild(fs *services.FileService, st LastBuild) error {
 		os.Remove(tmp)
 		return err
 	}
+	// Flush the record to disk before the rename: without a sync
+	// the state can sit in the page cache only, and a crash after
+	// a successful build loses the proof that build happened —
+	// the next build then rebuilds from scratch for no reason.
+	// Same tmp.Sync()-before-Close as the atomic copies in
+	// pkg/utils (copyFile, ExtractAixAssets).
+	if err := tmpFile.Sync(); err != nil {
+		tmpFile.Close()
+		os.Remove(tmp)
+		return err
+	}
 	if err := tmpFile.Close(); err != nil {
 		os.Remove(tmp)
 		return err
