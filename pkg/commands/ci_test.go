@@ -109,13 +109,13 @@ func TestCIJavaVersionDefaultAndFromJavaHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFileService: %v", err)
 	}
-	if got := ciJavaVersion(fs, config.NewDefaultConfig()); got != DefaultCIJavaVersion {
-		t.Fatalf("no java_home: got JDK %d, want default %d", got, DefaultCIJavaVersion)
+	if got, configured := ciJavaVersion(fs, config.NewDefaultConfig()); got != DefaultCIJavaVersion || configured != DefaultCIJavaVersion {
+		t.Fatalf("no java_home: got JDK %d (configured %d), want default %d", got, configured, DefaultCIJavaVersion)
 	}
 	cfg := config.NewDefaultConfig()
 	cfg.JavaHome = os.Getenv("HOME") + "/workspace/tools/jdk-17"
-	if got := ciJavaVersion(fs, cfg); got != 17 {
-		t.Fatalf("java_home jdk-17: got JDK %d, want 17", got)
+	if got, configured := ciJavaVersion(fs, cfg); got != 17 || configured != 17 {
+		t.Fatalf("java_home jdk-17: got JDK %d (configured %d), want 17", got, configured)
 	}
 }
 
@@ -190,8 +190,44 @@ func TestCIJavaVersionFloorsJDK11(t *testing.T) {
 	}
 	cfg := config.NewDefaultConfig()
 	cfg.JavaHome = jdk11
-	if got := ciJavaVersion(fs, cfg); got != 17 {
-		t.Fatalf("java_home jdk-11: got JDK %d, want floored 17", got)
+	if got, configured := ciJavaVersion(fs, cfg); got != 17 || configured != 11 {
+		t.Fatalf("java_home jdk-11: got JDK %d (configured %d), want floored 17 from configured 11", got, configured)
+	}
+}
+
+// B-IMP-6: when the floor applies, `aixfy ci` must warn loudly —
+// naming the configured version and the version written — instead
+// of silently writing 17 for a project pinned to 8/11.
+func TestRunCIWarnsWhenJavaVersionFloored(t *testing.T) {
+	jdk11 := os.Getenv("HOME") + "/workspace/tools/jdk-11"
+	if _, err := os.Stat(jdk11); err != nil {
+		t.Skip("no JDK 11 at ~/workspace/tools/jdk-11")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: CITest\njava_home: '"+jdk11+"'\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	ci := NewCICommand(fs, services.NewLogger())
+	var code int
+	out := captureStdout(t, func() {
+		code = ci.RunCI(true, false)
+	})
+	if code != 0 {
+		t.Fatalf("RunCI with java_home jdk-11 returned %d", code)
+	}
+	if !strings.Contains(out, "11") || !strings.Contains(out, "17") {
+		t.Fatalf("RunCI floor warning must name both versions, got: %q", out)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".github", "workflows", "build.yml"))
+	if err != nil {
+		t.Fatalf("workflow not written: %v", err)
+	}
+	if !strings.Contains(string(data), "java-version: 17") {
+		t.Fatalf("floored workflow must install JDK 17:\n%s", data)
 	}
 }
 

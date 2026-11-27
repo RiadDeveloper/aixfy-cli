@@ -125,15 +125,28 @@ jobs:
           path: out/*.aix
 `
 
+// floorCIJavaVersion floors a JDK major at DefaultCIJavaVersion
+// (F5): the Gradle 9.9.2 resolver needs JVM 17+ to run. It reports
+// whether the floor applied, so callers can warn (B-IMP-6) instead
+// of silently writing 17 for a project pinned to 8/11.
+func floorCIJavaVersion(v int) (floored int, wasFloored bool) {
+	if v < DefaultCIJavaVersion {
+		return DefaultCIJavaVersion, true
+	}
+	return v, false
+}
+
 // GenerateWorkflowYAML renders the workflow for a project whose
 // build JDK is javaVersion. The version is floored at 17 (F5): the
 // Gradle resolver needs JVM 17+ to run. When needsNative is true
 // the workflow also installs the NDK + CMake (NDK P2-6): without
 // them a native project fails in CI at the native compile step.
+// NOTE: the floor itself is silent here — this function has no
+// logger. RunCI warns loudly (naming the configured version and
+// the version written) whenever the floor applies; callers that
+// render YAML directly must do the same via floorCIJavaVersion.
 func GenerateWorkflowYAML(javaVersion int, needsNative bool) string {
-	if javaVersion < DefaultCIJavaVersion {
-		javaVersion = DefaultCIJavaVersion
-	}
+	javaVersion, _ = floorCIJavaVersion(javaVersion)
 	ndkSteps := ""
 	if needsNative {
 		ndkSteps = `      - name: Install Android NDK and CMake
@@ -199,10 +212,12 @@ func javaMajorFromPath(path string) (int, bool) {
 // ciJavaVersion resolves the JDK major the generated workflow should
 // install: the project's java_home when set (read live from that
 // JDK's `java -version`, falling back to digits in the path), else
-// the tool default. Floored at 17 (F5): the Gradle resolver/daemon
-// needs JVM 17+, so a project pinned to JDK 8/11 would otherwise
-// generate a workflow that fails at the sync step.
-func ciJavaVersion(fs *services.FileService, cfg *config.Config) int {
+// the tool default. It returns the version to write (floored at 17,
+// F5: the Gradle resolver/daemon needs JVM 17+, so a project pinned
+// to JDK 8/11 would otherwise generate a workflow that fails at the
+// sync step) and the version the project configured before the
+// floor, so the caller can warn when they differ (B-IMP-6).
+func ciJavaVersion(fs *services.FileService, cfg *config.Config) (version, configured int) {
 	v := DefaultCIJavaVersion
 	if cfg != nil && strings.TrimSpace(cfg.JavaHome) != "" {
 		resolved := false
@@ -226,10 +241,8 @@ func ciJavaVersion(fs *services.FileService, cfg *config.Config) int {
 			}
 		}
 	}
-	if v < DefaultCIJavaVersion {
-		v = DefaultCIJavaVersion
-	}
-	return v
+	floored, _ := floorCIJavaVersion(v)
+	return floored, v
 }
 
 // ciNeedsNative reports whether the generated workflow must install
@@ -279,7 +292,13 @@ func (c *CICommand) RunCI(force, dryRun bool) int {
 		}
 		return 1
 	}
-	javaVersion := ciJavaVersion(c.fs, cfg)
+	javaVersion, configuredVersion := ciJavaVersion(c.fs, cfg)
+	// B-IMP-6: the floor used to be silent — a project pinned to
+	// JDK 8/11 got a workflow installing 17 with no word about it.
+	// Name both versions loudly, in dry-run mode too.
+	if configuredVersion < DefaultCIJavaVersion {
+		c.lgr.Warn(fmt.Sprintf("Project java_version is %d, below the minimum 17 — the generated workflow installs JDK %d instead (the Gradle resolver needs JVM 17+ to run). Set java_home to a JDK 17+ to silence this.", configuredVersion, javaVersion))
+	}
 	yaml := GenerateWorkflowYAML(javaVersion, ciNeedsNative(c.fs, cfg))
 	target := filepath.Join(c.fs.Cwd, ".github", "workflows", "build.yml")
 	// --dry-run prints the workflow without writing it, so
