@@ -835,6 +835,41 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	outdatedCmd.Flags().StringVar(&outdatedYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). With --update, that file is the one rewritten. Relative to the project directory, or absolute.")
 	depsCmd.AddCommand(outdatedCmd)
 
+	var dryRunCleanFlag bool
+	var cleanYmlFlag string
+	var depsCleanCmd = &cobra.Command{
+		Use:   "clean",
+		Short: "Prunes unreferenced files from the shared dependency store.",
+		Long: `Prunes the shared dependency store (the Maven-layout cache under the install root) of files no box references anymore: losing versions a resolution downloaded, versions a bump superseded, orphaned sources jars and POMs.
+
+Kept: every file this project's box and the two shared dev boxes still reference, the newest version directory of each group:artifact (a safety net for other projects on this machine, whose boxes this run cannot see), and maven-metadata files. A removed file re-downloads on the next sync, so a project pinned to a removed version needs the network for that sync.`,
+		Args: noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			if err := applyYmlFlag(fs, cleanYmlFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+
+			deps := NewDepsCommand(fs, lgr, lib)
+			os.Exit(deps.RunDepsClean(dryRunCleanFlag))
+		},
+	}
+	depsCleanCmd.Flags().BoolVar(&dryRunCleanFlag, "dry-run", false, "Show what would be removed without deleting anything.")
+	depsCleanCmd.Flags().StringVar(&cleanYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
+	depsCmd.AddCommand(depsCleanCmd)
+
 	// Upgrade Command
 	var forceUpgradeFlag bool
 	var accessTokenOpt string
