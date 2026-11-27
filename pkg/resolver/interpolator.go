@@ -326,10 +326,10 @@ func (pi *PomInterpolator) resolveProperties(val string, props PropertyMap, ctx 
 		}
 
 		resolving[propertyName] = true
-		resolved := pi.resolveProperty(propertyName, props, ctx, resolving, depth+1)
+		resolved, ok := pi.resolveProperty(propertyName, props, ctx, resolving, depth+1)
 		delete(resolving, propertyName)
 
-		if resolved != "" {
+		if ok {
 			out.WriteString(resolved)
 		} else {
 			out.WriteString(rest[start : end+1])
@@ -338,7 +338,14 @@ func (pi *PomInterpolator) resolveProperties(val string, props PropertyMap, ctx 
 	}
 }
 
-func (pi *PomInterpolator) resolveProperty(name string, props PropertyMap, ctx *ProjectContext, resolving map[string]bool, depth int) string {
+// resolveProperty resolves one property name. The second result
+// reports whether the property resolved at all — it is not the
+// value: an explicitly empty property (e.g. <foo></foo> in
+// <properties>) IS resolved, to "" (D-P2-15). The old string-only
+// return let resolveProperties treat "" as "unresolved" and
+// re-emit the literal ${foo}, so a dep version of "${foo}" with an
+// empty foo failed instead of resolving empty.
+func (pi *PomInterpolator) resolveProperty(name string, props PropertyMap, ctx *ProjectContext, resolving map[string]bool, depth int) (string, bool) {
 	// Maven default syntax ${foo:-default}: the default applies when
 	// foo is absent (mirroring interpolateVersionPass in resolver.go).
 	// Split before any lookup so "foo:-default" is never treated as
@@ -352,22 +359,31 @@ func (pi *PomInterpolator) resolveProperty(name string, props PropertyMap, ctx *
 	if strings.Contains(name, "${") {
 		name = pi.resolveProperties(name, props, ctx, resolving, depth)
 	}
-	defaultValue := func() string {
+	defaultValue := func() (string, bool) {
 		if !hasDefault {
-			return ""
+			return "", false
 		}
 		if strings.Contains(def, "$") {
-			return pi.resolveProperties(def, props, ctx, resolving, depth)
+			return pi.resolveProperties(def, props, ctx, resolving, depth), true
 		}
-		return def
+		return def, true
 	}
 
 	// 1. Check user-defined properties
 	if val, ok := props[name]; ok {
-		if strings.Contains(val, "$") {
-			return pi.resolveProperties(val, props, ctx, resolving, depth)
+		// Present with an empty value is resolved-empty — except
+		// under ${foo:-default}, where Maven's ":-" means the
+		// default applies when the value is unset OR empty.
+		if val == "" {
+			if hasDefault {
+				return defaultValue()
+			}
+			return "", true
 		}
-		return val
+		if strings.Contains(val, "$") {
+			return pi.resolveProperties(val, props, ctx, resolving, depth), true
+		}
+		return val, true
 	}
 
 	// 2. Check project.* properties
@@ -375,9 +391,9 @@ func (pi *PomInterpolator) resolveProperty(name string, props PropertyMap, ctx *
 		projProp := pi.resolveProjectProperty(name, ctx)
 		if projProp != "" {
 			if strings.Contains(projProp, "$") {
-				return pi.resolveProperties(projProp, props, ctx, resolving, depth)
+				return pi.resolveProperties(projProp, props, ctx, resolving, depth), true
 			}
-			return projProp
+			return projProp, true
 		}
 	}
 
@@ -386,19 +402,25 @@ func (pi *PomInterpolator) resolveProperty(name string, props PropertyMap, ctx *
 		aliasName := "project." + name[4:]
 		projProp := pi.resolveProjectProperty(aliasName, ctx)
 		if projProp != "" {
-			return projProp
+			return projProp, true
 		}
 	}
 
 	// 4. Check Java system properties
 	if val := pi.SystemProperties.GetProperty(name); val != "" {
-		return val
+		return val, true
 	}
 
 	// 5. Check env.* properties
 	if strings.HasPrefix(name, "env.") {
-		if val := os.Getenv(name[4:]); val != "" {
-			return val
+		if val, ok := os.LookupEnv(name[4:]); ok {
+			// Set-but-empty is resolved-empty, as in step 1 —
+			// except under ${env.FOO:-default}, where the
+			// default applies to an empty value too.
+			if val == "" && hasDefault {
+				return defaultValue()
+			}
+			return val, true
 		}
 		return defaultValue()
 	}
