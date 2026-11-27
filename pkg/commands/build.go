@@ -3821,8 +3821,13 @@ func (bc *BuildCommand) copyLicense(cfg *config.Config) error {
 
 	if _, err := os.Stat(src); err == nil {
 		return copyFile(src, dest)
+	} else {
+		// A-P2-4: a configured license file that cannot be read
+		// must fail loudly, not silently ship an .aix without the
+		// license the author configured — a typo in `license:`
+		// used to vanish here with no trace.
+		return fmt.Errorf("license file %q (aixfy.yml `license:`) cannot be read at %s: %w", cfg.License, src, err)
 	}
-	return nil
 }
 
 // nonXMLResFiles returns the res-relative paths of the validated

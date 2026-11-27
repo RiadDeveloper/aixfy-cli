@@ -901,3 +901,51 @@ func TestRunPreCompileChecksCleanWithoutFingerprint(t *testing.T) {
 		t.Fatalf("runPreCompileChecks on a clean source with a fingerprint error reported a failure")
 	}
 }
+
+// TestCopyLicenseMissingFails (A-P2-4): a configured license file
+// that does not exist must fail loudly — it used to return nil and
+// ship an .aix without the license the author configured.
+func TestCopyLicenseMissingFails(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := bc.copyLicense(&config.Config{License: "LICENSE.txt"}); err == nil {
+		t.Fatalf("copyLicense with a missing configured license file: want an error, got nil")
+	} else {
+		t.Logf("copyLicense failed loudly as required: %v", err)
+	}
+	// Empty license and URL licenses are still fine (nothing to copy).
+	if err := bc.copyLicense(&config.Config{}); err != nil {
+		t.Fatalf("copyLicense with no license configured: %v", err)
+	}
+	if err := bc.copyLicense(&config.Config{License: "https://example.com/LICENSE"}); err != nil {
+		t.Fatalf("copyLicense with a URL license: %v", err)
+	}
+}
+
+// TestCopyLicenseCopiesFile (A-P2-4): the control — a configured
+// license file that exists is copied to aiwebres/LICENSE.
+func TestCopyLicenseCopiesFile(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "LICENSE.txt"), []byte("MIT License"), 0644); err != nil {
+		t.Fatalf("write license: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := bc.copyLicense(&config.Config{License: "LICENSE.txt"}); err != nil {
+		t.Fatalf("copyLicense with an existing license file: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(fs.BuildRawDir(), "aiwebres", "LICENSE"))
+	if err != nil {
+		t.Fatalf("license was not copied to aiwebres/LICENSE: %v", err)
+	}
+	if string(data) != "MIT License" {
+		t.Fatalf("aiwebres/LICENSE = %q, want %q", string(data), "MIT License")
+	}
+}
