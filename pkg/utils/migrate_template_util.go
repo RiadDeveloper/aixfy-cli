@@ -228,6 +228,31 @@ type AntProject struct {
 	Targets []AntTarget `xml:"target"`
 }
 
+// maxAixMetadataBytes caps one metadata JSON entry read from a
+// .aix (D-P2-30): ReadAixMetadata used to io.ReadAll each entry
+// unbounded, so a crafted .aix with a gigabytes-large
+// components.json (highly compressible, tiny on disk) exhausted
+// memory. Real metadata is kilobytes even for the biggest
+// extensions, so 10 MiB is a generous budget — the same size as
+// the release-JSON cap — and the failure names the entry instead
+// of dying with an out-of-memory kill.
+const maxAixMetadataBytes = 10 << 20
+
+// readAixMetadataEntry reads one zip entry with the metadata cap:
+// LimitReader(limit+1) so an entry that would push past the limit
+// is detected instead of silently truncated.
+func readAixMetadataEntry(rc io.ReadCloser, entryName string) ([]byte, error) {
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, maxAixMetadataBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxAixMetadataBytes {
+		return nil, fmt.Errorf("%s exceeds the %d-byte metadata size limit", entryName, maxAixMetadataBytes)
+	}
+	return data, nil
+}
+
 // ReadAixMetadata extracts metadata from AIX ZIP
 func ReadAixMetadata(aixPath string) ([]ComponentMetadata, []ComponentBuildInfo, error) {
 	r, err := zip.OpenReader(aixPath)
@@ -280,8 +305,7 @@ func ReadAixMetadata(aixPath string) ([]ComponentMetadata, []ComponentBuildInfo,
 			if err != nil {
 				return nil, nil, err
 			}
-			data, err := io.ReadAll(rc)
-			rc.Close()
+			data, err := readAixMetadataEntry(rc, compPath)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -295,8 +319,7 @@ func ReadAixMetadata(aixPath string) ([]ComponentMetadata, []ComponentBuildInfo,
 			if err != nil {
 				return nil, nil, err
 			}
-			data, err := io.ReadAll(rc)
-			rc.Close()
+			data, err := readAixMetadataEntry(rc, infosPath)
 			if err != nil {
 				return nil, nil, err
 			}

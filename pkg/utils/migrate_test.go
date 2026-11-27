@@ -508,6 +508,50 @@ func TestInjectDesignerComponentForms(t *testing.T) {
 	}
 }
 
+func TestReadAixMetadataOversizedEntry(t *testing.T) {
+	// D-P2-30: ReadAixMetadata io.ReadAll'd each metadata entry
+	// unbounded — a crafted .aix with a multi-gigabyte
+	// components.json (tiny compressed) exhausted memory. A
+	// valid-JSON entry past the 10 MiB cap must fail loudly
+	// instead of being read.
+	tmpDir := t.TempDir()
+	aixPath := filepath.Join(tmpDir, "bomb.aix")
+	f, err := os.Create(aixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(f)
+	cw, err := w.Create("TestExt/components.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Valid JSON padded with whitespace past the cap (10 MiB —
+	// the literal here so the test still compiles, and fails
+	// rather than breaking, against the pre-fix code).
+	payload := `[{"name":"TestExt","version":1,"versionName":"1.0"}]` + strings.Repeat(" ", 10<<20)
+	if _, err := cw.Write([]byte(payload)); err != nil {
+		t.Fatal(err)
+	}
+	iw, err := w.Create("TestExt/files/component_build_infos.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := iw.Write([]byte(`[{"type":"com.example.TestExt"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadAixMetadata(aixPath); err == nil {
+		t.Fatal("expected an error for an oversized components.json entry")
+	} else if !strings.Contains(err.Error(), "size limit") {
+		t.Fatalf("expected a size-limit error, got: %v", err)
+	}
+}
+
 func TestReadAixMetadataMissingBuildInfos(t *testing.T) {
 	// P0-4: components.json without component_build_infos.json errors.
 	tmpDir := t.TempDir()
