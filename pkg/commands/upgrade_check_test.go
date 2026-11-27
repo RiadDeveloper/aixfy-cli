@@ -19,6 +19,41 @@ import (
 // /releases/latest from its "latest" entry. No test here touches
 // the real GitHub API.
 
+// TestFetchReleaseRejectsOversizedJSON (B-P2-1): a release body over
+// the size cap must fail loudly instead of being decoded without
+// limit; a normal small body still decodes.
+func TestFetchReleaseRejectsOversizedJSON(t *testing.T) {
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// A valid JSON object padded past the cap with whitespace
+		// in a string value: the decoder alone would happily eat it.
+		io.WriteString(w, `{"tag_name":"v9.9.9","assets":[],"pad":"`)
+		io.WriteString(w, strings.Repeat("x", maxReleaseJSONBytes))
+		io.WriteString(w, `"}`)
+	}))
+	defer big.Close()
+	if _, err := fetchRelease(big.URL, "", client); err == nil {
+		t.Fatalf("oversized release JSON: want error, got nil")
+	} else if !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized release JSON: error %q does not name the size cap", err.Error())
+	}
+
+	small := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"tag_name":"v1.2.3","html_url":"https://example.invalid/v1.2.3","assets":[]}`)
+	}))
+	defer small.Close()
+	rel, err := fetchRelease(small.URL, "", client)
+	if err != nil {
+		t.Fatalf("small release JSON: unexpected error: %v", err)
+	}
+	if rel.TagName != "v1.2.3" {
+		t.Fatalf("small release JSON: TagName = %q, want v1.2.3", rel.TagName)
+	}
+}
+
 func TestSyncUpgradeCheckNotifiesWhenNewer(t *testing.T) {
 	api := newFakeReleaseAPIServer(t)
 	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")

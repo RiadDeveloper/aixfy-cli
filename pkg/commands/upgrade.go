@@ -105,6 +105,14 @@ func (e *releaseAPIError) Error() string {
 // --access-token, when given), while the sync-time upgrade check
 // passes a short-timeout client and no token, so an offline sync is
 // never slowed down or failed by this lookup.
+// maxReleaseJSONBytes caps the release JSON fetchRelease decodes:
+// a GitHub release payload is kilobytes even with many assets, so
+// a multi-megabyte body is not a release — it is a bad proxy or a
+// hostile server trying to exhaust memory through the decoder.
+// The cap is checked explicitly (not just a truncated decode) so
+// the failure names the cause instead of "unexpected EOF".
+const maxReleaseJSONBytes = 10 << 20
+
 func fetchRelease(url, token string, client *http.Client) (*GitHubRelease, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -122,8 +130,15 @@ func fetchRelease(url, token string, client *http.Client) (*GitHubRelease, error
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return nil, &releaseAPIError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(body))}
 	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseJSONBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxReleaseJSONBytes {
+		return nil, fmt.Errorf("GitHub release JSON exceeds %d bytes", maxReleaseJSONBytes)
+	}
 	var release GitHubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+	if err := json.Unmarshal(body, &release); err != nil {
 		return nil, err
 	}
 	return &release, nil
