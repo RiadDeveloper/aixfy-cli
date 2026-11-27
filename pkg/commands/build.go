@@ -4891,18 +4891,32 @@ func (bc *BuildCommand) filterJarsAgainstLibJar(jarPaths []string, libJar string
 	return result
 }
 
-func (bc *BuildCommand) getManifestClasses() []string {
+// getManifestClasses returns the classes the merged manifest
+// declares (activities, services, receivers, providers, ...),
+// for the shrinker keep rules and the manifest-class check. It
+// FAILS LOUDLY (A-P2-3) instead of returning nil when the merged
+// manifest cannot be read or parsed: mergeManifests requires
+// src/AndroidManifest.xml for every build and always writes the
+// merged manifest, so a missing or malformed merged manifest means
+// something already went wrong upstream — returning nil silently
+// dropped every component from the keep rules and let the
+// manifest-class check pass vacuously. A manifest that parses but
+// declares no components still returns an empty list with no error.
+func (bc *BuildCommand) getManifestClasses() ([]string, error) {
 	manifestPath := filepath.Join(bc.fs.BuildFilesDir(), "AndroidManifest.xml")
 	data, err := os.ReadFile(manifestPath)
+	readPath := manifestPath
 	if err != nil {
 		// Belt and braces beside mergeManifests copying the main
 		// manifest through: a stale build dir (or a build that never
 		// merged) must not silently drop the extension's own
 		// components from the keep rules.
-		data, err = os.ReadFile(filepath.Join(bc.fs.SrcDir(), "AndroidManifest.xml"))
+		srcPath := filepath.Join(bc.fs.SrcDir(), "AndroidManifest.xml")
+		data, err = os.ReadFile(srcPath)
 		if err != nil {
-			return nil
+			return nil, fmt.Errorf("could not read the merged manifest at %s or the source manifest at %s: %w", manifestPath, srcPath, err)
 		}
+		readPath = srcPath
 	}
 
 	type ManifestComponent struct {
@@ -4929,7 +4943,7 @@ func (bc *BuildCommand) getManifestClasses() []string {
 
 	var m ManifestXML
 	if err := xml.Unmarshal(data, &m); err != nil {
-		return nil
+		return nil, fmt.Errorf("could not parse the manifest at %s: %w", readPath, err)
 	}
 
 	// Manifest class names are usually relative (".Bar", or a bare
@@ -4983,7 +4997,7 @@ func (bc *BuildCommand) getManifestClasses() []string {
 	addClasses(m.Application.Providers)
 	addClasses(m.Instrumentations)
 
-	return classes
+	return classes, nil
 }
 
 // gatherProguardRules returns the ProGuard/R8 rules for the build.
@@ -5229,7 +5243,10 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	// references. Before this, every AAR-declared component (push
 	// receivers, AdActivity, WorkManager services, ...) was renamed
 	// or removed as unreachable, so the built app silently lost them.
-	manifestClasses := bc.getManifestClasses()
+	manifestClasses, err := bc.getManifestClasses()
+	if err != nil {
+		return nil, err
+	}
 	// The @Uses* annotations name manifest components too
 	// (activities, services, receivers, providers): keep those
 	// classes the same way, or the shrinker renames a class the

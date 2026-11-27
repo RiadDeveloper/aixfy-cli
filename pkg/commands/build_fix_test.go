@@ -141,7 +141,10 @@ func TestGetManifestClasses(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.BuildFilesDir(), "AndroidManifest.xml"), []byte(manifest), 0644); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	got := bc.getManifestClasses()
+	got, err := bc.getManifestClasses()
+	if err != nil {
+		t.Fatalf("getManifestClasses: %v", err)
+	}
 	want := []string{
 		"com.example.app.MyApp",
 		"com.example.app.MainActivity",
@@ -454,7 +457,10 @@ func TestGetManifestClassesFallbackToSrcManifest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.SrcDir(), "AndroidManifest.xml"), []byte(manifest), 0644); err != nil {
 		t.Fatalf("write src manifest: %v", err)
 	}
-	got := bc.getManifestClasses()
+	got, err := bc.getManifestClasses()
+	if err != nil {
+		t.Fatalf("getManifestClasses via src fallback: %v", err)
+	}
 	want := []string{
 		"com.example.app.MyApp",
 		"com.example.app.MyBackupAgent",
@@ -507,7 +513,10 @@ func TestGetManifestClassesApplicationAttrs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.BuildFilesDir(), "AndroidManifest.xml"), []byte(manifest), 0644); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	got := bc.getManifestClasses()
+	got, err := bc.getManifestClasses()
+	if err != nil {
+		t.Fatalf("getManifestClasses: %v", err)
+	}
 	want := []string{
 		"com.example.app.BackupAgent",
 		"com.example.app.Factory",
@@ -520,6 +529,75 @@ func TestGetManifestClassesApplicationAttrs(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("class %d: expected %q, got %q", i, want[i], got[i])
 		}
+	}
+}
+
+// TestGetManifestClassesMissingManifestFails (A-P2-3): with no
+// merged manifest and no source manifest, getManifestClasses must
+// fail loudly — returning nil used to drop every component from
+// the keep rules and let the manifest-class check pass vacuously.
+func TestGetManifestClassesMissingManifestFails(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if classes, err := bc.getManifestClasses(); err == nil {
+		t.Fatalf("getManifestClasses with no manifest at all: got %v, nil error — want a loud failure", classes)
+	} else {
+		t.Logf("getManifestClasses failed loudly as required: %v", err)
+	}
+}
+
+// TestGetManifestClassesMalformedManifestFails (A-P2-3): a merged
+// manifest that does not parse must fail loudly, not return nil.
+func TestGetManifestClassesMalformedManifestFails(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := os.MkdirAll(fs.BuildFilesDir(), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.BuildFilesDir(), "AndroidManifest.xml"), []byte(`<manifest><application><activity name="x"></application>`), 0644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	if classes, err := bc.getManifestClasses(); err == nil {
+		t.Fatalf("getManifestClasses with a malformed manifest: got %v, nil error — want a loud failure", classes)
+	} else {
+		t.Logf("getManifestClasses failed loudly as required: %v", err)
+	}
+}
+
+// TestGetManifestClassesEmptyManifestOK (A-P2-3): a manifest that
+// parses but declares no components is legitimate — empty list,
+// no error. Only a missing or malformed manifest fails.
+func TestGetManifestClassesEmptyManifestOK(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	manifest := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <application />
+</manifest>`
+	if err := os.MkdirAll(fs.BuildFilesDir(), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.BuildFilesDir(), "AndroidManifest.xml"), []byte(manifest), 0644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	classes, err := bc.getManifestClasses()
+	if err != nil {
+		t.Fatalf("getManifestClasses with a component-less manifest: %v — want empty, nil error", err)
+	}
+	if len(classes) != 0 {
+		t.Fatalf("getManifestClasses with a component-less manifest: got %v, want empty", classes)
 	}
 }
 

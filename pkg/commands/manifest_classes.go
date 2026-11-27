@@ -296,7 +296,7 @@ func suggestClasses(missing string, classes []string) []string {
 // resolve relative names against the package; <uses-library>
 // and <profileable> strings ride in the build-info "activities"
 // key but name libraries, not classes, and are skipped there.
-func (bc *BuildCommand) declaredManifestClasses() map[string][]string {
+func (bc *BuildCommand) declaredManifestClasses() (map[string][]string, error) {
 	declared := make(map[string][]string)
 	add := func(class, source string) {
 		for _, s := range declared[class] {
@@ -306,13 +306,17 @@ func (bc *BuildCommand) declaredManifestClasses() map[string][]string {
 		}
 		declared[class] = append(declared[class], source)
 	}
-	for _, class := range bc.getManifestClasses() {
+	classes, err := bc.getManifestClasses()
+	if err != nil {
+		return nil, err
+	}
+	for _, class := range classes {
 		add(class, "the merged AndroidManifest.xml")
 	}
 	for _, class := range bc.getBuildInfoClasses() {
 		add(class, "the @Uses* annotations (component_build_infos.json)")
 	}
-	return declared
+	return declared, nil
 }
 
 // validateManifestClasses fails the build loudly when a class
@@ -325,7 +329,10 @@ func (bc *BuildCommand) declaredManifestClasses() map[string][]string {
 // Callers run this right after the merge, before relocation and
 // before R8/ProGuard, so the jar still holds the original names.
 func (bc *BuildCommand) validateManifestClasses(artJarPath string) error {
-	declared := bc.declaredManifestClasses()
+	declared, err := bc.declaredManifestClasses()
+	if err != nil {
+		return err
+	}
 	if len(declared) == 0 {
 		return nil
 	}
