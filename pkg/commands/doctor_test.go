@@ -220,3 +220,58 @@ func TestCheckEditorFilesNoEditorFiles(t *testing.T) {
 		t.Fatalf("no editor files: status = %q, want ok: %+v", check.status, check)
 	}
 }
+
+// TestMissingIdeaLibsDecodesFileURLs (B-P2-23): IntelliJ writes
+// file:// and jar:// roots URL-escaped, so a library under a
+// directory with a space appears as My%20Libs — stat'ing that
+// spelling reported every such library missing.
+func TestMissingIdeaLibsDecodesFileURLs(t *testing.T) {
+	dir := t.TempDir()
+	d := testDoctorCommand(t, dir)
+	libDir := filepath.Join(dir, "My Libs")
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(libDir, "foo.jar"), []byte("jar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	xmlPath := filepath.Join(dir, "test.xml")
+	xmlData := `<component name="libraryTable"><library name="test"><CLASSES>` +
+		`<root url="file://$PROJECT_DIR$/My%20Libs" />` +
+		`<root url="jar://$PROJECT_DIR$/My%20Libs/foo.jar!/" />` +
+		`<root url="file://$PROJECT_DIR$/No%20Such%20Dir" />` +
+		`<root url="jar://$PROJECT_DIR$/No%20Such.jar!/" />` +
+		`</CLASSES></library></component>`
+	if err := os.WriteFile(xmlPath, []byte(xmlData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missing := d.missingIdeaLibs(xmlPath)
+	if len(missing) != 2 {
+		t.Fatalf("missingIdeaLibs = %v, want exactly the two genuinely missing entries", missing)
+	}
+	for _, m := range missing {
+		if strings.Contains(m, "%20") {
+			t.Fatalf("missing entry %q still URL-escaped", m)
+		}
+		if !strings.Contains(m, "No Such") {
+			t.Fatalf("missing entry %q is not one of the genuinely missing paths", m)
+		}
+	}
+}
+
+// TestStripWindowsDriveSlash: file:///C:/... maps to C:/...; anything
+// else is left alone.
+func TestStripWindowsDriveSlash(t *testing.T) {
+	if got := stripWindowsDriveSlash("/C:/Users/x/lib.jar"); got != "C:/Users/x/lib.jar" {
+		t.Fatalf("stripWindowsDriveSlash(/C:/...) = %q, want C:/...", got)
+	}
+	if got := stripWindowsDriveSlash("/c:/x"); got != "c:/x" {
+		t.Fatalf("stripWindowsDriveSlash(/c:/...) = %q, want c:/...", got)
+	}
+	if got := stripWindowsDriveSlash("/home/x/lib.jar"); got != "/home/x/lib.jar" {
+		t.Fatalf("stripWindowsDriveSlash(/home/...) = %q, want it unchanged", got)
+	}
+	if got := stripWindowsDriveSlash("C:/x"); got != "C:/x" {
+		t.Fatalf("stripWindowsDriveSlash(C:/...) = %q, want it unchanged", got)
+	}
+}

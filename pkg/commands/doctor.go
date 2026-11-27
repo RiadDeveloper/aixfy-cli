@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1059,25 +1060,58 @@ func (d *DoctorCommand) missingIdeaLibs(path string) []string {
 			if a.Name.Local != "url" {
 				continue
 			}
-			var p string
-			switch {
-			case strings.HasPrefix(a.Value, "jar://"):
-				p = strings.TrimPrefix(a.Value, "jar://")
-				if i := strings.Index(p, "!/"); i >= 0 {
-					p = p[:i]
-				}
-			case strings.HasPrefix(a.Value, "file://"):
-				p = strings.TrimPrefix(a.Value, "file://")
-			default:
+			p := d.ideaURLToPath(a.Value)
+			if p == "" {
 				continue
 			}
-			p = strings.ReplaceAll(p, "$PROJECT_DIR$", d.fs.Cwd)
 			if _, err := os.Stat(p); err != nil {
 				missing = append(missing, p)
 			}
 		}
 	}
 	return missing
+}
+
+// ideaURLToPath converts an IntelliJ library-root URL (jar:// or
+// file://) to a filesystem path. Percent-escapes are decoded
+// (B-P2-23: a project under a directory with a space writes
+// file://.../My%20Libs, and stat'ing the raw %20 spelling reported
+// every library missing), jar:// URLs are truncated at "!/",
+// $PROJECT_DIR$ is expanded, and on Windows a file:///C:/... URL
+// maps to C:/... (the slash before the drive letter is URL syntax,
+// not part of the path). An unrecognised URL returns "".
+func (d *DoctorCommand) ideaURLToPath(raw string) string {
+	var p string
+	switch {
+	case strings.HasPrefix(raw, "jar://"):
+		p = strings.TrimPrefix(raw, "jar://")
+		if i := strings.Index(p, "!/"); i >= 0 {
+			p = p[:i]
+		}
+	case strings.HasPrefix(raw, "file://"):
+		p = strings.TrimPrefix(raw, "file://")
+	default:
+		return ""
+	}
+	if decoded, err := url.PathUnescape(p); err == nil {
+		p = decoded
+	}
+	p = strings.ReplaceAll(p, "$PROJECT_DIR$", d.fs.Cwd)
+	p = filepath.FromSlash(p)
+	if runtime.GOOS == "windows" {
+		p = stripWindowsDriveSlash(p)
+	}
+	return p
+}
+
+// stripWindowsDriveSlash maps a file:///C:/... URL remainder to the
+// Windows path C:/...: the leading slash before the drive letter is
+// URL syntax, not part of the path.
+func stripWindowsDriveSlash(p string) string {
+	if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
+		return p[1:]
+	}
+	return p
 }
 
 // gradleLauncherNeedsLFS reports whether downloading the Gradle
