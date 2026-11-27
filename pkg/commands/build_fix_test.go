@@ -1258,3 +1258,29 @@ func TestAssembleWarnsOnMixedPackages(t *testing.T) {
 		t.Fatalf("assemble with a single package warned anyway: %q", ctrlOut)
 	}
 }
+
+// TestValidComponentTypeUnicode (A-P2-9): Java identifiers may hold
+// non-ASCII letters — the old ASCII-only ranges rejected them.
+func TestValidComponentTypeUnicode(t *testing.T) {
+	valid := []string{
+		"com.example.Café",
+		"com.example.日本語",
+		"com.example.Ünïcode2",
+		"com.example.foo.Bar_Baz$Qux",
+		"com.example.foo.Bar9",
+	}
+	for _, tc := range valid {
+		if !validComponentType(tc) {
+			t.Fatalf("validComponentType(%q) = false, want true", tc)
+		}
+	}
+	invalid := []string{
+		"", "Foo", ".DefaultPkg", "com..example.Foo", "com.example.9Foo",
+		"com.example.Foo-Bar", "com.example.Foo Bar", "com.example.Foo!",
+	}
+	for _, tc := range invalid {
+		if validComponentType(tc) {
+			t.Fatalf("validComponentType(%q) = true, want false", tc)
+		}
+	}
+}

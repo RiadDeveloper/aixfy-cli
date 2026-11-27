@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"aixfy/pkg/analyzer"
 	pkgblocks "aixfy/pkg/blocks"
@@ -1118,7 +1119,11 @@ func validateComponentTypes(comps []pkgblocks.ComponentMetadata) error {
 // validComponentType reports whether t is a dotted class name whose
 // every segment is a valid Java identifier (letters, digits, '_' and
 // '$', not starting with a digit). At least one dot is required, so
-// a bare class name and a leading-dot ".DefaultPkg" both fail.
+// a bare class name and a leading-dot ".DefaultPkg" both fail. The
+// letter check is Unicode-aware (A-P2-9): Java identifiers may hold
+// non-ASCII letters (café, 日本語), and the old ASCII-only ranges
+// rejected them — the same rule the analyzer's naming checks
+// already use.
 func validComponentType(t string) bool {
 	if t == "" || !strings.Contains(t, ".") {
 		return false
@@ -1128,10 +1133,10 @@ func validComponentType(t string) bool {
 			return false
 		}
 		for i, r := range seg {
-			if r == '_' || r == '$' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			if r == '_' || r == '$' || unicode.IsLetter(r) {
 				continue
 			}
-			if i > 0 && r >= '0' && r <= '9' {
+			if i > 0 && unicode.IsDigit(r) {
 				continue
 			}
 			return false
