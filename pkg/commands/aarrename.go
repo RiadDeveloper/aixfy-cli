@@ -750,6 +750,42 @@ func preservedZipExtra(extra []byte) []byte {
 	return out
 }
 
+// providedAarDirName returns the extraction dir name for a provided
+// AAR: the file stem plus a short hash of its coordinate. The plain
+// stem used to be the whole name (B-P2-26), so two provided AARs
+// that share a file basename — a runtime file and a cached or
+// extension-provided artifact with the same name — extracted into
+// the same directory: the second one found the first one's manifest
+// already there, skipped its own extraction, and its resource
+// definitions were never collected at all. The coordinate is the
+// artifact's identity (runtime files carry their file name as the
+// coordinate), so the hash keeps different artifacts apart while
+// the same artifact still reuses its own extraction.
+func providedAarDirName(art resolver.Artifact) string {
+	stem := strings.TrimSuffix(filepath.Base(art.ArtifactFile), filepath.Ext(art.ArtifactFile))
+	sum := sha256.Sum256([]byte(art.Coordinate))
+	return stem + "-" + hex.EncodeToString(sum[:4])
+}
+
+// unionStyleableAttrs merges two attr lists for one styleable name,
+// keeping first-seen order and dropping duplicates. Two provided
+// AARs can declare the same styleable with different attrs
+// (B-P2-26): overwriting the first list dropped its attrs from the
+// exclusion set.
+func unionStyleableAttrs(dst, src []string) []string {
+	seen := make(map[string]bool, len(dst)+len(src))
+	for _, a := range dst {
+		seen[a] = true
+	}
+	for _, a := range src {
+		if !seen[a] {
+			seen[a] = true
+			dst = append(dst, a)
+		}
+	}
+	return dst
+}
+
 // providedResDefs collects the resource definitions of the project's
 // provided AARs (App Inventor's own runtime libraries) — the
 // exclusion set: resources they define are not renamed.
@@ -767,7 +803,9 @@ func (bc *BuildCommand) providedResDefs(cfg *config.Config) (*resourceDefs, erro
 		if dir == "" {
 			// Provided AARs are not extracted at sync; extract this
 			// one under the build dir (never into the repo tree).
-			dir = filepath.Join(bc.fs.BuildDir(), "provided-aars", strings.TrimSuffix(filepath.Base(art.ArtifactFile), filepath.Ext(art.ArtifactFile)))
+			// The dir name is keyed by coordinate (see
+			// providedAarDirName), not just the file stem.
+			dir = filepath.Join(bc.fs.BuildDir(), "provided-aars", providedAarDirName(art))
 			if _, err := os.Stat(filepath.Join(dir, "AndroidManifest.xml")); err != nil {
 				// An unextractable provided AAR must fail the
 				// build: silently skipping it would leave its
@@ -787,7 +825,7 @@ func (bc *BuildCommand) providedResDefs(cfg *config.Config) (*resourceDefs, erro
 			out.defined[d] = true
 		}
 		for s, attrs := range defs.styleables {
-			out.styleables[s] = attrs
+			out.styleables[s] = unionStyleableAttrs(out.styleables[s], attrs)
 		}
 	}
 	return out, nil

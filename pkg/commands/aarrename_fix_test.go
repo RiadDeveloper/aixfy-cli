@@ -10,6 +10,7 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,6 +154,55 @@ func TestAuditRepackageSameBasename(t *testing.T) {
 	// The disambiguator must not change the single-AAR case.
 	if !strings.HasSuffix(plans[0].repackedName, "foo-1.0.aar") || !strings.HasSuffix(plans[1].repackedName, "foo-1.0.aar") {
 		t.Fatalf("repacked names lost the original file name: %q, %q", plans[0].repackedName, plans[1].repackedName)
+	}
+}
+
+// TestAuditProvidedResDefsSameBasename (B-P2-26): two provided AARs
+// with the same file basename — one from the runtime dir, one from
+// the cached provided-deps box — must both have their resource
+// definitions collected, and a styleable declared by both must keep
+// the UNION of their attrs. The old code extracted both into
+// provided-aars/<stem>, so the second AAR's defs were never
+// collected, and its styleable attrs overwrote the first's.
+func TestAuditProvidedResDefsSameBasename(t *testing.T) {
+	// AAR A lives in the runtime dir (Coordinate = file name).
+	aarA := filepath.Join(t.TempDir(), "foo-1.0.aar")
+	writeTestAar(t, aarA, map[string]string{
+		"AndroidManifest.xml":   `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.a" />`,
+		"res/values/values.xml": `<resources><string name="from_a">a</string><declare-styleable name="Shared"><attr name="attr_a"/></declare-styleable></resources>`,
+	})
+	dataA, err := os.ReadFile(aarA)
+	if err != nil {
+		t.Fatalf("read AAR A: %v", err)
+	}
+	bc, cfg := testLibWithProvidedAar(t, map[string]string{"foo-1.0.aar": string(dataA)})
+	// AAR B has the same file basename but a different coordinate,
+	// arriving through the cached provided-deps box.
+	aarB := filepath.Join(t.TempDir(), "foo-1.0.aar")
+	writeTestAar(t, aarB, map[string]string{
+		"AndroidManifest.xml":   `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.b" />`,
+		"res/values/values.xml": `<resources><string name="from_b">b</string><declare-styleable name="Shared"><attr name="attr_b"/></declare-styleable></resources>`,
+	})
+	if err := bc.lib.Ai2ProvidedDepsBox.Put("com.example.b:foo:1.0", resolver.Artifact{
+		Coordinate:   "com.example.b:foo:1.0",
+		ArtifactFile: aarB,
+		Packaging:    "aar",
+	}); err != nil {
+		t.Fatalf("seed provided-deps box: %v", err)
+	}
+	defs, err := bc.providedResDefs(cfg)
+	if err != nil {
+		t.Fatalf("providedResDefs: %v", err)
+	}
+	if !defs.defined[resDef{typ: "string", name: "from_a"}] {
+		t.Fatalf("providedResDefs lost AAR A's definition (string, from_a)")
+	}
+	if !defs.defined[resDef{typ: "string", name: "from_b"}] {
+		t.Fatalf("providedResDefs lost AAR B's definition (string, from_b) — same-basename AARs share one extraction dir")
+	}
+	shared := defs.styleables["Shared"]
+	if !slices.Contains(shared, "attr_a") || !slices.Contains(shared, "attr_b") {
+		t.Fatalf("styleable Shared attrs = %v, want the union [attr_a attr_b]", shared)
 	}
 }
 
