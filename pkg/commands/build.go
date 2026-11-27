@@ -1318,6 +1318,61 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 	return mergeProjectManifests(bc.fs, bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) }, func(msg string) { bc.lgr.Warn(msg) })
 }
 
+// listSourceFiles collects the .java/.kt/.aidl/.xtend sources under
+// srcDir. WalkDir never follows symlinked directories (A-P2-7): a
+// symlinked src/ subdir was silently skipped, so its sources never
+// compiled. Symlinked dirs are resolved and walked once per resolved
+// path — a symlink cycle, or two symlinks to the same dir, must
+// neither hang the build nor compile the same files twice. A
+// symlink to a single file is collected by extension like a regular
+// file (javac follows it).
+func listSourceFiles(srcDir string) (javaFiles, ktFiles, aidlFiles, xtendFiles []string, err error) {
+	seenDirs := make(map[string]bool)
+	var walkSrc func(root string) error
+	walkSrc = func(root string) error {
+		return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				if st, statErr := os.Stat(path); statErr == nil && st.IsDir() {
+					target, evalErr := filepath.EvalSymlinks(path)
+					if evalErr != nil {
+						return evalErr
+					}
+					if seenDirs[target] {
+						return nil
+					}
+					seenDirs[target] = true
+					return walkSrc(target)
+				}
+			}
+			if d.IsDir() {
+				if resolved, evalErr := filepath.EvalSymlinks(path); evalErr == nil {
+					seenDirs[resolved] = true
+				}
+				return nil
+			}
+			// Case-insensitive: a Foo.JAVA / Foo.KT file must compile
+			// (or fail loudly in javac) — never be silently skipped
+			// on case-insensitive filesystems.
+			switch strings.ToLower(filepath.Ext(path)) {
+			case ".java":
+				javaFiles = append(javaFiles, path)
+			case ".kt":
+				ktFiles = append(ktFiles, path)
+			case ".aidl":
+				aidlFiles = append(aidlFiles, path)
+			case ".xtend":
+				xtendFiles = append(xtendFiles, path)
+			}
+			return nil
+		})
+	}
+	err = walkSrc(srcDir)
+	return javaFiles, ktFiles, aidlFiles, xtendFiles, err
+}
+
 func (bc *BuildCommand) compile(cfg *config.Config) error {
 	// Fresh collector for this build: every compiler line is parsed so a
 	// failure can show a clean error summary (see catchAndStop).
@@ -1343,32 +1398,8 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		}
 	}
 
-	var javaFiles []string
-	var ktFiles []string
-	var aidlFiles []string
-	var xtendFiles []string
-
-	walkErr := filepath.WalkDir(bc.fs.SrcDir(), func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() {
-			// Case-insensitive: a Foo.JAVA / Foo.KT file must compile
-			// (or fail loudly in javac) — never be silently skipped
-			// on case-insensitive filesystems.
-			switch strings.ToLower(filepath.Ext(path)) {
-			case ".java":
-				javaFiles = append(javaFiles, path)
-			case ".kt":
-				ktFiles = append(ktFiles, path)
-			case ".aidl":
-				aidlFiles = append(aidlFiles, path)
-			case ".xtend":
-				xtendFiles = append(xtendFiles, path)
-			}
-		}
-		return nil
-	})
+	var javaFiles, ktFiles, aidlFiles, xtendFiles []string
+	javaFiles, ktFiles, aidlFiles, xtendFiles, walkErr := listSourceFiles(bc.fs.SrcDir())
 	if walkErr != nil {
 		return fmt.Errorf("failed to list sources in %s: %w", bc.fs.SrcDir(), walkErr)
 	}

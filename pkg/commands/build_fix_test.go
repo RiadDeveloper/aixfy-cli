@@ -1085,3 +1085,75 @@ func TestGetJavaMajorVersionEA(t *testing.T) {
 		}
 	}
 }
+
+// TestListSourceFilesFollowsSymlinkedSubdir (A-P2-7): a symlinked
+// src/ subdir must have its sources collected — WalkDir never
+// follows symlinked dirs, so they used to be silently skipped and
+// never compiled. A symlink cycle back to src/ itself must not
+// hang the walk or duplicate the files.
+func TestListSourceFilesFollowsSymlinkedSubdir(t *testing.T) {
+	dir := t.TempDir()
+	shared := filepath.Join(dir, "shared-code")
+	if err := os.MkdirAll(shared, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shared, "Helper.java"), []byte("package x; class Helper {}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shared, "Util.kt"), []byte("package x; class Util"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "other")
+	if err := os.MkdirAll(other, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "Extra.java"), []byte("package x; class Extra {}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	srcDir := filepath.Join(dir, "src")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "Main.java"), []byte("package x; class Main {}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Symlinked subdir, symlink to a single file, and a cycle.
+	if err := os.Symlink("../shared-code", filepath.Join(srcDir, "shared")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../other/Extra.java", filepath.Join(srcDir, "Extra.java")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(srcDir, filepath.Join(srcDir, "loop")); err != nil {
+		t.Fatal(err)
+	}
+	javaFiles, ktFiles, _, _, err := listSourceFiles(srcDir)
+	if err != nil {
+		t.Fatalf("listSourceFiles: %v", err)
+	}
+	basenames := func(paths []string) []string {
+		var out []string
+		for _, p := range paths {
+			out = append(out, filepath.Base(p))
+		}
+		return out
+	}
+	javaNames := basenames(javaFiles)
+	for _, want := range []string{"Main.java", "Helper.java", "Extra.java"} {
+		found := false
+		for _, n := range javaNames {
+			if n == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("java files = %v, want them to include %s (symlinked subdir/file skipped?)", javaNames, want)
+		}
+	}
+	if len(javaFiles) != 3 {
+		t.Fatalf("java files = %v, want exactly 3 (a duplicate means the cycle re-walked src/)", javaNames)
+	}
+	if len(ktFiles) != 1 || filepath.Base(ktFiles[0]) != "Util.kt" {
+		t.Fatalf("kotlin files = %v, want [Util.kt]", basenames(ktFiles))
+	}
+}
