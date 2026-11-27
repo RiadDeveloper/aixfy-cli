@@ -83,3 +83,25 @@ func TestFix_ReadWritePropertyLinksBothBlocks(t *testing.T) {
 		t.Fatalf("getter link must come before setter link for a read-write property:\n%s", doc)
 	}
 }
+
+// C-P2-4: an enum literally named "Enum" must not render an empty
+// type in the docs — the "Enum" suffix strip has nothing to strip
+// to. A normal helper enum still shortens ("SizeEnum" -> "Size").
+func TestFix_HelperEnumNamedEnumKeepsType(t *testing.T) {
+	comps := `[
+	  {"name":"PropTest","type":"com.example.props.proptest.PropTest","versionName":"1.0","author":"Test","helpString":"<p>P.</p>",
+	   "events":[],"methods":[{"name":"GetEnum","description":"Get it.","returnType":"com.example.helpers.Enum","params":[]},
+	                          {"name":"GetSize","description":"Get size.","returnType":"com.example.helpers.SizeEnum","params":[]}],
+	   "blockProperties":[],"properties":[]}
+	]`
+	doc := genFixDocs(t, comps)
+	if strings.Contains(doc, "- **Returns**: ()") {
+		t.Fatalf("an enum named Enum must not render an empty return type, got:\n%s", doc)
+	}
+	if !strings.Contains(doc, "- **Returns**: (com.example.helpers.Enum)") {
+		t.Fatalf("return type must stay the full type for an enum named Enum, got:\n%s", doc)
+	}
+	if !strings.Contains(doc, "- **Returns**: (Size)") {
+		t.Fatalf("a normal helper enum must still shorten SizeEnum to Size, got:\n%s", doc)
+	}
+}

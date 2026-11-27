@@ -75,7 +75,13 @@ func Generate(buildRawDir string, cwd string, targetPlatform string) error {
 		if strings.HasSuffix(t, "Enum") && strings.Contains(t, ".helpers.") {
 			lastDot := strings.LastIndex(t, ".")
 			name := t[lastDot+1:]
-			return name[:len(name)-4]
+			// C-P2-4: an enum literally named "Enum" has
+			// nothing before the suffix — name[:0] is "",
+			// an empty type in the docs. Only strip when
+			// something remains.
+			if len(name) > 4 {
+				return name[:len(name)-4]
+			}
 		}
 		return t
 	}
