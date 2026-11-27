@@ -54,9 +54,34 @@ if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
   echo "Error: no Android NDK found (set ANDROID_NDK_HOME)." >&2
   exit 1
 fi
-CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
-if [ ! -x "$CLANG" ]; then
-  echo "Error: NDK clang not found at $CLANG" >&2
+CLANG=""
+# Host prebuilt dir: the NDK ships one LLVM toolchain per host
+# OS, and the old code hardcoded the Linux one, so the script
+# died on macOS ("NDK clang not found"). Darwin is darwin-arm64
+# on Apple Silicon, darwin-x86_64 on Intel — older NDKs only
+# ship the Intel dir, so try it as a fallback when the arm64
+# dir is absent. An unknown host fails loudly, never silently
+# picks a wrong prebuilt.
+case "$(uname -s)" in
+  Darwin)
+    if [ "$(uname -m)" = "arm64" ]; then
+      PREBUILTS="darwin-arm64 darwin-x86_64"
+    else
+      PREBUILTS="darwin-x86_64"
+    fi
+    ;;
+  Linux) PREBUILTS="linux-x86_64" ;;
+  *)
+    echo "Error: unsupported host OS '$(uname -s)' (need Linux or macOS)." >&2
+    exit 1
+    ;;
+esac
+for pre in $PREBUILTS; do
+  cand="$NDK/toolchains/llvm/prebuilt/$pre/bin/aarch64-linux-android24-clang"
+  if [ -x "$cand" ]; then CLANG="$cand"; break; fi
+done
+if [ -z "$CLANG" ]; then
+  echo "Error: NDK clang not found under $NDK/toolchains/llvm/prebuilt/ (tried: $PREBUILTS)" >&2
   exit 1
 fi
 # JNI headers: the NDK has none — jni.h ships with the JDK. The
