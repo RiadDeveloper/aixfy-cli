@@ -1836,8 +1836,10 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 	paramName := dc.editorParamName()
 
 	kotlin := false
-	if cfg, err := config.LoadConfig(dc.fs.ConfigFile()); err == nil && cfg != nil {
-		kotlin = cfg.Kotlin.Enabled
+	var cfg *config.Config
+	if c, err := config.LoadConfig(dc.fs.ConfigFile()); err == nil && c != nil {
+		kotlin = c.Kotlin.Enabled
+		cfg = c
 	}
 
 	wantIntellij := editor == editorIntellij || editor == editorAll
@@ -1879,7 +1881,10 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 			libNames = append(libNames, lib.Coordinate)
 		}
 
-		if err := writeEditorFileIfMissing(filepath.Join(ideaDir, "misc.xml"), ijMiscXml); err != nil {
+		// A-IMP-4: the IntelliJ level follows the project's
+		// configured java_version (8 when unset), not a hardcoded 8.
+		ijLevel := intellijJavaLevel(cfg, dc.fs)
+		if err := writeEditorFileIfMissing(filepath.Join(ideaDir, "misc.xml"), ijMiscXml(ijLevel)); err != nil {
 			return err
 		}
 		if err := writeEditorFileIfMissing(filepath.Join(libsDir, "local-deps.xml"), ijLocalDepsXml); err != nil {
@@ -1888,7 +1893,7 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 		if err := writeEditorFileIfMissing(filepath.Join(libsDir, "provided-deps.xml"), ijProvidedDepsXml(providedJars, providedSources)); err != nil {
 			return err
 		}
-		if err := writeEditorFileIfMissing(filepath.Join(ideaDir, paramName+".iml"), ijImlXml(libNames, kotlin)); err != nil {
+		if err := writeEditorFileIfMissing(filepath.Join(ideaDir, paramName+".iml"), ijImlXml(libNames, kotlin, ijLevel)); err != nil {
 			return err
 		}
 		if err := writeEditorFileIfMissing(filepath.Join(ideaDir, "modules.xml"), ijModulesXml(paramName)); err != nil {
@@ -1948,8 +1953,10 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 
 	// Kotlin facet follows the project config, not the dep list.
 	kotlin := false
-	if cfg, err := config.LoadConfig(dc.fs.ConfigFile()); err == nil && cfg != nil {
-		kotlin = cfg.Kotlin.Enabled
+	var cfg *config.Config
+	if c, err := config.LoadConfig(dc.fs.ConfigFile()); err == nil && c != nil {
+		kotlin = c.Kotlin.Enabled
+		cfg = c
 	}
 
 	provFile := filepath.Join(libsDir, "provided-deps.xml")
@@ -2056,7 +2063,9 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 		imlFile = filepath.Join(ideaDir, dc.editorParamName()+".iml")
 	}
 
-	return os.WriteFile(imlFile, []byte(ijImlXml(libNames, kotlin)), 0644)
+	// A-IMP-4: the .iml is rewritten on every sync, so its Kotlin
+	// facet platform follows the configured java_version too.
+	return os.WriteFile(imlFile, []byte(ijImlXml(libNames, kotlin, intellijJavaLevel(cfg, dc.fs))), 0644)
 }
 
 // generatedLibXMLRe matches the *.xml names updateIntellijLibIndex

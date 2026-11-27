@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -289,10 +290,13 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	// IntelliJ IDEA files
 	if editor == 0 || editor == 2 || editor == 4 {
 		paramName := toParamCase(name)
-		filesToCreate[filepath.Join(ideaDir, "misc.xml")] = ijMiscXml
+		// A-IMP-4: no config exists yet for a fresh project, so the
+		// level falls back to the detected JDK major.
+		ijLevel := intellijJavaLevel(nil, c.fs)
+		filesToCreate[filepath.Join(ideaDir, "misc.xml")] = ijMiscXml(ijLevel)
 		filesToCreate[filepath.Join(ideaDir, "libraries", "local-deps.xml")] = ijLocalDepsXml
 		filesToCreate[filepath.Join(ideaDir, "libraries", "provided-deps.xml")] = ijProvidedDepsXml(normalizedJars, normalizedSources)
-		filesToCreate[filepath.Join(ideaDir, paramName+".iml")] = ijImlXml([]string{"provided-deps", "local-deps"}, isKotlin)
+		filesToCreate[filepath.Join(ideaDir, paramName+".iml")] = ijImlXml([]string{"provided-deps", "local-deps"}, isKotlin, ijLevel)
 		filesToCreate[filepath.Join(ideaDir, "modules.xml")] = ijModulesXml(paramName)
 	}
 
@@ -1069,13 +1073,33 @@ const dotGitignore = `/out
 /.AIXFY
 `
 
-const ijMiscXml = `<?xml version="1.0" encoding="UTF-8"?>
+// intellijJavaLevel resolves the Java level for generated IntelliJ
+// files (A-IMP-4): the project's configured java_version when there
+// is one (cfg.JavaRelease(): 8 when unset — the build default —
+// else 11/17/21), else the detected JDK major, else 8.
+func intellijJavaLevel(cfg *config.Config, fs *services.FileService) int {
+	if cfg != nil {
+		return cfg.JavaRelease()
+	}
+	if fs != nil {
+		if home, err := fs.JavaHomeDir(); err == nil {
+			if major, err := jdkMajorVersion(home); err == nil && major >= 8 {
+				return major
+			}
+		}
+	}
+	return 8
+}
+
+func ijMiscXml(level int) string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
-    <component name="ProjectRootManager" version="2" languageLevel="JDK_8" project-jdk-name="8" project-jdk-type="JavaSDK">
+    <component name="ProjectRootManager" version="2" languageLevel="` + utils.IntelliJLanguageLevel(level) + `" project-jdk-name="` + strconv.Itoa(level) + `" project-jdk-type="JavaSDK">
         <output url="file://$PROJECT_DIR$/classes" />
     </component>
 </project>
 `
+}
 
 const ijLocalDepsXml = `<component name="libraryTable">
     <library name="local-deps">
@@ -1128,7 +1152,7 @@ func ijProvidedDepsXml(classesJars []string, sourcesJars []string) string {
 `
 }
 
-func ijImlXml(libs []string, kotlin bool) string {
+func ijImlXml(libs []string, kotlin bool, level int) string {
 	var entries []string
 	for _, l := range libs {
 		entries = append(entries, `        <orderEntry type="library" name="`+xmlEscape(l)+`" level="project" />`)
@@ -1140,7 +1164,7 @@ func ijImlXml(libs []string, kotlin bool) string {
 		facet = `
     <component name="FacetManager">
         <facet type="kotlin-language" name="Kotlin">
-            <configuration version="5" platform="JVM 1.8" useProjectSettings="false">
+            <configuration version="5" platform="` + utils.IntelliJJvmPlatform(level) + `" useProjectSettings="false">
                 <compilerSettings />
                 <compilerArguments />
             </configuration>

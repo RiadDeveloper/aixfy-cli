@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
@@ -56,7 +57,7 @@ func TestDotClasspathDedupes(t *testing.T) {
 func TestIjImlXmlEscapesLibraryNames(t *testing.T) {
 	// C15: a library name carrying XML-special characters must be
 	// escaped, not interpolated raw into the attribute.
-	out := ijImlXml([]string{`we"ird&lib<name>`}, false)
+	out := ijImlXml([]string{`we"ird&lib<name>`}, false, 8)
 	if !strings.Contains(out, `name="we&#34;ird&amp;lib&lt;name&gt;"`) {
 		t.Errorf("library name not escaped:\n%s", out)
 	}
@@ -65,14 +66,14 @@ func TestIjImlXmlEscapesLibraryNames(t *testing.T) {
 	}
 
 	// Normal names stay byte-identical.
-	normal := ijImlXml([]string{"provided-deps", "local-deps"}, false)
+	normal := ijImlXml([]string{"provided-deps", "local-deps"}, false, 8)
 	if !strings.Contains(normal, `name="provided-deps"`) || !strings.Contains(normal, `name="local-deps"`) {
 		t.Errorf("normal names changed:\n%s", normal)
 	}
 }
 
 func TestIjImlXmlKotlinFacet(t *testing.T) {
-	withFacet := ijImlXml([]string{"provided-deps", "local-deps"}, true)
+	withFacet := ijImlXml([]string{"provided-deps", "local-deps"}, true, 8)
 	if !strings.Contains(withFacet, `<facet type="kotlin-language" name="Kotlin">`) {
 		t.Errorf("kotlin=true has no Kotlin facet:\n%s", withFacet)
 	}
@@ -80,7 +81,7 @@ func TestIjImlXmlKotlinFacet(t *testing.T) {
 		t.Errorf("kotlin=true has no FacetManager component:\n%s", withFacet)
 	}
 
-	withoutFacet := ijImlXml([]string{"provided-deps", "local-deps"}, false)
+	withoutFacet := ijImlXml([]string{"provided-deps", "local-deps"}, false, 8)
 	if strings.Contains(withoutFacet, "kotlin-language") || strings.Contains(withoutFacet, "FacetManager") {
 		t.Errorf("kotlin=false must not mention Kotlin:\n%s", withoutFacet)
 	}
@@ -553,5 +554,74 @@ func TestUpdateEclipseClasspathRelativizesInProjectJars(t *testing.T) {
 	// prepends the current drive, so derive the expectation.
 	if !strings.Contains(string(out), `kind="lib" path="`+absSlash("/libs/out-1.0.jar")+`"`) {
 		t.Errorf("outside jar not kept absolute:\n%s", out)
+	}
+}
+
+// TestIjMiscXmlJavaLevel (A-IMP-4): misc.xml carries the configured
+// Java level, not a hardcoded JDK 8. Level 8 keeps the old values
+// byte-for-byte (JDK_8 / jdk-name 8); newer levels write JDK_17 etc.
+func TestIjMiscXmlJavaLevel(t *testing.T) {
+	out8 := ijMiscXml(8)
+	for _, want := range []string{`languageLevel="JDK_8"`, `project-jdk-name="8"`} {
+		if !strings.Contains(out8, want) {
+			t.Errorf("level 8 misc.xml missing %s:\n%s", want, out8)
+		}
+	}
+	out17 := ijMiscXml(17)
+	for _, want := range []string{`languageLevel="JDK_17"`, `project-jdk-name="17"`} {
+		if !strings.Contains(out17, want) {
+			t.Errorf("level 17 misc.xml missing %s:\n%s", want, out17)
+		}
+	}
+	if strings.Contains(out17, "JDK_8") {
+		t.Errorf("level 17 misc.xml still mentions JDK_8:\n%s", out17)
+	}
+	out21 := ijMiscXml(21)
+	if !strings.Contains(out21, `languageLevel="JDK_21"`) {
+		t.Errorf("level 21 misc.xml missing JDK_21:\n%s", out21)
+	}
+}
+
+// TestIjImlXmlJavaLevel (A-IMP-4): the Kotlin facet platform follows
+// the level too — JVM 1.8 for 8, JVM 17 for 17.
+func TestIjImlXmlJavaLevel(t *testing.T) {
+	if out := ijImlXml([]string{"local-deps"}, true, 8); !strings.Contains(out, `platform="JVM 1.8"`) {
+		t.Errorf("level 8 .iml facet is not JVM 1.8:\n%s", out)
+	}
+	if out := ijImlXml([]string{"local-deps"}, true, 17); !strings.Contains(out, `platform="JVM 17"`) {
+		t.Errorf("level 17 .iml facet is not JVM 17:\n%s", out)
+	}
+}
+
+// TestIntellijJavaLevel (A-IMP-4): the resolver prefers the
+// project's configured java_version; with no config it falls back
+// to the detected JDK major (or 8 when no JDK can be found).
+func TestIntellijJavaLevel(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "aixfy.yml")
+	if err := os.WriteFile(p, []byte("java_version: 17\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(p)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if got := intellijJavaLevel(cfg, nil); got != 17 {
+		t.Errorf("configured java_version 17: got level %d, want 17", got)
+	}
+	if err := os.WriteFile(p, []byte("min_sdk: 7\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = config.LoadConfig(p)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if got := intellijJavaLevel(cfg, nil); got != 8 {
+		t.Errorf("unset java_version: got level %d, want 8 (the build default)", got)
+	}
+	// No config and no usable JDK in the test env (JAVA_HOME is
+	// unset here and no java on PATH is guaranteed) -> 8.
+	if got := intellijJavaLevel(nil, nil); got != 8 {
+		t.Errorf("no config, no fs: got level %d, want 8", got)
 	}
 }

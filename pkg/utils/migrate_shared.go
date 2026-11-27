@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -892,7 +893,13 @@ authors:
 		return err
 	}
 
-	// 4. IntelliJ IDEA files
+	// 4. IntelliJ IDEA files (A-IMP-4: the level follows the
+	// detected JDK major — a migrated project has no java_version
+	// configured yet — instead of a hardcoded 8).
+	ijLevel := DetectedJDKMajor()
+	if ijLevel < 8 {
+		ijLevel = 8
+	}
 	ideaDir := filepath.Join(projectDir, ".idea")
 	if err := os.MkdirAll(filepath.Join(ideaDir, "libraries"), 0755); err != nil {
 		return err
@@ -900,7 +907,7 @@ authors:
 
 	ijMiscXml := `<?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
-    <component name="ProjectRootManager" version="2" languageLevel="JDK_8" project-jdk-name="8" project-jdk-type="JavaSDK">
+    <component name="ProjectRootManager" version="2" languageLevel="` + IntelliJLanguageLevel(ijLevel) + `" project-jdk-name="` + strconv.Itoa(ijLevel) + `" project-jdk-type="JavaSDK">
         <output url="file://$PROJECT_DIR$/classes" />
     </component>
 </project>
@@ -966,7 +973,7 @@ authors:
 		ijImlXml += `
     <component name="FacetManager">
         <facet type="kotlin-language" name="Kotlin">
-            <configuration version="5" platform="JVM 1.8" useProjectSettings="false">
+            <configuration version="5" platform="` + IntelliJJvmPlatform(ijLevel) + `" useProjectSettings="false">
                 <compilerSettings />
                 <compilerArguments />
             </configuration>
