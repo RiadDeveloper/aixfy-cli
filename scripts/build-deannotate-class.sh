@@ -38,6 +38,9 @@ mkdir -p "$OUT_DIR"
 # Deterministic timestamps, like the other hand-built jars: a
 # rebuild of unchanged source must not churn the files. (javac
 # emits Deannotate$1*.class for the anonymous visitors too —
-# all of them ship.)
-touch -d "1980-01-01 00:00:00 UTC" "$OUT_DIR"/Deannotate*.class
+# all of them ship.) `touch -t` is POSIX (BSD/macOS included);
+# `touch -d` is GNU-only and fails on macOS. -t takes local
+# time, so pin TZ=UTC to keep the 1980-01-01 00:00:00 UTC
+# instant the old -d form set.
+TZ=UTC touch -t 198001010000.00 "$OUT_DIR"/Deannotate*.class
 echo "Built $OUT_DIR/Deannotate.class ($(wc -c < "$OUT_DIR/Deannotate.class" | tr -d ' ') bytes, $(ls "$OUT_DIR"/Deannotate*.class | wc -l) class files)"
