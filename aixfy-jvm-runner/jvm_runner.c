@@ -452,6 +452,21 @@ static bool is_jvm_option(const char *a) {
     return false;
 }
 
+/* Options the `java` launcher also accepts with a space-separated
+ * value (--add-opens <value>), not just the --opt=<value> form.
+ * The old code rejected the space form as an unsupported option,
+ * even though real `java` accepts it. */
+static bool is_jvm_option_with_value(const char *a) {
+    static const char *names[] = {
+        "--add-modules", "--add-opens", "--add-exports",
+        "--add-reads", "--add-uses", "--patch-module", NULL,
+    };
+    for (int i = 0; names[i]; i++) {
+        if (strcmp(a, names[i]) == 0) return true;
+    }
+    return false;
+}
+
 /* Prepend the JDK lib dirs to LD_LIBRARY_PATH and re-exec once,
  * so libjvm.so's own siblings (libjli, libjava, libandroid-shmem
  * from the Termux support dir) resolve at dlopen time. The
@@ -683,6 +698,23 @@ int main(int argc, char **argv) {
                     if (i + 1 >= argc) die("-jar needs a value");
                     jar = argv[++i];
                     main_seen = true;
+                    continue;
+                }
+                if (is_jvm_option_with_value(a)) {
+                    if (i + 1 >= argc) die("%s needs a value", a);
+                    /* Join into one --opt=value string: JNI takes
+                     * each JVM option as a single string, and a
+                     * bare --add-opens is not a valid option. */
+                    const char *val = argv[++i];
+                    size_t need = strlen(a) + strlen(val) + 2;
+                    char *joined = malloc(need);
+                    if (!joined) die("out of memory");
+                    snprintf(joined, need, "%s=%s", a, val);
+                    if (n_opts == cap_opts) {
+                        cap_opts = cap_opts ? cap_opts * 2 : 16;
+                        jvm_opts = realloc(jvm_opts, cap_opts * sizeof(*jvm_opts));
+                    }
+                    jvm_opts[n_opts++] = joined;
                     continue;
                 }
                 if (is_jvm_option(a)) {
