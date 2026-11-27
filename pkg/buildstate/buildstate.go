@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -741,6 +743,17 @@ func hashStagingDir(h io.Writer, dir string) error {
 // into h. A missing directory is not an error. An unreadable entry or
 // file IS an error: silently skipping it would certify a stale .aix as
 // up to date.
+//
+// Symlinked directories are followed (D-P2-4): a symlinked src/
+// subdirectory used to be handed to HashFile as a file, which failed
+// with "is a directory" — so the fingerprint errored and the files
+// inside the linked directory were never hashed at all. A symlink
+// that points back at an ancestor directory (or a pair of links
+// pointing at each other) is a cycle and fails loudly naming it,
+// instead of looping forever: the walk tracks the canonical paths
+// of the directories on the current stack, so the same directory
+// reached through two different non-ancestor links is still hashed
+// under both paths, only a true back-edge is rejected.
 func hashDir(h io.Writer, dir string) error {
 	if info, err := os.Stat(dir); err != nil {
 		if os.IsNotExist(err) {
@@ -750,17 +763,13 @@ func hashDir(h io.Writer, dir string) error {
 	} else if !info.IsDir() {
 		return fmt.Errorf("not a directory: %s", dir)
 	}
-	var files []string
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() {
-			files = append(files, path)
-		}
-		return nil
-	})
+	root, err := filepath.EvalSymlinks(dir)
 	if err != nil {
+		return fmt.Errorf("failed to resolve %s for fingerprint: %w", dir, err)
+	}
+	var files []string
+	ancestors := map[string]bool{root: true}
+	if err := collectHashDirFiles(dir, ancestors, &files); err != nil {
 		return err
 	}
 	sort.Strings(files)
@@ -777,6 +786,72 @@ func hashDir(h io.Writer, dir string) error {
 		} else {
 			fmt.Fprintf(h, "file:%s:%s\n", filepath.ToSlash(rel), sha)
 		}
+	}
+	return nil
+}
+
+// collectHashDirFiles appends every regular file under dir to files,
+// descending into real subdirectories and symlinked directories alike.
+// ancestors holds the canonical paths of the directories on the
+// current walk stack; a directory whose canonical path is already on
+// the stack is a symlink cycle and fails loudly.
+func collectHashDirFiles(dir string, ancestors map[string]bool, files *[]string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		if e.IsDir() {
+			canon, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return fmt.Errorf("failed to resolve %s for fingerprint: %w", path, err)
+			}
+			if ancestors[canon] {
+				return fmt.Errorf("symlink cycle in %s: %s points back at an ancestor directory", dir, path)
+			}
+			ancestors[canon] = true
+			err = collectHashDirFiles(path, ancestors, files)
+			delete(ancestors, canon)
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if e.Type()&os.ModeSymlink != 0 {
+			fi, statErr := os.Stat(path)
+			if statErr == nil && fi.IsDir() {
+				canon, err := filepath.EvalSymlinks(path)
+				if err != nil {
+					// EvalSymlinks fails on a cycle (too many
+					// levels of symbolic links) — fail loudly
+					// naming it instead of looping forever.
+					return fmt.Errorf("symlink cycle in %s: cannot resolve %s: %w", dir, path, err)
+				}
+				if ancestors[canon] {
+					return fmt.Errorf("symlink cycle in %s: %s points back at an ancestor directory", dir, path)
+				}
+				ancestors[canon] = true
+				err = collectHashDirFiles(path, ancestors, files)
+				delete(ancestors, canon)
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if statErr != nil && !os.IsNotExist(statErr) && errors.Is(statErr, syscall.ELOOP) {
+				// A link whose target chain loops back on itself
+				// (two links pointing at each other): os.Stat
+				// fails before EvalSymlinks ever runs, so the
+				// cycle is reported here instead of falling
+				// through to HashFile's plainer read error.
+				return fmt.Errorf("symlink cycle in %s: cannot resolve %s: %w", dir, path, statErr)
+			}
+			// A symlink to a file (or a broken one) falls
+			// through: HashFile follows the link, and a broken
+			// link errors there exactly as before.
+		}
+		*files = append(*files, path)
 	}
 	return nil
 }
