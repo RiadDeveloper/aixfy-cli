@@ -34,11 +34,28 @@ type Node struct {
 	fromLib bool
 }
 
+// androidAttr returns the value of an android-namespaced attribute,
+// "" when absent. Only the android namespace counts — a bare
+// attribute (or one in another namespace) is not the Android one,
+// so it must never stand in for android:required, android:authorities
+// or the SDK versions.
+func (n *Node) androidAttr(local string) string {
+	for _, attr := range n.Attrs {
+		if attr.Name.Local == local && (attr.Name.Space == AndroidNS || attr.Name.Space == "android") {
+			return attr.Value
+		}
+	}
+	return ""
+}
+
 // GetAttr retrieves the value of the attribute with the given local name.
-// If space is "*" it ignores the namespace check.
+// If space is "*" it ignores the namespace check. A specific space
+// matches only that namespace: an unprefixed attribute is a different
+// attribute, not the namespaced one — a bare required="false" must
+// never read as android:required="false".
 func (n *Node) GetAttr(space, local string) string {
 	for _, attr := range n.Attrs {
-		if attr.Name.Local == local && (space == "*" || attr.Name.Space == space || attr.Name.Space == "") {
+		if attr.Name.Local == local && (space == "*" || attr.Name.Space == space) {
 			return attr.Value
 		}
 	}
@@ -46,9 +63,10 @@ func (n *Node) GetAttr(space, local string) string {
 }
 
 // GetAndroidName retrieves the value of the 'android:name' attribute.
+// An unprefixed name="..." is not the android:name attribute.
 func (n *Node) GetAndroidName() string {
 	for _, attr := range n.Attrs {
-		if attr.Name.Local == "name" && (attr.Name.Space == AndroidNS || attr.Name.Space == "android" || attr.Name.Space == "") {
+		if attr.Name.Local == "name" && (attr.Name.Space == AndroidNS || attr.Name.Space == "android") {
 			return attr.Value
 		}
 	}
@@ -351,10 +369,7 @@ func findUsesFeatureDuplicate(nodes []*Node, nameAttr, required string) *Node {
 		if node.GetAndroidName() != nameAttr {
 			continue
 		}
-		req := node.GetAttr(AndroidNS, "required")
-		if req == "" {
-			req = node.GetAttr("*", "required")
-		}
+		req := node.androidAttr("required")
 		if req == "" {
 			req = "true"
 		}
@@ -380,7 +395,7 @@ func findUsesPermissionSdkDuplicate(nodes []*Node, elementLocal, nameAttr, maxSd
 		if node.GetAndroidName() != nameAttr {
 			continue
 		}
-		if node.GetAttr("*", "maxSdkVersion") == maxSdk {
+		if node.androidAttr("maxSdkVersion") == maxSdk {
 			return node
 		}
 	}
@@ -408,7 +423,7 @@ func cloneNode(n *Node) *Node {
 // namespace and local name.
 func hasAttr(node *Node, space, local string) bool {
 	for _, attr := range node.Attrs {
-		if attr.Name.Local == local && (space == "*" || attr.Name.Space == space || attr.Name.Space == "") {
+		if attr.Name.Local == local && (space == "*" || attr.Name.Space == space) {
 			return true
 		}
 	}
@@ -441,11 +456,11 @@ func mergeUsesSdk(dest *Node, src *Node) {
 	// maxSdkVersion: lower wins. "lower"/"higher" only apply to
 	// plain numbers — a codename keeps the main value.
 	mergeSdkAttr := func(local string, pickLower bool) {
-		libVal := src.GetAttr("*", local)
+		libVal := src.androidAttr(local)
 		if libVal == "" {
 			return
 		}
-		mainVal := main.GetAttr("*", local)
+		mainVal := main.androidAttr(local)
 		if mainVal == "" {
 			main.Attrs = append(main.Attrs, xml.Attr{Name: xml.Name{Space: AndroidNS, Local: local}, Value: libVal})
 			return
@@ -479,10 +494,7 @@ func mergeUsesSdk(dest *Node, src *Node) {
 // Android treats a missing android:required as true, so an absent
 // value and "true" agree with each other but not with "false".
 func usesLibraryRequired(n *Node) string {
-	req := n.GetAttr(AndroidNS, "required")
-	if req == "" {
-		req = n.GetAttr("*", "required")
-	}
+	req := n.androidAttr("required")
 	if req == "" {
 		return "true"
 	}
@@ -614,7 +626,7 @@ func mergeQueriesChildren(dest, src *Node) {
 				}
 			}
 		} else if srcChild.Name.Local == "provider" {
-			auth := srcChild.GetAttr("*", "authorities")
+			auth := srcChild.androidAttr("authorities")
 			duplicate := findQueriesProviderByAuth(dest.Children, auth)
 			if duplicate == nil {
 				dest.Children = append(dest.Children, cloneNode(srcChild))
@@ -636,7 +648,7 @@ func mergeQueriesChildren(dest, src *Node) {
 
 func findQueriesProviderByAuth(nodes []*Node, auth string) *Node {
 	for _, node := range nodes {
-		if node.Name.Local == "provider" && node.GetAttr("*", "authorities") == auth {
+		if node.Name.Local == "provider" && node.androidAttr("authorities") == auth {
 			return node
 		}
 	}
@@ -720,13 +732,13 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 						// android:required (default true): a
 						// required="false" entry is not a
 						// duplicate of a required one.
-						duplicate = findUsesFeatureDuplicate(mainRoot.Children, name, libChild.GetAttr("*", "required"))
+						duplicate = findUsesFeatureDuplicate(mainRoot.Children, name, libChild.androidAttr("required"))
 					case "uses-permission-sdk-23", "uses-permission-sdk-m":
 						// Dedup key is name + maxSdkVersion
 						// (see findUsesPermissionSdkDuplicate):
 						// the same permission with a different
 						// maxSdkVersion is a different entry.
-						duplicate = findUsesPermissionSdkDuplicate(mainRoot.Children, libChild.Name.Local, name, libChild.GetAttr("*", "maxSdkVersion"))
+						duplicate = findUsesPermissionSdkDuplicate(mainRoot.Children, libChild.Name.Local, name, libChild.androidAttr("maxSdkVersion"))
 					default:
 						duplicate = findDuplicateNode(mainRoot.Children, libChild.Name.Local, name)
 					}

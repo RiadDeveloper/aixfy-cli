@@ -430,3 +430,63 @@ func TestMergeSameNameApplicationChild(t *testing.T) {
 		t.Errorf("rewritten theme missing in:\n%s", out)
 	}
 }
+
+// TestGetAttrNamespaceStrict pins the C-P2-9 fix: a namespaced lookup
+// must not match an unprefixed attribute. A bare required="false"
+// (author forgot the android: prefix) is not android:required —
+// reading it as such changed merge decisions (a uses-feature that
+// should dedup as required=true was kept as a second entry).
+func TestGetAttrNamespaceStrict(t *testing.T) {
+	root, err := ParseXML([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-feature android:name="android.hardware.camera" required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+</manifest>`))
+	if err != nil {
+		t.Fatalf("ParseXML: %v", err)
+	}
+	camera := root.Children[0]
+	if got := camera.GetAttr(AndroidNS, "required"); got != "" {
+		t.Errorf("unprefixed required must not read as android:required, got %q", got)
+	}
+	if got := camera.GetAttr("*", "required"); got != "false" {
+		t.Errorf("wildcard lookup must still see the bare attribute, got %q", got)
+	}
+	if got := camera.GetAttr("", "required"); got != "false" {
+		t.Errorf("unprefixed lookup must see the bare attribute, got %q", got)
+	}
+	mic := root.Children[1]
+	if got := mic.GetAttr(AndroidNS, "required"); got != "false" {
+		t.Errorf("android:required must read as android:required, got %q", got)
+	}
+	if got := mic.GetAndroidName(); got != "android.hardware.microphone" {
+		t.Errorf("GetAndroidName: got %q", got)
+	}
+	if got := camera.GetAndroidName(); got != "android.hardware.camera" {
+		t.Errorf("GetAndroidName: got %q", got)
+	}
+}
+
+// The merge-level consequence: a library <uses-feature> with a bare
+// required="false" dedups against the main manifest's default-true
+// entry instead of surviving as a second feature.
+func TestMergeUsesFeatureBareRequiredDedups(t *testing.T) {
+	main := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-feature android:name="android.hardware.camera" />
+    <application android:name=".MainApp">
+        <activity android:name=".MainActivity" />
+    </application>
+</manifest>`
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <uses-feature android:name="android.hardware.camera" required="false" />
+    <application>
+        <activity android:name=".LibActivity" />
+    </application>
+</manifest>`
+	out := mergeForTest(t, main, lib)
+	if n := strings.Count(out, `android:name="android.hardware.camera"`); n != 1 {
+		t.Errorf("expected exactly one camera feature (bare required is not android:required), got %d in:\n%s", n, out)
+	}
+}
