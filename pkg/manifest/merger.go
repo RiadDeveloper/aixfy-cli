@@ -881,6 +881,17 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 		os.Remove(tmpPath)
 		return fmt.Errorf("failed to write merged manifest: %v", err)
 	}
+	// CreateTemp makes the temp file 0600; without a chmod the
+	// renamed manifest ends up 0600. Preserve the mode the file
+	// already had, or 0644 for a new file.
+	mode := os.FileMode(0644)
+	if fi, err := os.Stat(outputPath); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("failed to write merged manifest: %v", err)
+	}
 	if err := os.Rename(tmpPath, outputPath); err != nil {
 		os.Remove(tmpPath)
 		return fmt.Errorf("failed to write merged manifest: %v", err)

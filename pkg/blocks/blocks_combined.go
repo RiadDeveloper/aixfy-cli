@@ -168,7 +168,20 @@ func writePNGAtomic(dir, name string, img image.Image) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, filepath.Join(dir, name)); err != nil {
+	// CreateTemp makes the temp file 0600; without a chmod the
+	// renamed PNG ends up 0600. Preserve the mode the file
+	// already had, or 0644 for a new file, so a replace never
+	// silently changes who can read it.
+	dest := filepath.Join(dir, name)
+	mode := os.FileMode(0644)
+	if fi, err := os.Stat(dest); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := os.Chmod(tmpName, mode); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dest); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}

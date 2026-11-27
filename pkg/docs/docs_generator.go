@@ -671,7 +671,15 @@ func writeFileAtomic(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, 0644); err != nil {
+	// CreateTemp makes the temp file 0600; without a chmod the
+	// renamed file ends up 0600. Preserve the mode the file
+	// already had, or 0644 for a new file, so a replace never
+	// silently changes who can read it.
+	mode := os.FileMode(0644)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := os.Chmod(tmpName, mode); err != nil {
 		return err
 	}
 	return os.Rename(tmpName, path)

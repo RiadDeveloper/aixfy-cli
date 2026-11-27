@@ -135,6 +135,17 @@ func WriteLastBuild(fs *services.FileService, st LastBuild) error {
 		os.Remove(tmp)
 		return err
 	}
+	// CreateTemp makes the temp file 0600; without a chmod the
+	// renamed state file ends up 0600. Preserve the mode the
+	// file already had, or 0644 for a new file.
+	mode := os.FileMode(0644)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		os.Remove(tmp)
+		return err
+	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return err

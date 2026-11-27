@@ -227,6 +227,17 @@ func (b *CacheBox) saveWithMerge(merge bool) error {
 		_ = os.Remove(tmpFileName)
 		return err
 	}
+	// CreateTemp makes the temp file 0600; without a chmod the
+	// renamed index ends up 0600. Preserve the mode the file
+	// already had, or 0644 for a new file.
+	mode := os.FileMode(0644)
+	if fi, err := os.Stat(b.filepath); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := os.Chmod(tmpFileName, mode); err != nil {
+		_ = os.Remove(tmpFileName)
+		return err
+	}
 	// A failed rename used to leave the temp file behind, littering
 	// the cache dir with orphaned .tmp files on every retry.
 	if err := os.Rename(tmpFileName, b.filepath); err != nil {
