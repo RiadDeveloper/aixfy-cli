@@ -650,6 +650,19 @@ func TestP2_D_EscapeJavaStringControlChars(t *testing.T) {
 		`a\b`:    `a\\b`,
 		`a"b`:    `a\"b`,
 		"plain":  "plain",
+		// D-P2-28: `$` starts a Kotlin string template, so a
+		// description like "Costs $5" breaks a Kotlin source
+		// file. It is escaped as \u0024 — NOT as `\$`, which is
+		// an illegal escape in Java, and this function feeds
+		// both languages. U+2028/U+2029 are Unicode line
+		// separators, escaped so no line-splitting reader ever
+		// sees the literal end mid-line (the runtime value is
+		// identical either way).
+		"Costs $5": `Costs \u00245`,
+		"${name}":  `\u0024{name}`,
+		"$price":   `\u0024price`,
+		"a\u2028b": `a\u2028b`,
+		"a\u2029b": `a\u2029b`,
 	}
 	for in, want := range cases {
 		if got := EscapeJavaString(in); got != want {

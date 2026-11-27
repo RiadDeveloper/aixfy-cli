@@ -20,6 +20,19 @@ import (
 // characters. The old builders only escaped `"`, so a `\`, newline or
 // tab in a description/license/helpUrl injected a raw newline into
 // the generated source and broke compilation.
+//
+// `$` is escaped as `\u0024`, NOT as `\$`: `$` starts a string
+// template in Kotlin (`$name`, `${...}`), so a description like
+// "Costs $5" breaks a Kotlin source file — but `\$` is an illegal
+// escape in Java, and this function feeds both languages, so the
+// `\u` form (valid in both, and invisible to Kotlin's template
+// scanner, which only sees a literal `$` in the source) is the one
+// that works everywhere. U+2028/U+2029 are Unicode line separators:
+// javac 17 and kotlinc both accept them raw inside a literal, but
+// other tooling that reads the generated source (editors, linters,
+// anything splitting lines on them) treats the literal as ended
+// mid-line, so they are escaped too — the runtime value is
+// identical either way.
 func EscapeJavaString(v string) string {
 	var b strings.Builder
 	for _, r := range v {
@@ -28,6 +41,8 @@ func EscapeJavaString(v string) string {
 			b.WriteString(`\\`)
 		case '"':
 			b.WriteString(`\"`)
+		case '$':
+			b.WriteString(`\u0024`)
 		case '\n':
 			b.WriteString(`\n`)
 		case '\r':
@@ -38,6 +53,12 @@ func EscapeJavaString(v string) string {
 			b.WriteString(`\b`)
 		case '\f':
 			b.WriteString(`\f`)
+		case '\u2028', '\u2029':
+			// U+2028 LINE SEPARATOR / U+2029 PARAGRAPH
+			// SEPARATOR: Unicode line separators — escaped so
+			// no line-splitting reader ever sees the literal
+			// end mid-line (see the function comment).
+			fmt.Fprintf(&b, `\u%04x`, r)
 		default:
 			if r < 0x20 {
 				// Any other control character: a raw byte in a
