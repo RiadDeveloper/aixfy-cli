@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -139,6 +140,27 @@ func TestFix_SetterShortAmpersandNoPanic(t *testing.T) {
 		if len(svg) == 0 {
 			t.Fatalf("empty SVG for default %q", def)
 		}
+	}
+}
+
+// C-P2-3: a number default written as a 6-digit "&HRRGGBB" colour
+// must render all six digits ("#112233"), not the "#5566" the old
+// defaultValue[4:] slice produced; an 8-digit "&HAARRGGBB" still
+// drops its alpha pair.
+func TestFix_SetterNumberHexColorSixDigits(t *testing.T) {
+	for _, tc := range []struct{ def, want string }{
+		{"&H112233", "#112233"},
+		{"&HFF112233", "#112233"},
+	} {
+		prop := &ComponentProperty{Name: "Count", Type: "number", RW: "read-write", DefaultValue: tc.def}
+		svg := GenerateSetterSVG("appinventor", "Comp", prop, nil, false)
+		if !strings.Contains(svg, tc.want) {
+			t.Fatalf("setter for default %q must show %q, got:\n%s", tc.def, tc.want, svg)
+		}
+	}
+	prop := &ComponentProperty{Name: "Count", Type: "number", RW: "read-write", DefaultValue: "&H112233"}
+	if svg := GenerateSetterSVG("appinventor", "Comp", prop, nil, false); strings.Contains(svg, "#5566") {
+		t.Fatalf("6-digit &H colour must not render as #5566, got:\n%s", svg)
 	}
 }
 

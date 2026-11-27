@@ -1080,7 +1080,13 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 			if defaultValue == "" {
 				defaultValue = "0"
 			} else if strings.HasPrefix(defaultValue, "&") && len(defaultValue) > 4 {
-				defaultValue = "#" + strings.ToLower(defaultValue[4:])
+				// C-P2-3: the old `"#" + defaultValue[4:]`
+				// dropped the first two colour digits of a
+				// 6-digit "&HRRGGBB" ("#5566" for "&H112233")
+				// — only an 8-digit "&HAARRGGBB" has an alpha
+				// pair to drop. Reuse the colour rule from
+				// normalizeBlockColorHex instead.
+				defaultValue = normalizeBlockColorHex(defaultValue)
 			}
 			defaultValue = truncateVal(defaultValue, 25)
 			valWidth = MeasureTextWidth(defaultValue) + 30.0
