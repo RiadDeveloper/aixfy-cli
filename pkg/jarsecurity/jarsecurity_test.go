@@ -79,14 +79,20 @@ func TestVerifyTokenTamperedHMAC(t *testing.T) {
 		t.Fatal(err)
 	}
 	parts := strings.Split(tok, ".")
-	// Flip one character of the HMAC (keep it valid base64url).
-	last := parts[5]
-	if last[len(last)-1] == 'A' {
-		last = last[:len(last)-1] + "B"
+	// Flip the FIRST character of the HMAC (keep it valid base64url).
+	// The first char carries 6 data bits, so the decoded HMAC always
+	// changes. Flipping the LAST char was a flake: a 32-byte HMAC
+	// encodes to 43 base64url chars whose last char holds only 4 data
+	// bits plus 2 zero padding bits, and an A<->B flip touches only
+	// the lowest (padding) bit — the tampered token then still
+	// verified whenever the last char happened to be 'A' or 'B'.
+	hmac := parts[5]
+	if hmac[0] == 'A' {
+		hmac = "B" + hmac[1:]
 	} else {
-		last = last[:len(last)-1] + "A"
+		hmac = "A" + hmac[1:]
 	}
-	parts[5] = last
+	parts[5] = hmac
 	if err := verifyTokenWithSecret(strings.Join(parts, "."), JarIDRelocator, "test-kid", testSecret(t), now); err == nil {
 		t.Fatal("tampered token verified, want an error")
 	}
