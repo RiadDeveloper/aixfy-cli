@@ -504,6 +504,34 @@ func applyToolUpdateWithSig(libRoot, extractDir, backupDir string, manifest *too
 		}
 		applied = append(applied, name+" (removed)")
 	}
+	// Back up the installed manifest (+ sig) before overwriting
+	// it: a later failure (binary extraction/swap) rolls the
+	// tool files back, and the manifest must roll back with
+	// them — otherwise the install claims the new tool versions
+	// while the old files are back, and the next run thinks the
+	// tools are up to date. The manifest lives at the install
+	// root, not under a managed tool dir, so it is backed up
+	// with a direct copy instead of backup(). Both names join
+	// `applied` (after the writes succeed) so the rollback
+	// restores them — or removes them on a fresh install, where
+	// no old manifest existed. They also show up in the
+	// "Updated tool files" list, which is honest: they did change.
+	backupRootFile := func(name string) error {
+		src := filepath.Join(libRoot, name)
+		if _, err := os.Stat(src); err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		return copyFile(src, filepath.Join(backupDir, name))
+	}
+	if err := backupRootFile(installedToolsManifestFile); err != nil {
+		return applied, fmt.Errorf("backing up %s: %w", installedToolsManifestFile, err)
+	}
+	if err := backupRootFile(installedToolsManifestSigFile); err != nil {
+		return applied, fmt.Errorf("backing up %s: %w", installedToolsManifestSigFile, err)
+	}
 	// Write the manifest bytes exactly as downloaded, not a
 	// re-serialization: the .sig covers the downloaded bytes, so
 	// re-marshaling (which drops the trailing newline) would make
@@ -533,7 +561,21 @@ func applyToolUpdateWithSig(libRoot, extractDir, backupDir string, manifest *too
 		// the new manifest. A missing file is not an error.
 		_ = os.Remove(filepath.Join(libRoot, installedToolsManifestSigFile))
 	}
+	applied = append(applied, installedToolsManifestFile, installedToolsManifestSigFile)
 	return applied, nil
+}
+
+// rollbackToolPath resolves where a backed-up file goes back to:
+// a managed tool dir through confinedToolPath, or the install
+// root for the two manifest files (they live at the root, not
+// under a managed dir, so confinedToolPath rejects them — but
+// the names are constants, so joining them under libRoot cannot
+// escape it).
+func rollbackToolPath(libRoot, rel string) (string, error) {
+	if rel == installedToolsManifestFile || rel == installedToolsManifestSigFile {
+		return filepath.Join(libRoot, rel), nil
+	}
+	return confinedToolPath(libRoot, rel)
 }
 
 // restoreToolBackup puts every file backed up by applyToolUpdate back
@@ -575,7 +617,9 @@ func restoreToolBackup(libRoot, backupDir string, applied []string) {
 		// is written by applyToolUpdate, but a stray or hostile
 		// entry in it must not turn the rollback into a write
 		// outside the managed dirs (e.g. over the user's icon).
-		dst, err := confinedToolPath(libRoot, rel)
+		// The manifest files resolve through rollbackToolPath
+		// instead (they live at the install root).
+		dst, err := rollbackToolPath(libRoot, rel)
 		if err != nil {
 			return nil
 		}
@@ -603,7 +647,7 @@ func restoreToolBackup(libRoot, backupDir string, applied []string) {
 			// Only ever remove a confined tool path: applied names
 			// come from the manifest, so a hostile key must not
 			// turn the rollback into a delete outside the install root.
-			p, err := confinedToolPath(libRoot, name)
+			p, err := rollbackToolPath(libRoot, name)
 			if err != nil {
 				continue
 			}

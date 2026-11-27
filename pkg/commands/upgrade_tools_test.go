@@ -98,8 +98,8 @@ func TestApplyToolUpdatePreservesUserData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("applyToolUpdate: %v", err)
 	}
-	if len(applied) != 3 { // a.jar updated, fresh.jar added, stale.jar removed
-		t.Errorf("applied = %v, want 3 entries", applied)
+	if len(applied) != 5 { // a.jar updated, fresh.jar added, stale.jar removed, + manifest and sig (B-P2-15: they join applied so a rollback restores them)
+		t.Errorf("applied = %v, want 5 entries", applied)
 	}
 	if got, _ := os.ReadFile(aPath); string(got) != "new-a" {
 		t.Errorf("tools/a.jar = %q, want new-a", got)
@@ -440,6 +440,80 @@ func TestRewriteCacheBoxPathsKeepsPermissions(t *testing.T) {
 	}
 	if got["com.example:d8:1.0"].ArtifactFile != newPath {
 		t.Fatalf("ArtifactFile = %q, want %q", got["com.example:d8:1.0"].ArtifactFile, newPath)
+	}
+}
+
+// B-P2-15: the installed manifest (+ sig) rolls back with the
+// tool files. A later failure (binary extraction/swap) used to
+// leave the new manifest in place while the old tool files came
+// back — the install then claimed new tool versions with old
+// files, and the next run thought the tools were up to date.
+func TestApplyToolUpdateManifestRollsBack(t *testing.T) {
+	libRoot := t.TempDir()
+	extractDir := t.TempDir()
+	backupDir := filepath.Join(t.TempDir(), "backup")
+
+	writeTestFile(t, libRoot, "tools/a.jar", "old-a")
+	oldManifest := "{\"version\":\"v1.0.0\",\"files\":{}}\n"
+	oldSig := "old-sig"
+	writeTestFile(t, libRoot, installedToolsManifestFile, oldManifest)
+	writeTestFile(t, libRoot, installedToolsManifestSigFile, oldSig)
+	writeTestFile(t, extractDir, "tools/a.jar", "new-a")
+	raw := "{\n  \"version\": \"v1.1.0\",\n  \"files\": {\n    \"tools/a.jar\": \"" + sha256Hex([]byte("new-a")) + "\"\n  }\n}\n"
+	var manifest toolsManifest
+	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	cs := &toolChangeSet{Changed: []string{"tools/a.jar"}}
+	applied, err := applyToolUpdateWithSig(libRoot, extractDir, backupDir, &manifest, []byte(raw), cs, []byte("new-sig"), true)
+	if err != nil {
+		t.Fatalf("applyToolUpdateWithSig: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(libRoot, installedToolsManifestFile)); string(got) != raw {
+		t.Fatalf("new manifest was not installed: %q", got)
+	}
+
+	// A later step fails: roll back.
+	restoreToolBackup(libRoot, backupDir, applied)
+	if got, _ := os.ReadFile(filepath.Join(libRoot, "tools", "a.jar")); string(got) != "old-a" {
+		t.Errorf("after rollback tools/a.jar = %q, want old-a", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(libRoot, installedToolsManifestFile)); string(got) != oldManifest {
+		t.Errorf("after rollback manifest = %q, want the old manifest %q", got, oldManifest)
+	}
+	if got, _ := os.ReadFile(filepath.Join(libRoot, installedToolsManifestSigFile)); string(got) != oldSig {
+		t.Errorf("after rollback manifest sig = %q, want %q", got, oldSig)
+	}
+}
+
+// B-P2-15 (fresh install): with no old manifest, a rollback
+// removes the newly installed manifest instead of leaving it
+// behind claiming tools that were rolled back.
+func TestApplyToolUpdateManifestRemovedOnFreshInstallRollback(t *testing.T) {
+	libRoot := t.TempDir()
+	extractDir := t.TempDir()
+	backupDir := filepath.Join(t.TempDir(), "backup")
+
+	writeTestFile(t, extractDir, "tools/a.jar", "new-a")
+	raw := "{\n  \"version\": \"v1.1.0\",\n  \"files\": {\n    \"tools/a.jar\": \"" + sha256Hex([]byte("new-a")) + "\"\n  }\n}\n"
+	var manifest toolsManifest
+	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	cs := &toolChangeSet{Changed: []string{"tools/a.jar"}}
+	applied, err := applyToolUpdateWithSig(libRoot, extractDir, backupDir, &manifest, []byte(raw), cs, []byte("new-sig"), true)
+	if err != nil {
+		t.Fatalf("applyToolUpdateWithSig: %v", err)
+	}
+	restoreToolBackup(libRoot, backupDir, applied)
+	if _, err := os.Stat(filepath.Join(libRoot, installedToolsManifestFile)); !os.IsNotExist(err) {
+		t.Errorf("after rollback of a fresh install, the new manifest is still there (err %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(libRoot, installedToolsManifestSigFile)); !os.IsNotExist(err) {
+		t.Errorf("after rollback of a fresh install, the new manifest sig is still there (err %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(libRoot, "tools", "a.jar")); !os.IsNotExist(err) {
+		t.Errorf("after rollback of a fresh install, the new tool file is still there (err %v)", err)
 	}
 }
 
