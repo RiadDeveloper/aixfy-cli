@@ -200,6 +200,74 @@ public int Add(int a, int b) {
 	}
 }
 
+// B-P2-17: "public abstract class" (and any modifier run) must
+// match the Java class regex — it used to match nothing, so the
+// whole component was skipped by findComponents.
+func TestJavaClassReMatchesModifierRuns(t *testing.T) {
+	for _, tc := range []struct{ src, want string }{
+		{"public abstract class Foo {", "Foo"},
+		{"abstract class Foo {", "Foo"},
+		{"public static final class Bar {", "Bar"},
+		{"public final class Baz {", "Baz"},
+		{"class Qux {", "Qux"},
+		{"public sealed class Sealed {", "Sealed"},
+	} {
+		m := javaClassRe.FindStringSubmatch(tc.src)
+		if m == nil || m[1] != tc.want {
+			t.Errorf("javaClassRe(%q) = %v, want class %q", tc.src, m, tc.want)
+		}
+	}
+}
+
+// B-P2-17: an unbalanced paren in one @SimpleFunction annotation
+// must not abort the whole scan — the broken one is skipped and
+// the methods after it are still found.
+func TestScanJavaMethodsUnbalancedParenSkipsOnlyThatMethod(t *testing.T) {
+	src := `@SimpleFunction(description = "broken (never closed"
+public String Broken(String name) {
+    return name;
+}
+@SimpleFunction(description = "fine")
+public int Add(int a, int b) {
+    return a + b;
+}
+`
+	methods := scanJavaMethods(src)
+	if len(methods) != 1 || methods[0].name != "Add" {
+		t.Fatalf("got %d methods %+v, want only Add", len(methods), methods)
+	}
+	if len(methods[0].params) != 2 {
+		t.Fatalf("Add parsed wrong: %+v", methods[0])
+	}
+}
+
+// B-P2-17: a Kotlin default value ("count: Int = 5") is not part
+// of the type — the param must come out as Int, not "Int = 5"
+// (which no scaffold literal matches, so the method was skipped).
+func TestScanKotlinMethodsDefaultValues(t *testing.T) {
+	src := `@SimpleFunction(description = "speed")
+fun Speed(count: Int = 5, label: String = "x", ratio: Double = 1.5) {
+}
+`
+	methods := scanKotlinMethods(src)
+	if len(methods) != 1 || methods[0].name != "Speed" {
+		t.Fatalf("got %+v, want one Speed method", methods)
+	}
+	want := []componentParam{
+		{typeName: "Int", name: "count"},
+		{typeName: "String", name: "label"},
+		{typeName: "Double", name: "ratio"},
+	}
+	if len(methods[0].params) != len(want) {
+		t.Fatalf("Speed params = %+v, want %+v", methods[0].params, want)
+	}
+	for i, w := range want {
+		if methods[0].params[i] != w {
+			t.Errorf("param %d = %+v, want %+v", i, methods[0].params[i], w)
+		}
+	}
+}
+
 func TestDiscoverTestsIgnoresNonTestClasses(t *testing.T) {
 	dir := t.TempDir()
 	testDir := filepath.Join(dir, "test")

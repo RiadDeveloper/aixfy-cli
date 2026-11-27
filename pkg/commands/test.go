@@ -366,8 +366,11 @@ func (tc *TestCommand) runInit(cfg *config.Config, filter string) int {
 
 var (
 	packageLineRe = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z0-9_.]+)`)
-	javaClassRe   = regexp.MustCompile(`(?m)^\s*(?:public\s+)?(?:final\s+)?class\s+([A-Z][A-Za-z0-9_]*)`)
-	ktClassRe     = regexp.MustCompile(`(?m)^\s*(?:(?:public|internal|private|protected|open|abstract|final|sealed|data|annotation|enum|inner|value|actual|expect)\s+)*class\s+([A-Z][A-Za-z0-9_]*)`)
+	// Any run of class modifiers, not just "public" + "final":
+	// "public abstract class Foo" used to match nothing, so the
+	// whole component was skipped by findComponents.
+	javaClassRe = regexp.MustCompile(`(?m)^\s*(?:(?:public|private|protected|abstract|final|static|sealed|non-sealed)\s+)*class\s+([A-Z][A-Za-z0-9_]*)`)
+	ktClassRe   = regexp.MustCompile(`(?m)^\s*(?:(?:public|internal|private|protected|open|abstract|final|sealed|data|annotation|enum|inner|value|actual|expect)\s+)*class\s+([A-Z][A-Za-z0-9_]*)`)
 	// Java: a public method declaration after the @SimpleFunction
 	// annotation (the annotation itself is skipped with balanced
 	// parens first — its description may contain ')').
@@ -474,7 +477,11 @@ func scanJavaMethods(src string) []componentMethod {
 		if strings.HasPrefix(rest, "(") {
 			end := skipBalancedParens(rest, 0)
 			if end < 0 {
-				break
+				// Unbalanced parens in one annotation must not
+				// abort the whole scan: skip this occurrence
+				// and keep looking for the next method.
+				src = src[idx+len("@SimpleFunction"):]
+				continue
 			}
 			rest = rest[end:]
 		}
@@ -482,7 +489,14 @@ func scanJavaMethods(src string) []componentMethod {
 			// Find the '(' that opens the parameter list.
 			parenIdx := strings.Index(rest, "(")
 			if parenIdx >= 0 {
-				params, _ := methodParams(rest, parenIdx)
+				params, end := methodParams(rest, parenIdx)
+				if end < 0 {
+					// Unbalanced parens in this method's
+					// parameter list: skip the method, keep
+					// scanning the rest.
+					src = src[idx+len("@SimpleFunction"):]
+					continue
+				}
 				methods = append(methods, componentMethod{
 					name:   m[2],
 					params: parseParamList(params, false),
@@ -502,14 +516,25 @@ func scanKotlinMethods(src string) []componentMethod {
 		if strings.HasPrefix(rest, "(") {
 			end := skipBalancedParens(rest, 0)
 			if end < 0 {
-				break
+				// Unbalanced parens in one annotation must not
+				// abort the whole scan: skip this occurrence
+				// and keep looking for the next method.
+				src = src[idx+len("@SimpleFunction"):]
+				continue
 			}
 			rest = rest[end:]
 		}
 		if m := ktMethodRe.FindStringSubmatch(rest); m != nil {
 			parenIdx := strings.Index(rest, "(")
 			if parenIdx >= 0 {
-				params, _ := methodParams(rest, parenIdx)
+				params, end := methodParams(rest, parenIdx)
+				if end < 0 {
+					// Unbalanced parens in this method's
+					// parameter list: skip the method, keep
+					// scanning the rest.
+					src = src[idx+len("@SimpleFunction"):]
+					continue
+				}
 				methods = append(methods, componentMethod{
 					name:   m[1],
 					params: parseParamList(params, true),
@@ -566,6 +591,50 @@ func splitTopLevel(s string, sep byte) []string {
 	return append(parts, s[start:])
 }
 
+// cutDefaultValue drops a Kotlin default value ("count: Int = 5"
+// -> "count: Int"): everything from the first '=' at nesting
+// depth 0 onward. Without it the type came out as "Int = 5",
+// which no scaffold literal matches, so the method was skipped.
+// '=' inside a string, char literal or nested brackets belongs
+// to the default expression, not the separator, and is left
+// alone — the cut happens at the first top-level '='.
+func cutDefaultValue(s string) string {
+	depth := 0
+	inStr, inChar, escaped := false, false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr || inChar {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if inStr && c == '"' {
+				inStr = false
+			} else if inChar && c == '\'' {
+				inChar = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '\'':
+			inChar = true
+		case '<', '(', '[':
+			depth++
+		case '>', ')', ']':
+			if depth > 0 {
+				depth--
+			}
+		case '=':
+			if depth == 0 {
+				return strings.TrimSpace(s[:i])
+			}
+		}
+	}
+	return s
+}
+
 // parseParamList splits a "Type name, Type name" list into typed params.
 // Unknown/empty entries are dropped by the caller when scaffolding.
 func parseParamList(list string, kotlin bool) []componentParam {
@@ -581,6 +650,9 @@ func parseParamList(list string, kotlin bool) []componentParam {
 		}
 		// Kotlin: "name: Type"; Java: "Type name".
 		if kotlin {
+			// A default value ("count: Int = 5") is not part
+			// of the type — strip it first.
+			part = cutDefaultValue(part)
 			if i := strings.LastIndex(part, ":"); i >= 0 {
 				params = append(params, componentParam{
 					typeName: strings.TrimSpace(part[i+1:]),
