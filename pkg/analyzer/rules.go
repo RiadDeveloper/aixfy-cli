@@ -6,6 +6,7 @@ import (
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -141,7 +142,12 @@ func (r *PropertyAlignmentRule) Check(fs *services.FileService, cfg *config.Conf
 					// Designer showed a broken default. Text,
 					// list, component and color defaults are
 					// left alone — only numbers are checked.
-					if _, err := strconv.ParseFloat(prop.DefaultValue, 64); err != nil {
+					// ParseFloat alone is not enough: it
+					// accepts "NaN", "Inf", "+Inf" and
+					// "-Inf", none of which the Designer can
+					// use as a default, so non-finite values
+					// are rejected too.
+					if f, err := strconv.ParseFloat(prop.DefaultValue, 64); err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 						diags = append(diags, Diagnostic{
 							Level:      "WARNING",
 							Message:    fmt.Sprintf("Component '%s', Property '%s' has default value '%s' but type is %s.%s", comp.Name, prop.Name, prop.DefaultValue, prop.Type, unresolved),
@@ -172,6 +178,26 @@ func isNumericPropertyType(typ string) bool {
 // 2. Asset Integrity Rule
 // ==========================================
 
+// assetEscapesAssets reports whether an assets-relative entry escapes
+// the assets/ directory: an absolute path or any ".." segment. Such
+// an entry must never be resolved with filepath.Join — Join would
+// silently point outside assets/ (e.g. "../aixfy.yml" resolves to a
+// file that exists, so the check would pass something that is not an
+// asset at all). The build's ValidateAssets rejects these too; the
+// analyzer must not bless them first.
+func assetEscapesAssets(entry string) bool {
+	if filepath.IsAbs(entry) || (len(entry) >= 2 && entry[1] == ':') {
+		return true
+	}
+	slashed := strings.ReplaceAll(entry, "\\", "/")
+	for _, seg := range strings.Split(slashed, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 type AssetIntegrityRule struct{}
 
 func (r *AssetIntegrityRule) Name() string {
@@ -190,19 +216,41 @@ func (r *AssetIntegrityRule) Check(fs *services.FileService, cfg *config.Config,
 			cleanIcon := strings.TrimPrefix(comp.IconName, "aiwebres/")
 			// Ensure it's not empty and not a directory reference
 			if cleanIcon != "" && !strings.HasSuffix(cleanIcon, "/") {
-				iconPath := filepath.Join(assetsDir, cleanIcon)
-				if _, err := os.Stat(iconPath); os.IsNotExist(err) {
-					// A missing icon is a WARNING, not an ERROR: the
-					// extension compiles and imports fine without
-					// one, so it must not block the build. (No
-					// documented intent for ERROR was found in git
-					// history or AGENTS.md.)
+				if assetEscapesAssets(cleanIcon) {
 					diags = append(diags, Diagnostic{
 						Level:      "WARNING",
-						Message:    fmt.Sprintf("Component '%s' declares icon '%s' in @DesignerComponent but it does not exist in the assets/ directory.", comp.Name, cleanIcon),
+						Message:    fmt.Sprintf("Component '%s' declares icon '%s' in @DesignerComponent but the path escapes the assets/ directory.", comp.Name, cleanIcon),
 						File:       "assets/" + cleanIcon,
-						Suggestion: fmt.Sprintf("Place '%s' inside the 'assets/' directory of your project.", cleanIcon),
+						Suggestion: "Use a plain file name inside the 'assets/' directory of your project.",
 					})
+					continue
+				}
+				iconPath := filepath.Join(assetsDir, cleanIcon)
+				if _, err := os.Stat(iconPath); err != nil {
+					if os.IsNotExist(err) {
+						// A missing icon is a WARNING, not an ERROR: the
+						// extension compiles and imports fine without
+						// one, so it must not block the build. (No
+						// documented intent for ERROR was found in git
+						// history or AGENTS.md.)
+						diags = append(diags, Diagnostic{
+							Level:      "WARNING",
+							Message:    fmt.Sprintf("Component '%s' declares icon '%s' in @DesignerComponent but it does not exist in the assets/ directory.", comp.Name, cleanIcon),
+							File:       "assets/" + cleanIcon,
+							Suggestion: fmt.Sprintf("Place '%s' inside the 'assets/' directory of your project.", cleanIcon),
+						})
+					} else {
+						// Any other Stat failure (permissions, I/O)
+						// is not "the file exists" — say the check
+						// itself could not run, instead of passing
+						// silently.
+						diags = append(diags, Diagnostic{
+							Level:      "WARNING",
+							Message:    fmt.Sprintf("Component '%s' declares icon '%s' in @DesignerComponent but it could not be checked: %v.", comp.Name, cleanIcon, err),
+							File:       "assets/" + cleanIcon,
+							Suggestion: fmt.Sprintf("Check that '%s' is readable inside the 'assets/' directory of your project.", cleanIcon),
+						})
+					}
 				}
 			}
 		}
@@ -211,14 +259,35 @@ func (r *AssetIntegrityRule) Check(fs *services.FileService, cfg *config.Config,
 	// 2. Validate configuration assets declared in aixfy.yml
 	if cfg != nil && len(cfg.Assets) > 0 {
 		for _, asset := range cfg.Assets {
-			assetPath := filepath.Join(assetsDir, asset)
-			if _, err := os.Stat(assetPath); os.IsNotExist(err) {
+			if assetEscapesAssets(asset) {
 				diags = append(diags, Diagnostic{
 					Level:      "ERROR",
-					Message:    fmt.Sprintf("Asset '%s' is declared in aixfy.yml but does not exist in the assets/ directory.", asset),
+					Message:    fmt.Sprintf("Asset '%s' is declared in aixfy.yml but the path escapes the assets/ directory.", asset),
 					File:       "aixfy.yml",
-					Suggestion: fmt.Sprintf("Place '%s' inside the 'assets/' directory or remove it from aixfy.yml.", asset),
+					Suggestion: "Use a plain file name inside the 'assets/' directory.",
 				})
+				continue
+			}
+			assetPath := filepath.Join(assetsDir, asset)
+			if _, err := os.Stat(assetPath); err != nil {
+				if os.IsNotExist(err) {
+					diags = append(diags, Diagnostic{
+						Level:      "ERROR",
+						Message:    fmt.Sprintf("Asset '%s' is declared in aixfy.yml but does not exist in the assets/ directory.", asset),
+						File:       "aixfy.yml",
+						Suggestion: fmt.Sprintf("Place '%s' inside the 'assets/' directory or remove it from aixfy.yml.", asset),
+					})
+				} else {
+					// Any other Stat failure (permissions, I/O)
+					// is not "the file exists" — fail loudly
+					// instead of passing silently.
+					diags = append(diags, Diagnostic{
+						Level:      "ERROR",
+						Message:    fmt.Sprintf("Asset '%s' is declared in aixfy.yml but it could not be checked: %v.", asset, err),
+						File:       "aixfy.yml",
+						Suggestion: fmt.Sprintf("Check that '%s' is readable inside the 'assets/' directory.", asset),
+					})
+				}
 			}
 		}
 	}
