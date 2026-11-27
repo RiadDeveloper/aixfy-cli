@@ -303,6 +303,48 @@ func TestEnsureEditorFilesCreatesMissing(t *testing.T) {
 	}
 }
 
+func TestEnsureEditorFilesWarnsOnClassesJarError(t *testing.T) {
+	// NEW-11: a provided dependency whose classes jar cannot be
+	// resolved must be warned about, not silently dropped from
+	// provided-deps.xml — the same silent skip A-P2-11 fixed in
+	// collectEditorJars. A "pom" artifact carries no classes and
+	// is still skipped silently.
+	dir := t.TempDir()
+	dc := testDepsCommand(t, dir)
+
+	provided := []resolver.Artifact{
+		{Coordinate: "com.example:prov:1.0", ArtifactFile: "/libs/prov-1.0.jar", Packaging: "jar", SourcesJar: "/libs/prov-1.0-sources.jar"},
+		{Coordinate: "com.example:weird:1.0", ArtifactFile: "/tmp/weird-1.0.bundle", Packaging: "bundle"},
+		{Coordinate: "com.example:bom:1.0", ArtifactFile: "/tmp/bom-1.0.pom", Packaging: "pom"},
+	}
+	// IntelliJ only: the Eclipse branch would warn for the same
+	// artifact through collectEditorJars (A-P2-11), so only the
+	// IntelliJ path isolates the provided-deps.xml loop.
+	var ensureErr error
+	out := captureStdout(t, func() {
+		ensureErr = dc.ensureEditorFiles(provided, nil, editorIntellij)
+	})
+	if ensureErr != nil {
+		t.Fatalf("ensureEditorFiles: %v", ensureErr)
+	}
+	if !strings.Contains(out, "com.example:weird:1.0") {
+		t.Errorf("no warning naming the skipped artifact, output:\n%s", out)
+	}
+	if strings.Contains(out, "com.example:bom:1.0") {
+		t.Errorf("pom artifact was warned about, want it skipped silently:\n%s", out)
+	}
+	providedDeps, err := os.ReadFile(filepath.Join(dir, ".idea", "libraries", "provided-deps.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(providedDeps), "/libs/prov-1.0.jar") {
+		t.Errorf("provided-deps.xml does not list the good provided jar:\n%s", providedDeps)
+	}
+	if strings.Contains(string(providedDeps), "weird") {
+		t.Errorf("provided-deps.xml lists the unresolvable artifact:\n%s", providedDeps)
+	}
+}
+
 func TestEnsureEditorFilesFillsPartial(t *testing.T) {
 	// .idea exists but misc.xml/modules.xml/local-deps.xml/.iml are
 	// missing, and .project exists without .classpath: each missing

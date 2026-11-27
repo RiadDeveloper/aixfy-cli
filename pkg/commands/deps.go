@@ -1871,6 +1871,11 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 				if art.SourcesJar != "" {
 					providedSources = append(providedSources, filepath.ToSlash(art.SourcesJar))
 				}
+			} else if dc.lgr != nil {
+				// NEW-11: a ClassesJar failure must be loud, not
+				// a silent drop from provided-deps.xml — the same
+				// warn pattern A-P2-11 used in collectEditorJars.
+				dc.lgr.Warn(fmt.Sprintf("Skipping dependency %s in editor files: %v", art.Coordinate, err))
 			}
 		}
 
