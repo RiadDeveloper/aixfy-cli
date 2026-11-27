@@ -849,29 +849,50 @@ func InjectDesignerComponent(filePath string, designerComponent string) error {
 	return os.WriteFile(filePath, []byte(srcContent), 0644)
 }
 
-// ParseUsesLibraries parses @UsesLibraries annotation from code
+// ParseUsesLibraries parses @UsesLibraries annotation from code.
+// The search runs on comment- and literal-stripped source
+// (D-P2-35): a commented-out annotation — `// @UsesLibraries(...)`
+// or inside `/* ... */` — used to be read as if it were live,
+// and so did `@UsesLibraries` mentioned inside a string literal.
+// Both strippers blank with spaces, preserving byte positions, so
+// the annotation and its parens are located in the stripped text
+// while the library names are read from the original at the same
+// offsets. A quoted string inside a comment within the parens is
+// skipped too (it is blank in the comment-stripped text).
 func ParseUsesLibraries(filePath string) (map[string]bool, error) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, err
 	}
 	content := string(data)
+	// code is the searchable text: comments and string/char
+	// literals blanked, positions unchanged. noComments keeps
+	// literals intact and blanks only comments, so a quoted
+	// name found in the original can be checked against it.
+	code := stripJavaLiterals(stripJavaComments(content))
+	noComments := stripJavaComments(content)
 	libs := make(map[string]bool)
 
-	idx := strings.Index(content, "@UsesLibraries")
-	for idx != -1 {
-		start := strings.Index(content[idx:], "(")
-		if start == -1 {
+	reStr := regexp.MustCompile(`"([^"]+)"`)
+	cursor := 0
+	for {
+		rel := strings.Index(code[cursor:], "@UsesLibraries")
+		if rel == -1 {
 			break
 		}
-		start = idx + start
+		idx := cursor + rel
+		relParen := strings.Index(code[idx:], "(")
+		if relParen == -1 {
+			break
+		}
+		start := idx + relParen
 
 		parenCount := 1
 		end := -1
-		for i := start + 1; i < len(content); i++ {
-			if content[i] == '(' {
+		for i := start + 1; i < len(code); i++ {
+			if code[i] == '(' {
 				parenCount++
-			} else if content[i] == ')' {
+			} else if code[i] == ')' {
 				parenCount--
 				if parenCount == 0 {
 					end = i
@@ -879,25 +900,29 @@ func ParseUsesLibraries(filePath string) (map[string]bool, error) {
 				}
 			}
 		}
-
-		if end != -1 {
-			decl := content[start+1 : end]
-			reStr := regexp.MustCompile(`"([^"]+)"`)
-			matches := reStr.FindAllStringSubmatch(decl, -1)
-			for _, m := range matches {
-				// Preserve case: library file names are case-sensitive
-				// on Linux. Callers lowercase only when comparing
-				// against a lowercased lookup map.
-				libName := strings.TrimSpace(m[1])
-				if libName != "" {
-					libs[libName] = true
-				}
-			}
-			content = content[end+1:]
-			idx = strings.Index(content, "@UsesLibraries")
-		} else {
+		if end == -1 {
 			break
 		}
+
+		decl := content[start+1 : end]
+		for _, m := range reStr.FindAllStringSubmatchIndex(decl, -1) {
+			libName := strings.TrimSpace(decl[m[2]:m[3]])
+			if libName == "" {
+				continue
+			}
+			// The name must survive comment-stripping at the
+			// same span: a quoted string inside a comment in
+			// the parens is spaces there, not the name.
+			abs := start + 1 + m[2]
+			if noComments[abs:abs+m[3]-m[2]] != decl[m[2]:m[3]] {
+				continue
+			}
+			// Preserve case: library file names are case-sensitive
+			// on Linux. Callers lowercase only when comparing
+			// against a lowercased lookup map.
+			libs[libName] = true
+		}
+		cursor = end + 1
 	}
 	return libs, nil
 }

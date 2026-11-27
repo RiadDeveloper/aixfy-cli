@@ -10,6 +10,71 @@ import (
 	"testing"
 )
 
+func TestParseUsesLibrariesSkipsComments(t *testing.T) {
+	// D-P2-35: ParseUsesLibraries read commented-out
+	// annotations as if they were live (and @UsesLibraries
+	// mentioned inside a string literal). Only the real
+	// annotation's libraries must come back.
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "TestComponent.java")
+	mockContent := `package com.example;
+
+// @UsesLibraries(libraries = {"commented-line.jar"})
+/*
+@UsesLibraries(libraries = {"commented-block.jar"})
+*/
+@UsesLibraries(libraries = {"real.jar"})
+public class TestComponent {
+	public static final String NOTE = "@UsesLibraries(libraries = {\"string-mention.jar\"})";
+	@UsesLibraries(libraries = {"method.jar"} /* "comment-quoted.jar" */)
+	public void test() {}
+}
+`
+	if err := os.WriteFile(filePath, []byte(mockContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	libs, err := ParseUsesLibraries(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"real.jar", "method.jar"} {
+		if !libs[want] {
+			t.Errorf("expected library %s to be parsed, but it was not (got %v)", want, libs)
+		}
+	}
+	for _, fake := range []string{"commented-line.jar", "commented-block.jar", "string-mention.jar", "comment-quoted.jar"} {
+		if libs[fake] {
+			t.Errorf("commented-out/string-mentioned library %s must not be parsed (got %v)", fake, libs)
+		}
+	}
+	if len(libs) != 2 {
+		t.Errorf("expected 2 parsed libraries, got %v", libs)
+	}
+}
+
+func TestParseUsesLibrariesSkipsCommentsKotlin(t *testing.T) {
+	// D-P2-35, Kotlin form: a // comment and a string template
+	// mention must not count; the real annotation still parses.
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "KtExt.kt")
+	mockContent := "package com.example\n\n// @UsesLibraries(libraries = [\"commented.jar\"])\n@UsesLibraries(libraries = [\"real-kt.jar\"])\nclass KtExt {\n    val note = \"@UsesLibraries(libraries = [\\\"template.jar\\\"])\"\n}\n"
+	if err := os.WriteFile(filePath, []byte(mockContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	libs, err := ParseUsesLibraries(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !libs["real-kt.jar"] {
+		t.Errorf("expected real-kt.jar to be parsed (got %v)", libs)
+	}
+	for _, fake := range []string{"commented.jar", "template.jar"} {
+		if libs[fake] {
+			t.Errorf("commented-out/mentioned library %s must not be parsed (got %v)", fake, libs)
+		}
+	}
+}
+
 func TestParseUsesLibraries(t *testing.T) {
 	tmpDir := t.TempDir()
 	filePath := filepath.Join(tmpDir, "TestComponent.java")
