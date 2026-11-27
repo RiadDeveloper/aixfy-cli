@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
@@ -173,6 +175,13 @@ func javaMajorFromVersionOutput(out string) (int, bool) {
 
 var javaHomeVersionRe = regexp.MustCompile(`(?i)(?:jdk|java|temurin|openjdk)[-_]?(\d{1,2})`)
 
+// javaVersionProbeTimeout bounds every `java -version` probe
+// (B-P2-25): a hung java used to hang `aixfy ide` (jdkMajorVersion)
+// and `aixfy ci` (ciJavaVersion) with no timeout. 10s, the same
+// bound doctor's checkJava uses. A variable, not a constant, so
+// tests can shorten it.
+var javaVersionProbeTimeout = 10 * time.Second
+
 // javaMajorFromPath pulls a major version out of a java_home path
 // such as /usr/lib/jvm/java-21-openjdk or ~/tools/jdk-17.
 func javaMajorFromPath(path string) (int, bool) {
@@ -199,7 +208,12 @@ func ciJavaVersion(fs *services.FileService, cfg *config.Config) int {
 		resolved := false
 		fs.SetJavaHome(cfg.JavaHome)
 		if home, err := fs.JavaHomeDir(); err == nil {
-			if out, err := exec.Command(filepath.Join(home, "bin", "java"), "-version").CombinedOutput(); err == nil {
+			// Bounded (B-P2-25): a hung java used to hang `aixfy ci`
+			// with no timeout, same as jdkMajorVersion.
+			ctx, cancel := context.WithTimeout(context.Background(), javaVersionProbeTimeout)
+			out, err := exec.CommandContext(ctx, filepath.Join(home, "bin", "java"), "-version").CombinedOutput()
+			cancel()
+			if err == nil {
 				if pv, ok := javaMajorFromVersionOutput(string(out)); ok {
 					v = pv
 					resolved = true

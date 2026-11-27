@@ -14,6 +14,7 @@ package commands
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -290,13 +291,16 @@ func relativizePathMap(projectDir string, m map[string]string) map[string]string
 }
 
 // jdkMajorVersion runs <jdkHome>/bin/java -version and returns the major
-// version (17 for "17.0.21", 8 for "1.8.x").
+// version (17 for "17.0.21", 8 for "1.8.x"). The probe is bounded
+// (B-P2-25): a hung java used to hang `aixfy ide` with no timeout.
 func jdkMajorVersion(jdkHome string) (int, error) {
 	javaExe := filepath.Join(jdkHome, "bin", "java")
 	if runtime.GOOS == "windows" {
 		javaExe += ".exe"
 	}
-	cmd := exec.Command(javaExe, "-version")
+	ctx, cancel := context.WithTimeout(context.Background(), javaVersionProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, javaExe, "-version")
 	var out bytes.Buffer
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {

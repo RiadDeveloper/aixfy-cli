@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
@@ -386,6 +387,36 @@ func TestJavaRuntimeNameRealJDK(t *testing.T) {
 	}
 	if major, err := jdkMajorVersion(jdkHome); err != nil || major < 8 {
 		t.Fatalf("jdkMajorVersion(%q) = %d, %v", jdkHome, major, err)
+	}
+}
+
+// TestJdkMajorVersionTimesOut (B-P2-25): a hung `java -version`
+// used to hang `aixfy ide` forever — the probe is now bounded by
+// javaVersionProbeTimeout.
+func TestJdkMajorVersionTimesOut(t *testing.T) {
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A fake java that never answers. exec replaces the shell with
+	// sleep, so the sleeper IS the direct child: CommandContext
+	// kills the direct child, and the probe returns promptly. (A
+	// plain `sleep` call would leave the sleeper as a grandchild
+	// holding the pipe open past the kill — Go only kills the
+	// direct child — and the probe would wait out the sleep.)
+	if err := os.WriteFile(filepath.Join(binDir, "java"), []byte("#!/bin/sh\nexec /bin/sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := javaVersionProbeTimeout
+	javaVersionProbeTimeout = 100 * time.Millisecond
+	defer func() { javaVersionProbeTimeout = old }()
+	start := time.Now()
+	if _, err := jdkMajorVersion(dir); err == nil {
+		t.Fatal("jdkMajorVersion with a hung java: want an error, got none")
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("jdkMajorVersion with a hung java took %v, want it bounded", elapsed)
 	}
 }
 
