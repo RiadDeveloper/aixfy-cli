@@ -223,26 +223,8 @@ func DefaultLocalRepository() *LocalRepository {
 	// The dependency store lives under the tool tree: in the new
 	// layout at <install root>/dependencies, in the old layout at
 	// <install root>/lib/dependencies (toolTreeParent below maps
-	// the old root). isToolTreeDir mirrors the portable detection
-	// in services (this package cannot import it): any new-layout
-	// tool dir (platform/, runtime/, compilers/, optimizers/),
-	// the processor jar under tools/ (a bare tools/ dir alone is
-	// not a marker), or a lib/ dir marks the new or old layout
-	// respectively.
-	isToolTreeDir := func(dir string) bool {
-		for _, sub := range []string{"platform", "runtime", "compilers", "optimizers"} {
-			if fi, err := os.Stat(filepath.Join(dir, sub)); err == nil && fi.IsDir() {
-				return true
-			}
-		}
-		if fi, err := os.Stat(filepath.Join(dir, "tools", "aixfy-processor.jar")); err == nil && !fi.IsDir() {
-			return true
-		}
-		if fi, err := os.Stat(filepath.Join(dir, "lib")); err == nil && fi.IsDir() {
-			return true
-		}
-		return false
-	}
+	// the old root). The tool-tree gate is paths.IsToolTreeDir —
+	// the single copy shared with pkg/services.
 	toolTreeParent := func(dir string) string {
 		if fi, err := os.Stat(filepath.Join(dir, "lib")); err == nil && fi.IsDir() {
 			if _, err := os.Stat(filepath.Join(dir, "platform")); err != nil {
@@ -256,7 +238,7 @@ func DefaultLocalRepository() *LocalRepository {
 	exePath, errExe := os.Executable()
 	if errExe == nil {
 		exeDir := filepath.Dir(exePath)
-		if isToolTreeDir(exeDir) {
+		if paths.IsToolTreeDir(exeDir) {
 			hasLocalLib = true
 			localRepoPath = dependencyStorePath(toolTreeParent(exeDir))
 		}
@@ -264,7 +246,7 @@ func DefaultLocalRepository() *LocalRepository {
 	if !hasLocalLib {
 		cwd, errCwd := os.Getwd()
 		if errCwd == nil {
-			if isToolTreeDir(cwd) {
+			if paths.IsToolTreeDir(cwd) {
 				hasLocalLib = true
 				localRepoPath = dependencyStorePath(toolTreeParent(cwd))
 			}

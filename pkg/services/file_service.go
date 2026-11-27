@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"aixfy/pkg/paths"
 )
 
 type FileService struct {
@@ -60,36 +62,6 @@ func (fs *FileService) SetConfigFile(path string) {
 	fs.configFileOverride = filepath.Clean(path)
 }
 
-// isToolTreeDir reports whether dir holds an aixfy tool tree: the
-// new layout (tool dirs at the top level — platform/ is
-// distinctive, and tools/aixfy-processor.jar is unambiguous) or
-// the old layout (a lib/ dir). Used for portable detection: a
-// project directory that merely happens to contain a tools/ folder
-// must not count, so a bare tools/ dir alone is not a marker.
-// isToolTreeDir reports whether dir holds (part of) an aixfy tool
-// tree: any of the new-layout tool dirs (platform/, runtime/,
-// compilers/, optimizers/), the processor jar under tools/ (a bare
-// tools/ dir alone is NOT a marker — too generic a name), or the
-// old-layout lib/ wrapper. A partial tree still counts: the marker
-// only says "look here", every resolution still stats the exact
-// file it wants. User-data dirs (dependencies/, cache/) never mark
-// a tree — without that, ~/.aixfy would shadow a project's own
-// lib/ tree for those same names.
-func isToolTreeDir(dir string) bool {
-	for _, sub := range []string{"platform", "runtime", "compilers", "optimizers"} {
-		if fi, err := os.Stat(filepath.Join(dir, sub)); err == nil && fi.IsDir() {
-			return true
-		}
-	}
-	if fi, err := os.Stat(filepath.Join(dir, "tools", "aixfy-processor.jar")); err == nil && !fi.IsDir() {
-		return true
-	}
-	if fi, err := os.Stat(filepath.Join(dir, "lib")); err == nil && fi.IsDir() {
-		return true
-	}
-	return false
-}
-
 func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
 	// A nil logger is legal: the constructor warns on its own
 	// paths (AIXFY_ANDROID_HOME / AIXFY_DATA_DIR), so default to
@@ -109,11 +81,11 @@ func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
 	// in cwd. If it does, we are in portable mode and prioritize
 	// the local installation directory.
 	isPortable := false
-	if exeDir != "" && isToolTreeDir(exeDir) {
+	if exeDir != "" && paths.IsToolTreeDir(exeDir) {
 		homeDir = exeDir
 		isPortable = true
 	}
-	if !isPortable && isToolTreeDir(cwd) {
+	if !isPortable && paths.IsToolTreeDir(cwd) {
 		// The tool tree was found in the cwd, so the cwd IS the
 		// home dir — not the executable dir, which may live
 		// elsewhere entirely.
@@ -138,7 +110,7 @@ func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
 				// names the env var as the cause. A directory that
 				// does not exist yet stays silent — extraction
 				// simply has not run on first launch.
-				if fi, err := os.Stat(homeDir); err == nil && fi.IsDir() && !isToolTreeDir(homeDir) {
+				if fi, err := os.Stat(homeDir); err == nil && fi.IsDir() && !paths.IsToolTreeDir(homeDir) {
 					lgr.Warn("AIXFY_ANDROID_HOME points at " + homeDir + ", which holds no Aixfy tool tree (no platform/, runtime/, compilers/, optimizers/ or tools/aixfy-processor.jar) — the app may have extracted the bundle elsewhere, or extraction failed.")
 				}
 			}
@@ -323,7 +295,7 @@ func (fs *FileService) toolRoot() (string, bool) {
 		if base == "" {
 			continue
 		}
-		if isToolTreeDir(base) {
+		if paths.IsToolTreeDir(base) {
 			if fi, err := os.Stat(filepath.Join(base, "lib")); err == nil && fi.IsDir() {
 				// Old layout — but only when the new-layout
 				// markers are absent: an install mid-migration
@@ -379,7 +351,7 @@ func (fs *FileService) ResolveLibPath(subPaths ...string) (string, bool) {
 	// <project>/lib/cache.
 	roots := []string{}
 	for _, base := range []string{exeDir, fs.Cwd, fs.AIXFYHomeDir} {
-		if base != "" && isToolTreeDir(base) {
+		if base != "" && paths.IsToolTreeDir(base) {
 			roots = append(roots, base)
 		}
 	}

@@ -84,6 +84,33 @@ func ExpandHome(path string) string {
 	return path
 }
 
+// IsToolTreeDir reports whether dir holds (part of) an aixfy tool
+// tree: any of the new-layout tool dirs (platform/, runtime/,
+// compilers/, optimizers/), the processor jar under tools/ (a bare
+// tools/ dir alone is NOT a marker — too generic a name), or the
+// old-layout lib/ wrapper. A partial tree still counts: the marker
+// only says "look here", every resolution still stats the exact
+// file it wants. User-data dirs (dependencies/, cache/) never mark
+// a tree — without that gate, ~/.aixfy would shadow a project's own
+// lib/ tree for those same names. Single copy shared by
+// pkg/services (portable detection) and pkg/resolver (dependency
+// store location); the resolver cannot import services, so it
+// lives here.
+func IsToolTreeDir(dir string) bool {
+	for _, sub := range []string{"platform", "runtime", "compilers", "optimizers"} {
+		if fi, err := os.Stat(filepath.Join(dir, sub)); err == nil && fi.IsDir() {
+			return true
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "tools", "aixfy-processor.jar")); err == nil && !fi.IsDir() {
+		return true
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "lib")); err == nil && fi.IsDir() {
+		return true
+	}
+	return false
+}
+
 // HasExtFold reports whether s ends with ext, ignoring case — so a
 // file named Foo.JAVA or lib.AAR is recognised on case-insensitive
 // filesystems (Windows, default macOS) instead of being silently
