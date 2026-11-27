@@ -2904,7 +2904,6 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 	libraryJars = bc.deduplicateClasspathJars(libraryJars)
-	libraryJars = bc.deduplicateStrictClasspathJars(libraryJars)
 
 	androidJar, err := bc.lib.AndroidJarForConfig(cfg)
 	if err != nil {
@@ -2979,7 +2978,6 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 	libraryJars = bc.deduplicateClasspathJars(libraryJars)
-	libraryJars = bc.deduplicateStrictClasspathJars(libraryJars)
 	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
 	libraryJars, err = bc.trimOverlappingClasspathJars(libraryJars, bc.fs.BuildFilesDir())
 	if err != nil {
@@ -3074,7 +3072,6 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 	libraryJars = bc.deduplicateClasspathJars(libraryJars)
-	libraryJars = bc.deduplicateStrictClasspathJars(libraryJars)
 	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
 	libraryJars, err = bc.trimOverlappingClasspathJars(libraryJars, bc.fs.BuildFilesDir())
 	if err != nil {
@@ -4820,7 +4817,10 @@ func (bc *BuildCommand) getJavaMajorVersion() int {
 }
 
 // deduplicateClasspathJars drops jars that add nothing new — and ONLY
-// those. The dedup decision is per class, not per jar: a jar is dropped
+// those. This is the single dedup pass over a library classpath:
+// the old second pass (deduplicateStrictClasspathJars, A-IMP-1) did
+// exactly the same per-class check, so after this pass ran it could
+// never drop anything — it was a no-op and is gone. The dedup decision is per class, not per jar: a jar is dropped
 // only when every one of its classes is already provided by an earlier
 // jar. The old rule dropped a jar at >90% overlap, silently losing the
 // unique classes in its remaining <10% (and the android.jar filter
@@ -4996,64 +4996,6 @@ func writeTrimmedJar(src *zip.ReadCloser, dst string, seen map[string]bool) erro
 		rc.Close()
 	}
 	return nil
-}
-
-// deduplicateStrictClasspathJars is the strict pass over the library
-// classpath for R8/ProGuard/D8: a jar is dropped only when EVERY one
-// of its classes is already provided by an earlier jar. The old rule
-// dropped any jar with even a single duplicate class, which silently
-// lost the jar's unique classes: runtime/annotations.jar
-// shares most classes with AndroidRuntime.jar (SimpleFunction,
-// SimpleProperty, ...) but is the ONLY jar carrying the short
-// annotations Component/Designer/Event/Function/Property, so R8
-// failed every short-annotation build with "Missing class
-// com.google.appinventor.components.annotations.Component" (J04,
-// 2026-11-22). Partially-overlapping jars are NOT dropped here —
-// trimOverlappingClasspathJars below rewrites them to their unique
-// classes instead, because R8 rejects any duplicate class on the
-// classpath ("Classpath type already present"). A dropped jar is
-// logged at warning level with its class count, so the loss is
-// visible — with this rule a dropped jar loses no unique class by
-// construction, same as deduplicateClasspathJars above.
-func (bc *BuildCommand) deduplicateStrictClasspathJars(jarPaths []string) []string {
-	seenClasses := make(map[string]bool)
-	var finalJars []string
-
-	for _, path := range jarPaths {
-		r, err := zip.OpenReader(path)
-		if err != nil {
-			finalJars = append(finalJars, path)
-			continue
-		}
-		var classes []string
-		for _, f := range r.File {
-			if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
-				classes = append(classes, f.Name)
-			}
-		}
-		r.Close()
-
-		if len(classes) == 0 {
-			finalJars = append(finalJars, path)
-			continue
-		}
-
-		dupCount := 0
-		for _, cls := range classes {
-			if seenClasses[cls] {
-				dupCount++
-			}
-		}
-		if dupCount == len(classes) {
-			bc.lgr.Warn(fmt.Sprintf("Strict dedup: removing duplicate classpath jar: %s (all %d classes already on the classpath)", filepath.Base(path), len(classes)))
-			continue
-		}
-		for _, cls := range classes {
-			seenClasses[cls] = true
-		}
-		finalJars = append(finalJars, path)
-	}
-	return finalJars
 }
 
 // filterJarsAgainstLibJar removes from jarPaths any jar whose classes

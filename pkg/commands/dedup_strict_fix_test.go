@@ -7,15 +7,18 @@ import (
 	"testing"
 )
 
-// TestDeduplicateStrictClasspathJarsKeepsUniqueClasses: the strict
-// dedup must drop a jar only when EVERY class in it is already on the
+// TestDeduplicateClasspathJarsKeepsUniqueClasses: the dedup must
+// drop a jar only when EVERY class in it is already on the
 // classpath. The old rule dropped any jar with a single duplicate
 // class, which silently lost unique classes — runtime/
 // annotations.jar shares most classes with AndroidRuntime.jar but is
 // the only jar carrying the short annotations Component/Designer/
 // Event/Function/Property, so R8 failed every short-annotation build
 // with "Missing class ...annotations.Component" (J04, 2026-11-22).
-func TestDeduplicateStrictClasspathJarsKeepsUniqueClasses(t *testing.T) {
+// (A-IMP-1: the old second pass deduplicateStrictClasspathJars did
+// exactly this same check, so it was merged into this one function;
+// this test now exercises the single pass.)
+func TestDeduplicateClasspathJarsKeepsUniqueClasses(t *testing.T) {
 	bc := newTestBuildCommand()
 	// Jar A: the "AndroidRuntime" side — long annotations + runtime.
 	jarA := makeTestClassJar(t,
@@ -39,19 +42,19 @@ func TestDeduplicateStrictClasspathJarsKeepsUniqueClasses(t *testing.T) {
 		"com/google/appinventor/components/annotations/SimpleFunction.class",
 	)
 
-	kept := bc.deduplicateStrictClasspathJars([]string{jarA, jarB, jarC})
+	kept := bc.deduplicateClasspathJars([]string{jarA, jarB, jarC})
 	if len(kept) != 2 {
-		t.Fatalf("strict dedup kept %d jars, want 2 (A and B); got %v", len(kept), kept)
+		t.Fatalf("dedup kept %d jars, want 2 (A and B); got %v", len(kept), kept)
 	}
 	if kept[0] != jarA || kept[1] != jarB {
-		t.Fatalf("strict dedup kept %v, want [%s %s]", kept, jarA, jarB)
+		t.Fatalf("dedup kept %v, want [%s %s]", kept, jarA, jarB)
 	}
 
 	// A jar with no overlap at all is always kept.
 	jarD := makeTestClassJar(t, "com/example/OnlyHere.class")
-	kept = bc.deduplicateStrictClasspathJars([]string{jarA, jarD})
+	kept = bc.deduplicateClasspathJars([]string{jarA, jarD})
 	if len(kept) != 2 {
-		t.Fatalf("strict dedup kept %d jars, want 2 (A and D); got %v", len(kept), kept)
+		t.Fatalf("dedup kept %d jars, want 2 (A and D); got %v", len(kept), kept)
 	}
 }
 
