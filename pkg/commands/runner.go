@@ -1524,226 +1524,234 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		"❌  Exit",
 	}
 
-	fmt.Println("Select a command to execute:")
-	for i, opt := range options {
-		fmt.Printf("  [%d] %s\n", i+1, opt)
-	}
-	fmt.Println()
-
+	// A-IMP-5: the menu loops: showing the usage help returns to
+	// the menu instead of falling out of the function (and out of
+	// the program). Every other choice still ends the process with
+	// os.Exit, as before.
 	reader := bufio.NewReader(os.Stdin)
-	var choice int
 	for {
-		fmt.Print("Enter selection (1-7): ")
-		input, err := reader.ReadString('\n')
-		if err != nil {
-			menuInputError()
+		fmt.Println("Select a command to execute:")
+		for i, opt := range options {
+			fmt.Printf("  [%d] %s\n", i+1, opt)
 		}
-		input = strings.TrimSpace(input)
-		val, err := strconv.Atoi(input)
-		if err == nil && val >= 1 && val <= 7 {
-			choice = val - 1
-			break
-		}
-		fmt.Println(color.RedString("Invalid selection. Try again."))
-	}
+		fmt.Println()
 
-	switch choice {
-	case 0: // Build
-		fmt.Println("\nSelect build mode:")
-		fmt.Println("  [1] ⚡ Standard Build")
-		fmt.Println("  [2] 🔒 Optimized Build (shrinks & obfuscates using ProGuard)")
-		var optChoice int
+		var choice int
 		for {
-			fmt.Print("Enter selection (1-2): ")
+			fmt.Print("Enter selection (1-7): ")
 			input, err := reader.ReadString('\n')
 			if err != nil {
 				menuInputError()
 			}
 			input = strings.TrimSpace(input)
 			val, err := strconv.Atoi(input)
-			if err == nil && val >= 1 && val <= 2 {
-				optChoice = val - 1
+			if err == nil && val >= 1 && val <= 7 {
+				choice = val - 1
 				break
 			}
 			fmt.Println(color.RedString("Invalid selection. Try again."))
 		}
 
-		fmt.Println("\nEnable verbose logging?")
-		fmt.Println("  [1] No (standard logs)")
-		fmt.Println("  [2] Yes (detailed/debug logs)")
-		var verboseChoice int
-		for {
-			fmt.Print("Enter selection (1-2): ")
-			input, err := reader.ReadString('\n')
+		switch choice {
+		case 0: // Build
+			fmt.Println("\nSelect build mode:")
+			fmt.Println("  [1] ⚡ Standard Build")
+			fmt.Println("  [2] 🔒 Optimized Build (shrinks & obfuscates using ProGuard)")
+			var optChoice int
+			for {
+				fmt.Print("Enter selection (1-2): ")
+				input, err := reader.ReadString('\n')
+				if err != nil {
+					menuInputError()
+				}
+				input = strings.TrimSpace(input)
+				val, err := strconv.Atoi(input)
+				if err == nil && val >= 1 && val <= 2 {
+					optChoice = val - 1
+					break
+				}
+				fmt.Println(color.RedString("Invalid selection. Try again."))
+			}
+
+			fmt.Println("\nEnable verbose logging?")
+			fmt.Println("  [1] No (standard logs)")
+			fmt.Println("  [2] Yes (detailed/debug logs)")
+			var verboseChoice int
+			for {
+				fmt.Print("Enter selection (1-2): ")
+				input, err := reader.ReadString('\n')
+				if err != nil {
+					menuInputError()
+				}
+				input = strings.TrimSpace(input)
+				val, err := strconv.Atoi(input)
+				if err == nil && val >= 1 && val <= 2 {
+					verboseChoice = val - 1
+					break
+				}
+				fmt.Println(color.RedString("Invalid selection. Try again."))
+			}
+
+			lgr.Debug = verboseChoice == 1
+			builder := NewBuildCommand(fs, lgr, lib)
+			os.Exit(builder.Run(false, optChoice == 1, false, optChoice == 1, false, false, false, false, false, 0, false, false, false))
+
+		case 1: // Clean
+			fmt.Println("\nSelect clean mode:")
+			fmt.Println("  [1] 🧹 Standard Clean (deletes only build cache)")
+			fmt.Println("  [2] 🗑️  Deep Clean (deletes build cache and out directory)")
+			var cleanChoice int
+			for {
+				fmt.Print("Enter selection (1-2): ")
+				input, err := reader.ReadString('\n')
+				if err != nil {
+					menuInputError()
+				}
+				input = strings.TrimSpace(input)
+				val, err := strconv.Atoi(input)
+				if err == nil && val >= 1 && val <= 2 {
+					cleanChoice = val - 1
+					break
+				}
+				fmt.Println(color.RedString("Invalid selection. Try again."))
+			}
+
+			cleaner := NewCleanCommand(fs, lgr)
+			os.Exit(cleaner.Run(cleanChoice == 1))
+
+		case 2: // Create
+			fmt.Print("\nEnter your extension name: ")
+			nameInput, err := reader.ReadString('\n')
 			if err != nil {
 				menuInputError()
 			}
-			input = strings.TrimSpace(input)
-			val, err := strconv.Atoi(input)
-			if err == nil && val >= 1 && val <= 2 {
-				verboseChoice = val - 1
-				break
-			}
-			fmt.Println(color.RedString("Invalid selection. Try again."))
-		}
+			name := strings.TrimSpace(nameInput)
 
-		lgr.Debug = verboseChoice == 1
-		builder := NewBuildCommand(fs, lgr, lib)
-		os.Exit(builder.Run(false, optChoice == 1, false, optChoice == 1, false, false, false, false, false, 0, false, false, false))
-
-	case 1: // Clean
-		fmt.Println("\nSelect clean mode:")
-		fmt.Println("  [1] 🧹 Standard Clean (deletes only build cache)")
-		fmt.Println("  [2] 🗑️  Deep Clean (deletes build cache and out directory)")
-		var cleanChoice int
-		for {
-			fmt.Print("Enter selection (1-2): ")
-			input, err := reader.ReadString('\n')
+			fmt.Print("Package name (e.g. com.example): ")
+			pkgInput, err := reader.ReadString('\n')
 			if err != nil {
 				menuInputError()
 			}
-			input = strings.TrimSpace(input)
-			val, err := strconv.Atoi(input)
-			if err == nil && val >= 1 && val <= 2 {
-				cleanChoice = val - 1
-				break
-			}
-			fmt.Println(color.RedString("Invalid selection. Try again."))
-		}
+			pkg := strings.TrimSpace(pkgInput)
 
-		cleaner := NewCleanCommand(fs, lgr)
-		os.Exit(cleaner.Run(cleanChoice == 1))
-
-	case 2: // Create
-		fmt.Print("\nEnter your extension name: ")
-		nameInput, err := reader.ReadString('\n')
-		if err != nil {
-			menuInputError()
-		}
-		name := strings.TrimSpace(nameInput)
-
-		fmt.Print("Package name (e.g. com.example): ")
-		pkgInput, err := reader.ReadString('\n')
-		if err != nil {
-			menuInputError()
-		}
-		pkg := strings.TrimSpace(pkgInput)
-
-		fmt.Print("Author name: ")
-		authorInput, err := reader.ReadString('\n')
-		if err != nil {
-			menuInputError()
-		}
-		authorName := strings.TrimSpace(authorInput)
-
-		fmt.Println("\nLanguage:")
-		fmt.Println("  [1] Java")
-		fmt.Println("  [2] Kotlin")
-		var langChoice string
-		for {
-			fmt.Print("Enter selection (1-2): ")
-			input, err := reader.ReadString('\n')
+			fmt.Print("Author name: ")
+			authorInput, err := reader.ReadString('\n')
 			if err != nil {
 				menuInputError()
 			}
-			input = strings.TrimSpace(input)
-			if input == "1" {
-				langChoice = "Java"
-				break
-			} else if input == "2" {
-				langChoice = "Kotlin"
-				break
+			authorName := strings.TrimSpace(authorInput)
+
+			fmt.Println("\nLanguage:")
+			fmt.Println("  [1] Java")
+			fmt.Println("  [2] Kotlin")
+			var langChoice string
+			for {
+				fmt.Print("Enter selection (1-2): ")
+				input, err := reader.ReadString('\n')
+				if err != nil {
+					menuInputError()
+				}
+				input = strings.TrimSpace(input)
+				if input == "1" {
+					langChoice = "Java"
+					break
+				} else if input == "2" {
+					langChoice = "Kotlin"
+					break
+				}
+				fmt.Println(color.RedString("Invalid selection. Try again."))
 			}
-			fmt.Println(color.RedString("Invalid selection. Try again."))
+
+			fmt.Println("\nKeep the typed case in the project and package names?")
+			fmt.Println("  [1] No (normalise: lower-case package, PascalCase class)")
+			fmt.Println("  [2] Yes (keep the typed case)")
+			var caseChoice int
+			for {
+				fmt.Print("Enter selection (1-2): ")
+				input, err := reader.ReadString('\n')
+				if err != nil {
+					menuInputError()
+				}
+				input = strings.TrimSpace(input)
+				val, err := strconv.Atoi(input)
+				if err == nil && val >= 1 && val <= 2 {
+					caseChoice = val - 1
+					break
+				}
+				fmt.Println(color.RedString("Invalid selection. Try again."))
+			}
+
+			fmt.Println("\nWrite the full aixfy.yml key set?")
+			fmt.Println("  [1] No (starter set)")
+			fmt.Println("  [2] Yes (full key set with defaults)")
+			var allChoice int
+			for {
+				fmt.Print("Enter selection (1-2): ")
+				input, err := reader.ReadString('\n')
+				if err != nil {
+					menuInputError()
+				}
+				input = strings.TrimSpace(input)
+				val, err := strconv.Atoi(input)
+				if err == nil && val >= 1 && val <= 2 {
+					allChoice = val - 1
+					break
+				}
+				fmt.Println(color.RedString("Invalid selection. Try again."))
+			}
+
+			scaffolder := NewCreateCommand(fs, lgr, lib)
+			// Editor 4 is "all three", the same default the `create`
+			// command uses: 2 is IntelliJ+Eclipse only, which used to
+			// silently skip the VS Code files here.
+			os.Exit(scaffolder.Run(name, pkg, authorName, langChoice, 4, caseChoice == 1, allChoice == 1))
+
+		case 3: // Deps
+			fmt.Println("\nChoose dependencies action:")
+			fmt.Println("  [1] 🔄 Sync - Synchronize dependencies")
+			fmt.Println("  [2] 🌳 Tree - Show dependency tree")
+			var actionChoice int
+			for {
+				fmt.Print("Enter selection (1-2): ")
+				input, err := reader.ReadString('\n')
+				if err != nil {
+					menuInputError()
+				}
+				input = strings.TrimSpace(input)
+				if input == "1" || input == "2" {
+					actionChoice, _ = strconv.Atoi(input)
+					break
+				}
+				fmt.Println(color.RedString("Invalid selection. Try again."))
+			}
+
+			deps := NewDepsCommand(fs, lgr, lib)
+			if actionChoice == 1 {
+				os.Exit(deps.RunSync(false, false, false, false, false))
+			} else {
+				os.Exit(deps.RunTree())
+			}
+
+		case 4: // Upgrade
+			upgrader := NewUpgradeCommand(fs, lgr)
+			os.Exit(upgrader.Run(false, "", ""))
+
+		case 5: // Usage
+			fmt.Println("\nRun the tool with individual commands to see specific options:")
+			fmt.Println("  aixfy build --help")
+			fmt.Println("  aixfy create --help")
+			fmt.Println("  aixfy clean --help")
+			fmt.Println("  aixfy deps --help")
+			fmt.Println("  aixfy sync --help")
+			fmt.Println("  aixfy sync build --help")
+			fmt.Println("  aixfy upgrade --help")
+			fmt.Println()
+			continue // back to the menu
+
+		case 6: // Exit
+			fmt.Println(color.New(color.FgHiBlack).Sprint("Goodbye!"))
+			os.Exit(0)
 		}
-
-		fmt.Println("\nKeep the typed case in the project and package names?")
-		fmt.Println("  [1] No (normalise: lower-case package, PascalCase class)")
-		fmt.Println("  [2] Yes (keep the typed case)")
-		var caseChoice int
-		for {
-			fmt.Print("Enter selection (1-2): ")
-			input, err := reader.ReadString('\n')
-			if err != nil {
-				menuInputError()
-			}
-			input = strings.TrimSpace(input)
-			val, err := strconv.Atoi(input)
-			if err == nil && val >= 1 && val <= 2 {
-				caseChoice = val - 1
-				break
-			}
-			fmt.Println(color.RedString("Invalid selection. Try again."))
-		}
-
-		fmt.Println("\nWrite the full aixfy.yml key set?")
-		fmt.Println("  [1] No (starter set)")
-		fmt.Println("  [2] Yes (full key set with defaults)")
-		var allChoice int
-		for {
-			fmt.Print("Enter selection (1-2): ")
-			input, err := reader.ReadString('\n')
-			if err != nil {
-				menuInputError()
-			}
-			input = strings.TrimSpace(input)
-			val, err := strconv.Atoi(input)
-			if err == nil && val >= 1 && val <= 2 {
-				allChoice = val - 1
-				break
-			}
-			fmt.Println(color.RedString("Invalid selection. Try again."))
-		}
-
-		scaffolder := NewCreateCommand(fs, lgr, lib)
-		// Editor 4 is "all three", the same default the `create`
-		// command uses: 2 is IntelliJ+Eclipse only, which used to
-		// silently skip the VS Code files here.
-		os.Exit(scaffolder.Run(name, pkg, authorName, langChoice, 4, caseChoice == 1, allChoice == 1))
-
-	case 3: // Deps
-		fmt.Println("\nChoose dependencies action:")
-		fmt.Println("  [1] 🔄 Sync - Synchronize dependencies")
-		fmt.Println("  [2] 🌳 Tree - Show dependency tree")
-		var actionChoice int
-		for {
-			fmt.Print("Enter selection (1-2): ")
-			input, err := reader.ReadString('\n')
-			if err != nil {
-				menuInputError()
-			}
-			input = strings.TrimSpace(input)
-			if input == "1" || input == "2" {
-				actionChoice, _ = strconv.Atoi(input)
-				break
-			}
-			fmt.Println(color.RedString("Invalid selection. Try again."))
-		}
-
-		deps := NewDepsCommand(fs, lgr, lib)
-		if actionChoice == 1 {
-			os.Exit(deps.RunSync(false, false, false, false, false))
-		} else {
-			os.Exit(deps.RunTree())
-		}
-
-	case 4: // Upgrade
-		upgrader := NewUpgradeCommand(fs, lgr)
-		os.Exit(upgrader.Run(false, "", ""))
-
-	case 5: // Usage
-		fmt.Println("\nRun the tool with individual commands to see specific options:")
-		fmt.Println("  aixfy build --help")
-		fmt.Println("  aixfy create --help")
-		fmt.Println("  aixfy clean --help")
-		fmt.Println("  aixfy deps --help")
-		fmt.Println("  aixfy sync --help")
-		fmt.Println("  aixfy sync build --help")
-		fmt.Println("  aixfy upgrade --help")
-
-	case 6: // Exit
-		fmt.Println(color.New(color.FgHiBlack).Sprint("Goodbye!"))
-		os.Exit(0)
 	}
 }
 
