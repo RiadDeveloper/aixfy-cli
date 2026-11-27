@@ -365,6 +365,28 @@ func findUsesFeatureDuplicate(nodes []*Node, nameAttr, required string) *Node {
 	return nil
 }
 
+// findUsesPermissionSdkDuplicate finds a <uses-permission-sdk-23> or
+// <uses-permission-sdk-m> entry that is the same permission with the
+// same android:maxSdkVersion. Like the Android manifest merger, the
+// dedup key for these two elements is name + maxSdkVersion: the same
+// permission with a different maxSdkVersion applies to a different
+// SDK range, so both entries survive. An absent maxSdkVersion ("")
+// means no cap, and only matches another absent one.
+func findUsesPermissionSdkDuplicate(nodes []*Node, elementLocal, nameAttr, maxSdk string) *Node {
+	for _, node := range nodes {
+		if node.Name.Local != elementLocal {
+			continue
+		}
+		if node.GetAndroidName() != nameAttr {
+			continue
+		}
+		if node.GetAttr("*", "maxSdkVersion") == maxSdk {
+			return node
+		}
+	}
+	return nil
+}
+
 func cloneNode(n *Node) *Node {
 	clone := &Node{
 		Name:    n.Name,
@@ -658,13 +680,20 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 				name := libChild.GetAndroidName()
 				if name != "" {
 					var duplicate *Node
-					if libChild.Name.Local == "uses-feature" {
+					switch libChild.Name.Local {
+					case "uses-feature":
 						// <uses-feature> dedup includes
 						// android:required (default true): a
 						// required="false" entry is not a
 						// duplicate of a required one.
 						duplicate = findUsesFeatureDuplicate(mainRoot.Children, name, libChild.GetAttr("*", "required"))
-					} else {
+					case "uses-permission-sdk-23", "uses-permission-sdk-m":
+						// Dedup key is name + maxSdkVersion
+						// (see findUsesPermissionSdkDuplicate):
+						// the same permission with a different
+						// maxSdkVersion is a different entry.
+						duplicate = findUsesPermissionSdkDuplicate(mainRoot.Children, libChild.Name.Local, name, libChild.GetAttr("*", "maxSdkVersion"))
+					default:
 						duplicate = findDuplicateNode(mainRoot.Children, libChild.Name.Local, name)
 					}
 					if duplicate == nil {

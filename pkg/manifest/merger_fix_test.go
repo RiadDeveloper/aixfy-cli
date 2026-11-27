@@ -322,3 +322,49 @@ func TestMergeNonRootNamespacePrefix(t *testing.T) {
 		t.Errorf("non-root namespace prefix was lost:\n%s", out)
 	}
 }
+
+// TestMergeUsesPermissionSdkMaxSdk pins the C-P2-7 fix: the dedup key
+// for <uses-permission-sdk-23> / <uses-permission-sdk-m> is the
+// permission name AND android:maxSdkVersion. The same permission with
+// a different maxSdkVersion applies to a different SDK range, so both
+// entries survive; an identical pair still dedups to one.
+func TestMergeUsesPermissionSdkMaxSdk(t *testing.T) {
+	main := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-permission-sdk-23 android:name="android.permission.CAMERA" android:maxSdkVersion="30" />
+    <uses-permission-sdk-m android:name="android.permission.POST_NOTIFICATIONS" android:maxSdkVersion="32" />
+    <application android:name=".MainApp">
+        <activity android:name=".MainActivity" />
+    </application>
+</manifest>`
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <uses-permission-sdk-23 android:name="android.permission.CAMERA" android:maxSdkVersion="28" />
+    <uses-permission-sdk-23 android:name="android.permission.CAMERA" android:maxSdkVersion="30" />
+    <uses-permission-sdk-m android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application>
+        <activity android:name=".LibActivity" />
+    </application>
+</manifest>`
+	out := mergeForTest(t, main, lib)
+	// Same permission, different maxSdkVersion: both survive.
+	if n := strings.Count(out, `android:name="android.permission.CAMERA"`); n != 2 {
+		t.Errorf("expected 2 CAMERA sdk-23 entries (maxSdk 30 + 28), got %d in:\n%s", n, out)
+	}
+	if !strings.Contains(out, `android:maxSdkVersion="28"`) || !strings.Contains(out, `android:maxSdkVersion="30"`) {
+		t.Errorf("a maxSdkVersion value was lost in:\n%s", out)
+	}
+	// sdk-m: maxSdk 32 in main, uncapped in lib — both survive.
+	if n := strings.Count(out, `android:name="android.permission.POST_NOTIFICATIONS"`); n != 2 {
+		t.Errorf("expected 2 POST_NOTIFICATIONS sdk-m entries, got %d in:\n%s", n, out)
+	}
+	// The identical (name + maxSdkVersion 30) pair dedups to one.
+	if n := strings.Count(out, `android:maxSdkVersion="30"`); n != 1 {
+		t.Errorf("expected exactly one maxSdkVersion=\"30\" entry, got %d in:\n%s", n, out)
+	}
+	// Plain <uses-permission> still dedups by name only.
+	if n := strings.Count(out, `android:name="android.permission.INTERNET"`); n != 1 {
+		t.Errorf("expected exactly one INTERNET entry, got %d in:\n%s", n, out)
+	}
+}
