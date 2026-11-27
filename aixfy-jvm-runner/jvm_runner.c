@@ -457,6 +457,11 @@ static char **expand_argfile_depth(const char *path, int *out_count, int depth) 
     ssize_t r;
     while ((r = getline(&line, &n, f)) != -1) {
         while (r > 0 && (line[r-1] == '\n' || line[r-1] == '\r')) line[--r] = '\0';
+        /* Trailing spaces/tabs are not part of the argument:
+         * without this, a quoted arg followed by trailing
+         * whitespace (`"foo"  `) never matches its closing
+         * quote below and the quotes survive into the arg. */
+        while (r > 0 && (line[r-1] == ' ' || line[r-1] == '\t')) line[--r] = '\0';
         if (r == 0) continue;
         /* Nested @file: expand in place, like javac. Relative
          * paths resolve against the current directory. */
