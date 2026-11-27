@@ -194,10 +194,13 @@ static void print_version(const char *jdk, bool to_stdout) {
      * file (or without JAVA_VERSION in it) is broken, and the
      * old 17.0.0/2025-01-01 stand-ins let version gates (R8 vs
      * java_version, the fingerprint JDK probe) pass against an
-     * unknown JDK instead of failing loudly. */
+     * unknown JDK instead of failing loudly. The same holds for
+     * the date and the runtime build: a release file without
+     * them is incomplete, so fail here rather than printing a
+     * date/build the JDK never had. */
     if (!*version) die("cannot read JAVA_VERSION from %s/release — the bundled OpenJDK is incomplete", jdk);
-    if (!*date) snprintf(date, sizeof(date), "2025-01-01");
-    if (!*runtime) snprintf(runtime, sizeof(runtime), "%s+0", version);
+    if (!*date) die("cannot read JAVA_VERSION_DATE from %s/release — the bundled OpenJDK is incomplete", jdk);
+    if (!*runtime) die("cannot read JAVA_RUNTIME_VERSION from %s/release — the bundled OpenJDK is incomplete", jdk);
     FILE *out = to_stdout ? stdout : stderr;
     fprintf(out, "openjdk version \"%s\" %s\n", version, date);
     fprintf(out, "OpenJDK Runtime Environment (build %s)\n", runtime);
