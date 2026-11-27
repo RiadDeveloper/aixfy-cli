@@ -33,13 +33,14 @@ add_library(native-lib SHARED native-lib.cpp)
 add_library(helper STATIC helper.cpp)
 add_library(second MODULE second.cpp)
 add_library(native-lib SHARED native-lib.cpp)
+add_library("quoted-lib" SHARED quoted.cpp)
 `)
 	targets, err := parseCMakeTargets(path)
 	if err != nil {
 		t.Fatalf("parseCMakeTargets: %v", err)
 	}
-	if len(targets) != 2 || targets[0] != "native-lib" || targets[1] != "second" {
-		t.Errorf("targets = %v, want [native-lib second]", targets)
+	if len(targets) != 3 || targets[0] != "native-lib" || targets[1] != "second" || targets[2] != "quoted-lib" {
+		t.Errorf("targets = %v, want [native-lib second quoted-lib]", targets)
 	}
 
 	// No shared-library target: loud failure, never a silent success.

@@ -186,8 +186,10 @@ func findCppSources(projectDir string) ([]string, error) {
 // cmakeAddLibrary matches an add_library(<name> <kind> ...)
 // call in a CMakeLists.txt. Only SHARED and MODULE produce a
 // .so; STATIC/OBJECT/INTERFACE/ALIAS targets are skipped by the
-// caller (they never produce a file the .aix can ship).
-var cmakeAddLibrary = regexp.MustCompile(`(?m)add_library\s*\(\s*([A-Za-z0-9_.\-]+)\s+([A-Za-z]+)`)
+// caller (they never produce a file the .aix can ship). The name
+// may be quoted ("my-lib") — CMake allows that, so the quotes
+// are matched and dropped, not treated as part of the name.
+var cmakeAddLibrary = regexp.MustCompile(`(?m)add_library\s*\(\s*"?([A-Za-z0-9_.\-]+)"?\s+([A-Za-z]+)`)
 
 // parseCMakeTargets reads the SHARED/MODULE library targets from
 // a CMakeLists.txt — each becomes one lib<name>.so per ABI.
