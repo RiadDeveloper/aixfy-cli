@@ -1,22 +1,19 @@
 package commands
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 
 	"github.com/fatih/color"
 )
@@ -303,9 +300,21 @@ func (j *JetifyCommand) restoreJetified(done []jetifiedEntry) {
 // jetifyOne runs the Jetifier standalone on one file, writing to a
 // uniquely-named temp file in the same directory and renaming it over
 // the original only on success — jetifying in place ("-o <same file>")
-// corrupts the original if Jetifier fails midway. Scanner output is
-// drained with a WaitGroup before returning, so no log line is lost
-// and no goroutine outlives the call.
+// corrupts the original if Jetifier fails midway.
+//
+// NEW-14: the JVM runs through utils.ProcessRunner, not a raw
+// exec.Command — ProcessRunner (NEW-9) is the one place every child
+// JVM is pinned to UTF-8 (-Dfile.encoding=UTF-8 plus LC_ALL=C.UTF-8
+// under a non-UTF-8 locale), and the raw spawn here never got it, so
+// a non-ASCII path could break jetify the same way it broke javac
+// under a POSIX locale. Routing through the runner also gains its
+// 30-minute timeout (the raw spawn had none) and the Android
+// jvm-runner argv translation. One cosmetic change: ProcessRunner
+// merges stdout and stderr into a single log callback, so a Jetifier
+// line that used to log as an error now logs with the same Warn
+// treatment as its stdout lines; a real failure still fails the run
+// with the same wrapped error, and the "You don't need to run
+// Jetifier" filter is kept.
 func (j *JetifyCommand) jetifyOne(jetifierJar, javaExe, f string) error {
 	tmp, err := os.CreateTemp(filepath.Dir(f), ".jetified-*")
 	if err != nil {
@@ -319,40 +328,14 @@ func (j *JetifyCommand) jetifyOne(jetifierJar, javaExe, f string) error {
 	os.Remove(tmpName)
 	defer os.Remove(tmpName)
 
-	args := []string{"-jar", jetifierJar, "-i", f, "-o", tmpName}
-	cmd := exec.Command(javaExe, args...)
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("failed to get stdout pipe: %w", err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return fmt.Errorf("failed to get stderr pipe: %w", err)
-	}
-
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("failed to start Jetifier: %w", err)
-	}
-
-	// Read output in goroutines, with a WaitGroup: returning before
-	// they drain loses the Jetifier's last lines, and the pipes must
-	// be drained before Wait or the child can block writing.
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		j.scanJetifierOutput(stdout, false)
-	}()
-	go func() {
-		defer wg.Done()
-		j.scanJetifierOutput(stderr, true)
-	}()
-
-	waitErr := cmd.Wait()
-	wg.Wait()
-	if waitErr != nil {
-		return fmt.Errorf("Jetifier failed for %s: %w", f, waitErr)
+	pr := &utils.ProcessRunner{LogCallback: func(line string) {
+		if strings.Contains(line, "You don't need to run Jetifier") {
+			return
+		}
+		j.lgr.Warn("  - " + line)
+	}}
+	if err := pr.RunExecutable(javaExe, []string{"-jar", jetifierJar, "-i", f, "-o", tmpName}, nil); err != nil {
+		return fmt.Errorf("Jetifier failed for %s: %w", f, err)
 	}
 	// Gradle-cache jars are read-only, and on Windows replacing a
 	// read-only file fails with access denied (on Unix the
@@ -373,29 +356,4 @@ func (j *JetifyCommand) jetifyOne(jetifierJar, javaExe, f string) error {
 		return fmt.Errorf("failed to restore permissions on %s: %w", f, err)
 	}
 	return nil
-}
-
-// scanJetifierOutput drains one Jetifier stream, logging its lines.
-// Long lines (up to 10 MB) are allowed, as in ProcessRunner; a
-// closed pipe at exit is benign and is not reported as an error.
-func (j *JetifyCommand) scanJetifierOutput(r io.Reader, isStderr bool) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.Contains(line, "You don't need to run Jetifier") {
-			continue
-		}
-		if isStderr {
-			j.lgr.Err("  - " + line)
-		} else {
-			j.lgr.Warn("  - " + line)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, os.ErrClosed) {
-			return
-		}
-		j.lgr.Err(fmt.Sprintf("  - Error reading Jetifier output: %v", err))
-	}
 }

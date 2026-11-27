@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"aixfy/pkg/services"
 )
 
 // TestRestoreJetified: on a failed jetify run, every file this run
@@ -101,6 +103,46 @@ func TestJetifierReadsModernClassFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(outJar); err != nil {
 		t.Fatalf("jetifier produced no output jar: %v", err)
+	}
+}
+
+// NEW-14: jetifyOne runs its JVM through ProcessRunner, so NEW-9's
+// UTF-8 forcing reaches it. Under a POSIX locale (LANG empty,
+// LC_CTYPE=POSIX — the NEW-9 repro shape) a non-ASCII path must
+// still jetify: the raw exec.Command spawn this replaced inherited
+// the POSIX locale, so the JVM's sun.jnu.encoding was US-ASCII and
+// the UTF-8 path bytes came back mangled — Jetifier could not open
+// its own input file. The manifest-only jar passes through
+// unchanged, so its hash pins the rerouted spawn's output too.
+func TestJetifyOneNonASCIIPathUnderPOSIXLocale(t *testing.T) {
+	javaExe := testJavaExe(t)
+	jetifierJar := filepath.Join(ideRepoRoot(t), "tools", "jetifier.jar")
+	if _, err := os.Stat(jetifierJar); err != nil {
+		t.Skip("no jetifier.jar in the repo tools/")
+	}
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_CTYPE", "POSIX")
+	t.Setenv("LANG", "")
+	dir := filepath.Join(t.TempDir(), "CaféLib")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(dir, "demo.jar")
+	writeTestJar(t, f)
+	before, err := fileSHA256(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := &JetifyCommand{lgr: services.NewLogger()}
+	if err := j.jetifyOne(jetifierJar, javaExe, f); err != nil {
+		t.Fatalf("jetifyOne on a non-ASCII path under a POSIX locale: %v", err)
+	}
+	after, err := fileSHA256(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatalf("jetifyOne changed the manifest-only jar: before %s, after %s", before, after)
 	}
 }
 
