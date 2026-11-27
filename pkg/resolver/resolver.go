@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -662,6 +663,199 @@ func lookupVersionProperty(name string, props map[string]string, dependentPom *P
 	return "", false
 }
 
+// supplementMissingDeps adds dependencies a POM fails to declare but
+// the artifact really needs (NEW-8). Only one such gap is known
+// today: kotlinx-coroutines-core-jvm references kotlinx.atomicfu.*
+// classes, yet no coroutines POM declares atomicfu — the dependency
+// lives only in the Gradle module metadata (.module). The returned
+// dependencies are synthetic compile-scope edges, so the existing
+// recursion resolves them exactly like POM-declared ones (including
+// the atomicfu -> atomicfu-jvm pom chain). Nothing is added when
+// the POM already declares atomicfu, or when the atomicfu version
+// cannot be determined — a missing edge is warned about, never
+// guessed at with a wrong version.
+func (ar *ArtifactResolver) supplementMissingDeps(pom *Pom, existing []Dependency) []Dependency {
+	if pom.GroupID != "org.jetbrains.kotlinx" || pom.ArtifactID != "kotlinx-coroutines-core-jvm" {
+		return nil
+	}
+	for _, dep := range existing {
+		if dep.GroupID == "org.jetbrains.kotlinx" && (dep.ArtifactID == "atomicfu" || dep.ArtifactID == "atomicfu-jvm") {
+			return nil
+		}
+	}
+	artifact, version := ar.coroutinesAtomicfuVersion(pom.Version)
+	if version == "" {
+		fmt.Fprintf(os.Stderr, "Warning: cannot determine the kotlinx-atomicfu version for kotlinx-coroutines-core-jvm %s — the Gradle module metadata is unavailable and the version is not in the known table, so atomicfu is not added to the closure and ProGuard may fail on unresolved kotlinx.atomicfu.* references.\n", pom.Version)
+		return nil
+	}
+	if !ar.atomicfuPomAvailable(artifact, version) {
+		// The edge is only added when the atomicfu POM can
+		// actually be fetched: without this probe, a store that
+		// never had atomicfu (a unit-test fixture, an offline
+		// machine) would turn a previously fine resolution into
+		// a hard "unable to find POM" failure. The build then
+		// behaves exactly as before the fix.
+		fmt.Fprintf(os.Stderr, "Warning: kotlinx-atomicfu %s is not available in any configured repository, so it is not added to the kotlinx-coroutines-core-jvm %s closure and ProGuard may fail on unresolved kotlinx.atomicfu.* references.\n", version, pom.Version)
+		return nil
+	}
+	return []Dependency{{
+		GroupID:    "org.jetbrains.kotlinx",
+		ArtifactID: artifact,
+		Version:    version,
+		Scope:      ScopeCompileMediated,
+	}}
+}
+
+// atomicfuPomAvailable probes whether an atomicfu POM can be fetched
+// (local store, then the configured repositories) before the
+// synthetic NEW-8 edge is added.
+func (ar *ArtifactResolver) atomicfuPomAvailable(artifact, version string) bool {
+	coord, err := ParseArtifactCoordinate("org.jetbrains.kotlinx:" + artifact + ":" + version)
+	if err != nil {
+		return false
+	}
+	if ar.localRepo != nil {
+		if res, err := ar.localRepo.FetchPom(coord); err == nil && res != nil {
+			return true
+		}
+	}
+	if len(ar.repos) == 0 {
+		return false
+	}
+	res, err := NewCompositeRepository(ar.repos, "atomicfu-probe").FetchPom(coord)
+	return err == nil && res != nil
+}
+
+// coroutinesAtomicfuVersion finds the atomicfu version a given
+// kotlinx-coroutines-core-jvm version was built against. First
+// choice is the artifact's own Gradle module metadata (.module),
+// fetched like a POM (local store first, then the configured
+// repositories): its variants declare the atomicfu dependency with
+// the exact version, so no table is needed for any published
+// version. Only when the metadata is unavailable (no network, a
+// repository that does not publish .module files) does it fall back
+// to the small table of versions from the coroutines release notes.
+func (ar *ArtifactResolver) coroutinesAtomicfuVersion(coroutinesVersion string) (artifact, version string) {
+	coord, err := ParseArtifactCoordinate("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:" + coroutinesVersion)
+	if err == nil {
+		modulePath := coord.ArtifactPath() + "/" + coord.BaseFilename() + ".module"
+		var content []byte
+		if ar.localRepo != nil {
+			if res, err := ar.localRepo.FetchRaw(modulePath); err == nil && res != nil {
+				content = res.Content
+			}
+		}
+		if len(content) == 0 && len(ar.repos) > 0 {
+			// Any fetch error (404, 403, unreachable repo) is not
+			// a resolution failure: the table below is the
+			// fallback, so a missing .module must not fail the
+			// build here.
+			if res, err := NewCompositeRepository(ar.repos, "module-metadata").FetchRaw(modulePath); err == nil && res != nil {
+				content = res.Content
+			}
+		}
+		if len(content) > 0 {
+			if artifact, version := parseGradleModuleAtomicfu(content); version != "" {
+				return artifact, version
+			}
+		}
+	}
+	if v, ok := coroutinesAtomicfuVersions[coroutinesVersion]; ok {
+		return "atomicfu", v
+	}
+	return "", ""
+}
+
+// coroutinesAtomicfuVersions maps kotlinx-coroutines-core-jvm
+// versions to the atomicfu version they were built against, per the
+// coroutines release notes ("Atomicfu version is updated to …").
+// Fallback only — the .module file is consulted first.
+var coroutinesAtomicfuVersions = map[string]string{
+	"1.7.0": "0.20.2",
+	"1.7.1": "0.20.2",
+	"1.7.2": "0.21.0",
+	"1.7.3": "0.21.0",
+	"1.8.0": "0.23.1",
+	"1.8.1": "0.23.2",
+	"1.9.0": "0.24.0",
+}
+
+// gradleModuleMetadata is the subset of the Gradle Module Metadata
+// format (https://docs.gradle.org/current/userguide/publishing_gradle_module_metadata.html)
+// needed here: every variant's dependency list, with each
+// dependency's group/module and its version requirement.
+type gradleModuleMetadata struct {
+	Variants []struct {
+		Dependencies []struct {
+			Group   string          `json:"group"`
+			Module  string          `json:"module"`
+			Version json.RawMessage `json:"version"`
+		} `json:"dependencies"`
+	} `json:"variants"`
+}
+
+// parseGradleModuleAtomicfu extracts the atomicfu dependency from
+// Gradle module metadata: the multiplatform "atomicfu" coordinate
+// when present (its POM chains on to atomicfu-jvm, which holds the
+// classes), else a direct "atomicfu-jvm" entry. The version object
+// carries "requires" (the exact version) or "prefers"; a bare
+// string version is accepted too. Returns "", "" when the metadata
+// declares no atomicfu dependency.
+func parseGradleModuleAtomicfu(content []byte) (artifact, version string) {
+	var meta gradleModuleMetadata
+	if err := json.Unmarshal(content, &meta); err != nil {
+		return "", ""
+	}
+	var jvmVersion string
+	for _, variant := range meta.Variants {
+		for _, dep := range variant.Dependencies {
+			if dep.Group != "org.jetbrains.kotlinx" {
+				continue
+			}
+			v := gradleModuleVersion(dep.Version)
+			if v == "" {
+				continue
+			}
+			switch dep.Module {
+			case "atomicfu":
+				return "atomicfu", v
+			case "atomicfu-jvm":
+				if jvmVersion == "" {
+					jvmVersion = v
+				}
+			}
+		}
+	}
+	if jvmVersion != "" {
+		return "atomicfu-jvm", jvmVersion
+	}
+	return "", ""
+}
+
+// gradleModuleVersion reads a Gradle module metadata version value:
+// normally {"requires": "x"} (exact) or {"prefers": "x"}, sometimes
+// a bare string.
+func gradleModuleVersion(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var obj struct {
+		Requires string `json:"requires"`
+		Prefers  string `json:"prefers"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		if obj.Requires != "" {
+			return obj.Requires
+		}
+		return obj.Prefers
+	}
+	var str string
+	if err := json.Unmarshal(raw, &str); err == nil {
+		return str
+	}
+	return ""
+}
+
 func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, exclude []string) ([]Artifact, error) {
 	return ar.resolveArtifact(coordinate, scope, exclude, exclude)
 }
@@ -816,6 +1010,17 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 			}
 		}
 	}
+
+	// NEW-8: some artifacts publish dependencies only in their Gradle
+	// module metadata (.module), never in the Maven POM — so a
+	// POM-only resolution silently drops them and a later step
+	// (ProGuard, which needs every referenced class) fails.
+	// kotlinx-coroutines-core-jvm is the known case: its classes
+	// reference kotlinx.atomicfu.*, but its POM declares no atomicfu
+	// dependency (only the .module file does). Supplement the
+	// filtered dependencies with the missing edge, resolved through
+	// the normal recursion below, so the closure is complete.
+	filteredDeps = append(filteredDeps, ar.supplementMissingDeps(pom, filteredDeps)...)
 
 	var results []Artifact
 	var depCoordinates []string
