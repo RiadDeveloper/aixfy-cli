@@ -42,7 +42,15 @@ func compileClasspath(lib *services.LibService, cfg *config.Config, warn func(st
 	if err != nil {
 		return nil, err
 	}
+	return compileClasspathWithDeps(lib, cfg, deps, warn)
+}
 
+// compileClasspathWithDeps is compileClasspath over an already-resolved
+// dependency set (B-IMP-1): refreshIDEFiles resolves once and passes
+// the same deps here and to classpathSourcesWithDeps instead of each
+// resolving the same ExtensionDependencies(cfg, true, true, true)
+// a second and third time.
+func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps []resolver.Artifact, warn func(string)) ([]string, error) {
 	// Stdlib version collapse (F6): the resolved closure may ship
 	// one stdlib version (a Kotlin-written dependency's transitive
 	// 1.9.25) while the provided box carries another (2.4.21, synced
@@ -192,7 +200,12 @@ func classpathSources(lib *services.LibService, cfg *config.Config, warn func(st
 	if err != nil {
 		return nil, err
 	}
+	return classpathSourcesWithDeps(lib, cfg, deps, warn)
+}
 
+// classpathSourcesWithDeps is classpathSources over an already-resolved
+// dependency set (B-IMP-1) — see compileClasspathWithDeps.
+func classpathSourcesWithDeps(lib *services.LibService, cfg *config.Config, deps []resolver.Artifact, warn func(string)) (map[string]string, error) {
 	idx := make(map[string]*resolver.Artifact)
 	for i := range deps {
 		idx[deps[i].Coordinate] = &deps[i]
@@ -1399,11 +1412,11 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 		}
 	}
 
-	jars, err := compileClasspath(lib, cfg, func(msg string) { fs.Warn(msg) })
+	jars, err := compileClasspathWithDeps(lib, cfg, deps, func(msg string) { fs.Warn(msg) })
 	if err != nil {
 		return err
 	}
-	sources, err := classpathSources(lib, cfg, func(msg string) { fs.Warn(msg) })
+	sources, err := classpathSourcesWithDeps(lib, cfg, deps, func(msg string) { fs.Warn(msg) })
 	if err != nil {
 		return err
 	}

@@ -240,6 +240,52 @@ func TestClasspathSourcesSeededCache(t *testing.T) {
 	}
 }
 
+// B-IMP-1: refreshIDEFiles must resolve the dependencies once and
+// pass them down — the WithDeps variants must return exactly what the
+// resolving variants return, or the single-resolution path silently
+// diverges from the build path.
+func TestCompileClasspathWithDepsMatchesResolve(t *testing.T) {
+	projectDir := t.TempDir()
+	lib := realRepoLib(t, projectDir)
+	cfg := config.NewDefaultConfig()
+	deps, err := lib.ExtensionDependencies(cfg, true, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJars, err := compileClasspath(lib, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJars, err := compileClasspathWithDeps(lib, cfg, deps, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotJars) != len(wantJars) {
+		t.Fatalf("compileClasspathWithDeps = %d jars, want %d", len(gotJars), len(wantJars))
+	}
+	for i := range wantJars {
+		if gotJars[i] != wantJars[i] {
+			t.Fatalf("compileClasspathWithDeps[%d] = %s, want %s", i, gotJars[i], wantJars[i])
+		}
+	}
+	wantSources, err := classpathSources(lib, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSources, err := classpathSourcesWithDeps(lib, cfg, deps, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotSources) != len(wantSources) {
+		t.Fatalf("classpathSourcesWithDeps = %v, want %v", gotSources, wantSources)
+	}
+	for k, v := range wantSources {
+		if gotSources[k] != v {
+			t.Fatalf("classpathSourcesWithDeps[%s] = %q, want %q", k, gotSources[k], v)
+		}
+	}
+}
+
 func TestUpdateVSCodeSettings(t *testing.T) {
 	projectDir := t.TempDir()
 	lib := realRepoLib(t, projectDir)
