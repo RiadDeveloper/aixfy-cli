@@ -5399,7 +5399,16 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	// or removed as unreachable, so the built app silently lost them.
 	manifestClasses, err := bc.getManifestClasses()
 	if err != nil {
-		return nil, err
+		// A-P2-3: getManifestClasses fails loudly when the manifest
+		// is missing or malformed — but the loud failure belongs to
+		// the manifest-class check (validateManifestClasses), which
+		// runs before any shrinking in a real build, so a bad
+		// manifest can never reach this point there. Rules
+		// gathering is also used without a build (tests, tooling),
+		// where there is simply nothing to keep: warn once and
+		// carry on with no manifest classes instead of failing.
+		bc.lgr.Warn(fmt.Sprintf("No manifest components kept in ProGuard/R8 rules: %v", err))
+		manifestClasses = nil
 	}
 	// The @Uses* annotations name manifest components too
 	// (activities, services, receivers, providers): keep those

@@ -213,6 +213,10 @@ func TestGenerateWorkflowYAMLNativeInstallsNDK(t *testing.T) {
 	}
 }
 
+// B-P2-21: an empty `native:` key must NOT trigger the NDK install —
+// only a real native payload does (a prebuilt .so in jni_libs, or a
+// C/C++ build via cpp/CMakeLists.txt). The old test asserted the
+// empty key triggered it, so it was rewritten here, not kept.
 func TestCINeedsNative(t *testing.T) {
 	dir := t.TempDir()
 	fs, err := services.NewFileService(dir, services.NewLogger())
@@ -223,6 +227,18 @@ func TestCINeedsNative(t *testing.T) {
 	if ciNeedsNative(fs, cfg) {
 		t.Fatalf("plain project must not need the NDK")
 	}
+	// Empty `native:` key: no JniLibs, no cpp tree — still no NDK.
+	cfg.Native = &config.NativeConfig{}
+	if ciNeedsNative(fs, cfg) {
+		t.Fatalf("empty `native:` must not need the NDK")
+	}
+	// Prebuilt .so listed in jni_libs: NDK (for the strip step).
+	cfg.Native = &config.NativeConfig{JniLibs: []string{"jni/arm64-v8a/libfoo.so"}}
+	if !ciNeedsNative(fs, cfg) {
+		t.Fatalf("jni_libs must trigger the NDK install")
+	}
+	// C/C++ build: cpp/CMakeLists.txt with a native section present.
+	cfg.Native = &config.NativeConfig{}
 	if err := os.MkdirAll(filepath.Join(dir, "cpp"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -232,10 +248,11 @@ func TestCINeedsNative(t *testing.T) {
 	if !ciNeedsNative(fs, cfg) {
 		t.Fatalf("cpp/CMakeLists.txt must trigger the NDK install")
 	}
-	cfg = config.NewDefaultConfig()
-	cfg.Native = &config.NativeConfig{}
-	if !ciNeedsNative(fs, cfg) {
-		t.Fatalf("`native:` configured must trigger the NDK install")
+	// compile:false forces it off even with a CMakeLists present.
+	compile := false
+	cfg.Native.Compile = &compile
+	if ciNeedsNative(fs, cfg) {
+		t.Fatalf("compile:false must not need the NDK")
 	}
 }
 
