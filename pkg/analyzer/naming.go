@@ -294,9 +294,10 @@ type enumConst struct {
 }
 
 var (
-	javaEnumDeclRe = regexp.MustCompile(`\benum\s+([\p{L}\p{N}_]+)`)
-	ktEnumDeclRe   = regexp.MustCompile(`\benum\s+class\s+([\p{L}\p{N}_]+)`)
-	enumIdentRe    = regexp.MustCompile(`^[\p{L}_][\p{L}\p{N}_]*`)
+	// The enum-declaration patterns live in sources.go (javaEnumRe /
+	// ktEnumRe) — the same package already compiled them there, so
+	// this file reuses them instead of compiling identical copies.
+	enumIdentRe = regexp.MustCompile(`^[\p{L}_][\p{L}\p{N}_]*`)
 )
 
 // scanOptionEnums finds the enum declarations in one file with their
@@ -316,9 +317,9 @@ func scanOptionEnums(f SourceFile) []optionEnum {
 	if m := enumPkgRe.FindStringSubmatch(text); m != nil {
 		pkg = m[1]
 	}
-	enumRe := javaEnumDeclRe
+	enumRe := javaEnumRe
 	if f.Lang == "kotlin" {
-		enumRe = ktEnumDeclRe
+		enumRe = ktEnumRe
 	}
 	var out []optionEnum
 	for _, loc := range enumRe.FindAllStringSubmatchIndex(text, -1) {
