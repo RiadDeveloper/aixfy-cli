@@ -593,6 +593,59 @@ static char *dotted_to_slash(const char *dotted) {
     return s;
 }
 
+/* Convert one argv string (UTF-8) to a Java string. NewStringUTF
+ * cannot do this: it returns NULL with no exception for characters
+ * outside the Basic Multilingual Plane (a raw 4-byte UTF-8 sequence,
+ * e.g. emoji), and the old code then stored that NULL into the args
+ * array silently — main received a null argument. Decode to UTF-16
+ * and use NewString, which takes surrogate pairs properly;
+ * genuinely malformed UTF-8 fails loudly instead of passing a null. */
+static jstring new_java_string(const char *s) {
+    /* Worst case: every byte becomes one UTF-16 unit, plus one
+     * extra unit per 4-byte sequence (surrogate pair). */
+    size_t n = strlen(s);
+    jchar *u16 = malloc((n * 2 + 1) * sizeof(jchar));
+    if (!u16) die("out of memory");
+    size_t len = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        unsigned long cp;
+        int adv;
+        if (*p < 0x80) { cp = *p; adv = 1; }
+        else if ((*p & 0xE0) == 0xC0) { cp = *p & 0x1F; adv = 2; }
+        else if ((*p & 0xF0) == 0xE0) { cp = *p & 0x0F; adv = 3; }
+        else if ((*p & 0xF8) == 0xF0) { cp = *p & 0x07; adv = 4; }
+        else { free(u16); die("argument is not valid UTF-8: %s", s); }
+        for (int k = 1; k < adv; k++) {
+            if ((p[k] & 0xC0) != 0x80) { free(u16); die("argument is not valid UTF-8: %s", s); }
+            cp = (cp << 6) | (p[k] & 0x3F);
+        }
+        /* Reject overlong forms, surrogates and out-of-range code
+         * points — they are not valid UTF-8 text. */
+        if ((adv == 2 && cp < 0x80) || (adv == 3 && cp < 0x800) ||
+            (adv == 4 && cp < 0x10000) || cp > 0x10FFFF ||
+            (cp >= 0xD800 && cp <= 0xDFFF)) {
+            free(u16);
+            die("argument is not valid UTF-8: %s", s);
+        }
+        if (cp < 0x10000) {
+            u16[len++] = (jchar)cp;
+        } else {
+            cp -= 0x10000;
+            u16[len++] = (jchar)(0xD800 + (cp >> 10));
+            u16[len++] = (jchar)(0xDC00 + (cp & 0x3FF));
+        }
+        p += adv;
+    }
+    jstring js = (*env)->NewString(env, u16, (jsize)len);
+    free(u16);
+    if (!js) {
+        check_exception("building program arguments");
+        die("could not build a Java string for argument: %s", s);
+    }
+    return js;
+}
+
 static int run_main(const char *main_class, char **prog_args, int n_prog) {
     char *slash = dotted_to_slash(main_class);
     jclass cls = (*env)->FindClass(env, slash);
@@ -605,8 +658,7 @@ static int run_main(const char *main_class, char **prog_args, int n_prog) {
     jobjectArray jargs = (*env)->NewObjectArray(env, n_prog, str_cls, NULL);
     if (!jargs) check_exception("building program arguments");
     for (int i = 0; i < n_prog; i++) {
-        jstring s = (*env)->NewStringUTF(env, prog_args[i]);
-        if (!s) check_exception("building program arguments");
+        jstring s = new_java_string(prog_args[i]);
         (*env)->SetObjectArrayElement(env, jargs, i, s);
         (*env)->DeleteLocalRef(env, s);
     }
