@@ -241,6 +241,16 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 	// actual error). The readers reach EOF when the child exits
 	// (its pipe write ends close), so waiting for them first does
 	// not deadlock; only then is the child reaped with Wait.
+	//
+	// D-P2-5: that wait is bounded by the same timeout budget. A
+	// grandchild that inherits the pipe keeps it open after the
+	// child itself exits (or is killed at the deadline), so an
+	// unbounded wg.Wait() would hang past the timeout — the
+	// deadline killed the child but nobody reaped the drain. When
+	// the deadline fires first, close the pipes to unblock the
+	// scanners (streamOutput treats a closed pipe as benign) and
+	// then reap the child below; the timeout error names the
+	// command.
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -252,7 +262,18 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 		pr.streamOutput(stderrPipe)
 	}()
 
-	wg.Wait()
+	drained := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-ctx.Done():
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		<-drained
+	}
 	waitErr := cmd.Wait()
 	if ctx.Err() == context.DeadlineExceeded {
 		return timeoutError(exe, timeout, waitErr)

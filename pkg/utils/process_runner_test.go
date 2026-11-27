@@ -8,6 +8,47 @@ import (
 	"time"
 )
 
+// D-P2-5: a child that exits at once while a grandchild keeps
+// stdout open must not defeat the timeout. `sh -c 'sleep 6 &'`
+// exits immediately; the backgrounded sleep inherits the stdout
+// pipe, so the drain goroutines see no EOF until it exits. The
+// old code waited for them unboundedly (wg.Wait past the
+// deadline, ~6 s for a 1 s timeout); the fix bounds the drain by
+// the timeout, closes the pipes and returns a timeout error
+// naming the command.
+func TestRunExecutableGrandchildHoldingPipeTimesOut(t *testing.T) {
+	pr := &ProcessRunner{Timeout: time.Second}
+	start := time.Now()
+	err := pr.RunExecutable("/bin/sh", []string{"-c", "sleep 6 &"}, nil)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("RunExecutable with a pipe-holding grandchild returned nil error")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("error = %q, want a timeout error naming the command", err.Error())
+	}
+	if !strings.Contains(err.Error(), "/bin/sh") {
+		t.Fatalf("error = %q, want it to name the command", err.Error())
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("RunExecutable took %s with a 1s timeout — the pipe drain outlived the deadline", elapsed)
+	}
+}
+
+// The bounded drain must not truncate output when the child exits
+// promptly: every line the child wrote still reaches LogCallback.
+func TestRunExecutableDrainsOutputBeforeWait(t *testing.T) {
+	var got []string
+	pr := &ProcessRunner{Timeout: 10 * time.Second, LogCallback: func(line string) { got = append(got, line) }}
+	err := pr.RunExecutable("/bin/sh", []string{"-c", "echo first; echo second; echo third"}, nil)
+	if err != nil {
+		t.Fatalf("RunExecutable: %v", err)
+	}
+	if len(got) != 3 || got[0] != "first" || got[1] != "second" || got[2] != "third" {
+		t.Fatalf("streamed lines = %v, want [first second third]", got)
+	}
+}
+
 // P2 T1 process_runner timeout: a command that exits on its own
 // right at its deadline reports "timed out" with a nil process
 // error — %w with a nil error formats as "%!w(<nil>)".
