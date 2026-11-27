@@ -29,6 +29,7 @@
 #include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -209,64 +210,151 @@ static void print_version(const char *jdk, bool to_stdout) {
 
 /* ---- minimal ZIP reader for -jar (manifest Main-Class) ---- */
 
+/* Little-endian readers: every ZIP field is LE. */
+static uint16_t rd16(const unsigned char *p) {
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
+static uint32_t rd32(const unsigned char *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static uint64_t rd64(const unsigned char *p) {
+    return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32);
+}
+
 /* Read one deflated/stored entry from a jar. Returns malloc'd
- * bytes (not NUL-terminated unless the entry is) or NULL. */
+ * bytes (not NUL-terminated unless the entry is) or NULL.
+ *
+ * ZIP64: a jar with more than 64K entries, or any entry whose
+ * sizes/offset exceed 32 bits, saturates the EOCD and central
+ * fields at 0xFFFF/0xFFFFFFFF and carries the real values in the
+ * ZIP64 end-of-central-directory record (PK\x06\x06, found via
+ * the locator PK\x06\x07 just before the EOCD) and in the ZIP64
+ * extra field (ID 0x0001) of the affected central entries. Both
+ * are honoured here, so large jars read the same as small ones. */
 static unsigned char *read_zip_entry(const char *jar, const char *want,
                                      size_t *out_len) {
     FILE *f = fopen(jar, "rb");
     if (!f) return NULL;
     /* End of central directory: last 64K, signature PK\x05\x06. */
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    long scan = size > 65557 ? size - 65557 : 0;
+    fseeko(f, 0, SEEK_END);
+    off_t size = ftello(f);
+    off_t scan = size > 65557 ? size - 65557 : 0;
     unsigned char *eocd = NULL;
-    long cd_off = -1, cd_count = 0;
+    uint64_t cd_off = 0, cd_count = 0;
+    off_t eocd_off = -1;
     unsigned char buf[65557];
-    fseek(f, scan, SEEK_SET);
+    fseeko(f, scan, SEEK_SET);
     size_t n = fread(buf, 1, (size_t)(size - scan), f);
     for (long i = (long)n - 22; i >= 0; i--) {
         if (buf[i] == 'P' && buf[i+1] == 'K' && buf[i+2] == 5 && buf[i+3] == 6) {
-            cd_count = buf[i+10] | (buf[i+11] << 8);
-            cd_off = buf[i+16] | (buf[i+17] << 8) | (buf[i+18] << 16) | ((long)buf[i+19] << 24);
+            cd_count = rd16(buf + i + 10);
+            cd_off = rd32(buf + i + 16);
             eocd = buf + i;
+            eocd_off = scan + i;
             break;
         }
     }
     if (!eocd) { fclose(f); return NULL; }
-    (void)cd_count;
+    /* ZIP64 EOCD: when the 16/32-bit fields saturate, the real
+     * count and offset live in the ZIP64 record. Its locator is
+     * the 20 bytes immediately before the EOCD. */
+    if (cd_count == 0xFFFF || cd_off == 0xFFFFFFFF) {
+        unsigned char loc[20];
+        if (eocd_off < 20) { fclose(f); return NULL; }
+        fseeko(f, eocd_off - 20, SEEK_SET);
+        if (fread(loc, 1, 20, f) != 20 ||
+            !(loc[0] == 'P' && loc[1] == 'K' && loc[2] == 6 && loc[3] == 7)) {
+            fclose(f);
+            return NULL;
+        }
+        uint64_t z64_off = rd64(loc + 8);
+        /* ZIP64 EOCD record: sig(4) size(8) ver-made(2)
+         * ver-need(2) disk(4) cd-disk(4) entries-disk(8)
+         * entries-total(8) cd-size(8) cd-offset(8). */
+        unsigned char z64[56];
+        fseeko(f, (off_t)z64_off, SEEK_SET);
+        if (fread(z64, 1, 56, f) != 56 ||
+            !(z64[0] == 'P' && z64[1] == 'K' && z64[2] == 6 && z64[3] == 6)) {
+            fclose(f);
+            return NULL;
+        }
+        cd_count = rd64(z64 + 32);
+        cd_off = rd64(z64 + 48);
+    }
     unsigned char *found = NULL;
     size_t found_len = 0;
-    fseek(f, cd_off, SEEK_SET);
-    for (;;) {
+    fseeko(f, (off_t)cd_off, SEEK_SET);
+    for (uint64_t e = 0; e < cd_count; e++) {
         unsigned char hdr[46];
         if (fread(hdr, 1, 46, f) != 46) break;
         if (!(hdr[0] == 'P' && hdr[1] == 'K' && hdr[2] == 1 && hdr[3] == 2)) break;
-        unsigned method = hdr[10] | (hdr[11] << 8);
-        unsigned long csize = hdr[20] | (hdr[21] << 8) | (hdr[22] << 16) | ((unsigned long)hdr[23] << 24);
-        unsigned long usize = hdr[24] | (hdr[25] << 8) | (hdr[26] << 16) | ((unsigned long)hdr[27] << 24);
-        unsigned nlen = hdr[28] | (hdr[29] << 8);
-        unsigned elen = hdr[30] | (hdr[31] << 8);
-        unsigned clen = hdr[32] | (hdr[33] << 8);
-        unsigned long lho = hdr[42] | (hdr[43] << 8) | (hdr[44] << 16) | ((unsigned long)hdr[45] << 24);
+        unsigned method = rd16(hdr + 10);
+        uint64_t csize = rd32(hdr + 20);
+        uint64_t usize = rd32(hdr + 24);
+        unsigned nlen = rd16(hdr + 28);
+        unsigned elen = rd16(hdr + 30);
+        unsigned clen = rd16(hdr + 32);
+        uint64_t lho = rd32(hdr + 42);
         char *name = malloc(nlen + 1);
         if (!name) break;
         if (fread(name, 1, nlen, f) != nlen) { free(name); break; }
         name[nlen] = '\0';
-        fseek(f, elen + clen, SEEK_CUR);
+        /* ZIP64 extra field (ID 0x0001): values appear in the
+         * fixed order uncompressed size, compressed size, local
+         * header offset, disk start — only for the fields that
+         * saturated at 0xFFFFFFFF in the central header. */
+        unsigned char *extra = NULL;
+        if (elen) {
+            extra = malloc(elen);
+            if (!extra) { free(name); break; }
+            if (fread(extra, 1, elen, f) != elen) { free(extra); free(name); break; }
+        }
+        if (csize == 0xFFFFFFFF || usize == 0xFFFFFFFF || lho == 0xFFFFFFFF) {
+            bool have_z64 = false;
+            size_t p = 0;
+            while (p + 4 <= elen) {
+                unsigned id = rd16(extra + p);
+                unsigned sz = rd16(extra + p + 2);
+                if (p + 4 + sz > elen) break;
+                if (id == 0x0001) {
+                    size_t q = p + 4;
+                    size_t end = p + 4 + sz;
+                    if (usize == 0xFFFFFFFF && q + 8 <= end) { usize = rd64(extra + q); q += 8; }
+                    if (csize == 0xFFFFFFFF && q + 8 <= end) { csize = rd64(extra + q); q += 8; }
+                    if (lho == 0xFFFFFFFF && q + 8 <= end) { lho = rd64(extra + q); q += 8; }
+                    /* A 4-byte disk-start value follows when
+                     * its 16-bit field saturated; multi-disk
+                     * archives are out of scope, so it is
+                     * not read. */
+                    have_z64 = true;
+                    break;
+                }
+                p += 4 + sz;
+            }
+            if (!have_z64) { free(extra); free(name); break; }
+        }
+        free(extra);
+        fseek(f, clen, SEEK_CUR);
         if (strcmp(name, want) == 0) {
-            long save = ftell(f);
-            fseek(f, lho, SEEK_SET);
+            off_t save = ftello(f);
+            fseeko(f, (off_t)lho, SEEK_SET);
             unsigned char lh[30];
             if (fread(lh, 1, 30, f) == 30) {
-                unsigned ln = lh[26] | (lh[27] << 8);
-                unsigned le = lh[28] | (lh[29] << 8);
+                unsigned ln = rd16(lh + 26);
+                unsigned le = rd16(lh + 28);
                 fseek(f, ln + le, SEEK_CUR);
-                unsigned char *comp = malloc(csize ? csize : 1);
-                if (comp && fread(comp, 1, csize, f) == csize) {
+                unsigned char *comp = malloc(csize ? (size_t)csize : 1);
+                if (comp && fread(comp, 1, (size_t)csize, f) == (size_t)csize) {
                     if (method == 0) {
                         found = comp;
-                        found_len = csize;
-                    } else if (method == 8) {
+                        found_len = (size_t)csize;
+                    } else if (method == 8 && csize <= 0xFFFFFFFFu && usize <= 0xFFFFFFFFu) {
+                        /* zlib's uInt is 32-bit: an entry over
+                         * 4 GB cannot inflate through this
+                         * path, so it is left unread rather
+                         * than silently truncated. The manifest
+                         * this reader exists for is tiny. */
                         /* ZIP deflate is RAW deflate (RFC 1951),
                          * not zlib-wrapped — uncompress() expects
                          * a zlib header and fails with Z_DATA_ERROR
@@ -297,7 +385,7 @@ static unsigned char *read_zip_entry(const char *jar, const char *want,
                     } else free(comp);
                 } else free(comp);
             }
-            fseek(f, save, SEEK_SET);
+            fseeko(f, save, SEEK_SET);
             free(name);
             break;
         }
