@@ -162,6 +162,30 @@ func TestValidateNativeLibsValid(t *testing.T) {
 	}
 }
 
+// TestValidateNativeLibsAlignZeroOrOne (B-P2-12): a LOAD segment
+// with p_align 0 or 1 means "no alignment constraint" in the ELF
+// spec — such a .so loads fine on any page size and must validate.
+// (The old check rejected every p_align below 0x4000, including
+// 0/1; the NativeTest fixture .so files carry p_align 1 on one
+// segment and used to fail here.)
+func TestValidateNativeLibsAlignZeroOrOne(t *testing.T) {
+	for _, align := range []uint64{0, 1} {
+		dir := t.TempDir()
+		abs := filepath.Join(dir, "jni", "arm64-v8a")
+		if err := os.MkdirAll(abs, 0755); err != nil {
+			t.Fatal(err)
+		}
+		writeTestELFAlign(t, filepath.Join(abs, "libfoo.so"), true, 183, align)
+		libs, err := ValidateNativeLibs(dir, &config.NativeConfig{JniLibs: []string{"jni/arm64-v8a/libfoo.so"}})
+		if err != nil {
+			t.Fatalf("p_align %d: ValidateNativeLibs: %v", align, err)
+		}
+		if len(libs) != 1 {
+			t.Fatalf("p_align %d: got %d libs, want 1", align, len(libs))
+		}
+	}
+}
+
 func TestValidateNativeLibsNil(t *testing.T) {
 	libs, err := ValidateNativeLibs(t.TempDir(), nil)
 	if err != nil || libs != nil {

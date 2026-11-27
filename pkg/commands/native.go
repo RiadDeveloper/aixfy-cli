@@ -344,8 +344,9 @@ func checkNoUnlistedStagedLibs(projectDir string, cfg *config.NativeConfig, list
 // the right machine (EM_ARM for armeabi/armeabi-v7a,
 // EM_AARCH64 for arm64-v8a, EM_X86_64 for x86_64), ET_DYN type,
 // and 16 KB page-size alignment — every PT_LOAD segment must
-// have p_align >= 0x4000. The alignment rule is Google's current
-// hard requirement (developer.android.com/guide/practices/
+// have p_align >= 0x4000, except 0/1 which the ELF spec defines
+// as "no alignment constraint". The alignment rule is Google's
+// current hard requirement (developer.android.com/guide/practices/
 // page-sizes): a .so whose LOAD segments are only 4 KB-aligned
 // segfaults on 16 KB devices, and Play blocks updates targeting
 // API 35+ without it from 1 Feb 2027. NDK r28+ aligns by
@@ -389,15 +390,18 @@ func checkELFMatchesABI(path, abi string) error {
 		return fmt.Errorf("is not a shared library (ELF type %s, want ET_DYN) — only shared objects (.so) can be packed as native libraries", f.Type)
 	}
 	// 16 KB ELF alignment: every PT_LOAD segment's p_align must
-	// be at least 0x4000. A file with no LOAD segments is not a
-	// usable shared library at all.
+	// be at least 0x4000 — except 0 and 1, which the ELF spec
+	// defines as "no alignment constraint" (p_vaddr and p_offset
+	// need not be congruent at all), so such a segment loads
+	// fine on any page size and must not be rejected. A file
+	// with no LOAD segments is not a usable shared library at all.
 	foundLoad := false
 	for _, prog := range f.Progs {
 		if prog.Type != elf.PT_LOAD {
 			continue
 		}
 		foundLoad = true
-		if prog.Align < 0x4000 {
+		if prog.Align > 1 && prog.Align < 0x4000 {
 			return fmt.Errorf("has a LOAD segment with alignment 0x%x, below the 0x4000 (16 KB) minimum — the .so will crash on 16 KB page-size devices and Play blocks updates targeting API 35+ without 16 KB support from 1 Feb 2027; rebuild it with NDK r28 or newer, which aligns by default", prog.Align)
 		}
 	}
