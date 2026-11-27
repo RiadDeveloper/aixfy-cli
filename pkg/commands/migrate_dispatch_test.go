@@ -7,6 +7,46 @@ import (
 	"testing"
 )
 
+// B-P2-20: the migrate banner must not print a pointless
+// "cd into ." step for an in-place migration (relDir "."), and
+// the build step must be numbered 1 then — not a dangling "2.".
+// With a real directory the cd step stays, as step 1.
+func TestPrintMigrateBannerSkipsCdForCurrentDir(t *testing.T) {
+	stripANSI := func(s string) string {
+		var b strings.Builder
+		for i := 0; i < len(s); i++ {
+			if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+				for i < len(s) && s[i] != 'm' {
+					i++
+				}
+				continue
+			}
+			b.WriteByte(s[i])
+		}
+		return b.String()
+	}
+
+	out := stripANSI(captureStdout(t, func() {
+		printMigrateBanner("X MIGRATED SUCCESSFULLY!", ".")
+	}))
+	if strings.Contains(out, "cd into") {
+		t.Errorf("in-place banner still has a cd step:\n%s", out)
+	}
+	if !strings.Contains(out, "1. Run aixfy build") {
+		t.Errorf("in-place banner should number the build step 1:\n%s", out)
+	}
+
+	out = stripANSI(captureStdout(t, func() {
+		printMigrateBanner("X MIGRATED SUCCESSFULLY!", "myext")
+	}))
+	if !strings.Contains(out, "1. cd into myext") {
+		t.Errorf("banner with a real dir lost the cd step:\n%s", out)
+	}
+	if !strings.Contains(out, "2. Run aixfy build") {
+		t.Errorf("banner with a real dir should number the build step 2:\n%s", out)
+	}
+}
+
 // P2 T1 1c: an explicit migrate target always wins over a
 // fast.yml/rush.yml sitting in the current directory.
 func TestPickMigrateTargetExplicitArgBeatsCwd(t *testing.T) {

@@ -127,6 +127,29 @@ func relOrAbs(cwd, destDir string) string {
 	return destDir
 }
 
+// printMigrateBanner prints the success banner after a migration.
+// The "cd into <dir>" step only makes sense when the migrated
+// project is NOT the current directory: an in-place migration
+// (relDir ".") used to print a pointless "cd into ." step, and
+// the Fast path printed a dangling "2." with no "1.". The build
+// step is numbered to follow the steps actually shown.
+func printMigrateBanner(title, relDir string) {
+	fmt.Println()
+	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
+	fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint(title))
+	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
+	fmt.Printf("  📁 Directory: %s\n\n", color.BlueString(relDir))
+	fmt.Println("  👉 Next steps:")
+	step := 1
+	if relDir != "." && relDir != "" {
+		fmt.Printf("    %d. %s into %s\n", step, color.YellowString("cd"), color.BlueString(relDir))
+		step++
+	}
+	fmt.Printf("    %d. Run %s to build your migrated extension!\n", step, color.YellowString("aixfy build"))
+	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
+	fmt.Println()
+}
+
 // editorFilesNote prints the banner footnote used when the migration
 // succeeded but its editor files did not refresh.
 func editorFilesNote() {
@@ -215,16 +238,7 @@ func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, inPl
 	m.lgr.StopTask(true)
 
 	relDir := relOrAbs(m.fs.Cwd, destDir)
-	fmt.Println()
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint("TEMPLATE PROJECT MIGRATED SUCCESSFULLY!"))
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  📁 Directory: %s\n\n", color.BlueString(relDir))
-	fmt.Println("  👉 Next steps:")
-	fmt.Printf("    1. %s into %s\n", color.YellowString("cd"), color.BlueString(relDir))
-	fmt.Printf("    2. Run %s to build your migrated extension!\n", color.YellowString("aixfy build"))
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Println()
+	printMigrateBanner("TEMPLATE PROJECT MIGRATED SUCCESSFULLY!", relDir)
 	if !editorOK {
 		editorFilesNote()
 	}
@@ -263,16 +277,7 @@ func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, inPlace b
 	m.lgr.StopTask(true)
 
 	relDir := relOrAbs(m.fs.Cwd, destDir)
-	fmt.Println()
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint("AI2 SOURCE PROJECT MIGRATED SUCCESSFULLY!"))
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  📁 Directory: %s\n\n", color.BlueString(relDir))
-	fmt.Println("  👉 Next steps:")
-	fmt.Printf("    1. %s into %s\n", color.YellowString("cd"), color.BlueString(relDir))
-	fmt.Printf("    2. Run %s to build your migrated extension!\n", color.YellowString("aixfy build"))
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Println()
+	printMigrateBanner("AI2 SOURCE PROJECT MIGRATED SUCCESSFULLY!", relDir)
 	if !editorOK {
 		editorFilesNote()
 	}
@@ -311,18 +316,7 @@ func (m *MigrateCommand) RunFast(projectDir string, inPlace bool, minSdkOverride
 	m.lgr.StopTask(true)
 
 	relDir := relOrAbs(m.fs.Cwd, destDir)
-	fmt.Println()
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint("FAST PROJECT MIGRATED SUCCESSFULLY!"))
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  📁 Directory: %s\n\n", color.BlueString(relDir))
-	fmt.Println("  👉 Next steps:")
-	if relDir != "." && relDir != "" {
-		fmt.Printf("    1. %s into %s\n", color.YellowString("cd"), color.BlueString(relDir))
-	}
-	fmt.Printf("    2. Run %s to build your migrated extension!\n", color.YellowString("aixfy build"))
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Println()
+	printMigrateBanner("FAST PROJECT MIGRATED SUCCESSFULLY!", relDir)
 	if !editorOK {
 		editorFilesNote()
 	}
