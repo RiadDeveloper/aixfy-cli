@@ -3,6 +3,7 @@ package commands
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	pkgblocks "aixfy/pkg/blocks"
 	"aixfy/pkg/services"
@@ -218,6 +220,13 @@ func readChoice(max int) (int, bool) {
 	return n, true
 }
 
+// clipboardTimeout bounds each clipboard-tool attempt: xclip on a
+// dead X server or wl-copy with no compositor can hang forever, and
+// a hung tool used to hang the whole CLI (B-P2-24). Copying a few KB
+// of block XML takes milliseconds; 10s is generous. A variable, not
+// a constant, so tests can shorten it.
+var clipboardTimeout = 10 * time.Second
+
 // copyToClipboard writes text to the system clipboard using the first
 // tool available on this machine. It returns an error when no tool is
 // found (the caller falls back to printing the text).
@@ -228,20 +237,28 @@ func copyToClipboard(text string) error {
 	var lastErr error
 	for _, cand := range candidates {
 		var cmd *exec.Cmd
+		ctx, cancel := context.WithTimeout(context.Background(), clipboardTimeout)
 		if cand.viaCmd {
 			foundTool = true
-			cmd = exec.Command("cmd.exe", "/c", cand.name)
+			cmd = exec.CommandContext(ctx, "cmd.exe", "/c", cand.name)
 		} else {
 			path, err := exec.LookPath(cand.name)
 			if err != nil {
+				cancel()
 				continue
 			}
 			foundTool = true
-			cmd = exec.Command(path, cand.args...)
+			cmd = exec.CommandContext(ctx, path, cand.args...)
 		}
 		cmd.Stdin = bytes.NewReader([]byte(text))
-		if err := cmd.Run(); err == nil {
+		err := cmd.Run()
+		timedOut := ctx.Err() == context.DeadlineExceeded
+		cancel()
+		if err == nil {
 			return nil
+		}
+		if timedOut {
+			lastErr = fmt.Errorf("clipboard tool %s timed out after %s", cand.name, clipboardTimeout)
 		} else {
 			lastErr = fmt.Errorf("clipboard tool %s failed: %w", cand.name, err)
 		}

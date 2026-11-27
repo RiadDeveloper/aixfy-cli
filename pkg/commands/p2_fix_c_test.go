@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
@@ -260,6 +261,35 @@ func TestP2C_CopyToClipboardReportsToolFailure(t *testing.T) {
 	t.Setenv("PATH", empty)
 	if err := copyToClipboard("hello"); err == nil || !strings.Contains(err.Error(), "no clipboard tool found") {
 		t.Fatalf("copyToClipboard with no tool: %v, want 'no clipboard tool found'", err)
+	}
+}
+
+// TestP2C_CopyToClipboardTimesOut (B-P2-24): a hung clipboard tool
+// (xclip on a dead X server) used to hang the CLI forever — each
+// attempt is now bounded by clipboardTimeout.
+func TestP2C_CopyToClipboardTimesOut(t *testing.T) {
+	dir := t.TempDir()
+	// A fake xclip that never finishes (absolute sleep: the test
+	// replaces PATH with just this dir).
+	fake := filepath.Join(dir, "xclip")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\n/bin/sleep 60\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	old := clipboardTimeout
+	clipboardTimeout = 100 * time.Millisecond
+	defer func() { clipboardTimeout = old }()
+	start := time.Now()
+	err := copyToClipboard("hello")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("copyToClipboard with a hung xclip: want an error, got none")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("copyToClipboard with a hung xclip: %q, want a timeout error", err.Error())
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("copyToClipboard with a hung xclip took %v, want it bounded", elapsed)
 	}
 }
 
