@@ -949,3 +949,78 @@ func TestCopyLicenseCopiesFile(t *testing.T) {
 		t.Fatalf("aiwebres/LICENSE = %q, want %q", string(data), "MIT License")
 	}
 }
+
+// TestIncrementComponentVersionsNumberStringConsistent (A-P2-5): a
+// numeric version bumps the same way as a string one — the last
+// segment. Number 1.0 used to become 2.0 while string "1.0" became
+// "1.1"; both are "1.1" now, and the number stays a number.
+func TestIncrementComponentVersionsNumberStringConsistent(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{`[{"type": "com.example.Foo", "version": 1.0}]`, `"version": 1.1`},
+		{`[{"type": "com.example.Foo", "version": "1.0"}]`, `"version": "1.1"`},
+		{`[{"type": "com.example.Foo", "version": 1.10}]`, `"version": 1.11`},
+		{`[{"type": "com.example.Foo", "version": 2}]`, `"version": 3`},
+		{`[{"type": "com.example.Foo", "version": "2"}]`, `"version": "3"`},
+		{`[{"type": "com.example.Foo", "version": "1.0-beta"}]`, `"version": "1.0-beta"`},
+	}
+	for _, tc := range cases {
+		dir := t.TempDir()
+		fs, err := services.NewFileService(dir, services.NewLogger())
+		if err != nil {
+			t.Fatalf("NewFileService: %v", err)
+		}
+		bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+		if err := os.MkdirAll(filepath.Join(fs.BuildRawDir(), "files"), 0755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "components.json"), []byte(tc.in), 0644); err != nil {
+			t.Fatalf("write components.json: %v", err)
+		}
+		if _, err := bc.incrementComponentVersions(); err != nil {
+			t.Fatalf("incrementComponentVersions(%s): %v", tc.in, err)
+		}
+		data, err := os.ReadFile(filepath.Join(fs.BuildRawDir(), "components.json"))
+		if err != nil {
+			t.Fatalf("read components.json: %v", err)
+		}
+		if !strings.Contains(string(data), tc.want) {
+			t.Fatalf("incrementComponentVersions(%s): got %s, want it to contain %s", tc.in, data, tc.want)
+		}
+	}
+}
+
+// TestIncrementComponentVersionsNoHTMLEscape (A-P2-5): rewriting
+// components.json must not HTML-escape <, > or & — the processor
+// writes them literally, and MarshalIndent used to turn them into
+// \u003c and friends.
+func TestIncrementComponentVersionsNoHTMLEscape(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := os.MkdirAll(filepath.Join(fs.BuildRawDir(), "files"), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	comps := `[{"type": "com.example.Foo", "version": 1, "description": "a<br>b & c"}]`
+	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "components.json"), []byte(comps), 0644); err != nil {
+		t.Fatalf("write components.json: %v", err)
+	}
+	if _, err := bc.incrementComponentVersions(); err != nil {
+		t.Fatalf("incrementComponentVersions: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(fs.BuildRawDir(), "components.json"))
+	if err != nil {
+		t.Fatalf("read components.json: %v", err)
+	}
+	if strings.Contains(string(data), `\u003c`) || strings.Contains(string(data), `\u0026`) {
+		t.Fatalf("components.json was HTML-escaped: %s", data)
+	}
+	if !strings.Contains(string(data), `a<br>b & c`) {
+		t.Fatalf("description lost its literal < and &: %s", data)
+	}
+}

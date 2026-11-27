@@ -4077,48 +4077,94 @@ func compareVersions(a, b string) int {
 	}
 }
 
+// bumpDottedVersion bumps the last numeric segment of a dotted
+// version string ("1.0" -> "1.1", "1" -> "2"). A trailing
+// non-numeric segment ("1.0-beta") is left alone: auto_version
+// cannot know what a bump means there.
+func bumpDottedVersion(s string) string {
+	if i, err := strconv.Atoi(s); err == nil {
+		return strconv.Itoa(i + 1)
+	}
+	if idx := strings.LastIndex(s, "."); idx >= 0 {
+		if n, err := strconv.Atoi(s[idx+1:]); err == nil {
+			return s[:idx+1] + strconv.Itoa(n+1)
+		}
+	}
+	return s
+}
+
+// marshalJSONNoEscape renders v as indented JSON with HTML escaping
+// off (A-P2-5): json.MarshalIndent escapes <, > and & as \u003c and
+// friends, but the processor writes them literally — rewriting
+// components.json that way changed bytes the processor never
+// produced. The trailing newline the encoder adds is trimmed so
+// the output shape matches MarshalIndent's.
+func marshalJSONNoEscape(v interface{}) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
 func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 	componentsFile := filepath.Join(bc.fs.BuildRawDir(), "components.json")
 	if _, err := os.Stat(componentsFile); os.IsNotExist(err) {
 		return "", nil
 	}
 
-	bytes, err := os.ReadFile(componentsFile)
+	compBytes, err := os.ReadFile(componentsFile)
 	if err != nil {
 		return "", err
 	}
 
 	var comps []map[string]interface{}
-	if err := json.Unmarshal(bytes, &comps); err != nil {
+	// UseNumber (A-P2-5): a plain Unmarshal turns every JSON number
+	// into a float64, so "1.10" and "1.1" become the same value and
+	// a dotted numeric version can never bump faithfully. Keeping
+	// the literal lets a numeric version bump exactly like a
+	// string one.
+	dec := json.NewDecoder(bytes.NewReader(compBytes))
+	dec.UseNumber()
+	if err := dec.Decode(&comps); err != nil {
 		return "", err
 	}
 
 	incrVersion := func(v interface{}) interface{} {
 		switch val := v.(type) {
+		case json.Number:
+			// A numeric version bumps the same way as a string
+			// one — the last segment ("1.0" -> "1.1"), not the
+			// whole value ("1.0" -> "2.0"). The bumped literal
+			// stays a JSON number, so the field's type never
+			// changes; a non-numeric tail is left alone.
+			bumped := bumpDottedVersion(val.String())
+			if _, err := strconv.ParseFloat(bumped, 64); err == nil {
+				return json.Number(bumped)
+			}
+			return val
 		case float64:
-			return val + 1
+			// Unreachable with UseNumber above, kept for safety:
+			// same last-segment rule, formatted first.
+			bumped := bumpDottedVersion(strconv.FormatFloat(val, 'f', -1, 64))
+			if f, err := strconv.ParseFloat(bumped, 64); err == nil {
+				return f
+			}
+			return val
 		case int:
 			return val + 1
 		case string:
-			if i, err := strconv.Atoi(val); err == nil {
-				return strconv.Itoa(i + 1)
-			}
-			// Dotted versions ("1.0", "1.2.3") used to be returned
-			// unchanged — Atoi fails on them, so auto_version
-			// silently did nothing. Bump the last numeric
-			// segment instead ("1.0" -> "1.1"). A trailing
-			// non-numeric segment ("1.0-beta") is left alone:
-			// auto_version cannot know what a bump means there.
-			if idx := strings.LastIndex(val, "."); idx >= 0 {
-				if n, err := strconv.Atoi(val[idx+1:]); err == nil {
-					return val[:idx+1] + strconv.Itoa(n+1)
-				}
-			}
+			return bumpDottedVersion(val)
 		}
 		return v
 	}
 	formatVersion := func(v interface{}) string {
 		switch val := v.(type) {
+		case json.Number:
+			return val.String()
 		case float64:
 			return strconv.FormatFloat(val, 'f', -1, 64)
 		case int:
@@ -4155,7 +4201,7 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 		}
 	}
 
-	updatedBytes, err := json.MarshalIndent(comps, "", "  ")
+	updatedBytes, err := marshalJSONNoEscape(comps)
 	if err != nil {
 		return "", err
 	}
@@ -4173,7 +4219,9 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 		// The processor writes component_build_infos.json as a JSON
 		// array of objects (not a map), so unmarshal into a slice.
 		var buildInfos []map[string]interface{}
-		if err := json.Unmarshal(infoBytes, &buildInfos); err != nil {
+		infoDec := json.NewDecoder(bytes.NewReader(infoBytes))
+		infoDec.UseNumber()
+		if err := infoDec.Decode(&buildInfos); err != nil {
 			return "", err
 		}
 		for _, infoMap := range buildInfos {
@@ -4181,7 +4229,7 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 				infoMap["version"] = bumpVersion(v)
 			}
 		}
-		updatedInfoBytes, err := json.MarshalIndent(buildInfos, "", "  ")
+		updatedInfoBytes, err := marshalJSONNoEscape(buildInfos)
 		if err != nil {
 			return "", err
 		}
