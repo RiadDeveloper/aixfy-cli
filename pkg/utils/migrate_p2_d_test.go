@@ -103,22 +103,28 @@ func fastFixture(t *testing.T) (tmpDir, projectDir, fastYmlPath string) {
 // left behind in the migrated project and no backup of it.
 func TestP2_D_FastBackupFailureFailsLoudly(t *testing.T) {
 	tmpDir, projectDir, fastYmlPath := fastFixture(t)
-	// Block the backup copy: a directory already sits where the
-	// backup fast.yml should go, so the atomic rename fails.
+	// Block the backup: a directory already sits where the backup
+	// fast.yml should go, so the backup dir is non-empty and the
+	// stale-backup guard refuses the run before anything is copied
+	// (D-P2-25/D-P2-36 — before the guard, the subdirs were already
+	// moved when the yml copy failed, leaving the project
+	// half-moved).
 	if err := os.MkdirAll(filepath.Join(projectDir, "Fast-LegacySource", "fast.yml"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	_, err := MigrateFast(fastYmlPath, true, 0, tmpDir, nil, nil)
 	if err == nil {
-		t.Fatal("MigrateFast succeeded with an uncopyable fast.yml — expected a loud error naming the backup")
+		t.Fatal("MigrateFast succeeded with a blocked backup — expected a loud error naming the backup")
 	}
-	if !strings.Contains(err.Error(), "fast.yml") {
-		t.Errorf("error does not name fast.yml: %v", err)
+	if !strings.Contains(err.Error(), "Fast-LegacySource") {
+		t.Errorf("error does not name the backup dir: %v", err)
 	}
-	// The original must still be there: nothing was (or could be)
-	// backed up, so deleting it would have destroyed it.
+	// Nothing was moved: the originals are all still there.
 	if _, err := os.Stat(fastYmlPath); err != nil {
 		t.Errorf("original fast.yml is gone after a failed backup: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(projectDir, "src")); err != nil {
+		t.Errorf("original src is gone after a failed backup: %v", err)
 	}
 }
 
@@ -263,18 +269,27 @@ func rushMigratedMain(t *testing.T, projectDir string) string {
 // defect as Fast, fixed there in the previous commit.)
 func TestP2_D_RushBackupFailureFailsLoudly(t *testing.T) {
 	tmpDir, projectDir, rushYmlPath := rushFixture(t)
+	// Block the backup: a directory already sits where the backup
+	// rush.yml should go, so the backup dir is non-empty and the
+	// stale-backup guard refuses the run before anything is copied
+	// (D-P2-25/D-P2-36 — before the guard, the subdirs were already
+	// moved when the yml copy failed, leaving the project
+	// half-moved).
 	if err := os.MkdirAll(filepath.Join(projectDir, "Rush-LegacySource", "rush.yml"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	_, err := MigrateRush(rushYmlPath, true, 0, tmpDir, nil, nil)
 	if err == nil {
-		t.Fatal("MigrateRush succeeded with an uncopyable rush.yml — expected a loud error naming the backup")
+		t.Fatal("MigrateRush succeeded with a blocked backup — expected a loud error naming the backup")
 	}
-	if !strings.Contains(err.Error(), "rush.yml") {
-		t.Errorf("error does not name rush.yml: %v", err)
+	if !strings.Contains(err.Error(), "Rush-LegacySource") {
+		t.Errorf("error does not name the backup dir: %v", err)
 	}
 	if _, err := os.Stat(rushYmlPath); err != nil {
 		t.Errorf("original rush.yml is gone after a failed backup: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(projectDir, "src")); err != nil {
+		t.Errorf("original src is gone after a failed backup: %v", err)
 	}
 }
 

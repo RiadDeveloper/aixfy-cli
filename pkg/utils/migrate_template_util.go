@@ -930,23 +930,26 @@ func processMigratedSources(srcPkgDir string, compMap map[string]ComponentMetada
 	return allUsesLibs, isKotlin, nil
 }
 
-// backupTemplateInPlace moves the named entries of templateDir (dirs
+// copyTemplateBackup copies the named entries of templateDir (dirs
 // or files, relative to templateDir) into
-// <templateDir>/<backupName>, copying then removing the originals,
-// and returns the backup dir. Entries that do not exist are skipped,
-// so the caller can list every entry the migration might read or
+// <templateDir>/<backupName> WITHOUT removing the originals, and
+// returns the backup dir. Entries that do not exist are skipped, so
+// the caller can list every entry the migration might read or
 // overwrite and let the missing ones fall away. A pre-existing
 // non-empty backup dir fails loudly instead of merging with a stale
 // backup — the migration must never silently mix two projects' files.
-func backupTemplateInPlace(templateDir, backupName string, entries []string) (string, error) {
+//
+// The originals are removed separately, by removeTemplateOriginals,
+// only after the rollback is armed (see the callers): the old code
+// copied and removed one entry at a time inside this function, so
+// a copy failure on the second entry left the first already moved
+// and the project half-moved with no rollback (D-P2-25/D-P2-36).
+// A copy failure here leaves every original in place — the partial
+// backup dir is removed and the error says nothing was moved.
+func copyTemplateBackup(templateDir, backupName string, entries []string) (string, error) {
 	backupDir := filepath.Join(templateDir, backupName)
-	if fi, err := os.Stat(backupDir); err == nil {
-		if !fi.IsDir() {
-			return "", fmt.Errorf("backup path %s already exists as a file — remove it or migrate out of place", backupDir)
-		}
-		if subs, err := os.ReadDir(backupDir); err == nil && len(subs) > 0 {
-			return "", fmt.Errorf("backup directory %s already exists and is not empty — remove it or migrate out of place", backupDir)
-		}
+	if err := checkBackupDirFree(backupDir); err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(backupDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create %s folder: %v", backupName, err)
@@ -959,22 +962,40 @@ func backupTemplateInPlace(templateDir, backupName string, entries []string) (st
 		}
 		dst := filepath.Join(backupDir, e)
 		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
-			return "", fmt.Errorf("failed to back up %s: %v", e, err)
+			os.RemoveAll(backupDir)
+			return "", fmt.Errorf("failed to back up %s: %v (nothing was moved; the original project is untouched)", e, err)
 		}
 		if fi.IsDir() {
 			if err := CopyDir(src, dst); err != nil {
-				return "", fmt.Errorf("failed to back up directory %s: %v", e, err)
+				os.RemoveAll(backupDir)
+				return "", fmt.Errorf("failed to back up directory %s: %v (nothing was moved; the original project is untouched)", e, err)
 			}
 		} else {
 			if err := CopyFile(src, dst); err != nil {
-				return "", fmt.Errorf("failed to back up %s: %v", e, err)
+				os.RemoveAll(backupDir)
+				return "", fmt.Errorf("failed to back up %s: %v (nothing was moved; the original project is untouched)", e, err)
 			}
-		}
-		if err := os.RemoveAll(src); err != nil {
-			return "", fmt.Errorf("failed to remove original %s after backup: %v", e, err)
 		}
 	}
 	return backupDir, nil
+}
+
+// removeTemplateOriginals removes the backed-up entries from
+// templateDir, after their copies are safely in the backup. It runs
+// only under the armed rollback (see the callers): a failure here
+// is restored from the complete backup instead of leaving the
+// project half-moved.
+func removeTemplateOriginals(templateDir string, entries []string) error {
+	for _, e := range entries {
+		src := filepath.Join(templateDir, e)
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		if err := os.RemoveAll(src); err != nil {
+			return fmt.Errorf("failed to remove original %s after backup: %v", e, err)
+		}
+	}
+	return nil
 }
 
 // rollbackTemplateInPlace undoes an in-place template/AI2 migration
@@ -1081,13 +1102,14 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, inPlace bool, 
 			backedUp = append(backedUp, filepath.Base(absAix))
 		}
 		var backupDir string
-		backupDir, err = backupTemplateInPlace(templateDir, "Template-LegacySource", backedUp)
+		backupDir, err = copyTemplateBackup(templateDir, "Template-LegacySource", backedUp)
 		if err != nil {
 			return "", err
 		}
-		// The backup phase succeeded: from here on, any failure
-		// rolls the project back to its original layout instead
-		// of leaving it half-moved (see MigrateFast). The
+		// The backup is complete: arm the rollback BEFORE removing
+		// the originals, so a failure in the removal below — or in
+		// any later step — rolls the project back instead of
+		// leaving it half-moved (see MigrateFast). The
 		// half-migrated-destination cleanup above stays armed
 		// but never fires in place (createdDest stays false).
 		scaffoldPreexisting := snapshotScaffoldTargets(templateDir)
@@ -1100,6 +1122,9 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, inPlace bool, 
 				}
 			}
 		}()
+		if err := removeTemplateOriginals(templateDir, backedUp); err != nil {
+			return "", err
+		}
 		srcRoot = backupDir
 		if aixInside {
 			extensionAixPath = filepath.Join(backupDir, filepath.Base(absAix))
@@ -1309,13 +1334,14 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, inPlace bool, min
 			backedUp = append(backedUp, filepath.Base(absAix))
 		}
 		var backupDir string
-		backupDir, err = backupTemplateInPlace(templateDir, "AI2-LegacySource", backedUp)
+		backupDir, err = copyTemplateBackup(templateDir, "AI2-LegacySource", backedUp)
 		if err != nil {
 			return "", err
 		}
-		// The backup phase succeeded: from here on, any failure
-		// rolls the project back to its original layout instead
-		// of leaving it half-moved (see MigrateFast).
+		// The backup is complete: arm the rollback BEFORE removing
+		// the originals, so a failure in the removal below — or in
+		// any later step — rolls the project back instead of
+		// leaving it half-moved (see MigrateFast).
 		scaffoldPreexisting := snapshotScaffoldTargets(templateDir)
 		defer func() {
 			if err != nil {
@@ -1326,6 +1352,9 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, inPlace bool, min
 				}
 			}
 		}()
+		if err := removeTemplateOriginals(templateDir, backedUp); err != nil {
+			return "", err
+		}
 		srcRoot = backupDir
 		// The build.xml copy-mappings parse and the .aix asset
 		// extraction below read from the backup now.

@@ -487,6 +487,46 @@ func writeScaffoldFile(path string, content []byte) error {
 	return os.WriteFile(path, content, 0644)
 }
 
+// checkBackupDirFree refuses a backup dir that already exists
+// non-empty: a stale backup from an earlier failed run must never
+// be merged with a fresh one — the merge could mix two runs' files,
+// and a later rollback could restore stale ones. An empty dir (or
+// no dir at all) is fine. Same guard backupTemplateInPlace has
+// always had; Rush/Fast did not check, and a stale Rush-LegacySource
+// was silently merged (D-P2-25/D-P2-36).
+func checkBackupDirFree(backupDir string) error {
+	if fi, err := os.Stat(backupDir); err == nil {
+		if !fi.IsDir() {
+			return fmt.Errorf("backup path %s already exists as a file — remove it or migrate out of place", backupDir)
+		}
+		if subs, err := os.ReadDir(backupDir); err == nil && len(subs) > 0 {
+			return fmt.Errorf("backup directory %s already exists and is not empty — remove it or migrate out of place", backupDir)
+		}
+	}
+	return nil
+}
+
+// copyBackupSubDirs copies each existing subdirectory of projectDir
+// into backupDir, in order, WITHOUT removing any original yet. A
+// failure leaves every original in place — the caller removes the
+// partial backup and reports that nothing was moved. Missing dirs
+// and non-directory entries are skipped, like the old inline loops.
+// The originals are removed only after every copy succeeded (and
+// only under the armed rollback — see MigrateRush/MigrateFast), so
+// a backup can never again fail midway into a half-moved project
+// (D-P2-25/D-P2-36).
+func copyBackupSubDirs(projectDir, backupDir string, subDirs []string) error {
+	for _, d := range subDirs {
+		p := filepath.Join(projectDir, d)
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			if err := CopyDir(p, filepath.Join(backupDir, d)); err != nil {
+				return fmt.Errorf("failed to backup directory %s: %v", d, err)
+			}
+		}
+	}
+	return nil
+}
+
 // migrateBackupSubDirs are the project subdirectories an in-place
 // migration moves into the legacy-source backup (and re-creates from
 // it): exactly these are partial dest outputs on a late failure.

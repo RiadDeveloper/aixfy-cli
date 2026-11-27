@@ -105,43 +105,45 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		destProjectDir = rushDir
 		backupDir := filepath.Join(rushDir, "Rush-LegacySource")
 
-		// Create backup directory
+		// A stale non-empty backup dir from an earlier failed run
+		// fails loudly instead of merging with the fresh backup.
+		if err := checkBackupDirFree(backupDir); err != nil {
+			return "", err
+		}
 		if err := os.MkdirAll(backupDir, 0755); err != nil {
 			return "", fmt.Errorf("failed to create Rush-LegacySource folder: %v", err)
 		}
 
-		// Move dirs to RushBackup
+		// Copy phase: copy every subdir and rush.yml into the
+		// backup WITHOUT removing any original yet. A copy
+		// failure here (disk full, unreadable file, a FIFO in
+		// the tree) leaves every original in place — the
+		// partial backup is removed and the error says nothing
+		// was moved, so there is nothing to roll back. The old
+		// code copied and removed one dir at a time, so a
+		// failure on the second dir left the first already
+		// moved and the project half-moved with no rollback
+		// (D-P2-25/D-P2-36).
 		subDirs := []string{"src", "assets", "deps", "out"}
-		for _, d := range subDirs {
-			p := filepath.Join(rushDir, d)
-			if fi, err := os.Stat(p); err == nil {
-				target := filepath.Join(backupDir, d)
-				if fi.IsDir() {
-					if err := CopyDir(p, target); err != nil {
-						return "", fmt.Errorf("failed to backup directory %s: %v (originals are in %s)", d, err, backupDir)
-					}
-					if err := os.RemoveAll(p); err != nil {
-						return "", fmt.Errorf("failed to remove original directory %s after backup: %v (originals are in %s)", d, err, backupDir)
-					}
-				}
-			}
+		if err := copyBackupSubDirs(rushDir, backupDir, subDirs); err != nil {
+			os.RemoveAll(backupDir)
+			return "", fmt.Errorf("%v (nothing was moved; the original project is untouched)", err)
 		}
-
 		// Backup rush.yml. A failed backup copy used to be ignored
 		// (`if err == nil { Remove }`) and the migration reported
 		// success with the original rush.yml left behind and no
 		// backup of it — fail loudly instead.
 		if err := CopyFile(rushYmlPath, filepath.Join(backupDir, "rush.yml")); err != nil {
-			return "", fmt.Errorf("failed to backup rush.yml: %v", err)
-		}
-		if err := os.Remove(rushYmlPath); err != nil {
-			return "", fmt.Errorf("failed to remove original rush.yml after backup: %v", err)
+			os.RemoveAll(backupDir)
+			return "", fmt.Errorf("failed to backup rush.yml: %v (nothing was moved; the original project is untouched)", err)
 		}
 
-		// The backup phase succeeded: from here on, any failure
-		// rolls the project back to its original layout instead
-		// of leaving it half-moved (originals deleted, backup
-		// sitting in Rush-LegacySource, user restoring by hand).
+		// The backup is complete: arm the rollback BEFORE
+		// removing the originals, so a failure in the removal
+		// loop below — or in any later step — restores the
+		// project from the backup instead of leaving it
+		// half-moved (originals deleted, backup sitting in
+		// Rush-LegacySource, user restoring by hand).
 		// Snapshot which scaffold targets already exist, so the
 		// rollback can tell scaffold-created files (remove) from
 		// pre-existing ones the scaffold never touched (keep).
@@ -155,6 +157,20 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 				}
 			}
 		}()
+
+		// Remove phase: the originals go only now that a
+		// complete backup exists and the rollback is armed.
+		for _, d := range subDirs {
+			p := filepath.Join(rushDir, d)
+			if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+				if err := os.RemoveAll(p); err != nil {
+					return "", fmt.Errorf("failed to remove original directory %s after backup: %v", d, err)
+				}
+			}
+		}
+		if err := os.Remove(rushYmlPath); err != nil {
+			return "", fmt.Errorf("failed to remove original rush.yml after backup: %v", err)
+		}
 
 		srcSrc = filepath.Join(backupDir, "src")
 		srcAssets = filepath.Join(backupDir, "assets")

@@ -46,41 +46,38 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		destProjectDir = sourceDir
 		backupDir := filepath.Join(sourceDir, "Fast-LegacySource")
 
+		// A stale non-empty backup dir from an earlier failed run
+		// fails loudly instead of merging with the fresh backup.
+		if err := checkBackupDirFree(backupDir); err != nil {
+			return "", err
+		}
 		if err := os.MkdirAll(backupDir, 0755); err != nil {
 			return "", fmt.Errorf("failed to create Fast-LegacySource folder: %v", err)
 		}
 
-		// Move dirs to FastBackup
+		// Copy phase: copy every subdir and fast.yml into the
+		// backup WITHOUT removing any original yet — a copy
+		// failure leaves every original in place and the partial
+		// backup is removed (see MigrateRush; D-P2-25/D-P2-36).
 		subDirs := []string{"src", "assets", "deps", "out"}
-		for _, d := range subDirs {
-			p := filepath.Join(sourceDir, d)
-			if fi, err := os.Stat(p); err == nil {
-				target := filepath.Join(backupDir, d)
-				if fi.IsDir() {
-					if err := CopyDir(p, target); err != nil {
-						return "", fmt.Errorf("failed to backup directory %s: %v", d, err)
-					}
-					if err := os.RemoveAll(p); err != nil {
-						return "", fmt.Errorf("failed to remove original directory %s after backup: %v", d, err)
-					}
-				}
-			}
+		if err := copyBackupSubDirs(sourceDir, backupDir, subDirs); err != nil {
+			os.RemoveAll(backupDir)
+			return "", fmt.Errorf("%v (nothing was moved; the original project is untouched)", err)
 		}
-
 		// Move fast.yml to FastBackup. A failed backup copy used
 		// to be ignored (`if err == nil { Remove }`) and the
 		// migration reported success with the original fast.yml
 		// left behind and no backup of it — fail loudly instead.
 		if err := CopyFile(fastYmlPath, filepath.Join(backupDir, "fast.yml")); err != nil {
-			return "", fmt.Errorf("failed to backup fast.yml: %v", err)
-		}
-		if err := os.Remove(fastYmlPath); err != nil {
-			return "", fmt.Errorf("failed to remove original fast.yml after backup: %v", err)
+			os.RemoveAll(backupDir)
+			return "", fmt.Errorf("failed to backup fast.yml: %v (nothing was moved; the original project is untouched)", err)
 		}
 
-		// The backup phase succeeded: from here on, any failure
-		// rolls the project back to its original layout instead
-		// of leaving it half-moved (see MigrateRush).
+		// The backup is complete: arm the rollback BEFORE
+		// removing the originals, so a failure in the removal
+		// loop below — or in any later step — restores the
+		// project from the backup instead of leaving it
+		// half-moved (see MigrateRush).
 		scaffoldPreexisting := snapshotScaffoldTargets(sourceDir)
 		defer func() {
 			if err != nil {
@@ -91,6 +88,20 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 				}
 			}
 		}()
+
+		// Remove phase: the originals go only now that a
+		// complete backup exists and the rollback is armed.
+		for _, d := range subDirs {
+			p := filepath.Join(sourceDir, d)
+			if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+				if err := os.RemoveAll(p); err != nil {
+					return "", fmt.Errorf("failed to remove original directory %s after backup: %v", d, err)
+				}
+			}
+		}
+		if err := os.Remove(fastYmlPath); err != nil {
+			return "", fmt.Errorf("failed to remove original fast.yml after backup: %v", err)
+		}
 
 		srcSrc = filepath.Join(backupDir, "src")
 		srcAssets = filepath.Join(backupDir, "assets")
