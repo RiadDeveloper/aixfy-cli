@@ -469,30 +469,46 @@ static bool is_jvm_option_with_value(const char *a) {
 
 /* Prepend the JDK lib dirs to LD_LIBRARY_PATH and re-exec once,
  * so libjvm.so's own siblings (libjli, libjava, libandroid-shmem
- * from the Termux support dir) resolve at dlopen time. The
- * re-exec is guarded by AIXFY_JVM_RUNNER_LD_DONE. */
+ * from the Termux support dir) resolve at dlopen time. The re-exec
+ * is guarded by the library path itself: when LD_LIBRARY_PATH
+ * already starts with the three JDK dirs, the setup is genuinely
+ * done and the runner proceeds. The old guard was a bare env flag
+ * (AIXFY_JVM_RUNNER_LD_DONE) that any ambient environment could
+ * set, silently skipping the setup — and the JVM then failed to
+ * start with a confusing dlopen error. */
 static void ensure_ld_path(const char *jdk) {
-    if (getenv("AIXFY_JVM_RUNNER_LD_DONE")) return;
     const char *dirs[] = { "lib/server", "lib", "lib/termux", NULL };
     const char *old = getenv("LD_LIBRARY_PATH");
+    /* Expected prefix, e.g. "<jdk>/lib/server:<jdk>/lib:<jdk>/lib/termux". */
     size_t need = 1;
     for (int i = 0; dirs[i]; i++) need += strlen(jdk) + strlen(dirs[i]) + 2;
-    if (old) need += strlen(old) + 1;
-    char *np = malloc(need);
-    if (!np) return;
-    np[0] = '\0';
+    char *prefix = malloc(need);
+    if (!prefix) return;
+    prefix[0] = '\0';
     for (int i = 0; dirs[i]; i++) {
-        if (np[0]) strcat(np, ":");
-        strcat(np, jdk);
-        strcat(np, "/");
-        strcat(np, dirs[i]);
+        if (prefix[0]) strcat(prefix, ":");
+        strcat(prefix, jdk);
+        strcat(prefix, "/");
+        strcat(prefix, dirs[i]);
     }
+    size_t plen = strlen(prefix);
+    if (old && strncmp(old, prefix, plen) == 0 && (old[plen] == '\0' || old[plen] == ':')) {
+        /* The JDK dirs are already first: the setup is done,
+         * whether by our own re-exec or by the ambient env. */
+        free(prefix);
+        return;
+    }
+    size_t nlen = plen + 1;
+    if (old && *old) nlen += strlen(old) + 1;
+    char *np = malloc(nlen);
+    if (!np) { free(prefix); return; }
+    strcpy(np, prefix);
     if (old && *old) {
         strcat(np, ":");
         strcat(np, old);
     }
+    free(prefix);
     setenv("LD_LIBRARY_PATH", np, 1);
-    setenv("AIXFY_JVM_RUNNER_LD_DONE", "1", 1);
     /* Re-exec with the same argv; /proc/self/exe keeps working. */
     extern char **environ;
     (void)environ;
