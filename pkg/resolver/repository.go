@@ -579,7 +579,14 @@ func (r *RemoteRepository) resolveSnapshotPath(coord ArtifactCoordinate, extensi
 
 	if meta.Timestamp != "" && !meta.LocalCopy {
 		base := strings.TrimSuffix(coord.Version, "-SNAPSHOT")
-		resolvedVer := base + "-" + meta.Timestamp + "-" + meta.BuildNumber
+		// The buildNumber (and its dash) only exists when the
+		// metadata carries one: without it Maven names the file
+		// base-timestamp, and base-timestamp- (trailing dash)
+		// matches nothing a repository ever publishes (D-P2-20).
+		resolvedVer := base + "-" + meta.Timestamp
+		if meta.BuildNumber != "" {
+			resolvedVer += "-" + meta.BuildNumber
+		}
 		return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + resolvedVer + formatClassifier(coord.Classifier) + "." + ext, nil
 	}
 
