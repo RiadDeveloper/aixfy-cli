@@ -14,10 +14,13 @@ import (
 // components named in order appear first, in that order; components not
 // named keep their original relative order after them. Names that match
 // no component are reported through warn (may be nil) and ignored.
-// An empty order leaves the file untouched, so projects without a
-// `components:` list in aixfy.yml build byte-identically to before.
-// Entries are reordered as raw JSON, so each component's bytes are
-// preserved exactly — only the order changes.
+// An empty order — or an order the file already satisfies — leaves
+// the file untouched, byte for byte. Entries are reordered through
+// the JSON scanner's splice, so every byte outside the component
+// spans (brackets, commas, indentation) is copied verbatim: only
+// the order changes. The old RawMessage re-join claimed the same
+// but dropped the leading indent of every entry, so a
+// pretty-printed components.json came back flattened.
 func applyComponentOrder(path string, order []string, warn func(string)) error {
 	if len(order) == 0 {
 		return nil
@@ -26,24 +29,30 @@ func applyComponentOrder(path string, order []string, warn func(string)) error {
 	if err != nil {
 		return err
 	}
-	var entries []json.RawMessage
-	if err := json.Unmarshal(data, &entries); err != nil {
+	s := &jsonScanner{data: data}
+	s.skipWS()
+	if s.pos >= len(data) || data[s.pos] != '[' {
+		return fmt.Errorf("parse components.json: top level is not an array")
+	}
+	s.pos++
+	elems, err := s.arrayElementSpans()
+	if err != nil {
 		return fmt.Errorf("parse components.json: %w", err)
 	}
 	type named struct {
 		Name string `json:"name"`
 	}
-	index := make(map[string]int, len(entries))
-	for i, e := range entries {
+	index := make(map[string]int, len(elems))
+	for i, sp := range elems {
 		var n named
-		if json.Unmarshal(e, &n) == nil && n.Name != "" {
+		if json.Unmarshal(data[sp.start:sp.end], &n) == nil && n.Name != "" {
 			if _, dup := index[n.Name]; !dup {
 				index[n.Name] = i
 			}
 		}
 	}
-	placed := make([]bool, len(entries))
-	ordered := make([]json.RawMessage, 0, len(entries))
+	placed := make([]bool, len(elems))
+	perm := make([]int, 0, len(elems))
 	for _, name := range order {
 		i, ok := index[name]
 		if !ok {
@@ -56,26 +65,33 @@ func applyComponentOrder(path string, order []string, warn func(string)) error {
 			continue
 		}
 		placed[i] = true
-		ordered = append(ordered, entries[i])
+		perm = append(perm, i)
 	}
-	for i, e := range entries {
+	for i := range elems {
 		if !placed[i] {
-			ordered = append(ordered, e)
+			perm = append(perm, i)
 		}
 	}
-	// Join the raw entries back together instead of re-marshalling:
-	// each component's bytes stay exactly as the processor wrote
-	// them, so only the order changes.
-	var b strings.Builder
-	b.WriteString("[\n")
-	for i, e := range ordered {
-		if i > 0 {
-			b.WriteString(",\n")
+	// Already in the requested order: leave the file untouched.
+	identity := true
+	for i, idx := range perm {
+		if idx != i {
+			identity = false
+			break
 		}
-		b.Write(e)
 	}
-	b.WriteString("\n]\n")
-	return replaceFileAtomic(path, []byte(b.String()))
+	if identity {
+		return nil
+	}
+	// Reorder through splice: the separator between two elements
+	// is reused from the first one, so a file whose separators
+	// differ between entries is normalised to the first — the
+	// entries themselves and everything around them stay verbatim.
+	reordered, err := s.splice(elems, func(elem []byte) ([]byte, error) { return elem, nil }, perm)
+	if err != nil {
+		return err
+	}
+	return replaceFileAtomic(path, reordered)
 }
 
 // replaceFileAtomic writes data to path through a temp file in the

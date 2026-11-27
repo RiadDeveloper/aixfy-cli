@@ -347,4 +347,38 @@ func TestApplyComponentOrder(t *testing.T) {
 			t.Errorf("entry bytes not preserved:\n%s", data)
 		}
 	})
+
+	t.Run("B-P2-19 leading indent preserved", func(t *testing.T) {
+		// The old RawMessage re-join claimed "bytes preserved
+		// exactly" but dropped the indent before every entry,
+		// so a pretty-printed file came back flattened.
+		const pretty = "[\n  {\n    \"name\": \"B\",\n    \"version\": \"1\"\n  },\n  {\n    \"name\": \"A\",\n    \"version\": \"2\"\n  }\n]\n"
+		const want = "[\n  {\n    \"name\": \"A\",\n    \"version\": \"2\"\n  },\n  {\n    \"name\": \"B\",\n    \"version\": \"1\"\n  }\n]\n"
+		path := writeComponentsJSON(t, pretty)
+		if err := applyComponentOrder(path, []string{"A"}, nil); err != nil {
+			t.Fatalf("applyComponentOrder: %v", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		if string(data) != want {
+			t.Errorf("reordered file differs:\n got: %q\nwant: %q", data, want)
+		}
+	})
+
+	t.Run("B-P2-19 already ordered leaves file untouched", func(t *testing.T) {
+		const pretty = "[\n  {\n    \"name\": \"A\",\n    \"version\": \"1\"\n  },\n  {\n    \"name\": \"B\",\n    \"version\": \"2\"\n  }\n]\n"
+		path := writeComponentsJSON(t, pretty)
+		if err := applyComponentOrder(path, []string{"A", "B"}, nil); err != nil {
+			t.Fatalf("applyComponentOrder: %v", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		if string(data) != pretty {
+			t.Errorf("file changed although already ordered:\n got: %q\nwant: %q", data, pretty)
+		}
+	})
 }
