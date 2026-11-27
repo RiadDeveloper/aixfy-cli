@@ -543,6 +543,7 @@ import com.google.appinventor.components.annotations.DesignerComponent
 import com.google.appinventor.components.annotations.SimpleFunction
 import com.google.appinventor.components.runtime.AndroidNonvisibleComponent
 import com.google.appinventor.components.runtime.ComponentContainer
+import com.google.appinventor.components.runtime.errors.YailRuntimeError
 import com.google.appinventor.components.runtime.util.YailList
  
 @DesignerComponent(
@@ -556,9 +557,15 @@ class ` + name + `(
 
     @SimpleFunction(description = "Returns the sum of the given list of integers.")
     fun SumAll(listOfInts: YailList): Int {
-        return listOfInts.sumOf {
-            it.toString().toIntOrNull() ?: 0
+        var sum = 0
+        for (o in listOfInts.toArray()) {
+            try {
+                sum += o.toString().toInt()
+            } catch (e: NumberFormatException) {
+                throw YailRuntimeError(e.toString(), "NumberFormatException")
+            }
         }
+        return sum
     }
 }
 `
