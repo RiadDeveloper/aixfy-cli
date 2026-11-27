@@ -41,6 +41,10 @@ var hintRules = []hintRule{
 	{regexp.MustCompile(`incompatible types|Type mismatch`), "The value has the wrong type for this place — check the assigned value or the method signature."},
 	{regexp.MustCompile(`method does not override or implement`), "Remove the @Override, or fix the method signature so it matches the parent."},
 	{regexp.MustCompile(`Unresolved reference`), "Check the spelling, or add the missing import. If it comes from a library, add it to `dependencies:` in aixfy.yml and run `aixfy sync`."},
+	// Xtend/Xtext phrasings for the same unresolved-name error:
+	// "The method or field foo is undefined", "Couldn't resolve
+	// reference to 'Foo'".
+	{regexp.MustCompile(`is undefined|Couldn't resolve reference`), "Check the spelling, or add the missing import. If it comes from a library, add it to `dependencies:` in aixfy.yml and run `aixfy sync`."},
 	{regexp.MustCompile(`OutOfMemoryError`), "The build ran out of memory. Close other apps and try again."},
 	{regexp.MustCompile(`invalid (source|target) release`), "Your JDK does not support this Java version. Check your JDK with `aixfy doctor`."},
 	{regexp.MustCompile(`duplicate class`), "Two libraries provide the same class. Exclude one of them in aixfy.yml (`excludes:`)."},
@@ -89,6 +93,22 @@ var javacContextRe = regexp.MustCompile(`^\s+(symbol|location|reason):\s+(.*)$`)
 // allow any number of leading "error"/"warning" tags before the path.
 var processorFileRe = regexp.MustCompile(`^(?:(?:error|warning):?\s+)*(\S+\.[a-zA-Z0-9]+): (.+)$`)
 
+// Xtend issues arrive as a file line followed by a "line: message"
+// line, e.g. (verified live against the AixfyXtend driver):
+//
+//	ERROR: \tXtendTest.xtend - /path/to/XtendTest.xtend
+//	16: The method or field unknownVariable is undefined
+//
+// Warnings print the same shape with a WARNING: tag. The log4j
+// header line before each issue ("9 [main] ERROR ...XtendBatchCompiler
+// - ") carries no message and matches no pattern, so it is ignored;
+// the known engine noise ("The string resource
+// '_UI_DiagnosticRoot_diagnostic' could not be located") matches
+// nothing either. One issue is logged twice by the engine, so
+// diagnostics are deduped by file+line+message.
+var xtendIssueRe = regexp.MustCompile(`^(ERROR|WARNING):\s+(.+\.xtend)\s+-\s+(.+)$`)
+var xtendMsgRe = regexp.MustCompile(`^(\d+):\s+(.+)$`)
+
 // errorWords marks a processor-style "path: message" line as an error
 // rather than an informational log line.
 var errorWords = []string{
@@ -106,6 +126,18 @@ type Collector struct {
 	// many more lines the block may span (at most ~4).
 	pending      *Diagnostic
 	pendingLines int
+	// xtendPending is an Xtend issue file line waiting for its
+	// "line: message" line. seenXtend dedupes the issue the engine
+	// logs twice (same file+line+message).
+	xtendPending *xtendIssue
+	seenXtend    map[string]bool
+}
+
+// xtendIssue is the file half of an Xtend diagnostic, waiting for
+// its message line.
+type xtendIssue struct {
+	file    string
+	warning bool
 }
 
 // javac error summary, e.g. "1 error" or "3 errors".
@@ -113,7 +145,24 @@ var errorSummaryRe = regexp.MustCompile(`^\d+ errors?$`)
 
 // NewCollector returns an empty collector.
 func NewCollector() *Collector {
-	return &Collector{}
+	return &Collector{seenXtend: make(map[string]bool)}
+}
+
+// addXtend records one parsed Xtend issue, unless the engine already
+// logged the identical issue (it logs each one twice).
+func (c *Collector) addXtend(file string, line int, msg string, warning bool) {
+	key := fmt.Sprintf("%s|%d|%s", file, line, msg)
+	if c.seenXtend[key] {
+		return
+	}
+	c.seenXtend[key] = true
+	d := Diagnostic{File: file, Line: line, Message: msg, Warning: warning}
+	d.Hint = hintFor(msg)
+	if warning {
+		c.warnings = append(c.warnings, d)
+	} else {
+		c.errors = append(c.errors, d)
+	}
 }
 
 // Feed parses one output line. javac prints each error as a block — the
@@ -121,6 +170,27 @@ func NewCollector() *Collector {
 // context lines — so lines after an error line belong to that error until
 // a new error, the "N error(s)" summary, or the end of the block.
 func (c *Collector) Feed(line string) {
+	// An Xtend issue is two lines: a file line, then a
+	// "line: message" line. Complete a pending file line here;
+	// anything else cancels it and is processed normally below.
+	if c.xtendPending != nil {
+		p := c.xtendPending
+		c.xtendPending = nil
+		if m := xtendMsgRe.FindStringSubmatch(line); m != nil {
+			ln, _ := strconv.Atoi(m[1])
+			c.addXtend(p.file, ln, strings.TrimSpace(m[2]), p.warning)
+			return
+		}
+	}
+
+	// An Xtend file line starts a new issue — it also ends any open
+	// javac block, like any other new error line.
+	if m := xtendIssueRe.FindStringSubmatch(line); m != nil {
+		c.pending = nil
+		c.xtendPending = &xtendIssue{file: strings.TrimSpace(m[3]), warning: m[1] == "WARNING"}
+		return
+	}
+
 	if c.pending != nil {
 		if m := javacContextRe.FindStringSubmatch(line); m != nil {
 			c.pending.Message += fmt.Sprintf(" (%s: %s)", m[1], m[2])
