@@ -23,9 +23,16 @@ import (
 
 // mavenOSName is the OS name Maven reports: "Windows 10" or
 // "Windows 11" on Windows (build >= 22000 is 11), "Mac OS X" on
-// macOS, "Linux" on Linux.
+// macOS, "Linux" on Linux — and "Linux" on Android too: Java on
+// Android reports os.name "Linux" (D-P2-21), so a profile gated on
+// Linux must activate there instead of seeing "android".
 func mavenOSName() string {
-	switch runtime.GOOS {
+	return mavenOSNameFor(runtime.GOOS)
+}
+
+// mavenOSNameFor maps a GOOS value to the OS name Maven reports.
+func mavenOSNameFor(goos string) string {
+	switch goos {
 	case "windows":
 		if _, _, build, ok := windowsOSVersion(); ok {
 			if build >= 22000 {
@@ -36,10 +43,10 @@ func mavenOSName() string {
 		return "Windows"
 	case "darwin":
 		return "Mac OS X"
-	case "linux":
+	case "linux", "android":
 		return "Linux"
 	default:
-		return runtime.GOOS
+		return goos
 	}
 }
 
@@ -64,9 +71,16 @@ func mavenOSArch() string {
 // mavenOSVersion is the OS version Maven reports: "major.minor" on
 // Windows (10.0 on both 10 and 11), the product version on macOS
 // (sw_vers, e.g. "14.2"), the kernel release on Linux (uname -r,
-// e.g. "6.8.0-31-generic"). "" when it cannot be determined.
+// e.g. "6.8.0-31-generic") — and on Android the kernel release too
+// (D-P2-21: that is what Java reports as os.version there). ""
+// when it cannot be determined.
 func mavenOSVersion() string {
-	switch runtime.GOOS {
+	return mavenOSVersionFor(runtime.GOOS)
+}
+
+// mavenOSVersionFor maps a GOOS value to the OS version Maven reports.
+func mavenOSVersionFor(goos string) string {
+	switch goos {
 	case "windows":
 		if major, minor, _, ok := windowsOSVersion(); ok {
 			return strconv.Itoa(int(major)) + "." + strconv.Itoa(int(minor))
@@ -79,7 +93,7 @@ func mavenOSVersion() string {
 			}
 		}
 		return unameRelease()
-	case "linux":
+	case "linux", "android":
 		return unameRelease()
 	default:
 		return ""
