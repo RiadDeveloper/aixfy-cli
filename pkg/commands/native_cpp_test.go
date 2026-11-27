@@ -309,12 +309,13 @@ Java_com_example_Test_compute(JNIEnv *env, jobject thiz, jint a, jint b) {
 }
 
 func TestNativeCompileABIs(t *testing.T) {
-	// Default (no target_abis): the three ABIs the NDK can
-	// build — armeabi is excluded, the NDK cannot build it.
+	// Default (no target_abis): the default pair (arm64-v8a +
+	// armeabi-v7a, decided 2026-11-27 — was the three ABIs the NDK
+	// can build). armeabi is excluded, the NDK cannot build it.
 	cfg := &config.Config{Native: &config.NativeConfig{}}
 	got := cfg.NativeCompileABIs()
-	if len(got) != 3 || got[0] != "armeabi-v7a" || got[1] != "arm64-v8a" || got[2] != "x86_64" {
-		t.Errorf("default NativeCompileABIs = %v, want [armeabi-v7a arm64-v8a x86_64]", got)
+	if len(got) != 2 || got[0] != "arm64-v8a" || got[1] != "armeabi-v7a" {
+		t.Errorf("default NativeCompileABIs = %v, want [arm64-v8a armeabi-v7a]", got)
 	}
 	// Explicit list: armeabi is dropped (prebuilt only), the
 	// rest pass through in order.

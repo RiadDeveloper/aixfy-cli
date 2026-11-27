@@ -484,7 +484,7 @@ native:
     - 'jni/armeabi-v7a/libnativetest.so'
     - 'jni/arm64-v8a/libnativetest.so'
     - 'jni/x86_64/libnativetest.so'
-  target_abis: ['armeabi-v7a', 'arm64-v8a', 'x86_64']  # optional, default is all four ABIs
+  target_abis: ['armeabi-v7a', 'arm64-v8a', 'x86_64']  # optional, default is arm64-v8a + armeabi-v7a
 ```
 
 Each file is staged into the `.aix` at `files/<abi>/<name>.so` — exactly once per ABI, **STORED (uncompressed)** — which is the layout MIT's build server reads (`AttachNativeLibs` copies them into the APK's `lib/<abi>/`).
@@ -536,7 +536,7 @@ Instead of shipping prebuilt `.so` files, aixfy can compile your C/C++ sources w
 ```yaml
 native:
   compile: true          # or leave out: on exactly when cpp/CMakeLists.txt exists; false turns it off
-  target_abis: ['armeabi-v7a', 'arm64-v8a', 'x86_64']  # optional, default is the three ABIs the NDK can build
+  target_abis: ['armeabi-v7a', 'arm64-v8a', 'x86_64']  # optional, default is arm64-v8a + armeabi-v7a
   # ndk_path: '/opt/android-ndk'   # optional: an explicit NDK directory for this project
   # platform: 24                  # optional: -DANDROID_PLATFORM level (default: max(21, min_sdk))
 ```

@@ -791,7 +791,8 @@ native:
 		t.Error("strip defaults to enabled, got disabled")
 	}
 
-	// No target_abis: all four ABIs. strip: false disables it.
+	// No target_abis: the default pair (arm64-v8a + armeabi-v7a,
+	// decided 2026-11-27 — was all four). strip: false disables it.
 	yml2 := "author: Test\nmin_sdk: 21\nnative:\n  strip: false\n  jni_libs: ['jni/arm64-v8a/libfoo.so']\n"
 	path2 := filepath.Join(dir, "aixfy2.yml")
 	if err := os.WriteFile(path2, []byte(yml2), 0644); err != nil {
@@ -801,8 +802,8 @@ native:
 	if err != nil {
 		t.Fatalf("LoadConfig with strip: false: %v", err)
 	}
-	if got := cfg2.NativeTargetABIs(); len(got) != 4 {
-		t.Errorf("default NativeTargetABIs = %v, want all four ABIs", got)
+	if got := cfg2.NativeTargetABIs(); len(got) != 2 || got[0] != "arm64-v8a" || got[1] != "armeabi-v7a" {
+		t.Errorf("default NativeTargetABIs = %v, want [arm64-v8a armeabi-v7a]", got)
 	}
 	if cfg2.NativeStripEnabled() {
 		t.Error("strip: false still reports stripping enabled")

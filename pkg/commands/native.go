@@ -59,7 +59,8 @@ import (
 //     debug symbols that inflate them 2–5x. The NDK does NOT strip
 //     automatically on Windows, so aixfy strips explicitly on
 //     every OS instead of relying on the toolchain to do it.
-//   - Only the ABIs in target_abis are shipped (default all four);
+//   - Only the ABIs in target_abis are shipped (default arm64-v8a
+//     + armeabi-v7a — see Config.NativeTargetABIs);
 //     one ABI's .so costs the full file size, so dropping an ABI
 //     is the biggest single saving.
 //   - The finished .aix is checked against the 4 MB Designer limit

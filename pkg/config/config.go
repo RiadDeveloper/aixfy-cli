@@ -122,11 +122,11 @@ type NativeConfig struct {
 	// same file must never be copied into every ABI directory (a
 	// wrong-architecture .so crashes at loadLibrary time).
 	JniLibs []string `yaml:"jni_libs"`
-	// TargetABIs lists the ABIs to ship. Empty means all four:
-	// armeabi, armeabi-v7a, arm64-v8a, x86_64. A .so listed for an
-	// ABI outside this list is skipped with a loud warning, and an
-	// annotation entry for such an ABI is dropped from the "native"
-	// build-info key the same way.
+	// TargetABIs lists the ABIs to ship. Empty means the default
+	// pair (arm64-v8a + armeabi-v7a — see NativeTargetABIs). A .so
+	// listed for an ABI outside this list is skipped with a loud
+	// warning, and an annotation entry for such an ABI is dropped
+	// from the "native" build-info key the same way.
 	TargetABIs []string `yaml:"target_abis"`
 	// Strip disables the size-control stripping of the staged .so
 	// files when explicitly false. Nil (absent) means stripping is
@@ -583,14 +583,25 @@ func TargetPlatformDisplayName(platform string) string {
 }
 
 // NativeTargetABIs returns the ABIs a `native:` config ships:
-// the listed target_abis, or all four when the list is empty.
-// Nil when there is no `native:` key at all (feature off).
+// the listed target_abis, or the default pair (arm64-v8a +
+// armeabi-v7a) when the list is empty. Nil when there is no
+// `native:` key at all (feature off).
+//
+// The default is a decision, not an accident (2026-11-27): Google
+// Play requires 64-bit support, so arm64-v8a is mandatory, and
+// armeabi-v7a still covers the large share of real 32-bit devices.
+// x86_64 is emulator/Chromebook-only, and native libraries never
+// work in the Companion/emulator anyway, so shipping it by default
+// multiplied the .so payload for no real device. armeabi (ARMv5)
+// cannot be built by any modern NDK (support removed in r17) and
+// has ~no devices left — it stays opt-in, prebuilt only, via an
+// explicit target_abis. An author who wants all four lists them.
 func (c *Config) NativeTargetABIs() []string {
 	if c.Native == nil {
 		return nil
 	}
 	if len(c.Native.TargetABIs) == 0 {
-		return []string{"armeabi", "armeabi-v7a", "arm64-v8a", "x86_64"}
+		return []string{"arm64-v8a", "armeabi-v7a"}
 	}
 	return c.Native.TargetABIs
 }
@@ -607,20 +618,20 @@ func (c *Config) NativeStripEnabled() bool {
 }
 
 // NativeCompileABIs returns the ABIs C/C++ compilation builds
-// for: the listed target_abis when set, otherwise the three
-// ABIs the NDK can still compile. armeabi (ARMv5) is never in
-// this list — the NDK removed armeabi support in r17, and its
-// own toolchain file refuses it ("armeabi is no longer
-// supported. Use armeabi-v7a.") — so an armeabi .so can only
-// ever arrive prebuilt, via jni_libs. Nil when there is no
-// `native:` key at all.
+// for: the listed target_abis when set, otherwise the default pair
+// (arm64-v8a + armeabi-v7a — same default as NativeTargetABIs, for
+// the same reasons). armeabi (ARMv5) is never in this list — the
+// NDK removed armeabi support in r17, and its own toolchain file
+// refuses it ("armeabi is no longer supported. Use armeabi-v7a.")
+// — so an armeabi .so can only ever arrive prebuilt, via jni_libs.
+// Nil when there is no `native:` key at all.
 func (c *Config) NativeCompileABIs() []string {
 	if c.Native == nil {
 		return nil
 	}
 	var out []string
 	if len(c.Native.TargetABIs) == 0 {
-		out = []string{"armeabi-v7a", "arm64-v8a", "x86_64"}
+		out = []string{"arm64-v8a", "armeabi-v7a"}
 	} else {
 		for _, abi := range c.Native.TargetABIs {
 			if abi != "armeabi" {
