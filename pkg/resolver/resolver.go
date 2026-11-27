@@ -1004,12 +1004,12 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 	// Resolve variables in dependencies and filter compile/runtime scopes
 	var filteredDeps []Dependency
 	for _, dep := range pom.Dependencies {
-		if strings.Contains(dep.Version, "+") && !strings.HasSuffix(strings.TrimSpace(dep.Version), "+") {
-			// A "+" anywhere but the end is not a Gradle dynamic
-			// version: warn instead of silently dropping the dep.
-			fmt.Fprintf(os.Stderr, "Warning: skipping dependency %s:%s with unresolvable version %q (only trailing '+' dynamic versions like 1.+ are supported).\n", dep.GroupID, dep.ArtifactID, dep.Version)
-			continue
-		}
+		// A "+" anywhere but the end used to drop the dependency
+		// outright ("only trailing '+' dynamic versions like 1.+
+		// are supported") — but a non-trailing "+" is a literal
+		// Maven version (build metadata, e.g. 1.0+build), not a
+		// dynamic version at all. It flows through
+		// resolveCoordVersion unchanged, like any other literal.
 		if dep.Optional {
 			continue // Skip optional
 		}
