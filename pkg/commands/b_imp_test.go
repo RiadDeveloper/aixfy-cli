@@ -2,8 +2,11 @@ package commands
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"aixfy/pkg/services"
@@ -165,5 +168,61 @@ func TestUpdateVSCodeSettingsJDKMergesRuntimes(t *testing.T) {
 	}
 	if userKept != 1 || fresh != 1 {
 		t.Fatalf("userKept = %d, fresh = %d, want 1 each", userKept, fresh)
+	}
+}
+
+// B-IMP-5: a runner that never started and tests that failed must
+// not share an exit code — 2 for a start failure, 1 for failing
+// tests. A spawn error or timeout is a 2; a process that ran and
+// exited non-zero is a 1, unless its output shows the JVM never
+// launched the runner (bad jar, missing main class), which is a 2.
+func TestTestRunExitCode(t *testing.T) {
+	exit1 := exec.Command("sh", "-c", "exit 1").Run()
+	if exit1 == nil {
+		t.Fatal("test setup: `sh -c 'exit 1'` unexpectedly succeeded")
+	}
+	spawnErr := exec.Command("definitely-not-a-real-binary-xyz").Run()
+	if spawnErr == nil {
+		t.Fatal("test setup: nonexistent binary unexpectedly ran")
+	}
+	cases := []struct {
+		name   string
+		err    error
+		output string
+		want   int
+	}{
+		{"spawn error", spawnErr, "", 2},
+		{"timeout error", errors.New("java timed out after 30m0s"), "", 2},
+		{"tests failed", exit1, "2 tests successful, 1 tests failed", 1},
+		{"bad jarfile", exit1, "Error: Unable to access jarfile console.jar", 2},
+		{"missing main class", exit1, "Error: Could not find or load main class org.junit.platform.console.ConsoleLauncher", 2},
+		{"no VM", exit1, "Error: Could not create the Java Virtual Machine.", 2},
+	}
+	for _, c := range cases {
+		if got := testRunExitCode(c.err, c.output); got != c.want {
+			t.Errorf("testRunExitCode(%s) = %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// B-IMP-5: runTests with a missing console jar is a start failure
+// (exit 2, "failed to start"), not a test failure.
+func TestRunTestsMissingConsoleJarFailsToStart(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := NewTestCommand(fs, services.NewLogger(), nil)
+	bc := NewBuildCommand(fs, services.NewLogger(), nil)
+	var code int
+	out := captureStdout(t, func() {
+		code = tc.runTests(bc, filepath.Join(dir, "no-such-console.jar"), nil, nil, t.TempDir(), false)
+	})
+	if code != 2 {
+		t.Fatalf("runTests(missing console jar) = %d, want 2 (runner failed to start)", code)
+	}
+	if !strings.Contains(out, "failed to start") {
+		t.Fatalf("runTests(missing console jar) did not say the runner failed to start, got: %q", out)
 	}
 }

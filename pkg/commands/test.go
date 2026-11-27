@@ -6,8 +6,10 @@ import (
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -1099,11 +1101,52 @@ func (tc *TestCommand) cleanTestReportsDir() string {
 	return reportsDir
 }
 
+// jvmLaunchFailureMarkers are JVM-level errors that prove the
+// test runner never ran: java itself started but could not launch
+// the console jar. A test failure never prints these, so they tell
+// a broken runner apart from failing tests (B-IMP-5).
+var jvmLaunchFailureMarkers = []string{
+	"Unable to access jarfile",
+	"Could not find or load main class",
+	"Could not create the Java Virtual Machine",
+	"Unrecognized option",
+}
+
+// testRunExitCode classifies a runTests failure (B-IMP-5): 2 when
+// the runner never really ran — it failed to spawn, timed out, or
+// the JVM could not launch it — and 1 when the runner ran and the
+// tests failed. The two used to share exit code 1 and the same
+// message, so a broken runner looked exactly like failing tests.
+func testRunExitCode(err error, output string) int {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		// No ExitError: the process never ran to completion
+		// (spawn error, timeout, pipe error).
+		return 2
+	}
+	for _, marker := range jvmLaunchFailureMarkers {
+		if strings.Contains(output, marker) {
+			return 2
+		}
+	}
+	return 1
+}
+
 // runTests invokes the JUnit Platform Console Standalone runner and
-// streams its output. A non-zero exit means tests failed (or the runner
-// could not start) — either way the command fails.
+// streams its output. Exit code 0: tests passed. Exit code 1: the
+// runner ran and tests failed. Exit code 2: the runner itself
+// could not start (missing console jar, java not found, JVM launch
+// failure, timeout) — see testRunExitCode.
 func (tc *TestCommand) runTests(bc *BuildCommand, consoleJar string, testCp []string, selected []testFile, testClassesDir string, filtered bool) int {
 	reportsDir := tc.cleanTestReportsDir()
+	if consoleJar == "" {
+		tc.lgr.Err("Test runner failed to start: no console-standalone jar resolved — run `aixfy sync` and try again.")
+		return 2
+	}
+	if _, err := os.Stat(consoleJar); err != nil {
+		tc.lgr.Err(fmt.Sprintf("Test runner failed to start: console jar not found: %s (%v)", consoleJar, err))
+		return 2
+	}
 	// The test-classes dir itself must be on the classpath, or the
 	// --scan-classpath root is silently ignored and no tests are found.
 	runtimeCp := append([]string{}, testCp...)
@@ -1142,6 +1185,19 @@ func (tc *TestCommand) runTests(bc *BuildCommand, consoleJar string, testCp []st
 			tc.lgr.Log(color.YellowString("⚠ Some test touched android.* — android.jar is a stub here, so those calls always fail."))
 			tc.lgr.Log("  Keep the logic in pure-Java helpers to test it, or wait for Robolectric support in a later version.")
 		}
+		// B-IMP-5: a runner that never started and tests that
+		// failed are different problems — say which one it was.
+		if code := testRunExitCode(err, out.String()); code == 2 {
+			if strings.Contains(err.Error(), "timed out") {
+				tc.lgr.Err(fmt.Sprintf("Test runner timed out: %v", err))
+			} else {
+				tc.lgr.Err(fmt.Sprintf("Test runner failed to start: %v", err))
+			}
+			return 2
+		}
+		var exitErr *exec.ExitError
+		errors.As(err, &exitErr)
+		tc.lgr.Err(fmt.Sprintf("Tests failed (JUnit exit code %d).", exitErr.ExitCode()))
 		return 1
 	}
 	return 0
