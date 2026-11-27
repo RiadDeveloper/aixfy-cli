@@ -1079,11 +1079,31 @@ func (tc *TestCommand) addOpensArgs(bc *BuildCommand) []string {
 	}
 }
 
+// cleanTestReportsDir removes the runner's own test-reports dir and
+// recreates it empty (B-IMP-3): runTests used to leave the previous
+// run's reports in place, so a deleted/renamed test's stale XML
+// stayed next to the new run's reports and looked like a current
+// result. The dir lives under .AIXFY/build and is written only by
+// this runner, so removing it wholesale touches nothing the user
+// owns. A cleanup failure warns loudly and the run continues —
+// stale reports are confusing, but not worth failing the run over.
+func (tc *TestCommand) cleanTestReportsDir() string {
+	reportsDir := filepath.Join(tc.fs.BuildDir(), "test-reports")
+	if err := os.RemoveAll(reportsDir); err != nil {
+		tc.lgr.Warn(fmt.Sprintf("Could not clean stale test reports in %s: %v — old reports may remain alongside this run's.", reportsDir, err))
+		return reportsDir
+	}
+	if err := os.MkdirAll(reportsDir, 0755); err != nil {
+		tc.lgr.Warn(fmt.Sprintf("Could not recreate test reports dir %s: %v — the runner will create it when it writes reports.", reportsDir, err))
+	}
+	return reportsDir
+}
+
 // runTests invokes the JUnit Platform Console Standalone runner and
 // streams its output. A non-zero exit means tests failed (or the runner
 // could not start) — either way the command fails.
 func (tc *TestCommand) runTests(bc *BuildCommand, consoleJar string, testCp []string, selected []testFile, testClassesDir string, filtered bool) int {
-	reportsDir := filepath.Join(tc.fs.BuildDir(), "test-reports")
+	reportsDir := tc.cleanTestReportsDir()
 	// The test-classes dir itself must be on the classpath, or the
 	// --scan-classpath root is silently ignored and no tests are found.
 	runtimeCp := append([]string{}, testCp...)
