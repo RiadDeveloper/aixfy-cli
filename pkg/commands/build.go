@@ -2787,7 +2787,12 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 	}
 
 	for _, art := range allDeps {
-		jars := art.ClasspathJars(idx)
+		jars, err := art.ClasspathJars(idx)
+		if err != nil {
+			// A partial desugar classpath would silently drop
+			// classes the desugarer needs (D-P2-18): fail loudly.
+			return err
+		}
 		for _, jar := range jars {
 			if !seen[jar] && jar != "" {
 				seen[jar] = true
@@ -2870,7 +2875,12 @@ func (bc *BuildCommand) providedLibraryJars(cfg *config.Config, what string) ([]
 		idx[provided[i].Coordinate] = &provided[i]
 	}
 	for _, art := range provided {
-		jars := art.ClasspathJars(idx)
+		jars, err := art.ClasspathJars(idx)
+		if err != nil {
+			// A partial library-jars list would shrink against a
+			// classpath missing classes (D-P2-18): fail loudly.
+			return nil, fmt.Errorf("failed to resolve library jars for %s: %w", what, err)
+		}
 		for _, jar := range jars {
 			if !seen[jar] && jar != "" {
 				seen[jar] = true

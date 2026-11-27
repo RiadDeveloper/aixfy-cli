@@ -63,7 +63,15 @@ func compileClasspath(lib *services.LibService, cfg *config.Config, warn func(st
 
 	for _, art := range deps {
 		if art.Scope == resolver.ScopeCompile || art.Scope == resolver.ScopeProvided {
-			jars := art.ClasspathJars(idx)
+			jars, err := art.ClasspathJars(idx)
+			if err != nil {
+				// Editor files are best-effort (A-P2-11 pattern):
+				// warn loudly and keep the jars that did resolve
+				// instead of dropping the whole compile classpath.
+				if warn != nil {
+					warn(fmt.Sprintf("Skipping dependency %s in editor files: %v", art.Coordinate, err))
+				}
+			}
 			for _, jar := range jars {
 				if !seen[jar] && jar != "" {
 					seen[jar] = true
@@ -177,8 +185,9 @@ func dedupeClasspathJars(jarPaths []string) []string {
 // its extracted classes.jar (Artifact.ClasspathJars already resolves
 // AARs that way), so callers must extract AARs first — refreshIDEFiles
 // does, exactly as RunSync does. Only artifacts with a SourcesJar that
-// exists on disk are included.
-func classpathSources(lib *services.LibService, cfg *config.Config) (map[string]string, error) {
+// exists on disk are included. A classes-jar failure warns loudly
+// (never silently skips) — see compileClasspath above.
+func classpathSources(lib *services.LibService, cfg *config.Config, warn func(string)) (map[string]string, error) {
 	deps, err := lib.ExtensionDependencies(cfg, true, true, true)
 	if err != nil {
 		return nil, err
@@ -200,7 +209,15 @@ func classpathSources(lib *services.LibService, cfg *config.Config) (map[string]
 		if _, err := os.Stat(art.SourcesJar); err != nil {
 			continue
 		}
-		for _, jar := range art.ClasspathJars(idx) {
+		jars, err := art.ClasspathJars(idx)
+		if err != nil {
+			// Editor files are best-effort (A-P2-11 pattern):
+			// warn loudly and keep the jars that did resolve.
+			if warn != nil {
+				warn(fmt.Sprintf("Skipping dependency %s in editor files: %v", art.Coordinate, err))
+			}
+		}
+		for _, jar := range jars {
 			if jar != "" {
 				sources[jar] = art.SourcesJar
 			}
@@ -1386,7 +1403,7 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 	if err != nil {
 		return err
 	}
-	sources, err := classpathSources(lib, cfg)
+	sources, err := classpathSources(lib, cfg, func(msg string) { fs.Warn(msg) })
 	if err != nil {
 		return err
 	}

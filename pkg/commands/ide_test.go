@@ -203,7 +203,7 @@ func TestClasspathSourcesSeededCache(t *testing.T) {
 	}
 	cfg := config.NewDefaultConfig()
 
-	sources, err := classpathSources(lib, cfg)
+	sources, err := classpathSources(lib, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestClasspathSourcesSeededCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sources, err = classpathSources(lib2, cfg)
+	sources, err = classpathSources(lib2, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

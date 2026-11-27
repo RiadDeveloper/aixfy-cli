@@ -133,8 +133,16 @@ func (a *Artifact) ClassesJar() (string, error) {
 }
 
 // ClasspathJars returns the unique paths to the classes jars of this artifact and its dependencies recursively.
-func (a *Artifact) ClasspathJars(artifactIndex map[string]*Artifact) []string {
+// A ClassesJar() failure on one artifact no longer silently drops
+// that artifact's whole subtree: the walk still descends into its
+// dependencies (their jars are known and usable) and the first
+// error is returned alongside the jars collected, so callers can
+// surface it instead of compiling against a partial classpath
+// with no word about the missing jars. Build-critical callers
+// fail on the error; editor-file callers warn and continue.
+func (a *Artifact) ClasspathJars(artifactIndex map[string]*Artifact) ([]string, error) {
 	visited := make(map[string]bool)
+	var firstErr error
 	var collect func(*Artifact) []string
 	collect = func(art *Artifact) []string {
 		if visited[art.Coordinate] {
@@ -142,11 +150,17 @@ func (a *Artifact) ClasspathJars(artifactIndex map[string]*Artifact) []string {
 		}
 		visited[art.Coordinate] = true
 
+		var res []string
 		cJar, err := art.ClassesJar()
 		if err != nil {
-			return nil
+			if firstErr == nil {
+				firstErr = fmt.Errorf("cannot resolve classes jar for %s: %w", art.Coordinate, err)
+			}
+			// Still descend: the subtree's jars are usable even
+			// when this artifact's own jar path is unknown.
+		} else {
+			res = []string{cJar}
 		}
-		res := []string{cJar}
 
 		for _, depCoord := range art.Dependencies {
 			if depArt, exists := artifactIndex[depCoord]; exists {
@@ -166,5 +180,5 @@ func (a *Artifact) ClasspathJars(artifactIndex map[string]*Artifact) []string {
 			unique = append(unique, path)
 		}
 	}
-	return unique
+	return unique, firstErr
 }

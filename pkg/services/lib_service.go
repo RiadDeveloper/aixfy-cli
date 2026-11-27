@@ -1079,7 +1079,10 @@ func (ls *LibService) PgJars() ([]string, error) {
 	}
 	all, _ := ls.BuildLibArtifacts()
 	idx := ls.buildClasspathIndex(all)
-	jars := art.ClasspathJars(idx)
+	jars, err := art.ClasspathJars(idx)
+	if err != nil {
+		return nil, err
+	}
 	if len(jars) > 0 {
 		// CacheBox fallback: outside the signed manifest (Maven
 		// checksum-verified instead) — warn, do not fail.
@@ -1423,7 +1426,7 @@ func (ls *LibService) KotlincJars(ktVersion string) ([]string, error) {
 	}
 	all, _ := ls.BuildLibArtifacts()
 	idx := ls.buildClasspathIndex(all)
-	return art.ClasspathJars(idx), nil
+	return art.ClasspathJars(idx)
 }
 
 func (ls *LibService) KaptJars(ktVersion string) ([]string, error) {
@@ -1449,7 +1452,7 @@ func (ls *LibService) KaptJars(ktVersion string) ([]string, error) {
 	}
 	all, _ := ls.BuildLibArtifacts()
 	idx := ls.buildClasspathIndex(all)
-	return art.ClasspathJars(idx), nil
+	return art.ClasspathJars(idx)
 }
 
 // XtendCompilerJars returns the jars the Xtend batch compiler runs
@@ -1469,7 +1472,7 @@ func (ls *LibService) XtendCompilerJars() ([]string, error) {
 	}
 	all, _ := ls.BuildLibArtifacts()
 	idx := ls.buildClasspathIndex(all)
-	return art.ClasspathJars(idx), nil
+	return art.ClasspathJars(idx)
 }
 
 // XtendRuntimeLibCoords are the two libraries generated Xtend code
