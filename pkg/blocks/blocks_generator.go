@@ -38,6 +38,14 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string, shadow b
 		seenNames[comp.Name] = true
 	}
 
+	// Names differing only by case collide on case-insensitive
+	// filesystems (macOS/Windows): their per-name output files
+	// are the same file, so generation used to race two
+	// goroutines writing it (or silently overwrite it).
+	if err := checkCaseInsensitiveCollisions(comps); err != nil {
+		return err
+	}
+
 	platforms := []string{"appinventor", "kodular", "niotron", "androidbuilder"}
 
 	// out/blocks must be a directory when it exists. On Windows,
@@ -296,6 +304,82 @@ func GenerateBlocksImages(componentsJsonPath string, projectDir string, shadow b
 		platformDir := filepath.Join(projectDir, "out", "blocks", platform)
 		if err := WriteComponentsImage(platformDir, names); err != nil {
 			return fmt.Errorf("failed to write components image for %s: %w", platformDir, err)
+		}
+	}
+	return nil
+}
+
+// checkCaseInsensitiveCollisions fails loudly when two component or
+// block names differ only by case. Each kind writes its own
+// per-name file (Event/<name>.svg, Method/<name>.svg, ...), so a
+// case-only pair in the same kind — or two components whose names
+// differ only by case — lands on the same file on a
+// case-insensitive filesystem. Exact duplicates are rejected by the
+// caller before this runs; this catches the case-only pairs, naming
+// both, instead of letting two goroutines race on one file.
+func checkCaseInsensitiveCollisions(comps []ComponentMetadata) error {
+	seenComp := make(map[string]string)
+	for _, comp := range comps {
+		// An exact duplicate is not this check's business: the
+		// caller rejects duplicate components above, and exact
+		// duplicate blocks/tags are deduped (or conflict-checked)
+		// downstream — only a case-ONLY pair collides.
+		if prev, ok := seenComp[strings.ToLower(comp.Name)]; ok && prev != comp.Name {
+			return fmt.Errorf("component names %q and %q differ only by case and collide on case-insensitive filesystems", prev, comp.Name)
+		}
+		seenComp[strings.ToLower(comp.Name)] = comp.Name
+		check := func(kind string, names []string) error {
+			seen := make(map[string]string)
+			for _, n := range names {
+				if prev, ok := seen[strings.ToLower(n)]; ok && prev != n {
+					return fmt.Errorf("component %q: %s names %q and %q differ only by case and collide on case-insensitive filesystems", comp.Name, kind, prev, n)
+				}
+				seen[strings.ToLower(n)] = n
+			}
+			return nil
+		}
+		var events, methods, props, designers, tags []string
+		for _, ev := range comp.Events {
+			events = append(events, ev.Name)
+			for _, p := range ev.Params {
+				if p.Helper != nil && p.Helper.Type == "OPTION_LIST" && p.Helper.Data != nil {
+					tags = append(tags, p.Helper.Data.Tag)
+				}
+			}
+		}
+		for _, m := range comp.Methods {
+			methods = append(methods, m.Name)
+			if m.Helper != nil && m.Helper.Type == "OPTION_LIST" && m.Helper.Data != nil {
+				tags = append(tags, m.Helper.Data.Tag)
+			}
+			for _, p := range m.Params {
+				if p.Helper != nil && p.Helper.Type == "OPTION_LIST" && p.Helper.Data != nil {
+					tags = append(tags, p.Helper.Data.Tag)
+				}
+			}
+		}
+		for _, pr := range comp.BlockProperties {
+			props = append(props, pr.Name)
+			if pr.Helper != nil && pr.Helper.Type == "OPTION_LIST" && pr.Helper.Data != nil {
+				tags = append(tags, pr.Helper.Data.Tag)
+			}
+		}
+		for _, dp := range comp.Properties {
+			designers = append(designers, dp.Name)
+		}
+		for _, kindNames := range []struct {
+			kind  string
+			names []string
+		}{
+			{"event", events},
+			{"method", methods},
+			{"property", props},
+			{"designer property", designers},
+			{"helper tag", tags},
+		} {
+			if err := check(kindNames.kind, kindNames.names); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
