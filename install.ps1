@@ -108,6 +108,14 @@ function Test-Checksum {
 $Stage = "$InstallDir.tmp"
 if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 New-Item -ItemType Directory -Path $Stage | Out-Null
+# FIMP-20: a failed download/install used to leave $Stage (~300 MB)
+# behind -- nothing cleaned it up. Remove it on any terminating
+# error (break rethrows, so the failure still surfaces); the
+# success path removes it explicitly below.
+trap {
+    if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue }
+    break
+}
 
 if ($FromDir) {
     # Local install: the dist\ tree package.bat builds (aixfy.exe +
@@ -253,6 +261,19 @@ if (Test-Path $stageManifest) { Copy-Item $stageManifest (Join-Path $InstallDir 
 $stageManifestSig = Join-Path $Stage ".aixfy-tools-manifest.json.sig"
 if (Test-Path $stageManifestSig) { Copy-Item $stageManifestSig (Join-Path $InstallDir ".aixfy-tools-manifest.json.sig") -Force }
 foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
+    $oldTarget = Join-Path $InstallDir "$sub.old"
+    if (Test-Path $oldTarget) {
+        # FIMP-20: a leftover .old is the ONLY copy of the previous
+        # tree -- a previous run failed after moving $sub aside (its
+        # rollback failed). Deleting it here would destroy the
+        # previous install with no way back, so refuse loudly
+        # instead: the user restores it by hand (move it back to
+        # $sub) or removes it once they have checked it, then
+        # reinstalls.
+        throw "A previous install left $oldTarget behind (its rollback backup) -- refusing to delete the only copy of the previous $sub. Restore it by hand (move it back to $sub) or remove it once you have checked it, then reinstall."
+    }
+}
+foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
     $target = Join-Path $InstallDir $sub
     $source = Join-Path $Stage $sub
     if (Test-Path $source) {
@@ -265,7 +286,6 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
         $newTarget = "$target.new"
         $oldTarget = "$target.old"
         if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
-        if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
         try {
             Copy-Item $source $newTarget -Recurse
         } catch {

@@ -220,6 +220,11 @@ asset_url() {
 STAGE="$INSTALL_DIR.tmp"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
+# FIMP-20: a failed download/install used to leave $STAGE (~300 MB)
+# behind — nothing cleaned it up. Remove it on any exit; the success
+# path removes it explicitly first (the trap then no-ops on the
+# missing dir).
+trap 'rm -rf "$STAGE"' EXIT
 
 if [ -n "$FROM_DIR" ]; then
   # Local install: the dist/ tree package.sh builds (binary + tool
@@ -359,12 +364,24 @@ if [ -f "$STAGE/icon.png" ] && [ ! -f "$INSTALL_DIR/icon.png" ]; then cp "$STAGE
 if [ -f "$STAGE/.aixfy-tools-manifest.json" ]; then cp "$STAGE/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json"; fi
 if [ -f "$STAGE/.aixfy-tools-manifest.json.sig" ]; then cp "$STAGE/.aixfy-tools-manifest.json.sig" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"; fi
 for sub in platform runtime compilers optimizers tools; do
+  if [ -e "$INSTALL_DIR/$sub.old" ]; then
+    # FIMP-20: a leftover .old is the ONLY copy of the previous
+    # tree — a previous run failed after moving $sub aside (its
+    # rollback failed). Deleting it here would destroy the previous
+    # install with no way back, so refuse loudly instead: the user
+    # restores it by hand (mv $sub.old $sub) or removes it once
+    # they have checked it, then reinstalls.
+    echo "Error: a previous install left $INSTALL_DIR/$sub.old behind (its rollback backup) — refusing to delete the only copy of the previous $sub/. Restore it by hand (mv $sub.old $sub) or remove it once you have checked it, then reinstall."
+    exit 1
+  fi
+done
+for sub in platform runtime compilers optimizers tools; do
   if [ -d "$STAGE/$sub" ]; then
     # Copy to a temp name first and only then swap it in: the old
     # code deleted the installed dir BEFORE copying, so a failed
     # copy (disk full, I/O error) left the install broken with no
     # way back. A failed copy now aborts with the old dir untouched.
-    rm -rf "$INSTALL_DIR/$sub.new" "$INSTALL_DIR/$sub.old"
+    rm -rf "$INSTALL_DIR/$sub.new"
     if ! cp -R "$STAGE/$sub" "$INSTALL_DIR/$sub.new"; then
       echo "Error: failed to install $sub/."
       rm -rf "$INSTALL_DIR/$sub.new"
