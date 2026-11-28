@@ -3,6 +3,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -273,5 +274,68 @@ func TestStripWindowsDriveSlash(t *testing.T) {
 	}
 	if got := stripWindowsDriveSlash("C:/x"); got != "C:/x" {
 		t.Fatalf("stripWindowsDriveSlash(C:/...) = %q, want it unchanged", got)
+	}
+}
+
+// FP2-24: checkJava must compare java_version against the detected
+// JDK — a JDK 17 + java_version: 21 project used to pass doctor
+// ("ok, javac 17") and then fail the build at `javac --release 21`.
+func TestCheckJavaFailsWhenReleaseExceedsJDK(t *testing.T) {
+	writeFakeJDK := func(dir, javacVersion, javaVersion string) {
+		t.Helper()
+		binDir := filepath.Join(dir, "bin")
+		if err := os.MkdirAll(binDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "javac"), []byte("#!/bin/sh\necho 'javac "+javacVersion+"' >&2\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "java"), []byte("#!/bin/sh\necho 'openjdk version \""+javaVersion+"\"' >&2\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("JAVA_HOME", "")
+	}
+	writeYML := func(dir string, javaVersion int) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: DocTest\njava_version: "+strconv.Itoa(javaVersion)+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := t.TempDir()
+	// javac 17 + java_version 21: fail, naming the release.
+	writeFakeJDK(base, "17.0.9", "17.0.9")
+	dir := filepath.Join(base, "proj21")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeYML(dir, 21)
+	check := testDoctorCommand(t, dir).checkJava()
+	if check.status != "fail" {
+		t.Fatalf("javac 17 + java_version 21: status = %q, want fail: %+v", check.status, check)
+	}
+	if !strings.Contains(check.detail, "21") {
+		t.Fatalf("javac 17 + java_version 21: detail %q must name the required release", check.detail)
+	}
+	// javac 17 + java_version 17: ok.
+	writeYML(dir, 17)
+	if check := testDoctorCommand(t, dir).checkJava(); check.status != "ok" {
+		t.Fatalf("javac 17 + java_version 17: status = %q, want ok: %+v", check.status, check)
+	}
+	// javac 11 + java_version 17: fail (not the Java-only warning).
+	writeFakeJDK(base, "11.0.21", "11.0.21")
+	dir11 := filepath.Join(base, "proj17")
+	if err := os.MkdirAll(dir11, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeYML(dir11, 17)
+	check = testDoctorCommand(t, dir11).checkJava()
+	if check.status != "fail" {
+		t.Fatalf("javac 11 + java_version 17: status = %q, want fail: %+v", check.status, check)
+	}
+	// javac 21 + java_version 21: ok.
+	writeFakeJDK(base, "21.0.1", "21.0.1")
+	if check := testDoctorCommand(t, dir).checkJava(); check.status != "ok" {
+		t.Fatalf("javac 21 + java_version 21: status = %q, want ok: %+v", check.status, check)
 	}
 }

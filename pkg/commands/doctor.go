@@ -205,6 +205,17 @@ func (d *DoctorCommand) checkJava() doctorCheck {
 	if major < 11 {
 		return doctorCheck{name, "fail", ver + " (need JDK 11 or newer)", "Install a JDK 17+ (Temurin: https://adoptium.net/)."}
 	}
+	// FP2-24: the build compiles with `--release <java_version>`,
+	// so a JDK older than the project's java_version cannot build
+	// it even though javac itself is fine — doctor used to report
+	// "ok, javac 17" for a java_version: 21 project and the build
+	// then failed at `javac --release 21`. This sits above the
+	// 11–16 warning so a Java project on JDK 11 with
+	// java_version: 17 fails here instead of merely warning.
+	if cfg != nil && cfg.JavaVersion != 0 && cfg.JavaRelease() > major {
+		need := strconv.Itoa(cfg.JavaRelease())
+		return doctorCheck{name, "fail", ver + " but the project needs --release " + need + " (java_version: " + need + ")", "Install a JDK " + need + "+ (Temurin: https://adoptium.net/), or lower java_version in aixfy.yml."}
+	}
 	if major < 17 {
 		if kotlinProject {
 			return doctorCheck{name, "fail", ver + " (Kotlin projects need JDK 17+)", "Install a JDK 17+ (Temurin: https://adoptium.net/) — the Kotlin daemon needs JDK 17+."}
