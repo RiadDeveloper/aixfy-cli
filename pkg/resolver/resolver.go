@@ -244,8 +244,16 @@ func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visi
 		// placeholder <type>pom</type> is recognised too.
 		dep = interpolator.interpolateDependency(dep, bomProps, bomCtx)
 		if dep.IsBomImport() {
-			// Resolve BOM version first
-			resolvedVer, err := ar.resolveCoordVersion(dep.GroupID+":"+dep.ArtifactID+":"+dep.Version, pom, parentChain)
+			// Resolve BOM version first. R2-R3: carry the
+			// import's real type through the lookup — a 3-part
+			// coordinate defaults to jar, so its ConflictKey
+			// (g:a:jar) can never match the parent-managed BOM
+			// entry (g:a:pom).
+			bomCoord := dep.GroupID + ":" + dep.ArtifactID + ":" + dep.Version
+			if dep.Type != "" {
+				bomCoord = dep.GroupID + ":" + dep.ArtifactID + ":" + dep.Type + ":" + dep.Version
+			}
+			resolvedVer, err := ar.resolveCoordVersion(bomCoord, pom, parentChain)
 			if err != nil {
 				return nil, err
 			}
@@ -361,6 +369,14 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 		found := false
 		if dependentPom != nil {
 			for _, m := range dependentPom.DependencyManagement {
+				// R2-R3: a matching entry with no version
+				// provides nothing — the import entry itself
+				// matches here with an empty version, and it
+				// must not shadow a versioned entry further up
+				// the chain. Skip it and keep looking.
+				if m.Version == "" || m.Version == "null" {
+					continue
+				}
 				if m.ConflictKey() == coord.ConflictKey() {
 					version = m.Version
 					found = true
@@ -373,6 +389,9 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 			// Look up in parents
 			for _, parent := range parentsOfDepPom {
 				for _, m := range parent.DependencyManagement {
+					if m.Version == "" || m.Version == "null" {
+						continue
+					}
 					if m.ConflictKey() == coord.ConflictKey() {
 						version = m.Version
 						found = true
