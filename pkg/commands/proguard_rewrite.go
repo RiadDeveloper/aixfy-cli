@@ -19,10 +19,13 @@ package commands
 // only class-name positions — the class pattern of a -keep*
 // directive, the class after `extends`/`implements`, the patterns of
 // -dontwarn/-dontnote/-assumenosideeffects/-whyareyoukeeping, and
-// the package patterns of -keeppackagenames — and never touches
-// -repackageclasses (a *target* package, not a class reference),
-// -keepattributes values, member specs inside `{ ... }`, or comment
-// text.
+// the package patterns of -keeppackagenames, plus the class-name
+// tokens of member specs inside `{ ... }` (FIMP-5: a keep rule whose
+// member signature names a relocated class — e.g. `-keep class X {
+// void m(com.google.gson.Gson); }` — used to stop matching after
+// relocation, so the member could be removed or renamed) — and never
+// touches -repackageclasses (a *target* package, not a class
+// reference), -keepattributes values, or comment text.
 //
 // A token is rewritten only when it exactly names a relocated class,
 // names a relocated class's inner class (`Outer$Inner`, `Outer$*`),
@@ -336,8 +339,10 @@ func wildcardBasePackage(lit string) string {
 // through the relocation map. Rules are separate strings, but a
 // multi-line keep spans several of them, and a local rules file is
 // one string holding many lines — so brace depth is tracked across
-// the whole list, and only the part of a line before its opening
-// `{` is ever rewritten (member specs and comments are untouched).
+// the whole list, the part of a line before its opening `{` is
+// rewritten as a rule head, and the part inside the braces (the
+// tail after `{`, and every line until the closing `}`) is rewritten
+// as member specs (FIMP-5); comments are untouched.
 // It returns the rewritten list and, for logging, the changed lines
 // as before/after pairs.
 func rewriteProguardRules(rules []string, info *relocationInfo) ([]string, [][2]string) {
@@ -361,7 +366,21 @@ func rewriteProguardRules(rules []string, info *relocationInfo) ([]string, [][2]
 					head, tail = line[:idx], line[idx:]
 				}
 				head = rewriteProguardHead(head, info)
+				// FIMP-5: the tail after `{` is inside the braces
+				// — a member spec on the same line (e.g. `-keep
+				// class X { void m(com.google.gson.Gson); }`)
+				// gets the same rewrite as a member line of its
+				// own. Braces pass through the member rewriter
+				// as separators, so the depth count below still
+				// sees them.
+				tail = rewriteProguardMemberSpec(tail, info)
 				line = head + tail
+			} else {
+				// Inside `{ ... }`: a member-spec line. Only
+				// class-name tokens move (return/param/field
+				// types, annotations); method/field names,
+				// primitives and wildcards pass through.
+				line = rewriteProguardMemberSpec(line, info)
 			}
 			depth += strings.Count(line, "{") - strings.Count(line, "}")
 			if depth < 0 {
@@ -403,6 +422,80 @@ func rewriteProguardHead(head string, info *relocationInfo) string {
 	}
 	out.WriteString(head[pos:])
 	return out.String()
+}
+
+// isProguardMemberSep reports whether b can never appear inside a
+// class name in a ProGuard member spec, so it separates tokens:
+// whitespace and the member-spec punctuation — parentheses, commas,
+// semicolons, angle brackets (generics never appear in member specs,
+// but a stray `<init>` or `<methods>` must not glue to its neighbours),
+// array brackets and braces. `*`, `?`, `.`, `$` and `@` stay inside
+// tokens: `*`/`?` belong to wildcard patterns (rewriteProguardPattern
+// handles them), `.`/`$` to dotted/inner names, `@` to annotations.
+func isProguardMemberSep(b byte) bool {
+	switch b {
+	case ' ', '\t', '(', ')', ',', ';', '<', '>', '[', ']', '{', '}':
+		return true
+	}
+	return false
+}
+
+// rewriteProguardMemberSpec rewrites the class-name tokens of one
+// member-spec fragment (a whole member line, or the tail after `{`
+// on a head line) through the relocation map. Each token is tried
+// through rewriteProguardPattern, so only tokens that exactly name
+// a relocated class (or an inner class of one, or a wildcard over a
+// package holding relocated classes) move — primitives, method and
+// field names, `<init>`/`<methods>`/`<fields>` and bare `*`/`***`
+// pass through unchanged, and so does every separator, so spacing
+// and punctuation survive byte-for-byte.
+func rewriteProguardMemberSpec(line string, info *relocationInfo) string {
+	if info == nil || line == "" {
+		return line
+	}
+	var out strings.Builder
+	out.Grow(len(line))
+	i := 0
+	for i < len(line) {
+		j := i
+		for j < len(line) && isProguardMemberSep(line[j]) {
+			j++
+		}
+		out.WriteString(line[i:j])
+		i = j
+		if i >= len(line) {
+			break
+		}
+		j = i
+		for j < len(line) && !isProguardMemberSep(line[j]) {
+			j++
+		}
+		out.WriteString(rewriteProguardMemberToken(line[i:j], info))
+		i = j
+	}
+	return out.String()
+}
+
+// rewriteProguardMemberToken rewrites one token of a member spec: a
+// leading `@` marks an annotation type (rewrite the name behind
+// it), a trailing `...` is varargs syntax (not part of the type).
+// Anything rewriteProguardPattern leaves alone comes back verbatim.
+func rewriteProguardMemberToken(tok string, info *relocationInfo) string {
+	at := ""
+	if strings.HasPrefix(tok, "@") {
+		at, tok = "@", tok[1:]
+	}
+	ellipsis := ""
+	if strings.HasSuffix(tok, "...") {
+		ellipsis, tok = "...", tok[:len(tok)-3]
+	}
+	if tok == "" {
+		return at + ellipsis
+	}
+	if rewritten, ok := rewriteProguardPattern(tok, info); ok {
+		return at + rewritten + ellipsis
+	}
+	return at + tok + ellipsis
 }
 
 // proguardPatternCache holds the compiled regexp for each ProGuard

@@ -3,8 +3,10 @@ package commands
 // Tests for the ProGuard/R8 rule rewriting through the relocation
 // map (audit item (c), 2026-11-23): a local keep naming an original
 // class must still work after relocation renamed the class, while
-// -repackageclasses, -keepattributes, member specs and comments are
-// never touched, and rules matching no class at all are warned about.
+// -repackageclasses, -keepattributes and comments are never touched,
+// and rules matching no class at all are warned about. Member specs
+// are rewritten through the map too (FIMP-5): a member signature
+// naming a relocated class moves with it.
 
 import (
 	"io"
@@ -162,15 +164,16 @@ func TestRewriteProguardRulesDirectives(t *testing.T) {
 	for _, want := range []string{
 		"-keep class com.riaddeveloper.relocate.repacked.com.google.gson.JsonParser { *; }",
 		"-keep class com.riaddeveloper.relocate.repacked.com.google.gson.JsonObject extends com.riaddeveloper.relocate.repacked.com.google.gson.Gson { *; }",
-		// Member specs are never rewritten, even when they name a
-		// relocated class.
-		"com.google.gson.JsonParser parseString(java.lang.String);",
+		// FIMP-5: member specs ARE rewritten now — the return type
+		// moves with the class, while java.lang.String (never
+		// relocated) stays put.
+		"-keepclassmembers class com.riaddeveloper.relocate.repacked.com.google.gson.Gson { com.riaddeveloper.relocate.repacked.com.google.gson.JsonParser parseString(java.lang.String); }",
 		"-dontwarn com.riaddeveloper.relocate.repacked.com.google.gson.**",
 		"-keeppackagenames com.riaddeveloper.relocate.repacked.com.google.gson, com.other",
 		"-keep class com.riaddeveloper.relocate.repacked.com.google.gson.internal.Outer$In { *; }",
 		"-keep class com.riaddeveloper.relocate.repacked.com.google.gson.stream.JsonReader {",
-		// The member line naming JsonParser stays original.
-		"    public com.google.gson.JsonParser parse();",
+		// The member line naming JsonParser moves with it.
+		"    public com.riaddeveloper.relocate.repacked.com.google.gson.JsonParser parse();",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("rewritten rules missing %q;\n got:\n%s", want, joined)
@@ -198,11 +201,80 @@ func TestRewriteProguardRulesDirectives(t *testing.T) {
 	if len(changed) == 0 {
 		t.Error("no changed lines reported, want at least the JsonParser keep")
 	}
+	// A changed line may carry a rewritten member spec now (FIMP-5):
+	// at least one must show the JsonParser member move.
+	memberMoved := false
 	for _, ch := range changed {
-		// A changed line must never have a rewritten member spec:
-		// the member part keeps its original class name.
-		if strings.Contains(ch[1], "repacked.com.google.gson.JsonParser parseString") {
-			t.Errorf("member-spec class was rewritten: %q -> %q", ch[0], ch[1])
+		if strings.Contains(ch[1], "repacked.com.google.gson.JsonParser parseString") ||
+			strings.Contains(ch[1], "repacked.com.google.gson.JsonParser parse()") {
+			memberMoved = true
+		}
+	}
+	if !memberMoved {
+		t.Error("no changed line shows a rewritten member spec, want the JsonParser member move")
+	}
+}
+
+// FIMP-5: member specs name relocated classes in return types,
+// parameter types (plain, array, varargs), field types, inner-class
+// types and annotations — all must move with the class, while
+// primitives, method/field names, <init>, wildcards and unrelocated
+// classes stay put, and comments survive verbatim.
+func TestRewriteProguardRulesMemberSpecs(t *testing.T) {
+	info := testRelocationInfo()
+	rules := []string{
+		"-keep class com.example.lib.Foo {",
+		"    void m(com.google.gson.Gson);",
+		"    com.google.gson.Gson gson;",
+		"    void arr(com.google.gson.Gson[]);",
+		"    void var(com.google.gson.Gson...);",
+		"    com.example.lib.Foo$Bar field;",
+		"    @com.example.lib.Foo public void annotated();",
+		"    public static **[] values();",
+		"    void prim(int, java.lang.String);",
+		"    public <init>(com.google.gson.Gson);",
+		"    com.other.Kept other;",
+		"    void m(com.google.gson.Gson); # keep gson",
+		"}",
+		"-keep class com.google.gson.Gson { void m(com.google.gson.JsonParser); }",
+	}
+	got, _ := rewriteProguardRules(rules, info)
+	joined := strings.Join(got, "\n")
+	pfx := "com.riaddeveloper.relocate.repacked."
+	for _, want := range []string{
+		"    void m(" + pfx + "com.google.gson.Gson);",
+		"    " + pfx + "com.google.gson.Gson gson;",
+		"    void arr(" + pfx + "com.google.gson.Gson[]);",
+		"    void var(" + pfx + "com.google.gson.Gson...);",
+		"    " + pfx + "com.example.lib.Foo$Bar field;",
+		"    @" + pfx + "com.example.lib.Foo public void annotated();",
+		"    public <init>(" + pfx + "com.google.gson.Gson);",
+		"    void m(" + pfx + "com.google.gson.Gson); # keep gson",
+		"-keep class " + pfx + "com.google.gson.Gson { void m(" + pfx + "com.google.gson.JsonParser); }",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("rewritten rules missing %q;\n got:\n%s", want, joined)
+		}
+	}
+	for _, want := range []string{
+		"    public static **[] values();",
+		"    void prim(int, java.lang.String);",
+		"    com.other.Kept other;",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("rewritten rules changed a line that must stay put %q;\n got:\n%s", want, joined)
+		}
+	}
+	// No original (unrelocated) member type may survive. Each
+	// needle carries its leading boundary, or the relocated form
+	// (which contains the original after "repacked.") would match.
+	for _, stale := range []string{
+		" void m(com.google.gson.Gson);",
+		" com.google.gson.Gson gson;",
+		" com.example.lib.Foo$Bar field;",
+	} {
+		if strings.Contains(joined, stale) {
+			t.Errorf("rewritten rules still contain unrelocated member %q;\n got:\n%s", stale, joined)
 		}
 	}
 }
