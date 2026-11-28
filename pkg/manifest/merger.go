@@ -704,11 +704,18 @@ func mergeQueriesChildren(dest, src *Node) error {
 	for _, srcChild := range src.Children {
 		if srcChild.Name.Local == "package" {
 			name := srcChild.GetAndroidName()
-			if name != "" {
-				duplicate := findDuplicateNode(dest.Children, "package", name)
-				if duplicate == nil {
-					dest.Children = append(dest.Children, cloneNode(srcChild))
-				}
+			if name == "" {
+				// R2-M6: a <queries><package> without
+				// android:name is invalid input, and there
+				// is nothing to dedup on: the old code fell
+				// through silently and dropped it — the
+				// sibling provider branch fails loudly, so
+				// this one does too.
+				return fmt.Errorf("library manifest declares a <queries><package> without android:name — a queries package must name its package")
+			}
+			duplicate := findDuplicateNode(dest.Children, "package", name)
+			if duplicate == nil {
+				dest.Children = append(dest.Children, cloneNode(srcChild))
 			}
 		} else if srcChild.Name.Local == "provider" {
 			auth := srcChild.androidAttr("authorities")
