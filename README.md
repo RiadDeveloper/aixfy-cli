@@ -53,7 +53,7 @@ Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extens
 
 | Command | Description |
 | :--- | :--- |
-| **`aixfy build`** | Compiles the extension project in the current directory. `aixfy build -o` applies hard zip compression to `AndroidRuntime.jar` (smaller file, not shrinking); ProGuard is `-r` and R8 is `-s`.<br><br>Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`.<br><br>Pass `--alphabetical` (`-a`) to order blocks A–Z within each kind (methods, events, properties) instead of source-code order — in the docs, the block images and the Designer flyout.<br><br>Every build runs the version-bump guard: it diffs the new build's blocks against the previous `.aix` and warns loudly when blocks changed without a `@DesignerComponent` version bump (see [Version-bump guard](#version-bump-guard)). Pass `--against <file.aix>` to compare against a specific previous `.aix` instead of the last built one.<br><br>Every build also warns once about blocks with no description (see [Empty-description warnings](#empty-description-warnings)).<br><br>Pass `--yml <file>` (e.g. `--yml alt.yml`) to load the build config from a different file instead of `aixfy.yml` — a missing file fails the build with the path named.<br><br>Rebuilds are incremental: if nothing changed since the last build, it finishes in about a second with the Maven resolver (a few seconds with the default Gradle resolver); pass `--force` to rebuild anyway. |
+| **`aixfy build`** | Compiles the extension project in the current directory. `aixfy build -o` applies hard zip compression to `AndroidRuntime.jar` (smaller file, not shrinking); ProGuard is `-r` and R8 is `-s`.<br><br>Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`.<br><br>Pass `--alphabetical` (`-a`) to order blocks A–Z within each kind (methods, events, properties) instead of source-code order — in the docs, the block images and the Designer flyout.<br><br>Every build runs the version-bump guard: it diffs the new build's blocks against the previous `.aix` and warns loudly when blocks changed without a `@DesignerComponent` version bump (see [Version-bump guard](#version-bump-guard)). Pass `--against <file.aix>` to compare against a specific previous `.aix` instead of the last built one.<br><br>Every build also warns once about blocks with no description (see [Empty-description warnings](#empty-description-warnings)).<br><br>Every build also audits permissions: it compares the Android API calls in the extension's own source against the declared permissions and warns about missing ones (a runtime `SecurityException` waiting to happen) and declared-but-unused ones (see [Permission audit](#permission-audit)).<br><br>Pass `--yml <file>` (e.g. `--yml alt.yml`) to load the build config from a different file instead of `aixfy.yml` — a missing file fails the build with the path named.<br><br>Rebuilds are incremental: if nothing changed since the last build, it finishes in about a second with the Maven resolver (a few seconds with the default Gradle resolver); pass `--force` to rebuild anyway. |
 | **`aixfy test`** | Runs the extension's unit tests from `test/` with JUnit 5 (JUnit 4 tests work too). Run `aixfy test --init` once to scaffold a test file for each component, then write plain JUnit tests against your component — no phone or emulator needed. `--filter` runs the tests whose class name contains the given text (it can match more than one class), `--list` lists the tests without running them. |
 | **`aixfy check [file.aix]`** | Validates a built `.aix` the way the Designer would — descriptor, build info, classes, libraries, assets, size — before you upload it. With no argument it checks the `.aix` in `out/`. A real defect fails loudly naming the exact problem; an oversize `.aix` warns loudly but still passes, same as the build. |
 | **`aixfy apk [file.aix]`** | Builds a signed test APK for the extension, so you can install it on a phone and see the component actually load without opening the Designer. With no argument it packages the `.aix` in `out/` (building the extension first if there is none); `--build` rebuilds even when one is there, `-o` picks the output path. The APK is verified before it is reported — signature, zipalign, badging, and a dex read proving every component class is inside. |
@@ -378,6 +378,49 @@ A description counts as empty the way MIT resolves it: the annotation's `descrip
 It is a warning only, never a build failure — the build succeeds and the `.aix` is published either way. A fully described extension stays silent. A Javadoc that is only `@param` tags also warns: MIT strips everything from the first block tag onward before displaying the text, so that Javadoc displays as nothing at all.
 
 One honest limit: the check reads the fresh build's `components.json`, which carries no component-level `description` key — only `helpString` (from `designerHelpDescription`, else the `@DesignerComponent` description). So a component warns when both are empty; a component with help text but no description does not warn from this check (its help pane is filled, even though its palette tooltip is empty). Designer-only properties are not blocks and are not warned about.
+
+### Permission audit
+
+Every build compares the Android API calls in the extension's own source against the permissions it declares, and warns in two directions — because `@UsesPermissions` is only a declaration. MIT never checks either direction: the processor copies the declared names into `component_build_infos.json`, the build server writes them verbatim into the app manifest, and nothing compares them with what the code actually calls. A missing permission is only found at runtime, as a `SecurityException` thrown from the block that made the call. What it prints:
+
+```
+⚠ warn  MISSING PERMISSIONS: 1 API call needs a permission that is not declared — at runtime the block throws a SecurityException when it runs. Add the permission to @UsesPermissions (or src/AndroidManifest.xml) and rebuild:
+  - android.permission.ACCESS_FINE_LOCATION or ACCESS_COARSE_LOCATION needs: getLastKnownLocation() in src/com/example/myext/MyExt.java:42 — Location loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+⚠ warn  UNUSED PERMISSIONS: 1 declared permission has no matching API call in the extension's own source — remove it unless a library needs it. [...]:
+  - CAMERA (no Camera.open(), openCamera(), android.hardware.Camera or CameraDevice call found)
+```
+
+It is a warning only, never a build failure — the build succeeds and the `.aix` is published either way.
+
+What counts as declared is the fresh build's `component_build_infos.json` — the same data MIT's build server reads. The processor already merged both ways of declaring a permission into it, so the audit never re-parses the annotation or the manifest: `@UsesPermissions` (`permissionNames()`, `value()`, and every `@PermissionConstraint` name, walked up the superclass chain) and `src/AndroidManifest.xml` `<uses-permission>` (plus the `-sdk-23`/`-sdk-m` variants, and the same elements from dependency AAR manifests, read off the merged manifest). A conditional `@UsesPermissions` on a block counts as declared for the missing direction — MIT only grants it when the block is used — but is never flagged as unused, since the audit does not track which block a call-site lives in.
+
+What counts as needed is a small mapping table from API call-sites to permissions, matched against the extension's own `.java`/`.kt`/`.xtend` sources under `src/` (comments, strings and imports stripped first, so a `Camera.open()` in a comment or a log message never counts). The table covers the common cases:
+
+| API call | Permission |
+| --- | --- |
+| Location requests (`requestLocationUpdates`, `getLastKnownLocation`, `getLastLocation`, `getCurrentLocation`, `requestSingleUpdate`, `addProximityAlert`, `getAllCellInfo`, `FusedLocationProviderClient`), wifi scan results (`getScanResults`) | `ACCESS_FINE_LOCATION` or `ACCESS_COARSE_LOCATION` (either satisfies) |
+| `Camera.open()`, `openCamera()`, `android.hardware.Camera`, `CameraDevice` | `CAMERA` |
+| `getDeviceId()`, `getImei()`, `getMeid()`, `getLine1Number()`, `getSubscriberId()`, `getSimSerialNumber()` (plus the Kotlin property forms) | `READ_PHONE_STATE` |
+| `ContactsContract` / `CalendarContract` provider access | `READ_CONTACTS` / `READ_CALENDAR` |
+| `ContactsContract` / `CalendarContract` provider writes | `WRITE_CONTACTS` / `WRITE_CALENDAR` (warned as "possibly needs") |
+| `MediaStore` provider collections, `Environment.getExternalStorageDirectory()` | `READ_EXTERNAL_STORAGE` (or any `READ_MEDIA_*` on Android 13+) |
+| `setAudioSource()`, `AudioRecord()`, `SpeechRecognizer`, `MediaRecorder.AudioSource` | `RECORD_AUDIO` |
+| `getBondedDevices()`, `startDiscovery()`, `cancelDiscovery()`, `createBond()` | `BLUETOOTH_CONNECT` |
+| `BluetoothLeScanner` | `BLUETOOTH_SCAN` |
+| `getConnectionInfo()`, `getDhcpInfo()`, `isWifiEnabled()`, `getWifiState()` | `ACCESS_WIFI_STATE` |
+| `setWifiEnabled()` | `CHANGE_WIFI_STATE` |
+| `SmsManager` send methods | `SEND_SMS` |
+| `HttpURLConnection`, `Socket()`, `openConnection()`, `OkHttpClient`, `Retrofit`, `loadUrl()` | `INTERNET` |
+| `ConnectivityManager`, `getActiveNetworkInfo()` | `ACCESS_NETWORK_STATE` |
+| `NotificationManager.notify()` | `POST_NOTIFICATIONS` (warned as "possibly needs" — on Android 13+ the notification is silently dropped, not a crash) |
+| `Intent.ACTION_CALL` | `CALL_PHONE` |
+| `CallLog` | `READ_CALL_LOG` |
+| `getAccounts()` | `GET_ACCOUNTS` |
+| `Sensor.TYPE_HEART_RATE` | `BODY_SENSORS` |
+
+Three rules keep the audit quiet rather than noisy. First, a type name alone never counts: a `LocationManager` field, a `BluetoothAdapter.getDefaultAdapter()` with no further call, or a `MediaRecorder` that never sets an audio source warns about nothing — and lookalikes are excluded (`ACTION_DIAL` needs no permission, only `ACTION_CALL`; a `MediaStore.ACTION_IMAGE_CAPTURE` intent delegates to the camera app; a `CalendarContract.EXTRA_EVENT_BEGIN_TIME` intent extra needs nothing; `startScan()` is not matched at all, since it is ambiguous between `WifiManager` and `BluetoothLeScanner`). Second, where the call leaves a real choice, any of the permissions satisfies it. Third, the unused direction only ever flags permissions the table can map to an API call — `INTERNET`, `ACCESS_NETWORK_STATE`, the wifi-state permissions, `POST_NOTIFICATIONS` and the storage group are never flagged as unused, because a library or a manifest component can need those with no call-site in the extension's own source. The audit only reads the extension's own source, so a permission used only by a library is flagged as unused when it is in the mappable set — check before removing it.
+
+Honest limits: the table does not try to map all of Android — `VIBRATE`, `NFC`, `USE_BIOMETRIC`, `FOREGROUND_SERVICE` and permissions only a manifest component (receiver, service) can need are out of scope, and dependency code is never scanned. A permission nothing in the table maps to is never flagged as missing either: if the extension's network use lives entirely inside a library, the audit stays silent about `INTERNET`.
 
 ### Analyzer rules
 

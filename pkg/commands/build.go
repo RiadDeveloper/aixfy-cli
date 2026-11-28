@@ -1122,6 +1122,13 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// description_warnings.go.
 	bc.runDescriptionWarnings()
 
+	// Permission audit: compare the Android API calls in the
+	// extension's own source against the declared @UsesPermissions
+	// (and manifest) permissions, in one collected warning block
+	// per direction (missing, then unused). Warning only, never a
+	// failure — see permission_audit.go.
+	bc.runPermissionAudit()
+
 	// Record this build so the next one can be incremental and the
 	// version-bump check can compare against it. Best-effort: a
 	// failure here must never fail a successful build. The .aix size
