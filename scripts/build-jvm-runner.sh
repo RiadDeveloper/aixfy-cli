@@ -101,4 +101,24 @@ echo "Building Android arm64 runner with $CLANG"
   "$SRC" -o "$OUT" -ldl -lz
 chmod 755 "$OUT"
 echo "Built $OUT ($(wc -c < "$OUT" | tr -d ' ') bytes)"
-file "$OUT" 2>/dev/null || true
+# FIMP-21: the only inspection of the output used to be discarded
+# (`file ... || true`) — a broken/truncated runner shipped into
+# the bundle unchecked (the release smoke test only checks the file
+# exists). The runner cannot be executed on the release host, but
+# its ELF header/arch can: assert it is the expected arm64 PIE
+# executable, and fail loudly otherwise. Both substrings are
+# checked separately so a `file` version that phrases the line
+# slightly differently still passes when the facts hold.
+if ! info=$(file "$OUT" 2>/dev/null); then
+  echo "Error: 'file' could not inspect $OUT (is 'file' installed?)." >&2
+  exit 1
+fi
+case "$info" in
+  *"ELF 64-bit LSB pie executable"*"ARM aarch64"*) ;;
+  *)
+    echo "Error: $OUT is not the expected ARM aarch64 ELF PIE executable:" >&2
+    echo "  $info" >&2
+    exit 1
+    ;;
+esac
+echo "Runner OK: $info"
