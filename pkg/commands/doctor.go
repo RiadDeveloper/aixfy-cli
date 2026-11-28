@@ -623,11 +623,38 @@ func (d *DoctorCommand) checkCompileSDK() doctorCheck {
 // (see native_cpp.go) and never invokes ndk-build.
 func (d *DoctorCommand) checkNDK() doctorCheck {
 	name := "NDK (native libraries)"
+	var cfg *config.Config
+	if c, err := config.LoadConfig(d.fs.ConfigFile()); err == nil {
+		cfg = c
+	}
+	// FP2-26: the project's explicit ndk_path is the first source
+	// the build consults — doctor must consult it too. An explicit
+	// path that is not a real NDK fails loudly here (the build
+	// fails on it in compileCppNative), instead of silently
+	// reporting an unrelated environment NDK as ok; and when the
+	// only NDK on the machine is the configured one, doctor must
+	// report it instead of warning "not installed".
+	if cfg != nil && cfg.Native != nil {
+		if ndkPath := strings.TrimSpace(cfg.Native.NdkPath); ndkPath != "" {
+			if v, ok := ndkVersion(ndkPath); ok {
+				return d.ndkCheckResult(ndkPath, v, "native.ndk_path")
+			}
+			return doctorCheck{name, "fail", fmt.Sprintf("native.ndk_path %q is not a usable NDK (no source.properties with Pkg.Revision) — the build fails on it", ndkPath), "Point native.ndk_path at a real NDK directory, or remove it to use the environment NDK."}
+		}
+	}
 	dir, version := findNDK()
 	if dir == "" {
 		return doctorCheck{name, "warn", "not installed — native libraries still pack, but .so files ship unstripped and C/C++ cannot compile", "Install the NDK with `sdkmanager \"ndk;30.0.16248370\"` (or Android Studio's SDK Manager) and set ANDROID_NDK_HOME to the NDK directory."}
 	}
-	detail := fmt.Sprintf("%s (%s)", ndkReleaseName(dir, version), dir)
+	return d.ndkCheckResult(dir, version, ndkDiscoverySource(dir))
+}
+
+// ndkCheckResult is the shared tail of checkNDK: the detail names
+// the version, the directory, which source it came from, and
+// whether llvm-strip and cmake are present in that NDK.
+func (d *DoctorCommand) ndkCheckResult(dir, version, source string) doctorCheck {
+	name := "NDK (native libraries)"
+	detail := fmt.Sprintf("%s (%s, from %s)", ndkReleaseName(dir, version), dir, source)
 	var missing []string
 	stripFound := false
 	for _, host := range ndkHostPrebuiltDirs() {
@@ -650,6 +677,52 @@ func (d *DoctorCommand) checkNDK() doctorCheck {
 		return doctorCheck{name, "warn", detail + " — present but missing: " + strings.Join(missing, ", "), "Reinstall the NDK (a pruned copy may be missing tools) or install cmake with `sdkmanager \"cmake;3.22.1\"`."}
 	}
 	return doctorCheck{name, "ok", detail + " — llvm-strip and cmake present", ""}
+}
+
+// ndkDiscoverySource names where an environment-discovered NDK came
+// from, in findNDK discovery order. It only labels — discovery
+// itself stays in findNDKWithPathForGOOS, so a label can never
+// change which NDK is found.
+func ndkDiscoverySource(dir string) string {
+	if v := strings.TrimSpace(os.Getenv("ANDROID_NDK_HOME")); v != "" && sameDirPath(v, dir) {
+		return "ANDROID_NDK_HOME"
+	}
+	for _, envName := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
+		if sdkRoot := strings.TrimSpace(os.Getenv(envName)); sdkRoot != "" && isWithinDir(dir, filepath.Join(sdkRoot, "ndk")) {
+			return envName + " ndk/"
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if isWithinDir(dir, filepath.Join(home, "workspace", "tools", "android-sdk", "ndk")) {
+			return "aixfy's bundled SDK"
+		}
+		if sameDirPath(filepath.Join(home, ".aixfy", "ndk"), dir) {
+			return "~/.aixfy/ndk"
+		}
+		if isWithinDir(dir, filepath.Join(home, "Android", "Sdk", "ndk")) {
+			return "~/Android/Sdk ndk/"
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if sdkRoot := defaultWindowsSDKRoot(); sdkRoot != "" && isWithinDir(dir, filepath.Join(sdkRoot, "ndk")) {
+			return "%LOCALAPPDATA%\\Android\\Sdk ndk/"
+		}
+	}
+	return "environment"
+}
+
+// sameDirPath reports whether two paths name the same directory
+// (cleaned, so a trailing slash or `.` cannot defeat the match).
+func sameDirPath(a, b string) bool {
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// isWithinDir reports whether dir sits under parent (or is parent
+// itself): a string-prefix check would mistake /sdk/ndk2 for a
+// child of /sdk/ndk, so the parent is matched with its separator.
+func isWithinDir(dir, parent string) bool {
+	dir, parent = filepath.Clean(dir), filepath.Clean(parent)
+	return dir == parent || strings.HasPrefix(dir, parent+string(filepath.Separator))
 }
 
 // ndkReleaseName reads the human NDK release name (e.g. "r28c")

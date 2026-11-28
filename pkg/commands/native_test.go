@@ -1132,3 +1132,98 @@ func TestToolVersion(t *testing.T) {
 		t.Fatalf("toolVersion(failing) = %q, want \"\"", got)
 	}
 }
+
+// FP2-26: checkNDK must honour the project's native.ndk_path —
+// it is the first source the build consults, so doctor must
+// consult it too instead of reporting the environment NDK (or
+// none) while the build uses (or fails on) the configured one.
+func TestDoctorCheckNDKHonoursNdkPath(t *testing.T) {
+	// Fake SDK layout: <sdk>/ndk/28.2.13676358 with llvm-strip,
+	// plus cmake as a sibling package, so a found NDK reports ok.
+	makeFakeSDK := func(t *testing.T) string {
+		t.Helper()
+		sdk := t.TempDir()
+		ndk := filepath.Join(sdk, "ndk", "28.2.13676358")
+		if err := os.MkdirAll(ndk, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ndk, "source.properties"), []byte("Pkg.Revision = 28.2.13676358\nPkg.ReleaseName = r28c\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		hosts := ndkHostPrebuiltDirs()
+		if len(hosts) == 0 {
+			t.Skip("no NDK host prebuilt dir on this platform")
+		}
+		stripPath := filepath.Join(ndk, "toolchains", "llvm", "prebuilt", hosts[0], "bin", stripExeName())
+		if err := os.MkdirAll(filepath.Dir(stripPath), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(stripPath, []byte("fake"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		writeFakeCmake(t, sdk, "3.22.1")
+		return filepath.Join(sdk, "ndk", "28.2.13676358")
+	}
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("ANDROID_NDK_HOME", "")
+		t.Setenv("ANDROID_HOME", "")
+		t.Setenv("ANDROID_SDK_ROOT", "")
+	}
+	projWithNdkPath := func(t *testing.T, ndkPath string) string {
+		t.Helper()
+		dir := t.TempDir()
+		yml := "name: NDKTest\nnative:\n  ndk_path: '" + ndkPath + "'\n"
+		if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte(yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	// Trigger A: the only NDK on the machine is the one named by
+	// native.ndk_path — doctor must report it ok, from ndk_path,
+	// not "not installed".
+	clearEnv(t)
+	ndk := makeFakeSDK(t)
+	d := testDoctorCommand(t, projWithNdkPath(t, ndk))
+	check := d.checkNDK()
+	if check.status != "ok" {
+		t.Fatalf("ndk_path-only NDK gave %+v, want ok", check)
+	}
+	if !strings.Contains(check.detail, "native.ndk_path") || !strings.Contains(check.detail, ndk) {
+		t.Fatalf("ndk_path-only NDK detail %q must name native.ndk_path and the directory", check.detail)
+	}
+
+	// Trigger B: ndk_path is typo'd/invalid but an environment
+	// NDK exists — doctor must fail naming ndk_path, not report
+	// the environment NDK as ok (the build fails on the bad path).
+	clearEnv(t)
+	envNDK := makeFakeSDK(t)
+	t.Setenv("ANDROID_NDK_HOME", envNDK)
+	junk := filepath.Join(t.TempDir(), "ndk-typo")
+	if err := os.MkdirAll(junk, 0755); err != nil {
+		t.Fatal(err)
+	}
+	d = testDoctorCommand(t, projWithNdkPath(t, junk))
+	check = d.checkNDK()
+	if check.status != "fail" {
+		t.Fatalf("invalid ndk_path + env NDK gave %+v, want fail naming ndk_path", check)
+	}
+	if !strings.Contains(check.detail, "ndk_path") || !strings.Contains(check.detail, junk) {
+		t.Fatalf("invalid ndk_path detail %q must name ndk_path and the bad directory", check.detail)
+	}
+
+	// No ndk_path: the environment NDK reports ok, from its source.
+	clearEnv(t)
+	envNDK = makeFakeSDK(t)
+	t.Setenv("ANDROID_NDK_HOME", envNDK)
+	d = testDoctorCommand(t, t.TempDir())
+	check = d.checkNDK()
+	if check.status != "ok" {
+		t.Fatalf("env NDK gave %+v, want ok", check)
+	}
+	if !strings.Contains(check.detail, "ANDROID_NDK_HOME") {
+		t.Fatalf("env NDK detail %q must name its source ANDROID_NDK_HOME", check.detail)
+	}
+}
