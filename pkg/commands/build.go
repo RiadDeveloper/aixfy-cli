@@ -4528,6 +4528,31 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 	return "", nil
 }
 
+// deannotateClassFiles are the precompiled Deannotate class files
+// listed in the signed tools manifest (tools/deannotate/). All four
+// run as JVM code in the precompiled branch of deannotateSources,
+// so all four are verified — not just the main class.
+var deannotateClassFiles = []string{
+	"Deannotate.class",
+	"Deannotate$1.class",
+	"Deannotate$1$1.class",
+	"Deannotate$1$2.class",
+}
+
+// verifyDeannotateClasses hash-checks every precompiled Deannotate
+// class file against the signed tools manifest (same policy as
+// verifyOwnJarFile: a hash mismatch or bad manifest signature
+// fails loudly; a missing manifest or manifest entry only warns
+// once and proceeds).
+func (bc *BuildCommand) verifyDeannotateClasses(classDir string) error {
+	for _, name := range deannotateClassFiles {
+		if err := verifyOwnJarFile(bc.fs, bc.lgr, filepath.Join(classDir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (bc *BuildCommand) deannotateSources(sourcesJarPath string, cfg *config.Config) error {
 	desugarJar, err := bc.fs.ResolveFilePath("tools", "aixfy-desugar.jar")
 	if err != nil {
@@ -4744,6 +4769,14 @@ public class Deannotate {
 	// launching it as a source file, exactly as before.
 	if classDir, err := bc.fs.ResolveFilePath("tools", "deannotate"); err == nil {
 		if _, err := os.Stat(filepath.Join(classDir, "Deannotate.class")); err == nil {
+			// R2-J1: the precompiled classes run as JVM code —
+			// hash-check them against the signed tools manifest
+			// before executing, like the desugar and ASM jars
+			// above. A tampered Deannotate.class used to run
+			// unchecked.
+			if err := bc.verifyDeannotateClasses(classDir); err != nil {
+				return err
+			}
 			pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 			cp := desugarJar + string(filepath.ListSeparator) + asmJar + string(filepath.ListSeparator) + classDir
 			args := []string{
