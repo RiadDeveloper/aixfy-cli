@@ -53,9 +53,30 @@ var stripWhitespace = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\r", "")
 func codeText(lines []string) string {
 	var b strings.Builder
 	inBlock := false
+	inRaw := false
 	for _, line := range lines {
 		i := 0
 		for i < len(line) {
+			if inRaw {
+				// A Java text block / Kotlin """ raw string runs
+				// to the next """, which may be lines later:
+				// copy verbatim, so a // or /* inside it is
+				// never read as a comment (FP2-16). The old
+				// code had no raw state: the first two quotes
+				// read as an empty string, the third opened a
+				// normal string, and a /* inside the block then
+				// opened a phantom block comment that swallowed
+				// the rest of the file.
+				if idx := strings.Index(line[i:], `"""`); idx >= 0 {
+					b.WriteString(line[i : i+idx+3])
+					i += idx + 3
+					inRaw = false
+					continue
+				}
+				b.WriteString(line[i:])
+				i = len(line)
+				continue
+			}
 			if inBlock {
 				if idx := strings.Index(line[i:], "*/"); idx >= 0 {
 					// Replace the skipped comment bytes AND the
@@ -86,6 +107,18 @@ func codeText(lines []string) string {
 				continue
 			}
 			if c == '"' || c == '\'' {
+				// A Java text block / Kotlin """ raw string
+				// opens here: copy the opener verbatim and let
+				// the inRaw state above run it to the closing
+				// """ (possibly lines later). Without this the
+				// first two quotes read as an empty string and
+				// the third opened a normal string (FP2-16).
+				if c == '"' && i+2 < len(line) && line[i+1] == '"' && line[i+2] == '"' {
+					b.WriteString(`"""`)
+					i += 3
+					inRaw = true
+					continue
+				}
 				// An Xtend '''...''' template string is one
 				// literal: copy it verbatim so a '//' or a brace
 				// inside it is never read as a comment or code.

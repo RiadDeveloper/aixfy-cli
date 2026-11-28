@@ -188,6 +188,48 @@ func TestCodeTextPreservesLength(t *testing.T) {
 	}
 }
 
+func TestCodeTextTextBlocksAndRawStrings(t *testing.T) {
+	// FP2-16: codeText used to read the first two quotes of a
+	// """ text block / Kotlin raw string as an empty string and
+	// the third as the start of a normal string. A // line inside
+	// the block was then blanked as a comment, and a /* inside
+	// it opened a phantom block comment that swallowed the rest
+	// of the file — blankLiteralContents then ran on mangled
+	// text and the rule read the wrong method (or none).
+	lines := []string{
+		`public class Ev {`,
+		`  String s = """`,
+		`    // not a comment`,
+		`    /* not a comment either`,
+		`    still a string */`,
+		`  """;`,
+		`  int x = 1; // a real comment`,
+		`  String k = """raw // also not a comment { }""";`,
+		`  int y = 2;`,
+		`}`,
+	}
+	got := codeText(lines)
+	// Length invariant: one byte out per byte in.
+	want := 0
+	for _, l := range lines {
+		want += len(l) + 1
+	}
+	if len(got) != want {
+		t.Fatalf("codeText length: got %d, want %d", len(got), want)
+	}
+	// The text-block contents survive verbatim (blankLiteralContents
+	// blanks them later); the code after the block survives too.
+	for _, frag := range []string{`// not a comment`, `/* not a comment either`, `still a string */`, `int x = 1;`, `int y = 2;`} {
+		if !strings.Contains(got, frag) {
+			t.Fatalf("codeText lost %q — the text block swallowed it", frag)
+		}
+	}
+	// The real line comment after the block IS stripped.
+	if strings.Contains(got, "a real comment") {
+		t.Fatalf("codeText left a real // comment in the output")
+	}
+}
+
 func TestDispatchEventRuleBlockCommentsBeforeEvents(t *testing.T) {
 	// Regression: with Javadoc-style /* */ blocks above the
 	// events, correct dispatches must pass — the old codeText
