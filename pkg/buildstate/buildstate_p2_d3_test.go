@@ -39,6 +39,10 @@ func TestFingerprintCoversToolchainVersions(t *testing.T) {
 		{"ndk", FingerprintOptions{MinSdk: 7, NDKVersion: "28.2.13676358"}},
 		{"cmake", FingerprintOptions{MinSdk: 7, CMakeVersion: "cmake version 3.22.1"}},
 		{"strip", FingerprintOptions{MinSdk: 7, StripVersion: "LLVM version 19.0.1"}},
+		// R2-B5: the aidl build-tools version is a fingerprint
+		// input too — a build-tools upgrade regenerates the
+		// AIDL Stubs while every project input stays identical.
+		{"aidl", FingerprintOptions{MinSdk: 7, AidlVersion: "36.0.0"}},
 	} {
 		edited, err := ComputeFingerprint(fs, cfg, tc.opts)
 		if err != nil {

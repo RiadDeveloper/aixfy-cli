@@ -542,8 +542,10 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// (D-P2-3): a different NDK recompiles the C/C++ sources, a
 	// different CMake reconfigures them, a different strip tool
 	// restrips the staged .so files — all three change the .aix
-	// bytes while every project input stays identical. Resolved
-	// here, where NDK/CMake/strip discovery lives; an absent tool
+	// bytes while every project input stays identical. The aidl
+	// build-tools version is one too (R2-B5): a build-tools
+	// upgrade regenerates the AIDL Stubs. Resolved here, where
+	// NDK/CMake/strip/aidl discovery lives; an absent tool
 	// yields "" and contributes nothing.
 	ndkPath := ""
 	if cfg.Native != nil {
@@ -559,6 +561,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		NDKVersion:   ndkVersion,
 		CMakeVersion: toolVersion(findCMake(ndkDir)),
 		StripVersion: toolVersion(findStripTool(ndkPath)),
+		AidlVersion:  aidlToolVersion(bc.fs),
 	}
 	fp, fpErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts)
 	// auto_version defeats the skip on purpose: the feature's whole

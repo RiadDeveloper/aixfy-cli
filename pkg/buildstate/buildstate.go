@@ -199,6 +199,16 @@ type FingerprintOptions struct {
 	NDKVersion   string
 	CMakeVersion string
 	StripVersion string
+	// AidlVersion is the build-tools version of the `aidl` tool
+	// the build would use (R2-B5): the version directory under
+	// build-tools/ (e.g. "36.0.0"), as resolved by the build
+	// (pkg/commands aidlToolVersion). A build-tools upgrade can
+	// change the generated Stub while every project input stays
+	// identical, so it must invalidate the skip exactly like the
+	// native toolchain versions above. Empty means no aidl was
+	// found (or it came from PATH / a bundle with no versioned
+	// parent dir) — skipped, not an error.
+	AidlVersion string
 }
 
 // ComputeFingerprint hashes everything that determines the .aix content:
@@ -508,18 +518,20 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 		}
 	}
 
-	// The native toolchain versions (D-P2-3): a different NDK
-	// recompiles the C/C++ sources, a different CMake reconfigures
-	// them, a different strip tool restrips the staged .so files —
-	// all three change the .aix bytes while every project input
-	// stays identical. The versions arrive through
-	// FingerprintOptions (resolved by the build, which owns NDK /
-	// CMake / strip discovery); an empty version means the tool
-	// was not found and contributes nothing, like a missing tool
-	// jar. No line at all when no toolchain was found, so a
+	// The native toolchain versions (D-P2-3) plus the aidl
+	// version (R2-B5): a different NDK recompiles the C/C++
+	// sources, a different CMake reconfigures them, a different
+	// strip tool restrips the staged .so files, and a different
+	// build-tools aidl regenerates the AIDL Stubs — all four
+	// change the .aix bytes while every project input stays
+	// identical. The versions arrive through FingerprintOptions
+	// (resolved by the build, which owns NDK / CMake / strip /
+	// aidl discovery); an empty version means the tool was not
+	// found and contributes nothing, like a missing tool jar. No
+	// line at all when no toolchain was found, so a
 	// toolchain-less build keeps its old fingerprint.
-	if opts.NDKVersion != "" || opts.CMakeVersion != "" || opts.StripVersion != "" {
-		fmt.Fprintf(h, "toolchain: ndk=%s cmake=%s strip=%s\n", opts.NDKVersion, opts.CMakeVersion, opts.StripVersion)
+	if opts.NDKVersion != "" || opts.CMakeVersion != "" || opts.StripVersion != "" || opts.AidlVersion != "" {
+		fmt.Fprintf(h, "toolchain: ndk=%s cmake=%s strip=%s aidl=%s\n", opts.NDKVersion, opts.CMakeVersion, opts.StripVersion, opts.AidlVersion)
 	}
 
 	// Jetification state (see jetify): a jetified dependency changes

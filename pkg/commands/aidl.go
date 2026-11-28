@@ -66,6 +66,30 @@ func findAidlTool(fs *services.FileService) (string, error) {
 	return findAidlToolForGOOS(fs, runtime.GOOS)
 }
 
+// aidlToolVersion returns the build-tools version of the `aidl`
+// tool the build would use (R2-B5): the version directory under
+// build-tools/ (e.g. "36.0.0") that findAidlTool resolved. A
+// build-tools upgrade can change the generated Stub while every
+// project input stays identical, so the version is a fingerprint
+// input (same shape as D-P2-3's NDK/CMake/strip versions). An
+// aidl found on PATH, or bundled without a versioned build-tools
+// parent, has no version to report and contributes "" — never an
+// error, so a missing aidl never blocks the fingerprint.
+func aidlToolVersion(fs *services.FileService) string {
+	tool, err := findAidlTool(fs)
+	if err != nil || tool == "" {
+		return ""
+	}
+	// <sdk>/build-tools/<version>/aidl: the version is the parent
+	// dir's name, but only when the grandparent really is a
+	// build-tools dir — a PATH aidl in some other <version>/ dir
+	// must not be mistaken for a build-tools version.
+	if filepath.Base(filepath.Dir(filepath.Dir(tool))) != "build-tools" {
+		return ""
+	}
+	return filepath.Base(filepath.Dir(tool))
+}
+
 // findAidlToolForGOOS is findAidlTool parameterised by GOOS (same
 // pattern as findNDKWithPathForGOOS): the Windows default-SDK
 // probe only runs when goos is "windows", and tests can exercise
