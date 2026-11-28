@@ -253,13 +253,6 @@ try {
 # path (<install root>\icon.png), and reinstalling must not clobber it.
 $stageIcon = Join-Path $Stage "icon.png"
 if ((Test-Path $stageIcon) -and (-not (Test-Path (Join-Path $InstallDir "icon.png")))) { Copy-Item $stageIcon (Join-Path $InstallDir "icon.png") -Force }
-# FP1-3: the signed tools manifest (+sig), when the stage carries it
-# (downloaded from the release, or copied from -FromDir): a fresh
-# install without it never activates layer-1 jar enforcement.
-$stageManifest = Join-Path $Stage ".aixfy-tools-manifest.json"
-if (Test-Path $stageManifest) { Copy-Item $stageManifest (Join-Path $InstallDir ".aixfy-tools-manifest.json") -Force }
-$stageManifestSig = Join-Path $Stage ".aixfy-tools-manifest.json.sig"
-if (Test-Path $stageManifestSig) { Copy-Item $stageManifestSig (Join-Path $InstallDir ".aixfy-tools-manifest.json.sig") -Force }
 foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
     $oldTarget = Join-Path $InstallDir "$sub.old"
     if (Test-Path $oldTarget) {
@@ -301,6 +294,36 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
         }
         if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
     }
+}
+# R2-J4: the signed tools manifest (+sig), when the stage carries it
+# (downloaded from the release, or copied from -FromDir), is
+# installed LAST, after every tool-dir swap has succeeded. FP1-3
+# installed it before the swap: any swap failure then left the NEW
+# manifest over the OLD (or mixed) tool files, so every later
+# VerifyJar failed until `aixfy upgrade --force`. The old manifest
+# is backed up first, so even a copy failure here restores the
+# previous manifest instead of leaving new tools under the old
+# manifest (or vice versa). A fresh install without a manifest
+# still never activates layer-1 jar enforcement.
+$stageManifest = Join-Path $Stage ".aixfy-tools-manifest.json"
+if (Test-Path $stageManifest) {
+    $installedManifest = Join-Path $InstallDir ".aixfy-tools-manifest.json"
+    $installedManifestSig = Join-Path $InstallDir ".aixfy-tools-manifest.json.sig"
+    $manifestBak = "$installedManifest.bak"
+    $manifestSigBak = "$installedManifestSig.bak"
+    if (Test-Path $installedManifest) { Copy-Item $installedManifest $manifestBak -Force }
+    if (Test-Path $installedManifestSig) { Copy-Item $installedManifestSig $manifestSigBak -Force }
+    try {
+        Copy-Item $stageManifest $installedManifest -Force
+        $stageManifestSig = Join-Path $Stage ".aixfy-tools-manifest.json.sig"
+        if (Test-Path $stageManifestSig) { Copy-Item $stageManifestSig $installedManifestSig -Force }
+    } catch {
+        if (Test-Path $manifestBak) { Move-Item $manifestBak $installedManifest -Force }
+        if (Test-Path $manifestSigBak) { Move-Item $manifestSigBak $installedManifestSig -Force }
+        throw "Could not install the tools manifest -- the previous manifest was restored. ($($_.Exception.Message))"
+    }
+    Remove-Item $manifestBak -Force -ErrorAction SilentlyContinue
+    Remove-Item $manifestSigBak -Force -ErrorAction SilentlyContinue
 }
 # Verify the install actually landed: a partial copy must fail loudly
 # here, not surface later as a mysterious build failure.

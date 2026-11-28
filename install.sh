@@ -358,11 +358,6 @@ mv "$INSTALL_DIR/aixfy.new" "$INSTALL_DIR/aixfy"
 # portable install the user's own default icon lives at this same
 # path (<install root>/icon.png), and reinstalling must not clobber it.
 if [ -f "$STAGE/icon.png" ] && [ ! -f "$INSTALL_DIR/icon.png" ]; then cp "$STAGE/icon.png" "$INSTALL_DIR/icon.png"; fi
-# FP1-3: the signed tools manifest (+sig), when the stage carries
-# it (downloaded from the release, or copied from --from-dir): a
-# fresh install without it never activates layer-1 jar enforcement.
-if [ -f "$STAGE/.aixfy-tools-manifest.json" ]; then cp "$STAGE/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json"; fi
-if [ -f "$STAGE/.aixfy-tools-manifest.json.sig" ]; then cp "$STAGE/.aixfy-tools-manifest.json.sig" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"; fi
 for sub in platform runtime compilers optimizers tools; do
   if [ -e "$INSTALL_DIR/$sub.old" ]; then
     # FIMP-20: a leftover .old is the ONLY copy of the previous
@@ -416,6 +411,37 @@ for sub in platform runtime compilers optimizers tools; do
     rm -rf "$INSTALL_DIR/$sub.old"
   fi
 done
+# R2-J4: the signed tools manifest (+sig), when the stage carries
+# it (downloaded from the release, or copied from --from-dir), is
+# installed LAST, after every tool-dir swap has succeeded. FP1-3
+# installed it before the swap: any swap failure then left the NEW
+# manifest over the OLD (or mixed) tool files, so every later
+# VerifyJar failed until `aixfy upgrade --force`. The old manifest
+# is backed up first, so even a copy failure here restores the
+# previous manifest instead of leaving new tools under the old
+# manifest (or vice versa). A fresh install without a manifest
+# still never activates layer-1 jar enforcement.
+restore_manifest_backup() {
+  if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json.bak" ]; then mv "$INSTALL_DIR/.aixfy-tools-manifest.json.bak" "$INSTALL_DIR/.aixfy-tools-manifest.json"; fi
+  if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak" ]; then mv "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"; fi
+}
+if [ -f "$STAGE/.aixfy-tools-manifest.json" ]; then
+  if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json" ]; then cp "$INSTALL_DIR/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json.bak"; fi
+  if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig" ]; then cp "$INSTALL_DIR/.aixfy-tools-manifest.json.sig" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak"; fi
+  if ! cp "$STAGE/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json"; then
+    echo "Error: failed to install the tools manifest — restoring the previous one."
+    restore_manifest_backup
+    exit 1
+  fi
+  if [ -f "$STAGE/.aixfy-tools-manifest.json.sig" ]; then
+    if ! cp "$STAGE/.aixfy-tools-manifest.json.sig" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"; then
+      echo "Error: failed to install the tools manifest signature — restoring the previous manifest."
+      restore_manifest_backup
+      exit 1
+    fi
+  fi
+  rm -f "$INSTALL_DIR/.aixfy-tools-manifest.json.bak" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak"
+fi
 rm -rf "$STAGE"
 
 # Verify the install actually landed: a partial copy must fail loudly
