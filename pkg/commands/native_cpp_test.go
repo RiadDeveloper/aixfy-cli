@@ -515,3 +515,53 @@ add_library(prebuilt SHARED IMPORTED)
 		t.Errorf("imported-only CMakeLists gave error %v, want a 'no add_library' error", err)
 	}
 }
+
+// TestFindCppSourcesFollowsSymlinkedDirs (R2-N3): findCppSources
+// silently dropped symlinked source directories — WalkDir never
+// descends into them — so sources reachable only through a symlink
+// were never compiled, contradicting the function's own comment
+// (which only rejects symlinks escaping the project).
+func TestFindCppSourcesFollowsSymlinkedDirs(t *testing.T) {
+	dir := t.TempDir()
+	writeCppFile(t, dir, "cpp/real/real.cpp", "int real();")
+	writeCppFile(t, dir, "cpp/top.cpp", "int top();")
+	if err := os.Symlink(filepath.Join(dir, "cpp", "real"), filepath.Join(dir, "cpp", "link")); err != nil {
+		t.Fatal(err)
+	}
+	sources, err := findCppSources(dir)
+	if err != nil {
+		t.Fatalf("findCppSources: %v", err)
+	}
+	want := []string{"cpp/link/real.cpp", "cpp/real/real.cpp", "cpp/top.cpp"}
+	if len(sources) != len(want) {
+		t.Fatalf("sources = %v, want %v", sources, want)
+	}
+	for i, w := range want {
+		if sources[i] != w {
+			t.Errorf("sources[%d] = %q, want %q (full list %v)", i, sources[i], w, sources)
+		}
+	}
+
+	// A symlinked dir escaping the project is still rejected
+	// loudly, never silently compiled (or silently dropped).
+	outside := t.TempDir()
+	writeCppFile(t, outside, "evil.cpp", "int evil();")
+	dir2 := t.TempDir()
+	writeCppFile(t, dir2, "cpp/ok.cpp", "int ok();")
+	if err := os.Symlink(outside, filepath.Join(dir2, "cpp", "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := findCppSources(dir2); err == nil || !strings.Contains(err.Error(), "escapes the project") {
+		t.Errorf("escaping symlinked dir gave error %v, want an 'escapes the project' error", err)
+	}
+
+	// A symlink loop must fail loudly, never recurse forever.
+	dir3 := t.TempDir()
+	writeCppFile(t, dir3, "cpp/a/loop.cpp", "int loop();")
+	if err := os.Symlink(filepath.Join(dir3, "cpp"), filepath.Join(dir3, "cpp", "a", "back")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := findCppSources(dir3); err == nil || !strings.Contains(err.Error(), "symlink loop") {
+		t.Errorf("symlink loop gave error %v, want a 'symlink loop' error", err)
+	}
+}

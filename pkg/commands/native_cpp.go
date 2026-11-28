@@ -155,23 +155,73 @@ func nativeCppEnabled(projectDir string, cfg *config.Config) bool {
 // dir, project-relative ("cpp/...") and sorted. A symlink inside
 // cpp/ that points outside the project is rejected — the build
 // must not compile (and ship) code from outside the project
-// tree. An absent cpp/ dir is not an error here (zero sources);
-// the caller decides whether that is a loud failure.
+// tree. A symlinked directory that stays inside the project IS
+// followed (R2-N3): filepath.WalkDir never descends into one, so
+// sources reachable only through a symlink used to be silently
+// dropped. An absent cpp/ dir is not an error here (zero
+// sources); the caller decides whether that is a loud failure.
 func findCppSources(projectDir string) ([]string, error) {
 	cppDir := filepath.Join(projectDir, "cpp")
 	var out []string
-	err := filepath.WalkDir(cppDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
+	if err := walkCppDir(projectDir, cppDir, make(map[string]bool), &out); err != nil {
+		return nil, err
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// walkCppDir is the recursive core of findCppSources: it follows
+// symlinked directories (WalkDir does not), rejects any source
+// that resolves outside the project, and fails loudly on a
+// symlink loop instead of recursing forever. ancestors holds the
+// real paths of the directories on the current descent chain —
+// a symlinked dir whose real path is already an ancestor points
+// back at itself. Sibling symlinks to the same directory are
+// walked under each spelling (both paths name real sources);
+// only a loop on one chain is an error.
+func walkCppDir(projectDir, dir string, ancestors map[string]bool, out *[]string) error {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	real = filepath.Clean(real)
+	if ancestors[real] {
+		return fmt.Errorf("C/C++ source directory %q is part of a symlink loop — a symlinked directory points back at one of its own ancestors", dir)
+	}
+	ancestors[real] = true
+	defer delete(ancestors, real)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		if e.IsDir() {
+			if err := walkCppDir(projectDir, path, ancestors, out); err != nil {
+				return err
 			}
-			return err
+			continue
 		}
-		if d.IsDir() {
-			return nil
+		if e.Type()&os.ModeSymlink != 0 {
+			if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+				if err := walkCppDir(projectDir, path, ancestors, out); err != nil {
+					return err
+				}
+				continue
+			}
+			// A symlink to a file (or a dangling one) falls
+			// through to the file handling below: a source
+			// symlink escaping the project is rejected there,
+			// exactly as WalkDir used to reject it.
 		}
-		if !cppSourceExts[strings.ToLower(filepath.Ext(d.Name()))] {
-			return nil
+		if !cppSourceExts[strings.ToLower(filepath.Ext(e.Name()))] {
+			continue
 		}
 		if _, err := resolveInsideProject(projectDir, path); err != nil {
 			return fmt.Errorf("C/C++ source %q escapes the project directory", path)
@@ -180,14 +230,9 @@ func findCppSources(projectDir string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		out = append(out, filepath.ToSlash(rel))
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		*out = append(*out, filepath.ToSlash(rel))
 	}
-	sort.Strings(out)
-	return out, nil
+	return nil
 }
 
 // cmakeAddLibrary matches an add_library(<name> <kind> ...)
