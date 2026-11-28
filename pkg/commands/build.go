@@ -408,16 +408,12 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// would stage to the same files/<abi>/<name>.so — fail loudly
 	// naming both, instead of letting one silently overwrite the
 	// other in the build directory.
-	for _, cl := range compiledNative {
-		for _, pl := range nativeLibs {
-			if cl.ABI == pl.ABI && cl.Name == pl.Name {
-				bc.lgr.Err(fmt.Sprintf("native library %s (%s) is both compiled from cpp/ and listed in native.jni_libs (%s) — list it in one place only: remove it from jni_libs and let CMake build it, or set native.compile: false and ship the prebuilt file", cl.Name, cl.ABI, pl.Entry))
-				bc.logFinalLine(false)
-				return 1
-			}
-		}
-		nativeLibs = append(nativeLibs, cl)
+	if cl, pl, ok := findNativeLibCollision(compiledNative, nativeLibs); ok {
+		bc.lgr.Err(fmt.Sprintf("native library %s (%s) is both compiled from cpp/ and listed in native.jni_libs (%s) — list it in one place only: remove it from jni_libs and let CMake build it, or set native.compile: false and ship the prebuilt file", cl.Name, cl.ABI, pl.Entry))
+		bc.logFinalLine(false)
+		return 1
 	}
+	nativeLibs = append(nativeLibs, compiledNative...)
 	bc.validatedNative = nativeLibs
 
 	// Apply command line overrides

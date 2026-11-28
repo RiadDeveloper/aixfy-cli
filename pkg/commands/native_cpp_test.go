@@ -565,3 +565,26 @@ func TestFindCppSourcesFollowsSymlinkedDirs(t *testing.T) {
 		t.Errorf("symlink loop gave error %v, want a 'symlink loop' error", err)
 	}
 }
+
+// TestParseCMakeTargetsDedupCaseInsensitive (R2-N5): on a
+// case-insensitive filesystem (Windows, macOS) libFoo.so and
+// libfoo.so are the same staged file, so two targets differing
+// only by case must collapse to one — the first spelling wins —
+// instead of both being built and one overwriting the other.
+func TestParseCMakeTargetsDedupCaseInsensitive(t *testing.T) {
+	dir := t.TempDir()
+	path := writeCppFile(t, dir, "cpp/CMakeLists.txt", `
+cmake_minimum_required(VERSION 3.10)
+project(test)
+add_library(Foo SHARED foo.cpp)
+add_library(foo SHARED foo.cpp)
+add_library(BAR SHARED bar.cpp)
+`)
+	targets, err := parseCMakeTargets(path)
+	if err != nil {
+		t.Fatalf("parseCMakeTargets: %v", err)
+	}
+	if len(targets) != 2 || targets[0] != "Foo" || targets[1] != "BAR" {
+		t.Errorf("targets = %v, want [Foo BAR] (case-insensitive dedup, first spelling wins)", targets)
+	}
+}

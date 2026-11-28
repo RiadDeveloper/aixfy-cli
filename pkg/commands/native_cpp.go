@@ -346,8 +346,14 @@ func parseCMakeTargets(cmakeListsPath string) ([]string, error) {
 				return nil, fmt.Errorf("cpp/CMakeLists.txt: add_library target %q resolved to an empty library name — check the set()/project() value behind it", m[1])
 			}
 		}
-		if !seen[name] {
-			seen[name] = true
+		// R2-N5: the dedup key is lowercased — on a
+		// case-insensitive filesystem (Windows, macOS) libFoo.so
+		// and libfoo.so are the same staged file, so targets
+		// differing only by case must collapse to one (the first
+		// spelling wins) instead of both being built with one
+		// overwriting the other.
+		if !seen[strings.ToLower(name)] {
+			seen[strings.ToLower(name)] = true
 			targets = append(targets, name)
 		}
 	}

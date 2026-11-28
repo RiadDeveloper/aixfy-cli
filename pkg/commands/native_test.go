@@ -1352,3 +1352,33 @@ func TestCheckNoUnlistedStagedLibsScansJniRoot(t *testing.T) {
 		t.Fatalf("both .so files listed, want no error, got %v", err)
 	}
 }
+
+// TestFindNativeLibCollisionCaseInsensitive (R2-N5): the
+// compiled-vs-prebuilt .so collision check was case-sensitive,
+// so on Windows/macOS (case-insensitive filesystems) libFoo.so
+// compiled from cpp/ and libfoo.so listed in jni_libs staged to
+// the same file and one silently overwrote the other.
+func TestFindNativeLibCollisionCaseInsensitive(t *testing.T) {
+	compiled := []NativeLib{{ABI: "arm64-v8a", Name: "libFoo.so"}}
+	prebuilt := []NativeLib{{ABI: "arm64-v8a", Name: "libfoo.so", Entry: "jni/arm64-v8a/libfoo.so"}}
+	if _, _, ok := findNativeLibCollision(compiled, prebuilt); !ok {
+		t.Error("libFoo.so (compiled) vs libfoo.so (prebuilt) in the same ABI: no collision reported, want one")
+	}
+	// Exact match still collides, and a different ABI or a
+	// different name does not.
+	if _, _, ok := findNativeLibCollision(
+		[]NativeLib{{ABI: "arm64-v8a", Name: "libfoo.so"}},
+		[]NativeLib{{ABI: "arm64-v8a", Name: "libfoo.so"}}); !ok {
+		t.Error("identical (ABI, name): no collision reported, want one")
+	}
+	if _, _, ok := findNativeLibCollision(
+		[]NativeLib{{ABI: "arm64-v8a", Name: "libfoo.so"}},
+		[]NativeLib{{ABI: "armeabi-v7a", Name: "libfoo.so"}}); ok {
+		t.Error("same name, different ABI: collision reported, want none")
+	}
+	if _, _, ok := findNativeLibCollision(
+		[]NativeLib{{ABI: "arm64-v8a", Name: "libfoo.so"}},
+		[]NativeLib{{ABI: "arm64-v8a", Name: "libbar.so"}}); ok {
+		t.Error("same ABI, different name: collision reported, want none")
+	}
+}

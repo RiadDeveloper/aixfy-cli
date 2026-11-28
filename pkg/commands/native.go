@@ -160,6 +160,24 @@ type NativeLib struct {
 	Stripped     bool
 }
 
+// findNativeLibCollision reports the first compiled-vs-prebuilt
+// .so pair that would stage to the same files/<abi>/<name>.so.
+// The name comparison is case-insensitive (R2-N5): on Windows and
+// macOS LibFoo.so and libfoo.so are the same staged file, so a
+// case-sensitive check missed the overwrite it exists to prevent
+// (ValidateNativeLibs already dedups case-insensitively, B-P2-6).
+// A different ABI, or a different name, is no collision.
+func findNativeLibCollision(compiled, prebuilt []NativeLib) (NativeLib, NativeLib, bool) {
+	for _, cl := range compiled {
+		for _, pl := range prebuilt {
+			if cl.ABI == pl.ABI && strings.EqualFold(cl.Name, pl.Name) {
+				return cl, pl, true
+			}
+		}
+	}
+	return NativeLib{}, NativeLib{}, false
+}
+
 // ValidateNativeLibs resolves and validates the `native:` entries
 // from aixfy.yml. Every failure names the file and the problem — a
 // missing file, a directory, a non-.so file, an unknown ABI
