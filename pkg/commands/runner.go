@@ -1121,6 +1121,23 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
+	// Check Command — validates a built .aix the way the MIT
+	// Designer and build server would read it, before upload.
+	// See check.go.
+	var checkCmd = &cobra.Command{
+		Use:   "check [file.aix]",
+		Short: "Validates a built .aix the way the Designer would — descriptor, build info, classes, size — before you upload it.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 1 {
+				return fmt.Errorf("want `aixfy check [file.aix]` — at most one .aix path; with no argument the .aix in out/ is checked")
+			}
+			return nil
+		},
+		Run: func(cmd *cobra.Command, args []string) {
+			os.Exit(runCheckCommand(args))
+		},
+	}
+
 	// Doctor Command — checks the machine and the install for everything a
 	// build needs, and says exactly what is broken and how to fix it.
 	var doctorYmlFlag string
@@ -1299,7 +1316,7 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can

@@ -55,6 +55,7 @@ Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extens
 | :--- | :--- |
 | **`aixfy build`** | Compiles the extension project in the current directory. `aixfy build -o` applies hard zip compression to `AndroidRuntime.jar` (smaller file, not shrinking); ProGuard is `-r` and R8 is `-s`.<br><br>Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`.<br><br>Pass `--alphabetical` (`-a`) to order blocks A–Z within each kind (methods, events, properties) instead of source-code order — in the docs, the block images and the Designer flyout.<br><br>Pass `--yml <file>` (e.g. `--yml alt.yml`) to load the build config from a different file instead of `aixfy.yml` — a missing file fails the build with the path named.<br><br>Rebuilds are incremental: if nothing changed since the last build, it finishes in about a second with the Maven resolver (a few seconds with the default Gradle resolver); pass `--force` to rebuild anyway. |
 | **`aixfy test`** | Runs the extension's unit tests from `test/` with JUnit 5 (JUnit 4 tests work too). Run `aixfy test --init` once to scaffold a test file for each component, then write plain JUnit tests against your component — no phone or emulator needed. `--filter` runs the tests whose class name contains the given text (it can match more than one class), `--list` lists the tests without running them. |
+| **`aixfy check [file.aix]`** | Validates a built `.aix` the way the Designer would — descriptor, build info, classes, libraries, assets, size — before you upload it. With no argument it checks the `.aix` in `out/`. A real defect fails loudly naming the exact problem; an oversize `.aix` warns loudly but still passes, same as the build. |
 | **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java` creates the package `com.test.myext` — the extension name is appended to the package you give). Language must be Java or Kotlin; anything else is rejected.<br><br>Missing `-p`/`-a`/`-l` flags prompt interactively. New projects have versioned output on by default.<br><br>Add `--ide intellij|eclipse|vscode|all` (default `all`) to pick which editor files get generated.<br><br>`--case-sensitive` keeps the typed case in the project and package names instead of normalising them (validity checks still apply).<br><br>`--all` writes the full `aixfy.yml` key set with defaults instead of the starter set — aixfy's own key set, since Fast's `-all` output is not public. |
 | **`aixfy ide`** | Regenerates the IntelliJ, Eclipse, and VS Code editor files for the project in the current directory, from the dependencies as resolved by the last sync. Run it after `aixfy sync` — editing `aixfy.yml` alone does not change what the editor sees until the new resolution is synced (a build syncs when it needs to, so building refreshes them too).<br><br>If the yml changed since the last sync, `aixfy ide` warns and names the added/removed dependencies.<br><br>Same `--ide` flag as `create` to pick one editor. |
 | **`aixfy ci`** | Generates a GitHub Actions workflow (`.github/workflows/build.yml`) that builds this extension on push to main, pull requests, or manual dispatch (ubuntu-latest, checkout → Temurin JDK → install aixfy → `aixfy sync` → `aixfy build` → upload `out/*.aix`).<br><br>The JDK version follows the project's `java_home` when set (floored at 17), else 17.<br><br>Opt-in only (never written by `create`); an existing workflow is not overwritten without `--force`; `--dry-run` prints it instead of writing.<br><br>Note: aixfy itself lives in a private repo, so the install step needs a token with read access to it — see the comment at the top of the generated file. |
@@ -294,6 +295,25 @@ original_names:
 ### `aixfy test`
 
 Extensions are plain Java/Kotlin classes on the JVM, so they can be unit-tested without a phone: `aixfy test --init` scaffolds one test file per component (a stub `ComponentContainer` is provided, so the component constructs on a plain JVM), and `aixfy test` compiles and runs everything in `test/` with the JUnit 5 console runner — JUnit 4 tests run too. A failing test fails the command with a non-zero exit code. Tests that touch `android.*` classes fail with a hint that Robolectric support is planned, not included yet.
+
+### `aixfy check`
+
+`aixfy check` validates a built `.aix` the way the MIT Designer and build server would read it — before you upload it, so an import-time failure shows up here with the file and the field named instead of as a bare "import failed" in the Designer. With no argument it checks the `.aix` in `out/` (exactly one must be there); pass a path to check a specific file:
+
+```
+aixfy check
+aixfy check out/com.example.myext-v1.0.aix
+```
+
+It checks that the file is a readable, non-empty `.aix` zip; that `components.json` (or legacy `component.json`) is present, parses as one JSON object or an array of them, and every descriptor has a non-empty `type` and `name`; that no two components declare the same type; that `files/component_build_infos.json` is present with a `type` on every entry and an entry for every declared component; that `classes.jar` is present and every declared type exists as a class in it (the classes live in `classes.dex` inside the jar, as both aixfy and MIT ship it — the check parses the dex) and in `files/AndroidRuntime.jar` (what the app build compiles against); that every `libraries` entry names a file shipped under `aars/` or `files/`, and every `assets` entry exists at `<package>/assets/<name>`; and that the file fits the 4 MB Designer limit. A real defect fails loudly (non-zero exit, one line per problem, naming the exact file, field and value). An oversize `.aix` is a loud warning, not a failure — same rule as the build: it still builds and publishes, and `check` mirrors that. A passing run prints a short summary:
+
+```
+PASS: out/com.example.myext-v1.0.aix (9.1 KB, 1 component)
+  MyExt — com.example.myext.MyExt (v1)
+Designer import checks passed: descriptor, build info, classes, libraries, assets all good.
+```
+
+Every check follows what MIT's own code does on import and at app-build time (`ComponentServiceImpl`, `ReadBuildInfo`, `LoadComponentInfo`, `AttachCompAssets`, `GenerateClasses`) — nothing MIT doesn't perform is checked.
 
 ### Analyzer rules
 

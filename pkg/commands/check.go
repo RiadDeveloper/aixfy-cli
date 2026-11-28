@@ -1,0 +1,692 @@
+package commands
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// `aixfy check` — a Designer import dry-run: validate a built .aix
+// exactly the way MIT's Designer and build server would read it,
+// BEFORE the developer uploads it, so an import-time failure is
+// caught here with the file and the field named instead of as a
+// bare "import failed" in the Designer.
+//
+// Every check is grounded in MIT's own code (appinventor-sources),
+// never invented:
+//
+//   - The file must be a readable, non-empty .aix zip: the Designer
+//     only accepts the .aix extension (ComponentImportWizard) and
+//     the server extracts it with a ZipInputStream, assuming a
+//     non-empty zip (ComponentServiceImpl.extractContents).
+//   - It must contain a component descriptor, components.json (or
+//     the legacy singular component.json, which the server upgrades
+//     in place): without one the import fails with "Uploaded file
+//     does not contain any component definition files."
+//     (ComponentServiceImpl.importToProject).
+//   - The descriptor must parse as one JSON object {...} or an
+//     array [...] of them, each with a non-empty "type" and "name"
+//     (ComponentServiceImpl.readComponents / makeComponentMap —
+//     anything else throws "Content was not a valid component
+//     descriptor file"), and the array must not be empty ("No valid
+//     component descriptors found in the extension.").
+//   - component_build_infos.json (or legacy component_build_info
+//     .json) must be present under files/: the build server throws
+//     "No component_build_info.json in extension for <type>" without
+//     it (ReadBuildInfo), and every descriptor type needs an entry
+//     there — the entry is what carries the component's libraries,
+//     permissions, assets and manifest pieces to the app build
+//     (ReadBuildInfo / LoadComponentInfo). Each entry must carry a
+//     "type"; the array keys (permissions, libraries, ...) are
+//     optional per LoadComponentInfo's optJSONArray reads.
+//   - classes.jar must be present, and every declared component
+//     type must exist as a class in BOTH jars that carry the
+//     component's own code, because MIT reads them in two different
+//     places: files/AndroidRuntime.jar is on the app-build compile
+//     classpath (GenerateClasses puts
+//     <extCompDir>/files/AndroidRuntime.jar there, so a class
+//     missing from it fails the APK build), and classes.jar is what
+//     the Companion loads for live testing (ReplForm.loadComponents
+//     throws "Extension ... does not exist" without the file, and
+//     cannot load a class it does not hold). The classes in
+//     classes.jar live in classes.dex, not as .class files — both
+//     aixfy and MIT dex the extension into that jar (see dex.go) —
+//     so the check parses the dex. Each missing class
+//     fails naming the exact jar and the MIT consumer that needs
+//     it — checking the union of all jars would let a class missing
+//     from one jar pass because the other jar still holds it.
+//   - Every "libraries" entry in the build infos must name a file
+//     the .aix actually ships under aars/ or files/: the server
+//     reads each library from <extCompDir>/aars/<name> or
+//     <extCompDir>/files/<name> (AttachAarLibs / GenerateClasses).
+//   - Every "assets" entry must exist at <package>/assets/<name>:
+//     the server copies it from there into the APK
+//     (AttachCompAssets) and a missing file fails the app build.
+//   - Size is checked against the 4 MB Designer limit
+//     (MaxAixSizeBytes), but oversize is a LOUD WARNING, never a
+//     failure — same rule as the build itself: the build succeeds
+//     and publishes an oversize .aix, and check mirrors that.
+//
+// Duplicate component types fail: the server collapses them into
+// one entry (makeComponentMap / getExtensionClasses use a set),
+// so the second component would silently never reach the
+// Designer.
+//
+// Usage: `aixfy check [file.aix]` — with no argument the .aix in
+// out/ is checked (exactly one must be there; several means the
+// path must be given explicitly). Exit 0 means every check
+// passed; exit 1 means at least one real defect, named in the
+// output. Warnings (oversize, a build-info entry with no matching
+// descriptor) print loudly but do not fail the check.
+
+// checkComponent is one component descriptor from components.json,
+// as the Designer would see it.
+type checkComponent struct {
+	name    string
+	typ     string
+	version string
+}
+
+// checkResult is the outcome of checking one .aix: every defect
+// found (errors fail the check), every warning (prints loudly,
+// passes), and the components for the pass summary.
+type checkResult struct {
+	path       string
+	size       int64
+	components []checkComponent
+	warnings   []string
+	errors     []string
+}
+
+// runCheckCommand resolves the .aix to check, runs every Designer
+// import check on it, and prints the result. It returns the
+// process exit code: 0 when the .aix would import, 1 when a real
+// defect was found.
+func runCheckCommand(args []string) int {
+	path, err := resolveCheckTarget(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "aixfy check: %v\n", err)
+		return 1
+	}
+	result := checkAix(path)
+	for _, w := range result.warnings {
+		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w)
+	}
+	if len(result.errors) > 0 {
+		fmt.Fprintf(os.Stderr, "aixfy check: FAIL — %s would NOT import into the Designer:\n", result.path)
+		for _, e := range result.errors {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return 1
+	}
+	fmt.Printf("PASS: %s (%s, %d component%s)\n", result.path, formatBytes(result.size), len(result.components), pluralS(len(result.components)))
+	for _, c := range result.components {
+		if c.version != "" {
+			fmt.Printf("  %s — %s (v%s)\n", c.name, c.typ, c.version)
+		} else {
+			fmt.Printf("  %s — %s\n", c.name, c.typ)
+		}
+	}
+	fmt.Println("Designer import checks passed: descriptor, build info, classes, libraries, assets all good.")
+	return 0
+}
+
+func pluralS(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+// resolveCheckTarget picks the .aix to check: an explicit path, or
+// the single .aix in out/ when no argument is given.
+func resolveCheckTarget(args []string) (string, error) {
+	if len(args) > 0 {
+		path := args[0]
+		if !strings.HasSuffix(strings.ToLower(path), ".aix") {
+			return "", fmt.Errorf("%q is not a .aix file — the Designer only imports .aix files", path)
+		}
+		fi, err := os.Stat(path)
+		if err != nil {
+			return "", fmt.Errorf("cannot read %q: %v", path, err)
+		}
+		if fi.IsDir() {
+			return "", fmt.Errorf("%q is a directory, not a .aix file", path)
+		}
+		return path, nil
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	matches, err := filepath.Glob(filepath.Join(cwd, "out", "*.aix"))
+	if err != nil {
+		return "", err
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("no .aix in out/ — run `aixfy build` first, or pass the .aix path explicitly (`aixfy check path/to/file.aix`)")
+	case 1:
+		return matches[0], nil
+	default:
+		names := make([]string, len(matches))
+		for i, m := range matches {
+			names[i] = filepath.Base(m)
+		}
+		sort.Strings(names)
+		return "", fmt.Errorf("out/ holds %d .aix files (%s) — pass the one to check explicitly (`aixfy check out/<name>.aix`)", len(matches), strings.Join(names, ", "))
+	}
+}
+
+// checkAix runs every Designer import check on one .aix file and
+// collects ALL defects instead of stopping at the first, so the
+// developer sees everything wrong in one run. Checks that depend
+// on a missing input are skipped (their absence is already the
+// reported defect).
+func checkAix(path string) *checkResult {
+	result := &checkResult{path: path}
+	if fi, err := os.Stat(path); err == nil {
+		result.size = fi.Size()
+	}
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		result.errors = append(result.errors, fmt.Sprintf("not a readable .aix zip: %v — the file is truncated or not a zip at all, and the Designer cannot import it", err))
+		return result
+	}
+	defer zr.Close()
+	// A truncated zip can still "open": Go finds the end-of-directory
+	// record of an inner STORED jar (classes.jar carries its own)
+	// and returns that jar's entries as the outer file's — all
+	// readable, all valid. Two structural checks catch that: the
+	// outer end-of-directory record must sit at the very end of
+	// the file, and its central directory must end where the
+	// record begins. Only then is every entry read (CRC and
+	// decompression), so corruption is reported as corruption
+	// instead of as missing files.
+	if err := verifyZipStructure(path); err != nil {
+		result.errors = append(result.errors, fmt.Sprintf("not a readable .aix zip: %v — the file is truncated or corrupt, and the Designer cannot import it", err))
+		return result
+	}
+	if err := verifyZipEntries(zr); err != nil {
+		result.errors = append(result.errors, fmt.Sprintf("not a readable .aix zip: %v — the file is truncated or corrupt, and the Designer cannot import it", err))
+		return result
+	}
+	if len(zr.File) == 0 {
+		result.errors = append(result.errors, "empty zip — the .aix contains no files at all, and the Designer cannot import it")
+		return result
+	}
+	entries := make(map[string]*zip.File)
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		base := filepath.Base(f.Name)
+		if _, ok := entries[base]; !ok {
+			entries[base] = f
+		}
+	}
+
+	components := checkDescriptors(entries, result)
+	result.components = components
+	buildInfos := checkBuildInfos(entries, result)
+	if len(components) > 0 && len(buildInfos) > 0 {
+		checkDescriptorBuildInfoMatch(components, buildInfos, result)
+	}
+	classesJar, androidRuntime := checkClassJars(entries, result)
+	if len(components) > 0 && (classesJar != nil || androidRuntime != nil) {
+		checkComponentClasses(components, classesJar, androidRuntime, result)
+	}
+	if len(buildInfos) > 0 {
+		checkBuildInfoLibraries(buildInfos, zr, result)
+		checkBuildInfoAssets(buildInfos, zr, result)
+	}
+	checkAixSize(path, result)
+	return result
+}
+
+// verifyZipStructure checks the outer zip's end-of-central-directory
+// record (PK\x05\x06) really closes the file: it must be the last
+// record (allowing only its own comment after it), and the central
+// directory it points at must end where the record begins. A
+// truncated file fails here even when an inner STORED jar's own
+// end-of-directory record lets the zip open with that jar's
+// entries. Returns nil for a structurally sound zip.
+func verifyZipStructure(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	size := fi.Size()
+	// The record is at most a 64 KB comment away from EOF.
+	tail := size
+	if tail > 65557 {
+		tail = 65557
+	}
+	buf := make([]byte, tail)
+	if _, err := f.ReadAt(buf, size-tail); err != nil {
+		return err
+	}
+	// Scan backwards for the LAST end-of-directory signature: a
+	// valid zip's own record is the last one in the file.
+	off := -1
+	for i := len(buf) - 22; i >= 0; i-- {
+		if buf[i] == 'P' && buf[i+1] == 'K' && buf[i+2] == 0x05 && buf[i+3] == 0x06 {
+			off = i
+			break
+		}
+	}
+	if off < 0 {
+		return fmt.Errorf("no end-of-central-directory record found")
+	}
+	absOff := size - tail + int64(off)
+	commentLen := int64(binary.LittleEndian.Uint16(buf[off+20:]))
+	if absOff+22+commentLen != size {
+		return fmt.Errorf("end-of-central-directory record ends %d bytes before the end of the file", size-(absOff+22+commentLen))
+	}
+	cdSize := int64(binary.LittleEndian.Uint32(buf[off+12:]))
+	cdOffset := int64(binary.LittleEndian.Uint32(buf[off+16:]))
+	if cdOffset+cdSize != absOff {
+		return fmt.Errorf("central directory (offset %d, size %d) does not end where the end-of-central-directory record begins (%d)", cdOffset, cdSize, absOff)
+	}
+	return nil
+}
+
+// verifyZipEntries reads every entry of an opened zip to the end,
+// so a truncated or corrupt file fails here with the real cause
+// instead of passing the open and failing later as missing files.
+func verifyZipEntries(zr *zip.ReadCloser) error {
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return fmt.Errorf("cannot read entry %q: %v", f.Name, err)
+		}
+		_, err = io.Copy(io.Discard, rc)
+		rc.Close()
+		if err != nil {
+			return fmt.Errorf("cannot read entry %q: %v", f.Name, err)
+		}
+	}
+	return nil
+}
+
+// parseMITJSONArray parses a JSON document the way MIT's
+// ComponentServiceImpl.readComponents does: one object {...} or an
+// array [...] of objects, anything else an error naming the file.
+func parseMITJSONArray(data []byte, fileName string) ([]map[string]interface{}, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("%s is empty — not a valid component descriptor file", fileName)
+	}
+	var raw json.RawMessage
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	if err := dec.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("%s does not parse as JSON: %v", fileName, err)
+	}
+	var arr []map[string]interface{}
+	switch trimmed[0] {
+	case '{':
+		var obj map[string]interface{}
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return nil, fmt.Errorf("%s does not parse as JSON: %v", fileName, err)
+		}
+		arr = []map[string]interface{}{obj}
+	case '[':
+		if err := json.Unmarshal(trimmed, &arr); err != nil {
+			return nil, fmt.Errorf("%s does not parse as JSON: %v", fileName, err)
+		}
+	default:
+		return nil, fmt.Errorf("%s is not a valid component descriptor file — MIT expects one JSON object {...} or an array [...] of them", fileName)
+	}
+	return arr, nil
+}
+
+// nonEmptyString pulls a required non-empty string field out of a
+// parsed JSON object, or reports it missing.
+func nonEmptyString(obj map[string]interface{}, key string) (string, bool) {
+	v, ok := obj[key]
+	if !ok || v == nil {
+		return "", false
+	}
+	s, ok := v.(string)
+	if !ok || strings.TrimSpace(s) == "" {
+		return "", false
+	}
+	return s, true
+}
+
+// checkDescriptors validates components.json (or legacy
+// component.json): it must exist, parse, hold at least one
+// descriptor, and every descriptor needs a non-empty "type" and
+// "name". Duplicate types fail.
+func checkDescriptors(entries map[string]*zip.File, result *checkResult) []checkComponent {
+	f, fileName := entries["components.json"], "components.json"
+	if f == nil {
+		f, fileName = entries["component.json"], "component.json"
+	}
+	if f == nil {
+		result.errors = append(result.errors, "no components.json (or legacy component.json) in the .aix — the Designer refuses the upload: \"Uploaded file does not contain any component definition files.\"")
+		return nil
+	}
+	data, err := readZipEntry(f)
+	if err != nil {
+		result.errors = append(result.errors, fmt.Sprintf("cannot read %s from the .aix: %v", fileName, err))
+		return nil
+	}
+	descs, err := parseMITJSONArray(data, fileName)
+	if err != nil {
+		result.errors = append(result.errors, err.Error())
+		return nil
+	}
+	if len(descs) == 0 {
+		result.errors = append(result.errors, fmt.Sprintf("%s holds no component descriptors — the Designer refuses the upload: \"No valid component descriptors found in the extension.\"", fileName))
+		return nil
+	}
+	var components []checkComponent
+	seenTypes := make(map[string]string)
+	for i, d := range descs {
+		typ, ok := nonEmptyString(d, "type")
+		if !ok {
+			result.errors = append(result.errors, fmt.Sprintf("%s entry %d has no \"type\" — every component descriptor must name its fully-qualified class (MIT reads it with getString(\"type\"))", fileName, i))
+			continue
+		}
+		name, ok := nonEmptyString(d, "name")
+		if !ok {
+			result.errors = append(result.errors, fmt.Sprintf("%s entry %d (type %s) has no \"name\" — every component descriptor must name the component (MIT reads it with getString(\"name\"))", fileName, i, typ))
+			continue
+		}
+		if prev, dup := seenTypes[typ]; dup {
+			result.errors = append(result.errors, fmt.Sprintf("duplicate component type %q in %s (%s and %s declare it) — MIT collapses duplicate types into one entry, so the second component would silently never reach the Designer", typ, fileName, prev, name))
+			continue
+		}
+		seenTypes[typ] = name
+		version := ""
+		if v, ok := d["version"]; ok && v != nil {
+			version = fmt.Sprint(v)
+		}
+		components = append(components, checkComponent{name: name, typ: typ, version: version})
+	}
+	return components
+}
+
+// checkBuildInfos validates files/component_build_infos.json (or
+// legacy files/component_build_info.json): it must exist and
+// parse, and every entry needs a "type". The entries are returned
+// for the cross-checks (descriptor match, libraries, assets).
+func checkBuildInfos(entries map[string]*zip.File, result *checkResult) []map[string]interface{} {
+	f, fileName := entries["component_build_infos.json"], "files/component_build_infos.json"
+	if f == nil {
+		f, fileName = entries["component_build_info.json"], "files/component_build_info.json"
+	}
+	if f == nil {
+		result.errors = append(result.errors, "no files/component_build_infos.json (or legacy files/component_build_info.json) in the .aix — MIT's build server throws \"No component_build_info.json in extension\" for the component and the app build fails")
+		return nil
+	}
+	data, err := readZipEntry(f)
+	if err != nil {
+		result.errors = append(result.errors, fmt.Sprintf("cannot read %s from the .aix: %v", fileName, err))
+		return nil
+	}
+	infos, err := parseMITJSONArray(data, fileName)
+	if err != nil {
+		result.errors = append(result.errors, err.Error())
+		return nil
+	}
+	if len(infos) == 0 {
+		result.errors = append(result.errors, fmt.Sprintf("%s holds no component build info entries — every component needs one", fileName))
+		return nil
+	}
+	var out []map[string]interface{}
+	seen := make(map[string]bool)
+	for i, info := range infos {
+		typ, ok := nonEmptyString(info, "type")
+		if !ok {
+			result.errors = append(result.errors, fmt.Sprintf("%s entry %d has no \"type\" — every build-info entry must name its component (MIT reads it with getString(\"type\"))", fileName, i))
+			continue
+		}
+		if seen[typ] {
+			result.errors = append(result.errors, fmt.Sprintf("duplicate build-info entry for type %q in %s", typ, fileName))
+			continue
+		}
+		seen[typ] = true
+		out = append(out, info)
+	}
+	return out
+}
+
+// checkDescriptorBuildInfoMatch requires every descriptor type to
+// have a build-info entry (without one the build server has no
+// libraries, permissions or manifest pieces for the component),
+// and warns about build-info entries no descriptor claims.
+func checkDescriptorBuildInfoMatch(components []checkComponent, buildInfos []map[string]interface{}, result *checkResult) {
+	have := make(map[string]bool)
+	for _, info := range buildInfos {
+		if typ, ok := info["type"].(string); ok {
+			have[typ] = true
+		}
+	}
+	for _, c := range components {
+		if !have[c.typ] {
+			result.errors = append(result.errors, fmt.Sprintf("component %q (%s) has no entry in component_build_infos.json — MIT's build server reads the component's libraries, permissions and manifest pieces from there, so the app build cannot use this component", c.name, c.typ))
+		}
+	}
+	for typ := range have {
+		found := false
+		for _, c := range components {
+			if c.typ == typ {
+				found = true
+				break
+			}
+		}
+		if !found {
+			result.warnings = append(result.warnings, fmt.Sprintf("component_build_infos.json has an entry for type %q but components.json declares no such component — the entry is dead weight the Designer never shows", typ))
+		}
+	}
+}
+
+// checkClassJars requires the two jars that carry the component's
+// own code to be present — classes.jar (Companion) and
+// files/AndroidRuntime.jar (app-build classpath) — and returns the
+// classes each one holds, as fully-qualified names. classes.jar is
+// a dex jar (its classes live in classes.dex — see dex.go), while
+// files/AndroidRuntime.jar is a plain jar of .class files.
+func checkClassJars(entries map[string]*zip.File, result *checkResult) (map[string]bool, map[string]bool) {
+	readJar := func(base, what string, list func([]byte) (map[string]bool, error)) map[string]bool {
+		f := entries[base]
+		if f == nil {
+			result.errors = append(result.errors, fmt.Sprintf("no %s in the .aix — %s", what, jarMissingWhy(base)))
+			return nil
+		}
+		data, err := readZipEntry(f)
+		if err != nil {
+			result.errors = append(result.errors, fmt.Sprintf("cannot read %s from the .aix: %v", what, err))
+			return nil
+		}
+		names, err := list(data)
+		if err != nil {
+			result.errors = append(result.errors, fmt.Sprintf("%s in the .aix is not a readable jar: %v", what, err))
+			return nil
+		}
+		return names
+	}
+	classesJar := readJar("classes.jar", "classes.jar", dexJarClassNames)
+	androidRuntime := readJar("AndroidRuntime.jar", "files/AndroidRuntime.jar", jarBytesClassNames)
+	return classesJar, androidRuntime
+}
+
+// jarMissingWhy names the MIT consumer that breaks when a jar is
+// missing from the .aix.
+func jarMissingWhy(base string) string {
+	switch base {
+	case "classes.jar":
+		return "the Companion loads the component from classes.jar (ReplForm.loadComponents throws \"Extension ... does not exist\" without it), so live testing this extension fails"
+	default:
+		return "MIT's build server puts files/AndroidRuntime.jar on the app-build compile classpath (GenerateClasses), so the APK build fails without it"
+	}
+}
+
+// checkComponentClasses requires every declared component type to
+// exist as a class in BOTH classes.jar and files/AndroidRuntime.jar
+// (see checkClassJars for why each one matters on its own), with a
+// "did you mean" hint from the real contents of the jar that lacks
+// it.
+func checkComponentClasses(components []checkComponent, classesJar, androidRuntime map[string]bool, result *checkResult) {
+	checkOne := func(classes map[string]bool, jarName, consumer string) {
+		if classes == nil {
+			return
+		}
+		sorted := make([]string, 0, len(classes))
+		for name := range classes {
+			sorted = append(sorted, name)
+		}
+		sort.Strings(sorted)
+		for _, c := range components {
+			if classes[c.typ] {
+				continue
+			}
+			line := fmt.Sprintf("component %q declares type %q but %s holds no such class — %s", c.name, c.typ, jarName, consumer)
+			if sug := suggestClasses(c.typ, sorted); len(sug) > 0 {
+				quoted := make([]string, len(sug))
+				for i, s := range sug {
+					quoted[i] = fmt.Sprintf("%q", s)
+				}
+				line += fmt.Sprintf("; did you mean %s?", strings.Join(quoted, " or "))
+			} else {
+				line += "; no class with a similar name exists in that jar — check the spelling and the package"
+			}
+			result.errors = append(result.errors, line)
+		}
+	}
+	checkOne(classesJar, "classes.jar", "the Companion loads the component's class from classes.jar for live testing (ReplForm.loadComponents)")
+	checkOne(androidRuntime, "files/AndroidRuntime.jar", "MIT's build server compiles the app against files/AndroidRuntime.jar (GenerateClasses)")
+}
+
+// stringArray pulls an optional array of strings out of a parsed
+// JSON object; a non-array or non-string entry is a defect naming
+// the key, since MIT reads these keys as JSONArrays of strings.
+func stringArray(obj map[string]interface{}, key string) ([]string, bool) {
+	v, ok := obj[key]
+	if !ok || v == nil {
+		return nil, true
+	}
+	arr, ok := v.([]interface{})
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, 0, len(arr))
+	for _, e := range arr {
+		s, ok := e.(string)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
+}
+
+// checkBuildInfoLibraries requires every "libraries" entry to name
+// a file the .aix ships under aars/ or files/ — that is where MIT
+// reads each library from at app-build time.
+func checkBuildInfoLibraries(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult) {
+	shipped := make(map[string]bool)
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		parts := strings.Split(f.Name, "/")
+		if len(parts) >= 2 && (parts[len(parts)-2] == "aars" || parts[len(parts)-2] == "files") {
+			shipped[parts[len(parts)-1]] = true
+		}
+	}
+	for _, info := range buildInfos {
+		typ, _ := info["type"].(string)
+		libs, ok := stringArray(info, "libraries")
+		if !ok {
+			result.errors = append(result.errors, fmt.Sprintf("component_build_infos.json entry for %q has a \"libraries\" value that is not an array of strings", typ))
+			continue
+		}
+		for _, lib := range libs {
+			if lib == "" {
+				continue
+			}
+			if !shipped[lib] {
+				result.errors = append(result.errors, fmt.Sprintf("component_build_infos.json entry for %q lists library %q but the .aix ships no such file under aars/ or files/ — MIT's build server reads every library from there and the app build fails without it", typ, lib))
+			}
+		}
+	}
+}
+
+// checkBuildInfoAssets requires every "assets" entry to exist at
+// <package>/assets/<name> in the .aix — that is where MIT copies
+// it from into the APK at app-build time.
+func checkBuildInfoAssets(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult) {
+	shipped := make(map[string]bool)
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		parts := strings.Split(f.Name, "/")
+		if len(parts) >= 2 && parts[len(parts)-2] == "assets" {
+			shipped[parts[len(parts)-1]] = true
+		}
+	}
+	for _, info := range buildInfos {
+		typ, _ := info["type"].(string)
+		assets, ok := stringArray(info, "assets")
+		if !ok {
+			result.errors = append(result.errors, fmt.Sprintf("component_build_infos.json entry for %q has an \"assets\" value that is not an array of strings", typ))
+			continue
+		}
+		for _, asset := range assets {
+			if asset == "" {
+				continue
+			}
+			if !shipped[filepath.Base(asset)] && !shipped[asset] {
+				result.errors = append(result.errors, fmt.Sprintf("component_build_infos.json entry for %q lists asset %q but the .aix ships no file at <package>/assets/%s — MIT's build server copies every listed asset from there into the APK and the app build fails without it", typ, asset, filepath.Base(asset)))
+			}
+		}
+	}
+}
+
+// checkAixSize warns loudly when the .aix is over the 4 MB
+// Designer limit, naming the size and the biggest entries — but
+// never fails the check, mirroring the build's own rule that an
+// oversize .aix still builds and publishes.
+func checkAixSize(path string, result *checkResult) {
+	if result.size <= MaxAixSizeBytes {
+		return
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s is %s, OVER the 4 MB Designer limit (%d bytes) — the Designer refuses extensions over 4 MB, so this .aix cannot be imported until you shrink it", filepath.Base(path), formatBytes(result.size), MaxAixSizeBytes)
+	if libs := nativeLibsFromAix(path); len(libs) > 0 {
+		var nativeTotal int64
+		fmt.Fprintf(&b, "; native libraries:")
+		for _, lib := range libs {
+			nativeTotal += lib.StrippedSize
+			fmt.Fprintf(&b, " %s (%s) %s", lib.Name, lib.ABI, formatBytes(lib.StrippedSize))
+		}
+		fmt.Fprintf(&b, " — native total %s", formatBytes(nativeTotal))
+	}
+	if top, err := largestZipEntries(path, 5); err == nil && len(top) > 0 {
+		fmt.Fprintf(&b, "; biggest entries in the .aix:")
+		for _, e := range top {
+			fmt.Fprintf(&b, " %s %s", e.name, formatBytes(e.size))
+		}
+	}
+	fmt.Fprintf(&b, ". Shrink the extension: strip the .so files (on by default), ship fewer ABIs with native.target_abis, or shrink the Java side with R8 (R8: true).")
+	result.warnings = append(result.warnings, b.String())
+}
