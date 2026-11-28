@@ -526,17 +526,31 @@ func (r *RemoteRepository) resolveSnapshotPath(coord ArtifactCoordinate, extensi
 	metadataPath := coord.ArtifactPath() + "/maven-metadata.xml"
 	metaResult, err := r.FetchRaw(metadataPath)
 	if err != nil {
-		// A failed fetch is NOT "no metadata here": the endpoint
-		// may be rate-limited or down (retries already exhausted
-		// inside FetchRaw). Masking it as missing makes the caller
-		// silently fall back to the literal -SNAPSHOT filename and
-		// fail later with a confusing "not found".
+		// FP2-7: a metadata fetch *error* (rate-limit, egress
+		// down) used to abort the whole resolution, even though
+		// the timestamped artifact from a previous successful
+		// sync sits in the local store. Fall back to the local
+		// store first — a cached copy of the metadata itself,
+		// then a scan of the version directory for a timestamped
+		// artifact file — and only fail when neither can name
+		// the snapshot.
+		if p, ferr := r.snapshotPathFromLocalCache(coord, extension); ferr == nil {
+			return p, nil
+		}
 		return "", fmt.Errorf("failed to fetch snapshot metadata for %s: %w", coord.String(), err)
 	}
 	if metaResult == nil {
 		// 404: no metadata here — the caller must try the next repo
 		// instead of taking this repo's literal -SNAPSHOT path.
 		return "", errSnapshotMetadataMissing
+	}
+	// FP2-7: snapshot metadata was fetched with raw FetchRaw, never
+	// through the caching path, so it was never stored locally —
+	// the next offline resolution had nothing to fall back to.
+	// Cache it (best-effort) so a later fetch error can resolve
+	// from the store.
+	if r.LocalCache != nil {
+		_, _ = r.LocalCache.Save(metadataPath, metaResult.Content)
 	}
 
 	var meta MetadataSnapshot
@@ -547,6 +561,20 @@ func (r *RemoteRepository) resolveSnapshotPath(coord ArtifactCoordinate, extensi
 		// failure must name the document.
 		return "", fmt.Errorf("invalid snapshot metadata for %s: %w", coord.String(), err)
 	}
+	if p, ok := snapshotPathFromMetadata(coord, extension, &meta); ok {
+		return p, nil
+	}
+
+	// Metadata exists but names no usable snapshot version for this
+	// extension/classifier: another repo may have it.
+	return "", errSnapshotMetadataMissing
+}
+
+// snapshotPathFromMetadata computes the timestamped snapshot path
+// from parsed maven-metadata.xml, or reports false when the
+// metadata names no usable snapshot version for this
+// extension/classifier.
+func snapshotPathFromMetadata(coord ArtifactCoordinate, extension string, meta *MetadataSnapshot) (string, bool) {
 	ext := extension
 	if ext == "" {
 		ext = coord.PackagingToExtension()
@@ -555,7 +583,7 @@ func (r *RemoteRepository) resolveSnapshotPath(coord ArtifactCoordinate, extensi
 	// Look for matching snapshotVersion
 	for _, sv := range meta.SnapshotVersions {
 		if sv.Extension == ext && sv.Classifier == coord.Classifier {
-			return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + sv.Value + formatClassifier(coord.Classifier) + "." + ext, nil
+			return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + sv.Value + formatClassifier(coord.Classifier) + "." + ext, true
 		}
 	}
 
@@ -569,12 +597,110 @@ func (r *RemoteRepository) resolveSnapshotPath(coord ArtifactCoordinate, extensi
 		if meta.BuildNumber != "" {
 			resolvedVer += "-" + meta.BuildNumber
 		}
-		return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + resolvedVer + formatClassifier(coord.Classifier) + "." + ext, nil
+		return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + resolvedVer + formatClassifier(coord.Classifier) + "." + ext, true
 	}
 
-	// Metadata exists but names no usable snapshot version for this
-	// extension/classifier: another repo may have it.
-	return "", errSnapshotMetadataMissing
+	return "", false
+}
+
+// snapshotPathFromLocalCache resolves a snapshot to its timestamped
+// path using only the local store, for when the remote metadata
+// fetch failed (FP2-7): first a cached copy of
+// maven-metadata.xml (saved by resolveSnapshotPath on every
+// successful fetch), then — when no metadata was ever cached — a
+// scan of the version directory for the newest timestamped
+// artifact file matching this extension and classifier.
+func (r *RemoteRepository) snapshotPathFromLocalCache(coord ArtifactCoordinate, extension string) (string, error) {
+	if r.LocalCache == nil {
+		return "", fmt.Errorf("no local cache configured")
+	}
+	metadataPath := coord.ArtifactPath() + "/maven-metadata.xml"
+	if cached, err := r.LocalCache.FetchRaw(metadataPath); err == nil && cached != nil {
+		var meta MetadataSnapshot
+		if err := unmarshalXML(cached.Content, &meta); err == nil {
+			if p, ok := snapshotPathFromMetadata(coord, extension, &meta); ok {
+				return p, nil
+			}
+		}
+	}
+	return r.snapshotPathFromLocalDir(coord, extension)
+}
+
+// snapshotPathFromLocalDir picks the newest timestamped artifact
+// file for this snapshot in the local version directory. The
+// timestamp (YYYYMMDD.HHMMSS-build) sorts lexicographically, so
+// the greatest matching filename is the newest. The middle segment
+// must be exactly a timestamp and build number, so a
+// -sources.jar or a checksum sidecar sharing the prefix is never
+// mistaken for the artifact itself.
+func (r *RemoteRepository) snapshotPathFromLocalDir(coord ArtifactCoordinate, extension string) (string, error) {
+	ext := extension
+	if ext == "" {
+		ext = coord.PackagingToExtension()
+	}
+	dir := filepath.Join(r.LocalCache.RepositoryPath, coord.ArtifactPath())
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	base := strings.TrimSuffix(coord.Version, "-SNAPSHOT")
+	prefix := coord.ArtifactID + "-" + base + "-"
+	suffix := formatClassifier(coord.Classifier) + "." + ext
+	best := ""
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+			continue
+		}
+		middle := strings.TrimSuffix(strings.TrimPrefix(name, prefix), suffix)
+		if !isSnapshotTimestamp(middle) {
+			continue
+		}
+		if name > best {
+			best = name
+		}
+	}
+	if best == "" {
+		return "", fmt.Errorf("no cached timestamped artifact for %s in %s", coord.String(), dir)
+	}
+	return coord.ArtifactPath() + "/" + best, nil
+}
+
+// isSnapshotTimestamp reports whether s is a Maven snapshot
+// timestamp with build number: YYYYMMDD.HHMMSS-N.
+func isSnapshotTimestamp(s string) bool {
+	// YYYYMMDD.HHMMSS-N — 8 digits, a dot, 6 digits, a dash, digits.
+	if len(s) < 17 {
+		return false
+	}
+	for i, c := range s {
+		switch {
+		case i < 8:
+			if c < '0' || c > '9' {
+				return false
+			}
+		case i == 8:
+			if c != '.' {
+				return false
+			}
+		case i < 15:
+			if c < '0' || c > '9' {
+				return false
+			}
+		case i == 15:
+			if c != '-' {
+				return false
+			}
+		default:
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // errSnapshotMetadataMissing marks a snapshot whose version metadata
