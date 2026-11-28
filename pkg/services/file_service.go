@@ -1,14 +1,25 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
+	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/paths"
+)
+
+// jvmRunnerWarnMu/jvmRunnerWarned keep the no-manifest warning in
+// VerifyJvmRunner to once per process: JavaExe is called for every
+// JVM spawn, and repeating the warning would spam the log.
+var (
+	jvmRunnerWarnMu sync.Mutex
+	jvmRunnerWarned bool
 )
 
 type FileService struct {
@@ -571,9 +582,67 @@ func (fs *FileService) JavaExe() string {
 	// (the runner is the only path); the same applies to
 	// JAVA_HOME. Desktop behaviour is untouched.
 	if runtime.GOOS == "android" {
+		// R2-J2: the bundled runner is executed on every JVM
+		// spawn, so it is hash-checked against the signed tools
+		// manifest first — a tampered runner must never run.
+		// JavaExe cannot return an error, so a hard verification
+		// failure warns (naming the tamper) and yields "" — every
+		// caller then fails its spawn loudly instead of running
+		// the tampered binary.
+		if err := fs.VerifyJvmRunner(); err != nil {
+			fs.Warn(fmt.Sprintf("jar security: refusing to run a tampered JVM runner: %v", err))
+			return ""
+		}
 		return fs.jvmRunnerExe()
 	}
 	return fs.javaExeWithOverride(fs.javaHomeOverride)
+}
+
+// VerifyJvmRunner hash-checks the bundled tools/aixfy-jvm-runner
+// against the signed tools manifest (pkg/jarsecurity.VerifyJar).
+// Same policy as the jars: a hash mismatch or a bad manifest
+// signature is a hard error; the no-manifest cases (no manifest
+// file, unsigned manifest, runner not listed) only warn once per
+// process and proceed — a developer checkout or legacy install has
+// no signed manifest yet. Two cases are unverifiable by design
+// and return nil: an explicit AIXFY_JVM_RUNNER override (the
+// Flutter app points it at the runner in nativeLibraryDir, outside
+// the tool tree — the app's own APK install is the trust root
+// there), and no bundled runner at all (the bare name on PATH).
+func (fs *FileService) VerifyJvmRunner() error {
+	if v := strings.TrimSpace(os.Getenv("AIXFY_JVM_RUNNER")); v != "" {
+		return nil
+	}
+	runner, ok := fs.ResolveLibPath("tools", "aixfy-jvm-runner")
+	if !ok {
+		return nil
+	}
+	root, ok := fs.ResolveLibPath()
+	if !ok {
+		fs.warnJvmRunnerOnce("jar security: cannot resolve the install root — skipping manifest verification for the JVM runner")
+		return nil
+	}
+	err := jarsecurity.VerifyJar(root, runner)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, jarsecurity.ErrNoManifest) || errors.Is(err, jarsecurity.ErrNoManifestSignature) || errors.Is(err, jarsecurity.ErrNoManifestEntry) {
+		fs.warnJvmRunnerOnce(fmt.Sprintf("jar security: %v — proceeding without full manifest verification for %s", err, runner))
+		return nil
+	}
+	return err
+}
+
+// warnJvmRunnerOnce logs a JVM-runner verification warning at most
+// once per process (see jvmRunnerWarned).
+func (fs *FileService) warnJvmRunnerOnce(msg string) {
+	jvmRunnerWarnMu.Lock()
+	defer jvmRunnerWarnMu.Unlock()
+	if jvmRunnerWarned {
+		return
+	}
+	jvmRunnerWarned = true
+	fs.Warn(msg)
 }
 
 // jvmRunnerExe resolves the JVM bridge executable on Android:
