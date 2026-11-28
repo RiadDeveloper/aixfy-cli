@@ -1095,7 +1095,8 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 	// where the range became a literal path segment and the lookup
 	// failed outright. Resolve the range to a concrete version first.
 	if coord, err := ParseArtifactCoordinate(coordinate); err == nil {
-		if vr, err := ParseVersionRange(coord.Version); err == nil {
+		vr, err := ParseVersionRange(coord.Version)
+		if err == nil {
 			_, isSoft := vr.(SoftRequirement)
 			// FP2-4: a Gradle dynamic version ("1.+", "1.2.+")
 			// parses as a soft requirement, but it is still a
@@ -1121,6 +1122,15 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 					coordinate = coord.String()
 				}
 			}
+		} else if strings.HasPrefix(coord.Version, "[") || strings.HasPrefix(coord.Version, "(") {
+			// R2-R10: a malformed range (e.g. [1.0,2.0,3.0])
+			// must fail here with the parse error — the old
+			// `err == nil` guard skipped this whole block and
+			// let the raw range reach the POM lookup, surfacing
+			// only as a confusing "unable to find POM". Same
+			// principle as resolveCoordVersion: an unparseable
+			// range is an error, not a literal version.
+			return nil, err
 		}
 	}
 

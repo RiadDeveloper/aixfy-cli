@@ -402,6 +402,17 @@ func parseRestriction(rangeStr string, original string) (*Restriction, error) {
 	lowerStr := strings.TrimSpace(inner[:commaIdx])
 	upperStr := strings.TrimSpace(inner[commaIdx+1:])
 
+	// R2-R10: a single restriction has exactly one comma.
+	// [1.0,2.0,3.0] used to split on the first comma only, so the
+	// upper bound became "2.0,3.0" — and ParseMavenVersion
+	// swallows that leniently — so the malformed range resolved
+	// silently. Reject it. (A genuine multi-range like
+	// "(,1.0],[2.0,3.0)" never reaches here with two commas: the
+	// outer loop extracts each bracketed restriction first.)
+	if strings.Contains(upperStr, ",") {
+		return nil, fmt.Errorf("malformed range with multiple commas: %s in %s", rangeStr, original)
+	}
+
 	// "[,]" (or "(,)") has no bound at all: an unbounded restriction
 	// whose Contains is true for every version.
 	if lowerStr == "" && upperStr == "" {
