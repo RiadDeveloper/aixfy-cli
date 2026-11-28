@@ -1209,11 +1209,18 @@ func (ls *LibService) PgJars() ([]string, error) {
 			}
 		}
 		if len(jars) > 0 {
-			// D-P2-8: every bundled ProGuard jar is hash-checked
-			// against the signed manifest before it is run — a
-			// tampered jar in this dir used to load unchecked.
+			// FP2-20: the glob puts EVERY *.jar in this dir on
+			// ProGuard's classpath, so an unlisted jar must fail
+			// loudly here, not warn-and-proceed: verifyOwnJar's
+			// once-per-process "no-manifest-entry" warning could
+			// already have been spent by an earlier jar, leaving
+			// a planted jar fully silent — and ReadDir order puts
+			// it ahead of the real ProGuard classes. A missing
+			// manifest (or unsigned one) still only warns: with
+			// nothing to check against there is no listing to
+			// enforce, and dev trees have no manifest at all.
 			for _, jar := range jars {
-				if err := ls.verifyOwnJar(jar); err != nil {
+				if err := ls.verifyOwnJarStrict(jar); err != nil {
 					return nil, err
 				}
 			}
@@ -1387,6 +1394,30 @@ func (ls *LibService) RelocatorJar() (string, error) {
 // legacy install has no signed manifest yet, and failing those
 // would break every build that predates manifest signing. See
 // jarsecurity.VerifyJar for the exact policy.
+// verifyOwnJarStrict is verifyOwnJar for jars that must be listed
+// in the signed manifest when one exists (FP2-20, PgJars glob): an
+// unlisted jar is a hard error naming the jar, not a warn-and-proceed
+// — a planted jar must never reach an executed classpath silently.
+// A missing or unsigned manifest still only warns, as in
+// verifyOwnJar: with no trustworthy listing there is nothing to
+// enforce against.
+func (ls *LibService) verifyOwnJarStrict(path string) error {
+	root, ok := ls.fs.ResolveLibPath()
+	if !ok {
+		ls.warnJarVerificationOnce("no-install-root", "jar security: cannot resolve the install root — skipping manifest verification")
+		return nil
+	}
+	err := jarsecurity.VerifyJar(root, path)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, jarsecurity.ErrNoManifest) || errors.Is(err, jarsecurity.ErrNoManifestSignature) {
+		ls.warnJarVerificationOnce(errKind(err), fmt.Sprintf("jar security: %v — proceeding without full manifest verification for %s", err, path))
+		return nil
+	}
+	return err
+}
+
 func (ls *LibService) verifyOwnJar(path string) error {
 	root, ok := ls.fs.ResolveLibPath()
 	if !ok {

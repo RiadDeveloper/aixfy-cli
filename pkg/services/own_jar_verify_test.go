@@ -171,19 +171,29 @@ func TestPgJarsTamperedRefuses(t *testing.T) {
 	})
 }
 
-// D-P2-8: a ProGuard jar NOT listed in the manifest only warns
-// and still resolves (the warn-and-proceed policy for unlisted
-// jars) — this was the real tree's situation for
-// proguard-7.10.0.jar until the manifest refresh (NEW-16), so a
-// build must not fail on it.
-func TestPgJarsUnlistedJarWarnsAndResolves(t *testing.T) {
+// FP2-20: a jar in optimizers/proguard/ that is NOT listed in the
+// signed manifest must be refused loudly, not warned-and-resolved:
+// the glob used to put every *.jar on ProGuard's classpath, and the
+// once-per-process "no-manifest-entry" warning could already have
+// been spent by an earlier jar, so a planted jar could run fully
+// silent — and first in ReadDir order, ahead of the real ProGuard.
+func TestPgJarsUnlistedJarRefused(t *testing.T) {
 	ls := ownJarFixture(t, map[string][]byte{
 		"optimizers/proguard/proguard-7.10.0.jar": []byte("proguard-bytes"),
-		"tools/jetifier.jar":                      []byte("jetifier-bytes"),
-	}, "tools/jetifier.jar")
+		"optimizers/proguard/aaa-evil.jar":        []byte("evil-bytes"),
+	}, "optimizers/proguard/proguard-7.10.0.jar")
+	if _, err := ls.PgJars(); err == nil {
+		t.Fatalf("PgJars() with a planted unlisted jar resolved, want a loud refusal")
+	} else if !strings.Contains(err.Error(), "aaa-evil.jar") {
+		t.Fatalf("PgJars() error = %q, want it to name the unlisted jar", err.Error())
+	}
+	// The listed jar alone still resolves.
+	ls = ownJarFixture(t, map[string][]byte{
+		"optimizers/proguard/proguard-7.10.0.jar": []byte("proguard-bytes"),
+	}, "optimizers/proguard/proguard-7.10.0.jar")
 	jars, err := ls.PgJars()
 	if err != nil {
-		t.Fatalf("PgJars() with an unlisted jar failed: %v", err)
+		t.Fatalf("PgJars() with only the listed jar failed: %v", err)
 	}
 	if len(jars) != 1 {
 		t.Fatalf("PgJars() = %v, want 1 jar", jars)
