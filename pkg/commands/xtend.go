@@ -232,6 +232,18 @@ func (bc *BuildCommand) compileXtendFiles(cfg *config.Config, xtendFiles []strin
 		if err != nil {
 			return nil, fmt.Errorf("Xtend source %s is not under src/ (%s): %w", f, bc.fs.SrcDir(), err)
 		}
+		// R2-B3: a source outside src/ (e.g. a symlinked subdir
+		// whose target path leaked through) would make rel
+		// escape with ../… and the expected output would land
+		// outside the gen dir — the old code then failed with
+		// the misleading "produced no Java" although the Java
+		// was generated. listSourceFiles reports logical
+		// (through-symlink) paths, so this should not happen
+		// for walked sources; fail loudly and name the file
+		// instead of misreporting a compiler failure.
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("Xtend source %s is outside src/ (%s) — move it (or its symlinked directory) under src/ so the compiler can see it", f, bc.fs.SrcDir())
+		}
 		expected = append(expected, filepath.Join(genDir, strings.TrimSuffix(rel, filepath.Ext(rel))+".java"))
 	}
 

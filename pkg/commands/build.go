@@ -1370,13 +1370,30 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 // neither hang the build nor compile the same files twice. A
 // symlink to a single file is collected by extension like a regular
 // file (javac follows it).
+//
+// R2-B3: files found through a symlinked subdir are reported by
+// their LOGICAL path (through the symlink, under srcDir), not the
+// resolved target path. The old code reported target paths, so a
+// .xtend file under src/com/example/link/ came back as
+// /real/…/Foo.xtend and compileXtendFiles' filepath.Rel(SrcDir, f)
+// escaped src/ (../…) — the expected Java output landed outside
+// the gen dir and the build failed with the misleading "Xtend
+// compiler produced no Java" even though the Java was generated.
+// Every consumer (javac, kotlinc, the compilers) follows the
+// symlink, so the logical path compiles exactly the same file.
 func listSourceFiles(srcDir string) (javaFiles, ktFiles, aidlFiles, xtendFiles []string, err error) {
 	seenDirs := make(map[string]bool)
-	var walkSrc func(root string) error
-	walkSrc = func(root string) error {
+	var walkSrc func(root, logicalRoot string) error
+	walkSrc = func(root, logicalRoot string) error {
 		return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+			// Logical path of this entry: the path as seen from
+			// the project, through any symlink above it.
+			logicalPath := path
+			if rel, relErr := filepath.Rel(root, path); relErr == nil {
+				logicalPath = filepath.Join(logicalRoot, rel)
 			}
 			if d.Type()&os.ModeSymlink != 0 {
 				if st, statErr := os.Stat(path); statErr == nil && st.IsDir() {
@@ -1388,7 +1405,7 @@ func listSourceFiles(srcDir string) (javaFiles, ktFiles, aidlFiles, xtendFiles [
 						return nil
 					}
 					seenDirs[target] = true
-					return walkSrc(target)
+					return walkSrc(target, logicalPath)
 				}
 			}
 			if d.IsDir() {
@@ -1402,18 +1419,18 @@ func listSourceFiles(srcDir string) (javaFiles, ktFiles, aidlFiles, xtendFiles [
 			// on case-insensitive filesystems.
 			switch strings.ToLower(filepath.Ext(path)) {
 			case ".java":
-				javaFiles = append(javaFiles, path)
+				javaFiles = append(javaFiles, logicalPath)
 			case ".kt":
-				ktFiles = append(ktFiles, path)
+				ktFiles = append(ktFiles, logicalPath)
 			case ".aidl":
-				aidlFiles = append(aidlFiles, path)
+				aidlFiles = append(aidlFiles, logicalPath)
 			case ".xtend":
-				xtendFiles = append(xtendFiles, path)
+				xtendFiles = append(xtendFiles, logicalPath)
 			}
 			return nil
 		})
 	}
-	err = walkSrc(srcDir)
+	err = walkSrc(srcDir, srcDir)
 	return javaFiles, ktFiles, aidlFiles, xtendFiles, err
 }
 
