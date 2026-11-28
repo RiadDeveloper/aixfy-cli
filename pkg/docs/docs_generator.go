@@ -166,11 +166,21 @@ func Generate(buildRawDir string, cwd string, targetPlatform string) error {
 							}
 						}
 					}
-					// Keyed by component + tag: two components with
-					// different option lists under the same tag used
-					// to overwrite each other in enumMap.
-					enumMap[compName+"\x00"+tag] = optNames
-					enumComp[compName+"\x00"+tag] = compName
+					// Keyed by component + enum class + tag: two
+					// enums with the same simple-name tag in
+					// different packages (same component or
+					// different ones) used to overwrite each
+					// other in enumMap. className is the
+					// fully-qualified enum class; fall back to
+					// the tag when it is absent (old
+					// components.json files).
+					enumClass := getString(data, "className")
+					if enumClass == "" {
+						enumClass = tag
+					}
+					enumKey := compName + "\x00" + enumClass + "\x00" + tag
+					enumMap[enumKey] = optNames
+					enumComp[enumKey] = compName
 					if key == "" {
 						key = formatType(getString(param, "type"))
 					}
@@ -187,7 +197,7 @@ func Generate(buildRawDir string, cwd string, targetPlatform string) error {
 		return ""
 	}
 
-	trackParamFilter := func(param map[string]interface{}, compName, paramName string) {
+	trackParamFilter := func(param map[string]interface{}, compName, owner, paramName string) {
 		helper := getMap(param, "helper")
 		if helper != nil {
 			data := getMap(helper, "data")
@@ -198,7 +208,11 @@ func Generate(buildRawDir string, cwd string, targetPlatform string) error {
 					for _, f := range filter {
 						fltNames = append(fltNames, fmt.Sprintf("%v", f))
 					}
-					filterKey := compName + "\x00" + paramName + "-"
+					// Keyed by component + owner (method/event
+					// name) + param name: same-named params in
+					// different methods of one component used to
+					// overwrite each other's filter list.
+					filterKey := compName + "\x00" + owner + "\x00" + paramName + "-"
 					enumMap[filterKey] = fltNames
 					filterKeys[filterKey] = true
 				}
@@ -252,7 +266,7 @@ func Generate(buildRawDir string, cwd string, targetPlatform string) error {
 						pName := getString(pMap, "name")
 						pType := formatType(getString(pMap, "type"))
 						helperStr := addEnumHelper(pMap, compName)
-						trackParamFilter(pMap, compName, pName)
+						trackParamFilter(pMap, compName, mName, pName)
 
 						displayType := pType
 						if helperStr != "" {
@@ -333,7 +347,7 @@ func Generate(buildRawDir string, cwd string, targetPlatform string) error {
 						pName := getString(pMap, "name")
 						pType := formatType(getString(pMap, "type"))
 						helperStr := addEnumHelper(pMap, compName)
-						trackParamFilter(pMap, compName, pName)
+						trackParamFilter(pMap, compName, evName, pName)
 
 						displayType := pType
 						if helperStr != "" {
@@ -576,9 +590,15 @@ func Generate(buildRawDir string, cwd string, targetPlatform string) error {
 		for _, key := range keys {
 			if !addedEnums[key] {
 				addedEnums[key] = true
-				// Keys are component + "\x00" + tag (see
-				// addEnumHelper); the tag is what is displayed.
-				_, tag, _ := strings.Cut(key, "\x00")
+				// Keys are component + "\x00" + enum class +
+				// "\x00" + tag (see addEnumHelper), or component
+				// + "\x00" + owner + "\x00" + paramName + "-"
+				// for filters (see trackParamFilter); the tag
+				// is the LAST segment in both shapes.
+				tag := key
+				if i := strings.LastIndex(key, "\x00"); i >= 0 {
+					tag = key[i+1:]
+				}
 				items := enumMap[key]
 				var formattedItems []string
 				for _, item := range items {

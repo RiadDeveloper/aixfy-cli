@@ -184,3 +184,43 @@ func TestFix_DocsWriteIsAtomic(t *testing.T) {
 		}
 	}
 }
+
+// FIMP-12: two enums with the same simple-name tag in DIFFERENT
+// packages on the SAME component must both be listed. The old
+// comp+tag key overwrote one list with the other; the key is now
+// comp + enum class + tag.
+func TestFix_HelperTagCollisionSameComponent(t *testing.T) {
+	comps := `[
+	  {"name":"Comp","type":"com.x.pkg.Comp","versionName":"1.0","author":"Test","helpString":"<p>C.</p>","events":[],"methods":[
+	    {"name":"PickA","description":"d","returnType":"void","params":[{"name":"size","type":"com.x.SizeA","helper":{"type":"OPTION_LIST","data":{"className":"com.x.pkg.SizeA","key":"SizeA","tag":"Size","options":[{"name":"SMALL","deprecated":"false"},{"name":"BIG","deprecated":"false"}]}}}]},
+	    {"name":"PickB","description":"d","returnType":"void","params":[{"name":"size","type":"com.y.SizeB","helper":{"type":"OPTION_LIST","data":{"className":"com.y.other.SizeB","key":"SizeB","tag":"Size","options":[{"name":"TINY","deprecated":"false"},{"name":"HUGE","deprecated":"false"}]}}}]}
+	  ],"blockProperties":[],"properties":[]}
+	]`
+	doc := genFixDocs(t, comps)
+	for _, want := range []string{"`SMALL`", "`BIG`", "`TINY`", "`HUGE`"} {
+		if !strings.Contains(doc, want) {
+			t.Fatalf("helper option %s missing (same-tag enums in different packages merged into one list)", want)
+		}
+	}
+}
+
+// FIMP-12: same-named params in different methods of one component
+// must keep their own filter lists. The old comp+paramName key
+// overwrote one filter with the other.
+func TestFix_ParamFilterCollisionSameParamName(t *testing.T) {
+	comps := `[
+	  {"name":"Comp","type":"com.x.pkg.Comp","versionName":"1.0","author":"Test","helpString":"<p>C.</p>","events":[],"methods":[
+	    {"name":"SetA","description":"d","returnType":"void","params":[{"name":"value","type":"text","helper":{"type":"ASSET","data":{"filter":["text"]}}}]},
+	    {"name":"SetB","description":"d","returnType":"void","params":[{"name":"value","type":"number","helper":{"type":"ASSET","data":{"filter":["number","boolean"]}}}]}
+	  ],"blockProperties":[],"properties":[]}
+	]`
+	doc := genFixDocs(t, comps)
+	if n := strings.Count(doc, "Acceptable types for parameter `value`."); n != 2 {
+		t.Fatalf("want 2 filter sections for parameter `value` (one per method), got %d", n)
+	}
+	for _, want := range []string{"`text`", "`number`", "`boolean`"} {
+		if !strings.Contains(doc, want) {
+			t.Fatalf("filter type %s missing (same-named params merged into one filter list)", want)
+		}
+	}
+}
