@@ -3877,6 +3877,14 @@ func copyFile(src, dst string) error {
 		tmp.Close()
 		return err
 	}
+	// FIMP-22: flush the content to disk before the rename (same
+	// tmp.Sync-before-Close as WriteLastBuild, D-P2-38): without
+	// it a crash can leave a zero-length binary or tool file
+	// behind after the rename, even though the copy "succeeded".
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
@@ -3895,6 +3903,7 @@ func copyFile(src, dst string) error {
 	if err := os.Rename(tmpName, dst); err != nil {
 		return err
 	}
+	syncDirBestEffort(dir)
 	return nil
 }
 

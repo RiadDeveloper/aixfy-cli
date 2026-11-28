@@ -94,6 +94,23 @@ func applyComponentOrder(path string, order []string, warn func(string)) error {
 	return replaceFileAtomic(path, reordered)
 }
 
+// syncDirBestEffort flushes a directory to disk after a rename, so
+// the rename itself survives a crash — not just the file content
+// (tmp.Sync covers the content). Best-effort on purpose: the content
+// is already synced, so a failed dir sync only risks falling back
+// to the previous file — a safe state — never a torn one. Returning
+// an error here would be worse: the rename already happened, so a
+// caller that treats the error as "did not happen" would roll back
+// a file that is already in place.
+func syncDirBestEffort(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
+}
+
 // replaceFileAtomic writes data to path through a temp file in the
 // same directory and renames it into place: a kill mid-write must
 // never leave a corrupt components.json in the build dir (same
@@ -107,6 +124,14 @@ func replaceFileAtomic(path string, data []byte) error {
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	// FIMP-22: flush the content to disk before the rename (same
+	// tmp.Sync-before-Close as WriteLastBuild, D-P2-38): without
+	// it a crash can leave a zero-length file behind after the
+	// rename, even though the write "succeeded".
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -124,7 +149,11 @@ func replaceFileAtomic(path string, data []byte) error {
 	if err := os.Chmod(tmpName, mode); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	syncDirBestEffort(dir)
+	return nil
 }
 
 // blockSortKeys are the per-component arrays in components.json that

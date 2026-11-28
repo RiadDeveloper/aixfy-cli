@@ -280,13 +280,24 @@ func rewriteCacheBoxPaths(path, homeDir, oldPrefix string) {
 		_ = os.Remove(tmp)
 		return
 	}
+	// FIMP-22: flush the content to disk before the rename (same
+	// tmp.Sync-before-Close as WriteLastBuild, D-P2-38): without
+	// it a crash can leave a zero-length CacheBox index behind
+	// after the rename, even though the write "succeeded".
+	if err := tmpFile.Sync(); err != nil {
+		tmpFile.Close()
+		_ = os.Remove(tmp)
+		return
+	}
 	if err := tmpFile.Close(); err != nil {
 		_ = os.Remove(tmp)
 		return
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
+		return
 	}
+	syncDirBestEffort(filepath.Dir(path))
 }
 
 // confinedToolPath resolves a manifest file key against libRoot and
