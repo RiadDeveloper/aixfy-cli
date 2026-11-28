@@ -114,6 +114,8 @@ var knownLongFlags = map[string]bool{
 	"case-sensitive": true, "self": true, "manifest": true,
 	"del-remote": true, "del-local": true, "no-sources": true,
 	"dry-run": true, "update": true,
+	// `aixfy apk` flags.
+	"build": true, "output": true,
 	// Cobra's shell-completion subcommands (bash/zsh/fish/
 	// powershell) define --no-descriptions; it only became visible
 	// to the tree when newRootCmd started forcing the default
@@ -1138,6 +1140,45 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
+	// Apk Command — builds a signed test APK for the extension
+	// in out/, so it can be installed on a phone without the
+	// Designer. See apk.go.
+	var apkBuildFlag bool
+	var apkOutputFlag string
+	var apkCmd = &cobra.Command{
+		Use:   "apk [file.aix]",
+		Short: "Builds a signed test APK for the extension, so you can install it on a phone without opening the Designer.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 1 {
+				return fmt.Errorf("want `aixfy apk [file.aix]` — at most one .aix path; with no argument the .aix in out/ is packaged")
+			}
+			return nil
+		},
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			if err := applyYmlFlag(fs, ymlFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			os.Exit(runApkCommand(fs, lgr, lib, args, apkOptions{buildFirst: apkBuildFlag, output: apkOutputFlag}))
+		},
+	}
+
+	apkCmd.Flags().BoolVar(&apkBuildFlag, "build", false, "Build the extension first, even when a .aix is already in out/.")
+	apkCmd.Flags().StringVarP(&apkOutputFlag, "output", "o", "", "Write the APK to this path instead of out/<project>-test.apk.")
+
 	// Doctor Command — checks the machine and the install for everything a
 	// build needs, and says exactly what is broken and how to fix it.
 	var doctorYmlFlag string
@@ -1316,7 +1357,7 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, apkCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can

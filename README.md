@@ -56,6 +56,7 @@ Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extens
 | **`aixfy build`** | Compiles the extension project in the current directory. `aixfy build -o` applies hard zip compression to `AndroidRuntime.jar` (smaller file, not shrinking); ProGuard is `-r` and R8 is `-s`.<br><br>Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`.<br><br>Pass `--alphabetical` (`-a`) to order blocks A–Z within each kind (methods, events, properties) instead of source-code order — in the docs, the block images and the Designer flyout.<br><br>Pass `--yml <file>` (e.g. `--yml alt.yml`) to load the build config from a different file instead of `aixfy.yml` — a missing file fails the build with the path named.<br><br>Rebuilds are incremental: if nothing changed since the last build, it finishes in about a second with the Maven resolver (a few seconds with the default Gradle resolver); pass `--force` to rebuild anyway. |
 | **`aixfy test`** | Runs the extension's unit tests from `test/` with JUnit 5 (JUnit 4 tests work too). Run `aixfy test --init` once to scaffold a test file for each component, then write plain JUnit tests against your component — no phone or emulator needed. `--filter` runs the tests whose class name contains the given text (it can match more than one class), `--list` lists the tests without running them. |
 | **`aixfy check [file.aix]`** | Validates a built `.aix` the way the Designer would — descriptor, build info, classes, libraries, assets, size — before you upload it. With no argument it checks the `.aix` in `out/`. A real defect fails loudly naming the exact problem; an oversize `.aix` warns loudly but still passes, same as the build. |
+| **`aixfy apk [file.aix]`** | Builds a signed test APK for the extension, so you can install it on a phone and see the component actually load without opening the Designer. With no argument it packages the `.aix` in `out/` (building the extension first if there is none); `--build` rebuilds even when one is there, `-o` picks the output path. The APK is verified before it is reported — signature, zipalign, badging, and a dex read proving every component class is inside. |
 | **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java` creates the package `com.test.myext` — the extension name is appended to the package you give). Language must be Java or Kotlin; anything else is rejected.<br><br>Missing `-p`/`-a`/`-l` flags prompt interactively. New projects have versioned output on by default.<br><br>Add `--ide intellij|eclipse|vscode|all` (default `all`) to pick which editor files get generated.<br><br>`--case-sensitive` keeps the typed case in the project and package names instead of normalising them (validity checks still apply).<br><br>`--all` writes the full `aixfy.yml` key set with defaults instead of the starter set — aixfy's own key set, since Fast's `-all` output is not public. |
 | **`aixfy ide`** | Regenerates the IntelliJ, Eclipse, and VS Code editor files for the project in the current directory, from the dependencies as resolved by the last sync. Run it after `aixfy sync` — editing `aixfy.yml` alone does not change what the editor sees until the new resolution is synced (a build syncs when it needs to, so building refreshes them too).<br><br>If the yml changed since the last sync, `aixfy ide` warns and names the added/removed dependencies.<br><br>Same `--ide` flag as `create` to pick one editor. |
 | **`aixfy ci`** | Generates a GitHub Actions workflow (`.github/workflows/build.yml`) that builds this extension on push to main, pull requests, or manual dispatch (ubuntu-latest, checkout → Temurin JDK → install aixfy → `aixfy sync` → `aixfy build` → upload `out/*.aix`).<br><br>The JDK version follows the project's `java_home` when set (floored at 17), else 17.<br><br>Opt-in only (never written by `create`); an existing workflow is not overwritten without `--force`; `--dry-run` prints it instead of writing.<br><br>Note: aixfy itself lives in a private repo, so the install step needs a token with read access to it — see the comment at the top of the generated file. |
@@ -314,6 +315,27 @@ Designer import checks passed: descriptor, build info, classes, libraries, asset
 ```
 
 Every check follows what MIT's own code does on import and at app-build time (`ComponentServiceImpl`, `ReadBuildInfo`, `LoadComponentInfo`, `AttachCompAssets`, `GenerateClasses`) — nothing MIT doesn't perform is checked.
+
+### `aixfy apk`
+
+`aixfy apk` builds a signed test APK for the extension, so you can install it on a phone and see the component actually load — without opening the Designer:
+
+```
+aixfy apk
+aixfy apk out/com.example.myext-v1.0.aix
+aixfy apk --build
+aixfy apk -o ~/Downloads/myext-test.apk
+```
+
+With no argument it packages the `.aix` in `out/` (exactly one must be there); with no `.aix` there at all it builds the extension first, and `--build` rebuilds even when one is there. The output is `out/<project>-test.apk`, signed with a debug keystore that lives under `.AIXFY/apk/` (reused, so reinstalls keep the same signature) and zipaligned.
+
+The APK is a real App Inventor app, built the way MIT's build server builds one: the manifest comes from the extension's `component_build_infos.json` (permissions, activities, receivers, providers, services, metadata, features, queries), the extension's AAR resources are merged in, and everything — the App Inventor runtime, kawa, the support libraries, the extension and its libraries — is dexed with D8. The one screen, `Screen1`, is a test harness, not a Designer screen: it creates one instance of every component in the extension and shows one line per component saying whether it loaded. A component whose constructor throws does not kill the app — the failure shows on screen and the rest still load.
+
+Before reporting success the command verifies the finished APK four ways — `apksigner verify`, `zipalign -c`, `aapt2 dump badging` (package, SDK versions, launchable activity), and a dex read proving the screen and every component class are inside. If any of those fail, no APK is claimed: the file is removed from `out/` again and the failure is printed.
+
+What it needs: a JDK (javac, java, keytool) and the Android SDK build-tools (`aapt2`, `zipalign`, `apksigner` — `ANDROID_HOME` or `ANDROID_SDK_ROOT`, or the tools on PATH). A missing tool fails loudly naming the tool and how to install it (`sdkmanager "build-tools;36.0.0"`), never with a fake success. The `.aix` is also validated with `aixfy check` first — an `.aix` the Designer would refuse is refused here too.
+
+Two honest limits: installing and launching on a phone cannot be checked from here, so that part stays unverified until you install it — the screen tells you what loaded. And the screen instantiates components but runs no blocks, so a component that only fails when a block runs is not caught here.
 
 ### Analyzer rules
 
