@@ -777,6 +777,15 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 
 	mainApp := findOrCreateChild(mainRoot, "", "application")
 
+	// R2-M4: the android:name Application subclass contributed by
+	// a library, and which library it came from. The main
+	// manifest's own android:name always wins (see below); but
+	// two libraries declaring DIFFERENT subclasses used to merge
+	// silently with the first one winning, so the second
+	// library's Application onCreate never ran.
+	var libAppName, libAppNameSource string
+	libAppNameSet := false
+
 	for _, libPath := range libPaths {
 		libData, err := os.ReadFile(libPath)
 		if err != nil {
@@ -933,6 +942,24 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 				for _, a := range libChild.Attrs {
 					if a.Name.Space == "xmlns" {
 						continue
+					}
+					if a.Name.Local == "name" && (a.Name.Space == AndroidNS || a.Name.Space == "android" || a.Name.Space == "") {
+						// R2-M4: a second library declaring a
+						// different Application subclass than
+						// the one an earlier library already
+						// contributed is a conflict (Gradle
+						// fails on it too) — fail loudly instead
+						// of silently dropping the second
+						// library's Application. When the main
+						// manifest sets android:name itself,
+						// libAppNameSet is never set, so the
+						// main-wins policy below is unaffected.
+						if libAppNameSet && libAppName != a.Value {
+							return fmt.Errorf("libraries declare conflicting android:name Application subclasses: %q (from %s) and %q (from %s) — only one Application subclass can be merged; declare android:name in the main manifest to choose one", libAppName, libAppNameSource, a.Value, libPath)
+						}
+						if !hasAttr(mainApp, a.Name.Space, a.Name.Local) {
+							libAppName, libAppNameSource, libAppNameSet = a.Value, libPath, true
+						}
 					}
 					if !hasAttr(mainApp, a.Name.Space, a.Name.Local) {
 						// A library application theme is a library
