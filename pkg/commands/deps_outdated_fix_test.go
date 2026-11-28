@@ -2,6 +2,8 @@ package commands
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,6 +113,60 @@ func TestAuditDepsOutdatedVersionsNote(t *testing.T) {
 // reported. An override entry must show up under its own heading
 // like every other section — a local-file entry proves the
 // section is checked without needing any network.
+// FIMP-8: --update must not leave aixfy.yml listing versions the
+// sync never fetched. The repo publishes demo 2.0 (so the yml is
+// rewritten to 2.0) but 404s the 2.0 POM, so the sync fails — the
+// yml must come back to 1.0. The tool tree is symlinked in so the
+// dev-deps stage passes locally and the failure is the project
+// sync itself.
+func TestRunOutdatedUpdateRestoresYmlWhenSyncFails(t *testing.T) {
+	const metadata = `<metadata><groupId>com.example</groupId><artifactId>demo</artifactId>` +
+		`<versioning><versions><version>1.0</version><version>2.0</version></versions></versioning></metadata>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/com/example/demo/maven-metadata.xml" {
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(metadata))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	t.Setenv("AIXFY_HOME", dir)
+	symlinkRepoToolTree(t, ideRepoRoot(t), dir)
+	// resolver: maven — the default (Gradle) resolver cannot reach
+	// the network in this sandbox and hangs for minutes; Maven fails
+	// fast on the 404, which is the failure this test needs.
+	yml := "author: Test\nversion: '1.0'\nresolver: maven\nrepositories:\n  - '" + srv.URL + "'\ndependencies:\n  - 'com.example:demo:1.0'\n"
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte(yml), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	dc := NewDepsCommand(fs, services.NewLogger(), lib)
+	code := 0
+	captureStdout(t, func() {
+		code = dc.RunOutdated(true)
+	})
+	if code == 0 {
+		t.Fatalf("RunOutdated(true) = 0, want non-zero (the demo:2.0 POM is a 404, so the sync must fail)")
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "aixfy.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(after), "2.0") || !strings.Contains(string(after), "com.example:demo:1.0") {
+		t.Fatalf("aixfy.yml was not restored after the failed sync:\n%s", after)
+	}
+}
+
 func TestRunOutdatedChecksOverrideSection(t *testing.T) {
 	dir := t.TempDir()
 	yml := "author: Test\nversion: '1.0'\noverride:\n  - 'my-fixed-lib.jar'\n"

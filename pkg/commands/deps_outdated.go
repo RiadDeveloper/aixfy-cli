@@ -251,8 +251,20 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 		return 1
 	}
 
-	// Download the new versions.
-	return dc.RunSync(false, false, false, false, false)
+	// Download the new versions. If the sync fails, the yml must
+	// not be left listing versions the cache does not hold (FIMP-8):
+	// restore the original bytes, so the next sync starts from the
+	// versions that actually resolved. The user re-runs --update
+	// once the sync works.
+	if rc := dc.RunSync(false, false, false, false, false); rc != 0 {
+		if err := os.WriteFile(dc.fs.ConfigFile(), raw, 0644); err != nil {
+			dc.lgr.Err(fmt.Sprintf("Sync failed and aixfy.yml could not be restored to its previous dependency versions: %v — re-run `aixfy deps outdated --update` after fixing the sync", err))
+		} else {
+			dc.lgr.Warn("Sync failed — aixfy.yml was restored to its previous dependency versions.")
+		}
+		return rc
+	}
+	return 0
 }
 
 // updatedCoordinate rebuilds a parsed coordinate with a new version,
