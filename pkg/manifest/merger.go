@@ -638,7 +638,7 @@ func mergeChildren(dest, src *Node) error {
 	return nil
 }
 
-func mergeQueriesChildren(dest, src *Node) {
+func mergeQueriesChildren(dest, src *Node) error {
 	for _, srcChild := range src.Children {
 		if srcChild.Name.Local == "package" {
 			name := srcChild.GetAndroidName()
@@ -650,6 +650,14 @@ func mergeQueriesChildren(dest, src *Node) {
 			}
 		} else if srcChild.Name.Local == "provider" {
 			auth := srcChild.androidAttr("authorities")
+			if auth == "" {
+				// A <queries><provider> without android:authorities
+				// is invalid input, and there is nothing to dedup
+				// on: the old code matched it against the first
+				// authority-less provider already merged and
+				// silently dropped it.
+				return fmt.Errorf("library manifest declares a <queries><provider> without android:authorities — a queries provider must name its authorities")
+			}
 			duplicate := findQueriesProviderByAuth(dest.Children, auth)
 			if duplicate == nil {
 				dest.Children = append(dest.Children, cloneNode(srcChild))
@@ -667,9 +675,15 @@ func mergeQueriesChildren(dest, src *Node) {
 			}
 		}
 	}
+	return nil
 }
 
 func findQueriesProviderByAuth(nodes []*Node, auth string) *Node {
+	// An empty authority never matches: two authority-less
+	// providers are distinct invalid entries, not duplicates.
+	if auth == "" {
+		return nil
+	}
 	for _, node := range nodes {
 		if node.Name.Local == "provider" && node.androidAttr("authorities") == auth {
 			return node
@@ -843,7 +857,9 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 
 			case "queries":
 				mainQueries := findOrCreateChild(mainRoot, "", "queries")
-				mergeQueriesChildren(mainQueries, libChild)
+				if err := mergeQueriesChildren(mainQueries, libChild); err != nil {
+					return err
+				}
 
 			case "application":
 				// Merge the library's <application> attributes into
