@@ -954,7 +954,17 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 	// failed outright. Resolve the range to a concrete version first.
 	if coord, err := ParseArtifactCoordinate(coordinate); err == nil {
 		if vr, err := ParseVersionRange(coord.Version); err == nil {
-			if _, isSoft := vr.(SoftRequirement); !isSoft {
+			_, isSoft := vr.(SoftRequirement)
+			// FP2-4: a Gradle dynamic version ("1.+", "1.2.+")
+			// parses as a soft requirement, but it is still a
+			// range — resolve it to a concrete version like any
+			// bracketed range, or the literal "1.+" goes into
+			// the POM lookup and 404s everywhere. (A non-trailing
+			// "+" such as "1.0+build" is a literal Maven version
+			// and never reaches this branch: HasSuffix is false
+			// for it, and resolveCoordVersion returns it
+			// unchanged.)
+			if !isSoft || strings.HasSuffix(coord.Version, "+") {
 				// A range no version satisfies is an error here,
 				// not a literal version: swallowing it used to let
 				// the raw range reach the POM lookup, which failed
