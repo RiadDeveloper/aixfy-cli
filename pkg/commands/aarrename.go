@@ -1227,6 +1227,15 @@ var (
 	jniFuncRe     = regexp.MustCompile(`^Java_([A-Za-z0-9_]+)$`)
 	descriptorRe  = regexp.MustCompile(`L([A-Za-z0-9_/$]+);`)
 	dottedClassRe = regexp.MustCompile(`\b([a-z][a-z0-9_]*\.)+[A-Z][A-Za-z0-9_]*\b`)
+	// FP2-14: slash-separated class names, as FindClass and
+	// RegisterNatives take them ("com/foo/Bar"): no L prefix or
+	// ; suffix, so neither the descriptor nor the dotted scan
+	// sees them. Package segments are lowercase, the class name
+	// starts uppercase (inner classes keep their $). Like the
+	// other scans, a match only counts when it names a class the
+	// AAR actually ships — a bare path such as usr/lib/foo never
+	// matches, and neither does a framework class.
+	slashClassRe = regexp.MustCompile(`\b(?:[a-z][a-z0-9_]*/)+[A-Z][A-Za-z0-9_$]*`)
 )
 
 // checkNativeNames scans an AAR's .so files for class names the
@@ -1289,6 +1298,14 @@ func (bc *BuildCommand) checkNativeNames(aarDir string, originalNames []string) 
 				internal := strings.ReplaceAll(m, ".", "/")
 				if classes[internal] && !isKept(internal) {
 					offenders[classPackage(internal)] = true
+				}
+			}
+			// Slash-separated class names: FindClass("com/foo/Bar")
+			// and RegisterNatives entries use the internal form
+			// with no L prefix or ; suffix (FP2-14).
+			for _, m := range slashClassRe.FindAllString(s, -1) {
+				if classes[m] && !isKept(m) {
+					offenders[classPackage(m)] = true
 				}
 			}
 		}
