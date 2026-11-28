@@ -2414,7 +2414,14 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 				}
 			}
 			cJar, err := art.ClassesJar()
-			if err == nil && cJar != "" {
+			if err != nil {
+				// FIMP-1: a ClassesJar() failure used to skip
+				// the artifact silently — the .aix shipped
+				// without its classes. Warn loudly naming the
+				// coordinate, like the D-P2-18 classpath
+				// callers fail loudly on the same error.
+				bc.lgr.Warn(fmt.Sprintf("Skipping dependency %s in the merge into AndroidRuntime.jar: cannot resolve its classes jar: %v", art.Coordinate, err))
+			} else if cJar != "" {
 				requiredJars = append(requiredJars, cJar)
 			}
 		}

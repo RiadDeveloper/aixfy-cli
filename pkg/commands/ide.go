@@ -42,7 +42,7 @@ func compileClasspath(lib *services.LibService, cfg *config.Config, warn func(st
 	if err != nil {
 		return nil, err
 	}
-	return compileClasspathWithDeps(lib, cfg, deps, warn)
+	return compileClasspathWithDeps(lib, cfg, deps, warn, true)
 }
 
 // compileClasspathWithDeps is compileClasspath over an already-resolved
@@ -50,7 +50,14 @@ func compileClasspath(lib *services.LibService, cfg *config.Config, warn func(st
 // the same deps here and to classpathSourcesWithDeps instead of each
 // resolving the same ExtensionDependencies(cfg, true, true, true)
 // a second and third time.
-func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps []resolver.Artifact, warn func(string)) ([]string, error) {
+//
+// strict is the build path (compileClasspath): a ClasspathJars error
+// fails loudly (D-P2-18), because compiling against a partial
+// classpath ships an .aix missing that artifact's classes. The editor
+// path (refreshIDEFiles) passes false: editor files are best-effort
+// (A-P2-11 pattern), so it warns loudly and keeps the jars that did
+// resolve instead of dropping the whole compile classpath.
+func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps []resolver.Artifact, warn func(string), strict bool) ([]string, error) {
 	// Stdlib version collapse (F6): the resolved closure may ship
 	// one stdlib version (a Kotlin-written dependency's transitive
 	// 1.9.25) while the provided box carries another (2.4.21, synced
@@ -73,6 +80,14 @@ func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps
 		if art.Scope == resolver.ScopeCompile || art.Scope == resolver.ScopeProvided {
 			jars, err := art.ClasspathJars(idx)
 			if err != nil {
+				if strict {
+					// FIMP-1: the build path fails loudly
+					// (D-P2-18): compiling against a partial
+					// classpath would ship an .aix missing
+					// this artifact's classes. The error
+					// already names the coordinate.
+					return nil, fmt.Errorf("failed to resolve the compile classpath: %w", err)
+				}
 				// Editor files are best-effort (A-P2-11 pattern):
 				// warn loudly and keep the jars that did resolve
 				// instead of dropping the whole compile classpath.
@@ -1482,7 +1497,7 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 		}
 	}
 
-	jars, err := compileClasspathWithDeps(lib, cfg, deps, func(msg string) { fs.Warn(msg) })
+	jars, err := compileClasspathWithDeps(lib, cfg, deps, func(msg string) { fs.Warn(msg) }, false)
 	if err != nil {
 		return err
 	}

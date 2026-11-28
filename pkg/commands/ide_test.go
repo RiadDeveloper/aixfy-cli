@@ -256,7 +256,7 @@ func TestCompileClasspathWithDepsMatchesResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotJars, err := compileClasspathWithDeps(lib, cfg, deps, nil)
+	gotJars, err := compileClasspathWithDeps(lib, cfg, deps, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,6 +282,48 @@ func TestCompileClasspathWithDepsMatchesResolve(t *testing.T) {
 	for k, v := range wantSources {
 		if gotSources[k] != v {
 			t.Fatalf("classpathSourcesWithDeps[%s] = %q, want %q", k, gotSources[k], v)
+		}
+	}
+}
+
+// FIMP-1: a ClasspathJars error on one artifact must fail the build
+// path loudly (strict) and only warn on the editor path (lenient) —
+// the strict error names the coordinate, and the lenient path keeps
+// the jars that did resolve (the D-P2-18 shape: the failed artifact's
+// own jar is unknown, but the healthy jars around it are usable).
+func TestCompileClasspathWithDepsStrictFailsOnClassesJarError(t *testing.T) {
+	projectDir := t.TempDir()
+	lib := realRepoLib(t, projectDir)
+	cfg := config.NewDefaultConfig()
+	leafJar := filepath.Join(projectDir, "leaf.jar")
+	makeTestJar(t, leafJar, "com/example/Leaf.class")
+	// mid fails ClassesJar() (unexpected packaging) but its
+	// dependency leaf is healthy — the D-P2-18 shape.
+	mid := resolver.Artifact{Coordinate: "com.example:mid:1.0", Packaging: "pom", ArtifactFile: filepath.Join(projectDir, "mid.pom"), Scope: resolver.ScopeCompile, Dependencies: []string{"com.example:leaf:1.0"}}
+	leaf := resolver.Artifact{Coordinate: "com.example:leaf:1.0", Packaging: "jar", ArtifactFile: leafJar, Scope: resolver.ScopeCompile}
+	deps := []resolver.Artifact{mid, leaf}
+
+	if _, err := compileClasspathWithDeps(lib, cfg, deps, nil, true); err == nil {
+		t.Fatalf("strict compileClasspathWithDeps must fail on a ClassesJar() error, got nil")
+	} else if !strings.Contains(err.Error(), "com.example:mid:1.0") {
+		t.Fatalf("strict error must name the failing coordinate, got: %v", err)
+	}
+
+	var warned []string
+	jars, err := compileClasspathWithDeps(lib, cfg, deps, func(msg string) { warned = append(warned, msg) }, false)
+	if err != nil {
+		t.Fatalf("lenient compileClasspathWithDeps must not fail: %v", err)
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], "com.example:mid:1.0") {
+		t.Fatalf("lenient path must warn once naming the coordinate, got: %v", warned)
+	}
+	want := map[string]bool{leafJar: true}
+	if len(jars) != len(want) {
+		t.Fatalf("lenient jars = %v, want exactly %v", jars, want)
+	}
+	for _, j := range jars {
+		if !want[j] {
+			t.Fatalf("lenient jars = %v, want exactly %v", jars, want)
 		}
 	}
 }
