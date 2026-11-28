@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +13,7 @@ import (
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/paths"
+	"aixfy/pkg/utils"
 )
 
 // Native C/C++ compilation (NDK phase 2) — CMake ONLY.
@@ -564,20 +564,30 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 	return out, nil
 }
 
+// runCMakeTimeout caps a single cmake invocation (30 minutes, the
+// same cap every ProcessRunner spawn gets). A variable, not a
+// constant, so tests can shorten it.
+var runCMakeTimeout = 30 * time.Minute
+
 // runCMake runs cmake with the given arguments (no shell, so no
 // quoting or separator rules differ between OSes) and returns the
 // combined output. The working directory is the project dir so
 // relative paths in the output read sensibly.
+//
+// R2-N1: this used to be one call to cmd.CombinedOutput() under a
+// context deadline — the same unbounded-drain shape D-P2-5/NEW-17
+// fixed in ProcessRunner: CombinedOutput drains the pipes in
+// goroutines and Wait does not return until that drain finishes,
+// so a grandchild holding a pipe open kept the call blocked past
+// the 30-minute cap (the deadline killed cmake, but nobody reaped
+// the drain). It goes through ProcessRunner's capture form now,
+// whose drain is bounded by the same budget and which closes the
+// pipe on expiry. The JVM-only argv/env tweaks in ProcessRunner
+// are no-ops for cmake (non-JVM exe), and on Android this path is
+// never reached (compileCppNative rejects it first).
 func runCMake(cmakePath string, args []string, projectDir string) (string, error) {
-	// Capped at the same 30 minutes every ProcessRunner spawn
-	// gets: a hung cmake used to hang the build forever, with no
-	// timeout anywhere on this path.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, cmakePath, args...)
-	cmd.Dir = projectDir
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	pr := &utils.ProcessRunner{Timeout: runCMakeTimeout, Dir: projectDir}
+	return pr.RunOutput(cmakePath, args, nil)
 }
 
 // cmakeOutputTail keeps the last 40 lines of a cmake run's

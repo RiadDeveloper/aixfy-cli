@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"aixfy/pkg/config"
 )
@@ -433,5 +434,35 @@ add_library(${UNKNOWN} SHARED main.cpp)
 `)
 	if _, err := parseCMakeTargets(path3); err == nil || !strings.Contains(err.Error(), "UNKNOWN") {
 		t.Fatalf("unknown-variable target gave error %v, want one naming UNKNOWN", err)
+	}
+}
+
+// TestRunCMakeGrandchildHoldingPipeTimesOut (R2-N1): runCMake's
+// 30-minute cap was not honored — a background grandchild holding
+// stdout open kept CombinedOutput blocked past the deadline (the
+// deadline killed the child, but nobody reaped the drain). The
+// fake cmake below exits at once while its grandchild holds the
+// pipe open for 5s; runCMake must give up at its timeout, not
+// wait for the grandchild.
+func TestRunCMakeGrandchildHoldingPipeTimesOut(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "fake-cmake.sh")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\n(sleep 5) &\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	oldTimeout := runCMakeTimeout
+	runCMakeTimeout = 200 * time.Millisecond
+	defer func() { runCMakeTimeout = oldTimeout }()
+	start := time.Now()
+	_, err := runCMake(fake, nil, dir)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("runCMake with a grandchild holding stdout open succeeded, want a timeout error")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("runCMake error = %q, want it to name the timeout", err.Error())
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("runCMake took %s, want it to give up at the timeout instead of waiting for the grandchild", elapsed)
 	}
 }
