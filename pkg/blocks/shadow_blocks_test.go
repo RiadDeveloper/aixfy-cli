@@ -126,3 +126,47 @@ func TestShadowBlocksImages(t *testing.T) {
 		t.Fatal("two flag-off runs must be byte-identical")
 	}
 }
+
+// FIMP-13: a text default that merely starts with "#" (e.g.
+// "#hashtag") must render as text, not as a colour swatch. A real
+// hex default ("#FF0000", "#FF000080") on an unmarked param still
+// gets its swatch.
+func TestShadowBlocksHashDefaultIsNotColor(t *testing.T) {
+	const swatch = `y="4.5" height="16" width="25"`
+
+	// Method: text param, default "#hashtag", shadow on.
+	m := &ComponentMethod{Name: "Tag", Params: []MethodParam{{Name: "tag", Type: "text", DefaultValue: "#hashtag"}}}
+	svg := GenerateMethodSVG("appinventor", "Comp", m, true)
+	if strings.Contains(svg, swatch) {
+		t.Fatalf("text default '#hashtag' must not draw a colour swatch:\n%s", svg)
+	}
+	if !strings.Contains(svg, ">#hashtag</text>") {
+		t.Fatalf("text default '#hashtag' must draw as text:\n%s", svg)
+	}
+
+	// Method: real hex defaults keep the swatch.
+	for _, hex := range []string{"#FF0000", "#FF000080"} {
+		m := &ComponentMethod{Name: "Tint", Params: []MethodParam{{Name: "tint", Type: "text", DefaultValue: hex}}}
+		svg := GenerateMethodSVG("appinventor", "Comp", m, true)
+		if !strings.Contains(svg, swatch) {
+			t.Fatalf("hex default %q must still draw a colour swatch:\n%s", hex, svg)
+		}
+	}
+
+	// Setter: text property, default "#hashtag", shadow on.
+	prop := &ComponentProperty{Name: "Tag", Type: "text", RW: "read-write", DefaultValue: "#hashtag"}
+	svg = GenerateSetterSVG("appinventor", "Comp", prop, nil, true)
+	if strings.Contains(svg, swatch) {
+		t.Fatalf("setter text default '#hashtag' must not draw a colour swatch:\n%s", svg)
+	}
+	if !strings.Contains(svg, ">#hashtag</text>") {
+		t.Fatalf("setter text default '#hashtag' must draw as text:\n%s", svg)
+	}
+
+	// Setter: real hex default keeps the swatch.
+	prop = &ComponentProperty{Name: "Tint", Type: "text", RW: "read-write", DefaultValue: "#FF0000"}
+	svg = GenerateSetterSVG("appinventor", "Comp", prop, nil, true)
+	if !strings.Contains(svg, swatch) {
+		t.Fatalf("setter hex default '#FF0000' must still draw a colour swatch:\n%s", svg)
+	}
+}

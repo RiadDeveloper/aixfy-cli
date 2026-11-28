@@ -55,6 +55,19 @@ func normalizeBlockColorHex(val string) string {
 	return val
 }
 
+// looksLikeHexColor reports whether a default value is written as a
+// hex colour ("#RRGGBB" or "#AARRGGBB"). A text default that merely
+// starts with "#" (e.g. "#hashtag") is not a colour — the old
+// strings.HasPrefix check drew a colour swatch for it in method and
+// setter blocks.
+func looksLikeHexColor(defaultValue string) bool {
+	s := strings.TrimSpace(defaultValue)
+	if !strings.HasPrefix(s, "#") {
+		return false
+	}
+	return designerColorHexRe.MatchString(strings.TrimPrefix(s, "#"))
+}
+
 var regularFace font.Face
 var measureMu sync.Mutex
 
@@ -715,7 +728,7 @@ func GenerateMethodSVG(platform string, componentName string, method *ComponentM
 				helpersXML += drawHelperDropdown(helperText, defaultOpt, tspanOffsetWidth, currY, hWidth, hTextWidth, defOptWidth, isAsset, errorBg, errorHighlight)
 			} else if p.DefaultValue != "" || shadow {
 				// With shadow blocks
-				isColorParam := p.IsColor || strings.HasPrefix(p.DefaultValue, "#") ||
+				isColorParam := p.IsColor || looksLikeHexColor(p.DefaultValue) ||
 					(shadow && (pType == "color" || sType == "color"))
 
 				if pType == "list" || sType == "list" {
@@ -1002,7 +1015,7 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 	if defaultValueType == "" {
 		defaultValueType = prop.DefaultValueType
 	}
-	if strings.HasPrefix(defaultValue, "#") || prop.IsColor {
+	if looksLikeHexColor(defaultValue) || prop.IsColor {
 		isColor = true
 	}
 
