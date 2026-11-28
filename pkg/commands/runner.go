@@ -417,7 +417,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level (1-37).")
 	buildCmd.Flags().BoolVar(&ktFlag, "kt", false, "Pass to keep kotlin module & metadata while merging dependencies.")
 	buildCmd.Flags().BoolVarP(&keepManifestFlag, "keep-manifest", "m", false, "Deprecated compatibility-only flag: manifest classes are always kept, so this flag no longer changes anything (passing it prints a deprecation warning).")
-	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/ and aixfy.yml for changes and rebuild automatically. Stop with Ctrl+C.")
+	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/, cpp/ and aixfy.yml for changes and rebuild automatically. Stop with Ctrl+C.")
 	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
 	buildCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
 	buildCmd.Flags().BoolVarP(&alphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")

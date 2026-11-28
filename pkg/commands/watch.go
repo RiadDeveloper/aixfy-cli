@@ -21,12 +21,14 @@ type fileState struct {
 
 // snapshotProject records the current state of every source file and the
 // project config, so a later snapshot can tell whether anything changed.
-// src/, deps/, assets/, res/ and aixfy.yml are watched — build output
+// src/, cpp/, deps/, assets/, res/ and aixfy.yml are watched — build output
 // (.AIXFY/, out/) never triggers a rebuild. deps/ and assets/ used to
 // be unwatched, so changing a dependency or an asset never rebuilt;
 // res/ files and the xmls:/app_assets: entries listed in aixfy.yml
 // were unwatched too (D19), so editing one never rebuilt either even
-// though it changes the .aix.
+// though it changes the .aix. cpp/ was unwatched as well (R2-N9):
+// editing a native source or CMakeLists.txt never rebuilt, even
+// though the fingerprint hashes the whole cpp/ tree.
 func snapshotProject(fs *services.FileService) map[string]fileState {
 	snap := map[string]fileState{}
 
@@ -34,7 +36,7 @@ func snapshotProject(fs *services.FileService) map[string]fileState {
 		snap[fs.ConfigFile()] = fileState{info.ModTime(), info.Size()}
 	}
 
-	for _, dir := range []string{fs.SrcDir(), fs.LocalDepsDir(), filepath.Join(fs.Cwd, "assets"), filepath.Join(fs.Cwd, "res")} {
+	for _, dir := range []string{fs.SrcDir(), fs.LocalDepsDir(), filepath.Join(fs.Cwd, "assets"), filepath.Join(fs.Cwd, "res"), filepath.Join(fs.Cwd, "cpp")} {
 		_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return nil
@@ -99,7 +101,7 @@ func changedFiles(old, new map[string]fileState) []string {
 	return changed
 }
 
-// watchAndBuild runs one build, then watches src/, res/, deps/, assets/,
+// watchAndBuild runs one build, then watches src/, cpp/, res/, deps/, assets/,
 // aixfy.yml and the xmls:/app_assets: files listed in it, and rebuilds
 // on every change until the user stops it with Ctrl+C. It uses plain polling
 // (no extra dependency), so it works the same on Windows, macOS and Linux.

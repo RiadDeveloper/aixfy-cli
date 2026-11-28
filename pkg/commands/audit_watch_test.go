@@ -66,3 +66,58 @@ func TestAuditWatchWatchesResXmlsAppAssets(t *testing.T) {
 		t.Error("editing xml/sample.xml (xmls) did not change the snapshot")
 	}
 }
+
+// TestAuditWatchWatchesCpp (R2-N9): watch mode never watched
+// cpp/ — editing a native source or CMakeLists.txt never
+// triggered a rebuild, even though the build fingerprint hashes
+// the whole cpp/ tree.
+func TestAuditWatchWatchesCpp(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"src", "cpp"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(rel, content string) {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("src/Foo.java", "class Foo {}")
+	write("cpp/native.cpp", "int f() { return 1; }")
+	write("cpp/CMakeLists.txt", "cmake_minimum_required(VERSION 3.10)\n")
+	write("aixfy.yml", "version: '1.0'\n")
+
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := snapshotProject(fs)
+	for _, rel := range []string{
+		"cpp/native.cpp",
+		"cpp/CMakeLists.txt",
+	} {
+		if _, ok := snap[filepath.Join(dir, rel)]; !ok {
+			t.Errorf("snapshot missing %s (R2-N9: cpp/ not watched)", rel)
+		}
+	}
+
+	// Editing a native source must change the snapshot.
+	write("cpp/native.cpp", "int f() { return 2; }")
+	after := snapshotProject(fs)
+	if snapshotsEqual(snap, after) {
+		t.Error("editing cpp/native.cpp did not change the snapshot")
+	}
+	// Editing CMakeLists.txt must too.
+	write("cpp/CMakeLists.txt", "cmake_minimum_required(VERSION 3.10)\n# comment\n")
+	after2 := snapshotProject(fs)
+	if snapshotsEqual(after, after2) {
+		t.Error("editing cpp/CMakeLists.txt did not change the snapshot")
+	}
+	// Adding a new source under cpp/ must too.
+	write("cpp/extra.c", "int g();")
+	after3 := snapshotProject(fs)
+	if snapshotsEqual(after2, after3) {
+		t.Error("adding cpp/extra.c did not change the snapshot")
+	}
+}
