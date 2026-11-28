@@ -958,10 +958,15 @@ func (d *DoctorCommand) checkEditorFiles() doctorCheck {
 		if _, err := os.Stat(settingsPath); err != nil {
 			problems = append(problems, "missing .vscode/settings.json (other VS Code files present)")
 		} else if data, err := os.ReadFile(settingsPath); err == nil {
-			if !json.Valid(data) {
-				problems = append(problems, ".vscode/settings.json is not valid JSON")
+			// R2-N11: settings.json is JSONC in VS Code (comments
+			// and trailing commas are accepted), so validate the
+			// stripped form — a commented file used to be flagged
+			// "not valid JSON" although VS Code reads it fine.
+			stripped := stripJSONC(data)
+			if !json.Valid(stripped) {
+				problems = append(problems, ".vscode/settings.json is not valid JSON (comments and trailing commas are allowed)")
 			} else {
-				problems = append(problems, d.missingVSCodeLibs(data)...)
+				problems = append(problems, d.missingVSCodeLibs(stripped)...)
 			}
 		}
 		if _, err := os.Stat(snippetsPath); err != nil {
@@ -1062,6 +1067,96 @@ func mustRel(base, path string) string {
 	return path
 }
 
+// stripJSONC removes the JSONC extras VS Code allows in
+// settings.json — // and /* */ comments and trailing commas — so
+// doctor validates the file the way VS Code reads it (R2-N11).
+// String literals are left untouched: a "//" inside a string is
+// content, not a comment. Two passes, both string-aware: first
+// the comments, then a comma that is followed (past whitespace)
+// only by } or ]. A file that is not even valid JSONC still fails
+// json.Valid / json.Unmarshal afterwards instead of passing.
+func stripJSONC(data []byte) []byte {
+	// Pass 1: strip comments.
+	out := make([]byte, 0, len(data))
+	inString := false
+	escaped := false
+	for i := 0; i < len(data); {
+		c := data[i]
+		if inString {
+			out = append(out, c)
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			i++
+			continue
+		}
+		if c == '"' {
+			inString = true
+			out = append(out, c)
+			i++
+			continue
+		}
+		if c == '/' && i+1 < len(data) && data[i+1] == '/' {
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(data) && data[i+1] == '*' {
+			i += 2
+			for i+1 < len(data) && !(data[i] == '*' && data[i+1] == '/') {
+				i++
+			}
+			if i+1 < len(data) {
+				i += 2
+			} else {
+				i = len(data)
+			}
+			continue
+		}
+		out = append(out, c)
+		i++
+	}
+	// Pass 2: drop trailing commas.
+	out2 := make([]byte, 0, len(out))
+	inString = false
+	escaped = false
+	for i := 0; i < len(out); i++ {
+		c := out[i]
+		if inString {
+			out2 = append(out2, c)
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+			out2 = append(out2, c)
+			continue
+		}
+		if c == ',' {
+			j := i + 1
+			for j < len(out) && (out[j] == ' ' || out[j] == '\t' || out[j] == '\n' || out[j] == '\r') {
+				j++
+			}
+			if j < len(out) && (out[j] == '}' || out[j] == ']') {
+				continue
+			}
+		}
+		out2 = append(out2, c)
+	}
+	return out2
+}
+
 // missingVSCodeLibs returns the entries in
 // java.project.referencedLibraries.include, the sources-map values,
 // and the java.configuration.runtimes paths in settings.json that do
@@ -1071,8 +1166,8 @@ func mustRel(base, path string) string {
 // which the caller only uses after a json.Valid check).
 func (d *DoctorCommand) missingVSCodeLibs(data []byte) []string {
 	var settings map[string]any
-	if err := json.Unmarshal(data, &settings); err != nil {
-		return []string{".vscode/settings.json is not valid JSON"}
+	if err := json.Unmarshal(stripJSONC(data), &settings); err != nil {
+		return []string{".vscode/settings.json is not valid JSON (comments and trailing commas are allowed)"}
 	}
 	var missing []string
 	resolve := func(p string) string {

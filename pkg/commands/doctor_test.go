@@ -536,3 +536,52 @@ func TestParseR8VersionOutputPickedUpLine(t *testing.T) {
 		t.Error("parseR8VersionOutput(bare 'R8 ') succeeded, want an error")
 	}
 }
+
+// TestCheckEditorFilesAcceptsJsoncSettings (R2-N11): VS Code
+// settings.json is JSONC — comments and trailing commas are
+// accepted there — but doctor flagged such a file as "not valid
+// JSON". A commented settings file must pass, while a file that
+// is not even valid JSONC must still fail.
+func TestCheckEditorFilesAcceptsJsoncSettings(t *testing.T) {
+	dir := t.TempDir()
+	vscodeDir := filepath.Join(dir, ".vscode")
+	if err := os.MkdirAll(vscodeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	settings := `{
+  // VS Code allows comments in settings.json (JSONC)
+  "some.url": "https://example.com/path",
+  "java.project.referencedLibraries": {
+    "include": [],
+    "sources": {}
+  }, /* trailing comma after the last member */
+}
+`
+	if err := os.WriteFile(filepath.Join(vscodeDir, "settings.json"), []byte(settings), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vscodeDir, "aixfy.code-snippets"), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vscodeDir, "extensions.json"), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workspace.json"), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	d := testDoctorCommand(t, dir)
+	check := d.checkEditorFiles()
+	if check.status != "ok" {
+		t.Fatalf("JSONC settings.json gave %+v, want ok (comments and trailing commas are valid in settings.json)", check)
+	}
+
+	// A file that is not even valid JSONC must still fail.
+	if err := os.WriteFile(filepath.Join(vscodeDir, "settings.json"), []byte("{ // a comment\n this is not json"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	check2 := d.checkEditorFiles()
+	if check2.status == "ok" {
+		t.Fatalf("unparseable settings.json passed cleanly: %+v", check2)
+	}
+}
