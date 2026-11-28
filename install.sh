@@ -441,7 +441,7 @@ PATH_LINE=""
 case "$USER_SHELL" in
   fish)
     RC_FILE="$HOME/.config/fish/config.fish"
-    PATH_LINE="set -gx PATH $INSTALL_DIR \$PATH"
+    PATH_LINE="set -gx PATH \"$INSTALL_DIR\" \$PATH"
     ;;
   zsh)
     RC_FILE="${ZDOTDIR:-$HOME}/.zshrc"
