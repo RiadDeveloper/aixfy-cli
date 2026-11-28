@@ -433,7 +433,7 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		// missing .sig (old release) only warns — the jars are
 		// still hash-checked against the manifest itself, and the
 		// download was checksum-verified above.
-		manifest, manifestRaw, manifestSig, manifestSigPresent, err := u.downloadToolsManifest(manifestURL, manifestSigURL, token)
+		manifest, manifestRaw, manifestSig, manifestSigPresent, err := u.downloadToolsManifest(manifestURL, manifestSigURL, token, releaseVersion)
 		if err != nil {
 			u.lgr.Err(fmt.Sprintf("Failed to download tools manifest: %v", err))
 			os.Remove(archivePath)
@@ -631,7 +631,7 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 // manifest, the raw downloaded bytes (installed verbatim by
 // applyToolUpdateWithSig — the .sig covers those exact bytes),
 // the signature bytes, and whether the release shipped one.
-func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token string) (*toolsManifest, []byte, []byte, bool, error) {
+func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token, expectedVersion string) (*toolsManifest, []byte, []byte, bool, error) {
 	resp, err := u.getWithToken(url, token)
 	if err != nil {
 		return nil, nil, nil, false, err
@@ -653,6 +653,18 @@ func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token string) (*tool
 	}
 	if len(m.Files) == 0 {
 		return nil, nil, nil, false, fmt.Errorf("tools manifest lists no files")
+	}
+	// R2-J5: the downloaded manifest's version must match the
+	// release tag being installed. A validly-signed wrong-version
+	// manifest used to install the wrong tool tree under the new
+	// binary with zero complaint. Compare versions, not tag
+	// strings ("1.0" == "1.0.0"), like the release-version
+	// comparison in Run. A manifest with no version at all (old
+	// release) only warns: there is nothing to compare against.
+	if strings.TrimSpace(m.Version) == "" {
+		u.lgr.Warn("Downloaded tools manifest carries no version — cannot check it against the release being installed; proceeding with the manifest as-is.")
+	} else if !toolsManifestVersionMatches(m.Version, expectedVersion) {
+		return nil, nil, nil, false, fmt.Errorf("tools manifest version %q does not match the release being installed (%s) — refusing to install the wrong tool tree", m.Version, expectedVersion)
 	}
 	if sigURL == "" {
 		u.lgr.Warn("This release ships no tools-manifest signature (.sig) — the manifest is UNVERIFIED (jars are still hash-checked against it). Upgrade to a signed release when one is available.")
@@ -677,6 +689,21 @@ func (u *UpgradeCommand) downloadToolsManifest(url, sigURL, token string) (*tool
 		return nil, nil, nil, false, fmt.Errorf("tools manifest signature verification failed — refusing an untrusted manifest: %w", err)
 	}
 	return &m, data, sig, true, nil
+}
+
+// toolsManifestVersionMatches compares a downloaded tools
+// manifest's version against the release tag being installed.
+// Versions are compared, not tag strings: "v1.0" and "1.0.0" are
+// the same version. An empty expected tag means "nothing to
+// compare against" and matches (the caller always passes the
+// release tag; this only guards a future caller that does not).
+func toolsManifestVersionMatches(manifestVersion, expectedTag string) bool {
+	if strings.TrimSpace(expectedTag) == "" {
+		return true
+	}
+	want := resolver.ParseMavenVersion(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(expectedTag), "v"), "V"))
+	got := resolver.ParseMavenVersion(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(manifestVersion), "v"), "V"))
+	return got.Equal(want)
 }
 
 // getWithToken fetches a URL, sending the GitHub token when one was
