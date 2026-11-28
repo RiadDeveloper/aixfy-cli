@@ -404,6 +404,50 @@ func TestGatherProguardRulesKeepsUmpAndAdsIdentifier(t *testing.T) {
 	}
 }
 
+// FP2-1: a src/proguard-rules.pro that exists but cannot be read
+// (here: a directory of that name — ReadFile fails even as root,
+// where chmod 000 would not) used to be swallowed: the shrinker
+// ran without the author's keep rules and the build exited 0.
+// Now gatherProguardRules fails loudly instead.
+func TestGatherProguardRulesUnreadableLocalRulesFails(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := os.MkdirAll(filepath.Join(fs.SrcDir(), "proguard-rules.pro"), 0755); err != nil {
+		t.Fatalf("mkdir proguard-rules.pro dir: %v", err)
+	}
+	if _, err := bc.gatherProguardRules(&config.Config{CollectRules: false}); err == nil {
+		t.Fatalf("gatherProguardRules with an unreadable src/proguard-rules.pro should fail, got nil error")
+	}
+}
+
+// FP2-1 (happy path): a readable src/proguard-rules.pro is still
+// appended to the rule set verbatim.
+func TestGatherProguardRulesLocalRulesIncluded(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := os.MkdirAll(fs.SrcDir(), 0755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.SrcDir(), "proguard-rules.pro"), []byte("-keep class com.example.KeepMe { *; }\n"), 0644); err != nil {
+		t.Fatalf("write proguard-rules.pro: %v", err)
+	}
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false})
+	if err != nil {
+		t.Fatalf("gatherProguardRules: %v", err)
+	}
+	if !strings.Contains(strings.Join(rules, "\n"), "-keep class com.example.KeepMe { *; }") {
+		t.Errorf("gatherProguardRules missing local keep rule; got:\n%s", strings.Join(rules, "\n"))
+	}
+}
+
 // J12 (2026-11-22): error_prone_annotations arrives transitively
 // via guava's listenablefuture in the appcompat/material tree, and
 // its IncompatibleModifiers / RequiredModifiers annotations reference

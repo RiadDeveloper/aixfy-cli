@@ -5348,7 +5348,19 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	localRules := filepath.Join(bc.fs.SrcDir(), "proguard-rules.pro")
 	localRulesContent := ""
 	if _, err := os.Stat(localRules); err == nil {
-		content, _ := os.ReadFile(localRules)
+		// FP2-1: a read error here used to be swallowed
+		// (`content, _ := os.ReadFile`), so the shrinker ran
+		// without the author's own keep rules and the build
+		// still exited 0 — e.g. the file exists but is
+		// unreadable, or is a directory of that name. The
+		// author's keeps are load-bearing; fail loudly like
+		// the AAR proguard.txt path warns loudly, instead of
+		// shipping an extension whose kept classes were
+		// renamed or removed.
+		content, err := os.ReadFile(localRules)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read %s (the project's own ProGuard keep rules): %w — refusing to run the shrinker without the author's keep rules", localRules, err)
+		}
 		localRulesContent = string(content)
 		rules = append(rules, localRulesContent)
 	}
