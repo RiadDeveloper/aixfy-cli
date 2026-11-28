@@ -392,8 +392,12 @@ var (
 	// function type "(Int) -> String" instead of defaulting to Unit.
 	ktFunRe = regexp.MustCompile(`^\s*(?:(?:public|private|internal|protected|open|override|suspend|inline|operator|actual|tailrec|external|infix|final|abstract)\s+)*fun\s+(?:<[^>]+>\s*)?([\p{L}_][\p{L}\p{N}_]*)\s*\(([^()]*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)[^()]*)*)\)\s*(?::\s*(\([^)]*\)\s*->\s*[\p{L}_][\p{L}\p{N}.<>?, ]*|[\p{L}_][\p{L}\p{N}.<>?, ]*))?`)
 	// Kotlin var/val property declarations (a @SimpleProperty on a
-	// property, not a fun).
-	ktPropertyRe = regexp.MustCompile(`^\s*(?:(?:public|private|internal|protected|open|override|lateinit|const)\s+)*(?:var|val)\s+([\p{L}_][\p{L}\p{N}_]*)\s*:\s*(.+?)\s*$`)
+	// property, not a fun). The type is optional: `val Foo = 5` is
+	// legal Kotlin — the processor infers the type — so a typeless
+	// property is recorded with an empty ReturnType (an inferred
+	// type the return-type rule skips and the duplicate rule reads
+	// as a getter) instead of being silently dropped.
+	ktPropertyRe = regexp.MustCompile(`^\s*(?:(?:public|private|internal|protected|open|override|lateinit|const)\s+)*(?:var|val)\s+([\p{L}_][\p{L}\p{N}_]*)(?:\s*:\s*(.+?))?(?:\s*(?:=|by|get\(|set\().*)?\s*$`)
 	// Xtend method declarations: `def String greet(String name)`,
 	// `def void Greeted(String message)`, or with no return type at
 	// all (`def greet(String name)`) — the return type is inferred
@@ -2310,7 +2314,10 @@ func (r *DuplicateBlockRule) Check(ctx *SourceContext) []Diagnostic {
 	props := make(map[string]*propSlot) // class + "|" + name
 	isVoid := func(t string) bool { return t == "void" || t == "Unit" || t == "" }
 	isGetter := func(d blockDecl) bool {
-		return len(d.Params) == 0 && d.ReturnType != "" && !isVoid(d.ReturnType)
+		// An empty ReturnType is a Kotlin property whose type the
+		// processor infers (`val Foo = 5`): it is a getter, not a
+		// malformed member (FP2-18).
+		return len(d.Params) == 0 && (d.ReturnType == "" || !isVoid(d.ReturnType))
 	}
 	isSetter := func(d blockDecl) bool {
 		return len(d.Params) == 1 && isVoid(d.ReturnType)

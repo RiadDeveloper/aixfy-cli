@@ -88,6 +88,33 @@ func TestFix_KotlinVarValAndModifiers(t *testing.T) {
 	}
 }
 
+// FP2-18: a typeless Kotlin @SimpleProperty (type inferred by the
+// processor, e.g. `val Count = 5`) must be recorded, not silently
+// dropped — and its annotation must not leak onto the next member.
+func TestFix_TypelessKotlinProperty(t *testing.T) {
+	decls := scanSrc(t, "Foo.kt", "kotlin",
+		"package com.x\nclass Foo {\n    @SimpleProperty(description = \"x\")\n    val Count = 5\n    @SimpleFunction(description = \"y\")\n    fun DoThing(): String = \"\"\n}\n")
+	if len(decls) != 2 {
+		t.Fatalf("want property + method, got %+v", decls)
+	}
+	if decls[0].Kind != "property" || decls[0].Name != "Count" {
+		t.Fatalf("typeless property missed: %+v", decls)
+	}
+	if decls[1].Kind != "method" || decls[1].Name != "DoThing" {
+		t.Fatalf("annotation leaked onto the next method: %+v", decls)
+	}
+	// A typeless property is a getter with an inferred type: the
+	// duplicate rule must not ERROR it as "neither getter nor setter".
+	ctx := &SourceContext{Decls: decls}
+	if diags := (&DuplicateBlockRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("typeless property flagged: %+v", diags)
+	}
+	// ... and the return-type rule must skip the unknown type.
+	if diags := (&BlockReturnTypeRule{}).Check(ctx); len(diags) != 0 {
+		t.Fatalf("typeless property flagged by return-type rule: %+v", diags)
+	}
+}
+
 func TestFix_BareEnumSuffixRejectedAndNestedGenerics(t *testing.T) {
 	if ok, _ := yailTypeOK("FooEnum", "java", nil, map[string]bool{}, nil); ok {
 		t.Fatalf("a plain type ending in Enum must be rejected (it does not implement OptionList)")
