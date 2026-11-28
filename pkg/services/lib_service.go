@@ -21,6 +21,13 @@ import (
 )
 
 const (
+	// maxDesugarConfigBytes caps one desugar.json entry read from
+	// the configuration jar (FIMP-19): same 10 MiB budget as
+	// D-P2-30's aix metadata cap. The real desugar.json is
+	// kilobytes; an entry past the cap is refused, never read
+	// unbounded into memory.
+	maxDesugarConfigBytes = 10 << 20
+
 	AIXFYApCoord = "io.github.aixfy:processor:" + utils.AnnotationProcVersion
 	// R8 9.5.33 (2026-11-26, second-pass round): the bundled optimizers/r8/d8.jar
 	// and this coordinate must stay in sync — see
@@ -1366,9 +1373,18 @@ func (ls *LibService) DesugarJdkLibsConfig() (string, error) {
 			return "", fmt.Errorf("could not read %s from %s: %w", f.Name, configJar, err)
 		}
 		defer rc.Close()
-		data, err := io.ReadAll(rc)
+		// FIMP-19: cap the config read (same 10 MiB budget as
+		// D-P2-30's aix metadata cap): the entry is decompressed
+		// without a size check, so a crafted config jar could OOM
+		// the build. LimitReader(limit+1) so an entry past the
+		// limit is refused instead of silently truncated. The real
+		// desugar.json is kilobytes.
+		data, err := io.ReadAll(io.LimitReader(rc, maxDesugarConfigBytes+1))
 		if err != nil {
 			return "", fmt.Errorf("could not read %s from %s: %w", f.Name, configJar, err)
+		}
+		if len(data) > maxDesugarConfigBytes {
+			return "", fmt.Errorf("%s in %s exceeds the %d-byte config size limit", f.Name, configJar, maxDesugarConfigBytes)
 		}
 		if err := os.WriteFile(outPath, data, 0644); err != nil {
 			return "", fmt.Errorf("could not write %s: %w", outPath, err)

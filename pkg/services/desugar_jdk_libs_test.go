@@ -1,10 +1,13 @@
 package services
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -75,5 +78,43 @@ func TestDesugarJdkLibsConfigExtractsRealConfig(t *testing.T) {
 	}
 	if cfg["synthesized_library_classes_package_prefix"] != "j$/" {
 		t.Errorf("config prefix = %v, want j$/", cfg["synthesized_library_classes_package_prefix"])
+	}
+}
+
+// fakeOversizedDesugarConfigJar builds a config jar whose
+// desugar.json entry is 1 byte over the 10 MiB cap (the literal
+// mirrors maxDesugarConfigBytes, so this test also compiles against
+// the pre-fix code). The payload is one repeated byte, so it
+// compresses to almost nothing on disk — the zip-bomb shape,
+// without the disk cost.
+func fakeOversizedDesugarConfigJar(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	f, err := w.Create("META-INF/desugar/d8/desugar.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(bytes.Repeat([]byte("A"), (10<<20)+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// FIMP-19: a desugar.json entry past the 10 MiB cap must be refused
+// loudly instead of read unbounded into memory.
+func TestFIMP19_DesugarJdkLibsConfigOversizedRefuses(t *testing.T) {
+	ls := ownJarFixture(t, map[string][]byte{
+		"tools/desugar_jdk_libs_configuration-2.1.5.jar": fakeOversizedDesugarConfigJar(t),
+	})
+	_, err := ls.DesugarJdkLibsConfig()
+	if err == nil {
+		t.Fatal("DesugarJdkLibsConfig() with a >10 MiB desugar.json succeeded, want a size-limit error")
+	}
+	if !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("DesugarJdkLibsConfig() error = %q, want it to name the size limit", err.Error())
 	}
 }
