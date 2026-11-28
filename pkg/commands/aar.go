@@ -527,7 +527,7 @@ func (bc *BuildCommand) updateBuildInfosLibraries() error {
 	// Sorted, so the file is identical across builds even if the
 	// staging order ever changes.
 	sort.Slice(names, func(i, j int) bool { return names[i].(string) < names[j].(string) })
-	for _, info := range infos {
+	for i, info := range infos {
 		// The processor may already have written @UsesLibraries
 		// names into "libraries": keep them, in their order, and
 		// append the shipped names after — never replace the array
@@ -535,7 +535,21 @@ func (bc *BuildCommand) updateBuildInfosLibraries() error {
 		// silently vanish from the build info.
 		merged := make([]interface{}, 0, len(names)+4)
 		seen := make(map[string]bool)
-		if cur, ok := info["libraries"].([]interface{}); ok {
+		// FP2-17: a "libraries" value that exists but is not an
+		// array must fail, not be silently dropped — the old
+		// `if cur, ok := ...; ok` skipped it and wrote only the
+		// shipped names, discarding the annotation-declared
+		// libraries without a word. Same rule as
+		// appendToMetadataArrays (metadata.go).
+		if raw, ok := info["libraries"]; ok {
+			cur, isArr := raw.([]interface{})
+			if !isArr {
+				name, _ := info["type"].(string)
+				if name == "" {
+					name = fmt.Sprintf("component %d", i)
+				}
+				return fmt.Errorf("cannot merge shipped libraries: field \"libraries\" of %s in component_build_infos.json is not an array — refusing to discard the annotation-declared libraries", name)
+			}
 			for _, e := range cur {
 				if s, ok := e.(string); ok && !seen[s] {
 					seen[s] = true

@@ -218,6 +218,31 @@ func TestCopyAnnotationAssets_SymlinkInsideProjectStages(t *testing.T) {
 	}
 }
 
+// FP2-17: a "libraries" value that exists but is not an array
+// used to be silently dropped — only the shipped names were written
+// and the annotation-declared libraries vanished without a word.
+func TestUpdateBuildInfosLibraries_NonArrayLibrariesFailsLoudly(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","libraries":"annot-lib.jar"}]`)
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger(), shippedAars: []string{"/x/shipped.aar"}, sharedJarNames: []string{"shared.jar"}}
+	if err := bc.updateBuildInfosLibraries(); err == nil {
+		t.Fatal("a non-array \"libraries\" value must fail the build, not silently discard the annotation-declared libraries")
+	} else if !strings.Contains(err.Error(), "libraries") {
+		t.Fatalf("error must name the field, got: %v", err)
+	} else if !strings.Contains(err.Error(), "com.example.Foo") {
+		t.Fatalf("error must name the component, got: %v", err)
+	}
+	// The file must be left untouched on failure.
+	infos := readUsesTestBuildInfos(t, fs)
+	if infos[0]["libraries"] != "annot-lib.jar" {
+		t.Fatalf("failed merge must not rewrite the file: libraries = %#v", infos[0]["libraries"])
+	}
+}
+
 func TestValidateBuildInfoLibraries_MissingJarFailsLoudly(t *testing.T) {
 	dir := t.TempDir()
 	fs, err := services.NewFileService(dir, services.NewLogger())
