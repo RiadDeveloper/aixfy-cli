@@ -1465,8 +1465,9 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 	}
 
 	var cfg *config.Config
+	var cfgErr error
 	if hasConfig {
-		cfg, _ = config.LoadConfig(fs.ConfigFile())
+		cfg, cfgErr = config.LoadConfig(fs.ConfigFile())
 	}
 
 	if cfg != nil {
@@ -1504,6 +1505,17 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		})
 
 		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╰───────────────────────────────────────────────────╯"))
+	} else if hasConfig {
+		// aixfy.yml exists but does not load: say so, with the
+		// error, instead of claiming this is not a project at
+		// all — the old box sent the user off to create a new
+		// project when the real problem was a typo in theirs.
+		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╭───────────────────────────────────────────────────╮"))
+		fmt.Printf("  │ %-65s │\n", color.New(color.FgRed, color.Bold).Sprint("⚠ aixfy.yml could not be loaded"))
+		fmt.Println(color.New(color.FgHiBlack).Sprint("  │ ─────────────────────────────────────────────────── │"))
+		fmt.Printf("  │ %-65s │\n", color.New(color.FgHiBlack).Sprint("  Fix the file, then run aixfy again."))
+		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╰───────────────────────────────────────────────────╯"))
+		lgr.Err(fmt.Sprintf("Invalid aixfy.yml: %v", cfgErr))
 	} else {
 		fmt.Println(color.New(color.FgHiBlack).Sprint("  ╭───────────────────────────────────────────────────╮"))
 		fmt.Printf("  │ %-65s │\n", color.New(color.FgYellow, color.Bold).Sprint("💡 Getting Started"))
