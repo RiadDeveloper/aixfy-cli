@@ -792,7 +792,7 @@ func (r *RemoteRepository) fetchWithCache(path string, verifyChecksum bool) (*Fe
 		// later cache hit can be verified without a network round
 		// trip. Failures here are non-fatal: the artifact itself is
 		// already verified above.
-		for _, ext := range []string{".sha1", ".sha256"} {
+		for _, ext := range []string{".sha1", ".sha256", ".sha512"} {
 			if cs, err := r.FetchRaw(path + ext); err == nil && cs != nil {
 				_, _ = r.LocalCache.Save(path+ext, cs.Content)
 			}
@@ -803,11 +803,11 @@ func (r *RemoteRepository) fetchWithCache(path string, verifyChecksum bool) (*Fe
 }
 
 // verifyCached checks content against a checksum file cached next to
-// it (.sha256, then .sha1 — strongest first, .sha1 only a fallback).
-// It returns nil when no checksum file exists (nothing to verify
-// against) or the checksum matches.
+// it (.sha256, then .sha512, then .sha1 — strongest first, .sha1 only
+// a fallback). It returns nil when no checksum file exists (nothing
+// to verify against) or the checksum matches.
 func (l *LocalRepository) verifyCached(path string, content []byte) error {
-	for _, ext := range []string{".sha256", ".sha1"} {
+	for _, ext := range []string{".sha256", ".sha512", ".sha1"} {
 		data, err := os.ReadFile(filepath.Join(l.RepositoryPath, path+ext))
 		if err != nil {
 			continue
@@ -819,6 +819,8 @@ func (l *LocalRepository) verifyCached(path string, content []byte) error {
 			actual = computeSHA1(content)
 		case ".sha256":
 			actual = computeSHA256(content)
+		case ".sha512":
+			actual = computeSHA512(content)
 		}
 		if !strings.EqualFold(expected, actual) {
 			return fmt.Errorf("checksum validation failed (%s) for %s: expected %s, got %s", ext, path, expected, actual)
