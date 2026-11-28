@@ -2462,40 +2462,48 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 			// .aix. A class MIT genuinely provides is still
 			// filtered — it is in the AI2 jars themselves.
 			provDeps, err := bc.lib.MitProvidedDependencies(cfg)
-			if err == nil {
-				for _, art := range provDeps {
-					// The Kotlin stdlib (and the JetBrains
-					// annotations that ship with it) sit in the
-					// provided set only so the compilers can
-					// resolve against them — MIT's runtime does
-					// NOT provide them: nb207 contains no kotlin
-					// anywhere (no stdlib in AndroidRuntime.jar,
-					// the build server, or the Companion). A
-					// Kotlin-using extension must bundle the
-					// stdlib itself, or it crashes at runtime
-					// with NoClassDefFoundError. Never filter
-					// these classes out of the merged jar: after
-					// the Kotlin 2.4.21 sync populated the
-					// provided box, OneSignal's merged jar lost
-					// its 900 stdlib classes and the .aix shrank
-					// 105 KB — a silent runtime break, not a
-					// saving.
-					if isKotlinStdlibProvided(art.Coordinate) {
-						continue
-					}
-					artJar := art.ArtifactFile
-					if artJar == "" {
-						artJar, _ = art.ClassesJar()
-					}
-					if artJar != "" {
-						if r, err := zip.OpenReader(artJar); err == nil {
-							for _, f := range r.File {
-								if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
-									providedClasses[f.Name] = true
-								}
+			if err != nil {
+				// FIMP-2: a failed lookup used to disable the
+				// filter_mit_classes filter silently — providedClasses
+				// stayed empty and every MIT class merged into
+				// AndroidRuntime.jar, which the app build then
+				// rejects as duplicate classes. The same failure
+				// in providedLibraryJars (shrinker/D8 path) fails
+				// loudly; do the same here.
+				return "", fmt.Errorf("failed to resolve the MIT-provided dependencies for the filter_mit_classes filter: %w", err)
+			}
+			for _, art := range provDeps {
+				// The Kotlin stdlib (and the JetBrains
+				// annotations that ship with it) sit in the
+				// provided set only so the compilers can
+				// resolve against them — MIT's runtime does
+				// NOT provide them: nb207 contains no kotlin
+				// anywhere (no stdlib in AndroidRuntime.jar,
+				// the build server, or the Companion). A
+				// Kotlin-using extension must bundle the
+				// stdlib itself, or it crashes at runtime
+				// with NoClassDefFoundError. Never filter
+				// these classes out of the merged jar: after
+				// the Kotlin 2.4.21 sync populated the
+				// provided box, OneSignal's merged jar lost
+				// its 900 stdlib classes and the .aix shrank
+				// 105 KB — a silent runtime break, not a
+				// saving.
+				if isKotlinStdlibProvided(art.Coordinate) {
+					continue
+				}
+				artJar := art.ArtifactFile
+				if artJar == "" {
+					artJar, _ = art.ClassesJar()
+				}
+				if artJar != "" {
+					if r, err := zip.OpenReader(artJar); err == nil {
+						for _, f := range r.File {
+							if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
+								providedClasses[f.Name] = true
 							}
-							r.Close()
 						}
+						r.Close()
 					}
 				}
 			}
