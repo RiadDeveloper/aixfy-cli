@@ -1116,6 +1116,12 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// only, never a failure — see version_guard.go.
 	bc.runVersionGuard(prevComps, prevAixPath, prevErr)
 
+	// Empty-description warnings: list every block and component
+	// in this build with no description, in one collected warning
+	// block. Warning only, never a failure — see
+	// description_warnings.go.
+	bc.runDescriptionWarnings()
+
 	// Record this build so the next one can be incremental and the
 	// version-bump check can compare against it. Best-effort: a
 	// failure here must never fail a successful build. The .aix size
