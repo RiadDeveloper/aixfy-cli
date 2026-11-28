@@ -259,6 +259,20 @@ func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visi
 			}
 			dep.Version = resolvedVer
 
+			// R2-R11: keep the import entry itself (with its
+			// resolved version) in the flattened management too.
+			// The BOM's contents land in importedMgmt, but the
+			// entry is the version record a child re-importing
+			// the same BOM version-less looks up in its parent
+			// chain (resolveCoordVersion): consuming it outright
+			// left the child with nothing to find, while a plain
+			// pom-type parent entry survives and works (R2-R3).
+			// It stays an import entry, so buildDependencyManagement
+			// still filters it out of BOM flattening — it serves
+			// version lookups only, never dependency defaults
+			// (the applier skips import-scoped entries).
+			finalMgmt = append(finalMgmt, dep)
+
 			bomChain, err := ar.resolvePomChain(dep.GroupID+":"+dep.ArtifactID+":"+dep.Version, make(map[string]bool), depth+1, relocations)
 			if err != nil {
 				// A BOM that cannot be resolved used to be silently

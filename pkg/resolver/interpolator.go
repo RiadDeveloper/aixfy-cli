@@ -497,6 +497,17 @@ type DependencyManagementApplier struct{}
 func (dma DependencyManagementApplier) Apply(dependencies []Dependency, management []Dependency) []Dependency {
 	mgmtMap := make(map[string]Dependency)
 	for _, m := range management {
+		// R2-R11: an import-scoped management entry is a BOM
+		// import, not a dependency default — Maven never applies
+		// it to a regular dependency. A preserved parent import
+		// entry must not set scope=import on a pom-typed dep,
+		// which would drop it from the closure at the scope
+		// filter. The version still resolves through
+		// resolveCoordVersion, which consults management
+		// directly.
+		if m.IsBomImport() {
+			continue
+		}
 		mgmtMap[m.ConflictKey()] = m
 	}
 
