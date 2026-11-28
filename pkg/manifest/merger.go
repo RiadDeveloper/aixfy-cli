@@ -391,13 +391,16 @@ func findUsesFeatureDuplicate(nodes []*Node, nameAttr, required string) *Node {
 	return nil
 }
 
-// findUsesPermissionSdkDuplicate finds a <uses-permission-sdk-23> or
-// <uses-permission-sdk-m> entry that is the same permission with the
-// same android:maxSdkVersion. Like the Android manifest merger, the
-// dedup key for these two elements is name + maxSdkVersion: the same
-// permission with a different maxSdkVersion applies to a different
-// SDK range, so both entries survive. An absent maxSdkVersion ("")
-// means no cap, and only matches another absent one.
+// findUsesPermissionSdkDuplicate finds a <uses-permission-sdk-23>,
+// <uses-permission-sdk-m> or plain <uses-permission> entry that is
+// the same permission with the same android:maxSdkVersion. Like the
+// Android manifest merger, the dedup key for these elements is name
+// + maxSdkVersion: the same permission with a different
+// maxSdkVersion applies to a different SDK range, so both entries
+// survive. An absent maxSdkVersion ("") means no cap, and only
+// matches another absent one. (Plain <uses-permission> joined this
+// key in FP2-9: it legally carries maxSdkVersion too, and the old
+// name-only dedup dropped the library's uncapped entry.)
 func findUsesPermissionSdkDuplicate(nodes []*Node, elementLocal, nameAttr, maxSdk string) *Node {
 	for _, node := range nodes {
 		if node.Name.Local != elementLocal {
@@ -512,15 +515,24 @@ func usesLibraryRequired(n *Node) string {
 	return req
 }
 
-// checkUsesLibraryConflict fails loudly when two <uses-library>
-// entries share an android:name but disagree on android:required.
-// Gradle's manifest merger fails on exactly this conflict, and MIT
-// has no uses-library dedup at all, so silently picking one value
-// would change whether the app installs on devices without the
-// library. When the values agree the entries dedup name-only
-// (main wins) as before.
+// checkUsesLibraryConflict fails loudly when two <uses-library> (or
+// <uses-native-library>) entries share an android:name but disagree
+// on android:required. Gradle's manifest merger fails on exactly
+// this conflict, and MIT has no uses-library dedup at all, so
+// silently picking one value would change whether the app installs
+// on devices without the library. When the values agree the entries
+// dedup name-only (main wins) as before.
+// FP2-11: the check used to return nil unless *both* nodes were
+// <uses-library>, so two <uses-native-library> entries with the
+// same name and different android:required merged silently — the
+// same install-eligibility hazard, one element type over.
 func checkUsesLibraryConflict(existing, incoming *Node) error {
-	if existing.Name.Local != "uses-library" || incoming.Name.Local != "uses-library" {
+	if existing.Name.Local != incoming.Name.Local {
+		return nil
+	}
+	switch existing.Name.Local {
+	case "uses-library", "uses-native-library":
+	default:
 		return nil
 	}
 	name := incoming.GetAndroidName()
@@ -532,7 +544,7 @@ func checkUsesLibraryConflict(existing, incoming *Node) error {
 	if want == got {
 		return nil
 	}
-	return fmt.Errorf("conflicting android:required for <uses-library android:name=%q>: existing %q vs incoming %q — make the values agree, the merge cannot pick one", name, want, got)
+	return fmt.Errorf("conflicting android:required for <%s android:name=%q>: existing %q vs incoming %q — make the values agree, the merge cannot pick one", existing.Name.Local, name, want, got)
 }
 
 // mergeNamedChild merges one library manifest child into dest: when
@@ -750,6 +762,17 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 						// the same permission with a different
 						// maxSdkVersion is a different entry.
 						duplicate = findUsesPermissionSdkDuplicate(mainRoot.Children, libChild.Name.Local, name, libChild.androidAttr("maxSdkVersion"))
+					case "uses-permission":
+						// FP2-9: plain <uses-permission> legally
+						// carries android:maxSdkVersion too — the
+						// same name + maxSdkVersion key as the
+						// sdk-23/sdk-m elements (C-P2-7). The
+						// old name-only dedup dropped the
+						// library's uncapped entry when the main
+						// manifest capped the same permission,
+						// losing a grant the library expected on
+						// newer SDKs.
+						duplicate = findUsesPermissionSdkDuplicate(mainRoot.Children, libChild.Name.Local, name, libChild.androidAttr("maxSdkVersion"))
 					default:
 						duplicate = findDuplicateNode(mainRoot.Children, libChild.Name.Local, name)
 					}
@@ -849,11 +872,26 @@ func Merge(mainPath string, libPaths []string, outputPath string) error {
 				}
 
 			default:
-				// Any other top-level element used to vanish
-				// silently. Say so on stderr (this package has no
-				// logger) so a lost element is visible instead of
-				// a mystery at app-build time.
-				fmt.Fprintf(os.Stderr, "warning: dropping unhandled element <%s> from library manifest %s\n", libChild.Name.Local, libPath)
+				// FP2-10: any other top-level element used to
+				// vanish with only a stderr warning — <overlay>
+				// (RRO), <attribution> (Android 12),
+				// <supports-input>, <key-sets> and <uses-split>
+				// all disappeared from the merged manifest while
+				// the build succeeded. Preserve the element
+				// instead, deduped by structural equality like
+				// mergeNamedChild does for nameless nodes, so a
+				// library declaring the same element twice still
+				// merges to one.
+				found := false
+				for _, mainChild := range mainRoot.Children {
+					if nodesEqual(mainChild, libChild) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					mainRoot.Children = append(mainRoot.Children, cloneNode(libChild))
+				}
 			}
 		}
 	}

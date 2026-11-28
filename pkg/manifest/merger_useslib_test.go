@@ -127,6 +127,52 @@ func TestMergeUsesLibraryRequiredConflictFails(t *testing.T) {
 	}
 }
 
+// FP2-11: the same loud conflict applies to <uses-native-library>:
+// same android:name with different android:required values FAILS
+// LOUDLY instead of silently resolving main-wins. Agreeing values
+// dedup name-only with main winning, as for <uses-library>.
+func TestMergeUsesNativeLibraryRequiredConflictFails(t *testing.T) {
+	main := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-native-library android:name="libfoo.so" android:required="false" />
+    <application android:name=".MainApp" />
+</manifest>`
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <uses-native-library android:name="libfoo.so" android:required="true" />
+    <application />
+</manifest>`
+	if _, err := fixF5Merge(t, main, lib); err == nil {
+		t.Fatalf("conflicting android:required for the same uses-native-library must fail loudly")
+	} else if !strings.Contains(err.Error(), "libfoo.so") {
+		t.Errorf("conflict error must name the library, got: %v", err)
+	}
+
+	// Absent android:required means true, so absent vs "false" also
+	// conflicts, while absent vs "true" agrees.
+	libAbsent := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <uses-native-library android:name="libfoo.so" />
+    <application />
+</manifest>`
+	if _, err := fixF5Merge(t, main, libAbsent); err == nil {
+		t.Fatalf("absent android:required (= true) vs main's false must fail loudly")
+	}
+
+	mainTrue := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-native-library android:name="libfoo.so" android:required="true" />
+    <application android:name=".MainApp" />
+</manifest>`
+	out, err := fixF5Merge(t, mainTrue, libAbsent)
+	if err != nil {
+		t.Fatalf("absent android:required vs main's true must merge, got: %v", err)
+	}
+	if n := strings.Count(out, "libfoo.so"); n != 1 {
+		t.Errorf("agreeing required values must dedup to one entry, got %d in:\n%s", n, out)
+	}
+}
+
 // The same rule applies to a <uses-library> nested under
 // <application> (authors sometimes write it there).
 func TestMergeUsesLibraryRequiredConflictFailsInApplication(t *testing.T) {

@@ -363,9 +363,91 @@ func TestMergeUsesPermissionSdkMaxSdk(t *testing.T) {
 	if n := strings.Count(out, `android:maxSdkVersion="30"`); n != 1 {
 		t.Errorf("expected exactly one maxSdkVersion=\"30\" entry, got %d in:\n%s", n, out)
 	}
-	// Plain <uses-permission> still dedups by name only.
+	// Plain <uses-permission> dedups by name + maxSdkVersion too
+	// (FP2-9): INTERNET has no cap on either side, so it still
+	// dedups to one.
 	if n := strings.Count(out, `android:name="android.permission.INTERNET"`); n != 1 {
 		t.Errorf("expected exactly one INTERNET entry, got %d in:\n%s", n, out)
+	}
+}
+
+// TestMergeUsesPermissionMaxSdk pins the FP2-9 fix: the dedup key
+// for plain <uses-permission> is the permission name AND
+// android:maxSdkVersion, like the sdk-23/sdk-m elements (C-P2-7).
+// Main caps CAMERA at 28, the library declares it uncapped — both
+// entries survive, or the app loses a grant the library expected
+// on SDK 29+. An identical (name + cap) pair still dedups to one.
+func TestMergeUsesPermissionMaxSdk(t *testing.T) {
+	main := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-permission android:name="android.permission.CAMERA" android:maxSdkVersion="28" />
+    <application android:name=".MainApp">
+        <activity android:name=".MainActivity" />
+    </application>
+</manifest>`
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.CAMERA" android:maxSdkVersion="28" />
+    <application>
+        <activity android:name=".LibActivity" />
+    </application>
+</manifest>`
+	out := mergeForTest(t, main, lib)
+	if n := strings.Count(out, `android:name="android.permission.CAMERA"`); n != 2 {
+		t.Errorf("expected 2 CAMERA uses-permission entries (capped 28 + uncapped), got %d in:\n%s", n, out)
+	}
+	if !strings.Contains(out, `android:maxSdkVersion="28"`) {
+		t.Errorf("the capped CAMERA entry lost its maxSdkVersion in:\n%s", out)
+	}
+	if n := strings.Count(out, `android:maxSdkVersion="28"`); n != 1 {
+		t.Errorf("expected exactly one maxSdkVersion=\"28\" entry, got %d in:\n%s", n, out)
+	}
+}
+
+// TestMergeKeepsUnhandledTopLevelElements pins the FP2-10 fix:
+// unhandled top-level library elements used to vanish with only a
+// stderr warning. <overlay> (RRO), <attribution>, <uses-split> and
+// <key-sets> now survive the merge; a structurally identical
+// element still dedups to one.
+func TestMergeKeepsUnhandledTopLevelElements(t *testing.T) {
+	main := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <overlay android:name="com.example.overlay" android:targetPackage="com.example.app" android:priority="1" />
+    <application android:name=".MainApp">
+        <activity android:name=".MainActivity" />
+    </application>
+</manifest>`
+	lib := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <overlay android:name="com.example.overlay" android:targetPackage="com.example.app" android:priority="1" />
+    <overlay android:name="com.example.overlay2" android:targetPackage="com.example.other" android:priority="2" />
+    <attribution android:name="com.example.attribution" android:label="Example" />
+    <uses-split android:name="com.example.split" />
+    <key-sets>
+        <key-set android:name="com.example.keys">
+            <public-key android:name="key1" android:value="abc" />
+        </key-set>
+    </key-sets>
+    <application>
+        <activity android:name=".LibActivity" />
+    </application>
+</manifest>`
+	out := mergeForTest(t, main, lib)
+	for _, want := range []string{
+		`android:name="com.example.overlay2"`,
+		`<attribution android:name="com.example.attribution" android:label="Example" />`,
+		`<uses-split android:name="com.example.split" />`,
+		`<key-sets>`,
+		`android:name="com.example.keys"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("unhandled library element lost from the merged manifest, missing %s in:\n%s", want, out)
+		}
+	}
+	// The overlay identical to the main manifest's dedups to one.
+	if n := strings.Count(out, `android:name="com.example.overlay"`); n != 1 {
+		t.Errorf("expected exactly one com.example.overlay entry, got %d in:\n%s", n, out)
 	}
 }
 
