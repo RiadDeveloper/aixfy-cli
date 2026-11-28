@@ -386,6 +386,45 @@ func TestPlanRepackageAmbiguousFileName(t *testing.T) {
 	}
 }
 
+// FIMP-9: two shipped versions of one group:artifact must not let
+// the later one silently win the coordinate lookup in
+// planRepackage — the coordinate entry has to fail and point at
+// the file name form.
+func TestPlanRepackageAmbiguousCoordinate(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{
+		fs:  fs,
+		lgr: services.NewLogger(),
+		shippedAarArts: []resolver.Artifact{
+			{Coordinate: "com.foo:lib:1.0", ArtifactFile: "/repo-a/lib-1.0.aar"},
+			{Coordinate: "com.foo:lib:2.0", ArtifactFile: "/repo-b/lib-2.0.aar"},
+		},
+	}
+	cfg := &config.Config{RepackageAars: []string{"com.foo:lib"}}
+	_, err = bc.planRepackage(cfg)
+	if err == nil {
+		t.Fatalf("planRepackage accepted an ambiguous group:artifact coordinate")
+	}
+	if !strings.Contains(err.Error(), "more than one") || !strings.Contains(err.Error(), "file name") {
+		t.Errorf("unexpected error for ambiguous coordinate: %v", err)
+	}
+	for _, want := range []string{"com.foo:lib:1.0", "com.foo:lib:2.0"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("ambiguous-coordinate error should name both versions, missing %q in: %v", want, err)
+		}
+	}
+	// The file-name form still disambiguates.
+	cfg = &config.Config{RepackageAars: []string{"lib-1.0.aar"}}
+	_, err = bc.planRepackage(cfg)
+	if err == nil || !strings.Contains(err.Error(), "could not find the extracted AAR") {
+		t.Errorf("file-name lookup should reach the extracted-AAR check, got: %v", err)
+	}
+}
+
 // A5 follow-up: real Gradle-built AARs carry directory entries (META-INF/,
 // res/, ...) whose Deflate stream is the 2-byte empty-stream marker
 // (compress_size 2, file_size 0). The raw copy (CreateRaw + OpenRaw)

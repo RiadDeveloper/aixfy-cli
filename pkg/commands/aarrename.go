@@ -144,12 +144,33 @@ func (bc *BuildCommand) planRepackage(cfg *config.Config) ([]repackagePlan, erro
 	// The file-name map is keyed by base name only, so two shipped
 	// AARs sharing a file name (e.g. a local and a remote one) are
 	// ambiguous by name — record that instead of letting the later
-	// one silently win the lookup.
+	// one silently win the lookup. The same applies to coordinates:
+	// two shipped versions of one group:artifact (e.g. a local and
+	// a remote AAR) must not let the later one silently win the
+	// coordinate lookup either.
 	byCoord := make(map[string]resolver.Artifact)
 	byFile := make(map[string]resolver.Artifact)
 	ambiguousFile := make(map[string][]string)
+	ambiguousCoord := make(map[string][]string)
 	for _, art := range bc.shippedArtifacts() {
-		byCoord[art.GroupId()+":"+art.ArtifactId()] = art
+		coord := art.GroupId() + ":" + art.ArtifactId()
+		if _, ambiguous := ambiguousCoord[coord]; ambiguous {
+			seen := false
+			for _, c := range ambiguousCoord[coord] {
+				if c == art.Coordinate {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				ambiguousCoord[coord] = append(ambiguousCoord[coord], art.Coordinate)
+			}
+		} else if prev, ok := byCoord[coord]; ok && prev.ArtifactFile != art.ArtifactFile {
+			ambiguousCoord[coord] = []string{prev.Coordinate, art.Coordinate}
+			delete(byCoord, coord)
+		} else {
+			byCoord[coord] = art
+		}
 		base := filepath.Base(art.ArtifactFile)
 		if _, ambiguous := ambiguousFile[base]; ambiguous {
 			coord := art.GroupId() + ":" + art.ArtifactId()
@@ -181,6 +202,9 @@ func (bc *BuildCommand) planRepackage(cfg *config.Config) ([]repackagePlan, erro
 		var art resolver.Artifact
 		var ok bool
 		if strings.Contains(entry, ":") {
+			if coords, ambiguous := ambiguousCoord[entry]; ambiguous {
+				return nil, fmt.Errorf("repackage_aars: %q matches more than one shipped AAR (%s) — use the file name instead of the group:artifact coordinate", entry, strings.Join(coords, ", "))
+			}
 			art, ok = byCoord[entry]
 		} else {
 			if coords, ambiguous := ambiguousFile[entry]; ambiguous {
