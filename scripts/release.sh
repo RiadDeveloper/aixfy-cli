@@ -252,6 +252,17 @@ for sub in platform runtime compilers optimizers tools; do
     exit 1
   fi
 done
+# FIMP-18: a symlinked tool file would ship in the zip (zip -qr
+# stores symlinks as symlink entries) but never reach the manifest
+# (its writer lists regular files only), and `aixfy upgrade`
+# (pkg/utils Unzip) refuses symlink entries — so the archive could
+# not be extracted, and selectToolChanges would delete such a file
+# as Stale on upgrade. Fail loudly instead of shipping it.
+if links=$(find "$TOOLS_STAGE" -type l | sort); [ -n "$links" ]; then
+  echo "Error: symlinked files under the staged tool tree — resolve them to real files first:" >&2
+  printf '%s\n' "$links" >&2
+  exit 1
+fi
 (cd "$TOOLS_STAGE" && zip -qr "../$TOOLS_ARCHIVE" .)
 echo "$(sha256_file "$OUT_DIR/$TOOLS_ARCHIVE")  $TOOLS_ARCHIVE" > "$OUT_DIR/$TOOLS_ARCHIVE.sha256"
 # The manifest carries the Ed25519 key id (docs/jar-security.md §1):
