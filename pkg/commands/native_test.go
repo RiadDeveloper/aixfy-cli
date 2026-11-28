@@ -1313,3 +1313,42 @@ func TestFIMP25_StripNativeLibFastTool(t *testing.T) {
 		t.Fatalf("stripNativeLib error = %q, want the tool's output in it", err.Error())
 	}
 }
+
+// TestCheckNoUnlistedStagedLibsScansJniRoot (R2-N4): the
+// conventional jni/ root was only scanned when jni_libs was
+// empty — as soon as any entry lived elsewhere (e.g. libs/),
+// an unlisted .so sitting in jni/ was never scanned, so a
+// library the author meant to ship was silently dropped.
+func TestCheckNoUnlistedStagedLibsScansJniRoot(t *testing.T) {
+	dir := t.TempDir()
+	for _, p := range []string{"libs/arm64-v8a/liba.so", "jni/arm64-v8a/libb.so"} {
+		abs := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte("fake-so"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &config.NativeConfig{JniLibs: []string{"libs/arm64-v8a/liba.so"}}
+	listed := map[string]string{"arm64-v8a/liba.so": "libs/arm64-v8a/liba.so"}
+	err := checkNoUnlistedStagedLibs(dir, cfg, listed)
+	if err == nil {
+		t.Fatal("unlisted jni/arm64-v8a/libb.so was not reported when a jni_libs entry lives elsewhere")
+	}
+	if !strings.Contains(err.Error(), "jni/arm64-v8a/libb.so") {
+		t.Fatalf("error = %q, want it to name jni/arm64-v8a/libb.so", err.Error())
+	}
+
+	// Both .so files listed (one per root) passes cleanly —
+	// the always-on jni/ scan must not false-positive on a
+	// listed entry.
+	cfg2 := &config.NativeConfig{JniLibs: []string{"libs/arm64-v8a/liba.so", "jni/arm64-v8a/libb.so"}}
+	listed2 := map[string]string{
+		"arm64-v8a/liba.so": "libs/arm64-v8a/liba.so",
+		"arm64-v8a/libb.so": "jni/arm64-v8a/libb.so",
+	}
+	if err := checkNoUnlistedStagedLibs(dir, cfg2, listed2); err != nil {
+		t.Fatalf("both .so files listed, want no error, got %v", err)
+	}
+}

@@ -309,9 +309,12 @@ func checkNoUnlistedStagedLibs(projectDir string, cfg *config.NativeConfig, list
 		rel := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(entry, "\\", "/")))
 		roots[filepath.Dir(filepath.Dir(rel))] = true
 	}
-	if len(cfg.JniLibs) == 0 {
-		roots["jni"] = true
-	}
+	// R2-N4: the conventional "jni" root is always scanned, not
+	// only when jni_libs is empty — as soon as any entry lived
+	// elsewhere (e.g. libs/), an unlisted .so sitting in jni/
+	// was never scanned, so a library the author meant to ship
+	// was silently dropped.
+	roots["jni"] = true
 	sortedRoots := make([]string, 0, len(roots))
 	for root := range roots {
 		sortedRoots = append(sortedRoots, root)
