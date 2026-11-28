@@ -116,6 +116,8 @@ var knownLongFlags = map[string]bool{
 	"dry-run": true, "update": true,
 	// `aixfy apk` flags.
 	"build": true, "output": true,
+	// `aixfy retrace` flags.
+	"mapping": true,
 	// Cobra's shell-completion subcommands (bash/zsh/fish/
 	// powershell) define --no-descriptions; it only became visible
 	// to the tree when newRootCmd started forcing the default
@@ -1201,6 +1203,44 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
+	// Retrace Command — maps an obfuscated stack trace back to the
+	// original class and method names, using the mapping file a
+	// shrunk build saved next to the .aix. R8's own Retrace does
+	// the mapping; see retrace.go.
+	var retraceMappingFlag string
+	var retraceCmd = &cobra.Command{
+		Use:   "retrace [trace-file] [--mapping file.mapping.txt]",
+		Short: "Maps an obfuscated stack trace back to the original class and method names, using the mapping a shrunk build saved next to the .aix.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 1 {
+				return fmt.Errorf("want `aixfy retrace [trace-file]` — at most one stack-trace file; with no argument the trace is read from stdin (piped, not a terminal)")
+			}
+			return nil
+		},
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			if err := applyYmlFlag(fs, ymlFlag); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			os.Exit(runRetraceCommand(fs, lib, args, retraceMappingFlag, os.Stdin, stdinIsTerminal()))
+		},
+	}
+
+	retraceCmd.Flags().StringVar(&retraceMappingFlag, "mapping", "", "Use this mapping file instead of the one in out/ (a shrunk build saves out/<name>.mapping.txt next to the .aix).")
+
 	// Doctor Command — checks the machine and the install for everything a
 	// build needs, and says exactly what is broken and how to fix it.
 	var doctorYmlFlag string
@@ -1379,7 +1419,7 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, apkCmd, sizeCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, apkCmd, sizeCmd, retraceCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can

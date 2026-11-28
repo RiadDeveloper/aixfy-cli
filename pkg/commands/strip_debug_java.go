@@ -49,12 +49,14 @@ package commands
 //
 // TRADEOFF (documented, deliberate): stack traces from the shipped
 // extension lose file names and line numbers — crashes still
-// report the class and method. No mapping file is retained (the
-// build passes no --pg-map-output), so there is nothing to
-// retrace with afterwards. This matches what the ProGuard
-// path already ships (ProGuard strips these attributes by
-// default, which is why ProGuard builds run ~500 KB smaller than
-// R8 builds of the same classes).
+// report the class and method. The names are recoverable: the
+// build saves the shrink mapping next to the .aix
+// (out/<name>.mapping.txt — see publishShrinkMapping in build.go),
+// so `aixfy retrace` maps the obfuscated names back to the
+// originals. This matches what the ProGuard path already ships
+// (ProGuard strips these attributes by default, which is why
+// ProGuard builds run ~500 KB smaller than R8 builds of the same
+// classes).
 //
 // SAFETY: a class ASM cannot parse (a class-file version newer
 // than the bundled ASM 9.11.1 supports — majors up to 71 were

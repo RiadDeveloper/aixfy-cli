@@ -34,13 +34,20 @@ import (
 )
 
 type BuildCommand struct {
-	fs         *services.FileService
-	lgr        *services.Logger
-	lib        *services.LibService
-	outputAix  string
-	stopwatch  time.Time
-	keepKotlin bool
-	blocks     bool
+	fs        *services.FileService
+	lgr       *services.Logger
+	lib       *services.LibService
+	outputAix string
+	// shrinkMapping is the mapping file this build's shrinker
+	// wrote (under .AIXFY/build/files/mapping.txt), set by
+	// execR8/execProGuard after a successful shrink. Empty when
+	// this build did not shrink. assemble() publishes it next to
+	// the .aix (see publishShrinkMapping) — or removes a stale
+	// one when the build did not shrink.
+	shrinkMapping string
+	stopwatch     time.Time
+	keepKotlin    bool
+	blocks        bool
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
@@ -3068,6 +3075,14 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	}
 	defer os.Remove(tempRulesFile)
 
+	// The mapping ProGuard writes (-printmapping) is the only way
+	// to read a crash report from this build afterwards: it maps
+	// every obfuscated name back to its original. It is written
+	// to the build files dir here and published next to the .aix
+	// by assemble() (see publishShrinkMapping) — never into the
+	// .aix itself, which would cost Designer bytes for a file MIT
+	// never reads.
+	mappingPath := filepath.Join(bc.fs.BuildFilesDir(), "mapping.txt")
 	args := []string{
 		"-cp", strings.Join(shortPaths(pgJars), getCpSeparator()),
 		"proguard.ProGuard",
@@ -3075,12 +3090,23 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		"-outjars", getShortPath(optimizedJar),
 		"-libraryjars", strings.Join(shortPaths(libraryJars), getCpSeparator()),
 		"-include", getShortPath(tempRulesFile),
+		"-printmapping", getShortPath(mappingPath),
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
 		return err
 	}
+
+	// A shrunk build without its mapping is a broken promise:
+	// the .aix would ship obfuscated with nothing to retrace it
+	// with. ProGuard with -printmapping always writes the file,
+	// so a missing one means the shrinker misbehaved — fail
+	// loudly instead of publishing an untraceable build.
+	if _, err := os.Stat(mappingPath); err != nil {
+		return fmt.Errorf("ProGuard ran but wrote no mapping file at %s (%v) — the shrunk build cannot be retraced without it", mappingPath, err)
+	}
+	bc.shrinkMapping = mappingPath
 
 	// Install the optimized jar atomically (see replaceJarAtomic): a
 	// failed copy must never ship a corrupt/unshrunk jar as success.
@@ -3240,6 +3266,15 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// defeating the whole point of shrinking.
 	shrunkJar := filepath.Join(filepath.Dir(artJarPath), "AndroidRuntime.r8.jar")
 
+	// The mapping R8 writes (--pg-map-output) is the only way to
+	// read a crash report from this build afterwards: it maps
+	// every obfuscated name back to its original. It is written
+	// to the build files dir here and published next to the .aix
+	// by assemble() (see publishShrinkMapping) — never into the
+	// .aix itself, which would cost Designer bytes for a file MIT
+	// never reads.
+	mappingPath := filepath.Join(bc.fs.BuildFilesDir(), "mapping.txt")
+
 	// Construct args
 	r8Args := []string{
 		// --classfile is essential: without it R8 writes DEX (a jar
@@ -3258,6 +3293,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	}
 	r8Args = append(r8Args,
 		"--output", getShortPath(shrunkJar),
+		"--pg-map-output", getShortPath(mappingPath),
 		"--pg-compat",
 		"--pg-conf", getShortPath(tempRulesFile),
 		getShortPath(artJarPath),
@@ -3279,6 +3315,16 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
 		return err
 	}
+
+	// A shrunk build without its mapping is a broken promise:
+	// the .aix would ship obfuscated with nothing to retrace it
+	// with. R8 with --pg-map-output always writes the file, so a
+	// missing one means the shrinker misbehaved — fail loudly
+	// instead of publishing an untraceable build.
+	if _, err := os.Stat(mappingPath); err != nil {
+		return fmt.Errorf("R8 ran but wrote no mapping file at %s (%v) — the shrunk build cannot be retraced without it", mappingPath, err)
+	}
+	bc.shrinkMapping = mappingPath
 
 	// Install the shrunk jar atomically (temp file + rename, so a
 	// failed copy never ships a corrupt/unshrunk jar as success),
@@ -3330,10 +3376,12 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// Measured on AdMob's shrunk jar: 1,503,440 B -> 1,256,286 B
 	// (-247,154 B). Tradeoff, deliberate: stack traces from the
 	// shipped extension lose file names and line numbers (class
-	// and method still report; no mapping file is retained, so
-	// there is nothing to retrace with) — the same tradeoff the
-	// ProGuard path already ships, since ProGuard strips these
-	// attributes by default. The same pass also drops unneeded
+	// and method still report) — the same tradeoff the ProGuard
+	// path already ships, since ProGuard strips these attributes
+	// by default. The names are recoverable, though: the shrink
+	// mapping is saved next to the .aix (see publishShrinkMapping),
+	// so `aixfy retrace` maps the obfuscated names back to the
+	// originals. The same pass also drops unneeded
 	// kotlin.Metadata annotations (NEW-13, see strip_debug.go) —
 	// on this path only as a backstop: the pre-shrink strip in
 	// Run already removed them before R8 ran, so only
@@ -3844,6 +3892,15 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 
 	bc.lgr.Info("Generated AIX file at " + color.BlueString(filepath.Base(aixFile)))
 
+	// Save (or clear) the shrink mapping next to the published
+	// .aix — see publishShrinkMapping. A failure here must not
+	// fail the build: the .aix is already published above, and
+	// the mapping is a companion file, not the artifact. Warn
+	// loudly instead, naming the file.
+	if err := bc.publishShrinkMapping(aixFile); err != nil {
+		bc.lgr.Warn(err.Error())
+	}
+
 	// Update documentation.md size placeholder if it exists. A
 	// failure here must not fail the build: the .aix is already
 	// published above, and the placeholder is cosmetic — failing
@@ -3855,6 +3912,60 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	if err := updateDocsSizePlaceholder(outDir, aixFile); err != nil {
 		bc.lgr.Warn(err.Error())
 	}
+	return nil
+}
+
+// mappingPathForAix names the mapping file that pairs with a built
+// .aix: the same base name in the same directory, with .aix swapped
+// for .mapping.txt — out/com.example.ext-v1.0.aix pairs with
+// out/com.example.ext-v1.0.mapping.txt, versioned or not — so the
+// file on disk always names the build it belongs to. `aixfy
+// retrace` resolves its default mapping through this same name.
+func mappingPathForAix(aixPath string) string {
+	return strings.TrimSuffix(aixPath, ".aix") + ".mapping.txt"
+}
+
+// publishShrinkMapping saves the mapping this build's shrinker
+// wrote (bc.shrinkMapping, set by execR8/execProGuard) next to the
+// published .aix, overwriting whatever the previous shrunk build
+// left there. A mapping is only ever valid for the exact build
+// that produced it — the shrinker renames afresh every run — so
+// the file in out/ is replaced on every shrunk build, never left
+// to go stale. When this build did NOT shrink, a mapping left
+// beside the .aix by an earlier shrunk build is removed instead:
+// the .aix on disk is unshrunk, so that mapping belongs to a build
+// that no longer exists, and retracing with it would map names
+// that were never obfuscated. A fingerprint-skipped build touches
+// neither file: the .aix on disk IS the last build's, so its
+// mapping still pairs (delete the mapping by hand and the next
+// real build re-saves it; `aixfy build --force` re-saves it now).
+// The mapping is published atomically (temp file + rename), like
+// the .aix itself, so a failed copy never leaves a truncated
+// mapping beside a good .aix.
+func (bc *BuildCommand) publishShrinkMapping(aixFile string) error {
+	mappingPath := mappingPathForAix(aixFile)
+	if bc.shrinkMapping == "" {
+		if _, err := os.Stat(mappingPath); err == nil {
+			if err := os.Remove(mappingPath); err != nil {
+				return fmt.Errorf("this build did not shrink, but the stale mapping %s from an earlier shrunk build could not be removed (%v) — delete it by hand, or `aixfy retrace` would use a mapping for a build that no longer exists", mappingPath, err)
+			}
+			bc.lgr.Info(fmt.Sprintf("Removed stale mapping %s — this build did not shrink, so the mapping from the earlier shrunk build no longer pairs with the .aix", filepath.Base(mappingPath)))
+		}
+		return nil
+	}
+	data, err := os.ReadFile(bc.shrinkMapping)
+	if err != nil {
+		return fmt.Errorf("cannot read the mapping this build's shrinker wrote at %s (%v) — the shrunk .aix is published, but without its mapping `aixfy retrace` cannot map its crash reports back", bc.shrinkMapping, err)
+	}
+	tmpPath := mappingPath + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+		return fmt.Errorf("cannot save the mapping next to the .aix at %s (%v) — the shrunk .aix is published, but without its mapping `aixfy retrace` cannot map its crash reports back", mappingPath, err)
+	}
+	if err := os.Rename(tmpPath, mappingPath); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("cannot save the mapping next to the .aix at %s (%v) — the shrunk .aix is published, but without its mapping `aixfy retrace` cannot map its crash reports back", mappingPath, err)
+	}
+	bc.lgr.Info(fmt.Sprintf("Saved mapping file at %s — keep it: it retraces crash reports from this build (`aixfy retrace`)", filepath.Base(mappingPath)))
 	return nil
 }
 
