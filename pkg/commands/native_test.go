@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/utils"
@@ -1260,5 +1261,55 @@ func TestValidateNativeLibsRejectsInvalidNdkPath(t *testing.T) {
 		NdkPath: ndk,
 	}); err != nil {
 		t.Fatalf("valid ndk_path gave error %v", err)
+	}
+}
+
+// FIMP-25: stripNativeLib must time out instead of hanging forever
+// on a hung strip tool, and must still pass through a fast tool's
+// success and failure.
+func TestFIMP25_StripNativeLibTimeout(t *testing.T) {
+	dir := t.TempDir()
+	hanging := filepath.Join(dir, "hang-strip.sh")
+	if err := os.WriteFile(hanging, []byte("#!/bin/sh\nsleep 30\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	oldTimeout := stripNativeLibTimeout
+	stripNativeLibTimeout = 200 * time.Millisecond
+	defer func() { stripNativeLibTimeout = oldTimeout }()
+	start := time.Now()
+	err := stripNativeLib(hanging, filepath.Join(dir, "libx.so"))
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("stripNativeLib with a hanging tool succeeded, want a timeout error")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("stripNativeLib error = %q, want it to name the timeout", err.Error())
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("stripNativeLib took %s, want it to give up at the timeout", elapsed)
+	}
+}
+
+func TestFIMP25_StripNativeLibFastTool(t *testing.T) {
+	dir := t.TempDir()
+	so := filepath.Join(dir, "libx.so")
+	if err := os.WriteFile(so, []byte("fake-so"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	okTool := filepath.Join(dir, "ok-strip.sh")
+	if err := os.WriteFile(okTool, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := stripNativeLib(okTool, so); err != nil {
+		t.Fatalf("stripNativeLib with a succeeding tool failed: %v", err)
+	}
+	failTool := filepath.Join(dir, "fail-strip.sh")
+	if err := os.WriteFile(failTool, []byte("#!/bin/sh\necho strip-broke >&2\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := stripNativeLib(failTool, so); err == nil {
+		t.Fatal("stripNativeLib with a failing tool succeeded, want an error")
+	} else if !strings.Contains(err.Error(), "strip-broke") {
+		t.Fatalf("stripNativeLib error = %q, want the tool's output in it", err.Error())
 	}
 }

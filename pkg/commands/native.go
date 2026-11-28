@@ -468,16 +468,28 @@ func stageNativeLibs(rawDir string, libs []NativeLib, stripTool string) ([]Nativ
 	return out, nil
 }
 
+// stripNativeLibTimeout bounds one llvm-strip spawn (FIMP-25).
+// Package var (same shape as javaVersionProbeTimeout) so tests can
+// shorten it.
+var stripNativeLibTimeout = 5 * time.Minute
+
 // stripNativeLib runs llvm-strip --strip-all over one staged .so.
 // --strip-all removes the symbol table and debug info; the dynamic
 // symbols JNI needs (the Java_<Class>_<method> exports) live in
 // .dynsym, which --strip-all keeps. The command is run with no
 // shell, so no quoting or separator rules differ between OSes.
 func stripNativeLib(stripTool, path string) error {
-	cmd := exec.Command(stripTool, "--strip-all", path)
-	out, err := cmd.CombinedOutput()
+	// Bounded at 5 minutes (generous: stripping one .so takes well
+	// under a second) through ProcessRunner — NOT a bare
+	// exec.CommandContext(...).CombinedOutput(): a grandchild
+	// holding the pipe open blocks CombinedOutput past the deadline
+	// (the deadline kills the child, but nobody reaps the drain —
+	// D-P2-5 / NEW-17). ProcessRunner's runCombined bounds the
+	// drain by the same budget and closes the pipe on expiry.
+	pr := &utils.ProcessRunner{Timeout: stripNativeLibTimeout}
+	out, err := pr.RunOutput(stripTool, []string{"--strip-all", path}, nil)
 	if err != nil {
-		msg := strings.TrimSpace(string(out))
+		msg := strings.TrimSpace(out)
 		if msg != "" {
 			return fmt.Errorf("%v: %s", err, msg)
 		}
