@@ -199,7 +199,17 @@ func (b *CacheBox) saveWithMerge(merge bool) error {
 	release := b.acquireLock()
 	defer release()
 	data := b.data
-	if merge && (len(b.dirty) > 0 || len(b.deleted) > 0) {
+	// R2-R7: a merged save ALWAYS merges against the on-disk
+	// file — not only when this handle has dirty/deleted keys.
+	// The old condition skipped the merge when nothing was
+	// dirty, so the save overwrote the file with this handle's
+	// stale in-memory map and wiped keys a concurrent writer
+	// added since this handle opened. Live via PutAll({}) — a
+	// sync that resolved zero new artifacts marks nothing dirty
+	// and then overwrote the box. With nothing dirty or deleted
+	// the merged result is exactly what is on disk, and the
+	// in-memory refresh below picks up the concurrent keys.
+	if merge {
 		if disk, err := readBoxFileUnlocked(b.filepath); err == nil {
 			merged := make(map[string]Artifact, len(disk)+len(b.dirty))
 			for k, v := range disk {
