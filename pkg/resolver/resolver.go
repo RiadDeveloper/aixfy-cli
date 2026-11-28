@@ -791,13 +791,23 @@ func lookupVersionProperty(name string, props map[string]string, dependentPom *P
 // today: kotlinx-coroutines-core-jvm references kotlinx.atomicfu.*
 // classes, yet no coroutines POM declares atomicfu — the dependency
 // lives only in the Gradle module metadata (.module). The returned
-// dependencies are synthetic compile-scope edges, so the existing
+// dependencies are synthetic edges, so the existing
 // recursion resolves them exactly like POM-declared ones (including
 // the atomicfu -> atomicfu-jvm pom chain). Nothing is added when
 // the POM already declares atomicfu, or when the atomicfu version
 // cannot be determined — a missing edge is warned about, never
 // guessed at with a wrong version.
-func (ar *ArtifactResolver) supplementMissingDeps(pom *Pom, existing []Dependency) []Dependency {
+//
+// R2-R5: the synthetic edge inherits the scope of the artifact it
+// supplements (the scope of this resolve frame): a provided-only
+// coroutines root used to gain a compile-scoped atomicfu edge, so
+// the atomicfu classes shipped into the .aix while the coroutines
+// classes they belong to did not. A compile/runtime root keeps a
+// compile/runtime edge; a test root gets a test edge. Any other
+// frame scope (system, import, empty) keeps the old compile edge:
+// those have no well-defined transitive scope here, and the
+// classes must stay available rather than vanish.
+func (ar *ArtifactResolver) supplementMissingDeps(pom *Pom, existing []Dependency, scope Scope) []Dependency {
 	if pom.GroupID != "org.jetbrains.kotlinx" || pom.ArtifactID != "kotlinx-coroutines-core-jvm" {
 		return nil
 	}
@@ -821,11 +831,20 @@ func (ar *ArtifactResolver) supplementMissingDeps(pom *Pom, existing []Dependenc
 		fmt.Fprintf(os.Stderr, "Warning: kotlinx-atomicfu %s is not available in any configured repository, so it is not added to the kotlinx-coroutines-core-jvm %s closure and ProGuard may fail on unresolved kotlinx.atomicfu.* references.\n", version, pom.Version)
 		return nil
 	}
+	edgeScope := ScopeCompileMediated
+	switch scope {
+	case ScopeRuntime:
+		edgeScope = ScopeRuntimeMediated
+	case ScopeProvided:
+		edgeScope = ScopeProvidedMediated
+	case ScopeTest:
+		edgeScope = ScopeTestMediated
+	}
 	return []Dependency{{
 		GroupID:    "org.jetbrains.kotlinx",
 		ArtifactID: artifact,
 		Version:    version,
-		Scope:      ScopeCompileMediated,
+		Scope:      edgeScope,
 	}}
 }
 
@@ -1201,7 +1220,7 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 	// dependency (only the .module file does). Supplement the
 	// filtered dependencies with the missing edge, resolved through
 	// the normal recursion below, so the closure is complete.
-	filteredDeps = append(filteredDeps, ar.supplementMissingDeps(pom, filteredDeps)...)
+	filteredDeps = append(filteredDeps, ar.supplementMissingDeps(pom, filteredDeps, scope)...)
 
 	var results []Artifact
 	var depCoordinates []string
@@ -1233,7 +1252,27 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 		}
 
 		// Recursively resolve dependency
-		subRes, err := ar.resolveArtifact(depCoord, Scope(dep.Scope), childExclude, exclude)
+		//
+		// R2-R5: Maven scope derivation — a compile/runtime
+		// transitive of a provided artifact is provided, not
+		// compile/runtime: resolving it with its declared scope
+		// shipped classes of a library the project deliberately
+		// kept out of the .aix. The synthetic atomicfu edge
+		// inherits the provided scope in supplementMissingDeps,
+		// but its own transitive — atomicfu-jvm, declared
+		// compile in atomicfu's POM — came through this same
+		// path and stayed compile, so the atomicfu classes
+		// shipped anyway. The scope filter above already admits
+		// only compile/runtime deps under a provided frame;
+		// derivation only renames their effective scope, so a
+		// provided-only chain stays provided end to end (and
+		// DeduplicateVersions still promotes a winner that a
+		// compile root also reaches — FP1-1).
+		childScope := Scope(dep.Scope)
+		if scope == ScopeProvided && (dep.Scope == ScopeCompileMediated || dep.Scope == ScopeRuntimeMediated) {
+			childScope = ScopeProvided
+		}
+		subRes, err := ar.resolveArtifact(depCoord, childScope, childExclude, exclude)
 		if err != nil {
 			return nil, err
 		}
