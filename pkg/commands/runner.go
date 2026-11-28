@@ -1182,6 +1182,25 @@ you already have is refused unless --force is given.`,
 	apkCmd.Flags().BoolVar(&apkBuildFlag, "build", false, "Build the extension first, even when a .aix is already in out/.")
 	apkCmd.Flags().StringVarP(&apkOutputFlag, "output", "o", "", "Write the APK to this path instead of out/<project>-test.apk.")
 
+	// Size Command — breaks a built .aix down by group and
+	// biggest class, so the author can see where the bytes went
+	// against the 4 MB Designer limit. Read-only. See size.go.
+	// --verbose is the global -v flag: with it, every entry is
+	// listed, largest first.
+	var sizeCmd = &cobra.Command{
+		Use:   "size [file.aix]",
+		Short: "Shows where a built .aix spends its bytes — groups and biggest classes against the 4 MB Designer limit.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 1 {
+				return fmt.Errorf("want `aixfy size [file.aix]` — at most one .aix path; with no argument the .aix in out/ is sized")
+			}
+			return nil
+		},
+		Run: func(cmd *cobra.Command, args []string) {
+			os.Exit(runSizeCommand(args))
+		},
+	}
+
 	// Doctor Command — checks the machine and the install for everything a
 	// build needs, and says exactly what is broken and how to fix it.
 	var doctorYmlFlag string
@@ -1360,7 +1379,7 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, apkCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, apkCmd, sizeCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can

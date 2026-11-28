@@ -57,6 +57,7 @@ Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extens
 | **`aixfy test`** | Runs the extension's unit tests from `test/` with JUnit 5 (JUnit 4 tests work too). Run `aixfy test --init` once to scaffold a test file for each component, then write plain JUnit tests against your component — no phone or emulator needed. `--filter` runs the tests whose class name contains the given text (it can match more than one class), `--list` lists the tests without running them. |
 | **`aixfy check [file.aix]`** | Validates a built `.aix` the way the Designer would — descriptor, build info, classes, libraries, assets, size — before you upload it. With no argument it checks the `.aix` in `out/`. A real defect fails loudly naming the exact problem; an oversize `.aix` warns loudly but still passes, same as the build. |
 | **`aixfy apk [file.aix]`** | Builds a signed test APK for the extension, so you can install it on a phone and see the component actually load without opening the Designer. With no argument it packages the `.aix` in `out/` (building the extension first if there is none); `--build` rebuilds even when one is there, `-o` picks the output path. The APK is verified before it is reported — signature, zipalign, badging, and a dex read proving every component class is inside. |
+| **`aixfy size [file.aix]`** | Shows where a built `.aix` spends its bytes — a per-group breakdown and the biggest classes in each jar, against the 4 MB Designer limit. Read-only; it never modifies the `.aix`. With no argument it sizes the `.aix` in `out/`; `--verbose` (`-v`) lists every entry, largest first. |
 | **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java` creates the package `com.test.myext` — the extension name is appended to the package you give). Language must be Java or Kotlin; anything else is rejected.<br><br>Missing `-p`/`-a`/`-l` flags prompt interactively. New projects have versioned output on by default.<br><br>Add `--ide intellij|eclipse|vscode|all` (default `all`) to pick which editor files get generated.<br><br>`--case-sensitive` keeps the typed case in the project and package names instead of normalising them (validity checks still apply).<br><br>`--all` writes the full `aixfy.yml` key set with defaults instead of the starter set — aixfy's own key set, since Fast's `-all` output is not public. |
 | **`aixfy ide`** | Regenerates the IntelliJ, Eclipse, and VS Code editor files for the project in the current directory, from the dependencies as resolved by the last sync. Run it after `aixfy sync` — editing `aixfy.yml` alone does not change what the editor sees until the new resolution is synced (a build syncs when it needs to, so building refreshes them too).<br><br>If the yml changed since the last sync, `aixfy ide` warns and names the added/removed dependencies.<br><br>Same `--ide` flag as `create` to pick one editor. |
 | **`aixfy ci`** | Generates a GitHub Actions workflow (`.github/workflows/build.yml`) that builds this extension on push to main, pull requests, or manual dispatch (ubuntu-latest, checkout → Temurin JDK → install aixfy → `aixfy sync` → `aixfy build` → upload `out/*.aix`).<br><br>The JDK version follows the project's `java_home` when set (floored at 17), else 17.<br><br>Opt-in only (never written by `create`); an existing workflow is not overwritten without `--force`; `--dry-run` prints it instead of writing.<br><br>Note: aixfy itself lives in a private repo, so the install step needs a token with read access to it — see the comment at the top of the generated file. |
@@ -336,6 +337,44 @@ Before reporting success the command verifies the finished APK four ways — `ap
 What it needs: a JDK (javac, java, keytool) and the Android SDK build-tools (`aapt2`, `zipalign`, `apksigner` — `ANDROID_HOME` or `ANDROID_SDK_ROOT`, or the tools on PATH). A missing tool fails loudly naming the tool and how to install it (`sdkmanager "build-tools;36.0.0"`), never with a fake success. The `.aix` is also validated with `aixfy check` first — an `.aix` the Designer would refuse is refused here too.
 
 Two honest limits: installing and launching on a phone cannot be checked from here, so that part stays unverified until you install it — the screen tells you what loaded. And the screen instantiates components but runs no blocks, so a component that only fails when a block runs is not caught here.
+
+### `aixfy size`
+
+`aixfy size` shows where a built `.aix` spends its bytes — so when the file is big (or over the 4 MB Designer limit) you can see what to shrink, instead of guessing from `ls -l`:
+
+```
+aixfy size
+aixfy size out/com.example.myext-v1.0.aix
+aixfy size --verbose
+```
+
+With no argument it sizes the `.aix` in `out/` (exactly one must be there); pass a path to size a specific file. It is read-only — it never modifies the `.aix` or the project — and a missing or unreadable `.aix` fails loudly. What it prints, for AdMob:
+
+```
+Size: out/com.riaddeveloper.admob-v1.0.0.aix — 1642024 B (1.57 MB)
+Designer limit: 4.00 MB (4194304 B) — 2552280 B (2.43 MB) headroom
+
+Breakdown (uncompressed sizes, largest first):
+  files/AndroidRuntime.jar     1229387 B   1.17 MB   59.4%  (1 entry)
+  classes.jar                   355592 B  347.26 KB   17.2%  (1 entry)
+  aars/                         300558 B  293.51 KB   14.5%  (18 entries)
+  components.json               105943 B  103.46 KB    5.1%  (1 entry)
+  files/                         76784 B   74.98 KB    3.7%  (1 entry)
+  aiwebres/                       1540 B    1.50 KB    0.1%  (1 entry)
+  Total (uncompressed)         2069804 B   1.97 MB  100.0%
+File on disk: 1642024 B (1.57 MB) — compression saves 427780 B (417.75 KB)
+
+Largest classes in files/AndroidRuntime.jar:
+  com.google.android.gms.internal.ads.b0               65079 B  63.55 KB
+  com.google.android.gms.internal.consent_sdk.pe       31410 B  30.67 KB
+  ...
+```
+
+Two numbers are kept apart on purpose, because conflating them makes the breakdown not add up: the groups are UNCOMPRESSED entry sizes — what is inside the `.aix`, what `unzip -l` reports, and what the table sums to — while the Designer limit counts the FILE on disk, which is smaller because the zip is deflated. So the headroom line is computed from the file size, and the line under the table reconciles the two (entries total vs file on disk, and what compression saved). An oversize `.aix` prints how much it is over the limit, but still exits 0 — `size` reports, it never fails a build.
+
+Below the groups, the 10 biggest classes in each jar are listed. For `files/AndroidRuntime.jar` — a plain jar — each `.class` entry's size is read straight from the zip, so the numbers match `unzip -l` on the jar exactly. For `classes.jar` the classes live in `classes.dex`, not as `.class` files, so the dex is parsed and each class is sized by its own code (its class-data plus its methods' code items). That is an estimate, and it says so: a dex stores no per-class size, the shared string/type pools belong to no single class, so the per-class sizes sum to less than the dex itself — the section names the dex's own uncompressed size so the gap is visible. A class with no code sizes 0.
+
+`--verbose` (`-v`, the global flag) lists every entry in the `.aix`, largest first, between the groups table and the top classes; the default stays compact — groups and top 10 classes only. A jar inside the `.aix` that cannot be read for its top classes warns loudly on stderr but still prints the breakdown, since the group sizes come from the outer zip and are unaffected.
 
 ### Version-bump guard
 

@@ -148,6 +148,14 @@ func pluralS(n int) string {
 // resolveCheckTarget picks the .aix to check: an explicit path, or
 // the single .aix in out/ when no argument is given.
 func resolveCheckTarget(args []string) (string, error) {
+	return resolveAixTarget(args, "check")
+}
+
+// resolveAixTarget picks the .aix for a command that reads one:
+// an explicit path, or the single .aix in out/ when no argument
+// is given. cmdName is the invoking command ("check", "size",
+// ...) so the errors name the command the developer ran.
+func resolveAixTarget(args []string, cmdName string) (string, error) {
 	if len(args) > 0 {
 		path := args[0]
 		if !strings.HasSuffix(strings.ToLower(path), ".aix") {
@@ -172,7 +180,7 @@ func resolveCheckTarget(args []string) (string, error) {
 	}
 	switch len(matches) {
 	case 0:
-		return "", fmt.Errorf("no .aix in out/ — run `aixfy build` first, or pass the .aix path explicitly (`aixfy check path/to/file.aix`)")
+		return "", fmt.Errorf("no .aix in out/ — run `aixfy build` first, or pass the .aix path explicitly (`aixfy %s path/to/file.aix`)", cmdName)
 	case 1:
 		return matches[0], nil
 	default:
@@ -181,7 +189,7 @@ func resolveCheckTarget(args []string) (string, error) {
 			names[i] = filepath.Base(m)
 		}
 		sort.Strings(names)
-		return "", fmt.Errorf("out/ holds %d .aix files (%s) — pass the one to check explicitly (`aixfy check out/<name>.aix`)", len(matches), strings.Join(names, ", "))
+		return "", fmt.Errorf("out/ holds %d .aix files (%s) — pass the one to %s explicitly (`aixfy %s out/<name>.aix`)", len(matches), strings.Join(names, ", "), cmdName, cmdName)
 	}
 }
 
