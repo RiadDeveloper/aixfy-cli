@@ -1,6 +1,7 @@
 package buildstate
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -292,5 +293,81 @@ func TestFingerprintCoversToolJars(t *testing.T) {
 		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
 			t.Fatalf("restore %s: %v", rel, err)
 		}
+	}
+}
+
+// FIMP-3: the fingerprint must cover the precompiled Deannotate class
+// (tools/deannotate/Deannotate.class) and the build-libs (dev-tools)
+// box — a rebuilt class or a re-downloaded Xtend fallback engine jar
+// used to leave the fingerprint untouched, so an incremental build
+// skipped on the previous good .aix.
+func TestFingerprintCoversDeannotateAndBuildLibs(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+
+	// A tool-tree marker: ResolveFilePath only looks under roots
+	// that actually hold a tool tree, and a bare tools/ dir alone
+	// is not one — same shape as TestFingerprintCoversToolJars,
+	// whose compilers//optimizers/ fixtures mark the tree.
+	if err := os.MkdirAll(filepath.Join(fs.Cwd, "compilers"), 0755); err != nil {
+		t.Fatalf("mkdir compilers marker: %v", err)
+	}
+
+	classPath := filepath.Join(fs.Cwd, "tools", "deannotate", "Deannotate.class")
+	if err := os.MkdirAll(filepath.Dir(classPath), 0755); err != nil {
+		t.Fatalf("mkdir deannotate: %v", err)
+	}
+	if err := os.WriteFile(classPath, []byte("deannotate-v1"), 0644); err != nil {
+		t.Fatalf("write Deannotate.class: %v", err)
+	}
+
+	// The engine jar lives outside the project dir, so nothing but
+	// the build-libs box entry can see it.
+	engineJar := filepath.Join(t.TempDir(), "engine.jar")
+	if err := os.WriteFile(engineJar, []byte("engine-v1"), 0644); err != nil {
+		t.Fatalf("write engine jar: %v", err)
+	}
+	boxDir := cacheDir(fs)
+	if err := os.MkdirAll(boxDir, 0755); err != nil {
+		t.Fatalf("mkdir cache: %v", err)
+	}
+	box := map[string]map[string]string{
+		"org.eclipse.xtend:org.eclipse.xtend.core:2.38.0": {"artifactFile": engineJar},
+	}
+	boxBytes, err := json.Marshal(box)
+	if err != nil {
+		t.Fatalf("marshal box: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(boxDir, "build-libs.json"), boxBytes, 0644); err != nil {
+		t.Fatalf("write build-libs box: %v", err)
+	}
+
+	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+
+	if err := os.WriteFile(classPath, []byte("deannotate-v2"), 0644); err != nil {
+		t.Fatalf("rewrite Deannotate.class: %v", err)
+	}
+	edited, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after editing Deannotate.class: %v", err)
+	}
+	if edited == base {
+		t.Fatalf("editing Deannotate.class did not change the fingerprint")
+	}
+	if err := os.WriteFile(classPath, []byte("deannotate-v1"), 0644); err != nil {
+		t.Fatalf("restore Deannotate.class: %v", err)
+	}
+
+	if err := os.WriteFile(engineJar, []byte("engine-v2"), 0644); err != nil {
+		t.Fatalf("rewrite engine jar: %v", err)
+	}
+	edited, err = ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after editing build-libs jar: %v", err)
+	}
+	if edited == base {
+		t.Fatalf("editing a build-libs box jar did not change the fingerprint")
 	}
 }

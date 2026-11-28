@@ -413,6 +413,19 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 			}
 		}
 	}
+	// The precompiled Deannotate class (tools/deannotate/
+	// Deannotate.class, built by scripts/build-deannotate-class.sh):
+	// a rebuilt class changes the deannotated sources jar while
+	// every project input stays identical, so it must invalidate
+	// the incremental skip like every other tool jar above — a
+	// rebuild used to ship the previous good .aix once (FIMP-3).
+	// Missing is skipped, not an error: the build falls back to
+	// the Deannotate.java source launch when the class is absent.
+	if path, err := fs.ResolveFilePath("tools", "deannotate", "Deannotate.class"); err == nil {
+		if _, sha, err := HashFile(path); err == nil {
+			fmt.Fprintf(h, "tool:deannotate/Deannotate.class:%s\n", sha)
+		}
+	}
 	// R8/D8: optimizers/r8/d8.jar in the new layout, tools/d8.jar
 	// in the old one. ResolveFilePath translates the new name to
 	// the old one, so the first lookup covers both; the explicit
@@ -639,7 +652,14 @@ func cacheDir(fs *services.FileService) string {
 // boxes (provided dependencies live there, not in the project box).
 // Box keys sometimes carry a packaging suffix (":aar"/":jar"), so a
 // lookup tries the bare coordinate first, then the suffixed forms.
-// Missing files are skipped, not errors.
+// The build-libs (dev-tools) box is hashed wholesale on top: it
+// holds the toolchains `aixfy sync` fetches for the build itself —
+// the Xtend batch-compiler engine tree (the fallback when the
+// bundled AixfyXtend driver jar is absent), the Kotlin embeddable
+// compiler, R8 — none of which last_sync.json names (it lists
+// project dependencies only). A re-downloaded engine jar used to
+// leave the fingerprint untouched (FIMP-3). Missing files are
+// skipped, not errors.
 func hashCachedArtifacts(h io.Writer, fs *services.FileService) {
 	hashOne := func(label, path string) {
 		if path == "" {
@@ -691,6 +711,13 @@ func hashCachedArtifacts(h io.Writer, fs *services.FileService) {
 				}
 			}
 		}
+	}
+	// The build-libs (dev-tools) box wholesale (FIMP-3): a changed
+	// dev tool can change the output, and the cost of
+	// over-invalidation here is one rebuild. Entries already added
+	// above (same path) are deduped by add().
+	for coord, path := range loadCacheBox(filepath.Join(cacheDir(fs), utils.BuildLibsBoxName+".json")) {
+		add(coord, path)
 	}
 	sort.Strings(files)
 	for _, f := range files {
