@@ -457,3 +457,58 @@ func TestDoctorProbesTimeOut(t *testing.T) {
 		t.Fatalf("hanging java (R8): check = %+v, want a warn", r8check)
 	}
 }
+
+// FIMP-28: checkTermux must apply the same JDK floor as checkJava
+// (< 11 fails, < 17 warns). On Termux-on-Android checkJava never
+// runs, so checkTermux is the only javac check — JDK 8 used to
+// pass doctor and fail only at build time.
+func TestFIMP28_CheckTermuxJDKFloor(t *testing.T) {
+	base := t.TempDir()
+	binDir := filepath.Join(base, "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("JAVA_HOME", "")
+	proj := filepath.Join(base, "proj")
+	if err := os.MkdirAll(proj, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeJavac := func(version string) {
+		t.Helper()
+		script := "#!/bin/sh\necho \"javac " + version + "\" >&2\n"
+		if err := os.WriteFile(filepath.Join(binDir, "javac"), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// JDK 8 (legacy "1.8.0" form): fail, naming the floor.
+	writeJavac("1.8.0_392")
+	check := testDoctorCommand(t, proj).checkTermux()
+	if check.status != "fail" {
+		t.Fatalf("javac 8: status = %q, want fail: %+v", check.status, check)
+	}
+	if !strings.Contains(check.detail, "need JDK 11 or newer") {
+		t.Fatalf("javac 8: detail %q must name the JDK 11 floor", check.detail)
+	}
+	if !strings.Contains(check.fix, "pkg install openjdk-17") {
+		t.Fatalf("javac 8: fix %q must give the Termux install command", check.fix)
+	}
+
+	// JDK 11: warn, not ok.
+	writeJavac("11.0.21")
+	check = testDoctorCommand(t, proj).checkTermux()
+	if check.status != "warn" {
+		t.Fatalf("javac 11: status = %q, want warn: %+v", check.status, check)
+	}
+	if !strings.Contains(check.detail, "17+ recommended") {
+		t.Fatalf("javac 11: detail %q must recommend 17+", check.detail)
+	}
+
+	// JDK 17: ok.
+	writeJavac("17.0.9")
+	check = testDoctorCommand(t, proj).checkTermux()
+	if check.status != "ok" {
+		t.Fatalf("javac 17: status = %q, want ok: %+v", check.status, check)
+	}
+}

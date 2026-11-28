@@ -334,7 +334,11 @@ func isTermux() bool {
 // checkTermux runs only under Termux (see Run): a phone has no JDK
 // until the user installs one, and the desktop JDK advice from
 // checkJava does not apply there. A missing JDK is a fail with the
-// Termux install command; a present JDK is an ok with its version.
+// Termux install command; a present JDK is an ok with its version —
+// unless it is below the same JDK floor checkJava applies (< 11
+// fails, < 17 warns: FIMP-28 — on Termux this is the only javac
+// check, since checkJava does not run on Android, so JDK 8 used to
+// pass doctor and fail only at build time).
 func (d *DoctorCommand) checkTermux() doctorCheck {
 	name := "Termux (Android)"
 	javacPath, err := exec.LookPath("javac")
@@ -351,8 +355,9 @@ func (d *DoctorCommand) checkTermux() doctorCheck {
 	}
 	m := javacVersionRe.FindStringSubmatch(string(out))
 	ver := ""
+	major := 0
 	if m != nil {
-		major, _ := strconv.Atoi(m[1])
+		major, _ = strconv.Atoi(m[1])
 		if major == 1 && m[2] != "" {
 			major, _ = strconv.Atoi(m[2])
 		}
@@ -360,6 +365,13 @@ func (d *DoctorCommand) checkTermux() doctorCheck {
 	}
 	if ver == "" {
 		ver = strings.TrimSpace(string(out))
+	}
+	// Same JDK floor as checkJava: < 11 fails, < 17 warns.
+	if m != nil && major < 11 {
+		return doctorCheck{name, "fail", ver + " (need JDK 11 or newer)", "Install OpenJDK 17 in Termux: `pkg install openjdk-17`, then run `aixfy doctor` again."}
+	}
+	if m != nil && major < 17 {
+		return doctorCheck{name, "warn", ver + " (17+ recommended; JDK 11–16 is Java-only — Kotlin projects need 17+)", "JDK 17+ is recommended — install it in Termux: `pkg install openjdk-17`."}
 	}
 	return doctorCheck{name, "ok", "JDK found (" + ver + ")", ""}
 }
