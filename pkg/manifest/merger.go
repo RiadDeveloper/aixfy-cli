@@ -170,11 +170,22 @@ func Serialize(node *Node, indent int) string {
 // already declares that URI (first declaration per URI wins, same
 // rule as the old root-only loop). Used by Merge so a library
 // prefix declared on a non-root element survives serialization.
+//
+// R2-M2: a prefix is only unique per URI, not per document —
+// when dst already binds the same prefix to a DIFFERENT URI,
+// appending the library's declaration verbatim puts two
+// xmlns:foo attributes on one element, which is malformed XML
+// (aapt rejects the merged manifest). The colliding library
+// prefix is rebound to a fresh prefix (foo2, foo3, ...) instead,
+// and every declaration of that prefix for that URI in src's
+// tree is renamed with it, so the clones Merge makes afterwards
+// carry the new prefix too.
 func carryNamespaces(dst, src *Node) {
 	if src == nil || dst == nil {
 		return
 	}
-	for _, attr := range src.Attrs {
+	for i := range src.Attrs {
+		attr := &src.Attrs[i]
 		if attr.Name.Space == "xmlns" && attr.Name.Local != "" {
 			declared := false
 			for _, dstAttr := range dst.Attrs {
@@ -183,13 +194,64 @@ func carryNamespaces(dst, src *Node) {
 					break
 				}
 			}
-			if !declared {
-				dst.Attrs = append(dst.Attrs, attr)
+			if declared {
+				continue
 			}
+			prefix := attr.Name.Local
+			if dstHasPrefix(dst, prefix) {
+				// Same prefix, different URI (the same-URI
+				// case was skipped above): rebind the
+				// library side to a fresh prefix.
+				prefix = freshPrefix(dst, prefix)
+				renamePrefixInTree(src, attr.Name.Local, attr.Value, prefix)
+			}
+			carried := *attr
+			carried.Name.Local = prefix
+			dst.Attrs = append(dst.Attrs, carried)
 		}
 	}
 	for _, child := range src.Children {
 		carryNamespaces(dst, child)
+	}
+}
+
+// dstHasPrefix reports whether dst already declares an xmlns
+// prefix (for any URI).
+func dstHasPrefix(dst *Node, prefix string) bool {
+	for _, attr := range dst.Attrs {
+		if attr.Name.Space == "xmlns" && attr.Name.Local == prefix {
+			return true
+		}
+	}
+	return false
+}
+
+// freshPrefix returns base+"2", base+"3", ... — the first spelling
+// dst does not already declare as an xmlns prefix.
+func freshPrefix(dst *Node, base string) string {
+	for i := 2; ; i++ {
+		candidate := base + strconv.Itoa(i)
+		if !dstHasPrefix(dst, candidate) {
+			return candidate
+		}
+	}
+}
+
+// renamePrefixInTree renames every xmlns:old="uri" declaration in
+// the tree to xmlns:new="uri". Element/attribute names need no
+// change: Go's decoder records them by URI, and serialization
+// re-derives the prefix from the URI via collectPrefixes.
+func renamePrefixInTree(node *Node, old, uri, fresh string) {
+	if node == nil {
+		return
+	}
+	for i := range node.Attrs {
+		if node.Attrs[i].Name.Space == "xmlns" && node.Attrs[i].Name.Local == old && node.Attrs[i].Value == uri {
+			node.Attrs[i].Name.Local = fresh
+		}
+	}
+	for _, child := range node.Children {
+		renamePrefixInTree(child, old, uri, fresh)
 	}
 }
 
