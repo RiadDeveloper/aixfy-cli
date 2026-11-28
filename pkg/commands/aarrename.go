@@ -1189,50 +1189,22 @@ func (bc *BuildCommand) renameBuildInfosClasses(classMap map[string]string, orig
 // up to the opening quote, group 2 the value, group 3 the quote.
 var androidNameRe = regexp.MustCompile(`(android:name\s*=\s*")([^"]*)(")`)
 
-// metaDataElementRe matches one whole <meta-data ...> element,
-// self-closing or with a closing tag. renameAndroidNames leaves
-// such spans untouched (see below).
-var metaDataElementRe = regexp.MustCompile(`(?s)<meta-data\b.*?(?:/>|</meta-data\s*>)`)
-
 // renameAndroidNames replaces every android:name value in an XML
 // element string that names a relocated class with its repacked
 // name. Values that name nothing in the map — intent actions,
 // meta-data keys, library names — are left untouched. The match
 // keeps its original spacing; only the name itself is swapped.
-//
-// R2-M5: an android:name inside a nested <meta-data> element is
-// NOT renamed, even when it equals a relocated class. A meta-data
-// name is an opaque key (resrename.go S-3), not a class reference
-// — renaming it breaks the key the library code looks up. Only
-// the component element's own android:name (and android:name
-// attributes on other non-meta-data elements in the string) are
-// renamed.
 func renameAndroidNames(s string, classMap map[string]string, origPkgs []string) string {
-	rename := func(seg string) string {
-		return androidNameRe.ReplaceAllStringFunc(seg, func(m string) string {
-			parts := androidNameRe.FindStringSubmatch(m)
-			if parts == nil {
-				return m
-			}
-			if renamed, ok := resolveClassName(parts[2], classMap, origPkgs); ok {
-				return parts[1] + renamed + parts[3]
-			}
+	return androidNameRe.ReplaceAllStringFunc(s, func(m string) string {
+		parts := androidNameRe.FindStringSubmatch(m)
+		if parts == nil {
 			return m
-		})
-	}
-	spans := metaDataElementRe.FindAllStringIndex(s, -1)
-	if len(spans) == 0 {
-		return rename(s)
-	}
-	var out strings.Builder
-	pos := 0
-	for _, span := range spans {
-		out.WriteString(rename(s[pos:span[0]]))
-		out.WriteString(s[span[0]:span[1]])
-		pos = span[1]
-	}
-	out.WriteString(rename(s[pos:]))
-	return out.String()
+		}
+		if renamed, ok := resolveClassName(parts[2], classMap, origPkgs); ok {
+			return parts[1] + renamed + parts[3]
+		}
+		return m
+	})
 }
 
 // resolveClassName maps a name as written in a build-info string to
