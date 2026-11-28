@@ -1,9 +1,9 @@
 #!/bin/bash
-# Manual rebuild of the Gradle launcher jar (tools/aixfy-gradle-9.9.2.jar)
+# Manual rebuild of the Gradle launcher jar (tools/aixfy-gradle-9.9.3.jar)
 # without Gradle (Gradle daemon TCP is blocked by the sandbox runtime).
 # Mirrors aixfy-gradle-package/build.gradle.kts (kotlinc, jvmToolchain 11,
 # shadowJar of gradle-tooling-api + slf4j-simple + stdlib, embedding the
-# gradle-9.9.2-bin.zip resource). The module's own classes are obfuscated
+# gradle-9.9.3-bin.zip resource). The module's own classes are obfuscated
 # with ProGuard 7.4.2 (own code only — the ~140 MB tooling API stays a
 # library jar) and the final jar is signed with jarsigner
 # (docs/jar-security.md §3).
@@ -21,20 +21,22 @@
 #      relocation, and the ONLY entry the tooling-api shares with any
 #      other merged jar (kotlin-stdlib, slf4j-simple, slf4j-api) is
 #      META-INF/MANIFEST.MF, which is the shadow jar's own manifest
-#      and is never touched. The 9.9.1 -> 9.9.2 tooling-api POMs
+#      and is never touched. The 9.9.2 -> 9.9.3 tooling-api POMs
 #      differ only in the version number (sole dependency slf4j-api
 #      2.0.17 in both), so no transitive jar is added or lost.
-#   2. the embedded distribution: gradle-9.9.1-bin.zip out,
-#      gradle-9.9.2-bin.zip in (SHA-256 verified against the checksum
+#   2. the embedded distribution: gradle-9.9.2-bin.zip out,
+#      gradle-9.9.3-bin.zip in (SHA-256 verified against the checksum
 #      published by services.gradle.org).
 #   3. this module's own classes + .kotlin_module, freshly compiled
 #      with kotlinc against the new tooling-api (Main.kt's default
-#      version is 9.9.2).
-#   4. the kotlin-stdlib payload: the base jar was built against
-#      1.9.24, the module's build file pins 2.4.21, so the old stdlib
-#      entries are dropped and the 2.4.21 ones added — the same
-#      surgical swap as the tooling-api (the tooling-api carries no
-#      kotlin/ entries, so the two payloads cannot overlap).
+#      version is 9.9.3).
+#   4. the kotlin-stdlib payload: the build file pins 2.4.21, and
+#      the shipped jar already carries 2.4.21 (the 9.9.2 rebuild
+#      swapped it in) — so the drop set covers BOTH the 1.9.24
+#      entries (a base jar that was never rebuilt) and the 2.4.21
+#      entries, and the 2.4.21 ones are added fresh. The same
+#      surgical swap as the tooling-api (the tooling-api carries
+#      no kotlin/ entries, so the two payloads cannot overlap).
 # Everything else — slf4j-simple 1.7.36, slf4j-api 2.0.17, the
 # manifest — is byte-identical to the shipped jar, because those
 # versions did not change.
@@ -53,23 +55,28 @@
 # with AIXFY_HOME_DIR. No absolute /home/hatch paths are hardcoded.
 set -euo pipefail
 
-GRADLE_VERSION="9.9.2"
-# Same-version rebuild: the base is the current shipped jar itself
-# (there is no 9.9.1 jar in the tree — it was never committed). At the
-# same version the tooling-api swap (0 dropped, 0 added, all replaced)
-# and the embedded-distribution swap are no-ops; only this module's
-# own classes (freshly compiled + obfuscated) change. To bump the
-# Gradle version, set PREV_VERSION to the currently shipped version
-# and GRADLE_VERSION to the new one.
+GRADLE_VERSION="9.9.3"
+# Bump: the base is the currently shipped jar
+# (tools/aixfy-gradle-9.9.2.jar), and the swap replaces its 9.9.2
+# payload with the 9.9.3 one. To bump the Gradle version again, set
+# PREV_VERSION to the currently shipped version and GRADLE_VERSION
+# to the new one. (A same-version rebuild would set both to the
+# shipped version; then the tooling-api and distribution swaps are
+# no-ops and only this module's own classes change.)
 PREV_VERSION="9.9.2"
 # SHA-1 of gradle-tooling-api-$GRADLE_VERSION.jar as published on
 # repo.gradle.org (Gradle's own repo; the artifact is NOT on Maven
 # Central). Verify with: sha1sum <jar> (the .sha1 file beside it on
 # the repo carries the bare hash, no filename).
-TOOLING_API_SHA1="5a34432c70ccca685eba009056adb30b7882d2a2"
+TOOLING_API_SHA1="71ddca1b69e6b80a014d0fef4ab09defb7dc6328"
+# SHA-1 of gradle-tooling-api-$PREV_VERSION.jar, same source — the
+# drop set when the old jar is no longer in the Gradle cache (it is
+# the value this script carried for 9.9.2 before the bump; the
+# download below verifies it before trusting it).
+OLD_TOOLING_API_SHA1="5a34432c70ccca685eba009056adb30b7882d2a2"
 # SHA-256 of gradle-$GRADLE_VERSION-bin.zip as published by
 # https://services.gradle.org/distributions/ (checksumUrl beside it).
-GRADLE_ZIP_SHA256="971fcd7150ca4ba04852c0b2ca0d2d0ab9468e14b03473eab19528809914c76b"
+GRADLE_ZIP_SHA256="4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b"
 
 # Portable file hashes: macOS ships shasum, not sha1sum/sha256sum.
 sha1_file() { if command -v sha1sum >/dev/null 2>&1; then sha1sum < "$1" | awk '{print $1}'; else shasum -a 1 < "$1" | awk '{print $1}'; fi; }
@@ -121,9 +128,13 @@ find_jar() {
 }
 KOTLINC=$(find_jar "kotlin-compiler-embeddable-2.4.21.jar")
 STDLIB=$(find_jar "kotlin-stdlib-2.4.21.jar")
-# The stdlib payload baked into the shipped jar is still 1.9.24
-# (build.gradle.kts pins 2.4.21): its entries are the drop set for
-# the stdlib swap below.
+# The stdlib payload baked into the shipped jar is 2.4.21 since the
+# 9.9.2 rebuild (build.gradle.kts pins 2.4.21); the 1.9.24 jar is
+# still read as a safety-net drop set for a base jar that was never
+# rebuilt — the swap below drops both versions' entries and adds
+# 2.4.21's. Without the 2.4.21 names in the drop set, a class 2.4.21
+# added over 1.9.24 (kotlin/ConsistentCopyVisibility) collides with
+# the kept copy and the swap aborts on its duplicate-entry assert.
 OLD_STDLIB=$(find_jar "kotlin-stdlib-1.9.24.jar")
 SLF4J_SIMPLE=$(find_jar "slf4j-simple-1.7.36.jar")
 SLF4J_API=$(find_jar "slf4j-api-2.0.17.jar")
@@ -165,7 +176,16 @@ if [ -z "$OLD_TOOLING_API" ]; then
     # drop set (the swap is a no-op at the same version anyway).
     OLD_TOOLING_API="$TOOLING_API"
   else
-    echo "MISSING: gradle-tooling-api-$PREV_VERSION.jar not in cache (needed as the drop set)"; exit 1
+    # Bump: the old jar is no longer in the Gradle cache either (the
+    # cache only ever held the version the last Gradle run resolved).
+    # Download it from the same repo and verify its SHA-1 — the drop
+    # set must be the exact published $PREV_VERSION entry list.
+    OLD_TOOLING_API="$WORK/gradle-tooling-api-$PREV_VERSION.jar"
+    curl -fsSL -o "$OLD_TOOLING_API" "https://repo.gradle.org/gradle/libs-releases/org/gradle/gradle-tooling-api/$PREV_VERSION/gradle-tooling-api-$PREV_VERSION.jar"
+    [ -s "$OLD_TOOLING_API" ] || { echo "MISSING: download of gradle-tooling-api-$PREV_VERSION.jar failed"; exit 1; }
+    GOT_SHA1=$(sha1_file "$OLD_TOOLING_API")
+    [ "$GOT_SHA1" = "$OLD_TOOLING_API_SHA1" ] || { echo "SHA1 MISMATCH for gradle-tooling-api-$PREV_VERSION.jar: got $GOT_SHA1, want $OLD_TOOLING_API_SHA1"; exit 1; }
+    echo "tooling-api $PREV_VERSION (drop set) downloaded, SHA-1 OK"
   fi
 fi
 
@@ -247,7 +267,10 @@ with zipfile.ZipFile(old_tapi) as z:
 with zipfile.ZipFile(new_tapi) as z:
     new_entries = {i.filename: (i, z.read(i.filename)) for i in z.infolist() if not i.is_dir()}
 # The stdlib payload is swapped the same way (see the header): the
-# base jar was built against 1.9.24, the build file pins 2.4.21.
+# base jar may carry 1.9.24 (never rebuilt) or 2.4.21 (the 9.9.2
+# rebuild swapped it in), so BOTH versions' entry names join the
+# drop set and 2.4.21's entries are added fresh — entries in both
+# sets are replaced, never duplicated.
 # The tooling-api carries no kotlin/ entries, so the two payloads
 # cannot overlap — the duplicate-entry asserts below would catch it
 # if that ever changed.
@@ -257,6 +280,7 @@ with zipfile.ZipFile(new_std) as z:
     for i in z.infolist():
         if not i.is_dir():
             new_entries[i.filename] = (i, z.read(i.filename))
+            old_names.add(i.filename)
 # The only entry either payload shares with another merged jar is the
 # manifest (the shadow jar's own) — never drop or replace it.
 old_names.discard(MANIFEST)

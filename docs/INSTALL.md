@@ -87,7 +87,7 @@ Install root  ($HOME/.aixfy, %USERPROFILE%\.aixfy, or $AIXFY_INSTALL)
   optimizers/           proguard/proguard-7.10.0.jar
                         r8/d8.jar (R8/D8 9.5.33)
   tools/                aixfy-processor.jar, aixfy-desugar.jar, aixfy-relocator.jar,
-                        aixfy-gradle-9.9.2.jar (Gradle launcher), jetifier.jar, ...
+                        aixfy-gradle-9.9.3.jar (Gradle launcher), jetifier.jar, ...
   dependencies/         the dependency store: downloaded Maven artifacts in
                         Maven layout (group/artifact/version/...). This is
                         the built-in Maven engine's cache. Old installs had

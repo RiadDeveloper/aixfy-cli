@@ -227,7 +227,7 @@ build_and_zip android arm64 "AIXFY-arm64-android.zip"       "aixfy"
 # package.sh first if the Kotlin tool jars need rebuilding). A fresh
 # clone without `git lfs pull` only has a 134-byte LFS pointer for
 # the Gradle launcher jar — fail fast instead of shipping the pointer.
-GRADLE_JAR="tools/aixfy-gradle-9.9.2.jar"
+GRADLE_JAR="tools/aixfy-gradle-9.9.3.jar"
 if [ -f "$GRADLE_JAR" ]; then
   if [ "$(wc -c < "$GRADLE_JAR" | tr -d ' ')" -le 1000 ]; then
     echo "Error: $GRADLE_JAR is an LFS pointer, not the real jar. Run 'git lfs pull' first."
@@ -343,7 +343,7 @@ if $ANDROID_BUNDLE; then
   for sub in platform runtime compilers optimizers tools; do
     cp -R "$sub" "$BUNDLE_STAGE/"
   done
-  rm -f "$BUNDLE_STAGE/tools/aixfy-gradle-9.9.2.jar"
+  rm -f "$BUNDLE_STAGE/tools/aixfy-gradle-9.9.3.jar"
   # The android binary, from the archive built above. OUT_DIR is
   # relative to the repo root, so resolve it to an absolute path
   # before changing directory (a relative path breaks after cd).

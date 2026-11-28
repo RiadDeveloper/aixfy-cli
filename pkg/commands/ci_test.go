@@ -161,7 +161,7 @@ func TestRunCIOutsideProjectFails(t *testing.T) {
 }
 
 // F5 — the generated workflow must never install a JDK below 17:
-// the Gradle 9.9.2 resolver needs JVM 17+ to run, so a project
+// the Gradle 9.9.3 resolver needs JVM 17+ to run, so a project
 // pinned to JDK 8/11 used to generate a workflow that failed at the
 // sync step. (The javaMajorFromVersionOutput cases for 8 and 11
 // above stay as they are: parsing "11.0.21" as 11 is correct — the

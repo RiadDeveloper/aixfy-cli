@@ -17,7 +17,7 @@ Own jars (scope — only these):
 | Annotation processor | `aixfy-annotation-processor/` | `tools/aixfy-processor.jar` |
 | Desugar core | `aixfy-desugar-core/` | `tools/aixfy-desugar.jar` |
 | Relocator | `aixfy-relocator/` | `tools/aixfy-relocator.jar` |
-| Gradle launcher | `aixfy-gradle-package/` | `tools/aixfy-gradle-9.9.2.jar` |
+| Gradle launcher | `aixfy-gradle-package/` | `tools/aixfy-gradle-9.9.3.jar` |
 | Kotlin driver (AixfyC) | `aixfy-kotlin-compiler/` | `compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar` |
 | Xtend driver (AixfyXtend) | `aixfy-xtend-compiler/` | `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` |
 
@@ -399,11 +399,13 @@ No behaviour change besides the security checks.
   the next release. Regenerate the manifest whenever a jar changes, or
   the tool refuses to run the changed jar (hash mismatch) — that is the
   check working, not a bug.
-- **Gradle launcher rebuild is same-version:** `scripts/rebuild-gradle-launcher-jar.sh`
-  uses the current shipped jar as its own base (there is no 9.9.1 jar in
-  the tree). At the same version the tooling-api/distribution swaps are
-  no-ops; only the module's own classes change. To bump Gradle, set
-  PREV_VERSION to the shipped version and GRADLE_VERSION to the new one.
+- **Gradle launcher rebuild is a bump:** `scripts/rebuild-gradle-launcher-jar.sh`
+  uses the currently shipped jar (`tools/aixfy-gradle-9.9.2.jar`) as its
+  base and swaps in the new version's tooling-api payload and embedded
+  distribution. To bump Gradle again, set PREV_VERSION to the shipped
+  version and GRADLE_VERSION to the new one. (A same-version rebuild
+  would set both to the shipped version; then the swaps are no-ops
+  and only the module's own classes change.)
 - **Gradle `shadowJar` wiring for the three driver-obfuscation tasks**
   is in place in the build files but unverified (Gradle cannot run in
   this sandbox); the rebuild scripts are the tested path.

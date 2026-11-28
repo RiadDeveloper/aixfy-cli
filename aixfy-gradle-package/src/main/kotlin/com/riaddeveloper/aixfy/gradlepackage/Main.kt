@@ -15,7 +15,7 @@ fun main(args: Array<String>) {
     var projectDirStr = ""
     var gradleUserHomeStr = ""
     val tasks = mutableListOf<String>()
-    var gradleVersion = "9.9.2"
+    var gradleVersion = "9.9.3"
     var verbose = false
     var maxHeapFlag = ""
 
@@ -94,7 +94,7 @@ fun main(args: Array<String>) {
     // Gradle home. (The "gradle-" prefix already confines it to one
     // path segment, but fail fast on nonsense instead.)
     if (!gradleVersion.matches(Regex("^[A-Za-z0-9._-]+$"))) {
-        System.err.println("Error: invalid Gradle version '$gradleVersion' (expected a plain version like 9.9.2).")
+        System.err.println("Error: invalid Gradle version '$gradleVersion' (expected a plain version like 9.9.3).")
         exitProcess(1)
     }
 
@@ -272,7 +272,7 @@ fun extractResourceAndUnzip(resourceName: String, destDir: File) {
                 // Zip entries carry no Unix mode through ZipInputStream, so
                 // the extracted Gradle scripts would not be executable.
                 // Restore the bit for the launcher scripts. Entries are
-                // prefixed with the distribution dir (gradle-9.9.2/bin/...),
+                // prefixed with the distribution dir (gradle-9.9.3/bin/...),
                 // so startsWith("bin/") never matched and the extracted
                 // `gradle` script was left non-executable.
                 if (entry.name.contains("/bin/") || entry.name.endsWith(".bat") || entry.name.endsWith(".sh")) {

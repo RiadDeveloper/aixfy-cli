@@ -47,7 +47,7 @@ const (
 	// GradleLauncherJar is the bundled Gradle launcher jar the
 	// Gradle resolver runs (P2-16): one constant, next to R8Coord,
 	// instead of a hardcoded filename at every use site.
-	GradleLauncherJar         = "aixfy-gradle-9.9.2.jar"
+	GradleLauncherJar         = "aixfy-gradle-9.9.3.jar"
 	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:2.1.5"
 	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:2.1.5"
 	PgCoord                   = "com.guardsquare:proguard-base:7.10.0"

@@ -48,7 +48,7 @@ import (
 //     daemon needs JDK 17+). That is the "dynamic JDK version"
 //     behaviour: the workflow follows the project, it is not
 //     hard-coded to one release. Floored at 17 (F5): the default
-//     Gradle 9.9.2 resolver needs JVM 17+ to run, so a project
+//     Gradle 9.9.3 resolver needs JVM 17+ to run, so a project
 //     pinned to JDK 8/11 would otherwise generate a workflow that
 //     fails at the sync step.
 //   - Steps: checkout → setup-java (Temurin) → install aixfy →
@@ -126,7 +126,7 @@ jobs:
 `
 
 // floorCIJavaVersion floors a JDK major at DefaultCIJavaVersion
-// (F5): the Gradle 9.9.2 resolver needs JVM 17+ to run. It reports
+// (F5): the Gradle 9.9.3 resolver needs JVM 17+ to run. It reports
 // whether the floor applied, so callers can warn (B-IMP-6) instead
 // of silently writing 17 for a project pinned to 8/11.
 func floorCIJavaVersion(v int) (floored int, wasFloored bool) {
