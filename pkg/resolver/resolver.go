@@ -190,15 +190,20 @@ func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visi
 		if relocations >= maxRelocations {
 			return nil, fmt.Errorf("too many relocations resolving %s:%s:%s — likely a relocation loop", pom.GroupID, pom.ArtifactID, pom.Version)
 		}
+		// R2-R2: interpolate the relocation coordinates against
+		// this POM's properties before lookup — a CI-friendly
+		// ${revision} relocation otherwise looks up the literal
+		// placeholder name and fails.
+		relGroup, relArtifact, relVersion := interpolateCoordinateValues(pom, rel.GroupID, rel.ArtifactID, rel.Version)
 		groupID, artifactID, version := pom.GroupID, pom.ArtifactID, pom.Version
-		if rel.GroupID != "" {
-			groupID = rel.GroupID
+		if relGroup != "" {
+			groupID = relGroup
 		}
-		if rel.ArtifactID != "" {
-			artifactID = rel.ArtifactID
+		if relArtifact != "" {
+			artifactID = relArtifact
 		}
-		if rel.Version != "" {
-			version = rel.Version
+		if relVersion != "" {
+			version = relVersion
 		}
 		newCoord := groupID + ":" + artifactID + ":" + version
 		if newCoord == pom.GroupID+":"+pom.ArtifactID+":"+pom.Version {
@@ -209,7 +214,12 @@ func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visi
 
 	var parentChain []Pom
 	if pom.Parent != nil {
-		parentCoord := pom.Parent.GroupID + ":" + pom.Parent.ArtifactID + ":" + pom.Parent.Version
+		// R2-R2: interpolate the parent coordinates against this
+		// POM's properties before lookup — a CI-friendly
+		// ${revision} parent otherwise looks up the literal
+		// placeholder name and fails.
+		parentGroup, parentArtifact, parentVersion := interpolateCoordinateValues(pom, pom.Parent.GroupID, pom.Parent.ArtifactID, pom.Parent.Version)
+		parentCoord := parentGroup + ":" + parentArtifact + ":" + parentVersion
 		chain, err := ar.resolveParentPom(pom, parentCoord, pomPath, visited, depth, relocations)
 		if err != nil {
 			// Fail or warn? We propagate the error.
@@ -274,6 +284,15 @@ func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visi
 // does not exist, does not parse, or names a different artifact falls
 // back to the repository lookup.
 func (ar *ArtifactResolver) resolveParentPom(pom *Pom, parentCoord, pomPath string, visited map[string]bool, depth, relocations int) ([]Pom, error) {
+	// R2-R2: compare against the (already interpolated) parentCoord
+	// parts, not the raw pom.Parent values — a ${revision} parent
+	// version would otherwise never match the literal version in
+	// a relative-path parent POM. If the coordinate cannot be
+	// parsed, fall back to the raw values (the old behaviour).
+	parentGroup, parentArtifact, parentVersion := pom.Parent.GroupID, pom.Parent.ArtifactID, pom.Parent.Version
+	if parts, err := ParseArtifactCoordinate(parentCoord); err == nil {
+		parentGroup, parentArtifact, parentVersion = parts.GroupID, parts.ArtifactID, parts.Version
+	}
 	if pomPath != "" {
 		// An explicitly empty <relativePath/> means "do not look
 		// on the filesystem" (Maven): skip the local lookup and
@@ -301,14 +320,14 @@ func (ar *ArtifactResolver) resolveParentPom(pom *Pom, parentCoord, pomPath stri
 		}
 		if data, err := os.ReadFile(candidate); err == nil {
 			if pp, err := ParsePom(data); err == nil &&
-				pp.ArtifactID == pom.Parent.ArtifactID &&
-				(pp.GroupID == "" || pp.GroupID == pom.Parent.GroupID) &&
-				(pp.Version == "" || pp.Version == pom.Parent.Version) {
+				pp.ArtifactID == parentArtifact &&
+				(pp.GroupID == "" || pp.GroupID == parentGroup) &&
+				(pp.Version == "" || pp.Version == parentVersion) {
 				if pp.GroupID == "" {
-					pp.GroupID = pom.Parent.GroupID
+					pp.GroupID = parentGroup
 				}
 				if pp.Version == "" {
-					pp.Version = pom.Parent.Version
+					pp.Version = parentVersion
 				}
 				// Mark the parent coordinate visited: a relative
 				// parent that points back at this POM is a cycle,
@@ -563,6 +582,22 @@ func plusVersionToRange(version string) (VersionRange, error) {
 		UpperBound:     &upper,
 		UpperInclusive: false,
 	}}, nil
+}
+
+// interpolateCoordinateValues interpolates each coordinate segment
+// against the POM's own properties (R2-R2): a parent or relocation
+// coordinate may be a CI-friendly placeholder such as ${revision},
+// which is defined in the child's own <properties> — the parent
+// chain is not known yet, so only the POM's own properties (plus
+// project.* aliases) can resolve it. A placeholder with no
+// definition is left as-is, exactly as the interpolator does.
+func interpolateCoordinateValues(pom *Pom, groupID, artifactID, version string) (string, string, string) {
+	interp := NewPomInterpolator()
+	props := interp.buildPropertyMap(pom, nil, nil)
+	ctx := &ProjectContext{Pom: pom}
+	return interp.interpolateValue(groupID, props, ctx),
+		interp.interpolateValue(artifactID, props, ctx),
+		interp.interpolateValue(version, props, ctx)
 }
 
 // interpolateVersion resolves "${...}" placeholders inside a version
