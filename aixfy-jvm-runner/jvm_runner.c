@@ -37,6 +37,14 @@
 #include <unistd.h>
 #include <zlib.h>
 
+/* Cap on one manifest entry's claimed sizes in read_zip_entry.
+ * This reader exists only for META-INF/MANIFEST.MF, which is a
+ * few hundred bytes: a header claiming more is a corrupt or
+ * hostile jar, and the old code malloc()ed the claimed size
+ * (csize/usize) before reading a byte. Refuse anything over
+ * this bound instead of trusting the header. */
+#define MAX_MANIFEST_ENTRY_SIZE (1u << 20)
+
 static void die(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -337,6 +345,15 @@ static unsigned char *read_zip_entry(const char *jar, const char *want,
         free(extra);
         fseek(f, clen, SEEK_CUR);
         if (strcmp(name, want) == 0) {
+            /* A header claiming a huge entry is refused, not
+             * malloc()ed: see MAX_MANIFEST_ENTRY_SIZE above.
+             * The manifest is tiny; anything over the cap is a
+             * corrupt or hostile jar, and the entry is left
+             * unread (the caller treats it as absent). */
+            if (csize > MAX_MANIFEST_ENTRY_SIZE || usize > MAX_MANIFEST_ENTRY_SIZE) {
+                free(name);
+                break;
+            }
             off_t save = ftello(f);
             fseeko(f, (off_t)lho, SEEK_SET);
             unsigned char lh[30];
