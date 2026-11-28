@@ -210,15 +210,20 @@ func javaMajorFromPath(path string) (int, bool) {
 }
 
 // ciJavaVersion resolves the JDK major the generated workflow should
-// install: the project's java_home when set (read live from that
-// JDK's `java -version`, falling back to digits in the path), else
-// the tool default. It returns the version to write (floored at 17,
-// F5: the Gradle resolver/daemon needs JVM 17+, so a project pinned
-// to JDK 8/11 would otherwise generate a workflow that fails at the
-// sync step) and the version the project configured before the
-// floor, so the caller can warn when they differ (B-IMP-6).
-func ciJavaVersion(fs *services.FileService, cfg *config.Config) (version, configured int) {
-	v := DefaultCIJavaVersion
+// install: the max of the project's java_home (read live from that
+// JDK's `java -version`, falling back to digits in the path) and its
+// java_version — FP2-23: the release the build compiles with, which
+// the old code never read, so a `java_version: 21` project got a
+// workflow installing JDK 17 that cannot run `javac --release 21`
+// in CI. It returns the version to write (floored at 17, F5: the
+// Gradle resolver/daemon needs JVM 17+, so a project pinned to
+// JDK 8/11 would otherwise generate a workflow that fails at the
+// sync step), the version the project configured before the floor
+// (so the caller can warn when they differ, B-IMP-6), and the
+// resolved java_home major — 0 when no java_home is set or it could
+// not be resolved, so the caller can say so instead of claiming
+// the version came from java_home.
+func ciJavaVersion(fs *services.FileService, cfg *config.Config) (version, configured, homeMajor int) {
 	if cfg != nil && strings.TrimSpace(cfg.JavaHome) != "" {
 		resolved := false
 		fs.SetJavaHome(cfg.JavaHome)
@@ -230,19 +235,34 @@ func ciJavaVersion(fs *services.FileService, cfg *config.Config) (version, confi
 			cancel()
 			if err == nil {
 				if pv, ok := javaMajorFromVersionOutput(string(out)); ok {
-					v = pv
+					homeMajor = pv
 					resolved = true
 				}
 			}
 		}
 		if !resolved {
 			if pv, ok := javaMajorFromPath(cfg.JavaHome); ok {
-				v = pv
+				homeMajor = pv
 			}
 		}
 	}
-	floored, _ := floorCIJavaVersion(v)
-	return floored, v
+	// java_version is the release the build compiles with; when it
+	// is set it counts even with no java_home at all, and it wins
+	// over a lower java_home. Unset means the 1.8 default, which
+	// never raises the workflow JDK above the tool default.
+	release := 0
+	if cfg != nil && cfg.JavaVersion != 0 {
+		release = cfg.JavaRelease()
+	}
+	configured = homeMajor
+	if release > configured {
+		configured = release
+	}
+	if configured == 0 {
+		configured = DefaultCIJavaVersion
+	}
+	floored, _ := floorCIJavaVersion(configured)
+	return floored, configured, homeMajor
 }
 
 // ciNeedsNative reports whether the generated workflow must install
@@ -292,12 +312,19 @@ func (c *CICommand) RunCI(force, dryRun bool) int {
 		}
 		return 1
 	}
-	javaVersion, configuredVersion := ciJavaVersion(c.fs, cfg)
+	javaVersion, configuredVersion, homeMajor := ciJavaVersion(c.fs, cfg)
 	// B-IMP-6: the floor used to be silent — a project pinned to
 	// JDK 8/11 got a workflow installing 17 with no word about it.
 	// Name both versions loudly, in dry-run mode too.
 	if configuredVersion < DefaultCIJavaVersion {
 		c.lgr.Warn(fmt.Sprintf("Project java_version is %d, below the minimum 17 — the generated workflow installs JDK %d instead (the Gradle resolver needs JVM 17+ to run). Set java_home to a JDK 17+ to silence this.", configuredVersion, javaVersion))
+	}
+	// FP2-23: a java_home that could not be resolved (no JDK
+	// there, no version in the path) used to fall back to the
+	// default silently while the success message still claimed
+	// the version came from it. Say so loudly instead.
+	if strings.TrimSpace(cfg.JavaHome) != "" && homeMajor == 0 {
+		c.lgr.Warn(fmt.Sprintf("java_home %q could not be resolved (no JDK there, or no version in the path) — using JDK %d instead. Fix java_home or drop it to silence this.", cfg.JavaHome, javaVersion))
 	}
 	yaml := GenerateWorkflowYAML(javaVersion, ciNeedsNative(c.fs, cfg))
 	target := filepath.Join(c.fs.Cwd, ".github", "workflows", "build.yml")
@@ -323,13 +350,20 @@ func (c *CICommand) RunCI(force, dryRun bool) int {
 		c.lgr.Err(fmt.Sprintf("failed to write %s: %v", target, err))
 		return 1
 	}
-	c.lgr.Info(fmt.Sprintf("Wrote %s (JDK %d, from %s). Commit it, push, and the extension builds on every push to main.", target, javaVersion, ciJavaVersionSource(cfg)))
+	c.lgr.Info(fmt.Sprintf("Wrote %s (JDK %d, from %s). Commit it, push, and the extension builds on every push to main.", target, javaVersion, ciJavaVersionSource(cfg, homeMajor)))
 	return 0
 }
 
-func ciJavaVersionSource(cfg *config.Config) string {
-	if cfg != nil && strings.TrimSpace(cfg.JavaHome) != "" {
+func ciJavaVersionSource(cfg *config.Config, homeMajor int) string {
+	// Only claim java_home when it actually resolved and the
+	// workflow JDK came from it (FP2-23): an unresolvable
+	// java_home, or a java_version above it, must not be named
+	// as the source.
+	if cfg != nil && strings.TrimSpace(cfg.JavaHome) != "" && homeMajor > 0 && (cfg.JavaVersion == 0 || homeMajor >= cfg.JavaRelease()) {
 		return "java_home " + cfg.JavaHome
+	}
+	if cfg != nil && cfg.JavaVersion != 0 {
+		return fmt.Sprintf("java_version %d", cfg.JavaRelease())
 	}
 	return "the tool default"
 }

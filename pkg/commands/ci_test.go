@@ -109,12 +109,12 @@ func TestCIJavaVersionDefaultAndFromJavaHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFileService: %v", err)
 	}
-	if got, configured := ciJavaVersion(fs, config.NewDefaultConfig()); got != DefaultCIJavaVersion || configured != DefaultCIJavaVersion {
+	if got, configured, home := ciJavaVersion(fs, config.NewDefaultConfig()); got != DefaultCIJavaVersion || configured != DefaultCIJavaVersion || home != 0 {
 		t.Fatalf("no java_home: got JDK %d (configured %d), want default %d", got, configured, DefaultCIJavaVersion)
 	}
 	cfg := config.NewDefaultConfig()
 	cfg.JavaHome = os.Getenv("HOME") + "/workspace/tools/jdk-17"
-	if got, configured := ciJavaVersion(fs, cfg); got != 17 || configured != 17 {
+	if got, configured, home := ciJavaVersion(fs, cfg); got != 17 || configured != 17 || home != 17 {
 		t.Fatalf("java_home jdk-17: got JDK %d (configured %d), want 17", got, configured)
 	}
 }
@@ -190,7 +190,7 @@ func TestCIJavaVersionFloorsJDK11(t *testing.T) {
 	}
 	cfg := config.NewDefaultConfig()
 	cfg.JavaHome = jdk11
-	if got, configured := ciJavaVersion(fs, cfg); got != 17 || configured != 11 {
+	if got, configured, home := ciJavaVersion(fs, cfg); got != 17 || configured != 11 || home != 11 {
 		t.Fatalf("java_home jdk-11: got JDK %d (configured %d), want floored 17 from configured 11", got, configured)
 	}
 }
@@ -366,5 +366,68 @@ func TestCiNeedsNative(t *testing.T) {
 	// target_abis, no annotation cross-check for built .so files).
 	if ciNeedsNative(fs, &config.Config{}) {
 		t.Fatal("no native: key must not need the NDK even with cpp/CMakeLists.txt")
+	}
+}
+
+// FP2-23: ciJavaVersion must honour java_version — the workflow
+// installs max(java_home major, java_version), not java_home alone.
+func TestCIJavaVersionUsesJavaVersion(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	// java_version: 21, no java_home — the old code wrote JDK 17,
+	// which cannot run `javac --release 21` in CI.
+	cfg := config.NewDefaultConfig()
+	cfg.JavaVersion = 21
+	if got, configured, home := ciJavaVersion(fs, cfg); got != 21 || configured != 21 || home != 0 {
+		t.Fatalf("java_version 21: got JDK %d (configured %d, home %d), want 21/21/0", got, configured, home)
+	}
+	// java_version: 21 with a JDK 17 java_home — the release wins.
+	cfg.JavaHome = os.Getenv("HOME") + "/workspace/tools/jdk-17"
+	if got, configured, home := ciJavaVersion(fs, cfg); got != 21 || configured != 21 || home != 17 {
+		t.Fatalf("java_version 21 + java_home jdk-17: got JDK %d (configured %d, home %d), want 21/21/17", got, configured, home)
+	}
+	// java_version: 11, no java_home — floored to 17, configured 11.
+	cfg = config.NewDefaultConfig()
+	cfg.JavaVersion = 11
+	if got, configured, home := ciJavaVersion(fs, cfg); got != 17 || configured != 11 || home != 0 {
+		t.Fatalf("java_version 11: got JDK %d (configured %d, home %d), want 17/11/0", got, configured, home)
+	}
+}
+
+// FP2-23 (secondary): an invalid/unresolvable java_home must warn
+// loudly instead of silently falling back to 17 while the success
+// message still claims the version came from java_home.
+func TestRunCIWarnsWhenJavaHomeUnresolvable(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: CITest\njava_home: '/opt/no-such-jdk'\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	ci := NewCICommand(fs, services.NewLogger())
+	var code int
+	out := captureStdout(t, func() {
+		code = ci.RunCI(true, false)
+	})
+	if code != 0 {
+		t.Fatalf("RunCI with unresolvable java_home returned %d", code)
+	}
+	if !strings.Contains(out, "could not be resolved") || !strings.Contains(out, "/opt/no-such-jdk") {
+		t.Fatalf("RunCI must warn that the java_home could not be resolved, got: %q", out)
+	}
+	if strings.Contains(out, "from java_home /opt/no-such-jdk") {
+		t.Fatalf("RunCI must not claim the JDK came from an unresolvable java_home, got: %q", out)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".github", "workflows", "build.yml"))
+	if err != nil {
+		t.Fatalf("workflow not written: %v", err)
+	}
+	if !strings.Contains(string(data), "java-version: 17") {
+		t.Fatalf("unresolvable java_home must fall back to the default JDK 17:\\n%s", data)
 	}
 }
