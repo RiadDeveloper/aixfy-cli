@@ -121,12 +121,16 @@ import (
 // cppSourceExts are the C/C++ source extensions recognised under
 // cpp/. Headers (.h/.hpp) are not listed — CMakeLists.txt names
 // them, and a header-only change still rebuilds because the
-// fingerprint hashes the whole cpp/ tree. The lookup lowercases
-// the extension first: .CPP/.Cxx/.CC are valid C++ sources too,
-// and a file with an uppercase extension was silently skipped
-// from the build.
+// fingerprint hashes the whole cpp/ tree. Assembly (.s/.S) counts
+// too: hand-written asm (NEON, etc.) is a real CMake source, and
+// a project whose only source is a .S file used to fail the
+// zero-sources check. The lookup lowercases the extension first:
+// .CPP/.Cxx/.CC are valid C++ sources too, and a file with an
+// uppercase extension was silently skipped from the build —
+// that lowercasing is also what makes ".S" match ".s" here.
 var cppSourceExts = map[string]bool{
 	".c": true, ".cpp": true, ".cc": true, ".cxx": true, ".C": true,
+	".s": true,
 }
 
 // nativeCppEnabled reports whether C/C++ compilation runs for
@@ -401,7 +405,7 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 		return nil, err
 	}
 	if len(sources) == 0 {
-		return nil, fmt.Errorf("native C/C++ compilation is enabled but cpp/ contains no C/C++ source files (.c/.cpp/.cc/.cxx) — add a source file, or set native.compile: false to build without native code (never a silent success with no native code)")
+		return nil, fmt.Errorf("native C/C++ compilation is enabled but cpp/ contains no C/C++ source files (.c/.cpp/.cc/.cxx/.s/.S) — add a source file, or set native.compile: false to build without native code (never a silent success with no native code)")
 	}
 	targets, err := parseCMakeTargets(cmakeLists)
 	if err != nil {

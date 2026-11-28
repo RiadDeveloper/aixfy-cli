@@ -60,6 +60,9 @@ func TestFindCppSources(t *testing.T) {
 	writeCppFile(t, dir, "cpp/sub/deep.c", "int g();")
 	writeCppFile(t, dir, "cpp/upper.CPP", "int h();")
 	writeCppFile(t, dir, "cpp/mixed.Cxx", "int i();")
+	// FP2-28: assembly sources count — .S (preprocessed) and .s.
+	writeCppFile(t, dir, "cpp/asm.S", "# asm")
+	writeCppFile(t, dir, "cpp/lower.s", "# asm")
 	writeCppFile(t, dir, "cpp/header.h", "// header, not a source")
 	writeCppFile(t, dir, "cpp/notes.txt", "not code")
 	writeCppFile(t, dir, "cpp/CMakeLists.txt", "cmake_minimum_required(VERSION 3.10)")
@@ -67,8 +70,8 @@ func TestFindCppSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("findCppSources: %v", err)
 	}
-	if len(sources) != 4 || sources[0] != "cpp/mixed.Cxx" || sources[1] != "cpp/native.cpp" || sources[2] != "cpp/sub/deep.c" || sources[3] != "cpp/upper.CPP" {
-		t.Errorf("sources = %v, want [cpp/mixed.Cxx cpp/native.cpp cpp/sub/deep.c cpp/upper.CPP]", sources)
+	if len(sources) != 6 || sources[0] != "cpp/asm.S" || sources[1] != "cpp/lower.s" || sources[2] != "cpp/mixed.Cxx" || sources[3] != "cpp/native.cpp" || sources[4] != "cpp/sub/deep.c" || sources[5] != "cpp/upper.CPP" {
+		t.Errorf("sources = %v, want [cpp/asm.S cpp/lower.s cpp/mixed.Cxx cpp/native.cpp cpp/sub/deep.c cpp/upper.CPP]", sources)
 	}
 
 	// No cpp/ dir at all: zero sources, no error (the caller
