@@ -419,6 +419,101 @@ func TestVerifyJarRelativeRoot(t *testing.T) {
 	}
 }
 
+// NEW-19: VerifyJar's Rel mapping used the uncanonicalized root,
+// so a root spelled through a symlink with a real-path jar
+// spelling failed the containment check — even though the manifest
+// itself loaded fine (D-P2-38 canonicalized the cache key). The
+// mismatch runs in both directions, and both must verify.
+func TestVerifyJarSymlinkedRootRealJar(t *testing.T) {
+	root, _ := testInstallRoot(t, "tools/aixfy-processor.jar", "processor-bytes", true)
+	link := filepath.Join(t.TempDir(), "link-root")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	// Symlinked root, real-path jar spelling.
+	if err := VerifyJar(link, filepath.Join(root, "tools", "aixfy-processor.jar")); err != nil {
+		t.Fatalf("symlinked root + real-path jar did not verify: %v", err)
+	}
+}
+
+func TestVerifyJarRealRootSymlinkedJar(t *testing.T) {
+	root, _ := testInstallRoot(t, "tools/aixfy-processor.jar", "processor-bytes", true)
+	link := filepath.Join(t.TempDir(), "link-root")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	// Real-path root, jar spelled through the symlinked dir.
+	if err := VerifyJar(root, filepath.Join(link, "tools", "aixfy-processor.jar")); err != nil {
+		t.Fatalf("real root + symlinked jar spelling did not verify: %v", err)
+	}
+}
+
+// NEW-19: a tampered jar must still be refused when the root is
+// spelled through a symlink — canonicalization must not skip the
+// hash check.
+func TestVerifyJarTamperedJarSymlinkedRoot(t *testing.T) {
+	root, _ := testInstallRoot(t, "tools/aixfy-processor.jar", "processor-bytes", true)
+	link := filepath.Join(t.TempDir(), "link-root")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	jarPath := filepath.Join(root, "tools", "aixfy-processor.jar")
+	if err := os.WriteFile(jarPath, []byte("processor-bytes!"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := VerifyJar(link, jarPath)
+	if err == nil || !strings.Contains(err.Error(), "hash") {
+		t.Fatalf("tampered jar under symlinked root error = %v, want a hash error", err)
+	}
+}
+
+// NEW-19: a jar inside the root that is itself a symlink to a file
+// outside the root must be refused, even when the outside file's
+// bytes match the manifest entry for the inside path. Before the
+// fix, Rel saw only the inside spelling and the outside file
+// verified as an inside jar.
+func TestVerifyJarSymlinkEscapeStillRefused(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	// The outside file carries exactly the bytes the manifest
+	// hash expects for the inside path.
+	outside := filepath.Join(t.TempDir(), "evil.jar")
+	if err := os.WriteFile(outside, []byte("evil-bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	jarLink := filepath.Join(root, "tools", "evil.jar")
+	if err := os.MkdirAll(filepath.Dir(jarLink), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, jarLink); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("evil-bytes"))
+	m := manifest{Version: "v1.0.0", KeyID: "test-kid", Files: map[string]string{"tools/evil.jar": hex.EncodeToString(sum[:])}}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, manifestFileName), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(priv, data)
+	if err := os.WriteFile(filepath.Join(root, manifestSigFileName), []byte(base64.StdEncoding.EncodeToString(sig)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	old := publicKeysFunc
+	publicKeysFunc = func() (map[string][]byte, error) {
+		return map[string][]byte{"test-kid": []byte(pub)}, nil
+	}
+	t.Cleanup(func() { publicKeysFunc = old })
+	if err := VerifyJar(root, jarLink); err == nil || !errors.Is(err, ErrNoManifestEntry) {
+		t.Fatalf("symlink-escape jar error = %v, want ErrNoManifestEntry", err)
+	}
+}
+
 // D-P2-38: the manifest cache was keyed by the install root exactly
 // as passed, so the same root reached through a symlink got a second
 // entry — and after a mid-process manifest replacement the two

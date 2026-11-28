@@ -176,6 +176,18 @@ func verifyManifestSignature(manifestBytes []byte, keyID, sigB64 string) error {
 	return nil
 }
 
+// canonicalSpelling resolves p (already absolute) to its canonical
+// spelling: every symlink in the path resolved. A path that cannot
+// be resolved (missing, dangling link) keeps its absolute spelling,
+// and the caller then fails exactly as before — canonicalization
+// never turns a missing path into a different one.
+func canonicalSpelling(p string) string {
+	if canon, err := filepath.EvalSymlinks(p); err == nil {
+		return canon
+	}
+	return p
+}
+
 // canonicalInstallRoot collapses spelling variants of one install
 // root to a single path, so the manifest cache holds one entry per
 // root. filepath.Abs alone leaves symlinked spellings distinct
@@ -191,10 +203,7 @@ func canonicalInstallRoot(installRoot string) string {
 	if err != nil {
 		return installRoot
 	}
-	if canon, err := filepath.EvalSymlinks(abs); err == nil {
-		return canon
-	}
-	return abs
+	return canonicalSpelling(abs)
 }
 
 // loadVerifiedManifest reads and signature-checks the manifest at
@@ -274,11 +283,28 @@ func loadVerifiedManifest(installRoot string) (*manifest, bool, error) {
 // jarPath must be absolute; it is mapped back to a manifest key
 // (slash-separated, install-root-relative) via installRoot. A jar
 // outside the install root is not manifest-covered and yields
-// ErrNoManifestEntry. installRoot is absolutized first: a relative
-// root used to make filepath.Rel fail, so VerifyJar returned
-// ErrNoManifestEntry and the caller warned-and-proceeded — the hash
-// check never ran at all (D-P2-1). A root that cannot be resolved
-// fails loudly instead of silently skipping verification.
+// ErrNoManifestEntry. installRoot and jarPath are canonicalized
+// first (Abs + EvalSymlinks, same rule as D-P2-38's manifest cache
+// key): a relative root used to make filepath.Rel fail, so VerifyJar
+// returned ErrNoManifestEntry and the caller warned-and-proceeded —
+// the hash check never ran at all (D-P2-1). A root that cannot be
+// resolved fails loudly instead of silently skipping verification.
+//
+// NEW-19 (decision): canonicalize the root the same way as D-P2-38
+// — and the jar path too — rather than making the Rel mapping
+// symlink-tolerant. The manifest cache key already uses the
+// canonical root, so a tolerant Rel would leave two spellings of
+// the root in play (one for the cache, one for containment), and
+// the mismatch runs in BOTH directions: a symlinked root with a
+// real-path jar fails, and a real-path root with a symlink-spelled
+// jar fails the same way. Canonicalizing both sides fixes both
+// directions with one rule, and it also closes a hole the tolerant
+// form would keep: a jar inside the root that is itself a symlink
+// to a file outside the root used to verify against the manifest
+// entry for its inside path (Rel saw only the inside spelling),
+// so an outside file whose bytes matched the manifest hash passed
+// as an inside jar. After canonicalization its real path is
+// outside the root and the containment check refuses it.
 func VerifyJar(installRoot, jarPath string) error {
 	if strings.TrimSpace(installRoot) == "" {
 		return errors.New("jar security: install root is empty")
@@ -287,10 +313,12 @@ func VerifyJar(installRoot, jarPath string) error {
 	if err != nil {
 		return fmt.Errorf("jar security: cannot resolve install root %s: %w", installRoot, err)
 	}
+	absRoot = canonicalSpelling(absRoot)
 	abs, err := filepath.Abs(jarPath)
 	if err != nil {
 		return fmt.Errorf("jar security: cannot resolve jar path %s: %w", jarPath, err)
 	}
+	abs = canonicalSpelling(abs)
 	m, sigOK, err := loadVerifiedManifest(absRoot)
 	if err != nil {
 		return err
