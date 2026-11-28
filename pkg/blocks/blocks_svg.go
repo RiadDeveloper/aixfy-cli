@@ -1160,6 +1160,16 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 }
 
 func GenerateDesignerSVG(platform string, prop *ComponentDesignerProperty) string {
+	// Unknown platforms fall back to the appinventor colours, like
+	// the other generators (which initialise appinventor colours and
+	// only override them for known platforms): without this the
+	// switch below matches nothing and the function returns "".
+	switch platform {
+	case "appinventor", "kodular", "niotron", "androidbuilder":
+	default:
+		platform = "appinventor"
+	}
+
 	name := prop.Name
 	editorType := prop.EditorType
 	defaultValue := prop.DefaultValue
