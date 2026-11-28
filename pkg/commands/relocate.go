@@ -147,7 +147,19 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 		os.Remove(outPath)
 		return fmt.Errorf("failed to install relocated jar: %w", err)
 	}
-	os.Remove(outPath)
+	// FP2-3: the removal error used to be discarded, so when it
+	// failed (Windows file lock, permissions) the relocated temp
+	// stayed at raw/files/AndroidRuntime.jar.relocated — a path
+	// IsBuildScratchFile does not match (no `.aixfy-` prefix, no
+	// leading `.` + `.tmp`) — and assemble() packed it as
+	// <package>/files/AndroidRuntime.jar.relocated, a duplicate
+	// full-size copy that can push the .aix over 4 MB. Fail loudly
+	// instead of shipping it: the installed jar is already in
+	// place, but the build must not continue with the stale temp
+	// sitting in the raw dir.
+	if err := os.Remove(outPath); err != nil {
+		return fmt.Errorf("failed to remove relocated temp jar %s after installing it (it would otherwise ship inside the .aix as a duplicate full-size copy): %w", outPath, err)
+	}
 
 	bc.lgr.Info(fmt.Sprintf("Relocated %d classes under %s (see %s).", len(sorted), strings.ReplaceAll(prefix, "/", "."), specPath))
 	return nil
