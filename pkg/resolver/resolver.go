@@ -953,6 +953,8 @@ func (ar *ArtifactResolver) coroutinesAtomicfuVersion(coroutinesVersion string) 
 // (Dec 2024), and the 1.10.2 tag and the 1.10.2-SNAPSHOT tree agree
 // on it; 0.32.1 (23 Mar 2026) is the newest that existed when
 // 1.11.0 shipped (May 2026) and the 1.11.0 tag agrees on it.
+// The 1.9.0 row was 0.24.0; corrected to 0.25.0 per the 1.9.0 tag's
+// gradle.properties (round 2 verification).
 var coroutinesAtomicfuVersions = map[string]string{
 	"1.7.0":  "0.20.2",
 	"1.7.1":  "0.20.2",
@@ -960,7 +962,7 @@ var coroutinesAtomicfuVersions = map[string]string{
 	"1.7.3":  "0.21.0",
 	"1.8.0":  "0.23.1",
 	"1.8.1":  "0.23.2",
-	"1.9.0":  "0.24.0",
+	"1.9.0":  "0.25.0",
 	"1.10.0": "0.26.1",
 	"1.10.1": "0.26.1",
 	"1.10.2": "0.26.1",
