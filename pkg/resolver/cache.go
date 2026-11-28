@@ -239,6 +239,15 @@ func (b *CacheBox) saveWithMerge(merge bool) error {
 		_ = os.Remove(tmpFileName)
 		return err
 	}
+	// R2-R6 (FIMP-22 class): flush the content to disk before
+	// the rename — without it a crash can leave a zero-length
+	// index behind after the rename, even though the write
+	// "succeeded".
+	if err := tmpFile.Sync(); err != nil {
+		tmpFile.Close()
+		_ = os.Remove(tmpFileName)
+		return err
+	}
 	if err := tmpFile.Close(); err != nil {
 		_ = os.Remove(tmpFileName)
 		return err
@@ -260,6 +269,8 @@ func (b *CacheBox) saveWithMerge(merge bool) error {
 		_ = os.Remove(tmpFileName)
 		return err
 	}
+	// R2-R6: the rename itself must survive a crash too.
+	syncDirBestEffort(filepath.Dir(b.filepath))
 	// What is on disk now is what this handle knows: refresh the
 	// in-memory map (a merged save may have picked up another
 	// process's keys) and clear the dirty and deleted sets.

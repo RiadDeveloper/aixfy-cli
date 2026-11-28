@@ -432,6 +432,15 @@ func (l *LocalRepository) Save(path string, content []byte) (string, error) {
 		os.Remove(tmp)
 		return "", err
 	}
+	// R2-R6 (FIMP-22 class): flush the content to disk before
+	// the rename — without it a crash can leave a zero-length
+	// cached file behind after the rename, even though the write
+	// "succeeded".
+	if err := tmpFile.Sync(); err != nil {
+		tmpFile.Close()
+		os.Remove(tmp)
+		return "", err
+	}
 	if err := tmpFile.Close(); err != nil {
 		os.Remove(tmp)
 		return "", err
@@ -451,7 +460,28 @@ func (l *LocalRepository) Save(path string, content []byte) (string, error) {
 		os.Remove(tmp)
 		return "", err
 	}
+	// R2-R6: the rename itself must survive a crash too.
+	syncDirBestEffort(filepath.Dir(full))
 	return full, nil
+}
+
+// syncDirBestEffort flushes a directory to disk after a rename, so
+// the rename itself survives a crash — not just the file content
+// (tmp.Sync covers the content). Best-effort on purpose: the content
+// is already synced, so a failed dir sync only risks falling back
+// to the previous file — a safe state — never a torn one. Returning
+// an error here would be worse: the rename already happened, so a
+// caller that treats the error as "did not happen" would roll back
+// a file that is already in place. Same shape as the
+// pkg/commands helper (FIMP-22); package resolver cannot import
+// pkg/commands.
+func syncDirBestEffort(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
 }
 
 func (l *LocalRepository) Close() error { return nil }
