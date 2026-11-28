@@ -669,10 +669,27 @@ func (d *DoctorCommand) ndkCheckResult(dir, version, source string) doctorCheck 
 	detail := fmt.Sprintf("%s (%s, from %s)", ndkReleaseName(dir, version), dir, source)
 	var missing []string
 	stripFound := false
+	stripFromPath := false
 	for _, host := range ndkHostPrebuiltDirs() {
 		if fi, err := os.Stat(filepath.Join(dir, "toolchains", "llvm", "prebuilt", host, "bin", stripExeName())); err == nil && !fi.IsDir() {
 			stripFound = true
 			break
+		}
+	}
+	// R2-N7: on Android and arm64 Linux there is no NDK host
+	// prebuilt dir at all, so the loop above can never find a
+	// strip tool — yet findStripTool falls back to llvm-strip /
+	// strip on PATH and the build strips fine with it. Accept a
+	// PATH strip tool here too (same names, same order as
+	// findStripTool), instead of reporting llvm-strip missing
+	// on a machine where stripping works.
+	if !stripFound {
+		for _, name := range []string{stripExeName(), exeNameFor("strip")} {
+			if _, err := exec.LookPath(name); err == nil {
+				stripFound = true
+				stripFromPath = true
+				break
+			}
 		}
 	}
 	if !stripFound {
@@ -687,6 +704,9 @@ func (d *DoctorCommand) ndkCheckResult(dir, version, source string) doctorCheck 
 	}
 	if len(missing) > 0 {
 		return doctorCheck{name, "warn", detail + " — present but missing: " + strings.Join(missing, ", "), "Reinstall the NDK (a pruned copy may be missing tools) or install cmake with `sdkmanager \"cmake;3.22.1\"`."}
+	}
+	if stripFromPath {
+		return doctorCheck{name, "ok", detail + " — llvm-strip (from PATH) and cmake present", ""}
 	}
 	return doctorCheck{name, "ok", detail + " — llvm-strip and cmake present", ""}
 }

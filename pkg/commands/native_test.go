@@ -933,6 +933,15 @@ func TestDoctorCheckNDK(t *testing.T) {
 	t.Setenv("ANDROID_NDK_HOME", ndk)
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
+	// Isolate from ambient tools: /usr/bin/strip is on PATH here
+	// and the bundled SDK has cmake, and both now count (R2-N7)
+	// — without this the fake NDK would rightly report ok.
+	emptyBin := filepath.Join(t.TempDir(), "empty-bin")
+	if err := os.MkdirAll(emptyBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", emptyBin)
+	t.Setenv("HOME", t.TempDir())
 	d := testDoctorCommand(t, t.TempDir())
 	check := d.checkNDK()
 	if check.status != "warn" {
@@ -1433,5 +1442,61 @@ func TestFindSDKCmakeInFollowsSymlinkedVersionDirs(t *testing.T) {
 	}
 	if !strings.HasSuffix(got, filepath.Join("3.22.1", "bin", exeNameFor("cmake"))) {
 		t.Fatalf("findSDKCmakeIn = %q, want the cmake binary under the symlinked version dir", got)
+	}
+}
+
+// TestDoctorCheckNDKAcceptsPathStrip (R2-N7): on Android and
+// arm64 Linux the NDK ships no host prebuilt dir at all, so the
+// doctor's NDK check could never find llvm-strip in the NDK —
+// yet findStripTool falls back to llvm-strip/strip on PATH and
+// the build strips fine with it. A working strip on PATH must
+// count, instead of reporting llvm-strip missing.
+func TestDoctorCheckNDKAcceptsPathStrip(t *testing.T) {
+	// A fake NDK with no toolchains dir at all (the Android /
+	// arm64-Linux shape: no host prebuilt dir to look in), a
+	// fake `strip` alone on PATH, and a fake cmake next to the
+	// NDK — the check must be ok, not warn about llvm-strip.
+	base := t.TempDir()
+	sdk := filepath.Join(base, "sdk")
+	ndk := filepath.Join(sdk, "ndk", "28.2.13676358")
+	if err := os.MkdirAll(ndk, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ndk, "source.properties"), []byte("Pkg.Revision = 28.2.13676358\nPkg.ReleaseName = r28c\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(base, "bin")
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "strip"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Fake cmake in <sdk>/cmake, so the cmake half of the
+	// check is satisfied without a real SDK.
+	writeFakeCmake(t, sdk, "3.22.1")
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ANDROID_NDK_HOME", ndk)
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	d := testDoctorCommand(t, t.TempDir())
+	check := d.checkNDK()
+	if check.status != "ok" {
+		t.Fatalf("NDK + PATH strip + cmake gave %+v, want ok (a PATH strip tool counts)", check)
+	}
+	if !strings.Contains(check.detail, "llvm-strip") {
+		t.Errorf("NDK detail %q does not name llvm-strip", check.detail)
+	}
+
+	// With no strip tool anywhere, llvm-strip is still reported
+	// missing — the PATH fallback must not invent a tool.
+	t.Setenv("PATH", filepath.Join(base, "empty-bin"))
+	if err := os.MkdirAll(filepath.Join(base, "empty-bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	check2 := d.checkNDK()
+	if check2.status != "warn" || !strings.Contains(check2.detail, "llvm-strip") {
+		t.Errorf("NDK with no strip tool anywhere gave %+v, want a warn naming llvm-strip", check2)
 	}
 }
