@@ -976,6 +976,135 @@ func TestDoctorCheckNDKRealSDK(t *testing.T) {
 	}
 }
 
+// writeFakeCmake creates an empty cmake binary at
+// <sdk>/cmake/<version>/bin/cmake so findSDKCmake can find it
+// by stat alone (it never executes it).
+func writeFakeCmake(t *testing.T, sdk, version string) string {
+	t.Helper()
+	path := filepath.Join(sdk, "cmake", version, "bin", exeNameFor("cmake"))
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("fake"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestFindSDKCmakeStandaloneNDK (B-P2-9): a standalone NDK (not
+// under any SDK root) used to find no cmake at all, because the
+// SDK root was derived as Dir(Dir(ndkDir)). The cmake package in
+// a known SDK root must be found instead.
+func TestFindSDKCmakeStandaloneNDK(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	sdk := filepath.Join(home, "Android", "Sdk")
+	want := writeFakeCmake(t, sdk, "3.22.1")
+	// The standalone NDK lives somewhere unrelated, with no
+	// cmake anywhere near it.
+	ndk := filepath.Join(t.TempDir(), "standalone-ndk")
+	if err := os.MkdirAll(ndk, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := findSDKCmake(ndk); got != want {
+		t.Fatalf("findSDKCmake(standalone NDK) = %q, want %q (cmake in ~/Android/Sdk)", got, want)
+	}
+}
+
+// TestFindSDKCmakeEnvRoot (B-P2-9): the same fallback through
+// ANDROID_HOME when no default SDK root has cmake.
+func TestFindSDKCmakeEnvRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	sdk := filepath.Join(t.TempDir(), "env-sdk")
+	want := writeFakeCmake(t, sdk, "3.25.0")
+	t.Setenv("ANDROID_HOME", sdk)
+	ndk := filepath.Join(t.TempDir(), "standalone-ndk")
+	if err := os.MkdirAll(ndk, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := findSDKCmake(ndk); got != want {
+		t.Fatalf("findSDKCmake(standalone NDK) = %q, want %q (cmake in ANDROID_HOME)", got, want)
+	}
+}
+
+// TestFindSDKCmakeOwnSDKWins (B-P2-9): an SDK-bundled NDK keeps
+// using its own SDK's cmake even when another SDK root has a
+// newer cmake package — the NDK's own SDK stays first.
+func TestFindSDKCmakeOwnSDKWins(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ownSDK := filepath.Join(t.TempDir(), "own-sdk")
+	want := writeFakeCmake(t, ownSDK, "3.22.1")
+	otherSDK := filepath.Join(t.TempDir(), "other-sdk")
+	writeFakeCmake(t, otherSDK, "3.25.0")
+	t.Setenv("ANDROID_HOME", otherSDK)
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	ndk := filepath.Join(ownSDK, "ndk", "28.2.13676358")
+	if err := os.MkdirAll(ndk, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := findSDKCmake(ndk); got != want {
+		t.Fatalf("findSDKCmake(SDK-bundled NDK) = %q, want %q (own SDK's cmake, not ANDROID_HOME's)", got, want)
+	}
+}
+
+// TestFindSDKCmakeNoneAnywhere (B-P2-9): no cmake in the NDK's
+// own SDK or any known root still returns "".
+func TestFindSDKCmakeNoneAnywhere(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	ndk := filepath.Join(t.TempDir(), "standalone-ndk")
+	if err := os.MkdirAll(ndk, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := findSDKCmake(ndk); got != "" {
+		t.Fatalf("findSDKCmake(standalone NDK, no cmake anywhere) = %q, want \"\"", got)
+	}
+}
+
+// TestDoctorCheckNDKStandaloneFindsCmake (B-P2-9, doctor level):
+// a standalone NDK with llvm-strip, plus a cmake package in the
+// default SDK root, must report ok — not "missing: cmake".
+func TestDoctorCheckNDKStandaloneFindsCmake(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	// Fake SDK root with cmake only (no NDK under it).
+	writeFakeCmake(t, filepath.Join(home, "Android", "Sdk"), "3.22.1")
+	// Standalone NDK with llvm-strip but no cmake of its own.
+	ndk := filepath.Join(t.TempDir(), "standalone-ndk")
+	if err := os.MkdirAll(ndk, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ndk, "source.properties"), []byte("Pkg.Revision = 28.2.13676358\nPkg.ReleaseName = r28c\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	hosts := ndkHostPrebuiltDirs()
+	if len(hosts) == 0 {
+		t.Skip("no NDK host prebuilt dir on this platform")
+	}
+	stripPath := filepath.Join(ndk, "toolchains", "llvm", "prebuilt", hosts[0], "bin", stripExeName())
+	if err := os.MkdirAll(filepath.Dir(stripPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stripPath, []byte("fake"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANDROID_NDK_HOME", ndk)
+	d := testDoctorCommand(t, t.TempDir())
+	check := d.checkNDK()
+	if check.status != "ok" {
+		t.Errorf("standalone NDK with cmake in ~/Android/Sdk gave %+v, want ok", check)
+	}
+}
+
 // TestToolVersion (D-P2-3): the --version probe behind the
 // fingerprint's toolchain versions — first line only, "" for a
 // missing path or an unrunnable tool.

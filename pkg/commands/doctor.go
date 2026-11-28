@@ -618,7 +618,9 @@ func (d *DoctorCommand) checkNDK() doctorCheck {
 		missing = append(missing, "llvm-strip")
 	}
 	// cmake ships as its own SDK package (<sdk>/cmake/<version>/),
-	// not inside the NDK directory — check next to the NDK.
+	// not inside the NDK directory — check the SDK next to the
+	// NDK, and when the NDK is standalone (not under any SDK
+	// root) the known SDK roots (see findSDKCmake).
 	if findSDKCmake(dir) == "" {
 		missing = append(missing, "cmake")
 	}
@@ -652,9 +654,60 @@ func ndkReleaseName(dir, version string) string {
 // directory next to an NDK install (<sdk>/cmake/<version>/bin/),
 // highest version first. The cmake tool is per-OS named "cmake"
 // on Unix and "cmake.exe" on Windows.
+//
+// B-P2-9 (decision): the SDK root used to be derived as
+// Dir(Dir(ndkDir)) — correct only when the NDK sits at
+// <sdk>/ndk/<version>. A standalone NDK (~/.aixfy/ndk, or a bare
+// ANDROID_NDK_HOME) is not under any SDK root, so that derivation
+// searched a wrong directory and cmake was reported missing even
+// though the SDK next door ships it. The fix searches the known
+// SDK roots when the NDK's own SDK has no cmake package — the
+// same roots NDK discovery itself probes (see knownSDKRoots) —
+// with the NDK's own SDK still first, so an SDK-bundled NDK
+// keeps using its own SDK's cmake, never another SDK's. The NDK
+// discovery order itself is NOT changed (reviewer B's note).
+// The alternative — looking for cmake bundled next to the NDK —
+// was rejected: no standard layout ships one there (a standalone
+// NDK zip contains only the NDK; sdkmanager installs cmake as a
+// sibling package under the SDK root), so probing
+// <parent-of-ndk>/cmake would invent a layout nobody ships.
 func findSDKCmake(ndkDir string) string {
-	// <sdk>/ndk/<version> -> <sdk>/cmake
-	sdkRoot := filepath.Dir(filepath.Dir(ndkDir))
+	return findSDKCmakeForGOOS(ndkDir, runtime.GOOS)
+}
+
+// findSDKCmakeForGOOS is findSDKCmake parameterised by GOOS (same
+// pattern as findNDKWithPathForGOOS): the Windows default-SDK
+// probe only runs when goos is "windows", and tests can exercise
+// it on Linux by passing "windows".
+func findSDKCmakeForGOOS(ndkDir, goos string) string {
+	seen := make(map[string]bool)
+	// 1. The SDK the NDK itself sits under (<sdk>/ndk/<version>
+	// -> <sdk>/cmake) — the common case, and it wins over any
+	// other SDK on the machine.
+	if root := filepath.Dir(filepath.Dir(ndkDir)); !seen[root] {
+		seen[root] = true
+		if cmake := findSDKCmakeIn(root); cmake != "" {
+			return cmake
+		}
+	}
+	// 2. The known SDK roots, in NDK-discovery order. A
+	// standalone NDK's cmake lives in one of these.
+	for _, root := range knownSDKRoots(goos) {
+		if seen[root] {
+			continue
+		}
+		seen[root] = true
+		if cmake := findSDKCmakeIn(root); cmake != "" {
+			return cmake
+		}
+	}
+	return ""
+}
+
+// findSDKCmakeIn looks for a cmake binary in one SDK root's
+// cmake/ directory (<root>/cmake/<version>/bin/), highest
+// version first. "" when the root has no cmake package.
+func findSDKCmakeIn(sdkRoot string) string {
 	cmakeRoot := filepath.Join(sdkRoot, "cmake")
 	entries, err := os.ReadDir(cmakeRoot)
 	if err != nil {
@@ -676,6 +729,32 @@ func findSDKCmake(ndkDir string) string {
 		}
 	}
 	return ""
+}
+
+// knownSDKRoots lists the SDK roots NDK discovery itself probes
+// (findNDKWithPathForGOOS), in the same order: ANDROID_HOME /
+// ANDROID_SDK_ROOT, aixfy's bundled-SDK location, the Android
+// Studio default, and on Windows only %LOCALAPPDATA%\Android\Sdk.
+// The NDK-only locations are deliberately absent: ~/.aixfy/ndk is
+// a bare NDK directory, not an SDK root — it has no cmake/
+// sibling to find.
+func knownSDKRoots(goos string) []string {
+	var roots []string
+	for _, envName := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
+		if sdkRoot := strings.TrimSpace(os.Getenv(envName)); sdkRoot != "" {
+			roots = append(roots, sdkRoot)
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		roots = append(roots, filepath.Join(home, "workspace", "tools", "android-sdk"))
+		roots = append(roots, filepath.Join(home, "Android", "Sdk"))
+	}
+	if goos == "windows" {
+		if sdkRoot := defaultWindowsSDKRoot(); sdkRoot != "" {
+			roots = append(roots, sdkRoot)
+		}
+	}
+	return roots
 }
 
 // checkConfig validates the project config when run inside a project.
