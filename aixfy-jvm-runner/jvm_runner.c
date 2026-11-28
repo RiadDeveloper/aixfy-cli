@@ -420,6 +420,7 @@ static char *jar_main_class(const char *jar) {
     unsigned char *mf = read_zip_entry(jar, "META-INF/MANIFEST.MF", &len);
     if (!mf) return NULL;
     char *text = malloc(len + 1);
+    if (!text) die("out of memory");
     memcpy(text, mf, len);
     text[len] = '\0';
     free(mf);
@@ -707,18 +708,21 @@ static void start_jvm(const char *jdk, const char *libjvm,
     if (!create) die("dlsym(JNI_CreateJavaVM) failed: %s", dlerror());
 
     JavaVMOption *opts = calloc(n_opts + 3, sizeof(*opts));
+    if (!opts) die("out of memory");
     int n = 0;
     /* The JDK home, so the JVM finds its own lib/modules and conf. */
     char *home_opt = NULL;
     {
         size_t l = strlen(jdk) + 32;
         home_opt = malloc(l);
+        if (!home_opt) die("out of memory");
         snprintf(home_opt, l, "-Djava.home=%s", jdk);
         opts[n++].optionString = home_opt;
     }
     if (classpath) {
         size_t l = strlen(classpath) + 32;
         char *cp = malloc(l);
+        if (!cp) die("out of memory");
         snprintf(cp, l, "-Djava.class.path=%s", classpath);
         opts[n++].optionString = cp;
     }
