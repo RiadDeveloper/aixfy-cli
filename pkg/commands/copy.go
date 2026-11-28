@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,20 +205,30 @@ func compNames(comps []pkgblocks.ComponentMetadata) string {
 var stdinReader = bufio.NewReader(os.Stdin)
 
 // readChoice reads one line from stdin and parses it as a number in
-// 1..max. It returns false on EOF, empty input or an out-of-range
-// number.
+// 1..max. An invalid line re-prompts with "Invalid selection. Try
+// again." — a typo must not abort the command as "Cancelled" (the
+// runner's interactive menu loops the same way). Only EOF cancels,
+// returning false; that is the one case the callers report as
+// "Cancelled." A final answer with no trailing newline still
+// counts (piped input), and a bad final line with no newline after
+// it ends at EOF instead of looping forever on nothing.
 func readChoice(max int) (int, bool) {
 	reader := stdinReader
-	fmt.Print("Choose a number: ")
-	line, err := reader.ReadString('\n')
-	if err != nil {
-		return 0, false
+	for {
+		fmt.Print("Choose a number: ")
+		line, err := reader.ReadString('\n')
+		if err != nil && err != io.EOF {
+			return 0, false
+		}
+		n, parseErr := strconv.Atoi(strings.TrimSpace(line))
+		if parseErr == nil && n >= 1 && n <= max {
+			return n, true
+		}
+		if err == io.EOF {
+			return 0, false
+		}
+		fmt.Println("Invalid selection. Try again.")
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil || n < 1 || n > max {
-		return 0, false
-	}
-	return n, true
 }
 
 // clipboardTimeout bounds each clipboard-tool attempt: xclip on a
