@@ -1042,6 +1042,11 @@ func (ar *ArtifactResolver) ResolveArtifact(coordinate string, scope Scope, excl
 // the parent's full list as selfExclude and the edge-extended list
 // as exclude.
 func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, exclude, selfExclude []string) ([]Artifact, error) {
+	// R2-R9: remember whether the request explicitly named a
+	// packaging (g:a:aar:1.0) before anything below re-serialises
+	// the coordinate — range resolution rewrites it through
+	// String(), which drops an explicit ":jar:".
+	requestedExplicitPackaging := hasExplicitPackaging(coordinate)
 	// The memo key includes both exclusion sets (sorted, so order
 	// does not matter): the same coordinate resolved under different
 	// exclusions yields different transitive artifacts, and a bare
@@ -1309,6 +1314,21 @@ func (ar *ArtifactResolver) resolveArtifact(coordinate string, scope Scope, excl
 	effective.ArtifactID = pom.ArtifactID
 	effective.Version = pom.Version
 	coordinate = effective.String()
+
+	// R2-R9: the requested packaging was never reconciled with
+	// the POM's packaging — g:a:aar:1.0 for a jar module silently
+	// came back as a plain jar and merged as one (and g:a:jar:1.0
+	// for an aar module silently came back as the aar). Fail
+	// loudly when the request EXPLICITLY names a packaging that
+	// differs from the POM's. A bare g:a:v names no packaging, so
+	// it never fires: most AAR modules are requested that way and
+	// must keep resolving. The comparison is on the file extension
+	// the resolver would actually fetch (packagingToExtension), so
+	// an explicit :jar: for a bundle module — whose artifact IS a
+	// jar — still resolves.
+	if requestedExplicitPackaging && packagingToExtension(coord.Packaging) != packagingToExtension(pom.Packaging) {
+		return nil, fmt.Errorf("artifact %s requested as %q but its POM declares packaging %q", requestedCoord, coord.Packaging, pom.Packaging)
+	}
 
 	// A pom-packaged artifact has no jar of its own — its classes
 	// live in its dependencies (the Kotlin-multiplatform shape:
@@ -1591,4 +1611,21 @@ func packagingToExtension(pkg string) string {
 	default:
 		return pkg
 	}
+}
+
+// hasExplicitPackaging reports whether a coordinate string names a
+// packaging: g:a:packaging:v (4 parts) or g:a:packaging:classifier:v
+// (5 parts). A bare g:a:v does not — it only defaults to jar for the
+// fetch. Mirrors ParseArtifactCoordinate's placeholder rejoin, so a
+// version like ${ver:-1.0} (which contains a colon) is not mistaken
+// for a packaging segment.
+func hasExplicitPackaging(coord string) bool {
+	parts := strings.Split(coord, ":")
+	for i := 2; i < len(parts); i++ {
+		if strings.HasPrefix(parts[i], "${") && !strings.Contains(parts[i], "}") {
+			parts = append(parts[:i], strings.Join(parts[i:], ":"))
+			break
+		}
+	}
+	return len(parts) >= 4
 }
