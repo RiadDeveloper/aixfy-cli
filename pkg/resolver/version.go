@@ -331,7 +331,6 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 
 	root := &node{isList: true, list: []*node{}}
 	current := root
-	stack := []*node{root}
 
 	for i := 0; i < len(tokens); i++ {
 		t := tokens[i]
@@ -341,7 +340,6 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 				sub := &node{isList: true, list: []*node{}}
 				current.list = append(current.list, sub)
 				current = sub
-				stack = append(stack, sub)
 			}
 			continue
 		}
@@ -358,7 +356,6 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 			sub := &node{isList: true, list: []*node{}}
 			current.list = append(current.list, sub)
 			current = sub
-			stack = append(stack, sub)
 		}
 		if t.isDigit && adjacent && !tokens[i-1].isDigit {
 			// Letter -> digit: the digits go into a new sublist, and
@@ -371,12 +368,10 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 				l1 := &node{isList: true, list: []*node{strNode}}
 				current.list = append(current.list, l1)
 				current = l1
-				stack = append(stack, l1)
 			}
 			sub := &node{isList: true, list: []*node{}}
 			current.list = append(current.list, sub)
 			current = sub
-			stack = append(stack, sub)
 		}
 
 		// Determine if followed by a digit
@@ -421,7 +416,7 @@ func parseTokensWithStack(tokens []token) []VersionItem {
 		return ListItem{Items: items}
 	}
 
-	// Convert stack of nodes
+	// Convert the root list to VersionItems
 	result := make([]VersionItem, 0, len(root.list))
 	for _, n := range root.list {
 		result = append(result, build(n))
