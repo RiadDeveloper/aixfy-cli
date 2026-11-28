@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -79,6 +81,51 @@ func TestSnapshotOfflineFromLocalDirScan(t *testing.T) {
 	want := "com/example/lib/1.0-SNAPSHOT/lib-1.0-20261128.120000-1.jar"
 	if got != want {
 		t.Fatalf("offline snapshot path = %q, want %q", got, want)
+	}
+}
+
+// FP2-8: a snapshot -sources.jar publishes under the timestamped
+// name (lib-1.0-20261128.120000-1-sources.jar), never the literal
+// lib-1.0-SNAPSHOT-sources.jar — DownloadSourcesJar used to request
+// the literal name, 404, and have the failure swallowed by both
+// callers, so the editor source attachment was silently missing for
+// every snapshot dependency.
+func TestSnapshotSourcesJarResolvesTimestamped(t *testing.T) {
+	meta := `<metadata><groupId>com.example</groupId><artifactId>lib</artifactId><version>1.0-SNAPSHOT</version><versioning><snapshot><timestamp>20261128.120000</timestamp><buildNumber>1</buildNumber></snapshot></versioning></metadata>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "maven-metadata.xml") {
+			fmt.Fprint(w, meta)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "lib-1.0-20261128.120000-1-sources.jar") {
+			fmt.Fprint(w, "sources-bytes")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	local := NewLocalRepository(t.TempDir(), "local")
+	repo := NewRemoteRepository(server.URL, "test", local)
+	ar := &ArtifactResolver{repos: []Repository{repo}, localRepo: local, alreadyResolved: make(map[string]bool)}
+	got, err := ar.DownloadSourcesJar(Artifact{Coordinate: "com.example:lib:1.0-SNAPSHOT", Packaging: "jar"})
+	if err != nil {
+		t.Fatalf("DownloadSourcesJar(snapshot) failed: %v", err)
+	}
+	if !strings.HasSuffix(got, filepath.Join("com", "example", "lib", "1.0-SNAPSHOT", "lib-1.0-20261128.120000-1-sources.jar")) {
+		t.Fatalf("sources jar path = %q, want the timestamped sources jar", got)
+	}
+	if data, err := os.ReadFile(got); err != nil || string(data) != "sources-bytes" {
+		t.Fatalf("cached sources jar content = %q (err %v), want %q", string(data), err, "sources-bytes")
+	}
+	// A second call serves the cached timestamped file with the
+	// remote gone (the literal name is never consulted).
+	server.Close()
+	got, err = ar.DownloadSourcesJar(Artifact{Coordinate: "com.example:lib:1.0-SNAPSHOT", Packaging: "jar"})
+	if err != nil {
+		t.Fatalf("offline DownloadSourcesJar(snapshot) failed: %v", err)
+	}
+	if !strings.HasSuffix(got, "lib-1.0-20261128.120000-1-sources.jar") {
+		t.Fatalf("offline sources jar path = %q, want the timestamped sources jar", got)
 	}
 }
 

@@ -1327,6 +1327,28 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	path := coord.ArtifactFilePath("jar")
 	// Replace suffix with -sources.jar
 	sourcesPath := strings.TrimSuffix(path, ".jar") + "-sources.jar"
+	if coord.IsSnapshot() {
+		// FP2-8: a snapshot's sources publish under the timestamped
+		// name, never the literal -SNAPSHOT name — resolve it like
+		// DownloadArtifact does, with the sources classifier
+		// ("sources", or "<classifier>-sources" for a classified
+		// artifact). The literal path above 404d on every snapshot
+		// and the failure was swallowed in both callers, so the
+		// artifact kept pointing at a nonexistent literal file.
+		// Only "no metadata here" falls back to the literal path;
+		// a real metadata error propagates, like DownloadArtifact.
+		sourcesCoord := coord
+		if sourcesCoord.Classifier == "" {
+			sourcesCoord.Classifier = "sources"
+		} else {
+			sourcesCoord.Classifier += "-sources"
+		}
+		if resolved, err := ar.resolveSnapshotPath(sourcesCoord, "jar"); err == nil {
+			sourcesPath = resolved
+		} else if !errors.Is(err, errSnapshotMetadataMissing) {
+			return "", err
+		}
+	}
 
 	// A local hit is verified against its checksum sidecar first
 	// (F2), exactly as DownloadArtifact does above: on mismatch
