@@ -42,3 +42,40 @@ func TestFixE_UpdateBuildInfosLibrariesNoEscapeHTML(t *testing.T) {
 		t.Fatalf("xmls contents must stay literal:\n%s", out)
 	}
 }
+
+// FIMP-11: updateBuildInfosLibraries must write
+// component_build_infos.json atomically (temp file + rename), like
+// the other metadata writers since C-P2-26. A plain os.WriteFile
+// truncates in place, so a kill mid-write leaves torn JSON. The
+// inode proves it: an in-place truncate keeps the same file, a
+// rename replaces it.
+func TestFixE_UpdateBuildInfosLibrariesWriteIsAtomic(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	filesDir := filepath.Join(fs.BuildRawDir(), "files")
+	if err := os.MkdirAll(filesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(filesDir, "component_build_infos.json")
+	if err := os.WriteFile(path, []byte(`[{"name":"Comp"}]`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger(), shippedAars: []string{"foo.aar"}}
+	if err := bc.updateBuildInfosLibraries(); err != nil {
+		t.Fatalf("updateBuildInfosLibraries: %v", err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(before, after) {
+		t.Fatalf("component_build_infos.json was truncated in place — the write must replace the file atomically")
+	}
+}

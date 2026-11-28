@@ -64,7 +64,7 @@ func appendToMetadataArrays(file, field string, values []string) error {
 	if err != nil {
 		return fmt.Errorf("unable to write %s: %v", file, err)
 	}
-	return os.WriteFile(file, out, 0644)
+	return replaceFileAtomic(file, out)
 }
 
 // marshalMetadataJSON renders the metadata array with 2-space

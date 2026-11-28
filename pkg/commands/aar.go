@@ -573,5 +573,5 @@ func (bc *BuildCommand) updateBuildInfosLibraries() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, out, 0644)
+	return replaceFileAtomic(path, out)
 }

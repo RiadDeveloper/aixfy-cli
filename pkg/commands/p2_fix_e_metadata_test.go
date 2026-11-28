@@ -28,3 +28,38 @@ func TestFixE_MetadataNonArrayField(t *testing.T) {
 		t.Fatalf("the file must be left untouched on error:\n%s", after)
 	}
 }
+
+// FIMP-11: appendToMetadataArrays must write components.json
+// atomically (temp file + rename), like the other metadata writers
+// since C-P2-26. A plain os.WriteFile truncates in place, so a kill
+// mid-write leaves torn JSON; replaceFileAtomic swaps in a complete
+// file instead. The inode proves it: an in-place truncate keeps the
+// same file, a rename replaces it.
+func TestFixE_MetadataWriteIsAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "components.json")
+	if err := os.WriteFile(path, []byte(`[{"name":"Comp","assets":["a.png"]}]`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := appendToMetadataArrays(path, "assets", []string{"b.png"}); err != nil {
+		t.Fatalf("appendToMetadataArrays: %v", err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(before, after) {
+		t.Fatalf("components.json was truncated in place — the write must replace the file atomically")
+	}
+	out, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "b.png") {
+		t.Fatalf("appended asset missing from components.json:\n%s", out)
+	}
+}
