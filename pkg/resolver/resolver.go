@@ -666,6 +666,13 @@ func interpolateVersionPass(value string, props map[string]string, dependentPom 
 			} else {
 				return "", fmt.Errorf("could not resolve property variable ${%s} for version in %s", name, value)
 			}
+		} else if resolved == "" && hasDefault {
+			// FP2-5(a): Maven's ":-" default applies when the value
+			// is unset OR empty — an explicitly-empty property
+			// (<empty></empty>) used to swallow the default and
+			// resolve "${empty:-2.0}" to "". Matches
+			// PomInterpolator.resolveProperty (D-P2-15).
+			resolved = def
 		}
 		out.WriteString(resolved)
 		rest = rest[end+1:]
@@ -695,6 +702,25 @@ func lookupVersionProperty(name string, props map[string]string, dependentPom *P
 	}
 	if val, exists := props[name]; exists {
 		return val, true
+	}
+	// FP2-5(c): Java system properties (${java.version},
+	// ${os.name}, ...) — the interpolator resolves these in
+	// groupId/artifactId (PomInterpolator.resolveProperty step 4),
+	// but versions never consulted them. Only a non-empty value
+	// counts as resolved, like the interpolator.
+	if val := NewJavaSystemProperties().GetProperty(name); val != "" {
+		return val, true
+	}
+	// FP2-5(b): environment properties (${env.FOO}) — same gap:
+	// the interpolator resolves them (step 5) but versions errored.
+	// Set-but-empty is resolved-empty, as for a user property; an
+	// unset variable is unresolved, so the caller's default (or
+	// error) applies.
+	if strings.HasPrefix(name, "env.") {
+		if val, ok := os.LookupEnv(name[4:]); ok {
+			return val, true
+		}
+		return "", false
 	}
 	return "", false
 }

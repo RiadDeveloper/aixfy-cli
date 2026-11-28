@@ -101,6 +101,96 @@ func TestResolveCoordVersionNoMatchErrors(t *testing.T) {
 	}
 }
 
+// FP2-5: interpolateVersion must match the interpolator's property
+// rules (PomInterpolator.resolveProperty, D-P2-15) — three gaps in
+// one function:
+// (a) an explicitly-empty property + ":-" default resolves to the
+// default, not "";
+// (b) ${env.FOO} resolves from the environment;
+// (c) Java system properties (${java.version}, ${os.name}) resolve.
+func TestInterpolateVersionPropertyRules(t *testing.T) {
+	ar := &ArtifactResolver{}
+	depPom := &Pom{Properties: map[string]string{"empty": "", "v": "1.5"}}
+
+	// (a) Empty property + default -> default.
+	got, err := ar.interpolateVersion("${empty:-2.0}", depPom, nil)
+	if err != nil {
+		t.Fatalf("interpolateVersion empty+default: %v", err)
+	}
+	if got != "2.0" {
+		t.Fatalf("explicitly-empty property with default must resolve to the default, got %q", got)
+	}
+	// (a) Empty property without a default still resolves empty
+	// (D-P2-15: explicitly empty IS resolved, to "").
+	got, err = ar.interpolateVersion("${empty}", depPom, nil)
+	if err != nil {
+		t.Fatalf("interpolateVersion empty: %v", err)
+	}
+	if got != "" {
+		t.Fatalf("explicitly-empty property without a default must resolve to \"\", got %q", got)
+	}
+	// (a) Non-empty property ignores the default.
+	got, err = ar.interpolateVersion("${v:-2.0}", depPom, nil)
+	if err != nil {
+		t.Fatalf("interpolateVersion non-empty+default: %v", err)
+	}
+	if got != "1.5" {
+		t.Fatalf("non-empty property must keep its value, got %q", got)
+	}
+
+	// (b) env.* resolves; unset + default -> default; unset without
+	// a default still errors.
+	t.Setenv("AIXFY_FP25_VERSION", "3.1")
+	got, err = ar.interpolateVersion("${env.AIXFY_FP25_VERSION}", depPom, nil)
+	if err != nil {
+		t.Fatalf("interpolateVersion env: %v", err)
+	}
+	if got != "3.1" {
+		t.Fatalf("env property must resolve, got %q", got)
+	}
+	t.Setenv("AIXFY_FP25_EMPTY", "")
+	got, err = ar.interpolateVersion("${env.AIXFY_FP25_EMPTY:-2.0}", depPom, nil)
+	if err != nil {
+		t.Fatalf("interpolateVersion empty env+default: %v", err)
+	}
+	if got != "2.0" {
+		t.Fatalf("set-but-empty env var with a default must resolve to the default, got %q", got)
+	}
+	got, err = ar.interpolateVersion("${env.AIXFY_FP25_MISSING:-2.0}", depPom, nil)
+	if err != nil {
+		t.Fatalf("interpolateVersion missing env+default: %v", err)
+	}
+	if got != "2.0" {
+		t.Fatalf("unset env var with a default must resolve to the default, got %q", got)
+	}
+	if _, err = ar.interpolateVersion("${env.AIXFY_FP25_MISSING}", depPom, nil); err == nil {
+		t.Fatalf("unset env var without a default must error")
+	}
+
+	// (c) System properties resolve — os.name is always non-empty
+	// on every platform; java.version resolves whenever the JDK
+	// probe finds one (it does in this environment).
+	got, err = ar.interpolateVersion("${os.name}", depPom, nil)
+	if err != nil {
+		t.Fatalf("interpolateVersion os.name: %v", err)
+	}
+	if got == "" {
+		t.Fatalf("os.name must resolve to a non-empty value")
+	}
+	if want := NewJavaSystemProperties().GetProperty("os.name"); got != want {
+		t.Fatalf("os.name: got %q, want %q", got, want)
+	}
+	if want := NewJavaSystemProperties().GetProperty("java.version"); want != "" {
+		got, err = ar.interpolateVersion("${java.version}", depPom, nil)
+		if err != nil {
+			t.Fatalf("interpolateVersion java.version: %v", err)
+		}
+		if got != want {
+			t.Fatalf("java.version: got %q, want %q", got, want)
+		}
+	}
+}
+
 // TestInterpolateVersionNearestParentWins pins the D-P1-1 fix:
 // parentsOfDepPom is nearest-first, so a farthest-ancestor-wins
 // iteration inverted Maven's nearest-definition-wins rule.
