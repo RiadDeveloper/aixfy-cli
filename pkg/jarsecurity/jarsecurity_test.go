@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -183,7 +184,10 @@ func TestTokenChildSetupLinuxPipe(t *testing.T) {
 		t.Skip("pipe channel is Linux-only")
 	}
 	token := "v1.test.fake-token"
-	extraFiles, env, cleanup := TokenChildSetup(token)
+	extraFiles, env, cleanup, err := TokenChildSetup(token)
+	if err != nil {
+		t.Fatalf("TokenChildSetup: %v", err)
+	}
 	defer cleanup()
 	if len(extraFiles) != 1 {
 		t.Fatalf("extraFiles = %d, want 1 (the pipe read end)", len(extraFiles))
@@ -552,5 +556,44 @@ func TestManifestCacheSpellingVariantsShareEntry(t *testing.T) {
 	want := sha256.Sum256([]byte("processor-bytes"))
 	if got.Files["tools/aixfy-processor.jar"] != hex.EncodeToString(want[:]) {
 		t.Fatal("symlinked root saw the replaced manifest, not the cached one — the cache key is not canonicalized")
+	}
+}
+
+// FP2-22: on Linux a pipe failure must FAIL the spawn, never
+// silently downgrade to an env-var token. The failure is forced
+// for real by pinching RLIMIT_NOFILE down to the number of fds
+// already open, so os.Pipe has no room for its two fds; the limit
+// is restored before any assertion runs.
+func TestTokenChildSetupLinuxPipeFailureFails(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("pipe channel is Linux-only")
+	}
+	var oldLimit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &oldLimit); err != nil {
+		t.Fatalf("Getrlimit: %v", err)
+	}
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatalf("cannot count open fds: %v", err)
+	}
+	// After ReadDir closes, open fds = len(entries)-1; pin the
+	// soft limit there so no new fd can be allocated. os.Pipe
+	// needs two, so it fails; nothing else runs in the window.
+	pin := syscall.Rlimit{Cur: uint64(len(entries) - 1), Max: oldLimit.Max}
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &pin); err != nil {
+		t.Fatalf("Setrlimit: %v", err)
+	}
+	_, env, _, setupErr := TokenChildSetup("v1.test.fake-token")
+	// Restore first: assertions and test-framework output need fds.
+	if rerr := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &oldLimit); rerr != nil {
+		t.Fatalf("restoring RLIMIT_NOFILE: %v", rerr)
+	}
+	if setupErr == nil {
+		t.Fatalf("TokenChildSetup with no fds left succeeded, want a loud failure")
+	}
+	for _, e := range env {
+		if strings.HasPrefix(e, "AIXFY_TOKEN=") {
+			t.Fatalf("pipe failure downgraded to an env-var token: %v", env)
+		}
 	}
 }

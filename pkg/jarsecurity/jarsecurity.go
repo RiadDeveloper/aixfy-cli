@@ -503,20 +503,24 @@ func verifyTokenWithSecret(token, wantJarID, kid string, secret []byte, now time
 // ProcessRunner token method does this): it closes the parent's
 // copy of the read end. Closing it before Start would break the
 // child; never closing it leaks one fd per spawn.
-func TokenChildSetup(token string) (extraFiles []*os.File, env []string, cleanup func()) {
+//
+// FP2-22: on Linux a pipe failure FAILS the spawn (non-nil err)
+// instead of downgrading to an env-var token. The env channel is
+// the documented weaker path for Windows/macOS, where FD
+// inheritance is unreliable — but on Linux the pipe is the whole
+// point of FD-3, and a silent downgrade would leave the token in
+// the child's environment (readable via /proc/<pid>/environ)
+// exactly when the machine is already under fd pressure.
+func TokenChildSetup(token string) (extraFiles []*os.File, env []string, cleanup func(), err error) {
 	noop := func() {}
 	if runtime.GOOS != "linux" {
-		return nil, []string{"AIXFY_TOKEN=" + token}, noop
+		return nil, []string{"AIXFY_TOKEN=" + token}, noop, nil
 	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		// A pipe failure must not silently downgrade to an
-		// env-var token on Linux: fall back to the env channel
-		// explicitly, so the jar still gets a token, and the
-		// weaker channel is visible in the env, not hidden.
-		return nil, []string{"AIXFY_TOKEN=" + token}, noop
+	r, w, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		return nil, nil, noop, fmt.Errorf("jar security: cannot create the token pipe on Linux — refusing to downgrade to an env-var token: %w", pipeErr)
 	}
 	_, _ = w.Write([]byte(token + "\n"))
 	_ = w.Close()
-	return []*os.File{r}, []string{"AIXFY_TOKEN_FD=3"}, func() { _ = r.Close() }
+	return []*os.File{r}, []string{"AIXFY_TOKEN_FD=3"}, func() { _ = r.Close() }, nil
 }

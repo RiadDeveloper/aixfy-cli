@@ -180,7 +180,10 @@ func (pr *ProcessRunner) RunExecutableWithToken(exe string, args []string, extra
 	if err != nil {
 		return err
 	}
-	extraFiles, tokenEnv, cleanup := jarsecurity.TokenChildSetup(token)
+	extraFiles, tokenEnv, cleanup, err := jarsecurity.TokenChildSetup(token)
+	if err != nil {
+		return err
+	}
 	env := append(append([]string(nil), extraEnv...), tokenEnv...)
 	files := append(append([]*os.File(nil), pr.ExtraFiles...), extraFiles...)
 	// cleanup runs after Start (the child holds its own dup of
@@ -313,7 +316,10 @@ func (pr *ProcessRunner) RunExecutableWithTokenOutput(exe string, args []string,
 	if err != nil {
 		return "", err
 	}
-	extraFiles, tokenEnv, cleanup := jarsecurity.TokenChildSetup(token)
+	extraFiles, tokenEnv, cleanup, err := jarsecurity.TokenChildSetup(token)
+	if err != nil {
+		return "", err
+	}
 	env := append(append([]string(nil), extraEnv...), tokenEnv...)
 	files := append(append([]*os.File(nil), pr.ExtraFiles...), extraFiles...)
 	return pr.runCombined(exe, args, env, files, cleanup)

@@ -203,7 +203,10 @@ func TestRelocateRewritesKotlinMetadataDescriptors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokenFiles, tokenEnv, tokenCleanup := jarsecurity.TokenChildSetup(token)
+	tokenFiles, tokenEnv, tokenCleanup, err := jarsecurity.TokenChildSetup(token)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer tokenCleanup()
 	cmd = exec.Command(java, "-jar", relocatorJar, inJar, outJar, specPath)
 	cmd.Env = append(os.Environ(), tokenEnv...)
