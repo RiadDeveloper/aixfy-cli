@@ -844,10 +844,44 @@ int main(int argc, char **argv) {
     char *jdk = find_jdk_home();
     if (!jdk) die("no bundled OpenJDK found (set AIXFY_JDK_HOME, or ship jdk/ next to tools/)");
 
-    /* -version / --version: no JVM needed. */
-    if (!javac_mode && (strcmp(argv[i], "-version") == 0 || strcmp(argv[i], "--version") == 0)) {
-        print_version(jdk, strcmp(argv[i], "--version") == 0);
-        return 0;
+    /* -version / --version: no JVM needed. Real java accepts it
+     * after JVM options too (java -Dfoo=bar -version prints the
+     * version), so scan past leading JVM options and -cp values
+     * before deciding — the old check only matched it as the first
+     * token, and -Dfoo=bar -version fell through to
+     * "unsupported java option: -version". The scan stops at the
+     * first main class, -jar, or unsupported option, so -version
+     * after those still means what the main loop says it means
+     * (a program argument after -jar, an error otherwise). */
+    if (!javac_mode) {
+        int j = i;
+        bool want_version = false;
+        bool version_to_stdout = false;
+        while (j < argc) {
+            const char *a = argv[j];
+            if (strcmp(a, "-version") == 0 || strcmp(a, "--version") == 0) {
+                want_version = true;
+                version_to_stdout = strcmp(a, "--version") == 0;
+                break;
+            }
+            if (strcmp(a, "-cp") == 0 || strcmp(a, "-classpath") == 0) {
+                j += 2;
+                continue;
+            }
+            if (is_jvm_option_with_value(a)) {
+                j += 2;
+                continue;
+            }
+            if (is_jvm_option(a)) {
+                j++;
+                continue;
+            }
+            break;
+        }
+        if (want_version) {
+            print_version(jdk, version_to_stdout);
+            return 0;
+        }
     }
 
     char *libjvm = find_libjvm(jdk);
