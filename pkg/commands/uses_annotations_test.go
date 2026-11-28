@@ -258,6 +258,32 @@ func TestValidateBuildInfoLibraries_MissingJarFailsLoudly(t *testing.T) {
 	}
 }
 
+func TestValidateBuildInfoLibraries_TraversalNameFailsLoudly(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The traversal target exists OUTSIDE aars//files/: pre-fix,
+	// filepath.Join(filesDir, "../x.jar") statted it and the entry
+	// passed the gate while the .aix shipped no such library.
+	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "x.jar"), []byte("jar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","libraries":["../x.jar"]}]`)
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := bc.validateBuildInfoLibraries(); err == nil {
+		t.Fatal("a libraries entry with a path separator must fail the build — it can stat a file outside aars//files/")
+	} else if !strings.Contains(err.Error(), "../x.jar") {
+		t.Fatalf("error must name the library, got: %v", err)
+	}
+	// A nested name is the same hole in the other direction.
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","libraries":["sub/x.jar"]}]`)
+	if err := bc.validateBuildInfoLibraries(); err == nil {
+		t.Fatal("a nested libraries entry must fail the build")
+	}
+}
+
 func TestValidateBuildInfoLibraries_BareNameFailsLoudly(t *testing.T) {
 	dir := t.TempDir()
 	fs, err := services.NewFileService(dir, services.NewLogger())

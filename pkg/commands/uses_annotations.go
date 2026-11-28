@@ -141,6 +141,17 @@ func (bc *BuildCommand) validateBuildInfoLibraries() error {
 	}
 	for _, info := range infos {
 		for _, lib := range info.Libraries {
+			// FIMP-4: a library name is a plain file name in the
+			// extension's aars/ or files/ directory — a separator
+			// lets a crafted @UsesLibraries entry (e.g. "../x.jar")
+			// stat a file OUTSIDE those dirs and pass the gate
+			// while the .aix ships no such library, deferring the
+			// failure to MIT's app build. Reject it here, naming
+			// the entry. (A bare ".." has no .aar/.jar suffix and
+			// is already rejected by the switch below.)
+			if strings.ContainsAny(lib, `/\`) {
+				return fmt.Errorf("component %s lists library %q in @UsesLibraries, but it is not a plain file name — library names must not contain path separators (MIT's build server reads them from the extension's aars/ or files/ directory)", info.Type, lib)
+			}
 			var dir string
 			switch {
 			case strings.HasSuffix(lib, ".aar"):
