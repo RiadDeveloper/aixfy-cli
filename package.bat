@@ -95,10 +95,10 @@ if exist "%AIXFY_HOME%\aixfy-gradle-package\gradlew.bat" (
     set "GRADLE_ERR=!errorlevel!"
     popd
     if %GRADLE_ERR% neq 0 (
-        echo [WARNING] Gradle launcher build failed; keeping the existing tools\aixfy-gradle-9.9.2.jar
+        echo [WARNING] Gradle launcher build failed; keeping the existing tools\aixfy-gradle-9.9.3.jar
     )
 ) else (
-    echo [WARNING] gradlew.bat not found in aixfy-gradle-package; using the existing tools\aixfy-gradle-9.9.2.jar
+    echo [WARNING] gradlew.bat not found in aixfy-gradle-package; using the existing tools\aixfy-gradle-9.9.3.jar
 )
 
 :: 4. Build AixfyC compiler driver
@@ -150,13 +150,13 @@ if exist "%AIXFY_HOME%\aixfy-kotlin-compiler\gradlew.bat" (
 :: The Gradle launcher jar is a Git LFS file: a fresh clone without
 :: `git lfs pull` only has a 134-byte pointer for it — fail fast instead
 :: of shipping the pointer in dist/ (same guard as scripts/release.sh).
-if not exist "%AIXFY_HOME%\tools\aixfy-gradle-9.9.2.jar" (
-    echo [ERROR] tools\aixfy-gradle-9.9.2.jar not found — cannot package. Run 'git lfs pull' first.
+if not exist "%AIXFY_HOME%\tools\aixfy-gradle-9.9.3.jar" (
+    echo [ERROR] tools\aixfy-gradle-9.9.3.jar not found — cannot package. Run 'git lfs pull' first.
     exit /b 1
 )
-for %%F in ("%AIXFY_HOME%\tools\aixfy-gradle-9.9.2.jar") do set "GRADLE_JAR_SIZE=%%~zF"
+for %%F in ("%AIXFY_HOME%\tools\aixfy-gradle-9.9.3.jar") do set "GRADLE_JAR_SIZE=%%~zF"
 if !GRADLE_JAR_SIZE! LEQ 1000 (
-    echo [ERROR] tools\aixfy-gradle-9.9.2.jar is only !GRADLE_JAR_SIZE! bytes — it is an LFS pointer, not the real jar. Run 'git lfs pull' first.
+    echo [ERROR] tools\aixfy-gradle-9.9.3.jar is only !GRADLE_JAR_SIZE! bytes — it is an LFS pointer, not the real jar. Run 'git lfs pull' first.
     exit /b 1
 )
 
@@ -186,7 +186,7 @@ for %%j in (
     "tools\aixfy-processor.jar"
     "tools\aixfy-desugar.jar"
     "tools\aixfy-relocator.jar"
-    "tools\aixfy-gradle-9.9.2.jar"
+    "tools\aixfy-gradle-9.9.3.jar"
     "optimizers\r8\d8.jar"
     "tools\jetifier.jar"
     "tools\asm-9.11.1.jar"

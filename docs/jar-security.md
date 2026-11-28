@@ -404,7 +404,7 @@ No behaviour change besides the security checks.
   the tool refuses to run the changed jar (hash mismatch) — that is the
   check working, not a bug.
 - **Gradle launcher rebuild is a bump:** `scripts/rebuild-gradle-launcher-jar.sh`
-  uses the currently shipped jar (`tools/aixfy-gradle-9.9.2.jar`) as its
+  uses the currently shipped jar (`tools/aixfy-gradle-9.9.3.jar`) as its
   base and swaps in the new version's tooling-api payload and embedded
   distribution. To bump Gradle again, set PREV_VERSION to the shipped
   version and GRADLE_VERSION to the new one. (A same-version rebuild
