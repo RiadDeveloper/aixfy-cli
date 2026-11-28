@@ -534,11 +534,7 @@ func applyToolUpdateWithSig(libRoot, extractDir, backupDir string, manifest *too
 	// while the old files are back, and the next run thinks the
 	// tools are up to date. The manifest lives at the install
 	// root, not under a managed tool dir, so it is backed up
-	// with a direct copy instead of backup(). Both names join
-	// `applied` (after the writes succeed) so the rollback
-	// restores them — or removes them on a fresh install, where
-	// no old manifest existed. They also show up in the
-	// "Updated tool files" list, which is honest: they did change.
+	// with a direct copy instead of backup().
 	backupRootFile := func(name string) error {
 		src := filepath.Join(libRoot, name)
 		if _, err := os.Stat(src); err != nil {
@@ -555,6 +551,17 @@ func applyToolUpdateWithSig(libRoot, extractDir, backupDir string, manifest *too
 	if err := backupRootFile(installedToolsManifestSigFile); err != nil {
 		return applied, fmt.Errorf("backing up %s: %w", installedToolsManifestSigFile, err)
 	}
+	// FP2-21: both names join `applied` BEFORE the writes, not
+	// after — a write failure must still return them, or the
+	// rollback restores the old tool files but leaves the new
+	// manifest in place (and the backup dir, holding the only
+	// copy of the old manifest, is then deleted). restoreToolBackup
+	// restores a name with a backup and removes one without, so
+	// this is right in both directions: an old manifest comes
+	// back, a fresh install's new manifest comes out. They also
+	// show up in the "Updated tool files" list, which is honest:
+	// they did change.
+	applied = append(applied, installedToolsManifestFile, installedToolsManifestSigFile)
 	// Write the manifest bytes exactly as downloaded, not a
 	// re-serialization: the .sig covers the downloaded bytes, so
 	// re-marshaling (which drops the trailing newline) would make
@@ -571,11 +578,13 @@ func applyToolUpdateWithSig(libRoot, extractDir, backupDir string, manifest *too
 			return applied, err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(libRoot, installedToolsManifestFile), data, 0644); err != nil {
+	// FP2-21: temp-file+rename, not a plain WriteFile — a kill
+	// mid-write must never leave a torn manifest behind.
+	if err := replaceFileAtomic(filepath.Join(libRoot, installedToolsManifestFile), data); err != nil {
 		return applied, fmt.Errorf("writing installed tools manifest: %w", err)
 	}
 	if sigPresent {
-		if err := os.WriteFile(filepath.Join(libRoot, installedToolsManifestSigFile), sig, 0644); err != nil {
+		if err := replaceFileAtomic(filepath.Join(libRoot, installedToolsManifestSigFile), sig); err != nil {
 			return applied, fmt.Errorf("writing installed tools manifest signature: %w", err)
 		}
 	} else {
@@ -584,7 +593,6 @@ func applyToolUpdateWithSig(libRoot, extractDir, backupDir string, manifest *too
 		// the new manifest. A missing file is not an error.
 		_ = os.Remove(filepath.Join(libRoot, installedToolsManifestSigFile))
 	}
-	applied = append(applied, installedToolsManifestFile, installedToolsManifestSigFile)
 	return applied, nil
 }
 

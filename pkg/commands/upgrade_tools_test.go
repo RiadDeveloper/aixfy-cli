@@ -778,3 +778,61 @@ func TestApplyToolUpdateEmptyChangesInstallsManifestFP13(t *testing.T) {
 		t.Fatalf("user data touched by a manifest-only update: %q (err %v)", got, err)
 	}
 }
+
+// FP2-21: if the manifest-signature write fails, the manifest must
+// roll back with the tool files. The manifest used to join `applied`
+// only after both writes succeeded, so a sig-write failure returned
+// an applied list without the manifest — the rollback restored the
+// old tools, the backup dir (holding the only copy of the old
+// manifest) was deleted, and the new manifest stayed, claiming new
+// hashes for old files. The trigger: a dangling symlink at the sig
+// path — the backup sees nothing to back up, the manifest writes,
+// and the sig write fails. The invariant asserted is that manifest
+// and tools agree afterwards, whether the apply succeeded or failed
+// and rolled back.
+func TestApplyToolUpdateSigWriteFailureRollsBackManifest(t *testing.T) {
+	libRoot := t.TempDir()
+	extractDir := t.TempDir()
+	backupDir := filepath.Join(t.TempDir(), "backup")
+
+	writeTestFile(t, libRoot, "tools/a.jar", "old-a")
+	oldManifest := "{\"version\":\"v1.0.0\",\"files\":{}}\n"
+	writeTestFile(t, libRoot, installedToolsManifestFile, oldManifest)
+	// No old sig — a dangling symlink at the sig path instead.
+	sigPath := filepath.Join(libRoot, installedToolsManifestSigFile)
+	if err := os.Symlink(filepath.Join(libRoot, "no-such-dir", "sig"), sigPath); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, extractDir, "tools/a.jar", "new-a")
+	raw := "{\n  \"version\": \"v1.1.0\",\n  \"files\": {\n    \"tools/a.jar\": \"" + sha256Hex([]byte("new-a")) + "\"\n  }\n}\n"
+	var manifest toolsManifest
+	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	cs := &toolChangeSet{Changed: []string{"tools/a.jar"}}
+	applied, err := applyToolUpdateWithSig(libRoot, extractDir, backupDir, &manifest, []byte(raw), cs, []byte("new-sig"), true)
+	if err == nil {
+		// Atomic writes replace the dangling symlink, so the
+		// apply can succeed outright: then everything must be
+		// new, manifest included.
+		if got, _ := os.ReadFile(filepath.Join(libRoot, installedToolsManifestFile)); string(got) != raw {
+			t.Errorf("successful apply left manifest = %q, want the new manifest", got)
+		}
+		if got, _ := os.ReadFile(filepath.Join(libRoot, "tools", "a.jar")); string(got) != "new-a" {
+			t.Errorf("successful apply left tools/a.jar = %q, want new-a", got)
+		}
+		return
+	}
+	// Apply failed: exactly what upgrade.go does — roll back,
+	// then delete the backup dir. The manifest must come back
+	// with the tools, or it claims new hashes for old files and
+	// every later VerifyJar fails.
+	restoreToolBackup(libRoot, backupDir, applied)
+	os.RemoveAll(backupDir)
+	if got, _ := os.ReadFile(filepath.Join(libRoot, "tools", "a.jar")); string(got) != "old-a" {
+		t.Errorf("after rollback tools/a.jar = %q, want old-a", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(libRoot, installedToolsManifestFile)); string(got) != oldManifest {
+		t.Errorf("after rollback manifest = %q, want the old manifest %q (new manifest + old tools breaks every VerifyJar)", got, oldManifest)
+	}
+}
