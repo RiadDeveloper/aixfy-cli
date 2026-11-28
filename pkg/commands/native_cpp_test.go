@@ -389,3 +389,46 @@ native:
 		t.Errorf("platform 19 gave error %v, want a platform-range error", err)
 	}
 }
+
+// FP2-27: a variable-named target — the idiomatic
+// `add_library(${PROJECT_NAME} SHARED ...)` — must resolve through
+// project()/set(), not fail with "has no add_library target".
+func TestParseCMakeTargetsVariableName(t *testing.T) {
+	dir := t.TempDir()
+	// ${PROJECT_NAME} from project().
+	path := writeCppFile(t, dir, "cpp/CMakeLists.txt", `
+cmake_minimum_required(VERSION 3.10)
+project(nativecpp)
+add_library(${PROJECT_NAME} SHARED main.cpp)
+`)
+	targets, err := parseCMakeTargets(path)
+	if err != nil {
+		t.Fatalf("variable target from project(): %v", err)
+	}
+	if len(targets) != 1 || targets[0] != "nativecpp" {
+		t.Fatalf("targets = %v, want [nativecpp]", targets)
+	}
+	// ${VAR} from a simple set(), quoted and mixed with a literal.
+	path2 := writeCppFile(t, dir, "cpp2/CMakeLists.txt", `
+cmake_minimum_required(VERSION 3.10)
+set(MYLIB mylib)
+add_library("${MYLIB}" SHARED a.cpp)
+add_library(prefix-${MYLIB} SHARED b.cpp)
+`)
+	targets, err = parseCMakeTargets(path2)
+	if err != nil {
+		t.Fatalf("variable target from set(): %v", err)
+	}
+	if len(targets) != 2 || targets[0] != "mylib" || targets[1] != "prefix-mylib" {
+		t.Fatalf("targets = %v, want [mylib prefix-mylib]", targets)
+	}
+	// An unknown variable fails loudly naming it — a literal
+	// "${UNKNOWN}" could never match the built lib${...}.so.
+	path3 := writeCppFile(t, dir, "cpp3/CMakeLists.txt", `
+cmake_minimum_required(VERSION 3.10)
+add_library(${UNKNOWN} SHARED main.cpp)
+`)
+	if _, err := parseCMakeTargets(path3); err == nil || !strings.Contains(err.Error(), "UNKNOWN") {
+		t.Fatalf("unknown-variable target gave error %v, want one naming UNKNOWN", err)
+	}
+}

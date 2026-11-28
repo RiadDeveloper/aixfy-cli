@@ -191,8 +191,48 @@ func findCppSources(projectDir string) ([]string, error) {
 // .so; STATIC/OBJECT/INTERFACE/ALIAS targets are skipped by the
 // caller (they never produce a file the .aix can ship). The name
 // may be quoted ("my-lib") — CMake allows that, so the quotes
-// are matched and dropped, not treated as part of the name.
-var cmakeAddLibrary = regexp.MustCompile(`(?m)add_library\s*\(\s*"?([A-Za-z0-9_.\-]+)"?\s+([A-Za-z]+)`)
+// are matched and dropped, not treated as part of the name. It
+// may also be a ${VAR} reference (FP2-27: ${PROJECT_NAME} is
+// idiomatic CMake) or mix literals with one — parseCMakeTargets
+// resolves those through project()/set() below, since the name
+// is used literally as lib<name>.so.
+var cmakeAddLibrary = regexp.MustCompile(`(?m)add_library\s*\(\s*"?((?:[A-Za-z0-9_.\-]+|\$\{[A-Za-z0-9_]+\})+)"?\s+([A-Za-z]+)`)
+
+// cmakeProjectRe matches project(<name> ...) — the first token
+// is the project name, which CMake also exposes as PROJECT_NAME.
+var cmakeProjectRe = regexp.MustCompile(`(?m)project\s*\(\s*([A-Za-z0-9_.\-]+)`)
+
+// cmakeSetRe matches a simple set(<VAR> <value>) — one literal
+// value, quoted or bare. Multi-value sets, CACHE/FORCE forms and
+// values built from other variables are not resolved: the first
+// literal token is what a library name can be.
+var cmakeSetRe = regexp.MustCompile(`(?m)set\s*\(\s*([A-Za-z0-9_]+)\s+(?:"([^"]*)"|([A-Za-z0-9_.\-/]+))`)
+
+// cmakeVarRe matches one ${VAR} reference inside a target name.
+var cmakeVarRe = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)\}`)
+
+// collectCMakeVars reads the simple variable bindings a
+// CMakeLists.txt defines: project(<name>) sets PROJECT_NAME, and
+// set(<VAR> <value>) sets VAR. Later definitions win, as in
+// CMake. Only literal values are collected — a value that is
+// itself a reference is left out, so it fails loudly at use
+// instead of resolving to a half-substituted name.
+func collectCMakeVars(stripped string) map[string]string {
+	vars := make(map[string]string)
+	for _, m := range cmakeProjectRe.FindAllStringSubmatch(stripped, -1) {
+		vars["PROJECT_NAME"] = m[1]
+	}
+	for _, m := range cmakeSetRe.FindAllStringSubmatch(stripped, -1) {
+		value := m[2]
+		if value == "" {
+			value = m[3]
+		}
+		if !strings.Contains(value, "${") {
+			vars[m[1]] = value
+		}
+	}
+	return vars
+}
 
 // parseCMakeTargets reads the SHARED/MODULE library targets from
 // a CMakeLists.txt — each becomes one lib<name>.so per ABI.
@@ -215,14 +255,39 @@ func parseCMakeTargets(cmakeListsPath string) ([]string, error) {
 	}
 	seen := make(map[string]bool)
 	var targets []string
+	vars := collectCMakeVars(stripped.String())
 	for _, m := range cmakeAddLibrary.FindAllStringSubmatch(stripped.String(), -1) {
 		kind := strings.ToUpper(m[2])
 		if kind != "SHARED" && kind != "MODULE" {
 			continue
 		}
-		if !seen[m[1]] {
-			seen[m[1]] = true
-			targets = append(targets, m[1])
+		name := m[1]
+		// Resolve ${VAR} references in the target name: the
+		// name is used literally as lib<name>.so, so an
+		// unresolved reference could never match the file
+		// CMake builds. An unknown variable fails loudly
+		// naming it instead of silently producing that
+		// impossible name.
+		if strings.Contains(name, "${") {
+			unknown := ""
+			name = cmakeVarRe.ReplaceAllStringFunc(name, func(ref string) string {
+				v := cmakeVarRe.FindStringSubmatch(ref)[1]
+				if val, ok := vars[v]; ok {
+					return val
+				}
+				unknown = v
+				return ref
+			})
+			if unknown != "" {
+				return nil, fmt.Errorf("cpp/CMakeLists.txt: add_library target %q names unknown CMake variable %q — set it with set(%s ...) or project(...) first, or use a literal library name", m[1], unknown, unknown)
+			}
+			if name == "" {
+				return nil, fmt.Errorf("cpp/CMakeLists.txt: add_library target %q resolved to an empty library name — check the set()/project() value behind it", m[1])
+			}
+		}
+		if !seen[name] {
+			seen[name] = true
+			targets = append(targets, name)
 		}
 	}
 	if len(targets) == 0 {
