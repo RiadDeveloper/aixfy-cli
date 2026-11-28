@@ -477,6 +477,33 @@ func (d *DoctorCommand) checkToolJarVersions() []doctorCheck {
 	return checks
 }
 
+// parseR8VersionOutput extracts the R8 version from `R8 --version`
+// output: the version string and its major number, from the line
+// starting with "R8 ". It scans lines instead of anchoring on the
+// first line (R2-N10): the JVM may print a `Picked up ...` line
+// first (JAVA_TOOL_OPTIONS), which the old prefix check on the
+// whole output rejected as unexpected output even though the very
+// next line was the version.
+func parseR8VersionOutput(out string) (version string, major int, err error) {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "R8 ") {
+			continue
+		}
+		rest := strings.TrimPrefix(line, "R8 ")
+		fields := strings.Fields(rest)
+		if len(fields) == 0 {
+			return "", 0, fmt.Errorf("could not parse a version from %q", strings.TrimSpace(out))
+		}
+		major, err := strconv.Atoi(strings.SplitN(rest, ".", 2)[0])
+		if err != nil {
+			return "", 0, fmt.Errorf("could not parse a version from %q", strings.TrimSpace(out))
+		}
+		return fields[0], major, nil
+	}
+	return "", 0, fmt.Errorf("unexpected `R8 --version` output: %s", strings.TrimSpace(out))
+}
+
 // checkR8Version runs the bundled d8.jar's `R8 --version` and reports
 // the version it prints. A stale R8 is a warning, not a failure: it
 // only breaks `java_version: 21` builds (which need R8 8.x+), while
@@ -498,16 +525,10 @@ func (d *DoctorCommand) checkR8Version() *doctorCheck {
 	if err != nil {
 		return &doctorCheck{"R8 version", "warn", "could not run `R8 --version`", "Make sure `java` runs — the bundled R8 version could not be verified."}
 	}
-	ver := strings.TrimSpace(outStr)
-	if !strings.HasPrefix(ver, "R8 ") {
-		return &doctorCheck{"R8 version", "warn", "unexpected `R8 --version` output: " + ver, ""}
-	}
-	rest := strings.TrimPrefix(ver, "R8 ")
-	major, err := strconv.Atoi(strings.SplitN(rest, ".", 2)[0])
+	version, major, err := parseR8VersionOutput(outStr)
 	if err != nil {
-		return &doctorCheck{"R8 version", "warn", "could not parse a version from " + ver, ""}
+		return &doctorCheck{"R8 version", "warn", err.Error(), ""}
 	}
-	version := strings.Fields(rest)[0]
 	if major < 8 {
 		return &doctorCheck{"R8 version", "warn", "R8 " + version + " — too old for java_version: 21 (needs R8 8.x+)", "Restore optimizers/r8/d8.jar from git (the bundled R8 9.5.33)."}
 	}

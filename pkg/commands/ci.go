@@ -166,9 +166,25 @@ var javaVersionRe = regexp.MustCompile(`"(\d+)(?:\.(\d+))?`)
 
 // javaMajorFromVersionOutput parses the major version out of
 // `java -version` output, e.g. `openjdk version "21.0.2"` -> 21,
-// `java version "1.8.0_392"` -> 8.
+// `java version "1.8.0_392"` -> 8. It scans for the `version "..."`
+// line instead of taking the first quoted number in the whole
+// output (R2-N10): the JVM may print a `Picked up ...` line first
+// (JAVA_TOOL_OPTIONS), and that line can itself carry a quoted
+// number — the old regex mistook it for the version. When no
+// `version "` line exists at all, the whole output is tried as
+// before, so odd-but-parseable outputs keep working.
 func javaMajorFromVersionOutput(out string) (int, bool) {
-	m := javaVersionRe.FindStringSubmatch(out)
+	line := ""
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "version \"") {
+			line = l
+			break
+		}
+	}
+	if line == "" {
+		line = out
+	}
+	m := javaVersionRe.FindStringSubmatch(line)
 	if m == nil {
 		return 0, false
 	}

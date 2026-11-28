@@ -512,3 +512,27 @@ func TestFIMP28_CheckTermuxJDKFloor(t *testing.T) {
 		t.Fatalf("javac 17: status = %q, want ok: %+v", check.status, check)
 	}
 }
+
+// TestParseR8VersionOutputPickedUpLine (R2-N10): the JVM may
+// print a `Picked up ...` line before the `R8 ...` line
+// (JAVA_TOOL_OPTIONS) — the old prefix check on the whole output
+// rejected that as unexpected output.
+func TestParseR8VersionOutputPickedUpLine(t *testing.T) {
+	version, major, err := parseR8VersionOutput("Picked up JAVA_TOOL_OPTIONS: -Dfoo=bar\nR8 9.5.33 (build 06d10cab from go/r8bot)\n")
+	if err != nil {
+		t.Fatalf("parseR8VersionOutput(Picked-up + R8 9.5.33) errored: %v", err)
+	}
+	if version != "9.5.33" || major != 9 {
+		t.Errorf("parseR8VersionOutput = (%q, %d), want (\"9.5.33\", 9)", version, major)
+	}
+	version, major, err = parseR8VersionOutput("R8 9.5.33\n")
+	if err != nil || version != "9.5.33" || major != 9 {
+		t.Errorf("parseR8VersionOutput(plain) = (%q, %d, %v), want (\"9.5.33\", 9, nil)", version, major, err)
+	}
+	if _, _, err := parseR8VersionOutput("something else entirely\n"); err == nil {
+		t.Error("parseR8VersionOutput(garbage) succeeded, want an error")
+	}
+	if _, _, err := parseR8VersionOutput("R8 \n"); err == nil {
+		t.Error("parseR8VersionOutput(bare 'R8 ') succeeded, want an error")
+	}
+}

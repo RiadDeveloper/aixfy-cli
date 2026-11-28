@@ -431,3 +431,18 @@ func TestRunCIWarnsWhenJavaHomeUnresolvable(t *testing.T) {
 		t.Fatalf("unresolvable java_home must fall back to the default JDK 17:\\n%s", data)
 	}
 }
+
+// TestJavaMajorFromVersionOutputPickedUpLine (R2-N10): the JVM
+// may print a `Picked up ...` line first (JAVA_TOOL_OPTIONS),
+// and that line can itself carry a quoted number — the old
+// whole-output regex took the FIRST quoted number as the version.
+func TestJavaMajorFromVersionOutputPickedUpLine(t *testing.T) {
+	in := "Picked up JAVA_TOOL_OPTIONS: -Dfoo=\"11\"\njava version \"1.8.0_392\"\nJava(TM) SE Runtime Environment (build 1.8.0_392-b08)\n"
+	if got, ok := javaMajorFromVersionOutput(in); !ok || got != 8 {
+		t.Fatalf("javaMajorFromVersionOutput(Picked-up + 1.8) = %d,%v, want 8,true", got, ok)
+	}
+	in2 := "Picked up _JAVA_OPTIONS: -Xmx1g\nopenjdk version \"21.0.2\" 2024-01-16\nOpenJDK Runtime Environment (build 21.0.2+13)\n"
+	if got, ok := javaMajorFromVersionOutput(in2); !ok || got != 21 {
+		t.Fatalf("javaMajorFromVersionOutput(Picked-up + 21) = %d,%v, want 21,true", got, ok)
+	}
+}
