@@ -330,7 +330,14 @@ if (-not $NoPathUpdate) {
         $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
         [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
         # Current session too, so `aixfy` works right away in this shell.
-        if ($env:Path -notlike "*$InstallDir*") { $env:Path = "$env:Path;$InstallDir" }
+        # FIMP-24: the old substring check ($env:Path -notlike
+        # "*$InstallDir*") matched any entry merely CONTAINING the
+        # dir (e.g. C:\tools\aixfy2), so the real dir was never
+        # added to the session PATH. Split on ';' and compare
+        # entries exactly, like the registry check above (same
+        # trailing-slash normalisation).
+        $sessionEntries = ($env:Path -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') })
+        if ($sessionEntries -notcontains $InstallDir) { $env:Path = "$env:Path;$InstallDir" }
         # Tell other programs the environment changed.
         $sig = @"
 using System;
