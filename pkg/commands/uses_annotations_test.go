@@ -162,6 +162,62 @@ func TestCopyAnnotationAssets_NestedPathFailsLoudly(t *testing.T) {
 	}
 }
 
+func TestCopyAnnotationAssets_SymlinkEscapeFailsLoudly(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// An outside file the symlink points at.
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "assets", "x.png")); err != nil {
+		t.Skip("cannot create symlinks here: " + err.Error())
+	}
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","assets":["x.png"]}]`)
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := bc.copyAnnotationAssets(&config.Config{}); err == nil {
+		t.Fatal("a @UsesAssets symlink escaping the project must fail the build, not embed the outside file in the .aix")
+	} else if !strings.Contains(err.Error(), "x.png") {
+		t.Fatalf("error must name the asset, got: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fs.BuildRawDir(), "assets", "x.png")); !os.IsNotExist(err) {
+		t.Fatalf("escaping symlink must not be staged")
+	}
+}
+
+// FP2-15 (companion): a symlink pointing at a file that stays
+// inside the project is fine and stages normally.
+func TestCopyAnnotationAssets_SymlinkInsideProjectStages(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets", "real.txt"), []byte("real"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "assets", "real.txt"), filepath.Join(dir, "assets", "link.txt")); err != nil {
+		t.Skip("cannot create symlinks here: " + err.Error())
+	}
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","assets":["link.txt"]}]`)
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := bc.copyAnnotationAssets(&config.Config{}); err != nil {
+		t.Fatalf("an in-project symlink must stage, got: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(fs.BuildRawDir(), "assets", "link.txt")); err != nil || string(data) != "real" {
+		t.Fatalf("staged link content = %q (err %v), want %q", string(data), err, "real")
+	}
+}
+
 func TestValidateBuildInfoLibraries_MissingJarFailsLoudly(t *testing.T) {
 	dir := t.TempDir()
 	fs, err := services.NewFileService(dir, services.NewLogger())

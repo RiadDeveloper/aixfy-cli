@@ -2,6 +2,7 @@ package commands
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -98,6 +99,18 @@ func (bc *BuildCommand) copyAnnotationAssets(cfg *config.Config) error {
 			fi, err := os.Stat(src)
 			if err != nil || fi.IsDir() {
 				return fmt.Errorf("@UsesAssets names %q, but there is no such file under the project's assets/ directory — add the file or drop the name", name)
+			}
+			// FP2-15: a symlink inside assets/ pointing outside
+			// the project used to be followed silently by
+			// copyFile, embedding the outside file in the .aix.
+			// Every sibling validator resolves the target and
+			// verifies it stays inside the project (see
+			// ValidateAssets) — do the same here.
+			if _, err := resolveInsideProject(bc.fs.Cwd, src); err != nil {
+				if errors.Is(err, errEscapesProject) {
+					return fmt.Errorf("@UsesAssets names %q, but it is a symlink escaping the project directory — only files inside the project may ship in the .aix", name)
+				}
+				return fmt.Errorf("@UsesAssets names %q, but it cannot be resolved: %v", name, err)
 			}
 			if err := os.MkdirAll(assetsDestDir, 0755); err != nil {
 				return err
