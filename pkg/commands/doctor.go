@@ -187,8 +187,12 @@ func (d *DoctorCommand) checkJava() doctorCheck {
 		}
 		javacPath = path
 	}
-	// javac prints its version to stderr.
-	out, err := exec.Command(javacPath, "-version").CombinedOutput()
+	// javac prints its version to stderr. Bounded (FP2-25):
+	// a hung javac used to hang `aixfy doctor` indefinitely —
+	// the same 10 s bound the `java -version` probe below uses.
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), javaVersionProbeTimeout)
+	out, err := exec.CommandContext(probeCtx, javacPath, "-version").CombinedOutput()
+	probeCancel()
 	if err != nil {
 		return doctorCheck{name, "fail", "could not run `" + javacPath + " -version`", "Reinstall a JDK 17+."}
 	}
@@ -337,7 +341,11 @@ func (d *DoctorCommand) checkTermux() doctorCheck {
 	if err != nil {
 		return doctorCheck{name, "fail", "no JDK installed", "Install OpenJDK 17 in Termux: `pkg install openjdk-17`, then run `aixfy doctor` again."}
 	}
-	out, err := exec.Command(javacPath, "-version").CombinedOutput()
+	// Bounded (FP2-25): same 10 s bound as checkJava's probes —
+	// a hung javac must not hang doctor.
+	ctx, cancel := context.WithTimeout(context.Background(), javaVersionProbeTimeout)
+	out, err := exec.CommandContext(ctx, javacPath, "-version").CombinedOutput()
+	cancel()
 	if err != nil {
 		return doctorCheck{name, "fail", "could not run `javac -version`", "Reinstall the JDK in Termux: `pkg install openjdk-17`."}
 	}
@@ -470,7 +478,10 @@ func (d *DoctorCommand) checkR8Version() *doctorCheck {
 	// The probe goes through ProcessRunner's capture form, not
 	// exec.Command directly: on Android `java` is the jvm-runner,
 	// and the runner's argv handling lives behind that funnel.
-	pr := &utils.ProcessRunner{}
+	// Bounded (FP2-25): the default ProcessRunner timeout is 30
+	// minutes, so a hung `java` used to stall doctor that long —
+	// the same 10 s bound as the other version probes.
+	pr := &utils.ProcessRunner{Timeout: javaVersionProbeTimeout}
 	outStr, err := pr.RunOutput(d.fs.JavaExe(), []string{"-cp", r8Jar, "com.android.tools.r8.R8", "--version"}, nil)
 	if err != nil {
 		return &doctorCheck{"R8 version", "warn", "could not run `R8 --version`", "Make sure `java` runs — the bundled R8 version could not be verified."}

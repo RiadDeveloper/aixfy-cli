@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"aixfy/pkg/services"
 )
@@ -337,5 +338,122 @@ func TestCheckJavaFailsWhenReleaseExceedsJDK(t *testing.T) {
 	writeFakeJDK(base, "21.0.1", "21.0.1")
 	if check := testDoctorCommand(t, dir).checkJava(); check.status != "ok" {
 		t.Fatalf("javac 21 + java_version 21: status = %q, want ok: %+v", check.status, check)
+	}
+}
+
+// FP2-25: doctor's version probes must time out. A hung javac
+// used to hang `aixfy doctor` forever (checkJava/checkTermux ran
+// exec.Command with no context) and a hung `java` stalled it up
+// to the 30-minute ProcessRunner default (checkR8Version). The
+// probes now share the 10 s javaVersionProbeTimeout, shortened
+// here so the test runs in milliseconds. Each probe runs in a
+// goroutine with a test-side deadline so the test FAILS instead
+// of hanging on unfixed code.
+func TestDoctorProbesTimeOut(t *testing.T) {
+	oldTimeout := javaVersionProbeTimeout
+	javaVersionProbeTimeout = 200 * time.Millisecond
+	defer func() { javaVersionProbeTimeout = oldTimeout }()
+
+	hangScript := "#!/bin/sh\nexec sleep 3600\n"
+	runWithDeadline := func(t *testing.T, name string, fn func() doctorCheck) doctorCheck {
+		t.Helper()
+		done := make(chan doctorCheck, 1)
+		go func() { done <- fn() }()
+		select {
+		case c := <-done:
+			return c
+		case <-time.After(15 * time.Second):
+			t.Fatalf("%s did not return within 15s (probe has no timeout)", name)
+			return doctorCheck{}
+		}
+	}
+	runR8WithDeadline := func(t *testing.T, fn func() *doctorCheck) *doctorCheck {
+		t.Helper()
+		done := make(chan *doctorCheck, 1)
+		go func() { done <- fn() }()
+		select {
+		case c := <-done:
+			return c
+		case <-time.After(15 * time.Second):
+			t.Fatalf("checkR8Version did not return within 15s (probe has no timeout)")
+			return nil
+		}
+	}
+
+	// checkJava: hanging javac on PATH.
+	base := t.TempDir()
+	binDir := filepath.Join(base, "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "javac"), []byte(hangScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("JAVA_HOME", "")
+	proj := filepath.Join(base, "proj")
+	if err := os.MkdirAll(proj, 0755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	check := runWithDeadline(t, "checkJava", func() doctorCheck {
+		return testDoctorCommand(t, proj).checkJava()
+	})
+	if time.Since(start) > 10*time.Second {
+		t.Fatalf("checkJava with a hanging javac took %v, want the ~200ms probe timeout", time.Since(start))
+	}
+	if check.status != "fail" {
+		t.Fatalf("hanging javac: status = %q, want fail: %+v", check.status, check)
+	}
+
+	// checkTermux: same hanging javac.
+	start = time.Now()
+	check = runWithDeadline(t, "checkTermux", func() doctorCheck {
+		return testDoctorCommand(t, proj).checkTermux()
+	})
+	if time.Since(start) > 10*time.Second {
+		t.Fatalf("checkTermux with a hanging javac took %v, want the ~200ms probe timeout", time.Since(start))
+	}
+	if check.status != "fail" {
+		t.Fatalf("hanging javac (termux): status = %q, want fail: %+v", check.status, check)
+	}
+
+	// checkR8Version: fake d8.jar in a fake tool tree + hanging java.
+	tree := t.TempDir()
+	for _, p := range []string{"platform/android-36/android.jar", "optimizers/r8/d8.jar"} {
+		full := filepath.Join(tree, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("fake"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakeJDK := filepath.Join(tree, "jdk")
+	if err := os.MkdirAll(filepath.Join(fakeJDK, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeJDK, "bin", "java"), []byte(hangScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIXFY_HOME", tree)
+	t.Setenv("JAVA_HOME", fakeJDK)
+	lgr := services.NewLogger()
+	fs, err := services.NewFileService(tree, lgr)
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, lgr)
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	doc := NewDoctorCommand(fs, lgr, lib)
+	start = time.Now()
+	r8check := runR8WithDeadline(t, func() *doctorCheck { return doc.checkR8Version() })
+	if time.Since(start) > 10*time.Second {
+		t.Fatalf("checkR8Version with a hanging java took %v, want the ~200ms probe timeout", time.Since(start))
+	}
+	if r8check == nil || r8check.status != "warn" {
+		t.Fatalf("hanging java (R8): check = %+v, want a warn", r8check)
 	}
 }
