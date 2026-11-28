@@ -2207,7 +2207,12 @@ func (bc *BuildCommand) packageSourcesJar() (string, error) {
 			// without it (P2-19): pack it when keepKotlin is set. The
 			// merge into AndroidRuntime.jar applies the same gate.
 			isKotlinModule := bc.keepKotlin && strings.HasPrefix(rel, "META-INF/") && ext == ".kotlin_module"
-			if (ext == ".class" && !strings.Contains(path, "META-INF")) || isKotlinModule {
+			// R2-B1: check the jar-relative rel, not the absolute
+			// path — a project living under a directory named
+			// META-INF must not lose all its classes. A class
+			// genuinely under META-INF/ in the classes dir is
+			// still excluded, as before.
+			if (ext == ".class" && !strings.Contains(rel, "META-INF")) || isKotlinModule {
 				// Fixed timestamp (see utils.ReproducibleTime).
 				hdr := &zip.FileHeader{
 					Name:   rel,
