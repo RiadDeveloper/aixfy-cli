@@ -124,7 +124,11 @@ func (bc *BuildCommand) repackageAars(cfg *config.Config) error {
 		// relocated but build-infos still naming the old ones,
 		// the shipped .aix is wrong and only fails at MIT
 		// app-build time. A warning is not enough.
-		if err := bc.renameBuildInfosClasses(classMaps); err != nil {
+		origPkgs := make([]string, 0, len(plans))
+		for _, plan := range plans {
+			origPkgs = append(origPkgs, plan.libPkg)
+		}
+		if err := bc.renameBuildInfosClasses(classMaps, origPkgs); err != nil {
 			return fmt.Errorf("could not rename classes in component_build_infos.json: %w", err)
 		}
 	}
@@ -1093,10 +1097,11 @@ func normalizeJar(inPath, outPath string) error {
 }
 
 // renameBuildInfosClasses renames relocated class names in the
-// build-infos fragments (the extension's own manifest elements),
-// defensively: only exact string matches are replaced, so in the
-// common case this is a no-op.
-func (bc *BuildCommand) renameBuildInfosClasses(classMap map[string]string) error {
+// build-infos fragments (the extension's own manifest elements).
+// origPkgs are the repackaged AARs' original manifest packages:
+// a manifest element may name its class relatively (".Foo" or
+// "Foo"), and only the package resolves it to the classMap key.
+func (bc *BuildCommand) renameBuildInfosClasses(classMap map[string]string, origPkgs []string) error {
 	path := filepath.Join(bc.fs.BuildRawDir(), "files", "component_build_infos.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -1106,29 +1111,37 @@ func (bc *BuildCommand) renameBuildInfosClasses(classMap map[string]string) erro
 	if err := json.Unmarshal(data, &infos); err != nil {
 		return err
 	}
-	var walk func(v interface{}) interface{}
-	walk = func(v interface{}) interface{} {
+	var walk func(v interface{}, key string) interface{}
+	walk = func(v interface{}, key string) interface{} {
 		switch t := v.(type) {
 		case string:
+			// Bare class name (defensive: the processor never
+			// emits these, but an old fixture does).
 			if renamed, ok := classMap[t]; ok {
 				return renamed
+			}
+			switch key {
+			case "activities", "services", "broadcastReceivers", "contentProviders":
+				return renameAndroidNames(t, classMap, origPkgs)
+			case "broadcastReceiver":
+				return renameLegacyReceiver(t, classMap, origPkgs)
 			}
 			return t
 		case []interface{}:
 			for i, e := range t {
-				t[i] = walk(e)
+				t[i] = walk(e, key)
 			}
 			return t
 		case map[string]interface{}:
 			for k, e := range t {
-				t[k] = walk(e)
+				t[k] = walk(e, k)
 			}
 			return t
 		}
 		return v
 	}
 	for _, info := range infos {
-		walk(info)
+		walk(info, "")
 	}
 	// No HTML escaping (marshalMetadataJSON): the processor writes
 	// these files with literal "<" in xmls strings, and MarshalIndent
@@ -1138,6 +1151,72 @@ func (bc *BuildCommand) renameBuildInfosClasses(classMap map[string]string) erro
 		return err
 	}
 	return os.WriteFile(path, out, 0644)
+}
+
+// androidNameRe matches an android:name attribute value in a
+// build-info XML element string. The manifest path writes
+// `android:name = "..."` (spaces around `=`); the annotation path
+// writes MIT's exact `android:name="..."`. Group 1 is the attribute
+// up to the opening quote, group 2 the value, group 3 the quote.
+var androidNameRe = regexp.MustCompile(`(android:name\s*=\s*")([^"]*)(")`)
+
+// renameAndroidNames replaces every android:name value in an XML
+// element string that names a relocated class with its repacked
+// name. Values that name nothing in the map — intent actions,
+// meta-data keys, library names — are left untouched. The match
+// keeps its original spacing; only the name itself is swapped.
+func renameAndroidNames(s string, classMap map[string]string, origPkgs []string) string {
+	return androidNameRe.ReplaceAllStringFunc(s, func(m string) string {
+		parts := androidNameRe.FindStringSubmatch(m)
+		if parts == nil {
+			return m
+		}
+		if renamed, ok := resolveClassName(parts[2], classMap, origPkgs); ok {
+			return parts[1] + renamed + parts[3]
+		}
+		return m
+	})
+}
+
+// resolveClassName maps a name as written in a build-info string to
+// its repacked name: direct hit for fully-qualified names; a leading
+// "." or a dotless name resolves against each repackaged AAR's
+// manifest package (the processor keeps the spelling the manifest
+// author wrote).
+func resolveClassName(name string, classMap map[string]string, origPkgs []string) (string, bool) {
+	if renamed, ok := classMap[name]; ok {
+		return renamed, true
+	}
+	if strings.HasPrefix(name, ".") {
+		for _, pkg := range origPkgs {
+			if renamed, ok := classMap[pkg+name]; ok {
+				return renamed, true
+			}
+		}
+	} else if !strings.Contains(name, ".") {
+		for _, pkg := range origPkgs {
+			if renamed, ok := classMap[pkg+"."+name]; ok {
+				return renamed, true
+			}
+		}
+	}
+	return "", false
+}
+
+// renameLegacyReceiver renames the class in a legacy
+// "broadcastReceiver" value ("ClassName,action1,action2"): only the
+// first comma-separated token is the class; the actions stay
+// untouched. A value whose first token names no relocated class is
+// returned unchanged.
+func renameLegacyReceiver(s string, classMap map[string]string, origPkgs []string) string {
+	head, tail := s, ""
+	if i := strings.Index(s, ","); i >= 0 {
+		head, tail = s[:i], s[i:]
+	}
+	if renamed, ok := resolveClassName(strings.TrimSpace(head), classMap, origPkgs); ok {
+		return renamed + tail
+	}
+	return s
 }
 
 // ==========================================

@@ -27,7 +27,7 @@ func TestFixE_RenameBuildInfosNoEscapeHTML(t *testing.T) {
 		t.Fatal(err)
 	}
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
-	if err := bc.renameBuildInfosClasses(map[string]string{"com.foo.Bar": "com.x.repacked.com.foo.Bar"}); err != nil {
+	if err := bc.renameBuildInfosClasses(map[string]string{"com.foo.Bar": "com.x.repacked.com.foo.Bar"}, nil); err != nil {
 		t.Fatalf("renameBuildInfosClasses: %v", err)
 	}
 	out, err := os.ReadFile(filepath.Join(filesDir, "component_build_infos.json"))
