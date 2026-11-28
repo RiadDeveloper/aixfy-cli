@@ -480,13 +480,22 @@ static char **expand_argfile_depth(const char *path, int *out_count, int depth) 
          * whitespace (`"foo"  `) never matches its closing
          * quote below and the quotes survive into the arg. */
         while (r > 0 && (line[r-1] == ' ' || line[r-1] == '\t')) line[--r] = '\0';
+        /* Leading spaces/tabs are not part of the argument either
+         * (FIMP-27): real javac argfiles are whitespace-separated,
+         * so an indented line (`  -cp …`) used to reach javac.Main
+         * verbatim with its leading spaces and be rejected. Trim
+         * through `s`, never by advancing `line` itself — `line`
+         * must stay the malloc'd pointer getline manages (see the
+         * quote comment below). */
+        char *s = line;
+        while (*s == ' ' || *s == '\t') { s++; r--; }
         if (r == 0) continue;
         /* Nested @file: expand in place, like javac. Relative
          * paths resolve against the current directory. */
-        if (line[0] == '@') {
+        if (s[0] == '@') {
             if (depth >= 8) die("argument file %s nests @files too deeply", path);
             int nc = 0;
-            char **nested = expand_argfile_depth(line + 1, &nc, depth + 1);
+            char **nested = expand_argfile_depth(s + 1, &nc, depth + 1);
             for (int k = 0; k < nc; k++) {
                 if (count == cap) {
                     cap = cap ? cap * 2 : 16;
@@ -504,7 +513,6 @@ static char **expand_argfile_depth(const char *path, int *out_count, int depth) 
          * free() releases it). Advancing `line` itself used to
          * corrupt the heap on any quoted arg — e.g. a path with
          * a space, which writeArgsFile always quotes. */
-        char *s = line;
         char quote = '\0';
         if (r >= 2 && (s[0] == '"' || s[0] == '\'') && s[r-1] == s[0]) {
             quote = s[0];
