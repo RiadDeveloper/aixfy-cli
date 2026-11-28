@@ -447,6 +447,27 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		}
 		if len(toolChanges.Changed) == 0 && len(toolChanges.Stale) == 0 {
 			u.lgr.Info(fmt.Sprintf("Tool files already up to date (%d file(s) unchanged).", toolChanges.Unchanged))
+			// FP1-3: a fresh install has every tool file the
+			// manifest lists but no installed manifest (+sig) at
+			// all, so layer-1 jar enforcement never activates.
+			// Install the manifest whenever the installed one is
+			// missing or differs from the downloaded one, even
+			// with zero file changes — no tools archive download
+			// is needed for it, and applyToolUpdateWithSig with
+			// the empty change set writes exactly the manifest
+			// (+sig) and nothing else (its rollback below covers
+			// the manifest too).
+			if installedManifestDiffers(libRoot, manifestRaw, manifestSig, manifestSigPresent) {
+				u.lgr.Info("Installing the tools manifest (tool files unchanged, manifest missing or outdated)...")
+				appliedTools, err = applyToolUpdateWithSig(libRoot, "", toolsBackupDir, manifest, manifestRaw, toolChanges, manifestSig, manifestSigPresent)
+				if err != nil {
+					u.lgr.Err(fmt.Sprintf("Tool manifest install failed: %v", err))
+					restoreToolBackup(libRoot, toolsBackupDir, appliedTools)
+					os.RemoveAll(toolsBackupDir)
+					os.Remove(archivePath)
+					return 1
+				}
+			}
 		} else {
 			if toolsURL == "" {
 				u.lgr.Err(fmt.Sprintf("Tool files changed in %s but the release has no %s asset — aborting before anything is replaced.", releaseVersion, toolsName))

@@ -687,3 +687,94 @@ func TestMigrateOldLayoutNeverClobbers(t *testing.T) {
 		t.Errorf("old-layout jar = %q, want old-android", got)
 	}
 }
+
+// FP1-3 (2026-11-28): a fresh install has every tool file the
+// manifest lists but no installed manifest (+sig) at all, so the
+// zero-change upgrade path must still install it — otherwise
+// layer-1 jar enforcement never activates.
+func TestInstalledManifestDiffersFP13(t *testing.T) {
+	raw := []byte("{\n  \"version\": \"v1.0.0\",\n  \"files\": {}\n}\n")
+	sig := []byte("ZHVtbXktc2lnbmF0dXJl")
+	cases := []struct {
+		name       string
+		setup      func(root string)
+		sigPresent bool
+		want       bool
+	}{
+		{"missing manifest", func(string) {}, true, true},
+		{"identical manifest+sig", func(root string) {
+			writeTestFile(t, root, installedToolsManifestFile, string(raw))
+			writeTestFile(t, root, installedToolsManifestSigFile, string(sig))
+		}, true, false},
+		{"differing manifest", func(root string) {
+			writeTestFile(t, root, installedToolsManifestFile, "{}\n")
+			writeTestFile(t, root, installedToolsManifestSigFile, string(sig))
+		}, true, true},
+		{"missing sig", func(root string) {
+			writeTestFile(t, root, installedToolsManifestFile, string(raw))
+		}, true, true},
+		{"differing sig", func(root string) {
+			writeTestFile(t, root, installedToolsManifestFile, string(raw))
+			writeTestFile(t, root, installedToolsManifestSigFile, "b3RoZXItc2ln")
+		}, true, true},
+		{"stale sig, release ships none", func(root string) {
+			writeTestFile(t, root, installedToolsManifestFile, string(raw))
+			writeTestFile(t, root, installedToolsManifestSigFile, string(sig))
+		}, false, true},
+		{"identical manifest, release ships none", func(root string) {
+			writeTestFile(t, root, installedToolsManifestFile, string(raw))
+		}, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			tc.setup(root)
+			if got := installedManifestDiffers(root, raw, sig, tc.sigPresent); got != tc.want {
+				t.Errorf("installedManifestDiffers = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// FP1-3: applyToolUpdateWithSig with an empty change set (the
+// zero-change upgrade path) installs exactly the manifest (+sig)
+// and touches nothing else — this is what heals a fresh install.
+func TestApplyToolUpdateEmptyChangesInstallsManifestFP13(t *testing.T) {
+	libRoot := t.TempDir()
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	writeTestFile(t, libRoot, "tools/a.jar", "same")
+	writeTestFile(t, libRoot, "dependencies/com/example/x.jar", "user-data")
+
+	raw := "{\n  \"version\": \"v1.0.0\",\n  \"files\": {\n    \"tools/a.jar\": \"" + sha256Hex([]byte("same")) + "\"\n  }\n}\n"
+	var manifest toolsManifest
+	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := selectToolChanges(libRoot, &manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs.Changed) != 0 || len(cs.Stale) != 0 {
+		t.Fatalf("test setup: want zero changes, got Changed=%v Stale=%v", cs.Changed, cs.Stale)
+	}
+	sig := []byte("ZHVtbXktc2lnbmF0dXJl")
+	applied, err := applyToolUpdateWithSig(libRoot, "", backupDir, &manifest, []byte(raw), cs, sig, true)
+	if err != nil {
+		t.Fatalf("applyToolUpdateWithSig (empty changes): %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(libRoot, installedToolsManifestFile)); err != nil || string(got) != raw {
+		t.Fatalf("installed manifest = %q (err %v), want the downloaded bytes verbatim", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(libRoot, installedToolsManifestSigFile)); err != nil || string(got) != string(sig) {
+		t.Fatalf("installed .sig = %q (err %v), want %q", got, err, sig)
+	}
+	if len(applied) != 2 || applied[0] != installedToolsManifestFile || applied[1] != installedToolsManifestSigFile {
+		t.Fatalf("applied = %v, want exactly the manifest + sig (rollback + summary depend on it)", applied)
+	}
+	if got, err := os.ReadFile(filepath.Join(libRoot, "tools/a.jar")); err != nil || string(got) != "same" {
+		t.Fatalf("tool file changed by a manifest-only update: %q (err %v)", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(libRoot, "dependencies/com/example/x.jar")); err != nil || string(got) != "user-data" {
+		t.Fatalf("user data touched by a manifest-only update: %q (err %v)", got, err)
+	}
+}

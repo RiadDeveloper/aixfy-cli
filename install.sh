@@ -241,6 +241,10 @@ if [ -n "$FROM_DIR" ]; then
     if [ -d "$FROM_DIR/$tool_dir" ]; then cp -R "$FROM_DIR/$tool_dir" "$STAGE/"; fi
   done
   if [ -f "$FROM_DIR/icon.png" ]; then cp "$FROM_DIR/icon.png" "$STAGE/icon.png"; fi
+  # FP1-3: the signed tools manifest (+sig), when the local dist
+  # tree carries it (same names as the installed files).
+  if [ -f "$FROM_DIR/.aixfy-tools-manifest.json" ]; then cp "$FROM_DIR/.aixfy-tools-manifest.json" "$STAGE/.aixfy-tools-manifest.json"; fi
+  if [ -f "$FROM_DIR/.aixfy-tools-manifest.json.sig" ]; then cp "$FROM_DIR/.aixfy-tools-manifest.json.sig" "$STAGE/.aixfy-tools-manifest.json.sig"; fi
   VERSION="local"
 else
   if [ -z "$VERSION" ]; then
@@ -300,6 +304,28 @@ else
     TOOLS_SUM=$(awk '{print $1}' "$STAGE/$TOOLS_ARCHIVE.sha256")
   fi
   verify_checksum "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_SUM" "$TOOLS_ARCHIVE"
+  # FP1-3: the signed tools manifest (+sig) are release assets
+  # next to the tools archive (see scripts/release.sh). A fresh
+  # install without them never activates layer-1 jar enforcement.
+  # They need no .sha256 of their own: the .sig verifies the
+  # manifest (the runtime checks the installed pair at
+  # jar-verification time). Old releases ship neither — warn,
+  # don't fail: the manifest is a security upgrade, not a
+  # requirement for the install to work.
+  MANIFEST_NAME="AIXFY-tools-$VERSION.manifest.json"
+  MANIFEST_URL=$(asset_url "$RELEASE_JSON" "$MANIFEST_NAME")
+  MANIFEST_SIG_URL=$(asset_url "$RELEASE_JSON" "$MANIFEST_NAME.sig")
+  if [ -n "$MANIFEST_URL" ]; then
+    echo "Downloading $MANIFEST_NAME ..."
+    github_asset "$MANIFEST_URL" "$STAGE/.aixfy-tools-manifest.json"
+    if [ -n "$MANIFEST_SIG_URL" ]; then
+      github_asset "$MANIFEST_SIG_URL" "$STAGE/.aixfy-tools-manifest.json.sig"
+    else
+      echo "Warning: release $VERSION ships no $MANIFEST_NAME.sig — the manifest is UNVERIFIED (jars are still hash-checked against it)."
+    fi
+  else
+    echo "Warning: release $VERSION ships no $MANIFEST_NAME — jar-security manifest will not be installed (aixfy upgrade --force installs it when a signed release is available)."
+  fi
   unzip -q -o "$STAGE/$ARCHIVE" -d "$STAGE/bin-extract"
   # The tools archive holds the tool dirs at its top level
   # (platform/, runtime/, compilers/, optimizers/, tools/).
@@ -327,6 +353,11 @@ mv "$INSTALL_DIR/aixfy.new" "$INSTALL_DIR/aixfy"
 # portable install the user's own default icon lives at this same
 # path (<install root>/icon.png), and reinstalling must not clobber it.
 if [ -f "$STAGE/icon.png" ] && [ ! -f "$INSTALL_DIR/icon.png" ]; then cp "$STAGE/icon.png" "$INSTALL_DIR/icon.png"; fi
+# FP1-3: the signed tools manifest (+sig), when the stage carries
+# it (downloaded from the release, or copied from --from-dir): a
+# fresh install without it never activates layer-1 jar enforcement.
+if [ -f "$STAGE/.aixfy-tools-manifest.json" ]; then cp "$STAGE/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json"; fi
+if [ -f "$STAGE/.aixfy-tools-manifest.json.sig" ]; then cp "$STAGE/.aixfy-tools-manifest.json.sig" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"; fi
 for sub in platform runtime compilers optimizers tools; do
   if [ -d "$STAGE/$sub" ]; then
     # Copy to a temp name first and only then swap it in: the old

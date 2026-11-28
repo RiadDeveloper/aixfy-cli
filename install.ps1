@@ -127,6 +127,12 @@ if ($FromDir) {
     }
     $icon = Join-Path $FromDir "icon.png"
     if (Test-Path $icon) { Copy-Item $icon (Join-Path $Stage "icon.png") }
+    # FP1-3: the signed tools manifest (+sig), when the local dist
+    # tree carries it (same names as the installed files).
+    $manifest = Join-Path $FromDir ".aixfy-tools-manifest.json"
+    if (Test-Path $manifest) { Copy-Item $manifest (Join-Path $Stage ".aixfy-tools-manifest.json") }
+    $manifestSig = Join-Path $FromDir ".aixfy-tools-manifest.json.sig"
+    if (Test-Path $manifestSig) { Copy-Item $manifestSig (Join-Path $Stage ".aixfy-tools-manifest.json.sig") }
     $Version = "local"
 } else {
     # The releases live on both private repos (aixfy-cli-go and the
@@ -189,6 +195,24 @@ if ($FromDir) {
         $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
+    # FP1-3: the signed tools manifest (+sig) are release assets
+    # next to the tools archive (see scripts/release.sh). A fresh
+    # install without them never activates layer-1 jar enforcement.
+    # Old releases ship neither -- warn, don't fail.
+    $manifestName = "AIXFY-tools-$Version.manifest.json"
+    $manifestAsset = $release.assets | Where-Object { $_.name -eq $manifestName } | Select-Object -First 1
+    $manifestSigAsset = $release.assets | Where-Object { $_.name -eq "$manifestName.sig" } | Select-Object -First 1
+    if ($manifestAsset) {
+        Write-Host "Downloading $manifestName ..."
+        Invoke-WebRequest -Uri $manifestAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json")
+        if ($manifestSigAsset) {
+            Invoke-WebRequest -Uri $manifestSigAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json.sig")
+        } else {
+            Write-Host "Warning: release $Version ships no $manifestName.sig -- the manifest is UNVERIFIED (jars are still hash-checked against it)."
+        }
+    } else {
+        Write-Host "Warning: release $Version ships no $manifestName -- jar-security manifest will not be installed (aixfy upgrade --force installs it when a signed release is available)."
+    }
     Expand-Archive -Path (Join-Path $Stage $archive) -DestinationPath (Join-Path $Stage "bin-extract") -Force
     # The tools archive holds the tool dirs at its top level
     # (platform\, runtime\, compilers\, optimizers\, tools\).
@@ -221,6 +245,13 @@ try {
 # path (<install root>\icon.png), and reinstalling must not clobber it.
 $stageIcon = Join-Path $Stage "icon.png"
 if ((Test-Path $stageIcon) -and (-not (Test-Path (Join-Path $InstallDir "icon.png")))) { Copy-Item $stageIcon (Join-Path $InstallDir "icon.png") -Force }
+# FP1-3: the signed tools manifest (+sig), when the stage carries it
+# (downloaded from the release, or copied from -FromDir): a fresh
+# install without it never activates layer-1 jar enforcement.
+$stageManifest = Join-Path $Stage ".aixfy-tools-manifest.json"
+if (Test-Path $stageManifest) { Copy-Item $stageManifest (Join-Path $InstallDir ".aixfy-tools-manifest.json") -Force }
+$stageManifestSig = Join-Path $Stage ".aixfy-tools-manifest.json.sig"
+if (Test-Path $stageManifestSig) { Copy-Item $stageManifestSig (Join-Path $InstallDir ".aixfy-tools-manifest.json.sig") -Force }
 foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
     $target = Join-Path $InstallDir $sub
     $source = Join-Path $Stage $sub

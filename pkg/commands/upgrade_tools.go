@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -400,6 +401,28 @@ func selectToolChanges(libRoot string, manifest *toolsManifest) (*toolChangeSet,
 	}
 	sort.Strings(cs.Stale)
 	return cs, nil
+}
+
+// installedManifestDiffers reports whether the installed tools
+// manifest (+sig) is missing or differs from the downloaded one.
+// FP1-3: a fresh install has every tool file the manifest lists
+// but no installed manifest at all, so the zero-change upgrade
+// path must still install it — otherwise layer-1 jar enforcement
+// (VerifyJar) never activates. The .sig differs too when the
+// release ships one and the installed one is missing or different,
+// or when the release ships none and a stale installed .sig is
+// still there (apply removes it rather than leaving a .sig that
+// fails against the new manifest).
+func installedManifestDiffers(libRoot string, manifestRaw, sig []byte, sigPresent bool) bool {
+	installed, err := os.ReadFile(filepath.Join(libRoot, installedToolsManifestFile))
+	if err != nil || !bytes.Equal(installed, manifestRaw) {
+		return true
+	}
+	installedSig, err := os.ReadFile(filepath.Join(libRoot, installedToolsManifestSigFile))
+	if sigPresent {
+		return err != nil || !bytes.Equal(installedSig, sig)
+	}
+	return err == nil
 }
 
 // applyToolUpdate copies the changed files from extractDir (the
