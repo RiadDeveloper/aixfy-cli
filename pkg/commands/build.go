@@ -2850,7 +2850,16 @@ func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config)
 // sources) and AAR repackaging (a repacked AAR's relocated
 // classes.jar never enters the merged jar, so D8 never sees it —
 // Rush desugars repacked AAR classes explicitly for the same reason).
-func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Config) error {
+// desugarBootclasspath resolves the bootclasspath entry for the
+// desugarer JVM: the JDK's own runtime first (jmods on JDK 9+,
+// rt.jar on a JDK 8 layout), falling back to the bundled
+// tools/rt.jar when the JDK carries neither.
+//
+// R2-J3: the bundled rt.jar lands on the desugarer JVM's
+// bootclasspath, so it is hash-checked against the signed tools
+// manifest before use — like the ASM jar at the neighbouring site.
+// A tampered rt.jar is a hard error, not a silent bootclasspath.
+func (bc *BuildCommand) desugarBootclasspath() (string, error) {
 	jh, _ := bc.fs.JavaHomeDir()
 	bootclasspath := filepath.Join(jh, "jmods", "java.base.jmod")
 	if _, err := os.Stat(filepath.Join(jh, "jre", "lib", "rt.jar")); err == nil {
@@ -2858,7 +2867,18 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 	} else if _, err := os.Stat(filepath.Join(jh, "lib", "rt.jar")); err == nil {
 		bootclasspath = filepath.Join(jh, "lib", "rt.jar")
 	} else if path, err := bc.fs.ResolveFilePath("tools", "rt.jar"); err == nil {
+		if err := verifyOwnJarFile(bc.fs, bc.lgr, path); err != nil {
+			return "", err
+		}
 		bootclasspath = path
+	}
+	return bootclasspath, nil
+}
+
+func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Config) error {
+	bootclasspath, err := bc.desugarBootclasspath()
+	if err != nil {
+		return err
 	}
 
 	provided, err := bc.lib.ProvidedDependencies(cfg)
