@@ -36,10 +36,12 @@ import javax.crypto.spec.SecretKeySpec
  * validation and no env token exists. A forged property value
  * fails the HMAC and is refused, so passing -Daixfy.token=... to
  * a standalone javac buys nothing without a genuinely valid
- * token. After a successful validation the token is left in the
- * property for a later in-JVM consumer; a consumer that validated
- * FROM the property clears it, so it is single-use inside the
- * JVM. The raw bytes are zeroed after use.
+ * token. This jar has no in-JVM consumer, so a token validated
+ * from FD or env is forgotten here, never left in the property
+ * (only the kotlin-driver sets it, for the kapt handoff to the
+ * in-JVM processor). A consumer that validated FROM the property
+ * clears it, so it is single-use inside the JVM. The raw bytes
+ * are zeroed after use.
  *
  * This jar accepts only tokens bound to its own jar-id ("relocator").
  * (The processor is the exception: it also accepts
@@ -89,10 +91,13 @@ object TokenGate {
                 false
             }
             if (ok) {
-                when (source) {
-                    Source.FD, Source.ENV -> System.setProperty(TOKEN_PROP, text)
-                    Source.PROP -> System.clearProperty(TOKEN_PROP)
-                }
+                // FIMP-17: only the kotlin-driver hands the token on
+                // to an in-JVM consumer (the kapt handoff); this jar
+                // has no such consumer, so a token validated from FD
+                // or env is forgotten, never left in the property.
+                // One validated FROM the property is still cleared,
+                // so it stays single-use inside the JVM.
+                if (source == Source.PROP) System.clearProperty(TOKEN_PROP)
                 return
             }
         }

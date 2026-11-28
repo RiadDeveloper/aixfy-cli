@@ -128,7 +128,11 @@ value fails the HMAC. A consumer that validated FROM the property clears
 it, so it is single-use inside the JVM. The processor accepts a valid
 `processor` OR `kotlin-driver` token (dual jar-id acceptance — the
 honest fix for the shared JVM; the token is still per-spawn and
-time-bound). Every other jar accepts only its own jar-id.
+time-bound). Every other jar accepts only its own jar-id. Only the
+kotlin-driver ever *sets* the property: every other jar validates
+its token and forgets it (FIMP-17) — a standalone jar has no
+in-JVM consumer, so leaving a live token in a JVM-global property
+would be pure exposure.
 
 **Channel fall-through:** the Java reader tries FD → env → property in
 order, and a candidate that fails validation falls through to the next

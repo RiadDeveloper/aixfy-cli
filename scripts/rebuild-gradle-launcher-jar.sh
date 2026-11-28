@@ -57,13 +57,13 @@ set -euo pipefail
 
 GRADLE_VERSION="9.9.3"
 # Bump: the base is the currently shipped jar
-# (tools/aixfy-gradle-9.9.2.jar), and the swap replaces its 9.9.2
-# payload with the 9.9.3 one. To bump the Gradle version again, set
-# PREV_VERSION to the currently shipped version and GRADLE_VERSION
-# to the new one. (A same-version rebuild would set both to the
-# shipped version; then the tooling-api and distribution swaps are
-# no-ops and only this module's own classes change.)
-PREV_VERSION="9.9.2"
+# (tools/aixfy-gradle-9.9.3.jar). To bump the Gradle version again,
+# set PREV_VERSION to the currently shipped version and
+# GRADLE_VERSION to the new one, and the swap replaces the old
+# payload with the new one. (A same-version rebuild sets both to
+# the shipped version; then the tooling-api and distribution swaps
+# are no-ops and only this module's own classes change.)
+PREV_VERSION="9.9.3"
 # SHA-1 of gradle-tooling-api-$GRADLE_VERSION.jar as published on
 # repo.gradle.org (Gradle's own repo; the artifact is NOT on Maven
 # Central). Verify with: sha1sum <jar> (the .sha1 file beside it on
