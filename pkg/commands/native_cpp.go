@@ -199,8 +199,12 @@ func findCppSources(projectDir string) ([]string, error) {
 // may also be a ${VAR} reference (FP2-27: ${PROJECT_NAME} is
 // idiomatic CMake) or mix literals with one — parseCMakeTargets
 // resolves those through project()/set() below, since the name
-// is used literally as lib<name>.so.
-var cmakeAddLibrary = regexp.MustCompile(`(?m)add_library\s*\(\s*"?((?:[A-Za-z0-9_.\-]+|\$\{[A-Za-z0-9_]+\})+)"?\s+([A-Za-z]+)`)
+// is used literally as lib<name>.so. The third group captures
+// the token after the kind, and only when it is a whole word
+// (followed by whitespace, ")" or end of line): a source file
+// literally named imported.cpp must not count — the [A-Za-z]+
+// alone would match its "imported" prefix.
+var cmakeAddLibrary = regexp.MustCompile(`(?m)add_library\s*\(\s*"?((?:[A-Za-z0-9_.\-]+|\$\{[A-Za-z0-9_]+\})+)"?\s+([A-Za-z]+)(?:\s+([A-Za-z]+)(?:\s|\)|$))?`)
 
 // cmakeProjectRe matches project(<name> ...) — the first token
 // is the project name, which CMake also exposes as PROJECT_NAME.
@@ -263,6 +267,14 @@ func parseCMakeTargets(cmakeListsPath string) ([]string, error) {
 	for _, m := range cmakeAddLibrary.FindAllStringSubmatch(stripped.String(), -1) {
 		kind := strings.ToUpper(m[2])
 		if kind != "SHARED" && kind != "MODULE" {
+			continue
+		}
+		// R2-N2: an IMPORTED target is a prebuilt library CMake
+		// never builds — no .so is produced for it — so it is
+		// not a build target. Without this the build failed
+		// later for the missing .so, naming the target as if
+		// CMake had failed to build it.
+		if len(m) > 3 && strings.EqualFold(m[3], "IMPORTED") {
 			continue
 		}
 		name := m[1]

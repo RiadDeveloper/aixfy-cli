@@ -466,3 +466,52 @@ func TestRunCMakeGrandchildHoldingPipeTimesOut(t *testing.T) {
 		t.Fatalf("runCMake took %s, want it to give up at the timeout instead of waiting for the grandchild", elapsed)
 	}
 }
+
+// TestParseCMakeTargetsSkipsImported (R2-N2): an IMPORTED SHARED
+// target is not built by CMake — no .so is ever produced for it —
+// so treating it as a build target fails the build later for the
+// missing .so. Only real (non-imported) targets count.
+func TestParseCMakeTargetsSkipsImported(t *testing.T) {
+	dir := t.TempDir()
+	path := writeCppFile(t, dir, "cpp/CMakeLists.txt", `
+cmake_minimum_required(VERSION 3.10)
+project(test)
+add_library(prebuilt SHARED IMPORTED)
+set_target_properties(prebuilt PROPERTIES IMPORTED_LOCATION ${CMAKE_SOURCE_DIR}/libprebuilt.so)
+add_library(native-lib SHARED native-lib.cpp)
+add_library(other SHARED IMPORTED GLOBAL)
+`)
+	targets, err := parseCMakeTargets(path)
+	if err != nil {
+		t.Fatalf("parseCMakeTargets: %v", err)
+	}
+	if len(targets) != 1 || targets[0] != "native-lib" {
+		t.Errorf("targets = %v, want [native-lib] (IMPORTED targets must be skipped)", targets)
+	}
+
+	// A source file literally named imported.cpp is NOT an
+	// IMPORTED target — the word-boundary check must not eat it.
+	named := writeCppFile(t, dir, "cpp3/CMakeLists.txt", `
+cmake_minimum_required(VERSION 3.10)
+project(test)
+add_library(real SHARED imported.cpp)
+`)
+	namedTargets, err := parseCMakeTargets(named)
+	if err != nil {
+		t.Fatalf("parseCMakeTargets (imported.cpp source): %v", err)
+	}
+	if len(namedTargets) != 1 || namedTargets[0] != "real" {
+		t.Errorf("targets = %v, want [real] (a source named imported.cpp is not IMPORTED)", namedTargets)
+	}
+
+	// A CMakeLists with ONLY imported targets builds nothing
+	// shippable: loud failure, never a phantom target.
+	onlyImported := writeCppFile(t, dir, "cpp2/CMakeLists.txt", `
+cmake_minimum_required(VERSION 3.10)
+project(test)
+add_library(prebuilt SHARED IMPORTED)
+`)
+	if _, err := parseCMakeTargets(onlyImported); err == nil || !strings.Contains(err.Error(), "no add_library") {
+		t.Errorf("imported-only CMakeLists gave error %v, want a 'no add_library' error", err)
+	}
+}
