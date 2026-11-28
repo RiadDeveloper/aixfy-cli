@@ -103,8 +103,8 @@ var knownLongFlags = map[string]bool{
 	"r8-dex": true, "blocks": true, "dx": true, "gradle": true,
 	"maven": true, "minSdk": true, "kt": true, "keep-manifest": true,
 	"watch": true, "versioned-aix": true, "force": true, "all": true,
-	"alphabetical": true,
-	"package":      true, "author": true, "language": true, "ide": true,
+	"alphabetical": true, "against": true,
+	"package": true, "author": true, "language": true, "ide": true,
 	"dev-deps": true, "project-deps": true, "access-token": true,
 	"in-place": true, "min-sdk": true, "filter": true, "init": true,
 	"no-build": true, "list": true, "robolectric": true,
@@ -354,6 +354,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var versionedAixFlag bool
 	var forceFlag bool
 	var alphabeticalFlag bool
+	var againstFlag string
 	var ymlFlag string
 
 	var buildCmd = &cobra.Command{
@@ -401,6 +402,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = forceFlag
+			builder.againstAix = againstFlag
 			if watchFlag {
 				os.Exit(watchAndBuild(fs, lgr, lib, debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, forceFlag, alphabeticalFlag))
 			}
@@ -423,6 +425,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
 	buildCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
 	buildCmd.Flags().BoolVarP(&alphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
+	buildCmd.Flags().StringVar(&againstFlag, "against", "", "Compare the new build's blocks against this previous .aix for the version-bump guard (default: the last built .aix). Warns loudly when blocks changed without a @DesignerComponent version bump.")
 	buildCmd.Flags().StringVar(&ymlFlag, "yml", "", "Load the build config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 
 	// Clean Command

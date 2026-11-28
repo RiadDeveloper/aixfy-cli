@@ -53,7 +53,7 @@ Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extens
 
 | Command | Description |
 | :--- | :--- |
-| **`aixfy build`** | Compiles the extension project in the current directory. `aixfy build -o` applies hard zip compression to `AndroidRuntime.jar` (smaller file, not shrinking); ProGuard is `-r` and R8 is `-s`.<br><br>Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`.<br><br>Pass `--alphabetical` (`-a`) to order blocks A–Z within each kind (methods, events, properties) instead of source-code order — in the docs, the block images and the Designer flyout.<br><br>Pass `--yml <file>` (e.g. `--yml alt.yml`) to load the build config from a different file instead of `aixfy.yml` — a missing file fails the build with the path named.<br><br>Rebuilds are incremental: if nothing changed since the last build, it finishes in about a second with the Maven resolver (a few seconds with the default Gradle resolver); pass `--force` to rebuild anyway. |
+| **`aixfy build`** | Compiles the extension project in the current directory. `aixfy build -o` applies hard zip compression to `AndroidRuntime.jar` (smaller file, not shrinking); ProGuard is `-r` and R8 is `-s`.<br><br>Add `--watch` (`-w`) to rebuild automatically whenever a source file changes, and `--versioned-aix` to name the output `<package>-v<version>.aix` instead of `<package>.aix`.<br><br>Pass `--alphabetical` (`-a`) to order blocks A–Z within each kind (methods, events, properties) instead of source-code order — in the docs, the block images and the Designer flyout.<br><br>Every build runs the version-bump guard: it diffs the new build's blocks against the previous `.aix` and warns loudly when blocks changed without a `@DesignerComponent` version bump (see [Version-bump guard](#version-bump-guard)). Pass `--against <file.aix>` to compare against a specific previous `.aix` instead of the last built one.<br><br>Pass `--yml <file>` (e.g. `--yml alt.yml`) to load the build config from a different file instead of `aixfy.yml` — a missing file fails the build with the path named.<br><br>Rebuilds are incremental: if nothing changed since the last build, it finishes in about a second with the Maven resolver (a few seconds with the default Gradle resolver); pass `--force` to rebuild anyway. |
 | **`aixfy test`** | Runs the extension's unit tests from `test/` with JUnit 5 (JUnit 4 tests work too). Run `aixfy test --init` once to scaffold a test file for each component, then write plain JUnit tests against your component — no phone or emulator needed. `--filter` runs the tests whose class name contains the given text (it can match more than one class), `--list` lists the tests without running them. |
 | **`aixfy check [file.aix]`** | Validates a built `.aix` the way the Designer would — descriptor, build info, classes, libraries, assets, size — before you upload it. With no argument it checks the `.aix` in `out/`. A real defect fails loudly naming the exact problem; an oversize `.aix` warns loudly but still passes, same as the build. |
 | **`aixfy apk [file.aix]`** | Builds a signed test APK for the extension, so you can install it on a phone and see the component actually load without opening the Designer. With no argument it packages the `.aix` in `out/` (building the extension first if there is none); `--build` rebuilds even when one is there, `-o` picks the output path. The APK is verified before it is reported — signature, zipalign, badging, and a dex read proving every component class is inside. |
@@ -336,6 +336,31 @@ Before reporting success the command verifies the finished APK four ways — `ap
 What it needs: a JDK (javac, java, keytool) and the Android SDK build-tools (`aapt2`, `zipalign`, `apksigner` — `ANDROID_HOME` or `ANDROID_SDK_ROOT`, or the tools on PATH). A missing tool fails loudly naming the tool and how to install it (`sdkmanager "build-tools;36.0.0"`), never with a fake success. The `.aix` is also validated with `aixfy check` first — an `.aix` the Designer would refuse is refused here too.
 
 Two honest limits: installing and launching on a phone cannot be checked from here, so that part stays unverified until you install it — the screen tells you what loaded. And the screen instantiates components but runs no blocks, so a component that only fails when a block runs is not caught here.
+
+### Version-bump guard
+
+Every build diffs the new build's blocks against the previous `.aix` and warns loudly when blocks changed but the component version did not bump — because that is exactly how a new block goes missing for existing users. The Designer only upgrades a component in an old project when the version in the new `components.json` is higher than the `$Version` the project stored for it (MIT's `YoungAndroidFormUpgrader` compares the two); add a block without bumping `@DesignerComponent(version)` and old projects importing the new `.aix` never see it — no error, the block just is not there.
+
+The guard compares per component type, by block name and signature: methods by name, parameters and return type, events by name and parameters, block properties by name, type and read/write mode. A description-only edit is not a block change and stays silent. What it prints:
+
+```
+⚠ warn  VERSION BUMP NEEDED: GmsVersion (com.riaddeveloper.admob.GmsVersion) changed but its
+@DesignerComponent version is still 1 — old projects that already use GmsVersion will never see
+the new blocks. MIT only upgrades a component when its version rises [...], so bump
+@DesignerComponent(version = 2, ...) on GmsVersion and rebuild. Changes since
+com.riaddeveloper.admob-v1.0.0.aix:
+  + method TestGuard(): void (added)
+```
+
+It is a warning only, never a build failure — the build succeeds and the `.aix` is published either way. A version bumped with no block changes prints a one-line note, and a brand-new component (no previous version to bump) prints a note too, not a warning. Removing a whole component warns as well, naming the component and its blocks, because old projects using it break. With no previous `.aix` — a first build, or after `aixfy clean` — there is nothing to compare against and the guard stays silent.
+
+By default the previous `.aix` is the last built one (the file recorded in `.AIXFY/build/last-build.json`, or the newest `.aix` in `out/` when that record is gone). Pass `--against` to compare against a specific file instead — for example, the `.aix` you actually shipped last time:
+
+```
+aixfy build --maven --against out/com.example.myext-v1.0.aix
+```
+
+One honest limit: the guard reads the version from `components.json`, which the processor writes from `@DesignerComponent(version)` — it does not read `version:` in `aixfy.yml`, which is the package version used for the output file name, not what the Designer upgrades on. Bumping the yml version alone never satisfies the guard; bump the annotation on the component that changed.
 
 ### Analyzer rules
 

@@ -44,6 +44,12 @@ type BuildCommand struct {
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
+	// againstAix is the explicit previous .aix for the version-bump
+	// guard (see version_guard.go): compare the new build's blocks
+	// against this file instead of the last built .aix. Set from
+	// the --against flag; empty means the guard finds the previous
+	// .aix itself.
+	againstAix string
 	// forceRebuild ignores the incremental-build cache (see Run). Set
 	// from the --force flag.
 	forceRebuild bool
@@ -1071,6 +1077,15 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.lgr.StopTask(true)
 	}
 
+	// Snapshot the previous .aix's block surface BEFORE assemble()
+	// overwrites that file with the new build: the version-bump
+	// guard (see version_guard.go) compares the fresh
+	// components.json against this snapshot after packaging. A
+	// failed snapshot never fails the build — the guard just
+	// reports why it skipped, loudly only for an explicit
+	// --against.
+	prevComps, prevAixPath, prevErr := bc.snapshotPreviousComponents()
+
 	bc.lgr.StartTask("Packaging the extension")
 	if err := bc.assemble(cfg); err != nil {
 		bc.catchAndStop(err)
@@ -1094,6 +1109,12 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	if w := aixSizeWarning(bc.outputAix, bc.validatedNative, true); w != "" {
 		bc.lgr.Warn(w)
 	}
+
+	// Version-bump guard: warn loudly when blocks changed since
+	// the previous .aix without a @DesignerComponent version bump,
+	// so old projects do not silently miss the new blocks. Warning
+	// only, never a failure — see version_guard.go.
+	bc.runVersionGuard(prevComps, prevAixPath, prevErr)
 
 	// Record this build so the next one can be incremental and the
 	// version-bump check can compare against it. Best-effort: a
