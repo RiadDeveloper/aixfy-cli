@@ -564,14 +564,14 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		res := resolver.NewArtifactResolver(userRepos)
 		defer res.CloseHttpConn()
 
-		providedSynced, err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch, nil, opts.NoSources)
+		providedSynced, err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch, nil, opts.NoSources, false)
 		if err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to sync provided dev deps: %v", err))
 			return 1
 		}
 
-		toolsSynced, err := dc.syncArtifacts(res, dc.lib.BuildLibsBox, toolsToFetch, nil, opts.NoSources)
+		toolsSynced, err := dc.syncArtifacts(res, dc.lib.BuildLibsBox, toolsToFetch, nil, opts.NoSources, false)
 		if err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to sync build tool deps: %v", err))
@@ -1580,7 +1580,15 @@ func gradleBoxKey(groupID, artifactID, version, extension, classifier string) st
 // (full "g:a:v" or short "g:a" form); it is only honoured for project
 // dependencies — dev dependencies pass nil. It returns the artifacts it
 // stored, so callers can prune the box to exactly that set.
-func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *resolver.CacheBox, coords map[resolver.Scope][]string, exclude []string, noSources bool) (map[string]resolver.Artifact, error) {
+//
+// deferPut (FIMP-6) skips the store: the caller takes the resolved
+// set and stores it itself. syncArtifactsWithMaven defers BOTH of its
+// calls and stores once at the end — storing after the first call
+// used to leave the box half-updated when the second call failed
+// (freshly resolved provided closure next to a stale compile
+// closure). A failed sync now leaves the previously-good cache
+// intact, like a failed single call already did.
+func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *resolver.CacheBox, coords map[resolver.Scope][]string, exclude []string, noSources bool, deferPut bool) (map[string]resolver.Artifact, error) {
 	all := make(map[string]resolver.Artifact)
 	for sc, cList := range coords {
 		for _, coord := range cList {
@@ -1637,7 +1645,7 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 			all[art.Coordinate] = art
 		}
 	}
-	if len(all) > 0 {
+	if len(all) > 0 && !deferPut {
 		if err := cacheBox.PutAll(all); err != nil {
 			return nil, err
 		}
@@ -2449,7 +2457,7 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 	// Provided first
 	providedMap := make(map[resolver.Scope][]string)
 	providedMap[resolver.ScopeProvided] = providedCoords
-	provided, err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, providedMap, cfg.Excludes, noSources)
+	provided, err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, providedMap, cfg.Excludes, noSources, true)
 	if err != nil {
 		return fmt.Errorf("failed to sync extension provided deps: %w", err)
 	}
@@ -2457,7 +2465,7 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 	// Compile second
 	compileMap := make(map[resolver.Scope][]string)
 	compileMap[resolver.ScopeCompile] = compileCoords
-	compiled, err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, compileMap, cfg.Excludes, noSources)
+	compiled, err := dc.syncArtifacts(res, dc.lib.ExtensionDepsBox, compileMap, cfg.Excludes, noSources, true)
 	if err != nil {
 		return fmt.Errorf("failed to sync extension compile deps: %w", err)
 	}
@@ -2480,9 +2488,23 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 		combined = append(combined, art)
 	}
 	roots := append(append([]string(nil), providedCoords...), compileCoords...)
+	deduped := resolver.DeduplicateVersions(combined, roots, compileCoords)
 	keep := make(map[string]bool)
-	for _, art := range resolver.DeduplicateVersions(combined, roots, compileCoords) {
+	toPut := make(map[string]resolver.Artifact, len(deduped))
+	for _, art := range deduped {
 		keep[art.Coordinate] = true
+		toPut[art.Coordinate] = art
+	}
+	// FIMP-6: the single store for the whole sync. Both calls above
+	// deferred their PutAll, so a failure in either one leaves the
+	// previously-good box untouched — and the store below only ever
+	// writes the cross-scope deduped set (exactly the keep set), so
+	// the box can never hold a fresh provided closure next to a
+	// stale compile one.
+	if len(toPut) > 0 {
+		if err := dc.lib.ExtensionDepsBox.PutAll(toPut); err != nil {
+			return err
+		}
 	}
 	return dc.lib.ExtensionDepsBox.Retain(keep)
 }
