@@ -35,7 +35,7 @@ func TestRelocatedRootIsNotDroppedByDedup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve failed: %v", err)
 	}
-	kept := DeduplicateVersions(arts, []string{"com.example:lib:1.5.0"})
+	kept := DeduplicateVersions(arts, []string{"com.example:lib:1.5.0"}, []string{"com.example:lib:1.5.0"})
 	coords := make(map[string]bool, len(kept))
 	for _, a := range kept {
 		coords[a.Coordinate] = true
@@ -99,7 +99,7 @@ func TestRelocatedTransitiveKeepsEdge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve failed: %v", err)
 	}
-	kept := DeduplicateVersions(arts, []string{"com.example:app:1.0"})
+	kept := DeduplicateVersions(arts, []string{"com.example:app:1.0"}, []string{"com.example:app:1.0"})
 	coords := make(map[string]bool, len(kept))
 	for _, a := range kept {
 		coords[a.Coordinate] = true
@@ -141,7 +141,7 @@ func TestRelocatedPomPackagedRootStacksBothMarkers(t *testing.T) {
 		len(arts[1].Dependencies) != 2 {
 		t.Fatalf("pom marker wrong: %+v", arts[1])
 	}
-	kept := DeduplicateVersions(arts, []string{"com.example:lib:1.5.0"})
+	kept := DeduplicateVersions(arts, []string{"com.example:lib:1.5.0"}, []string{"com.example:lib:1.5.0"})
 	coords := make(map[string]bool, len(kept))
 	for _, a := range kept {
 		coords[a.Coordinate] = true

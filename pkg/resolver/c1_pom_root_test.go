@@ -82,7 +82,7 @@ func TestPomRootTransitiveKeepsAllDeps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve failed: %v", err)
 	}
-	kept := DeduplicateVersions(arts, []string{"com.example:app:1.0"})
+	kept := DeduplicateVersions(arts, []string{"com.example:app:1.0"}, []string{"com.example:app:1.0"})
 	coords := make(map[string]bool, len(kept))
 	for _, a := range kept {
 		coords[a.Coordinate] = true

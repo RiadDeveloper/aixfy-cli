@@ -2443,7 +2443,18 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 
 		providedClasses := make(map[string]bool)
 		if cfg.FilterMitClasses {
-			provDeps, err := bc.lib.ProvidedDependencies(cfg)
+			// FP1-1: the filter uses ONLY what MIT's runtime
+			// actually ships (MitProvidedDependencies), never
+			// the project's own provided_dependencies /
+			// compile_time entries. Those are only the author's
+			// assertion that something is provided; feeding them
+			// into the filter stripped the classes of a library
+			// the merge had just decided to ship (compile-
+			// reachable but also listed as provided), so the
+			// scope promotion alone could never put them in the
+			// .aix. A class MIT genuinely provides is still
+			// filtered — it is in the AI2 jars themselves.
+			provDeps, err := bc.lib.MitProvidedDependencies(cfg)
 			if err == nil {
 				for _, art := range provDeps {
 					// The Kotlin stdlib (and the JetBrains

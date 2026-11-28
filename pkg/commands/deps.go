@@ -1459,11 +1459,28 @@ func attachGradleDepGraph(path string, arts map[string]resolver.Artifact) error 
 // resolved; a module only in the provided closure (a provided
 // root's transitive, e.g. okio via okhttp) stays provided and is
 // never merged.
+//
+// FP1-1: the winner's scope is re-derived from reachability, not
+// taken from the winning version alone. When any version of a
+// conflict key sits in the compile closure, the compile closure
+// needs that library at runtime, so the winner ships: a below-
+// compile winner is promoted to compile. A compile/runtime winner
+// keeps its own scope (a runtime winner never becomes compile, so
+// the javac classpath never gains an entry), and a provided-only
+// module keeps provided scope.
 func collapseGradleDepScopes(compileArts, providedArts map[string]resolver.Artifact) map[string]resolver.Artifact {
 	out := make(map[string]resolver.Artifact, len(compileArts)+len(providedArts))
 	bestKey := make(map[string]string)
+	// Strongest scope rank seen per conflict key, across both
+	// closures: 2 when some version of the key is compile/runtime
+	// scoped (i.e. in the compile closure), 1 when only provided
+	// versions exist.
+	bestRank := make(map[string]int)
 	consider := func(art resolver.Artifact) {
 		ck := gradleConflictKey(art.Coordinate)
+		if r := gradleScopeRank(art.Scope); r > bestRank[ck] {
+			bestRank[ck] = r
+		}
 		if curKey, ok := bestKey[ck]; ok {
 			cur := out[curKey]
 			if !gradleArtifactWins(art, cur) {
@@ -1479,6 +1496,17 @@ func collapseGradleDepScopes(compileArts, providedArts map[string]resolver.Artif
 	}
 	for _, art := range providedArts {
 		consider(art)
+	}
+	for coord, art := range out {
+		// Promote to compile (not to the parent's scope): the
+		// winner was provided, hence on the javac classpath, and
+		// a promotion to runtime would drop it from that
+		// classpath. A winner already compile/runtime scoped
+		// keeps its scope.
+		if bestRank[gradleConflictKey(coord)] >= gradleScopeRank(resolver.ScopeCompile) && gradleScopeRank(art.Scope) < gradleScopeRank(resolver.ScopeCompile) {
+			art.Scope = resolver.ScopeCompile
+			out[coord] = art
+		}
 	}
 	return out
 }
@@ -1605,7 +1633,7 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 			flat = append(flat, art)
 		}
 		all = make(map[string]resolver.Artifact, len(flat))
-		for _, art := range resolver.DeduplicateVersions(flat, roots) {
+		for _, art := range resolver.DeduplicateVersions(flat, roots, coords[resolver.ScopeCompile]) {
 			all[art.Coordinate] = art
 		}
 	}
@@ -2453,7 +2481,7 @@ func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords
 	}
 	roots := append(append([]string(nil), providedCoords...), compileCoords...)
 	keep := make(map[string]bool)
-	for _, art := range resolver.DeduplicateVersions(combined, roots) {
+	for _, art := range resolver.DeduplicateVersions(combined, roots, compileCoords) {
 		keep[art.Coordinate] = true
 	}
 	return dc.lib.ExtensionDepsBox.Retain(keep)

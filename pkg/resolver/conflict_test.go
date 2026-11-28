@@ -53,7 +53,7 @@ func TestDeduplicateVersionsKeepsHighest(t *testing.T) {
 		testArt("com.example:util:2.0"),
 		testArt("com.example:shared:1.0"),
 	}
-	out := DeduplicateVersions(in, []string{"com.example:app:1.0"})
+	out := DeduplicateVersions(in, []string{"com.example:app:1.0"}, []string{"com.example:app:1.0"})
 	kept := coordsOf(t, out)
 	for _, want := range []string{
 		"com.example:app:1.0", "com.example:other:2.0",
@@ -87,7 +87,7 @@ func TestDeduplicateVersionsCoroutines(t *testing.T) {
 		testArt("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.6.4"),
 		testArt("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3"),
 	}
-	out := DeduplicateVersions(in, []string{"com.example:app:1.0"})
+	out := DeduplicateVersions(in, []string{"com.example:app:1.0"}, []string{"com.example:app:1.0"})
 	kept := coordsOf(t, out)
 	if !kept["org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3"] {
 		t.Error("expected coroutines 1.7.3 to be kept")
@@ -120,7 +120,7 @@ func TestDeduplicateVersionsAdMobCore(t *testing.T) {
 		testArt("com.google.android.gms:play-services-basement:18.0.0"),
 		testArt("com.google.android.gms:play-services-basement:18.9.0"),
 	}
-	out := DeduplicateVersions(in, []string{"com.example:app:1.0"})
+	out := DeduplicateVersions(in, []string{"com.example:app:1.0"}, []string{"com.example:app:1.0"})
 	kept := coordsOf(t, out)
 	if len(out) != 3 {
 		t.Fatalf("expected 3 artifacts (app + core 1.10.1 + basement 18.9.0), got %d: %v", len(out), kept)
@@ -135,7 +135,7 @@ func TestDeduplicateVersionsNoConflict(t *testing.T) {
 		testArt("com.example:app:1.0", "com.example:lib:1.0"),
 		testArt("com.example:lib:1.0"),
 	}
-	out := DeduplicateVersions(in, []string{"com.example:app:1.0"})
+	out := DeduplicateVersions(in, []string{"com.example:app:1.0"}, []string{"com.example:app:1.0"})
 	if len(out) != 2 {
 		t.Fatalf("expected unchanged set of 2, got %d", len(out))
 	}
@@ -149,7 +149,7 @@ func TestDeduplicateVersionsClassifierSeparation(t *testing.T) {
 		testArt("com.example:lib:jar:1.0"),
 		testArt("com.example:lib:jar:tests:1.0"),
 	}
-	out := DeduplicateVersions(in, []string{"com.example:app:1.0"})
+	out := DeduplicateVersions(in, []string{"com.example:app:1.0"}, []string{"com.example:app:1.0"})
 	if len(out) != 3 {
 		t.Fatalf("expected both classifiers kept, got %d", len(out))
 	}
@@ -163,7 +163,7 @@ func TestDeduplicateVersionsScopeTieBreak(t *testing.T) {
 		testArtScope("com.example:lib:1.0", ScopeCompile),
 		testArt("com.example:app:1.0", "com.example:lib:1.0"),
 	}
-	out := DeduplicateVersions(in, []string{"com.example:app:1.0"})
+	out := DeduplicateVersions(in, []string{"com.example:app:1.0"}, []string{"com.example:app:1.0"})
 	if len(out) != 2 {
 		t.Fatalf("expected 2 artifacts, got %d", len(out))
 	}
@@ -184,7 +184,7 @@ func TestDeduplicateVersionsDropsOrphanWinner(t *testing.T) {
 		testArt("com.example:l:2.0"),
 		testArt("com.example:m:1.0"),
 	}
-	out := DeduplicateVersions(in, []string{"com.example:a:1.0", "com.example:b:1.0"})
+	out := DeduplicateVersions(in, []string{"com.example:a:1.0", "com.example:b:1.0"}, []string{"com.example:a:1.0", "com.example:b:1.0"})
 	kept := coordsOf(t, out)
 	if kept["com.example:m:1.0"] {
 		t.Error("expected orphaned m:1.0 to be dropped")
@@ -205,7 +205,7 @@ func TestDeduplicateVersionsEmptyRootsKeepsOrphans(t *testing.T) {
 		testArt("com.example:l:2.0"),
 		testArt("com.example:m:1.0"),
 	}
-	out := DeduplicateVersions(in, nil)
+	out := DeduplicateVersions(in, nil, nil)
 	if findArt(out, "com.example:m:1.0") == nil {
 		t.Error("expected m:1.0 to be kept when roots are unknown")
 	}
@@ -217,7 +217,7 @@ func TestDeduplicateVersionsMissingEdgePreserved(t *testing.T) {
 	in := []Artifact{
 		testArt("com.example:app:1.0", "com.example:ghost:1.0"),
 	}
-	out := DeduplicateVersions(in, []string{"com.example:app:1.0"})
+	out := DeduplicateVersions(in, []string{"com.example:app:1.0"}, []string{"com.example:app:1.0"})
 	app := findArt(out, "com.example:app:1.0")
 	if app == nil || len(app.Dependencies) != 1 || app.Dependencies[0] != "com.example:ghost:1.0" {
 		t.Errorf("expected ghost edge preserved, got %+v", app)
@@ -229,7 +229,7 @@ func TestDeduplicateVersionsUnparseableKept(t *testing.T) {
 		testArt("not-a-coordinate"),
 		testArt("com.example:app:1.0", "not-a-coordinate"),
 	}
-	out := DeduplicateVersions(in, []string{"com.example:app:1.0"})
+	out := DeduplicateVersions(in, []string{"com.example:app:1.0"}, []string{"com.example:app:1.0"})
 	if findArt(out, "not-a-coordinate") == nil {
 		t.Error("expected unparseable coordinate to be kept")
 	}
@@ -250,6 +250,9 @@ func TestDeduplicateVersionsBareAarRoot(t *testing.T) {
 		testArt("com.google.android.material:material:aar:1.9.0", "androidx.appcompat:appcompat:aar:1.6.1"),
 	}
 	out := DeduplicateVersions(in, []string{
+		"androidx.appcompat:appcompat:1.6.1",
+		"com.google.android.material:material:1.9.0",
+	}, []string{
 		"androidx.appcompat:appcompat:1.6.1",
 		"com.google.android.material:material:1.9.0",
 	})
@@ -274,7 +277,7 @@ func TestDeduplicateVersionsExplicitPackagingNoSubstitution(t *testing.T) {
 	in := []Artifact{
 		testArt("com.example:lib:1.0"),
 	}
-	out := DeduplicateVersions(in, []string{"com.example:lib:aar:1.0"})
+	out := DeduplicateVersions(in, []string{"com.example:lib:aar:1.0"}, []string{"com.example:lib:aar:1.0"})
 	if len(out) != 0 {
 		t.Errorf("explicit aar root must not seed from a jar winner, got %v", coordsOf(t, out))
 	}
@@ -287,7 +290,7 @@ func TestDeduplicateVersionsInputNotMutated(t *testing.T) {
 		testArt("com.example:lib:1.10.1"),
 	}
 	orig := in[0].Dependencies[0]
-	_ = DeduplicateVersions(in, []string{"com.example:app:1.0"})
+	_ = DeduplicateVersions(in, []string{"com.example:app:1.0"}, []string{"com.example:app:1.0"})
 	if in[0].Dependencies[0] != orig {
 		t.Error("DeduplicateVersions mutated its input")
 	}
@@ -313,6 +316,9 @@ func TestDeduplicateVersionsPomRootSeedsJvm(t *testing.T) {
 	}
 	in[0].Packaging = "pom"
 	out := DeduplicateVersions(in, []string{
+		"org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0",
+		"org.jetbrains.kotlin:kotlin-stdlib:2.4.21",
+	}, []string{
 		"org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0",
 		"org.jetbrains.kotlin:kotlin-stdlib:2.4.21",
 	})
@@ -373,5 +379,91 @@ func TestFinalResolverTripleFallbackDeterministic(t *testing.T) {
 		if len(got) != 1 || got[0] != "com.example:lib:aar:1.0" {
 			t.Fatalf("run %d: rewriteDeps = %q, want [com.example:lib:aar:1.0]", run, got)
 		}
+	}
+}
+
+// FP1-1 (2026-11-28): a provided winner reachable from a compile
+// root must ship as compile — the merge loop only merges
+// compile/runtime scope, so a provided winner was silently dropped
+// and the app crashed at runtime with NoClassDefFoundError.
+func TestDeduplicateVersionsProvidedWinnerPromotedByCompileRoot(t *testing.T) {
+	// Compile root a:1.0 -> lib:1.0; provided root p:1.0 ->
+	// lib:2.0. Highest version wins, but lib is reachable from
+	// the compile root, so the winner must end up compile.
+	in := []Artifact{
+		testArtScope("com.example:a:1.0", ScopeCompile, "com.example:lib:1.0"),
+		testArtScope("com.example:p:1.0", ScopeProvided, "com.example:lib:2.0"),
+		testArtScope("com.example:lib:1.0", ScopeCompile),
+		testArtScope("com.example:lib:2.0", ScopeProvided),
+	}
+	out := DeduplicateVersions(in, []string{"com.example:a:1.0", "com.example:p:1.0"}, []string{"com.example:a:1.0"})
+	lib := findArt(out, "com.example:lib:2.0")
+	if lib == nil {
+		t.Fatal("expected lib:2.0 to be kept")
+	}
+	if lib.Scope != ScopeCompile {
+		t.Errorf("lib winner scope = %q, want compile (reachable from compile root a:1.0)", lib.Scope)
+	}
+}
+
+func TestDeduplicateVersionsProvidedOnlyStaysProvided(t *testing.T) {
+	// Control: a library reachable only from provided roots stays
+	// provided (the J14 invariant — it must never merge).
+	in := []Artifact{
+		testArtScope("com.example:p:1.0", ScopeProvided, "com.example:lib:2.0"),
+		testArtScope("com.example:lib:2.0", ScopeProvided),
+	}
+	out := DeduplicateVersions(in, []string{"com.example:p:1.0"}, nil)
+	lib := findArt(out, "com.example:lib:2.0")
+	if lib == nil {
+		t.Fatal("expected lib:2.0 to be kept")
+	}
+	if lib.Scope != ScopeProvided {
+		t.Errorf("provided-only lib scope = %q, want provided", lib.Scope)
+	}
+}
+
+func TestDeduplicateVersionsLoserScopeDoesNotPromote(t *testing.T) {
+	// Exactness: the promotion follows the KEPT graph, not the
+	// version group. lib:1.0 is compile-scoped, but its only
+	// referrer is x:1.0 — a loser (x:2.0 wins and drops the lib
+	// edge) — so the kept graph reaches lib:2.0 only from the
+	// provided root p. A group-max rule would wrongly promote it.
+	in := []Artifact{
+		testArtScope("com.example:a:1.0", ScopeCompile, "com.example:x:1.0"),
+		testArtScope("com.example:x:1.0", ScopeCompile, "com.example:lib:1.0"),
+		testArtScope("com.example:p:1.0", ScopeProvided, "com.example:x:2.0", "com.example:lib:2.0"),
+		testArtScope("com.example:x:2.0", ScopeProvided),
+		testArtScope("com.example:lib:1.0", ScopeCompile),
+		testArtScope("com.example:lib:2.0", ScopeProvided),
+	}
+	out := DeduplicateVersions(in, []string{"com.example:a:1.0", "com.example:p:1.0"}, []string{"com.example:a:1.0"})
+	lib := findArt(out, "com.example:lib:2.0")
+	if lib == nil {
+		t.Fatal("expected lib:2.0 to be kept")
+	}
+	if lib.Scope != ScopeProvided {
+		t.Errorf("lib winner scope = %q, want provided (kept graph reaches it only from provided root p:1.0)", lib.Scope)
+	}
+}
+
+func TestDeduplicateVersionsRuntimeWinnerUntouched(t *testing.T) {
+	// A runtime winner is already shippable: the promotion only
+	// ever raises below-compile scope to compile, never churns
+	// compile/runtime (a runtime winner must stay off the javac
+	// classpath).
+	in := []Artifact{
+		testArtScope("com.example:a:1.0", ScopeCompile, "com.example:lib:1.0"),
+		testArtScope("com.example:p:1.0", ScopeProvided, "com.example:lib:2.0"),
+		testArtScope("com.example:lib:1.0", ScopeCompile),
+		testArtScope("com.example:lib:2.0", ScopeRuntime),
+	}
+	out := DeduplicateVersions(in, []string{"com.example:a:1.0", "com.example:p:1.0"}, []string{"com.example:a:1.0"})
+	lib := findArt(out, "com.example:lib:2.0")
+	if lib == nil {
+		t.Fatal("expected lib:2.0 to be kept")
+	}
+	if lib.Scope != ScopeRuntime {
+		t.Errorf("lib winner scope = %q, want runtime (untouched)", lib.Scope)
 	}
 }

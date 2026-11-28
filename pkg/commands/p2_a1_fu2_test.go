@@ -106,6 +106,11 @@ func TestIsDirectDepIncludesSharedDeps(t *testing.T) {
 // so ProGuard never sees a library class (okhttp) depending on a
 // program class (okio). On a tie the compile copy wins; across
 // versions the highest wins, matching resolver.DeduplicateVersions.
+// FP1-1 (2026-11-28): the winner's scope is re-derived from
+// reachability — when any version of a key sits in the compile
+// closure (shared:1.0 here), the compile closure needs that
+// library at runtime, so the highest version ships as compile
+// even though it arrived via the provided closure.
 func TestCollapseGradleDepScopes(t *testing.T) {
 	compileArts := map[string]resolver.Artifact{
 		"com.google.code.gson:gson:2.10.1": {Coordinate: "com.google.code.gson:gson:2.10.1", Scope: resolver.ScopeCompile},
@@ -135,15 +140,49 @@ func TestCollapseGradleDepScopes(t *testing.T) {
 	if a, ok := got["org.jetbrains:annotations:13.0"]; !ok || a.Scope != resolver.ScopeCompile {
 		t.Errorf("annotations: got %+v, want compile 13.0", a)
 	}
-	// Different versions: the highest wins, whatever its scope.
+	// Different versions: the highest wins; FP1-1: it is promoted
+	// to compile, because the compile closure holds shared:1.0 —
+	// the compile closure needs the library at runtime.
 	if _, ok := got["com.example:shared:1.0"]; ok {
 		t.Errorf("shared 1.0 should have lost to 2.0")
 	}
-	if a, ok := got["com.example:shared:2.0"]; !ok || a.Scope != resolver.ScopeProvided {
-		t.Errorf("shared: got %+v, want provided 2.0", a)
+	if a, ok := got["com.example:shared:2.0"]; !ok || a.Scope != resolver.ScopeCompile {
+		t.Errorf("shared: got %+v, want compile 2.0 (FP1-1: compile closure holds 1.0)", a)
 	}
 	if len(got) != 5 {
 		t.Errorf("got %d artifacts, want 5: %v", len(got), got)
+	}
+}
+
+// FP1-1 (2026-11-28): the Gradle shape — compile closure holds
+// lib:1.0 (via a:1.0), provided closure holds lib:2.0 (via p:1.0).
+// The highest version wins, but it is reachable from the compile
+// closure, so it must ship as compile — not stay provided and get
+// silently dropped from the .aix.
+func TestCollapseGradleDepScopesFP11(t *testing.T) {
+	compileArts := map[string]resolver.Artifact{
+		"com.example:a:1.0":   {Coordinate: "com.example:a:1.0", Scope: resolver.ScopeCompile},
+		"com.example:lib:1.0": {Coordinate: "com.example:lib:1.0", Scope: resolver.ScopeCompile},
+	}
+	providedArts := map[string]resolver.Artifact{
+		"com.example:p:1.0":   {Coordinate: "com.example:p:1.0", Scope: resolver.ScopeProvided},
+		"com.example:lib:2.0": {Coordinate: "com.example:lib:2.0", Scope: resolver.ScopeProvided},
+	}
+	got := collapseGradleDepScopes(compileArts, providedArts)
+	lib, ok := got["com.example:lib:2.0"]
+	if !ok {
+		t.Fatal("expected lib:2.0 to be kept")
+	}
+	if lib.Scope != resolver.ScopeCompile {
+		t.Errorf("lib winner scope = %q, want compile (reachable from compile closure)", lib.Scope)
+	}
+	// A runtime winner keeps its own scope: the promotion only
+	// ever raises below-compile scope to compile.
+	compileArts["com.example:lib:1.0"] = resolver.Artifact{Coordinate: "com.example:lib:1.0", Scope: resolver.ScopeRuntime}
+	providedArts["com.example:lib:2.0"] = resolver.Artifact{Coordinate: "com.example:lib:2.0", Scope: resolver.ScopeRuntime}
+	got = collapseGradleDepScopes(compileArts, providedArts)
+	if lib, ok := got["com.example:lib:2.0"]; !ok || lib.Scope != resolver.ScopeRuntime {
+		t.Errorf("runtime winner: got %+v, want runtime 2.0", lib)
 	}
 }
 

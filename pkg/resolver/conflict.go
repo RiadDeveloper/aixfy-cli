@@ -53,6 +53,17 @@ import (
 // empty the closure starts from every winner instead (keeps orphan
 // winners; strictly weaker, but never drops a root).
 //
+// compileRoots is the subset of roots declared under `dependencies:`
+// / `shared_deps:` (never `provided_dependencies:` / `compile_time:`).
+// FP1-1: a library reachable from a compile root over the kept
+// (winner-rewritten) edges must not end up stored as provided — the
+// compile closure needs it at runtime, and the merge loop only ships
+// compile/runtime scope. The winner keeps the highest version either
+// way; only the scope of kept artifacts below compile scope is
+// re-derived to compile. A winner that is itself compile or runtime
+// scoped is untouched, and a provided-only library (no compile root
+// reaches it) stays provided.
+//
 // A pom-packaged root (e.g. a Kotlin-multiplatform aggregator) has
 // no jar of its own: the resolver synthesizes a marker artifact for
 // it (Packaging "pom", Dependencies = its transitives), and the
@@ -70,7 +81,7 @@ import (
 // their raw coordinate, so an unparseable entry is never dropped.
 // The input slice is not modified; the returned artifacts are copies
 // with rewritten Dependencies.
-func DeduplicateVersions(arts []Artifact, roots []string) []Artifact {
+func DeduplicateVersions(arts []Artifact, roots []string, compileRoots []string) []Artifact {
 	// Sort a copy by coordinate first: callers pass map iteration
 	// order (random in Go), and the first-seen tie-breaks below must
 	// not depend on it. The winner is picked by version comparison,
@@ -151,6 +162,50 @@ func DeduplicateVersions(arts []Artifact, roots []string) []Artifact {
 			for _, w := range winnerFor(winner, depCoord) {
 				if _, done := kept[w.Coordinate]; !done {
 					queue = append(queue, w)
+				}
+			}
+		}
+	}
+
+	// FP1-1: re-derive scope from reachability over the kept graph.
+	// A kept artifact reachable from a compile root is needed at
+	// runtime, even when the winning version arrived as provided
+	// (a direct provided root — or an `override:` — at a higher
+	// version than the compile closure's copy). Promote only
+	// below-compile scope to compile: a compile/runtime winner is
+	// untouched, so the javac classpath (compile+provided) never
+	// loses an entry and a runtime winner never gains one. The
+	// walk follows the rewritten edges, so a loser version's
+	// compile scope can never promote a winner the kept graph only
+	// reaches from provided roots.
+	if len(compileRoots) > 0 {
+		promoted := make(map[string]bool)
+		var promoQueue []Artifact
+		for _, root := range compileRoots {
+			for _, w := range winnerFor(winner, root) {
+				if _, ok := kept[w.Coordinate]; ok && !promoted[w.Coordinate] {
+					promoted[w.Coordinate] = true
+					promoQueue = append(promoQueue, w)
+				}
+			}
+		}
+		for len(promoQueue) > 0 {
+			art := promoQueue[0]
+			promoQueue = promoQueue[1:]
+			cp, ok := kept[art.Coordinate]
+			if !ok {
+				continue
+			}
+			if scopeRank(cp.Scope) < scopeRank(ScopeCompile) {
+				cp.Scope = ScopeCompile
+				kept[art.Coordinate] = cp
+			}
+			for _, depCoord := range cp.Dependencies {
+				for _, w := range winnerFor(winner, depCoord) {
+					if _, ok := kept[w.Coordinate]; ok && !promoted[w.Coordinate] {
+						promoted[w.Coordinate] = true
+						promoQueue = append(promoQueue, w)
+					}
 				}
 			}
 		}

@@ -219,9 +219,13 @@ func highestPlatformJar(parentDir string) (string, bool) {
 	return best, best != ""
 }
 
-func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artifact, error) {
-	var local []resolver.Artifact
-
+// ai2ProvidedParts returns the two halves of the set MIT's runtime
+// actually ships: cached (the Ai2ProvidedDepsBox) and local (the
+// runtime/ jars plus android.jar). These are the ground truth for
+// what the app already has at runtime — unlike the project's own
+// provided_dependencies / compile_time entries, which are only the
+// author's assertion that something is provided.
+func (ls *LibService) ai2ProvidedParts(cfg *config.Config) (local, cached []resolver.Artifact, appinventorDir string, androidErr error) {
 	// Determine the runtime libraries folder
 	appinventorDir, err := ls.fs.ResolveFilePath("runtime")
 	if err != nil {
@@ -269,14 +273,55 @@ func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artif
 	}
 
 	// Fetch cached provided deps
-	var cached []resolver.Artifact
-	for _, key := range ls.Ai2ProvidedDepsBox.Keys() {
-		art, err := ls.Ai2ProvidedDepsBox.Get(key)
-		if err == nil && art != nil {
-			ls.adjustArtifactPaths(art)
-			cached = append(cached, *art)
+	if ls.Ai2ProvidedDepsBox != nil {
+		for _, key := range ls.Ai2ProvidedDepsBox.Keys() {
+			art, err := ls.Ai2ProvidedDepsBox.Get(key)
+			if err == nil && art != nil {
+				ls.adjustArtifactPaths(art)
+				cached = append(cached, *art)
+			}
 		}
 	}
+	return local, cached, appinventorDir, androidErr
+}
+
+// MitProvidedDependencies returns only the jars MIT's runtime
+// actually ships (the Ai2ProvidedDepsBox plus the runtime/ jars and
+// android.jar) — the ground truth for the filter_mit_classes merge
+// filter. Unlike ProvidedDependencies it deliberately excludes the
+// project's own provided_dependencies / compile_time entries.
+//
+// FP1-1: a library that is compile-reachable but also listed as
+// provided must ship its classes: the provided listing is only an
+// assertion, and the merge already decided the library is needed at
+// runtime. Feeding the project's provided jars into the filter
+// stripped exactly those classes from the merged jar again, so the
+// scope promotion alone could never put them in the .aix. A class
+// MIT genuinely provides is still filtered — it is in the AI2 jars
+// themselves.
+func (ls *LibService) MitProvidedDependencies(cfg *config.Config) ([]resolver.Artifact, error) {
+	local, cached, appinventorDir, androidErr := ls.ai2ProvidedParts(cfg)
+	seen := make(map[string]bool)
+	deduped := make([]resolver.Artifact, 0, len(cached)+len(local))
+	for _, art := range append(append([]resolver.Artifact(nil), cached...), local...) {
+		key := art.Coordinate
+		if key == "" {
+			key = art.ArtifactFile
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		deduped = append(deduped, art)
+	}
+	if len(deduped) == 0 && appinventorDir == "" && androidErr != nil {
+		return nil, fmt.Errorf("no runtime libraries found and no android.jar: %v (is the tool tree present next to the aixfy binary? run `aixfy doctor`)", androidErr)
+	}
+	return ls.applyOverrides(cfg, deduped), nil
+}
+
+func (ls *LibService) ProvidedDependencies(cfg *config.Config) ([]resolver.Artifact, error) {
+	local, cached, appinventorDir, androidErr := ls.ai2ProvidedParts(cfg)
 
 	if cfg == nil {
 		// The error return used to be dead (always nil): with no
@@ -483,6 +528,71 @@ func (ls *LibService) ExtensionDependencies(
 				requiredMap[art.Coordinate] = art
 			}
 		}
+		// FP1-1: re-derive scope from reachability for a stale
+		// box. A sync from before the collapse fix stored the
+		// provided winner (lib:2.0, provided) and dropped the
+		// compile loser's scope, so the merge loop would skip it.
+		// Any provided entry reachable from a compile entry over
+		// the stored graph edges is compile-reachable and moves
+		// to the compile map with compile scope. Boxes without
+		// edges (old Gradle syncs) cannot feed this walk, so the
+		// promotion is a no-op for them and the next sync heals
+		// the box instead.
+		if len(requiredMap) > 0 && len(requiredProvidedMap) > 0 {
+			byCoord := make(map[string]resolver.Artifact, len(allExtRemote))
+			for _, art := range allExtRemote {
+				byCoord[art.Coordinate] = art
+			}
+			// Resolve an edge to the box's winning version of
+			// its conflict key: a stale box stores the parent's
+			// edge at the version the parent was resolved against
+			// (lib:1.0), while the collapse kept only the winner
+			// (lib:2.0, provided). Following the raw edge would
+			// miss the winner entirely — and, when the box holds
+			// both versions, following the loser would leave the
+			// provided winner unpromoted while the compile map
+			// ships the old version.
+			winnerCoord := make(map[string]string, len(allExtRemote))
+			for _, art := range allExtRemote {
+				key := artifactConflictKey(art.Coordinate)
+				if cur, ok := winnerCoord[key]; !ok || artifactVersion(art.Coordinate).GreaterThan(artifactVersion(cur)) {
+					winnerCoord[key] = art.Coordinate
+				}
+			}
+			resolveEdge := func(coord string) string {
+				if w, ok := winnerCoord[artifactConflictKey(coord)]; ok {
+					return w
+				}
+				return coord
+			}
+			seen := make(map[string]bool, len(requiredMap))
+			var queue []string
+			for coord := range requiredMap {
+				seen[coord] = true
+				queue = append(queue, coord)
+			}
+			for len(queue) > 0 {
+				coord := queue[0]
+				queue = queue[1:]
+				art, ok := byCoord[coord]
+				if !ok {
+					continue
+				}
+				for _, childCoord := range art.Dependencies {
+					childCoord = resolveEdge(childCoord)
+					if seen[childCoord] {
+						continue
+					}
+					seen[childCoord] = true
+					queue = append(queue, childCoord)
+					if prov, ok := requiredProvidedMap[childCoord]; ok {
+						prov.Scope = resolver.ScopeCompile
+						delete(requiredProvidedMap, childCoord)
+						requiredMap[childCoord] = prov
+					}
+				}
+			}
+		}
 		// The box can still hold a loser version of an artifact —
 		// from a sync that ran before Retain existed, from a
 		// resolver switch, or from a hand edit — and the maps
@@ -515,7 +625,11 @@ func (ls *LibService) ExtensionDependencies(
 		// is the same root twice — collectRequiredDeps dedupes by
 		// coordinate, so it is collected once.
 		roots := append(append(append(append([]string(nil), compileDeps...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...)
-		allExtRemote = resolver.DeduplicateVersions(allExtRemote, roots)
+		// FP1-1: only the compile roots seed the scope promotion
+		// in DeduplicateVersions — a provided root must never
+		// promote its own closure to compile.
+		compileRoots := append(append([]string(nil), compileDeps...), cfg.SharedDeps...)
+		allExtRemote = resolver.DeduplicateVersions(allExtRemote, roots, compileRoots)
 
 		// Direct dependencies. The scope is forced, not taken from
 		// the box: DeduplicateVersions above collapses every
@@ -751,27 +865,67 @@ func artifactVersion(coord string) resolver.MavenVersion {
 	return resolver.ParseMavenVersion(c.Version)
 }
 
+// collectRequiredDeps walks the kept graph from the direct roots
+// (already scope-forced by the caller: compile for the compile
+// roots, provided for the provided roots) and records every
+// reachable artifact in collected.
+//
+// FP1-1: the scope is re-derived from reachability along the walk,
+// not taken from the box. A child reached from a compile/runtime
+// parent is needed at runtime even when the box stored it as
+// provided (a higher provided version won the conflict), so a
+// below-compile child of such a parent is promoted to compile.
+// The promotion target is always compile, never the parent's
+// scope: the child was provided, hence on the javac classpath,
+// and promoting it to runtime would drop it from that classpath.
+// A compile/runtime child keeps its own scope, so a runtime
+// winner never becomes compile. First visit wins: within one walk
+// every parent promotes the same way, so the result does not
+// depend on visit order.
 func (ls *LibService) collectRequiredDeps(
 	all []resolver.Artifact,
 	direct []resolver.Artifact,
 	collected map[string]resolver.Artifact,
 ) {
-	for _, art := range direct {
+	byCoord := make(map[string]resolver.Artifact, len(all))
+	for _, item := range all {
+		byCoord[item.Coordinate] = item
+	}
+	var walk func(art resolver.Artifact, effScope resolver.Scope)
+	walk = func(art resolver.Artifact, effScope resolver.Scope) {
 		if _, exists := collected[art.Coordinate]; exists {
-			continue
+			return
 		}
-		collected[art.Coordinate] = art
-
-		var childDeps []resolver.Artifact
+		cp := art
+		cp.Scope = effScope
+		collected[art.Coordinate] = cp
 		for _, childCoord := range art.Dependencies {
-			for _, item := range all {
-				if item.Coordinate == childCoord {
-					childDeps = append(childDeps, item)
-					break
-				}
+			child, ok := byCoord[childCoord]
+			if !ok {
+				continue
 			}
+			childScope := child.Scope
+			if scopeRankOf(effScope) >= scopeRankOf(resolver.ScopeCompile) && scopeRankOf(childScope) < scopeRankOf(resolver.ScopeCompile) {
+				childScope = resolver.ScopeCompile
+			}
+			walk(child, childScope)
 		}
-		ls.collectRequiredDeps(all, childDeps, collected)
+	}
+	for _, art := range direct {
+		walk(art, art.Scope)
+	}
+}
+
+// scopeRankOf orders scopes for the FP1-1 promotion: compile and
+// runtime ship, provided and test do not.
+func scopeRankOf(s resolver.Scope) int {
+	switch s {
+	case resolver.ScopeCompile, resolver.ScopeRuntime:
+		return 2
+	case resolver.ScopeProvided:
+		return 1
+	default:
+		return 0
 	}
 }
 
