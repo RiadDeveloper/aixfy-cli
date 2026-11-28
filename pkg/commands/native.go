@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/paths"
 	"aixfy/pkg/utils"
 )
 
@@ -176,6 +177,19 @@ type NativeLib struct {
 func ValidateNativeLibs(projectDir string, cfg *config.NativeConfig) ([]NativeLib, error) {
 	if cfg == nil {
 		return nil, nil
+	}
+	// An explicit native.ndk_path is validated here, not only on
+	// the compile path: the prebuilt path used to fall through
+	// findNDKWithPath to another NDK's llvm-strip (or PATH strip)
+	// and silently strip with the wrong tool, while the
+	// fingerprint recorded the other NDK's version. Same wording
+	// as the compile-path check (compileCppNative), so both paths
+	// report a typo'd path identically. A present `native:` key
+	// is enough to trigger this — no jni_libs needed.
+	if ndkPath := paths.ExpandHome(strings.TrimSpace(cfg.NdkPath)); ndkPath != "" {
+		if _, ok := ndkVersion(ndkPath); !ok {
+			return nil, fmt.Errorf("native.ndk_path %q is not a valid NDK directory (no source.properties found there) — fix the path or remove the key so aixfy discovers the NDK itself; %s", cfg.NdkPath, ndkInstallInstructions())
+		}
 	}
 	seen := make(map[string]string, len(cfg.JniLibs))
 	out := make([]NativeLib, 0, len(cfg.JniLibs))

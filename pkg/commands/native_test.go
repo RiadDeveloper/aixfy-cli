@@ -1227,3 +1227,38 @@ func TestDoctorCheckNDKHonoursNdkPath(t *testing.T) {
 		t.Fatalf("env NDK detail %q must name its source ANDROID_NDK_HOME", check.detail)
 	}
 }
+
+// TestValidateNativeLibsRejectsInvalidNdkPath (FP2-34): an
+// explicit native.ndk_path that is not a real NDK must fail
+// validation whenever `native:` is present — not only when
+// compiling. The prebuilt path used to fall through to another
+// NDK's llvm-strip (or PATH strip) and silently strip with the
+// wrong tool.
+func TestValidateNativeLibsRejectsInvalidNdkPath(t *testing.T) {
+	dir := t.TempDir()
+	writeNativeFixture(t, dir, "jni/arm64-v8a/libfoo.so", true, 183)
+	// Typo'd path + a real prebuilt .so: must fail naming the path.
+	cfg := &config.NativeConfig{
+		JniLibs: []string{"jni/arm64-v8a/libfoo.so"},
+		NdkPath: "/opt/ndk-typo",
+	}
+	if _, err := ValidateNativeLibs(dir, cfg); err == nil || !strings.Contains(err.Error(), "/opt/ndk-typo") {
+		t.Fatalf("invalid ndk_path gave error %v, want one naming /opt/ndk-typo", err)
+	}
+	// No jni_libs at all: a present `native:` with a bad path
+	// still fails — the path is explicit config, not a default.
+	if _, err := ValidateNativeLibs(dir, &config.NativeConfig{NdkPath: "/opt/ndk-typo"}); err == nil {
+		t.Fatalf("invalid ndk_path with no jni_libs gave no error")
+	}
+	// A real NDK directory passes.
+	ndk := "/home/hatch/workspace/tools/android-sdk/ndk/28.2.13676358"
+	if _, err := os.Stat(ndk); err != nil {
+		t.Skip("sandbox NDK absent, skipping valid-path case")
+	}
+	if _, err := ValidateNativeLibs(dir, &config.NativeConfig{
+		JniLibs: []string{"jni/arm64-v8a/libfoo.so"},
+		NdkPath: ndk,
+	}); err != nil {
+		t.Fatalf("valid ndk_path gave error %v", err)
+	}
+}
