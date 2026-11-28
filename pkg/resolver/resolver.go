@@ -223,6 +223,7 @@ func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visi
 	bomProps := interpolator.buildPropertyMap(pom, parentChain, nil)
 	bomCtx := &ProjectContext{Pom: pom, ParentChain: parentChain}
 	var finalMgmt []Dependency
+	var importedMgmt []Dependency
 	for _, dep := range pom.DependencyManagement {
 		// NEW-18: a BOM import's own groupId/artifactId/type/
 		// placeholders were never interpolated — D-P2-14 covered
@@ -249,13 +250,19 @@ func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visi
 			}
 			if len(bomChain) > 0 {
 				effectiveBom := interpolator.Interpolate(&bomChain[0], bomChain[1:], nil, "")
-				finalMgmt = append(finalMgmt, effectiveBom.DependencyManagement...)
+				importedMgmt = append(importedMgmt, effectiveBom.DependencyManagement...)
 			}
 		} else {
 			finalMgmt = append(finalMgmt, dep)
 		}
 	}
-	pom.DependencyManagement = finalMgmt
+	// FP2-6: Maven is first-wins for dependencyManagement — a POM's
+	// own entry beats any import regardless of position, and among
+	// imports the first wins — so the flattened list puts the own
+	// entries first and the imported entries after them, in file
+	// order. Appending in file order used to let a later import
+	// replace an earlier own entry for the same key.
+	pom.DependencyManagement = append(finalMgmt, importedMgmt...)
 
 	return append([]Pom{*pom}, parentChain...), nil
 }
@@ -1399,17 +1406,27 @@ func effectiveManagement(pom *Pom, parents []Pom) []Dependency {
 
 // mergeManagementOrdered merges dependencyManagement lists in order:
 // the first occurrence of a conflict key fixes its position in the
-// result, later occurrences replace the value (child over parent,
-// later entry over earlier). This keeps the old map-merge semantics
-// (last value wins) but makes the order deterministic — ranging over
-// a map here used to shuffle the resolved dependency order on
-// every run.
+// result. Across lists a later list replaces an earlier one (child
+// over parent, nearer parent over farther) — that is Maven's
+// nearest-definition-wins rule. Within one list the FIRST entry wins
+// (FP2-6): Maven is first-wins inside a single dependencyManagement
+// section, so a later duplicate for the same key must not replace
+// the earlier one. The old code let later entries replace earlier
+// ones everywhere, which picked the wrong version whenever a POM
+// listed the same key twice. This keeps the order deterministic —
+// ranging over a map here used to shuffle the resolved dependency
+// order on every run.
 func mergeManagementOrdered(lists ...[]Dependency) []Dependency {
 	pos := make(map[string]int)
 	var out []Dependency
 	for _, list := range lists {
+		seen := make(map[string]bool)
 		for _, dep := range list {
 			key := dep.ConflictKey()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			if i, ok := pos[key]; ok {
 				out[i] = dep
 			} else {
