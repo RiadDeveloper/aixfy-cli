@@ -359,11 +359,14 @@ func rewritePlainAttrValue(value string, rename func(typ, name string) (string, 
 // rule. Intent
 // action/category values are kept byte-identical (they are names, not
 // classes). A provider's android:authorities and a custom
-// <permission>/<permission-group> (and matching <uses-permission>,
-// <uses-permission-sdk-23> and <uses-permission-sdk-m>)
-// android:name are re-rooted under the new package, or two extensions
-// shipping the same AAR collide at install time
-// (INSTALL_FAILED_CONFLICTING_PROVIDER). A <meta-data> android:name
+// <permission>/<permission-group>/<permission-tree> (and matching
+// <uses-permission>, <uses-permission-sdk-23> and
+// <uses-permission-sdk-m>) android:name are re-rooted under the new
+// package, or two extensions shipping the same AAR collide at install
+// time (INSTALL_FAILED_CONFLICTING_PROVIDER). A component's
+// android:permission / readPermission / writePermission is re-rooted
+// the same way, or it guards the component with a permission name
+// that no longer exists. A <meta-data> android:name
 // is an opaque key string, never a class name, and is never renamed.
 func rewriteManifestXML(data []byte, origPkg, newPkg string, rename func(typ, name string) (string, bool), classRename func(string) (string, bool)) ([]byte, error) {
 	// Component elements whose android:name-style attributes hold
@@ -406,7 +409,27 @@ func rewriteManifestXML(data []byte, origPkg, newPkg string, rename func(typ, na
 				// for Android 6.0+ (API 23+), so they are re-rooted
 				// exactly like <uses-permission> — dropping them
 				// would request the permission under the wrong name.
-				if (local == "permission" || local == "permission-group" || local == "uses-permission" || local == "uses-permission-sdk-23" || local == "uses-permission-sdk-m") && a.Name.Local == "name" {
+				// <permission-tree> names are package-scoped
+				// exactly like <permission> (FP2-12): leaving one
+				// behind while its <permission> entries move
+				// collides two extensions shipping the same
+				// repackaged AAR at install time.
+				if (local == "permission" || local == "permission-group" || local == "permission-tree" || local == "uses-permission" || local == "uses-permission-sdk-23" || local == "uses-permission-sdk-m") && a.Name.Local == "name" {
+					t.Attr[i].Value = repackagePackagePrefix(a.Value, origPkg, newPkg)
+					continue
+				}
+				// FP2-13: a component's android:permission /
+				// readPermission / writePermission names a
+				// permission scoped to the AAR's package —
+				// usually one the same AAR declares (and
+				// re-roots above). Re-root it the same way, or
+				// the component guards itself with a permission
+				// name that no longer exists and becomes
+				// uncallable. Framework permissions
+				// (android.permission.*) are untouched:
+				// repackagePackagePrefix only rewrites values
+				// under the AAR's own package.
+				if componentElems[local] && (a.Name.Local == "permission" || a.Name.Local == "readPermission" || a.Name.Local == "writePermission") {
 					t.Attr[i].Value = repackagePackagePrefix(a.Value, origPkg, newPkg)
 					continue
 				}
