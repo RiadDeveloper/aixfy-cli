@@ -760,8 +760,13 @@ func (r *DispatchEventRule) Check(ctx *SourceContext) []Diagnostic {
 			params := d.ParamNames
 			var namedEvent *blockDecl
 			if name, ok := stringLiteral(nameArg); ok && name != d.Name {
+				// R2-M1: only events of THIS component (same
+				// enclosing class) count — in a multi-component
+				// project another component's same-named event
+				// used to drive the count/sequential checks with
+				// its own parameters.
 				for i := range ctx.Decls {
-					if ctx.Decls[i].Kind == "event" && ctx.Decls[i].Name == name {
+					if ctx.Decls[i].Kind == "event" && ctx.Decls[i].Class == d.Class && ctx.Decls[i].Name == name {
 						namedEvent = &ctx.Decls[i]
 						params = namedEvent.ParamNames
 						break
