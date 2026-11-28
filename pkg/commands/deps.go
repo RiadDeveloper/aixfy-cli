@@ -719,6 +719,11 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 			}
 		}
 
+		// D-P2-11: drop the declared roots an override replaces,
+		// so the sync resolves the REPLACEMENT's transitive closure
+		// (see dropOverriddenSyncRoots).
+		extCoords, extProvidedCoords = dropOverriddenSyncRoots(cfg, extCoords, extProvidedCoords)
+
 		if cfg.Resolver == "gradle" && !androidMavenFallback {
 			if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, extProvidedCoords, extCoords, opts.NoSources); err != nil {
 				if errors.Is(err, errGradleJarUnavailable) {
@@ -2329,6 +2334,86 @@ func (dc *DepsCommand) buildRemoteDepsGraph(
 // syncArtifactsWithMaven resolves project dependencies with the built-in
 // Maven. Used directly when resolver is "maven", and as a fallback
 // when the Gradle launcher jar is unavailable.
+// dropOverriddenSyncRoots removes from the sync root lists every
+// root an `override:` entry replaces, so the sync resolves the
+// replacement's transitive closure instead of the declared
+// version's.
+//
+// D-P2-11 (decision — (a), the re-walk, at sync time): the
+// replacement's POM tree WAS already walked — every override
+// coordinate is a sync root — but DeduplicateVersions then kept
+// only the highest version per conflict key, so the declared
+// version's closure won and the replacement's own transitive deps
+// were pruned from the box. When the replacement was nevertheless
+// in the box (the Gradle resolver puts it there: compile and
+// provided resolve in separate configurations, so the older
+// version survives as provided while the declared newer version
+// survives as compile — or a stale box held it), the build
+// substituted it into the flat list and shipped the declared
+// version's closure under the replacement's version: the
+// replacement's own transitives missing, the declared version's
+// unneeded ones present, silently.
+//
+// A build-time re-walk was rejected as the fix: it would need
+// network POM resolution inside applyOverrides, a deliberately
+// lenient helper called from read-only commands too, and the
+// replacement's true closure is not recoverable from the box
+// anyway (its stored edges were rewritten to the winning — i.e.
+// declared — versions at sync time). The sync is the one place
+// that walks POM trees, so the fix belongs here: with the
+// declared root gone, the override coordinate is the only root
+// for its group:artifact, the resolver walks the replacement's
+// POM tree, and DeduplicateVersions keeps that closure. The
+// override entry itself stays (as a provided-scope root); only
+// the declared roots it replaces are dropped, from both lists —
+// the declared library may sit under dependencies: (compile) or
+// provided_dependencies:/compile_time:/shared_deps: (provided).
+// Scope is unaffected: ExtensionDependencies forces compile scope
+// for direct compile roots from the config, not from the box.
+//
+// When the replacement still cannot win — another root (or its
+// transitive) requires a newer version of the same library — the
+// box holds the winner, not the replacement, and ValidateOverrides
+// fails loudly naming it, exactly as before. An override to a
+// newer version is unchanged (it already won); a same-version
+// override is a no-op. File overrides are untouched: a local jar
+// has no POM to walk, so there is no closure to re-walk, and the
+// J16 local-file workflow keeps working as before.
+func dropOverriddenSyncRoots(cfg *config.Config, coords, providedCoords []string) ([]string, []string) {
+	if cfg == nil || len(cfg.Override) == 0 {
+		return coords, providedCoords
+	}
+	overridden := make(map[string]bool)
+	// Roots spelled at exactly the override version are the
+	// override entries themselves (appended to the provided list
+	// above) — they stay; only roots at another version of the
+	// same library are dropped.
+	keepVersions := make(map[string]bool)
+	for _, entry := range cfg.Override {
+		if services.HasExtFold(entry, ".jar") || services.HasExtFold(entry, ".aar") {
+			continue
+		}
+		if c, err := resolver.ParseArtifactCoordinate(entry); err == nil {
+			overridden[c.GroupID+":"+c.ArtifactID] = true
+			keepVersions[c.GroupID+":"+c.ArtifactID+":"+c.Version] = true
+		}
+	}
+	if len(overridden) == 0 {
+		return coords, providedCoords
+	}
+	drop := func(list []string) []string {
+		out := list[:0]
+		for _, dep := range list {
+			if c, err := resolver.ParseArtifactCoordinate(dep); err == nil && overridden[c.GroupID+":"+c.ArtifactID] && !keepVersions[c.GroupID+":"+c.ArtifactID+":"+c.Version] {
+				continue
+			}
+			out = append(out, dep)
+		}
+		return out
+	}
+	return drop(coords), drop(providedCoords)
+}
+
 func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string, noSources bool) error {
 	res := resolver.NewArtifactResolver(cfg.Repositories)
 	defer res.CloseHttpConn()

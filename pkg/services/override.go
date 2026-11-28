@@ -28,10 +28,13 @@
 //     every read-only command that lists dependencies.
 //
 // Gradle caveat: the Gradle resolver puts every coordinate into one
-// configuration and keeps the newest version of a library, so an
-// override to an OLDER version than the declared one can never win
-// there — the replacement is simply not in the box, and the strict
-// gate reports exactly that (naming the version Gradle kept).
+// configuration and keeps the newest version of a library — so the
+// sync drops the declared root for an override (D-P2-11, see
+// dropOverriddenSyncRoots): with the declared root gone the
+// replacement is the only root for its group:artifact and wins in
+// both configurations. It still loses when another dependency
+// requires a newer version, and the strict gate below reports
+// exactly that (naming the version the resolver kept).
 
 package services
 
@@ -248,14 +251,15 @@ func (ls *LibService) resolveOverrideReplacements(cfg *config.Config) ([]overrid
 		art := ls.findBoxArtifactByCoord(entry)
 		if art == nil {
 			// The resolver may have kept a different version of
-			// the same library instead: Gradle resolves one
-			// configuration and keeps the newest version, and the
-			// Maven sync collapses to the highest version too —
-			// so an override to an older version than the
-			// declared one never reaches the box. Say which
-			// version won, instead of a bare "not found".
+			// the same library instead: another dependency (or its
+			// transitive) requires a newer version, so the
+			// replacement never reaches the box — the sync drops
+			// the declared root for an override (D-P2-11), so a
+			// newer version in the box can only come from the rest
+			// of the tree. Say which version won, instead of a
+			// bare "not found".
 			if winner := ls.findBoxArtifact(coord.GroupID, coord.ArtifactID); winner != nil {
-				return nil, fmt.Errorf("override: %q was not downloaded — the resolver kept %s instead (an override must name a version at least as new as the declared one; with the Gradle resolver an override to an older version can never win)", entry, winner.Coordinate)
+				return nil, fmt.Errorf("override: %q was not downloaded — the resolver kept %s instead (another dependency requires that version; an override cannot pin an older version while the tree resolves a newer one)", entry, winner.Coordinate)
 			}
 			return nil, fmt.Errorf("override: %q has not been downloaded yet — run `aixfy sync`", entry)
 		}
@@ -379,6 +383,49 @@ func (ls *LibService) overrideTargetKeys(cfg *config.Config) (coords map[string]
 	return coords, basenames
 }
 
+// checkOverrideBoxHasNoNewerVersion is the D-P2-11 loud backstop
+// for the silent-substitution path: for each coordinate override,
+// the box must not ALSO hold a strictly newer version of the same
+// conflict key (same group:artifact:packaging[:classifier]) than
+// the replacement. An older loser alongside the replacement is
+// harmless — DeduplicateVersions collapses to the replacement's
+// closure anyway — but a newer version alongside it means the
+// build's flat list is the newer version's closure, and
+// substituting the replacement into it ships the wrong transitive
+// deps. File overrides are skipped: a local jar has no resolvable
+// closure, so there is no newer-version comparison to make, and
+// the J16 local-file workflow is unaffected.
+func (ls *LibService) checkOverrideBoxHasNoNewerVersion(pairs []overridePair) error {
+	if ls.ExtensionDepsBox == nil {
+		return nil
+	}
+	keys := ls.ExtensionDepsBox.Keys()
+	sort.Strings(keys)
+	for _, p := range pairs {
+		if p.isFile {
+			continue
+		}
+		replVer := resolver.ParseMavenVersion(p.coord.Version)
+		for _, key := range keys {
+			art, err := ls.ExtensionDepsBox.Get(key)
+			if err != nil || art == nil {
+				continue
+			}
+			c, err := resolver.ParseArtifactCoordinate(art.Coordinate)
+			if err != nil {
+				continue
+			}
+			if c.ConflictKey() != p.coord.ConflictKey() {
+				continue
+			}
+			if resolver.ParseMavenVersion(c.Version).GreaterThan(replVer) {
+				return fmt.Errorf("override: %q cannot win — the box also holds %s, a newer version of the same library (a stale box, or another dependency requires it) — re-run `aixfy sync` so the override's own closure is resolved; if the error persists, another dependency needs the newer version", p.entry, art.Coordinate)
+			}
+		}
+	}
+	return nil
+}
+
 // ValidateOverrides is the loud gate for `override:`: every entry
 // must resolve to a downloadable replacement, and the declared
 // library it names must exist. Called by the build (after sync) and
@@ -391,6 +438,20 @@ func (ls *LibService) ValidateOverrides(cfg *config.Config) error {
 	}
 	pairs, err := ls.resolveOverrideReplacements(cfg)
 	if err != nil {
+		return err
+	}
+	// D-P2-11 backstop: a box that holds a NEWER version of an
+	// overridden library next to the replacement means the flat
+	// list the build substitutes into is still the newer
+	// version's closure — substituting the replacement into it
+	// would ship the wrong transitive deps silently. A fresh sync
+	// cannot produce that state (dropOverriddenSyncRoots resolves
+	// the replacement's own closure), so it only arises from a
+	// stale pre-fix box, a resolver switch, or a hand edit — or
+	// from another dependency requiring the newer version, in
+	// which case no sync can satisfy the override. Fail loudly
+	// either way instead of substituting silently.
+	if err := ls.checkOverrideBoxHasNoNewerVersion(pairs); err != nil {
 		return err
 	}
 	coordTargets, fileTargets := ls.overrideTargetKeys(cfg)

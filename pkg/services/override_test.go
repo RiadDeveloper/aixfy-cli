@@ -439,6 +439,107 @@ func TestValidateOverridesOlderVersionNamesTheWinner(t *testing.T) {
 	}
 }
 
+// D-P2-11 backstop: the box holds BOTH the declared newer version
+// and the older replacement (a stale pre-fix box, a resolver
+// switch, or the Gradle two-configuration path) — substituting
+// the replacement into the newer version's closure would ship the
+// wrong transitive deps silently, so validation must fail loudly
+// naming the newer version and pointing at a re-sync.
+func TestValidateOverridesOlderVersionWithNewerInBoxFailsLoudly(t *testing.T) {
+	ls := testOverrideLib(t, map[string]resolver.Artifact{
+		"com.example:lib:2.0": {Coordinate: "com.example:lib:2.0", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/lib-2.0.jar", Packaging: "jar"},
+		"com.example:lib:1.0": {Coordinate: "com.example:lib:1.0", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/lib-1.0.jar", Packaging: "jar"},
+	})
+	cfg := &config.Config{
+		ProvidedDependencies: []string{"com.example:lib:2.0"},
+		Override:             []string{"com.example:lib:1.0"},
+	}
+	err := ls.ValidateOverrides(cfg)
+	if err == nil {
+		t.Fatal("override to an older version passed validation with a newer version also in the box (silent wrong-closure substitution)")
+	}
+	if !strings.Contains(err.Error(), "also holds com.example:lib:2.0") {
+		t.Errorf("error %q does not name the newer version in the box", err.Error())
+	}
+	if !strings.Contains(err.Error(), "aixfy sync") {
+		t.Errorf("error %q does not point at a re-sync", err.Error())
+	}
+}
+
+// D-P2-11: the state a fixed sync produces — the box holds ONLY
+// the replacement version (the sync resolved its own closure) —
+// must pass: the substitution is then into the replacement's own
+// closure, which is correct.
+func TestValidateOverridesOlderVersionAloneInBoxPasses(t *testing.T) {
+	ls := testOverrideLib(t, map[string]resolver.Artifact{
+		"com.example:lib:1.0": {Coordinate: "com.example:lib:1.0", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/lib-1.0.jar", Packaging: "jar"},
+	})
+	cfg := &config.Config{
+		ProvidedDependencies: []string{"com.example:lib:2.0"},
+		Override:             []string{"com.example:lib:1.0"},
+	}
+	if err := ls.ValidateOverrides(cfg); err != nil {
+		t.Errorf("override whose replacement is the only version in the box failed validation: %v", err)
+	}
+}
+
+// D-P2-11: only a STRICTLY newer version alongside the replacement
+// trips the backstop — an older loser next to a newer replacement
+// is harmless (the flat list is the replacement's closure anyway).
+func TestValidateOverridesNewerVersionWithOlderLoserInBoxPasses(t *testing.T) {
+	ls := testOverrideLib(t, map[string]resolver.Artifact{
+		"com.example:lib:2.10.1": {Coordinate: "com.example:lib:2.10.1", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/lib-2.10.1.jar", Packaging: "jar"},
+		"com.example:lib:2.11.0": {Coordinate: "com.example:lib:2.11.0", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/lib-2.11.0.jar", Packaging: "jar"},
+	})
+	cfg := &config.Config{
+		ProvidedDependencies: []string{"com.example:lib:2.10.1"},
+		Override:             []string{"com.example:lib:2.11.0"},
+	}
+	if err := ls.ValidateOverrides(cfg); err != nil {
+		t.Errorf("override to a newer version with an older loser in the box failed validation: %v", err)
+	}
+}
+
+// D-P2-11 (mechanism, unchanged by the fix — pin it so the reason
+// for the gate stays visible): substituteOverrides swaps the
+// artifact and nothing else. Given the DECLARED version's closure
+// [lib:2.0, trans:2.0, only2:1.0], substituting the older lib:1.0
+// leaves trans:2.0 and only2:1.0 in place and never adds lib:1.0's
+// own transitives (trans:1.0, only1:1.0) — the build that used to
+// ship from this state compiled lib 1.0 against lib 2.0's
+// dependencies. The fix is the gate above plus the sync root
+// rewrite, which keep this state from ever reaching a build — not
+// this function.
+func TestSubstituteOverridesOlderVersionKeepsDeclaredClosure(t *testing.T) {
+	coord, err := resolver.ParseArtifactCoordinate("com.example:lib:1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairs := []overridePair{{
+		entry: "com.example:lib:1.0",
+		coord: coord,
+		replacement: resolver.Artifact{
+			Coordinate: "com.example:lib:1.0",
+			Scope:      resolver.ScopeProvided,
+			Packaging:  "jar",
+		},
+	}}
+	declaredClosure := []resolver.Artifact{
+		{Coordinate: "com.example:lib:2.0", Scope: resolver.ScopeProvided, Packaging: "jar"},
+		{Coordinate: "com.example:trans:2.0", Scope: resolver.ScopeProvided, Packaging: "jar"},
+		{Coordinate: "com.example:only2:1.0", Scope: resolver.ScopeProvided, Packaging: "jar"},
+	}
+	got := substituteOverrides(declaredClosure, pairs)
+	var coords []string
+	for _, a := range got {
+		coords = append(coords, a.Coordinate)
+	}
+	want := []string{"com.example:lib:1.0", "com.example:trans:2.0", "com.example:only2:1.0"}
+	if strings.Join(coords, ",") != strings.Join(want, ",") {
+		t.Fatalf("substituteOverrides = %v, want %v (declared closure under the replacement)", coords, want)
+	}
+}
+
 func TestValidateOverridesDuplicateTargetFails(t *testing.T) {
 	ls := testOverrideLib(t, map[string]resolver.Artifact{
 		"com.google.code.gson:gson:2.11.0": {Coordinate: "com.google.code.gson:gson:2.11.0", Scope: resolver.ScopeProvided, ArtifactFile: "/cache/gson-2.11.0.jar", Packaging: "jar"},
