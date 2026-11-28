@@ -59,6 +59,7 @@ Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extens
 | **`aixfy apk [file.aix]`** | Builds a signed test APK for the extension, so you can install it on a phone and see the component actually load without opening the Designer. With no argument it packages the `.aix` in `out/` (building the extension first if there is none); `--build` rebuilds even when one is there, `-o` picks the output path. The APK is verified before it is reported — signature, zipalign, badging, and a dex read proving every component class is inside. |
 | **`aixfy size [file.aix]`** | Shows where a built `.aix` spends its bytes — a per-group breakdown and the biggest classes in each jar, against the 4 MB Designer limit. Read-only; it never modifies the `.aix`. With no argument it sizes the `.aix` in `out/`; `--verbose` (`-v`) lists every entry, largest first. |
 | **`aixfy retrace [trace-file]`** | Maps an obfuscated stack trace back to the original class and method names, using the mapping file a shrunk build saves next to the `.aix`. With no trace file the trace is read from stdin (piped); `--mapping` picks a mapping file when `out/` holds several. Stdout carries only the retraced trace, so it stays pipeable. |
+| **`aixfy diff <old.aix> <new.aix>`** | Compares two built `.aix` files — components, blocks, classes, sizes — and prints a readable summary, grouped the way release notes are. Read-only; it never modifies either `.aix`. Identical files print "No differences" and exit 0. |
 | **`aixfy create [name]`** | Scaffolds a brand new extension project in Java or Kotlin (e.g., `aixfy create MyExt -p com.test -l Java` creates the package `com.test.myext` — the extension name is appended to the package you give). Language must be Java or Kotlin; anything else is rejected.<br><br>Missing `-p`/`-a`/`-l` flags prompt interactively. New projects have versioned output on by default.<br><br>Add `--ide intellij|eclipse|vscode|all` (default `all`) to pick which editor files get generated.<br><br>`--case-sensitive` keeps the typed case in the project and package names instead of normalising them (validity checks still apply).<br><br>`--all` writes the full `aixfy.yml` key set with defaults instead of the starter set — aixfy's own key set, since Fast's `-all` output is not public. |
 | **`aixfy ide`** | Regenerates the IntelliJ, Eclipse, and VS Code editor files for the project in the current directory, from the dependencies as resolved by the last sync. Run it after `aixfy sync` — editing `aixfy.yml` alone does not change what the editor sees until the new resolution is synced (a build syncs when it needs to, so building refreshes them too).<br><br>If the yml changed since the last sync, `aixfy ide` warns and names the added/removed dependencies.<br><br>Same `--ide` flag as `create` to pick one editor. |
 | **`aixfy ci`** | Generates a GitHub Actions workflow (`.github/workflows/build.yml`) that builds this extension on push to main, pull requests, or manual dispatch (ubuntu-latest, checkout → Temurin JDK → install aixfy → `aixfy sync` → `aixfy build` → upload `out/*.aix`).<br><br>The JDK version follows the project's `java_home` when set (floored at 17), else 17.<br><br>Opt-in only (never written by `create`); an existing workflow is not overwritten without `--force`; `--dry-run` prints it instead of writing.<br><br>Note: aixfy itself lives in a private repo, so the install step needs a token with read access to it — see the comment at the top of the generated file. |
@@ -392,6 +393,36 @@ With no trace file the trace is read from stdin (piped — running it with a ter
 A mapping is only ever valid for the exact build that produced it, and the build treats it that way: every shrunk build overwrites the mapping in `out/` with its own, so a stale mapping can never sit beside a newer `.aix`. A build without `--r8`/`--proguard` removes a mapping an earlier shrunk build left behind — the `.aix` on disk is unshrunk, so that mapping belongs to a build that no longer exists and retracing with it would map names that were never obfuscated. Keep the mapping with the `.aix` it pairs with: without it, a crash report from that build can never be retraced. (A fingerprint-skipped build — "nothing changed" — touches neither file, since the `.aix` on disk is still the last build's; `aixfy build --force` re-saves the mapping now.)
 
 The mapping itself is the tool's own work: R8 writes it with `--pg-map-output`, ProGuard with `-printmapping`, and it lives only in `out/` — never inside the `.aix`, which would cost Designer bytes for a file MIT never reads. Retracing runs R8's own Retrace (the `com.android.tools.r8.retrace.Retrace` main in the bundled R8 jar), which reads the ProGuard-format mapping both shrinkers write; it disambiguates overloaded methods by line number where the trace has one and expands inlined frames. One honest limit: the build strips file names and line numbers from shipped classes, so a retraced trace restores class and method names but not the line numbers — it points at the right method, not the right line. And where the trace carries no line number and two original methods share one obfuscated name, Retrace picks one candidate — for an overloaded method that pick may not be the overload that actually ran.
+
+### `aixfy diff`
+
+`aixfy diff` compares two built `.aix` files and prints what changed between them, grouped the way release notes are — so before you ship a new build you can see exactly what your users will get:
+
+```
+aixfy diff out/com.example.myext-v1.0.aix out/com.example.myext-v1.1.aix
+```
+
+It is read-only — it never modifies either `.aix` or the project — and it takes exactly two paths: missing/extra arguments, a missing file, or a file that is not a readable `.aix` zip all fail loudly with usage. What it prints, for a build that added one block:
+
+```
+Diff: out/com.example.props.proptest-v1.0.aix -> out/com.example.props.proptest-v1.1.aix
+Size: 7437 B (7.26 KB) -> 7700 B (7.52 KB) (+263 B)
+
+Blocks:
+  + PropTest method DiffCheckDouble(value: number): number
+
+Size by group (uncompressed):
+  components.json: 2900 B -> 3230 B (+330 B)
+  classes.jar: 1766 B -> 1866 B (+100 B)
+  files/AndroidRuntime.jar: 2485 B -> 2570 B (+85 B)
+  Total (uncompressed): 9412 B -> 9927 B (+515 B)
+```
+
+The sections, in order: **Components** — components added or removed (with their block counts), renamed, or version-changed (`version 1 -> 2`); **Blocks** — methods, events and block properties added, removed, or signature-changed, one line each, naming the component and the signature (`Changed(a: number): void -> Changed(a: number, b: text): void`); **Classes** — classes added or removed in `classes.jar` and in `files/AndroidRuntime.jar`, compared separately, because the two jars hold different sets; **Size by group** — the uncompressed size delta per entry group (same grouping as `aixfy size`), largest absolute change first, plus the uncompressed total. The header line compares the two files on disk — what the Designer limit counts — while the groups are uncompressed, so the total line reconciles the two the same way `aixfy size` does.
+
+Blocks and versions use the version-bump guard's own comparison, so the two commands agree: a block is a method, event or block property, "changed" means its signature changed, and a description-only edit is not a block change and stays silent. A version counts as changed only when it compares different by the guard's dotted comparison (`1.10` > `1.9`, `1` == `1.0`). Identical files print `No differences` and exit 0 — diffing a file against itself, or two byte-identical builds, is a successful comparison with an empty result, not an error.
+
+Two honest limits: each section lists at most 20 items, then an `... and N more` line — diffing two unrelated extensions lists every block and class of both, and without the cap the summary would be a wall of names instead of release notes. And a shrunk build renames classes, so diffing two R8/ProGuard builds of the same source lists the renamed obfuscated classes as added and removed (the blocks, which are what users see, are unaffected) — the class lists are most useful between unshrunk builds, or for spotting a class that really vanished. A code jar that cannot be read is not treated as empty — that would report every class on the other side as added or removed — so that jar's class comparison is skipped, with a loud warning naming the jar.
 
 ### Version-bump guard
 

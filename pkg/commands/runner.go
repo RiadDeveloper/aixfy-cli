@@ -1241,6 +1241,23 @@ you already have is refused unless --force is given.`,
 
 	retraceCmd.Flags().StringVar(&retraceMappingFlag, "mapping", "", "Use this mapping file instead of the one in out/ (a shrunk build saves out/<name>.mapping.txt next to the .aix).")
 
+	// Diff Command — compares two built .aix files and prints a
+	// readable summary: components, blocks, classes, sizes.
+	// Read-only. See diff.go.
+	var diffCmd = &cobra.Command{
+		Use:   "diff <old.aix> <new.aix>",
+		Short: "Compares two built .aix files — components, blocks, classes, sizes — and prints a readable summary.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) != 2 {
+				return fmt.Errorf("want `aixfy diff <old.aix> <new.aix>` — exactly two .aix paths")
+			}
+			return nil
+		},
+		Run: func(cmd *cobra.Command, args []string) {
+			os.Exit(runDiffCommand(args))
+		},
+	}
+
 	// Doctor Command — checks the machine and the install for everything a
 	// build needs, and says exactly what is broken and how to fix it.
 	var doctorYmlFlag string
@@ -1419,7 +1436,7 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, apkCmd, sizeCmd, retraceCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
+	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, apkCmd, sizeCmd, retraceCmd, diffCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can
