@@ -2550,14 +2550,21 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// `dependencies:` (or a Kotlin-written compile dependency) skip
 	// this entirely: merging a second copy could only mix two stdlib
 	// versions in one jar.
-	if err := bc.mergeKotlinRuntime(cfg, zw, addedPaths, compressMethod); err != nil {
+	// FP2-2: the fallback also runs for a Java project whose merged
+	// dependencies reference kotlin/*: a Kotlin-written library
+	// whose POM scopes the stdlib as `provided` never merges it
+	// through step 2, and without the fallback the extension would
+	// ship with the library's classes but no stdlib and crash with
+	// NoClassDefFoundError on first use.
+	_, _, depsRefKotlin := mergedJarsRefKotlin(requiredJars)
+	if err := bc.mergeKotlinRuntime(cfg, depsRefKotlin, zw, addedPaths, compressMethod); err != nil {
 		return "", err
 	}
 	// Whatever the shape, the build must never again ship a green
 	// .aix that crashes on first use: if any extension class
 	// symbolically references kotlin/* but the merged jar carries no
 	// kotlin/* classes, fail loudly instead of shipping it.
-	if err := checkKotlinStdlibGate(sourcesJarPath, addedPaths); err != nil {
+	if err := checkKotlinStdlibGate(sourcesJarPath, requiredJars, addedPaths); err != nil {
 		return "", err
 	}
 
@@ -2662,8 +2669,14 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 // declares the stdlib under `dependencies:` (the fixed template
 // shape) or pulls it in through a Kotlin-written compile dependency
 // is untouched, and two stdlib versions can never mix in one jar.
-func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, zw *zip.Writer, addedPaths map[string]bool, compressMethod uint16) error {
-	if !cfg.Kotlin.Enabled {
+// FP2-2: depsRefKotlin extends the fallback to a Java project whose
+// merged dependencies reference kotlin/* — a Kotlin-written library
+// whose POM scopes the stdlib as `provided` never merges it, so
+// without the fallback the library's classes would ship with no
+// stdlib behind them. The version is the configured compiler
+// version (or the default when the project sets none).
+func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin bool, zw *zip.Writer, addedPaths map[string]bool, compressMethod uint16) error {
+	if !cfg.Kotlin.Enabled && !depsRefKotlin {
 		return nil
 	}
 	if addedPaths["kotlin/jvm/internal/Intrinsics.class"] {
@@ -2713,7 +2726,7 @@ func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, zw *zip.Writer, a
 // missing runtime jars, a filter regression), on every shrink path:
 // R8 and ProGuard run after the merge and can only shrink what is
 // there, never restore what is missing.
-func checkKotlinStdlibGate(sourcesJarPath string, addedPaths map[string]bool) error {
+func checkKotlinStdlibGate(sourcesJarPath string, depJarPaths []string, addedPaths map[string]bool) error {
 	for name := range addedPaths {
 		if strings.HasPrefix(name, "kotlin/") && strings.HasSuffix(name, ".class") {
 			return nil
@@ -2738,6 +2751,18 @@ func checkKotlinStdlibGate(sourcesJarPath string, addedPaths map[string]bool) er
 			continue
 		}
 		return fmt.Errorf("extension class %s references the Kotlin standard library (kotlin/*) but no kotlin/* classes were merged into AndroidRuntime.jar — MIT's App Inventor runtime does not provide the stdlib, so the extension would crash with NoClassDefFoundError on first use; declare 'org.jetbrains.kotlin:kotlin-stdlib:<version>' under dependencies: in aixfy.yml so it is bundled", file.Name)
+	}
+	// FP2-2: the gate used to inspect only the extension's own
+	// classes, so a Java project depending on a Kotlin-written
+	// library (whose POM scopes the stdlib as `provided`, hence
+	// never merged) passed the gate and shipped an extension that
+	// crashed on first use. A merged dependency class referencing
+	// kotlin/* trips the gate the same way — naming the class and
+	// the jar it came from — unless the stdlib fallback above
+	// already bundled it (in which case the addedPaths check at
+	// the top returned nil).
+	if refClass, refJar, found := mergedJarsRefKotlin(depJarPaths); found {
+		return fmt.Errorf("dependency class %s (in %s) references the Kotlin standard library (kotlin/*) but no kotlin/* classes were merged into AndroidRuntime.jar — MIT's App Inventor runtime does not provide the stdlib, so the extension would crash with NoClassDefFoundError on first use; declare 'org.jetbrains.kotlin:kotlin-stdlib:<version>' under dependencies: in aixfy.yml so it is bundled", refClass, filepath.Base(refJar))
 	}
 	return nil
 }
@@ -3274,6 +3299,44 @@ func mergedJarsContainKotlin(jarPaths []string) bool {
 		}
 	}
 	return false
+}
+
+// mergedJarsRefKotlin reports whether any class in the jars about
+// to be merged into AndroidRuntime.jar symbolically references the
+// Kotlin standard library (CONSTANT_Class entries only — see
+// classRefsKotlin), and if so which class and jar it came from.
+// FP2-2: the stdlib gate used to inspect only the extension's own
+// classes, so a Kotlin-written dependency whose POM scopes the
+// stdlib as `provided` shipped with no stdlib behind it. Only
+// merged classes are read (a jar that cannot be opened is skipped:
+// the merge loop fails loudly on it moments later, so this never
+// hides a corrupt jar), and a class entry that cannot be read is
+// skipped the same way the gate skips it.
+func mergedJarsRefKotlin(jarPaths []string) (refClass, refJar string, found bool) {
+	for _, jarPath := range jarPaths {
+		zr, err := zip.OpenReader(jarPath)
+		if err != nil {
+			continue
+		}
+		for _, f := range zr.File {
+			if f.FileInfo().IsDir() || !strings.HasSuffix(f.Name, ".class") {
+				continue
+			}
+			rc, err := f.Open()
+			if err != nil {
+				continue
+			}
+			data, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil || !classRefsKotlin(data) {
+				continue
+			}
+			zr.Close()
+			return f.Name, jarPath, true
+		}
+		zr.Close()
+	}
+	return "", "", false
 }
 
 // restoreKotlinModuleEntries rewrites jarPath with the snapshotted

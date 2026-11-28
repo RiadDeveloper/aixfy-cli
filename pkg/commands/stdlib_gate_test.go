@@ -221,12 +221,12 @@ func TestCheckKotlinStdlibGate(t *testing.T) {
 	// Stdlib merged: gate passes whatever the code references.
 	merged := map[string]bool{"kotlin/jvm/internal/Intrinsics.class": true}
 	sources := makeSourcesJar(t, map[string][]byte{"com/example/Kt.class": real})
-	if err := checkKotlinStdlibGate(sources, merged); err != nil {
+	if err := checkKotlinStdlibGate(sources, nil, merged); err != nil {
 		t.Fatalf("gate fired with the stdlib merged: %v", err)
 	}
 
 	// No stdlib merged, code references kotlin: gate fails loudly.
-	if err := checkKotlinStdlibGate(sources, map[string]bool{}); err == nil {
+	if err := checkKotlinStdlibGate(sources, nil, map[string]bool{}); err == nil {
 		t.Fatal("gate passed with kotlin references and no kotlin classes merged")
 	} else if !strings.Contains(err.Error(), "NoClassDefFoundError") || !strings.Contains(err.Error(), "dependencies:") {
 		t.Fatalf("gate error must name the crash and the fix, got: %v", err)
@@ -234,8 +234,57 @@ func TestCheckKotlinStdlibGate(t *testing.T) {
 
 	// No stdlib merged, code references nothing kotlin: gate passes.
 	plainSources := makeSourcesJar(t, map[string][]byte{"com/example/Plain.class": plain})
-	if err := checkKotlinStdlibGate(plainSources, map[string]bool{}); err != nil {
+	if err := checkKotlinStdlibGate(plainSources, nil, map[string]bool{}); err != nil {
 		t.Fatalf("gate fired with no kotlin references: %v", err)
+	}
+
+	// FP2-2: a merged *dependency* class referencing kotlin trips
+	// the gate too — the Java-project shape (own classes plain, a
+	// Kotlin-written lib whose POM scopes the stdlib as provided).
+	// The error names the dependency class and its jar.
+	kotlinLib := makeSourcesJar(t, map[string][]byte{"com/lib/KtLib.class": real})
+	if err := checkKotlinStdlibGate(plainSources, []string{kotlinLib}, map[string]bool{}); err == nil {
+		t.Fatal("gate passed with a dependency class referencing kotlin and no kotlin classes merged")
+	} else if !strings.Contains(err.Error(), "com/lib/KtLib.class") || !strings.Contains(err.Error(), "NoClassDefFoundError") {
+		t.Fatalf("gate error must name the dependency class and the crash, got: %v", err)
+	}
+	// Stdlib merged: the same dependency passes.
+	if err := checkKotlinStdlibGate(plainSources, []string{kotlinLib}, merged); err != nil {
+		t.Fatalf("gate fired with the stdlib merged and a kotlin-referencing dependency: %v", err)
+	}
+	// A dependency referencing nothing kotlin passes.
+	plainLib := makeSourcesJar(t, map[string][]byte{"com/lib/Plain.class": plain})
+	if err := checkKotlinStdlibGate(plainSources, []string{plainLib}, map[string]bool{}); err != nil {
+		t.Fatalf("gate fired with a plain dependency: %v", err)
+	}
+}
+
+// FP2-2: mergedJarsRefKotlin — the detector behind the gate's
+// dependency scan and the stdlib fallback: a jar counts when one of
+// its classes symbolically references kotlin/*; a plain jar, an
+// empty list, and an unreadable jar do not.
+func TestMergedJarsRefKotlin(t *testing.T) {
+	real, err := os.ReadFile("testdata/kotlin_refs.class")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := minimalClass(t, []string{"java/lang/Object"}, []int{1}, 2, 2)
+	kotlinLib := makeSourcesJar(t, map[string][]byte{"com/lib/KtLib.class": real})
+	plainLib := makeSourcesJar(t, map[string][]byte{"com/lib/Plain.class": plain})
+	if cls, jar, found := mergedJarsRefKotlin([]string{kotlinLib}); !found || cls != "com/lib/KtLib.class" || jar != kotlinLib {
+		t.Fatalf("kotlin-referencing jar not detected, got (%q, %q, %v)", cls, jar, found)
+	}
+	if _, _, found := mergedJarsRefKotlin([]string{plainLib}); found {
+		t.Fatalf("plain jar detected as referencing kotlin")
+	}
+	if _, _, found := mergedJarsRefKotlin([]string{plainLib, kotlinLib}); !found {
+		t.Fatalf("mixed jar list with one kotlin-referencing jar not detected")
+	}
+	if _, _, found := mergedJarsRefKotlin(nil); found {
+		t.Fatalf("empty jar list detected as referencing kotlin")
+	}
+	if _, _, found := mergedJarsRefKotlin([]string{filepath.Join(t.TempDir(), "missing.jar")}); found {
+		t.Fatalf("missing jar detected as referencing kotlin")
 	}
 }
 
