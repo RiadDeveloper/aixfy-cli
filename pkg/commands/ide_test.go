@@ -299,7 +299,10 @@ func TestCompileClasspathWithDepsStrictFailsOnClassesJarError(t *testing.T) {
 	makeTestJar(t, leafJar, "com/example/Leaf.class")
 	// mid fails ClassesJar() (unexpected packaging) but its
 	// dependency leaf is healthy — the D-P2-18 shape.
-	mid := resolver.Artifact{Coordinate: "com.example:mid:1.0", Packaging: "pom", ArtifactFile: filepath.Join(projectDir, "mid.pom"), Scope: resolver.ScopeCompile, Dependencies: []string{"com.example:leaf:1.0"}}
+	// NEW-20: mid must be a genuinely bad packaging here, not
+	// "pom" — a pom artifact is skipped by design now (no classes
+	// to resolve), so it no longer produces an error to surface.
+	mid := resolver.Artifact{Coordinate: "com.example:mid:1.0", Packaging: "war", ArtifactFile: filepath.Join(projectDir, "mid.war"), Scope: resolver.ScopeCompile, Dependencies: []string{"com.example:leaf:1.0"}}
 	leaf := resolver.Artifact{Coordinate: "com.example:leaf:1.0", Packaging: "jar", ArtifactFile: leafJar, Scope: resolver.ScopeCompile}
 	deps := []resolver.Artifact{mid, leaf}
 
@@ -325,6 +328,36 @@ func TestCompileClasspathWithDepsStrictFailsOnClassesJarError(t *testing.T) {
 		if !want[j] {
 			t.Fatalf("lenient jars = %v, want exactly %v", jars, want)
 		}
+	}
+}
+
+// NEW-20: a pom-packaged artifact (Kotlin-multiplatform root,
+// e.g. kotlinx-coroutines-core) has no classes by design — the
+// strict path must NOT fail on it, while the -jvm variant below
+// it still lands on the classpath. The FIMP-1 strictness above
+// only covers genuinely bad packagings.
+func TestCompileClasspathWithDepsStrictSkipsPomArtifact(t *testing.T) {
+	projectDir := t.TempDir()
+	lib := realRepoLib(t, projectDir)
+	cfg := config.NewDefaultConfig()
+	jvmJar := filepath.Join(projectDir, "kotlinx-coroutines-core-jvm-1.8.0.jar")
+	makeTestJar(t, jvmJar, "com/example/Jvm.class")
+	pom := resolver.Artifact{Coordinate: "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0", Packaging: "pom", ArtifactFile: filepath.Join(projectDir, "kotlinx-coroutines-core-1.8.0.pom"), Scope: resolver.ScopeCompile, Dependencies: []string{"org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.0"}}
+	jvm := resolver.Artifact{Coordinate: "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.0", Packaging: "jar", ArtifactFile: jvmJar, Scope: resolver.ScopeCompile}
+	deps := []resolver.Artifact{pom, jvm}
+
+	jars, err := compileClasspathWithDeps(lib, cfg, deps, nil, true)
+	if err != nil {
+		t.Fatalf("strict compileClasspathWithDeps must not fail on a pom-packaged artifact: %v", err)
+	}
+	found := false
+	for _, j := range jars {
+		if j == jvmJar {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("strict jars = %v, want the -jvm variant %s on the classpath", jars, jvmJar)
 	}
 }
 

@@ -133,7 +133,10 @@ func (a *Artifact) ClassesJar() (string, error) {
 }
 
 // ClasspathJars returns the unique paths to the classes jars of this artifact and its dependencies recursively.
-// A ClassesJar() failure on one artifact no longer silently drops
+// A pom-packaged artifact is skipped outright (NEW-20): it has no
+// classes by design, and the real classes ship in its -jvm variant,
+// which is also in the closure — so there is no error to surface.
+// A ClassesJar() failure on any other artifact no longer silently drops
 // that artifact's whole subtree: the walk still descends into its
 // dependencies (their jars are known and usable) and the first
 // error is returned alongside the jars collected, so callers can
@@ -151,8 +154,20 @@ func (a *Artifact) ClasspathJars(artifactIndex map[string]*Artifact) ([]string, 
 		visited[art.Coordinate] = true
 
 		var res []string
-		cJar, err := art.ClassesJar()
-		if err != nil {
+		if art.Packaging == "pom" {
+			// NEW-20: a pom-packaged artifact has no classes by
+			// design — Kotlin-multiplatform root artifacts
+			// (e.g. kotlinx-coroutines-core, atomicfu) declare
+			// <packaging>pom</packaging> and the real classes
+			// ship in the -jvm variant, which is also in the
+			// closure. Skipping it here (same field check as
+			// collectEditorJars' C1 pom marker) keeps the
+			// strict callers failing loudly on every other
+			// ClassesJar error — missing jar, wrong packaging
+			// with classes — while a pom root no longer fails
+			// the build. Still descend below: the subtree's
+			// jars (the -jvm variant) are known and usable.
+		} else if cJar, err := art.ClassesJar(); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("cannot resolve classes jar for %s: %w", art.Coordinate, err)
 			}

@@ -11,7 +11,10 @@ import "testing"
 // surface it instead of silently dropping the subtree.
 func TestDP2_18_ClasspathJarsSurfacesError(t *testing.T) {
 	root := &Artifact{Coordinate: "com.example:root:1.0", Packaging: "jar", ArtifactFile: "/tmp/root.jar", Dependencies: []string{"com.example:mid:1.0"}}
-	mid := &Artifact{Coordinate: "com.example:mid:1.0", Packaging: "pom", ArtifactFile: "/tmp/mid.pom", Dependencies: []string{"com.example:leaf:1.0"}}
+	// NEW-20: mid must be a genuinely bad packaging here, not
+	// "pom" — a pom artifact is skipped by design now (no classes
+	// to resolve), so it no longer produces an error to surface.
+	mid := &Artifact{Coordinate: "com.example:mid:1.0", Packaging: "war", ArtifactFile: "/tmp/mid.war", Dependencies: []string{"com.example:leaf:1.0"}}
 	leaf := &Artifact{Coordinate: "com.example:leaf:1.0", Packaging: "jar", ArtifactFile: "/tmp/leaf.jar"}
 	idx := map[string]*Artifact{
 		root.Coordinate: root,
