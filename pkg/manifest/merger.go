@@ -1102,6 +1102,16 @@ func resolveRelativeClassNames(node *Node, packageName string) {
 			isClassName = true
 		} else if attr.Name.Local == "backupAgent" && (attr.Name.Space == AndroidNS || attr.Name.Space == "android" || attr.Name.Space == "") {
 			isClassName = true
+		} else if attr.Name.Local == "manageSpaceActivity" && (attr.Name.Space == AndroidNS || attr.Name.Space == "android" || attr.Name.Space == "") {
+			// R2-M3: android:manageSpaceActivity on <application>
+			// is a class name too: ".ManageSpace" must resolve
+			// against the library package, or the merged manifest
+			// points at a class that does not exist.
+			isClassName = true
+		} else if attr.Name.Local == "appComponentFactory" && (attr.Name.Space == AndroidNS || attr.Name.Space == "android" || attr.Name.Space == "") {
+			// R2-M3: same for android:appComponentFactory on
+			// <application>.
+			isClassName = true
 		}
 
 		if isClassName {
