@@ -968,7 +968,11 @@ func newestNDKIn(ndkRoot string) (string, string) {
 	}
 	var versions []string
 	for _, e := range entries {
-		if e.IsDir() {
+		// R2-N6: a symlinked version directory counts too —
+		// e.IsDir() is false for a symlink-to-dir, so a
+		// symlinked NDK (e.g. ndk/28 -> /opt/ndk-r28c) was
+		// skipped and the NDK never found.
+		if isDirOrSymlinkToDir(filepath.Join(ndkRoot, e.Name()), e) {
 			versions = append(versions, e.Name())
 		}
 	}
@@ -982,6 +986,21 @@ func newestNDKIn(ndkRoot string) (string, string) {
 		}
 	}
 	return "", ""
+}
+
+// isDirOrSymlinkToDir reports whether a directory entry names a
+// directory — directly, or through a symlink (R2-N6: e.IsDir() is
+// false for a symlink-to-dir, so symlinked version directories
+// were skipped by newestNDKIn and findSDKCmakeIn). A dangling
+// symlink stats as nothing and is not a directory.
+func isDirOrSymlinkToDir(path string, e os.DirEntry) bool {
+	if e.IsDir() {
+		return true
+	}
+	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+		return true
+	}
+	return false
 }
 
 // ndkVersion reads Pkg.Revision from an NDK's source.properties.

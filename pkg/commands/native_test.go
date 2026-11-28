@@ -1382,3 +1382,56 @@ func TestFindNativeLibCollisionCaseInsensitive(t *testing.T) {
 		t.Error("same ABI, different name: collision reported, want none")
 	}
 }
+
+// TestNewestNDKInFollowsSymlinkedVersionDirs (R2-N6): an NDK
+// version directory reached through a symlink (e.g. ndk/28 ->
+// /opt/ndk-r28c, or a "current" link) was skipped — DirEntry.IsDir
+// is false for a symlink-to-dir — so the NDK was never found.
+func TestNewestNDKInFollowsSymlinkedVersionDirs(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "ndk")
+	real := filepath.Join(t.TempDir(), "ndk-r28c")
+	if err := os.MkdirAll(real, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "source.properties"), []byte("Pkg.Revision = 28.2.13676358\nPkg.ReleaseName = r28c\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(root, "28.2.13676358")); err != nil {
+		t.Fatal(err)
+	}
+	dir, version := newestNDKIn(root)
+	if dir == "" || version != "28.2.13676358" {
+		t.Fatalf("newestNDKIn with a symlinked version dir = (%q, %q), want the symlinked NDK", dir, version)
+	}
+}
+
+// TestFindSDKCmakeInFollowsSymlinkedVersionDirs (R2-N6): same
+// shape on the cmake side — a symlinked cmake/<version> dir was
+// skipped, so a usable cmake was reported missing.
+func TestFindSDKCmakeInFollowsSymlinkedVersionDirs(t *testing.T) {
+	sdk := t.TempDir()
+	real := filepath.Join(t.TempDir(), "cmake-3.22.1")
+	bin := filepath.Join(real, "bin")
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, exeNameFor("cmake")), []byte("fake"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(sdk, "cmake"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(sdk, "cmake", "3.22.1")); err != nil {
+		t.Fatal(err)
+	}
+	got := findSDKCmakeIn(sdk)
+	if got == "" {
+		t.Fatal("findSDKCmakeIn with a symlinked cmake version dir found nothing, want the cmake binary")
+	}
+	if !strings.HasSuffix(got, filepath.Join("3.22.1", "bin", exeNameFor("cmake"))) {
+		t.Fatalf("findSDKCmakeIn = %q, want the cmake binary under the symlinked version dir", got)
+	}
+}

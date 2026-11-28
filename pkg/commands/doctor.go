@@ -822,7 +822,10 @@ func findSDKCmakeIn(sdkRoot string) string {
 	}
 	var versions []string
 	for _, e := range entries {
-		if e.IsDir() {
+		// R2-N6: a symlinked version directory counts too —
+		// e.IsDir() is false for a symlink-to-dir (see
+		// isDirOrSymlinkToDir).
+		if isDirOrSymlinkToDir(filepath.Join(cmakeRoot, e.Name()), e) {
 			versions = append(versions, e.Name())
 		}
 	}
