@@ -1078,7 +1078,15 @@ func (ls *LibService) R8Jar() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return art.ClassesJar()
+	jar, err := art.ClassesJar()
+	if err != nil {
+		return "", err
+	}
+	// CacheBox fallback: outside the signed manifest (Maven
+	// checksum-verified instead) — warn, do not fail, like every
+	// sibling accessor.
+	ls.warnJarOutsideManifest(jar)
+	return jar, nil
 }
 
 func (ls *LibService) JetifierJar() (string, error) {
