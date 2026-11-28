@@ -677,10 +677,11 @@ func (r *RemoteRepository) fetchWithCache(path string, verifyChecksum bool) (*Fe
 }
 
 // verifyCached checks content against a checksum file cached next to
-// it (.sha1, then .sha256). It returns nil when no checksum file
-// exists (nothing to verify against) or the checksum matches.
+// it (.sha256, then .sha1 — strongest first, .sha1 only a fallback).
+// It returns nil when no checksum file exists (nothing to verify
+// against) or the checksum matches.
 func (l *LocalRepository) verifyCached(path string, content []byte) error {
-	for _, ext := range []string{".sha1", ".sha256"} {
+	for _, ext := range []string{".sha256", ".sha1"} {
 		data, err := os.ReadFile(filepath.Join(l.RepositoryPath, path+ext))
 		if err != nil {
 			continue
