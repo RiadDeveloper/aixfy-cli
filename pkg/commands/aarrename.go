@@ -346,11 +346,12 @@ func (bc *BuildCommand) extensionPackageDot() string {
 	return strings.ReplaceAll(extPath, "/", ".")
 }
 
-var manifestPackageRe = regexp.MustCompile(`package="([^"]+)"`)
+var manifestPackageRe = regexp.MustCompile(`package=(?:"([^"]+)"|'([^']+)')`)
 
 // aarManifestPackage reads an AAR's package from its (text)
-// AndroidManifest.xml — a regex over the package="..." attribute,
-// the same approach Rush uses.
+// AndroidManifest.xml — a regex over the package attribute, the same
+// approach Rush uses. Both quote styles: package='...' is legal XML
+// and must read the same as package="...".
 func aarManifestPackage(extractedDir string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(extractedDir, "AndroidManifest.xml"))
 	if err != nil {
@@ -360,7 +361,11 @@ func aarManifestPackage(extractedDir string) (string, error) {
 	if m == nil {
 		return "", fmt.Errorf("AndroidManifest.xml has no package attribute")
 	}
-	return string(m[1]), nil
+	pkg := string(m[1])
+	if pkg == "" {
+		pkg = string(m[2])
+	}
+	return pkg, nil
 }
 
 // listAarClasses returns the .class entries of an AAR's classes.jar

@@ -245,3 +245,58 @@ func TestAuditRepackageSingleBasename(t *testing.T) {
 		t.Fatalf("single-AAR repacked name changed: got %q, want %q", plans[0].repackedName, want)
 	}
 }
+
+// FIMP-10: package='...' (single quotes) is legal XML and must read
+// like package="...". The old regex only matched double quotes, so a
+// valid single-quoted manifest failed loudly with "has no package
+// attribute".
+func TestAarManifestPackageSingleQuotes(t *testing.T) {
+	cases := []struct {
+		name     string
+		manifest string
+		want     string
+		wantErr  string
+	}{
+		{
+			"double quotes",
+			`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.a" />`,
+			"com.example.a", "",
+		},
+		{
+			"single quotes",
+			`<manifest xmlns:android='http://schemas.android.com/apk/res/android' package='com.example.a' />`,
+			"com.example.a", "",
+		},
+		{
+			"single quotes, package first",
+			`<manifest package='com.example.b' xmlns:android="http://schemas.android.com/apk/res/android" />`,
+			"com.example.b", "",
+		},
+		{
+			"no package attribute",
+			`<manifest xmlns:android="http://schemas.android.com/apk/res/android" />`,
+			"", "has no package attribute",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "AndroidManifest.xml"), []byte(c.manifest), 0644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := aarManifestPackage(dir)
+			if c.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+					t.Fatalf("aarManifestPackage = %q, err %v; want error containing %q", got, err, c.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("aarManifestPackage: %v", err)
+			}
+			if got != c.want {
+				t.Fatalf("aarManifestPackage = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
