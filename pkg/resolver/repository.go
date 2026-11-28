@@ -348,28 +348,56 @@ func (l *LocalRepository) ListVersions(groupId, artifactId string) ([]MavenVersi
 // aar, ...). A version installed without its pom used to be
 // invisible to ListVersions. Checksum sidecars (.sha1/.md5/...) do
 // not count: a lone sidecar proves nothing was installed.
+//
+// R2-R8: a snapshot version directory holds timestamped files
+// only (<artifact>-<base>-<YYYYMMDD.HHMMSS-N>.<ext>), never the
+// literal <artifact>-<version>. file — so the prefix above never
+// matched and ListVersions' dir-scan fallback skipped every
+// snapshot version. A -SNAPSHOT version also counts when it holds
+// a timestamped artifact file (same isSnapshotTimestamp shape
+// snapshotPathFromLocalDir uses); a sidecar or a malformed
+// timestamp still does not count.
 func versionDirHasArtifact(dir, artifactId, version string) bool {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false
 	}
 	prefix := artifactId + "-" + version + "."
+	var tsPrefix string
+	if strings.HasSuffix(version, "-SNAPSHOT") {
+		tsPrefix = artifactId + "-" + strings.TrimSuffix(version, "-SNAPSHOT") + "-"
+	}
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
 		name := e.Name()
-		if !strings.HasPrefix(name, prefix) {
-			continue
-		}
 		switch {
 		case strings.HasSuffix(name, ".sha1"),
 			strings.HasSuffix(name, ".md5"),
 			strings.HasSuffix(name, ".sha256"),
 			strings.HasSuffix(name, ".sha512"):
 			continue
-		default:
+		}
+		if strings.HasPrefix(name, prefix) {
 			return true
+		}
+		if tsPrefix != "" && strings.HasPrefix(name, tsPrefix) {
+			rest := strings.TrimPrefix(name, tsPrefix)
+			// The timestamp ends at the first '.' (extension)
+			// or '-' (classifier, e.g. -sources.jar) at or
+			// after its shortest length; the segment before
+			// it must be exactly a snapshot timestamp.
+			end := -1
+			for i := 16; i < len(rest); i++ {
+				if rest[i] == '.' || rest[i] == '-' {
+					end = i
+					break
+				}
+			}
+			if end >= 0 && isSnapshotTimestamp(rest[:end]) {
+				return true
+			}
 		}
 	}
 	return false
