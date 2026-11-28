@@ -170,3 +170,23 @@ func TestShadowBlocksHashDefaultIsNotColor(t *testing.T) {
 		t.Fatalf("setter hex default '#FF0000' must still draw a colour swatch:\n%s", svg)
 	}
 }
+
+// FIMP-14: a shadow-on setter of an unrecognised type must fall back
+// to the choices helper, like the method does — not render an empty
+// socket. The marker is the choices helper's empty-name dropdown.
+func TestShadowBlocksSetterUnknownTypeFallback(t *testing.T) {
+	const choices = `<tspan dx="0" fill="black"></tspan><tspan dx="0" fill="#38855e"> ▾</tspan>`
+
+	prop := &ComponentProperty{Name: "Thing", Type: "widget", RW: "read-write", DefaultValue: "x"}
+	svg := GenerateSetterSVG("appinventor", "Comp", prop, nil, true)
+	if !strings.Contains(svg, choices) {
+		t.Fatalf("shadow-on setter of unknown type 'widget' must draw the fallback choices helper:\n%s", svg)
+	}
+
+	// The method renders the same fallback for the same shape.
+	m := &ComponentMethod{Name: "Set", Params: []MethodParam{{Name: "thing", Type: "widget", DefaultValue: "x"}}}
+	msvg := GenerateMethodSVG("appinventor", "Comp", m, true)
+	if !strings.Contains(msvg, choices) {
+		t.Fatalf("method of unknown type 'widget' must draw the fallback choices helper:\n%s", msvg)
+	}
+}

@@ -1127,6 +1127,12 @@ func GenerateSetterSVG(platform string, componentName string, prop *ComponentPro
 			defaultValue = truncateVal(defaultValue, 25)
 			valWidth = MeasureTextWidth(componentName) + 85.0 + MeasureTextWidth(defaultValue) + arrowWidth
 			helpersXML = drawHelperMethod(componentName, defaultValue, baseWidth, 0.0, valWidth, MeasureTextWidth(componentName), platform)
+		} else {
+			// Fallback to default choices helper if no type matches
+			// (mirrors GenerateMethodSVG): a shadow-on setter of an
+			// unrecognised type must not render an empty socket.
+			valWidth = 100.0
+			helpersXML = drawHelperChoices("", baseWidth, 0.0, 100.0, 50.0, platform)
 		}
 	}
 
