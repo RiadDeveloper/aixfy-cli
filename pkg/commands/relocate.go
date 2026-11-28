@@ -51,6 +51,10 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 		relocatePrefixes = append(relocatePrefixes, strings.ReplaceAll(p, ".", "/")+"/")
 	}
 	if len(relocatePrefixes) == 0 {
+		// R2-B2: no relocation this build — a relocation.txt
+		// from an earlier build must not survive to rewrite
+		// a later gather's rules.
+		bc.removeStaleRelocationSpec()
 		return nil
 	}
 
@@ -105,6 +109,9 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 
 	if len(classes) == 0 {
 		bc.lgr.Info("Relocation: no classes matched the relocate list, nothing moved.")
+		// R2-B2: nothing moved this build, so a relocation.txt
+		// from an earlier build no longer describes the jar.
+		bc.removeStaleRelocationSpec()
 		return nil
 	}
 

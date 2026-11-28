@@ -5559,6 +5559,14 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	// about what was rewritten and about rules matching no class
 	// in the pre-relocation jar at all. With no relocation the map
 	// is nil and the rules pass through byte-identical.
+	// R2-B2: this build does no relocation (no in-memory map and
+	// no `relocate:` in the config) — a relocation.txt left by an
+	// earlier build must not rewrite the rules. Delete it first;
+	// relocationForGather's file fallback is only for gathers
+	// outside a build.
+	if bc.relocation == nil && (cfg == nil || len(cfg.Relocate) == 0) {
+		bc.removeStaleRelocationSpec()
+	}
 	if info := bc.relocationForGather(); info != nil {
 		rewritten, changed := rewriteProguardRules(rules, info)
 		for _, ch := range changed {

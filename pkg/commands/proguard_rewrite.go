@@ -110,6 +110,12 @@ func parseRelocationSpec(data []byte) *relocationInfo {
 // to parsing <BuildDir>/relocation.txt. Nil when there is no
 // relocation (no `relocate:`, or gather called outside a build),
 // in which case the rules pass through byte-identical.
+//
+// The file fallback is only for gathers outside a build: inside a
+// build, gatherProguardRules deletes a stale relocation.txt first
+// when the current build does no relocation (R2-B2), and
+// relocateArtJar deletes it when nothing matched — so the fallback
+// never sees a spec from an earlier build.
 func (bc *BuildCommand) relocationForGather() *relocationInfo {
 	if bc.relocation != nil {
 		return bc.relocation
@@ -119,6 +125,21 @@ func (bc *BuildCommand) relocationForGather() *relocationInfo {
 		return nil
 	}
 	return parseRelocationSpec(data)
+}
+
+// removeStaleRelocationSpec deletes <BuildDir>/relocation.txt when
+// the current build does no relocation (R2-B2): the file is only
+// ever written by relocateArtJar, and relocationForGather falls
+// back to parsing it — so a spec left by an earlier build that DID
+// relocate would otherwise rewrite this build's keep rules through
+// a map that no longer describes the merged jar. Best-effort: a
+// missing file is the normal case, and a removal failure only
+// leaves the stale file for the next build's sweep.
+func (bc *BuildCommand) removeStaleRelocationSpec() {
+	specPath := filepath.Join(bc.fs.BuildDir(), "relocation.txt")
+	if err := os.Remove(specPath); err == nil {
+		bc.lgr.Info("Relocation: removed stale relocation.txt — this build does no relocation.")
+	}
 }
 
 // proguardToken is one whitespace-separated token of a rule head,
