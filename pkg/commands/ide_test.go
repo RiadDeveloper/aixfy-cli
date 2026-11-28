@@ -1406,3 +1406,73 @@ func TestJdkMajorVersionEA(t *testing.T) {
 		t.Fatalf("jdkMajorVersion with java \"22-ea\" = %d, %v — want 22", major, err)
 	}
 }
+
+// TestIdeCommandSucceedsWithoutJDK (R2-N8): `aixfy ide` failed
+// outright on a JDK-less machine — JavaHomeDir errors when no JDK
+// resolves at all, and Run blamed "java_home" and exited 1 — even
+// though the VS Code path tolerates no JDK (refreshIDEFiles warns
+// and continues with an empty java.home). With no java_home
+// configured, a missing JDK must warn and continue, not fail.
+func TestIdeCommandSucceedsWithoutJDK(t *testing.T) {
+	// Scrub every JDK source: no JAVA_HOME, no java on PATH.
+	emptyBin := filepath.Join(t.TempDir(), "empty-bin")
+	if err := os.MkdirAll(emptyBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JAVA_HOME", "")
+	t.Setenv("PATH", emptyBin)
+
+	projectDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectDir, "aixfy.yml"), []byte("version: '1.0'\nmin_sdk: 21\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The lib service needs a tool tree to resolve the provided
+	// runtime jars; symlink the real checkout's tree in.
+	symlinkRepoToolTree(t, ideRepoRoot(t), projectDir)
+	fs, err := services.NewFileService(projectDir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ide := NewIdeCommand(fs, services.NewLogger(), lib)
+	if code := ide.Run(); code != 0 {
+		t.Fatalf("ide.Run() without a JDK = %d, want 0 (warn and continue, not fail)", code)
+	}
+	if _, err := os.Stat(filepath.Join(projectDir, ".vscode", "settings.json")); err != nil {
+		t.Errorf("ide.Run() without a JDK wrote no .vscode/settings.json: %v", err)
+	}
+}
+
+// TestIdeCommandStillFailsOnInvalidJavaHome (R2-N8): the
+// warn-and-continue above applies only when java_home is NOT
+// configured — an explicitly configured java_home that names no
+// JDK must still fail fast.
+func TestIdeCommandStillFailsOnInvalidJavaHome(t *testing.T) {
+	emptyBin := filepath.Join(t.TempDir(), "empty-bin")
+	if err := os.MkdirAll(emptyBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JAVA_HOME", "")
+	t.Setenv("PATH", emptyBin)
+
+	projectDir := t.TempDir()
+	yml := "version: '1.0'\nmin_sdk: 21\njava_home: '/nonexistent/jdk-17'\n"
+	if err := os.WriteFile(filepath.Join(projectDir, "aixfy.yml"), []byte(yml), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(projectDir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ide := NewIdeCommand(fs, services.NewLogger(), lib)
+	if code := ide.Run(); code != 1 {
+		t.Fatalf("ide.Run() with an invalid java_home = %d, want 1 (fail fast)", code)
+	}
+}

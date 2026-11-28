@@ -207,10 +207,21 @@ func (c *IdeCommand) Run() int {
 	}
 	c.fs.SetJavaHome(cfg.JavaHome)
 	// Fail fast on a bad `java_home` instead of silently falling back
-	// to the system JDK.
+	// to the system JDK — but only when java_home is explicitly
+	// configured (R2-N8). With no java_home set, JavaHomeDir also
+	// errors on a JDK-less machine (no JAVA_HOME, no java on PATH),
+	// and `aixfy ide` used to fail outright blaming java_home for a
+	// JDK that was never configured — even though the VS Code path
+	// tolerates no JDK (refreshIDEFiles warns and continues with an
+	// empty java.home). With no explicit java_home, warn and carry
+	// on instead; the editor files are still generated, just without
+	// a java.home setting.
 	if _, err := c.fs.JavaHomeDir(); err != nil {
-		c.lgr.Err("Invalid java_home in aixfy.yml: " + err.Error())
-		return 1
+		if strings.TrimSpace(cfg.JavaHome) != "" {
+			c.lgr.Err("Invalid java_home in aixfy.yml: " + err.Error())
+			return 1
+		}
+		c.lgr.Warn("No JDK found (" + err.Error() + ") — editor files will be generated without a java.home setting.")
 	}
 
 	c.lgr.StartTask("Adding resolved dependencies to your IDE's lib index")
