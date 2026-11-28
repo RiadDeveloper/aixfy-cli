@@ -1465,6 +1465,22 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 		return fmt.Errorf("failed to list sources in %s: %w", bc.fs.SrcDir(), walkErr)
 	}
 
+	// R2-B4: keepKotlin must reflect the sources actually compiled,
+	// not just the config. compile() compiles .kt files whenever
+	// they exist — even with no `kotlin:` key in aixfy.yml — but
+	// keepKotlin was set only from --kt / cfg.Kotlin.Enabled, so a
+	// no-key project shipped with its own .kotlin_module dropped
+	// from sources.jar and the merge, and its @Metadata stripped by
+	// the shrinkers. The A-P2-1 flip below only inspects
+	// dependency jars, never the project's own sources, so it could
+	// not save the extension's own module either. Flip it here, so
+	// every downstream gate (sources jar, merge, metadata strip,
+	// R8/ProGuard rules) sees the .kt sources that are about to be
+	// compiled.
+	if len(ktFiles) > 0 {
+		bc.keepKotlin = true
+	}
+
 	// AIDL first: the generated Java joins javaFiles below, so it
 	// goes through both javac passes (pre-compile + processor)
 	// exactly like a hand-written .java file. A missing `aidl`
