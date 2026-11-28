@@ -875,6 +875,20 @@ func (ar *ArtifactResolver) coroutinesAtomicfuVersion(coroutinesVersion string) 
 			// build here.
 			if res, err := NewCompositeRepository(ar.repos, "module-metadata").FetchRaw(modulePath); err == nil && res != nil {
 				content = res.Content
+				// R2-R4: a .module fetched over the network used
+				// to be used once and thrown away, so the next
+				// offline sync had nothing to read and fell back
+				// to the version table — which ends at 1.9.0, so
+				// coroutines >= 1.10 lost the atomicfu edge
+				// offline. Cache it best-effort in the local
+				// store (same shape as the FP2-7
+				// snapshot-metadata cache), so a later offline
+				// resolution finds it via localRepo.FetchRaw
+				// above. A save failure is not a resolution
+				// failure: the content is already in hand.
+				if ar.localRepo != nil {
+					_, _ = ar.localRepo.Save(modulePath, res.Content)
+				}
 			}
 		}
 		if len(content) > 0 {
@@ -893,14 +907,31 @@ func (ar *ArtifactResolver) coroutinesAtomicfuVersion(coroutinesVersion string) 
 // versions to the atomicfu version they were built against, per the
 // coroutines release notes ("Atomicfu version is updated to …").
 // Fallback only — the .module file is consulted first.
+//
+// R2-R4: the table stopped at 1.9.0, and no published
+// kotlinx-coroutines-core-jvm .module file (1.7.3–1.11.0, checked
+// against Maven Central) declares atomicfu at all — since 1.10 the
+// .module only depends on kotlinx-coroutines-bom — so the .module
+// path can never supply the version for >= 1.10 and the table is
+// the only source. The 1.10.x/1.11.0 rows come from the coroutines
+// repo's own gradle.properties (atomicfu_version) at each release
+// tag, bounded by Central's publish dates: 0.26.1 (28 Nov 2024)
+// is the newest atomicfu that existed when 1.10.0/1.10.1 shipped
+// (Dec 2024), and the 1.10.2 tag and the 1.10.2-SNAPSHOT tree agree
+// on it; 0.32.1 (23 Mar 2026) is the newest that existed when
+// 1.11.0 shipped (May 2026) and the 1.11.0 tag agrees on it.
 var coroutinesAtomicfuVersions = map[string]string{
-	"1.7.0": "0.20.2",
-	"1.7.1": "0.20.2",
-	"1.7.2": "0.21.0",
-	"1.7.3": "0.21.0",
-	"1.8.0": "0.23.1",
-	"1.8.1": "0.23.2",
-	"1.9.0": "0.24.0",
+	"1.7.0":  "0.20.2",
+	"1.7.1":  "0.20.2",
+	"1.7.2":  "0.21.0",
+	"1.7.3":  "0.21.0",
+	"1.8.0":  "0.23.1",
+	"1.8.1":  "0.23.2",
+	"1.9.0":  "0.24.0",
+	"1.10.0": "0.26.1",
+	"1.10.1": "0.26.1",
+	"1.10.2": "0.26.1",
+	"1.11.0": "0.32.1",
 }
 
 // gradleModuleMetadata is the subset of the Gradle Module Metadata
