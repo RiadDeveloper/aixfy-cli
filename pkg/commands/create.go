@@ -1131,11 +1131,11 @@ func kotlinCreateConfig() *config.Config {
 func ijProvidedDepsXml(classesJars []string, sourcesJars []string) string {
 	var classes []string
 	for _, c := range classesJars {
-		classes = append(classes, `            <root url="jar://`+c+`!/"/>`)
+		classes = append(classes, `            <root url="jar://`+xmlEscape(c)+`!/"/>`)
 	}
 	var sources []string
 	for _, s := range sourcesJars {
-		sources = append(sources, `            <root url="jar://`+s+`!/"/>`)
+		sources = append(sources, `            <root url="jar://`+xmlEscape(s)+`!/"/>`)
 	}
 
 	return `<component name="libraryTable">
@@ -1232,9 +1232,9 @@ func dotClasspath(classesJars []string, sources map[string]string) string {
 		}
 		seen[c] = true
 		if s, ok := sources[c]; ok && s != "" {
-			entries = append(entries, `    <classpathentry kind="lib" path="`+c+`" sourcepath="`+s+`"/>`)
+			entries = append(entries, `    <classpathentry kind="lib" path="`+xmlEscape(c)+`" sourcepath="`+xmlEscape(s)+`"/>`)
 		} else {
-			entries = append(entries, `    <classpathentry kind="lib" path="`+c+`"/>`)
+			entries = append(entries, `    <classpathentry kind="lib" path="`+xmlEscape(c)+`"/>`)
 		}
 	}
 

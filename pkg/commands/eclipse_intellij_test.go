@@ -625,3 +625,36 @@ func TestIntellijJavaLevel(t *testing.T) {
 		t.Errorf("no config, no fs: got level %d, want 8", got)
 	}
 }
+
+func TestEditorXmlEscapesJarPaths(t *testing.T) {
+	// FP2-31: a jar path carrying XML-special characters (e.g. a
+	// home dir "Tom & Jerry") must be escaped, not interpolated
+	// raw into the generated editor XML.
+	weird := `/home/Tom & Jerry/libs/we"ird<lib>.jar`
+	sources := map[string]string{weird: `/home/Tom & Jerry/libs/we"ird<lib>-sources.jar`}
+
+	out := dotClasspath([]string{weird}, sources)
+	if !strings.Contains(out, `path="/home/Tom &amp; Jerry/libs/we&#34;ird&lt;lib&gt;.jar" sourcepath="/home/Tom &amp; Jerry/libs/we&#34;ird&lt;lib&gt;-sources.jar"`) {
+		t.Errorf(".classpath path not escaped:\n%s", out)
+	}
+	if strings.Contains(out, `Tom & Jerry`) || strings.Contains(out, `we"ird`) {
+		t.Errorf("raw special characters leaked into .classpath:\n%s", out)
+	}
+
+	// Normal paths stay byte-identical.
+	normal := dotClasspath([]string{"/libs/foo-1.0.jar"}, nil)
+	if !strings.Contains(normal, `path="/libs/foo-1.0.jar"`) {
+		t.Errorf("normal path changed:\n%s", normal)
+	}
+
+	xml := ijProvidedDepsXml([]string{weird}, []string{`/home/Tom & Jerry/libs/src.jar`})
+	if !strings.Contains(xml, `<root url="jar:///home/Tom &amp; Jerry/libs/we&#34;ird&lt;lib&gt;.jar!/"/>`) {
+		t.Errorf("provided-deps.xml class root not escaped:\n%s", xml)
+	}
+	if !strings.Contains(xml, `<root url="jar:///home/Tom &amp; Jerry/libs/src.jar!/"/>`) {
+		t.Errorf("provided-deps.xml source root not escaped:\n%s", xml)
+	}
+	if strings.Contains(xml, `Tom & Jerry`) {
+		t.Errorf("raw special characters leaked into provided-deps.xml:\n%s", xml)
+	}
+}
