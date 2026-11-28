@@ -403,6 +403,16 @@ func (l *LocalRepository) FetchRaw(path string) (*FetchResult, error) {
 
 func (l *LocalRepository) Save(path string, content []byte) (string, error) {
 	full := filepath.Join(l.RepositoryPath, path)
+	// R2-R1: refuse any path that escapes the store, whatever
+	// caller built it — snapshot metadata values used to flow
+	// unsanitized into this path, so a hostile repository could
+	// make the resolver write outside the cache. Coordinate
+	// segments are validated the same way in
+	// ParseArtifactCoordinate; this is the backstop for any
+	// other path source.
+	if rel, err := filepath.Rel(l.RepositoryPath, full); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("refusing to save %q: path escapes the local repository", path)
+	}
 	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
 		return "", err
 	}
@@ -570,6 +580,20 @@ func (r *RemoteRepository) resolveSnapshotPath(coord ArtifactCoordinate, extensi
 	return "", errSnapshotMetadataMissing
 }
 
+// snapshotMetadataValueSafe reports whether a server-supplied
+// snapshot metadata value may be used in a file path (R2-R1):
+// Maven snapshot values are version-like tokens (digits, dots,
+// dashes) and never legitimately contain a path separator or a
+// ".." segment — the same rule ParseArtifactCoordinate applies to
+// coordinate segments. A value that fails is unusable, not an
+// error: the caller falls back to the next repository.
+func snapshotMetadataValueSafe(v string) bool {
+	if v == "" {
+		return false
+	}
+	return !strings.Contains(v, "/") && !strings.Contains(v, "\\") && !strings.Contains(v, "..")
+}
+
 // snapshotPathFromMetadata computes the timestamped snapshot path
 // from parsed maven-metadata.xml, or reports false when the
 // metadata names no usable snapshot version for this
@@ -583,11 +607,25 @@ func snapshotPathFromMetadata(coord ArtifactCoordinate, extension string, meta *
 	// Look for matching snapshotVersion
 	for _, sv := range meta.SnapshotVersions {
 		if sv.Extension == ext && sv.Classifier == coord.Classifier {
+			// R2-R1: sv.Value is server-supplied — a ".." or
+			// separator in it would climb out of the store
+			// when the path is saved. Skip an unsafe entry;
+			// another entry (or the timestamp branch) may
+			// still name a usable version.
+			if !snapshotMetadataValueSafe(sv.Value) {
+				continue
+			}
 			return coord.ArtifactPath() + "/" + coord.ArtifactID + "-" + sv.Value + formatClassifier(coord.Classifier) + "." + ext, true
 		}
 	}
 
 	if meta.Timestamp != "" && !meta.LocalCopy {
+		// R2-R1: timestamp and buildNumber are server-supplied
+		// too — reject an unsafe one instead of building a
+		// path that escapes the store.
+		if !snapshotMetadataValueSafe(meta.Timestamp) || (meta.BuildNumber != "" && !snapshotMetadataValueSafe(meta.BuildNumber)) {
+			return "", false
+		}
 		base := strings.TrimSuffix(coord.Version, "-SNAPSHOT")
 		// The buildNumber (and its dash) only exists when the
 		// metadata carries one: without it Maven names the file
