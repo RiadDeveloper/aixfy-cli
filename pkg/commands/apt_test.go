@@ -612,6 +612,7 @@ public class ` + name + ` extends AndroidNonvisibleComponent {
 	}{
 		{"BadLayout", `@DesignerComponent(version = 1, description = "x", category = ComponentCategory.LAYOUT)`, "has category LAYOUT"},
 		{"BadStorage", `@Component(version = 1, description = "x", category = ComponentCategory.STORAGE)`, "has category STORAGE"},
+		{"BadUninit", `@DesignerComponent(version = 1, description = "x", category = ComponentCategory.UNINITIALIZED)`, "has category UNINITIALIZED"},
 		{"GoodExt", `@DesignerComponent(version = 1, description = "x", category = ComponentCategory.EXTENSION)`, ""},
 		{"GoodUnset", `@DesignerComponent(version = 1, description = "x")`, ""},
 	}
@@ -638,6 +639,58 @@ public class ` + name + ` extends AndroidNonvisibleComponent {
 		if !strings.Contains(string(out), tc.wantErr) ||
 			!strings.Contains(string(out), "must be ComponentCategory.EXTENSION") {
 			t.Fatalf("%s: error did not carry the category message:\n%s", tc.name, out)
+		}
+	}
+}
+
+// TestCategoryCheckProcessorJavacReportsEveryBadComponent: two bad
+// components in one compile must BOTH be reported, not just the
+// first — the build-time pre-validation has the same rule, and the
+// check jar shares its wording and mirror-based read.
+func TestCategoryCheckProcessorJavacReportsEveryBadComponent(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("no javac on PATH")
+	}
+	root := ideRepoRoot(t)
+	jar := filepath.Join(root, "tools", "aixfy-category-check.jar")
+	if _, err := os.Stat(jar); err != nil {
+		t.Fatalf("check jar missing: %s", jar)
+	}
+	classpath := filepath.Join(root, "runtime", "AndroidRuntime.jar") + string(os.PathListSeparator) + filepath.Join(root, "runtime", "annotations.jar")
+	dir := t.TempDir()
+	mk := func(name, annotation string) string {
+		src := `package check;
+import com.google.appinventor.components.annotations.DesignerComponent;
+import com.google.appinventor.components.annotations.Component;
+import com.google.appinventor.components.common.ComponentCategory;
+import com.google.appinventor.components.runtime.AndroidNonvisibleComponent;
+import com.google.appinventor.components.runtime.ComponentContainer;
+` + annotation + `
+public class ` + name + ` extends AndroidNonvisibleComponent {
+    public ` + name + `(ComponentContainer c) { super(c.$form()); }
+}
+`
+		p := filepath.Join(dir, name+".java")
+		if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	first := mk("FirstBad", `@DesignerComponent(version = 1, description = "x", category = ComponentCategory.LAYOUT)`)
+	second := mk("SecondBad", `@Component(version = 1, description = "x", category = ComponentCategory.STORAGE)`)
+	cmd := exec.Command(javac,
+		"-cp", classpath,
+		"-processorpath", jar,
+		"-processor", "com.riaddeveloper.aixfy.categorycheck.CategoryCheckProcessor",
+		"-proc:only", "-d", dir, first, second)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected a compile error, got none")
+	}
+	for _, want := range []string{"FirstBad", "has category LAYOUT", "SecondBad", "has category STORAGE"} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
 		}
 	}
 }
