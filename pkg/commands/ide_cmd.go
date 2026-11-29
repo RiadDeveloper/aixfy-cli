@@ -158,6 +158,12 @@ aixfy sync (or build) first after changing dependencies, or
 aixfy ide warns that the yml changed since the last sync and
 names the added/removed dependencies.
 
+The IntelliJ and Eclipse files also wire in the category check:
+a wrong category in @DesignerComponent is flagged in the editor
+as you type, with the same error the build reports. (Kotlin
+sources have no typing-time check — the build still catches a
+wrong category there.)
+
 VS Code notes: open the project folder root in VS Code (not a
 subfolder), and use the Hybrid or Standard Java language server mode —
 dependency completion does not work in LightWeight mode.`,

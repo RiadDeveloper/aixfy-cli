@@ -1819,7 +1819,32 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 	// against a real IntelliJ import, so they are not guessed at —
 	// only the local-deps directory entry uses $PROJECT_DIR$/deps.)
 	content := dotClasspath(relativizePaths(dc.fs.Cwd, classes), relativizePathMap(dc.fs.Cwd, sources))
-	return os.WriteFile(dotClasspathFile, []byte(content), 0644)
+	if err := os.WriteFile(dotClasspathFile, []byte(content), 0644); err != nil {
+		return err
+	}
+
+	// The annotation-processing files are tool-owned (they carry
+	// only this tool's config), so they are rewritten whole like
+	// .classpath above — a fresh clone or a moved install refreshes
+	// the absolute jar path here. A missing jar only warns; the
+	// classpath above is already written.
+	if checkJar := categoryCheckJar(dc.lib, func(msg string) {
+		if dc.lgr != nil {
+			dc.lgr.Warn(msg)
+		}
+	}); checkJar != "" {
+		if err := os.WriteFile(filepath.Join(dc.fs.Cwd, ".factorypath"), []byte(dotFactorypath(checkJar)), 0644); err != nil {
+			return err
+		}
+		settingsDir := filepath.Join(dc.fs.Cwd, ".settings")
+		if err := os.MkdirAll(settingsDir, 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(settingsDir, "org.eclipse.jdt.apt.core.prefs"), []byte(aptPrefsContent), 0644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // collectEditorJars gathers the classes jars (deduped, provided first)
@@ -1913,6 +1938,19 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 	wantIntellij := editor == editorIntellij || editor == editorAll
 	wantEclipse := editor == editorEclipse || editor == editorAll
 
+	// The category check runs at typing time through the editors'
+	// annotation-processing config (see apt.go). Resolve the jar
+	// once for both editors below; a missing jar only warns (see
+	// categoryCheckJar), and the files are then skipped.
+	var checkJar string
+	if wantIntellij || wantEclipse {
+		checkJar = categoryCheckJar(dc.lib, func(msg string) {
+			if dc.lgr != nil {
+				dc.lgr.Warn(msg)
+			}
+		})
+	}
+
 	if wantIntellij {
 		ideaDir := filepath.Join(projectDir, ".idea")
 		libsDir := filepath.Join(ideaDir, "libraries")
@@ -1967,6 +2005,11 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 		if err := writeEditorFileIfMissing(filepath.Join(ideaDir, "modules.xml"), ijModulesXml(paramName)); err != nil {
 			return err
 		}
+		if checkJar != "" {
+			if err := writeEditorFileIfMissing(filepath.Join(ideaDir, "compiler.xml"), ijCompilerXml(checkJar, paramName)); err != nil {
+				return err
+			}
+		}
 	}
 
 	if wantEclipse {
@@ -1981,6 +2024,14 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 		})
 		if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".classpath"), dotClasspath(relativizePaths(projectDir, classes), relativizePathMap(projectDir, sources))); err != nil {
 			return err
+		}
+		if checkJar != "" {
+			if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".factorypath"), dotFactorypath(checkJar)); err != nil {
+				return err
+			}
+			if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".settings", "org.eclipse.jdt.apt.core.prefs"), aptPrefsContent); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -2133,7 +2184,28 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 
 	// A-IMP-4: the .iml is rewritten on every sync, so its Kotlin
 	// facet platform follows the configured java_version too.
-	return os.WriteFile(imlFile, []byte(ijImlXml(libNames, kotlin, intellijJavaLevel(cfg, dc.fs))), 0644)
+	if err := os.WriteFile(imlFile, []byte(ijImlXml(libNames, kotlin, intellijJavaLevel(cfg, dc.fs))), 0644); err != nil {
+		return err
+	}
+
+	// Refresh the annotation-processing profile in compiler.xml:
+	// the check jar path is machine-specific, so a fresh clone (or
+	// a moved install) rewrites it here, and an IntelliJ-generated
+	// compiler.xml gains the profile by merge — the file's other
+	// settings are preserved. The refresh only warns on failure
+	// (see refreshCompilerXml), never fails the sync.
+	if checkJar := categoryCheckJar(dc.lib, func(msg string) {
+		if dc.lgr != nil {
+			dc.lgr.Warn(msg)
+		}
+	}); checkJar != "" {
+		refreshCompilerXml(ideaDir, checkJar, dc.editorParamName(), func(msg string) {
+			if dc.lgr != nil {
+				dc.lgr.Warn(msg)
+			}
+		})
+	}
+	return nil
 }
 
 // generatedLibXMLRe matches the *.xml names updateIntellijLibIndex

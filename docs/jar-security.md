@@ -156,6 +156,21 @@ a same-UID attacker who already has ptrace/memory access. Accepted residual
 risk, mitigated by the short window, the FD-3 channel, and per-spawn /
 per-jar binding.
 
+**The category-check jar is ungated on purpose.** `tools/aixfy-category-check.jar`
+is a tiny diagnostic-only annotation processor the editors run at typing time
+(see `pkg/commands/apt.go`): it reports a wrong `@DesignerComponent` category
+with the same wording as the build error, and nothing else. It does NOT call
+the token gate — the editors run annotation processors themselves (VS Code /
+Eclipse through the factory path, IntelliJ through its annotation-processing
+profile) and cannot mint a per-spawn token, so a gated jar could never run at
+typing time. The gate is safe to skip here because the jar can do nothing but
+report a diagnostic: it writes no files, reads no environment, loads no
+classes, and only inspects annotation mirrors. It is still hash-checked
+against the signed tools manifest like every own jar (the Go side resolves it
+through `LibService.CategoryCheckJar`, which verifies it), and it is still
+jarsigner-signed for provenance. The full processor stays token-gated and
+remains the build-time enforcement — never point an editor at it instead.
+
 ### 3. Obfuscation (ProGuard — own code only)
 
 ProGuard renames/shrinks our classes so decompiled output is unreadable.

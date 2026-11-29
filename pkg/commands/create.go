@@ -287,6 +287,13 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		normalizedVSCodeJars = append(normalizedVSCodeJars, filepath.ToSlash(j))
 	}
 
+	// The category check runs at typing time through the editors'
+	// annotation-processing config (see apt.go). A missing jar only
+	// warns: the project is still created, and `aixfy ide` wires
+	// the check in once the jar is there — the build enforces the
+	// rule either way.
+	checkJar := categoryCheckJar(c.lib, func(msg string) { c.lgr.Warn(msg) })
+
 	// IntelliJ IDEA files
 	if editor == 0 || editor == 2 || editor == 4 {
 		paramName := toParamCase(name)
@@ -298,6 +305,9 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		filesToCreate[filepath.Join(ideaDir, "libraries", "provided-deps.xml")] = ijProvidedDepsXml(normalizedJars, normalizedSources)
 		filesToCreate[filepath.Join(ideaDir, paramName+".iml")] = ijImlXml([]string{"provided-deps", "local-deps"}, isKotlin, ijLevel)
 		filesToCreate[filepath.Join(ideaDir, "modules.xml")] = ijModulesXml(paramName)
+		if checkJar != "" {
+			filesToCreate[filepath.Join(ideaDir, "compiler.xml")] = ijCompilerXml(checkJar, paramName)
+		}
 	}
 
 	// Eclipse files
@@ -307,6 +317,10 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		// .classpath lib entries are project-relative by format: jars
 		// inside the project stay relative, outside ones absolute.
 		filesToCreate[filepath.Join(projectDir, ".classpath")] = dotClasspath(relativizePaths(projectDir, normalizedJars), relativizePathMap(projectDir, providedDepSourcesMap))
+		if checkJar != "" {
+			filesToCreate[filepath.Join(projectDir, ".factorypath")] = dotFactorypath(checkJar)
+			filesToCreate[filepath.Join(projectDir, ".settings", "org.eclipse.jdt.apt.core.prefs")] = aptPrefsContent
+		}
 	}
 
 	// Write files into a temp dir first, then rename it into place,

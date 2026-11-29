@@ -1062,6 +1062,24 @@ func (ls *LibService) ProcessorJar() (string, error) {
 	return jar, nil
 }
 
+// CategoryCheckJar resolves tools/aixfy-category-check.jar — the
+// tiny diagnostic-only processor the editors run at typing time
+// (see apt.go). It is verified against the signed tools manifest
+// like the other own jars (verifyOwnJar warns and proceeds when
+// the manifest has no entry for it, e.g. a stale install). There
+// is no CacheBox fallback: the jar ships only in the tool tree,
+// never as a Maven artifact.
+func (ls *LibService) CategoryCheckJar() (string, error) {
+	path, err := ls.fs.ResolveFilePath("tools", "aixfy-category-check.jar")
+	if err != nil {
+		return "", err
+	}
+	if err := ls.verifyOwnJar(path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
 func (ls *LibService) R8Jar() (string, error) {
 	// NEW-16: the signed tools manifest was regenerated +
 	// re-signed from the current tree (release.sh --dry-run,

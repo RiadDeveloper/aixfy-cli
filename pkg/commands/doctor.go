@@ -386,6 +386,7 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 	}
 	jars := []jarCheck{
 		{"Annotation processor jar", d.lib.ProcessorJar, "Rebuild it: ./package.sh (or restore tools/aixfy-processor.jar from git)."},
+		{"Category-check jar", d.lib.CategoryCheckJar, "Rebuild it: ./scripts/rebuild-category-check-jar.sh (or restore tools/aixfy-category-check.jar from git)."},
 		{"Desugar jar", d.lib.DesugarJar, "Rebuild it: ./package.sh (or restore tools/aixfy-desugar.jar from git)."},
 		{"Relocator jar", d.lib.RelocatorJar, "Rebuild it: cd aixfy-relocator && ./gradlew copyRelocatorJar (or restore tools/aixfy-relocator.jar from git)."},
 		{"R8/D8 jar", d.lib.R8Jar, "Restore optimizers/r8/d8.jar from git."},
