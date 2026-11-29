@@ -85,6 +85,8 @@ Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extens
 5. `d8` converts the classes to DEX.
 6. Everything is zipped into the `.aix` in `out/`.
 
+An extension's category is always `Extension`. Leave `category` out of `@DesignerComponent` and it defaults to `ComponentCategory.EXTENSION`, so the component lands in the Extension palette. Writing any other category (like `LAYOUT` or `STORAGE`) is a build error — an extension belongs in the Extension palette, and anywhere else it would be invisible or impossible to find.
+
 ## Editor support
 
 Open the project folder itself in your editor — not a parent folder — so it picks up the generated files. `aixfy create` writes them for you, and `aixfy ide` regenerates them when dependencies change.

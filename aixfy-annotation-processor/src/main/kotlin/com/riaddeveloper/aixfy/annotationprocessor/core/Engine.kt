@@ -231,20 +231,27 @@ class AixfyProcessor : AbstractProcessor() {
             // designerHelpDescription when non-empty, else description.
             helpDescription = designerComp.designerHelpDescription.ifBlank { designerComp.description }
             // MIT: categoryString is category().toString(), never
-            // hardcoded — a non-EXTENSION category used to be
-            // reported as EXTENSION.
+            // hardcoded.
             categoryString = designerComp.category.toString()
-            // The one exception is the unset default: the
-            // Designer's palette hides UNINITIALIZED components
-            // outright (AbstractPalettePanel.showCategory returns
-            // false for it), so an author who left the category
-            // unset imports the extension fine and sees nothing —
-            // no error, no palette entry, even after reload.
-            // Extensions belong in the Extension palette, so only
-            // the unset default maps to EXTENSION; an explicit
-            // category is kept verbatim.
-            if (designerComp.category == ComponentCategory.UNINITIALIZED) {
-                categoryString = "EXTENSION"
+            // An extension is an extension: its category is always
+            // EXTENSION. The unset default (UNINITIALIZED) maps to
+            // EXTENSION — the Designer's palette hides UNINITIALIZED
+            // components outright
+            // (AbstractPalettePanel.showCategory returns false for
+            // it), so an author who left the category unset used to
+            // import the extension fine and see nothing — no error,
+            // no palette entry, even after reload. Any OTHER
+            // explicit category is a build error: a LAYOUT or
+            // STORAGE extension would land in the wrong palette
+            // drawer, where nobody looks for an extension.
+            when (designerComp.category) {
+                ComponentCategory.UNINITIALIZED,
+                ComponentCategory.EXTENSION -> categoryString = "EXTENSION"
+                else -> throw IllegalStateException(
+                    "Component $fqcn has category ${designerComp.category}, " +
+                    "but an extension's category must be ComponentCategory.EXTENSION. " +
+                    "Use category = ComponentCategory.EXTENSION (or leave the category unset — it defaults to EXTENSION)."
+                )
             }
             icon = designerComp.iconName
             version = designerComp.version
