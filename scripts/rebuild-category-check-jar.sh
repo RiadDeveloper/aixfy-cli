@@ -17,8 +17,9 @@
 # 1980-01-01 timestamps, sorted entries. Rebuild the jar after editing
 # the processor source, and commit the rebuilt jar — it ships in the
 # tool tree (and in the Android bundle) like any other tool file.
-# Regenerate the local tools manifest afterwards (it is gitignored
-# install state, regenerated whenever a jar changes).
+# Regenerate the local tools manifest afterwards with
+# ./scripts/regenerate-tools-manifest.sh (it is gitignored install
+# state, regenerated whenever a jar changes).
 #
 # Needs: a JDK (JAVA_HOME or java on PATH) and python3.
 set -euo pipefail
