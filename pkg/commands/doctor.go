@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
 
@@ -69,6 +71,9 @@ func (d *DoctorCommand) Run() int {
 		checks = append(checks, d.checkTermux())
 	}
 	checks = append(checks, d.checkToolJars()...)
+	if mc := d.checkToolsManifest(); mc != nil {
+		checks = append(checks, *mc)
+	}
 	checks = append(checks, d.checkToolJarVersions()...)
 	checks = append(checks, d.checkConfig())
 	checks = append(checks, d.checkCompileSDK())
@@ -378,6 +383,39 @@ func (d *DoctorCommand) checkTermux() doctorCheck {
 
 // checkToolJars verifies every bundled jar the build pipeline needs: it
 // must exist and be a real jar (not a Git LFS pointer or a broken file).
+// checkToolsManifest reports the signed tools manifest as its own
+// check. The jar resolvers only warn-and-proceed (a bare log line)
+// when the manifest is missing, unsigned, or does not list a jar,
+// so without this the doctor could print that warning and still
+// end with "All checks passed" — the summary counts only
+// doctorCheck statuses. A missing/unsigned manifest is a warn,
+// not a fail: builds still work, but the own jars run without the
+// hash check. Returns nil when the manifest cannot be probed at
+// all (no install root, or the processor jar itself is missing —
+// checkToolJars already fails that case, so a second line would
+// only be noise).
+func (d *DoctorCommand) checkToolsManifest() *doctorCheck {
+	if d.lib == nil {
+		return nil
+	}
+	root, ok := d.fs.ResolveLibPath()
+	if !ok {
+		return nil
+	}
+	proc, err := d.lib.ProcessorJar()
+	if err != nil {
+		return nil
+	}
+	err = jarsecurity.VerifyJar(root, proc)
+	if err == nil {
+		return &doctorCheck{"Signed tools manifest", "ok", "signature valid, own jars hash-checked", ""}
+	}
+	if errors.Is(err, jarsecurity.ErrNoManifest) || errors.Is(err, jarsecurity.ErrNoManifestSignature) || errors.Is(err, jarsecurity.ErrNoManifestEntry) {
+		return &doctorCheck{"Signed tools manifest", "warn", err.Error() + " — own jars run without the hash check", "Regenerate it: ./scripts/regenerate-tools-manifest.sh (from the tool repo)."}
+	}
+	return &doctorCheck{"Signed tools manifest", "fail", err.Error(), "Restore the tool tree from git."}
+}
+
 func (d *DoctorCommand) checkToolJars() []doctorCheck {
 	type jarCheck struct {
 		name    string

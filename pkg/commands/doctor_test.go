@@ -585,3 +585,13 @@ func TestCheckEditorFilesAcceptsJsoncSettings(t *testing.T) {
 		t.Fatalf("unparseable settings.json passed cleanly: %+v", check2)
 	}
 }
+
+// TestCheckToolsManifestNilLib: the manifest check needs the lib
+// service to resolve the processor jar; a DoctorCommand built
+// without one (like this package's test helper) must not panic.
+func TestCheckToolsManifestNilLib(t *testing.T) {
+	d := testDoctorCommand(t, t.TempDir())
+	if got := d.checkToolsManifest(); got != nil {
+		t.Fatalf("checkToolsManifest() with no lib = %+v, want nil", got)
+	}
+}
