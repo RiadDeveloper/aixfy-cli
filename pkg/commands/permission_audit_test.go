@@ -346,6 +346,69 @@ class Perm {
 	}
 }
 
+// An Xtend ”'...”' rich string is template text, not code: an
+// API name mentioned in it must never warn. The multi-line shape
+// is the one that broke: without a rich-string state the char
+// state ends at the first newline and every later line is scanned
+// as code (FR-1).
+func TestPermissionXtendRichStringStaysSilent(t *testing.T) {
+	src := "package com.example.perm\n" +
+		"class Perm {\n" +
+		"  def String HelpText() {\n" +
+		"    '''\n" +
+		"      Use getLastKnownLocation() to find the device.\n" +
+		"      Or Camera.open() to take a photo.\n" +
+		"    '''\n" +
+		"  }\n" +
+		"}\n"
+	res := permAudit(t, map[string]string{"src/com/example/perm/Perm.xtend": src}, permDeclared(), permDeclared())
+	if len(res.missing) != 0 {
+		t.Fatalf("rich-string text must not warn, got %+v", res.missing)
+	}
+}
+
+// An apostrophe inside the rich text must not end the string
+// early and expose the rest as code.
+func TestPermissionXtendRichStringApostropheStaysSilent(t *testing.T) {
+	src := "package com.example.perm\n" +
+		"class Perm {\n" +
+		"  def String HelpText() {\n" +
+		"    '''\n" +
+		"      The device's location comes from getLastKnownLocation().\n" +
+		"    '''\n" +
+		"  }\n" +
+		"}\n"
+	res := permAudit(t, map[string]string{"src/com/example/perm/Perm.xtend": src}, permDeclared(), permDeclared())
+	if len(res.missing) != 0 {
+		t.Fatalf("rich-string text with an apostrophe must not warn, got %+v", res.missing)
+	}
+}
+
+// The state must exit at the closing ”': a real call on the next
+// line still warns, at the right line number (the newlines inside
+// the string are preserved).
+func TestPermissionXtendRichStringRealCallAfterStillWarns(t *testing.T) {
+	src := "package com.example.perm\n" +
+		"class Perm {\n" +
+		"  def String HelpText() {\n" +
+		"    '''\n" +
+		"      Use getLastKnownLocation() to find the device.\n" +
+		"    '''\n" +
+		"  }\n" +
+		"  def snap() {\n" +
+		"    val camera = Camera.open()\n" +
+		"  }\n" +
+		"}\n"
+	res := permAudit(t, map[string]string{"src/com/example/perm/Perm.xtend": src}, permDeclared(), permDeclared())
+	got := permMissingText(t, res)
+	if !strings.Contains(got, "CAMERA needs: Camera.open()") || !strings.Contains(got, "Perm.xtend:9") {
+		t.Fatalf("real call after a rich string must warn at line 9:\n%s", got)
+	}
+	if strings.Contains(got, "getLastKnownLocation") {
+		t.Fatalf("rich-string text must not warn:\n%s", got)
+	}
+}
+
 func TestPermissionMultipleMissingGroupedAndCounted(t *testing.T) {
 	src := `package com.example.perm;
 public class Perm {

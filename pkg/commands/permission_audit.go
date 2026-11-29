@@ -473,13 +473,20 @@ func declaredPermissions(infos []utils.ComponentBuildInfo) (unconditional, all m
 
 // sanitizeSource blanks out everything in one source file that
 // is not code — line and block comments, double-quoted and
-// triple-quoted (Kotlin raw) strings, and single-quoted char
-// literals / Xtend strings — replacing each blanked character
-// with a space and keeping every newline, so line numbers in the
-// sanitized text are the source's line numbers. A scanner state
-// machine, not regexes: a "//" inside a string ("http://…") must
-// not start a comment, and a quote inside a comment must not
-// start a string.
+// triple-quoted (Kotlin raw) strings, Xtend multi-line rich
+// strings (”'...”'), and single-quoted char literals / Xtend
+// strings — replacing each blanked character with a space and
+// keeping every newline, so line numbers in the sanitized text are
+// the source's line numbers. A scanner state machine, not regexes:
+// a "//" inside a string ("http://…") must not start a comment,
+// and a quote inside a comment must not start a string.
+//
+// An Xtend rich string is blanked whole, including any «...»
+// interpolation expressions inside it: those expressions are real
+// code, but tracking them needs nesting-aware parsing (an
+// expression can hold strings of its own), and the audit would
+// rather miss a call there than warn about template text — a false
+// negative, not a false warning.
 func sanitizeSource(src string) string {
 	var b strings.Builder
 	b.Grow(len(src))
@@ -490,6 +497,7 @@ func sanitizeSource(src string) string {
 		stString
 		stChar
 		stRawString
+		stXtendString
 	)
 	state := stCode
 	for i := 0; i < len(src); i++ {
@@ -515,8 +523,23 @@ func sanitizeSource(src string) string {
 					b.WriteByte(' ')
 				}
 			case c == '\'':
-				state = stChar
-				b.WriteByte(' ')
+				// An Xtend rich string ('''...''') is a
+				// multi-line template: without its own state
+				// the three quotes read as char-literal
+				// open/close/open, the state ends at the first
+				// newline, and every later line of the
+				// template is scanned as code — so an API name
+				// mentioned as plain text warns as a real
+				// call. A lone ' is a char literal / Xtend
+				// string as before.
+				if i+2 < len(src) && src[i+1] == '\'' && src[i+2] == '\'' {
+					state = stXtendString
+					b.WriteString("   ")
+					i += 2
+				} else {
+					state = stChar
+					b.WriteByte(' ')
+				}
 			default:
 				b.WriteByte(c)
 			}
@@ -575,6 +598,27 @@ func sanitizeSource(src string) string {
 			} else if c == '\n' {
 				b.WriteByte(c)
 			} else {
+				b.WriteByte(' ')
+			}
+		case stXtendString:
+			// Xtend '''...''' rich string: blank everything
+			// to the closing ''', newlines included in the
+			// count (a template is usually multi-line).
+			// An escaped quote (\') never closes it, and a
+			// backslash at end of line never swallows the
+			// newline — either would shift every later line
+			// number.
+			switch {
+			case c == '\\' && i+1 < len(src) && src[i+1] != '\n':
+				b.WriteString("  ")
+				i++
+			case c == '\'' && i+2 < len(src) && src[i+1] == '\'' && src[i+2] == '\'':
+				state = stCode
+				b.WriteString("   ")
+				i += 2
+			case c == '\n':
+				b.WriteByte(c)
+			default:
 				b.WriteByte(' ')
 			}
 		}
