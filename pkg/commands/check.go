@@ -69,6 +69,15 @@ import (
 //   - Every "assets" entry must exist at <package>/assets/<name>:
 //     the server copies it from there into the APK
 //     (AttachCompAssets) and a missing file fails the app build.
+//   - Every descriptor's "categoryString" must be "EXTENSION":
+//     the Designer reads it with properties.get("categoryString")
+//     when importing (ComponentDatabase), and
+//     AbstractPalettePanel.showCategory returns false for
+//     UNINITIALIZED (the component imports but never appears),
+//     puts any other valid category in that drawer's palette
+//     instead of Extension, and ComponentCategory.valueOf throws
+//     on an unknown string. An extension is an extension: any
+//     other value is an import defect, not a warning.
 //   - Size is checked against the 4 MB Designer limit
 //     (MaxAixSizeBytes), but oversize is a LOUD WARNING, never a
 //     failure — same rule as the build itself: the build succeeds
@@ -364,6 +373,30 @@ func parseMITJSONArray(data []byte, fileName string) ([]map[string]interface{}, 
 
 // nonEmptyString pulls a required non-empty string field out of a
 // parsed JSON object, or reports it missing.
+// categoryCheckConsequence names what MIT's Designer does with a
+// non-EXTENSION categoryString, grounded in appinventor-sources:
+// AbstractPalettePanel.showCategory returns false for
+// UNINITIALIZED, FUTURE (unless the future-features flag is on)
+// and INTERNAL (unless internal components are shown) — the
+// component imports but never appears; any other valid category
+// lands it in that drawer's palette instead of Extension; and
+// ComponentCategory.valueOf throws on an unknown string, so the
+// palette cannot load the component at all.
+func categoryCheckConsequence(cat string) string {
+	switch cat {
+	case "UNINITIALIZED":
+		return "MIT's palette hides UNINITIALIZED components outright (AbstractPalettePanel.showCategory returns false for it), so the import looks successful and the component never appears"
+	case "FUTURE":
+		return "MIT's palette hides FUTURE components unless the future-features flag is enabled, so the import looks successful and the component never appears"
+	case "INTERNAL":
+		return "MIT's palette hides INTERNAL components unless internal components are shown, so the import looks successful and the component never appears"
+	case "USERINTERFACE", "LAYOUT", "MEDIA", "ANIMATION", "MAPS", "CHARTS", "DATASCIENCE", "SENSORS", "SOCIAL", "STORAGE", "CONNECTIVITY", "LEGOMINDSTORMS", "EXPERIMENTAL":
+		return fmt.Sprintf("MIT's Designer puts it in the %s drawer instead of Extension, where nobody looks for an extension", cat)
+	default:
+		return fmt.Sprintf("ComponentCategory.valueOf(%q) throws in MIT's Designer, so the palette cannot load the component at all", cat)
+	}
+}
+
 func nonEmptyString(obj map[string]interface{}, key string) (string, bool) {
 	v, ok := obj[key]
 	if !ok || v == nil {
@@ -414,6 +447,15 @@ func checkDescriptors(entries map[string]*zip.File, result *checkResult) []check
 		name, ok := nonEmptyString(d, "name")
 		if !ok {
 			result.errors = append(result.errors, fmt.Sprintf("%s entry %d (type %s) has no \"name\" — every component descriptor must name the component (MIT reads it with getString(\"name\"))", fileName, i, typ))
+			continue
+		}
+		cat, catOK := nonEmptyString(d, "categoryString")
+		if !catOK {
+			result.errors = append(result.errors, fmt.Sprintf("%s entry %d (type %s, %s) has no \"categoryString\" — MIT's Designer reads it with properties.get(\"categoryString\") when importing the component, so the component cannot reach any palette drawer; an extension's category must be ComponentCategory.EXTENSION", fileName, i, typ, name))
+			continue
+		}
+		if cat != "EXTENSION" {
+			result.errors = append(result.errors, fmt.Sprintf("%s entry %d (type %s, %s) has categoryString %q, not \"EXTENSION\" — %s", fileName, i, typ, name, cat, categoryCheckConsequence(cat)))
 			continue
 		}
 		if prev, dup := seenTypes[typ]; dup {

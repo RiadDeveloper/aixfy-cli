@@ -138,7 +138,7 @@ func writeCheckFixture(t *testing.T, path string, fx checkFixture) {
 
 func goodCheckFixture() checkFixture {
 	return checkFixture{
-		descriptor: `[{"name":"CheckTest","type":"com.example.check.CheckTest","version":"1","versionName":"1.0"}]`,
+		descriptor: `[{"name":"CheckTest","type":"com.example.check.CheckTest","version":"1","versionName":"1.0","categoryString":"EXTENSION"}]`,
 		buildInfos: `[{"type":"com.example.check.CheckTest","libraries":[],"assets":[],"permissions":[]}]`,
 		classes:    []string{"com/example/check/CheckTest.class"},
 	}
@@ -212,7 +212,7 @@ func TestCheck_LegacySingularFilesPass(t *testing.T) {
 	aix := filepath.Join(dir, "legacy.aix")
 	fx := goodCheckFixture()
 	fx.legacyDescriptor = true
-	fx.descriptor = `{"name":"CheckTest","type":"com.example.check.CheckTest","version":"1"}`
+	fx.descriptor = `{"name":"CheckTest","type":"com.example.check.CheckTest","version":"1","categoryString":"EXTENSION"}`
 	fx.legacyBuildInfos = true
 	fx.buildInfos = `{"type":"com.example.check.CheckTest","libraries":[],"assets":[]}`
 	writeCheckFixture(t, aix, fx)
@@ -366,9 +366,45 @@ func TestCheck_DuplicateTypeFails(t *testing.T) {
 	dir := t.TempDir()
 	aix := filepath.Join(dir, "dup.aix")
 	fx := goodCheckFixture()
-	fx.descriptor = `[{"name":"One","type":"com.example.check.CheckTest","version":"1"},{"name":"Two","type":"com.example.check.CheckTest","version":"1"}]`
+	fx.descriptor = `[{"name":"One","type":"com.example.check.CheckTest","version":"1","categoryString":"EXTENSION"},{"name":"Two","type":"com.example.check.CheckTest","version":"1","categoryString":"EXTENSION"}]`
 	writeCheckFixture(t, aix, fx)
 	assertCheckFails(t, aix, "duplicate component type")
+}
+
+func TestCheck_DescriptorMissingCategoryFails(t *testing.T) {
+	dir := t.TempDir()
+	aix := filepath.Join(dir, "nocat.aix")
+	fx := goodCheckFixture()
+	fx.descriptor = `[{"name":"CheckTest","type":"com.example.check.CheckTest","version":"1"}]`
+	writeCheckFixture(t, aix, fx)
+	assertCheckFails(t, aix, `has no "categoryString"`)
+}
+
+func TestCheck_DescriptorLayoutCategoryFails(t *testing.T) {
+	dir := t.TempDir()
+	aix := filepath.Join(dir, "layout.aix")
+	fx := goodCheckFixture()
+	fx.descriptor = `[{"name":"CheckTest","type":"com.example.check.CheckTest","version":"1","categoryString":"LAYOUT"}]`
+	writeCheckFixture(t, aix, fx)
+	assertCheckFails(t, aix, `"LAYOUT", not "EXTENSION"`)
+}
+
+func TestCheck_DescriptorUninitializedCategoryFails(t *testing.T) {
+	dir := t.TempDir()
+	aix := filepath.Join(dir, "uninit.aix")
+	fx := goodCheckFixture()
+	fx.descriptor = `[{"name":"CheckTest","type":"com.example.check.CheckTest","version":"1","categoryString":"UNINITIALIZED"}]`
+	writeCheckFixture(t, aix, fx)
+	assertCheckFails(t, aix, "hides UNINITIALIZED components outright")
+}
+
+func TestCheck_DescriptorUnknownCategoryFails(t *testing.T) {
+	dir := t.TempDir()
+	aix := filepath.Join(dir, "badcat.aix")
+	fx := goodCheckFixture()
+	fx.descriptor = `[{"name":"CheckTest","type":"com.example.check.CheckTest","version":"1","categoryString":"WIDGETS"}]`
+	writeCheckFixture(t, aix, fx)
+	assertCheckFails(t, aix, `ComponentCategory.valueOf("WIDGETS") throws`)
 }
 
 func TestCheck_MissingBuildInfosFails(t *testing.T) {
@@ -477,7 +513,7 @@ func TestCheck_DeclaredClassMissingSuggestsCloseName(t *testing.T) {
 	dir := t.TempDir()
 	aix := filepath.Join(dir, "typo.aix")
 	fx := goodCheckFixture()
-	fx.descriptor = `[{"name":"CheckTest","type":"com.example.check.CheckTes","version":"1"}]`
+	fx.descriptor = `[{"name":"CheckTest","type":"com.example.check.CheckTes","version":"1","categoryString":"EXTENSION"}]`
 	fx.buildInfos = `[{"type":"com.example.check.CheckTes","libraries":[],"assets":[]}]`
 	fx.classes = []string{"com/example/check/CheckTest.class"}
 	writeCheckFixture(t, aix, fx)
