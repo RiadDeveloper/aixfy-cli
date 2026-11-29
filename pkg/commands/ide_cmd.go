@@ -159,8 +159,9 @@ aixfy ide warns that the yml changed since the last sync and
 names the added/removed dependencies.
 
 The IntelliJ and Eclipse files also wire in the category check:
-a wrong category in @DesignerComponent is flagged in the editor
-as you type, with the same error the build reports. (Kotlin
+a wrong category in @DesignerComponent is flagged as you type
+in Eclipse and VS Code, and at IntelliJ's compile step, with
+the same error the build reports. (Kotlin
 sources have no typing-time check — the build still catches a
 wrong category there.)
 
