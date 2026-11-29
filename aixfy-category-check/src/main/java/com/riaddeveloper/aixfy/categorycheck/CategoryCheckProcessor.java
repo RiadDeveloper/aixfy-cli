@@ -92,8 +92,7 @@ public class CategoryCheckProcessor extends AbstractProcessor {
             }
             String category = enumConstantName(categoryValue);
             if (category == null
-                    || "EXTENSION".equals(category)
-                    || "UNINITIALIZED".equals(category)) {
+                    || "EXTENSION".equals(category)) {
                 continue;
             }
             String fqcn = element instanceof TypeElement

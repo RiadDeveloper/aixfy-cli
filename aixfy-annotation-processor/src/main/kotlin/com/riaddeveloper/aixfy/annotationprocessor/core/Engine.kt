@@ -26,6 +26,7 @@ import javax.lang.model.element.Element
 import javax.lang.model.element.ExecutableElement
 import javax.lang.model.element.Modifier
 import javax.lang.model.element.TypeElement
+import javax.lang.model.element.VariableElement
 import javax.lang.model.type.TypeMirror
 import javax.lang.model.util.Elements
 import javax.lang.model.util.Types
@@ -123,6 +124,15 @@ class AixfyProcessor : AbstractProcessor() {
                 }
             }
 
+        // Category pre-validation: an extension's category is always
+        // EXTENSION. This runs before any component is processed, so
+        // that EVERY bad component is reported (procExt throws inside
+        // the map below, so only the first bad one was ever seen) and
+        // each error lands on the element — javac prints file:line.
+        if (!validateCategories(uniqueElements)) {
+            return false
+        }
+
         val extensions = try {
             uniqueElements.map {
                 procExt(it, elementUtils)
@@ -139,6 +149,55 @@ class AixfyProcessor : AbstractProcessor() {
         genFiles(extensions)
 
         return false
+    }
+
+    // Category pre-validation: every @DesignerComponent / @Component
+    // element must have category EXTENSION, or no category at all
+    // (which defaults to EXTENSION). Returns false when any element
+    // is bad, after reporting EVERY bad component — never just the
+    // first — with the error on the element itself, so javac prints
+    // file:line.
+    //
+    // The read is mirror-based on purpose: getAnnotation() fills in
+    // defaults, so it cannot tell an explicit
+    // `category = ComponentCategory.UNINITIALIZED` from an unset one,
+    // and an explicit UNINITIALIZED is an error — writing it means
+    // the author chose the invisible drawer, while leaving the
+    // category out means "default to EXTENSION". Mirror
+    // .getElementValues() carries only what the author actually
+    // wrote, so an absent category is an unset category, not a
+    // default. Same rule and wording as the typing-time check jar.
+    private fun validateCategories(elements: List<Element>): Boolean {
+        var ok = true
+        for (element in elements) {
+            val fqcn = elementUtils.getPackageOf(element).qualifiedName.toString() +
+                "." + element.simpleName.toString()
+            // The first @DesignerComponent / @Component mirror is
+            // the one that counts; both spellings on one element is
+            // already a build error (dupChk), so checking one mirror
+            // never double-reports.
+            val mirror = element.annotationMirrors.firstOrNull {
+                val name = (it.annotationType.asElement() as? TypeElement)
+                    ?.qualifiedName?.toString()
+                name == "com.google.appinventor.components.annotations.DesignerComponent" ||
+                    name == "com.google.appinventor.components.annotations.Component"
+            } ?: continue
+            val categoryValue = mirror.elementValues.entries
+                .firstOrNull { it.key.simpleName.toString() == "category" }?.value
+                ?: continue // Unset: defaults to EXTENSION, no error.
+            val category = (categoryValue.value as? VariableElement)?.simpleName?.toString()
+                ?: continue // Not an enum constant — the compiler reports that itself.
+            if (category == "EXTENSION") continue
+            ok = false
+            messager.printMessage(
+                Diagnostic.Kind.ERROR,
+                "Component $fqcn has category $category, " +
+                    "but an extension's category must be ComponentCategory.EXTENSION. " +
+                    "Use category = ComponentCategory.EXTENSION (or leave the category unset — it defaults to EXTENSION).",
+                element
+            )
+        }
+        return ok
     }
 
     // Returns the element as an [ExecutableElement], or reports a compiler
@@ -240,10 +299,15 @@ class AixfyProcessor : AbstractProcessor() {
             // (AbstractPalettePanel.showCategory returns false for
             // it), so an author who left the category unset used to
             // import the extension fine and see nothing — no error,
-            // no palette entry, even after reload. Any OTHER
-            // explicit category is a build error: a LAYOUT or
-            // STORAGE extension would land in the wrong palette
-            // drawer, where nobody looks for an extension.
+            // no palette entry, even after reload. An EXPLICIT
+            // UNINITIALIZED is different: writing it means the author
+            // chose the invisible drawer, so validateCategories()
+            // (above) already rejected it with a positioned error
+            // before procExt ever ran — the UNINITIALIZED arm here
+            // only ever sees the unset default now. Any OTHER
+            // explicit category is a build error too, also caught
+            // there first; the else below is a backstop for a caller
+            // that bypasses the pre-validation.
             when (designerComp.category) {
                 ComponentCategory.UNINITIALIZED,
                 ComponentCategory.EXTENSION -> categoryString = "EXTENSION"
