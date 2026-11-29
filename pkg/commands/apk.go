@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 )
 
@@ -97,9 +98,12 @@ import (
 // instantiates components but runs no blocks, so a component
 // that only fails when a block runs is not caught here. The
 // support libraries' AAR resources are not bundled with aixfy
-// (only their jars), so an appcompat resource an extension AAR
-// does not itself ship is missing from the APK — the same
-// resources MIT merges from its support AARs.
+// (only their jars) — except appcompat's: the test APK links the
+// appcompat AAR's resources so the AppTheme style MIT's runtime
+// requires resolves (without it the app crashed on launch, see
+// buildApkManifest). Any other support AAR resource an extension
+// AAR does not itself ship is still missing from the APK — the
+// same resources MIT merges from its support AARs.
 
 // apkMinSdkFloor is the lowest minSdk a test APK is built with.
 // An extension may declare androidMinSdk 7 (PropTest does), but
@@ -208,6 +212,42 @@ var apkMainDexKeeps = []string{
 	"androidx.appcompat.**.*",
 	"androidx.collection.*",
 	"androidx.vectordrawable.**.*",
+}
+
+// apkThemeAars is the trio of AARs whose resources the test APK
+// links for its AppTheme (see buildApkManifest) — appcompat
+// 1.6.1's own declared compile-scope dependencies, same
+// versions as its POM:
+//   - appcompat: the AppTheme parent itself.
+//   - appcompat-resources: appcompat's abc_* resources
+//     (tints, drawables, layouts) — the parent theme's own
+//     building blocks.
+//   - core 1.9.0: defines the `alpha` attribute appcompat's
+//     colour files reference through res-auto (app:alpha), which
+//     neither appcompat 1.6.1 nor appcompat-resources 1.6.1
+//     declares anymore — a bare extension with no other AARs
+//     fails aapt2 link on exactly that attribute. It also
+//     supplies the androidx.core classes the AppCompat runtime
+//     calls into (ContextCompat and friends), so without it the
+//     theme fix would only trade the launch crash for a
+//     NoClassDefFoundError at setContentView.
+//
+// 1.6.1 is the version this tool itself treats as canonical
+// (the "usual spelling" in shared_deps.go). The trio is NOT
+// resources-only: their classes go through the same duplicate
+// filtering as extension AARs (see finishApkAar) — classes the
+// runtime jars already provide are dropped, the rest are dexed. That matters:
+// runtime/appcompat.jar lacks ResourceManagerInternal and
+// friends from appcompat-resources, which the AppCompat runtime
+// code calls into; dexing only the resources would trade the
+// theme crash for a NoClassDefFoundError at setContentView.
+var apkThemeAars = []struct {
+	coord string
+	pkg   string
+}{
+	{"androidx.appcompat:appcompat:1.6.1", "androidx.appcompat"},
+	{"androidx.appcompat:appcompat-resources:1.6.1", "androidx.appcompat.resources"},
+	{"androidx.core:core:1.9.0", "androidx.core"},
 }
 
 // apkOptions are the `aixfy apk` flags.
@@ -961,7 +1001,9 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 		return err
 	}
 	// 3. AARs: explode, dedupe by package, filter duplicate
-	// classes, collect res dirs, assets and jni libs.
+	// classes, collect res dirs, assets and jni libs — plus
+	// the theme AARs (appcompat, appcompat-resources, core)
+	// when the extension ships none of them.
 	aars, err := prepareApkAars(ext, tools, extDir, workDir)
 	if err != nil {
 		return err
@@ -1195,7 +1237,15 @@ func buildApkManifest(ext *apkExt) string {
 		}
 		b.WriteString("  </queries>\n")
 	}
-	fmt.Fprintf(&b, "  <application android:name=\"com.google.appinventor.components.runtime.multidex.MultiDexApplication\" android:label=\"%s\" android:debuggable=\"true\" android:networkSecurityConfig=\"@xml/network_security_config\" android:requestLegacyExternalStorage=\"true\" android:preserveLegacyExternalStorage=\"true\">\n", apkXmlEscape(ext.label))
+	// MIT writes android:theme="@style/AppTheme" on the
+	// application element (CreateManifest): Form runs through
+	// AppInventorCompatActivity, whose AppCompatDelegate throws
+	// at setContentView without an AppCompat theme — a test APK
+	// built without it opened to a white screen and crashed
+	// back to the home screen on a real phone (2026-11-29).
+	// The style itself is generated with the resources below
+	// and its parent comes from the appcompat AAR overlay.
+	fmt.Fprintf(&b, "  <application android:name=\"com.google.appinventor.components.runtime.multidex.MultiDexApplication\" android:label=\"%s\" android:theme=\"@style/AppTheme\" android:debuggable=\"true\" android:networkSecurityConfig=\"@xml/network_security_config\" android:requestLegacyExternalStorage=\"true\" android:preserveLegacyExternalStorage=\"true\">\n", apkXmlEscape(ext.label))
 	b.WriteString("    <uses-library android:name=\"org.apache.http.legacy\" android:required=\"false\" />\n")
 	b.WriteString("    <activity android:name=\".Screen1\" android:exported=\"true\" android:screenOrientation=\"portrait\" android:windowSoftInputMode=\"stateHidden\" android:configChanges=\"orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize\">\n")
 	b.WriteString("      <intent-filter>\n")
@@ -1306,40 +1356,110 @@ func prepareApkAars(ext *apkExt, tools *apkTools, extDir, workDir string) ([]apk
 		}
 		seenPkgs[pkg] = true
 		aar := apkAar{name: lib, pkg: pkg}
-		aar.dir = filepath.Join(workDir, "aars", strings.TrimSuffix(lib, ".aar"))
-		if err := extractZipFile(aarPath, aar.dir); err != nil {
-			return nil, fmt.Errorf("cannot explode AAR %s: %v", lib, err)
-		}
-		classesJar := filepath.Join(aar.dir, "classes.jar")
-		if fi, err := os.Stat(classesJar); err == nil && !fi.IsDir() {
-			filtered, kept, dropped, err := apkFilterClassesJar(classesJar, provided, filepath.Join(workDir, "aars-filtered", strings.TrimSuffix(lib, ".aar")+"-filtered.jar"))
-			if err != nil {
-				return nil, fmt.Errorf("cannot filter duplicate classes out of %s: %v", lib, err)
-			}
-			if kept == 0 {
-				fmt.Printf("AAR %s: all %d classes already provided by the runtime or the extension — dexing none of them\n", lib, dropped)
-			} else if dropped > 0 {
-				fmt.Printf("AAR %s: %d duplicate classes filtered out, %d kept\n", lib, dropped, kept)
-			}
-			if kept > 0 {
-				aar.classesJar = filtered
-			}
-			for name := range filteredClasses(filtered, kept) {
-				provided[name] = true
-			}
-		}
-		if st, err := os.Stat(filepath.Join(aar.dir, "res")); err == nil && st.IsDir() {
-			aar.resDir = filepath.Join(aar.dir, "res")
-		}
-		if st, err := os.Stat(filepath.Join(aar.dir, "assets")); err == nil && st.IsDir() {
-			aar.hasAssets = true
-		}
-		if st, err := os.Stat(filepath.Join(aar.dir, "jni")); err == nil && st.IsDir() {
-			aar.hasJni = true
+		if err := finishApkAar(aarPath, &aar, provided, workDir); err != nil {
+			return nil, err
 		}
 		aars = append(aars, aar)
 	}
-	return aars, nil
+	// Theme AARs: appcompat + appcompat-resources, whose
+	// resources the AppTheme style's parent resolves against
+	// (see apkThemeAars). Each one is added only when no
+	// attached AAR already carries its package — an extension
+	// that ships its own appcompat (AdMob does) already
+	// provides the theme. They run through the same finishing
+	// as extension AARs, so their classes are duplicate-filtered
+	// against the runtime instead of dexed twice.
+	var themeAars []apkAar
+	for _, th := range apkThemeAars {
+		if !apkThemeAarMissing(aars, th.pkg) {
+			continue
+		}
+		aarPath, err := resolveApkThemeAarFile(th.coord)
+		if err != nil {
+			return nil, err
+		}
+		aar := apkAar{name: filepath.Base(aarPath), pkg: th.pkg}
+		if err := finishApkAar(aarPath, &aar, provided, workDir); err != nil {
+			return nil, err
+		}
+		themeAars = append(themeAars, aar)
+	}
+	// Theme AARs first, so they have the lowest overlay
+	// priority — the extension's AARs and the app's own res win
+	// any conflict, the way Gradle orders libraries before the
+	// app.
+	return append(themeAars, aars...), nil
+}
+
+// finishApkAar explodes one AAR and finishes it for the build:
+// its classes.jar is duplicate-filtered against the classes D8
+// already gets (see apkDexProvidedClasses), its res/assets/jni
+// dirs are recorded. The kept classes join `provided`, so a
+// later AAR never dexes the same class twice.
+func finishApkAar(aarPath string, aar *apkAar, provided map[string]bool, workDir string) error {
+	aar.dir = filepath.Join(workDir, "aars", strings.TrimSuffix(aar.name, ".aar"))
+	if err := extractZipFile(aarPath, aar.dir); err != nil {
+		return fmt.Errorf("cannot explode AAR %s: %v", aar.name, err)
+	}
+	classesJar := filepath.Join(aar.dir, "classes.jar")
+	if fi, err := os.Stat(classesJar); err == nil && !fi.IsDir() {
+		filtered, kept, dropped, err := apkFilterClassesJar(classesJar, provided, filepath.Join(workDir, "aars-filtered", strings.TrimSuffix(aar.name, ".aar")+"-filtered.jar"))
+		if err != nil {
+			return fmt.Errorf("cannot filter duplicate classes out of %s: %v", aar.name, err)
+		}
+		if kept == 0 {
+			fmt.Printf("AAR %s: all %d classes already provided by the runtime or the extension — dexing none of them\n", aar.name, dropped)
+		} else if dropped > 0 {
+			fmt.Printf("AAR %s: %d duplicate classes filtered out, %d kept\n", aar.name, dropped, kept)
+		}
+		if kept > 0 {
+			aar.classesJar = filtered
+		}
+		for name := range filteredClasses(filtered, kept) {
+			provided[name] = true
+		}
+	}
+	if st, err := os.Stat(filepath.Join(aar.dir, "res")); err == nil && st.IsDir() {
+		aar.resDir = filepath.Join(aar.dir, "res")
+	}
+	if st, err := os.Stat(filepath.Join(aar.dir, "assets")); err == nil && st.IsDir() {
+		aar.hasAssets = true
+	}
+	if st, err := os.Stat(filepath.Join(aar.dir, "jni")); err == nil && st.IsDir() {
+		aar.hasJni = true
+	}
+	return nil
+}
+
+// apkThemeAarMissing reports whether the test APK still needs
+// the theme AAR for one package: false when an attached AAR
+// already carries it — its own res/ already provides what the
+// AppTheme parent needs.
+func apkThemeAarMissing(aars []apkAar, pkg string) bool {
+	for _, aar := range aars {
+		if aar.pkg == pkg {
+			return false
+		}
+	}
+	return true
+}
+
+// resolveApkThemeAarFile fetches one theme AAR (local Maven store
+// first, Google Maven on a miss — the resolver's defaults include
+// dl.google.com) and returns its file path. A missing AAR fails
+// loudly naming the coordinate — a test APK without it builds
+// fine but crashes on launch, which is worse than no APK.
+func resolveApkThemeAarFile(coord string) (string, error) {
+	res := resolver.NewArtifactResolver(nil)
+	defer res.CloseHttpConn()
+	aarPath, err := res.DownloadArtifact(resolver.Artifact{
+		Coordinate: coord,
+		Packaging:  "aar",
+	})
+	if err != nil {
+		return "", fmt.Errorf("cannot fetch the appcompat AAR %s for the test APK's theme — the AppTheme style needs its resources, and without them the app crashes on launch: %v (run `aixfy sync` or check the network and retry)", coord, err)
+	}
+	return aarPath, nil
 }
 
 // filteredClasses lists the classes in a filtered jar (or
@@ -1576,6 +1696,25 @@ func prepareApkResources(ext *apkExt, tools *apkTools, extDir string, aars []apk
 	}
 	networkConfig := "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<network-security-config>\n<base-config cleartextTrafficPermitted=\"true\">\n<trust-anchors>\n<certificates src=\"system\"/>\n</trust-anchors>\n</base-config>\n</network-security-config>\n"
 	if err := os.WriteFile(filepath.Join(xmlDir, "network_security_config.xml"), []byte(networkConfig), 0644); err != nil {
+		return nil, "", err
+	}
+	// MIT's AppTheme (CreateManifest writes
+	// android:theme="@style/AppTheme" on the application): the
+	// parent is all the AppCompatDelegate needs — it inherits
+	// every AppCompatTheme attribute the delegate checks at
+	// setContentView. MIT's project template adds color items
+	// (colorPrimary/colorPrimaryDark/colorAccent) and
+	// switchStyle/cardViewStyle on top; those need @color
+	// definitions and the ClassicSwitch/CardView styles, so
+	// this stays parent-only — a test harness has no brand
+	// colours to match, and a missing reference would fail the
+	// link instead of the launch.
+	valuesDir := filepath.Join(appRes, "values")
+	if err := os.MkdirAll(valuesDir, 0755); err != nil {
+		return nil, "", err
+	}
+	appTheme := "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <style name=\"AppTheme\" parent=\"Theme.AppCompat.Light.DarkActionBar\" />\n</resources>\n"
+	if err := os.WriteFile(filepath.Join(valuesDir, "styles.xml"), []byte(appTheme), 0644); err != nil {
 		return nil, "", err
 	}
 	// Assets: components.json at the top, the extension's

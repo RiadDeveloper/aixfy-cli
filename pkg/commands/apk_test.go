@@ -92,6 +92,10 @@ func TestApkManifest(t *testing.T) {
 		`@xml/provider_paths`,
 		`@xml/network_security_config`,
 		`android:debuggable="true"`,
+		// The theme MIT's runtime requires: without an
+		// AppCompat theme the AppCompatDelegate throws at
+		// setContentView and the app crashes on launch.
+		`android:theme="@style/AppTheme"`,
 	}
 	for _, want := range checks {
 		if !strings.Contains(m, want) {
@@ -106,6 +110,48 @@ func TestApkManifest(t *testing.T) {
 	// No %packageName% placeholder may survive into the manifest.
 	if strings.Contains(m, "%packageName%") {
 		t.Errorf("manifest still holds a %%packageName%% placeholder")
+	}
+}
+
+func TestApkThemeAarMissing(t *testing.T) {
+	// No AARs at all: all three theme AARs are missing.
+	if !apkThemeAarMissing(nil, "androidx.appcompat") {
+		t.Errorf("apkThemeAarMissing(nil, appcompat) = false, want true — nothing provides the appcompat resources yet")
+	}
+	if !apkThemeAarMissing(nil, "androidx.appcompat.resources") {
+		t.Errorf("apkThemeAarMissing(nil, appcompat-resources) = false, want true — nothing provides its resources yet")
+	}
+	if !apkThemeAarMissing(nil, "androidx.core") {
+		t.Errorf("apkThemeAarMissing(nil, core) = false, want true — nothing provides the alpha attribute yet")
+	}
+	// Only unrelated AARs: all three still missing.
+	other := []apkAar{{name: "play-services-ads-25.5.0.aar", pkg: "com.google.android.gms.ads"}}
+	if !apkThemeAarMissing(other, "androidx.appcompat") {
+		t.Errorf("apkThemeAarMissing(other AARs, appcompat) = false, want true — no appcompat AAR among them")
+	}
+	// An extension AAR with the appcompat package already
+	// attached (AdMob's case): its own res/ provides the
+	// appcompat theme, so no second copy may be added (aapt2
+	// would see the same resources twice) — but
+	// appcompat-resources and core are still missing.
+	withAppcompat := append(other, apkAar{name: "appcompat-1.6.1.aar", pkg: "androidx.appcompat"})
+	if apkThemeAarMissing(withAppcompat, "androidx.appcompat") {
+		t.Errorf("apkThemeAarMissing(with appcompat AAR, appcompat) = true, want false — its res/ already provides the theme")
+	}
+	if !apkThemeAarMissing(withAppcompat, "androidx.appcompat.resources") {
+		t.Errorf("apkThemeAarMissing(with appcompat AAR, appcompat-resources) = false, want true — only appcompat is attached, not its resources")
+	}
+	if !apkThemeAarMissing(withAppcompat, "androidx.core") {
+		t.Errorf("apkThemeAarMissing(with appcompat AAR, core) = false, want true — only appcompat is attached, not core")
+	}
+	// All three attached: nothing missing.
+	all := append(withAppcompat,
+		apkAar{name: "appcompat-resources-1.6.1.aar", pkg: "androidx.appcompat.resources"},
+		apkAar{name: "core-1.9.0.aar", pkg: "androidx.core"})
+	for _, pkg := range []string{"androidx.appcompat", "androidx.appcompat.resources", "androidx.core"} {
+		if apkThemeAarMissing(all, pkg) {
+			t.Errorf("apkThemeAarMissing(all attached, %s) = true, want false — all three theme AARs are already there", pkg)
+		}
 	}
 }
 
