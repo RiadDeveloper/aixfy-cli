@@ -626,3 +626,31 @@ func TestResolveCheckTarget_OutDir(t *testing.T) {
 		t.Fatalf("resolveCheckTarget with two .aix files = %v, want the ambiguous error", err)
 	}
 }
+
+// With --dir, the no-argument lookup reads out/ under that
+// directory instead of the shell's working directory (FR-2:
+// resolveAixTarget used os.Getwd() and ignored the flag, so
+// `aixfy --dir <project> check` from anywhere else reported no
+// .aix in out/).
+func TestResolveCheckTarget_HonoursDirFlag(t *testing.T) {
+	project := t.TempDir()
+	outDir := filepath.Join(project, "out")
+	if err := os.Mkdir(outDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	aix := filepath.Join(outDir, "com.example.check.aix")
+	writeCheckFixture(t, aix, goodCheckFixture())
+	// Run from a directory with no out/ at all, so only --dir
+	// can find the .aix.
+	t.Chdir(t.TempDir())
+	old := dirFlag
+	dirFlag = project
+	t.Cleanup(func() { dirFlag = old })
+	got, err := resolveCheckTarget(nil)
+	if err != nil {
+		t.Fatalf("resolveCheckTarget with --dir: %v", err)
+	}
+	if got != aix {
+		t.Fatalf("resolveCheckTarget = %q, want %q", got, aix)
+	}
+}

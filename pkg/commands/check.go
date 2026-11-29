@@ -154,7 +154,10 @@ func resolveCheckTarget(args []string) (string, error) {
 // resolveAixTarget picks the .aix for a command that reads one:
 // an explicit path, or the single .aix in out/ when no argument
 // is given. cmdName is the invoking command ("check", "size",
-// ...) so the errors name the command the developer ran.
+// ...) so the errors name the command the developer ran. The
+// no-argument lookup honours the global --dir flag like every
+// other command: it reads out/ under getCwd(), not under the
+// shell's working directory.
 func resolveAixTarget(args []string, cmdName string) (string, error) {
 	if len(args) > 0 {
 		path := args[0]
@@ -170,11 +173,7 @@ func resolveAixTarget(args []string, cmdName string) (string, error) {
 		}
 		return path, nil
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	matches, err := filepath.Glob(filepath.Join(cwd, "out", "*.aix"))
+	matches, err := filepath.Glob(filepath.Join(getCwd(), "out", "*.aix"))
 	if err != nil {
 		return "", err
 	}
