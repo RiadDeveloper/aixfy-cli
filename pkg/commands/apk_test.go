@@ -523,3 +523,579 @@ func apkSupportJarPaths() []string {
 	}
 	return out
 }
+
+// The R-class check: a referenced R class the dex does not
+// define kills the app on launch, so the check must catch
+// every R shape and never flag the framework's own android.R
+// (which resolves against the device, not the dex).
+
+func TestIsApkRClass(t *testing.T) {
+	cases := map[string]bool{
+		"com.example.R":               true,
+		"androidx.startup.R$string":   true,
+		"androidx.appcompat.R$layout": true,
+		"com.google.android.gms.R$id": true,
+		"android.R":                   false,
+		"android.R$drawable":          false,
+		"com.example.Foo":             false,
+		"com.example.RFoo":            false,
+		"androidx.work.impl.Worker":   false,
+	}
+	for name, want := range cases {
+		if got := isApkRClass(name); got != want {
+			t.Errorf("isApkRClass(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestMissingRClasses(t *testing.T) {
+	defined := map[string]bool{
+		"com.example.Foo":             true,
+		"androidx.appcompat.R$layout": true,
+	}
+	referenced := map[string]bool{
+		"com.example.Foo":                    true,
+		"androidx.appcompat.R$layout":        true,
+		"androidx.startup.R$string":          true,
+		"androidx.appcompat.R$drawable":      true,
+		"android.R$drawable":                 true, // framework — never missing
+		"androidx.work.impl.WorkManagerImpl": true, // not an R class
+	}
+	got := missingRClasses(defined, referenced)
+	want := []string{"androidx.appcompat.R$drawable", "androidx.startup.R$string"}
+	if len(got) != len(want) {
+		t.Fatalf("missingRClasses = %v, want %v", got, want)
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Fatalf("missingRClasses = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestMissingRClasses_NoneMissing(t *testing.T) {
+	defined := map[string]bool{"androidx.startup.R$string": true}
+	referenced := map[string]bool{"androidx.startup.R$string": true, "android.R$drawable": true}
+	if got := missingRClasses(defined, referenced); len(got) != 0 {
+		t.Fatalf("missingRClasses = %v, want none", got)
+	}
+}
+
+func TestApkLinkArgs_IncludesJavaGen(t *testing.T) {
+	tools := &apkTools{androidJar: "/sdk/platform/android-36/android.jar"}
+	args := apkLinkArgs(tools, "/w/AndroidManifest.xml", []string{"/w/res1.zip"}, "/w/assets", "/w/app.ap_", "/w/gen", "/w/symbols/R.txt")
+	// --java <genDir> must be present, so the link writes the
+	// app's R.java; --output-text-symbols <symbolsFile> must
+	// be present, so the link writes the app's R.txt, which
+	// the library R classes resolve their values from.
+	foundJava, foundSymbols := false, false
+	for i, a := range args {
+		if a == "--java" && i+1 < len(args) && args[i+1] == "/w/gen" {
+			foundJava = true
+		}
+		if a == "--output-text-symbols" && i+1 < len(args) && args[i+1] == "/w/symbols/R.txt" {
+			foundSymbols = true
+		}
+	}
+	if !foundJava {
+		t.Fatalf("apkLinkArgs = %v, want --java /w/gen", args)
+	}
+	if !foundSymbols {
+		t.Fatalf("apkLinkArgs = %v, want --output-text-symbols /w/symbols/R.txt", args)
+	}
+	if args[0] != "link" || args[1] != "-o" {
+		t.Fatalf("apkLinkArgs = %v, want link -o first", args)
+	}
+}
+
+func TestCollectRJavaFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, rel := range []string{
+		"androidx/appcompat/R.java",
+		"androidx/startup/R.java",
+		"aixfy/test/admob/R.java",
+		"androidx/appcompat/notes.txt",
+	} {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("package x;"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := collectRJavaFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		filepath.Join(dir, "aixfy/test/admob/R.java"),
+		filepath.Join(dir, "androidx/appcompat/R.java"),
+		filepath.Join(dir, "androidx/startup/R.java"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("collectRJavaFiles = %v, want %v", got, want)
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Fatalf("collectRJavaFiles = %v, want %v (sorted)", got, want)
+		}
+	}
+}
+
+func TestCompileApkRClasses_NoRJavaFails(t *testing.T) {
+	// An empty gen dir means the link wrote no R.java: the
+	// build must fail loudly instead of shipping an APK whose
+	// code reads resources through missing R fields. No javac
+	// is needed — the failure happens before any compile.
+	if err := compileApkRClasses(&apkTools{}, t.TempDir(), t.TempDir(), nil); err == nil {
+		t.Fatal("compileApkRClasses accepted an empty gen dir")
+	} else if !strings.Contains(err.Error(), "R.java") {
+		t.Errorf("empty-gen-dir error must name R.java: %v", err)
+	}
+}
+
+// The library R generation: one R.java per AAR package,
+// values resolved from the app's R.txt (the final merged
+// IDs), fields non-final so the library code reads them
+// with sget at runtime.
+
+func TestParseApkRTxt(t *testing.T) {
+	data := []byte(`# comment
+int drawable abc_foo 0x7f080000
+int string app_name 0x7f0e0001
+int[] styleable AppCompatTheme { 0x7f030000, 0x7f030001 }
+int styleable AppCompatTheme_windowActionBar 0
+int styleable AppCompatTheme_windowNoTitle 1
+int[] styleable EmptyStyleable { }
+`)
+	symbols, err := parseApkRTxt(data, "R.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(symbols) != 6 {
+		t.Fatalf("symbols = %d, want 6", len(symbols))
+	}
+	if symbols[0] != (apkRTxtSymbol{typ: "drawable", name: "abc_foo", value: "0x7f080000"}) {
+		t.Errorf("symbols[0] = %+v", symbols[0])
+	}
+	if !symbols[2].array || symbols[2].typ != "styleable" || symbols[2].name != "AppCompatTheme" || symbols[2].value != "{ 0x7f030000, 0x7f030001 }" {
+		t.Errorf("symbols[2] = %+v, want the styleable array", symbols[2])
+	}
+	if symbols[3].typ != "styleable" || symbols[3].name != "AppCompatTheme_windowActionBar" || symbols[3].value != "0" {
+		t.Errorf("symbols[3] = %+v, want the styleable index", symbols[3])
+	}
+	// An empty styleable array is valid R.txt (a styleable
+	// with no attributes) and must parse.
+	if !symbols[5].array || symbols[5].name != "EmptyStyleable" || symbols[5].value != "{ }" {
+		t.Errorf("symbols[5] = %+v, want the empty styleable array", symbols[5])
+	}
+}
+
+func TestParseApkRTxt_BadLineFails(t *testing.T) {
+	for _, bad := range []string{
+		"float drawable abc_foo 0x7f080000\n",
+		"int drawable abc-foo 0x7f080000\n",
+		"int drawable abc_foo not-a-value\n",
+		"int[] drawable abc_foo { 0x7f080000 }\n",
+		"int[] styleable Foo { not-a-value }\n",
+	} {
+		if _, err := parseApkRTxt([]byte(bad), "R.txt"); err == nil {
+			t.Errorf("parseApkRTxt accepted %q", bad)
+		}
+	}
+}
+
+func TestGenerateApkLibraryRClasses(t *testing.T) {
+	dir := t.TempDir()
+	// The app's R.txt: final merged IDs from the link.
+	appRTxt := filepath.Join(dir, "R.txt")
+	if err := os.WriteFile(appRTxt, []byte(`int drawable abc_foo 0x7f080000
+int string app_name 0x7f0e0001
+int[] styleable AppCompatTheme { 0x7f030000, 0x7f030001 }
+int styleable AppCompatTheme_windowActionBar 0
+int styleable AppCompatTheme_windowNoTitle 1
+`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// One AAR's exploded dir: its R.txt holds placeholder
+	// values (0x0) — the generated R.java must carry the
+	// app's final values instead.
+	aarDir := filepath.Join(dir, "aars", "appcompat-1.6.1")
+	if err := os.MkdirAll(aarDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(aarDir, "AndroidManifest.xml"), []byte(`<manifest package="androidx.appcompat"></manifest>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(aarDir, "R.txt"), []byte(`int drawable abc_foo 0x0
+int[] styleable AppCompatTheme { 0x1010196, 0x101011c }
+int styleable AppCompatTheme_windowActionBar 0
+`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	aars := []apkAar{{name: "appcompat-1.6.1.aar", pkg: "androidx.appcompat", dir: aarDir}}
+	genDir := filepath.Join(dir, "gen")
+	if err := generateApkLibraryRClasses(aars, "aixfy.test.admob", appRTxt, genDir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(genDir, "androidx/appcompat/R.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `/* AUTO-GENERATED FILE. DO NOT MODIFY.
+ *
+ * This class was automatically generated by aixfy apk
+ * from the AAR's R.txt and the app's R.txt (the final
+ * merged resource IDs from the aapt2 link), mirroring
+ * MIT's AARLibraries.writeRClasses. It should not be
+ * modified by hand.
+ */
+
+package androidx.appcompat;
+
+public final class R {
+  public static final class drawable {
+    public static int abc_foo = 0x7f080000;
+  }
+  public static final class styleable {
+    public static int[] AppCompatTheme = { 0x7f030000, 0x7f030001 };
+    public static int AppCompatTheme_windowActionBar = 0;
+  }
+}
+`
+	if string(got) != want {
+		t.Fatalf("R.java =\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestGenerateApkLibraryRClasses_SkipsMissingSymbol(t *testing.T) {
+	dir := t.TempDir()
+	appRTxt := filepath.Join(dir, "R.txt")
+	if err := os.WriteFile(appRTxt, []byte("int string app_name 0x7f0e0001\nint drawable abc_foo 0x7f080000\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	aarDir := filepath.Join(dir, "aars", "appcompat-1.6.1")
+	if err := os.MkdirAll(aarDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(aarDir, "AndroidManifest.xml"), []byte(`<manifest package="androidx.appcompat"></manifest>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The AAR declares one resource the merged app table does
+	// not have (a dead entry from its own merged R.txt) and
+	// one it does: the missing one is skipped with a warning,
+	// the present one is written with the app's final value.
+	// The R-field check in verifyApk is the backstop that
+	// fails the build if a skipped symbol IS read by code.
+	if err := os.WriteFile(filepath.Join(aarDir, "R.txt"), []byte("int drawable abc_gone 0x0\nint drawable abc_foo 0x0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	aars := []apkAar{{name: "appcompat-1.6.1.aar", pkg: "androidx.appcompat", dir: aarDir}}
+	genDir := filepath.Join(dir, "gen")
+	if err := generateApkLibraryRClasses(aars, "aixfy.test.admob", appRTxt, genDir); err != nil {
+		t.Fatalf("generateApkLibraryRClasses must skip an unresolvable symbol, not fail: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(genDir, "androidx/appcompat/R.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "abc_gone") {
+		t.Errorf("R.java must not contain the skipped symbol abc_gone:\n%s", got)
+	}
+	if !strings.Contains(string(got), "public static int abc_foo = 0x7f080000;") {
+		t.Errorf("R.java must carry abc_foo with the app's final value:\n%s", got)
+	}
+}
+
+func TestMissingRFields(t *testing.T) {
+	defined := map[string]map[string]bool{
+		"androidx.appcompat.R$drawable": {"abc_foo": true},
+		"com.example.Foo":               {"count": true},
+	}
+	referenced := map[string]map[string]bool{
+		"androidx.appcompat.R$drawable": {"abc_foo": true, "abc_missing": true},
+		"androidx.startup.R$string":     {"androidx_startup": true},
+		"com.example.Foo":               {"count": true, "other": true},
+		"android.R$drawable":            {"ic_dialog": true}, // framework — never missing
+	}
+	got := missingRFields(defined, referenced)
+	want := []string{"androidx.appcompat.R$drawable.abc_missing", "androidx.startup.R$string.androidx_startup"}
+	if len(got) != len(want) {
+		t.Fatalf("missingRFields = %v, want %v", got, want)
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Fatalf("missingRFields = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestApkRPackage(t *testing.T) {
+	cases := map[string]string{
+		"com.example.R":               "com.example",
+		"androidx.appcompat.R$layout": "androidx.appcompat",
+		"com.example.Foo":             "",
+		"android.R$drawable":          "android",
+	}
+	for name, want := range cases {
+		if got := apkRPackage(name); got != want {
+			t.Errorf("apkRPackage(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestApkSupportAars(t *testing.T) {
+	// The three MIT support AARs whose resources the runtime
+	// jars' code reads (see apkSupportAars): exact coords and
+	// packages, so a typo in either fails the test instead of
+	// the apk build.
+	want := map[string]string{
+		"androidx.appcompat:appcompat:1.0.0":                 "androidx.appcompat",
+		"androidx.constraintlayout:constraintlayout:1.1.3":   "androidx.constraintlayout.widget",
+		"androidx.coordinatorlayout:coordinatorlayout:1.0.0": "androidx.coordinatorlayout",
+	}
+	if len(apkSupportAars) != len(want) {
+		t.Fatalf("apkSupportAars = %d entries, want %d", len(apkSupportAars), len(want))
+	}
+	for _, sup := range apkSupportAars {
+		pkg, ok := want[sup.coord]
+		if !ok {
+			t.Errorf("unexpected support AAR %q", sup.coord)
+			continue
+		}
+		if sup.pkg != pkg {
+			t.Errorf("support AAR %q has package %q, want %q", sup.coord, sup.pkg, pkg)
+		}
+	}
+}
+
+func TestApkDeclaredRSymbols(t *testing.T) {
+	dir := t.TempDir()
+	appRTxt := filepath.Join(dir, "R.txt")
+	if err := os.WriteFile(appRTxt, []byte("int drawable abc_foo 0x7f080000\nint string app_name 0x7f0e0001\nint[] styleable AppCompatTheme { 0x7f030000 }\nint styleable AppCompatTheme_windowActionBar 0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	aarDir := filepath.Join(dir, "aars", "appcompat-1.0.0")
+	if err := os.MkdirAll(aarDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(aarDir, "AndroidManifest.xml"), []byte(`<manifest package="androidx.appcompat"></manifest>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The AAR declares one symbol the merged app has (abc_foo),
+	// one it does not (abc_gone — a dead entry from the AAR's
+	// own merged R.txt), and the styleable pair.
+	if err := os.WriteFile(filepath.Join(aarDir, "R.txt"), []byte("int drawable abc_foo 0x0\nint drawable abc_gone 0x0\nint[] styleable AppCompatTheme { 0x1010196 }\nint styleable AppCompatTheme_windowActionBar 0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// An AAR with no R.txt declares nothing.
+	bareDir := filepath.Join(dir, "aars", "bare-1.0.0")
+	if err := os.MkdirAll(bareDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	aars := []apkAar{
+		{name: "appcompat-1.0.0.aar", pkg: "androidx.appcompat", dir: aarDir},
+		{name: "bare-1.0.0.aar", pkg: "com.example.bare", dir: bareDir},
+	}
+	decl, err := apkDeclaredRSymbols(aars, "aixfy.test.admob", appRTxt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A (type, name) is declared when ANY R.txt lists it —
+	// the app's or an AAR's — even when the merged app does
+	// not have it (abc_gone is declared, just unresolvable).
+	for _, key := range []string{"drawable\x00abc_foo", "drawable\x00abc_gone", "string\x00app_name", "styleable\x00AppCompatTheme_windowActionBar"} {
+		if !decl.symbols[key] {
+			t.Errorf("symbols[%q] = false, want true", key)
+		}
+	}
+	if decl.symbols["drawable\x00abc_missing"] {
+		t.Errorf("symbols[drawable abc_missing] = true, want false")
+	}
+	// Per-package types come from each package's own R.txt:
+	// appcompat declares drawable + styleable, the app
+	// package declares all three types in its merged table,
+	// the bare AAR declares none.
+	if !decl.declaresClass("androidx.appcompat", "drawable") || !decl.declaresClass("androidx.appcompat", "styleable") {
+		t.Errorf("declaresClass(androidx.appcompat, drawable/styleable) = false, want true")
+	}
+	if decl.declaresClass("androidx.appcompat", "string") {
+		t.Errorf("declaresClass(androidx.appcompat, string) = true, want false")
+	}
+	if !decl.declaresClass("aixfy.test.admob", "string") || !decl.declaresClass("aixfy.test.admob", "drawable") {
+		t.Errorf("declaresClass(app package, string/drawable) = false, want true")
+	}
+	if decl.declaresClass("com.example.bare", "drawable") {
+		t.Errorf("declaresClass(bare AAR, drawable) = true, want false")
+	}
+	// The bare R class: generatable when the package declares
+	// any symbol at all.
+	if !decl.declaresClass("androidx.appcompat", "") || decl.declaresClass("com.example.bare", "") {
+		t.Errorf("declaresClass(pkg, \"\") wrong for appcompat/bare")
+	}
+}
+
+func TestPartitionMissingRClasses(t *testing.T) {
+	decl := &apkRDeclarations{
+		symbols: map[string]bool{"drawable\x00abc_foo": true},
+		typesByPackage: map[string]map[string]bool{
+			"androidx.appcompat":               {"drawable": true, "styleable": true},
+			"aixfy.test.admob":                 {"drawable": true, "string": true},
+			"androidx.constraintlayout.widget": {"styleable": true},
+		},
+	}
+	missing := []string{
+		"androidx.appcompat.R$drawable",                // declared type -> fail
+		"androidx.appcompat.R$string",                  // type not declared for this package -> warn
+		"androidx.constraintlayout.widget.R$styleable", // declared (support AAR) -> fail
+		"com.example.bare.R$drawable",                  // no R.txt at all -> warn
+		"aixfy.test.admob.R",                           // bare R, app declares types -> fail
+		"com.example.bare.R",                           // bare R, nothing declared -> warn
+	}
+	failed, warned := partitionMissingRClasses(missing, decl)
+	if len(failed) != 3 || len(warned) != 3 {
+		t.Fatalf("partition = failed %v, warned %v", failed, warned)
+	}
+	for _, w := range []string{"androidx.appcompat.R$drawable", "androidx.constraintlayout.widget.R$styleable", "aixfy.test.admob.R"} {
+		found := false
+		for _, x := range failed {
+			if x == w {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("failed = %v, want %q in it", failed, w)
+		}
+	}
+	for _, w := range []string{"androidx.appcompat.R$string", "com.example.bare.R$drawable", "com.example.bare.R"} {
+		found := false
+		for _, x := range warned {
+			if x == w {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("warned = %v, want %q in it", warned, w)
+		}
+	}
+}
+
+func TestPartitionMissingRFields(t *testing.T) {
+	decl := &apkRDeclarations{
+		symbols: map[string]bool{
+			"drawable\x00abc_foo":                         true,
+			"styleable\x00AppCompatTheme_windowActionBar": true,
+		},
+		typesByPackage: map[string]map[string]bool{},
+	}
+	missing := []string{
+		"androidx.appcompat.R$drawable.abc_foo",                                // declared -> fail
+		"androidx.appcompat.R$drawable.abc_gone",                               // declared nowhere -> warn
+		"androidx.appcompat.R$styleable.AppCompatTheme_windowActionBar",        // declared -> fail
+		"androidx.constraintlayout.widget.R$styleable.ConstraintLayout_Layout", // declared nowhere -> warn
+	}
+	failed, warned := partitionMissingRFields(missing, decl)
+	if len(failed) != 2 || len(warned) != 2 {
+		t.Fatalf("partition = failed %v, warned %v", failed, warned)
+	}
+	for _, w := range []string{"androidx.appcompat.R$drawable.abc_foo", "androidx.appcompat.R$styleable.AppCompatTheme_windowActionBar"} {
+		found := false
+		for _, x := range failed {
+			if x == w {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("failed = %v, want %q in it", failed, w)
+		}
+	}
+}
+
+func TestGenerateApkLibraryRClasses_AggregatesSamePackage(t *testing.T) {
+	// Two AARs of one package (the support appcompat 1.0.0 and
+	// the theme appcompat 1.6.1): their symbols aggregate into
+	// one R.java, each resolved from the app's R.txt. A symbol
+	// only the old AAR declares (the _dark drawable MIT's
+	// support AAR still ships) lands in the same class as the
+	// new AAR's symbols.
+	dir := t.TempDir()
+	appRTxt := filepath.Join(dir, "R.txt")
+	if err := os.WriteFile(appRTxt, []byte("int drawable abc_foo 0x7f080000\nint drawable abc_text_select_handle_left_mtrl_dark 0x7f080001\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldDir := filepath.Join(dir, "aars", "appcompat-1.0.0")
+	if err := os.MkdirAll(oldDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "AndroidManifest.xml"), []byte(`<manifest package="androidx.appcompat"></manifest>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "R.txt"), []byte("int drawable abc_text_select_handle_left_mtrl_dark 0x0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	newDir := filepath.Join(dir, "aars", "appcompat-1.6.1")
+	if err := os.MkdirAll(newDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newDir, "AndroidManifest.xml"), []byte(`<manifest package="androidx.appcompat"></manifest>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newDir, "R.txt"), []byte("int drawable abc_foo 0x0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	aars := []apkAar{
+		{name: "appcompat-1.0.0.aar", pkg: "androidx.appcompat", dir: oldDir},
+		{name: "appcompat-1.6.1.aar", pkg: "androidx.appcompat", dir: newDir},
+	}
+	genDir := filepath.Join(dir, "gen")
+	if err := generateApkLibraryRClasses(aars, "aixfy.test.admob", appRTxt, genDir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(genDir, "androidx/appcompat/R.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "public static int abc_foo = 0x7f080000;") {
+		t.Errorf("R.java must carry abc_foo with the app's final value:\n%s", got)
+	}
+	if !strings.Contains(string(got), "public static int abc_text_select_handle_left_mtrl_dark = 0x7f080001;") {
+		t.Errorf("R.java must carry the support AAR's _dark drawable with the app's final value:\n%s", got)
+	}
+}
+
+func TestGenerateApkLibraryRClasses_SkipsNoRTxtAndAppPackage(t *testing.T) {
+	dir := t.TempDir()
+	appRTxt := filepath.Join(dir, "R.txt")
+	if err := os.WriteFile(appRTxt, []byte("int string app_name 0x7f0e0001\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// An AAR with no R.txt (no resources) and one whose
+	// package is the app package (covered by the app's own
+	// R.java) must both be skipped silently.
+	bareDir := filepath.Join(dir, "aars", "bare-1.0.0")
+	if err := os.MkdirAll(bareDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	appPkgDir := filepath.Join(dir, "aars", "apppkg-1.0.0")
+	if err := os.MkdirAll(appPkgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appPkgDir, "AndroidManifest.xml"), []byte(`<manifest package="aixfy.test.admob"></manifest>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appPkgDir, "R.txt"), []byte("int string app_name 0x0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	aars := []apkAar{
+		{name: "bare-1.0.0.aar", pkg: "com.example.bare", dir: bareDir},
+		{name: "apppkg-1.0.0.aar", pkg: "aixfy.test.admob", dir: appPkgDir},
+	}
+	genDir := filepath.Join(dir, "gen")
+	if err := generateApkLibraryRClasses(aars, "aixfy.test.admob", appRTxt, genDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(genDir); !os.IsNotExist(err) {
+		t.Fatalf("gen dir must not exist when nothing was generated: %v", err)
+	}
+}

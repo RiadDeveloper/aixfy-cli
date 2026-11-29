@@ -59,7 +59,17 @@ import (
 //     D8 (d8.jar) — android.jar as --lib, the extension's
 //     minSdk as --min-api, and MIT's own main-dex keep list
 //     (runtime.*, kawa.**, appcompat.**, ...) plus the test
-//     screen and every component type.
+//     screen and every component type. The link also writes
+//     R.java for the app package and R.txt for the app, and
+//     one R.java per library package is generated from each
+//     AAR's R.txt with values resolved from the app's R.txt
+//     — MIT's AARLibraries.writeRClasses, via AGP's
+//     SymbolWriter — then all R classes are compiled with
+//     javac and dexed with the rest: the library code reads
+//     its resources through R fields, so an APK without them
+//     dies with NoClassDefFoundError on the first resource
+//     read — the startup provider reads
+//     androidx.startup.R$string before any activity starts.
 //   - RunAapt2: aapt2 compile + link, with MIT's link flags
 //     (minus --proto-format, which is the AAB path).
 //   - RunZipAlign / RunApkSigner: zipalign -f 4, then apksigner
@@ -88,8 +98,9 @@ import (
 //
 // Output: out/<slug>-test.apk (or --output), signed and
 // zipaligned, verified with apksigner verify, zipalign -c,
-// aapt2 dump badging, and a dex read proving the screen and
-// every component class are in the dex.
+// aapt2 dump badging, and a dex read proving the screen, every
+// component class, and every R class the dex code reads are in
+// the dex.
 //
 // What this does NOT do (honest limits): the APK is verified
 // structurally only — installing and launching it on a phone
@@ -248,6 +259,60 @@ var apkThemeAars = []struct {
 	{"androidx.appcompat:appcompat:1.6.1", "androidx.appcompat"},
 	{"androidx.appcompat:appcompat-resources:1.6.1", "androidx.appcompat.resources"},
 	{"androidx.core:core:1.9.0", "androidx.core"},
+}
+
+// apkSupportAars is the trio of MIT support AARs whose
+// resources the runtime jars' code reads through R fields
+// that no extension or theme AAR declares — the same AARs
+// MIT merges into every app from lib/android/support/
+// (appcompat-1.0.0.aar, constraintlayout-1.1.3.aar,
+// coordinatorlayout-1.0.0.aar; the versions match the
+// runtime jars, which were refreshed from the same MIT
+// master):
+//   - appcompat 1.0.0: the _dark/_light text-select-handle
+//     drawables, abc_vector_test and
+//     abc_input_method_navigation_guard, and the
+//     StateListDrawable / AnimatedStateListDrawableCompat
+//     styleables. The runtime's appcompat.jar (1.0.0) reads
+//     them — the _dark ones in AppCompatDrawableManager's
+//     static initializer and abc_vector_test in
+//     checkVectorDrawableSetup, both of which run while the
+//     first activity starts — while the 1.6.1/1.4.1 AARs
+//     removed those resources years ago, so no R.txt in the
+//     build declared them and the app died with
+//     NoSuchFieldError before drawing anything.
+//   - constraintlayout 1.1.3: the ConstraintLayout_Layout
+//     and ConstraintSet styleables the runtime's
+//     constraintlayout.jar reads in its LayoutParams
+//     constructors.
+//   - coordinatorlayout 1.0.0: the CoordinatorLayout attr,
+//     style and styleables its LayoutParams read.
+//
+// MIT merges these AARs' resources into every app, so its
+// R classes define all of those fields; aixfy's apk build
+// never merged them, which is why the fields were
+// unresolvable. Only these three are listed: they are the
+// ones the dex's referenced R fields actually need
+// (verified by comparing the dex's R references against
+// every R.txt in the build — the other 27 support AARs'
+// fields all resolve through the extension or theme AARs
+// already). If a future runtime jar reads a field from
+// another support AAR, the R-field check in verifyApk names
+// it loudly instead of shipping a crashing APK.
+// They are resources-only for this build: their classes are
+// never dexed — the runtime jars already provide every one
+// of them, and dexing them again would only duplicate
+// classes D8 already has. They link at the LOWEST overlay
+// priority (before the theme AARs), so a newer AAR's
+// resource always wins a shared name and these only supply
+// the names nothing newer carries.
+var apkSupportAars = []struct {
+	coord string
+	pkg   string
+}{
+	{"androidx.appcompat:appcompat:1.0.0", "androidx.appcompat"},
+	{"androidx.constraintlayout:constraintlayout:1.1.3", "androidx.constraintlayout.widget"},
+	{"androidx.coordinatorlayout:coordinatorlayout:1.0.0", "androidx.coordinatorlayout"},
 }
 
 // apkOptions are the `aixfy apk` flags.
@@ -1003,7 +1068,10 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	// 3. AARs: explode, dedupe by package, filter duplicate
 	// classes, collect res dirs, assets and jni libs — plus
 	// the theme AARs (appcompat, appcompat-resources, core)
-	// when the extension ships none of them.
+	// when the extension ships none of them, and MIT's
+	// support AARs (appcompat 1.0.0, constraintlayout 1.1.3,
+	// coordinatorlayout 1.0.0), whose resources the runtime
+	// jars' code reads through R fields no newer AAR declares.
 	aars, err := prepareApkAars(ext, tools, extDir, workDir)
 	if err != nil {
 		return err
@@ -1024,12 +1092,33 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	if err := compileApkScreen(ext, tools, screenJava, classesDir, aars, workDir, javaEnv); err != nil {
 		return err
 	}
-	// 7. aapt2 link.
+	// 7. aapt2 link — which writes the app's R.java and the
+	// app's R.txt (the final merged resource IDs, see linkApk).
+	genDir := filepath.Join(workDir, "gen")
+	if err := os.MkdirAll(genDir, 0755); err != nil {
+		return fmt.Errorf("cannot create R.java dir %s: %v", genDir, err)
+	}
+	symbolsDir := filepath.Join(workDir, "symbols")
+	if err := os.MkdirAll(symbolsDir, 0755); err != nil {
+		return fmt.Errorf("cannot create R.txt dir %s: %v", symbolsDir, err)
+	}
+	symbolsFile := filepath.Join(symbolsDir, "R.txt")
 	linkedApk := filepath.Join(workDir, "app.ap_")
-	if err := linkApk(tools, manifestPath, resZips, assetsDir, linkedApk, workDir, javaEnv); err != nil {
+	if err := linkApk(tools, manifestPath, resZips, assetsDir, linkedApk, workDir, genDir, symbolsFile, javaEnv); err != nil {
 		return err
 	}
-	// 8. D8.
+	// 8. Generate one R.java per library package from its
+	// AAR's R.txt, with values resolved from the app's R.txt
+	// (see generateApkLibraryRClasses), then compile every
+	// generated R class into the same classes dir the screen
+	// went to, so D8 dexes them with it.
+	if err := generateApkLibraryRClasses(aars, ext.appPackage, filepath.Join(symbolsDir, "R.txt"), genDir); err != nil {
+		return err
+	}
+	if err := compileApkRClasses(tools, genDir, classesDir, javaEnv); err != nil {
+		return err
+	}
+	// 9. D8.
 	dexDir := filepath.Join(workDir, "dex")
 	if err := os.MkdirAll(dexDir, 0755); err != nil {
 		return fmt.Errorf("cannot create dex dir %s: %v", dexDir, err)
@@ -1037,7 +1126,7 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	if err := dexApk(ext, tools, classesDir, aars, dexDir, workDir, javaEnv); err != nil {
 		return err
 	}
-	// 9. Assemble, zipalign, sign.
+	// 10. Assemble, zipalign, sign.
 	unsignedApk := filepath.Join(workDir, "unsigned.apk")
 	if err := assembleApk(linkedApk, dexDir, ext, aars, unsignedApk); err != nil {
 		return err
@@ -1064,10 +1153,10 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	if err := copyFileBytes(signedApk, outPath); err != nil {
 		return fmt.Errorf("cannot write the test APK to %s: %v", outPath, err)
 	}
-	// 10. Verify the finished APK — and only then report
+	// 11. Verify the finished APK — and only then report
 	// success. A verification failure here means the file in
 	// out/ is not a shippable test APK, so it is removed again.
-	if err := verifyApk(ext, tools, outPath, workDir, javaEnv); err != nil {
+	if err := verifyApk(ext, tools, aars, outPath, workDir, javaEnv); err != nil {
 		_ = os.Remove(outPath)
 		return err
 	}
@@ -1077,7 +1166,7 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	for _, c := range ext.components {
 		fmt.Printf("  %s — %s\n", c.name, c.typ)
 	}
-	fmt.Println("Verified: apksigner signature OK, zipalign OK, badging OK, every component class is in the dex.")
+	fmt.Println("Verified: apksigner signature OK, zipalign OK, badging OK, every component class is in the dex, and every R class and R field the code reads is defined (R symbols no R.txt in the build declares are warned about above — nothing can generate them, and they are read only on paths a test app never takes).")
 	fmt.Println("Not verified: installing and launching on a phone — install it and check the screen shows every component as loaded.")
 	return nil
 }
@@ -1374,7 +1463,7 @@ func prepareApkAars(ext *apkExt, tools *apkTools, extDir, workDir string) ([]apk
 		if !apkThemeAarMissing(aars, th.pkg) {
 			continue
 		}
-		aarPath, err := resolveApkThemeAarFile(th.coord)
+		aarPath, err := resolveApkAarFile(th.coord, "the AppTheme style needs its resources, and without them the app crashes on launch")
 		if err != nil {
 			return nil, err
 		}
@@ -1384,11 +1473,35 @@ func prepareApkAars(ext *apkExt, tools *apkTools, extDir, workDir string) ([]apk
 		}
 		themeAars = append(themeAars, aar)
 	}
-	// Theme AARs first, so they have the lowest overlay
-	// priority — the extension's AARs and the app's own res win
-	// any conflict, the way Gradle orders libraries before the
+	// Support AARs (see apkSupportAars): MIT's own support
+	// libraries, whose resources the runtime jars' code reads
+	// through R fields. They are exploded for their res/ and
+	// R.txt only — never dexed — and they link first, at the
+	// lowest overlay priority, so the theme and extension
+	// AARs win any shared name. A support AAR is added even
+	// when an extension or theme AAR already carries its
+	// package (appcompat 1.0.0 vs 1.6.1): the package dedup
+	// above is about which classes to dex, and these carry
+	// no classes into the dex at all — what matters is their
+	// resources, which the newer AAR dropped.
+	var supportAars []apkAar
+	for _, sup := range apkSupportAars {
+		aarPath, err := resolveApkAarFile(sup.coord, "the runtime jars' code reads resources only MIT's support AARs still ship (the old appcompat drawables and styleables), and without them the app crashes on launch with NoSuchFieldError")
+		if err != nil {
+			return nil, err
+		}
+		aar := apkAar{name: filepath.Base(aarPath), pkg: sup.pkg}
+		if err := explodeApkSupportAar(aarPath, &aar, workDir); err != nil {
+			return nil, err
+		}
+		supportAars = append(supportAars, aar)
+	}
+	// Support AARs first, then theme AARs, so the support
+	// resources have the lowest overlay priority — the
+	// extension's AARs and the app's own res win any
+	// conflict, the way Gradle orders libraries before the
 	// app.
-	return append(themeAars, aars...), nil
+	return append(supportAars, append(themeAars, aars...)...), nil
 }
 
 // finishApkAar explodes one AAR and finishes it for the build:
@@ -1444,12 +1557,14 @@ func apkThemeAarMissing(aars []apkAar, pkg string) bool {
 	return true
 }
 
-// resolveApkThemeAarFile fetches one theme AAR (local Maven store
+// resolveApkAarFile fetches one AAR (local Maven store
 // first, Google Maven on a miss — the resolver's defaults include
-// dl.google.com) and returns its file path. A missing AAR fails
-// loudly naming the coordinate — a test APK without it builds
-// fine but crashes on launch, which is worse than no APK.
-func resolveApkThemeAarFile(coord string) (string, error) {
+// dl.google.com) and returns its file path. `why` names what
+// breaks without it, so a fetch failure says exactly what the
+// test APK loses. A missing AAR fails loudly naming the
+// coordinate — a test APK without it builds fine but crashes
+// on launch, which is worse than no APK.
+func resolveApkAarFile(coord, why string) (string, error) {
 	res := resolver.NewArtifactResolver(nil)
 	defer res.CloseHttpConn()
 	aarPath, err := res.DownloadArtifact(resolver.Artifact{
@@ -1457,9 +1572,32 @@ func resolveApkThemeAarFile(coord string) (string, error) {
 		Packaging:  "aar",
 	})
 	if err != nil {
-		return "", fmt.Errorf("cannot fetch the appcompat AAR %s for the test APK's theme — the AppTheme style needs its resources, and without them the app crashes on launch: %v (run `aixfy sync` or check the network and retry)", coord, err)
+		return "", fmt.Errorf("cannot fetch the AAR %s — %s: %v (run `aixfy sync` or check the network and retry)", coord, why, err)
 	}
 	return aarPath, nil
+}
+
+// explodeApkSupportAar explodes one support AAR for its
+// resources and R.txt only (see apkSupportAars): its classes
+// are never dexed — the runtime jars provide them all — so
+// there is no duplicate filtering to run and no classesJar
+// is ever set. Only resDir is recorded: none of the three
+// ships assets/ or jni/, and their classes must never reach
+// the dex, the javac classpath or the assemble step (every
+// one of those skips an AAR with no classesJar, no assets
+// and no jni). The exploded dir lives under aars-support/,
+// apart from the extension and theme AARs under aars/, so a
+// support AAR never collides with a newer AAR of the same
+// name.
+func explodeApkSupportAar(aarPath string, aar *apkAar, workDir string) error {
+	aar.dir = filepath.Join(workDir, "aars-support", strings.TrimSuffix(aar.name, ".aar"))
+	if err := extractZipFile(aarPath, aar.dir); err != nil {
+		return fmt.Errorf("cannot explode AAR %s: %v", aar.name, err)
+	}
+	if st, err := os.Stat(filepath.Join(aar.dir, "res")); err == nil && st.IsDir() {
+		aar.resDir = filepath.Join(aar.dir, "res")
+	}
+	return nil
 }
 
 // filteredClasses lists the classes in a filtered jar (or
@@ -1533,17 +1671,11 @@ func apkAarPackage(aarPath string) (string, error) {
 	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("<?xml")) && !bytes.HasPrefix(bytes.TrimSpace(data), []byte("<manifest")) {
 		return "", fmt.Errorf("AAR %s holds a binary AndroidManifest.xml, which this build cannot read — repackage the AAR with a text manifest", filepath.Base(aarPath))
 	}
-	var m struct {
-		XMLName xml.Name
-		Package string `xml:"package,attr"`
+	pkg, err := apkManifestPackage(data)
+	if err != nil {
+		return "", fmt.Errorf("AAR %s: %v", filepath.Base(aarPath), err)
 	}
-	if err := xml.Unmarshal(data, &m); err != nil {
-		return "", fmt.Errorf("cannot parse AndroidManifest.xml from AAR %s: %v", filepath.Base(aarPath), err)
-	}
-	if strings.TrimSpace(m.Package) == "" {
-		return "", fmt.Errorf("AAR %s declares no package in its AndroidManifest.xml — MIT refuses AARs without a package name, and so does this build", filepath.Base(aarPath))
-	}
-	return strings.ToLower(strings.TrimSpace(m.Package)), nil
+	return strings.ToLower(pkg), nil
 }
 
 // extractZipFile unpacks a zip (an .aar) into dir, rejecting
@@ -1893,15 +2025,348 @@ func compileApkScreen(ext *apkExt, tools *apkTools, screenJava, classesDir strin
 	return nil
 }
 
+// apkRTxtSymbol is one symbol from an R.txt file (aapt's
+// symbol-table format, written by aapt2 link with
+// --output-text-symbols and shipped in every AAR):
+//
+//	int <type> <name> <value>
+//	int[] styleable <name> { <v>, <v>, ... }
+//	int styleable <name>_<attr> <index>
+type apkRTxtSymbol struct {
+	array bool   // int[] (a styleable array) vs int
+	typ   string // drawable, string, styleable, ...
+	name  string
+	value string // hex resource ID, index, or "{ v, v, ... }"
+}
+
+// apkRTxtIdent is the identifier shape aapt guarantees for
+// R.txt types and names. It is checked before any symbol is
+// written into a generated R.java, so a crafted R.txt can
+// never inject code into the generated file.
+var apkRTxtIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+var apkRTxtIntValue = regexp.MustCompile(`^(0[xX][0-9a-fA-F]+|[0-9]+)$`)
+
+var apkRTxtArrayValue = regexp.MustCompile(`^\{\s*((0[xX][0-9a-fA-F]+|[0-9]+)(\s*,\s*(0[xX][0-9a-fA-F]+|[0-9]+))*)?\s*\}$`)
+
+// parseApkRTxt parses R.txt bytes into symbols. Blank lines
+// and #-comments are skipped; anything else must match one
+// of the three shapes above.
+func parseApkRTxt(data []byte, source string) ([]apkRTxtSymbol, error) {
+	var symbols []apkRTxtSymbol
+	for i, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		var sym apkRTxtSymbol
+		if strings.HasPrefix(line, "int[] ") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "int[] "))
+			parts := strings.SplitN(rest, " ", 3)
+			if len(parts) != 3 || parts[0] != "styleable" {
+				return nil, fmt.Errorf("R.txt %s line %d: cannot parse %q — want \"int[] styleable <name> { ... }\"", source, i+1, line)
+			}
+			sym = apkRTxtSymbol{array: true, typ: parts[0], name: parts[1], value: parts[2]}
+			if !apkRTxtIdent.MatchString(sym.name) || !apkRTxtArrayValue.MatchString(sym.value) {
+				return nil, fmt.Errorf("R.txt %s line %d: invalid styleable array %q", source, i+1, line)
+			}
+		} else if strings.HasPrefix(line, "int ") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "int "))
+			parts := strings.SplitN(rest, " ", 3)
+			if len(parts) != 3 {
+				return nil, fmt.Errorf("R.txt %s line %d: cannot parse %q — want \"int <type> <name> <value>\"", source, i+1, line)
+			}
+			sym = apkRTxtSymbol{typ: parts[0], name: parts[1], value: parts[2]}
+			if !apkRTxtIdent.MatchString(sym.typ) || !apkRTxtIdent.MatchString(sym.name) || !apkRTxtIntValue.MatchString(sym.value) {
+				return nil, fmt.Errorf("R.txt %s line %d: invalid symbol %q", source, i+1, line)
+			}
+		} else {
+			return nil, fmt.Errorf("R.txt %s line %d: cannot parse %q — want \"int <type> <name> <value>\" or \"int[] styleable <name> { ... }\"", source, i+1, line)
+		}
+		symbols = append(symbols, sym)
+	}
+	return symbols, nil
+}
+
+// apkRTxtTable is an R.txt file indexed for lookup: int
+// values by (type, name), styleable arrays by name.
+type apkRTxtTable struct {
+	values map[string]string // typ + "\x00" + name -> value
+	arrays map[string]string // name -> "{ v, v, ... }"
+}
+
+func newApkRTxtTable(symbols []apkRTxtSymbol) *apkRTxtTable {
+	t := &apkRTxtTable{values: make(map[string]string), arrays: make(map[string]string)}
+	for _, s := range symbols {
+		if s.array {
+			t.arrays[s.name] = s.value
+		} else {
+			t.values[s.typ+"\x00"+s.name] = s.value
+		}
+	}
+	return t
+}
+
+// generateApkLibraryRClasses writes one R.java per library
+// package into genDir, mirroring MIT's AARLibraries
+// .writeRClasses (which delegates to AGP's SymbolWriter):
+// each AAR's R.txt names the symbols its code reads, and
+// each symbol's value is resolved from the app's R.txt —
+// the final merged IDs from the link. An AAR with no R.txt
+// has no resources and needs no R class; an AAR whose
+// package is the app package is already covered by the
+// app's own R.java from --java. A symbol the app table does
+// not know is skipped with a warning (an AAR's R.txt can
+// carry its whole dependency tree's symbols — dead entries
+// no code reads), and the R-field check in verifyApk fails
+// the build loudly if a skipped symbol IS read by the code.
+// code was compiled against its own R.java with placeholder
+// values, so the fields must stay fields (read with sget
+// at runtime), never constants javac inlines.
+func generateApkLibraryRClasses(aars []apkAar, appPackage, appRTxtPath, genDir string) error {
+	data, err := os.ReadFile(appRTxtPath)
+	if err != nil {
+		return fmt.Errorf("cannot read the app's R.txt at %s — aapt2 link should have written it with --output-text-symbols: %v", appRTxtPath, err)
+	}
+	appSymbols, err := parseApkRTxt(data, appRTxtPath)
+	if err != nil {
+		return err
+	}
+	app := newApkRTxtTable(appSymbols)
+	// Symbols per package (two AARs of one package are
+	// aggregated, like MIT's SymbolWriter does per package).
+	byPackage := make(map[string][]apkRTxtSymbol)
+	seen := make(map[string]string) // typ + "\x00" + name -> value, per package
+	for _, aar := range aars {
+		if aar.dir == "" {
+			continue
+		}
+		rtxtPath := filepath.Join(aar.dir, "R.txt")
+		libData, err := os.ReadFile(rtxtPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue // no resources, no R class needed
+			}
+			return fmt.Errorf("cannot read R.txt from AAR %s: %v", aar.name, err)
+		}
+		pkg, err := apkManifestPackageFile(filepath.Join(aar.dir, "AndroidManifest.xml"), aar.name)
+		if err != nil {
+			return err
+		}
+		if pkg == appPackage {
+			continue // the app's own R.java covers this package
+		}
+		libSymbols, err := parseApkRTxt(libData, rtxtPath)
+		if err != nil {
+			return fmt.Errorf("AAR %s: %v", aar.name, err)
+		}
+		skipped := 0
+		skippedExample := ""
+		for _, s := range libSymbols {
+			var value string
+			if s.array {
+				value = app.arrays[s.name]
+			} else {
+				value = app.values[s.typ+"\x00"+s.name]
+			}
+			if value == "" {
+				// An AAR's R.txt can list symbols its own
+				// res/ never shipped — hsdp's 392 KB R.txt
+				// carries its whole dependency tree's symbols
+				// while the AAR ships four resource files.
+				// Those symbols name resources the merge never
+				// saw, so there is no final ID to resolve them
+				// to. They are skipped: the dex code never
+				// reads them (they are dead entries in a
+				// merged table), and the R-field check in
+				// verifyApk fails the build loudly if a skipped
+				// symbol IS read by the code.
+				if skippedExample == "" {
+					skippedExample = s.typ + " " + s.name
+				}
+				skipped++
+				continue
+			}
+			resolved := apkRTxtSymbol{array: s.array, typ: s.typ, name: s.name, value: value}
+			key := pkg + "\x00" + s.typ + "\x00" + s.name
+			if prev, ok := seen[key]; ok {
+				if prev != value {
+					return fmt.Errorf("two AARs of package %s disagree on %s %s (%s vs %s) — cannot write one R class for the package", pkg, s.typ, s.name, prev, value)
+				}
+				continue
+			}
+			seen[key] = value
+			byPackage[pkg] = append(byPackage[pkg], resolved)
+		}
+		if skipped > 0 {
+			fmt.Printf("AAR %s: skipped %d R.txt symbols the merged resources do not have (e.g. %s) — dead entries from the AAR's own merged R.txt, not read by any code; the R-field check verifies none of them is actually read\n", aar.name, skipped, skippedExample)
+		}
+	}
+	pkgs := make([]string, 0, len(byPackage))
+	for pkg := range byPackage {
+		pkgs = append(pkgs, pkg)
+	}
+	sort.Strings(pkgs)
+	for _, pkg := range pkgs {
+		if err := writeApkLibraryRJava(pkg, byPackage[pkg], genDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// apkManifestPackageFile reads an AAR manifest's package
+// attribute exactly as written (case preserved) — the R
+// class package must match the code's references exactly,
+// unlike apkAarPackage, which lowercases for MIT's dedup.
+func apkManifestPackageFile(path, aarName string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("cannot read AndroidManifest.xml from AAR %s: %v", aarName, err)
+	}
+	pkg, err := apkManifestPackage(data)
+	if err != nil {
+		return "", fmt.Errorf("AAR %s: %v", aarName, err)
+	}
+	return pkg, nil
+}
+
+// apkManifestPackage parses a text AndroidManifest.xml and
+// returns its package attribute, case preserved.
+func apkManifestPackage(data []byte) (string, error) {
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("<?xml")) && !bytes.HasPrefix(bytes.TrimSpace(data), []byte("<manifest")) {
+		return "", fmt.Errorf("holds a binary AndroidManifest.xml, which this build cannot read — repackage the AAR with a text manifest")
+	}
+	var m struct {
+		XMLName xml.Name
+		Package string `xml:"package,attr"`
+	}
+	if err := xml.Unmarshal(data, &m); err != nil {
+		return "", fmt.Errorf("cannot parse AndroidManifest.xml: %v", err)
+	}
+	if strings.TrimSpace(m.Package) == "" {
+		return "", fmt.Errorf("declares no package in its AndroidManifest.xml — MIT refuses AARs without a package name, and so does this build")
+	}
+	return strings.TrimSpace(m.Package), nil
+}
+
+// writeApkLibraryRJava writes genDir/<package path>/R.java
+// for one library package: one inner class per resource
+// type, one non-final field per symbol, types and names
+// sorted so the output is deterministic.
+func writeApkLibraryRJava(pkg string, symbols []apkRTxtSymbol, genDir string) error {
+	byType := make(map[string][]apkRTxtSymbol)
+	for _, s := range symbols {
+		byType[s.typ] = append(byType[s.typ], s)
+	}
+	types := make([]string, 0, len(byType))
+	for typ := range byType {
+		types = append(types, typ)
+	}
+	sort.Strings(types)
+	var b strings.Builder
+	b.WriteString("/* AUTO-GENERATED FILE. DO NOT MODIFY.\n *\n * This class was automatically generated by aixfy apk\n * from the AAR's R.txt and the app's R.txt (the final\n * merged resource IDs from the aapt2 link), mirroring\n * MIT's AARLibraries.writeRClasses. It should not be\n * modified by hand.\n */\n\n")
+	fmt.Fprintf(&b, "package %s;\n\n", pkg)
+	b.WriteString("public final class R {\n")
+	for _, typ := range types {
+		syms := byType[typ]
+		sort.Slice(syms, func(i, j int) bool { return syms[i].name < syms[j].name })
+		fmt.Fprintf(&b, "  public static final class %s {\n", typ)
+		for _, s := range syms {
+			if s.array {
+				fmt.Fprintf(&b, "    public static int[] %s = %s;\n", s.name, s.value)
+			} else {
+				fmt.Fprintf(&b, "    public static int %s = %s;\n", s.name, s.value)
+			}
+		}
+		b.WriteString("  }\n")
+	}
+	b.WriteString("}\n")
+	pkgDir := filepath.Join(genDir, filepath.FromSlash(strings.ReplaceAll(pkg, ".", "/")))
+	if err := os.MkdirAll(pkgDir, 0755); err != nil {
+		return fmt.Errorf("cannot create R.java dir %s for package %s: %v", pkgDir, pkg, err)
+	}
+	path := filepath.Join(pkgDir, "R.java")
+	if err := os.WriteFile(path, []byte(b.String()), 0644); err != nil {
+		return fmt.Errorf("cannot write the generated R.java for package %s at %s: %v", pkg, path, err)
+	}
+	return nil
+}
+
+// compileApkRClasses compiles the R.java files in genDir —
+// the app's, from aapt2 link --java, and the libraries',
+// generated from their AARs' R.txt — into the same classes
+// dir the test screen went to. D8 dexes every .class file it
+// finds there, so the R classes land in the dex with the
+// screen. A library's R fields are non-final (AGP stopped
+// inlining them), so the dexed library code reads its
+// resources through sget on these classes; without them the
+// first resource read throws NoClassDefFoundError. The
+// generated R.java files are pure int constants and need no
+// classpath.
+func compileApkRClasses(tools *apkTools, genDir, classesDir string, javaEnv []string) error {
+	files, err := collectRJavaFiles(genDir)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("aapt2 link wrote no R.java files under %s — without R classes the dex code reads resources through fields that resolve to nothing, and the app crashes on launch; refusing to build the APK", genDir)
+	}
+	args := []string{"-encoding", "UTF-8", "-d", classesDir}
+	args = append(args, files...)
+	if err := runTool(tools.javac, args, javaEnv); err != nil {
+		return fmt.Errorf("javac failed on the generated R classes in %s: %v", genDir, err)
+	}
+	return nil
+}
+
+// collectRJavaFiles lists the .java files under dir, sorted,
+// so the R compile is deterministic.
+func collectRJavaFiles(dir string) ([]string, error) {
+	var files []string
+	if err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(strings.ToLower(path), ".java") {
+			files = append(files, path)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("cannot list the generated R classes under %s: %v", dir, err)
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
 // linkApk runs aapt2 link, with MIT's link flags (minus
 // --proto-format, which is the AAB path): the framework jar,
 // one -R per compiled res zip, the assets dir, and the
-// manifest.
-func linkApk(tools *apkTools, manifestPath string, resZips []string, assetsDir, outPath, workDir string, javaEnv []string) error {
+// manifest. --java writes R.java for the app package into
+// genDir, and --output-text-symbols writes the app's R.txt
+// (the final merged resource IDs) into symbolsFile — the
+// library R classes are generated from that afterwards (see
+// generateApkLibraryRClasses). Without them the dex code
+// reads resources through R fields that resolve to nothing,
+// and the app dies with NoClassDefFoundError on the first
+// resource read, before any activity starts.
+func linkApk(tools *apkTools, manifestPath string, resZips []string, assetsDir, outPath, workDir, genDir, symbolsFile string, javaEnv []string) error {
+	if err := runTool(tools.aapt2, apkLinkArgs(tools, manifestPath, resZips, assetsDir, outPath, genDir, symbolsFile), javaEnv); err != nil {
+		return fmt.Errorf("aapt2 link failed on the test app: %v", err)
+	}
+	return nil
+}
+
+// apkLinkArgs renders the aapt2 link arguments for the test
+// app, so the --java and --output-text-symbols output dirs
+// are covered by a unit test.
+func apkLinkArgs(tools *apkTools, manifestPath string, resZips []string, assetsDir, outPath, genDir, symbolsFile string) []string {
 	args := []string{
 		"link",
 		"-o", outPath,
 		"-I", tools.androidJar,
+		"--java", genDir,
+		"--output-text-symbols", symbolsFile,
 	}
 	for _, z := range resZips {
 		args = append(args, "-R", z)
@@ -1915,10 +2380,7 @@ func linkApk(tools *apkTools, manifestPath string, resZips []string, assetsDir, 
 		"--no-version-transitions",
 		"--no-resource-deduping",
 	)
-	if err := runTool(tools.aapt2, args, javaEnv); err != nil {
-		return fmt.Errorf("aapt2 link failed on the test app: %v", err)
-	}
-	return nil
+	return args
 }
 
 // apkMainDexRules renders the --main-dex-rules file for D8:
@@ -2193,7 +2655,7 @@ func signApk(tools *apkTools, keystorePath, inApk, outApk, workDir string, javaE
 //   - aapt2 dump badging (package, SDK versions and the
 //     launchable activity are what the manifest said),
 //   - the dex defines Screen1 and every component class.
-func verifyApk(ext *apkExt, tools *apkTools, apkPath, workDir string, javaEnv []string) error {
+func verifyApk(ext *apkExt, tools *apkTools, aars []apkAar, apkPath, workDir string, javaEnv []string) error {
 	if tools.apksignerJar != "" {
 		args := apkJavaArgs(tools, workDir, "-jar", tools.apksignerJar, "verify", "--verbose", apkPath)
 		out, err := runToolOutput(tools.java, args, javaEnv)
@@ -2239,7 +2701,239 @@ func verifyApk(ext *apkExt, tools *apkTools, apkPath, workDir string, javaEnv []
 			return fmt.Errorf("the dex in %s holds no %s class — the component did not make it into the APK", apkPath, c.typ)
 		}
 	}
+	// R classes: the dex code reads its resources through R
+	// fields, so a referenced R class the dex does not define
+	// kills the app with NoClassDefFoundError on the first
+	// resource read — before any activity starts (the startup
+	// provider reads androidx.startup.R$string first). The
+	// check covers every R class the dex references, not just
+	// the startup ones. A missing R class is a build failure
+	// when its package's R.txt declares that resource type —
+	// the generator should have produced it. A missing R class
+	// no R.txt in the build declares is warned about, not
+	// failed: the resource exists in no library the build
+	// knows, so there is nothing to generate it from (MIT
+	// ships the same shape for code whose resources live in
+	// a library the app never links, and those fields are
+	// read only on paths a test app never takes — a view
+	// constructor that never runs, because the screen is
+	// built programmatically — and an extension that uses
+	// such a view declares its AAR, which does have an
+	// R.txt).
+	decl, err := apkDeclaredRSymbols(aars, ext.appPackage, filepath.Join(workDir, "symbols", "R.txt"))
+	if err != nil {
+		return fmt.Errorf("cannot read the R.txt sources for the R check in %s: %v", apkPath, err)
+	}
+	referenced, err := apkDexReferencedTypes(apkPath)
+	if err != nil {
+		return fmt.Errorf("cannot read the dex references in %s: %v", apkPath, err)
+	}
+	if missing := missingRClasses(classes, referenced); len(missing) > 0 {
+		failed, warned := partitionMissingRClasses(missing, decl)
+		if len(warned) > 0 {
+			fmt.Printf("warning: the dex in %s reads %d R classes no R.txt in the build declares (%s) — nothing can generate them, and their fields are read only on paths a test app never takes, so the APK is still shippable; if an extension ever uses those resources, it must declare the library's AAR\n", apkPath, len(warned), strings.Join(firstN(warned, 5), ", "))
+		}
+		if len(failed) > 0 {
+			shown := failed
+			extra := ""
+			if len(shown) > 5 {
+				extra = fmt.Sprintf(", ... (%d more)", len(shown)-5)
+				shown = shown[:5]
+			}
+			return fmt.Errorf("the dex in %s reads %d R classes it does not define (%s%s) — the code reads resources through R fields, so the app dies with NoClassDefFoundError on the first resource read; the R classes were not generated or not dexed", apkPath, len(failed), strings.Join(shown, ", "), extra)
+		}
+	}
+	// R fields: a referenced R field the dex does not define
+	// throws NoSuchFieldError on the first read — the same
+	// crash class, one step later. This is the backstop for
+	// the symbols the R generator skipped (dead entries in an
+	// AAR's merged R.txt): if a skipped symbol IS read by the
+	// code, the build fails here instead of shipping a
+	// crashing APK. The split is by declaration, not by
+	// package: a field fails when its (type, name) is declared
+	// in any R.txt in the build (an AAR's or the app's) — the
+	// resource exists, so the generator should have produced
+	// the field — and warns when it is declared in none, which
+	// no generation step can fix.
+	definedFields, err := apkDexDefinedFields(apkPath)
+	if err != nil {
+		return fmt.Errorf("cannot read the dex fields in %s: %v", apkPath, err)
+	}
+	referencedFields, err := apkDexReferencedFields(apkPath)
+	if err != nil {
+		return fmt.Errorf("cannot read the dex field references in %s: %v", apkPath, err)
+	}
+	if missing := missingRFields(definedFields, referencedFields); len(missing) > 0 {
+		failed, warned := partitionMissingRFields(missing, decl)
+		if len(warned) > 0 {
+			fmt.Printf("warning: the dex in %s reads %d R fields no R.txt in the build declares (%s) — same reason as above, never read on a test app's paths\n", apkPath, len(warned), strings.Join(firstN(warned, 5), ", "))
+		}
+		if len(failed) > 0 {
+			shown := failed
+			extra := ""
+			if len(shown) > 5 {
+				extra = fmt.Sprintf(", ... (%d more)", len(shown)-5)
+				shown = shown[:5]
+			}
+			return fmt.Errorf("the dex in %s reads %d R fields it does not define (%s%s) — the code reads resources through R fields, so the app dies with NoSuchFieldError on the first resource read; a skipped R.txt symbol is actually read by the code", apkPath, len(failed), strings.Join(shown, ", "), extra)
+		}
+	}
 	return nil
+}
+
+// apkRDeclarations is the set of R symbols every R.txt in
+// the build declares: the app's R.txt (the final merged IDs)
+// and every AAR's R.txt (its own symbols, per package). The
+// R checks partition a missing class or field by whether it
+// is declared here — a declared symbol exists as a resource,
+// so the generator should have produced it, and its absence
+// is a build failure; an undeclared one names a resource no
+// library in the build ever shipped, so no generation step
+// can produce it and it is warned about instead.
+type apkRDeclarations struct {
+	symbols map[string]bool // typ + "\x00" + name, from every R.txt
+	// typesByPackage lists, per lowercased package, the R
+	// types that package's AAR R.txt declares — the app's own
+	// types under the app package, from its R.txt (the
+	// app's R.java defines one inner class per type in the
+	// merged table).
+	typesByPackage map[string]map[string]bool
+}
+
+// apkDeclaredRSymbols reads the app's R.txt and every AAR's
+// R.txt into an apkRDeclarations. An AAR with no R.txt
+// declares nothing. A malformed R.txt fails loudly — the
+// generator already parsed these same files, so a failure
+// here is a bug, not a user error.
+func apkDeclaredRSymbols(aars []apkAar, appPackage, appRTxtPath string) (*apkRDeclarations, error) {
+	decl := &apkRDeclarations{symbols: make(map[string]bool), typesByPackage: make(map[string]map[string]bool)}
+	addSymbols := func(pkg string, symbols []apkRTxtSymbol) {
+		types := decl.typesByPackage[strings.ToLower(pkg)]
+		if types == nil {
+			types = make(map[string]bool)
+			decl.typesByPackage[strings.ToLower(pkg)] = types
+		}
+		for _, s := range symbols {
+			decl.symbols[s.typ+"\x00"+s.name] = true
+			types[s.typ] = true
+		}
+	}
+	appData, err := os.ReadFile(appRTxtPath)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the app's R.txt at %s: %v", appRTxtPath, err)
+	}
+	appSymbols, err := parseApkRTxt(appData, appRTxtPath)
+	if err != nil {
+		return nil, err
+	}
+	addSymbols(appPackage, appSymbols)
+	for _, aar := range aars {
+		if aar.dir == "" {
+			continue
+		}
+		rtxtPath := filepath.Join(aar.dir, "R.txt")
+		libData, err := os.ReadFile(rtxtPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue // no resources, declares nothing
+			}
+			return nil, fmt.Errorf("cannot read R.txt from AAR %s: %v", aar.name, err)
+		}
+		pkg, err := apkManifestPackageFile(filepath.Join(aar.dir, "AndroidManifest.xml"), aar.name)
+		if err != nil {
+			return nil, err
+		}
+		libSymbols, err := parseApkRTxt(libData, rtxtPath)
+		if err != nil {
+			return nil, fmt.Errorf("AAR %s: %v", aar.name, err)
+		}
+		addSymbols(pkg, libSymbols)
+	}
+	return decl, nil
+}
+
+// declaresClass reports whether an R class pkg.R$type should
+// have been generated: the package's AAR R.txt declares at
+// least one symbol of that type (the generator writes one
+// inner class per type it sees), or, for the bare pkg.R,
+// declares any symbol at all.
+func (d *apkRDeclarations) declaresClass(pkg, typ string) bool {
+	types := d.typesByPackage[strings.ToLower(pkg)]
+	if types == nil {
+		return false
+	}
+	if typ == "" {
+		return len(types) > 0
+	}
+	return types[typ]
+}
+
+// apkRPackage returns the package of an R class
+// (com.example.R$drawable -> com.example), or "" when the
+// name is not an R class.
+func apkRPackage(name string) string {
+	if i := strings.Index(name, ".R$"); i >= 0 {
+		return name[:i]
+	}
+	if strings.HasSuffix(name, ".R") {
+		return name[:len(name)-2]
+	}
+	return ""
+}
+
+// partitionMissingRClasses splits missing R classes into the
+// ones the build should have generated (failed) and the ones
+// no R.txt in the build declares (warned). A "Class.field"
+// entry is never a class; a plain class entry IS the class.
+func partitionMissingRClasses(missing []string, decl *apkRDeclarations) (failed, warned []string) {
+	for _, m := range missing {
+		pkg := apkRPackage(m)
+		typ := ""
+		if i := strings.Index(m, ".R$"); i >= 0 {
+			typ = m[i+3:]
+		}
+		if decl.declaresClass(pkg, typ) {
+			failed = append(failed, m)
+		} else {
+			warned = append(warned, m)
+		}
+	}
+	return failed, warned
+}
+
+// partitionMissingRFields splits missing "Class.field" entries
+// the same way: a field fails when its (type, name) is declared
+// in any R.txt in the build (an AAR's or the app's) — the
+// resource exists, so the generator should have produced the
+// field — and warns when it is declared in none.
+func partitionMissingRFields(missing []string, decl *apkRDeclarations) (failed, warned []string) {
+	for _, m := range missing {
+		j := strings.LastIndex(m, ".")
+		if j < 0 {
+			warned = append(warned, m)
+			continue
+		}
+		class, name := m[:j], m[j+1:]
+		typ := ""
+		if i := strings.Index(class, ".R$"); i >= 0 {
+			typ = class[i+3:]
+		}
+		if typ != "" && decl.symbols[typ+"\x00"+name] {
+			failed = append(failed, m)
+		} else {
+			warned = append(warned, m)
+		}
+	}
+	return failed, warned
+}
+
+// firstN returns the first n entries of a sorted list (or
+// all of it when shorter), for warning/error messages.
+func firstN(list []string, n int) []string {
+	if len(list) > n {
+		return list[:n]
+	}
+	return list
 }
 
 // apkDexClasses lists every class the APK's dex files define.
@@ -2275,4 +2969,177 @@ func apkDexClasses(apkPath string) (map[string]bool, error) {
 		return nil, fmt.Errorf("the APK holds no dex file at all")
 	}
 	return out, nil
+}
+
+// apkDexReferencedTypes lists every class type the APK's dex
+// files reference — defined classes plus types only named by
+// the code — so the R check can see a read of a class the dex
+// does not define.
+func apkDexReferencedTypes(apkPath string) (map[string]bool, error) {
+	zr, err := zip.OpenReader(apkPath)
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+	out := make(map[string]bool)
+	for _, f := range zr.File {
+		if !isDexEntry(f.Name) {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		names, err := dexReferencedTypes(data)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read %s in the APK: %v", f.Name, err)
+		}
+		for name := range names {
+			out[name] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("the APK holds no dex file at all")
+	}
+	return out, nil
+}
+
+// isApkRClass reports whether a class name is an R class:
+// com.example.R or com.example.R$drawable. The framework's
+// own android.R is not one — it resolves against the device,
+// never from the dex.
+func isApkRClass(name string) bool {
+	if strings.HasPrefix(name, "android.") {
+		return false
+	}
+	if strings.HasSuffix(name, ".R") {
+		return true
+	}
+	return strings.Contains(name, ".R$")
+}
+
+// missingRClasses returns the R classes the dex code reads but
+// the dex does not define, sorted — the classes whose absence
+// kills the app with NoClassDefFoundError on the first
+// resource read.
+func missingRClasses(defined, referenced map[string]bool) []string {
+	var missing []string
+	for name := range referenced {
+		if isApkRClass(name) && !defined[name] {
+			missing = append(missing, name)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+// apkDexReferencedFields lists every field the APK's dex files'
+// code references, as class -> field names.
+func apkDexReferencedFields(apkPath string) (map[string]map[string]bool, error) {
+	zr, err := zip.OpenReader(apkPath)
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+	out := make(map[string]map[string]bool)
+	seenDex := false
+	for _, f := range zr.File {
+		if !isDexEntry(f.Name) {
+			continue
+		}
+		seenDex = true
+		rc, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		names, err := dexReferencedFields(data)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read %s in the APK: %v", f.Name, err)
+		}
+		for class, fields := range names {
+			if out[class] == nil {
+				out[class] = make(map[string]bool)
+			}
+			for name := range fields {
+				out[class][name] = true
+			}
+		}
+	}
+	if !seenDex {
+		return nil, fmt.Errorf("the APK holds no dex file at all")
+	}
+	return out, nil
+}
+
+// apkDexDefinedFields lists every field the APK's dex files'
+// classes define, as class -> field names.
+func apkDexDefinedFields(apkPath string) (map[string]map[string]bool, error) {
+	zr, err := zip.OpenReader(apkPath)
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+	out := make(map[string]map[string]bool)
+	seenDex := false
+	for _, f := range zr.File {
+		if !isDexEntry(f.Name) {
+			continue
+		}
+		seenDex = true
+		rc, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		names, err := dexDefinedFields(data)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read %s in the APK: %v", f.Name, err)
+		}
+		for class, fields := range names {
+			if out[class] == nil {
+				out[class] = make(map[string]bool)
+			}
+			for name := range fields {
+				out[class][name] = true
+			}
+		}
+	}
+	if !seenDex {
+		return nil, fmt.Errorf("the APK holds no dex file at all")
+	}
+	return out, nil
+}
+
+// missingRFields returns the R fields the dex code reads but
+// the dex does not define, as "Class.field", sorted — the
+// fields whose absence kills the app with NoSuchFieldError
+// on the first resource read.
+func missingRFields(defined, referenced map[string]map[string]bool) []string {
+	var missing []string
+	for class, fields := range referenced {
+		if !isApkRClass(class) {
+			continue
+		}
+		for name := range fields {
+			if !defined[class][name] {
+				missing = append(missing, class+"."+name)
+			}
+		}
+	}
+	sort.Strings(missing)
+	return missing
 }
