@@ -756,10 +756,19 @@ func apkFeatureRequired(fragment string) bool {
 }
 
 // apkSlugFromAixName derives the test-app slug from the .aix
-// file name: strip the version suffix (-v1.0.0), take the last
-// dot segment, lowercase it, keep [a-z0-9_], and make sure it
-// starts with a letter — so "com.example.props.proptest-v1.0.aix"
-// becomes "proptest" and the app package is aixfy.test.proptest.
+// file name: strip the version suffix (-v1.0.0), drop the dots,
+// lowercase it, keep [a-z0-9_], and make sure it starts with a
+// letter — so "com.example.props.proptest-v1.0.aix" becomes
+// "comexamplepropsproptest" and the app package is
+// aixfy.test.comexamplepropsproptest. The FULL name is the slug,
+// not just the last segment: two extensions whose file names
+// share a trailing segment (com.example.props.proptest-v1.0.aix
+// vs com.other.proptest-v2.0.aix) used to map to the same slug,
+// package and output file, silently overwriting each other's
+// test APK. The package is the extension's identity, so the full
+// name is unique per extension. (Slugs change shape with this:
+// a test APK built before reinstalls as a separate app, since
+// its package differs — uninstall the old one if it lingers.)
 func apkSlugFromAixName(base string) string {
 	base = strings.TrimSuffix(base, ".aix")
 	if i := strings.LastIndex(base, "-v"); i > 0 {
@@ -767,9 +776,7 @@ func apkSlugFromAixName(base string) string {
 			base = base[:i]
 		}
 	}
-	if i := strings.LastIndexByte(base, '.'); i >= 0 {
-		base = base[i+1:]
-	}
+	base = strings.ReplaceAll(base, ".", "")
 	var b strings.Builder
 	for _, r := range strings.ToLower(base) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {

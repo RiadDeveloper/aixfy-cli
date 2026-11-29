@@ -18,11 +18,12 @@ import (
 
 func TestApkSlug(t *testing.T) {
 	cases := map[string]string{
-		"com.example.props.proptest-v1.0.aix": "proptest",
-		"com.riaddeveloper.admob-v1.0.0.aix":  "admob",
-		"com.example.myext.aix":               "myext",
+		"com.example.props.proptest-v1.0.aix": "comexamplepropsproptest",
+		"com.other.proptest-v2.0.aix":         "comotherproptest",
+		"com.riaddeveloper.admob-v1.0.0.aix":  "comriaddeveloperadmob",
+		"com.example.myext.aix":               "comexamplemyext",
 		"MyExt-v2.3.aix":                      "myext",
-		"com.example.9lives-v1.0.aix":         "ext9lives",
+		"com.example.9lives-v1.0.aix":         "comexample9lives",
 		"a.aix":                               "a",
 		".aix":                                "ext",
 	}
