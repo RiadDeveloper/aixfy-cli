@@ -1,7 +1,6 @@
 package analyzer
 
 import (
-	"aixfy/pkg/buildstate"
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
 	"archive/zip"
@@ -36,7 +35,6 @@ type SourceRule interface {
 
 // SourceRules holds the pre-compile checks. Append new ones here.
 var SourceRules = []SourceRule{
-	&VersionBumpRule{},
 	&DuplicateBlockRule{},
 	&BlockReturnTypeRule{},
 	&MinSdkApiRule{},
@@ -2259,38 +2257,7 @@ func checkBadType(base string) (bool, string) {
 }
 
 // ==========================================
-// 1. Version Bump Rule
-// ==========================================
-
-type VersionBumpRule struct{}
-
-func (r *VersionBumpRule) Name() string { return "Version Bump Check" }
-
-func (r *VersionBumpRule) Check(ctx *SourceContext) []Diagnostic {
-	if ctx.Fingerprint == "" || ctx.Cfg == nil {
-		return nil
-	}
-	st, err := buildstate.ReadLastBuild(ctx.FS)
-	if err != nil || st == nil {
-		return nil // no previous build to compare against
-	}
-	cur := buildstate.NormalizeVersion(ctx.Cfg.Version)
-	if cur != buildstate.NormalizeVersion(st.Version) {
-		return nil // version was bumped already
-	}
-	if ctx.Fingerprint == st.Fingerprint {
-		return nil // nothing changed since the last build
-	}
-	return []Diagnostic{{
-		Level:      "WARNING",
-		Message:    fmt.Sprintf("Code changed since the last build, but the version is still %s. Users who already installed this version will not get the update.", cur),
-		File:       "aixfy.yml",
-		Suggestion: "Bump `version:` in aixfy.yml before shipping the new build.",
-	}}
-}
-
-// ==========================================
-// 2. Duplicate Block Rule
+// 1. Duplicate Block Rule
 // ==========================================
 
 type DuplicateBlockRule struct{}
