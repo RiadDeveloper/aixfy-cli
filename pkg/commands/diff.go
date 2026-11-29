@@ -436,6 +436,9 @@ func printDiffComponents(w io.Writer, r *diffResult) {
 			if d.Renamed {
 				notes = append(notes, fmt.Sprintf("renamed from %s", d.OldName))
 			}
+			if d.OldCategory != d.NewCategory {
+				notes = append(notes, fmt.Sprintf("category %s -> %s", guardCategoryDisplay(d.OldCategory), guardCategoryDisplay(d.NewCategory)))
+			}
 			if compareGuardVersions(d.NewVersion, d.OldVersion) != 0 {
 				notes = append(notes, fmt.Sprintf("version %s -> %s", guardVersionDisplay(d.OldVersion), guardVersionDisplay(d.NewVersion)))
 			}

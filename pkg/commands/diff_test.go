@@ -146,6 +146,34 @@ func TestDiff_BlocksAddedRemovedChanged(t *testing.T) {
 	}
 }
 
+func TestDiff_CategoryChangeListed(t *testing.T) {
+	dir := t.TempDir()
+	oldAix := filepath.Join(dir, "old.aix")
+	newAix := filepath.Join(dir, "new.aix")
+	dex := []string{"com.example.check.DiffTest"}
+	writeDiffFixture(t, oldAix, `[{"name":"DiffTest","type":"com.example.check.DiffTest","version":"1","categoryString":"EXTENSION"}]`, dex, dex, nil)
+	writeDiffFixture(t, newAix, `[{"name":"DiffTest","type":"com.example.check.DiffTest","version":"1","categoryString":"LAYOUT"}]`, dex, dex, nil)
+	r, err := diffAix(oldAix, newAix)
+	if err != nil {
+		t.Fatalf("diffAix: %v", err)
+	}
+	if len(r.components) != 1 {
+		t.Fatalf("components = %+v, want the one DiffTest diff", r.components)
+	}
+	d := r.components[0]
+	if d.OldCategory != "EXTENSION" || d.NewCategory != "LAYOUT" {
+		t.Fatalf("categories = %q -> %q, want EXTENSION -> LAYOUT", d.OldCategory, d.NewCategory)
+	}
+	if len(r.blocks) != 0 {
+		t.Fatalf("blocks = %+v, want none — only the category changed", r.blocks)
+	}
+	var buf bytes.Buffer
+	printDiffResult(&buf, r)
+	if !strings.Contains(buf.String(), "category EXTENSION -> LAYOUT") {
+		t.Fatalf("printed summary does not name the category change:\n%s", buf.String())
+	}
+}
+
 func TestDiff_VersionBumpListed(t *testing.T) {
 	oldAix, newAix := diffFixturePair(t)
 	r, err := diffAix(oldAix, newAix)

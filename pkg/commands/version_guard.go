@@ -79,16 +79,18 @@ type guardBlockChange struct {
 // compares higher than the old one; Added means the component did
 // not exist before (no version to bump), Removed means it is gone.
 type guardComponentDiff struct {
-	Name       string
-	Type       string
-	OldVersion string
-	NewVersion string
-	Added      bool
-	Removed    bool
-	Renamed    bool
-	OldName    string
-	Bumped     bool
-	Blocks     []guardBlockChange
+	Name        string
+	Type        string
+	OldVersion  string
+	NewVersion  string
+	OldCategory string
+	NewCategory string
+	Added       bool
+	Removed     bool
+	Renamed     bool
+	OldName     string
+	Bumped      bool
+	Blocks      []guardBlockChange
 }
 
 // parseGuardComponents parses a components.json document the way
@@ -198,6 +200,16 @@ func guardVersionDisplay(v string) string {
 		return "(unknown)"
 	}
 	return v
+}
+
+// guardCategoryDisplay renders a categoryString for the diff: a
+// missing key prints as "(missing)" so it is never silently read
+// as EXTENSION.
+func guardCategoryDisplay(cat string) string {
+	if cat == "" {
+		return "(missing)"
+	}
+	return cat
 }
 
 // compareGuardVersions orders two version literals the way a
@@ -386,9 +398,10 @@ func diffGuardComponents(old, new []map[string]interface{}) []guardComponentDiff
 		newComp, ok := newByType[typ]
 		oldName, _ := oldComp["name"].(string)
 		oldVer := guardVersionString(oldComp["version"])
+		oldCat, _ := oldComp["categoryString"].(string)
 		if !ok {
 			diffs = append(diffs, guardComponentDiff{
-				Name: oldName, Type: typ, OldVersion: oldVer,
+				Name: oldName, Type: typ, OldVersion: oldVer, OldCategory: oldCat,
 				Removed: true,
 				Blocks:  diffBlocks(oldComp, map[string]interface{}{}),
 			})
@@ -396,8 +409,10 @@ func diffGuardComponents(old, new []map[string]interface{}) []guardComponentDiff
 		}
 		newName, _ := newComp["name"].(string)
 		newVer := guardVersionString(newComp["version"])
+		newCat, _ := newComp["categoryString"].(string)
 		diffs = append(diffs, guardComponentDiff{
 			Name: oldName, Type: typ, OldVersion: oldVer, NewVersion: newVer,
+			OldCategory: oldCat, NewCategory: newCat,
 			Renamed: oldName != "" && newName != "" && oldName != newName,
 			OldName: oldName,
 			Bumped:  compareGuardVersions(newVer, oldVer) > 0,
@@ -419,11 +434,13 @@ func diffGuardComponents(old, new []map[string]interface{}) []guardComponentDiff
 			continue
 		}
 		name, _ := newComp["name"].(string)
+		newCat, _ := newComp["categoryString"].(string)
 		diffs = append(diffs, guardComponentDiff{
 			Name: name, Type: typ,
-			NewVersion: guardVersionString(newComp["version"]),
-			Added:      true,
-			Blocks:     diffBlocks(map[string]interface{}{}, newComp),
+			NewVersion:  guardVersionString(newComp["version"]),
+			NewCategory: newCat,
+			Added:       true,
+			Blocks:      diffBlocks(map[string]interface{}{}, newComp),
 		})
 	}
 	return diffs
