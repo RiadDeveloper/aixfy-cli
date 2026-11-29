@@ -232,7 +232,9 @@ class itself, same as D8 does; the Cap fixture runs on JVM 17/21/25.)
   the dropped annotations — OneSignal `--r8` 4,133,682 →
   3,868,521 B, `--proguard` 4,668,321 → 3,980,349 B; AdMob
   `--r8` 1,642,927 → 1,642,024 B. Shipped stack traces lose
-  file/line info, and no mapping file is retained.
+  file/line info; the shrinker's mapping file is saved next to
+  the `.aix` and retraced with `aixfy retrace` (feature 7,
+  2026-11-29).
   The fixture `~/workspace/aixfy-test-projects/NativeTest/` (real
   ELF .so per ABI, built with NDK r28c `-g -Oz`) builds to 14,252 B
   stripped vs 70,020 B with `strip: false`.

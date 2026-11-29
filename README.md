@@ -733,7 +733,7 @@ On the R8 path only (`-s`), the build runs an ASM post-pass over the shrunk jar 
 
 Measured on AdMob: `--r8` went from 1,913,651 B to 1,642,869 B.
 
-The deliberate tradeoff: stack traces from the shipped extension lose file names and line numbers (class and method still report). No mapping file is retained, so there is nothing to retrace them with.
+The deliberate tradeoff: stack traces from the shipped extension lose file names and line numbers (class and method still report). The shrinker's mapping file is saved next to the `.aix` in `out/` (`out/com.example.myext-v1.0.mapping.txt` pairs with `out/com.example.myext-v1.0.aix`), so a shipped trace can be retraced with [`aixfy retrace`](#aixfy-retrace).
 
 #### Limits, verified against MIT's source
 
