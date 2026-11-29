@@ -406,7 +406,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			builder.forceRebuild = forceFlag
 			builder.againstAix = againstFlag
 			if watchFlag {
-				os.Exit(watchAndBuild(fs, lgr, lib, debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, forceFlag, alphabeticalFlag))
+				os.Exit(watchAndBuild(fs, lgr, lib, debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, forceFlag, alphabeticalFlag, againstFlag))
 			}
 			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, alphabeticalFlag))
 		},

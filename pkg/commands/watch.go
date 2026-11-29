@@ -107,7 +107,7 @@ func changedFiles(old, new map[string]fileState) []string {
 // (no extra dependency), so it works the same on Windows, macOS and Linux.
 // A failed build does not stop the watcher — fix the error, save, and it
 // rebuilds.
-func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services.LibService, debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool, force bool, alphabetical bool) int {
+func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services.LibService, debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool, force bool, alphabetical bool, against string) int {
 	if _, err := os.Stat(fs.SrcDir()); os.IsNotExist(err) {
 		lgr.Err("No src/ directory found — run this inside an extension project.")
 		return 1
@@ -116,6 +116,12 @@ func watchAndBuild(fs *services.FileService, lgr *services.Logger, lib *services
 	rebuild := func() int {
 		builder := NewBuildCommand(fs, lgr, lib)
 		builder.forceRebuild = force
+		// The version-bump guard compares against this .aix on
+		// every rebuild, not just the first: without it, a
+		// --against passed to watch mode is silently ignored
+		// (the plain build path sets builder.againstAix, the
+		// watcher never did).
+		builder.againstAix = against
 		return builder.Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven, minSdk, kt, versionedAix, alphabetical)
 	}
 
