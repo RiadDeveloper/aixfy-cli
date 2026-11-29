@@ -17,6 +17,7 @@ type classConstantPool struct {
 	classes      map[int]int // CONSTANT_Class index -> name index
 	nameAndTypes map[int]int // CONSTANT_NameAndType index -> name index
 	methodrefs   []classMethodref
+	poolEnd      int // byte offset just past the constant pool
 }
 
 type classMethodref struct{ classIdx, ntIdx int }
@@ -109,6 +110,7 @@ func parseClassConstantPool(data []byte) (*classConstantPool, bool) {
 			return nil, false
 		}
 	}
+	cp.poolEnd = off
 	return cp, true
 }
 
@@ -120,6 +122,55 @@ func (cp *classConstantPool) className(classIdx int) string {
 		return ""
 	}
 	return cp.utf8[nameIdx]
+}
+
+// classSuperAndInterfaces returns the internal names (e.g.
+// "java/lang/Object") of a .class file's superclass and interfaces,
+// or ok=false when the bytes do not parse. A class with no
+// superclass (java/lang/Object itself) reports super "".
+//
+// The parse shares parseClassConstantPool's walk; like the other
+// helpers here, malformed input returns false so the caller treats
+// it as "no match" — the downstream tool (here ProGuard itself)
+// reports the real problem, so a parse failure can never silently
+// drop a class the build needs.
+func classSuperAndInterfaces(data []byte) (super string, ifaces []string, ok bool) {
+	cp, ok := parseClassConstantPool(data)
+	if !ok {
+		return "", nil, false
+	}
+	off := cp.poolEnd
+	u16 := func() (int, bool) {
+		if off+2 > len(data) {
+			return 0, false
+		}
+		v := int(binary.BigEndian.Uint16(data[off : off+2]))
+		off += 2
+		return v, true
+	}
+	if _, ok := u16(); !ok { // access_flags
+		return "", nil, false
+	}
+	if _, ok := u16(); !ok { // this_class
+		return "", nil, false
+	}
+	superIdx, ok := u16() // super_class (0 = none)
+	if !ok {
+		return "", nil, false
+	}
+	super = cp.className(superIdx)
+	n, ok := u16() // interfaces_count
+	if !ok {
+		return "", nil, false
+	}
+	for i := 0; i < n; i++ {
+		idx, ok := u16()
+		if !ok {
+			return "", nil, false
+		}
+		ifaces = append(ifaces, cp.className(idx))
+	}
+	return super, ifaces, true
 }
 
 // classRefsKotlin reports whether a .class file has a symbolic

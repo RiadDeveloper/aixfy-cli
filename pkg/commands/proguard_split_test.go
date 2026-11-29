@@ -1,0 +1,192 @@
+package commands
+
+import (
+	"archive/zip"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// Minimal hand-built .class files (verified with javap): a public
+// interface test.Iface, test.Impl and test.Proxy implementing it,
+// test.Other, test.Sub extending test.Gone, and test.Gone. No
+// methods or fields — just enough constant pool for the superclass
+// / interface parse.
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatalf("bad fixture hex: %v", err)
+	}
+	return b
+}
+
+var (
+	splitIface = "cafebabe00000034000501000a746573742f49666163650700010100106a6176612f6c616e672f4f626a65637407000306010002000400000000000000000000"
+	splitImpl  = "cafebabe000000340007010009746573742f496d706c0700010100106a6176612f6c616e672f4f626a65637407000301000a746573742f4966616365070005002100020004000100060000000000000000"
+	splitProxy = "cafebabe00000034000701000a746573742f50726f78790700010100106a6176612f6c616e672f4f626a65637407000301000a746573742f4966616365070005002100020004000100060000000000000000"
+	splitOther = "cafebabe00000034000501000a746573742f4f746865720700010100106a6176612f6c616e672f4f626a65637407000300210002000400000000000000000000"
+	splitSub   = "cafebabe000000340005010008746573742f537562070001010009746573742f476f6e6507000300210002000400000000000000000000"
+	splitGone  = "cafebabe000000340005010009746573742f476f6e650700010100106a6176612f6c616e672f4f626a65637407000300210002000400000000000000000000"
+)
+
+func TestClassSuperAndInterfaces(t *testing.T) {
+	sup, ifaces, ok := classSuperAndInterfaces(mustHex(t, splitImpl))
+	if !ok {
+		t.Fatal("Impl did not parse")
+	}
+	if sup != "java/lang/Object" {
+		t.Errorf("Impl super = %q, want java/lang/Object", sup)
+	}
+	if len(ifaces) != 1 || ifaces[0] != "test/Iface" {
+		t.Errorf("Impl interfaces = %v, want [test/Iface]", ifaces)
+	}
+	sup, ifaces, ok = classSuperAndInterfaces(mustHex(t, splitIface))
+	if !ok {
+		t.Fatal("Iface did not parse")
+	}
+	if sup != "java/lang/Object" || len(ifaces) != 0 {
+		t.Errorf("Iface super=%q ifaces=%v, want java/lang/Object and none", sup, ifaces)
+	}
+	sup, ifaces, ok = classSuperAndInterfaces(mustHex(t, splitSub))
+	if !ok {
+		t.Fatal("Sub did not parse")
+	}
+	if sup != "test/Gone" {
+		t.Errorf("Sub super = %q, want test/Gone", sup)
+	}
+	if _, _, ok := classSuperAndInterfaces([]byte("not a class")); ok {
+		t.Error("garbage bytes parsed as a class")
+	}
+}
+
+func writeSplitTestJar(t *testing.T, path string, entries map[string]string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for name, hexBytes := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(mustHex(t, hexBytes)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func splitJarEntries(t *testing.T, path string) []string {
+	t.Helper()
+	r, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var names []string
+	for _, f := range r.File {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+// The NearbyShare shape: the library jar carries the interface and
+// a $Default-style implementor with no program copy, the program
+// jar carries the interface. Only the interface is stripped.
+func TestProguardSplitClasses(t *testing.T) {
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "lib.jar")
+	writeSplitTestJar(t, lib, map[string]string{
+		"test/Iface.class": splitIface,
+		"test/Impl.class":  splitImpl,
+	})
+	prog := filepath.Join(dir, "prog.jar")
+	writeSplitTestJar(t, prog, map[string]string{
+		"test/Iface.class": splitIface,
+		"test/Other.class": splitOther,
+	})
+	strip, err := proguardSplitClasses([]string{lib}, prog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strip) != 1 || !strip["test/Iface.class"] {
+		t.Errorf("strip = %v, want only test/Iface.class", strip)
+	}
+}
+
+// A library class that ALSO has a program copy is deduped by
+// ProGuard (the program copy wins), so its supertypes never count:
+// the interface survives when only the deduped Proxy implements
+// it in the library.
+func TestProguardSplitClassesDedupedLibraryClass(t *testing.T) {
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "lib.jar")
+	writeSplitTestJar(t, lib, map[string]string{
+		"test/Iface.class": splitIface,
+		"test/Proxy.class": splitProxy,
+	})
+	prog := filepath.Join(dir, "prog.jar")
+	writeSplitTestJar(t, prog, map[string]string{
+		"test/Iface.class": splitIface,
+		"test/Proxy.class": splitProxy,
+		"test/Other.class": splitOther,
+	})
+	strip, err := proguardSplitClasses([]string{lib}, prog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strip) != 0 {
+		t.Errorf("strip = %v, want empty (Proxy is deduped, its supertype does not count)", strip)
+	}
+}
+
+// No library copy of the supertype, no strip: dropping the class
+// would delete it from the build entirely instead of leaving the
+// library copy to serve.
+func TestProguardSplitClassesNoLibraryCopy(t *testing.T) {
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "lib.jar")
+	writeSplitTestJar(t, lib, map[string]string{
+		"test/Sub.class": splitSub,
+	})
+	prog := filepath.Join(dir, "prog.jar")
+	writeSplitTestJar(t, prog, map[string]string{
+		"test/Gone.class":  splitGone,
+		"test/Other.class": splitOther,
+	})
+	strip, err := proguardSplitClasses([]string{lib}, prog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strip) != 0 {
+		t.Errorf("strip = %v, want empty (Gone has no library copy)", strip)
+	}
+}
+
+func TestStripClassesFromJar(t *testing.T) {
+	dir := t.TempDir()
+	prog := filepath.Join(dir, "prog.jar")
+	writeSplitTestJar(t, prog, map[string]string{
+		"test/Iface.class": splitIface,
+		"test/Other.class": splitOther,
+	})
+	if err := stripClassesFromJar(prog, map[string]bool{"test/Iface.class": true}); err != nil {
+		t.Fatal(err)
+	}
+	got := splitJarEntries(t, prog)
+	if len(got) != 1 || got[0] != "test/Other.class" {
+		t.Errorf("entries after strip = %v, want [test/Other.class]", got)
+	}
+	if err := stripClassesFromJar(prog, map[string]bool{}); err != nil {
+		t.Fatal(err)
+	}
+}

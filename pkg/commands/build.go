@@ -3076,6 +3076,16 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	}
 	libraryJars = append([]string{androidJar}, libraryJars...)
 
+	// ProGuard refuses to run when a library class extends or
+	// implements a program class. FP1-1's scope promotion can
+	// newly merge such a class into the program jar (a class MIT's
+	// runtime already ships, e.g. the support-v4 AIDL interfaces
+	// in NearbyShare) — strip exactly those classes first; the
+	// library copy serves at runtime. See proguard_split.go.
+	if err := bc.stripProguardSplitClasses(artJarPath, libraryJars); err != nil {
+		return err
+	}
+
 	rules, err := bc.gatherProguardRules(cfg)
 	if err != nil {
 		return err
