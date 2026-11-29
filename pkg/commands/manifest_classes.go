@@ -3,10 +3,16 @@ package commands
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/xml"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+
+	"aixfy/pkg/config"
+	"aixfy/pkg/resolver"
 )
 
 // Manifest class check — every class the merged manifest or the
@@ -28,6 +34,26 @@ import (
 // Suggestions come from the real jar contents, never a hardcoded
 // list: a jar is a zip of classes, so listing and matching is
 // straightforward.
+//
+// One exception, and it is narrow on purpose: a class declared
+// ONLY in a dependency AAR's manifest — never in the extension's
+// own src/AndroidManifest.xml and never in its @Uses*
+// annotations — is a phantom declaration by a third-party AAR,
+// not a typo by the extension author. Google's own
+// play-services-nearby 19.5.1 declares
+// com.google.android.gms.nearby.exposurenotification.WakeUpService
+// in its manifest while shipping no such class in its
+// classes.jar; failing on it would make the extension
+// unbuildable through no fault of the author's, and the author
+// cannot fix Google's AAR. Such a class warns LOUDLY, naming
+// the class and the AAR that declares it, and the build
+// continues with the declaration passed through exactly as the
+// AAR wrote it. Anything whose provenance cannot be determined
+// — the extension's own manifest unreadable, no dependency
+// manifests to consult — fails closed, exactly as before. The
+// extension's own declarations never get the exemption: a typo
+// in the author's own manifest or annotations still fails the
+// build.
 //
 // The annotation processor is NOT touched by this: it only reads
 // the annotations; the check consumes its output
@@ -289,6 +315,160 @@ func suggestClasses(missing string, classes []string) []string {
 	return out
 }
 
+// manifestClassesFromData parses one AndroidManifest.xml and
+// returns every class it declares (the application subclass,
+// backup agent, manage-space activity, app component factory,
+// activities + aliases, services, receivers, providers,
+// instrumentations), with relative names resolved against the
+// manifest's own package. One parser reads the merged manifest,
+// the extension's own manifest, and each dependency AAR's
+// manifest, so a name resolves the same way wherever it is
+// read: the merger already resolved each library's relative
+// names against that library's package before merging, so the
+// merged manifest and the AAR manifest agree on the
+// fully-qualified name.
+func manifestClassesFromData(data []byte) ([]string, error) {
+	type ManifestComponent struct {
+		Name               string `xml:"http://schemas.android.com/apk/res/android name,attr"`
+		ParentActivityName string `xml:"http://schemas.android.com/apk/res/android parentActivityName,attr"`
+		TargetActivity     string `xml:"http://schemas.android.com/apk/res/android targetActivity,attr"`
+	}
+	type ManifestApplication struct {
+		Name                string              `xml:"http://schemas.android.com/apk/res/android name,attr"`
+		BackupAgent         string              `xml:"http://schemas.android.com/apk/res/android backupAgent,attr"`
+		ManageSpaceActivity string              `xml:"http://schemas.android.com/apk/res/android manageSpaceActivity,attr"`
+		AppComponentFactory string              `xml:"http://schemas.android.com/apk/res/android appComponentFactory,attr"`
+		Activities          []ManifestComponent `xml:"activity"`
+		ActivityAliases     []ManifestComponent `xml:"activity-alias"`
+		Services            []ManifestComponent `xml:"service"`
+		Receivers           []ManifestComponent `xml:"receiver"`
+		Providers           []ManifestComponent `xml:"provider"`
+	}
+	type ManifestXML struct {
+		Package          string              `xml:"package,attr"`
+		Application      ManifestApplication `xml:"application"`
+		Instrumentations []ManifestComponent `xml:"instrumentation"`
+	}
+
+	var m ManifestXML
+	if err := xml.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+
+	// Manifest class names are usually relative (".Bar", or a bare
+	// "Bar"): expand them against the manifest's package, or the
+	// keep rule becomes the invalid `-keep class .Bar`.
+	resolve := func(name string) string {
+		if name == "" {
+			return ""
+		}
+		if strings.HasPrefix(name, ".") {
+			return m.Package + name
+		}
+		if !strings.Contains(name, ".") {
+			if m.Package == "" {
+				return name
+			}
+			return m.Package + "." + name
+		}
+		return name
+	}
+
+	var classes []string
+	add := func(name string) {
+		if name != "" {
+			classes = append(classes, resolve(name))
+		}
+	}
+	addClasses := func(components []ManifestComponent) {
+		for _, c := range components {
+			add(c.Name)
+		}
+	}
+	add(m.Application.Name)
+	// Application-level class attributes (same set rewriteManifestXML
+	// in resrename.go treats as class names): without these, a
+	// backup agent, manage-space activity or app component factory
+	// is renamed/stripped while the manifest still names it.
+	add(m.Application.BackupAgent)
+	add(m.Application.ManageSpaceActivity)
+	add(m.Application.AppComponentFactory)
+	for _, c := range m.Application.Activities {
+		add(c.Name)
+		add(c.ParentActivityName)
+	}
+	for _, c := range m.Application.ActivityAliases {
+		add(c.Name)
+		add(c.TargetActivity)
+	}
+	addClasses(m.Application.Services)
+	addClasses(m.Application.Receivers)
+	addClasses(m.Application.Providers)
+	addClasses(m.Instrumentations)
+
+	return classes, nil
+}
+
+// manifestClassesFromFile is manifestClassesFromData for a
+// manifest file on disk.
+func manifestClassesFromFile(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	classes, err := manifestClassesFromData(data)
+	if err != nil {
+		return nil, fmt.Errorf("could not parse the manifest at %s: %w", path, err)
+	}
+	return classes, nil
+}
+
+// aarDeclaredClasses parses every dependency AAR's extracted
+// manifest once and returns, for each class it declares, the
+// coordinates of the AARs declaring it. It uses the same
+// dependency enumeration as the manifest merger, so the set of
+// manifests consulted here is exactly the set whose
+// declarations landed in the merged manifest. A nil lib (unit
+// tests) yields an empty map: with no dependency manifests to
+// consult, no exemption can be attributed and the check fails
+// closed, as before. An AAR manifest that cannot be read or
+// parsed is skipped: the merger reads the same files, so a
+// declaration the merged manifest carries cannot have come
+// from a manifest the merger could not read.
+func (bc *BuildCommand) aarDeclaredClasses(cfg *config.Config) (map[string][]string, error) {
+	declared := make(map[string][]string)
+	if bc.lib == nil {
+		return declared, nil
+	}
+	deps, err := bc.lib.ExtensionDependencies(cfg, false, false, true)
+	if err != nil {
+		return nil, err
+	}
+	for _, art := range deps {
+		if art.Packaging != "aar" {
+			continue
+		}
+		if art.Scope != resolver.ScopeRuntime && art.Scope != resolver.ScopeCompile {
+			continue
+		}
+		dir := extractedAarDirFor(bc.fs, art)
+		if dir == "" {
+			continue
+		}
+		classes, err := manifestClassesFromFile(filepath.Join(dir, "AndroidManifest.xml"))
+		if err != nil {
+			continue
+		}
+		for _, class := range classes {
+			declared[class] = append(declared[class], art.Coordinate)
+		}
+	}
+	for class := range declared {
+		sort.Strings(declared[class])
+	}
+	return declared, nil
+}
+
 // declaredManifestClasses collects every class the build
 // declares in a manifest — the merged AndroidManifest.xml and
 // the @Uses* annotations — with where each one was declared, so
@@ -328,7 +508,14 @@ func (bc *BuildCommand) declaredManifestClasses() (map[string][]string, error) {
 // AARs shipped whole are covered by their own classes.jar.
 // Callers run this right after the merge, before relocation and
 // before R8/ProGuard, so the jar still holds the original names.
-func (bc *BuildCommand) validateManifestClasses(artJarPath string) error {
+//
+// The one exception is the AAR phantom exemption (see the file
+// comment): a missing class declared ONLY by a dependency AAR's
+// manifest warns loudly and the build continues; a missing class
+// the extension's own code declares — its own manifest or its
+// @Uses* annotations — or one whose provenance cannot be
+// determined, fails the build as before.
+func (bc *BuildCommand) validateManifestClasses(cfg *config.Config, artJarPath string) error {
 	declared, err := bc.declaredManifestClasses()
 	if err != nil {
 		return err
@@ -380,8 +567,79 @@ func (bc *BuildCommand) validateManifestClasses(artJarPath string) error {
 		return nil
 	}
 	sort.Strings(missing)
+
+	// Split the missing classes by provenance. "Own" is every
+	// class the extension's own code declares: its own
+	// src/AndroidManifest.xml, and its @Uses* annotations. The
+	// build infos cannot be taken at face value for the second
+	// half: the processor copies the merged manifest's
+	// components into component_build_infos.json too (so MIT's
+	// CreateManifest writes them into the app manifest), which
+	// means an AAR-declared component also shows up there
+	// wearing an "@Uses*" label. A build-info class counts as
+	// the author's own annotation only when the merged manifest
+	// does NOT declare it — @Uses* classes never reach the
+	// merged manifest, which is built from the src manifest
+	// plus the AAR manifests alone. When the extension's own
+	// manifest cannot be read, provenance cannot be proven for
+	// any class, so nothing is exempted and the check fails
+	// closed, exactly as before.
+	own := make(map[string]bool)
+	mergedClasses, err := bc.getManifestClasses()
+	if err != nil {
+		return err
+	}
+	merged := make(map[string]bool, len(mergedClasses))
+	for _, class := range mergedClasses {
+		merged[class] = true
+	}
+	for _, class := range bc.getBuildInfoClasses() {
+		if !merged[class] {
+			own[class] = true
+		}
+	}
+	ownKnown := true
+	if srcClasses, err := manifestClassesFromFile(filepath.Join(bc.fs.SrcDir(), "AndroidManifest.xml")); err == nil {
+		for _, class := range srcClasses {
+			own[class] = true
+		}
+	} else {
+		ownKnown = false
+	}
+	var fail, exempt []string
+	exemptDeclarants := make(map[string][]string)
+	if ownKnown {
+		aarDeclared, err := bc.aarDeclaredClasses(cfg)
+		if err != nil {
+			return fmt.Errorf("cannot list dependency AAR manifests while checking manifest classes: %v", err)
+		}
+		for _, class := range missing {
+			if own[class] {
+				fail = append(fail, class)
+			} else if declarants := aarDeclared[class]; len(declarants) > 0 {
+				exempt = append(exempt, class)
+				exemptDeclarants[class] = declarants
+			} else {
+				// Declared nowhere the check can attribute:
+				// fail closed rather than guess.
+				fail = append(fail, class)
+			}
+		}
+	} else {
+		fail = missing
+	}
+	if len(exempt) > 0 {
+		var lines []string
+		for _, class := range exempt {
+			lines = append(lines, fmt.Sprintf("  - %q is declared in the manifest of %s, but that AAR ships no such class — a phantom declaration by the AAR, not a typo in this extension. The build continues: the author cannot fix a third-party AAR's manifest, and the declaration is passed through exactly as the AAR wrote it.", class, strings.Join(exemptDeclarants[class], ", ")))
+		}
+		bc.lgr.Warn("manifest declares classes that no shipped jar contains, declared only by a dependency AAR's manifest (not by this extension's code):\n" + strings.Join(lines, "\n"))
+	}
+	if len(fail) == 0 {
+		return nil
+	}
 	var lines []string
-	for _, class := range missing {
+	for _, class := range fail {
 		line := fmt.Sprintf("manifest declares class %q (%s) but no such class exists in the jars the .aix ships — the manifest must name the class exactly as it appears in the jar (fully-qualified name)", class, strings.Join(declared[class], " and "))
 		if sug := suggestClasses(class, sorted); len(sug) > 0 {
 			quoted := make([]string, len(sug))

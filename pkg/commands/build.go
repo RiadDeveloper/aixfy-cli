@@ -6,7 +6,6 @@ import (
 	"compress/flate"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -970,8 +969,10 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// merge and before relocation and R8/ProGuard rename
 	// anything (see manifest_classes.go). A missing class fails
 	// the build loudly with the closest real class names as
-	// suggestions.
-	if err := bc.validateManifestClasses(artJarPath); err != nil {
+	// suggestions — unless it is declared only by a dependency
+	// AAR's manifest, which warns loudly instead (see the
+	// AAR phantom exemption in manifest_classes.go).
+	if err := bc.validateManifestClasses(cfg, artJarPath); err != nil {
 		bc.catchAndStop(err)
 		return 1
 	}
@@ -5420,84 +5421,13 @@ func (bc *BuildCommand) getManifestClasses() ([]string, error) {
 		readPath = srcPath
 	}
 
-	type ManifestComponent struct {
-		Name               string `xml:"http://schemas.android.com/apk/res/android name,attr"`
-		ParentActivityName string `xml:"http://schemas.android.com/apk/res/android parentActivityName,attr"`
-		TargetActivity     string `xml:"http://schemas.android.com/apk/res/android targetActivity,attr"`
-	}
-	type ManifestApplication struct {
-		Name                string              `xml:"http://schemas.android.com/apk/res/android name,attr"`
-		BackupAgent         string              `xml:"http://schemas.android.com/apk/res/android backupAgent,attr"`
-		ManageSpaceActivity string              `xml:"http://schemas.android.com/apk/res/android manageSpaceActivity,attr"`
-		AppComponentFactory string              `xml:"http://schemas.android.com/apk/res/android appComponentFactory,attr"`
-		Activities          []ManifestComponent `xml:"activity"`
-		ActivityAliases     []ManifestComponent `xml:"activity-alias"`
-		Services            []ManifestComponent `xml:"service"`
-		Receivers           []ManifestComponent `xml:"receiver"`
-		Providers           []ManifestComponent `xml:"provider"`
-	}
-	type ManifestXML struct {
-		Package          string              `xml:"package,attr"`
-		Application      ManifestApplication `xml:"application"`
-		Instrumentations []ManifestComponent `xml:"instrumentation"`
-	}
-
-	var m ManifestXML
-	if err := xml.Unmarshal(data, &m); err != nil {
+	// The parsing itself lives in manifest_classes.go, so the
+	// merged manifest, the extension's own manifest, and each
+	// dependency AAR's manifest all resolve names the same way.
+	classes, err := manifestClassesFromData(data)
+	if err != nil {
 		return nil, fmt.Errorf("could not parse the manifest at %s: %w", readPath, err)
 	}
-
-	// Manifest class names are usually relative (".Bar", or a bare
-	// "Bar"): expand them against the manifest's package, or the
-	// keep rule becomes the invalid `-keep class .Bar`.
-	resolve := func(name string) string {
-		if name == "" {
-			return ""
-		}
-		if strings.HasPrefix(name, ".") {
-			return m.Package + name
-		}
-		if !strings.Contains(name, ".") {
-			if m.Package == "" {
-				return name
-			}
-			return m.Package + "." + name
-		}
-		return name
-	}
-
-	var classes []string
-	add := func(name string) {
-		if name != "" {
-			classes = append(classes, resolve(name))
-		}
-	}
-	addClasses := func(components []ManifestComponent) {
-		for _, c := range components {
-			add(c.Name)
-		}
-	}
-	add(m.Application.Name)
-	// Application-level class attributes (same set rewriteManifestXML
-	// in resrename.go treats as class names): without these, a
-	// backup agent, manage-space activity or app component factory
-	// is renamed/stripped while the manifest still names it.
-	add(m.Application.BackupAgent)
-	add(m.Application.ManageSpaceActivity)
-	add(m.Application.AppComponentFactory)
-	for _, c := range m.Application.Activities {
-		add(c.Name)
-		add(c.ParentActivityName)
-	}
-	for _, c := range m.Application.ActivityAliases {
-		add(c.Name)
-		add(c.TargetActivity)
-	}
-	addClasses(m.Application.Services)
-	addClasses(m.Application.Receivers)
-	addClasses(m.Application.Providers)
-	addClasses(m.Instrumentations)
-
 	return classes, nil
 }
 

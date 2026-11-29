@@ -188,14 +188,14 @@ func TestValidateManifestClasses_ValidPassesTypoFails(t *testing.T) {
 
 	// Valid declarations pass.
 	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","activities":["<activity android:name=\"com.example.MainActivity\" />"]}]`)
-	if err := bc.validateManifestClasses(jar); err != nil {
+	if err := bc.validateManifestClasses(nil, jar); err != nil {
 		t.Fatalf("valid declarations must pass, got: %v", err)
 	}
 
 	// A one-letter typo in an @UsesActivities declaration fails
 	// loudly, naming the class and suggesting the real one.
 	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","activities":["<activity android:name=\"com.example.TypoActivty\" />"]}]`)
-	err = bc.validateManifestClasses(jar)
+	err = bc.validateManifestClasses(nil, jar)
 	if err == nil {
 		t.Fatal("typo'd activity must fail the check")
 	}
@@ -220,7 +220,7 @@ func TestValidateManifestClasses_ValidPassesTypoFails(t *testing.T) {
     </application>
 </manifest>`)
 	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","activities":[]}]`)
-	err = bc.validateManifestClasses(jar)
+	err = bc.validateManifestClasses(nil, jar)
 	if err == nil {
 		t.Fatal("missing manifest activity must fail the check")
 	}
@@ -230,5 +230,130 @@ func TestValidateManifestClasses_ValidPassesTypoFails(t *testing.T) {
 	}
 	if !strings.Contains(msg, "no class with a similar name") {
 		t.Fatalf("error must say there is no similar class, got: %s", msg)
+	}
+}
+
+func TestManifestClassesFromData_ResolvesRelativeNames(t *testing.T) {
+	data := []byte(`<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <application android:name=".LibApp" android:backupAgent="BackupAgent">
+        <activity android:name=".MainActivity" android:parentActivityName="com.example.lib.ParentActivity" />
+        <activity-alias android:name="AliasActivity" android:targetActivity=".MainActivity" />
+        <service android:name="com.example.lib.HelperService" />
+        <receiver android:name=".BootReceiver" />
+        <provider android:name="com.example.lib.DataProvider" />
+    </application>
+    <instrumentation android:name=".TestRunner" />
+</manifest>`)
+	got, err := manifestClassesFromData(data)
+	if err != nil {
+		t.Fatalf("manifestClassesFromData: %v", err)
+	}
+	want := []string{
+		"com.example.lib.LibApp",
+		"com.example.lib.BackupAgent",
+		"com.example.lib.MainActivity",
+		"com.example.lib.ParentActivity",
+		"com.example.lib.AliasActivity",
+		// The alias's targetActivity names MainActivity again:
+		// the parser lists every declaration, it does not dedup.
+		"com.example.lib.MainActivity",
+		"com.example.lib.HelperService",
+		"com.example.lib.BootReceiver",
+		"com.example.lib.DataProvider",
+		"com.example.lib.TestRunner",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("classes = %v, want %v", got, want)
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Fatalf("classes[%d] = %q, want %q (full: %v)", i, got[i], w, got)
+		}
+	}
+}
+
+func writeTestSrcManifest(t *testing.T, fs *services.FileService, content string) {
+	t.Helper()
+	if err := os.MkdirAll(fs.SrcDir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.SrcDir(), "AndroidManifest.xml"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A missing class the merged manifest declares but no source
+// can attribute — the extension's own manifest is silent about
+// it and there is no dependency manifest to consult (no lib
+// here) — must fail closed, exactly as before the exemption.
+func TestValidateManifestClasses_UnattributedMissingClassFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar := filepath.Join(dir, "AndroidRuntime.jar")
+	writeManifestTestJar(t, jar, []string{"com/example/MainActivity.class"})
+	writeTestMergedManifest(t, fs, `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">
+    <application>
+        <activity android:name=".MainActivity" />
+        <service android:name="com.example.GhostService" />
+    </application>
+</manifest>`)
+	writeTestSrcManifest(t, fs, `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">
+    <application>
+        <activity android:name=".MainActivity" />
+    </application>
+</manifest>`)
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","activities":[]}]`)
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	err = bc.validateManifestClasses(nil, jar)
+	if err == nil {
+		t.Fatal("an unattributed missing class must fail the check")
+	}
+	if !strings.Contains(err.Error(), "com.example.GhostService") {
+		t.Fatalf("error must name the missing class, got: %s", err)
+	}
+}
+
+// A typo in the extension's OWN manifest must still fail the
+// build — the AAR exemption never covers the author's own
+// declarations, even when the class looks like it could come
+// from anywhere else.
+func TestValidateManifestClasses_OwnManifestTypoStillFails(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar := filepath.Join(dir, "AndroidRuntime.jar")
+	writeManifestTestJar(t, jar, []string{
+		"com/example/MainActivity.class",
+		"com/example/TypoActivity.class",
+	})
+	manifest := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">
+    <application>
+        <activity android:name=".MainActivity" />
+        <activity android:name="com.example.TypoActivty" />
+    </application>
+</manifest>`
+	writeTestMergedManifest(t, fs, manifest)
+	writeTestSrcManifest(t, fs, manifest)
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","activities":[]}]`)
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	err = bc.validateManifestClasses(nil, jar)
+	if err == nil {
+		t.Fatal("a typo in the extension's own manifest must fail the check")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "com.example.TypoActivty") {
+		t.Fatalf("error must name the missing class, got: %s", msg)
+	}
+	if !strings.Contains(msg, "did you mean") || !strings.Contains(msg, "com.example.TypoActivity") {
+		t.Fatalf("error must suggest the real class, got: %s", msg)
 	}
 }
