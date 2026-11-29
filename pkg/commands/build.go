@@ -1091,10 +1091,17 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// overwrites that file with the new build: the version-bump
 	// guard (see version_guard.go) compares the fresh
 	// components.json against this snapshot after packaging. A
-	// failed snapshot never fails the build — the guard just
-	// reports why it skipped, loudly only for an explicit
-	// --against.
+	// failed snapshot never fails the build — EXCEPT for an explicit
+	// --against: the user asked for the comparison against that
+	// file, so a file that cannot be read fails the build here,
+	// before packaging, instead of warning and leaving the guard
+	// silently skipped while the build reports success. An absent
+	// default (no previous .aix at all) still only skips the guard.
 	prevComps, prevAixPath, prevErr := bc.snapshotPreviousComponents()
+	if prevErr != nil && bc.againstAix != "" {
+		bc.lgr.Err(fmt.Sprintf("version-bump guard failed: %v — fix the --against path and rebuild", prevErr))
+		return 1
+	}
 
 	bc.lgr.StartTask("Packaging the extension")
 	if err := bc.assemble(cfg); err != nil {

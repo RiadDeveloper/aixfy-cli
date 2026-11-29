@@ -589,6 +589,8 @@ func (bc *BuildCommand) snapshotPreviousComponents() ([]map[string]interface{}, 
 // (unreadable previous .aix, unparsable new components.json) is a
 // debug line, except for an explicit --against, where the user
 // asked for the comparison and the failure is warned about loudly.
+// (That warn is a backstop for direct callers: the build itself
+// fails earlier, in Run, when an explicit --against cannot be read.)
 func (bc *BuildCommand) runVersionGuard(prev []map[string]interface{}, prevPath string, prevErr error) {
 	if prevErr != nil {
 		if bc.againstAix != "" {
