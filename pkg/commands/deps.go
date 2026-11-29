@@ -1823,24 +1823,35 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 		return err
 	}
 
-	// The annotation-processing files are tool-owned (they carry
-	// only this tool's config), so they are rewritten whole like
-	// .classpath above — a fresh clone or a moved install refreshes
-	// the absolute jar path here. A missing jar only warns; the
-	// classpath above is already written.
+	// The annotation-processing files are SHARED with the author's
+	// own Eclipse settings: .factorypath also lists their own
+	// processors (Lombok, MapStruct, Dagger, ...) and the APT prefs
+	// file carries their own options — so both are merged, never
+	// rewritten whole: rewriting them would silently drop the
+	// author's processors and options on every sync. A missing jar
+	// only warns; the classpath above is already written.
 	if checkJar := categoryCheckJar(dc.lib, func(msg string) {
 		if dc.lgr != nil {
 			dc.lgr.Warn(msg)
 		}
 	}); checkJar != "" {
-		if err := os.WriteFile(filepath.Join(dc.fs.Cwd, ".factorypath"), []byte(dotFactorypath(checkJar)), 0644); err != nil {
+		fpPath := filepath.Join(dc.fs.Cwd, ".factorypath")
+		existing, _ := os.ReadFile(fpPath)
+		merged, err := mergeFactorypath(existing, checkJar)
+		if err != nil {
+			if dc.lgr != nil {
+				dc.lgr.Warn(fmt.Sprintf("Could not merge the category check into .factorypath (%v) — leaving the file unchanged; the build still enforces the category rule.", err))
+			}
+		} else if err := os.WriteFile(fpPath, merged, 0644); err != nil {
 			return err
 		}
 		settingsDir := filepath.Join(dc.fs.Cwd, ".settings")
 		if err := os.MkdirAll(settingsDir, 0755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(settingsDir, "org.eclipse.jdt.apt.core.prefs"), []byte(aptPrefsContent), 0644); err != nil {
+		prefsPath := filepath.Join(settingsDir, "org.eclipse.jdt.apt.core.prefs")
+		prefsExisting, _ := os.ReadFile(prefsPath)
+		if err := os.WriteFile(prefsPath, mergeAptPrefs(prefsExisting), 0644); err != nil {
 			return err
 		}
 	}

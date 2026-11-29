@@ -61,6 +61,124 @@ func TestAptPrefsContent(t *testing.T) {
 	}
 }
 
+func TestMergeFactorypath(t *testing.T) {
+	jar := "/opt/aixfy/tools/aixfy-category-check.jar"
+
+	// The author's own processors survive the merge; the check
+	// jar is added exactly once.
+	existing := `<?xml version="1.0" encoding="UTF-8"?>
+<factorypath>
+    <factorypathentry kind="EXTJAR" id="/opt/other/lombok.jar" enabled="true" runInBatchMode="false"/>
+    <factorypathentry kind="PLUGIN" id="org.eclipse.jdt.apt.core" enabled="true" runInBatchMode="false"/>
+</factorypath>
+`
+	merged, err := mergeFactorypath([]byte(existing), jar)
+	if err != nil {
+		t.Fatalf("merge failed: %v", err)
+	}
+	for _, want := range []string{
+		`id="/opt/other/lombok.jar"`,
+		`id="org.eclipse.jdt.apt.core"`,
+		`id="` + jar + `"`,
+	} {
+		if !strings.Contains(string(merged), want) {
+			t.Fatalf("merged factorypath missing %q:\n%s", want, merged)
+		}
+	}
+	if n := strings.Count(string(merged), "aixfy-category-check.jar"); n != 1 {
+		t.Fatalf("check jar appears %d times, want 1:\n%s", n, merged)
+	}
+
+	// A stale check-jar path is replaced, not duplicated.
+	stale := strings.Replace(existing, "/opt/other/lombok.jar", "/old/path/aixfy-category-check.jar", 1)
+	merged, err = mergeFactorypath([]byte(stale), jar)
+	if err != nil {
+		t.Fatalf("merge with stale entry failed: %v", err)
+	}
+	if strings.Contains(string(merged), "/old/path/aixfy-category-check.jar") {
+		t.Fatalf("stale check-jar path survived the merge:\n%s", merged)
+	}
+	if n := strings.Count(string(merged), "aixfy-category-check.jar"); n != 1 {
+		t.Fatalf("check jar appears %d times after replacing stale, want 1:\n%s", n, merged)
+	}
+
+	// Merging twice yields the same bytes.
+	again, err := mergeFactorypath(merged, jar)
+	if err != nil {
+		t.Fatalf("second merge failed: %v", err)
+	}
+	if string(again) != string(merged) {
+		t.Fatalf("merge is not idempotent:\nfirst:\n%s\nsecond:\n%s", merged, again)
+	}
+
+	// checkJar == "" removes the check-jar entries and keeps the rest.
+	stripped, err := mergeFactorypath(merged, "")
+	if err != nil {
+		t.Fatalf("strip merge failed: %v", err)
+	}
+	if strings.Contains(string(stripped), "aixfy-category-check.jar") {
+		t.Fatalf("check jar survived the strip merge:\n%s", stripped)
+	}
+	if !strings.Contains(string(stripped), `id="org.eclipse.jdt.apt.core"`) {
+		t.Fatalf("other entries lost in the strip merge:\n%s", stripped)
+	}
+
+	// Missing file yields the fresh single-entry content.
+	fresh, err := mergeFactorypath(nil, jar)
+	if err != nil {
+		t.Fatalf("merge of missing file failed: %v", err)
+	}
+	if string(fresh) != dotFactorypath(jar) {
+		t.Fatalf("fresh merge differs from dotFactorypath:\n%s", fresh)
+	}
+
+	// Malformed XML is an error; the file is left untouched.
+	if _, err := mergeFactorypath([]byte("<factorypath><oops"), jar); err == nil {
+		t.Fatalf("malformed factorypath merged without error")
+	}
+	if _, err := mergeFactorypath([]byte("<project></project>"), jar); err == nil {
+		t.Fatalf("non-factorypath root merged without error")
+	}
+}
+
+func TestMergeAptPrefs(t *testing.T) {
+	// The author's own options survive; owned keys are set.
+	existing := `# Eclipse APT prefs
+eclipse.preferences.version=1
+org.eclipse.jdt.apt.aptEnabled=false
+org.eclipse.jdt.apt.genSrcDir=.apt_generated_tests
+processorOptions/com.example.opt=value123
+`
+	merged := mergeAptPrefs([]byte(existing))
+	for _, want := range []string{
+		"# Eclipse APT prefs",
+		"org.eclipse.jdt.apt.aptEnabled=true",
+		"org.eclipse.jdt.apt.genSrcDir=.apt_generated",
+		"org.eclipse.jdt.apt.reconcileEnabled=true",
+		"processorOptions/com.example.opt=value123",
+	} {
+		if !strings.Contains(string(merged), want) {
+			t.Fatalf("merged prefs missing %q:\n%s", want, merged)
+		}
+	}
+	if strings.Contains(string(merged), "aptEnabled=false") {
+		t.Fatalf("owned key kept the author's value:\n%s", merged)
+	}
+	if strings.Contains(string(merged), "genSrcDir=.apt_generated_tests") {
+		t.Fatalf("owned key kept the author's value:\n%s", merged)
+	}
+
+	// Merging twice yields the same bytes.
+	if again := mergeAptPrefs(merged); string(again) != string(merged) {
+		t.Fatalf("prefs merge is not idempotent:\n%s\n%s", merged, again)
+	}
+
+	// Missing file yields the fresh content.
+	if got := mergeAptPrefs(nil); string(got) != aptPrefsContent {
+		t.Fatalf("fresh prefs merge differs from aptPrefsContent:\n%s", got)
+	}
+}
+
 func TestEnsureAixfyAnnotationProfile(t *testing.T) {
 	jar := "/opt/aixfy/tools/aixfy-category-check.jar"
 	otherJar := "/old/path/aixfy-category-check.jar"

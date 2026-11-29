@@ -121,6 +121,105 @@ org.eclipse.jdt.apt.genSrcDir=.apt_generated
 org.eclipse.jdt.apt.reconcileEnabled=true
 `
 
+// aptPrefsOwned are the four APT keys this tool owns in
+// .settings/org.eclipse.jdt.apt.core.prefs. Everything else in
+// that file belongs to the author (processor options, custom
+// generated-source dirs, ...) and must survive a sync.
+var aptPrefsOwned = []struct{ key, val string }{
+	{"eclipse.preferences.version", "1"},
+	{"org.eclipse.jdt.apt.aptEnabled", "true"},
+	{"org.eclipse.jdt.apt.genSrcDir", ".apt_generated"},
+	{"org.eclipse.jdt.apt.reconcileEnabled", "true"},
+}
+
+// mergeAptPrefs merges the four owned APT keys into an existing
+// prefs file, preserving every other line byte-for-byte (comments,
+// blank lines, the author's own processor options and generated
+// dirs). An owned key present with a different value is replaced;
+// a missing one is appended. A missing file yields the fresh
+// content. The prefs file is shared with the author's own APT
+// settings — rewriting it whole would silently drop them.
+func mergeAptPrefs(data []byte) []byte {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return []byte(aptPrefsContent)
+	}
+	seen := make(map[string]bool)
+	lines := strings.Split(string(data), "\n")
+	for i, line := range lines {
+		if eq := strings.Index(line, "="); eq > 0 {
+			key := strings.TrimSpace(line[:eq])
+			for _, owned := range aptPrefsOwned {
+				if key == owned.key {
+					lines[i] = owned.key + "=" + owned.val
+					seen[owned.key] = true
+				}
+			}
+		}
+	}
+	for _, owned := range aptPrefsOwned {
+		if !seen[owned.key] {
+			lines = append(lines, owned.key+"="+owned.val)
+		}
+	}
+	out := strings.Join(lines, "\n")
+	if !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	return []byte(out)
+}
+
+// isCategoryCheckJarEntry reports whether an editor-file entry
+// points at the category-check jar. The path is machine-specific,
+// so the file name is the identifier.
+func isCategoryCheckJarEntry(path string) bool {
+	return filepath.Base(path) == "aixfy-category-check.jar"
+}
+
+// mergeFactorypath merges the category-check jar into an existing
+// Eclipse .factorypath, preserving every other processor entry:
+// .factorypath is the shared factory path, where authors add their
+// own processors (Lombok, MapStruct, Dagger, ...), so rewriting it
+// whole would silently drop them. Entries pointing at the check
+// jar are replaced with the current path; all others survive
+// untouched. With checkJar == "" the check-jar entries are removed
+// and nothing is added (the jar failed verification — the editor
+// must not keep executing a refused jar). A missing file yields the
+// fresh single-entry content; a malformed file, or a root that is
+// not <factorypath>, is an error and the file is left untouched.
+func mergeFactorypath(data []byte, checkJar string) ([]byte, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		if checkJar == "" {
+			// No file and nothing to wire: nothing to write.
+			return nil, nil
+		}
+		return []byte(dotFactorypath(checkJar)), nil
+	}
+	root, err := parseXMLTree(data)
+	if err != nil {
+		return nil, fmt.Errorf(".factorypath is not well-formed XML: %w", err)
+	}
+	if root.name != "factorypath" {
+		return nil, fmt.Errorf(".factorypath root element is <%s>, not <factorypath>", root.name)
+	}
+	kept := root.children[:0]
+	for _, c := range root.children {
+		if c.name == "factorypathentry" && isCategoryCheckJarEntry(c.attr("id")) {
+			continue
+		}
+		kept = append(kept, c)
+	}
+	root.children = kept
+	if checkJar != "" {
+		root.children = append(root.children, &xmlNode{name: "factorypathentry", attrs: []xml.Attr{
+			{Name: xml.Name{Local: "kind"}, Value: "EXTJAR"},
+			{Name: xml.Name{Local: "id"}, Value: checkJar},
+			{Name: xml.Name{Local: "enabled"}, Value: "true"},
+			{Name: xml.Name{Local: "runInBatchMode"}, Value: "false"},
+		}})
+	}
+	return []byte(root.serialize()), nil
+}
+
 // xmlNode is a minimal generic XML element tree, for merging
 // generated settings into an existing editor file without dropping
 // the user's other settings. Element order, attributes, text and
