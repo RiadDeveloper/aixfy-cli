@@ -465,7 +465,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var caseSensitiveOpt bool
 	var allOpt bool
 	var createCmd = &cobra.Command{
-		Use:   "create [name]",
+		Use:   "create <name>",
 		Short: "Scaffolds a new extension project in the current working directory.",
 		Args:  cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
@@ -1336,7 +1336,7 @@ you already have is refused unless --force is given.`,
 
 	// Add Command
 	var addCmd = &cobra.Command{
-		Use:   "add [ComponentName]",
+		Use:   "add <ComponentName>",
 		Short: "Adds a new component to this project, in the same package and language as the existing one.",
 		Args:  cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
