@@ -359,6 +359,127 @@ func TestEnsureAixfyAnnotationProfile(t *testing.T) {
 	}
 }
 
+func TestStripCategoryCheckFromCompilerXml(t *testing.T) {
+	jar := "/opt/aixfy/tools/aixfy-category-check.jar"
+	dir := t.TempDir()
+	ideaDir := filepath.Join(dir, ".idea")
+	if err := os.MkdirAll(ideaDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	existing := `<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="CompilerConfiguration">
+    <annotationProcessing>
+      <profile name="Aixfy annotation processors" enabled="true">
+        <processorPath useClasspath="false">
+          <entry name="/opt/other/lombok.jar" />
+          <entry name="` + jar + `" />
+        </processorPath>
+        <module name="my-ext" />
+      </profile>
+    </annotationProcessing>
+  </component>
+</project>
+`
+	if err := os.WriteFile(filepath.Join(ideaDir, "compiler.xml"), []byte(existing), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !stripCategoryCheckFromCompilerXml(ideaDir, nil) {
+		t.Fatal("strip reported no change")
+	}
+	got, err := os.ReadFile(filepath.Join(ideaDir, "compiler.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "aixfy-category-check.jar") {
+		t.Fatalf("check jar survived the strip:\n%s", got)
+	}
+	if !strings.Contains(string(got), `<entry name="/opt/other/lombok.jar" />`) || !strings.Contains(string(got), `<module name="my-ext" />`) {
+		t.Fatalf("other settings lost by the strip:\n%s", got)
+	}
+	// A second strip reports no change.
+	if stripCategoryCheckFromCompilerXml(ideaDir, nil) {
+		t.Fatal("second strip reported a change")
+	}
+	// A missing file reports no change, no error.
+	if stripCategoryCheckFromCompilerXml(filepath.Join(dir, "nope"), nil) {
+		t.Fatal("strip of a missing file reported a change")
+	}
+}
+
+func TestResolveCategoryCheckJarStripsStaleWiring(t *testing.T) {
+	projectDir := t.TempDir()
+	root := ideRepoRoot(t)
+	// Tool tree WITHOUT tools/: the check jar cannot resolve,
+	// so the wiring must be stripped, not refreshed.
+	for _, d := range []string{"platform", "runtime", "compilers", "optimizers"} {
+		if err := os.Symlink(filepath.Join(root, d), filepath.Join(projectDir, d)); err != nil {
+			t.Skip("cannot create symlinks here: " + err.Error())
+		}
+	}
+	lgr := services.NewLogger()
+	fs, err := services.NewFileService(projectDir, lgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := services.NewLibService(fs, lgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Eclipse files with the author's own entries plus stale
+	// check-jar wiring.
+	if err := os.WriteFile(filepath.Join(projectDir, ".classpath"), []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<classpath>\n  <classpathentry kind=\"src\" path=\"src\"/>\n</classpath>\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	jar := "/old/path/aixfy-category-check.jar"
+	if err := os.WriteFile(filepath.Join(projectDir, ".factorypath"), []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<factorypath>\n    <factorypathentry kind=\"EXTJAR\" id=\"/opt/other/lombok.jar\" enabled=\"true\" runInBatchMode=\"false\"/>\n    <factorypathentry kind=\"EXTJAR\" id=\""+jar+"\" enabled=\"true\" runInBatchMode=\"false\"/>\n</factorypath>\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	ideaDir := filepath.Join(projectDir, ".idea")
+	if err := os.MkdirAll(ideaDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ideaDir, "compiler.xml"), []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project version=\"4\">\n  <component name=\"CompilerConfiguration\">\n    <annotationProcessing>\n      <profile name=\"Aixfy annotation processors\" enabled=\"true\">\n        <processorPath useClasspath=\"false\">\n          <entry name=\""+jar+"\" />\n        </processorPath>\n        <module name=\"my-ext\" />\n      </profile>\n    </annotationProcessing>\n  </component>\n</project>\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dc := NewDepsCommand(fs, lgr, lib)
+	// Resolution fails (no tools/ dir) and is memoized.
+	path, failed := dc.resolveCategoryCheckJar()
+	if path != "" || !failed {
+		t.Fatalf("expected failed resolution, got path=%q failed=%v", path, failed)
+	}
+	path2, failed2 := dc.resolveCategoryCheckJar()
+	if path2 != path || failed2 != failed || !dc.checkJarResolved {
+		t.Fatalf("resolution was not memoized: %q/%v vs %q/%v", path, failed, path2, failed2)
+	}
+	if err := dc.updateEclipseClasspath(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := dc.updateIntellijLibIndex(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	fp, err := os.ReadFile(filepath.Join(projectDir, ".factorypath"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(fp), "aixfy-category-check.jar") {
+		t.Fatalf("stale check-jar entry survived in .factorypath:\n%s", fp)
+	}
+	if !strings.Contains(string(fp), "/opt/other/lombok.jar") {
+		t.Fatalf("Lombok entry lost from .factorypath:\n%s", fp)
+	}
+	cx, err := os.ReadFile(filepath.Join(ideaDir, "compiler.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cx), "aixfy-category-check.jar") {
+		t.Fatalf("stale check-jar entry survived in compiler.xml:\n%s", cx)
+	}
+	if !strings.Contains(string(cx), `<module name="my-ext" />`) {
+		t.Fatalf("module lost from compiler.xml:\n%s", cx)
+	}
+}
+
 func TestAptFilesEndToEnd(t *testing.T) {
 	projectDir := t.TempDir()
 	root := ideRepoRoot(t)

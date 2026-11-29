@@ -483,6 +483,68 @@ func ensureAixfyAnnotationProfile(data []byte, checkJar, moduleName string) ([]b
 	return []byte(root.serialize()), nil
 }
 
+// stripCategoryCheckFromCompilerXml removes the category-check
+// jar entry from the Aixfy profile in an existing
+// .idea/compiler.xml, leaving every other setting untouched. It
+// is the counterpart of refreshCompilerXml for a jar that failed
+// verification: the editor must not keep executing a refused jar
+// through stale wiring. It reports whether the file changed. A
+// missing or malformed file is left untouched (warned, never
+// rewritten from a guess).
+func stripCategoryCheckFromCompilerXml(ideaDir string, warn func(string)) bool {
+	path := filepath.Join(ideaDir, "compiler.xml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	root, err := parseXMLTree(data)
+	if err != nil {
+		if warn != nil {
+			warn(fmt.Sprintf("Could not clean the stale category-check wiring from .idea/compiler.xml (%v) — leaving the file unchanged; remove the Aixfy profile's processor entry by hand.", err))
+		}
+		return false
+	}
+	if root.name != "project" {
+		return false
+	}
+	comp := root.findChild("component", "name", "CompilerConfiguration")
+	if comp == nil {
+		return false
+	}
+	ap := comp.findChild("annotationProcessing", "", "")
+	if ap == nil {
+		return false
+	}
+	prof := ap.findChild("profile", "name", aptProfileName)
+	if prof == nil {
+		return false
+	}
+	pp := prof.findChild("processorPath", "", "")
+	if pp == nil {
+		return false
+	}
+	kept := pp.children[:0]
+	removed := false
+	for _, c := range pp.children {
+		if c.name == "entry" && isCategoryCheckJarEntry(c.attr("name")) {
+			removed = true
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if !removed {
+		return false
+	}
+	pp.children = kept
+	if err := os.WriteFile(path, []byte(root.serialize()), 0644); err != nil {
+		if warn != nil {
+			warn(fmt.Sprintf("Could not write .idea/compiler.xml (%v) — the stale category-check wiring is still in place; remove the Aixfy profile's processor entry by hand.", err))
+		}
+		return false
+	}
+	return true
+}
+
 // refreshCompilerXml creates .idea/compiler.xml when missing and
 // merges the Aixfy annotation-processing profile into it when
 // present. It never fails the caller: a malformed existing file is
