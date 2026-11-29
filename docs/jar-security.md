@@ -1,7 +1,7 @@
 # Jar security — design
 
 **Status:** implemented 2026-11-24 (HEAD: see `git log --oneline -1`). Read this
-before touching any of the six own jars, the manifest, or the signing keys.
+before touching any of the seven own jars, the manifest, or the signing keys.
 
 ## Goal
 
@@ -20,6 +20,7 @@ Own jars (scope — only these):
 | Gradle launcher | `aixfy-gradle-package/` | `tools/aixfy-gradle-9.9.3.jar` |
 | Kotlin driver (AixfyC) | `aixfy-kotlin-compiler/` | `compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar` |
 | Xtend driver (AixfyXtend) | `aixfy-xtend-compiler/` | `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` |
+| Category check (diagnostic-only, ungated — see §2) | `aixfy-category-check/` | `tools/aixfy-category-check.jar` |
 
 NOT in scope: third-party engines (JetBrains Kotlin compiler engine, Eclipse
 Xtend/Xtext engine — EPL-2.0, redistributed unmodified, attribution kept),
@@ -165,13 +166,21 @@ Eclipse through the factory path, IntelliJ through its annotation-processing
 profile) and cannot mint a per-spawn token, so a gated jar could never run at
 typing time. The gate is safe to skip here because the jar can do nothing but
 report a diagnostic: it writes no files, reads no environment, loads no
-classes, and only inspects annotation mirrors. It is still hash-checked
-against the signed tools manifest like every own jar (the Go side resolves it
-through `LibService.CategoryCheckJar`, which verifies it), and it is still
-jarsigner-signed for provenance. The full processor stays token-gated and
-remains the build-time enforcement — never point an editor at it instead.
+classes, and only inspects annotation mirrors. It is hash-checked against
+the signed tools manifest — but ONLY when the Go side writes the editor
+files: `aixfy ide` / `sync` resolves it through
+`LibService.CategoryCheckJar` (which verifies it) and wires the path into
+`.factorypath` / `.idea/compiler.xml`. The editors themselves load that jar
+directly on every keystroke with no hash check of their own, so a refused
+or tampered jar is NOT stopped at typing time — instead, when the jar fails
+verification, the Go side strips the stale wiring out of both editor files
+with a loud warning (see `resolveCategoryCheckJar` and
+`stripStaleFactorypathWiring` in `pkg/commands/deps.go`, and
+`stripCategoryCheckFromCompilerXml` in `pkg/commands/apt.go`). It is
+still jarsigner-signed for provenance. The full processor stays token-gated
+and remains the build-time enforcement — never point an editor at it instead.
 
-### 3. Obfuscation (ProGuard — own code only)
+### 3. Obfuscation (ProGuard — own code only, except the check jar)
 
 ProGuard renames/shrinks our classes so decompiled output is unreadable.
 Rules per jar type:
@@ -198,6 +207,11 @@ Rules per jar type:
   `-injars` — ProGuard would rename/shrink engine internals, break the
   engines, and (for EPL-licensed Xtend code) create redistribution problems.
   Keep the driver entry point and every method the engine calls back into.
+- **Category-check jar: NOT obfuscated.** It is one tiny class whose whole
+  logic is a single category comparison — renaming it would hide nothing,
+  and the `META-INF/services` file must name its processor class anyway.
+  Its protection is the manifest hash check at wiring time (see §2), not
+  obfuscation.
 - Processor + desugar were already obfuscated before this round; this round
   extends the same pattern to relocator, gradle-package (own classes only —
   the jar is ~140 MB of Gradle tooling API), and the two driver classes.
@@ -292,10 +306,13 @@ docs, issues, or release notes.
 
 - **Manifest + hash verification** in the jar resolvers
   (`pkg/services/lib_service.go`: `ProcessorJar`, `DesugarJar`,
-  `RelocatorJar`, `AixfycJar`, `XtendCompilerJars`, and the Gradle launcher
-  lookup) — verify after resolving, before returning, so every caller gets
-  a verified path. Verify the manifest signature once per process, then
-  SHA-256 per jar. Cost is tens of ms.
+  `RelocatorJar`, `AixfycJar`, `XtendCompilerJars`, `CategoryCheckJar`,
+  and the Gradle launcher lookup) — verify after resolving, before
+  returning, so every caller gets a verified path. Verify the manifest
+  signature once per process, then SHA-256 per jar. Cost is tens of ms.
+  (`CategoryCheckJar` verifies only at wiring time — `aixfy ide` /
+  `sync` writing the editor files — not on every keystroke; the
+  editors run the jar themselves. See §2.)
 - **Box fallbacks:** if the bundled jar is absent, the resolvers fall back
   to a cache-box artifact (existing behaviour, Maven checksum-verified).
   Those jars are outside the signed manifest — log a warning, do not fail.
