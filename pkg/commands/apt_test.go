@@ -303,6 +303,60 @@ func TestEnsureAixfyAnnotationProfile(t *testing.T) {
 	if _, err := ensureAixfyAnnotationProfile([]byte("<foo></foo>"), jar, "my-ext"); err == nil {
 		t.Fatal("expected an error for a non-<project> root")
 	}
+
+	// Conflicting named children are REPLACED, not duplicated:
+	// one sourceOutputDir and one outputRelativeToContentRoot,
+	// carrying this tool's values.
+	conflicting := `<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="CompilerConfiguration">
+    <annotationProcessing>
+      <profile name="Aixfy annotation processors" enabled="true">
+        <processorPath useClasspath="false">
+          <entry name="/opt/other/lombok.jar" />
+          <entry name="` + otherJar + `" />
+        </processorPath>
+        <sourceOutputDir name="generated-sources/apt" />
+        <outputRelativeToContentRoot value="false" />
+        <module name="other-module" />
+      </profile>
+    </annotationProcessing>
+  </component>
+</project>
+`
+	merged, err = ensureAixfyAnnotationProfile([]byte(conflicting), jar, "my-ext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(merged), "<sourceOutputDir") != 1 || !strings.Contains(string(merged), `<sourceOutputDir name=".apt_generated" />`) {
+		t.Fatalf("sourceOutputDir not replaced exactly once:\n%s", merged)
+	}
+	if strings.Count(string(merged), "<outputRelativeToContentRoot") != 1 || !strings.Contains(string(merged), `<outputRelativeToContentRoot value="true" />`) {
+		t.Fatalf("outputRelativeToContentRoot not replaced exactly once:\n%s", merged)
+	}
+	// The author's other processor survives; the stale check-jar
+	// path is replaced, not duplicated.
+	if !strings.Contains(string(merged), `<entry name="/opt/other/lombok.jar" />`) {
+		t.Fatalf("other processor lost by the merge:\n%s", merged)
+	}
+	if strings.Contains(string(merged), otherJar) {
+		t.Fatalf("stale check-jar path survived the merge:\n%s", merged)
+	}
+	if strings.Count(string(merged), "aixfy-category-check.jar") != 1 {
+		t.Fatalf("check jar appears %d times, want 1:\n%s", strings.Count(string(merged), "aixfy-category-check.jar"), merged)
+	}
+
+	// Namespaced XML is refused, never rewritten prefix-less.
+	namespaced := `<?xml version="1.0" encoding="UTF-8"?>
+<x:project xmlns:x="http://example.invalid/x" version="4">
+</x:project>
+`
+	if _, err := ensureAixfyAnnotationProfile([]byte(namespaced), jar, "my-ext"); err == nil {
+		t.Fatal("expected an error for namespaced XML")
+	}
+	if _, err := mergeFactorypath([]byte(namespaced), jar); err == nil {
+		t.Fatal("expected an error for namespaced factorypath")
+	}
 }
 
 func TestAptFilesEndToEnd(t *testing.T) {

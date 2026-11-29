@@ -225,10 +225,10 @@ func mergeFactorypath(data []byte, checkJar string) ([]byte, error) {
 // the user's other settings. Element order, attributes, text and
 // comments are preserved; only the annotation-processing profile
 // this tool owns is replaced. Whitespace between elements is
-// formatting and is re-emitted on write. Namespaces are not
-// preserved (the prefix is lost on decode) — compiler.xml has
-// none, and the merge refuses any file whose root is not
-// <project>, so a namespaced file never reaches the writer.
+// formatting and is re-emitted on write. Namespaces are refused
+// outright by parseXMLTree (a namespaced element or attribute is
+// an error) — compiler.xml and .factorypath have none, and
+// rewriting a namespaced file prefix-less would corrupt it.
 type xmlNode struct {
 	name     string
 	attrs    []xml.Attr
@@ -256,6 +256,19 @@ func parseXMLTree(data []byte) (*xmlNode, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			// Namespaces are refused outright: the tree keeps
+			// local names only, so a namespaced file would be
+			// silently rewritten prefix-less. compiler.xml and
+			// .factorypath have no namespaces; anything else is
+			// left untouched by the caller.
+			if t.Name.Space != "" {
+				return nil, fmt.Errorf("namespaced element <%s:%s> is not supported by the merge", t.Name.Space, t.Name.Local)
+			}
+			for _, a := range t.Attr {
+				if a.Name.Space != "" {
+					return nil, fmt.Errorf("namespaced attribute %s:%s is not supported by the merge", a.Name.Space, a.Name.Local)
+				}
+			}
 			n := &xmlNode{name: t.Name.Local, attrs: t.Attr}
 			if len(stack) == 0 {
 				root = n
@@ -389,9 +402,13 @@ func (n *xmlNode) findOrCreateChild(name string) *xmlNode {
 // profile into an existing .idea/compiler.xml, preserving every
 // other setting in the file: other components, other profiles, and
 // other modules listed in this profile all survive. A profile that
-// already exists keeps its shape — only its processor path is
-// replaced (a stale jar path refreshes) and this module is ensured
-// in its module list. Merging twice yields the same bytes.
+// already exists keeps its shape — only the category-check entry in
+// its processor path is replaced (a stale jar path refreshes, the
+// author's other processors survive) and this module is ensured
+// in its module list. A named child (sourceOutputDir, ...) carries
+// one value: an existing child with the same name but a different
+// value is replaced, not duplicated. Merging twice yields the same
+// bytes.
 // A malformed file, or a root element that is not <project>, is an
 // error: the file is left untouched rather than rewritten from a
 // guess.
@@ -421,16 +438,34 @@ func ensureAixfyAnnotationProfile(data []byte, checkJar, moduleName string) ([]b
 
 	pp := prof.findOrCreateChild("processorPath")
 	pp.setAttr("useClasspath", "false")
-	pp.children = []*xmlNode{{name: "entry", attrs: []xml.Attr{
-		{Name: xml.Name{Local: "name"}, Value: checkJar},
-	}}}
-
-	setNamedChild := func(name, attrKey, attrVal string) {
-		if c := prof.findChild(name, attrKey, attrVal); c == nil {
-			prof.children = append(prof.children, &xmlNode{name: name, attrs: []xml.Attr{
-				{Name: xml.Name{Local: attrKey}, Value: attrVal},
-			}})
+	// Preserve the author's own processors: only the
+	// category-check entry is replaced, the rest survive.
+	kept := pp.children[:0]
+	for _, c := range pp.children {
+		if c.name == "entry" && isCategoryCheckJarEntry(c.attr("name")) {
+			continue
 		}
+		kept = append(kept, c)
+	}
+	pp.children = append(kept, &xmlNode{name: "entry", attrs: []xml.Attr{
+		{Name: xml.Name{Local: "name"}, Value: checkJar},
+	}})
+
+	// A named child carries exactly one value: an existing child
+	// with the same name but a different value is replaced, not
+	// duplicated — two sourceOutputDir (or two
+	// outputRelativeToContentRoot) values would leave IntelliJ
+	// guessing which one wins, and the profile may be ignored.
+	setNamedChild := func(name, attrKey, attrVal string) {
+		for _, c := range prof.children {
+			if c.name == name && c.comment == "" {
+				c.setAttr(attrKey, attrVal)
+				return
+			}
+		}
+		prof.children = append(prof.children, &xmlNode{name: name, attrs: []xml.Attr{
+			{Name: xml.Name{Local: attrKey}, Value: attrVal},
+		}})
 	}
 	setNamedChild("sourceOutputDir", "name", ".apt_generated")
 	setNamedChild("sourceTestOutputDir", "name", ".apt_generated_tests")
