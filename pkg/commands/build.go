@@ -186,8 +186,11 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// --r8-dex is a deprecated alias of --r8: there is no separate
 	// R8-dexer path, and the two flags must fingerprint (and behave)
 	// identically. Fold it into r8Build up front so every check below
-	// — and the fingerprint — sees one flag.
+	// — and the fingerprint — sees one flag. Say so loudly, like
+	// --keep-manifest does: --dx folds into --r8-dex in the runner
+	// before Run is called, so this one warning covers both aliases.
 	if r8Dex {
+		bc.lgr.Warn("--r8-dex / --dx is deprecated: use --r8 instead — there is no separate R8-dexer path, both behave exactly like --r8")
 		r8Build = true
 		r8Dex = false
 	}

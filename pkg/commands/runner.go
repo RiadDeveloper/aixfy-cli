@@ -391,8 +391,12 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// --r8-dex and --dx are deprecated aliases of --r8 (there
 			// is no separate R8-dexer path): fold them into r8Flag so
 			// all three fingerprint and behave identically. Run does
-			// the same fold for direct callers.
+			// the same fold for direct callers. Warn here, at the
+			// fold: by the time Run is called r8DexFlag is already
+			// false, so a warning inside Run would never fire on
+			// this path.
 			if r8DexFlag {
+				lgr.Warn("--r8-dex / --dx is deprecated: use --r8 instead — there is no separate R8-dexer path, both behave exactly like --r8")
 				r8Flag = true
 				r8DexFlag = false
 			}
@@ -415,9 +419,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVarP(&pgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file. Cannot be combined with --r8.")
 	buildCmd.Flags().BoolVarP(&r8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file. Cannot be combined with --proguard.")
 	buildCmd.Flags().BoolVarP(&optimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
-	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8.")
+	buildCmd.Flags().BoolVarP(&r8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8 (passing it prints a deprecation warning).")
 	buildCmd.Flags().BoolVarP(&blocksFlag, "blocks", "b", false, "Generate block images as PNGs into out/blocks/ (one per block, plus a combined image per platform and component).")
-	buildCmd.Flags().BoolVar(&dxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8.")
+	buildCmd.Flags().BoolVar(&dxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8 (passing it prints a deprecation warning).")
 	buildCmd.Flags().BoolVar(&gradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver.")
 	buildCmd.Flags().BoolVar(&mavenFlag, "maven", false, "This argument indicates to use Maven as resolver.")
 	buildCmd.Flags().IntVar(&minSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level (1-37).")
@@ -691,8 +695,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				sbR8DexFlag = true
 			}
 			// Same fold as the build command: --r8-dex and --dx are
-			// deprecated aliases of --r8.
+			// deprecated aliases of --r8. Warn here, at the fold —
+			// see the build command above for why.
 			if sbR8DexFlag {
+				lgr.Warn("--r8-dex / --dx is deprecated: use --r8 instead — there is no separate R8-dexer path, both behave exactly like --r8")
 				sbR8Flag = true
 				sbR8DexFlag = false
 			}
@@ -742,9 +748,9 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVarP(&sbPgFlag, "proguard", "r", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with ProGuard, resulting in a smaller AIX file. Cannot be combined with --r8.")
 	syncBuildCmd.Flags().BoolVarP(&sbR8Flag, "r8", "s", false, "This argument indicates the current build as a release build. When marked as a release build, Aixfy applies optimizations with R8 shrinker, resulting in a smaller AIX file. Cannot be combined with --proguard.")
 	syncBuildCmd.Flags().BoolVarP(&sbOptimizeFlag, "optimize", "o", false, "This argument indicates to optimize the size of AndroidRuntime.jar by applying hard zip compression.")
-	syncBuildCmd.Flags().BoolVarP(&sbR8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8.")
+	syncBuildCmd.Flags().BoolVarP(&sbR8DexFlag, "r8-dex", "x", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --r8-dex behaves exactly like --r8 (passing it prints a deprecation warning).")
 	syncBuildCmd.Flags().BoolVarP(&sbBlocksFlag, "blocks", "b", false, "Generate block images as PNGs into out/blocks/ (one per block, plus a combined image per platform and component).")
-	syncBuildCmd.Flags().BoolVar(&sbDxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8.")
+	syncBuildCmd.Flags().BoolVar(&sbDxFlag, "dx", false, "Deprecated alias of --r8 (kept for compatibility). There is no separate R8-dexer path; --dx behaves exactly like --r8 (passing it prints a deprecation warning).")
 	syncBuildCmd.Flags().BoolVar(&sbGradleFlag, "gradle", false, "This argument indicates to use Gradle as resolver (for both the sync and the build).")
 	syncBuildCmd.Flags().BoolVar(&sbMavenFlag, "maven", false, "This argument indicates to use Maven as resolver (for both the sync and the build).")
 	syncBuildCmd.Flags().IntVar(&sbMinSdkFlag, "minSdk", 0, "Pass to override the minimum Android API level (1-37).")
