@@ -2,6 +2,7 @@ package com.riaddeveloper.aixfy.annotationprocessor
 
 import com.google.appinventor.components.annotations.Component
 import com.google.appinventor.components.annotations.DesignerComponent
+import com.google.appinventor.components.common.ComponentCategory
 import com.riaddeveloper.aixfy.annotationprocessor.block.DPr
 import com.riaddeveloper.aixfy.annotationprocessor.block.Evt
 import com.riaddeveloper.aixfy.annotationprocessor.block.Fnc
@@ -233,6 +234,18 @@ class AixfyProcessor : AbstractProcessor() {
             // hardcoded — a non-EXTENSION category used to be
             // reported as EXTENSION.
             categoryString = designerComp.category.toString()
+            // The one exception is the unset default: the
+            // Designer's palette hides UNINITIALIZED components
+            // outright (AbstractPalettePanel.showCategory returns
+            // false for it), so an author who left the category
+            // unset imports the extension fine and sees nothing —
+            // no error, no palette entry, even after reload.
+            // Extensions belong in the Extension palette, so only
+            // the unset default maps to EXTENSION; an explicit
+            // category is kept verbatim.
+            if (designerComp.category == ComponentCategory.UNINITIALIZED) {
+                categoryString = "EXTENSION"
+            }
             icon = designerComp.iconName
             version = designerComp.version
             versionName = designerComp.versionName
