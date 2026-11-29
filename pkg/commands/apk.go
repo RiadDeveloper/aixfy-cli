@@ -1135,7 +1135,13 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	if err := runTool(tools.zipalign, []string{"-f", "4", unsignedApk, alignedApk}, javaEnv); err != nil {
 		return fmt.Errorf("zipalign failed on the test APK: %v", err)
 	}
-	keystorePath := filepath.Join(workDir, "debug.keystore")
+	// The debug keystore lives OUTSIDE the per-slug work dir on
+	// purpose: workDir is wiped with os.RemoveAll on every run,
+	// so a keystore inside it would be regenerated each time and
+	// a rebuilt test APK could never install over the previous
+	// one (signature mismatch). One shared keystore under
+	// .AIXFY/apk/ keeps the same signature across rebuilds.
+	keystorePath := filepath.Join(fs.DotAIXFYDir(), "apk", "debug.keystore")
 	if err := ensureApkKeystore(tools, keystorePath, workDir, javaEnv); err != nil {
 		return err
 	}
