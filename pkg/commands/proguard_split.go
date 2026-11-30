@@ -67,27 +67,48 @@ import (
 // in one of the trusted library jars (MIT's runtime jars /
 // android.jar — the jars the app build will actually have) and is
 // a superclass or interface of a library class with no program
-// copy of its own. libraryJars must be the FINAL -libraryjars list
-// (after dedup, android.jar shadowing and overlap trimming) —
-// classes ProGuard never sees cannot cause its error, and classes
-// it does see are exactly the ones in that list; trustedLibraryJars
-// must be the subset of that same final list holding the MIT
-// runtime / android.jar copies. A class whose only library copy
-// lives in an untrusted -libraryjar (a user provided_dependencies
-// / compile_time jar) is never stripped, however good a
-// condition-(c) match it is. The returned map is keyed by zip
-// entry name ("android/support/v4/app/INotificationSideChannel.class")
-// and valued by the trusted jar holding the library copy, so the
+// copy of its own — closed under supertypes (A-R1): once a class
+// is stripped it resolves from its library copy, so its own
+// supertypes are checked too, repeating until no stripped class's
+// supertypes remain program classes. libraryJars must be the FINAL
+// -libraryjars list (after dedup, android.jar shadowing and
+// overlap trimming) — classes ProGuard never sees cannot cause its
+// error, and classes it does see are exactly the ones in that
+// list; trustedLibraryJars must be the subset of that same final
+// list holding the MIT runtime / android.jar copies. A class whose
+// only library copy lives in an untrusted -libraryjar (a user
+// provided_dependencies / compile_time jar) is never stripped,
+// however good a condition-(c) match it is. The returned map is
+// keyed by zip entry name
+// ("android/support/v4/app/INotificationSideChannel.class") and
+// valued by the trusted jar holding the library copy, so the
 // warning can name the actual source jar.
 func proguardSplitClasses(libraryJars []string, trustedLibraryJars []string, programJar string) (map[string]string, error) {
 	programClasses := make(map[string]bool)
+	// progSuper records each program class's own supertypes: the
+	// fallback for the fixpoint when a stripped class's library
+	// copy cannot be parsed (A-R1).
+	progSuper := make(map[string][]string)
 	pr, err := zip.OpenReader(programJar)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read program jar %s for the ProGuard library/program split check: %w", programJar, err)
 	}
 	for _, f := range pr.File {
-		if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
-			programClasses[f.Name] = true
+		if f.FileInfo().IsDir() || !strings.HasSuffix(f.Name, ".class") {
+			continue
+		}
+		programClasses[f.Name] = true
+		rc, err := f.Open()
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			continue
+		}
+		if sup, ifaces, ok := classSuperAndInterfaces(data); ok {
+			progSuper[f.Name] = append(append([]string{}, sup), ifaces...)
 		}
 	}
 	pr.Close()
@@ -105,6 +126,9 @@ func proguardSplitClasses(libraryJars []string, trustedLibraryJars []string, pro
 	// its library copy (first in -libraryjars order). Only a
 	// class with a trusted copy may be stripped (A-R2).
 	trustedCopy := make(map[string]string)
+	// libSuper records the supertypes of a program class's LIBRARY
+	// copy (first trusted copy wins): the fixpoint input (A-R1).
+	libSuper := make(map[string][]string)
 	superTypes := make(map[string]bool)
 	for _, jarPath := range libraryJars {
 		r, err := zip.OpenReader(jarPath)
@@ -121,18 +145,21 @@ func proguardSplitClasses(libraryJars []string, trustedLibraryJars []string, pro
 				}
 			}
 			if programClasses[f.Name] {
+				// A program class's library copy: its supertypes
+				// are what the fixpoint needs once the class is
+				// stripped (it then resolves from this copy).
+				// Parse the trusted copy only — that is the copy
+				// that serves at runtime — first one wins.
+				if trusted[jarPath] {
+					if _, ok := libSuper[f.Name]; !ok {
+						if sup, ifaces, ok := readClassSupers(f); ok {
+							libSuper[f.Name] = append(append([]string{}, sup), ifaces...)
+						}
+					}
+				}
 				continue
 			}
-			rc, err := f.Open()
-			if err != nil {
-				continue
-			}
-			data, err := io.ReadAll(rc)
-			rc.Close()
-			if err != nil {
-				continue
-			}
-			sup, ifaces, ok := classSuperAndInterfaces(data)
+			sup, ifaces, ok := readClassSupers(f)
 			if !ok {
 				continue
 			}
@@ -148,13 +175,56 @@ func proguardSplitClasses(libraryJars []string, trustedLibraryJars []string, pro
 		r.Close()
 	}
 
+	// Closure / fixpoint (A-R1): stripping a class makes it
+	// resolve from its library copy, so its own supertypes must
+	// be checked too — a depth-2+ chain (L extends A extends B)
+	// strips A and then B, not just A. Repeat until a full pass
+	// strips nothing new; each pass strips at least one class or
+	// stops, so the loop is bounded by the program-class count.
+	// The strip set is order-independent (monotone closure), so
+	// map iteration order cannot change the result.
 	strip := make(map[string]string)
-	for name := range programClasses {
-		if src, ok := trustedCopy[name]; ok && superTypes[name] {
+	for {
+		added := false
+		for name := range programClasses {
+			if _, ok := strip[name]; ok {
+				continue
+			}
+			src, ok := trustedCopy[name]
+			if !ok || !superTypes[name] {
+				continue
+			}
 			strip[name] = src
+			added = true
+			supers, ok := libSuper[name]
+			if !ok {
+				supers = progSuper[name]
+			}
+			for _, sup := range supers {
+				if sup != "" {
+					superTypes[sup+".class"] = true
+				}
+			}
+		}
+		if !added {
+			break
 		}
 	}
 	return strip, nil
+}
+
+// readClassSupers parses one zip entry's superclass + interfaces.
+func readClassSupers(f *zip.File) (string, []string, bool) {
+	rc, err := f.Open()
+	if err != nil {
+		return "", nil, false
+	}
+	data, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil {
+		return "", nil, false
+	}
+	return classSuperAndInterfaces(data)
 }
 
 // stripClassesFromJar rewrites jarPath without the named classes

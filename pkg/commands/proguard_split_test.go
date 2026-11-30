@@ -199,6 +199,42 @@ func TestProguardSplitClassesUntrustedLibraryCopy(t *testing.T) {
 	}
 }
 
+// A-R1 chain fixtures (javac-compiled, verified with javap):
+// test.L extends test.A, test.A extends test.B, test.B extends
+// java/lang/Object.
+var (
+	splitChainL = "cafebabe0000003d000d0a000200030700040c00050006010006746573742f410100063c696e69743e010003282956070008010006746573742f4c010004436f646501000f4c696e654e756d6265725461626c6501000a536f7572636546696c650100064c2e6a617661002100070002000000000001000100050006000100090000001d00010001000000052ab70001b100000001000a000000060001000000020001000b00000002000c"
+	splitChainA = "cafebabe0000003d000d0a000200030700040c00050006010006746573742f420100063c696e69743e010003282956070008010006746573742f41010004436f646501000f4c696e654e756d6265725461626c6501000a536f7572636546696c65010006412e6a617661002100070002000000000001000100050006000100090000001d00010001000000052ab70001b100000001000a000000060001000000020001000b00000002000c"
+	splitChainB = "cafebabe0000003d000d0a000200030700040c000500060100106a6176612f6c616e672f4f626a6563740100063c696e69743e010003282956070008010006746573742f42010004436f646501000f4c696e654e756d6265725461626c6501000a536f7572636546696c65010006422e6a617661002100070002000000000001000100050006000100090000001d00010001000000052ab70001b100000001000a000000060001000000020001000b00000002000c"
+)
+
+// A-R1: a depth-2 chain strips BOTH links. Library L extends A
+// (no program copy), so A is stripped; A then resolves from its
+// library copy, which extends program B — so B must be stripped
+// too, or ProGuard still refuses ("library class test.A extends
+// program class test.B").
+func TestProguardSplitClassesChain(t *testing.T) {
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "lib.jar")
+	writeSplitTestJar(t, lib, map[string]string{
+		"test/L.class": splitChainL,
+		"test/A.class": splitChainA,
+		"test/B.class": splitChainB,
+	})
+	prog := filepath.Join(dir, "prog.jar")
+	writeSplitTestJar(t, prog, map[string]string{
+		"test/A.class": splitChainA,
+		"test/B.class": splitChainB,
+	})
+	strip, err := proguardSplitClasses([]string{lib}, []string{lib}, prog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strip) != 2 || strip["test/A.class"] == "" || strip["test/B.class"] == "" {
+		t.Errorf("strip = %v, want test/A.class and test/B.class", strip)
+	}
+}
+
 // A-R2: the strip result names the trusted jar holding the library
 // copy, so the warning can say where the class actually comes from.
 func TestProguardSplitClassesNamesSourceJar(t *testing.T) {
