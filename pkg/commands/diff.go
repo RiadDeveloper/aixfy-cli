@@ -170,13 +170,26 @@ func (r *diffResult) diffIdentical() bool {
 // wrong or either file cannot be read at all.
 func runDiffCommand(args []string) int {
 	if len(args) != 2 {
-		fmt.Fprintf(os.Stderr, "aixfy diff: want exactly two .aix files (`aixfy diff <old.aix> <new.aix>`) — got %d argument%s\n", len(args), pluralS(len(args)))
+		msg := fmt.Sprintf("want exactly two .aix files (`aixfy diff <old.aix> <new.aix>`) — got %d argument%s", len(args), pluralS(len(args)))
+		if jsonEnabled() {
+			printJSONError("diff", msg)
+		} else {
+			fmt.Fprintf(os.Stderr, "aixfy diff: %s\n", msg)
+		}
 		return 1
 	}
 	result, err := diffAix(args[0], args[1])
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "aixfy diff: %v\n", err)
+		if jsonEnabled() {
+			printJSONError("diff", err.Error())
+		} else {
+			fmt.Fprintf(os.Stderr, "aixfy diff: %v\n", err)
+		}
 		return 1
+	}
+	if jsonEnabled() {
+		printJSONResult(os.Stdout, diffResultJSON(result))
+		return 0
 	}
 	for _, w := range result.warnings {
 		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w)

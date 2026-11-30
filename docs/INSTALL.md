@@ -337,7 +337,8 @@ full write-up for each one is in the [README](../README.md)
   declared in `src/AndroidManifest.xml` (or a dependency AAR's
   manifest) survive the merge into the built app.
 - **Multiple config files** — `--yml <file>` (`build`, `sync`,
-  `sync build`) loads the build config from a different file instead
+  `sync build`, `ci`, `doctor`, `ide`, `deps tree`, `deps outdated`,
+  `deps clean`, `test`) loads the config from a different file instead
   of `aixfy.yml`.
 
 ## Uninstall

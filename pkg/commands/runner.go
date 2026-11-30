@@ -204,7 +204,7 @@ func newRootCmd() *cobra.Command {
 		Long:  `Aixfy CLI — a fast, feature-rich extension builder for MIT App Inventor 2, written in Go.`,
 		Run: func(cmd *cobra.Command, args []string) {
 			if versionFlag {
-				fmt.Printf("Running on version %s\n", color.CyanString(utils.PackageVersion))
+				printVersion()
 				os.Exit(0)
 			}
 
@@ -244,18 +244,21 @@ func newRootCmd() *cobra.Command {
 	// parsing — the Android app's log parser. It changes only
 	// the log sink, never build logic; the default (empty) output
 	// is unchanged.
-	rootCmd.PersistentFlags().StringVar(&formatFlag, "format", "", "Output format: empty (human-readable, default) or \"json\" (one JSON object per log line).")
-	// --version is persistent (P2-14): a root-local flag worked on
-	// `aixfy --version` but `build --version` failed with
-	// "unknown flag: --version". PersistentPreRun answers it
-	// before any subcommand runs (below).
-	rootCmd.PersistentFlags().BoolVarP(&versionFlag, "version", "V", false, "Prints the current version name.")
+	rootCmd.PersistentFlags().StringVar(&formatFlag, "format", "", "Output format: empty (human-readable, default) or \"json\" (one JSON object per log line; check, size, diff and version print one JSON object instead of human text).")
+	// --version is a root-local flag, not a persistent one (C-R10):
+	// persistent meant `aixfy build -V` printed the version and
+	// exited 0 without building — a one-letter typo for -v (verbose)
+	// silently turned any subcommand into a successful no-op. Now
+	// only bare `aixfy --version` / `-V` and `aixfy version` answer
+	// it (the root Run below, and the version subcommand); a
+	// subcommand given -V fails loudly with "unknown flag" instead
+	// of doing nothing. P2-14's persistent form is what made the
+	// typo silent, so it is gone, not kept.
+	rootCmd.Flags().BoolVarP(&versionFlag, "version", "V", false, "Prints the current version name.")
 
 	// PersistentPreRun runs before every command (root and
-	// subcommands): the one place --color can be honored for all of
-	// them, and the one place --version can be answered for all of
-	// them — it is persistent, so `build --version` parses, and
-	// answering it here keeps it from running a build (P2-14).
+	// subcommands): the one place --color and --format can be
+	// honored for all of them.
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
 		if !colorFlag {
 			color.NoColor = true
@@ -268,13 +271,6 @@ func newRootCmd() *cobra.Command {
 		default:
 			fmt.Fprintf(os.Stderr, "Error: unknown --format %q (want \"\" or \"json\")\n", formatFlag)
 			os.Exit(1)
-		}
-		// The help command wins over --version: `aixfy help
-		// --version` used to print the version instead of help
-		// (P2-05). Every other command still answers --version here.
-		if versionFlag && cmd.Name() != "help" {
-			fmt.Printf("Running on version %s\n", color.CyanString(utils.PackageVersion))
-			os.Exit(0)
 		}
 	}
 
@@ -656,6 +652,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var sbVersionedAixFlag bool
 	var sbForceFlag bool
 	var sbAlphabeticalFlag bool
+	var sbAgainstFlag string
 	var sbNoUpgradeCheckFlag bool
 	var sbYmlFlag string
 	var sbSelfFlag bool
@@ -716,6 +713,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			deps := NewDepsCommand(fs, lgr, lib)
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = sbForceFlag
+			builder.againstAix = sbAgainstFlag
 			// The build step's own auto-sync honours the same
 			// scope (P2-03): without this the build re-synced
 			// everything the sync step had just scoped out.
@@ -759,6 +757,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	syncBuildCmd.Flags().BoolVar(&sbVersionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
 	syncBuildCmd.Flags().BoolVarP(&sbForceFlag, "force", "f", false, "Forcefully re-syncs all the dependencies and rebuilds ignoring the incremental-build cache.")
 	syncBuildCmd.Flags().BoolVarP(&sbAlphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
+	// --against is a build flag like the rest (C-R2): `sync build`
+	// used to be the one build invocation that could not pick the
+	// version-bump guard's comparison target, although the README
+	// said it takes the build command's flags except --watch.
+	syncBuildCmd.Flags().StringVar(&sbAgainstFlag, "against", "", "Compare the new build's blocks against this previous .aix for the version-bump guard (default: the last built .aix). Warns loudly when blocks changed without a @DesignerComponent version bump. A missing or unreadable file fails the build.")
 	syncBuildCmd.Flags().BoolVar(&sbNoUpgradeCheckFlag, "no-upgrade-check", false, "Skip the check for a newer AIXFY version after syncing (also skippable with AIXFY_NO_UPGRADE_CHECK=1).")
 	syncBuildCmd.Flags().StringVar(&sbYmlFlag, "yml", "", "Load the config from this file instead of aixfy.yml, for both the sync and the build (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
 	// No backticks in these usage strings: pflag renders a backquoted
@@ -1391,7 +1394,7 @@ you already have is refused unless --force is given.`,
 		},
 	}
 	testCmd.Flags().StringVarP(&testFilterFlag, "filter", "f", "", "Only run tests whose class name contains this text. Cannot be combined with a positional filter argument.")
-	testCmd.Flags().BoolVar(&testInitFlag, "init", false, "Scaffold a first test for the project's first component and exit.")
+	testCmd.Flags().BoolVar(&testInitFlag, "init", false, "Scaffold a first test for every component and exit (components that already have a test are skipped).")
 	testCmd.Flags().BoolVar(&testNoBuildFlag, "no-build", false, "Skip compiling the extension; use the classes from the last build.")
 	testCmd.Flags().BoolVar(&testListFlag, "list", false, "List the discovered tests and exit.")
 	testCmd.Flags().BoolVar(&testRobolectricFlag, "robolectric", false, "Run tests under Robolectric (not in this version yet).")
@@ -1438,7 +1441,7 @@ you already have is refused unless --force is given.`,
 		// stray argument a loud error instead of silently ignoring it.
 		Args: noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Printf("Running on version %s\n", color.CyanString(utils.PackageVersion))
+			printVersion()
 		},
 	}
 

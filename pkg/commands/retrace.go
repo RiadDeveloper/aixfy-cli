@@ -88,6 +88,18 @@ const retraceTimeout = 5 * time.Minute
 // result to stdout. It returns the process exit code: 0 with the
 // retraced trace on stdout, 1 with the reason on stderr.
 func runRetraceCommand(fs *services.FileService, lib *services.LibService, args []string, mappingFlag string, stdin io.Reader, stdinIsTerminal bool) int {
+	// C-R11: the explicit argument is validated first. The trace
+	// file the user actually named used to be checked only after
+	// the mapping lookup, so a typo in the trace path reported a
+	// missing mapping ("build with --r8 first") instead of naming
+	// the file that does not exist. The mapping — an implicit
+	// default from out/ — is resolved second.
+	tracePath, cleanup, err := resolveRetraceTrace(args, stdin, stdinIsTerminal)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "aixfy retrace: %v\n", err)
+		return 1
+	}
+	defer cleanup()
 	mapping, err := resolveRetraceMapping(getCwd(), mappingFlag)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "aixfy retrace: %v\n", err)
@@ -97,12 +109,6 @@ func runRetraceCommand(fs *services.FileService, lib *services.LibService, args 
 		fmt.Fprintf(os.Stderr, "aixfy retrace: %v\n", err)
 		return 1
 	}
-	tracePath, cleanup, err := resolveRetraceTrace(args, stdin, stdinIsTerminal)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "aixfy retrace: %v\n", err)
-		return 1
-	}
-	defer cleanup()
 	r8Jar, err := lib.R8Jar()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "aixfy retrace: cannot find the bundled R8 jar (%v) — run `aixfy doctor` to check the install\n", err)

@@ -113,13 +113,25 @@ type sizeResult struct {
 func runSizeCommand(args []string) int {
 	path, err := resolveAixTarget(args, "size")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "aixfy size: %v\n", err)
+		if jsonEnabled() {
+			printJSONError("size", err.Error())
+		} else {
+			fmt.Fprintf(os.Stderr, "aixfy size: %v\n", err)
+		}
 		return 1
 	}
 	result, err := sizeAix(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "aixfy size: %v\n", err)
+		if jsonEnabled() {
+			printJSONError("size", err.Error())
+		} else {
+			fmt.Fprintf(os.Stderr, "aixfy size: %v\n", err)
+		}
 		return 1
+	}
+	if jsonEnabled() {
+		printJSONResult(os.Stdout, sizeResultJSON(result))
+		return 0
 	}
 	for _, w := range result.warnings {
 		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w)

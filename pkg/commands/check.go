@@ -121,10 +121,22 @@ type checkResult struct {
 func runCheckCommand(args []string) int {
 	path, err := resolveCheckTarget(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "aixfy check: %v\n", err)
+		if jsonEnabled() {
+			printJSONError("check", err.Error())
+		} else {
+			fmt.Fprintf(os.Stderr, "aixfy check: %v\n", err)
+		}
 		return 1
 	}
 	result := checkAix(path)
+	if jsonEnabled() {
+		if len(result.errors) > 0 {
+			printJSONResult(os.Stderr, checkResultJSON(result))
+			return 1
+		}
+		printJSONResult(os.Stdout, checkResultJSON(result))
+		return 0
+	}
 	for _, w := range result.warnings {
 		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w)
 	}

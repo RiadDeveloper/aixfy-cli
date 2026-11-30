@@ -440,7 +440,7 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 	for _, j := range jars {
 		path, err := j.resolve()
 		if err != nil {
-			checks = append(checks, doctorCheck{j.name, "fail", "missing: " + err.Error(), j.fix})
+			checks = append(checks, doctorCheck{j.name, "fail", jarResolveDetail(err), j.fix})
 			continue
 		}
 		checks = append(checks, d.checkJarFile(j.name, path, j.fix))
@@ -527,6 +527,20 @@ func (d *DoctorCommand) xtendDriverPresent() bool {
 		}
 	}
 	return false
+}
+
+// jarResolveDetail labels a failed jar resolution honestly (C-R8):
+// a jar that exists on disk but fails the signed-manifest hash
+// check is "failed verification", not "missing" — the old blanket
+// "missing: " prefix sent the user to restore a file that was
+// present, when the real problem is that the file was tampered
+// with or replaced. Anything else (not found, unreadable) is
+// still "missing".
+func jarResolveDetail(err error) string {
+	if strings.Contains(err.Error(), "failed manifest hash check") {
+		return "failed verification: " + err.Error()
+	}
+	return "missing: " + err.Error()
 }
 
 func (d *DoctorCommand) checkJarFile(name, path, fix string) doctorCheck {
@@ -1020,10 +1034,14 @@ func (d *DoctorCommand) checkConfig() doctorCheck {
 
 // checkEditorFiles verifies the editor files in the current project dir
 // still point at jars that exist on disk, and that the editor file sets
-// are complete. It stays quiet (ok) when the project has no editor
-// files at all — those are optional. A set that is only partly present
-// (e.g. .idea without misc.xml, or .vscode without the snippets file)
-// is a warning: the missing files mean an editor import is incomplete
+// are complete. Outside a project it stays quiet (ok) — there is
+// nothing to check and no editor files to generate — but the detail
+// says so plainly instead of printing a bare tick. Inside a project,
+// zero editor files is a warning, not a pass: the check examined
+// nothing, so a green tick would claim files that do not exist were
+// verified (C-R9). A set that is only partly present (e.g. .idea
+// without misc.xml, or .vscode without the snippets file) is a
+// warning: the missing files mean an editor import is incomplete
 // or stale. No network, no builds, no dependency resolution.
 func (d *DoctorCommand) checkEditorFiles() doctorCheck {
 	name := "Editor files (.idea, .classpath, .vscode)"
@@ -1138,7 +1156,16 @@ func (d *DoctorCommand) checkEditorFiles() doctorCheck {
 			// ok here and hid the empty directory.
 			return doctorCheck{name, "warn", "empty .idea directory (no editor files inside)", "Run `aixfy ide` to regenerate the editor files."}
 		}
-		return doctorCheck{name, "ok", "", ""}
+		// C-R9: zero files checked must not report a pass
+		// identical to a real one. In a project the missing set
+		// is worth flagging (editor files are generated, not
+		// optional, once a project exists); outside a project
+		// there is nothing to generate, so the check stays ok —
+		// but the detail says nothing was checked.
+		if _, err := os.Stat(d.fs.ConfigFile()); err == nil {
+			return doctorCheck{name, "warn", "no editor files in this project — nothing was checked", "Run `aixfy ide` to generate them."}
+		}
+		return doctorCheck{name, "ok", "no editor files in this directory — nothing to check", ""}
 	}
 
 	if len(problems) == 0 {

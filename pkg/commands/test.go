@@ -299,6 +299,15 @@ type componentInfo struct {
 // Helper` used to scaffold every component and silently drop the
 // filter (P2-02). A filter that matches nothing fails loudly instead
 // of scaffolding nothing and reporting success.
+//
+// An existing test is detected wherever it lives under test/, not
+// just at the path --init would write: the scaffold namespaces by
+// package (test/<package-path>/<Class>Test.java), but older projects
+// keep flat tests (test/<Class>Test.java). Writing a second copy
+// under the other layout used to silently duplicate the test class,
+// and discovery then listed (and compiled) it twice (C-R1). A
+// component whose test class already exists anywhere under test/
+// is skipped, with a warning naming the file that already holds it.
 func (tc *TestCommand) runInit(cfg *config.Config, filter string) int {
 	comps, err := tc.findComponents()
 	if err != nil {
@@ -326,6 +335,18 @@ func (tc *TestCommand) runInit(cfg *config.Config, filter string) int {
 		tc.lgr.Err(fmt.Sprintf("Could not create test/: %v", err))
 		return 1
 	}
+	// Tests already on disk, by fully-qualified test class name:
+	// a component is skipped when its test exists anywhere under
+	// test/, not only at the path below (C-R1 — see the doc
+	// comment above). A broken test dir is not a reason to
+	// scaffold duplicates: discovery only ever returns nil here
+	// (a missing test/ dir means no tests, not an error).
+	existingTests := make(map[string]string)
+	if found, err := tc.discoverTests(); err == nil {
+		for _, t := range found {
+			existingTests[t.fqcn()] = t.path
+		}
+	}
 	created, skipped := 0, 0
 	for _, comp := range comps {
 		ext := ".java"
@@ -346,6 +367,20 @@ func (tc *TestCommand) runInit(cfg *config.Config, filter string) int {
 		testPath := filepath.Join(testDir, comp.class+"Test"+ext)
 		if _, err := os.Stat(testPath); err == nil {
 			tc.lgr.Log(fmt.Sprintf("%s already exists — skipping.", testPath))
+			skipped++
+			continue
+		}
+		// The test class exists, just not at the path --init
+		// would write (e.g. a flat test/<Class>Test.java from
+		// before the package-namespaced layout): writing a
+		// second copy would duplicate the class. Skip loudly,
+		// naming the file that already holds the test.
+		testFQCN := comp.class + "Test"
+		if comp.pkg != "" {
+			testFQCN = comp.pkg + "." + testFQCN
+		}
+		if existingPath, ok := existingTests[testFQCN]; ok {
+			tc.lgr.Warn(fmt.Sprintf("%s already has a test at %s — skipping (run `aixfy test --list` to see it).", comp.class, existingPath))
 			skipped++
 			continue
 		}

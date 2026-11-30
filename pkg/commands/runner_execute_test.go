@@ -36,25 +36,44 @@ func TestRootCommandErrorPrintedOnce(t *testing.T) {
 	}
 }
 
-// P2-14 (audit 2026-11-23 CLI), four Cobra rough edges:
-//
-// (a) --version is persistent now: `build --version` used to fail
-// with "unknown flag: --version". The flag must parse on
-// subcommands (PersistentPreRun answers it before the command
-// runs — that path calls os.Exit, so it is verified live, not
-// here).
-func TestVersionFlagIsPersistentOnSubcommands(t *testing.T) {
+// C-R10 (review 2026-11-30): --version/-V is root-only. It used to
+// be persistent (P2-14), so `aixfy build -V` printed the version
+// and exited 0 without building — a one-letter typo for -v
+// (verbose) silently turned any subcommand into a successful
+// no-op. Now the flag exists only on the root command (bare
+// `aixfy --version` / `-V`, answered by the root Run, and `aixfy
+// version`); a subcommand given --version fails loudly with
+// "unknown flag" instead of doing nothing.
+func TestVersionFlagIsRootOnly(t *testing.T) {
 	root := newRootCmd()
+	if f := root.Flags().Lookup("version"); f == nil {
+		t.Fatalf("aixfy has no --version flag on the root command")
+	}
 	for _, path := range [][]string{{"build"}, {"sync"}, {"sync", "build"}, {"version"}} {
 		cmd, _, err := root.Find(path)
 		if err != nil {
 			t.Fatalf("Find(%v): %v", path, err)
 		}
 		// Flags() alone does not merge a parent's persistent flags;
-		// InheritedFlags() does — that is what parsing sees.
-		if f := cmd.InheritedFlags().Lookup("version"); f == nil {
-			t.Fatalf("aixfy %v has no --version flag (it must be persistent)", path)
+		// InheritedFlags() does — that is what parsing sees. A
+		// root-local flag must not show up on any subcommand.
+		if f := cmd.InheritedFlags().Lookup("version"); f != nil {
+			t.Fatalf("aixfy %v still inherits --version (it must be root-only)", path)
 		}
+	}
+
+	// `build --version` must fail loudly instead of printing the
+	// version and skipping the build. Parsing fails before Run, so
+	// no os.Exit is involved.
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	root.SilenceErrors = true
+	root.SilenceUsage = true
+	root.SetArgs([]string{"build", "--version"})
+	if err := root.Execute(); err == nil {
+		t.Fatalf("aixfy build --version succeeded, want an unknown-flag error")
+	} else if !strings.Contains(err.Error(), "unknown flag") {
+		t.Fatalf("aixfy build --version: error %q, want an unknown-flag error", err)
 	}
 }
 
