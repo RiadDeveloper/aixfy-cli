@@ -387,11 +387,11 @@ No behaviour change besides the security checks.
 
 ## Verification (must pass before any commit touching this)
 
-- `gofmt` + `go vet` clean; full `go test ./...` green (12 pkgs).
-- Byte-identical rebuild pins: AdMob --r8 1,642,869 B / `77bab0ad…`,
-  OneSignal --r8 3,827,339 B / `3c44d80e…`, OneSignal --proguard
-  3,973,597 B / `810c5204…`, XtendTest 9,077 B / `2405a2fb…`,
-  PropTest --r8 6,091 B. (`--maven` resolver; sandbox Gradle is broken
+- `gofmt` + `go vet` clean; full `go test ./...` green (13 pkgs).
+- Byte-identical rebuild pins: AdMob --r8 1,643,381 B / `032917f6…`,
+  OneSignal --r8 3,868,521 B / `3b7a7d6f…`, OneSignal --proguard
+  3,980,349 B / `90b0a73d…`, XtendTest 9,064 B / `568cd1b3…`,
+  PropTest --r8 6,040 B / `e994f4d4…`. (`--maven` resolver; sandbox Gradle is broken
   environmentally. `TMPDIR=~/workspace/.tmp`,
   `JAVA_HOME=~/workspace/tools/jdk-17`.)
 - Negative tests, all must hold: (a) running an own jar directly with

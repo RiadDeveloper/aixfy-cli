@@ -389,7 +389,8 @@ func checkNoUnlistedStagedLibs(projectDir string, cfg *config.NativeConfig, list
 // API 35+ without it from 1 Feb 2027. NDK r28+ aligns by
 // default, but the check runs explicitly anyway — a prebuilt .so
 // from an older NDK, or a toolchain that silently produced 4 KB
-// alignment, must fail here loudly (rebuild with NDK r28+)
+// alignment, must fail here loudly (rebuild with a current NDK —
+// r30 LTS or newer; r28 is on Google's unsupported list)
 // rather than crash on a device. This mirrors `llvm-readelf -lW`
 // (all LOAD p_align values >= 0x4000). 16 KB *zip* alignment is
 // deliberately NOT checked: MIT's server extracts the .aix with
@@ -447,7 +448,7 @@ func checkELFMatchesABI(path, abi string) error {
 		}
 		foundLoad = true
 		if prog.Align > 1 && prog.Align < 0x4000 {
-			return fmt.Errorf("has a LOAD segment with alignment 0x%x, below the 0x4000 (16 KB) minimum — the .so will crash on 16 KB page-size devices and Play blocks updates targeting API 35+ without 16 KB support from 1 Feb 2027; rebuild it with NDK r28 or newer, which aligns by default", prog.Align)
+			return fmt.Errorf("has a LOAD segment with alignment 0x%x, below the 0x4000 (16 KB) minimum — the .so will crash on 16 KB page-size devices and Play blocks updates targeting API 35+ without 16 KB support from 1 Feb 2027; rebuild it with a current NDK (r30 LTS or newer — r28+ aligns by default, but r28 is on Google's unsupported list)", prog.Align)
 		}
 	}
 	if !foundLoad {

@@ -230,10 +230,14 @@ func readClassSupers(f *zip.File) (string, []string, bool) {
 // stripClassesFromJar rewrites jarPath without the named classes
 // (zip entry names, ".class" suffix included), preserving every
 // other entry byte-for-byte in order, with the same compression
-// method and timestamp the merge wrote. The rewrite is atomic: the
-// stripped jar is written to a temp file in the same directory and
-// renamed over the original, so a failure mid-write can never
-// leave a half-written jar behind.
+// method, timestamp, zip Extra field, Comment and non-UTF8 flag
+// the merge wrote (A-R4: the old rewrite rebuilt each header
+// from Name/Method/Modified/Mode only, silently dropping Extra
+// and Comment). The rewrite is atomic: the stripped jar is
+// written to a temp file in the same directory, fsynced, and
+// renamed over the original, and the directory is fsynced after
+// the rename — so a crash cannot lose the rewrite — and a
+// failure mid-write can never leave a half-written jar behind.
 func stripClassesFromJar(jarPath string, strip map[string]bool) error {
 	if len(strip) == 0 {
 		return nil
@@ -265,6 +269,9 @@ func stripClassesFromJar(jarPath string, strip map[string]bool) error {
 			Name:     f.Name,
 			Method:   f.Method,
 			Modified: f.Modified,
+			Extra:    f.Extra,
+			Comment:  f.Comment,
+			NonUTF8:  f.NonUTF8,
 		}
 		hdr.SetMode(f.Mode())
 		w, err := zw.CreateHeader(hdr)
@@ -286,6 +293,13 @@ func stripClassesFromJar(jarPath string, strip map[string]bool) error {
 		tmp.Close()
 		return err
 	}
+	// Flush the stripped jar to disk before the rename, so the
+	// new contents — not just the directory entry — survive a
+	// crash (same durability rule as the resolver cache saves).
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("failed to fsync stripped jar %s: %w", tmpName, err)
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
@@ -294,6 +308,17 @@ func stripClassesFromJar(jarPath string, strip map[string]bool) error {
 	}
 	if err := os.Rename(tmpName, jarPath); err != nil {
 		return fmt.Errorf("failed to install stripped jar over %s: %w", jarPath, err)
+	}
+	// Flush the directory entry itself, so the rename survives
+	// a crash too. The strip already succeeded at this point;
+	// failing loudly here is the honest signal, not a silent
+	// durability gap.
+	if dirFile, err := os.Open(dir); err == nil {
+		syncErr := dirFile.Sync()
+		dirFile.Close()
+		if syncErr != nil {
+			return fmt.Errorf("failed to fsync directory %s after installing stripped jar over %s: %w", dir, jarPath, syncErr)
+		}
 	}
 	return nil
 }

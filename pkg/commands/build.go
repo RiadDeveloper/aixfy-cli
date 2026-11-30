@@ -3437,8 +3437,8 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	// strip to preserve. The guarantee is that the strip does not
 	// remove them, proved on synthetic input by the unit test —
 	// not that R8 emits them.)
-	// Measured on AdMob's shrunk jar: 1,503,440 B -> 1,256,286 B
-	// (-247,154 B). Tradeoff, deliberate: stack traces from the
+	// Measured on AdMob's shrunk jar: 1,568,904 B -> 1,230,983 B
+	// (-337,921 B). Tradeoff, deliberate: stack traces from the
 	// shipped extension lose file names and line numbers (class
 	// and method still report) — the same tradeoff the ProGuard
 	// path already ships, since ProGuard strips these attributes

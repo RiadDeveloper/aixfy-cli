@@ -361,18 +361,18 @@ aixfy size --verbose
 With no argument it sizes the `.aix` in `out/` (exactly one must be there); pass a path to size a specific file. It is read-only — it never modifies the `.aix` or the project — and a missing or unreadable `.aix` fails loudly. What it prints, for AdMob:
 
 ```
-Size: out/com.riaddeveloper.admob-v1.0.0.aix — 1642024 B (1.57 MB)
-Designer limit: 4.00 MB (4194304 B) — 2552280 B (2.43 MB) headroom
+Size: out/com.riaddeveloper.admob-v1.0.0.aix — 1643381 B (1.57 MB)
+Designer limit: 4.00 MB (4194304 B) — 2550923 B (2.43 MB) headroom
 
 Breakdown (uncompressed sizes, largest first):
-  files/AndroidRuntime.jar     1229387 B   1.17 MB   59.4%  (1 entry)
+  files/AndroidRuntime.jar     1230983 B   1.17 MB   59.4%  (1 entry)
   classes.jar                   355592 B  347.26 KB   17.2%  (1 entry)
   aars/                         300558 B  293.51 KB   14.5%  (18 entries)
-  components.json               105943 B  103.46 KB    5.1%  (1 entry)
+  components.json               105907 B  103.42 KB    5.1%  (1 entry)
   files/                         76784 B   74.98 KB    3.7%  (1 entry)
   aiwebres/                       1540 B    1.50 KB    0.1%  (1 entry)
-  Total (uncompressed)         2069804 B   1.97 MB  100.0%
-File on disk: 1642024 B (1.57 MB) — compression saves 427780 B (417.75 KB)
+  Total (uncompressed)         2071364 B   1.98 MB  100.0%
+File on disk: 1643381 B (1.57 MB) — compression saves 427983 B (417.95 KB)
 
 Largest classes in files/AndroidRuntime.jar:
   com.google.android.gms.internal.ads.b0               65079 B  63.55 KB
@@ -416,16 +416,16 @@ It is read-only — it never modifies either `.aix` or the project — and it ta
 
 ```
 Diff: out/com.example.props.proptest-v1.0.aix -> out/com.example.props.proptest-v1.1.aix
-Size: 7437 B (7.26 KB) -> 7700 B (7.52 KB) (+263 B)
+Size: 6040 B (5.90 KB) -> 6186 B (6.04 KB) (+146 B)
 
 Blocks:
   + PropTest method DiffCheckDouble(value: number): number
 
 Size by group (uncompressed):
-  components.json: 2900 B -> 3230 B (+330 B)
-  classes.jar: 1766 B -> 1866 B (+100 B)
-  files/AndroidRuntime.jar: 2485 B -> 2570 B (+85 B)
-  Total (uncompressed): 9412 B -> 9927 B (+515 B)
+  components.json: 2892 B -> 3198 B (+306 B)
+  classes.jar: 1201 B -> 1258 B (+57 B)
+  files/AndroidRuntime.jar: 1652 B -> 1693 B (+41 B)
+  Total (uncompressed): 8006 B -> 8410 B (+404 B)
 ```
 
 The sections, in order: **Components** — components added or removed (with their block counts), renamed, or version-changed (`version 1 -> 2`); **Blocks** — methods, events and block properties added, removed, or signature-changed, one line each, naming the component and the signature (`Changed(a: number): void -> Changed(a: number, b: text): void`); **Classes** — classes added or removed in `classes.jar` and in `files/AndroidRuntime.jar`, compared separately, because the two jars hold different sets; **Size by group** — the uncompressed size delta per entry group (same grouping as `aixfy size`), largest absolute change first, plus the uncompressed total. The header line compares the two files on disk — what the Designer limit counts — while the groups are uncompressed, so the total line reconciles the two the same way `aixfy size` does.
@@ -741,7 +741,7 @@ A 1 MB `.so` shipped for three ABIs costs 3 MB of the 4 MB Designer limit, so na
 
 On the R8 path only (`-s`), the build runs an ASM post-pass over the shrunk jar that drops exactly `SourceFile`, `SourceDebugExtension` (SMAP), `LineNumberTable`, `LocalVariableTable` and `LocalVariableTypeTable` — R8 itself cannot be told to drop them (its `-keepattributes` exclusions are no-ops for line numbers), and the ProGuard path needs no strip (ProGuard drops them by default) and is untouched.
 
-Measured on AdMob: `--r8` went from 1,913,651 B to 1,642,869 B.
+Measured on AdMob: `--r8` went from 2,021,862 B to 1,643,381 B.
 
 The deliberate tradeoff: stack traces from the shipped extension lose file names and line numbers (class and method still report). The shrinker's mapping file is saved next to the `.aix` in `out/` (`out/com.example.myext-v1.0.mapping.txt` pairs with `out/com.example.myext-v1.0.aix`), so a shipped trace can be retraced with [`aixfy retrace`](#aixfy-retrace).
 
@@ -794,7 +794,7 @@ NDK r30 (30.0.16248370, the current LTS) with SDK cmake 3.22.1 is the install ta
 
 #### Size control, measured on the fixture
 
-`NativeCppTest` (`~/workspace/aixfy-test-projects/NativeCppTest/`, a real JNI extension — `computeValue(a, b)` returns `a * 1000 + b` from C++) builds to a 14,374 B `.aix` (SHA-256 `216eb7f7…b8cd9931a`); its `.so` files are 5,304 / 7,064 / 6,464 B unstripped and 2,452 / 3,640 / 3,656 B after strip (native total 9,748 B, was 18,832 B); with `strip: false` the same build is 22,870 B.
+`NativeCppTest` (`~/workspace/aixfy-test-projects/NativeCppTest/`, a real JNI extension — `computeValue(a, b)` returns `a * 1000 + b` from C++) builds to a 14,372 B `.aix` (SHA-256 `910b6cb0…b1ba09dc82b75`); its `.so` files are 5,304 / 7,064 / 6,464 B unstripped and 2,452 / 3,640 / 3,656 B after strip (native total 9,748 B, was 18,832 B); with `strip: false` the same build is 23,456 B.
 
 ### AIDL sources (`.aidl` under `src/`)
 

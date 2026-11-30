@@ -68,8 +68,9 @@ import (
 //     PT_LOAD segment of a shipped .so must have p_align >=
 //     0x4000, or the library segfaults on 16 KB devices; Play
 //     blocks updates targeting API 35+ without it from
-//     1 Feb 2027. NDK r28+ aligns by default (aixfy uses r28c),
-//     but aixfy verifies every shipped .so explicitly anyway
+//     1 Feb 2027. NDK r28+ aligns by default (the reference NDK
+//     is r30, the current LTS), but aixfy verifies every shipped
+//     .so explicitly anyway
 //     (checkELFMatchesABI) and fails loudly when misaligned.
 //     16 KB *zip* alignment is NOT required for MIT apps: the
 //     build server extracts the .aix with ZipInputStream, the
@@ -78,15 +79,18 @@ import (
 //     libs at install time and they are never mmap'd from the
 //     APK. ELF alignment is what matters, and that is what is
 //     checked.
-//   - Toolchain versions (verified 2026-11-21): the local NDK
-//     r28c (28.2.13676358, clang 19.0.1) with SDK cmake 3.22.1
-//     is sufficient — the NDK's android.toolchain.cmake needs
-//     CMake 3.6+, and 3.22.1 bundles ninja. NDK r30
-//     (30.0.16248370, 738 MB download) was NOT needed: r28c
-//     builds every ABI aixfy ships, so no 738 MB download was
-//     made. NDK r28 and later also align ELF segments to 16 KB
-//     by default (Play's 16 KB page-size requirement, in force
-//     for new apps targeting API 35+ since 1 Nov 2025).
+//   - Toolchain versions: the reference NDK is r30
+//     (30.0.16248370, the current LTS) with SDK cmake 3.22.1 —
+//     the NDK's android.toolchain.cmake needs CMake 3.6+, and
+//     3.22.1 bundles ninja. The 2026-11-21 verification ran on
+//     the then-current local NDK r28c (28.2.13676358, clang
+//     19.0.1); r28 is now on Google's unsupported list, so a
+//     fresh install should be r30 — r28c still builds every ABI
+//     aixfy ships where it is already installed, so no
+//     re-verification download was made. NDK r28 and later also
+//     align ELF segments to 16 KB by default (Play's 16 KB
+//     page-size requirement, in force for new apps targeting
+//     API 35+ since 1 Nov 2025).
 //
 // How it works: a project with `native:` in aixfy.yml and
 // cpp/CMakeLists.txt compiles each add_library(<name> SHARED)

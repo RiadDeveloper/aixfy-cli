@@ -11,11 +11,15 @@ import com.google.appinventor.components.common.ComponentCategory
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS)
 annotation class Component(
-    val category: ComponentCategory = ComponentCategory.EXTENSION,
+    // Same defaults as DesignerComponent (which matches MIT's
+    // DesignerComponent.java): category UNINITIALIZED, nonVisible
+    // false. This is the short alias for DesignerComponent and
+    // must never drift from it.
+    val category: ComponentCategory = ComponentCategory.UNINITIALIZED,
     val description: String = "",
     val designerHelpDescription: String = "",
     val showOnPalette: Boolean = true,
-    val nonVisible: Boolean = true,
+    val nonVisible: Boolean = false,
     val iconName: String = "",
     val version: Int = 1,
     val helpUrl: String = "",
