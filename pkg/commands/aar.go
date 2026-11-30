@@ -140,6 +140,21 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 		seenBasenames[strings.ToLower(base)] = aar
 	}
 	for _, aar := range bc.shippedAars {
+		// D-R1: a .so inside a shipped AAR gets the same 16 KB
+		// alignment check the extension's own native.jni_libs
+		// get (checkELFMatchesABI) — an AAR's .so used to sail
+		// through build and apk untouched and crash on 16 KB
+		// page-size devices. A misaligned .so fails the build
+		// here, naming the AAR; a .so under an ABI the test
+		// APK does not ship only warns (it is dropped at apk
+		// time, loudly — see inspectAarSoEntries).
+		if warns, err := validateAarNativeLibs(aar); err != nil {
+			return err
+		} else {
+			for _, w := range warns {
+				bc.lgr.Warn(w)
+			}
+		}
 		dest := filepath.Join(aarsDir, filepath.Base(aar))
 		// Repackaged AARs always ship whole (their relocated classes
 		// live only inside the AAR); membership in the repackaged set

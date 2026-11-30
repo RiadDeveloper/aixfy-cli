@@ -413,6 +413,14 @@ func checkELFMatchesABI(path, abi string) error {
 	case "arm64-v8a":
 		wantClass = elf.ELFCLASS64
 		wantMachine = elf.EM_AARCH64
+	case "x86":
+		// 32-bit Intel. The build's own native ABIs never
+		// include x86 (NativeABIs has no x86 entry), but the
+		// test APK's known-ABI set does (apkKnownABIs), so an
+		// AAR's jni/x86/*.so reaches this check — and without
+		// this case it was misjudged as an ARM .so (the default
+		// above) and rejected even when correctly built (D-R1).
+		wantMachine = elf.EM_386
 	case "x86_64":
 		wantClass = elf.ELFCLASS64
 		wantMachine = elf.EM_X86_64

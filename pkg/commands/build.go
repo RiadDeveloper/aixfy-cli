@@ -3817,6 +3817,14 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 	if err := bc.validateBuildInfoLibraries(); err != nil {
 		return err
 	}
+	// Every "features" entry must be linkable (see
+	// uses_annotations.go): a <uses-feature> carrying both
+	// android:name and android:glEsVersion would fail aapt2 at
+	// `aixfy apk` link time — fail here, naming the component
+	// and the annotation, instead.
+	if err := bc.validateBuildInfoFeatures(); err != nil {
+		return err
+	}
 
 	aixName := org + ".aix"
 	if bc.versionedAix || cfg.VersionedAix {

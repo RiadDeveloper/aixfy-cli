@@ -274,7 +274,10 @@ func checkAix(path string) *checkResult {
 	if len(buildInfos) > 0 {
 		checkBuildInfoLibraries(buildInfos, zr, result)
 		checkBuildInfoAssets(buildInfos, zr, result)
+		checkBuildInfoFeatures(buildInfos, result)
+		checkAarNativeLibs(buildInfos, zr, result)
 	}
+	checkAixNativeLibs(zr, result)
 	checkAixSize(path, result)
 	return result
 }
@@ -719,6 +722,127 @@ func checkBuildInfoAssets(buildInfos []map[string]interface{}, zr *zip.ReadClose
 			if !shipped[filepath.Base(asset)] && !shipped[asset] {
 				result.errors = append(result.errors, fmt.Sprintf("component_build_infos.json entry for %q lists asset %q but the .aix ships no file at <package>/assets/%s — MIT's build server copies every listed asset from there into the APK and the app build fails without it", typ, asset, filepath.Base(asset)))
 			}
+		}
+	}
+}
+
+// checkBuildInfoFeatures fails the check on a <uses-feature>
+// that can never link (D-R6): android:name together with
+// android:glEsVersion, which aapt2 rejects at link time
+// ("cannot define both android:name and android:glEsVersion").
+// The build fails on the same fragment before producing the
+// .aix (validateBuildInfoFeatures); the check catches a
+// hand-made or older .aix that carries one anyway. A
+// glEsVersion-only fragment (no name) is the valid OpenGL ES
+// requirement form and passes.
+func checkBuildInfoFeatures(buildInfos []map[string]interface{}, result *checkResult) {
+	for _, info := range buildInfos {
+		typ, _ := info["type"].(string)
+		feats, ok := stringArray(info, "features")
+		if !ok {
+			if _, present := info["features"]; present {
+				result.errors = append(result.errors, fmt.Sprintf("component_build_infos.json entry for %q has a \"features\" value that is not an array of strings", typ))
+			}
+			continue
+		}
+		for _, f := range feats {
+			if apkFeatureInvalid(f) {
+				result.errors = append(result.errors, fmt.Sprintf("component_build_infos.json entry for %q declares %s — a <uses-feature> cannot carry both android:name and android:glEsVersion (aapt2 rejects it at link time), so no APK can ever be built from this extension: drop glEsVersion (or drop name) in the @FeatureElement annotation", typ, strings.TrimSpace(f)))
+			}
+		}
+	}
+}
+
+// checkAarNativeLibs validates the jni/ .so files inside every
+// .aar the .aix ships (D-R1): a misaligned .so fails the check —
+// the extension would crash on 16 KB page-size devices in a
+// real MIT-built app too, not just in the test APK — and a .so
+// under an ABI the test APK does not ship only warns (D-R9).
+// An AAR the build infos list but the .aix does not ship is
+// already reported by checkBuildInfoLibraries and skipped here.
+func checkAarNativeLibs(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult) {
+	aars := make(map[string]*zip.File)
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		parts := strings.Split(f.Name, "/")
+		if len(parts) >= 2 && parts[len(parts)-2] == "aars" && strings.HasSuffix(strings.ToLower(f.Name), ".aar") {
+			aars[parts[len(parts)-1]] = f
+		}
+	}
+	seen := make(map[string]bool)
+	for _, info := range buildInfos {
+		libs, ok := stringArray(info, "libraries")
+		if !ok {
+			continue
+		}
+		for _, lib := range libs {
+			if !strings.HasSuffix(strings.ToLower(lib), ".aar") || seen[lib] {
+				continue
+			}
+			seen[lib] = true
+			f := aars[lib]
+			if f == nil {
+				continue
+			}
+			data, err := readZipEntry(f)
+			if err != nil {
+				result.errors = append(result.errors, fmt.Sprintf("cannot read AAR %q from the .aix: %v", lib, err))
+				continue
+			}
+			inner, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+			if err != nil {
+				result.errors = append(result.errors, fmt.Sprintf("AAR %q in the .aix is not a readable zip: %v", lib, err))
+				continue
+			}
+			warns, err := inspectAarSoEntries(inner, lib)
+			result.warnings = append(result.warnings, warns...)
+			if err != nil {
+				result.errors = append(result.errors, err.Error())
+			}
+		}
+	}
+}
+
+// checkAixNativeLibs validates the extension's own native
+// libraries (files/<abi>/*.so in the .aix, D-R1): the build
+// validates native.jni_libs, but a hand-made .aix can carry a
+// misaligned .so past the build — and the check is the gate
+// before `aixfy apk`, so it fails here too. A .so under an
+// ABI the test APK does not ship only warns (D-R9).
+func checkAixNativeLibs(zr *zip.ReadCloser, result *checkResult) {
+	tmpDir, err := os.MkdirTemp("", "aixfy-aix-so-*")
+	if err != nil {
+		result.errors = append(result.errors, fmt.Sprintf("cannot create temp dir to check the native libraries in the .aix: %v", err))
+		return
+	}
+	defer os.RemoveAll(tmpDir)
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() || !strings.HasSuffix(f.Name, ".so") {
+			continue
+		}
+		parts := strings.Split(f.Name, "/")
+		if len(parts) != 4 || parts[1] != "files" {
+			continue
+		}
+		abi, name := parts[2], parts[3]
+		if !apkKnownABIs[abi] {
+			result.warnings = append(result.warnings, fmt.Sprintf("the .aix ships native library files/%s/%s, but ABI %s is not one the test APK ships (arm64-v8a, armeabi-v7a, x86, x86_64) — the library is dropped from the test APK", abi, name, abi))
+			continue
+		}
+		data, err := readZipEntry(f)
+		if err != nil {
+			result.errors = append(result.errors, fmt.Sprintf("cannot read native library files/%s/%s from the .aix: %v", abi, name, err))
+			continue
+		}
+		tmp := filepath.Join(tmpDir, abi+"-"+name)
+		if err := os.WriteFile(tmp, data, 0644); err != nil {
+			result.errors = append(result.errors, fmt.Sprintf("cannot stage native library files/%s/%s for checking: %v", abi, name, err))
+			continue
+		}
+		if err := checkELFMatchesABI(tmp, abi); err != nil {
+			result.errors = append(result.errors, fmt.Sprintf("native library files/%s/%s in the .aix %v — the app will crash on 16 KB page-size devices unless the library is rebuilt or dropped", abi, name, err))
 		}
 	}
 }

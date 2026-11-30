@@ -3,6 +3,8 @@ package commands
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"hash/crc32"
@@ -360,6 +362,15 @@ func runApkCommand(fs *services.FileService, lgr *services.Logger, lib *services
 		fmt.Fprintf(os.Stderr, "aixfy apk: %v\n", err)
 		return 1
 	}
+	for _, w := range ext.warnings {
+		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w)
+	}
+	// D-R2: conditional manifest entries are decided here, not
+	// silently — the warning names what was dropped and what
+	// was included unconditionally.
+	if w := apkConditionalWarning(ext); w != "" {
+		fmt.Fprintln(os.Stderr, w)
+	}
 	tools, err := locateApkTools(fs, lib)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "aixfy apk: %v\n", err)
@@ -477,6 +488,64 @@ type apkExt struct {
 	xmls []string
 	// nativeLibs are the .aix's files/<abi>/*.so entries.
 	nativeLibs []apkNativeLib
+	// permConstraints are the merged "permissionConstraints"
+	// (D-R3): permission -> constraint, maxSdkVersion taking the
+	// maximum across components (MIT's MaxReducer in
+	// CreateManifest.outputPermissionConstraints) and
+	// usesPermissionFlags unioned. A declared maxSdkVersion
+	// replaces the hardcoded 29 the manifest writer used to
+	// apply to WRITE_EXTERNAL_STORAGE (see buildApkManifest).
+	permConstraints map[string]apkPermConstraint
+	// conditionalDropped names the conditional manifest entries
+	// the test APK leaves out (D-R2): receivers, services,
+	// providers and queries, each with the block whose
+	// condition would have decided it. conditionalPermissions
+	// names the conditional permissions the test APK includes
+	// unconditionally, and conditionalPermissionsDropped the
+	// conditional permissions it leaves out (they sit only in
+	// the conditionals object, not in the extension's
+	// permissions — UsesFull's ConditionalValue location
+	// permissions are exactly this shape).
+	// conditionalConstraintBlocks names the blocks whose
+	// conditional permission constraints are not applied. There
+	// is no .aia project to evaluate the conditions against, so
+	// the manifest cannot be "correct" — but the choice must be
+	// loud, not silent.
+	conditionalDropped            []string
+	conditionalPermissions        []string
+	conditionalPermissionsDropped []string
+	conditionalConstraintBlocks   []string
+	// conditionalPermPairs is the raw (block, permission) list
+	// apkCollectConditionals records; readApkExt partitions it
+	// into conditionalPermissions / conditionalPermissionsDropped
+	// once every component's permissions are known.
+	conditionalPermPairs []apkConditionalPerm
+	// warnings are non-fatal notes readApkExt found (a native
+	// library under an ABI the test APK does not ship, D-R9).
+	warnings []string
+}
+
+// apkPermConstraint is one entry of the build infos'
+// "permissionConstraints" object: maxSdkVersion only when > 0,
+// usesPermissionFlags only when non-empty (MIT's PCD shape,
+// as the processor emits it). The fields are exported with
+// JSON tags — encoding/json cannot populate unexported ones.
+type apkPermConstraint struct {
+	MaxSdkVersion       int    `json:"maxSdkVersion"`
+	UsesPermissionFlags string `json:"usesPermissionFlags"`
+}
+
+// apkConditionals is the "conditionals" object of one build-info
+// entry: block name -> entries, for the five keys MIT supports
+// conditionals for (permissions, broadcast receivers, queries,
+// services, content providers).
+type apkConditionals struct {
+	Permissions           map[string][]string       `json:"permissions"`
+	BroadcastReceivers    map[string][]string       `json:"broadcastReceivers"`
+	Services              map[string][]string       `json:"services"`
+	ContentProviders      map[string][]string       `json:"contentProviders"`
+	Queries               map[string][]string       `json:"queries"`
+	PermissionConstraints map[string]map[string]any `json:"permissionConstraints"`
 }
 
 type apkNativeLib struct {
@@ -663,6 +732,43 @@ func readApkExt(aixPath string) (*apkExt, error) {
 		if v, ok := stringArray(info, "queries"); ok {
 			addAll(&ext.queries, querySeen, v)
 		}
+		// D-R3: "permissionConstraints" — the extension's
+		// declared constraints on its permissions (e.g.
+		// WRITE_EXTERNAL_STORAGE maxSdkVersion 28). Merged
+		// across components: maxSdkVersion takes the maximum
+		// (MIT's MaxReducer), usesPermissionFlags are unioned.
+		if v, ok := info["permissionConstraints"]; ok {
+			if raw, err := json.Marshal(v); err == nil {
+				var cons map[string]apkPermConstraint
+				if err := json.Unmarshal(raw, &cons); err == nil {
+					if ext.permConstraints == nil {
+						ext.permConstraints = make(map[string]apkPermConstraint)
+					}
+					for perm, c := range cons {
+						merged := ext.permConstraints[perm]
+						if c.MaxSdkVersion > merged.MaxSdkVersion {
+							merged.MaxSdkVersion = c.MaxSdkVersion
+						}
+						merged.UsesPermissionFlags = apkUnionPermissionFlags(merged.UsesPermissionFlags, c.UsesPermissionFlags)
+						ext.permConstraints[perm] = merged
+					}
+				}
+			}
+		}
+		// D-R2: "conditionals" — entries that only apply when
+		// a block's condition holds in a real project. The
+		// test APK has no project to evaluate against, so the
+		// components are dropped and the permissions are kept
+		// — and both choices are recorded here for the loud
+		// warning (see apkConditionalWarning), never silently.
+		if v, ok := info["conditionals"]; ok {
+			if raw, err := json.Marshal(v); err == nil {
+				var cond apkConditionals
+				if err := json.Unmarshal(raw, &cond); err == nil {
+					apkCollectConditionals(ext, cond)
+				}
+			}
+		}
 		if v, ok := stringArray(info, "libraries"); ok {
 			addAll(&ext.libraries, libSeen, v)
 		}
@@ -680,6 +786,10 @@ func readApkExt(aixPath string) (*apkExt, error) {
 		}
 	}
 	sort.Strings(ext.libraries)
+	// D-R2: only now is ext.permissions complete, so only now
+	// can the conditional permissions be split into included
+	// and dropped.
+	apkPartitionConditionalPerms(ext)
 	// Custom permissions: any permission the app uses that
 	// lives under its own package must be DECLARED in the
 	// manifest, or components naming it in android:permission
@@ -720,6 +830,11 @@ func readApkExt(aixPath string) (*apkExt, error) {
 			continue
 		}
 		if !apkKnownABIs[parts[2]] {
+			// D-R9: an ABI the test APK does not ship (e.g.
+			// armeabi) — the library is dropped below, and
+			// the drop is recorded here so it is loud, not
+			// silent (see also finishApkAar for AAR jni/).
+			ext.warnings = append(ext.warnings, fmt.Sprintf("the .aix ships native library files/%s/%s, but ABI %s is not one the test APK ships (arm64-v8a, armeabi-v7a, x86, x86_64) — the library is dropped from the test APK", parts[2], parts[3], parts[2]))
 			continue
 		}
 		ext.nativeLibs = append(ext.nativeLibs, apkNativeLib{abi: parts[2], name: parts[3], zipPath: f.Name})
@@ -731,6 +846,186 @@ func readApkExt(aixPath string) (*apkExt, error) {
 		return ext.nativeLibs[i].name < ext.nativeLibs[j].name
 	})
 	return ext, nil
+}
+
+// apkFeatureHasGlEsVersion reports whether a <uses-feature>
+// fragment carries android:glEsVersion. Together with
+// apkFeatureName it decides validity (D-R6): aapt2 forbids
+// android:name and android:glEsVersion in the same
+// <uses-feature>, so a fragment carrying both can never link.
+func apkFeatureHasGlEsVersion(fragment string) bool {
+	return regexp.MustCompile(`android:glEsVersion\s*=\s*"[^"]*"`).MatchString(fragment)
+}
+
+// apkFeatureInvalid reports whether a <uses-feature> fragment
+// can never produce a working app: it names a feature AND
+// declares a GL ES version, which aapt2 rejects at link time
+// ("cannot define both android:name and android:glEsVersion").
+// A glEsVersion-only fragment (no name) is the valid OpenGL ES
+// requirement form and passes.
+func apkFeatureInvalid(fragment string) bool {
+	return apkFeatureName(fragment) != "" && apkFeatureHasGlEsVersion(fragment)
+}
+
+// apkUnionPermissionFlags unions two usesPermissionFlags values
+// (D-R3): flag names split on "," or "|", deduped, sorted, and
+// joined with "|" — the separator Android's manifest uses for
+// flag lists. Either side may be empty.
+func apkUnionPermissionFlags(a, b string) string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, v := range []string{a, b} {
+		for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '|' }) {
+			f = strings.TrimSpace(f)
+			if f != "" && !seen[f] {
+				seen[f] = true
+				out = append(out, f)
+			}
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, "|")
+}
+
+// apkCollectConditionals records one build-info entry's
+// "conditionals" on ext (D-R2). Block names are visited in
+// sorted order and entries deduped, so the warning is stable
+// no matter how many components repeat the same conditional.
+func apkCollectConditionals(ext *apkExt, cond apkConditionals) {
+	seen := func(list []string, s string) bool {
+		for _, e := range list {
+			if e == s {
+				return true
+			}
+		}
+		return false
+	}
+	sortedKeys := func(m map[string][]string) []string {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		return keys
+	}
+	addDropped := func(kind string, frags map[string][]string) {
+		for _, block := range sortedKeys(frags) {
+			for _, f := range frags[block] {
+				s := fmt.Sprintf("%s for block %q: %s", kind, block, apkCondenseFragment(f))
+				if !seen(ext.conditionalDropped, s) {
+					ext.conditionalDropped = append(ext.conditionalDropped, s)
+				}
+			}
+		}
+	}
+	addDropped("conditional receiver", cond.BroadcastReceivers)
+	addDropped("conditional service", cond.Services)
+	addDropped("conditional content provider", cond.ContentProviders)
+	addDropped("conditional query", cond.Queries)
+	// Permissions are recorded as (block, permission) pairs
+	// here and partitioned later (apkPartitionConditionalPerms),
+	// once every component's top-level permissions are known:
+	// only a conditional permission the extension also declares
+	// unconditionally reaches the manifest.
+	for _, block := range sortedKeys(cond.Permissions) {
+		for _, p := range cond.Permissions[block] {
+			pair := apkConditionalPerm{block: block, perm: p}
+			found := false
+			for _, e := range ext.conditionalPermPairs {
+				if e == pair {
+					found = true
+					break
+				}
+			}
+			if !found {
+				ext.conditionalPermPairs = append(ext.conditionalPermPairs, pair)
+			}
+		}
+	}
+	if len(cond.PermissionConstraints) > 0 {
+		blocks := make([]string, 0, len(cond.PermissionConstraints))
+		for b := range cond.PermissionConstraints {
+			blocks = append(blocks, b)
+		}
+		sort.Strings(blocks)
+		for _, b := range blocks {
+			if !seen(ext.conditionalConstraintBlocks, b) {
+				ext.conditionalConstraintBlocks = append(ext.conditionalConstraintBlocks, b)
+			}
+		}
+	}
+}
+
+// apkConditionalPerm is one conditional permission: the
+// permission name and the block whose condition guards it.
+type apkConditionalPerm struct {
+	block string
+	perm  string
+}
+
+// apkPartitionConditionalPerms splits the recorded conditional
+// permissions into the ones the test APK includes (the
+// extension also declares them in its top-level permissions,
+// so they reach the manifest) and the ones it leaves out (they
+// sit only in the conditionals object). It runs after the
+// build-info loop, when ext.permissions is complete.
+func apkPartitionConditionalPerms(ext *apkExt) {
+	inPerms := make(map[string]bool, len(ext.permissions))
+	for _, p := range ext.permissions {
+		inPerms[p] = true
+	}
+	for _, pair := range ext.conditionalPermPairs {
+		s := fmt.Sprintf("%s (block %q)", pair.perm, pair.block)
+		if inPerms[pair.perm] {
+			ext.conditionalPermissions = append(ext.conditionalPermissions, s)
+		} else {
+			ext.conditionalPermissionsDropped = append(ext.conditionalPermissionsDropped, s)
+		}
+	}
+	ext.conditionalPermPairs = nil
+}
+
+// apkCondenseFragment shortens a manifest fragment to one line
+// for a warning: the first line, trimmed, cut to 120 characters.
+func apkCondenseFragment(f string) string {
+	f = strings.TrimSpace(f)
+	if i := strings.IndexByte(f, '\n'); i >= 0 {
+		f = strings.TrimSpace(f[:i])
+	}
+	if len(f) > 120 {
+		f = f[:117] + "..."
+	}
+	return f
+}
+
+// apkConditionalWarning renders the loud warning for the
+// conditional entries (D-R2), or "" when the .aix declares
+// none: the test APK drops every conditional component, includes
+// the conditional permissions the extension also declares
+// unconditionally, and drops the rest, because there is no
+// project to evaluate the conditions against — a MIT app build
+// includes each entry only when its block's condition holds, so
+// the test APK is not the app the Designer would build.
+func apkConditionalWarning(ext *apkExt) string {
+	if len(ext.conditionalDropped) == 0 && len(ext.conditionalPermissions) == 0 && len(ext.conditionalPermissionsDropped) == 0 && len(ext.conditionalConstraintBlocks) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("WARNING: this extension declares conditional manifest entries, and the test APK cannot evaluate their conditions — there is no project to check them against:\n")
+	for _, s := range ext.conditionalDropped {
+		fmt.Fprintf(&b, "  - %s — DROPPED from the test manifest (a MIT app build includes it only when the block's condition holds)\n", s)
+	}
+	for _, s := range ext.conditionalPermissions {
+		fmt.Fprintf(&b, "  - conditional permission %s — INCLUDED in the test manifest unconditionally (a MIT app build includes it only when the block's condition holds)\n", s)
+	}
+	for _, s := range ext.conditionalPermissionsDropped {
+		fmt.Fprintf(&b, "  - conditional permission %s — DROPPED from the test manifest (it is only in the conditionals, not in the extension's permissions, so it never reaches the manifest)\n", s)
+	}
+	for _, block := range ext.conditionalConstraintBlocks {
+		fmt.Fprintf(&b, "  - conditional permission constraints for block %q — NOT APPLIED (a MIT app build applies them only when the block's condition holds)\n", block)
+	}
+	b.WriteString("  The test APK therefore requests permissions whose condition may be false while omitting receivers/services whose condition may be true — it is not the app the Designer would build.")
+	return b.String()
 }
 
 // apkFeatureName pulls the android:name out of a <uses-feature>
@@ -793,7 +1088,19 @@ func apkSlugFromAixName(base string) string {
 	return slug
 }
 
-// apkTools are the external tools the APK pipeline needs.
+// apkToolTimeout caps a single external-tool invocation in the
+// APK pipeline (D-R8): javac, D8, aapt2, zipalign, apksigner,
+// keytool. The pipeline already knows this failure class — the
+// CMake runner got the same 30-minute cap (runCMakeTimeout) —
+// but runTool ran with no deadline at all, so a hung D8 or
+// aapt2 hung `aixfy apk` forever with no output and no recovery.
+// 30 minutes is far above any healthy run (the slowest observed
+// sandbox run took ~5.6 minutes end to end, D8 alone over 2),
+// so a timeout here means the tool really is stuck, and the
+// error says so instead of looking like a slow build. A var, not
+// a const, so the test can shrink it to prove the timeout fires.
+var apkToolTimeout = 30 * time.Minute
+
 type apkTools struct {
 	javaHome   string
 	javac      string
@@ -925,6 +1232,31 @@ func findBuildToolsPathForGOOS(fs *services.FileService, name, goos string, isJa
 	if !isJar {
 		exeName = buildToolsExeName(name, goos)
 	}
+	what := "the `" + name + "` tool"
+	if isJar {
+		what = "the `" + name + "` jar"
+	}
+	// Android (D-R4): no SDK build-tools exist on the phone, and
+	// the ANDROID_HOME / ANDROID_SDK_ROOT probes below mean
+	// nothing in the app — the old code skipped them, then
+	// printed advice (sdkmanager, ANDROID_HOME) that cannot work
+	// on Android at all. Like findAidlToolForGOOS, the only
+	// sources here are a bundled build-tools/ in the tool tree
+	// (checked FIRST, so the app's own copy wins over a stale
+	// PATH entry) and PATH (a Termux-style install) — and the
+	// failure says so honestly instead of misdirecting the user
+	// to desktop tooling.
+	if goos == "android" {
+		if bundled, ok := fs.ResolveLibPath("build-tools"); ok {
+			if tool := findInBuildTools(bundled, exeName, isJar); tool != "" {
+				return tool, nil
+			}
+		}
+		if tool, err := exec.LookPath(exeName); err == nil {
+			return tool, nil
+		}
+		return "", fmt.Errorf("%s was not found on this phone (checked the app's bundled build-tools and PATH) — on Android there is no sdkmanager and ANDROID_HOME is ignored, so the test APK needs build-tools bundled with the app or on PATH: build the test APK on desktop, or wait for a later phase that ships native build-tools with the app", what)
+	}
 	checked := []string{}
 	if goos != "android" {
 		for _, envName := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
@@ -953,10 +1285,6 @@ func findBuildToolsPathForGOOS(fs *services.FileService, name, goos string, isJa
 		if tool := findInBuildTools(bundled, exeName, isJar); tool != "" {
 			return tool, nil
 		}
-	}
-	what := "the `" + name + "` tool"
-	if isJar {
-		what = "the `" + name + "` jar"
 	}
 	return "", fmt.Errorf("%s was not found (checked: %s) — the test APK needs the Android SDK build-tools: install them with `sdkmanager \"build-tools;36.0.0\"` (or Android Studio's SDK Manager) and set ANDROID_HOME to the SDK root, or put `%s` on PATH", what, strings.Join(checked, ", "), exeName)
 }
@@ -997,10 +1325,18 @@ func findInBuildTools(buildToolsDir, exeName string, isJar bool) string {
 // On failure the error carries the tail of the output (last 30
 // lines) so the real cause is visible instead of a bare
 // "exit status 1". extraEnv is appended to the environment.
+// A hung tool is killed after apkToolTimeout (D-R8) and the error
+// says it timed out, so a stuck D8/aapt2/apksigner is
+// distinguishable from a slow one.
 func runTool(exe string, args []string, extraEnv []string) error {
-	cmd := exec.Command(exe, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), apkToolTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = append(os.Environ(), extraEnv...)
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("%s timed out after %s — the tool produced no result in that time and was killed; it may be hung (a healthy run finishes well inside this limit)", filepath.Base(exe), apkToolTimeout)
+	}
 	if err != nil {
 		return fmt.Errorf("%s failed: %v\n%s", filepath.Base(exe), err, tailLines(string(out), 30))
 	}
@@ -1010,9 +1346,14 @@ func runTool(exe string, args []string, extraEnv []string) error {
 // runToolOutput is runTool, but returns the combined output on
 // success (for tools whose output is parsed, like aapt2 dump).
 func runToolOutput(exe string, args []string, extraEnv []string) (string, error) {
-	cmd := exec.Command(exe, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), apkToolTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = append(os.Environ(), extraEnv...)
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		return "", fmt.Errorf("%s timed out after %s — the tool produced no result in that time and was killed; it may be hung (a healthy run finishes well inside this limit)", filepath.Base(exe), apkToolTimeout)
+	}
 	if err != nil {
 		return "", fmt.Errorf("%s failed: %v\n%s", filepath.Base(exe), err, tailLines(string(out), 30))
 	}
@@ -1079,7 +1420,7 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	// support AARs (appcompat 1.0.0, constraintlayout 1.1.3,
 	// coordinatorlayout 1.0.0), whose resources the runtime
 	// jars' code reads through R fields no newer AAR declares.
-	aars, err := prepareApkAars(ext, tools, extDir, workDir)
+	aars, err := prepareApkAars(fs, ext, tools, extDir, workDir)
 	if err != nil {
 		return err
 	}
@@ -1320,7 +1661,23 @@ func buildApkManifest(ext *apkExt) string {
 	}
 	for _, p := range ext.permissions {
 		extra := ""
-		if p == "android.permission.WRITE_EXTERNAL_STORAGE" && ext.minSdk < 29 {
+		if c, ok := ext.permConstraints[p]; ok {
+			// D-R3: the extension's own declared constraint
+			// (see CreateManifest.outputPermissionConstraints,
+			// which writes the declared attributes onto the
+			// <uses-permission> element). A declared
+			// maxSdkVersion replaces the hardcoded 29 below —
+			// writing both would put the same attribute twice
+			// in one element, which aapt2 rejects — and any
+			// other declared constraint (usesPermissionFlags)
+			// is written too, instead of being silently lost.
+			if c.MaxSdkVersion > 0 {
+				extra += fmt.Sprintf(" android:maxSdkVersion=\"%d\"", c.MaxSdkVersion)
+			}
+			if c.UsesPermissionFlags != "" {
+				extra += fmt.Sprintf(" android:usesPermissionFlags=\"%s\"", apkXmlEscape(c.UsesPermissionFlags))
+			}
+		} else if p == "android.permission.WRITE_EXTERNAL_STORAGE" && ext.minSdk < 29 {
 			// MIT adds maxSdkVersion 29 here (the permission
 			// is meaningless past KitKat, and the app does
 			// not use legacy file access).
@@ -1349,7 +1706,22 @@ func buildApkManifest(ext *apkExt) string {
 	// and its parent comes from the appcompat AAR overlay.
 	fmt.Fprintf(&b, "  <application android:name=\"com.google.appinventor.components.runtime.multidex.MultiDexApplication\" android:label=\"%s\" android:theme=\"@style/AppTheme\" android:debuggable=\"true\" android:networkSecurityConfig=\"@xml/network_security_config\" android:requestLegacyExternalStorage=\"true\" android:preserveLegacyExternalStorage=\"true\">\n", apkXmlEscape(ext.label))
 	b.WriteString("    <uses-library android:name=\"org.apache.http.legacy\" android:required=\"false\" />\n")
-	b.WriteString("    <activity android:name=\".Screen1\" android:exported=\"true\" android:screenOrientation=\"portrait\" android:windowSoftInputMode=\"stateHidden\" android:configChanges=\"orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize\">\n")
+	// D-R7: MIT writes android:launchMode="singleTask" on the
+	// main activity when the project contains the NearField
+	// component (CreateManifest.java:290-297), so an
+	// NDEF_DISCOVERED intent is delivered to the running
+	// activity instead of restarting it (which would re-run
+	// $define() and re-instantiate every component). The test
+	// APK is never a Companion build, so the !isForCompanion
+	// half of MIT's condition always holds here.
+	launchMode := ""
+	for _, c := range ext.components {
+		if c.typ == "com.google.appinventor.components.runtime.NearField" {
+			launchMode = ` android:launchMode="singleTask"`
+			break
+		}
+	}
+	fmt.Fprintf(&b, "    <activity android:name=\".Screen1\"%s android:exported=\"true\" android:screenOrientation=\"portrait\" android:windowSoftInputMode=\"stateHidden\" android:configChanges=\"orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize\">\n", launchMode)
 	b.WriteString("      <intent-filter>\n")
 	b.WriteString("        <action android:name=\"android.intent.action.MAIN\" />\n")
 	b.WriteString("        <category android:name=\"android.intent.category.LAUNCHER\" />\n")
@@ -1427,7 +1799,7 @@ type apkAar struct {
 // provides, so D8 never sees a duplicate class. Resources,
 // assets and jni libs are kept from every AAR that survives
 // the package dedup, even when all its classes were filtered.
-func prepareApkAars(ext *apkExt, tools *apkTools, extDir, workDir string) ([]apkAar, error) {
+func prepareApkAars(fs *services.FileService, ext *apkExt, tools *apkTools, extDir, workDir string) ([]apkAar, error) {
 	// The classes D8 already gets from the runtime jars, the
 	// support jars and the extension's own AndroidRuntime.jar —
 	// anything in here must not come from an AAR as well.
@@ -1458,7 +1830,12 @@ func prepareApkAars(ext *apkExt, tools *apkTools, extDir, workDir string) ([]apk
 		}
 		seenPkgs[pkg] = true
 		aar := apkAar{name: lib, pkg: pkg}
-		if err := finishApkAar(aarPath, &aar, provided, workDir); err != nil {
+		// Extension AARs were already .so-checked by checkAix
+		// (which gates this command), so their unknown-ABI
+		// warnings are dropped here — printing them again
+		// would say the same thing twice. A hard failure
+		// still fails here.
+		if _, err := finishApkAar(aarPath, &aar, provided, workDir); err != nil {
 			return nil, err
 		}
 		aars = append(aars, aar)
@@ -1476,13 +1853,18 @@ func prepareApkAars(ext *apkExt, tools *apkTools, extDir, workDir string) ([]apk
 		if !apkThemeAarMissing(aars, th.pkg) {
 			continue
 		}
-		aarPath, err := resolveApkAarFile(th.coord, "the AppTheme style needs its resources, and without them the app crashes on launch")
+		aarPath, err := resolveApkAarFile(fs, th.coord, "the AppTheme style needs its resources, and without them the app crashes on launch")
 		if err != nil {
 			return nil, err
 		}
 		aar := apkAar{name: filepath.Base(aarPath), pkg: th.pkg}
-		if err := finishApkAar(aarPath, &aar, provided, workDir); err != nil {
+		// Theme AARs come from the resolver/bundled copies, not
+		// from the .aix, so checkAix never saw them — their
+		// unknown-ABI warnings are printed here.
+		if warns, err := finishApkAar(aarPath, &aar, provided, workDir); err != nil {
 			return nil, err
+		} else {
+			apkWarnAarSo(warns)
 		}
 		themeAars = append(themeAars, aar)
 	}
@@ -1499,7 +1881,7 @@ func prepareApkAars(ext *apkExt, tools *apkTools, extDir, workDir string) ([]apk
 	// resources, which the newer AAR dropped.
 	var supportAars []apkAar
 	for _, sup := range apkSupportAars {
-		aarPath, err := resolveApkAarFile(sup.coord, "the runtime jars' code reads resources only MIT's support AARs still ship (the old appcompat drawables and styleables), and without them the app crashes on launch with NoSuchFieldError")
+		aarPath, err := resolveApkAarFile(fs, sup.coord, "the runtime jars' code reads resources only MIT's support AARs still ship (the old appcompat drawables and styleables), and without them the app crashes on launch with NoSuchFieldError")
 		if err != nil {
 			return nil, err
 		}
@@ -1522,16 +1904,107 @@ func prepareApkAars(ext *apkExt, tools *apkTools, extDir, workDir string) ([]apk
 // already gets (see apkDexProvidedClasses), its res/assets/jni
 // dirs are recorded. The kept classes join `provided`, so a
 // later AAR never dexes the same class twice.
-func finishApkAar(aarPath string, aar *apkAar, provided map[string]bool, workDir string) error {
+// inspectAarSoEntries validates the jni/<abi>/*.so entries of
+// an opened AAR zip (D-R1): every .so under a known ABI must be
+// a real ELF shared object for that ABI with 16 KB page-size
+// alignment — checkELFMatchesABI, the same check the build runs
+// over the extension's own native.jni_libs. A misaligned .so
+// fails loudly naming the AAR and the entry: Android 15+
+// devices with 16 KB pages refuse to load it, so the app would
+// die on launch with no build-time trace, and no later step
+// (apksigner, zipalign, badging, dex checks) can see it. A .so
+// under an ABI the test APK does not ship (apkKnownABIs — e.g.
+// armeabi) is not an error: it is reported in the returned
+// warnings and dropped later (D-R9), so the drop is loud
+// instead of silent. Entries are extracted to a temp dir for
+// the check; the dir is removed before returning.
+func inspectAarSoEntries(zr *zip.Reader, aarName string) ([]string, error) {
+	var warnings []string
+	tmpDir, err := os.MkdirTemp("", "aixfy-aar-so-*")
+	if err != nil {
+		return nil, fmt.Errorf("cannot create temp dir to check the native libraries in AAR %s: %v", aarName, err)
+	}
+	defer os.RemoveAll(tmpDir)
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() || !strings.HasSuffix(f.Name, ".so") {
+			continue
+		}
+		if !strings.HasPrefix(f.Name, "jni/") {
+			continue
+		}
+		parts := strings.Split(f.Name, "/")
+		if len(parts) != 3 {
+			warnings = append(warnings, fmt.Sprintf("AAR %s ships native library %s under an unexpected layout — the test APK only packs jni/<abi>/<name>.so, so it is dropped", aarName, f.Name))
+			continue
+		}
+		abi, name := parts[1], parts[2]
+		if !apkKnownABIs[abi] {
+			warnings = append(warnings, fmt.Sprintf("AAR %s ships native library jni/%s/%s, but ABI %s is not one the test APK ships (arm64-v8a, armeabi-v7a, x86, x86_64) — the library is dropped from the test APK", aarName, abi, name, abi))
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return warnings, fmt.Errorf("cannot read native library jni/%s/%s from AAR %s: %v", abi, name, aarName, err)
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return warnings, fmt.Errorf("cannot read native library jni/%s/%s from AAR %s: %v", abi, name, aarName, err)
+		}
+		tmp := filepath.Join(tmpDir, abi+"-"+name)
+		if err := os.WriteFile(tmp, data, 0644); err != nil {
+			return warnings, fmt.Errorf("cannot stage native library jni/%s/%s from AAR %s for checking: %v", abi, name, aarName, err)
+		}
+		if err := checkELFMatchesABI(tmp, abi); err != nil {
+			return warnings, fmt.Errorf("AAR %s ships native library jni/%s/%s, which %v — the app will crash on 16 KB page-size devices unless the library is rebuilt or dropped from the AAR", aarName, abi, name, err)
+		}
+	}
+	return warnings, nil
+}
+
+// validateAarNativeLibs opens one AAR file and validates its
+// jni/ .so entries (see inspectAarSoEntries). Warnings
+// (unknown ABIs, unexpected layouts) are returned for the caller
+// to print; a misaligned or wrong-ABI .so is an error.
+func validateAarNativeLibs(aarPath string) ([]string, error) {
+	zr, err := zip.OpenReader(aarPath)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open AAR %s: %v", filepath.Base(aarPath), err)
+	}
+	defer zr.Close()
+	return inspectAarSoEntries(&zr.Reader, filepath.Base(aarPath))
+}
+
+// apkWarnAarSo prints the unknown-ABI warnings from an AAR .so
+// check to stderr, in the same shape as the other apk warnings.
+func apkWarnAarSo(warnings []string) {
+	for _, w := range warnings {
+		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w)
+	}
+}
+
+// finishApkAar explodes one AAR and filters its classes.jar.
+// It returns the unknown-ABI .so warnings for the caller to
+// print (or drop — the extension-AAR caller drops them because
+// checkAix already warned); a misaligned .so is an error.
+func finishApkAar(aarPath string, aar *apkAar, provided map[string]bool, workDir string) ([]string, error) {
 	aar.dir = filepath.Join(workDir, "aars", strings.TrimSuffix(aar.name, ".aar"))
 	if err := extractZipFile(aarPath, aar.dir); err != nil {
-		return fmt.Errorf("cannot explode AAR %s: %v", aar.name, err)
+		return nil, fmt.Errorf("cannot explode AAR %s: %v", aar.name, err)
+	}
+	// D-R1/D-R9: a misaligned .so inside the AAR must fail here
+	// — before minutes of D8 work — not ship silently into the
+	// test APK; a .so under an unknown ABI only warns (it is
+	// dropped at assemble time, loudly now).
+	soWarns, err := validateAarNativeLibs(aarPath)
+	if err != nil {
+		return nil, err
 	}
 	classesJar := filepath.Join(aar.dir, "classes.jar")
 	if fi, err := os.Stat(classesJar); err == nil && !fi.IsDir() {
 		filtered, kept, dropped, err := apkFilterClassesJar(classesJar, provided, filepath.Join(workDir, "aars-filtered", strings.TrimSuffix(aar.name, ".aar")+"-filtered.jar"))
 		if err != nil {
-			return fmt.Errorf("cannot filter duplicate classes out of %s: %v", aar.name, err)
+			return nil, fmt.Errorf("cannot filter duplicate classes out of %s: %v", aar.name, err)
 		}
 		if kept == 0 {
 			fmt.Printf("AAR %s: all %d classes already provided by the runtime or the extension — dexing none of them\n", aar.name, dropped)
@@ -1554,7 +2027,7 @@ func finishApkAar(aarPath string, aar *apkAar, provided map[string]bool, workDir
 	if st, err := os.Stat(filepath.Join(aar.dir, "jni")); err == nil && st.IsDir() {
 		aar.hasJni = true
 	}
-	return nil
+	return soWarns, nil
 }
 
 // apkThemeAarMissing reports whether the test APK still needs
@@ -1570,14 +2043,37 @@ func apkThemeAarMissing(aars []apkAar, pkg string) bool {
 	return true
 }
 
-// resolveApkAarFile fetches one AAR (local Maven store
+// apkBundledAarName derives the bundled file name for one of the
+// AARs the test APK needs (D-R10): "group:artifact:version" ->
+// "artifact-version.aar", the file name under tools/apk-aars/.
+// False when the coordinate is not a plain group:artifact:version.
+func apkBundledAarName(coord string) (string, bool) {
+	parts := strings.Split(coord, ":")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return "", false
+	}
+	return parts[1] + "-" + parts[2] + ".aar", true
+}
+
+// resolveApkAarFile fetches one AAR and returns its file path.
+// Bundled first (D-R10): the six AARs the test APK needs (the
+// theme trio in apkThemeAars, the support trio in apkSupportAars)
+// ship in the tool tree under tools/apk-aars/, so a fresh install
+// builds a test APK with no network at all — every other input
+// (android.jar, runtime jars, D8) was already bundled, and these
+// were the only fetch left. The resolver (local Maven store
 // first, Google Maven on a miss — the resolver's defaults include
-// dl.google.com) and returns its file path. `why` names what
-// breaks without it, so a fetch failure says exactly what the
-// test APK loses. A missing AAR fails loudly naming the
-// coordinate — a test APK without it builds fine but crashes
-// on launch, which is worse than no APK.
-func resolveApkAarFile(coord, why string) (string, error) {
+// dl.google.com) is the fallback, for a tree that predates the
+// bundled copies. `why` names what breaks without it, so a fetch
+// failure says exactly what the test APK loses. A missing AAR
+// fails loudly naming the coordinate — a test APK without it
+// builds fine but crashes on launch, which is worse than no APK.
+func resolveApkAarFile(fs *services.FileService, coord, why string) (string, error) {
+	if name, ok := apkBundledAarName(coord); ok {
+		if p, ok := fs.ResolveLibPath("tools", "apk-aars", name); ok {
+			return p, nil
+		}
+	}
 	res := resolver.NewArtifactResolver(nil)
 	defer res.CloseHttpConn()
 	aarPath, err := res.DownloadArtifact(resolver.Artifact{
@@ -1907,7 +2403,18 @@ func prepareApkResources(ext *apkExt, tools *apkTools, extDir string, aars []apk
 			continue
 		}
 		aarAssets := filepath.Join(aar.dir, "assets")
-		_ = filepath.WalkDir(aarAssets, func(path string, d os.DirEntry, err error) error {
+		// D-R5: a failed copy used to be swallowed — the
+		// WalkDir return was discarded, so a failed
+		// copyFileBytes (disk full, permission, I/O error)
+		// or MkdirAll aborted the walk silently and the APK
+		// shipped without that AAR's asset while still
+		// passing verifyApk, which never checks assets. A
+		// copy failure now fails the build loudly naming the
+		// AAR and the asset, like the extension's own assets
+		// ten lines above. seenAssets is set only AFTER a
+		// successful copy, so a failed copy does not also
+		// block a later AAR's copy of the same asset.
+		if err := filepath.WalkDir(aarAssets, func(path string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return err
 			}
@@ -1917,13 +2424,17 @@ func prepareApkResources(ext *apkExt, tools *apkTools, extDir string, aars []apk
 				fmt.Printf("AAR %s: asset %s already shipped by an earlier AAR — keeping the first\n", aar.name, rel)
 				return nil
 			}
-			seenAssets[rel] = true
-			_ = os.MkdirAll(filepath.Dir(target), 0755)
+			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+				return err
+			}
 			if err := copyFileBytes(path, target); err != nil {
 				return err
 			}
+			seenAssets[rel] = true
 			return nil
-		})
+		}); err != nil {
+			return nil, "", fmt.Errorf("cannot stage assets from AAR %s: %v", aar.name, err)
+		}
 	}
 	// aapt2 compile, one res dir at a time: AARs in sorted
 	// order, the app's own res last so it wins overlays.
@@ -2580,6 +3091,10 @@ func assembleApk(linkedApk, dexDir string, ext *apkExt, aars []apkAar, outPath s
 		jniDir := filepath.Join(aar.dir, "jni")
 		abis, _ := os.ReadDir(jniDir)
 		for _, abiDir := range abis {
+			// An ABI outside apkKnownABIs is dropped here —
+			// but no longer silently (D-R9): finishApkAar
+			// already warned about it when the AAR was
+			// exploded, naming the AAR and the library.
 			if !abiDir.IsDir() || !apkKnownABIs[abiDir.Name()] {
 				continue
 			}

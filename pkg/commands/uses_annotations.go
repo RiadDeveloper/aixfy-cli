@@ -134,6 +134,33 @@ func (bc *BuildCommand) copyAnnotationAssets(cfg *config.Config) error {
 // the fix (a dependency for an AAR, `shared_deps:` for a plain
 // jar shipped whole). An entry that is not a .aar/.jar file name
 // at all fails the same way: MIT's libraries are file names.
+// validateBuildInfoFeatures fails the build on a <uses-feature>
+// that can never link (D-R6): android:name together with
+// android:glEsVersion, which aapt2 rejects at link time
+// ("cannot define both android:name and android:glEsVersion").
+// The processor emits the fragment verbatim from
+// @UsesFeatures/@FeatureElement — MIT's processor does the
+// same, so MIT's build server would fail the same way — but
+// without this check the .aix sails through build and check
+// and dies only at `aixfy apk` link time, naming a manifest
+// line instead of the annotation. Failing here names the
+// component and the fix. A glEsVersion-only fragment (no name)
+// is the valid OpenGL ES requirement form and passes.
+func (bc *BuildCommand) validateBuildInfoFeatures() error {
+	infos, err := bc.readBuildInfos()
+	if err != nil {
+		return err
+	}
+	for _, info := range infos {
+		for _, f := range info.Features {
+			if apkFeatureInvalid(f) {
+				return fmt.Errorf("component %s declares %s — a <uses-feature> cannot carry both android:name and android:glEsVersion (aapt2 rejects it at link time), so no APK can ever be built from this extension: drop glEsVersion (or drop name) in the @FeatureElement annotation", info.Type, strings.TrimSpace(f))
+			}
+		}
+	}
+	return nil
+}
+
 func (bc *BuildCommand) validateBuildInfoLibraries() error {
 	infos, err := bc.readBuildInfos()
 	if err != nil {
