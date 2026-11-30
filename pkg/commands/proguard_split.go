@@ -20,16 +20,26 @@ package commands
 //
 // The fix strips, before ProGuard runs, exactly the program classes
 // ProGuard would refuse: a class that (a) is in the program jar,
-// (b) also ships in one of the -libraryjars, and (c) is the
+// (b) also ships in one of MIT's runtime library jars or android.jar
+// — the jars the app build will actually have — and (c) is the
 // superclass or an interface of a library class that has NO program
 // copy of its own. Condition (c) is what ProGuard actually checks:
 // a library class whose supertype resolves to the program copy.
 // When the library class itself also has a program copy, ProGuard
 // dedupes it (the program copy wins) and there is no violation, so
 // its supertypes do not count. Condition (b) is the safety net: a
-// stripped class always still resolves from a library jar, so it
-// can never vanish from the build — and at MIT app-build time the
-// same classes come from MIT's runtime, which the app already has.
+// stripped class always still resolves from a library jar the app
+// build has, so it can never vanish from the build — and at MIT
+// app-build time the same classes come from MIT's runtime, which
+// the app already has. Condition (b) deliberately counts ONLY
+// MIT's runtime jars and android.jar: the project's own
+// provided_dependencies / compile_time jars are compile-time-only
+// (never merged, never staged into the .aix), so a class whose
+// only library copy lives in one of those would vanish from the
+// shipped .aix while extension code still calls it — a runtime
+// NoClassDefFoundError from a build that exited 0 (A-R2). Such a
+// class is NOT stripped; ProGuard itself stays the backstop and
+// fails loudly, as before this fix existed.
 //
 // Only the ProGuard path strips: R8 tolerates the split (the
 // NearbyShare --r8 build passes and ships), and plain/D8 builds
@@ -54,14 +64,22 @@ import (
 
 // proguardSplitClasses computes the program-jar classes to strip
 // before ProGuard runs: every class in programJar that also ships
-// in one of libraryJars and is a superclass or interface of a
-// library class with no program copy of its own. libraryJars must
-// be the FINAL -libraryjars list (after dedup, android.jar
-// shadowing and overlap trimming) — classes ProGuard never sees
-// cannot cause its error, and classes it does see are exactly the
-// ones in that list. The returned map is keyed by zip entry name
-// ("android/support/v4/app/INotificationSideChannel.class").
-func proguardSplitClasses(libraryJars []string, programJar string) (map[string]bool, error) {
+// in one of the trusted library jars (MIT's runtime jars /
+// android.jar — the jars the app build will actually have) and is
+// a superclass or interface of a library class with no program
+// copy of its own. libraryJars must be the FINAL -libraryjars list
+// (after dedup, android.jar shadowing and overlap trimming) —
+// classes ProGuard never sees cannot cause its error, and classes
+// it does see are exactly the ones in that list; trustedLibraryJars
+// must be the subset of that same final list holding the MIT
+// runtime / android.jar copies. A class whose only library copy
+// lives in an untrusted -libraryjar (a user provided_dependencies
+// / compile_time jar) is never stripped, however good a
+// condition-(c) match it is. The returned map is keyed by zip
+// entry name ("android/support/v4/app/INotificationSideChannel.class")
+// and valued by the trusted jar holding the library copy, so the
+// warning can name the actual source jar.
+func proguardSplitClasses(libraryJars []string, trustedLibraryJars []string, programJar string) (map[string]string, error) {
 	programClasses := make(map[string]bool)
 	pr, err := zip.OpenReader(programJar)
 	if err != nil {
@@ -74,11 +92,19 @@ func proguardSplitClasses(libraryJars []string, programJar string) (map[string]b
 	}
 	pr.Close()
 
+	trusted := make(map[string]bool, len(trustedLibraryJars))
+	for _, jarPath := range trustedLibraryJars {
+		trusted[jarPath] = true
+	}
+
 	// A library class's supertypes only matter when the library
 	// class itself has no program copy: ProGuard dedupes a class
 	// present in both jars (the program copy wins), so its
 	// supertypes never resolve to the program jar.
-	libClasses := make(map[string]bool)
+	// trustedCopy records, for each class, the trusted jar holding
+	// its library copy (first in -libraryjars order). Only a
+	// class with a trusted copy may be stripped (A-R2).
+	trustedCopy := make(map[string]string)
 	superTypes := make(map[string]bool)
 	for _, jarPath := range libraryJars {
 		r, err := zip.OpenReader(jarPath)
@@ -89,7 +115,11 @@ func proguardSplitClasses(libraryJars []string, programJar string) (map[string]b
 			if f.FileInfo().IsDir() || !strings.HasSuffix(f.Name, ".class") {
 				continue
 			}
-			libClasses[f.Name] = true
+			if trusted[jarPath] {
+				if _, ok := trustedCopy[f.Name]; !ok {
+					trustedCopy[f.Name] = jarPath
+				}
+			}
 			if programClasses[f.Name] {
 				continue
 			}
@@ -118,10 +148,10 @@ func proguardSplitClasses(libraryJars []string, programJar string) (map[string]b
 		r.Close()
 	}
 
-	strip := make(map[string]bool)
+	strip := make(map[string]string)
 	for name := range programClasses {
-		if libClasses[name] && superTypes[name] {
-			strip[name] = true
+		if src, ok := trustedCopy[name]; ok && superTypes[name] {
+			strip[name] = src
 		}
 	}
 	return strip, nil
@@ -200,11 +230,12 @@ func stripClassesFromJar(jarPath string, strip map[string]bool) error {
 
 // stripProguardSplitClasses drops from the program jar the classes
 // ProGuard would refuse to run with (see proguardSplitClasses),
-// warning loudly for each one dropped: the class name, and that
-// the library copy in MIT's runtime serves at runtime instead. A
-// build without the split strips nothing and is unchanged.
-func (bc *BuildCommand) stripProguardSplitClasses(artJarPath string, libraryJars []string) error {
-	strip, err := proguardSplitClasses(libraryJars, artJarPath)
+// warning loudly for each one dropped: the class name, the trusted
+// library jar the copy comes from, and that the library copy serves
+// at runtime instead. A build without the split strips nothing and
+// is unchanged.
+func (bc *BuildCommand) stripProguardSplitClasses(artJarPath string, libraryJars []string, trustedLibraryJars []string) error {
+	strip, err := proguardSplitClasses(libraryJars, trustedLibraryJars, artJarPath)
 	if err != nil {
 		return err
 	}
@@ -217,7 +248,11 @@ func (bc *BuildCommand) stripProguardSplitClasses(artJarPath string, libraryJars
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		bc.lgr.Warn(fmt.Sprintf("Dropping %s from the program jar before ProGuard: it also ships in MIT's runtime library jars and a library class extends or implements it, so ProGuard would refuse to run ('library class extends program class'); the library copy serves at runtime instead", name))
+		bc.lgr.Warn(fmt.Sprintf("Dropping %s from the program jar before ProGuard: it also ships in %s (a library jar the app build already has) and a library class extends or implements it, so ProGuard would refuse to run ('library class extends program class'); the library copy serves at runtime instead", name, filepath.Base(strip[name])))
 	}
-	return stripClassesFromJar(artJarPath, strip)
+	stripNames := make(map[string]bool, len(strip))
+	for name := range strip {
+		stripNames[name] = true
+	}
+	return stripClassesFromJar(artJarPath, stripNames)
 }

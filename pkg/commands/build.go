@@ -3028,6 +3028,29 @@ func (bc *BuildCommand) providedLibraryJars(cfg *config.Config, what string) ([]
 	if closure, err := bc.lib.ExtensionDependencies(cfg, false, false, true); err == nil {
 		provided = dropSupersededProvidedStdlib(closure, provided, func(msg string) { bc.lgr.Warn(msg) })
 	}
+	return bc.expandLibraryJars(provided, what)
+}
+
+// mitLibraryJars returns the -libraryjar paths MIT's app build will
+// actually have at runtime: the runtime/ jars, the cached AI2
+// provided jars, and android.jar — deliberately NOT the project's
+// own provided_dependencies / compile_time entries (see
+// MitProvidedDependencies). The ProGuard split-strip trusts only
+// these jars for its condition (b) (A-R2): a class whose only
+// library copy lives in a user provided jar would vanish from the
+// shipped .aix if stripped, so it must never be stripped.
+func (bc *BuildCommand) mitLibraryJars(cfg *config.Config, what string) ([]string, error) {
+	provided, err := bc.lib.MitProvidedDependencies(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list MIT-provided dependencies for the %s library classpath: %w", what, err)
+	}
+	return bc.expandLibraryJars(provided, what)
+}
+
+// expandLibraryJars flattens artifacts to their classpath jars,
+// deduplicated, in order. A partial list would shrink against a
+// classpath missing classes (D-P2-18): fail loudly.
+func (bc *BuildCommand) expandLibraryJars(provided []resolver.Artifact, what string) ([]string, error) {
 	var libraryJars []string
 	seen := make(map[string]bool)
 	idx := make(map[string]*resolver.Artifact)
@@ -3082,7 +3105,27 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	// runtime already ships, e.g. the support-v4 AIDL interfaces
 	// in NearbyShare) — strip exactly those classes first; the
 	// library copy serves at runtime. See proguard_split.go.
-	if err := bc.stripProguardSplitClasses(artJarPath, libraryJars); err != nil {
+	// Only MIT's runtime jars / android.jar count as the source
+	// of a stripped class (A-R2): intersect the final
+	// -libraryjars with the MIT-provided list, so a class whose
+	// only library copy is a user provided_dependencies /
+	// compile_time jar is never stripped — ProGuard then fails
+	// loudly instead of shipping a .aix with the class missing.
+	mitJars, err := bc.mitLibraryJars(cfg, "ProGuard")
+	if err != nil {
+		return err
+	}
+	mitSet := make(map[string]bool, len(mitJars))
+	for _, j := range mitJars {
+		mitSet[j] = true
+	}
+	var trustedJars []string
+	for _, j := range libraryJars {
+		if mitSet[j] {
+			trustedJars = append(trustedJars, j)
+		}
+	}
+	if err := bc.stripProguardSplitClasses(artJarPath, libraryJars, trustedJars); err != nil {
 		return err
 	}
 

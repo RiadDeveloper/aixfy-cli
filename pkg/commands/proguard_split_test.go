@@ -114,11 +114,11 @@ func TestProguardSplitClasses(t *testing.T) {
 		"test/Iface.class": splitIface,
 		"test/Other.class": splitOther,
 	})
-	strip, err := proguardSplitClasses([]string{lib}, prog)
+	strip, err := proguardSplitClasses([]string{lib}, []string{lib}, prog)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(strip) != 1 || !strip["test/Iface.class"] {
+	if len(strip) != 1 || strip["test/Iface.class"] == "" {
 		t.Errorf("strip = %v, want only test/Iface.class", strip)
 	}
 }
@@ -140,7 +140,7 @@ func TestProguardSplitClassesDedupedLibraryClass(t *testing.T) {
 		"test/Proxy.class": splitProxy,
 		"test/Other.class": splitOther,
 	})
-	strip, err := proguardSplitClasses([]string{lib}, prog)
+	strip, err := proguardSplitClasses([]string{lib}, []string{lib}, prog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,12 +163,62 @@ func TestProguardSplitClassesNoLibraryCopy(t *testing.T) {
 		"test/Gone.class":  splitGone,
 		"test/Other.class": splitOther,
 	})
-	strip, err := proguardSplitClasses([]string{lib}, prog)
+	strip, err := proguardSplitClasses([]string{lib}, []string{lib}, prog)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(strip) != 0 {
 		t.Errorf("strip = %v, want empty (Gone has no library copy)", strip)
+	}
+}
+
+// A-R2: the library copy lives only in an untrusted -libraryjar
+// (a user provided_dependencies / compile_time jar that never
+// ships), so the class is NOT stripped even though a library
+// class extends it — stripping it would delete it from the shipped
+// .aix while extension code still calls it. ProGuard itself stays
+// the backstop and fails loudly instead.
+func TestProguardSplitClassesUntrustedLibraryCopy(t *testing.T) {
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "lib.jar")
+	writeSplitTestJar(t, lib, map[string]string{
+		"test/Iface.class": splitIface,
+		"test/Impl.class":  splitImpl,
+	})
+	prog := filepath.Join(dir, "prog.jar")
+	writeSplitTestJar(t, prog, map[string]string{
+		"test/Iface.class": splitIface,
+		"test/Other.class": splitOther,
+	})
+	strip, err := proguardSplitClasses([]string{lib}, nil, prog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strip) != 0 {
+		t.Errorf("strip = %v, want empty (Iface's only library copy is in an untrusted jar)", strip)
+	}
+}
+
+// A-R2: the strip result names the trusted jar holding the library
+// copy, so the warning can say where the class actually comes from.
+func TestProguardSplitClassesNamesSourceJar(t *testing.T) {
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "lib.jar")
+	writeSplitTestJar(t, lib, map[string]string{
+		"test/Iface.class": splitIface,
+		"test/Impl.class":  splitImpl,
+	})
+	prog := filepath.Join(dir, "prog.jar")
+	writeSplitTestJar(t, prog, map[string]string{
+		"test/Iface.class": splitIface,
+		"test/Other.class": splitOther,
+	})
+	strip, err := proguardSplitClasses([]string{lib}, []string{lib}, prog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strip) != 1 || strip["test/Iface.class"] != lib {
+		t.Errorf("strip = %v, want {test/Iface.class: %s}", strip, lib)
 	}
 }
 
