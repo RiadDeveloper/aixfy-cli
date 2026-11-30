@@ -169,10 +169,31 @@ func mergeAptPrefs(data []byte) []byte {
 }
 
 // isCategoryCheckJarEntry reports whether an editor-file entry
-// points at the category-check jar. The path is machine-specific,
-// so the file name is the identifier.
+// points at the category-check jar this tool writes. The tool
+// always writes the jar under <tool-root>/tools/ (current layout)
+// or <tool-root>/lib/tools/ (legacy layout), so the identifier is
+// the tools/ suffix, not the bare file name: a same-named jar
+// kept anywhere else — the author's own fork, or another tool's
+// jar that happens to share the name — is the author's entry and
+// must survive merges and strips (B-R6). A stale entry from a
+// moved install still matches: it was written under tools/ too,
+// just under a different root.
 func isCategoryCheckJarEntry(path string) bool {
-	return filepath.Base(path) == "aixfy-category-check.jar"
+	p := filepath.ToSlash(path)
+	return p == "tools/aixfy-category-check.jar" ||
+		strings.HasSuffix(p, "/tools/aixfy-category-check.jar")
+}
+
+// isOwnCheckJarEntry reports whether an editor-file entry is one
+// this merge may replace: either it matches the tools/ suffix
+// above, or it points at exactly the jar path this run is wiring
+// in (an entry pointing at the jar about to be written is ours
+// by definition, whatever layout spelled it).
+func isOwnCheckJarEntry(path, checkJar string) bool {
+	if isCategoryCheckJarEntry(path) {
+		return true
+	}
+	return checkJar != "" && filepath.ToSlash(path) == filepath.ToSlash(checkJar)
 }
 
 // mergeFactorypath merges the category-check jar into an existing
@@ -181,7 +202,10 @@ func isCategoryCheckJarEntry(path string) bool {
 // own processors (Lombok, MapStruct, Dagger, ...), so rewriting it
 // whole would silently drop them. Entries pointing at the check
 // jar are replaced with the current path; all others survive
-// untouched. With checkJar == "" the check-jar entries are removed
+// untouched — "the check jar" means an entry under tools/ (see
+// isCategoryCheckJarEntry) or exactly the path being wired in, so
+// a same-named jar the author keeps elsewhere is never touched.
+// With checkJar == "" the check-jar entries are removed
 // and nothing is added (the jar failed verification — the editor
 // must not keep executing a refused jar). A missing file yields the
 // fresh single-entry content; a malformed file, or a root that is
@@ -203,7 +227,7 @@ func mergeFactorypath(data []byte, checkJar string) ([]byte, error) {
 	}
 	kept := root.children[:0]
 	for _, c := range root.children {
-		if c.name == "factorypathentry" && isCategoryCheckJarEntry(c.attr("id")) {
+		if c.name == "factorypathentry" && isOwnCheckJarEntry(c.attr("id"), checkJar) {
 			continue
 		}
 		kept = append(kept, c)
@@ -442,7 +466,7 @@ func ensureAixfyAnnotationProfile(data []byte, checkJar, moduleName string) ([]b
 	// category-check entry is replaced, the rest survive.
 	kept := pp.children[:0]
 	for _, c := range pp.children {
-		if c.name == "entry" && isCategoryCheckJarEntry(c.attr("name")) {
+		if c.name == "entry" && isOwnCheckJarEntry(c.attr("name"), checkJar) {
 			continue
 		}
 		kept = append(kept, c)

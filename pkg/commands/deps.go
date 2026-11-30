@@ -132,6 +132,11 @@ type DepsCommand struct {
 	checkJarResolved bool
 	checkJarPath     string
 	checkJarFailed   bool
+	// stripWarned memoizes the stale-wiring warnings for one
+	// command run: the strip helper is called from overlapping
+	// paths (ide, ensureEditorFiles, update*), and a malformed
+	// file would otherwise warn once per call for the same file.
+	stripWarned map[string]bool
 }
 
 // resolveCategoryCheckJar resolves tools/aixfy-category-check.jar
@@ -156,9 +161,41 @@ func (dc *DepsCommand) resolveCategoryCheckJar() (string, bool) {
 	return dc.checkJarPath, dc.checkJarFailed
 }
 
+// stripStaleCheckJarWiring removes the category-check entries
+// from BOTH editor annotation-processing files (.factorypath and
+// .idea/compiler.xml) when the check jar failed verification.
+// It is the one place that strips stale wiring, and every command
+// that writes editor files calls it — `aixfy ide` for ANY --ide
+// value (including vscode-only, which never calls
+// ensureEditorFiles), `aixfy sync`, and `aixfy migrate` (which
+// never calls the update* functions). A refused jar must not
+// keep running in an editor the command did not regenerate
+// (B-R1). It no-ops when the jar resolves fine. Each file it
+// cleans is warned about loudly, naming the fix.
+func (dc *DepsCommand) stripStaleCheckJarWiring() {
+	_, checkFailed := dc.resolveCategoryCheckJar()
+	if !checkFailed {
+		return
+	}
+	if dc.stripStaleFactorypathWiring() {
+		dc.warnStripOnce("Removed the stale category-check wiring from .factorypath: the check jar failed verification — run `aixfy ide` again once the jar is restored.")
+	}
+	if stripCategoryCheckFromCompilerXml(filepath.Join(dc.fs.Cwd, ".idea"), func(msg string) {
+		dc.warnStripOnce(msg)
+	}) {
+		dc.warnStripOnce("Removed the stale category-check wiring from .idea/compiler.xml: the check jar failed verification — run `aixfy ide` again once the jar is restored.")
+	}
+}
+
 // stripStaleFactorypathWiring removes the category-check entries
 // from an existing .factorypath, keeping every other processor.
-// It reports whether the file changed.
+// It reports whether the file changed. A malformed file, or a
+// file that cannot be written back, is warned about loudly —
+// like stripCategoryCheckFromCompilerXml on the IntelliJ side —
+// instead of silently leaving the stale wiring in place (B-R2):
+// the caller treats "false" as "nothing to do", so silence here
+// used to mean a refused jar kept running with no word to the
+// user at all.
 func (dc *DepsCommand) stripStaleFactorypathWiring() bool {
 	fpPath := filepath.Join(dc.fs.Cwd, ".factorypath")
 	existing, err := os.ReadFile(fpPath)
@@ -166,13 +203,34 @@ func (dc *DepsCommand) stripStaleFactorypathWiring() bool {
 		return false
 	}
 	stripped, err := mergeFactorypath(existing, "")
-	if err != nil || stripped == nil || bytes.Equal(stripped, existing) {
+	if err != nil {
+		dc.warnStripOnce(fmt.Sprintf("Could not clean the stale category-check wiring from .factorypath (%v) — leaving the file unchanged; remove the category-check entry by hand.", err))
+		return false
+	}
+	if stripped == nil || bytes.Equal(stripped, existing) {
 		return false
 	}
 	if err := os.WriteFile(fpPath, stripped, 0644); err != nil {
+		dc.warnStripOnce(fmt.Sprintf("Could not write .factorypath (%v) — the stale category-check wiring is still in place; remove the category-check entry by hand.", err))
 		return false
 	}
 	return true
+}
+
+// warnStripOnce warns about stale-wiring cleanup once per command
+// run: the strip helper runs from overlapping paths (ide,
+// ensureEditorFiles, update*), so without this a malformed file
+// warns once per call for the same problem. The message itself is
+// the key — the same file fails the same way every time.
+func (dc *DepsCommand) warnStripOnce(msg string) {
+	if dc.stripWarned == nil {
+		dc.stripWarned = make(map[string]bool)
+	}
+	if dc.stripWarned[msg] {
+		return
+	}
+	dc.stripWarned[msg] = true
+	dc.warn(msg)
 }
 
 func (dc *DepsCommand) warn(msg string) {
@@ -1856,6 +1914,16 @@ func (dc *DepsCommand) boxHasCoord(box *resolver.CacheBox, coord string) bool {
 }
 
 func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, extension []resolver.Artifact) error {
+	// The annotation-processing strip runs BEFORE the .classpath
+	// check below: .factorypath lives at the project root and does
+	// not depend on .classpath existing, so a sync on a project
+	// whose .classpath was deleted (or a VS Code-only project with
+	// a leftover .factorypath) must still strip the refused jar's
+	// wiring instead of returning early with it in place (B-R1).
+	// The shared helper strips both editor files (and no-ops
+	// when the jar resolves fine).
+	dc.stripStaleCheckJarWiring()
+
 	dotClasspathFile := filepath.Join(dc.fs.Cwd, ".classpath")
 	if _, err := os.Stat(dotClasspathFile); os.IsNotExist(err) {
 		return nil // Not an eclipse project
@@ -1884,16 +1952,11 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 	// file carries their own options — so both are merged, never
 	// rewritten whole: rewriting them would silently drop the
 	// author's processors and options on every sync. A missing jar
-	// only warns; the classpath above is already written.
-	checkJar, checkFailed := dc.resolveCategoryCheckJar()
-	if checkFailed {
-		// The jar failed verification: the editor must not keep
-		// executing it through stale wiring. Strip the check-jar
-		// entries (everything else survives) and say so loudly.
-		if dc.stripStaleFactorypathWiring() {
-			dc.warn("Removed the stale category-check wiring from .factorypath: the check jar failed verification — run `aixfy ide` again once the jar is restored.")
-		}
-	}
+	// only warns; the classpath above is already written. The
+	// refused-jar strip already ran at the top of this function
+	// (before the .classpath check), so a failed jar never reaches
+	// the merge below — checkJar is "" then.
+	checkJar, _ := dc.resolveCategoryCheckJar()
 	if checkJar != "" {
 		fpPath := filepath.Join(dc.fs.Cwd, ".factorypath")
 		existing, _ := os.ReadFile(fpPath)
@@ -2012,9 +2075,15 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 	// The category check runs at typing time through the editors'
 	// annotation-processing config (see apt.go). Resolve the jar
 	// once for both editors below; a missing jar only warns (see
-	// categoryCheckJar), and the files are then skipped.
+	// categoryCheckJar), and the files are then skipped. A
+	// refused jar strips the stale wiring from BOTH editor files
+	// first (B-R1): migrate calls this function and never calls
+	// the update* functions, so without the strip here a migrated
+	// project would carry the refused jar's wiring across — and
+	// the same holds for a sync on a project without .classpath.
 	var checkJar string
 	if wantIntellij || wantEclipse {
+		dc.stripStaleCheckJarWiring()
 		checkJar, _ = dc.resolveCategoryCheckJar()
 	}
 
@@ -2105,6 +2174,13 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 }
 
 func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, extension []resolver.Artifact) error {
+	// The refused-jar strip runs before the .idea check, like the
+	// Eclipse side: .factorypath does not live under .idea, so a
+	// project with no .idea at all can still carry stale
+	// .factorypath wiring (B-R1). The helper strips both files
+	// (and no-ops when the jar resolves fine).
+	dc.stripStaleCheckJarWiring()
+
 	ideaDir := filepath.Join(dc.fs.Cwd, ".idea")
 	if _, err := os.Stat(ideaDir); os.IsNotExist(err) {
 		return nil // Not an IntelliJ project
@@ -2260,19 +2336,11 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 	// a moved install) rewrites it here, and an IntelliJ-generated
 	// compiler.xml gains the profile by merge — the file's other
 	// settings are preserved. The refresh only warns on failure
-	// (see refreshCompilerXml), never fails the sync.
-	checkJar, checkFailed := dc.resolveCategoryCheckJar()
-	if checkFailed {
-		// The jar failed verification: the editor must not keep
-		// executing it through stale wiring.
-		if stripCategoryCheckFromCompilerXml(ideaDir, func(msg string) {
-			if dc.lgr != nil {
-				dc.lgr.Warn(msg)
-			}
-		}) {
-			dc.warn("Removed the stale category-check wiring from .idea/compiler.xml: the check jar failed verification — run `aixfy ide` again once the jar is restored.")
-		}
-	}
+	// (see refreshCompilerXml), never fails the sync. The
+	// refused-jar strip already ran at the top of this function,
+	// so a failed jar never reaches the merge below — checkJar is
+	// "" then.
+	checkJar, _ := dc.resolveCategoryCheckJar()
 	if checkJar != "" {
 		refreshCompilerXml(ideaDir, checkJar, dc.editorParamName(), func(msg string) {
 			if dc.lgr != nil {

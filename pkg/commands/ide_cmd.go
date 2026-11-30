@@ -278,6 +278,16 @@ func (c *IdeCommand) Run() int {
 
 	deps := NewDepsCommand(c.fs, c.lgr, c.lib)
 
+	// A refused check jar strips its stale wiring from BOTH
+	// editor files whatever --ide says (B-R1): --ide vscode never
+	// calls ensureEditorFiles, and --ide intellij / --ide eclipse
+	// only regenerate one editor's files — but the refused jar
+	// must stop running in the editors that were NOT regenerated
+	// too. The helper no-ops when the jar resolves fine, and the
+	// ensure/update calls below would strip the same files again
+	// (finding nothing left to do) if it already ran.
+	deps.stripStaleCheckJarWiring()
+
 	// `aixfy ide` regenerates from the last synced resolution, not
 	// from aixfy.yml as edited: a dependency removed from (or added
 	// to) aixfy.yml stays in (or out of) the editor files until the

@@ -89,13 +89,15 @@ func TestMergeFactorypath(t *testing.T) {
 		t.Fatalf("check jar appears %d times, want 1:\n%s", n, merged)
 	}
 
-	// A stale check-jar path is replaced, not duplicated.
-	stale := strings.Replace(existing, "/opt/other/lombok.jar", "/old/path/aixfy-category-check.jar", 1)
+	// A stale check-jar path is replaced, not duplicated: the
+	// stale entry is the jar under tools/ at a moved install's
+	// root, which is what the tool itself wrote there.
+	stale := strings.Replace(existing, "/opt/other/lombok.jar", "/old/install/tools/aixfy-category-check.jar", 1)
 	merged, err = mergeFactorypath([]byte(stale), jar)
 	if err != nil {
 		t.Fatalf("merge with stale entry failed: %v", err)
 	}
-	if strings.Contains(string(merged), "/old/path/aixfy-category-check.jar") {
+	if strings.Contains(string(merged), "/old/install/tools/aixfy-category-check.jar") {
 		t.Fatalf("stale check-jar path survived the merge:\n%s", merged)
 	}
 	if n := strings.Count(string(merged), "aixfy-category-check.jar"); n != 1 {
@@ -181,7 +183,7 @@ processorOptions/com.example.opt=value123
 
 func TestEnsureAixfyAnnotationProfile(t *testing.T) {
 	jar := "/opt/aixfy/tools/aixfy-category-check.jar"
-	otherJar := "/old/path/aixfy-category-check.jar"
+	otherJar := "/old/install/tools/aixfy-category-check.jar"
 
 	// An existing file with other compiler settings: they survive,
 	// and the profile is added.
@@ -431,7 +433,7 @@ func TestResolveCategoryCheckJarStripsStaleWiring(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(projectDir, ".classpath"), []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<classpath>\n  <classpathentry kind=\"src\" path=\"src\"/>\n</classpath>\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	jar := "/old/path/aixfy-category-check.jar"
+	jar := "/old/install/tools/aixfy-category-check.jar"
 	if err := os.WriteFile(filepath.Join(projectDir, ".factorypath"), []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<factorypath>\n    <factorypathentry kind=\"EXTJAR\" id=\"/opt/other/lombok.jar\" enabled=\"true\" runInBatchMode=\"false\"/>\n    <factorypathentry kind=\"EXTJAR\" id=\""+jar+"\" enabled=\"true\" runInBatchMode=\"false\"/>\n</factorypath>\n"), 0644); err != nil {
 		t.Fatal(err)
 	}

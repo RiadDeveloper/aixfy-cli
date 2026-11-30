@@ -408,7 +408,10 @@ func (d *DoctorCommand) checkToolsManifest() *doctorCheck {
 	}
 	err = jarsecurity.VerifyJar(root, proc)
 	if err == nil {
-		return &doctorCheck{"Signed tools manifest", "ok", "signature valid, own jars hash-checked", ""}
+		// Only the processor jar was hash-checked by this check —
+		// say so, not "own jars" (B-R3): the other jars are
+		// checked by their own resolvers and by checkToolJars.
+		return &doctorCheck{"Signed tools manifest", "ok", "signature valid, processor jar hash-checked", ""}
 	}
 	if errors.Is(err, jarsecurity.ErrNoManifest) || errors.Is(err, jarsecurity.ErrNoManifestSignature) || errors.Is(err, jarsecurity.ErrNoManifestEntry) {
 		return &doctorCheck{"Signed tools manifest", "warn", err.Error() + " — own jars run without the hash check", "Regenerate it: ./scripts/regenerate-tools-manifest.sh (from the tool repo)."}
@@ -443,6 +446,24 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 		checks = append(checks, d.checkJarFile(j.name, path, j.fix))
 	}
 
+	// Xtend compiler jar (B-R3): one of the seven own jars, but
+	// doctor never checked it — a tampered driver passed
+	// silently. A missing bundled jar only warns: the build falls
+	// back to the sync-box Xtend jars (see checkXtendCompiler),
+	// so a missing driver must not fail doctor the way a missing
+	// processor jar does. A jar that IS present but fails
+	// verification (AixfyXtendJar refuses it) fails, like the
+	// other own jars.
+	if xtendJar, err := d.lib.AixfyXtendJar(); err != nil {
+		if d.xtendDriverPresent() {
+			checks = append(checks, doctorCheck{"Xtend compiler jar", "fail", err.Error(), "Restore compilers/xtend-compiler/ from git."})
+		} else {
+			checks = append(checks, doctorCheck{"Xtend compiler jar", "warn", "not found: " + err.Error(), "Restore compilers/xtend-compiler/ from git, or run `aixfy sync` for the sync-box Xtend compiler."})
+		}
+	} else {
+		checks = append(checks, d.checkJarFile("Xtend compiler jar", xtendJar, "Restore compilers/xtend-compiler/ from git."))
+	}
+
 	// ProGuard ships as several jars in optimizers/proguard/.
 	if pgJars, err := d.lib.PgJars(); err != nil || len(pgJars) == 0 {
 		checks = append(checks, doctorCheck{"ProGuard jars", "fail", "none found", "Restore optimizers/proguard/ from git."})
@@ -470,12 +491,42 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 	} else if !isValidJarFile(gradleJar) {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "is not a valid jar file", "Run `git lfs pull` to re-download it."})
 	} else if info, err := os.Stat(gradleJar); err == nil {
-		checks = append(checks, doctorCheck{"Gradle launcher jar", "ok", fmt.Sprintf("%.1f MB launcher present", float64(info.Size())/1024/1024), ""})
+		// B-R3: a valid zip is not a verified jar — hash-check
+		// the launcher against the signed manifest like the
+		// other own jars, so a tampered launcher no longer
+		// passes doctor. A mismatch only warns (Maven covers
+		// sync without Gradle); a missing/unsigned manifest or
+		// an unlisted jar stays silent here — the manifest
+		// check above already reports those.
+		verified := true
+		if root, ok := d.fs.ResolveLibPath(); ok {
+			if verr := jarsecurity.VerifyJar(root, gradleJar); verr != nil && !errors.Is(verr, jarsecurity.ErrNoManifest) && !errors.Is(verr, jarsecurity.ErrNoManifestSignature) && !errors.Is(verr, jarsecurity.ErrNoManifestEntry) {
+				checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "failed the signed-manifest hash check: " + verr.Error(), "Restore the tool tree from git."})
+				verified = false
+			}
+		}
+		if verified {
+			checks = append(checks, doctorCheck{"Gradle launcher jar", "ok", fmt.Sprintf("%.1f MB launcher present", float64(info.Size())/1024/1024), ""})
+		}
 	} else {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "ok", "launcher present", ""})
 	}
 
 	return checks
+}
+
+// xtendDriverPresent reports whether either bundled Xtend driver
+// jar (versioned or unversioned) exists on disk, regardless of
+// whether it verifies: it lets checkToolJars tell a missing
+// driver (warn — the sync-box fallback covers it) from a
+// present-but-refused one (fail).
+func (d *DoctorCommand) xtendDriverPresent() bool {
+	for _, name := range []string{"aixfy-xtend-compiler-" + services.XtendVersion + ".jar", "aixfy-xtend-compiler.jar"} {
+		if _, err := d.fs.ResolveFilePath("compilers", "xtend-compiler", name); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *DoctorCommand) checkJarFile(name, path, fix string) doctorCheck {
@@ -1074,6 +1125,12 @@ func (d *DoctorCommand) checkEditorFiles() doctorCheck {
 		}
 	}
 
+	// Annotation-processing wiring (B-R4): the .factorypath +
+	// APT prefs and the Aixfy profile in .idea/compiler.xml are
+	// the files that actually point the editors at the
+	// category-check jar, and nothing above looks at them.
+	problems = append(problems, d.checkAptWiring(&files)...)
+
 	if files == 0 {
 		if ideaPresent {
 			// .idea exists but holds no editor files at all: the
@@ -1096,6 +1153,184 @@ func (d *DoctorCommand) checkEditorFiles() doctorCheck {
 		detail += fmt.Sprintf(" (+%d more)", len(problems)-3)
 	}
 	return doctorCheck{name, "warn", detail, "Run `aixfy ide` to regenerate the editor files."}
+}
+
+// checkAptWiring inspects the annotation-processing wiring that
+// points the editors at the category-check jar: .factorypath +
+// APT prefs (Eclipse, and VS Code through JDT LS) and the Aixfy
+// profile in .idea/compiler.xml (IntelliJ). A wiring file that
+// points at a jar that no longer exists, or is malformed, means
+// the editor silently stops flagging wrong categories (or keeps
+// running a refused jar) — and nothing else in doctor looks at
+// these files. It returns problem strings; files counts the
+// wiring files actually present, so the "N file(s) checked" line
+// stays honest. A missing wiring file is only a problem when the
+// rest of that editor's set is present: the files are written
+// whenever the check jar resolves, so an Eclipse project without
+// a .factorypath lost it, and an .idea without compiler.xml lost
+// that — while a project with no editor files at all stays quiet.
+func (d *DoctorCommand) checkAptWiring(files *int) []string {
+	var problems []string
+
+	// Eclipse side: .factorypath + APT prefs. A leftover
+	// .factorypath is checked even without .classpath/.project
+	// (a VS Code-only project can carry one — see B-R1), but a
+	// missing one only matters when the Eclipse set is present.
+	fpPath := filepath.Join(d.fs.Cwd, ".factorypath")
+	prefsPath := filepath.Join(d.fs.Cwd, ".settings", "org.eclipse.jdt.apt.core.prefs")
+	_, cpErr := os.Stat(filepath.Join(d.fs.Cwd, ".classpath"))
+	_, projErr := os.Stat(filepath.Join(d.fs.Cwd, ".project"))
+	eclipsePresent := cpErr == nil || projErr == nil
+	if _, err := os.Stat(fpPath); err == nil {
+		*files++
+		problems = append(problems, d.checkFactorypathEntries(fpPath)...)
+		// The APT prefs enable the processing .factorypath
+		// lists: without them Eclipse never runs the check.
+		if _, err := os.Stat(prefsPath); err == nil {
+			*files++
+			problems = append(problems, d.checkAptPrefs(prefsPath)...)
+		} else {
+			problems = append(problems, "missing .settings/org.eclipse.jdt.apt.core.prefs (.factorypath present)")
+		}
+	} else if eclipsePresent {
+		problems = append(problems, "missing .factorypath (other Eclipse files present)")
+	}
+
+	// IntelliJ side: .idea/compiler.xml, Aixfy profile.
+	ideaDir := filepath.Join(d.fs.Cwd, ".idea")
+	if _, err := os.Stat(ideaDir); err != nil {
+		return problems
+	}
+	cxPath := filepath.Join(ideaDir, "compiler.xml")
+	if _, err := os.Stat(cxPath); err == nil {
+		*files++
+		problems = append(problems, d.checkCompilerXmlEntries(cxPath)...)
+	} else {
+		problems = append(problems, "missing .idea/compiler.xml (.idea present)")
+	}
+	return problems
+}
+
+// checkFactorypathEntries validates a .factorypath that exists:
+// it must be well-formed XML with a <factorypath> root, and every
+// category-check entry in it must point at a jar that is still on
+// disk. Other processors' entries are the author's business and
+// are not checked. The match here is by file name, not the
+// tools/ suffix the merge uses: this check is not deciding
+// ownership, it is reporting broken paths, and a same-named jar
+// pointing nowhere is broken wiring whoever owns it.
+func (d *DoctorCommand) checkFactorypathEntries(fpPath string) []string {
+	data, err := os.ReadFile(fpPath)
+	if err != nil {
+		return []string{".factorypath could not be read: " + err.Error()}
+	}
+	root, err := parseXMLTree(data)
+	if err != nil {
+		return []string{".factorypath is not well-formed XML: " + err.Error()}
+	}
+	if root.name != "factorypath" {
+		return []string{".factorypath root element is <" + root.name + ">, not <factorypath>"}
+	}
+	var problems []string
+	for _, c := range root.children {
+		if c.name != "factorypathentry" || filepath.Base(c.attr("id")) != "aixfy-category-check.jar" {
+			continue
+		}
+		if !d.aptEntryExists(c.attr("id")) {
+			problems = append(problems, ".factorypath points at a missing category-check jar "+c.attr("id"))
+		}
+	}
+	return problems
+}
+
+// checkAptPrefs validates the APT prefs that exist: annotation
+// processing must actually be on, or the .factorypath wiring
+// above never runs. Only the switch is checked — the other owned
+// keys (generated-source dir, reconcile) are merge details, and
+// a hand-changed dir is the author's choice.
+func (d *DoctorCommand) checkAptPrefs(prefsPath string) []string {
+	data, err := os.ReadFile(prefsPath)
+	if err != nil {
+		return []string{".settings/org.eclipse.jdt.apt.core.prefs could not be read: " + err.Error()}
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if eq := strings.Index(line, "="); eq > 0 {
+			if strings.TrimSpace(line[:eq]) == "org.eclipse.jdt.apt.aptEnabled" {
+				if strings.TrimSpace(line[eq+1:]) != "true" {
+					return []string{"annotation processing is off in .settings/org.eclipse.jdt.apt.core.prefs (org.eclipse.jdt.apt.aptEnabled is not true)"}
+				}
+				return nil
+			}
+		}
+	}
+	return []string{"annotation processing is off in .settings/org.eclipse.jdt.apt.core.prefs (org.eclipse.jdt.apt.aptEnabled is not set)"}
+}
+
+// checkCompilerXmlEntries validates an existing
+// .idea/compiler.xml's Aixfy profile: the profile must exist, and
+// its category-check entry must point at a jar that is still on
+// disk. Other profiles and processors are IntelliJ's and the
+// author's business and are not checked. Like
+// checkFactorypathEntries this matches the check jar by file
+// name: a same-named entry pointing nowhere is broken wiring
+// whoever owns it.
+func (d *DoctorCommand) checkCompilerXmlEntries(cxPath string) []string {
+	data, err := os.ReadFile(cxPath)
+	if err != nil {
+		return []string{".idea/compiler.xml could not be read: " + err.Error()}
+	}
+	root, err := parseXMLTree(data)
+	if err != nil {
+		return []string{".idea/compiler.xml is not well-formed XML: " + err.Error()}
+	}
+	if root.name != "project" {
+		return []string{".idea/compiler.xml root element is <" + root.name + ">, not <project>"}
+	}
+	comp := root.findChild("component", "name", "CompilerConfiguration")
+	if comp == nil {
+		return []string{".idea/compiler.xml has no CompilerConfiguration component (the Aixfy annotation-processing profile is missing)"}
+	}
+	ap := comp.findChild("annotationProcessing", "", "")
+	if ap == nil {
+		return []string{".idea/compiler.xml has no annotationProcessing section (the Aixfy annotation-processing profile is missing)"}
+	}
+	prof := ap.findChild("profile", "name", aptProfileName)
+	if prof == nil {
+		return []string{".idea/compiler.xml has no Aixfy annotation-processing profile"}
+	}
+	pp := prof.findChild("processorPath", "", "")
+	if pp == nil {
+		return []string{".idea/compiler.xml Aixfy profile has no processor path"}
+	}
+	var problems []string
+	found := false
+	for _, c := range pp.children {
+		if c.name != "entry" || filepath.Base(c.attr("name")) != "aixfy-category-check.jar" {
+			continue
+		}
+		found = true
+		if !d.aptEntryExists(c.attr("name")) {
+			problems = append(problems, ".idea/compiler.xml Aixfy profile points at a missing category-check jar "+c.attr("name"))
+		}
+	}
+	if !found {
+		problems = append(problems, ".idea/compiler.xml Aixfy profile points at no category-check jar")
+	}
+	return problems
+}
+
+// aptEntryExists reports whether an editor-file entry path points
+// at a file on disk. Entries are absolute as the tool writes
+// them; a relative one resolves against the project directory.
+func (d *DoctorCommand) aptEntryExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(d.fs.Cwd, path)
+	}
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // mustRel returns path relative to base, or path itself when that fails.
