@@ -916,7 +916,7 @@ you already have is refused unless --force is given.`,
 		},
 	}
 	upgradeCmd.Flags().BoolVarP(&forceUpgradeFlag, "force", "f", false, "Upgrades AIXFY even if you're using the latest version.")
-	upgradeCmd.Flags().StringVarP(&accessTokenOpt, "access-token", "t", "", "Your GitHub access token.")
+	upgradeCmd.Flags().StringVarP(&accessTokenOpt, "access-token", "t", "", "Your GitHub access token. When empty, GH_TOKEN (then GITHUB_TOKEN) is used when set.")
 	// No pflag shorthand (shorthands are a single character), but
 	// "-to" still works: normalizeArgs in this package rewrites a
 	// single-dash arg naming a known long flag to its "--" form,

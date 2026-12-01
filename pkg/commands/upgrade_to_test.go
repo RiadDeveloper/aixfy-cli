@@ -22,6 +22,7 @@ type fakeReleaseAPIServer struct {
 	server   *httptest.Server
 	mu       sync.Mutex
 	paths    []string
+	auths    []string
 	releases map[string]GitHubRelease // tag -> release; "latest" key serves /releases/latest
 }
 
@@ -31,6 +32,7 @@ func newFakeReleaseAPIServer(t *testing.T) *fakeReleaseAPIServer {
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.paths = append(f.paths, r.URL.Path)
+		f.auths = append(f.auths, r.Header.Get("Authorization"))
 		f.mu.Unlock()
 		const prefix = "/repos/" + upgradeRepo + "/releases/"
 		if !strings.HasPrefix(r.URL.Path, prefix) {
@@ -90,6 +92,28 @@ func (f *fakeReleaseAPIServer) pathsSnapshot() []string {
 	defer f.mu.Unlock()
 	out := make([]string, len(f.paths))
 	copy(out, f.paths)
+	return out
+}
+
+// sawAuth reports whether any request carried the given
+// Authorization header value ("" counts: a request with no header
+// records ""). Used by the upgrade-token tests.
+func (f *fakeReleaseAPIServer) sawAuth(want string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range f.auths {
+		if a == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeReleaseAPIServer) authsSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.auths))
+	copy(out, f.auths)
 	return out
 }
 

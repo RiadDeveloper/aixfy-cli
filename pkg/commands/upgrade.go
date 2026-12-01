@@ -86,6 +86,27 @@ func upgradeAPIBase() string {
 	return "https://api.github.com"
 }
 
+// resolveGitHubToken picks the token `aixfy upgrade` authenticates
+// with: an explicit --access-token first, then the GH_TOKEN
+// environment variable, then GITHUB_TOKEN (the gh CLI convention —
+// GH_TOKEN wins when both are set, exactly as gh does). Without a
+// token the release lookup runs unauthenticated, and GitHub's
+// 60-requests-per-hour unauthenticated limit is shared by every
+// caller on the same public IP — on a shared/NAT address that budget
+// is gone before the user ever runs a command, so `aixfy upgrade`
+// fails with a 403 even though the user has a token in their
+// environment. A blank value (empty or whitespace-only) counts as
+// unset at every step.
+func resolveGitHubToken(flagToken string) string {
+	if token := strings.TrimSpace(flagToken); token != "" {
+		return token
+	}
+	if token := strings.TrimSpace(os.Getenv("GH_TOKEN")); token != "" {
+		return token
+	}
+	return strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+}
+
 // releaseAPIError is returned by fetchRelease when GitHub answers
 // with a non-200 status. Callers that need to tell "private repo"
 // (404) from "rate limited" (403) inspect it with errors.As; the
@@ -195,6 +216,12 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		u.lgr.Err("`aixfy upgrade` is not available on Android: the CLI lives inside the app (APK) and cannot replace itself. Install the new APK from GitHub — the app checks for updates itself and the new CLI comes with it.")
 		return 1
 	}
+
+	// --access-token wins; otherwise GH_TOKEN, then GITHUB_TOKEN
+	// (see resolveGitHubToken). Resolved once, here, so the release
+	// lookup and every asset download use the same token.
+	token = resolveGitHubToken(token)
+
 	targetTag, err := normalizeReleaseTag(target)
 	if err != nil {
 		u.lgr.Err(err.Error())
@@ -248,7 +275,7 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 				// user never asked for. A 404 can also mean the repo
 				// is private and no usable token was given, so say
 				// that too instead of claiming the version is gone.
-				u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s, or the repo is private and needs --access-token with a GitHub token that can read it. Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeRepo, upgradeRepo))
+				u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s, or the repo is private and needs a GitHub token that can read it (--access-token or GH_TOKEN). Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeRepo, upgradeRepo))
 				return 1
 			}
 			// Include the response body hint: a bare status hides the
@@ -257,11 +284,11 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 			hint := ""
 			switch apiErr.StatusCode {
 			case http.StatusNotFound:
-				hint = " — the repo may be private; pass --access-token with a GitHub token that can read it"
+				hint = " — the repo may be private; pass --access-token with a GitHub token that can read it or set GH_TOKEN"
 			case http.StatusForbidden:
-				hint = " — you may be rate limited; pass --access-token with a GitHub token"
+				hint = " — you may be rate limited; pass --access-token with a GitHub token or set GH_TOKEN"
 			case http.StatusUnauthorized:
-				hint = " — the token is missing or invalid; pass --access-token with a valid GitHub token"
+				hint = " — the token is missing or invalid; pass --access-token with a valid GitHub token or set GH_TOKEN"
 			}
 			msg := fmt.Sprintf("GitHub API returned status %d%s", apiErr.StatusCode, hint)
 			if apiErr.Body != "" {
