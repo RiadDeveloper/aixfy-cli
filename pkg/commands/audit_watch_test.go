@@ -102,8 +102,13 @@ func TestAuditWatchWatchesCpp(t *testing.T) {
 		}
 	}
 
-	// Editing a native source must change the snapshot.
-	write("cpp/native.cpp", "int f() { return 2; }")
+	// Editing a native source must change the snapshot. The edit
+	// must change the file SIZE as well as its content: two
+	// back-to-back writes on Windows can report the same mtime
+	// (coarse timestamp granularity), so a same-size edit is
+	// invisible to the snapshot — the same lesson as the D19
+	// test above.
+	write("cpp/native.cpp", "int f() { return 22; }")
 	after := snapshotProject(fs)
 	if snapshotsEqual(snap, after) {
 		t.Error("editing cpp/native.cpp did not change the snapshot")
