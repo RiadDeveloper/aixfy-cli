@@ -37,10 +37,12 @@ var httpClient = &http.Client{Timeout: 30 * time.Second}
 // instead of blocking forever.
 var httpDownloadClient = &http.Client{Timeout: 30 * time.Minute}
 
-// upgradeRepo is the GitHub repo releases are published from. (It used to
-// point at RiadDeveloper/aixfy-cli, the old Dart CLI, which has no releases
-// for this Go CLI at all.)
-const upgradeRepo = "RiadDeveloper/aixfy-cli-go"
+// upgradeRepo is the GitHub repo `aixfy upgrade` reads releases from:
+// RiadDeveloper/aixfy-cli, the release-files repo — every release is
+// published there as well as on aixfy-cli-go. (An older aixfy-cli,
+// the Dart CLI, was deleted in 2026-11-19; the current one is the
+// release mirror and carries the same releases.)
+const upgradeRepo = "RiadDeveloper/aixfy-cli"
 
 // maxSmallDownloadBytes caps the small metadata downloads in the
 // upgrade flow (tools manifest, its detached signature, checksum
