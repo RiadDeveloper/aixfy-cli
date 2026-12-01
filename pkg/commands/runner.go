@@ -453,6 +453,29 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	}
 	cleanCmd.Flags().BoolVarP(&cleanAllFlag, "all", "x", false, "Deletes the out directory as well.")
 
+	// Uninstall Command
+	var uninstallForceFlag bool
+	var uninstallDryRunFlag bool
+	var uninstallCmd = &cobra.Command{
+		Use:   "uninstall",
+		Short: "Removes the entire Aixfy installation.",
+		Long:  "Removes the whole Aixfy installation: the install dir (tool tree and binary), the per-user data dir, the Gradle module cache (~/.aixfy-gradle), and the install dir's PATH entry.\n\nYour extension projects are never touched — their sources, .AIXFY/ and out/ stay exactly where they are; only the tool itself goes.\n\nAsks for confirmation (type yes) unless --force is given. --dry-run lists what would be removed without removing anything.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			uninstaller := NewUninstallCommand(fs, lgr)
+			os.Exit(uninstaller.Run(uninstallForceFlag, uninstallDryRunFlag))
+		},
+	}
+	uninstallCmd.Flags().BoolVarP(&uninstallForceFlag, "force", "f", false, "Remove everything without asking for confirmation.")
+	uninstallCmd.Flags().BoolVar(&uninstallDryRunFlag, "dry-run", false, "List what would be removed without removing anything.")
+
 	// Create Command
 	var packageOpt string
 	var languageOpt string
@@ -1445,7 +1468,7 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, apkCmd, sizeCmd, retraceCmd, diffCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
+	rootCmd.AddCommand(buildCmd, cleanCmd, uninstallCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, apkCmd, sizeCmd, retraceCmd, diffCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can
