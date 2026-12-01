@@ -1,9 +1,9 @@
 #!/bin/bash
-# install.sh — install AIXFY (Linux / macOS), per-user, no sudo.
+# install.sh -- install AIXFY (Linux / macOS), per-user, no sudo.
 #
 # What it installs, and where:
 #   $HOME/.aixfy            (or $AIXFY_INSTALL / --install-dir)
-#     aixfy                 the binary (aixfy.exe on Windows — see install.ps1)
+#     aixfy                 the binary (aixfy.exe on Windows -- see install.ps1)
 #     icon.png              the default extension icon shipped with aixfy
 #     platform/             the bundled compile SDK (android-<level>/android.jar)
 #     runtime/              the App Inventor runtime jars (AndroidRuntime.jar, ...)
@@ -22,7 +22,7 @@
 # touched here:
 #   <install root>/dependencies/      downloaded extension dependencies
 #   <install root>/cache/              CacheBox indexes
-#   <install root>/icon.png           the user's own default icon — the
+#   <install root>/icon.png           the user's own default icon -- the
 #     installer only writes this file when it does not exist yet
 #   <install root>/temp/              upgrade staging
 #   A legacy non-portable install (binary somewhere else, no tool
@@ -37,10 +37,10 @@
 #   ./install.sh [--install-dir DIR] [--version vX.Y.Z] [--from-dir dist/]
 #                [-y|--yes|--setup-path] [--no-modify-path] [--force]
 #
-#   --from-dir DIR   install from a local dist/ tree (binary + tool dirs) —
+#   --from-dir DIR   install from a local dist/ tree (binary + tool dirs) --
 #                    no download. Used for local testing and air-gapped
 #                    installs: ./package.sh && ./install.sh --from-dir dist/
-#   --version vX.Y.Z install that release (default: latest release).
+#   --version vX.Y.Z install that release (default: latest available release).
 #   -y / --yes       add the install dir to PATH without asking.
 #   --no-modify-path do not touch shell rc files; print the manual line.
 #   --force          install even if a checksum file is missing.
@@ -50,7 +50,7 @@
 # PATH handling (follows Deno/Bun/Flyctl): on a TTY it asks before
 # editing your rc file (default yes); with -y, --no-modify-path or a
 # non-TTY it does what the flag says. The edit is an idempotent,
-# clearly-marked block — running the installer twice never duplicates
+# clearly-marked block -- running the installer twice never duplicates
 # it. bash -> ~/.bashrc (or ~/.bash_profile when that exists / macOS),
 # zsh -> ~/.zshrc, fish -> ~/.config/fish/config.fish.
 #
@@ -60,9 +60,6 @@
 set -euo pipefail
 
 REPO="RiadDeveloper/aixfy-cli"
-# Mirror repo: holds the same releases with identical assets. If the
-# primary has no release (it vanished twice before), the installer
-# falls back to the mirror instead of failing.
 MIRROR_REPO="RiadDeveloper/aixfy-cli-go"
 DEFAULT_INSTALL_DIR="${AIXFY_INSTALL:-$HOME/.aixfy}"
 INSTALL_DIR="$DEFAULT_INSTALL_DIR"
@@ -93,20 +90,23 @@ case "$INSTALL_DIR" in
   "~"|"~/"*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;;
 esac
 
-OS="$(uname -s)"
-ARCH="$(uname -m)"
-case "$OS" in
-  Linux) OS_NAME="linux" ;;
-  Darwin) OS_NAME="apple-darwin" ;;
-  *) echo "Error: unsupported OS '$OS' — this script installs on Linux and macOS; on Windows use install.ps1."; exit 1 ;;
-esac
-case "$ARCH" in
-  x86_64|amd64) ARCH_NAME="x86_64" ;;
-  arm64|aarch64) ARCH_NAME="arm64" ;;
-  *) echo "Error: unsupported architecture '$ARCH' — no AIXFY release for it."; exit 1 ;;
-esac
-ARCHIVE="AIXFY-$ARCH_NAME-$OS_NAME.zip"
-TOOLS_ARCHIVE=""
+TOTAL_STEPS=6
+
+step() {
+  printf "\n[%d/%d] %s\n" "$1" "$TOTAL_STEPS" "$2"
+}
+
+info() {
+  printf "  %s\n" "$1"
+}
+
+ok() {
+  printf "  [OK] %s\n" "$1"
+}
+
+warn() {
+  printf "  [!] %s\n" "$1"
+}
 
 need() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -114,11 +114,6 @@ need() {
     exit 1
   fi
 }
-need unzip
-need mktemp
-if [ -z "$FROM_DIR" ]; then
-  need curl
-fi
 
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -129,16 +124,15 @@ sha256_file() {
 }
 
 # verify_checksum <file> <expected-sha256-or-empty> <label>: refuse an
-# unverified download unless --force was given (same rule as
-# `aixfy upgrade`).
+# unverified download unless --force was given.
 verify_checksum() {
   local file="$1" expected="$2" label="$3"
   if [ -z "$expected" ]; then
     if $FORCE; then
-      echo "Warning: no checksum for $label — installing UNVERIFIED because --force was given."
+      warn "No checksum for $label -- installing UNVERIFIED because --force was given."
       return 0
     fi
-    echo "Error: no checksum found for $label — refusing to install an unverified download. Re-run with --force to install it anyway."
+    echo "Error: no checksum found for $label -- refusing to install an unverified download. Re-run with --force to install it anyway."
     exit 1
   fi
   local actual
@@ -147,28 +141,50 @@ verify_checksum() {
     echo "Error: SHA-256 mismatch for $label: expected $expected, got $actual."
     exit 1
   fi
+  ok "Verified SHA-256 checksum for $label"
 }
 
-# github_api <path>: GET the GitHub API, with a token when one is set
-# (the repo is private).
+# github_api <path>: GET the GitHub API, with a token when one is set.
 github_api() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com$1"
+    curl -fsSL -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" -H "User-Agent: aixfy-installer" "https://api.github.com$1"
   else
-    curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com$1"
+    curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: aixfy-installer" "https://api.github.com$1"
   fi
 }
 
-# github_asset <api-asset-url> <dest>: download a release asset. The
-# API URL (not browser_download_url) works for private repos with a
-# token; the octet-stream Accept header makes GitHub return the file
-# bytes instead of JSON metadata.
+# github_asset <api-asset-url> <dest> <show-progress>: download a release asset.
+# When show-progress is "yes", curl's live progress meter displays total size,
+# downloaded size, and current download speed.
 github_asset() {
-  if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$2" "$1"
-  else
-    curl -fsSL -H "Accept: application/octet-stream" -o "$2" "$1"
+  local url="$1" dest="$2" show_progress="${3:-no}"
+  local curl_flags="-fsSL"
+  if [ "$show_progress" = "yes" ]; then
+    curl_flags="-fL"
   fi
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    curl $curl_flags -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -H "User-Agent: aixfy-installer" -o "$dest" "$url"
+  else
+    curl $curl_flags -H "Accept: application/octet-stream" -H "User-Agent: aixfy-installer" -o "$dest" "$url"
+  fi
+}
+
+# fetch_latest_release <repo> <out-json>: try /releases/latest first; if
+# unavailable (e.g. only prereleases exist), fall back to /releases?per_page=1.
+fetch_latest_release() {
+  local repo="$1" out="$2"
+  if github_api "/repos/$repo/releases/latest" > "$out" 2>/dev/null; then
+    return 0
+  fi
+  if github_api "/repos/$repo/releases?per_page=1" > "$out.list" 2>/dev/null; then
+    # Extract the first release object from the JSON array if non-empty.
+    if python3 -c "import json,sys; d=json.load(open('$out.list')); assert isinstance(d,list) and len(d)>0; json.dump(d[0], open('$out','w'))" 2>/dev/null; then
+      rm -f "$out.list"
+      return 0
+    fi
+    rm -f "$out.list"
+  fi
+  return 1
 }
 
 # asset_url <release-json-file> <asset-name>: the API URL of an asset,
@@ -176,12 +192,6 @@ github_asset() {
 asset_url() {
   python3 -c "import json,sys; d=json.load(open('$1')); print(next((a['url'] for a in d.get('assets',[]) if a['name']=='$2'),''))" 2>/dev/null \
     || {
-      # No python3: grep the JSON. The old fallback only matched when
-      # "url" came before "name" on the same line, so it failed on
-      # pretty-printed API responses (one field per line) and on any
-      # response listing "name" first - and then reported the asset as
-      # missing. Flatten the newlines first, then try both field
-      # orders within one asset object.
       flat=$(tr -d '\n' < "$1")
       url=$(printf '%s' "$flat" | grep -o "\"url\": *\"[^\"]*\"[^}]*\"name\": *\"$2\"" | head -n 1 | sed -E 's/.*"url": *"([^"]*)".*/\1/')
       if [ -z "$url" ]; then
@@ -191,17 +201,56 @@ asset_url() {
     }
 }
 
+# ==============================================================================
+# Header
+# ==============================================================================
+printf "\n============================================================\n"
+printf "  AIXFY CLI Installer (Linux / macOS)\n"
+printf "============================================================\n"
+info "Install directory : $INSTALL_DIR"
+
+# ==============================================================================
+# Step 1: Check environment & prepare staging
+# ==============================================================================
+step 1 "Checking environment & preparing staging"
+
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+case "$OS" in
+  Linux) OS_NAME="linux" ;;
+  Darwin) OS_NAME="apple-darwin" ;;
+  *) echo "Error: unsupported OS '$OS' -- this script installs on Linux and macOS; on Windows use install.ps1."; exit 1 ;;
+esac
+case "$ARCH" in
+  x86_64|amd64) ARCH_NAME="x86_64" ;;
+  arm64|aarch64) ARCH_NAME="arm64" ;;
+  *) echo "Error: unsupported architecture '$ARCH' -- no AIXFY release for it."; exit 1 ;;
+esac
+ARCHIVE="AIXFY-$ARCH_NAME-$OS_NAME.zip"
+TOOLS_ARCHIVE=""
+ok "Detected OS: $OS_NAME ($ARCH_NAME)"
+
+need unzip
+need mktemp
+if [ -z "$FROM_DIR" ]; then
+  need curl
+fi
+ok "Required tools available"
+
 # Stage next to the install root (same filesystem, so moves are cheap)
 # and remove any leftover stage from an interrupted run.
 STAGE="$INSTALL_DIR.tmp"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
+ok "Staging directory ready: $STAGE"
 
+# ==============================================================================
+# Step 2 & 3: Resolve release & download (or copy from --from-dir)
+# ==============================================================================
 if [ -n "$FROM_DIR" ]; then
-  # Local install: the dist/ tree package.sh builds (binary + tool
-  # dirs + icon.png). No download, no version to resolve.
+  step 2 "Preparing local installation from $FROM_DIR"
   if [ ! -f "$FROM_DIR/aixfy" ]; then
-    echo "Error: $FROM_DIR/aixfy not found — --from-dir needs a dist/ tree (run ./package.sh first, or point at one)."
+    echo "Error: $FROM_DIR/aixfy not found -- --from-dir needs a dist/ tree (run ./package.sh first, or point at one)."
     exit 1
   fi
   missing=""
@@ -209,22 +258,26 @@ if [ -n "$FROM_DIR" ]; then
     if [ ! -d "$FROM_DIR/$sub" ]; then missing="$missing $sub"; fi
   done
   if [ -n "$missing" ]; then
-    echo "Error: $FROM_DIR is missing tool dirs:$missing — --from-dir needs a dist/ tree with the full tool tree."
+    echo "Error: $FROM_DIR is missing tool dirs:$missing -- --from-dir needs a dist/ tree with the full tool tree."
     exit 1
   fi
+
+  step 3 "Copying local distribution into staging"
   cp "$FROM_DIR/aixfy" "$STAGE/aixfy"
   for tool_dir in platform runtime compilers optimizers tools; do
     if [ -d "$FROM_DIR/$tool_dir" ]; then cp -R "$FROM_DIR/$tool_dir" "$STAGE/"; fi
   done
   if [ -f "$FROM_DIR/icon.png" ]; then cp "$FROM_DIR/icon.png" "$STAGE/icon.png"; fi
   VERSION="local"
+  ok "Staged local build from $FROM_DIR"
 else
+  step 2 "Resolving release from GitHub"
+  RELEASE_JSON="$STAGE/release.json"
   if [ -z "$VERSION" ]; then
-    echo "Finding the latest release ..."
-    RELEASE_JSON="$STAGE/release.json"
-    if ! github_api "/repos/$REPO/releases/latest" > "$RELEASE_JSON"; then
-      echo "Warning: could not fetch the latest release from $REPO — trying the aixfy-cli-go mirror ..."
-      if ! github_api "/repos/$MIRROR_REPO/releases/latest" > "$RELEASE_JSON"; then
+    info "Fetching latest available release from $REPO ..."
+    if ! fetch_latest_release "$REPO" "$RELEASE_JSON"; then
+      warn "Primary repo unavailable; trying mirror $MIRROR_REPO ..."
+      if ! fetch_latest_release "$MIRROR_REPO" "$RELEASE_JSON"; then
         echo "Error: could not reach the GitHub release API (is the repo private? set GITHUB_TOKEN)."
         exit 1
       fi
@@ -235,19 +288,20 @@ else
       echo "Error: could not determine the latest release (is the repo private? set GITHUB_TOKEN)."
       exit 1
     fi
+    ok "Latest release resolved: $VERSION"
   else
-    echo "Installing $VERSION ..."
-    RELEASE_JSON="$STAGE/release.json"
+    info "Fetching release $VERSION from $REPO ..."
     if ! github_api "/repos/$REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
-      echo "Warning: could not fetch release $VERSION from $REPO — trying the aixfy-cli-go mirror ..."
+      warn "Primary repo unavailable; trying mirror $MIRROR_REPO ..."
       if ! github_api "/repos/$MIRROR_REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
         echo "Error: could not fetch release $VERSION from GitHub (is the repo private? set GITHUB_TOKEN)."
         exit 1
       fi
     fi
+    ok "Release resolved: $VERSION"
   fi
+
   TOOLS_ARCHIVE="AIXFY-tools-$VERSION.zip"
-  echo "Downloading $ARCHIVE ($VERSION) ..."
   BIN_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE")
   BIN_SUM_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE.sha256")
   TOOLS_URL=$(asset_url "$RELEASE_JSON" "$TOOLS_ARCHIVE")
@@ -257,57 +311,65 @@ else
     exit 1
   fi
   if [ -z "$TOOLS_URL" ]; then
-    echo "Error: release $VERSION has no $TOOLS_ARCHIVE asset — a fresh install needs the full tool tree, not just the binary."
+    echo "Error: release $VERSION has no $TOOLS_ARCHIVE asset -- a fresh install needs the full tool tree, not just the binary."
     exit 1
   fi
-  github_asset "$BIN_URL" "$STAGE/$ARCHIVE"
+
+  step 3 "Downloading & verifying release archives ($VERSION)"
+  info "Downloading $ARCHIVE ..."
+  github_asset "$BIN_URL" "$STAGE/$ARCHIVE" "yes"
   BIN_SUM=""
   if [ -n "$BIN_SUM_URL" ]; then
-    github_asset "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256"
+    github_asset "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256" "no"
     BIN_SUM=$(awk '{print $1}' "$STAGE/$ARCHIVE.sha256")
   fi
   verify_checksum "$STAGE/$ARCHIVE" "$BIN_SUM" "$ARCHIVE"
-  echo "Downloading $TOOLS_ARCHIVE (~300 MB; the full tool tree) ..."
-  github_asset "$TOOLS_URL" "$STAGE/$TOOLS_ARCHIVE"
+
+  info "Downloading $TOOLS_ARCHIVE (full tool tree) ..."
+  github_asset "$TOOLS_URL" "$STAGE/$TOOLS_ARCHIVE" "yes"
   TOOLS_SUM=""
   if [ -n "$TOOLS_SUM_URL" ]; then
-    github_asset "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256"
+    github_asset "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256" "no"
     TOOLS_SUM=$(awk '{print $1}' "$STAGE/$TOOLS_ARCHIVE.sha256")
   fi
   verify_checksum "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_SUM" "$TOOLS_ARCHIVE"
+
+  info "Extracting $ARCHIVE ..."
   unzip -q -o "$STAGE/$ARCHIVE" -d "$STAGE/bin-extract"
+  info "Extracting $TOOLS_ARCHIVE ..."
   # The tools archive holds the tool dirs at its top level
   # (platform/, runtime/, compilers/, optimizers/, tools/).
   unzip -q -o "$STAGE/$TOOLS_ARCHIVE" -d "$STAGE"
   mv "$STAGE/bin-extract/aixfy" "$STAGE/aixfy"
   rm -rf "$STAGE/bin-extract" "$STAGE/$ARCHIVE" "$STAGE/$TOOLS_ARCHIVE"
+  ok "Archives extracted"
 fi
 chmod 755 "$STAGE/aixfy"
 
-# Install into place. Only the distribution's own files are replaced
-# (binary, icon.png, and the managed tool dirs); anything else under
-# the install root is left alone — including a legacy portable
-# dependency store (dependencies/ or repository/) and cache/, which
-# are user data.
+# ==============================================================================
+# Step 4: Install files into target directory
+# ==============================================================================
+step 4 "Installing files to $INSTALL_DIR"
+
+# Only the distribution's own files are replaced (binary, icon.png, and the
+# managed tool dirs); anything else under the install root is left alone --
+# including dependencies/, repository/, and cache/ (user data).
 mkdir -p "$INSTALL_DIR"
+
 # Copy to a temp name and rename over the old binary: cp truncates
-# the destination in place, so replacing a binary that is currently
-# running fails with "Text file busy" (or worse, corrupts it
-# mid-write); rename swaps the name atomically and the running
-# process keeps its old inode.
+# the destination in place, so replacing a running binary fails with
+# "Text file busy" or corrupts it mid-write.
 cp "$STAGE/aixfy" "$INSTALL_DIR/aixfy.new"
 chmod 755 "$INSTALL_DIR/aixfy.new"
 mv "$INSTALL_DIR/aixfy.new" "$INSTALL_DIR/aixfy"
-# The shipped icon is installed only when there is none yet: in a
-# portable install the user's own default icon lives at this same
-# path (<install root>/icon.png), and reinstalling must not clobber it.
-if [ -f "$STAGE/icon.png" ] && [ ! -f "$INSTALL_DIR/icon.png" ]; then cp "$STAGE/icon.png" "$INSTALL_DIR/icon.png"; fi
+
+# Preserve user's own default icon.png if it already exists.
+if [ -f "$STAGE/icon.png" ] && [ ! -f "$INSTALL_DIR/icon.png" ]; then
+  cp "$STAGE/icon.png" "$INSTALL_DIR/icon.png"
+fi
+
 for sub in platform runtime compilers optimizers tools; do
   if [ -d "$STAGE/$sub" ]; then
-    # Copy to a temp name first and only then swap it in: the old
-    # code deleted the installed dir BEFORE copying, so a failed
-    # copy (disk full, I/O error) left the install broken with no
-    # way back. A failed copy now aborts with the old dir untouched.
     rm -rf "$INSTALL_DIR/$sub.new" "$INSTALL_DIR/$sub.old"
     if ! cp -R "$STAGE/$sub" "$INSTALL_DIR/$sub.new"; then
       echo "Error: failed to install $sub/."
@@ -327,23 +389,23 @@ for sub in platform runtime compilers optimizers tools; do
 done
 rm -rf "$STAGE"
 
-# Verify the install actually landed: a partial copy must fail loudly
-# here, not surface later as a mysterious build failure.
+# Verify the install actually landed: a partial copy must fail loudly here.
 missing=""
 [ -f "$INSTALL_DIR/aixfy" ] || missing="$missing aixfy"
 for sub in platform runtime compilers optimizers tools; do
   if [ ! -d "$INSTALL_DIR/$sub" ]; then missing="$missing $sub"; fi
 done
 if [ -n "$missing" ]; then
-  echo "Error: install incomplete — missing under $INSTALL_DIR:$missing."
+  echo "Error: install incomplete -- missing under $INSTALL_DIR:$missing."
   exit 1
 fi
+ok "Installed AIXFY $VERSION to $INSTALL_DIR"
 
-echo "Installed AIXFY $VERSION to $INSTALL_DIR"
+# ==============================================================================
+# Step 5: Configure environment (PATH & JDK check)
+# ==============================================================================
+step 5 "Configuring environment (PATH & JDK)"
 
-# --- PATH ---
-# Detect the shell the user actually uses, then the rc file that
-# shell reads. fish gets fish syntax; everything else gets sh.
 USER_SHELL="$(basename "${SHELL:-bash}")"
 RC_FILE=""
 PATH_LINE=""
@@ -380,14 +442,14 @@ already_on_path() {
 
 do_setup="no"
 if already_on_path; then
-  echo "aixfy is already on PATH."
+  ok "PATH already includes $INSTALL_DIR"
 else
   if [ "$SETUP_PATH" = "yes" ]; then
     do_setup="yes"
   elif [ "$SETUP_PATH" = "no" ]; then
     do_setup="no"
   elif [ -t 0 ]; then
-    printf "Add %s to PATH in %s? [Y/n] " "$INSTALL_DIR" "$RC_FILE"
+    printf "  Add %s to PATH in %s? [Y/n] " "$INSTALL_DIR" "$RC_FILE"
     read -r answer || answer=""
     case "$answer" in
       n|N|no|NO) do_setup="no" ;;
@@ -400,46 +462,41 @@ else
   if [ "$do_setup" = "yes" ]; then
     mkdir -p "$(dirname "$RC_FILE")"
     touch "$RC_FILE"
-    # The old check only looked for the marker comment, so reinstalling
-    # to a different location found the marker from the first install
-    # and never added the new dir to PATH. Check for this install
-    # dir's own line instead.
     if grep -qF "$PATH_LINE" "$RC_FILE"; then
-      echo "PATH already includes $INSTALL_DIR in $RC_FILE — not duplicated."
+      ok "PATH already includes $INSTALL_DIR in $RC_FILE"
     else
       {
         echo ""
         echo "# Added by aixfy installer"
         echo "$PATH_LINE"
       } >> "$RC_FILE"
-      echo "Added $INSTALL_DIR to PATH in $RC_FILE"
+      ok "Added $INSTALL_DIR to PATH in $RC_FILE"
     fi
   else
-    echo "Skipped PATH setup. To add aixfy to PATH yourself, add this line to $RC_FILE:"
-    echo "  $PATH_LINE"
+    warn "Skipped PATH setup. To add aixfy to PATH yourself, add this line to $RC_FILE:"
+    info "$PATH_LINE"
   fi
 fi
 
-# --- JDK ---
 if command -v javac >/dev/null 2>&1; then
-  echo "JDK found: $(javac -version 2>&1)"
+  ok "JDK found: $(javac -version 2>&1)"
 else
-  echo ""
-  echo "WARNING: no JDK found (javac is not on PATH). aixfy needs a JDK to build extensions."
-  echo "  Install one, e.g. Adoptium Temurin 17+: https://adoptium.net/temurin/releases"
-  echo "  Then run: aixfy doctor"
+  warn "No JDK found (javac is not on PATH). aixfy needs a JDK to build extensions."
+  info "Install Adoptium Temurin 17+: https://adoptium.net/temurin/releases"
+  info "Then run: aixfy doctor"
 fi
 
-# --- Verify: the installed binary, from a fresh shell, in an
-# unrelated directory — so a broken PATH or install shows up now,
-# not at the first build. ---
-echo ""
+# ==============================================================================
+# Step 6: Verify installation
+# ==============================================================================
+step 6 "Verifying installation"
+
 if [ -x "$INSTALL_DIR/aixfy" ]; then
   if "$INSTALL_DIR/aixfy" --help >/dev/null; then
-    echo "Verified: $INSTALL_DIR/aixfy runs."
+    ok "Verified: $INSTALL_DIR/aixfy runs"
   else
     code=$?
-    echo "Error: $INSTALL_DIR/aixfy --help failed (exit $code) — the installed binary does not run. Remove $INSTALL_DIR and re-run the installer."
+    echo "Error: $INSTALL_DIR/aixfy --help failed (exit $code) -- the installed binary does not run. Remove $INSTALL_DIR and re-run the installer."
     exit 1
   fi
 else
@@ -447,38 +504,37 @@ else
   exit 1
 fi
 if already_on_path || [ "$do_setup" = "yes" ]; then
-  # Fresh interactive shell, so the edited rc file is actually read.
   if [ "$USER_SHELL" = "fish" ]; then
     if env -i HOME="$HOME" fish -ic 'aixfy --help' >/dev/null 2>&1; then
-      echo "Verified: 'aixfy' works from a fresh shell."
+      ok "Verified: 'aixfy' works from a fresh shell"
     else
-      echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
+      info "Note: 'aixfy' is not on PATH in a fresh shell yet -- restart your terminal or run: source $RC_FILE"
     fi
   elif [ "$USER_SHELL" = "zsh" ]; then
     if env -i HOME="$HOME" zsh -i -c 'aixfy --help' >/dev/null 2>&1; then
-      echo "Verified: 'aixfy' works from a fresh shell."
+      ok "Verified: 'aixfy' works from a fresh shell"
     else
-      echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
+      info "Note: 'aixfy' is not on PATH in a fresh shell yet -- restart your terminal or run: source $RC_FILE"
     fi
   else
-    # Fresh interactive shell, so the edited rc file is actually read.
-    # .bash_profile is read by LOGIN shells, .bashrc by interactive
-    # ones — verify with the kind that reads the file we edited.
     if [ "$RC_FILE" = "$HOME/.bash_profile" ]; then
       if env -i HOME="$HOME" bash -l -c 'aixfy --help' >/dev/null 2>&1; then
-        echo "Verified: 'aixfy' works from a fresh shell."
+        ok "Verified: 'aixfy' works from a fresh shell"
       else
-        echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
+        info "Note: 'aixfy' is not on PATH in a fresh shell yet -- restart your terminal or run: source $RC_FILE"
       fi
     elif env -i HOME="$HOME" bash -i -c 'aixfy --help' >/dev/null 2>&1; then
-      echo "Verified: 'aixfy' works from a fresh shell."
+      ok "Verified: 'aixfy' works from a fresh shell"
     else
-      echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
+      info "Note: 'aixfy' is not on PATH in a fresh shell yet -- restart your terminal or run: source $RC_FILE"
     fi
   fi
 fi
 
-echo ""
-echo "Done. Restart your terminal (or: source $RC_FILE), then run:"
-echo "  aixfy doctor"
-echo "  aixfy --help"
+printf "\n============================================================\n"
+printf "  AIXFY %s installed successfully!\n" "$VERSION"
+printf "============================================================\n"
+info "Restart your terminal (or: source $RC_FILE), then run:"
+info "  aixfy doctor"
+info "  aixfy --help"
+printf "\n"

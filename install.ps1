@@ -42,7 +42,7 @@
 #   -FromDir DIR    install from a local dist\ tree (aixfy.exe + tool dirs) --
 #                   no download. Used for local testing: build with
 #                   package.bat, then .\install.ps1 -FromDir dist\
-#   -Version vX.Y.Z install that release (default: latest release).
+#   -Version vX.Y.Z install that release (default: latest available release).
 #   -NoPathUpdate   do not touch the user PATH; print the manual step.
 #   -Force          install even if a checksum file is missing.
 #   $env:AIXFY_INSTALL  install location (overrides the default).
@@ -69,6 +69,15 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Repo = "RiadDeveloper/aixfy-cli"
+$MirrorRepo = "RiadDeveloper/aixfy-cli-go"
+
+# Ensure TLS 1.2+ is enabled on Windows PowerShell 5.1 so GitHub API
+# and asset downloads never fail with SSL/TLS negotiation errors.
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {
+    # Ignore on platforms/runtimes where SecurityProtocol is managed automatically.
+}
 
 if (-not $InstallDir) {
     if ($env:AIXFY_INSTALL) { $InstallDir = $env:AIXFY_INSTALL }
@@ -76,23 +85,150 @@ if (-not $InstallDir) {
 }
 $InstallDir = $InstallDir.TrimEnd('\', '/')
 
+function Write-Step {
+    param([int]$Number, [int]$Total, [string]$Title)
+    Write-Host ""
+    Write-Host "[$Number/$Total] $Title" -ForegroundColor Cyan
+}
+
+function Write-Info {
+    param([string]$Message)
+    Write-Host "  $Message"
+}
+
+function Write-Ok {
+    param([string]$Message)
+    Write-Host "  [OK] $Message" -ForegroundColor Green
+}
+
+function Write-Warn {
+    param([string]$Message)
+    Write-Host "  [!] $Message" -ForegroundColor Yellow
+}
+
 function Get-ApiHeaders {
-    $h = @{ Accept = "application/vnd.github+json" }
+    $h = @{
+        Accept       = "application/vnd.github+json"
+        "User-Agent" = "aixfy-installer"
+    }
     if ($env:GITHUB_TOKEN) { $h["Authorization"] = "token $($env:GITHUB_TOKEN)" }
     return $h
 }
 
 function Get-AssetHeaders {
-    $h = @{ Accept = "application/octet-stream" }
+    $h = @{
+        Accept       = "application/octet-stream"
+        "User-Agent" = "aixfy-installer"
+    }
     if ($env:GITHUB_TOKEN) { $h["Authorization"] = "token $($env:GITHUB_TOKEN)" }
     return $h
+}
+
+function Download-FileWithProgress {
+    param(
+        [string]$Uri,
+        [string]$OutFile,
+        [string]$Label,
+        [hashtable]$Headers
+    )
+    $req = [System.Net.HttpWebRequest]::Create($Uri)
+    $req.Method = "GET"
+    $req.AllowAutoRedirect = $true
+    $req.UserAgent = "aixfy-installer"
+    if ($Headers) {
+        foreach ($k in $Headers.Keys) {
+            if ($k -eq "Accept") { $req.Accept = $Headers[$k] }
+            elseif ($k -eq "User-Agent") { $req.UserAgent = $Headers[$k] }
+            else { $req.Headers[$k] = $Headers[$k] }
+        }
+    }
+
+    $resp = $null
+    $stream = $null
+    $outStream = $null
+    try {
+        $resp = $req.GetResponse()
+        $totalBytes = $resp.ContentLength
+        $stream = $resp.GetResponseStream()
+        $outStream = [System.IO.File]::Create($OutFile)
+
+        $buffer = New-Object byte[] 65536
+        [long]$downloaded = 0
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $lastUpdateMs = -200
+        $barWidth = 24
+        $isInteractive = [Environment]::UserInteractive -and (-not [Console]::IsOutputRedirected)
+
+        if ($totalBytes -gt 0) {
+            $totalMB = $totalBytes / 1MB
+            Write-Info ("Downloading {0} ({1:N2} MB) ..." -f $Label, $totalMB)
+        } else {
+            Write-Info "Downloading $Label ..."
+        }
+
+        while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $outStream.Write($buffer, 0, $read)
+            $downloaded += $read
+            $elapsedMs = $sw.ElapsedMilliseconds
+            if (($elapsedMs - $lastUpdateMs) -ge 150) {
+                $lastUpdateMs = $elapsedMs
+                $elapsedSec = [Math]::Max($sw.Elapsed.TotalSeconds, 0.001)
+                $mbDone = $downloaded / 1MB
+                $speedMBps = $mbDone / $elapsedSec
+
+                if ($totalBytes -gt 0) {
+                    $mbTotal = $totalBytes / 1MB
+                    $pct = [Math]::Min(100.0, ($downloaded * 100.0) / $totalBytes)
+                    $filled = [int][Math]::Floor(($pct / 100.0) * $barWidth)
+                    $empty = $barWidth - $filled
+                    $bar = ("#" * $filled) + ("-" * $empty)
+                    $statusText = ("{0:N2} / {1:N2} MB | {2:N2} MB/s" -f $mbDone, $mbTotal, $speedMBps)
+                    Write-Progress -Activity "Downloading $Label" -Status $statusText -PercentComplete ([int]$pct)
+                    if ($isInteractive) {
+                        $line = ("  [{0}] {1,5:N1}% | {2}" -f $bar, $pct, $statusText)
+                        Write-Host -NoNewline ("`r{0,-76}" -f $line)
+                    }
+                } else {
+                    $statusText = ("{0:N2} MB | {1:N2} MB/s" -f $mbDone, $speedMBps)
+                    Write-Progress -Activity "Downloading $Label" -Status $statusText
+                    if ($isInteractive) {
+                        $line = ("  [downloading] {0}" -f $statusText)
+                        Write-Host -NoNewline ("`r{0,-76}" -f $line)
+                    }
+                }
+            }
+        }
+
+        $sw.Stop()
+        $elapsedSec = [Math]::Max($sw.Elapsed.TotalSeconds, 0.001)
+        $mbDone = $downloaded / 1MB
+        $avgSpeed = $mbDone / $elapsedSec
+        Write-Progress -Activity "Downloading $Label" -Completed
+
+        if ($totalBytes -gt 0) {
+            $mbTotal = $totalBytes / 1MB
+            $bar = "#" * $barWidth
+            $finalLine = ("  [{0}] 100.0% | {1:N2} / {2:N2} MB | {3:N2} MB/s" -f $bar, $mbDone, $mbTotal, $avgSpeed)
+        } else {
+            $finalLine = ("  [done] {0:N2} MB | {1:N2} MB/s" -f $mbDone, $avgSpeed)
+        }
+        if ($isInteractive) {
+            Write-Host ("`r{0,-76}" -f $finalLine)
+        } else {
+            Write-Host $finalLine
+        }
+    } finally {
+        if ($outStream) { $outStream.Dispose() }
+        if ($stream) { $stream.Dispose() }
+        if ($resp) { $resp.Close() }
+    }
 }
 
 function Test-Checksum {
     param([string]$File, [string]$Expected, [string]$Label)
     if (-not $Expected) {
         if ($Force) {
-            Write-Host "Warning: no checksum for $Label -- installing UNVERIFIED because -Force was given."
+            Write-Warn "No checksum for $Label -- installing UNVERIFIED because -Force was given."
             return
         }
         throw "No checksum found for $Label -- refusing to install an unverified download. Re-run with -Force to install it anyway."
@@ -101,25 +237,86 @@ function Test-Checksum {
     if ($actual -ne $Expected.Trim().ToUpper()) {
         throw "SHA-256 mismatch for ${Label}: expected $Expected, got $actual."
     }
+    Write-Ok "Verified SHA-256 checksum for $Label"
 }
+
+function Get-Release {
+    param([string]$RepoName, [string]$Tag)
+    $headers = Get-ApiHeaders
+    if ($Tag) {
+        try {
+            return Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoName/releases/tags/$Tag" -Headers $headers -UseBasicParsing
+        } catch {
+            return $null
+        }
+    }
+    # Always try /releases/latest first; if unavailable (e.g. only prereleases exist),
+    # fall back to the most recent non-draft release from /releases.
+    try {
+        $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoName/releases/latest" -Headers $headers -UseBasicParsing
+        if ($latest -and $latest.tag_name) { return $latest }
+    } catch {
+        # Fall through to /releases list.
+    }
+    try {
+        $list = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoName/releases?per_page=5" -Headers $headers -UseBasicParsing
+        return ($list | Where-Object { -not $_.draft } | Select-Object -First 1)
+    } catch {
+        return $null
+    }
+}
+
+# ==============================================================================
+# Header
+# ==============================================================================
+Write-Host ""
+Write-Host "============================================================" -ForegroundColor DarkCyan
+Write-Host "  AIXFY CLI Installer (Windows)" -ForegroundColor White
+Write-Host "============================================================" -ForegroundColor DarkCyan
+Write-Info "Install directory : $InstallDir"
+
+# ==============================================================================
+# Step 1: Check environment & prepare staging
+# ==============================================================================
+$TotalSteps = 6
+Write-Step 1 $TotalSteps "Checking environment & preparing staging"
+
+$os = "windows"
+# Under 32-bit (WOW64) PowerShell on ARM64 Windows,
+# PROCESSOR_ARCHITECTURE reports x86 -- the real architecture
+# is in PROCESSOR_ARCHITEW6432, which is only set under WOW64.
+# Check it first, or the installer silently downloads the
+# x86_64 build (which only runs emulated) on ARM64 machines.
+$procArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+$arch = if ([Environment]::Is64BitOperatingSystem) {
+    if ($procArch -eq "ARM64") { "arm64" } else { "x86_64" }
+} else {
+    throw "32-bit Windows is not supported -- no AIXFY release for it."
+}
+Write-Ok "Detected OS: $os ($arch)"
 
 # Stage next to the install root (same volume, so moves are cheap)
 # and remove any leftover stage from an interrupted run.
 $Stage = "$InstallDir.tmp"
 if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 New-Item -ItemType Directory -Path $Stage | Out-Null
+Write-Ok "Staging directory ready: $Stage"
 
+# ==============================================================================
+# Step 2: Resolve release (or local -FromDir)
+# ==============================================================================
 if ($FromDir) {
-    # Local install: the dist\ tree package.bat builds (aixfy.exe +
-    # tool dirs + icon.png). No download, no version to resolve.
+    Write-Step 2 $TotalSteps "Preparing local installation from $FromDir"
     $exe = Join-Path $FromDir "aixfy.exe"
     if (-not (Test-Path $exe)) {
         throw "$exe not found -- -FromDir needs a dist\ tree (run package.bat first, or point at one)."
     }
     $missingDirs = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path (Join-Path $FromDir $_)) }
     if ($missingDirs) {
-        throw "Missing tool dirs under $FromDir: $($missingDirs -join ', ') -- -FromDir needs a dist\ tree with the full tool tree."
+        throw "Missing tool dirs under ${FromDir}: $($missingDirs -join ', ') -- -FromDir needs a dist\ tree with the full tool tree."
     }
+
+    Write-Step 3 $TotalSteps "Copying local distribution into staging"
     Copy-Item $exe (Join-Path $Stage "aixfy.exe")
     foreach ($toolDir in @("platform", "runtime", "compilers", "optimizers", "tools")) {
         $src = Join-Path $FromDir $toolDir
@@ -128,43 +325,34 @@ if ($FromDir) {
     $icon = Join-Path $FromDir "icon.png"
     if (Test-Path $icon) { Copy-Item $icon (Join-Path $Stage "icon.png") }
     $Version = "local"
+    Write-Ok "Staged local build from $FromDir"
 } else {
-    # The releases live on both private repos (aixfy-cli and the
-    # aixfy-cli-go mirror, identical assets); if the primary has no
-    # release (it vanished twice before), fall back to the mirror.
-    $MirrorRepo = "RiadDeveloper/aixfy-cli-go"
-    function Get-Release {
-        param([string]$RepoName, [string]$Tag)
-        $uri = if ($Tag) { "https://api.github.com/repos/$RepoName/releases/tags/$Tag" } else { "https://api.github.com/repos/$RepoName/releases/latest" }
-        try {
-            return Invoke-RestMethod -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing
-        } catch {
-            return $null
-        }
-    }
+    Write-Step 2 $TotalSteps "Resolving release from GitHub"
     if (-not $Version) {
-        Write-Host "Finding the latest release ..."
+        Write-Info "Fetching latest available release from $Repo ..."
         $release = Get-Release $Repo ""
-        if (-not $release) { $release = Get-Release $MirrorRepo "" }
-        if (-not $release) { throw "Could not determine the latest release (is the repo private? set `$env:GITHUB_TOKEN)." }
+        if (-not $release) {
+            Write-Warn "Primary repo unavailable; trying mirror $MirrorRepo ..."
+            $release = Get-Release $MirrorRepo ""
+        }
+        if (-not $release -or -not $release.tag_name) {
+            throw "Could not determine the latest release (is the repo private? set `$env:GITHUB_TOKEN)."
+        }
         $Version = $release.tag_name
-        if (-not $Version) { throw "Could not determine the latest release (is the repo private? set `$env:GITHUB_TOKEN)." }
+        Write-Ok "Latest release resolved: $Version"
     } else {
-        Write-Host "Installing $Version ..."
+        Write-Info "Fetching release $Version from $Repo ..."
         $release = Get-Release $Repo $Version
-        if (-not $release) { $release = Get-Release $MirrorRepo $Version }
-        if (-not $release) { throw "Could not fetch release $Version (is the repo private? set `$env:GITHUB_TOKEN)." }
+        if (-not $release) {
+            Write-Warn "Primary repo unavailable; trying mirror $MirrorRepo ..."
+            $release = Get-Release $MirrorRepo $Version
+        }
+        if (-not $release) {
+            throw "Could not fetch release $Version (is the repo private? set `$env:GITHUB_TOKEN)."
+        }
+        Write-Ok "Release resolved: $Version"
     }
-    $os = "windows"
-    # Under 32-bit (WOW64) PowerShell on ARM64 Windows,
-    # PROCESSOR_ARCHITECTURE reports x86 -- the real architecture
-    # is in PROCESSOR_ARCHITEW6432, which is only set under WOW64.
-    # Check it first, or the installer silently downloads the
-    # x86_64 build (which only runs emulated) on ARM64 machines.
-    $procArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    $arch = if ([Environment]::Is64BitOperatingSystem) {
-        if ($procArch -eq "ARM64") { "arm64" } else { "x86_64" }
-    } else { throw "32-bit Windows is not supported -- no AIXFY release for it." }
+
     $archive = "AIXFY-$arch-$os.zip"
     $toolsArchive = "AIXFY-tools-$Version.zip"
     $binAsset = $release.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
@@ -173,41 +361,54 @@ if ($FromDir) {
     $toolsSumAsset = $release.assets | Where-Object { $_.name -eq "$toolsArchive.sha256" } | Select-Object -First 1
     if (-not $binAsset) { throw "Release $Version has no $archive asset." }
     if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset -- a fresh install needs the full tool tree, not just the binary." }
-    Write-Host "Downloading $archive ($Version) ..."
-    Invoke-WebRequest -Uri $binAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage $archive)
+
+    # ==========================================================================
+    # Step 3: Download & verify release archives
+    # ==========================================================================
+    Write-Step 3 $TotalSteps "Downloading & verifying release archives ($Version)"
+    $assetHeaders = Get-AssetHeaders
+
+    Download-FileWithProgress -Uri $binAsset.url -OutFile (Join-Path $Stage $archive) -Label $archive -Headers $assetHeaders
     $binSum = ""
     if ($binSumAsset) {
-        Invoke-WebRequest -Uri $binSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage "$archive.sha256")
+        Invoke-WebRequest -Uri $binSumAsset.url -Headers $assetHeaders -UseBasicParsing -OutFile (Join-Path $Stage "$archive.sha256")
         $binSum = ((Get-Content (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $archive) -Expected $binSum -Label $archive
-    Write-Host "Downloading $toolsArchive (~300 MB; the full tool tree) ..."
-    Invoke-WebRequest -Uri $toolsAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage $toolsArchive)
+
+    Download-FileWithProgress -Uri $toolsAsset.url -OutFile (Join-Path $Stage $toolsArchive) -Label $toolsArchive -Headers $assetHeaders
     $toolsSum = ""
     if ($toolsSumAsset) {
-        Invoke-WebRequest -Uri $toolsSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage "$toolsArchive.sha256")
+        Invoke-WebRequest -Uri $toolsSumAsset.url -Headers $assetHeaders -UseBasicParsing -OutFile (Join-Path $Stage "$toolsArchive.sha256")
         $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
+
+    Write-Info "Extracting $archive ..."
     Expand-Archive -Path (Join-Path $Stage $archive) -DestinationPath (Join-Path $Stage "bin-extract") -Force
+    Write-Info "Extracting $toolsArchive ..."
     # The tools archive holds the tool dirs at its top level
     # (platform\, runtime\, compilers\, optimizers\, tools\).
     Expand-Archive -Path (Join-Path $Stage $toolsArchive) -DestinationPath $Stage -Force
     Move-Item (Join-Path $Stage "bin-extract\aixfy.exe") (Join-Path $Stage "aixfy.exe")
     Remove-Item (Join-Path $Stage "bin-extract") -Recurse -Force
     Remove-Item (Join-Path $Stage $archive), (Join-Path $Stage $toolsArchive) -Force
+    Write-Ok "Archives extracted"
 }
 
-# Install into place. Only the distribution's own files are replaced
-# (binary, icon.png, and the managed tool dirs); anything else under
-# the install root is left alone -- including a legacy portable
-# dependency store (dependencies\ or repository\) and cache\, which
-# are user data.
+# ==============================================================================
+# Step 4: Install files into target directory
+# ==============================================================================
+Write-Step 4 $TotalSteps "Installing files to $InstallDir"
+
+# Only the distribution's own files are replaced (binary, icon.png, and the
+# managed tool dirs); anything else under the install root is left alone --
+# including dependencies/, repository/, and cache/ (user data).
 if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Path $InstallDir | Out-Null }
-# Copy to a temp name and rename over the old binary, like install.sh:
-# Copy-Item truncates the destination in place, so replacing a binary
-# that is currently running fails (or corrupts it mid-write); a rename
-# swaps the name and the running process keeps its old file.
+
+# Copy to a temp name and rename over the old binary: Copy-Item truncates
+# the destination in place, so replacing a binary that is currently running
+# fails or corrupts it mid-write.
 $newExe = Join-Path $InstallDir "aixfy.exe.new"
 Copy-Item (Join-Path $Stage "aixfy.exe") $newExe -Force
 try {
@@ -216,21 +417,17 @@ try {
     Remove-Item $newExe -Force -ErrorAction SilentlyContinue
     throw "Could not replace aixfy.exe -- is another aixfy process running? Close it and run the installer again. ($($_.Exception.Message))"
 }
-# The shipped icon is installed only when there is none yet: in a
-# portable install the user's own default icon lives at this same
-# path (<install root>\icon.png), and reinstalling must not clobber it.
+
+# Preserve user's own default icon.png if it already exists.
 $stageIcon = Join-Path $Stage "icon.png"
-if ((Test-Path $stageIcon) -and (-not (Test-Path (Join-Path $InstallDir "icon.png")))) { Copy-Item $stageIcon (Join-Path $InstallDir "icon.png") -Force }
+if ((Test-Path $stageIcon) -and (-not (Test-Path (Join-Path $InstallDir "icon.png")))) {
+    Copy-Item $stageIcon (Join-Path $InstallDir "icon.png") -Force
+}
+
 foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
     $target = Join-Path $InstallDir $sub
     $source = Join-Path $Stage $sub
     if (Test-Path $source) {
-        # Copy to a temp name first and only then swap it in: the old
-        # code deleted the installed dir BEFORE copying, so a failed
-        # copy (disk full, I/O error) left the install broken with no
-        # way back. A failed copy now aborts (ErrorActionPreference
-        # is Stop) with the old dir untouched (same pattern as
-        # install.sh).
         $newTarget = "$target.new"
         $oldTarget = "$target.old"
         if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
@@ -251,36 +448,33 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
         if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
     }
 }
-# Verify the install actually landed: a partial copy must fail loudly
-# here, not surface later as a mysterious build failure.
+
+# Verify the install actually landed: a partial copy must fail loudly here.
 $missingInstalled = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path (Join-Path $InstallDir $_)) }
 if (-not (Test-Path (Join-Path $InstallDir "aixfy.exe"))) { $missingInstalled += "aixfy.exe" }
 if ($missingInstalled) {
-    throw "Install incomplete -- missing under $InstallDir: $($missingInstalled -join ', ')."
+    throw "Install incomplete -- missing under ${InstallDir}: $($missingInstalled -join ', ')."
 }
 Remove-Item $Stage -Recurse -Force
+Write-Ok "Installed AIXFY $Version to $InstallDir"
 
-Write-Host "Installed AIXFY $Version to $InstallDir"
+# ==============================================================================
+# Step 5: Configure environment (PATH & JDK check)
+# ==============================================================================
+Write-Step 5 $TotalSteps "Configuring environment (PATH & JDK)"
 
-# --- PATH (user level, no admin) ---
 $exePath = Join-Path $InstallDir "aixfy.exe"
 if (-not $NoPathUpdate) {
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if (-not $userPath) { $userPath = "" }
     $entries = $userPath -split ';' | Where-Object { $_ }
-    # -contains is case-insensitive, but a trailing '\' still differs:
-    # an existing entry like C:\tools\aixfy\ would not match
-    # C:\tools\aixfy and the dir would be appended a second time.
-    # ($InstallDir itself is already TrimEnd'd at the top of the file.)
     $normEntries = $entries | ForEach-Object { $_.TrimEnd('\', '/') }
     if ($normEntries -contains $InstallDir) {
-        Write-Host "aixfy is already on PATH."
+        Write-Ok "PATH already includes $InstallDir"
     } else {
         $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
         [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-        # Current session too, so `aixfy` works right away in this shell.
         if ($env:Path -notlike "*$InstallDir*") { $env:Path = "$env:Path;$InstallDir" }
-        # Tell other programs the environment changed.
         $sig = @"
 using System;
 using System.Runtime.InteropServices;
@@ -294,35 +488,40 @@ public static class EnvBroadcast {
         $WM_SETTINGCHANGE = 0x001A
         $result = [UIntPtr]::Zero
         [void][EnvBroadcast]::SendMessageTimeout($HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$result)
-        Write-Host "Added $InstallDir to the user PATH (new terminals will pick it up)."
+        Write-Ok "Added $InstallDir to user PATH (new terminals will pick it up)"
     }
 } else {
-    Write-Host "Skipped PATH setup. To add aixfy to PATH yourself: Win+R, type sysdm.cpl, Advanced > Environment Variables, edit the User PATH and add:"
-    Write-Host "  $InstallDir"
+    Write-Warn "Skipped PATH setup (-NoPathUpdate). Add this directory to your User PATH manually:"
+    Write-Info $InstallDir
 }
 
-# --- JDK ---
 $javac = Get-Command javac -ErrorAction SilentlyContinue
 if ($javac) {
-    Write-Host "JDK found: $(javac -version 2>&1)"
+    Write-Ok "JDK found: $(javac -version 2>&1)"
 } else {
-    Write-Host ""
-    Write-Host "WARNING: no JDK found (javac is not on PATH). aixfy needs a JDK to build extensions."
-    Write-Host "  Install one, e.g. Adoptium Temurin 17+: https://adoptium.net/temurin/releases"
-    Write-Host "  Then run: aixfy doctor"
+    Write-Warn "No JDK found (javac is not on PATH). aixfy needs a JDK to build extensions."
+    Write-Info "Install Adoptium Temurin 17+: https://adoptium.net/temurin/releases"
+    Write-Info "Then run: aixfy doctor"
 }
 
-# --- Verify: the installed binary runs. ---
-Write-Host ""
+# ==============================================================================
+# Step 6: Verify installation
+# ==============================================================================
+Write-Step 6 $TotalSteps "Verifying installation"
+
 & $exePath --help | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "$exePath --help failed (exit $LASTEXITCODE)." }
-Write-Host "Verified: $exePath runs."
+Write-Ok "Verified: $exePath runs"
 if ($env:Path -like "*$InstallDir*") {
     aixfy --help | Out-Null
-    if ($LASTEXITCODE -eq 0) { Write-Host "Verified: 'aixfy' works from this shell." }
+    if ($LASTEXITCODE -eq 0) { Write-Ok "Verified: 'aixfy' works from this shell" }
 }
 
 Write-Host ""
-Write-Host "Done. Open a new terminal, then run:"
-Write-Host "  aixfy doctor"
-Write-Host "  aixfy --help"
+Write-Host "============================================================" -ForegroundColor DarkGreen
+Write-Host "  AIXFY $Version installed successfully!" -ForegroundColor Green
+Write-Host "============================================================" -ForegroundColor DarkGreen
+Write-Info "Open a new terminal, then run:"
+Write-Info "  aixfy doctor"
+Write-Info "  aixfy --help"
+Write-Host ""
