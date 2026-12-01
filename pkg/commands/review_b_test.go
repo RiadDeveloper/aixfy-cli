@@ -483,11 +483,26 @@ func TestCheckToolJarsIncludesXtend(t *testing.T) {
 	if mc == nil {
 		t.Fatal("checkToolsManifest returned nil for the real repo tree")
 	}
-	if mc.status != "ok" {
-		t.Fatalf("tools manifest: %+v, want ok", *mc)
-	}
-	if mc.detail != "signature valid, processor jar hash-checked" {
-		t.Fatalf("tools manifest detail = %q, want the exact processor-jar wording", mc.detail)
+	// The signed manifest is gitignored install state, regenerated
+	// locally — a developer checkout has one, a fresh checkout
+	// (CI) has none, and both are correct: ok when the manifest
+	// is there and valid, warn when there is none.
+	_, manifestErr := os.Stat(filepath.Join(root, ".aixfy-tools-manifest.json"))
+	_, sigErr := os.Stat(filepath.Join(root, ".aixfy-tools-manifest.json.sig"))
+	if manifestErr == nil && sigErr == nil {
+		if mc.status != "ok" {
+			t.Fatalf("tools manifest: %+v, want ok", *mc)
+		}
+		if mc.detail != "signature valid, processor jar hash-checked" {
+			t.Fatalf("tools manifest detail = %q, want the exact processor-jar wording", mc.detail)
+		}
+	} else {
+		if mc.status != "warn" {
+			t.Fatalf("tools manifest: %+v, want warn (no manifest in this checkout)", *mc)
+		}
+		if !strings.Contains(mc.detail, "no signed tools manifest") {
+			t.Fatalf("tools manifest detail = %q, want it to name the missing manifest", mc.detail)
+		}
 	}
 }
 

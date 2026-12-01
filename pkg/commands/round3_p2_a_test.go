@@ -531,14 +531,18 @@ func TestCopyAarEntriesDeflatedDirectoryEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Sanity: the fixture really has a deflated directory entry with
-	// a non-empty compressed stream, like a real AAR.
+	// a non-empty compressed stream, like a real AAR. Only the
+	// non-emptiness is asserted: the exact compressed size of an
+	// empty deflate stream varies by Go version (2 bytes on Go
+	// 1.27, 5 on Go 1.26), so pinning it fails CI on the older
+	// toolchain for no behavioural reason.
 	zr0, err := zip.OpenReader(src)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dirEntry := zr0.File[0]
-	if dirEntry.Name != "META-INF/" || dirEntry.Method != zip.Deflate || dirEntry.CompressedSize64 != 2 {
-		t.Fatalf("fixture dir entry = %s method %v csize %d, want META-INF/ Deflate 2",
+	if dirEntry.Name != "META-INF/" || dirEntry.Method != zip.Deflate || dirEntry.CompressedSize64 == 0 {
+		t.Fatalf("fixture dir entry = %s method %v csize %d, want META-INF/ Deflate non-empty",
 			dirEntry.Name, dirEntry.Method, dirEntry.CompressedSize64)
 	}
 	zr0.Close()
