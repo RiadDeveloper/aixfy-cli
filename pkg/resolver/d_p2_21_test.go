@@ -1,6 +1,9 @@
 package resolver
 
-import "testing"
+import (
+	"os/exec"
+	"testing"
+)
 
 // D-P2-21: on Android (GOOS=android) mavenOSName() fell through to
 // the default branch and returned "android" — but Java on Android
@@ -13,20 +16,35 @@ func TestDP2_21_AndroidReportsLinux(t *testing.T) {
 		t.Errorf("mavenOSNameFor(android) = %q, want %q (Java on Android reports os.name Linux)", got, "Linux")
 	}
 	// Neighbours unchanged: the mapping is per-GOOS, not "everything
-	// is Linux".
-	cases := map[string]string{
-		"linux":   "Linux",
-		"darwin":  "Mac OS X",
-		"windows": "Windows",
+	// is Linux". On a real Windows machine mavenOSNameFor returns
+	// "Windows 10"/"Windows 11" (from the build number); the bare
+	// "Windows" only comes back when the version cannot be read —
+	// so accept any of them here.
+	cases := map[string][]string{
+		"linux":   {"Linux"},
+		"darwin":  {"Mac OS X"},
+		"windows": {"Windows", "Windows 10", "Windows 11"},
 	}
-	for goos, want := range cases {
-		if got := mavenOSNameFor(goos); got != want {
-			t.Errorf("mavenOSNameFor(%q) = %q, want %q", goos, got, want)
+	for goos, wants := range cases {
+		got := mavenOSNameFor(goos)
+		ok := false
+		for _, want := range wants {
+			if got == want {
+				ok = true
+			}
+		}
+		if !ok {
+			t.Errorf("mavenOSNameFor(%q) = %q, want one of %q", goos, got, wants)
 		}
 	}
 	// os.version on Android is the kernel release (uname -r), like
-	// Java's os.version there — never empty when uname works.
-	if got := mavenOSVersionFor("android"); got == "" {
-		t.Errorf("mavenOSVersionFor(android) = empty, want the kernel release (Java's os.version on Android)")
+	// Java's os.version there — never empty when uname works. On
+	// a Windows runner uname is not on PATH, so there is nothing
+	// to read; skip that assertion instead of asserting on a
+	// missing tool.
+	if _, err := exec.LookPath("uname"); err == nil {
+		if got := mavenOSVersionFor("android"); got == "" {
+			t.Errorf("mavenOSVersionFor(android) = empty, want the kernel release (Java's os.version on Android)")
+		}
 	}
 }

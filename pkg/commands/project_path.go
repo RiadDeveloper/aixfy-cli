@@ -28,6 +28,13 @@ func pathInsideDirFold(dir, path string, fold bool) bool {
 		dir = strings.ToLower(dir)
 		path = strings.ToLower(path)
 	}
+	// Clean both sides first: a path written with forward slashes
+	// (as aixfy.yml entries usually are) must compare equal to
+	// the same path with the OS separator — on Windows the
+	// prefix check below uses `\`, so an uncleaned `/tmp/proj/...`
+	// would never match its dir.
+	dir = filepath.Clean(dir)
+	path = filepath.Clean(path)
 	return path == dir || strings.HasPrefix(path, dir+string(os.PathSeparator))
 }
 

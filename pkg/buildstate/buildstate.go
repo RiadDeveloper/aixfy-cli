@@ -12,7 +12,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,7 +19,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -845,6 +843,30 @@ func hashDir(h io.Writer, dir string) error {
 // ancestors holds the canonical paths of the directories on the
 // current walk stack; a directory whose canonical path is already on
 // the stack is a symlink cycle and fails loudly.
+// linkLoops walks a symlink chain by hand (at most 40 hops): a
+// chain that revisits a path, or never terminates within the hop
+// limit, loops back on itself. Used where the OS error alone
+// cannot be trusted to name the loop (Windows has no ELOOP).
+func linkLoops(path string) bool {
+	seen := map[string]bool{}
+	cur := path
+	for i := 0; i < 40; i++ {
+		if seen[cur] {
+			return true
+		}
+		seen[cur] = true
+		target, err := os.Readlink(cur)
+		if err != nil {
+			return false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(cur), target)
+		}
+		cur = filepath.Clean(target)
+	}
+	return true
+}
+
 func collectHashDirFiles(dir string, ancestors map[string]bool, files *[]string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -889,12 +911,17 @@ func collectHashDirFiles(dir string, ancestors map[string]bool, files *[]string)
 				}
 				continue
 			}
-			if statErr != nil && !os.IsNotExist(statErr) && errors.Is(statErr, syscall.ELOOP) {
+			if statErr != nil && !os.IsNotExist(statErr) && linkLoops(path) {
 				// A link whose target chain loops back on itself
 				// (two links pointing at each other): os.Stat
 				// fails before EvalSymlinks ever runs, so the
 				// cycle is reported here instead of falling
 				// through to HashFile's plainer read error.
+				// The chain is walked by hand instead of
+				// matching the errno (ELOOP): on Windows the
+				// same loop surfaces as a different error
+				// ("The name of the file cannot be resolved by
+				// the system"), so an errno check would miss it.
 				return fmt.Errorf("symlink cycle in %s: cannot resolve %s: %w", dir, path, statErr)
 			}
 			// A symlink to a file (or a broken one) falls

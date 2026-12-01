@@ -511,7 +511,10 @@ func TestAptFilesEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(jar, "tools/aixfy-category-check.jar") {
+	// The check jar lives under tools/ — compare in slash form,
+	// or the path's backslashes on Windows never match the
+	// suffix.
+	if !strings.HasSuffix(filepath.ToSlash(jar), "tools/aixfy-category-check.jar") {
 		t.Fatalf("unexpected check jar path: %s", jar)
 	}
 

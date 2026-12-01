@@ -3,6 +3,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -78,6 +79,15 @@ func TestValidateAppAssetsCaseOnlyCollision(t *testing.T) {
 }
 
 func TestValidateResDirCaseOnlyCollision(t *testing.T) {
+	// Two files differing only by case cannot exist on a
+	// case-insensitive filesystem: the second write overwrites
+	// the first, so there is no collision for the validator to
+	// find — and none to guard against, since the filesystem
+	// itself folds the names. The check is only meaningful
+	// where both files can exist.
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("case-only collisions cannot exist on a case-insensitive filesystem")
+	}
 	dir := t.TempDir()
 	writeResTestFile(t, dir, "layout/mainA.xml", []byte("<root/>"))
 	writeResTestFile(t, dir, "layout/maina.xml", []byte("<root/>"))

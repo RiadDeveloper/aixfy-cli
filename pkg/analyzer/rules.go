@@ -221,6 +221,12 @@ func assetEscapesAssets(entry string) bool {
 	if filepath.IsAbs(entry) || (len(entry) >= 2 && entry[1] == ':') {
 		return true
 	}
+	// A leading slash is a rooted path on every OS — on Windows
+	// filepath.IsAbs("/etc/passwd") is false (drive-relative),
+	// but it is still not a plain relative name inside assets/.
+	if strings.HasPrefix(entry, "/") || strings.HasPrefix(entry, "\\") {
+		return true
+	}
 	slashed := strings.ReplaceAll(entry, "\\", "/")
 	for _, seg := range strings.Split(slashed, "/") {
 		if seg == ".." {
@@ -228,6 +234,27 @@ func assetEscapesAssets(entry string) bool {
 		}
 	}
 	return false
+}
+
+// pathBlockedByFile reports whether the nearest existing ancestor
+// of path is a file, not a directory — the ENOTDIR shape (a path
+// that runs through a file, e.g. assets/foo/bar.png where
+// assets/foo is a file). os.IsNotExist cannot tell the two apart
+// on Windows: the OS reports that shape as "not exist" there, so
+// the check walks the ancestors instead of trusting the errno.
+func pathBlockedByFile(path string) bool {
+	dir := filepath.Dir(path)
+	for {
+		fi, err := os.Stat(dir)
+		if err == nil {
+			return !fi.IsDir()
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 type AssetIntegrityRule struct{}
@@ -259,7 +286,7 @@ func (r *AssetIntegrityRule) Check(fs *services.FileService, cfg *config.Config,
 				}
 				iconPath := filepath.Join(assetsDir, cleanIcon)
 				if _, err := os.Stat(iconPath); err != nil {
-					if os.IsNotExist(err) {
+					if os.IsNotExist(err) && !pathBlockedByFile(iconPath) {
 						// A missing icon is a WARNING, not an ERROR: the
 						// extension compiles and imports fine without
 						// one, so it must not block the build. (No
@@ -302,7 +329,7 @@ func (r *AssetIntegrityRule) Check(fs *services.FileService, cfg *config.Config,
 			}
 			assetPath := filepath.Join(assetsDir, asset)
 			if _, err := os.Stat(assetPath); err != nil {
-				if os.IsNotExist(err) {
+				if os.IsNotExist(err) && !pathBlockedByFile(assetPath) {
 					diags = append(diags, Diagnostic{
 						Level:      "ERROR",
 						Message:    fmt.Sprintf("Asset '%s' is declared in aixfy.yml but does not exist in the assets/ directory.", asset),

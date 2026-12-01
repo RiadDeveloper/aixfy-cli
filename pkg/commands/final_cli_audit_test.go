@@ -141,7 +141,10 @@ func TestDepsTreeMissingConfigNamesReason(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("RunTree() = 0 in a dir with no aixfy.yml, want 1 (output %q)", out)
 	}
-	if !strings.Contains(out, "no such file") {
+	// The missing-file wording is OS-specific: "no such file or
+	// directory" on Unix, "The system cannot find the file
+	// specified." on Windows.
+	if !strings.Contains(out, "no such file") && !strings.Contains(out, "cannot find the file") {
 		t.Fatalf("RunTree() output %q does not name the missing file", out)
 	}
 }

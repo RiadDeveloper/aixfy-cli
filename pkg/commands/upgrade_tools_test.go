@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -289,14 +290,29 @@ func TestSelectToolChangesWalkErrorFailsLoudly(t *testing.T) {
 	if err := os.Chdir(deep); err != nil {
 		t.Fatal(err)
 	}
-	// ~400 nested dirs: the walk hits ENAMETOOLONG partway down.
-	for i := 0; i < 400; i++ {
+	// ~400 nested dirs on Unix (PATH_MAX 4096): the walk hits
+	// ENAMETOOLONG partway down. On Windows the limit is the
+	// 32,767-character \\?\ path, so the tree needs ~3,200
+	// levels to overflow it the same way. The build stops when
+	// the current-directory path itself hits that limit (the OS
+	// cannot hold a longer cwd) — that depth is already past
+	// the walk's limit, so the walk still fails.
+	depth := 400
+	if runtime.GOOS == "windows" {
+		depth = 3200
+	}
+	built := 0
+	for i := 0; i < depth; i++ {
 		if err := os.Mkdir("aaaaaaaaaa", 0755); err != nil {
-			t.Fatalf("build deep tree level %d: %v", i, err)
+			break
 		}
 		if err := os.Chdir("aaaaaaaaaa"); err != nil {
-			t.Fatalf("enter deep tree level %d: %v", i, err)
+			break
 		}
+		built++
+	}
+	if built < 100 {
+		t.Fatalf("built only %d deep levels, want a deep tree", built)
 	}
 	if err := os.Chdir(cwd); err != nil {
 		t.Fatal(err)
@@ -616,7 +632,7 @@ func TestMigrateOldLayout(t *testing.T) {
 	if got := filepath.Clean(box["com.example:gone:1.0"].ArtifactFile); got != filepath.Join(home, "lib", "dependencies", "com", "example", "gone", "1.0", "gone-1.0.jar") {
 		t.Errorf("box gone entry was rewritten: %q", box["com.example:gone:1.0"].ArtifactFile)
 	}
-	if got := box["com.google.android.material:material:1.9.0"].ArtifactFile; !strings.Contains(got, filepath.Join("com", "google", "android", "material")) {
+	if got := box["com.google.android.material:material:1.9.0"].ArtifactFile; !strings.Contains(filepath.ToSlash(got), "com/google/android/material") {
 		t.Errorf("box Maven entry was rewritten: %q", got)
 	}
 

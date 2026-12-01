@@ -38,6 +38,15 @@ func resolveUserHome(goos string) string {
 		if home := strings.TrimSpace(os.Getenv("USERPROFILE")); home != "" {
 			return home
 		}
+	} else {
+		// Unix (linux/darwin/android): $HOME is the home. The
+		// fallback below (os.UserHomeDir) reads the HOST's home,
+		// which on Windows is %USERPROFILE% — so a "linux"
+		// lookup must not fall through to it while $HOME is set,
+		// or the parameterised lookup returns the wrong OS's home.
+		if home := strings.TrimSpace(os.Getenv("HOME")); home != "" {
+			return home
+		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return home
@@ -49,7 +58,14 @@ func resolveUserHome(goos string) string {
 }
 
 func NewJavaSystemProperties() JavaSystemProperties {
-	isWindows := runtime.GOOS == "windows"
+	return NewJavaSystemPropertiesFor(runtime.GOOS)
+}
+
+// NewJavaSystemPropertiesFor is NewJavaSystemProperties
+// parameterised by GOOS, so the per-OS branches are unit-testable
+// (the real function reads runtime.GOOS).
+func NewJavaSystemPropertiesFor(goos string) JavaSystemProperties {
+	isWindows := goos == "windows"
 	fileSep := "/"
 	pathSep := ":"
 	lineSep := "\n"
@@ -59,7 +75,7 @@ func NewJavaSystemProperties() JavaSystemProperties {
 		lineSep = "\r\n"
 	}
 
-	userHome := resolveUserHome(runtime.GOOS)
+	userHome := resolveUserHome(goos)
 
 	userName := os.Getenv("USER")
 	if userName == "" {

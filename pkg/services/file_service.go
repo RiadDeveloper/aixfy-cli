@@ -418,6 +418,50 @@ func (fs *FileService) ConfigFile() string {
 	}
 
 	var found string
+	// On a case-insensitive filesystem (Windows, macOS) os.Stat
+	// answers for ANY case variant — stat("aixfy.yml") succeeds
+	// when only "AIXFY.yml" exists on disk — so a stat loop would
+	// return the wrong on-disk name and report two config files
+	// when there is only one. Match against the real directory
+	// listing instead: the returned path is the name that actually
+	// exists, and two case variants of one file count as one.
+	// An exact-name match wins first, so on a case-sensitive
+	// filesystem the candidate order is preserved (aixfy.yml
+	// beats AIXFY.yml); a case-fold match only fills in when no
+	// exact file exists.
+	if entries, err := os.ReadDir(fs.Cwd); err == nil {
+		exact := map[string]bool{}
+		folded := map[string]string{}
+		for _, e := range entries {
+			exact[e.Name()] = true
+			if _, ok := folded[strings.ToLower(e.Name())]; !ok {
+				folded[strings.ToLower(e.Name())] = e.Name()
+			}
+		}
+		for _, c := range candidates {
+			real := ""
+			if exact[c] {
+				real = c
+			} else if name, ok := folded[strings.ToLower(c)]; ok {
+				real = name
+			} else {
+				continue
+			}
+			path := filepath.Join(fs.Cwd, real)
+			if found == "" {
+				found = path
+			} else if found != path && !fs.configWarnedOnce {
+				// Several config files exist: the first wins
+				// silently, which is surprising — say so once.
+				fs.configWarnedOnce = true
+				fs.Warn(fmt.Sprintf("Multiple config files found (%s and %s) — using %s.", found, path, found))
+			}
+		}
+		if found != "" {
+			return found
+		}
+		return filepath.Join(fs.Cwd, "aixfy.yml")
+	}
 	for _, c := range candidates {
 		path := filepath.Join(fs.Cwd, c)
 		if _, err := os.Stat(path); err == nil {

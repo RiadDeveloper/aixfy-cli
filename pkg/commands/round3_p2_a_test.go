@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -206,6 +207,11 @@ func TestCollectResDefsMissingResDirIsEmpty(t *testing.T) {
 func TestCollectResDefsUnreadableSubdirFails(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("unreadable dirs are still readable as root")
+	}
+	// chmod 000 is a no-op on Windows (no Unix permission bits):
+	// the subdir stays readable, so the collect never fails.
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod 000 does not make a directory unreadable on Windows")
 	}
 	dir := t.TempDir()
 	sub := filepath.Join(dir, "res", "values")

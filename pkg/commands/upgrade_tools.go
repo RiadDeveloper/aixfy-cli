@@ -228,11 +228,17 @@ func rewriteCacheBoxPaths(path, homeDir, oldPrefix string) {
 	}
 	changed := false
 	rewrite := func(p string) string {
-		if !strings.HasPrefix(p, oldPrefix) {
+		// Stored paths use forward slashes even on Windows (the
+		// box is written slash-form) while oldPrefix is built
+		// with the OS separator — compare in slash form, or no
+		// entry ever matches on Windows and nothing is rewritten.
+		slashedOld := filepath.ToSlash(oldPrefix)
+		slashed := filepath.ToSlash(p)
+		if !strings.HasPrefix(slashed, slashedOld) {
 			return p
 		}
-		rel := strings.TrimPrefix(p, oldPrefix)
-		translated := filepath.Join(homeDir, services.TranslateToolPath(filepath.ToSlash(rel)))
+		rel := strings.TrimPrefix(slashed, slashedOld)
+		translated := filepath.Join(homeDir, services.TranslateToolPath(rel))
 		if filepath.Clean(translated) == filepath.Clean(p) {
 			return p
 		}

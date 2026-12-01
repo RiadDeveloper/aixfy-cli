@@ -83,6 +83,14 @@ func TestUnzipKeepsGoodFileOnCorruptEntry(t *testing.T) {
 
 // C18: an entry the reader cannot open at all (unsupported
 // compression method) must fail before the destination is touched.
+//
+// Go's zip writer rejects unknown methods on every Go version
+// (archive/zip: ErrAlgorithm), so the test cannot ask the writer
+// for method 99 — it writes a valid Store entry and then patches
+// the method field to 99 by hand (local header + central
+// directory), so the test actually runs instead of skipping.
+// The file handle is closed before Unzip runs: on Windows an
+// open handle blocks the TempDir cleanup.
 func TestUnzipKeepsGoodFileOnUnreadableEntry(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "weird.zip")
@@ -91,9 +99,9 @@ func TestUnzipKeepsGoodFileOnUnreadableEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	zw := zip.NewWriter(f)
-	w, err := zw.CreateHeader(&zip.FileHeader{Name: "good.txt", Method: 99})
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: "good.txt", Method: zip.Store})
 	if err != nil {
-		t.Skipf("zip writer rejects method 99: %v", err)
+		t.Fatal(err)
 	}
 	if _, err := w.Write([]byte("data")); err != nil {
 		t.Fatal(err)
@@ -102,6 +110,25 @@ func TestUnzipKeepsGoodFileOnUnreadableEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Patch both method fields to 99: the local header's (at
+	// offset 8) and the central directory's (PK\x01\x02 + 10).
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) < 12 || string(raw[:4]) != "PK\x03\x04" {
+		t.Fatalf("weird.zip does not start with a local header: %d bytes", len(raw))
+	}
+	binary.LittleEndian.PutUint16(raw[8:], 99)
+	if i := bytes.LastIndex(raw, []byte("PK\x01\x02")); i < 0 || len(raw) < i+12 {
+		t.Fatal("weird.zip has no central directory to patch")
+	} else {
+		binary.LittleEndian.PutUint16(raw[i+10:], 99)
+	}
+	if err := os.WriteFile(src, raw, 0644); err != nil {
 		t.Fatal(err)
 	}
 

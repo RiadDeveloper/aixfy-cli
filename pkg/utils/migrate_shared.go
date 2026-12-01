@@ -460,6 +460,19 @@ func ToParamCase(s string) string {
 	var current strings.Builder
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		// Characters illegal in a file name on Windows
+		// (<>:"/\|?* and control characters) break words like a
+		// space does: the param-case name is also the .iml file
+		// name, so a project called `My<Ext>&"Test` could never
+		// scaffold on Windows. `&` stays — it is legal in a file
+		// name and is XML-escaped where it is interpolated.
+		if c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*' || c < 0x20 {
+			if current.Len() > 0 {
+				words = append(words, current.String())
+				current.Reset()
+			}
+			continue
+		}
 		if c == '-' || c == '_' || c == ' ' {
 			if current.Len() > 0 {
 				words = append(words, current.String())

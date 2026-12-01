@@ -3,6 +3,7 @@ package buildstate
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -115,7 +116,7 @@ func TestP2_A2_FingerprintCoversCachedArtifacts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.DotAIXFYDir(), "last_sync.json"), []byte(syncJSON), 0644); err != nil {
 		t.Fatalf("write last_sync.json: %v", err)
 	}
-	depsJSON := `{"com.google.code.gson:gson:2.10.1":{"coordinate":"com.google.code.gson:gson:2.10.1","scope":"compile","artifactFile":"` + jarPath + `","sourcesJar":"","dependencies":null,"packaging":"jar"}}` + "\n"
+	depsJSON := `{"com.google.code.gson:gson:2.10.1":{"coordinate":"com.google.code.gson:gson:2.10.1","scope":"compile","artifactFile":` + strconv.Quote(jarPath) + `,"sourcesJar":"","dependencies":null,"packaging":"jar"}}` + "\n"
 	if err := os.WriteFile(filepath.Join(fs.DotAIXFYDir(), "deps.json"), []byte(depsJSON), 0644); err != nil {
 		t.Fatalf("write deps.json: %v", err)
 	}
@@ -129,7 +130,7 @@ func TestP2_A2_FingerprintCoversCachedArtifacts(t *testing.T) {
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
 		t.Fatalf("mkdir cache: %v", err)
 	}
-	provJSON := `{"com.example:prov:1.0.0":{"coordinate":"com.example:prov:1.0.0","scope":"provided","artifactFile":"` + provJar + `","sourcesJar":"","dependencies":null,"packaging":"jar"}}` + "\n"
+	provJSON := `{"com.example:prov:1.0.0":{"coordinate":"com.example:prov:1.0.0","scope":"provided","artifactFile":` + strconv.Quote(provJar) + `,"sourcesJar":"","dependencies":null,"packaging":"jar"}}` + "\n"
 	if err := os.WriteFile(filepath.Join(cacheDir, "ai2-provided-deps.json"), []byte(provJSON), 0644); err != nil {
 		t.Fatalf("write provided box: %v", err)
 	}

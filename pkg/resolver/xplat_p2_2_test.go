@@ -44,10 +44,14 @@ func TestResolveUserHomeUnixUsesHome(t *testing.T) {
 func TestNewJavaSystemPropertiesUserHomeOnLinux(t *testing.T) {
 	// Wiring check: on Linux the property still comes from $HOME
 	// (unchanged behaviour — the fix only changes Windows).
+	// The parameterised form is used so the Linux branch is
+	// exercised on any host: the plain constructor reads
+	// runtime.GOOS, so on Windows it legitimately returns the
+	// runner's USERPROFILE instead of $HOME.
 	t.Setenv("HOME", "/home/riad")
-	props := NewJavaSystemProperties()
+	props := NewJavaSystemPropertiesFor("linux")
 	if props.UserHome != "/home/riad" {
-		t.Fatalf("NewJavaSystemProperties().UserHome = %q, want /home/riad", props.UserHome)
+		t.Fatalf("NewJavaSystemPropertiesFor(linux).UserHome = %q, want /home/riad", props.UserHome)
 	}
 	if got := props.GetProperty("user.home"); got != "/home/riad" {
 		t.Fatalf("GetProperty(user.home) = %q, want /home/riad", got)
