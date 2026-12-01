@@ -3644,6 +3644,17 @@ func restoreKotlinModuleEntries(jarPath string, modules map[string][]byte) error
 	if err := os.Chmod(tmpName, 0644); err != nil {
 		return err
 	}
+	// Close the source jar BEFORE the rename: Go opens files on
+	// Windows without FILE_SHARE_DELETE, so renaming over a jar
+	// that is still open fails with "Access is denied" there
+	// (on Unix the rename works with the file open). Every entry
+	// is already copied into the temp file by now, so closing
+	// here loses nothing. The deferred Close above stays as the
+	// safety net for the early error returns (a second Close is
+	// a harmless error).
+	if err := zr.Close(); err != nil {
+		return fmt.Errorf("failed to close %s before installing the rewritten jar: %w", jarPath, err)
+	}
 	if err := os.Rename(tmpName, jarPath); err != nil {
 		return fmt.Errorf("failed to install %s: %w", jarPath, err)
 	}

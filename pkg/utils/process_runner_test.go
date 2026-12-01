@@ -1,12 +1,45 @@
 package utils
 
 import (
-	"aixfy/pkg/jarsecurity"
 	"errors"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+// shellCmd returns the platform shell for a one-liner plus its
+// arguments: /bin/sh -c on Unix, cmd.exe /c on Windows. The two
+// scripts are the same test in each shell's own syntax (cmd.exe
+// has no sleep/echo-to-stderr/pwd — its equivalents are timeout,
+// 1>&2 and cd). Tests that assert the error names the command
+// must use shellName, not a hardcoded "/bin/sh".
+func shellCmd(unix, windows string) (string, []string) {
+	if runtime.GOOS == "windows" {
+		return "cmd.exe", []string{"/c", windows}
+	}
+	return "/bin/sh", []string{"-c", unix}
+}
+
+// shellName is the shell binary shellCmd runs on this OS.
+func shellName() string {
+	if runtime.GOOS == "windows" {
+		return "cmd.exe"
+	}
+	return "/bin/sh"
+}
+
+// sleepCmd is a command that runs for about the given whole
+// seconds: sleep on Unix, timeout /nobreak on Windows (timeout
+// counts in whole seconds and needs /nobreak so it never waits
+// for a keypress on a headless runner).
+func sleepCmd(seconds int) (string, []string) {
+	if runtime.GOOS == "windows" {
+		return "cmd.exe", []string{"/c", "timeout /t " + strconv.Itoa(seconds) + " /nobreak >nul"}
+	}
+	return "/bin/sleep", []string{strconv.Itoa(seconds)}
+}
 
 // D-P2-5: a child that exits at once while a grandchild keeps
 // stdout open must not defeat the timeout. `sh -c 'sleep 6 &'`
@@ -19,7 +52,12 @@ import (
 func TestRunExecutableGrandchildHoldingPipeTimesOut(t *testing.T) {
 	pr := &ProcessRunner{Timeout: time.Second}
 	start := time.Now()
-	err := pr.RunExecutable("/bin/sh", []string{"-c", "sleep 6 &"}, nil)
+	// Unix: `sleep 6 &` exits at once, the backgrounded sleep keeps
+	// the pipe open. Windows: `start /b` runs timeout detached from
+	// cmd.exe the same way — cmd exits at once, timeout.exe inherits
+	// the pipe and holds it for 6 s.
+	shell, args := shellCmd("sleep 6 &", "start /b timeout /t 6 /nobreak")
+	err := pr.RunExecutable(shell, args, nil)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatal("RunExecutable with a pipe-holding grandchild returned nil error")
@@ -27,7 +65,7 @@ func TestRunExecutableGrandchildHoldingPipeTimesOut(t *testing.T) {
 	if !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("error = %q, want a timeout error naming the command", err.Error())
 	}
-	if !strings.Contains(err.Error(), "/bin/sh") {
+	if !strings.Contains(err.Error(), shellName()) {
 		t.Fatalf("error = %q, want it to name the command", err.Error())
 	}
 	if elapsed > 4*time.Second {
@@ -40,7 +78,8 @@ func TestRunExecutableGrandchildHoldingPipeTimesOut(t *testing.T) {
 func TestRunExecutableDrainsOutputBeforeWait(t *testing.T) {
 	var got []string
 	pr := &ProcessRunner{Timeout: 10 * time.Second, LogCallback: func(line string) { got = append(got, line) }}
-	err := pr.RunExecutable("/bin/sh", []string{"-c", "echo first; echo second; echo third"}, nil)
+	shell, args := shellCmd("echo first; echo second; echo third", "echo first & echo second & echo third")
+	err := pr.RunExecutable(shell, args, nil)
 	if err != nil {
 		t.Fatalf("RunExecutable: %v", err)
 	}
@@ -83,7 +122,11 @@ func TestTimeoutErrorWrapsWaitErr(t *testing.T) {
 func TestRunExecutableTimeoutNeverMalformed(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		pr := &ProcessRunner{Timeout: 20 * time.Millisecond}
-		err := pr.RunExecutable("/bin/sleep", []string{"0.02"}, nil)
+		// A command that outlives the 20 ms deadline, so the timeout
+		// branch runs for real (on Windows /bin/sleep does not exist
+		// and the test used to pass vacuously on a not-found error).
+		shell, args := sleepCmd(1)
+		err := pr.RunExecutable(shell, args, nil)
 		if err != nil && strings.Contains(err.Error(), "%!w(") {
 			t.Fatalf("RunExecutable timeout error malformed: %q", err.Error())
 		}
@@ -96,7 +139,8 @@ func TestRunExecutableTimeoutNeverMalformed(t *testing.T) {
 // the error, like CombinedOutput.
 func TestRunOutputCapturesCombined(t *testing.T) {
 	pr := &ProcessRunner{}
-	out, err := pr.RunOutput("/bin/sh", []string{"-c", "echo out; echo err >&2"}, nil)
+	shell, args := shellCmd("echo out; echo err >&2", "echo out & echo err 1>&2")
+	out, err := pr.RunOutput(shell, args, nil)
 	if err != nil {
 		t.Fatalf("RunOutput: %v", err)
 	}
@@ -107,7 +151,8 @@ func TestRunOutputCapturesCombined(t *testing.T) {
 
 func TestRunOutputFailureReturnsOutputAndError(t *testing.T) {
 	pr := &ProcessRunner{}
-	out, err := pr.RunOutput("/bin/sh", []string{"-c", "echo before-fail; exit 3"}, nil)
+	shell, args := shellCmd("echo before-fail; exit 3", "echo before-fail & exit 3")
+	out, err := pr.RunOutput(shell, args, nil)
 	if err == nil {
 		t.Fatal("RunOutput with exit 3 returned nil error")
 	}
@@ -126,7 +171,8 @@ func TestRunOutputFailureReturnsOutputAndError(t *testing.T) {
 func TestRunOutputGrandchildHoldingPipeTimesOut(t *testing.T) {
 	pr := &ProcessRunner{Timeout: time.Second}
 	start := time.Now()
-	_, err := pr.RunOutput("/bin/sh", []string{"-c", "sleep 6 &"}, nil)
+	shell, args := shellCmd("sleep 6 &", "start /b timeout /t 6 /nobreak")
+	_, err := pr.RunOutput(shell, args, nil)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatal("RunOutput with a pipe-holding grandchild returned nil error")
@@ -134,7 +180,7 @@ func TestRunOutputGrandchildHoldingPipeTimesOut(t *testing.T) {
 	if !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("error = %q, want a timeout error naming the command", err.Error())
 	}
-	if !strings.Contains(err.Error(), "/bin/sh") {
+	if !strings.Contains(err.Error(), shellName()) {
 		t.Fatalf("error = %q, want it to name the command", err.Error())
 	}
 	if elapsed > 4*time.Second {
@@ -146,12 +192,23 @@ func TestRunOutputGrandchildHoldingPipeTimesOut(t *testing.T) {
 func TestRunOutputRespectsDir(t *testing.T) {
 	dir := t.TempDir()
 	pr := &ProcessRunner{Dir: dir}
-	out, err := pr.RunOutput("/bin/sh", []string{"-c", "pwd"}, nil)
+	// pwd on Unix, cd on Windows (both print the working directory).
+	shell, args := shellCmd("pwd", "cd")
+	out, err := pr.RunOutput(shell, args, nil)
 	if err != nil {
 		t.Fatalf("RunOutput: %v", err)
 	}
-	if strings.TrimSpace(out) != dir {
-		t.Fatalf("RunOutput pwd = %q, want %q", strings.TrimSpace(out), dir)
+	got := strings.TrimSpace(out)
+	if runtime.GOOS == "windows" {
+		// Windows paths are case-insensitive; cmd's cd may report
+		// the same directory in a different case than t.TempDir().
+		if !strings.EqualFold(got, dir) {
+			t.Fatalf("RunOutput cd = %q, want %q", got, dir)
+		}
+		return
+	}
+	if got != dir {
+		t.Fatalf("RunOutput pwd = %q, want %q", got, dir)
 	}
 }
 
@@ -166,7 +223,8 @@ func TestAndroidTranslateArgsNoopOffAndroid(t *testing.T) {
 	}
 }
 
-// RunExecutableWithTokenDeliversOnFD3 (above) covers the token
+// TestRunExecutableWithTokenDeliversOnFD3
+// (process_runner_fd3_test.go, Unix-only) covers the token
 // channel; the capture twin must mint exactly one token and hand
 // it to the child the same way. The child here is `true` — it
 // cannot read a token — so this only proves the mint path does
@@ -175,19 +233,5 @@ func TestRunExecutableWithTokenOutputUnknownJarIDFails(t *testing.T) {
 	pr := &ProcessRunner{}
 	if _, err := pr.RunExecutableWithTokenOutput("/bin/true", nil, nil, "no-such-jar"); err == nil {
 		t.Fatal("RunExecutableWithTokenOutput with an unknown jar id returned nil error")
-	}
-}
-func TestRunExecutableWithTokenDeliversOnFD3(t *testing.T) {
-	var got []string
-	pr := &ProcessRunner{LogCallback: func(line string) { got = append(got, line) }}
-	err := pr.RunExecutableWithToken("/bin/sh", []string{"-c", "IFS= read -r line <&3; printf '%s\n' \"$line\""}, nil, "processor")
-	if err != nil {
-		t.Fatalf("RunExecutableWithToken: %v", err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("child echoed %d lines, want 1: %v", len(got), got)
-	}
-	if err := jarsecurity.VerifyToken(got[0], "processor"); err != nil {
-		t.Fatalf("token delivered on FD 3 did not verify: %v", err)
 	}
 }

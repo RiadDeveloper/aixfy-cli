@@ -33,15 +33,25 @@ func TestFixE_MetadataNonArrayField(t *testing.T) {
 // atomically (temp file + rename), like the other metadata writers
 // since C-P2-26. A plain os.WriteFile truncates in place, so a kill
 // mid-write leaves torn JSON; replaceFileAtomic swaps in a complete
-// file instead. The inode proves it: an in-place truncate keeps the
-// same file, a rename replaces it.
+// file instead. The identity is captured with File.Stat() on a
+// handle opened BEFORE the write — NOT with os.Stat(): on Windows
+// Go loads the file ID lazily by path, so an os.Stat FileInfo from
+// before the rename resolves to the NEW file's ID afterwards and
+// os.SameFile always says "same". The handle is closed right
+// after the Stat, so it never blocks the rename (Go opens files
+// on Windows without FILE_SHARE_DELETE).
 func TestFixE_MetadataWriteIsAtomic(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "components.json")
 	if err := os.WriteFile(path, []byte(`[{"name":"Comp","assets":["a.png"]}]`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.Stat(path)
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := f.Stat()
+	f.Close()
 	if err != nil {
 		t.Fatal(err)
 	}

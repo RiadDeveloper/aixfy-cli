@@ -306,6 +306,17 @@ func stripClassesFromJar(jarPath string, strip map[string]bool) error {
 	if err := os.Chmod(tmpName, 0644); err != nil {
 		return err
 	}
+	// Close the source jar BEFORE the rename: Go opens files on
+	// Windows without FILE_SHARE_DELETE, so renaming over a jar
+	// that is still open fails with "Access is denied" there
+	// (on Unix the rename works with the file open). Every entry
+	// is already copied into the temp file by now, so closing
+	// here loses nothing. The deferred Close below stays as the
+	// safety net for the early error returns above (a second
+	// Close is a harmless error).
+	if err := src.Close(); err != nil {
+		return fmt.Errorf("failed to close %s before installing the stripped jar: %w", jarPath, err)
+	}
 	if err := os.Rename(tmpName, jarPath); err != nil {
 		return fmt.Errorf("failed to install stripped jar over %s: %w", jarPath, err)
 	}
