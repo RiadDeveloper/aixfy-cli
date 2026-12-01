@@ -145,29 +145,41 @@ func lockIsStale(path string) (bool, string, string) {
 	content := string(data)
 	lines := strings.Split(content, "\n")
 	owner := strings.TrimSpace(lines[0])
+	var ts time.Time
+	tsOK := false
+	if len(lines) > 1 {
+		if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(lines[1])); err == nil {
+			ts = parsed
+			tsOK = true
+		}
+	}
+	// The timestamp check comes FIRST, before PID liveness: a
+	// lock with no parseable timestamp line was never fully
+	// written. The writer emits "PID\nRFC3339\n" in one
+	// WriteString and removes a torn write, so a file that stops
+	// before the timestamp cannot be a lock anyone holds — even
+	// when its digits happen to parse as a PID that is alive
+	// right now (a torn "99" on a machine where PID 99 is a live
+	// process would otherwise block every later build forever,
+	// the exact bug this rule exists to prevent). Only a file
+	// WITH a parseable timestamp but no PID stays held: a torn
+	// write cannot carry a complete timestamp (the PID comes
+	// first), so that shape must be foreign/corrupt, and holding
+	// is the safe side there.
+	if !tsOK {
+		return true, owner, content
+	}
 	pid, pidErr := strconv.Atoi(owner)
-	pidOK := pidErr == nil && pid > 0
-	if pidOK {
+	if pidErr == nil && pid > 0 {
 		if alive, known := pidLiveness(pid); known {
+			// A provably live owner holds the lock however
+			// old it is; a provably dead owner is stale
+			// whatever the age.
 			return !alive, owner, content
 		}
 	}
-	tsOK := false
-	if len(lines) > 1 {
-		if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(lines[1])); err == nil {
-			tsOK = true
-			if time.Since(ts) > staleLockAge {
-				return true, owner, content
-			}
-		}
-	}
-	// Neither a parseable PID nor a parseable timestamp: the lock
-	// was never fully written (killed between create and write, or
-	// a torn write) and no owner can ever be shown to hold it, so
-	// it is stale. A lock with a parseable recent timestamp but no
-	// PID stays held: only a torn write could produce it, and a torn
-	// write cannot carry a complete timestamp.
-	if !pidOK && !tsOK {
+	// Liveness unknown: the 24h age rule decides.
+	if time.Since(ts) > staleLockAge {
 		return true, owner, content
 	}
 	return false, owner, content

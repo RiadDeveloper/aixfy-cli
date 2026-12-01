@@ -3,6 +3,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -68,6 +69,21 @@ func TestP2_A2_BuildLockPartialWriteRecoverable(t *testing.T) {
 	unlock, err := acquireBuildLock(fs)
 	if err != nil {
 		t.Fatalf("acquire over a partially-written lock must recover, got: %v", err)
+	}
+	unlock()
+
+	// The same shape with a PID that is provably alive right now
+	// (this test process itself, no newline, no timestamp): the
+	// file is still a torn write, never a held lock — a held lock
+	// always carries its timestamp line. This pins the rule
+	// deterministically; the "99" case above only bites when PID
+	// 99 happens to be live on the machine (as on the CI runner).
+	if err := os.WriteFile(filepath.Join(dir, buildLockFileName), []byte(strconv.Itoa(os.Getpid())), 0644); err != nil {
+		t.Fatalf("write live-PID partial lock: %v", err)
+	}
+	unlock, err = acquireBuildLock(fs)
+	if err != nil {
+		t.Fatalf("acquire over a partially-written lock naming a live PID must recover, got: %v", err)
 	}
 	unlock()
 }
