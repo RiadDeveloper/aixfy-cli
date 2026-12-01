@@ -1,18 +1,49 @@
 package commands
 
-import "strings"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // shortPaths shortens each path for the OS path limit before it is handed
 // to a Java tool. On Windows it maps to 8.3 short names (via
 // getShortPath); elsewhere it returns the input unchanged. A path that
 // does not exist yet (an output file) is returned unchanged —
 // shortening is best-effort, and the tools still get a valid path.
+//
+// Java/Kotlin source files are never shortened: GetShortPathName
+// uppercases (and truncates to 3 chars) the extension — ".java"
+// becomes ".JAV" — and javac/kotlinc accept a source file only when
+// its name ends in ".java"/".kt"/".kts", case-sensitively, so the
+// shortened path is rejected with "invalid flag" and the build fails
+// even for short project paths. Restoring the extension case does
+// not work either: the 8.3 name is a different name (".JAV" is 3
+// chars, ".java" is 4), so the patched path resolves to no file.
+// Every other path (jars, dirs, argfiles) is still shortened: those
+// tools open them by path and never check the suffix.
 func shortPaths(paths []string) []string {
 	out := make([]string, len(paths))
 	for i, p := range paths {
+		if isSourceFile(p) {
+			out[i] = p
+			continue
+		}
 		out[i] = getShortPath(p)
 	}
 	return out
+}
+
+// isSourceFile reports whether path is a Java/Kotlin source file —
+// the files javac/kotlinc check by suffix. The match is
+// case-insensitive: a file already named ".JAVA" is broken for javac
+// regardless of shortening, and must still not be shortened.
+func isSourceFile(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".java", ".kt", ".kts":
+		return true
+	default:
+		return false
+	}
 }
 
 // shortPathWarnThreshold is the length above which a path

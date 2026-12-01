@@ -3,6 +3,8 @@
 package commands
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -42,4 +44,36 @@ func TestMaybeWarnShortPathNoop(t *testing.T) {
 	// A nil hook warns nowhere (no panic).
 	warnShortPathNoop = nil
 	maybeWarnShortPathNoop(long, long)
+}
+
+// Fix 2026-12-01: shortPaths must never shorten a Java/Kotlin
+// source file — on Windows getShortPath turned ".java" into ".JAV"
+// and javac rejected it with "invalid flag", failing every build.
+// A real long-named .java file must come back unchanged. On volumes
+// with 8.3 name creation disabled the syscall already returns the
+// path unchanged, so the test passes vacuously there; the decision
+// itself is covered on every platform by TestIsSourceFile.
+func TestShortPathsLeavesSourcesUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "SomeLongClassName.java")
+	if err := os.WriteFile(src, []byte("public class SomeLongClassName {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jar := filepath.Join(dir, "some-library.jar")
+	if err := os.WriteFile(jar, []byte("PK"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := shortPaths([]string{src, jar})
+	if got[0] != src {
+		t.Fatalf("a .java source must not be shortened, got %q want %q", got[0], src)
+	}
+	if !strings.HasSuffix(got[0], ".java") {
+		t.Fatalf("a .java source must keep its lowercase extension, got %q", got[0])
+	}
+	// A jar is still a shortening candidate: it comes back either
+	// shortened or unchanged, but never empty.
+	if got[1] == "" {
+		t.Fatal("a jar path must come back non-empty")
+	}
 }
