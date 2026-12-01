@@ -302,6 +302,29 @@ builds). Builds fail loudly if the key material is missing. The exact
 location is recorded there, not in this doc — do not copy key paths into
 docs, issues, or release notes.
 
+### CI
+
+GitHub Actions has no key directory, so a fresh checkout cannot
+compile (`pkg/jarsecurity/keys.go` is generated, never committed).
+The workflow generates it from two **repository secrets** before
+any `go build` step (`scripts/gen-jarsecurity-embed-ci.sh`):
+
+- `AIXFY_JARSECURITY_PUBKEY_B64` — the Ed25519 manifest public key
+  (public; stored as a secret only so the value is never
+  transcribed by hand).
+- `AIXFY_JARSECURITY_HMAC_OBSCURED_B64` — the XOR-obscured HMAC
+  token secret. It MUST be the secret the shipped jars were built
+  with: the jars verify per-spawn tokens against it, so a
+  throwaway value would make every real build in CI fail at the
+  token gate.
+
+The Ed25519 PRIVATE key and the jarsigner keystore NEVER go into
+CI as secrets: the release dry-run signs its manifest with
+throwaway keys it generates itself. Key rotation must update both
+secrets (regenerate the embed file locally, then set the secrets
+from the same values); a rotated secret without updated jars
+breaks every CI build at the token gate, and vice versa.
+
 ## Where the checks live (Go)
 
 - **Manifest + hash verification** in the jar resolvers

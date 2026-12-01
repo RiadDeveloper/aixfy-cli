@@ -22,6 +22,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Manual runs only: a verification run on the current HEAD without
+  # a push (fix commits carry [skip ci], so pushing one never
+  # triggers CI — dispatch it from here instead of a dummy commit).
+  workflow_dispatch:
 
 # One run per branch: a newer push cancels the run still in flight,
 # so stale runs never publish results after the latest commit.
@@ -65,6 +69,23 @@ jobs:
           # The Gradle launcher jar is a Git LFS file; pull it so the
           # Gradle path is tested too.
           lfs: true
+
+      - name: Generate jar-security keys (CI)
+        shell: bash
+        # pkg/jarsecurity/keys.go is gitignored, so a fresh checkout
+        # cannot compile without it. The two repo secrets carry the
+        # key material the shipped jars were built with (public key +
+        # XOR-obscured HMAC secret — the same values
+        # scripts/gen-jarsecurity-embed.sh embeds locally). A
+        # throwaway secret would NOT work: the jars verify per-spawn
+        # tokens against the real secret, so every real build would
+        # fail at the token gate. The Ed25519 private key and the
+        # jarsigner keystore NEVER enter CI (the release dry-run
+        # below signs with throwaway keys it generates itself).
+        env:
+          AIXFY_CI_PUBKEY_B64: ${{ secrets.AIXFY_JARSECURITY_PUBKEY_B64 }}
+          AIXFY_CI_HMAC_OBSCURED_B64: ${{ secrets.AIXFY_JARSECURITY_HMAC_OBSCURED_B64 }}
+        run: ./scripts/gen-jarsecurity-embed-ci.sh
 
       - name: Gradle launcher jar is real (not an LFS pointer)
         shell: bash
@@ -439,6 +460,17 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Generate jar-security keys (CI)
+        shell: bash
+        # Same as the build job: keys.go is gitignored, so a fresh
+        # checkout cannot compile without it (see there for why the
+        # real secret is required, and why the signing keys never
+        # enter CI).
+        env:
+          AIXFY_CI_PUBKEY_B64: ${{ secrets.AIXFY_JARSECURITY_PUBKEY_B64 }}
+          AIXFY_CI_HMAC_OBSCURED_B64: ${{ secrets.AIXFY_JARSECURITY_HMAC_OBSCURED_B64 }}
+        run: ./scripts/gen-jarsecurity-embed-ci.sh
+
       - name: Build the CLI binary
         shell: bash
         run: |
@@ -604,6 +636,17 @@ jobs:
           lfs: false
         env:
           GIT_LFS_SKIP_SMUDGE: "1"
+
+      - name: Generate jar-security keys (CI)
+        shell: bash
+        # Same as the build job: keys.go is gitignored, so a fresh
+        # checkout cannot compile without it (see there for why the
+        # real secret is required, and why the signing keys never
+        # enter CI).
+        env:
+          AIXFY_CI_PUBKEY_B64: ${{ secrets.AIXFY_JARSECURITY_PUBKEY_B64 }}
+          AIXFY_CI_HMAC_OBSCURED_B64: ${{ secrets.AIXFY_JARSECURITY_HMAC_OBSCURED_B64 }}
+        run: ./scripts/gen-jarsecurity-embed-ci.sh
 
       - name: Gradle launcher jar is only an LFS pointer
         shell: bash
