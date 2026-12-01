@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -158,7 +159,10 @@ func testObfuscateMarker(t *testing.T, javacArgs ...string) ([]byte, []byte) {
 		t.Fatalf("running the obfuscated class: %v\n%s", err, out)
 	}
 	want := "OBFUSCATE-MARKER-7f3a9-secret\nHello, World!\nempty=[]\n"
-	if string(out) != want {
+	// Java's println uses the platform line separator (\r\n on
+	// Windows, \n on Unix), so normalize before comparing.
+	got := strings.ReplaceAll(string(out), "\r\n", "\n")
+	if got != want {
 		t.Fatalf("obfuscated class printed %q, want %q", out, want)
 	}
 	jarBytes, err := os.ReadFile(jarPath)

@@ -179,7 +179,10 @@ func TestStripDebugAttributes(t *testing.T) {
 		t.Fatalf("running the stripped class: %v\n%s", err, out)
 	}
 	want := "3\n[1, 2]\nStripMarkerTest$Inner@"
-	if !strings.HasPrefix(string(out), "3\n[1, 2]\n") || !strings.Contains(string(out), "StripMarkerTest$Inner@") {
+	// Java's println uses the platform line separator (\r\n on
+	// Windows, \n on Unix), so normalize before comparing.
+	printed := strings.ReplaceAll(string(out), "\r\n", "\n")
+	if !strings.HasPrefix(printed, "3\n[1, 2]\n") || !strings.Contains(printed, "StripMarkerTest$Inner@") {
 		t.Fatalf("stripped class printed %q, want prefix %q", out, want)
 	}
 }
