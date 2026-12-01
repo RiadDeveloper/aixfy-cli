@@ -417,10 +417,14 @@ func TestRunCIWarnsWhenJavaHomeUnresolvable(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("RunCI with unresolvable java_home returned %d", code)
 	}
-	if !strings.Contains(out, "could not be resolved") || !strings.Contains(out, "/opt/no-such-jdk") {
+	// The java_home is cleaned to native separators on load, so
+	// on Windows the warning shows backslashes — compare in
+	// slash form on every OS.
+	slashed := filepath.ToSlash(out)
+	if !strings.Contains(slashed, "could not be resolved") || !strings.Contains(slashed, "/opt/no-such-jdk") {
 		t.Fatalf("RunCI must warn that the java_home could not be resolved, got: %q", out)
 	}
-	if strings.Contains(out, "from java_home /opt/no-such-jdk") {
+	if strings.Contains(slashed, "from java_home /opt/no-such-jdk") {
 		t.Fatalf("RunCI must not claim the JDK came from an unresolvable java_home, got: %q", out)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, ".github", "workflows", "build.yml"))

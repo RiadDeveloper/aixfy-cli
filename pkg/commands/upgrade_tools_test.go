@@ -278,7 +278,20 @@ func TestInstallLibRoot(t *testing.T) {
 // ReadDir fail even as root, which is what the test uses — the tree
 // is built in chdir steps, because mkdir itself cannot take a path
 // longer than PATH_MAX either.
+//
+// Windows cannot run this mechanism: the absolute-path ceiling
+// there is 32,767 characters, and a tree built by chdir steps can
+// only ever approach it, never cross it — the current directory
+// itself cannot exceed it, so the deepest existing path stays
+// just under the limit and the walk over existing paths never
+// fails. The walk-error-must-fail-loudly rule itself is the same
+// code on every OS (filepath.WalkDir's error reaches the caller
+// unchanged), and Linux pins it; on Windows the test is skipped
+// rather than weakened into a shape that cannot fail.
 func TestSelectToolChangesWalkErrorFailsLoudly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a chdir-built tree cannot overflow the 32,767-character path ceiling on Windows, so the walk cannot fail this way there")
+	}
 	libRoot := t.TempDir()
 	writeTestFile(t, libRoot, "tools/a.jar", "same")
 	cwd, err := os.Getwd()
@@ -291,18 +304,9 @@ func TestSelectToolChangesWalkErrorFailsLoudly(t *testing.T) {
 		t.Fatal(err)
 	}
 	// ~400 nested dirs on Unix (PATH_MAX 4096): the walk hits
-	// ENAMETOOLONG partway down. On Windows the limit is the
-	// 32,767-character \\?\ path, so the tree needs ~3,200
-	// levels to overflow it the same way. The build stops when
-	// the current-directory path itself hits that limit (the OS
-	// cannot hold a longer cwd) — that depth is already past
-	// the walk's limit, so the walk still fails.
-	depth := 400
-	if runtime.GOOS == "windows" {
-		depth = 3200
-	}
+	// ENAMETOOLONG partway down.
 	built := 0
-	for i := 0; i < depth; i++ {
+	for i := 0; i < 400; i++ {
 		if err := os.Mkdir("aaaaaaaaaa", 0755); err != nil {
 			break
 		}

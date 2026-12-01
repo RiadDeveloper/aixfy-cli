@@ -2,6 +2,7 @@ package utils
 
 import (
 	"errors"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -53,11 +54,22 @@ func TestRunExecutableGrandchildHoldingPipeTimesOut(t *testing.T) {
 	pr := &ProcessRunner{Timeout: time.Second}
 	start := time.Now()
 	// Unix: `sleep 6 &` exits at once, the backgrounded sleep keeps
-	// the pipe open. Windows: `start /b` runs timeout detached from
-	// cmd.exe the same way — cmd exits at once, timeout.exe inherits
-	// the pipe and holds it for 6 s.
-	shell, args := shellCmd("sleep 6 &", "start /b timeout /t 6 /nobreak")
-	err := pr.RunExecutable(shell, args, nil)
+	// the pipe open. Windows: timeout.exe cannot hold a pipe —
+	// it exits at once when stdin is redirected ("Input
+	// redirection is not supported") — so the pipe holder is the
+	// shared fake executable instead: it exits at once while its
+	// grandchild holds the pipes for 6 s. The error must name the
+	// command that was run, whatever it is.
+	var cmd string
+	var args []string
+	wantName := shellName()
+	if runtime.GOOS == "windows" {
+		cmd = utilsFakeExe(t)
+		wantName = filepath.Base(cmd)
+	} else {
+		cmd, args = shellCmd("sleep 6 &", "")
+	}
+	err := pr.RunExecutable(cmd, args, nil)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatal("RunExecutable with a pipe-holding grandchild returned nil error")
@@ -65,8 +77,8 @@ func TestRunExecutableGrandchildHoldingPipeTimesOut(t *testing.T) {
 	if !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("error = %q, want a timeout error naming the command", err.Error())
 	}
-	if !strings.Contains(err.Error(), shellName()) {
-		t.Fatalf("error = %q, want it to name the command", err.Error())
+	if !strings.Contains(err.Error(), wantName) {
+		t.Fatalf("error = %q, want it to name the command %q", err.Error(), wantName)
 	}
 	if elapsed > 4*time.Second {
 		t.Fatalf("RunExecutable took %s with a 1s timeout — the pipe drain outlived the deadline", elapsed)
@@ -78,7 +90,10 @@ func TestRunExecutableGrandchildHoldingPipeTimesOut(t *testing.T) {
 func TestRunExecutableDrainsOutputBeforeWait(t *testing.T) {
 	var got []string
 	pr := &ProcessRunner{Timeout: 10 * time.Second, LogCallback: func(line string) { got = append(got, line) }}
-	shell, args := shellCmd("echo first; echo second; echo third", "echo first & echo second & echo third")
+	// No space before &: cmd.exe's echo prints everything up to
+	// the &, including a trailing space, so `echo first & ...`
+	// streams "first " and the comparison fails.
+	shell, args := shellCmd("echo first; echo second; echo third", "echo first&echo second&echo third")
 	err := pr.RunExecutable(shell, args, nil)
 	if err != nil {
 		t.Fatalf("RunExecutable: %v", err)
@@ -171,8 +186,19 @@ func TestRunOutputFailureReturnsOutputAndError(t *testing.T) {
 func TestRunOutputGrandchildHoldingPipeTimesOut(t *testing.T) {
 	pr := &ProcessRunner{Timeout: time.Second}
 	start := time.Now()
-	shell, args := shellCmd("sleep 6 &", "start /b timeout /t 6 /nobreak")
-	_, err := pr.RunOutput(shell, args, nil)
+	// Same shape as the RunExecutable test above: `sleep 6 &` on
+	// Unix, the shared fake executable on Windows (timeout.exe
+	// cannot hold a redirected pipe).
+	var cmd string
+	var args []string
+	wantName := shellName()
+	if runtime.GOOS == "windows" {
+		cmd = utilsFakeExe(t)
+		wantName = filepath.Base(cmd)
+	} else {
+		cmd, args = shellCmd("sleep 6 &", "")
+	}
+	_, err := pr.RunOutput(cmd, args, nil)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatal("RunOutput with a pipe-holding grandchild returned nil error")
@@ -180,8 +206,8 @@ func TestRunOutputGrandchildHoldingPipeTimesOut(t *testing.T) {
 	if !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("error = %q, want a timeout error naming the command", err.Error())
 	}
-	if !strings.Contains(err.Error(), shellName()) {
-		t.Fatalf("error = %q, want it to name the command", err.Error())
+	if !strings.Contains(err.Error(), wantName) {
+		t.Fatalf("error = %q, want it to name the command %q", err.Error(), wantName)
 	}
 	if elapsed > 4*time.Second {
 		t.Fatalf("RunOutput took %s with a 1s timeout — the pipe drain outlived the deadline", elapsed)

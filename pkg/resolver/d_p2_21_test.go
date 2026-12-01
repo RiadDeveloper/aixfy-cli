@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"os/exec"
+	"runtime"
 	"testing"
 )
 
@@ -39,12 +40,15 @@ func TestDP2_21_AndroidReportsLinux(t *testing.T) {
 	}
 	// os.version on Android is the kernel release (uname -r), like
 	// Java's os.version there — never empty when uname works. On
-	// a Windows runner uname is not on PATH, so there is nothing
-	// to read; skip that assertion instead of asserting on a
-	// missing tool.
-	if _, err := exec.LookPath("uname"); err == nil {
-		if got := mavenOSVersionFor("android"); got == "" {
-			t.Errorf("mavenOSVersionFor(android) = empty, want the kernel release (Java's os.version on Android)")
+	// Windows the code never runs uname at all (osinfo_windows.go
+	// stubs unameRelease to "" — syscall.Uname does not exist
+	// there), so there is nothing to assert on that host; and
+	// where uname is not on PATH there is nothing to read either.
+	if runtime.GOOS != "windows" {
+		if _, err := exec.LookPath("uname"); err == nil {
+			if got := mavenOSVersionFor("android"); got == "" {
+				t.Errorf("mavenOSVersionFor(android) = empty, want the kernel release (Java's os.version on Android)")
+			}
 		}
 	}
 }

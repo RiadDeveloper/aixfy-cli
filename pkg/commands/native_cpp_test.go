@@ -442,11 +442,15 @@ add_library(${UNKNOWN} SHARED main.cpp)
 // stdout open kept CombinedOutput blocked past the deadline (the
 // deadline killed the child, but nobody reaped the drain). The
 // fake cmake below exits at once while its grandchild holds the
-// pipe open for 5s; runCMake must give up at its timeout, not
-// wait for the grandchild.
+// pipe open; runCMake must give up at its timeout, not wait for
+// the grandchild. The hold is 1 s: long past the 200 ms timeout,
+// but over before the test returns — a grandchild still running
+// at cleanup holds the .exe file, and on Windows a running
+// executable cannot be deleted, so a longer hold fails the test
+// on its TempDir cleanup.
 func TestRunCMakeGrandchildHoldingPipeTimesOut(t *testing.T) {
 	dir := t.TempDir()
-	fake := writeFakeExe(t, dir, "fake-cmake", fakeExeBehavior{GrandchildHold: 5 * time.Second})
+	fake := writeFakeExe(t, dir, "fake-cmake", fakeExeBehavior{GrandchildHold: 1 * time.Second})
 	oldTimeout := runCMakeTimeout
 	runCMakeTimeout = 200 * time.Millisecond
 	defer func() { runCMakeTimeout = oldTimeout }()
@@ -462,6 +466,12 @@ func TestRunCMakeGrandchildHoldingPipeTimesOut(t *testing.T) {
 	if elapsed > 4*time.Second {
 		t.Fatalf("runCMake took %s, want it to give up at the timeout instead of waiting for the grandchild", elapsed)
 	}
+	// The grandchild still holds the fake's .exe file until its
+	// hold expires; on Windows a running executable cannot be
+	// deleted, so wait it out (with margin) before the TempDir
+	// cleanup runs — otherwise the cleanup fails with "Access
+	// is denied" and fails the test after it passed.
+	time.Sleep(time.Until(start.Add(1500 * time.Millisecond)))
 }
 
 // TestParseCMakeTargetsSkipsImported (R2-N2): an IMPORTED SHARED

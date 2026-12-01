@@ -58,6 +58,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -323,12 +324,17 @@ func stripClassesFromJar(jarPath string, strip map[string]bool) error {
 	// Flush the directory entry itself, so the rename survives
 	// a crash too. The strip already succeeded at this point;
 	// failing loudly here is the honest signal, not a silent
-	// durability gap.
-	if dirFile, err := os.Open(dir); err == nil {
-		syncErr := dirFile.Sync()
-		dirFile.Close()
-		if syncErr != nil {
-			return fmt.Errorf("failed to fsync directory %s after installing stripped jar over %s: %w", dir, jarPath, syncErr)
+	// durability gap. Windows has no directory fsync:
+	// FlushFileBuffers on a directory handle fails with "Access
+	// is denied", so the step is Unix-only there (the file
+	// itself is already fsynced above).
+	if runtime.GOOS != "windows" {
+		if dirFile, err := os.Open(dir); err == nil {
+			syncErr := dirFile.Sync()
+			dirFile.Close()
+			if syncErr != nil {
+				return fmt.Errorf("failed to fsync directory %s after installing stripped jar over %s: %w", dir, jarPath, syncErr)
+			}
 		}
 	}
 	return nil

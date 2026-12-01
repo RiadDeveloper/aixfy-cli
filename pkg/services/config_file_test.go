@@ -3,6 +3,7 @@ package services
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -23,17 +24,29 @@ func TestConfigFileDefaultSearch(t *testing.T) {
 		t.Errorf("ConfigFile() with no config = %q, want %q", got, filepath.Join(dir, "aixfy.yml"))
 	}
 
-	// First candidate wins: aixfy.yml beats AIXFY.yml.
+	// Only AIXFY.yml on disk: it is returned as-is.
 	if err := os.WriteFile(filepath.Join(dir, "AIXFY.yml"), []byte("version: 1.0\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if got := fs.ConfigFile(); got != filepath.Join(dir, "AIXFY.yml") {
 		t.Errorf("ConfigFile() with only AIXFY.yml = %q, want %q", got, filepath.Join(dir, "AIXFY.yml"))
 	}
+
+	// First candidate wins: aixfy.yml beats AIXFY.yml — but only
+	// where the two names are two files. On a case-insensitive
+	// filesystem (Windows, macOS) the second write lands in the
+	// same file the first write created, so there is still one
+	// file and its on-disk name is the first-created one
+	// (AIXFY.yml); ConfigFile correctly returns that name, and
+	// opening it reads the config either way.
 	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("version: 1.0\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if got := fs.ConfigFile(); got != filepath.Join(dir, "aixfy.yml") {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		if got := fs.ConfigFile(); got != filepath.Join(dir, "AIXFY.yml") {
+			t.Errorf("ConfigFile() with both spellings on a case-insensitive FS = %q, want the single on-disk file AIXFY.yml", got)
+		}
+	} else if got := fs.ConfigFile(); got != filepath.Join(dir, "aixfy.yml") {
 		t.Errorf("ConfigFile() with both = %q, want aixfy.yml", got)
 	}
 }

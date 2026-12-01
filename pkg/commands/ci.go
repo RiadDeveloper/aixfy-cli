@@ -340,7 +340,7 @@ func (c *CICommand) RunCI(force, dryRun bool) int {
 	// default silently while the success message still claimed
 	// the version came from it. Say so loudly instead.
 	if strings.TrimSpace(cfg.JavaHome) != "" && homeMajor == 0 {
-		c.lgr.Warn(fmt.Sprintf("java_home %q could not be resolved (no JDK there, or no version in the path) — using JDK %d instead. Fix java_home or drop it to silence this.", cfg.JavaHome, javaVersion))
+		c.lgr.Warn(fmt.Sprintf("java_home \"%s\" could not be resolved (no JDK there, or no version in the path) — using JDK %d instead. Fix java_home or drop it to silence this.", cfg.JavaHome, javaVersion))
 	}
 	yaml := GenerateWorkflowYAML(javaVersion, ciNeedsNative(c.fs, cfg))
 	target := filepath.Join(c.fs.Cwd, ".github", "workflows", "build.yml")
