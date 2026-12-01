@@ -4,6 +4,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -19,8 +20,13 @@ func TestP2C26_WritePNGAtomicPreservesMode(t *testing.T) {
 	if err := writePNGAtomic(dir, "x.png", img); err != nil {
 		t.Fatalf("writePNGAtomic: %v", err)
 	}
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0640 {
-		t.Fatalf("replaced PNG mode = %v, want 0640", st.Mode())
+	// Windows has no Unix permission bits: a file's mode always
+	// reads back 0666 there, so the mode assertion only runs on
+	// Unix. The content check below runs everywhere.
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0640 {
+			t.Fatalf("replaced PNG mode = %v, want 0640", st.Mode())
+		}
 	}
 	if f, err := os.Open(path); err != nil {
 		t.Fatal(err)
@@ -33,7 +39,9 @@ func TestP2C26_WritePNGAtomicPreservesMode(t *testing.T) {
 	if err := writePNGAtomic(dir, "fresh.png", img); err != nil {
 		t.Fatalf("writePNGAtomic (new): %v", err)
 	}
-	if st, err := os.Stat(filepath.Join(dir, "fresh.png")); err != nil || st.Mode().Perm() != 0644 {
-		t.Fatalf("new PNG mode = %v, want 0644", st.Mode())
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(filepath.Join(dir, "fresh.png")); err != nil || st.Mode().Perm() != 0644 {
+			t.Fatalf("new PNG mode = %v, want 0644", st.Mode())
+		}
 	}
 }

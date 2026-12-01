@@ -3,6 +3,7 @@ package docs
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -168,8 +169,13 @@ func TestFix_DocsWriteIsAtomic(t *testing.T) {
 	if err != nil || string(data) != "hello" {
 		t.Fatalf("content = %q, err %v", data, err)
 	}
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0644 {
-		t.Fatalf("mode = %v, err %v", st.Mode(), err)
+	// Windows has no Unix permission bits: a file's mode always
+	// reads back 0666 there, so the mode assertion only runs on
+	// Unix. The content checks above and below run everywhere.
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0644 {
+			t.Fatalf("mode = %v, err %v", st.Mode(), err)
+		}
 	}
 	if err := writeFileAtomic(path, []byte("hello2")); err != nil {
 		t.Fatalf("overwrite: %v", err)

@@ -3,6 +3,7 @@ package resolver
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -37,7 +38,10 @@ func TestLocalRepositorySaveContentAndMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat saved file: %v", err)
 	}
-	if fi.Mode().Perm() != 0644 {
+	// Windows has no Unix permission bits: a file's mode always
+	// reads back 0666 there, so the mode assertion only runs on
+	// Unix. The content and no-litter checks run everywhere.
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0644 {
 		t.Fatalf("saved file mode = %o, want 0644", fi.Mode().Perm())
 	}
 	// No temp litter: the .aixfy-save-* file must have been renamed

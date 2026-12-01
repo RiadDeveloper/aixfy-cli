@@ -3,6 +3,8 @@ package manifest
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -26,8 +28,17 @@ func TestP2C26_MergePreservesMode(t *testing.T) {
 	if err := Merge(mainPath, nil, outputPath); err != nil {
 		t.Fatalf("Merge: %v", err)
 	}
-	if st, err := os.Stat(outputPath); err != nil || st.Mode().Perm() != 0644 {
-		t.Fatalf("new manifest mode = %v, want 0644", st.Mode())
+	// Windows has no Unix permission bits: a file's mode always
+	// reads back 0666 there, so the mode assertions only run on
+	// Unix. The content checks below run everywhere, so the test
+	// still proves the merge landed on Windows.
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(outputPath); err != nil || st.Mode().Perm() != 0644 {
+			t.Fatalf("new manifest mode = %v, want 0644", st.Mode())
+		}
+	}
+	if data, err := os.ReadFile(outputPath); err != nil || !strings.Contains(string(data), "MainActivity") {
+		t.Fatalf("merged manifest content = %q, err %v", data, err)
 	}
 	// Replace case: an existing output keeps its mode.
 	if err := os.Chmod(outputPath, 0640); err != nil {
@@ -36,7 +47,12 @@ func TestP2C26_MergePreservesMode(t *testing.T) {
 	if err := Merge(mainPath, nil, outputPath); err != nil {
 		t.Fatalf("Merge (replace): %v", err)
 	}
-	if st, err := os.Stat(outputPath); err != nil || st.Mode().Perm() != 0640 {
-		t.Fatalf("replaced manifest mode = %v, want 0640", st.Mode())
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(outputPath); err != nil || st.Mode().Perm() != 0640 {
+			t.Fatalf("replaced manifest mode = %v, want 0640", st.Mode())
+		}
+	}
+	if data, err := os.ReadFile(outputPath); err != nil || !strings.Contains(string(data), "MainActivity") {
+		t.Fatalf("replaced manifest content = %q, err %v", data, err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -347,8 +348,15 @@ func TestCopyFilePreservesExecBits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat dst: %v", err)
 	}
-	if info.Mode().Perm()&0111 == 0 {
+	// Windows has no Unix permission bits — no exec bit exists
+	// there, so a copied file's mode always reads back 0666.
+	// The exec-bit assertion only runs on Unix; the content
+	// check below runs everywhere.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0111 == 0 {
 		t.Fatalf("copyFile stripped the exec bit: dst mode %o, want executable", info.Mode().Perm())
+	}
+	if data, _ := os.ReadFile(dst); string(data) != "#!/bin/sh\n" {
+		t.Fatalf("copied content = %q", data)
 	}
 	// A plain file stays 0644.
 	plain := filepath.Join(dir, "plain.jar")
@@ -361,8 +369,11 @@ func TestCopyFilePreservesExecBits(t *testing.T) {
 	}
 	if info, err := os.Stat(plainDst); err != nil {
 		t.Fatalf("stat plain dst: %v", err)
-	} else if info.Mode().Perm() != 0644 {
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0644 {
 		t.Fatalf("plain copy mode %o, want 0644", info.Mode().Perm())
+	}
+	if data, _ := os.ReadFile(plainDst); string(data) != "jar" {
+		t.Fatalf("plain copy content = %q", data)
 	}
 }
 
