@@ -1,8 +1,10 @@
 package commands
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -268,6 +270,92 @@ func TestUninstallNeedsConfirmation(t *testing.T) {
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Error("install root still exists after confirmed uninstall")
+	}
+}
+
+// makeFakeGradleScript plants a fake extracted Gradle distribution
+// (gradle-9.9.3/bin/gradle) in the Gradle home: when invoked it
+// records its arguments in marker (outside the Gradle home, so the
+// uninstall deleting the cache does not delete the evidence) and
+// exits with exitCode.
+func makeFakeGradleScript(t *testing.T, gradleHome, marker string, exitCode int) {
+	t.Helper()
+	script := filepath.Join(gradleHome, "gradle-9.9.3", "bin", "gradle")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf("#!/bin/sh\necho \"$@\" > %q\nexit %d\n", marker, exitCode)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUninstallStopsGradleDaemons(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake gradle script is a shell script")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".aixfy")
+	exe := makeFakeInstall(t, root)
+	overrideExe(t, exe)
+	dataDir := filepath.Join(home, ".config", "aixfy")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gradleHome := filepath.Join(home, ".aixfy-gradle")
+	marker := filepath.Join(home, "stop-called.txt")
+	makeFakeGradleScript(t, gradleHome, marker, 0)
+	u := newUninstallTestCommand(t, t.TempDir(), dataDir)
+	if code := u.Run(true, false); code != 0 {
+		t.Fatalf("Run(force) = %d, want 0", code)
+	}
+	called, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("gradle --stop was never invoked (no marker): %v", err)
+	}
+	want := "--gradle-user-home " + gradleHome + " --stop"
+	if strings.TrimSpace(string(called)) != want {
+		t.Errorf("gradle invoked with %q, want %q", strings.TrimSpace(string(called)), want)
+	}
+	if _, err := os.Stat(gradleHome); !os.IsNotExist(err) {
+		t.Error("Gradle cache still exists after uninstall")
+	}
+}
+
+func TestUninstallStopFailureStillRemoves(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake gradle script is a shell script")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".aixfy")
+	exe := makeFakeInstall(t, root)
+	overrideExe(t, exe)
+	dataDir := filepath.Join(home, ".config", "aixfy")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gradleHome := filepath.Join(home, ".aixfy-gradle")
+	makeFakeGradleScript(t, gradleHome, filepath.Join(home, "stop-called.txt"), 1)
+	u := newUninstallTestCommand(t, t.TempDir(), dataDir)
+	if code := u.Run(true, false); code != 0 {
+		t.Fatalf("Run(force) = %d, want 0 (a failed --stop must not fail the uninstall)", code)
+	}
+	if _, err := os.Stat(gradleHome); !os.IsNotExist(err) {
+		t.Error("Gradle cache still exists after uninstall")
+	}
+}
+
+func TestGradleStopScript(t *testing.T) {
+	home := t.TempDir()
+	script := gradleStopScript(filepath.Join(home, ".aixfy-gradle"))
+	want := filepath.Join(home, ".aixfy-gradle", "gradle-9.9.3", "bin", "gradle")
+	if runtime.GOOS == "windows" {
+		want += ".bat"
+	}
+	if script != want {
+		t.Errorf("gradleStopScript = %q, want %q", script, want)
 	}
 }
 

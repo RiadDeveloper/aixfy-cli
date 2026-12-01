@@ -2,12 +2,15 @@ package commands
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"aixfy/pkg/paths"
 	"aixfy/pkg/services"
@@ -99,6 +102,15 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 		if t.what == "install root" || t.path == "" {
 			continue
 		}
+		// The Gradle cache first: a running Gradle daemon holds
+		// its lock files (fileContent.lock, ...), and on Windows a
+		// locked file cannot be deleted at all — without stopping
+		// the daemons the cache always survives the uninstall with
+		// leftovers. Stopping them is best effort (see
+		// stopGradleDaemons); the removal is attempted either way.
+		if t.what == "Gradle cache" {
+			u.stopGradleDaemons(t.path)
+		}
 		removeDir(t)
 	}
 
@@ -155,6 +167,50 @@ func (u *UninstallCommand) confirm() bool {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(input), "yes")
+}
+
+// gradleStopScript is the stock Gradle CLI the launcher extracted
+// into the Gradle user home (gradle-9.9.3/bin/gradle, .bat on
+// Windows). The launcher jar itself cannot stop daemons — it only
+// knows build tasks and rejects --stop as an unknown flag — so the
+// extracted distribution is what --stop runs through.
+func gradleStopScript(gradleHome string) string {
+	name := "gradle"
+	if runtime.GOOS == "windows" {
+		name = "gradle.bat"
+	}
+	return filepath.Join(gradleHome, "gradle-9.9.3", "bin", name)
+}
+
+// stopGradleDaemons stops the Gradle daemons of this install's
+// Gradle user home, so their lock files are released before the
+// cache dir is deleted. Best effort, by design: no distribution
+// (Gradle never ran, so no daemon can exist), no java, a failed
+// --stop, or a timeout only warns — the removal is attempted
+// anyway, and a still-locked file reports as a leftover exactly
+// as before. --stop is synchronous: it returns only after the
+// daemons are gone, so no wait-and-retry is needed after it.
+func (u *UninstallCommand) stopGradleDaemons(gradleHome string) {
+	script := gradleStopScript(gradleHome)
+	if _, err := os.Stat(script); err != nil {
+		return
+	}
+	env := os.Environ()
+	if javaExe := u.fs.SystemJavaExe(); javaExe != "" {
+		// The gradle script finds java via JAVA_HOME or PATH;
+		// point it at the system JDK the CLI itself resolved so
+		// --stop works even when no java is on PATH.
+		if home := filepath.Dir(filepath.Dir(javaExe)); home != "" && home != "." {
+			env = append(env, "JAVA_HOME="+home)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, script, "--gradle-user-home", gradleHome, "--stop")
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		u.lgr.Warn(fmt.Sprintf("Could not stop the Gradle daemons (%v) — the Gradle cache may survive as leftovers: %s", err, strings.TrimSpace(string(out))))
+	}
 }
 
 // collectTargets finds everything the uninstall removes. The
