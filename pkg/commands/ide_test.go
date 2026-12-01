@@ -1399,9 +1399,7 @@ func TestJdkMajorVersionEA(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(binDir, "java"), []byte("#!/bin/sh\necho 'openjdk version \"22-ea\" 2024-03-19' >&2\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeFakeExe(t, binDir, "java", fakeExeBehavior{Stderr: `openjdk version "22-ea" 2024-03-19`})
 	if major, err := jdkMajorVersion(dir); err != nil || major != 22 {
 		t.Fatalf("jdkMajorVersion with java \"22-ea\" = %d, %v — want 22", major, err)
 	}

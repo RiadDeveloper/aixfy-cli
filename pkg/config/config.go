@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -507,6 +508,15 @@ func LoadConfig(filePath string) (*Config, error) {
 	// Normalize fast-cli aliases
 	if len(cfg.Authors) == 0 && cfg.Author != "" {
 		cfg.Authors = []string{cfg.Author}
+	}
+	// A java_home written with forward slashes (C:/Users/...) must
+	// come back in the OS-native form: every other path the tool
+	// produces uses native separators, and a raw yml value would
+	// compare unequal to them (notably on Windows, where Clean
+	// turns / into \). Clean is a no-op for an already-native
+	// path, so Linux behaviour is unchanged.
+	if cfg.JavaHome != "" {
+		cfg.JavaHome = filepath.Clean(cfg.JavaHome)
 	}
 	if cfg.DesugarDex || cfg.DesugarSources || cfg.DesugarDeps {
 		cfg.Desugar = true

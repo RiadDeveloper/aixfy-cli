@@ -776,7 +776,7 @@ func (d *DoctorCommand) checkNDK() doctorCheck {
 			if v, ok := ndkVersion(ndkPath); ok {
 				return d.ndkCheckResult(ndkPath, v, "native.ndk_path")
 			}
-			return doctorCheck{name, "fail", fmt.Sprintf("native.ndk_path %q is not a usable NDK (no source.properties with Pkg.Revision) — the build fails on it", ndkPath), "Point native.ndk_path at a real NDK directory, or remove it to use the environment NDK."}
+			return doctorCheck{name, "fail", fmt.Sprintf("native.ndk_path \"%s\" is not a usable NDK (no source.properties with Pkg.Revision) — the build fails on it", ndkPath), "Point native.ndk_path at a real NDK directory, or remove it to use the environment NDK."}
 		}
 	}
 	dir, version := findNDK()

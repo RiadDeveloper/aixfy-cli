@@ -250,6 +250,16 @@ func copyToClipboard(text string) error {
 		var cmd *exec.Cmd
 		ctx, cancel := context.WithTimeout(context.Background(), clipboardTimeout)
 		if cand.viaCmd {
+			// clip is a cmd.exe builtin: when cmd.exe itself
+			// cannot be found (a scrubbed PATH in a test, or a
+			// broken Windows install) the candidate is not
+			// available at all — it must not count as "a tool
+			// existed but failed", or the no-tool message would
+			// be wrong.
+			if _, err := exec.LookPath("cmd.exe"); err != nil {
+				cancel()
+				continue
+			}
 			foundTool = true
 			cmd = exec.CommandContext(ctx, "cmd.exe", "/c", cand.name)
 		} else {

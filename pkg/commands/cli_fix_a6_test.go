@@ -307,17 +307,11 @@ func TestDoctorKotlinJdkBelow17Fails(t *testing.T) {
 		if err := os.MkdirAll(binDir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		script := "#!/bin/sh\necho 'javac " + version + "' >&2\n"
-		if err := os.WriteFile(filepath.Join(binDir, "javac"), []byte(script), 0755); err != nil {
-			t.Fatal(err)
-		}
+		writeFakeExe(t, binDir, "javac", fakeExeBehavior{Stderr: "javac " + version})
 		// checkJava also runs the `java` next to javac (same JDK)
 		// and requires its version to match javac's, so the fake
 		// answers with the same version.
-		javaScript := "#!/bin/sh\necho 'openjdk version \"" + version + "\"' >&2\n"
-		if err := os.WriteFile(filepath.Join(binDir, "java"), []byte(javaScript), 0755); err != nil {
-			t.Fatal(err)
-		}
+		writeFakeExe(t, binDir, "java", fakeExeBehavior{Stderr: `openjdk version "` + version + `"`})
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		t.Setenv("JAVA_HOME", "")
 	}

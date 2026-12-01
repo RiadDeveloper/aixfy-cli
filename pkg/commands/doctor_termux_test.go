@@ -1,8 +1,6 @@
 package commands
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -46,10 +44,7 @@ func TestCheckTermux(t *testing.T) {
 
 	// A fake javac on PATH: ok + version.
 	binDir := t.TempDir()
-	javac := filepath.Join(binDir, "javac")
-	if err := os.WriteFile(javac, []byte("#!/bin/sh\necho 'javac 17.0.9' >&2\n"), 0755); err != nil {
-		t.Fatalf("write fake javac: %v", err)
-	}
+	writeFakeExe(t, binDir, "javac", fakeExeBehavior{Stderr: "javac 17.0.9"})
 	t.Setenv("PATH", binDir)
 	check = d.checkTermux()
 	if check.status != "ok" {

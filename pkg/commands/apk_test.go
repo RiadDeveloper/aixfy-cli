@@ -471,12 +471,14 @@ func TestLocateApkToolsMissingSDK(t *testing.T) {
 	}
 	// A fake JDK (existence-checked only) and a minimal tool
 	// tree, so the failure lands on the build-tools, not the JDK.
+	// The tools carry the names the locator stats (java.exe on
+	// Windows).
 	jdk := filepath.Join(dir, "jdk")
 	if err := os.MkdirAll(filepath.Join(jdk, "bin"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"java", "javac", "keytool"} {
-		if err := os.WriteFile(filepath.Join(jdk, "bin", name), []byte("x"), 0755); err != nil {
+		if err := os.WriteFile(filepath.Join(jdk, "bin", exeNameFor(name)), []byte("x"), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}

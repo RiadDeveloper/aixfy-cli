@@ -1091,10 +1091,7 @@ func fakeEAJava(t *testing.T, version string) string {
 	if err := os.MkdirAll(binDir, 0755); err != nil {
 		t.Fatalf("mkdir bin: %v", err)
 	}
-	script := "#!/bin/sh\necho 'openjdk version \"" + version + "\" 2024-03-19' >&2\n"
-	if err := os.WriteFile(filepath.Join(binDir, "java"), []byte(script), 0755); err != nil {
-		t.Fatalf("write fake java: %v", err)
-	}
+	writeFakeExe(t, binDir, "java", fakeExeBehavior{Stderr: `openjdk version "` + version + `" 2024-03-19`})
 	return dir
 }
 

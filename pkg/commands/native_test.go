@@ -941,7 +941,7 @@ func TestDoctorCheckNDK(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", emptyBin)
-	t.Setenv("HOME", t.TempDir())
+	setTestHome(t, t.TempDir())
 	d := testDoctorCommand(t, t.TempDir())
 	check := d.checkNDK()
 	if check.status != "warn" {
@@ -954,7 +954,7 @@ func TestDoctorCheckNDK(t *testing.T) {
 	// No NDK anywhere: a warning that says not installed.
 	// Point HOME at an empty dir so ~/Android/Sdk cannot match.
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	t.Setenv("ANDROID_NDK_HOME", "")
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
@@ -1007,7 +1007,7 @@ func writeFakeCmake(t *testing.T, sdk, version string) string {
 // a known SDK root must be found instead.
 func TestFindSDKCmakeStandaloneNDK(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	sdk := filepath.Join(home, "Android", "Sdk")
@@ -1027,7 +1027,7 @@ func TestFindSDKCmakeStandaloneNDK(t *testing.T) {
 // ANDROID_HOME when no default SDK root has cmake.
 func TestFindSDKCmakeEnvRoot(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	sdk := filepath.Join(t.TempDir(), "env-sdk")
 	want := writeFakeCmake(t, sdk, "3.25.0")
@@ -1046,7 +1046,7 @@ func TestFindSDKCmakeEnvRoot(t *testing.T) {
 // newer cmake package — the NDK's own SDK stays first.
 func TestFindSDKCmakeOwnSDKWins(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	ownSDK := filepath.Join(t.TempDir(), "own-sdk")
 	want := writeFakeCmake(t, ownSDK, "3.22.1")
 	otherSDK := filepath.Join(t.TempDir(), "other-sdk")
@@ -1066,7 +1066,7 @@ func TestFindSDKCmakeOwnSDKWins(t *testing.T) {
 // own SDK or any known root still returns "".
 func TestFindSDKCmakeNoneAnywhere(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	ndk := filepath.Join(t.TempDir(), "standalone-ndk")
@@ -1083,7 +1083,7 @@ func TestFindSDKCmakeNoneAnywhere(t *testing.T) {
 // default SDK root, must report ok — not "missing: cmake".
 func TestDoctorCheckNDKStandaloneFindsCmake(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	// Fake SDK root with cmake only (no NDK under it).
@@ -1125,19 +1125,12 @@ func TestToolVersion(t *testing.T) {
 	if got := toolVersion(filepath.Join(t.TempDir(), "no-such-tool")); got != "" {
 		t.Fatalf("toolVersion(missing) = %q, want \"\"", got)
 	}
-	tool := filepath.Join(t.TempDir(), "fake-cmake")
-	script := "#!/bin/sh\necho 'cmake version 3.22.1'\necho 'second line ignored'\n"
-	if err := os.WriteFile(tool, []byte(script), 0755); err != nil {
-		t.Fatal(err)
-	}
+	tool := writeFakeExe(t, t.TempDir(), "fake-cmake", fakeExeBehavior{Stdout: "cmake version 3.22.1\nsecond line ignored"})
 	if got := toolVersion(tool); got != "cmake version 3.22.1" {
 		t.Fatalf("toolVersion(fake) = %q, want %q", got, "cmake version 3.22.1")
 	}
 	// A tool that exits non-zero contributes no version.
-	bad := filepath.Join(t.TempDir(), "fake-bad")
-	if err := os.WriteFile(bad, []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	bad := writeFakeExe(t, t.TempDir(), "fake-bad", fakeExeBehavior{ExitCode: 1})
 	if got := toolVersion(bad); got != "" {
 		t.Fatalf("toolVersion(failing) = %q, want \"\"", got)
 	}
@@ -1176,7 +1169,7 @@ func TestDoctorCheckNDKHonoursNdkPath(t *testing.T) {
 	}
 	clearEnv := func(t *testing.T) {
 		t.Helper()
-		t.Setenv("HOME", t.TempDir())
+		setTestHome(t, t.TempDir())
 		t.Setenv("ANDROID_NDK_HOME", "")
 		t.Setenv("ANDROID_HOME", "")
 		t.Setenv("ANDROID_SDK_ROOT", "")
@@ -1278,10 +1271,7 @@ func TestValidateNativeLibsRejectsInvalidNdkPath(t *testing.T) {
 // success and failure.
 func TestFIMP25_StripNativeLibTimeout(t *testing.T) {
 	dir := t.TempDir()
-	hanging := filepath.Join(dir, "hang-strip.sh")
-	if err := os.WriteFile(hanging, []byte("#!/bin/sh\nsleep 30\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	hanging := writeFakeExe(t, dir, "hang-strip", fakeExeBehavior{Sleep: 30 * time.Second})
 	oldTimeout := stripNativeLibTimeout
 	stripNativeLibTimeout = 200 * time.Millisecond
 	defer func() { stripNativeLibTimeout = oldTimeout }()
@@ -1305,17 +1295,11 @@ func TestFIMP25_StripNativeLibFastTool(t *testing.T) {
 	if err := os.WriteFile(so, []byte("fake-so"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	okTool := filepath.Join(dir, "ok-strip.sh")
-	if err := os.WriteFile(okTool, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	okTool := writeFakeExe(t, dir, "ok-strip", fakeExeBehavior{})
 	if err := stripNativeLib(okTool, so); err != nil {
 		t.Fatalf("stripNativeLib with a succeeding tool failed: %v", err)
 	}
-	failTool := filepath.Join(dir, "fail-strip.sh")
-	if err := os.WriteFile(failTool, []byte("#!/bin/sh\necho strip-broke >&2\nexit 1\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	failTool := writeFakeExe(t, dir, "fail-strip", fakeExeBehavior{Stderr: "strip-broke", ExitCode: 1})
 	if err := stripNativeLib(failTool, so); err == nil {
 		t.Fatal("stripNativeLib with a failing tool succeeded, want an error")
 	} else if !strings.Contains(err.Error(), "strip-broke") {
@@ -1469,14 +1453,16 @@ func TestDoctorCheckNDKAcceptsPathStrip(t *testing.T) {
 	if err := os.MkdirAll(bin, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "strip"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+	// A fake `strip` alone on PATH — named the way the code looks
+	// it up (strip.exe on Windows), so LookPath finds it there.
+	if err := os.WriteFile(filepath.Join(bin, exeNameFor("strip")), []byte("fake"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	// Fake cmake in <sdk>/cmake, so the cmake half of the
 	// check is satisfied without a real SDK.
 	writeFakeCmake(t, sdk, "3.22.1")
 	t.Setenv("PATH", bin)
-	t.Setenv("HOME", t.TempDir())
+	setTestHome(t, t.TempDir())
 	t.Setenv("ANDROID_NDK_HOME", ndk)
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")

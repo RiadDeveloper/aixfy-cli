@@ -113,7 +113,7 @@ func TestNativeCppEnabled(t *testing.T) {
 
 func TestFindNDKWithPath(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	t.Setenv("ANDROID_NDK_HOME", "")
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
@@ -446,10 +446,7 @@ add_library(${UNKNOWN} SHARED main.cpp)
 // wait for the grandchild.
 func TestRunCMakeGrandchildHoldingPipeTimesOut(t *testing.T) {
 	dir := t.TempDir()
-	fake := filepath.Join(dir, "fake-cmake.sh")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\n(sleep 5) &\nexit 0\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	fake := writeFakeExe(t, dir, "fake-cmake", fakeExeBehavior{GrandchildHold: 5 * time.Second})
 	oldTimeout := runCMakeTimeout
 	runCMakeTimeout = 200 * time.Millisecond
 	defer func() { runCMakeTimeout = oldTimeout }()

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -239,20 +240,26 @@ func TestP2C_CopyComponentAcceptsFullyQualifiedType(t *testing.T) {
 // hiding the real error. It now distinguishes the two.
 func TestP2C_CopyToClipboardReportsToolFailure(t *testing.T) {
 	dir := t.TempDir()
-	// A fake xclip that exists but fails.
-	fake := filepath.Join(dir, "xclip")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
-		t.Fatal(err)
+	// A fake clipboard tool that exists but fails: xclip on Unix,
+	// powershell on Windows (the first candidate there — a shell
+	// script cannot be executed on Windows, so the fake is the
+	// shared test binary). On Windows cmd.exe is off PATH too, so
+	// the clip fallback is unavailable and the powershell failure
+	// is the error reported.
+	toolName := "xclip"
+	if runtime.GOOS == "windows" {
+		toolName = "powershell"
 	}
+	writeFakeExe(t, dir, toolName, fakeExeBehavior{ExitCode: 1})
 	t.Setenv("PATH", dir)
 	err := copyToClipboard("hello")
 	if err == nil {
-		t.Fatal("copyToClipboard with a failing xclip: want an error, got none")
+		t.Fatalf("copyToClipboard with a failing %s: want an error, got none", toolName)
 	}
 	if strings.Contains(err.Error(), "no clipboard tool found") {
-		t.Fatalf("copyToClipboard with a failing xclip: %q — the tool exists, it failed", err.Error())
+		t.Fatalf("copyToClipboard with a failing %s: %q — the tool exists, it failed", toolName, err.Error())
 	}
-	if !strings.Contains(err.Error(), "xclip") {
+	if !strings.Contains(err.Error(), toolName) {
 		t.Fatalf("copyToClipboard error %q does not name the failing tool", err.Error())
 	}
 	// Positive control: with no tool at all, the message still
@@ -269,12 +276,14 @@ func TestP2C_CopyToClipboardReportsToolFailure(t *testing.T) {
 // attempt is now bounded by clipboardTimeout.
 func TestP2C_CopyToClipboardTimesOut(t *testing.T) {
 	dir := t.TempDir()
-	// A fake xclip that never finishes (absolute sleep: the test
-	// replaces PATH with just this dir).
-	fake := filepath.Join(dir, "xclip")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\n/bin/sleep 60\n"), 0755); err != nil {
-		t.Fatal(err)
+	// A fake clipboard tool that never finishes (absolute sleep:
+	// the test replaces PATH with just this dir). xclip on Unix,
+	// powershell on Windows — the first candidate there.
+	toolName := "xclip"
+	if runtime.GOOS == "windows" {
+		toolName = "powershell"
 	}
+	writeFakeExe(t, dir, toolName, fakeExeBehavior{Sleep: 60 * time.Second})
 	t.Setenv("PATH", dir)
 	old := clipboardTimeout
 	clipboardTimeout = 100 * time.Millisecond
@@ -283,13 +292,13 @@ func TestP2C_CopyToClipboardTimesOut(t *testing.T) {
 	err := copyToClipboard("hello")
 	elapsed := time.Since(start)
 	if err == nil {
-		t.Fatal("copyToClipboard with a hung xclip: want an error, got none")
+		t.Fatalf("copyToClipboard with a hung %s: want an error, got none", toolName)
 	}
 	if !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("copyToClipboard with a hung xclip: %q, want a timeout error", err.Error())
+		t.Fatalf("copyToClipboard with a hung %s: %q, want a timeout error", toolName, err.Error())
 	}
 	if elapsed > 10*time.Second {
-		t.Fatalf("copyToClipboard with a hung xclip took %v, want it bounded", elapsed)
+		t.Fatalf("copyToClipboard with a hung %s took %v, want it bounded", toolName, elapsed)
 	}
 }
 

@@ -34,17 +34,12 @@ func TestCheckJavaProbesJavaVersion(t *testing.T) {
 		if err := os.MkdirAll(binDir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		javacScript := "#!/bin/sh\necho 'javac " + javacVersion + "' >&2\n"
-		if err := os.WriteFile(filepath.Join(binDir, "javac"), []byte(javacScript), 0755); err != nil {
-			t.Fatal(err)
-		}
-		javaScript := "#!/bin/sh\necho 'openjdk version \"" + javaVersion + "\"' >&2\n"
+		writeFakeExe(t, binDir, "javac", fakeExeBehavior{Stderr: "javac " + javacVersion})
+		javaBehavior := fakeExeBehavior{Stderr: `openjdk version "` + javaVersion + `"`}
 		if javaFails {
-			javaScript = "#!/bin/sh\necho 'cannot run' >&2\nexit 1\n"
+			javaBehavior = fakeExeBehavior{Stderr: "cannot run", ExitCode: 1}
 		}
-		if err := os.WriteFile(filepath.Join(binDir, "java"), []byte(javaScript), 0755); err != nil {
-			t.Fatal(err)
-		}
+		writeFakeExe(t, binDir, "java", javaBehavior)
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		t.Setenv("JAVA_HOME", "")
 	}
@@ -288,12 +283,8 @@ func TestCheckJavaFailsWhenReleaseExceedsJDK(t *testing.T) {
 		if err := os.MkdirAll(binDir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(binDir, "javac"), []byte("#!/bin/sh\necho 'javac "+javacVersion+"' >&2\n"), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(binDir, "java"), []byte("#!/bin/sh\necho 'openjdk version \""+javaVersion+"\"' >&2\n"), 0755); err != nil {
-			t.Fatal(err)
-		}
+		writeFakeExe(t, binDir, "javac", fakeExeBehavior{Stderr: "javac " + javacVersion})
+		writeFakeExe(t, binDir, "java", fakeExeBehavior{Stderr: `openjdk version "` + javaVersion + `"`})
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		t.Setenv("JAVA_HOME", "")
 	}
@@ -476,10 +467,7 @@ func TestFIMP28_CheckTermuxJDKFloor(t *testing.T) {
 	}
 	writeJavac := func(version string) {
 		t.Helper()
-		script := "#!/bin/sh\necho \"javac " + version + "\" >&2\n"
-		if err := os.WriteFile(filepath.Join(binDir, "javac"), []byte(script), 0755); err != nil {
-			t.Fatal(err)
-		}
+		writeFakeExe(t, binDir, "javac", fakeExeBehavior{Stderr: "javac " + version})
 	}
 
 	// JDK 8 (legacy "1.8.0" form): fail, naming the floor.

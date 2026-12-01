@@ -3,6 +3,7 @@ package services
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,6 +16,16 @@ import (
 // a JDK and fails loudly at load time instead of failing late as a
 // bare exec error. An empty value means JAVA_HOME or the JDK on PATH.
 
+// fakeExeName is the executable name the code looks for on this
+// OS: java.exe on Windows, java elsewhere. The fake JDK must carry
+// the name the validation actually stats.
+func fakeExeName(base string) string {
+	if runtime.GOOS == "windows" {
+		return base + ".exe"
+	}
+	return base
+}
+
 func makeFakeJDK(t *testing.T, dir, name string, exes ...string) string {
 	t.Helper()
 	jdk := filepath.Join(dir, name)
@@ -22,7 +33,7 @@ func makeFakeJDK(t *testing.T, dir, name string, exes ...string) string {
 		t.Fatal(err)
 	}
 	for _, exe := range exes {
-		if err := os.WriteFile(filepath.Join(jdk, "bin", exe), []byte(""), 0755); err != nil {
+		if err := os.WriteFile(filepath.Join(jdk, "bin", fakeExeName(exe)), []byte(""), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -45,10 +56,10 @@ func TestJavaHomeValidJDK(t *testing.T) {
 	if home != jdk {
 		t.Errorf("JavaHomeDir = %q, want %q", home, jdk)
 	}
-	if got := fs.JavaExe(); got != filepath.Join(jdk, "bin", "java") {
+	if got := fs.JavaExe(); got != filepath.Join(jdk, "bin", fakeExeName("java")) {
 		t.Errorf("JavaExe = %q, want the pinned JDK's java", got)
 	}
-	if got := fs.JavacExe(); got != filepath.Join(jdk, "bin", "javac") {
+	if got := fs.JavacExe(); got != filepath.Join(jdk, "bin", fakeExeName("javac")) {
 		t.Errorf("JavacExe = %q, want the pinned JDK's javac", got)
 	}
 }
