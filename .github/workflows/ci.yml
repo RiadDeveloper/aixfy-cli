@@ -417,7 +417,9 @@ jobs:
           min_sdk: 21
           YAML
           cd RushProj
-          ../aixfy migrate rush.yml
+          # Out-of-place: migrate's default is in-place (since
+          # 9a16738), so the RushExt/ assertions below need this flag.
+          ../aixfy migrate --in-place=false rush.yml
           test -f RushExt/aixfy.yml
           test -f RushExt/src/com/example/rush/rushext/RushExt.java
 
