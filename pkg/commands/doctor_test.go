@@ -345,7 +345,13 @@ func TestDoctorProbesTimeOut(t *testing.T) {
 	javaVersionProbeTimeout = 200 * time.Millisecond
 	defer func() { javaVersionProbeTimeout = oldTimeout }()
 
-	hangScript := "#!/bin/sh\nexec sleep 3600\n"
+	// A hanging tool is a fake executable that sleeps far past
+	// the probe timeout: the probe's deadline kills it (the
+	// runner uses CommandContext), so no process is left holding
+	// its .exe file at cleanup. A shell script cannot be executed
+	// on Windows, so the old `exec sleep 3600` fake never ran
+	// there at all — the probe fell through to the real JDK on
+	// PATH and reported ok instead of timing out.
 	runWithDeadline := func(t *testing.T, name string, fn func() doctorCheck) doctorCheck {
 		t.Helper()
 		done := make(chan doctorCheck, 1)
@@ -377,9 +383,7 @@ func TestDoctorProbesTimeOut(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(binDir, "javac"), []byte(hangScript), 0755); err != nil {
-		t.Fatal(err)
-	}
+	writeFakeExe(t, binDir, "javac", fakeExeBehavior{Sleep: 60 * time.Second})
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("JAVA_HOME", "")
 	proj := filepath.Join(base, "proj")
@@ -424,9 +428,7 @@ func TestDoctorProbesTimeOut(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(fakeJDK, "bin"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fakeJDK, "bin", "java"), []byte(hangScript), 0755); err != nil {
-		t.Fatal(err)
-	}
+	writeFakeExe(t, filepath.Join(fakeJDK, "bin"), "java", fakeExeBehavior{Sleep: 60 * time.Second})
 	t.Setenv("AIXFY_HOME", tree)
 	t.Setenv("JAVA_HOME", fakeJDK)
 	lgr := services.NewLogger()
