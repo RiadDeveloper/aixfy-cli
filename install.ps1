@@ -240,7 +240,40 @@ function Test-Checksum {
     Write-Ok "Verified SHA-256 checksum for $Label"
 }
 
-function Get-Release {
+function Get-LatestTagFromWeb {
+    param([string]$RepoName)
+    try {
+        $req = [System.Net.HttpWebRequest]::Create("https://github.com/$RepoName/releases/latest")
+        $req.Method = "HEAD"
+        $req.AllowAutoRedirect = $false
+        $req.UserAgent = "aixfy-installer"
+        $resp = $req.GetResponse()
+        $loc = $resp.Headers["Location"]
+        $resp.Close()
+        if ($loc -and ($loc -match '/releases/tag/([^/?#]+)$')) {
+            return $Matches[1]
+        }
+    } catch {
+        # Some proxies or .NET configs throw on 3xx or treat HEAD differently; try GET with AutoRedirect.
+        try {
+            $req = [System.Net.HttpWebRequest]::Create("https://github.com/$RepoName/releases/latest")
+            $req.Method = "GET"
+            $req.AllowAutoRedirect = $true
+            $req.UserAgent = "aixfy-installer"
+            $resp = $req.GetResponse()
+            $finalUri = $resp.ResponseUri.AbsoluteUri
+            $resp.Close()
+            if ($finalUri -and ($finalUri -match '/releases/tag/([^/?#]+)$')) {
+                return $Matches[1]
+            }
+        } catch {
+            return $null
+        }
+    }
+    return $null
+}
+
+function Get-ReleaseFromApi {
     param([string]$RepoName, [string]$Tag)
     $headers = Get-ApiHeaders
     if ($Tag) {
@@ -328,39 +361,79 @@ if ($FromDir) {
     Write-Ok "Staged local build from $FromDir"
 } else {
     Write-Step 2 $TotalSteps "Resolving release from GitHub"
+    $activeRepo = $Repo
+    $useApi = [bool]$env:GITHUB_TOKEN
+    $release = $null
+
     if (-not $Version) {
         Write-Info "Fetching latest available release from $Repo ..."
-        $release = Get-Release $Repo ""
-        if (-not $release) {
-            Write-Warn "Primary repo unavailable; trying mirror $MirrorRepo ..."
-            $release = Get-Release $MirrorRepo ""
+        if ($useApi) {
+            $release = Get-ReleaseFromApi $Repo ""
+            if (-not $release) {
+                Write-Warn "Primary repo unavailable; trying mirror $MirrorRepo ..."
+                $activeRepo = $MirrorRepo
+                $release = Get-ReleaseFromApi $MirrorRepo ""
+            }
+            if ($release) { $Version = $release.tag_name }
+        } else {
+            # Public repo: resolve via web redirect (never hits GitHub's 60 req/hr API rate limit).
+            $Version = Get-LatestTagFromWeb $Repo
+            if (-not $Version) {
+                Write-Warn "Primary repo unavailable; trying mirror $MirrorRepo ..."
+                $activeRepo = $MirrorRepo
+                $Version = Get-LatestTagFromWeb $MirrorRepo
+            }
+            if (-not $Version) {
+                $activeRepo = $Repo
+                $release = Get-ReleaseFromApi $Repo ""
+                if (-not $release) {
+                    $activeRepo = $MirrorRepo
+                    $release = Get-ReleaseFromApi $MirrorRepo ""
+                }
+                if ($release) { $Version = $release.tag_name }
+            }
         }
-        if (-not $release -or -not $release.tag_name) {
-            throw "Could not determine the latest release (is the repo private? set `$env:GITHUB_TOKEN)."
+        if (-not $Version) {
+            throw "Could not determine the latest release (if the repo is private, set `$env:GITHUB_TOKEN)."
         }
-        $Version = $release.tag_name
-        Write-Ok "Latest release resolved: $Version"
+        Write-Ok "Latest release resolved: $Version (from $activeRepo)"
     } else {
-        Write-Info "Fetching release $Version from $Repo ..."
-        $release = Get-Release $Repo $Version
-        if (-not $release) {
-            Write-Warn "Primary repo unavailable; trying mirror $MirrorRepo ..."
-            $release = Get-Release $MirrorRepo $Version
-        }
-        if (-not $release) {
-            throw "Could not fetch release $Version (is the repo private? set `$env:GITHUB_TOKEN)."
+        Write-Info "Using specified release $Version ..."
+        if ($useApi) {
+            $release = Get-ReleaseFromApi $Repo $Version
+            if (-not $release) {
+                Write-Warn "Primary repo unavailable; trying mirror $MirrorRepo ..."
+                $activeRepo = $MirrorRepo
+                $release = Get-ReleaseFromApi $MirrorRepo $Version
+            }
+            if (-not $release) {
+                throw "Could not fetch release $Version (if the repo is private, set `$env:GITHUB_TOKEN)."
+            }
         }
         Write-Ok "Release resolved: $Version"
     }
 
     $archive = "AIXFY-$arch-$os.zip"
     $toolsArchive = "AIXFY-tools-$Version.zip"
-    $binAsset = $release.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
-    $binSumAsset = $release.assets | Where-Object { $_.name -eq "$archive.sha256" } | Select-Object -First 1
-    $toolsAsset = $release.assets | Where-Object { $_.name -eq $toolsArchive } | Select-Object -First 1
-    $toolsSumAsset = $release.assets | Where-Object { $_.name -eq "$toolsArchive.sha256" } | Select-Object -First 1
-    if (-not $binAsset) { throw "Release $Version has no $archive asset." }
-    if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset -- a fresh install needs the full tool tree, not just the binary." }
+
+    if ($release) {
+        $binAsset = $release.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
+        $binSumAsset = $release.assets | Where-Object { $_.name -eq "$archive.sha256" } | Select-Object -First 1
+        $toolsAsset = $release.assets | Where-Object { $_.name -eq $toolsArchive } | Select-Object -First 1
+        $toolsSumAsset = $release.assets | Where-Object { $_.name -eq "$toolsArchive.sha256" } | Select-Object -First 1
+        if (-not $binAsset) { throw "Release $Version has no $archive asset." }
+        if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset -- a fresh install needs the full tool tree, not just the binary." }
+        $binUrl = $binAsset.url
+        $binSumUrl = if ($binSumAsset) { $binSumAsset.url } else { "" }
+        $toolsUrl = $toolsAsset.url
+        $toolsSumUrl = if ($toolsSumAsset) { $toolsSumAsset.url } else { "" }
+    } else {
+        $baseUrl = "https://github.com/$activeRepo/releases/download/$Version"
+        $binUrl = "$baseUrl/$archive"
+        $binSumUrl = "$baseUrl/$archive.sha256"
+        $toolsUrl = "$baseUrl/$toolsArchive"
+        $toolsSumUrl = "$baseUrl/$toolsArchive.sha256"
+    }
 
     # ==========================================================================
     # Step 3: Download & verify release archives
@@ -368,19 +441,27 @@ if ($FromDir) {
     Write-Step 3 $TotalSteps "Downloading & verifying release archives ($Version)"
     $assetHeaders = Get-AssetHeaders
 
-    Download-FileWithProgress -Uri $binAsset.url -OutFile (Join-Path $Stage $archive) -Label $archive -Headers $assetHeaders
+    Download-FileWithProgress -Uri $binUrl -OutFile (Join-Path $Stage $archive) -Label $archive -Headers $assetHeaders
     $binSum = ""
-    if ($binSumAsset) {
-        Invoke-WebRequest -Uri $binSumAsset.url -Headers $assetHeaders -UseBasicParsing -OutFile (Join-Path $Stage "$archive.sha256")
-        $binSum = ((Get-Content (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
+    if ($binSumUrl) {
+        try {
+            Invoke-WebRequest -Uri $binSumUrl -Headers $assetHeaders -UseBasicParsing -OutFile (Join-Path $Stage "$archive.sha256")
+            $binSum = ((Get-Content (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
+        } catch {
+            $binSum = ""
+        }
     }
     Test-Checksum -File (Join-Path $Stage $archive) -Expected $binSum -Label $archive
 
-    Download-FileWithProgress -Uri $toolsAsset.url -OutFile (Join-Path $Stage $toolsArchive) -Label $toolsArchive -Headers $assetHeaders
+    Download-FileWithProgress -Uri $toolsUrl -OutFile (Join-Path $Stage $toolsArchive) -Label $toolsArchive -Headers $assetHeaders
     $toolsSum = ""
-    if ($toolsSumAsset) {
-        Invoke-WebRequest -Uri $toolsSumAsset.url -Headers $assetHeaders -UseBasicParsing -OutFile (Join-Path $Stage "$toolsArchive.sha256")
-        $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
+    if ($toolsSumUrl) {
+        try {
+            Invoke-WebRequest -Uri $toolsSumUrl -Headers $assetHeaders -UseBasicParsing -OutFile (Join-Path $Stage "$toolsArchive.sha256")
+            $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
+        } catch {
+            $toolsSum = ""
+        }
     }
     Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
 

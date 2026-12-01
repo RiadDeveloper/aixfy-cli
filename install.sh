@@ -169,6 +169,24 @@ github_asset() {
   fi
 }
 
+# latest_tag_from_web <repo>: resolve the latest release tag via GitHub's
+# web redirect (avoids the 60 req/hr unauthenticated GitHub API rate limit).
+latest_tag_from_web() {
+  local repo="$1" final_url tag
+  final_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' -H "User-Agent: aixfy-installer" "https://github.com/$repo/releases/latest" 2>/dev/null) || return 1
+  case "$final_url" in
+    */releases/tag/*)
+      tag="${final_url##*/releases/tag/}"
+      tag="${tag%%[?#]*}"
+      if [ -n "$tag" ]; then
+        printf '%s' "$tag"
+        return 0
+      fi
+      ;;
+  esac
+  return 1
+}
+
 # fetch_latest_release <repo> <out-json>: try /releases/latest first; if
 # unavailable (e.g. only prereleases exist), fall back to /releases?per_page=1.
 fetch_latest_release() {
@@ -273,46 +291,87 @@ if [ -n "$FROM_DIR" ]; then
 else
   step 2 "Resolving release from GitHub"
   RELEASE_JSON="$STAGE/release.json"
+  ACTIVE_REPO="$REPO"
+  USE_API=false
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    USE_API=true
+  fi
+
   if [ -z "$VERSION" ]; then
     info "Fetching latest available release from $REPO ..."
-    if ! fetch_latest_release "$REPO" "$RELEASE_JSON"; then
-      warn "Primary repo unavailable; trying mirror $MIRROR_REPO ..."
-      if ! fetch_latest_release "$MIRROR_REPO" "$RELEASE_JSON"; then
-        echo "Error: could not reach the GitHub release API (is the repo private? set GITHUB_TOKEN)."
-        exit 1
+    if $USE_API; then
+      if ! fetch_latest_release "$REPO" "$RELEASE_JSON"; then
+        warn "Primary repo unavailable; trying mirror $MIRROR_REPO ..."
+        ACTIVE_REPO="$MIRROR_REPO"
+        if ! fetch_latest_release "$MIRROR_REPO" "$RELEASE_JSON"; then
+          echo "Error: could not reach the GitHub release API (if the repo is private, set GITHUB_TOKEN)."
+          exit 1
+        fi
+      fi
+      VERSION=$(python3 -c "import json; print(json.load(open('$RELEASE_JSON'))['tag_name'])" 2>/dev/null \
+        || grep -o '"tag_name": *"[^"]*"' "$RELEASE_JSON" | head -n 1 | sed -E 's/.*"([^"]*)"$/\1/')
+    else
+      if VERSION=$(latest_tag_from_web "$REPO"); then
+        ACTIVE_REPO="$REPO"
+      else
+        warn "Primary repo unavailable; trying mirror $MIRROR_REPO ..."
+        if VERSION=$(latest_tag_from_web "$MIRROR_REPO"); then
+          ACTIVE_REPO="$MIRROR_REPO"
+        else
+          USE_API=true
+          ACTIVE_REPO="$REPO"
+          if ! fetch_latest_release "$REPO" "$RELEASE_JSON"; then
+            ACTIVE_REPO="$MIRROR_REPO"
+            if ! fetch_latest_release "$MIRROR_REPO" "$RELEASE_JSON"; then
+              echo "Error: could not determine the latest release (if the repo is private, set GITHUB_TOKEN)."
+              exit 1
+            fi
+          fi
+          VERSION=$(python3 -c "import json; print(json.load(open('$RELEASE_JSON'))['tag_name'])" 2>/dev/null \
+            || grep -o '"tag_name": *"[^"]*"' "$RELEASE_JSON" | head -n 1 | sed -E 's/.*"([^"]*)"$/\1/')
+        fi
       fi
     fi
-    VERSION=$(python3 -c "import json; print(json.load(open('$RELEASE_JSON'))['tag_name'])" 2>/dev/null \
-      || grep -o '"tag_name": *"[^"]*"' "$RELEASE_JSON" | head -n 1 | sed -E 's/.*"([^"]*)"$/\1/')
     if [ -z "$VERSION" ]; then
-      echo "Error: could not determine the latest release (is the repo private? set GITHUB_TOKEN)."
+      echo "Error: could not determine the latest release (if the repo is private, set GITHUB_TOKEN)."
       exit 1
     fi
-    ok "Latest release resolved: $VERSION"
+    ok "Latest release resolved: $VERSION (from $ACTIVE_REPO)"
   else
-    info "Fetching release $VERSION from $REPO ..."
-    if ! github_api "/repos/$REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
-      warn "Primary repo unavailable; trying mirror $MIRROR_REPO ..."
-      if ! github_api "/repos/$MIRROR_REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
-        echo "Error: could not fetch release $VERSION from GitHub (is the repo private? set GITHUB_TOKEN)."
-        exit 1
+    info "Using specified release $VERSION ..."
+    if $USE_API; then
+      if ! github_api "/repos/$REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
+        warn "Primary repo unavailable; trying mirror $MIRROR_REPO ..."
+        ACTIVE_REPO="$MIRROR_REPO"
+        if ! github_api "/repos/$MIRROR_REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
+          echo "Error: could not fetch release $VERSION from GitHub (if the repo is private, set GITHUB_TOKEN)."
+          exit 1
+        fi
       fi
     fi
     ok "Release resolved: $VERSION"
   fi
 
   TOOLS_ARCHIVE="AIXFY-tools-$VERSION.zip"
-  BIN_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE")
-  BIN_SUM_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE.sha256")
-  TOOLS_URL=$(asset_url "$RELEASE_JSON" "$TOOLS_ARCHIVE")
-  TOOLS_SUM_URL=$(asset_url "$RELEASE_JSON" "$TOOLS_ARCHIVE.sha256")
-  if [ -z "$BIN_URL" ]; then
-    echo "Error: release $VERSION has no $ARCHIVE asset."
-    exit 1
-  fi
-  if [ -z "$TOOLS_URL" ]; then
-    echo "Error: release $VERSION has no $TOOLS_ARCHIVE asset -- a fresh install needs the full tool tree, not just the binary."
-    exit 1
+  if $USE_API; then
+    BIN_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE")
+    BIN_SUM_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE.sha256")
+    TOOLS_URL=$(asset_url "$RELEASE_JSON" "$TOOLS_ARCHIVE")
+    TOOLS_SUM_URL=$(asset_url "$RELEASE_JSON" "$TOOLS_ARCHIVE.sha256")
+    if [ -z "$BIN_URL" ]; then
+      echo "Error: release $VERSION has no $ARCHIVE asset."
+      exit 1
+    fi
+    if [ -z "$TOOLS_URL" ]; then
+      echo "Error: release $VERSION has no $TOOLS_ARCHIVE asset -- a fresh install needs the full tool tree, not just the binary."
+      exit 1
+    fi
+  else
+    BASE_URL="https://github.com/$ACTIVE_REPO/releases/download/$VERSION"
+    BIN_URL="$BASE_URL/$ARCHIVE"
+    BIN_SUM_URL="$BASE_URL/$ARCHIVE.sha256"
+    TOOLS_URL="$BASE_URL/$TOOLS_ARCHIVE"
+    TOOLS_SUM_URL="$BASE_URL/$TOOLS_ARCHIVE.sha256"
   fi
 
   step 3 "Downloading & verifying release archives ($VERSION)"
@@ -320,8 +379,9 @@ else
   github_asset "$BIN_URL" "$STAGE/$ARCHIVE" "yes"
   BIN_SUM=""
   if [ -n "$BIN_SUM_URL" ]; then
-    github_asset "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256" "no"
-    BIN_SUM=$(awk '{print $1}' "$STAGE/$ARCHIVE.sha256")
+    if github_asset "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256" "no" 2>/dev/null; then
+      BIN_SUM=$(awk '{print $1}' "$STAGE/$ARCHIVE.sha256")
+    fi
   fi
   verify_checksum "$STAGE/$ARCHIVE" "$BIN_SUM" "$ARCHIVE"
 
@@ -329,8 +389,9 @@ else
   github_asset "$TOOLS_URL" "$STAGE/$TOOLS_ARCHIVE" "yes"
   TOOLS_SUM=""
   if [ -n "$TOOLS_SUM_URL" ]; then
-    github_asset "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256" "no"
-    TOOLS_SUM=$(awk '{print $1}' "$STAGE/$TOOLS_ARCHIVE.sha256")
+    if github_asset "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256" "no" 2>/dev/null; then
+      TOOLS_SUM=$(awk '{print $1}' "$STAGE/$TOOLS_ARCHIVE.sha256")
+    fi
   fi
   verify_checksum "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_SUM" "$TOOLS_ARCHIVE"
 
