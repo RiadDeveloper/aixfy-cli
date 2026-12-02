@@ -51,10 +51,17 @@ const (
 	// the author decides whether to shrink. Keep reporting the
 	// size in the warning — the warning is the reporting.
 	R8Coord = "com.android.tools:r8:9.5.33"
+	// GradleVersion is the Gradle release the tool pins: the
+	// bundled launcher jar and the extracted distributions in the
+	// Gradle user home both carry it, so it lives here once
+	// instead of as a hardcoded version at every use site. A bump
+	// changes GradleLauncherJar and the uninstall daemon-stop
+	// together — neither can silently fall behind the other.
+	GradleVersion = "9.9.3"
 	// GradleLauncherJar is the bundled Gradle launcher jar the
 	// Gradle resolver runs (P2-16): one constant, next to R8Coord,
 	// instead of a hardcoded filename at every use site.
-	GradleLauncherJar         = "aixfy-gradle-9.9.3.jar"
+	GradleLauncherJar         = "aixfy-gradle-" + GradleVersion + ".jar"
 	DesugarJdkLibsCoord       = "com.android.tools:desugar_jdk_libs:2.1.5"
 	DesugarJdkLibsConfigCoord = "com.android.tools:desugar_jdk_libs_configuration:2.1.5"
 	PgCoord                   = "com.guardsquare:proguard-base:7.10.0"

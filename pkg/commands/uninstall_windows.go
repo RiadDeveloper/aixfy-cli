@@ -3,6 +3,8 @@
 package commands
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -141,37 +143,52 @@ func broadcastEnvironmentChange() {
 // removeInstallRoot deletes every entry of the install root
 // except the running binary — Windows cannot delete a running
 // exe — and schedules a detached helper that deletes the binary
-// and the (then empty) root after this process exits.
-func removeInstallRoot(installRoot, exePath string) error {
+// and the (then empty) root after this process exits. Every entry
+// is attempted even when an earlier one fails: a single locked
+// entry (AV scan, open editor, concurrent build) must not stop
+// the rest, and must not stop the helper — the helper's rmdir /s
+// /q was designed exactly for locked files and retries them.
+// It reports (selfDeleteScheduled, err): scheduled is true when
+// the helper was spawned, meaning the root is NOT gone yet; err
+// joins the entries that could not be removed here (the helper
+// retries those) plus, when the helper itself could not be
+// scheduled, that failure — in which case scheduled is false and
+// the entries really are leftovers.
+func removeInstallRoot(installRoot, exePath string) (bool, error) {
 	entries, err := os.ReadDir(installRoot)
 	if err != nil {
-		return err
+		return false, err
 	}
 	exeName := filepath.Base(exePath)
+	var errs []error
 	for _, e := range entries {
 		if strings.EqualFold(e.Name(), exeName) {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(installRoot, e.Name())); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("%s: %w", e.Name(), err))
 		}
 	}
-	return scheduleSelfDelete(exePath, installRoot)
+	if err := scheduleSelfDelete(exePath, installRoot); err != nil {
+		errs = append(errs, err)
+		return false, errors.Join(errs...)
+	}
+	if len(errs) > 0 {
+		return true, errors.Join(errs...)
+	}
+	return true, nil
 }
 
 // scheduleSelfDelete spawns a detached cmd that waits ~2 seconds
 // (long enough for this process to exit), then deletes the
-// running binary and the install root. Detached, so it outlives
-// this process; it shows no window.
+// running binary and the install root, retrying for a while —
+// see selfDeleteCmdLine. Detached, so it outlives this process;
+// it shows no window.
 func scheduleSelfDelete(exePath, installRoot string) error {
-	if strings.Contains(exePath, `"`) || strings.Contains(installRoot, `"`) {
-		return fmt.Errorf("could not schedule removal of the running binary %s: the path contains a quote — delete %s by hand after this exits", exePath, exePath)
+	cmdLine, err := selfDeleteCmdLine(exePath, installRoot)
+	if err != nil {
+		return fmt.Errorf("could not schedule removal of the running binary %s: %v — delete %s by hand after this exits", exePath, err, exePath)
 	}
-	// rmdir /s /q on the root as well: anything the removal above
-	// could not delete (a file locked by another process) goes
-	// with it once the lock clears — the root is being removed
-	// wholesale either way.
-	cmdLine := fmt.Sprintf(`ping -n 3 127.0.0.1>nul & del /f /q "%s" & rmdir /s /q "%s"`, exePath, installRoot)
 	cmd := exec.Command("cmd", "/C", cmdLine)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: detachedProcess | createNewProcessGroup,
@@ -180,4 +197,27 @@ func scheduleSelfDelete(exePath, installRoot string) error {
 		return fmt.Errorf("could not schedule removal of the running binary %s: %v — delete %s by hand after this exits", exePath, err, exePath)
 	}
 	return nil
+}
+
+// runGradleStop runs one extracted Gradle distribution's --stop
+// for the given Gradle user home. Windows: gradle.bat runs
+// through cmd.exe, and Go's own quoting (syscall.EscapeArg)
+// only handles spaces and quotes — a path with % & ^ would be
+// expanded or split by cmd — so the command line is built by
+// hand here with quoteCmdArg (see uninstall.go) and passed to
+// cmd /C as one argument. `call` keeps the batch file's exit
+// code as cmd's, so a failed --stop still reports as one.
+func runGradleStop(ctx context.Context, script, gradleHome string, env []string) ([]byte, error) {
+	qScript, err := quoteCmdArg(script)
+	if err != nil {
+		return nil, err
+	}
+	qHome, err := quoteCmdArg(gradleHome)
+	if err != nil {
+		return nil, err
+	}
+	cmdLine := fmt.Sprintf(`call %s --gradle-user-home %s --stop`, qScript, qHome)
+	cmd := exec.CommandContext(ctx, "cmd", "/C", cmdLine)
+	cmd.Env = env
+	return cmd.CombinedOutput()
 }

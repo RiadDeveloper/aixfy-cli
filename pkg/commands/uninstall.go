@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -122,10 +122,20 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 
 	// The install root: everything except the running binary goes
 	// now; the binary itself is removed with the tree on Unix,
-	// and by the deferred helper on Windows.
-	if err := removeInstallRoot(installRoot, exePath); err != nil {
-		failed = append(failed, fmt.Sprintf("install root (%s): %v", installRoot, err))
-	} else {
+	// and by the deferred helper on Windows. On Windows the
+	// removal may only be scheduled (the helper deletes the exe
+	// and the root after this process exits), so a scheduled
+	// removal is reported honestly below — never as done — and
+	// entries the helper will retry are warnings, not leftovers
+	// to delete by hand.
+	selfDeleteScheduled, err := removeInstallRoot(installRoot, exePath)
+	if err != nil {
+		if selfDeleteScheduled {
+			u.lgr.Warn(fmt.Sprintf("Could not remove install root (%s) now: %v — removal was scheduled after this process exits.", installRoot, err))
+		} else {
+			failed = append(failed, fmt.Sprintf("install root (%s): %v", installRoot, err))
+		}
+	} else if !selfDeleteScheduled {
 		removed = append(removed, fmt.Sprintf("install root (%s)", installRoot))
 	}
 
@@ -152,6 +162,14 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 		u.lgr.Err("Uninstall finished with leftovers (listed above) — delete those by hand.")
 		return 1
 	}
+	if selfDeleteScheduled {
+		// The install root is gone only once the detached helper
+		// runs after this process exits, and the helper is never
+		// verified — so say exactly that instead of claiming a
+		// full uninstall.
+		u.lgr.Info(fmt.Sprintf("Aixfy is uninstalled. The install root (%s) is removed after this process exits — check that it is gone.", installRoot))
+		return 0
+	}
 	u.lgr.Info("Aixfy is fully uninstalled.")
 	return 0
 }
@@ -170,16 +188,98 @@ func (u *UninstallCommand) confirm() bool {
 }
 
 // gradleStopScript is the stock Gradle CLI the launcher extracted
-// into the Gradle user home (gradle-9.9.3/bin/gradle, .bat on
+// into the Gradle user home (gradle-<version>/bin/gradle, .bat on
 // Windows). The launcher jar itself cannot stop daemons — it only
 // knows build tasks and rejects --stop as an unknown flag — so the
-// extracted distribution is what --stop runs through.
+// extracted distribution is what --stop runs through. The version
+// is services.GradleVersion, shared with GradleLauncherJar, so a
+// Gradle bump moves both together.
 func gradleStopScript(gradleHome string) string {
 	name := "gradle"
 	if runtime.GOOS == "windows" {
 		name = "gradle.bat"
 	}
-	return filepath.Join(gradleHome, "gradle-9.9.3", "bin", name)
+	return filepath.Join(gradleHome, "gradle-"+services.GradleVersion, "bin", name)
+}
+
+// gradleStopScripts returns the --stop entry point of every Gradle
+// distribution extracted into gradleHome
+// (gradle-<version>/bin/gradle, .bat on Windows): the pinned
+// version first, then the rest sorted. Daemons are per-version — a
+// `gradle --stop` only stops daemons of the distribution that runs
+// it — so an older distribution left in the shared Gradle home
+// keeps its daemons (and their locks) unless it is stopped too.
+// Entries without the script (a bare version dir, a lock file, a
+// non-gradle dir) are skipped, never treated as a stop target.
+func gradleStopScripts(gradleHome string) []string {
+	name := "gradle"
+	if runtime.GOOS == "windows" {
+		name = "gradle.bat"
+	}
+	entries, err := os.ReadDir(gradleHome)
+	if err != nil {
+		return nil
+	}
+	pinned := gradleStopScript(gradleHome)
+	var rest []string
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "gradle-") {
+			continue
+		}
+		script := filepath.Join(gradleHome, e.Name(), "bin", name)
+		if _, err := os.Stat(script); err != nil {
+			continue
+		}
+		if script == pinned {
+			continue
+		}
+		rest = append(rest, script)
+	}
+	sort.Strings(rest)
+	if _, err := os.Stat(pinned); err == nil {
+		return append([]string{pinned}, rest...)
+	}
+	return rest
+}
+
+// quoteCmdArg quotes one argument for cmd.exe. The Windows
+// self-delete helper and the gradle.bat --stop call both run
+// through cmd.exe, whose parser expands %VAR%, splits on & and
+// treats ^ as an escape — and Go's own quoting
+// (syscall.EscapeArg) only handles spaces and quotes, so a
+// profile/install path with % & ^ would be mangled before the
+// command ever runs. Inside double quotes & ^ | < > are literal,
+// and % is doubled so cmd passes it through instead of expanding
+// it. A double quote cannot be represented and is refused —
+// callers check for it and warn instead of guessing.
+func quoteCmdArg(s string) (string, error) {
+	if strings.Contains(s, `"`) {
+		return "", fmt.Errorf("path %q contains a double quote, which cannot be passed to cmd.exe", s)
+	}
+	return `"` + strings.ReplaceAll(s, "%", "%%") + `"`, nil
+}
+
+// selfDeleteCmdLine builds the command line the detached Windows
+// helper runs (see scheduleSelfDelete): wait ~2 s for this process
+// to exit, then try up to 10 times — deleting the running binary
+// and the install root, with ~2 s between attempts — until both
+// are gone. One attempt is not enough: a file locked by an AV
+// scan, an open editor or a concurrent build fails the first
+// del/rmdir, and a single attempt would leave the whole root
+// behind. `exit /b 0` ends the helper as soon as both are gone;
+// after the last attempt the helper simply exits and the root
+// stays — the uninstall reports that the removal was only
+// scheduled, never that it is done (see Run).
+func selfDeleteCmdLine(exePath, installRoot string) (string, error) {
+	qExe, err := quoteCmdArg(exePath)
+	if err != nil {
+		return "", err
+	}
+	qRoot, err := quoteCmdArg(installRoot)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`ping -n 3 127.0.0.1>nul & for /l %%i in (1,1,10) do (del /f /q %s 2>nul & rmdir /s /q %s 2>nul & if not exist %s if not exist %s exit /b 0 & ping -n 3 127.0.0.1>nul)`, qExe, qRoot, qExe, qRoot), nil
 }
 
 // stopGradleDaemons stops the Gradle daemons of this install's
@@ -190,10 +290,29 @@ func gradleStopScript(gradleHome string) string {
 // anyway, and a still-locked file reports as a leftover exactly
 // as before. --stop is synchronous: it returns only after the
 // daemons are gone, so no wait-and-retry is needed after it.
+// Every distribution found in the home is stopped, pinned
+// version first — older versions share the home and their
+// daemons hold the same locks. When the pinned distribution is
+// missing but other versions are present, that is warned about
+// loudly: its daemons (if any survive from before a Gradle bump)
+// cannot be stopped. When no distribution exists at all, no
+// daemon can be running from this home, so there is nothing to
+// warn about.
 func (u *UninstallCommand) stopGradleDaemons(gradleHome string) {
-	script := gradleStopScript(gradleHome)
-	if _, err := os.Stat(script); err != nil {
+	scripts := gradleStopScripts(gradleHome)
+	if len(scripts) == 0 {
 		return
+	}
+	pinned := gradleStopScript(gradleHome)
+	foundPinned := false
+	for _, s := range scripts {
+		if s == pinned {
+			foundPinned = true
+			break
+		}
+	}
+	if !foundPinned {
+		u.lgr.Warn(fmt.Sprintf("Gradle %s was not found in %s, so its daemons could not be stopped — the Gradle cache may survive as leftovers.", services.GradleVersion, gradleHome))
 	}
 	env := os.Environ()
 	if javaExe := u.fs.SystemJavaExe(); javaExe != "" {
@@ -204,12 +323,13 @@ func (u *UninstallCommand) stopGradleDaemons(gradleHome string) {
 			env = append(env, "JAVA_HOME="+home)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, script, "--gradle-user-home", gradleHome, "--stop")
-	cmd.Env = env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		u.lgr.Warn(fmt.Sprintf("Could not stop the Gradle daemons (%v) — the Gradle cache may survive as leftovers: %s", err, strings.TrimSpace(string(out))))
+	for _, script := range scripts {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		out, err := runGradleStop(ctx, script, gradleHome, env)
+		cancel()
+		if err != nil {
+			u.lgr.Warn(fmt.Sprintf("Could not stop the Gradle daemons for %s (%v) — the Gradle cache may survive as leftovers: %s", script, err, strings.TrimSpace(string(out))))
+		}
 	}
 }
 
@@ -369,4 +489,7 @@ func installerPathLine(line, installDir string) bool {
 // whole tree goes at once. On Windows the running exe is locked:
 // everything except the exe is removed there, and the exe + the
 // (then empty) root are deleted by a detached helper after this
-// process exits (see uninstall_windows.go).
+// process exits (see uninstall_windows.go). It reports
+// (selfDeleteScheduled, err): scheduled is true only on Windows
+// when the helper was spawned, meaning the root is NOT gone yet —
+// Run reports that honestly instead of claiming a full uninstall.

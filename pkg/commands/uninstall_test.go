@@ -280,7 +280,14 @@ func TestUninstallNeedsConfirmation(t *testing.T) {
 // exits with exitCode.
 func makeFakeGradleScript(t *testing.T, gradleHome, marker string, exitCode int) {
 	t.Helper()
-	script := filepath.Join(gradleHome, "gradle-9.9.3", "bin", "gradle")
+	makeFakeGradleScriptVersion(t, gradleHome, "9.9.3", marker, exitCode)
+}
+
+// makeFakeGradleScriptVersion is makeFakeGradleScript for an
+// explicit distribution version (gradle-<version>/bin/gradle).
+func makeFakeGradleScriptVersion(t *testing.T, gradleHome, version, marker string, exitCode int) {
+	t.Helper()
+	script := filepath.Join(gradleHome, "gradle-"+version, "bin", "gradle")
 	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -350,12 +357,235 @@ func TestUninstallStopFailureStillRemoves(t *testing.T) {
 func TestGradleStopScript(t *testing.T) {
 	home := t.TempDir()
 	script := gradleStopScript(filepath.Join(home, ".aixfy-gradle"))
-	want := filepath.Join(home, ".aixfy-gradle", "gradle-9.9.3", "bin", "gradle")
+	want := filepath.Join(home, ".aixfy-gradle", "gradle-"+services.GradleVersion, "bin", "gradle")
 	if runtime.GOOS == "windows" {
 		want += ".bat"
 	}
 	if script != want {
 		t.Errorf("gradleStopScript = %q, want %q", script, want)
+	}
+	// The stop and the launcher jar must pin the same Gradle
+	// version: a bump that moves one and not the other silently
+	// disables the daemon-stop (or the resolver).
+	if services.GradleLauncherJar != "aixfy-gradle-"+services.GradleVersion+".jar" {
+		t.Errorf("GradleLauncherJar = %q, want it built from GradleVersion %q", services.GradleLauncherJar, services.GradleVersion)
+	}
+}
+
+// gradleStopScripts must find every extracted distribution — the
+// pinned version first, then the rest sorted — and skip entries
+// that hold no script (a bare version dir, a lock file, a
+// non-gradle dir).
+func TestGradleStopScripts(t *testing.T) {
+	home := t.TempDir()
+	gradleHome := filepath.Join(home, ".aixfy-gradle")
+	name := "gradle"
+	if runtime.GOOS == "windows" {
+		name = "gradle.bat"
+	}
+	mkScript := func(version string) {
+		p := filepath.Join(gradleHome, "gradle-"+version, "bin", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("fake"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, v := range []string{"8.14.5", "9.9.1", "9.9.2", services.GradleVersion} {
+		mkScript(v)
+	}
+	// No script here: a bare dir, a lock file, a non-gradle dir.
+	if err := os.MkdirAll(filepath.Join(gradleHome, "gradle-7.6", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gradleHome, "gradle-"+services.GradleVersion+".lock"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(gradleHome, "caches"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	scripts := gradleStopScripts(gradleHome)
+	want := []string{
+		filepath.Join(gradleHome, "gradle-"+services.GradleVersion, "bin", name),
+		filepath.Join(gradleHome, "gradle-8.14.5", "bin", name),
+		filepath.Join(gradleHome, "gradle-9.9.1", "bin", name),
+		filepath.Join(gradleHome, "gradle-9.9.2", "bin", name),
+	}
+	if len(scripts) != len(want) {
+		t.Fatalf("gradleStopScripts = %v, want %v", scripts, want)
+	}
+	for i, w := range want {
+		if scripts[i] != w {
+			t.Errorf("gradleStopScripts[%d] = %q, want %q", i, scripts[i], w)
+		}
+	}
+
+	// Pinned missing: the other distributions are still found.
+	if err := os.RemoveAll(filepath.Join(gradleHome, "gradle-"+services.GradleVersion)); err != nil {
+		t.Fatal(err)
+	}
+	scripts = gradleStopScripts(gradleHome)
+	if len(scripts) != 3 || scripts[0] != want[1] {
+		t.Errorf("gradleStopScripts without pinned = %v, want %v", scripts, want[1:])
+	}
+
+	// No distributions at all: nothing to stop.
+	if err := os.RemoveAll(gradleHome); err != nil {
+		t.Fatal(err)
+	}
+	if scripts := gradleStopScripts(gradleHome); len(scripts) != 0 {
+		t.Errorf("gradleStopScripts on missing home = %v, want none", scripts)
+	}
+}
+
+func TestUninstallStopsAllGradleVersions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake gradle scripts are shell scripts")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".aixfy")
+	exe := makeFakeInstall(t, root)
+	overrideExe(t, exe)
+	dataDir := filepath.Join(home, ".config", "aixfy")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Several distributions share the Gradle home (older
+	// versions left behind by Gradle bumps): every one's
+	// daemons must be stopped, not just the pinned version's.
+	gradleHome := filepath.Join(home, ".aixfy-gradle")
+	markers := map[string]string{}
+	for _, v := range []string{"8.14.5", "9.9.1", "9.9.2", "9.9.3"} {
+		marker := filepath.Join(home, "stop-"+v+".txt")
+		markers[v] = marker
+		makeFakeGradleScriptVersion(t, gradleHome, v, marker, 0)
+	}
+	u := newUninstallTestCommand(t, t.TempDir(), dataDir)
+	if code := u.Run(true, false); code != 0 {
+		t.Fatalf("Run(force) = %d, want 0", code)
+	}
+	want := "--gradle-user-home " + gradleHome + " --stop"
+	for v, marker := range markers {
+		called, err := os.ReadFile(marker)
+		if err != nil {
+			t.Errorf("gradle %s --stop was never invoked (no marker): %v", v, err)
+			continue
+		}
+		if strings.TrimSpace(string(called)) != want {
+			t.Errorf("gradle %s invoked with %q, want %q", v, strings.TrimSpace(string(called)), want)
+		}
+	}
+	if _, err := os.Stat(gradleHome); !os.IsNotExist(err) {
+		t.Error("Gradle cache still exists after uninstall")
+	}
+}
+
+func TestUninstallStopsOtherGradleVersionsWhenPinnedMissing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake gradle scripts are shell scripts")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".aixfy")
+	exe := makeFakeInstall(t, root)
+	overrideExe(t, exe)
+	dataDir := filepath.Join(home, ".config", "aixfy")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The pinned distribution is gone (Gradle bumped and it was
+	// removed), but an older one remains: its daemons must still
+	// be stopped, and the uninstall must still succeed.
+	gradleHome := filepath.Join(home, ".aixfy-gradle")
+	marker := filepath.Join(home, "stop-called.txt")
+	makeFakeGradleScriptVersion(t, gradleHome, "9.9.2", marker, 0)
+	u := newUninstallTestCommand(t, t.TempDir(), dataDir)
+	if code := u.Run(true, false); code != 0 {
+		t.Fatalf("Run(force) = %d, want 0 (a missing pinned distribution must not fail the uninstall)", code)
+	}
+	if _, err := os.ReadFile(marker); err != nil {
+		t.Fatalf("gradle 9.9.2 --stop was never invoked (no marker): %v", err)
+	}
+	if _, err := os.Stat(gradleHome); !os.IsNotExist(err) {
+		t.Error("Gradle cache still exists after uninstall")
+	}
+}
+
+// quoteCmdArg must pass a path with cmd metacharacters through
+// literally: % doubled so cmd does not expand it, & and ^ kept
+// inside the quotes so cmd does not split on them or treat them
+// as escapes. A double quote cannot be represented and is an
+// error.
+func TestQuoteCmdArg(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{`C:\Users\Riad\.aixfy`, `"C:\Users\Riad\.aixfy"`},
+		{`C:\Users\R%26D\.aixfy`, `"C:\Users\R%%26D\.aixfy"`},
+		{`C:\Users\%USERNAME%\.aixfy`, `"C:\Users\%%USERNAME%%\.aixfy"`},
+		{`C:\A&B\.aixfy`, `"C:\A&B\.aixfy"`},
+		{`C:\A^B\.aixfy`, `"C:\A^B\.aixfy"`},
+		{`C:\A B\.aixfy`, `"C:\A B\.aixfy"`},
+		{``, `""`},
+	}
+	for _, tc := range cases {
+		got, err := quoteCmdArg(tc.in)
+		if err != nil {
+			t.Errorf("quoteCmdArg(%q) errored: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("quoteCmdArg(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if _, err := quoteCmdArg(`C:\A"B\.aixfy`); err == nil {
+		t.Error("quoteCmdArg accepted a path with a double quote, want an error")
+	}
+}
+
+// The self-delete command line must retry (one attempt leaves a
+// locked root behind) and must carry the paths quoted with %
+// doubled, so a profile/install path with cmd metacharacters is
+// passed through literally.
+func TestSelfDeleteCmdLine(t *testing.T) {
+	exe := `C:\Users\R%26D\.aixfy\aixfy.exe`
+	root := `C:\Users\R%26D\.aixfy`
+	line, err := selfDeleteCmdLine(exe, root)
+	if err != nil {
+		t.Fatalf("selfDeleteCmdLine: %v", err)
+	}
+	for _, want := range []string{
+		`for /l %i in (1,1,10) do (`,
+		`del /f /q "C:\Users\R%%26D\.aixfy\aixfy.exe"`,
+		`rmdir /s /q "C:\Users\R%%26D\.aixfy"`,
+		`if not exist "C:\Users\R%%26D\.aixfy\aixfy.exe" if not exist "C:\Users\R%%26D\.aixfy" exit /b 0`,
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("self-delete command line %q does not contain %q", line, want)
+		}
+	}
+	// No unescaped % may survive: every % in the line is either
+	// the loop variable %i or part of a %% pair.
+	for i := 0; i < len(line); i++ {
+		if line[i] != '%' {
+			continue
+		}
+		if strings.HasPrefix(line[i:], "%i") {
+			i++
+			continue
+		}
+		if i+1 < len(line) && line[i+1] == '%' {
+			i++
+			continue
+		}
+		t.Errorf("self-delete command line %q has an unescaped %% at byte %d", line, i)
+	}
+	if _, err := selfDeleteCmdLine(`C:\A"B\aixfy.exe`, root); err == nil {
+		t.Error("selfDeleteCmdLine accepted a path with a double quote, want an error")
 	}
 }
 
