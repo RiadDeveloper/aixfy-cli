@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"os"
 	"path/filepath"
 	"sync"
 	"syscall"
@@ -46,7 +47,43 @@ func getShortPath(path string) string {
 // when uninstall filters it out. A path the API cannot expand
 // (missing, or a component that was never shortened) comes back
 // unchanged — expansion is best-effort, never an error.
+//
+// GetLongPathName fails outright on a nonexistent path, so a path
+// whose last components were never created (an install dir not
+// yet on disk, a dir the test never made) would come back
+// entirely unexpanded — and a Rel against the expanded home then
+// starts with "..\", blocking the $HOME form in installerPathLine.
+// Expand the longest existing prefix instead and re-append the
+// rest unchanged. Relative paths keep the old whole-path call:
+// expanding a relative prefix would silently absolutise it.
 func getLongPath(path string) string {
+	if !filepath.IsAbs(path) {
+		return getLongPathWhole(path)
+	}
+	path = filepath.Clean(path)
+	var rest []string
+	cur := path
+	for {
+		if _, err := os.Stat(cur); err == nil {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return getLongPathWhole(path)
+		}
+		rest = append([]string{filepath.Base(cur)}, rest...)
+		cur = parent
+	}
+	expanded := getLongPathWhole(cur)
+	if len(rest) == 0 {
+		return expanded
+	}
+	return filepath.Join(append([]string{expanded}, rest...)...)
+}
+
+// getLongPathWhole is the raw GetLongPathName call over the whole
+// path: a path the API cannot expand comes back unchanged.
+func getLongPathWhole(path string) string {
 	utf16Ptr, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return path

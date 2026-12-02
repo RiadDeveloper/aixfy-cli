@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"aixfy/pkg/paths"
 	"aixfy/pkg/services"
 )
 
@@ -157,7 +158,10 @@ func TestUninstallPortableStillRemovesDataDir(t *testing.T) {
 	// install — but this install is portable, so the resolved home
 	// dir IS the install root and cannot name it. The data dir
 	// must still be found (via the default location) and removed.
-	dataDir := filepath.Join(home, ".config", "aixfy")
+	// The location is the platform default, not the Unix path:
+	// on Windows it is %APPDATA%\aixfy, and a hardcoded
+	// home/.config/aixfy never exists there.
+	dataDir := paths.DefaultAixfyHomeDir()
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

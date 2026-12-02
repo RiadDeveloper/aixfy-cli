@@ -140,3 +140,28 @@ func TestShortPathsWarnsForLongSourcePath(t *testing.T) {
 		t.Fatalf("short source paths must not warn, got %v", warned)
 	}
 }
+
+// GetLongPathName fails outright on a nonexistent path, so
+// getLongPath must expand the longest existing prefix and
+// re-append the rest — otherwise a Rel against the expanded home
+// starts with "..\" and the $HOME form in installerPathLine never
+// matches (review round 2026-12-02, CI run 46821197289).
+func TestGetLongPathExpandsExistingPrefix(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".aixfy") // never created
+	got := getLongPath(dir)
+	// The parent of the result is the expanded home, and the
+	// never-created tail is re-appended unchanged — on a volume
+	// with 8.3 names this also proves the RUNNER~1-style prefix
+	// is gone from the result.
+	if parent := filepath.Dir(got); parent != getLongPath(home) {
+		t.Errorf("getLongPath(%q) = %q, want its parent to be the expanded home %q", dir, got, getLongPath(home))
+	}
+	if filepath.Base(got) != ".aixfy" {
+		t.Errorf("getLongPath(%q) = %q, want the .aixfy tail kept", dir, got)
+	}
+	// An existing path still expands whole.
+	if expanded := getLongPath(home); expanded == "" {
+		t.Errorf("getLongPath(%q) came back empty", home)
+	}
+}
