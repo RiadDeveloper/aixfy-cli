@@ -294,6 +294,19 @@ const selfDeleteLogName = ".aixfy-self-delete.log"
 // otherwise undiagnosable — the CI run 46821197289 failure was
 // exactly that: the helper exited 0, the root survived 30 s, and
 // nothing anywhere said why.
+//
+// The rmdir MUST NOT redirect into the log: `rmdir /s /q <root>
+// >>log` holds the log open as rmdir's own redirection target
+// while rmdir tries to delete the whole root — including that
+// open log file — and Windows cannot delete an open file, so
+// rmdir fails on the log itself every attempt and the root
+// survives with only the log in it. CI run 46835420212 proved
+// exactly that pattern. So rmdir's output goes to NUL, and the
+// per-attempt outcome is recorded after it with `if exist <root>
+// echo attempt %i: root still exists>>log` — echo opens and
+// closes the log between deletions, so nothing holds it open
+// during the delete. `del` keeps its log redirect: it deletes
+// the binary, never the log.
 func selfDeleteCmdLine(exePath, installRoot, logPath string) (string, error) {
 	qExe, err := quoteCmdArg(exePath)
 	if err != nil {
@@ -307,7 +320,7 @@ func selfDeleteCmdLine(exePath, installRoot, logPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(`ping -n 3 127.0.0.1>nul & for /l %%i in (1,1,10) do (echo attempt %%i>>%s 2>&1 & del /f /q %s>>%s 2>&1 & rmdir /s /q %s>>%s 2>&1 & if not exist %s if not exist %s (echo deleted>>%s 2>&1 & exit /b 0) & ping -n 3 127.0.0.1>nul) & echo FAILED>>%s 2>&1`, qLog, qExe, qLog, qRoot, qLog, qExe, qRoot, qLog, qLog), nil
+	return fmt.Sprintf(`ping -n 3 127.0.0.1>nul & for /l %%i in (1,1,10) do (echo attempt %%i>>%s 2>&1 & del /f /q %s>>%s 2>&1 & rmdir /s /q %s>nul 2>&1 & if not exist %s if not exist %s (echo deleted>>%s 2>&1 & exit /b 0) & if exist %s echo attempt %%i: root still exists>>%s 2>&1 & ping -n 3 127.0.0.1>nul) & echo FAILED>>%s 2>&1`, qLog, qExe, qLog, qRoot, qExe, qRoot, qLog, qRoot, qLog, qLog), nil
 }
 
 // stopGradleDaemons stops the Gradle daemons of this install's

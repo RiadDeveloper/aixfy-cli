@@ -767,7 +767,13 @@ func TestQuoteCmdArg(t *testing.T) {
 // doubled, so a profile/install path with cmd metacharacters is
 // passed through literally. Every attempt is appended to the
 // helper log inside the root (deleted with it on success), and a
-// FAILED line is appended when all attempts are spent.
+// FAILED line is appended when all attempts are spent. The rmdir
+// itself must NOT redirect into that log: it would hold the log
+// open while deleting the root that contains it, and Windows
+// cannot delete an open file — CI run 46835420212 proved the
+// root then survives with only the log in it. So rmdir's output
+// goes to NUL and the outcome is recorded by an `if exist` echo
+// after it, which opens and closes the log between deletions.
 func TestSelfDeleteCmdLine(t *testing.T) {
 	exe := `C:\Users\R%26D\.aixfy\aixfy.exe`
 	root := `C:\Users\R%26D\.aixfy`
@@ -780,8 +786,9 @@ func TestSelfDeleteCmdLine(t *testing.T) {
 		`for /l %i in (1,1,10) do (`,
 		`echo attempt %i>>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
 		`del /f /q "C:\Users\R%%26D\.aixfy\aixfy.exe">>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
-		`rmdir /s /q "C:\Users\R%%26D\.aixfy">>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
+		`rmdir /s /q "C:\Users\R%%26D\.aixfy">nul 2>&1`,
 		`if not exist "C:\Users\R%%26D\.aixfy\aixfy.exe" if not exist "C:\Users\R%%26D\.aixfy" (echo deleted>>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1 & exit /b 0)`,
+		`if exist "C:\Users\R%%26D\.aixfy" echo attempt %i: root still exists>>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
 		`echo FAILED>>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
 	} {
 		if !strings.Contains(line, want) {
