@@ -138,12 +138,18 @@ func writeFakeExe(t *testing.T, dir, name string, b fakeExeBehavior) string {
 // setTestHome points the home directory at dir for the duration of
 // the test: os.UserHomeDir reads HOME on Unix but USERPROFILE on
 // Windows, so setting HOME alone leaves the real profile (and any
-// NDK/SDK under it) in play on Windows.
+// NDK/SDK under it) in play on Windows — and os.UserConfigDir
+// reads XDG_CONFIG_HOME first on Linux (it wins over HOME) and
+// APPDATA on Windows, so those leak the real profile too unless
+// pinned. Each var points at its own temp dir under home, so a
+// leaked resolution lands inside the test's temp tree, never in
+// the real profile.
 func setTestHome(t *testing.T, dir string) {
 	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", dir)
-	} else {
-		t.Setenv("HOME", dir)
+		t.Setenv("APPDATA", filepath.Join(dir, "AppData", "Roaming"))
 	}
 }

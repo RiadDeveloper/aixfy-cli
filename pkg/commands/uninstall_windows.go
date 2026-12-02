@@ -44,7 +44,20 @@ var (
 // Path (HKCU\Environment — never the machine PATH, no admin),
 // the same entry install.ps1 appends. A missing value, or an
 // entry that is not there, is a no-op, not an error.
+//
+// It also strips the shell rc PATH lines install.sh writes under
+// Git Bash (~/.bashrc, ~/.bash_profile, ~/.zshrc, fish's
+// config.fish, plus the ZDOTDIR .zshrc — see uninstallRcFiles):
+// the registry Path is not the whole story on Windows, and those
+// lines were never cleaned here before.
 func removeInstallDirFromPath(installRoot string) error {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		for _, rc := range uninstallRcFiles(home) {
+			if err := stripInstallerPathLines(rc, installRoot); err != nil {
+				return err
+			}
+		}
+	}
 	subKey, err := syscall.UTF16PtrFromString(`Environment`)
 	if err != nil {
 		return err

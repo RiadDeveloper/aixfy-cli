@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"aixfy/pkg/services"
 )
@@ -55,6 +56,26 @@ func overrideExe(t *testing.T, exe string) {
 	t.Cleanup(func() { uninstallOsExecutable = old })
 }
 
+// waitForRemoval polls until path is gone (or 30 s pass): on
+// Windows the install root is deleted by a detached helper ~2 s
+// after the process exits, so an immediate check races the
+// helper even when it works. On Unix the removal is
+// synchronous, so this returns at once.
+func waitForRemoval(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("%s still exists 30s after uninstall", path)
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // captureStdoutStderr runs fn with os.Stdout/os.Stderr pointed at
 // pipes and returns everything each captured. The uninstall tests
 // are not parallel, so swapping the process-wide descriptors here
@@ -82,7 +103,7 @@ func captureStdoutStderr(t *testing.T, fn func()) (string, string) {
 
 func TestUninstallTargets(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	exe := makeFakeInstall(t, root)
 	dataDir := filepath.Join(home, ".config", "aixfy")
@@ -129,7 +150,7 @@ func TestUninstallTargets(t *testing.T) {
 
 func TestUninstallPortableStillRemovesDataDir(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	exe := makeFakeInstall(t, root)
 	// A separate data dir exists from an earlier non-portable
@@ -162,7 +183,7 @@ func TestUninstallPortableStillRemovesDataDir(t *testing.T) {
 
 func TestUninstallRefusesCheckout(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	exe := makeFakeInstall(t, root)
 	// A source checkout mirrors the installed tree exactly — the
@@ -184,7 +205,7 @@ func TestUninstallRefusesCheckout(t *testing.T) {
 // a "data dir".
 func TestUninstallRefusesCheckoutDataDir(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	exe := makeFakeInstall(t, root)
 	dataDir := filepath.Join(home, ".config", "aixfy")
@@ -207,7 +228,7 @@ func TestUninstallRefusesCheckoutDataDir(t *testing.T) {
 // deletes it — and the dry run itself must remove nothing.
 func TestUninstallDryRunListsSystemWideBinary(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	makeFakeInstall(t, root)
 	// The binary lives outside the tree (e.g. /usr/local/bin);
@@ -254,7 +275,7 @@ func TestUninstallDryRunListsSystemWideBinary(t *testing.T) {
 
 func TestUninstallRefusesNonInstall(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	exe := filepath.Join(home, "bin", "aixfy")
 	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
 		t.Fatal(err)
@@ -270,7 +291,7 @@ func TestUninstallRefusesNonInstall(t *testing.T) {
 
 func TestUninstallRemovesEverything(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	exe := makeFakeInstall(t, root)
 	overrideExe(t, exe)
@@ -301,7 +322,12 @@ func TestUninstallRemovesEverything(t *testing.T) {
 	if code := u.Run(true, false); code != 0 {
 		t.Fatalf("Run(force) = %d, want 0", code)
 	}
-	for _, dir := range []string{root, dataDir, gradleHome} {
+	// The install root goes last and, on Windows, only after
+	// the detached helper runs — poll for it; the data dir and
+	// Gradle cache removals are synchronous, so they stay
+	// immediate checks.
+	waitForRemoval(t, root)
+	for _, dir := range []string{dataDir, gradleHome} {
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
 			t.Errorf("%s still exists after uninstall", dir)
 		}
@@ -323,7 +349,7 @@ func TestUninstallRemovesEverything(t *testing.T) {
 
 func TestUninstallDryRunRemovesNothing(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	exe := makeFakeInstall(t, root)
 	overrideExe(t, exe)
@@ -344,7 +370,7 @@ func TestUninstallDryRunRemovesNothing(t *testing.T) {
 
 func TestUninstallNeedsConfirmation(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	exe := makeFakeInstall(t, root)
 	overrideExe(t, exe)
@@ -368,9 +394,10 @@ func TestUninstallNeedsConfirmation(t *testing.T) {
 	if code := u.Run(false, false); code != 0 {
 		t.Fatalf("Run with answer \"yes\" = %d, want 0", code)
 	}
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Error("install root still exists after confirmed uninstall")
-	}
+	// On Windows the root is deleted by the detached helper
+	// after this process exits — poll for it instead of
+	// asserting immediately.
+	waitForRemoval(t, root)
 }
 
 // The installer writes the zsh PATH line to
@@ -378,7 +405,7 @@ func TestUninstallNeedsConfirmation(t *testing.T) {
 // still be cleaned, and unrelated lines kept.
 func TestUninstallCleansZshrcUnderCustomZdotdir(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	zdot := filepath.Join(home, "zdot")
 	if err := os.MkdirAll(zdot, 0o755); err != nil {
 		t.Fatal(err)
@@ -478,7 +505,7 @@ func TestUninstallStopsGradleDaemons(t *testing.T) {
 		t.Skip("fake gradle script is a shell script")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	exe := makeFakeInstall(t, root)
 	overrideExe(t, exe)
@@ -511,7 +538,7 @@ func TestUninstallStopFailureStillRemoves(t *testing.T) {
 		t.Skip("fake gradle script is a shell script")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	exe := makeFakeInstall(t, root)
 	overrideExe(t, exe)
@@ -621,7 +648,7 @@ func TestUninstallStopsAllGradleVersions(t *testing.T) {
 		t.Skip("fake gradle scripts are shell scripts")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	exe := makeFakeInstall(t, root)
 	overrideExe(t, exe)
@@ -664,7 +691,7 @@ func TestUninstallStopsOtherGradleVersionsWhenPinnedMissing(t *testing.T) {
 		t.Skip("fake gradle scripts are shell scripts")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	root := filepath.Join(home, ".aixfy")
 	exe := makeFakeInstall(t, root)
 	overrideExe(t, exe)
@@ -786,7 +813,7 @@ func TestFilterPathSegments(t *testing.T) {
 
 func TestInstallerPathLine(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	dir := filepath.Join(home, ".aixfy")
 	cases := []struct {
 		line string
@@ -806,5 +833,15 @@ func TestInstallerPathLine(t *testing.T) {
 		if got := installerPathLine(tc.line, dir); got != tc.want {
 			t.Errorf("installerPathLine(%q) = %v, want %v", tc.line, got, tc.want)
 		}
+	}
+	// A Windows-style install dir (backslashes) also matches
+	// its forward-slash form — install.sh under Git Bash writes
+	// slashes even on Windows.
+	winDir := `C:\Users\Riad\.aixfy`
+	if !installerPathLine(`export PATH="C:/Users/Riad/.aixfy:$PATH"`, winDir) {
+		t.Error("installerPathLine missed the forward-slash form of a Windows install dir")
+	}
+	if installerPathLine(`export PATH="C:\Users\Riad\.aixfy\bin:$PATH"`, winDir) {
+		t.Error("installerPathLine matched a non-install dir in forward-slash form")
 	}
 }

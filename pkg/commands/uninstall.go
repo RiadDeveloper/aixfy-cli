@@ -496,17 +496,45 @@ func filterPathSegments(path, dir string) string {
 // installerPathLine reports whether a shell rc line is exactly
 // the PATH line install.sh wrote for this install dir — the sh
 // form (export PATH="<dir>:$PATH") or the fish form
-// (set -gx PATH "<dir>" $PATH), with the dir literal or in its
-// $HOME form. Only exact matches: no other user line is ever
-// touched.
+// (set -gx PATH "<dir>" $PATH), with the dir literal, in its
+// $HOME form, or with forward slashes. Only exact matches: no
+// other user line is ever touched.
+//
+// The $HOME form is derived from the path relative to the user's
+// home, with both sides normalized first: on Windows the home
+// dir may come back in 8.3 short form (C:\Users\RUNNER~1)
+// while the install dir is long (C:\Users\runneradmin), or
+// differ only in case — either breaks a raw prefix test — and
+// the $HOME form itself always uses forward slashes, the way
+// install.sh writes it ($HOME/.aixfy, never $HOME\.aixfy). The
+// forward-slash form of the literal dir is accepted too, for
+// the same reason: install.sh under Git Bash writes slashes
+// even on Windows.
 func installerPathLine(line, installDir string) bool {
 	line = strings.TrimRight(strings.TrimSpace(line), "\r")
 	if line == "" {
 		return false
 	}
 	forms := []string{installDir}
-	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(installDir, home+string(filepath.Separator)) {
-		forms = append(forms, "$HOME"+installDir[len(home):])
+	// filepath.ToSlash is the identity on Linux (backslash is
+	// not the separator there), so build the slash form by
+	// hand: a Windows-style install dir must match its
+	// forward-slash spelling on every OS.
+	if slash := strings.ReplaceAll(installDir, `\`, "/"); slash != installDir {
+		forms = append(forms, slash)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		norm := func(p string) string {
+			p = filepath.Clean(getLongPath(p))
+			if runtime.GOOS == "windows" {
+				p = strings.ToLower(p)
+			}
+			return p
+		}
+		homeN, dirN := norm(home), norm(installDir)
+		if rel, err := filepath.Rel(homeN, dirN); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			forms = append(forms, "$HOME/"+filepath.ToSlash(rel))
+		}
 	}
 	for _, dir := range forms {
 		if line == `export PATH="`+dir+`:$PATH"` || line == `set -gx PATH "`+dir+`" $PATH` {
@@ -514,6 +542,69 @@ func installerPathLine(line, installDir string) bool {
 		}
 	}
 	return false
+}
+
+// uninstallRcFiles lists the shell rc files the installer may
+// have written a PATH line into, resolved against home: the
+// Unix set (~/.bashrc, ~/.bash_profile, ~/.zshrc, fish's
+// config.fish), plus ${ZDOTDIR:-$HOME}/.zshrc when ZDOTDIR is
+// set. Shared by the Unix and Windows PATH cleanup — install.sh
+// under Git Bash writes the same lines on Windows, so they need
+// the same cleanup even though the registry Path is
+// Windows-only.
+func uninstallRcFiles(home string) []string {
+	rcs := []string{
+		filepath.Join(home, ".bashrc"),
+		filepath.Join(home, ".bash_profile"),
+		filepath.Join(home, ".zshrc"),
+		filepath.Join(home, ".config", "fish", "config.fish"),
+	}
+	// The installer writes the zsh PATH line to
+	// ${ZDOTDIR:-$HOME}/.zshrc (install.sh), so under a custom
+	// ZDOTDIR the line lives outside $HOME and the $HOME-based
+	// list above never sees it. A relative ZDOTDIR is read
+	// relative to $HOME, matching the shell.
+	if zdot := os.Getenv("ZDOTDIR"); zdot != "" {
+		if !filepath.IsAbs(zdot) {
+			zdot = filepath.Join(home, zdot)
+		}
+		if zshrc := filepath.Join(zdot, ".zshrc"); zshrc != filepath.Join(home, ".zshrc") {
+			rcs = append(rcs, zshrc)
+		}
+	}
+	return rcs
+}
+
+// stripInstallerPathLines drops every exact installer PATH line
+// for installRoot out of rcFile, leaving every other line
+// byte-for-byte. A file is rewritten only when a line was
+// actually dropped, and a missing file is a no-op.
+func stripInstallerPathLines(rcFile, installRoot string) error {
+	data, err := os.ReadFile(rcFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	lines := strings.Split(string(data), "\n")
+	kept := make([]string, 0, len(lines))
+	changed := false
+	for _, line := range lines {
+		if installerPathLine(line, installRoot) {
+			changed = true
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if !changed {
+		return nil
+	}
+	info, err := os.Stat(rcFile)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(rcFile, []byte(strings.Join(kept, "\n")), info.Mode().Perm())
 }
 
 // removeInstallRoot deletes the install tree; the platform files
