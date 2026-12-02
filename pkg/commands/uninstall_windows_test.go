@@ -86,8 +86,13 @@ func TestFilterPathSegmentsExpandsShortNames(t *testing.T) {
 	if short == dir {
 		t.Skip("8.3 short names are disabled on this volume, so no short form exists to expand")
 	}
-	if got := getLongPath(short); !strings.EqualFold(got, dir) {
-		t.Fatalf("getLongPath(%q) = %q, want %q", short, got, dir)
+	// Compare against the fully expanded dir, not dir itself:
+	// GetLongPathName expands EVERY short component, and the
+	// TempDir parent may already be short (C:\Users\RUNNER~1
+	// on the CI runner), so dir still carries a short segment
+	// the expansion removes.
+	if got, want := getLongPath(short), getLongPath(dir); !strings.EqualFold(got, want) {
+		t.Fatalf("getLongPath(%q) = %q, want %q", short, got, want)
 	}
 	path := short + `;C:\Windows\System32`
 	if got := filterPathSegments(path, dir); got != `C:\Windows\System32` {
