@@ -13,8 +13,16 @@ import (
 )
 
 type ArtifactResolver struct {
-	repos           []Repository
-	localRepo       *LocalRepository
+	repos     []Repository
+	localRepo *LocalRepository
+	// OnDownload, when set, is called with the coordinate of every
+	// artifact file actually fetched from a remote repository — a
+	// local-store hit does not call it — so a sync can show live
+	// download progress instead of minutes of silence while the
+	// resolver works. Called after the download completes, so the
+	// line is honest about what landed; sources jars report as
+	// "<coordinate> (sources)".
+	OnDownload      func(coordinate string)
 	alreadyResolved map[string]bool
 	// inProgress tracks the coordinates on the current ResolveArtifact
 	// recursion stack. alreadyResolved is only set after the recursive
@@ -1480,6 +1488,14 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 	for _, repo := range ar.repos {
 		res, err = repo.FetchArtifact(coord, art.Packaging)
 		if err == nil && res != nil {
+			// A result here means bytes came over the network: the
+			// local-store hit above already returned, and a
+			// checksum-failed cache entry falls through to a real
+			// re-download inside the repo — so this is a genuine
+			// download, not a cache hit.
+			if ar.OnDownload != nil {
+				ar.OnDownload(art.Coordinate)
+			}
 			return res.CachedFile, nil
 		}
 		attempts = append(attempts, repoAttempt(repo, err))
@@ -1542,6 +1558,9 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 		if err == nil && res != nil {
 			// Save in local cache
 			if cachedFile, err := ar.localRepo.Save(sourcesPath, res.Content); err == nil {
+				if ar.OnDownload != nil {
+					ar.OnDownload(art.Coordinate + " (sources)")
+				}
 				return cachedFile, nil
 			} else {
 				attempts = append(attempts, "local: failed to cache "+sourcesPath+": "+err.Error())

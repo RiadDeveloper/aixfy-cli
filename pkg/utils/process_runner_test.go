@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -152,6 +153,65 @@ func TestRunExecutableTimeoutNeverMalformed(t *testing.T) {
 // `java -version` writes to stderr, and the parser reads the
 // combined text). A failing command returns its output alongside
 // the error, like CombinedOutput.
+func TestRunOutputStreamsLinesLive(t *testing.T) {
+	// Live streaming (UX round item 4): runCombined must forward
+	// each output line to LogCallback as it arrives — not dump the
+	// buffer at the end — while still returning the whole output.
+	// The Gradle resolver site relies on it for visible download
+	// progress. The sleep between the two lines proves liveness:
+	// the first callback must fire well before the process exits.
+	var mu sync.Mutex
+	var got []string
+	var firstAt time.Time
+	start := time.Now()
+	pr := &ProcessRunner{LogCallback: func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(got) == 0 {
+			firstAt = time.Now()
+		}
+		got = append(got, line)
+	}}
+	shell, args := shellCmd("echo first; sleep 3; echo second", "echo first & timeout /t 3 /nobreak >nul & echo second")
+	out, err := pr.RunOutput(shell, args, nil)
+	if err != nil {
+		t.Fatalf("RunOutput: %v", err)
+	}
+	if out != "first\nsecond\n" {
+		t.Fatalf("RunOutput = %q, want %q", out, "first\nsecond\n")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || got[0] != "first" || got[1] != "second" {
+		t.Fatalf("streamed lines = %q, want [first second] in order", got)
+	}
+	if firstAt.Sub(start) > 2*time.Second {
+		t.Fatalf("first line streamed after %v, want it live (process runs ~3s)", firstAt.Sub(start))
+	}
+}
+
+// A final line without a trailing newline must still be streamed
+// and kept in the returned output — a dropped tail would lose
+// e.g. Gradle's last line.
+func TestRunOutputStreamsUnterminatedFinalLine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("printf one-liner is Unix-only")
+	}
+	var got []string
+	pr := &ProcessRunner{LogCallback: func(line string) { got = append(got, line) }}
+	shell, args := shellCmd("printf 'first\\nsecond'", "")
+	out, err := pr.RunOutput(shell, args, nil)
+	if err != nil {
+		t.Fatalf("RunOutput: %v", err)
+	}
+	if out != "first\nsecond" {
+		t.Fatalf("RunOutput = %q, want %q", out, "first\nsecond")
+	}
+	if len(got) != 2 || got[0] != "first" || got[1] != "second" {
+		t.Fatalf("streamed lines = %q, want [first second]", got)
+	}
+}
+
 func TestRunOutputCapturesCombined(t *testing.T) {
 	pr := &ProcessRunner{}
 	shell, args := shellCmd("echo out; echo err >&2", "echo out & echo err 1>&2")

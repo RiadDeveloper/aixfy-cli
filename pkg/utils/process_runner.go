@@ -327,8 +327,12 @@ func (pr *ProcessRunner) RunExecutableWithTokenOutput(exe string, args []string,
 
 // runCombined is the CombinedOutput twin of runExecutable: same
 // timeout, env, ExtraFiles and Dir handling, but the child's
-// stdout+stderr are captured into one string instead of streamed
-// line-by-line to LogCallback.
+// stdout+stderr are captured into one string instead of only being
+// streamed line-by-line to LogCallback. When LogCallback is set the
+// lines are ALSO forwarded live as they arrive (captureOutput) —
+// the Gradle resolver site relies on that for visible progress —
+// while the returned string still holds the whole output for the
+// failure path.
 //
 // NEW-17: this used to be one call to cmd.CombinedOutput(), whose
 // drain is unbounded — the same shape D-P2-5 fixed in
@@ -395,7 +399,7 @@ func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []strin
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(&buf, pipeR)
+		pr.captureOutput(pipeR, &buf)
 	}()
 	drained := make(chan struct{})
 	go func() {
@@ -413,6 +417,34 @@ func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []strin
 		return buf.String(), timeoutError(exe, timeout, waitErr)
 	}
 	return buf.String(), waitErr
+}
+
+// captureOutput drains r into buf, forwarding each complete line to
+// LogCallback as it arrives when one is set — the same live stream
+// runExecutable gives its children, but with the full output still
+// captured for the caller. The Gradle resolver site needs both: live
+// progress while it runs, and the whole log when it fails (the error
+// still carries it). With no callback the drain is a plain copy and
+// the returned string is byte-identical to before, so the small
+// probes (java -version, R8 --version) that never set a callback are
+// unaffected. A final line without a trailing newline is forwarded
+// too, like the scanner in streamOutput delivers it.
+func (pr *ProcessRunner) captureOutput(r io.Reader, buf *bytes.Buffer) {
+	if pr.LogCallback == nil {
+		_, _ = io.Copy(buf, r)
+		return
+	}
+	reader := bufio.NewReader(r)
+	for {
+		chunk, err := reader.ReadString('\n')
+		if len(chunk) > 0 {
+			buf.WriteString(chunk)
+			pr.LogCallback(strings.TrimRight(chunk, "\r\n"))
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 func (pr *ProcessRunner) streamOutput(r io.Reader) {

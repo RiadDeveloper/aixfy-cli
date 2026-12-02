@@ -1028,3 +1028,50 @@ AdMob and HelperTest2 (regenerate with a small harness calling
 compare against the PNGs in the AdMob / OneSignal working copies —
 the baseline harness reproduces AdMob's generated PNGs
 byte-identically, so any diff is the swap's fault, not the harness).
+
+## Dependency sync: skip when empty, stream when busy (UX round item 4, 2026-12-02)
+
+A fresh zero-dependency build used to spawn the Gradle launcher JVM +
+daemon (distribution extract, first daemon, repo metadata fetches) for
+an empty dependency list and sit silent for minutes — the captured
+output only surfaced on failure. Two fixes, both in `pkg/commands/deps.go`
+(+ `pkg/utils/process_runner.go`, `pkg/resolver/resolver.go`):
+
+- Skip: `projectSyncCoords(cfg)` collects the remote roots
+  (`dependencies:` + `shared_deps:` as compile, `provided_dependencies:`
+  + `compile_time:` + `override:` as provided, local `.jar`/`.aar`
+  entries excluded — they resolve from `deps/` directly — plus the two
+  Xtend runtime libs when `xtend: true`, so an Xtend project always has
+  something to sync). When both lists are empty, RunSyncWithOptions
+  spawns neither resolver: it only prunes the per-project
+  ExtensionDepsBox to the empty set (`Retain(nil)` — a removed
+  dependency's artifacts must not linger and get merged) and saves
+  `last_sync.json` as usual, so the next build knows the empty set is
+  current. A later `aixfy.yml` edit that ADDS a dependency changes the
+  recorded lists, so `doProjectDepsNeedSync` fires again and the sync
+  runs — "no deps" is never cached as a fact, only as a last-sync
+  snapshot. The empty "Syncing dev-dependencies" / "Syncing project
+  dependencies" task lines are gone too: no task line when there is
+  nothing to sync.
+- Stream: `runCombined` (`process_runner.go`, `captureOutput`) forwards
+  each line to `LogCallback` live while still returning the whole
+  output — the Gradle site sets it to `ParseAndLog`, so task headers
+  and BUILD SUCCESSFUL stream as they happen and the full log is still
+  in the error on failure. The generated resolver script's
+  `printDependencyPaths` task also printlns per configuration
+  ("Resolving downloadDependencies (N direct)..." /
+  "Resolved N artifact(s) ..."), because the Tooling API reports
+  download progress through its own listener, not through the stdout
+  this tool captures — without those lines a cold sync would still be
+  silent inside the task. The Maven path logs "Resolving <coord>" per
+  declared root plus "Downloaded <coord>" per file that actually comes
+  over the network (`ArtifactResolver.OnDownload`, fired in
+  `DownloadArtifact`/`DownloadSourcesJar` only on a remote fetch, never
+  on a local-store hit), via `syncArtifacts`.
+- Launcher flag trap (found live 2026-12-02): the Gradle launcher jar
+  (`aixfy-gradle-package`, a Tooling API client) accepts only a small
+  flag set and FAILS LOUDLY on anything else — `--console=plain` broke
+  every Gradle sync with "unknown flag". It also accepts-but-ignores
+  `-q`/`--parallel`/`--no-problems-report`, so `-q` never quieted
+  anything; the silence was the capture, not the flag. Do not re-add
+  console/quiet flags; the flags are pinned by `TestGradleResolverArgs`.

@@ -722,10 +722,10 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 
 		dc.lgr.StopTask(true)
-	} else if !onlyProject {
-		dc.lgr.StartTask("Syncing dev-dependencies")
-		dc.lgr.StopTask(true)
 	}
+	// Nothing to fetch: no task line at all. The old else branch
+	// printed "Syncing dev-dependencies" and immediately closed it,
+	// so every fresh build showed a sync step that synced nothing.
 
 	// Extract standard AARs
 	providedList, err = dc.lib.ProvidedDependencies(nil)
@@ -781,104 +781,44 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		// equivalent is the only prune. Clearing first destroyed
 		// the last good cache when the sync then failed, forcing
 		// a full re-download (and breaking offline builds).
-		dc.lgr.StartTask("Syncing project dependencies")
+		extCoords, extProvidedCoords := projectSyncCoords(cfg)
 
-		var extCoords []string
-		var extProvidedCoords []string
-		for _, dep := range cfg.Dependencies {
-			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
-				extCoords = append(extCoords, dep)
-			}
-		}
-		// With `xtend: true` the two runtime libraries the
-		// generated code may need resolve as ordinary compile
-		// deps, so they land on the compile classpath and merge
-		// into AndroidRuntime.jar (MIT's runtime does not provide
-		// them). They are injected here — not written into
-		// aixfy.yml — so the user never has to list them, and a
-		// project that already declares one of them keeps its own
-		// version (the sync dedupes by coordinate).
-		if cfg.Xtend {
-			extCoords = append(extCoords, services.XtendRuntimeLibCoords()...)
-		}
-		// Shared dependencies resolve through the same resolver as
-		// `dependencies:` — they are runtime deps, just shipped
-		// whole instead of merged — so they sync here too. (A
-		// shared dep that is also in `dependencies:` is the same
-		// coordinate twice; the sync dedupes by coordinate.)
-		for _, dep := range cfg.SharedDeps {
-			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
-				extCoords = append(extCoords, dep)
-			}
-		}
-		for _, dep := range cfg.ProvidedDependencies {
-			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
-				extProvidedCoords = append(extProvidedCoords, dep)
-			}
-		}
-		for _, dep := range cfg.CompileTime {
-			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
-				extProvidedCoords = append(extProvidedCoords, dep)
-			}
-		}
-		// Override replacements resolve through the same resolver
-		// as provided deps — they are provided-scope roots, so a
-		// remote replacement is downloaded here and the box holds
-		// it for the build to substitute in. (A local .jar/.aar
-		// override needs no download.)
-		for _, dep := range cfg.Override {
-			if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
-				extProvidedCoords = append(extProvidedCoords, dep)
-			}
-		}
-
-		// D-P2-11: drop the declared roots an override replaces,
-		// so the sync resolves the REPLACEMENT's transitive closure
-		// (see dropOverriddenSyncRoots).
-		extCoords, extProvidedCoords = dropOverriddenSyncRoots(cfg, extCoords, extProvidedCoords)
-
-		if cfg.Resolver == "gradle" && !androidMavenFallback {
-			if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, extProvidedCoords, extCoords, opts.NoSources); err != nil {
-				if errors.Is(err, errGradleJarUnavailable) {
-					// Gradle launcher jar is unusable (e.g. an un-pulled Git
-					// LFS pointer in a fresh clone) — fall back to the
-					// built-in Maven instead of failing the sync.
-					//
-					// Deliberately NOT extended to Gradle *resolution*
-					// failures (C5, audit 2026-11-23): a resolution
-					// failure may have partially written Gradle-shape
-					// artifacts (no Dependencies edges) into the shared
-					// box, and a mid-sync engine switch would leave a
-					// mixed box Maven's closure walk cannot reason
-					// about — plus silently switching resolvers changes
-					// which versions resolve. So a resolution failure
-					// fails loudly with Gradle's error; the user retries
-					// explicitly with --maven.
-					dc.lgr.Warn("Gradle launcher jar is not usable, falling back to the built-in Maven. Run `git lfs pull` to enable Gradle.")
-					if err := dc.syncArtifactsWithMaven(cfg, extProvidedCoords, extCoords, opts.NoSources); err != nil {
-						dc.lgr.StopTask(false)
-						dc.lgr.Err(fmt.Sprintf("Failed to sync project dependencies using Maven fallback: %v", err))
-						return 1
-					}
-				} else {
-					dc.lgr.StopTask(false)
-					dc.lgr.Err(fmt.Sprintf("Failed to sync project dependencies using Gradle: %v", err))
-					return 1
+		if len(extCoords) == 0 && len(extProvidedCoords) == 0 {
+			// No remote roots: nothing to resolve, so neither
+			// resolver runs — in particular the Gradle path never
+			// spawns its launcher JVM + daemon for a project with
+			// zero dependencies (that cold start was the minutes
+			// of silence on a fresh build: distribution extract,
+			// first daemon, repository metadata fetches, all for
+			// an empty dependency list). The box may still hold
+			// artifacts a removed dependency left behind, so
+			// prune it to the (empty) declared set, exactly as
+			// the resolver paths do with Retain — local work only,
+			// no network, and no task line: there was nothing to
+			// sync. last_sync.json is still saved below, so the
+			// next build knows the empty set is current — and a
+			// later aixfy.yml edit that ADDS a dependency changes
+			// the recorded lists, so doProjectDepsNeedSync fires
+			// again and the sync runs.
+			if dc.lib.ExtensionDepsBox != nil {
+				if err := dc.lib.ExtensionDepsBox.Retain(nil); err != nil {
+					dc.lgr.Warn(fmt.Sprintf("Could not prune the project dependency cache: %v", err))
 				}
 			}
 		} else {
-			if err := dc.syncArtifactsWithMaven(cfg, extProvidedCoords, extCoords, opts.NoSources); err != nil {
+			dc.lgr.StartTask("Syncing project dependencies")
+			if err := dc.syncProjectDeps(cfg, extProvidedCoords, extCoords, androidMavenFallback, opts.NoSources); err != nil {
 				dc.lgr.StopTask(false)
-				dc.lgr.Err(fmt.Sprintf("Failed to sync project dependencies: %v", err))
+				dc.lgr.Err(err.Error())
 				return 1
 			}
+			dc.lgr.StopTask(true)
 		}
-
-		dc.lgr.StopTask(true)
-	} else if !onlyDev {
-		dc.lgr.StartTask("Syncing project dependencies")
-		dc.lgr.StopTask(true)
 	}
+	// No sync needed: no task line at all. The old else branch
+	// printed "Syncing project dependencies" and immediately closed
+	// it, so every up-to-date build showed a sync step that synced
+	// nothing.
 
 	// A bad `override:` (unknown provided library, unresolvable
 	// replacement) must fail the sync, not the build that runs
@@ -1702,9 +1642,23 @@ func gradleBoxKey(groupID, artifactID, version, extension, classifier string) st
 // closure). A failed sync now leaves the previously-good cache
 // intact, like a failed single call already did.
 func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *resolver.CacheBox, coords map[resolver.Scope][]string, exclude []string, noSources bool, deferPut bool) (map[string]resolver.Artifact, error) {
+	// Live progress for the Maven path (the Gradle path streams the
+	// launcher's own output instead — see syncArtifactsWithGradle).
+	// The resolver itself is silent, so a cold sync used to sit for
+	// minutes with nothing on screen while POMs and jars came down.
+	// One line per declared root as its resolution starts, then one
+	// per file that actually downloads (the hook fires only on a
+	// remote fetch, never on a local-store hit, so a warm sync stays
+	// quiet and fast). The resolver is created fresh at each call
+	// site and never reused after this call, so setting the hook
+	// here is local to this sync.
+	res.OnDownload = func(coord string) {
+		dc.lgr.Info("Downloaded " + coord)
+	}
 	all := make(map[string]resolver.Artifact)
 	for sc, cList := range coords {
 		for _, coord := range cList {
+			dc.lgr.Info("Resolving " + coord)
 			resolved, err := res.ResolveArtifact(coord, sc, exclude)
 			if err != nil {
 				return nil, err
@@ -2665,6 +2619,102 @@ func dropOverriddenSyncRoots(cfg *config.Config, coords, providedCoords []string
 	return drop(coords), drop(providedCoords)
 }
 
+// projectSyncCoords collects the remote roots a project sync must
+// resolve: compile roots first, provided roots second. Local
+// .jar/.aar entries need no download — they resolve from deps/
+// directly — so they are left out. A project with no remote roots
+// at all (no dependencies, shared_deps, provided_dependencies,
+// compile_time or override entries, and no Xtend runtime injection)
+// syncs nothing: the caller skips both resolvers entirely. Kept as
+// a pure function so the skip decision is unit-testable without
+// spawning a resolver.
+func projectSyncCoords(cfg *config.Config) (compile, provided []string) {
+	for _, dep := range cfg.Dependencies {
+		if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
+			compile = append(compile, dep)
+		}
+	}
+	// With `xtend: true` the two runtime libraries the generated
+	// code may need resolve as ordinary compile deps, so they land
+	// on the compile classpath and merge into AndroidRuntime.jar
+	// (MIT's runtime does not provide them). They are injected here
+	// — not written into aixfy.yml — so the user never has to list
+	// them, and a project that already declares one of them keeps
+	// its own version (the sync dedupes by coordinate). An Xtend
+	// project therefore always has something to sync, even with an
+	// empty `dependencies:` list.
+	if cfg.Xtend {
+		compile = append(compile, services.XtendRuntimeLibCoords()...)
+	}
+	// Shared dependencies resolve through the same resolver as
+	// `dependencies:` — they are runtime deps, just shipped whole
+	// instead of merged — so they sync here too. (A shared dep that
+	// is also in `dependencies:` is the same coordinate twice; the
+	// sync dedupes by coordinate.)
+	for _, dep := range cfg.SharedDeps {
+		if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
+			compile = append(compile, dep)
+		}
+	}
+	for _, dep := range cfg.ProvidedDependencies {
+		if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
+			provided = append(provided, dep)
+		}
+	}
+	for _, dep := range cfg.CompileTime {
+		if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
+			provided = append(provided, dep)
+		}
+	}
+	// Override replacements resolve through the same resolver as
+	// provided deps — they are provided-scope roots, so a remote
+	// replacement is downloaded here and the box holds it for the
+	// build to substitute in. (A local .jar/.aar override needs no
+	// download.)
+	for _, dep := range cfg.Override {
+		if !services.HasExtFold(dep, ".jar") && !services.HasExtFold(dep, ".aar") {
+			provided = append(provided, dep)
+		}
+	}
+
+	// D-P2-11: drop the declared roots an override replaces, so the
+	// sync resolves the REPLACEMENT's transitive closure (see
+	// dropOverriddenSyncRoots).
+	return dropOverriddenSyncRoots(cfg, compile, provided)
+}
+
+// syncProjectDeps runs the configured resolver for the project's
+// remote roots. Gradle is the default; a Gradle launcher jar that
+// is unusable (e.g. an un-pulled Git LFS pointer in a fresh clone)
+// falls back to the built-in Maven with a warning, exactly as
+// before. A Gradle *resolution* failure is deliberately NOT
+// extended to that fallback (C5, audit 2026-11-23): a resolution
+// failure may have partially written Gradle-shape artifacts (no
+// Dependencies edges) into the shared box, and a mid-sync engine
+// switch would leave a mixed box Maven's closure walk cannot
+// reason about — plus silently switching resolvers changes which
+// versions resolve. So a resolution failure fails loudly with
+// Gradle's error; the user retries explicitly with --maven.
+func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compileCoords []string, androidMavenFallback, noSources bool) error {
+	if cfg.Resolver == "gradle" && !androidMavenFallback {
+		if err := dc.syncArtifactsWithGradle(cfg, dc.lib.ExtensionDepsBox, providedCoords, compileCoords, noSources); err != nil {
+			if errors.Is(err, errGradleJarUnavailable) {
+				dc.lgr.Warn("Gradle launcher jar is not usable, falling back to the built-in Maven. Run `git lfs pull` to enable Gradle.")
+				if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources); err != nil {
+					return fmt.Errorf("Failed to sync project dependencies using Maven fallback: %v", err)
+				}
+				return nil
+			}
+			return fmt.Errorf("Failed to sync project dependencies using Gradle: %v", err)
+		}
+		return nil
+	}
+	if err := dc.syncArtifactsWithMaven(cfg, providedCoords, compileCoords, noSources); err != nil {
+		return fmt.Errorf("Failed to sync project dependencies: %v", err)
+	}
+	return nil
+}
+
 func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string, noSources bool) error {
 	res := resolver.NewArtifactResolver(cfg.Repositories)
 	defer res.CloseHttpConn()
@@ -2897,9 +2947,21 @@ dependencies {
 
 task printDependencyPaths {
     doLast {
+        // Live progress (UX round item 4): the downloads happen
+        // inside resolvedConfiguration below, and the Tooling API
+        // reports download progress through its own listener, not
+        // through the stdout this tool captures — so streaming the
+        // launcher's output alone would still leave a cold sync
+        // silent between the task header and BUILD SUCCESSFUL. Say
+        // which configuration is resolving and how many artifacts
+        // it landed, so the run is visibly working while the
+        // downloads happen.
+        println("Resolving downloadDependencies (${configurations.downloadDependencies.dependencies.size()} direct)...")
+        def resolved = configurations.downloadDependencies.resolvedConfiguration.resolvedArtifacts
+        println("Resolved ${resolved.size()} artifact${resolved.size() == 1 ? '' : 's'} (downloadDependencies)")
         def outputFile = new File("dependencies.txt")
         outputFile.withWriter { writer ->
-            configurations.downloadDependencies.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+            resolved.each { artifact ->
                 def group = artifact.moduleVersion.id.group
                 def artifactId = artifact.moduleVersion.id.name
                 def version = artifact.moduleVersion.id.version
@@ -2909,9 +2971,12 @@ task printDependencyPaths {
                 writer.println("${group}:${artifactId}:${version}:${extension}:${classifier}>${filePath}")
             }
         }
+        println("Resolving downloadProvided (${configurations.downloadProvided.dependencies.size()} direct)...")
+        def providedResolved = configurations.downloadProvided.resolvedConfiguration.resolvedArtifacts
+        println("Resolved ${providedResolved.size()} artifact${providedResolved.size() == 1 ? '' : 's'} (downloadProvided)")
         def providedFile = new File("provided-dependencies.txt")
         providedFile.withWriter { writer ->
-            configurations.downloadProvided.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+            providedResolved.each { artifact ->
                 def group = artifact.moduleVersion.id.group
                 def artifactId = artifact.moduleVersion.id.name
                 def version = artifact.moduleVersion.id.version
@@ -2982,6 +3047,40 @@ task printDependencyGraph {
 `
 }
 
+// gradleResolverArgs builds the Gradle launcher argv for the
+// dependency-resolution run. Kept separate from
+// syncArtifactsWithGradle so the flags are unit-testable without
+// spawning Gradle. Two things matter here, and both follow from
+// what the launcher jar (aixfy-gradle-package, a Tooling API
+// client) actually does with them: -q is deliberately ABSENT —
+// the launcher accepts it but ignores it, and the old -q looked
+// like it quieted Gradle while the silence really came from the
+// captured output never being shown — and --console=plain is NOT
+// passed either, because the launcher rejects any flag outside its
+// small known set (it fails loudly on unknown flags). The live
+// progress comes from streaming the launcher's stdout/stderr as
+// they arrive (see the LogCallback at the call site), not from a
+// console flag.
+func gradleResolverArgs(gradleJar, resolverDir, gradleUserHome string) []string {
+	args := []string{
+		// Force IPv4 for the launcher JVM: on hosts where localhost
+		// resolves to ::1 first, the Tooling API client cannot talk to
+		// its daemon ("Could not receive a message from the daemon").
+		// The launcher also passes the same flag to the daemon itself.
+		"-Djava.net.preferIPv4Stack=true",
+		"-jar", gradleJar,
+		"-p", resolverDir,
+		"printDependencyPaths",
+		"printDependencyGraph",
+		"--parallel",
+		"--no-problems-report",
+	}
+	if gradleUserHome != "" {
+		args = append(args, "--gradle-user-home", gradleUserHome)
+	}
+	return args
+}
+
 func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string, noSources bool) error {
 	resolverDir := filepath.Join(dc.fs.BuildDir(), "gradle-resolver")
 	if err := os.MkdirAll(resolverDir, 0755); err != nil {
@@ -3036,25 +3135,11 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	// compile JDK. The project's JDK is used for javac/kotlinc instead.
 	javaExe := dc.fs.SystemJavaExe()
 
-	args := []string{
-		// Force IPv4 for the launcher JVM: on hosts where localhost
-		// resolves to ::1 first, the Tooling API client cannot talk to
-		// its daemon ("Could not receive a message from the daemon").
-		// The launcher also passes the same flag to the daemon itself.
-		"-Djava.net.preferIPv4Stack=true",
-		"-jar", gradleJar,
-		"-p", resolverDir,
-		"printDependencyPaths",
-		"printDependencyGraph",
-		"--parallel",
-		"--no-problems-report",
-		"-q",
+	gradleUserHome := ""
+	if userHome, err := os.UserHomeDir(); err == nil {
+		gradleUserHome = filepath.Join(userHome, ".aixfy-gradle")
 	}
-
-	userHome, err := os.UserHomeDir()
-	if err == nil {
-		args = append(args, "--gradle-user-home", filepath.Join(userHome, ".aixfy-gradle"))
-	}
+	args := gradleResolverArgs(gradleJar, resolverDir, gradleUserHome)
 
 	// Token "gradle-package": the Gradle launcher jar validates it
 	// on startup. This site used to drive exec.Command directly
@@ -3063,7 +3148,14 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	// the token channel, the timeout and the working directory —
 	// the same funnel every other JVM spawn uses, so on Android
 	// the call reaches the JVM bridge like all the rest.
-	pr := &utils.ProcessRunner{Dir: resolverDir}
+	//
+	// The output is streamed live through LogCallback (see
+	// captureOutput) instead of surfacing only on failure: a
+	// first-run Gradle sync used to sit silent for minutes while
+	// the daemon started and artifacts downloaded, indistinguishable
+	// from a hang. On failure the whole captured output is still
+	// returned below, so the error keeps everything the user needs.
+	pr := &utils.ProcessRunner{Dir: resolverDir, LogCallback: func(line string) { dc.lgr.ParseAndLog(line) }}
 	dc.lgr.Info("Resolving dependencies with Gradle...")
 	output, err := pr.RunExecutableWithTokenOutput(javaExe, args, nil, jarsecurity.JarIDGradlePackage)
 	if err != nil {

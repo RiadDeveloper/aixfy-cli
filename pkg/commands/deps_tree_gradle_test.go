@@ -154,6 +154,13 @@ func TestGradleResolverScriptAccessors(t *testing.T) {
 	for _, want := range []string{
 		"dep.moduleGroup", "dep.moduleName", "dep.moduleVersion",
 		"printDependencyGraph", "firstLevelModuleDependencies",
+		// Live progress (UX round item 4): the resolving task says
+		// which configuration it is resolving and how many
+		// artifacts it landed, so a cold Gradle sync is visibly
+		// working instead of silent between the task header and
+		// BUILD SUCCESSFUL.
+		"Resolving downloadDependencies", "Resolved ${resolved.size()} artifact${resolved.size() == 1 ? '' : 's'} (downloadDependencies)",
+		"Resolving downloadProvided", "Resolved ${providedResolved.size()} artifact${providedResolved.size() == 1 ? '' : 's'} (downloadProvided)",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("script is missing %q:\n%s", want, script)
