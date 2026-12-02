@@ -108,9 +108,12 @@ var (
 )
 
 // embeddedPublicKeys is the key-id → public-key map the manifest
-// signature is verified against. One entry today; rotation adds
-// a second generated const pair here and accepts old + new for
-// one transition release, then drops the old key.
+// signature is verified against. One entry today. Rotation is NOT
+// yet supported: the token side (MintToken, and the jars'
+// TokenGate) validates against the single embeddedKeyID, and both
+// generator scripts emit exactly one keypair — so a second const
+// pair here alone would not make a rotation work. See
+// docs/jar-security.md §1.
 //
 // publicKeysFunc is the indirection tests use to substitute test
 // keys: in-package tests may replace it and must restore it with

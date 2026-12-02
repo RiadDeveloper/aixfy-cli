@@ -16,10 +16,12 @@ import (
 	"time"
 )
 
-// All keys in this file are generated fresh per test run. The real
-// keys are never read here — only the generated keys.go constants
-// are touched, by the MintToken/VerifyToken round-trip test, and no
-// secret value is ever printed.
+// All keys in this file are generated fresh per test run, EXCEPT
+// TestVerifyJarRealEmbeddedKey: that one verifies a committed
+// fixture signed with the real key against the embedded public key
+// in keys.go (public, not a secret — see testdata/real-key/README.md).
+// No test here ever reads the real private key, and no secret value
+// is ever printed.
 
 func testSecret(t *testing.T) []byte {
 	t.Helper()
@@ -361,6 +363,75 @@ func TestVerifyManifestSignatureKeyID(t *testing.T) {
 	data2 := []byte(`{"version":"v1.0.0","key_id":"no-such-kid","files":{}}`)
 	if err := VerifyManifestSignature(data2, sig); err == nil {
 		t.Fatal("unknown kid verified, want an error")
+	}
+}
+
+// TestVerifyJarRealEmbeddedKey (R-06, 2026-12-02): CI never verified
+// the REAL embedded Ed25519 public key against the REAL signing
+// key — the dry-run signs with throwaway keys (kid ci-test-kid)
+// and every unit test swaps in test keys. A rotation slip or a
+// typo in the CI secret would pass CI green and surface only after
+// release as a hard VerifyJar failure at the first jar spawn.
+//
+// testdata/real-key is a manifest signed with the real private key
+// (see its README.md — the signature is public-safe; the private
+// key never leaves the build machine). This test deliberately does
+// NOT swap publicKeysFunc: it verifies against the embedded key in
+// keys.go, so in CI — where keys.go is generated from the repo
+// secrets — it fails if the secret and the signing key ever
+// disagree. Each sub-case gets its own copy of the fixture: the
+// verified manifest is cached per install root per process, so
+// mutating one copy must not leak into the next case.
+func TestVerifyJarRealEmbeddedKey(t *testing.T) {
+	copyFixture := func(t *testing.T) string {
+		t.Helper()
+		root := t.TempDir()
+		if err := os.CopyFS(root, os.DirFS(filepath.Join("testdata", "real-key"))); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+
+	// Good fixture: the signature over the exact manifest bytes
+	// verifies against the real embedded key, and the jar hash
+	// matches — the full VerifyJar path, end to end.
+	root := copyFixture(t)
+	jarPath := filepath.Join(root, "tools", "fixture.jar")
+	if err := VerifyJar(root, jarPath); err != nil {
+		t.Fatalf("real-key fixture did not verify against the embedded key: %v", err)
+	}
+	// Same check at the signature level, without the hash step.
+	data, err := os.ReadFile(filepath.Join(root, manifestFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := os.ReadFile(filepath.Join(root, manifestSigFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyManifestSignature(data, string(sig)); err != nil {
+		t.Fatalf("real-key fixture signature did not verify against the embedded key: %v", err)
+	}
+
+	// Tampered jar: the hash check must actually run, not just
+	// the signature.
+	root = copyFixture(t)
+	jarPath = filepath.Join(root, "tools", "fixture.jar")
+	if err := os.WriteFile(jarPath, []byte("tampered"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyJar(root, jarPath); err == nil || !strings.Contains(err.Error(), "hash") {
+		t.Fatalf("tampered fixture jar error = %v, want a hash error", err)
+	}
+
+	// Tampered signature: a bad .sig must fail, never pass.
+	root = copyFixture(t)
+	jarPath = filepath.Join(root, "tools", "fixture.jar")
+	if err := os.WriteFile(filepath.Join(root, manifestSigFileName), []byte(base64.StdEncoding.EncodeToString(make([]byte, 64))), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyJar(root, jarPath); err == nil || !strings.Contains(err.Error(), "signature") {
+		t.Fatalf("bad-signature fixture error = %v, want a signature error", err)
 	}
 }
 

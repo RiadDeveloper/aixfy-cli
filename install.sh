@@ -141,10 +141,15 @@ if [ -z "$FROM_DIR" ]; then
 fi
 
 sha256_file() {
+  # Hash via stdin, not via the filename: sha256sum prefixes its
+  # line with a backslash when the filename contains one, which
+  # would leak into the hash and fail every checksum check for an
+  # install dir containing a backslash (same reason
+  # scripts/release.sh hashes this way).
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
+    sha256sum < "$1" | awk '{print $1}'
   else
-    shasum -a 256 "$1" | awk '{print $1}'
+    shasum -a 256 < "$1" | awk '{print $1}'
   fi
 }
 
@@ -454,6 +459,55 @@ done
 if [ -n "$missing" ]; then
   echo "Error: install incomplete — missing under $INSTALL_DIR:$missing."
   exit 1
+fi
+
+# R-22: verify the signed tools manifest against the installed
+# tree with the tool's own verifier — `aixfy doctor` checks the
+# manifest signature and the processor jar hash via
+# jarsecurity.VerifyJar, and its jar checks fail the same way when
+# any own jar's hash disagrees with the manifest. A stale or
+# wrong-version manifest used to install "successfully" and only
+# fail later at the first build, so a manifest failure refuses the
+# install here. A missing/unsigned manifest only warns (old
+# releases ship neither — same policy as doctor itself), and any
+# other doctor failure (no JDK yet, no network) never refuses the
+# install: only the manifest lines are read. Doctor's exit code is
+# ignored on purpose — it is 1 whenever any check fails.
+doctor_out="$("$INSTALL_DIR/aixfy" doctor 2>&1 || true)"
+# Any own jar failing against the signed manifest means the
+# manifest does not match the extracted tree — refuse. This check
+# runs first and does not depend on the manifest line: when the
+# processor jar itself mismatches, or the manifest signature is
+# bad, doctor reports no "Signed tools manifest" line at all (its
+# manifest check bails out when the processor jar cannot be
+# resolved), so the jar line is the only signal — and a bad
+# signature surfaces there as "missing: jar security: ...", never
+# as "failed verification". Every VerifyJar failure carries a "jar
+# security:" prefix, while a jar that is merely absent says
+# "missing:" — so this cannot trip on a missing jar.
+if printf '%s\n' "$doctor_out" | grep '✗' | grep -q 'jar security:'; then
+  echo "Error: the installed tools manifest does not match the installed tool tree:"
+  printf '%s\n' "$doctor_out" | grep '✗' | grep 'jar security:'
+  echo "Refusing to install. Restore the release files and re-run the installer."
+  exit 1
+fi
+manifest_line="$(printf '%s\n' "$doctor_out" | grep 'Signed tools manifest' | head -n 1 || true)"
+if [ -n "$manifest_line" ]; then
+  case "$manifest_line" in
+    *"✗"*)
+      echo "Error: the installed tools manifest FAILED verification:${manifest_line#*Signed tools manifest}"
+      echo "Refusing to install a tool tree whose manifest does not match it. Restore the release files and re-run the installer (or run \`aixfy upgrade --force\` once a signed release is available)."
+      exit 1
+      ;;
+    *"⚠"*)
+      echo "Warning:${manifest_line#*Signed tools manifest}"
+      ;;
+    *)
+      echo "Verified: signed tools manifest matches the installed tool tree."
+      ;;
+  esac
+else
+  echo "Warning: could not probe the signed tools manifest (doctor reported no manifest check) — own jars run without the manifest hash check."
 fi
 
 echo "Installed AIXFY $VERSION to $INSTALL_DIR"

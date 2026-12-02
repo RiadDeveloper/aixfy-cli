@@ -44,7 +44,7 @@ func checkForNewerVersion() (latest string, newer bool, skipped string) {
 		return "", false, "upgrade check disabled (AIXFY_NO_UPGRADE_CHECK=1)"
 	}
 	client := &http.Client{Timeout: upgradeCheckTimeout}
-	release, err := fetchRelease(upgradeAPIBase()+"/repos/"+upgradeRepo+"/releases/latest", "", client)
+	release, err := fetchRelease(upgradeAPIBase()+"/repos/"+upgradeRepo+"/releases/latest", resolveGitHubToken(""), client)
 	if err != nil {
 		return "", false, err.Error()
 	}
@@ -63,8 +63,11 @@ func checkForNewerVersion() (latest string, newer bool, skipped string) {
 // when it is newer than the running version, prints one line telling
 // the user to run `aixfy upgrade`. It reuses the upgrade path's
 // release client (fetchRelease, same releases API endpoint and
-// AIXFY_UPGRADE_API_BASE override) with a short timeout and no
-// token. It never downloads anything and it never fails: no
+// AIXFY_UPGRADE_API_BASE override) with a short timeout and the
+// GH_TOKEN/GITHUB_TOKEN fallback (resolveGitHubToken(""), the same
+// order as `aixfy upgrade` — without it the notice silently never
+// appears on a rate-limited shared IP even when the user has a
+// token set). It never downloads anything and it never fails: no
 // network, a private repo without a token, an API error or a
 // timeout all stay silent, so the sync that just succeeded is never
 // spoiled by this check. The comparison reuses the Maven

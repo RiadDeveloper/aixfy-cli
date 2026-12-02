@@ -82,6 +82,12 @@ jobs:
         # fail at the token gate. The Ed25519 private key and the
         # jarsigner keystore NEVER enter CI (the release dry-run
         # below signs with throwaway keys it generates itself).
+        # The real-key fixture test (pkg/jarsecurity/testdata/real-key,
+        # TestVerifyJarRealEmbeddedKey, run by `go test ./...` below)
+        # verifies the embedded public key against a manifest signed
+        # with the real key — so a typo in the public-key secret
+        # fails CI here instead of surfacing after release as a
+        # VerifyJar failure for every user.
         env:
           AIXFY_CI_PUBKEY_B64: ${{ secrets.AIXFY_JARSECURITY_PUBKEY_B64 }}
           AIXFY_CI_HMAC_OBSCURED_B64: ${{ secrets.AIXFY_JARSECURITY_HMAC_OBSCURED_B64 }}

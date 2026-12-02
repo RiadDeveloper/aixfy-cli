@@ -187,7 +187,7 @@ with the working install intact.
 Safety properties kept from before: SHA-256 verification of every
 download (refused unverified unless `--force`), truncated-download
 detection (download size must match `Content-Length`), and private-repo
-token support (`--access-token` / `-t`).
+token support (`--access-token` / `-t`, or the `GH_TOKEN` / `GITHUB_TOKEN` environment variables — `GH_TOKEN` wins when both are set).
 
 **Release shape and size cost** (`scripts/release.sh`): seven small
 binary-only zips (six OS/arch plus the Android/Termux one) plus ONE tools archive

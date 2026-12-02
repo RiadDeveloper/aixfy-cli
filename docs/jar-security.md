@@ -63,8 +63,14 @@ it, and verified by the Go tool at runtime:
   mismatch, or bad manifest signature → loud failure, non-zero exit, `java`
   is never invoked.
 - The manifest carries a key-id; the binary embeds a small key-id → public
-  key map, so rotation is possible (accept old + new during one transition
-  release, then drop the old key).
+  key map (one entry today). Rotation is NOT yet supported: no
+  second-key plumbing exists — both generator scripts emit exactly
+  one keypair, and the jars validate tokens against a single kid —
+  so a rotated key today would make existing binaries refuse the
+  new manifest (`unknown key_id`). A future rotation needs dual-key
+  support in the embed scripts, the Go verifier, and the jars'
+  token validation, shipped as one transition release that accepts
+  old + new before dropping the old key.
 
 Why a signed manifest instead of verifying native `jarsigner` signatures in
 Go: Go's stdlib has no PKCS#7 parser, so native verification needs a
@@ -359,7 +365,9 @@ No behaviour change besides the security checks.
   XOR-obscured HMAC secret, and the XOR key constant. The file is
   gitignored and never committed; a build without it fails at
   compile time. The public key is a single-entry key-id → key map
-  (`embeddedPublicKeys`); rotation adds a second const pair.
+  (`embeddedPublicKeys`); rotation is not yet supported (see §1) —
+  adding a second const pair alone would not work, because the
+  token side still validates against a single kid.
 - **Manifest field:** the manifest gains `"key_id"` (optional).
   A manifest without one verifies against the single embedded key.
 - **VerifyJar policy** (`pkg/jarsecurity.VerifyJar`, cached verified
@@ -392,11 +400,15 @@ No behaviour change besides the security checks.
   the Java side is the enforcement point.
 - **One token, two jars:** AixfyC and the processor run in ONE
   JVM (processor via kapt), so one spawn carries one token bound
-  to `kotlin-driver`. The Java side must resolve that: the driver
-  validates the token, the processor trusts the in-process
-  validation (it cannot also demand a `processor` token from the
-  same FD). The KaptCli fallback mints `processor` instead (the
-  stock kotlinc engine validates nothing). Same shape in `test.go`.
+  to `kotlin-driver`. The Java side resolves that by handing the
+  token VALUE on, not a trust verdict: the driver passes it to
+  the processor via the `aixfy.token` system property, and the
+  processor fully re-validates it there (HMAC, expiry, jar-id —
+  see `TokenGate.kt`), exactly like a token from FD or env. It
+  never trusts the driver's validation; a forged property value
+  fails the HMAC and is refused. The KaptCli fallback mints
+  `processor` instead (the stock kotlinc engine validates
+  nothing). Same shape in `test.go`.
 - **Verified but tokenless:** `deannotateSources` hash-checks the
   desugar jar but mints no token — it runs `java Deannotate.java`
   (generated code), not the desugar jar's code.
@@ -423,6 +435,13 @@ No behaviour change besides the security checks.
   with the signature stripped is refused; (d) decompiled output of an
   obfuscated jar is unreadable (spot-check with `javap` / a decompiler —
   names scrambled).
+- Real-key fixture (`pkg/jarsecurity/testdata/real-key`,
+  `TestVerifyJarRealEmbeddedKey`): a manifest signed with the real
+  Ed25519 key, verified against the embedded public key with no
+  test-key swap — so CI fails if the embedded key and the signing
+  key ever disagree (a rotation slip or a typo in the CI secret).
+  The private key never enters CI; only the public-safe signature
+  is committed.
 - 50-project matrix subset covering Java, Kotlin, Xtend, Native and
   Lifecycle (full matrix if time allows). Windows/macOS compile-check only,
   never claim run-tested.

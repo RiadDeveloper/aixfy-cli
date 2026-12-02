@@ -126,8 +126,9 @@ func (e *releaseAPIError) Error() string {
 // tag) and decodes the release JSON. It is the one release client:
 // the upgrade path passes the shared 30s client (and the user's
 // --access-token, when given), while the sync-time upgrade check
-// passes a short-timeout client and no token, so an offline sync is
-// never slowed down or failed by this lookup.
+// passes a short-timeout client and the GH_TOKEN/GITHUB_TOKEN
+// fallback (resolveGitHubToken("")), so an offline sync is never
+// slowed down or failed by this lookup.
 // maxReleaseJSONBytes caps the release JSON fetchRelease decodes:
 // a GitHub release payload is kilobytes even with many assets, so
 // a multi-megabyte body is not a release — it is a bad proxy or a

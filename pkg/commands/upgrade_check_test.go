@@ -72,6 +72,46 @@ func TestSyncUpgradeCheckNotifiesWhenNewer(t *testing.T) {
 	}
 }
 
+// R-13 (2026-12-02): the sync-time check used to call fetchRelease
+// with an empty token, so on a rate-limited shared/NAT IP the
+// "newer version available" notice silently never appeared even
+// when the user had a token set. It now resolves the token the
+// same way `aixfy upgrade` does (GH_TOKEN, then GITHUB_TOKEN).
+// Style mirrors TestUpgradeUsesEnvToken; both env vars are set
+// explicitly in every case so the test is hermetic whatever the
+// ambient environment carries.
+func TestSyncUpgradeCheckUsesEnvToken(t *testing.T) {
+	cases := []struct {
+		name      string
+		ghToken   string
+		githubTok string
+		wantAuth  string
+	}{
+		{"GH_TOKEN is sent", "env-token-123", "", "token env-token-123"},
+		{"GITHUB_TOKEN is the fallback", "", "github-token-456", "token github-token-456"},
+		{"GH_TOKEN wins over GITHUB_TOKEN", "env-token-123", "github-token-456", "token env-token-123"},
+		{"no token set, no Authorization header", "", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeReleaseAPIServer(t)
+			api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
+			t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+			t.Setenv("GH_TOKEN", tc.ghToken)
+			t.Setenv("GITHUB_TOKEN", tc.githubTok)
+
+			var out bytes.Buffer
+			notifyNewerVersionAvailable(&out)
+			if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
+				t.Fatalf("want upgrade notice, got %q", out.String())
+			}
+			if !api.sawAuth(tc.wantAuth) {
+				t.Errorf("release lookup did not send Authorization %q; headers seen: %v", tc.wantAuth, api.authsSnapshot())
+			}
+		})
+	}
+}
+
 func TestSyncUpgradeCheckSilentWhenCurrentOrOlder(t *testing.T) {
 	for _, tag := range []string{"v" + utils.PackageVersion, utils.PackageVersion, "v0.9.9"} {
 		api := newFakeReleaseAPIServer(t)

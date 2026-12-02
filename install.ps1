@@ -334,6 +334,48 @@ if ($missingInstalled) {
 }
 Remove-Item $Stage -Recurse -Force
 
+# R-22: verify the signed tools manifest against the installed
+# tree with the tool's own verifier — `aixfy doctor` checks the
+# manifest signature and the processor jar hash via
+# jarsecurity.VerifyJar, and its jar checks verify every own jar
+# the same way. A stale or wrong-version manifest used to install
+# "successfully" and only fail later at the first build, so a
+# manifest failure refuses the install here. A missing/unsigned
+# manifest only warns (old releases ship neither — same policy as
+# doctor itself), and any other doctor failure (no JDK yet, no
+# network, a merely missing jar) never refuses the install: only
+# the manifest lines are read. Doctor's exit code is ignored on
+# purpose — it is 1 whenever any check fails.
+$installedExe = Join-Path $InstallDir "aixfy.exe"
+$doctorOut = & $installedExe doctor 2>&1 | Out-String
+# Any own jar failing against the signed manifest means the
+# manifest does not match the extracted tree — refuse. This check
+# runs first and does not depend on the manifest line: when the
+# processor jar itself mismatches, or the manifest signature is
+# bad, doctor reports no "Signed tools manifest" line at all (its
+# manifest check bails out when the processor jar cannot be
+# resolved), so the jar line is the only signal — and a bad
+# signature surfaces there as "missing: jar security: ...", never
+# as "failed verification". Every VerifyJar failure carries a "jar
+# security:" prefix, while a jar that is merely absent says
+# "missing:" — so this cannot trip on a missing jar.
+$failedManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match "✗") -and ($_ -match "jar security:") }
+if ($failedManifest) {
+    throw "The installed tools manifest does not match the installed tool tree:`n$($failedManifest -join "`n") Refusing to install. Restore the release files and re-run the installer."
+}
+$manifestLine = ($doctorOut -split "`n") | Where-Object { $_ -match "Signed tools manifest" } | Select-Object -First 1
+if ($manifestLine) {
+    if ($manifestLine -match "✗") {
+        throw "The installed tools manifest FAILED verification:$($manifestLine -replace '^.*Signed tools manifest','') Refusing to install a tool tree whose manifest does not match it. Restore the release files and re-run the installer (or run `aixfy upgrade --force` once a signed release is available)."
+    } elseif ($manifestLine -match "⚠") {
+        Write-Host "Warning:$($manifestLine -replace '^.*Signed tools manifest','')"
+    } else {
+        Write-Host "Verified: signed tools manifest matches the installed tool tree."
+    }
+} else {
+    Write-Host "Warning: could not probe the signed tools manifest (doctor reported no manifest check) -- own jars run without the manifest hash check."
+}
+
 Write-Host "Installed AIXFY $Version to $InstallDir"
 
 # --- PATH (user level, no admin) ---
