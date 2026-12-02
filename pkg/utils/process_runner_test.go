@@ -172,8 +172,19 @@ func TestRunOutputStreamsLinesLive(t *testing.T) {
 		}
 		got = append(got, line)
 	}}
-	shell, args := shellCmd("echo first; sleep 3; echo second", "echo first & timeout /t 3 /nobreak >nul & echo second")
-	out, err := pr.RunOutput(shell, args, nil)
+	shell, args := shellCmd("echo first; sleep 3; echo second", "")
+	var cmd string
+	if runtime.GOOS == "windows" {
+		// No shell one-liner here: cmd.exe's `timeout` resolves
+		// to Git for Windows' GNU timeout on the runner, which
+		// rejects `/t` — the sleep must come from the compiled
+		// fake executable, not a shell timeout.
+		cmd = utilsFakeExeWith(t, "stdout_before=first\nsleep_ms=3000\nstdout=second\n")
+		args = nil
+	} else {
+		cmd = shell
+	}
+	out, err := pr.RunOutput(cmd, args, nil)
 	if err != nil {
 		t.Fatalf("RunOutput: %v", err)
 	}

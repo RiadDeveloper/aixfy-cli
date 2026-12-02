@@ -8,6 +8,9 @@
 //
 //	stderr=<line printed to stderr>
 //	stdout=<line printed to stdout>
+//	stdout_before=<line printed to stdout BEFORE sleep_ms>
+//	  (a liveness test needs "first", a sleep, then "second" —
+//	  stdout alone can only print after the sleep)
 //	exit=<exit code, default 0>
 //	sleep_ms=<sleep before printing/exiting>
 //	grandchild_ms=<spawn a child holding stdout/stderr for this
@@ -30,6 +33,7 @@ import (
 
 type behavior struct {
 	stdout         string
+	stdoutBefore   string
 	stderr         string
 	exitCode       int
 	sleep          time.Duration
@@ -59,6 +63,8 @@ func readBehavior() behavior {
 		switch key {
 		case "stdout":
 			b.stdout = value
+		case "stdout_before":
+			b.stdoutBefore = value
 		case "stderr":
 			b.stderr = value
 		case "exit":
@@ -104,6 +110,9 @@ func main() {
 		// normal behaviour instead of failing outright.
 	}
 
+	if b.stdoutBefore != "" {
+		fmt.Fprintln(os.Stdout, b.stdoutBefore)
+	}
 	if b.sleep > 0 {
 		time.Sleep(b.sleep)
 	}
