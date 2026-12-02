@@ -47,13 +47,14 @@ for v in "$PUBKEY_B64" "$OBSCURED_B64"; do
 done
 
 # Same guards as jarsec_generate_token_secret in
-# scripts/jar-security-keys.sh: the kid is interpolated into Go
-# source, the obscured value must be plain base64. The XOR key is
-# interpolated into a Go string literal too, so it gets the same
-# treatment: a value containing `"` or a newline would break out
-# of the `xorKeyConst = "..."` literal and compile arbitrary Go
-# code into the CI binary.
+# scripts/jar-security-keys.sh: the kid and the public key are
+# interpolated into Go string literals, the obscured value must be
+# plain base64. The XOR key is interpolated into a Go string
+# literal too, so it gets the same treatment: a value containing
+# `"` or a newline would break out of the `xorKeyConst = "..."`
+# literal and compile arbitrary Go code into the CI binary.
 case "$KID" in ''|*[!A-Za-z0-9_.-]*) echo "jar-security: unsafe kid" >&2; exit 1;; esac
+case "$PUBKEY_B64" in ''|*[!A-Za-z0-9+/=]*) echo "jar-security: bad public key" >&2; exit 1;; esac
 case "$OBSCURED_B64" in ''|*[!A-Za-z0-9+/=]*) echo "jar-security: bad obscured secret" >&2; exit 1;; esac
 case "$XOR_KEY" in ''|*[!A-Za-z0-9_.-]*) echo "jar-security: unsafe XOR key" >&2; exit 1;; esac
 

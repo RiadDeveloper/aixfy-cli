@@ -236,16 +236,103 @@ if ($FromDir) {
 # dependency store (dependencies\ or repository\) and cache\, which
 # are user data.
 if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Path $InstallDir | Out-Null }
+# M-3 rollback state. Whether this run backed the old
+# manifest/.sig up (.bak) or installed a new one: the rollback
+# below restores only what this run touched -- a .bak left by an
+# earlier crashed run must never overwrite the untouched installed
+# manifest.
+$ManifestBakCreated = $false
+$ManifestSigBakCreated = $false
+$ManifestInstalled = $false
+$ManifestSigInstalled = $false
+
+# Restore-ManifestBackup: put the manifest (+sig) back the way
+# this run found it -- the .bak copy when one was backed up, or
+# remove a manifest this run installed over a fresh install.
+function Restore-ManifestBackup {
+    $installedManifest = Join-Path $InstallDir ".aixfy-tools-manifest.json"
+    $installedManifestSig = Join-Path $InstallDir ".aixfy-tools-manifest.json.sig"
+    if ($ManifestBakCreated) {
+        $manifestBak = "$installedManifest.bak"
+        if (Test-Path $manifestBak) { Move-Item $manifestBak $installedManifest -Force }
+    } elseif ($ManifestInstalled) {
+        Remove-Item $installedManifest -Force -ErrorAction SilentlyContinue
+    }
+    if ($ManifestSigBakCreated) {
+        $manifestSigBak = "$installedManifestSig.bak"
+        if (Test-Path $manifestSigBak) { Move-Item $manifestSigBak $installedManifestSig -Force }
+    } elseif ($ManifestSigInstalled) {
+        Remove-Item $installedManifestSig -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Restore-Exe: put the previous binary back from its .old backup
+# (used on its own when the install refuses before any tool dir
+# was swapped, and as part of Restore-Install below).
+function Restore-Exe {
+    $oldExe = Join-Path $InstallDir "aixfy.exe.old"
+    if (Test-Path $oldExe) {
+        $exe = Join-Path $InstallDir "aixfy.exe"
+        if (Test-Path $exe) { Remove-Item $exe -Force -ErrorAction SilentlyContinue }
+        try {
+            Move-Item $oldExe $exe
+        } catch {
+            Write-Host "Error: ROLLBACK FAILED -- could not restore the previous aixfy.exe from aixfy.exe.old."
+        }
+    }
+}
+
+# Restore-Install: restore the previous install after a failure
+# past the point of no return (a swap-loop failure, or the R-22
+# doctor gate refusing the install). The gate runs AFTER the
+# tool-dir swaps, so a refused install used to leave the new
+# (mismatched) tool tree under the old manifest and every later
+# build failed; the .old backups are kept until the gate passes
+# (see below), so the old tree can come back here. Any .old
+# present was made by this run -- the pre-swap check below refuses
+# when one is left over from an earlier run -- so restoring every
+# .old found is safe. Best effort throughout: one unrestorable
+# entry must not stop the rest, and the failure is reported, not
+# hidden.
+function Restore-Install {
+    foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
+        $oldTarget = Join-Path $InstallDir "$sub.old"
+        if (Test-Path $oldTarget) {
+            $target = Join-Path $InstallDir $sub
+            if (Test-Path $target) { Remove-Item $target -Recurse -Force -ErrorAction SilentlyContinue }
+            try {
+                Move-Item $oldTarget $target
+            } catch {
+                Write-Host "Error: ROLLBACK FAILED -- could not restore the previous $sub from $sub.old. The install under $InstallDir is incomplete; restore $sub.old by hand or reinstall."
+            }
+        }
+    }
+    Restore-ManifestBackup
+    Restore-Exe
+}
 # Copy to a temp name and rename over the old binary, like install.sh:
 # Copy-Item truncates the destination in place, so replacing a binary
 # that is currently running fails (or corrupts it mid-write); a rename
 # swaps the name and the running process keeps its old file.
+# M-3: a leftover aixfy.exe.old is the only copy of the previous
+# binary -- same rule as the tool dirs below -- so refuse loudly
+# instead of deleting it.
+$oldExe = Join-Path $InstallDir "aixfy.exe.old"
+if (Test-Path $oldExe) {
+    throw "A previous install left $oldExe behind (its rollback backup) -- refusing to delete the only copy of the previous binary. Restore it by hand (move it back to aixfy.exe) or remove it once you have checked it, then reinstall."
+}
 $newExe = Join-Path $InstallDir "aixfy.exe.new"
 Copy-Item (Join-Path $Stage "aixfy.exe") $newExe -Force
+$exeTarget = Join-Path $InstallDir "aixfy.exe"
+# Back the old binary up before replacing it, so a refused install
+# below can restore it along with the tool tree (M-3). The backup
+# is deleted once the R-22 gate passes.
+if (Test-Path $exeTarget) { Move-Item $exeTarget $oldExe }
 try {
-    Move-Item $newExe (Join-Path $InstallDir "aixfy.exe") -Force
+    Move-Item $newExe $exeTarget -Force
 } catch {
     Remove-Item $newExe -Force -ErrorAction SilentlyContinue
+    Restore-Exe
     throw "Could not replace aixfy.exe -- is another aixfy process running? Close it and run the installer again. ($($_.Exception.Message))"
 }
 # The shipped icon is installed only when there is none yet: in a
@@ -263,6 +350,10 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
         # instead: the user restores it by hand (move it back to
         # $sub) or removes it once they have checked it, then
         # reinstalls.
+        # The binary above was already swapped: put the old one back
+        # (the tool dirs themselves are left alone for the user to
+        # restore by hand, per the message below).
+        Restore-Exe
         throw "A previous install left $oldTarget behind (its rollback backup) -- refusing to delete the only copy of the previous $sub. Restore it by hand (move it back to $sub) or remove it once you have checked it, then reinstall."
     }
 }
@@ -283,16 +374,29 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
             Copy-Item $source $newTarget -Recurse
         } catch {
             if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
+            Restore-Install
             throw
         }
-        if (Test-Path $target) { Move-Item $target $oldTarget }
+        if (Test-Path $target) {
+            try {
+                Move-Item $target $oldTarget
+            } catch {
+                if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
+                Restore-Install
+                throw
+            }
+        }
         try {
             Move-Item $newTarget $target
         } catch {
-            if (Test-Path $oldTarget) { Move-Item $oldTarget $target }
+            if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
+            Restore-Install
             throw
         }
-        if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
+        # M-3: the .old backup is NOT deleted here any more. It is
+        # kept until the R-22 doctor gate below passes, so a refused
+        # install can restore the previous tool tree; the gate's
+        # success path deletes the backups.
     }
 }
 # R2-J4: the signed tools manifest (+sig), when the stage carries it
@@ -311,25 +415,41 @@ if (Test-Path $stageManifest) {
     $installedManifestSig = Join-Path $InstallDir ".aixfy-tools-manifest.json.sig"
     $manifestBak = "$installedManifest.bak"
     $manifestSigBak = "$installedManifestSig.bak"
-    if (Test-Path $installedManifest) { Copy-Item $installedManifest $manifestBak -Force }
-    if (Test-Path $installedManifestSig) { Copy-Item $installedManifestSig $manifestSigBak -Force }
+    # The old manifest is backed up first, so even a copy failure
+    # here restores the previous manifest instead of leaving new
+    # tools under the old manifest (or vice versa). The .bak files
+    # are kept until the R-22 gate below passes (M-3), not deleted
+    # here.
+    if (Test-Path $installedManifest) { Copy-Item $installedManifest $manifestBak -Force; $ManifestBakCreated = $true }
+    if (Test-Path $installedManifestSig) { Copy-Item $installedManifestSig $manifestSigBak -Force; $ManifestSigBakCreated = $true }
     try {
         Copy-Item $stageManifest $installedManifest -Force
+        $ManifestInstalled = $true
         $stageManifestSig = Join-Path $Stage ".aixfy-tools-manifest.json.sig"
-        if (Test-Path $stageManifestSig) { Copy-Item $stageManifestSig $installedManifestSig -Force }
+        if (Test-Path $stageManifestSig) {
+            Copy-Item $stageManifestSig $installedManifestSig -Force
+            $ManifestSigInstalled = $true
+        } else {
+            # D-04: the staged manifest ships no .sig -- remove a
+            # stale installed one. It belongs to the old manifest
+            # and would fail verification against the new one (the
+            # same hazard the upgrade flow's
+            # applyToolUpdateWithSig handles). The old .sig is
+            # backed up above, so a refused install below restores
+            # it.
+            Remove-Item $installedManifestSig -Force -ErrorAction SilentlyContinue
+        }
     } catch {
-        if (Test-Path $manifestBak) { Move-Item $manifestBak $installedManifest -Force }
-        if (Test-Path $manifestSigBak) { Move-Item $manifestSigBak $installedManifestSig -Force }
-        throw "Could not install the tools manifest -- the previous manifest was restored. ($($_.Exception.Message))"
+        Restore-Install
+        throw "Could not install the tools manifest -- the previous install was restored. ($($_.Exception.Message))"
     }
-    Remove-Item $manifestBak -Force -ErrorAction SilentlyContinue
-    Remove-Item $manifestSigBak -Force -ErrorAction SilentlyContinue
 }
 # Verify the install actually landed: a partial copy must fail loudly
 # here, not surface later as a mysterious build failure.
 $missingInstalled = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path (Join-Path $InstallDir $_)) }
 if (-not (Test-Path (Join-Path $InstallDir "aixfy.exe"))) { $missingInstalled += "aixfy.exe" }
 if ($missingInstalled) {
+    Restore-Install
     throw "Install incomplete -- missing under $InstallDir: $($missingInstalled -join ', ')."
 }
 Remove-Item $Stage -Recurse -Force
@@ -361,12 +481,14 @@ $doctorOut = & $installedExe doctor 2>&1 | Out-String
 # "missing:" — so this cannot trip on a missing jar.
 $failedManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match "✗") -and ($_ -match "jar security:") }
 if ($failedManifest) {
-    throw "The installed tools manifest does not match the installed tool tree:`n$($failedManifest -join "`n") Refusing to install. Restore the release files and re-run the installer."
+    Restore-Install
+    throw "The installed tools manifest does not match the installed tool tree:`n$($failedManifest -join "`n") Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
 }
 $manifestLine = ($doctorOut -split "`n") | Where-Object { $_ -match "Signed tools manifest" } | Select-Object -First 1
 if ($manifestLine) {
     if ($manifestLine -match "✗") {
-        throw "The installed tools manifest FAILED verification:$($manifestLine -replace '^.*Signed tools manifest','') Refusing to install a tool tree whose manifest does not match it. Restore the release files and re-run the installer (or run `aixfy upgrade --force` once a signed release is available)."
+        Restore-Install
+        throw "The installed tools manifest FAILED verification:$($manifestLine -replace '^.*Signed tools manifest','') Refusing to install a tool tree whose manifest does not match it. The previous install has been restored; restore the release files and re-run the installer (or run `aixfy upgrade --force` once a signed release is available)."
     } elseif ($manifestLine -match "⚠") {
         Write-Host "Warning:$($manifestLine -replace '^.*Signed tools manifest','')"
     } else {
@@ -375,6 +497,18 @@ if ($manifestLine) {
 } else {
     Write-Host "Warning: could not probe the signed tools manifest (doctor reported no manifest check) -- own jars run without the manifest hash check."
 }
+
+# The R-22 gate passed: the new tree matches its manifest, so the
+# rollback backups are no longer needed. They are deleted here,
+# not in the swap loop above (M-3), so a refused install can still
+# restore the previous tree.
+foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
+    $oldTarget = Join-Path $InstallDir "$sub.old"
+    if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
+}
+Remove-Item (Join-Path $InstallDir "aixfy.exe.old") -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json.bak") -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json.sig.bak") -Force -ErrorAction SilentlyContinue
 
 Write-Host "Installed AIXFY $Version to $InstallDir"
 

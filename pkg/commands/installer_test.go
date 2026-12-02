@@ -26,8 +26,21 @@ func fakeDist(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	// A stand-in for the real binary: it only needs to run --help.
-	fake := "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo \"aixfy test binary\"; exit 0; fi\necho \"aixfy test binary\"\n"
+	// A stand-in for the real binary: it only needs to run --help,
+	// and to emulate `doctor`'s manifest lines well enough for the
+	// R-22 gate in install.sh: a processor jar containing
+	// "tampered" fails with a jar-security line, a signed manifest
+	// reports valid, an unsigned one warns, and no manifest at all
+	// prints no manifest line.
+	fake := "#!/bin/sh\n" +
+		"DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n" +
+		"if [ \"$1\" = \"--help\" ]; then echo \"aixfy test binary\"; exit 0; fi\n" +
+		"if [ \"$1\" = \"doctor\" ]; then\n" +
+		"  if grep -q tampered \"$DIR/tools/aixfy-processor.jar\" 2>/dev/null; then echo \"\u2717 Annotation processor jar \u2014 failed verification: jar security: tools manifest hash check failed\"; exit 1; fi\n" +
+		"  if [ -f \"$DIR/.aixfy-tools-manifest.json\" ]; then if [ -f \"$DIR/.aixfy-tools-manifest.json.sig\" ]; then echo \"\u2713 Signed tools manifest \u2014 signature valid, processor jar hash-checked\"; else echo \"\u26a0 Signed tools manifest \u2014 no signature: manifest is UNVERIFIED\"; fi; fi\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"echo \"aixfy test binary\"\n"
 	if err := os.WriteFile(filepath.Join(dist, "aixfy"), []byte(fake), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +51,30 @@ func fakeDist(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dist
+}
+
+// distProcessor writes tools/aixfy-processor.jar with the given
+// marker content into dist. The fake binary's doctor fails the
+// R-22 gate when the marker contains "tampered".
+func distProcessor(t *testing.T, dist, marker string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dist, "tools", "aixfy-processor.jar"), []byte(marker), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// distManifest writes a fake signed-manifest pair into dist: the
+// manifest itself, plus its .sig when sig is true.
+func distManifest(t *testing.T, dist, manifest string, sig bool) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dist, ".aixfy-tools-manifest.json"), []byte(manifest), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if sig {
+		if err := os.WriteFile(filepath.Join(dist, ".aixfy-tools-manifest.json.sig"), []byte("sig"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func runInstallSh(t *testing.T, home, dist string, args ...string) (string, error) {
@@ -214,5 +251,106 @@ func TestInstallShFreshShellFindsAixfy(t *testing.T) {
 	}
 	if !strings.Contains(string(out), filepath.Join(home, ".aixfy", "aixfy")) {
 		t.Errorf("fresh shell resolved aixfy to %q, want the installed path", string(out))
+	}
+}
+
+// TestInstallShTamperedJarRollsBack (M-3): a --from-dir install
+// whose processor jar does not match the installed manifest is
+// refused by the R-22 doctor gate — and the refusal must leave the
+// previous install intact, not a tampered tool tree under the old
+// manifest. Reproduces the review's live scenario: a good signed
+// install, then an install from a dist with a tampered processor
+// jar and no manifest.
+func TestInstallShTamperedJarRollsBack(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
+	}
+	home := t.TempDir()
+	installDir := filepath.Join(home, ".aixfy")
+
+	// Good signed install first.
+	good := fakeDist(t)
+	distProcessor(t, good, "good-processor-jar")
+	distManifest(t, good, `{"version":"good"}`, true)
+	if out, err := runInstallSh(t, home, good, "--no-modify-path"); err != nil {
+		t.Fatalf("good install failed: %v\n%s", err, out)
+	}
+
+	// Tampered reinstall: tampered processor jar, NO manifest.
+	bad := fakeDist(t)
+	distProcessor(t, bad, "tampered-processor-jar")
+	out, err := runInstallSh(t, home, bad, "--no-modify-path")
+	if err == nil {
+		t.Fatalf("tampered install succeeded, want refusal:\n%s", out)
+	}
+	if !strings.Contains(out, "Refusing to install") {
+		t.Errorf("refused install does not say so:\n%s", out)
+	}
+
+	// The old tool tree is intact: the good processor jar is back,
+	// the old manifest + sig are back, and no rollback backup is
+	// left behind.
+	if got, _ := os.ReadFile(filepath.Join(installDir, "tools", "aixfy-processor.jar")); string(got) != "good-processor-jar" {
+		t.Errorf("processor jar after refused install is %q, want the good jar back", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(installDir, ".aixfy-tools-manifest.json")); string(got) != `{"version":"good"}` {
+		t.Errorf("manifest after refused install is %q, want the good manifest back", got)
+	}
+	if _, err := os.Stat(filepath.Join(installDir, ".aixfy-tools-manifest.json.sig")); err != nil {
+		t.Errorf("manifest .sig missing after refused install: %v", err)
+	}
+	for _, name := range []string{"platform.old", "runtime.old", "compilers.old", "optimizers.old", "tools.old", "aixfy.old", ".aixfy-tools-manifest.json.bak", ".aixfy-tools-manifest.json.sig.bak"} {
+		if _, err := os.Stat(filepath.Join(installDir, name)); !os.IsNotExist(err) {
+			t.Errorf("rollback backup %s left behind after refused install", name)
+		}
+	}
+	// And the restored install still verifies: doctor passes and
+	// reports the manifest check.
+	doctorOut, err := exec.Command(filepath.Join(installDir, "aixfy"), "doctor").CombinedOutput()
+	if err != nil {
+		t.Errorf("doctor on the restored install failed: %v\n%s", err, doctorOut)
+	}
+	if !strings.Contains(string(doctorOut), "Signed tools manifest") {
+		t.Errorf("doctor on the restored install reports no manifest check:\n%s", doctorOut)
+	}
+}
+
+// TestInstallShManifestWithoutSigRemovesStaleSig (D-04): a staged
+// manifest that ships no .sig must not leave the old manifest's
+// .sig in place — it would fail verification against the new
+// manifest on every later build.
+func TestInstallShManifestWithoutSigRemovesStaleSig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
+	}
+	home := t.TempDir()
+	installDir := filepath.Join(home, ".aixfy")
+
+	// Signed install first: manifest + .sig.
+	signed := fakeDist(t)
+	distProcessor(t, signed, "good-processor-jar")
+	distManifest(t, signed, `{"version":"v1"}`, true)
+	if out, err := runInstallSh(t, home, signed, "--no-modify-path"); err != nil {
+		t.Fatalf("signed install failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(installDir, ".aixfy-tools-manifest.json.sig")); err != nil {
+		t.Fatalf("signed install left no .sig: %v", err)
+	}
+
+	// Reinstall with a new manifest but NO .sig: the install
+	// succeeds (an unsigned manifest only warns) and the stale
+	// .sig must be gone.
+	unsigned := fakeDist(t)
+	distProcessor(t, unsigned, "good-processor-jar")
+	distManifest(t, unsigned, `{"version":"v2"}`, false)
+	out, err := runInstallSh(t, home, unsigned, "--no-modify-path")
+	if err != nil {
+		t.Fatalf("unsigned-manifest install failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(installDir, ".aixfy-tools-manifest.json.sig")); !os.IsNotExist(err) {
+		t.Errorf("stale manifest .sig still installed after a manifest without one")
+	}
+	if got, _ := os.ReadFile(filepath.Join(installDir, ".aixfy-tools-manifest.json")); string(got) != `{"version":"v2"}` {
+		t.Errorf("manifest after reinstall is %q, want v2", got)
 	}
 }

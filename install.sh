@@ -351,13 +351,86 @@ chmod 755 "$STAGE/aixfy"
 # dependency store (dependencies/ or repository/) and cache/, which
 # are user data.
 mkdir -p "$INSTALL_DIR"
+# M-3 rollback state. Whether this run backed the old
+# manifest/.sig up (.bak) or installed a new one: the rollback
+# below restores only what this run touched — a .bak left by an
+# earlier crashed run must never overwrite the untouched installed
+# manifest.
+MANIFEST_BAK=false
+MANIFEST_SIG_BAK=false
+MANIFEST_INSTALLED=false
+MANIFEST_SIG_INSTALLED=false
+
+# restore_manifest_backup: put the manifest (+sig) back the way
+# this run found it — the .bak copy when one was backed up, or
+# remove a manifest this run installed over a fresh install.
+restore_manifest_backup() {
+  if $MANIFEST_BAK; then
+    if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json.bak" ]; then mv "$INSTALL_DIR/.aixfy-tools-manifest.json.bak" "$INSTALL_DIR/.aixfy-tools-manifest.json"; fi
+  elif $MANIFEST_INSTALLED; then
+    rm -f "$INSTALL_DIR/.aixfy-tools-manifest.json"
+  fi
+  if $MANIFEST_SIG_BAK; then
+    if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak" ]; then mv "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"; fi
+  elif $MANIFEST_SIG_INSTALLED; then
+    rm -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"
+  fi
+}
+
+# rollback_binary: put the previous binary back from its .old
+# backup (used on its own when the install refuses before any tool
+# dir was swapped, and as part of rollback_install below).
+rollback_binary() {
+  if [ -f "$INSTALL_DIR/aixfy.old" ]; then
+    rm -f "$INSTALL_DIR/aixfy"
+    if ! mv "$INSTALL_DIR/aixfy.old" "$INSTALL_DIR/aixfy"; then
+      echo "Error: ROLLBACK FAILED — could not restore the previous aixfy binary from aixfy.old."
+    fi
+  fi
+}
+
+# rollback_install: restore the previous install after a failure
+# past the point of no return (a swap-loop failure, or the R-22
+# doctor gate refusing the install). The gate runs AFTER the
+# tool-dir swaps, so a refused install used to leave the new
+# (mismatched) tool tree under the old manifest and every later
+# build failed; the .old backups are kept until the gate passes
+# (see below), so the old tree can come back here. Any .old
+# present was made by this run — the pre-swap check below refuses
+# when one is left over from an earlier run — so restoring every
+# .old found is safe. Best effort throughout: one unrestorable
+# entry must not stop the rest, and the failure is reported, not
+# hidden.
+rollback_install() {
+  for sub in platform runtime compilers optimizers tools; do
+    if [ -d "$INSTALL_DIR/$sub.old" ]; then
+      rm -rf "$INSTALL_DIR/$sub"
+      if ! mv "$INSTALL_DIR/$sub.old" "$INSTALL_DIR/$sub"; then
+        echo "Error: ROLLBACK FAILED — could not restore the previous $sub/ from $sub.old. The install under $INSTALL_DIR is incomplete; restore $sub.old by hand or reinstall."
+      fi
+    fi
+  done
+  restore_manifest_backup
+  rollback_binary
+}
 # Copy to a temp name and rename over the old binary: cp truncates
 # the destination in place, so replacing a binary that is currently
 # running fails with "Text file busy" (or worse, corrupts it
 # mid-write); rename swaps the name atomically and the running
 # process keeps its old inode.
+# M-3: a leftover aixfy.old is the only copy of the previous
+# binary — same rule as the tool dirs below — so refuse loudly
+# instead of deleting it.
+if [ -e "$INSTALL_DIR/aixfy.old" ]; then
+  echo "Error: a previous install left $INSTALL_DIR/aixfy.old behind (its rollback backup) — refusing to delete the only copy of the previous binary. Restore it by hand (mv aixfy.old aixfy) or remove it once you have checked it, then reinstall."
+  exit 1
+fi
 cp "$STAGE/aixfy" "$INSTALL_DIR/aixfy.new"
 chmod 755 "$INSTALL_DIR/aixfy.new"
+# Back the old binary up before replacing it, so a refused install
+# below can restore it along with the tool tree (M-3). The backup
+# is deleted once the R-22 gate passes.
+if [ -f "$INSTALL_DIR/aixfy" ]; then mv "$INSTALL_DIR/aixfy" "$INSTALL_DIR/aixfy.old"; fi
 mv "$INSTALL_DIR/aixfy.new" "$INSTALL_DIR/aixfy"
 # The shipped icon is installed only when there is none yet: in a
 # portable install the user's own default icon lives at this same
@@ -372,6 +445,10 @@ for sub in platform runtime compilers optimizers tools; do
     # restores it by hand (mv $sub.old $sub) or removes it once
     # they have checked it, then reinstalls.
     echo "Error: a previous install left $INSTALL_DIR/$sub.old behind (its rollback backup) — refusing to delete the only copy of the previous $sub/. Restore it by hand (mv $sub.old $sub) or remove it once you have checked it, then reinstall."
+    # The binary above was already swapped: put the old one back
+    # (the tool dirs themselves are left alone for the user to
+    # restore by hand, per the message above).
+    rollback_binary
     exit 1
   fi
 done
@@ -385,6 +462,7 @@ for sub in platform runtime compilers optimizers tools; do
     if ! cp -R "$STAGE/$sub" "$INSTALL_DIR/$sub.new"; then
       echo "Error: failed to install $sub/."
       rm -rf "$INSTALL_DIR/$sub.new"
+      rollback_install
       exit 1
     fi
     if [ -d "$INSTALL_DIR/$sub" ]; then
@@ -395,25 +473,20 @@ for sub in platform runtime compilers optimizers tools; do
       if ! mv "$INSTALL_DIR/$sub" "$INSTALL_DIR/$sub.old"; then
         echo "Error: failed to install $sub/ (could not move the old $sub/ aside)."
         rm -rf "$INSTALL_DIR/$sub.new"
+        rollback_install
         exit 1
       fi
     fi
     if ! mv "$INSTALL_DIR/$sub.new" "$INSTALL_DIR/$sub"; then
       echo "Error: failed to install $sub/."
-      # The rollback must not fail silently: if the old dir cannot
-      # be restored either, the install is left with neither version
-      # in place, and the user must hear that — not assume the old
-      # install is still there.
-      if [ -d "$INSTALL_DIR/$sub.old" ]; then
-        if ! mv "$INSTALL_DIR/$sub.old" "$INSTALL_DIR/$sub"; then
-          echo "Error: ROLLBACK FAILED — could not restore the previous $sub/ from $sub.old. The install under $INSTALL_DIR is incomplete; restore $sub.old by hand or reinstall."
-        fi
-      else
-        echo "Error: ROLLBACK FAILED — the previous $sub/ is gone and no backup remains. The install under $INSTALL_DIR is incomplete; reinstall."
-      fi
+      rm -rf "$INSTALL_DIR/$sub.new"
+      rollback_install
       exit 1
     fi
-    rm -rf "$INSTALL_DIR/$sub.old"
+    # M-3: the .old backup is NOT deleted here any more. It is kept
+    # until the R-22 doctor gate below passes, so a refused install
+    # can restore the previous tool tree; the gate's success path
+    # deletes the backups.
   fi
 done
 # R2-J4: the signed tools manifest (+sig), when the stage carries
@@ -426,26 +499,35 @@ done
 # previous manifest instead of leaving new tools under the old
 # manifest (or vice versa). A fresh install without a manifest
 # still never activates layer-1 jar enforcement.
-restore_manifest_backup() {
-  if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json.bak" ]; then mv "$INSTALL_DIR/.aixfy-tools-manifest.json.bak" "$INSTALL_DIR/.aixfy-tools-manifest.json"; fi
-  if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak" ]; then mv "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"; fi
-}
 if [ -f "$STAGE/.aixfy-tools-manifest.json" ]; then
-  if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json" ]; then cp "$INSTALL_DIR/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json.bak"; fi
-  if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig" ]; then cp "$INSTALL_DIR/.aixfy-tools-manifest.json.sig" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak"; fi
+  # The old manifest is backed up first, so even a copy failure
+  # here restores the previous manifest instead of leaving new
+  # tools under the old manifest (or vice versa). The .bak files
+  # are kept until the R-22 gate below passes (M-3), not deleted
+  # here.
+  if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json" ]; then cp "$INSTALL_DIR/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json.bak"; MANIFEST_BAK=true; fi
+  if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig" ]; then cp "$INSTALL_DIR/.aixfy-tools-manifest.json.sig" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak"; MANIFEST_SIG_BAK=true; fi
   if ! cp "$STAGE/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json"; then
-    echo "Error: failed to install the tools manifest — restoring the previous one."
-    restore_manifest_backup
+    echo "Error: failed to install the tools manifest — restoring the previous install."
+    rollback_install
     exit 1
   fi
+  MANIFEST_INSTALLED=true
   if [ -f "$STAGE/.aixfy-tools-manifest.json.sig" ]; then
     if ! cp "$STAGE/.aixfy-tools-manifest.json.sig" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"; then
-      echo "Error: failed to install the tools manifest signature — restoring the previous manifest."
-      restore_manifest_backup
+      echo "Error: failed to install the tools manifest signature — restoring the previous install."
+      rollback_install
       exit 1
     fi
+    MANIFEST_SIG_INSTALLED=true
+  else
+    # D-04: the staged manifest ships no .sig — remove a stale
+    # installed one. It belongs to the old manifest and would fail
+    # verification against the new one (the same hazard the
+    # upgrade flow's applyToolUpdateWithSig handles). The old .sig
+    # is backed up above, so a refused install below restores it.
+    rm -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"
   fi
-  rm -f "$INSTALL_DIR/.aixfy-tools-manifest.json.bak" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak"
 fi
 rm -rf "$STAGE"
 
@@ -458,6 +540,7 @@ for sub in platform runtime compilers optimizers tools; do
 done
 if [ -n "$missing" ]; then
   echo "Error: install incomplete — missing under $INSTALL_DIR:$missing."
+  rollback_install
   exit 1
 fi
 
@@ -488,7 +571,8 @@ doctor_out="$("$INSTALL_DIR/aixfy" doctor 2>&1 || true)"
 if printf '%s\n' "$doctor_out" | grep '✗' | grep -q 'jar security:'; then
   echo "Error: the installed tools manifest does not match the installed tool tree:"
   printf '%s\n' "$doctor_out" | grep '✗' | grep 'jar security:'
-  echo "Refusing to install. Restore the release files and re-run the installer."
+  echo "Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+  rollback_install
   exit 1
 fi
 manifest_line="$(printf '%s\n' "$doctor_out" | grep 'Signed tools manifest' | head -n 1 || true)"
@@ -496,7 +580,8 @@ if [ -n "$manifest_line" ]; then
   case "$manifest_line" in
     *"✗"*)
       echo "Error: the installed tools manifest FAILED verification:${manifest_line#*Signed tools manifest}"
-      echo "Refusing to install a tool tree whose manifest does not match it. Restore the release files and re-run the installer (or run \`aixfy upgrade --force\` once a signed release is available)."
+      echo "Refusing to install a tool tree whose manifest does not match it. The previous install has been restored; restore the release files and re-run the installer (or run \`aixfy upgrade --force\` once a signed release is available)."
+      rollback_install
       exit 1
       ;;
     *"⚠"*)
@@ -509,6 +594,15 @@ if [ -n "$manifest_line" ]; then
 else
   echo "Warning: could not probe the signed tools manifest (doctor reported no manifest check) — own jars run without the manifest hash check."
 fi
+
+# The R-22 gate passed: the new tree matches its manifest, so the
+# rollback backups are no longer needed. They are deleted here,
+# not in the swap loop above (M-3), so a refused install can still
+# restore the previous tree.
+for sub in platform runtime compilers optimizers tools; do
+  rm -rf "$INSTALL_DIR/$sub.old"
+done
+rm -f "$INSTALL_DIR/aixfy.old" "$INSTALL_DIR/.aixfy-tools-manifest.json.bak" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak"
 
 echo "Installed AIXFY $VERSION to $INSTALL_DIR"
 

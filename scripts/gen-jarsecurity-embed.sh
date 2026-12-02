@@ -46,6 +46,13 @@ done
 # a newline would break out of the `embeddedKeyID = "..."` literal
 # (same class of gap the CI script guards the XOR key against).
 case "$KID" in ''|*[!A-Za-z0-9_.-]*) echo "jar-security: unsafe kid" >&2; exit 1;; esac
+# D-02: the public key and the obscured secret are interpolated
+# into Go string literals too, so they get the same charset guard.
+# Both are base64 by construction (openssl / python b64encode in
+# jar-security-keys.sh), but a corrupt key file must fail here
+# rather than break out of the generated literal.
+case "$PUBKEY_B64" in ''|*[!A-Za-z0-9+/=]*) echo "jar-security: bad public key" >&2; exit 1;; esac
+case "$OBSCURED_B64" in ''|*[!A-Za-z0-9+/=]*) echo "jar-security: bad obscured secret" >&2; exit 1;; esac
 
 mkdir -p "$(dirname "$OUT")"
 {
