@@ -27,6 +27,35 @@ var uninstallOsExecutable = os.Executable
 // cannot exercise.
 var gradleStopRunner = runGradleStop
 
+// gradleStopTimeout bounds one distribution's --stop; gradleStopTotalTimeout
+// bounds all of them together (B-F4): without the shared budget a hung
+// --stop could stall the uninstall for 60 s per distribution.
+var gradleStopTimeout = 60 * time.Second
+var gradleStopTotalTimeout = 2 * time.Minute
+
+// selfDeleteVerifyTimeout bounds the production wait for the detached
+// Windows self-delete helper to actually remove the install root
+// (B-F5): the helper retries for ~22 s, so 30 s covers a slow but
+// working helper with room to spare.
+var selfDeleteVerifyTimeout = 30 * time.Second
+
+// pollForRemoval reports whether path disappears within timeout,
+// polling every 200 ms. The Windows self-delete helper runs after
+// this process exits, so Run uses it to verify a scheduled removal
+// instead of trusting the spawn.
+func pollForRemoval(path string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // uninstallTarget is one thing `aixfy uninstall` removes: a
 // directory (the install root, the data dir, the Gradle cache) or
 // the PATH entry (not a file — handled by the platform code).
@@ -132,9 +161,10 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 	// and by the deferred helper on Windows. On Windows the
 	// removal may only be scheduled (the helper deletes the exe
 	// and the root after this process exits), so a scheduled
-	// removal is reported honestly below — never as done — and
-	// entries the helper will retry are warnings, not leftovers
-	// to delete by hand.
+	// removal is verified below by polling for the root — never
+	// reported as done on the spawn alone — and entries the
+	// helper will retry are warnings, not leftovers to delete
+	// by hand.
 	selfDeleteScheduled, err := removeInstallRoot(installRoot, exePath)
 	if err != nil {
 		if selfDeleteScheduled {
@@ -144,6 +174,27 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 		}
 	} else if !selfDeleteScheduled {
 		removed = append(removed, fmt.Sprintf("install root (%s)", installRoot))
+	}
+	if selfDeleteScheduled {
+		// The helper runs after this process exits, so a
+		// scheduled removal is not a completed one until the
+		// root is actually gone: poll for it instead of
+		// reporting success on a promise. If the root survives
+		// the wait, the uninstall fails honestly, with the
+		// helper's log as the evidence, and the exit code says
+		// so — a script checking $? no longer concludes success
+		// for an install that is still on disk.
+		if pollForRemoval(installRoot, selfDeleteVerifyTimeout) {
+			removed = append(removed, fmt.Sprintf("install root (%s)", installRoot))
+		} else {
+			msg := fmt.Sprintf("install root (%s): the scheduled removal did not finish within %s — the install root is still there", installRoot, selfDeleteVerifyTimeout)
+			if log, logErr := os.ReadFile(filepath.Join(installRoot, selfDeleteLogName)); logErr == nil && strings.TrimSpace(string(log)) != "" {
+				msg += fmt.Sprintf(" — helper log:\n%s", strings.TrimSpace(string(log)))
+			} else {
+				msg += fmt.Sprintf(" — check the helper log at %s", filepath.Join(installRoot, selfDeleteLogName))
+			}
+			failed = append(failed, msg)
+		}
 	}
 
 	// A system-wide install keeps its binary outside the tree
@@ -168,16 +219,6 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 		}
 		u.lgr.Err("Uninstall finished with leftovers (listed above) — delete those by hand.")
 		return 1
-	}
-	if selfDeleteScheduled {
-		// The install root is gone only once the detached helper
-		// runs after this process exits, and the helper is never
-		// verified — so say exactly that instead of claiming a
-		// full uninstall. The helper logs every attempt inside
-		// the root (see selfDeleteLogName): if the root survives,
-		// that log is where the reason is.
-		u.lgr.Info(fmt.Sprintf("Aixfy is uninstalled. The install root (%s) is removed after this process exits — check that it is gone; if it survives, the helper's log is at %s.", installRoot, filepath.Join(installRoot, selfDeleteLogName)))
-		return 0
 	}
 	u.lgr.Info("Aixfy is fully uninstalled.")
 	return 0
@@ -251,17 +292,35 @@ func gradleStopScripts(gradleHome string) []string {
 	return rest
 }
 
-// quoteCmdArg quotes one argument for cmd.exe. The Windows
-// self-delete helper and the gradle.bat --stop call both run
-// through cmd.exe, whose parser expands %VAR%, splits on & and
-// treats ^ as an escape — and Go's own quoting
-// (syscall.EscapeArg) only handles spaces and quotes, so a
-// profile/install path with % & ^ would be mangled before the
-// command ever runs. Inside double quotes & ^ | < > are literal,
-// and % is doubled so cmd passes it through instead of expanding
-// it. A double quote cannot be represented and is refused —
-// callers check for it and warn instead of guessing.
+// quoteCmdArg quotes one argument for cmd.exe's command-line parser
+// (cmd /C ...). Inside double quotes & ^ | < > ( ) are literal, and a
+// lone % is literal too: cmd only expands % as part of a %NAME% pair,
+// scanned in a single left-to-right pass. Doubling % to %% does NOT
+// collapse there — that is a batch-file rule only (SS64: at the
+// command line "doubling a percent character is not needed and will
+// not work as an escape") — so %% would reach the program literally
+// and a path like C:\Users\R%26D\... would be looked up as
+// C:\Users\R%%26D\... (M-2). A double quote cannot be represented
+// and is refused. One limit stays: a %NAME% pair that names a real
+// environment variable WILL expand, so a path containing such a pair
+// must never be placed on a /C line at all — the helpers that carry
+// user paths use generated batch files (quoteBatchArg) instead, and
+// only a wrapper's own path, once, goes on a /C line.
 func quoteCmdArg(s string) (string, error) {
+	if strings.Contains(s, `"`) {
+		return "", fmt.Errorf("path %q contains a double quote, which cannot be passed to cmd.exe", s)
+	}
+	return `"` + s + `"`, nil
+}
+
+// quoteBatchArg quotes one argument for a batch file: inside a .bat
+// the batch parser DOES collapse %% to %, so a literal % is doubled
+// there — the exact opposite of quoteCmdArg's command-line rule.
+// Parens pass through untouched: a batch file has no parenthesised
+// block in the helpers that use this (see selfDeleteScript), and on
+// a plain line a quoted ( or ) is literal to cmd. A double quote
+// cannot be represented and is refused, as in quoteCmdArg.
+func quoteBatchArg(s string) (string, error) {
 	if strings.Contains(s, `"`) {
 		return "", fmt.Errorf("path %q contains a double quote, which cannot be passed to cmd.exe", s)
 	}
@@ -273,27 +332,45 @@ func quoteCmdArg(s string) (string, error) {
 // there. The log is deleted with the root on success, so it only
 // survives when the helper failed — which is exactly when the
 // failure message needs it to say why. The helper writes it
-// itself (see selfDeleteCmdLine); waitForRemoval in the tests
+// itself (see selfDeleteScript); waitForRemoval in the tests
 // dumps it when the root survives.
 const selfDeleteLogName = ".aixfy-self-delete.log"
 
-// selfDeleteCmdLine builds the command line the detached Windows
+// selfDeleteScript builds the batch file the detached Windows
 // helper runs (see scheduleSelfDelete): wait ~2 s for this process
 // to exit, then try up to 10 times — deleting the running binary
 // and the install root, with ~2 s between attempts — until both
 // are gone. One attempt is not enough: a file locked by an AV
 // scan, an open editor or a concurrent build fails the first
 // del/rmdir, and a single attempt would leave the whole root
-// behind. `exit /b 0` ends the helper as soon as both are gone;
-// after the last attempt the helper logs FAILED and exits, and
-// the root stays — the uninstall reports that the removal was
-// only scheduled, never that it is done (see Run). Every attempt
-// is appended to logPath (inside the root, so it vanishes with a
+// behind. After the last attempt the helper logs FAILED and exits
+// 1, and the root stays — the uninstall polls for the root and
+// fails honestly when it survives (see Run). Every attempt is
+// appended to logPath (inside the root, so it vanishes with a
 // successful removal and survives exactly when the removal
 // failed), because a silent helper that deletes nothing is
 // otherwise undiagnosable — the CI run 46821197289 failure was
 // exactly that: the helper exited 0, the root survived 30 s, and
 // nothing anywhere said why.
+//
+// The script is a batch FILE, not a cmd /C line, and it has no
+// parenthesised block anywhere — both are load-bearing:
+//
+//   - % (M-2): the old helper was a cmd /C string built with
+//     quoteCmdArg doubling % to %%, which the command-line parser
+//     never collapses — a profile like C:\Users\R%26D\... was
+//     looked up as R%%26D, nothing was deleted, and the
+//     `if not exist` check on the same mangled path was trivially
+//     true on attempt 1. In a batch file %% DOES collapse to %,
+//     so quoteBatchArg's doubling is correct here.
+//   - ( ) (B-F2): the old helper put the quoted paths inside a
+//     `for /l %i in (1,1,10) do ( ... )` body, and cmd's block
+//     scan treats a literal ) as the block end even inside a
+//     quoted string — C:\Program Files (x86)\... died at parse
+//     time with ") was unexpected at this time" before logging
+//     anything. The retry loop here is labels + goto instead, so
+//     no path ever sits inside a (...) block and a quoted paren
+//     is literal on its plain line.
 //
 // The rmdir MUST NOT redirect into the log: `rmdir /s /q <root>
 // >>log` holds the log open as rmdir's own redirection target
@@ -303,24 +380,91 @@ const selfDeleteLogName = ".aixfy-self-delete.log"
 // survives with only the log in it. CI run 46835420212 proved
 // exactly that pattern. So rmdir's output goes to NUL, and the
 // per-attempt outcome is recorded after it with `if exist <root>
-// echo attempt %i: root still exists>>log` — echo opens and
-// closes the log between deletions, so nothing holds it open
-// during the delete. `del` keeps its log redirect: it deletes
-// the binary, never the log.
-func selfDeleteCmdLine(exePath, installRoot, logPath string) (string, error) {
-	qExe, err := quoteCmdArg(exePath)
+// echo ...>>log` — echo opens and closes the log between
+// deletions, so nothing holds it open during the delete. `del`
+// keeps its log redirect: it deletes the binary, never the log.
+//
+// The file uses CRLF line endings: cmd's GOTO label search can
+// fail on LF-only batch files. The helper deletes its own script
+// file as its last act, on the same line as the exit (del ... &
+// exit /b N): the line is already read by then, and a .bat left
+// in %TEMP% after a successful uninstall would be litter.
+// %~f0 is the script's own full path, as invoked.
+func selfDeleteScript(exePath, installRoot, logPath string) (string, error) {
+	qExe, err := quoteBatchArg(exePath)
 	if err != nil {
 		return "", err
 	}
-	qRoot, err := quoteCmdArg(installRoot)
+	qRoot, err := quoteBatchArg(installRoot)
 	if err != nil {
 		return "", err
 	}
-	qLog, err := quoteCmdArg(logPath)
+	qLog, err := quoteBatchArg(logPath)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(`ping -n 3 127.0.0.1>nul & for /l %%i in (1,1,10) do (echo attempt %%i>>%s 2>&1 & del /f /q %s>>%s 2>&1 & rmdir /s /q %s>nul 2>&1 & if not exist %s if not exist %s (echo deleted>>%s 2>&1 & exit /b 0) & if exist %s echo attempt %%i: root still exists>>%s 2>&1 & ping -n 3 127.0.0.1>nul) & echo FAILED>>%s 2>&1`, qLog, qExe, qLog, qRoot, qExe, qRoot, qLog, qRoot, qLog, qLog), nil
+	lines := []string{
+		`@echo off`,
+		`ping -n 3 127.0.0.1>nul`,
+		`set /a aixfy_try=0`,
+		`:aixfy_retry`,
+		`set /a aixfy_try+=1`,
+		`if %aixfy_try% gtr 10 goto :aixfy_failed`,
+		`echo attempt %aixfy_try%>>` + qLog + ` 2>&1`,
+		`del /f /q ` + qExe + `>>` + qLog + ` 2>&1`,
+		`rmdir /s /q ` + qRoot + `>nul 2>&1`,
+		`if exist ` + qExe + ` goto :aixfy_still`,
+		`if exist ` + qRoot + ` goto :aixfy_still`,
+		`echo deleted>>` + qLog + ` 2>&1`,
+		`del /f /q "%~f0" 2>nul & exit /b 0`,
+		`:aixfy_still`,
+		`echo attempt %aixfy_try%: root still exists>>` + qLog + ` 2>&1`,
+		`ping -n 3 127.0.0.1>nul`,
+		`goto :aixfy_retry`,
+		`:aixfy_failed`,
+		`echo FAILED>>` + qLog + ` 2>&1`,
+		`del /f /q "%~f0" 2>nul & exit /b 1`,
+	}
+	return strings.Join(lines, "\r\n") + "\r\n", nil
+}
+
+// daemonVersions lists the Gradle versions with a daemon registry
+// under gradleHome (daemon/<version>/), sorted. A registry is the
+// record of a daemon that ran, whether or not its distribution is
+// still on disk.
+func daemonVersions(gradleHome string) []string {
+	entries, err := os.ReadDir(filepath.Join(gradleHome, "daemon"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() {
+			out = append(out, e.Name())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// orphanDaemonVersions lists daemon-registry versions with no
+// extracted distribution left to stop them with
+// (gradle-<version>/bin/gradle, .bat on Windows): the distribution
+// was deleted or never extracted into this home, but the registry
+// — and possibly a live daemon holding locks — survives.
+func orphanDaemonVersions(gradleHome string) []string {
+	name := "gradle"
+	if runtime.GOOS == "windows" {
+		name = "gradle.bat"
+	}
+	var out []string
+	for _, v := range daemonVersions(gradleHome) {
+		script := filepath.Join(gradleHome, "gradle-"+v, "bin", name)
+		if _, err := os.Stat(script); err != nil {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // stopGradleDaemons stops the Gradle daemons of this install's
@@ -336,12 +480,22 @@ func selfDeleteCmdLine(exePath, installRoot, logPath string) (string, error) {
 // daemons hold the same locks. When the pinned distribution is
 // missing but other versions are present, that is warned about
 // loudly: its daemons (if any survive from before a Gradle bump)
-// cannot be stopped. When no distribution exists at all, no
-// daemon can be running from this home, so there is nothing to
-// warn about.
+// cannot be stopped. When no distribution exists at all, a
+// daemon can still be running — its registry (daemon/<version>/)
+// outlives a deleted distribution — so an orphan registry warns
+// loudly instead of returning silently (B-F3); only a home with
+// neither distributions nor registries is truly quiet.
+// The wait is bounded twice: gradleStopTimeout per distribution,
+// and gradleStopTotalTimeout for all of them together (B-F4) —
+// without the shared budget a hung --stop could stall the
+// uninstall for 60 s per distribution.
 func (u *UninstallCommand) stopGradleDaemons(gradleHome string) {
 	scripts := gradleStopScripts(gradleHome)
+	orphans := orphanDaemonVersions(gradleHome)
 	if len(scripts) == 0 {
+		if len(orphans) > 0 {
+			u.lgr.Warn(fmt.Sprintf("Gradle daemon registries exist for version(s) %s in %s, but no Gradle distribution was found there, so those daemons could not be stopped — a live daemon may keep the Gradle cache locked; stop it by hand (gradle --stop from a matching distribution) before deleting the cache, or the cache may survive as leftovers.", strings.Join(orphans, ", "), gradleHome))
+		}
 		return
 	}
 	pinned := gradleStopScript(gradleHome)
@@ -355,6 +509,9 @@ func (u *UninstallCommand) stopGradleDaemons(gradleHome string) {
 	if !foundPinned {
 		u.lgr.Warn(fmt.Sprintf("Gradle %s was not found in %s, so its daemons could not be stopped — the Gradle cache may survive as leftovers.", services.GradleVersion, gradleHome))
 	}
+	if len(orphans) > 0 {
+		u.lgr.Warn(fmt.Sprintf("Gradle daemon registries exist for version(s) %s in %s with no Gradle distribution to stop them — those daemons could not be stopped and may keep the Gradle cache locked.", strings.Join(orphans, ", "), gradleHome))
+	}
 	env := os.Environ()
 	if javaExe := u.fs.SystemJavaExe(); javaExe != "" {
 		// The gradle script finds java via JAVA_HOME or PATH;
@@ -364,8 +521,14 @@ func (u *UninstallCommand) stopGradleDaemons(gradleHome string) {
 			env = append(env, "JAVA_HOME="+home)
 		}
 	}
+	totalCtx, totalCancel := context.WithTimeout(context.Background(), gradleStopTotalTimeout)
+	defer totalCancel()
 	for _, script := range scripts {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		if totalCtx.Err() != nil {
+			u.lgr.Warn(fmt.Sprintf("Gradle daemon-stop time budget (%s) is exhausted — the remaining daemons were not stopped and the Gradle cache may survive as leftovers.", gradleStopTotalTimeout))
+			return
+		}
+		ctx, cancel := context.WithTimeout(totalCtx, gradleStopTimeout)
 		out, err := gradleStopRunner(ctx, script, gradleHome, env)
 		cancel()
 		if err != nil {
@@ -409,7 +572,7 @@ func (u *UninstallCommand) collectTargets(exePath string) ([]uninstallTarget, st
 	// the environment and the default location are checked too
 	// (see uninstallDataDirs).
 	for _, candidate := range uninstallDataDirs(u.fs.AIXFYHomeDir) {
-		if candidate == installRoot {
+		if samePath(candidate, installRoot) {
 			continue
 		}
 		// The go.mod checkout guard covers data-dir candidates
@@ -472,8 +635,11 @@ func uninstallDataDirs(homeDir string) []string {
 			return
 		}
 		dir = filepath.Clean(dir)
-		if !seen[dir] {
-			seen[dir] = true
+		// Dedup on the compared form: the same data dir spelled
+		// with different case (or in 8.3 short form on Windows)
+		// is one dir, not two targets (see samePath).
+		if key := normalizePathForCompare(dir); !seen[key] {
+			seen[key] = true
 			out = append(out, dir)
 		}
 	}
@@ -483,18 +649,47 @@ func uninstallDataDirs(homeDir string) []string {
 	return out
 }
 
+// normalizePathForCompare folds a path for safety comparisons:
+// cleaned, 8.3 short names expanded (getLongPath), and lower-cased.
+// The fold is deliberate on every OS, not just Windows/macOS: this
+// is a fail-closed guard — refusing a case-variant of home costs a
+// loud uninstall refusal, while missing it on a case-insensitive
+// filesystem costs the whole user profile (M-1). A case-variant of
+// home on a case-sensitive filesystem is a different directory, but
+// it is never a legitimate install or data dir spelling, so
+// refusing it is safe.
+func normalizePathForCompare(p string) string {
+	return strings.ToLower(filepath.Clean(getLongPath(p)))
+}
+
+// samePath reports whether two paths name the same directory for
+// safety purposes (see normalizePathForCompare): equal after
+// cleaning, short-name expansion and case-folding.
+func samePath(a, b string) bool {
+	return normalizePathForCompare(a) == normalizePathForCompare(b)
+}
+
 // isSafeToRemove refuses the paths that must never be deleted:
-// empty, relative, the filesystem root, or the user's home
-// directory itself.
+// empty, relative, a filesystem root, the user's home directory
+// itself, or any ancestor of home (removing an ancestor removes
+// home with it). The home comparison is case-folded with 8.3
+// short names expanded (see normalizePathForCompare): on
+// Windows/macOS a home dir spelled with different case
+// (C:\Users\RIAD vs C:\Users\Riad) or in short form
+// (C:\Users\RIADDE~1) is the same directory, and the old
+// case-sensitive == after Clean alone let it straight through to
+// os.RemoveAll (M-1). The same guard covers the install root
+// (collectTargets) and every data-dir candidate.
 func isSafeToRemove(dir string) bool {
 	if dir == "" || !filepath.IsAbs(dir) {
 		return false
 	}
-	if dir == string(filepath.Separator) {
+	clean := filepath.Clean(dir)
+	if filepath.Dir(clean) == clean {
 		return false
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if filepath.Clean(dir) == filepath.Clean(home) {
+		if rel, err := filepath.Rel(normalizePathForCompare(dir), normalizePathForCompare(home)); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return false
 		}
 	}

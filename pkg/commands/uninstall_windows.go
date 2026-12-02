@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -192,68 +194,126 @@ func removeInstallRoot(installRoot, exePath string) (bool, error) {
 	return true, nil
 }
 
+// writeBatchFile writes content (a CRLF batch script) to a fresh
+// temp .bat file and returns its path. The file is the caller's
+// to delete: the self-delete helper deletes itself as its last
+// act, and the Gradle-stop path removes its wrapper only if it
+// ever writes one (it passes paths by environment instead — see
+// gradleStopCmdLine).
+func writeBatchFile(content string) (string, error) {
+	f, err := os.CreateTemp("", "aixfy-*.bat")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.WriteString(content); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
 // selfDeleteCmd builds the detached cmd that deletes the running
 // binary and the install root after this process exits (see
-// selfDeleteCmdLine). The command line is passed verbatim through
-// SysProcAttr.CmdLine — and it must be: exec.Command("cmd",
-// "/C", cmdLine) re-quotes the argument with EscapeArg, which
-// turns each inner " into \" — and cmd.exe has no backslash
-// escape, so it reads the backslash as a literal and the quote
-// as a toggle, mangling every quoted path. That was the real
-// cause of the CI run 46821197289 failures: the helper ran with
-// mangled paths, `if not exist` on them was trivially true, and
-// it exited 0 on the first attempt having deleted nothing —
-// while the root survived the 30 s wait. The os/exec docs name
-// cmd.exe as exactly the case for SysProcAttr.CmdLine ("you can
-// do the quoting yourself and provide the full command line in
+// selfDeleteScript). The helper itself is a batch FILE, not a
+// cmd /C string — a literal % or ( ) in the install/profile path
+// cannot survive on a /C line (M-2, B-F2), while in the file %%
+// collapses to % and no path ever sits inside a (...) block.
+// Only the script's own path goes on the /C line, exactly once,
+// and in 8.3 short form whenever the volume provides one (short
+// names have no %, parens or spaces); a lone % in it is literal
+// to cmd's command-line parser, which only expands %NAME% pairs.
+// The command line is passed verbatim through SysProcAttr.CmdLine
+// — and it must be: exec.Command("cmd", "/C", cmdLine) re-quotes
+// the argument with EscapeArg, which turns each inner " into \"
+// — and cmd.exe has no backslash escape, so it reads the
+// backslash as a literal and the quote as a toggle, mangling
+// every quoted path. That was the real cause of the CI run
+// 46821197289 failures: the helper ran with mangled paths,
+// `if not exist` on them was trivially true, and it exited 0 on
+// the first attempt having deleted nothing — while the root
+// survived the 30 s wait. The os/exec docs name cmd.exe as
+// exactly the case for SysProcAttr.CmdLine ("you can do the
+// quoting yourself and provide the full command line in
 // SysProcAttr.CmdLine, leaving Args empty"); when CmdLine is
 // non-empty CreateProcess uses it verbatim instead of building
-// one from argv.
-func selfDeleteCmd(exePath, installRoot string) (*exec.Cmd, error) {
+// one from argv. It returns the cmd and the script path: the
+// script must NOT be deleted by the caller on success (the
+// helper deletes itself), only when the spawn itself fails —
+// see scheduleSelfDelete.
+func selfDeleteCmd(exePath, installRoot string) (*exec.Cmd, string, error) {
 	logPath := filepath.Join(installRoot, selfDeleteLogName)
-	cmdLine, err := selfDeleteCmdLine(exePath, installRoot, logPath)
+	script, err := selfDeleteScript(exePath, installRoot, logPath)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	scriptPath, err := writeBatchFile(script)
+	if err != nil {
+		return nil, "", err
+	}
+	launchPath := scriptPath
+	if short := getShortPath(scriptPath); short != scriptPath && !strings.ContainsAny(short, "%()") {
+		launchPath = short
+	}
+	qScript, err := quoteCmdArg(launchPath)
+	if err != nil {
+		os.Remove(scriptPath)
+		return nil, "", err
 	}
 	cmd := exec.Command("cmd", "/C")
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CmdLine:       "cmd /C " + cmdLine,
+		CmdLine:       "cmd /C call " + qScript,
 		CreationFlags: detachedProcess | createNewProcessGroup,
 	}
-	return cmd, nil
+	return cmd, scriptPath, nil
 }
 
 // scheduleSelfDelete spawns a detached cmd that waits ~2 seconds
 // (long enough for this process to exit), then deletes the
 // running binary and the install root, retrying for a while —
-// see selfDeleteCmdLine. Detached, so it outlives this process;
-// it shows no window.
+// see selfDeleteScript. Detached, so it outlives this process;
+// it shows no window. The script file is removed here only when
+// the spawn itself fails; on success the helper deletes it.
 func scheduleSelfDelete(exePath, installRoot string) error {
-	cmd, err := selfDeleteCmd(exePath, installRoot)
+	cmd, scriptPath, err := selfDeleteCmd(exePath, installRoot)
 	if err != nil {
 		return fmt.Errorf("could not schedule removal of the running binary %s: %v — delete %s by hand after this exits", exePath, err, exePath)
 	}
 	if err := cmd.Start(); err != nil {
+		os.Remove(scriptPath)
 		return fmt.Errorf("could not schedule removal of the running binary %s: %v — delete %s by hand after this exits", exePath, err, exePath)
 	}
 	return nil
 }
 
+// gradleStopEnvScript and gradleStopEnvHome are the environment
+// variables that carry the literal gradle.bat path and Gradle
+// home into cmd.exe for a --stop (see gradleStopCmdLine).
+const (
+	gradleStopEnvScript = "AIXFY_STOP_SCRIPT"
+	gradleStopEnvHome   = "AIXFY_STOP_HOME"
+)
+
 // gradleStopCmdLine builds the exact command line runGradleStop
-// hands to cmd.exe: `call` keeps the batch file's exit code as
-// cmd's, so a failed --stop still reports as one. Kept separate
-// from the exec call so tests can pin the invocation (script,
-// args, quoting) without running a batch file.
-func gradleStopCmdLine(script, gradleHome string) (string, error) {
-	qScript, err := quoteCmdArg(script)
-	if err != nil {
-		return "", err
-	}
-	qHome, err := quoteCmdArg(gradleHome)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf(`call %s --gradle-user-home %s --stop`, qScript, qHome), nil
+// hands to cmd.exe. The script and Gradle home are NOT literals
+// on the line: they arrive through %AIXFY_STOP_SCRIPT% /
+// %AIXFY_STOP_HOME%, expanded once by cmd's percent phase — so a
+// % (or parens, & or ^) inside either path is never re-scanned
+// and can never pair with another % the way two literal paths on
+// one line do (M-2: with literal paths a profile like
+// C:\Users\R%26D\... appears twice and the two %s pair into one
+// bogus variable name, mangling both). The line is wrapped in an
+// extra pair of quotes because cmd /C strips the first and last
+// quote of a /C string that starts with one (HELP CMD, rule 2);
+// after that strip the line reads `"%AIXFY_STOP_SCRIPT%"
+// --gradle-user-home "%AIXFY_STOP_HOME%" --stop`. There is no
+// `call`: call would re-parse the line a second time and re-pair
+// the %s the expansion just inserted — and no call is needed for
+// the exit code either, since gradle.bat ends with
+// `"%COMSPEC%" /c exit %ERRORLEVEL%` and cmd /C exits with the
+// batch file's code directly.
+func gradleStopCmdLine() string {
+	return `""%` + gradleStopEnvScript + `%" --gradle-user-home "%` + gradleStopEnvHome + `%" --stop"`
 }
 
 // gradleStopCmd builds the cmd that runs one Gradle
@@ -263,30 +323,152 @@ func gradleStopCmdLine(script, gradleHome string) (string, error) {
 // hand-built line and mangle the quoted paths, so the
 // daemon-stop silently did nothing on Windows — the a0f37c9
 // daemon-stop fix was likely broken in production there too.
+// The script and Gradle home are appended to env as
+// AIXFY_STOP_SCRIPT / AIXFY_STOP_HOME (see gradleStopCmdLine); a
+// double quote in either path is refused — it would toggle the
+// quoting after expansion — and NTFS forbids " in a name anyway.
 func gradleStopCmd(ctx context.Context, script, gradleHome string, env []string) (*exec.Cmd, error) {
-	cmdLine, err := gradleStopCmdLine(script, gradleHome)
-	if err != nil {
-		return nil, err
+	if strings.Contains(script, `"`) || strings.Contains(gradleHome, `"`) {
+		return nil, fmt.Errorf("Gradle path %q contains a double quote, which cannot be passed to cmd.exe", script)
 	}
 	cmd := exec.CommandContext(ctx, "cmd", "/C")
-	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: "cmd /C " + cmdLine}
-	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: "cmd /C " + gradleStopCmdLine()}
+	cmd.Env = append(append([]string{}, env...), gradleStopEnvScript+"="+script, gradleStopEnvHome+"="+gradleHome)
 	return cmd, nil
+}
+
+// lockedBuffer is a bytes.Buffer safe for concurrent writes: both
+// the stdout and stderr copy goroutines write into the same
+// buffer, the way CombinedOutput does.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Bytes()
+}
+
+var (
+	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
+	procCreateJobObjectW         = kernel32.NewProc("CreateJobObjectW")
+	procSetInformationJobObject  = kernel32.NewProc("SetInformationJobObject")
+	procAssignProcessToJobObject = kernel32.NewProc("AssignProcessToJobObject")
+	procOpenProcess              = kernel32.NewProc("OpenProcess")
+	procCloseHandle              = kernel32.NewProc("CloseHandle")
+)
+
+const (
+	jobObjectInfoClassBasicLimit = 2
+	jobObjectLimitKillOnJobClose = 0x2000
+	// Access rights OpenProcess needs for a handle that
+	// AssignProcessToJobObject accepts (Win32 docs).
+	processTerminate = 0x0001
+	processSetQuota  = 0x0100
+)
+
+// jobObjectBasicLimitInformation mirrors
+// JOBOBJECT_BASIC_LIMIT_INFORMATION (Win32, 64 bytes on 64-bit
+// Windows); only LimitFlags is set.
+type jobObjectBasicLimitInformation struct {
+	PerProcessUserTimeLimit int64
+	PerJobUserTimeLimit     int64
+	LimitFlags              uint32
+	_                       uint32
+	MinimumWorkingSetSize   uintptr
+	MaximumWorkingSetSize   uintptr
+	ActiveProcessLimit      uint32
+	_                       uint32
+	Affinity                uintptr
+	PriorityClass           uint32
+	SchedulingClass         uint32
+}
+
+// newKillOnCloseJob creates a job object that terminates every
+// process in it when its last handle closes
+// (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). The Gradle JVM is a child
+// of the cmd.exe that runs gradle.bat, so killing cmd alone (what
+// Go's CommandContext does on timeout) leaves the JVM alive
+// holding its locks — B-F4. In the job, the JVM is a member too
+// (children inherit job membership unless they break away), so
+// closing the job after Wait kills the whole tree.
+func newKillOnCloseJob() (syscall.Handle, error) {
+	r, _, errno := procCreateJobObjectW.Call(0, 0)
+	if r == 0 {
+		return 0, errno
+	}
+	job := syscall.Handle(r)
+	info := jobObjectBasicLimitInformation{LimitFlags: jobObjectLimitKillOnJobClose}
+	r, _, errno = procSetInformationJobObject.Call(uintptr(job), uintptr(jobObjectInfoClassBasicLimit), uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Sizeof(info)))
+	if r == 0 {
+		procCloseHandle.Call(uintptr(job))
+		return 0, errno
+	}
+	return job, nil
+}
+
+// assignProcessToJob puts p in job. Best effort, by design: if
+// aixfy itself runs inside a job that forbids nesting, the child
+// already exited, or OpenProcess fails, the stop still runs —
+// only the tree-kill guarantee is lost. Assignment races the
+// child's own spawn of java.exe by a hair (gradle.bat spends its
+// first moments on setup before launching java), so a JVM started
+// in that window could escape the job; nothing after Start can
+// close it, and the stop's timeout still bounds the wait.
+func assignProcessToJob(job syscall.Handle, p *os.Process) {
+	if p == nil {
+		return
+	}
+	r, _, _ := procOpenProcess.Call(uintptr(processTerminate|processSetQuota), 0, uintptr(p.Pid))
+	if r == 0 {
+		return
+	}
+	h := syscall.Handle(r)
+	defer procCloseHandle.Call(uintptr(h))
+	procAssignProcessToJobObject.Call(uintptr(job), uintptr(h))
+}
+
+func closeJobHandle(job syscall.Handle) {
+	procCloseHandle.Call(uintptr(job))
 }
 
 // runGradleStop runs one extracted Gradle distribution's --stop
 // for the given Gradle user home. Windows: gradle.bat runs
 // through cmd.exe, and Go's own quoting (syscall.EscapeArg)
 // only handles spaces and quotes — a path with % & ^ would be
-// expanded or split by cmd — so the command line is built by
-// hand with quoteCmdArg (see uninstall.go) and handed to cmd.exe
-// verbatim through SysProcAttr.CmdLine (see gradleStopCmd).
-// `call` keeps the batch file's exit code as cmd's, so a failed
-// --stop still reports as one.
+// expanded or split by cmd — so the script and home reach cmd
+// through environment variables (see gradleStopCmdLine) and the
+// line is handed to cmd.exe verbatim through
+// SysProcAttr.CmdLine (see gradleStopCmd). CombinedOutput cannot
+// be used here: the process must be assigned to the
+// kill-on-close job between Start and Wait (see
+// newKillOnCloseJob), so output is captured into one locked
+// buffer instead, with both streams sharing it as
+// CombinedOutput does. Closing the job after Wait terminates
+// any Gradle JVM the timed-out cmd left behind (B-F4).
 func runGradleStop(ctx context.Context, script, gradleHome string, env []string) ([]byte, error) {
 	cmd, err := gradleStopCmd(ctx, script, gradleHome, env)
 	if err != nil {
 		return nil, err
 	}
-	return cmd.CombinedOutput()
+	var out lockedBuffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	if job, err := newKillOnCloseJob(); err == nil {
+		defer closeJobHandle(job)
+		assignProcessToJob(job, cmd.Process)
+	}
+	err = cmd.Wait()
+	return out.bytes(), err
 }

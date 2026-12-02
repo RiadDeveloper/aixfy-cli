@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"aixfy/pkg/services"
 )
@@ -62,16 +63,35 @@ func TestUninstallStopGradleDaemonsWindowsInvocation(t *testing.T) {
 		t.Errorf("stop env %v has no JAVA_HOME=%s", gotEnv, fakeJDK)
 	}
 
-	// The exact command line the real runner hands to cmd /C:
-	// `call` keeps the batch file's exit code, and the args are
-	// --gradle-user-home <home> --stop, quoted for cmd.exe.
-	line, err := gradleStopCmdLine(script, gradleHome)
+	// The exact command line the real runner hands to cmd /C: the
+	// script and Gradle home reach cmd through environment
+	// variables (%AIXFY_STOP_SCRIPT% / %AIXFY_STOP_HOME%), never
+	// as literals on the line — a % or parens in either path can
+	// then never pair up or close a block (M-2). The line is
+	// wrapped in an extra pair of quotes because cmd /C strips
+	// the first and last quote of a /C string that starts with
+	// one. No `call`: it would re-parse the line and re-pair the
+	// %s the expansion just inserted.
+	line := gradleStopCmdLine()
+	want := `""%AIXFY_STOP_SCRIPT%" --gradle-user-home "%AIXFY_STOP_HOME%" --stop"`
+	if line != want {
+		t.Errorf("gradleStopCmdLine = %q, want %q", line, want)
+	}
+	cmd, err := gradleStopCmd(context.Background(), script, gradleHome, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `call "` + script + `" --gradle-user-home "` + gradleHome + `" --stop`
-	if line != want {
-		t.Errorf("gradleStopCmdLine = %q, want %q", line, want)
+	foundScript, foundHome := false, false
+	for _, e := range cmd.Env {
+		if e == gradleStopEnvScript+"="+script {
+			foundScript = true
+		}
+		if e == gradleStopEnvHome+"="+gradleHome {
+			foundHome = true
+		}
+	}
+	if !foundScript || !foundHome {
+		t.Errorf("gradleStopCmd env %v has no %s=%s / %s=%s", cmd.Env, gradleStopEnvScript, script, gradleStopEnvHome, gradleHome)
 	}
 }
 
@@ -114,23 +134,39 @@ func TestFilterPathSegmentsExpandsShortNames(t *testing.T) {
 func TestSelfDeleteCmdIsVerbatim(t *testing.T) {
 	exe := `C:\Users\R%26D\.aixfy\aixfy.exe`
 	root := `C:\Users\R%26D\.aixfy`
-	cmd, err := selfDeleteCmd(exe, root)
+	cmd, scriptPath, err := selfDeleteCmd(exe, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	line, err := selfDeleteCmdLine(exe, root, filepath.Join(root, selfDeleteLogName))
-	if err != nil {
-		t.Fatal(err)
+	// The helper deletes its own script when it runs; in this
+	// test it never runs, so remove the temp file afterwards.
+	t.Cleanup(func() { os.Remove(scriptPath) })
+	if !strings.HasSuffix(scriptPath, ".bat") {
+		t.Errorf("self-delete script path %q does not end in .bat", scriptPath)
 	}
 	var got string
 	if cmd.SysProcAttr != nil {
 		got = cmd.SysProcAttr.CmdLine
 	}
-	if got != "cmd /C "+line {
-		t.Fatalf("self-delete CmdLine = %q, want %q", got, "cmd /C "+line)
+	if !strings.HasPrefix(got, `cmd /C call "`) {
+		t.Fatalf("self-delete CmdLine = %q, want it to start with `cmd /C call \"`", got)
 	}
 	if strings.Contains(got, `\"`) {
 		t.Errorf("self-delete CmdLine %q contains a backslash-escaped quote — cmd.exe would mangle it", got)
+	}
+	// The script the command launches is exactly the generated
+	// helper (M-2/B-F2): the % in the path doubled to %% for the
+	// batch parser, no for-loop block anywhere.
+	wantScript, err := selfDeleteScript(exe, root, filepath.Join(root, selfDeleteLogName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != wantScript {
+		t.Errorf("self-delete script file %q differs from selfDeleteScript output", scriptPath)
 	}
 }
 
@@ -141,18 +177,43 @@ func TestGradleStopCmdIsVerbatim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line, err := gradleStopCmdLine(script, home)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var got string
 	if cmd.SysProcAttr != nil {
 		got = cmd.SysProcAttr.CmdLine
 	}
-	if got != "cmd /C "+line {
-		t.Fatalf("gradle-stop CmdLine = %q, want %q", got, "cmd /C "+line)
+	if got != "cmd /C "+gradleStopCmdLine() {
+		t.Fatalf("gradle-stop CmdLine = %q, want %q", got, "cmd /C "+gradleStopCmdLine())
 	}
 	if strings.Contains(got, `\"`) {
 		t.Errorf("gradle-stop CmdLine %q contains a backslash-escaped quote — cmd.exe would mangle it", got)
+	}
+	foundScript, foundHome := false, false
+	for _, e := range cmd.Env {
+		if e == gradleStopEnvScript+"="+script {
+			foundScript = true
+		}
+		if e == gradleStopEnvHome+"="+home {
+			foundHome = true
+		}
+	}
+	if !foundScript || !foundHome {
+		t.Errorf("gradle-stop cmd env %v has no %s / %s for the %% paths", cmd.Env, gradleStopEnvScript, gradleStopEnvHome)
+	}
+}
+
+// The kill-on-close job (B-F4) must be creatable: without it a
+// timed-out --stop kills only cmd.exe and leaves the Gradle JVM
+// holding its locks.
+func TestKillOnCloseJobCreates(t *testing.T) {
+	job, err := newKillOnCloseJob()
+	if err != nil {
+		t.Fatalf("newKillOnCloseJob: %v", err)
+	}
+	if job == 0 {
+		t.Fatal("newKillOnCloseJob returned a zero handle")
+	}
+	defer closeJobHandle(job)
+	if got := unsafe.Sizeof(jobObjectBasicLimitInformation{}); got != 64 {
+		t.Errorf("jobObjectBasicLimitInformation size = %d, want 64 (the Win32 struct)", got)
 	}
 }

@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -64,24 +65,17 @@ func overrideExe(t *testing.T, exe string) {
 // synchronous, so this returns at once.
 func waitForRemoval(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return
-		}
-		if time.Now().After(deadline) {
-			// The helper logs every attempt inside the root it
-			// failed to delete — dump it, so a failure says why
-			// the root survived instead of only that it did.
-			logPath := filepath.Join(path, selfDeleteLogName)
-			if log, err := os.ReadFile(logPath); err == nil {
-				t.Errorf("%s still exists 30s after uninstall; helper log:\n%s", path, log)
-			} else {
-				t.Errorf("%s still exists 30s after uninstall (no helper log at %s: %v)", path, logPath, err)
-			}
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
+	if pollForRemoval(path, 30*time.Second) {
+		return
+	}
+	// The helper logs every attempt inside the root it
+	// failed to delete — dump it, so a failure says why
+	// the root survived instead of only that it did.
+	logPath := filepath.Join(path, selfDeleteLogName)
+	if log, err := os.ReadFile(logPath); err == nil {
+		t.Errorf("%s still exists 30s after uninstall; helper log:\n%s", path, log)
+	} else {
+		t.Errorf("%s still exists 30s after uninstall (no helper log at %s: %v)", path, logPath, err)
 	}
 }
 
@@ -729,19 +723,23 @@ func TestUninstallStopsOtherGradleVersionsWhenPinnedMissing(t *testing.T) {
 	}
 }
 
-// quoteCmdArg must pass a path with cmd metacharacters through
-// literally: % doubled so cmd does not expand it, & and ^ kept
-// inside the quotes so cmd does not split on them or treat them
-// as escapes. A double quote cannot be represented and is an
-// error.
+// quoteCmdArg quotes one argument for cmd.exe's command-line
+// parser (cmd /C ...): inside the quotes & and ^ are literal, and
+// a % is passed through as-is — the command-line parser does NOT
+// collapse %% the way a batch file does, so doubling it would
+// corrupt the path (M-2: R%%26D would be looked up literally). A
+// double quote cannot be represented and is an error. A %NAME%
+// pair naming a real variable would still expand on a /C line,
+// which is why user paths never go on one (see quoteBatchArg and
+// selfDeleteScript); quoteCmdArg only ever carries a wrapper's own
+// path, once.
 func TestQuoteCmdArg(t *testing.T) {
 	cases := []struct {
 		in   string
 		want string
 	}{
 		{`C:\Users\Riad\.aixfy`, `"C:\Users\Riad\.aixfy"`},
-		{`C:\Users\R%26D\.aixfy`, `"C:\Users\R%%26D\.aixfy"`},
-		{`C:\Users\%USERNAME%\.aixfy`, `"C:\Users\%%USERNAME%%\.aixfy"`},
+		{`C:\Users\R%26D\.aixfy`, `"C:\Users\R%26D\.aixfy"`},
 		{`C:\A&B\.aixfy`, `"C:\A&B\.aixfy"`},
 		{`C:\A^B\.aixfy`, `"C:\A^B\.aixfy"`},
 		{`C:\A B\.aixfy`, `"C:\A B\.aixfy"`},
@@ -762,57 +760,138 @@ func TestQuoteCmdArg(t *testing.T) {
 	}
 }
 
-// The self-delete command line must retry (one attempt leaves a
-// locked root behind) and must carry the paths quoted with %
-// doubled, so a profile/install path with cmd metacharacters is
-// passed through literally. Every attempt is appended to the
-// helper log inside the root (deleted with it on success), and a
-// FAILED line is appended when all attempts are spent. The rmdir
-// itself must NOT redirect into that log: it would hold the log
-// open while deleting the root that contains it, and Windows
-// cannot delete an open file — CI run 46835420212 proved the
-// root then survives with only the log in it. So rmdir's output
-// goes to NUL and the outcome is recorded by an `if exist` echo
-// after it, which opens and closes the log between deletions.
-func TestSelfDeleteCmdLine(t *testing.T) {
-	exe := `C:\Users\R%26D\.aixfy\aixfy.exe`
-	root := `C:\Users\R%26D\.aixfy`
-	log := `C:\Users\R%26D\.aixfy\.aixfy-self-delete.log`
-	line, err := selfDeleteCmdLine(exe, root, log)
+// quoteBatchArg quotes one argument for a batch file, where %% DOES
+// collapse to % — the opposite of the command-line rule: a literal
+// % is doubled, and parens pass through because the helpers that
+// use it put no path inside a (...) block (see
+// TestSelfDeleteScript). A double quote cannot be represented and
+// is an error.
+func TestQuoteBatchArg(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{`C:\Users\Riad\.aixfy`, `"C:\Users\Riad\.aixfy"`},
+		{`C:\Users\R%26D\.aixfy`, `"C:\Users\R%%26D\.aixfy"`},
+		{`C:\Users\%USERNAME%\.aixfy`, `"C:\Users\%%USERNAME%%\.aixfy"`},
+		{`C:\Program Files (x86)\aixfy`, `"C:\Program Files (x86)\aixfy"`},
+		{`C:\A&B\.aixfy`, `"C:\A&B\.aixfy"`},
+		{``, `""`},
+	}
+	for _, tc := range cases {
+		got, err := quoteBatchArg(tc.in)
+		if err != nil {
+			t.Errorf("quoteBatchArg(%q) errored: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("quoteBatchArg(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if _, err := quoteBatchArg(`C:\A"B\.aixfy`); err == nil {
+		t.Error("quoteBatchArg accepted a path with a double quote, want an error")
+	}
+}
+
+// The self-delete helper is a batch FILE, not a cmd /C string, and
+// it retries with labels + goto instead of a for loop — both load
+// bearing (M-2, B-F2):
+//
+//   - % in a path is doubled to %% in the file, which the batch
+//     parser collapses back to %; on a /C line the same doubling
+//     is never collapsed and the helper looked up R%%26D.
+//   - No path ever sits inside a (...) block, so a ) in
+//     C:\Program Files (x86)\... cannot close a block at parse
+//     time; the script text itself contains no parens at all
+//     except the ones inside the quoted paths.
+//
+// The script is CRLF (cmd's GOTO label search can fail on LF-only
+// files), retries 10 times with ~2 s between attempts, logs every
+// attempt inside the root, and deletes its own .bat file on the
+// same line as the exit. The rmdir itself must NOT redirect into
+// that log: it would hold the log open while deleting the root
+// that contains it, and Windows cannot delete an open file — CI
+// run 46835420212 proved the root then survives with only the
+// log in it. So rmdir's output goes to NUL and the outcome is
+// recorded by an `if exist` echo after it.
+func TestSelfDeleteScript(t *testing.T) {
+	exe := `C:\Users\R%26D (x86)\.aixfy\aixfy.exe`
+	root := `C:\Users\R%26D (x86)\.aixfy`
+	log := `C:\Users\R%26D (x86)\.aixfy\.aixfy-self-delete.log`
+	script, err := selfDeleteScript(exe, root, log)
 	if err != nil {
-		t.Fatalf("selfDeleteCmdLine: %v", err)
+		t.Fatalf("selfDeleteScript: %v", err)
 	}
 	for _, want := range []string{
-		`for /l %i in (1,1,10) do (`,
-		`echo attempt %i>>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
-		`del /f /q "C:\Users\R%%26D\.aixfy\aixfy.exe">>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
-		`rmdir /s /q "C:\Users\R%%26D\.aixfy">nul 2>&1`,
-		`if not exist "C:\Users\R%%26D\.aixfy\aixfy.exe" if not exist "C:\Users\R%%26D\.aixfy" (echo deleted>>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1 & exit /b 0)`,
-		`if exist "C:\Users\R%%26D\.aixfy" echo attempt %i: root still exists>>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
-		`echo FAILED>>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
+		"@echo off",
+		"ping -n 3 127.0.0.1>nul",
+		"set /a aixfy_try=0",
+		":aixfy_retry",
+		"if %aixfy_try% gtr 10 goto :aixfy_failed",
+		`echo attempt %aixfy_try%>>"C:\Users\R%%26D (x86)\.aixfy\.aixfy-self-delete.log" 2>&1`,
+		`del /f /q "C:\Users\R%%26D (x86)\.aixfy\aixfy.exe">>"C:\Users\R%%26D (x86)\.aixfy\.aixfy-self-delete.log" 2>&1`,
+		`rmdir /s /q "C:\Users\R%%26D (x86)\.aixfy">nul 2>&1`,
+		`if exist "C:\Users\R%%26D (x86)\.aixfy\aixfy.exe" goto :aixfy_still`,
+		`if exist "C:\Users\R%%26D (x86)\.aixfy" goto :aixfy_still`,
+		`echo deleted>>"C:\Users\R%%26D (x86)\.aixfy\.aixfy-self-delete.log" 2>&1`,
+		`del /f /q "%~f0" 2>nul & exit /b 0`,
+		":aixfy_still",
+		`echo attempt %aixfy_try%: root still exists>>"C:\Users\R%%26D (x86)\.aixfy\.aixfy-self-delete.log" 2>&1`,
+		"goto :aixfy_retry",
+		":aixfy_failed",
+		`echo FAILED>>"C:\Users\R%%26D (x86)\.aixfy\.aixfy-self-delete.log" 2>&1`,
+		`del /f /q "%~f0" 2>nul & exit /b 1`,
 	} {
-		if !strings.Contains(line, want) {
-			t.Errorf("self-delete command line %q does not contain %q", line, want)
+		if !strings.Contains(script, want) {
+			t.Errorf("self-delete script %q does not contain %q", script, want)
 		}
 	}
-	// No unescaped % may survive: every % in the line is either
-	// the loop variable %i or part of a %% pair.
-	for i := 0; i < len(line); i++ {
-		if line[i] != '%' {
+	// No parenthesised block anywhere: a for/if body would break
+	// on the ) in "(x86)" even inside quotes.
+	if strings.Contains(script, "for /l") || strings.Contains(script, "do (") {
+		t.Errorf("self-delete script %q still uses a for loop with a block", script)
+	}
+	// With paren-free paths the script must contain no parens at
+	// all: the only ( ) in the script are the ones inside the
+	// quoted paths themselves.
+	plain, err := selfDeleteScript(`C:\Users\Riad\.aixfy\aixfy.exe`, `C:\Users\Riad\.aixfy`, `C:\Users\Riad\.aixfy\.aixfy-self-delete.log`)
+	if err != nil {
+		t.Fatalf("selfDeleteScript (plain paths): %v", err)
+	}
+	if strings.ContainsAny(plain, "()") {
+		t.Errorf("self-delete script with paren-free paths contains parens: %q", plain)
+	}
+	// CRLF throughout: cmd's GOTO search can fail on LF-only
+	// batch files.
+	if !strings.Contains(script, "\r\n") {
+		t.Error("self-delete script has no CRLF line endings")
+	}
+	if strings.Contains(strings.ReplaceAll(script, "\r\n", ""), "\n") {
+		t.Error("self-delete script has a bare LF line ending")
+	}
+	// No unescaped % may survive: every % is either part of a %%
+	// pair (a literal % inside a quoted path), the %aixfy_try%
+	// counter, or %~f0 (the script's own path).
+	for i := 0; i < len(script); i++ {
+		if script[i] != '%' {
 			continue
 		}
-		if strings.HasPrefix(line[i:], "%i") {
+		if strings.HasPrefix(script[i:], "%aixfy_try%") {
+			i += len("%aixfy_try%") - 1
+			continue
+		}
+		if strings.HasPrefix(script[i:], "%~f0") {
+			i += len("%~f0") - 1
+			continue
+		}
+		if i+1 < len(script) && script[i+1] == '%' {
 			i++
 			continue
 		}
-		if i+1 < len(line) && line[i+1] == '%' {
-			i++
-			continue
-		}
-		t.Errorf("self-delete command line %q has an unescaped %% at byte %d", line, i)
+		t.Errorf("self-delete script %q has an unescaped %% at byte %d", script, i)
 	}
-	if _, err := selfDeleteCmdLine(`C:\A"B\aixfy.exe`, root, log); err == nil {
-		t.Error("selfDeleteCmdLine accepted a path with a double quote, want an error")
+	if _, err := selfDeleteScript(`C:\A"B\aixfy.exe`, root, log); err == nil {
+		t.Error("selfDeleteScript accepted a path with a double quote, want an error")
 	}
 }
 
@@ -867,5 +946,204 @@ func TestInstallerPathLine(t *testing.T) {
 	}
 	if installerPathLine(`export PATH="C:\Users\Riad\.aixfy\bin:$PATH"`, winDir) {
 		t.Error("installerPathLine matched a non-install dir in forward-slash form")
+	}
+}
+
+// isSafeToRemove must refuse the user's home directory no matter
+// how it is spelled (M-1): with different case (C:\Users\RIAD vs
+// C:\Users\Riad) or in 8.3 short form (C:\Users\RIADDE~1) — on a
+// case-insensitive filesystem both name the same directory, and
+// the old case-sensitive == after Clean alone let them straight
+// through to os.RemoveAll. The case check runs on every OS (the
+// fold is fail-closed — see normalizePathForCompare); the short
+// form is only exercised on Windows, and only when the volume
+// actually provides one.
+func TestIsSafeToRemoveRefusesHomeCaseVariant(t *testing.T) {
+	home := t.TempDir()
+	setTestHome(t, home)
+	if isSafeToRemove(home) {
+		t.Errorf("isSafeToRemove(%q) = true, want false for the home dir itself", home)
+	}
+	if upper := strings.ToUpper(home); upper != home && isSafeToRemove(upper) {
+		t.Errorf("isSafeToRemove(%q) = true, want false for the home dir in another case", upper)
+	}
+	if lower := strings.ToLower(home); lower != home && isSafeToRemove(lower) {
+		t.Errorf("isSafeToRemove(%q) = true, want false for the home dir in another case", lower)
+	}
+	// A subdir of home is fine, in any case: only home itself
+	// (and its ancestors) are refused.
+	if !isSafeToRemove(filepath.Join(home, ".aixfy")) {
+		t.Errorf("isSafeToRemove(%q) = false, want true for a subdir of home", filepath.Join(home, ".aixfy"))
+	}
+	if !isSafeToRemove(filepath.Join(strings.ToUpper(home), ".AIXFY")) {
+		t.Errorf("isSafeToRemove(%q) = false, want true for a subdir of home in another case", filepath.Join(strings.ToUpper(home), ".AIXFY"))
+	}
+	// An ancestor of home would delete home with it.
+	if isSafeToRemove(filepath.Dir(home)) {
+		t.Errorf("isSafeToRemove(%q) = true, want false for an ancestor of home", filepath.Dir(home))
+	}
+	// The filesystem root is refused too.
+	if isSafeToRemove(string(filepath.Separator)) {
+		t.Errorf("isSafeToRemove(%q) = true, want false for the filesystem root", string(filepath.Separator))
+	}
+	// Empty and relative paths stay refused.
+	if isSafeToRemove("") || isSafeToRemove("relative/path") {
+		t.Error("isSafeToRemove accepted an empty or relative path, want false")
+	}
+	if runtime.GOOS == "windows" {
+		if short := getShortPath(home); short != home {
+			if isSafeToRemove(short) {
+				t.Errorf("isSafeToRemove(%q) = true, want false for the home dir in 8.3 short form", short)
+			}
+		} else {
+			t.Log("8.3 short names are disabled on this volume, so no short form exists to check")
+		}
+	}
+	if !samePath(strings.ToUpper(home), home) {
+		t.Errorf("samePath(%q, %q) = false, want true", strings.ToUpper(home), home)
+	}
+}
+
+// orphanDaemonVersions finds daemon registries whose distribution
+// is gone (B-F3): the sandbox's own ~/.aixfy-gradle has
+// daemon/8.5/ with no gradle-8.5 dir, so that version is the
+// textbook orphan — its daemons can never be stopped by the
+// distributions that remain.
+func TestOrphanDaemonVersions(t *testing.T) {
+	home := t.TempDir()
+	gradleHome := filepath.Join(home, ".aixfy-gradle")
+	mkRegistry := func(version string) {
+		if err := os.MkdirAll(filepath.Join(gradleHome, "daemon", version), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(gradleHome, "daemon", version, "registry.bin"), []byte("fake"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkRegistry("8.5")
+	mkRegistry("9.9.3")
+	// 9.9.3 still has its distribution: only 8.5 is orphaned.
+	name := "gradle"
+	if runtime.GOOS == "windows" {
+		name = "gradle.bat"
+	}
+	script := filepath.Join(gradleHome, "gradle-9.9.3", "bin", name)
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orphans := orphanDaemonVersions(gradleHome)
+	if len(orphans) != 1 || orphans[0] != "8.5" {
+		t.Errorf("orphanDaemonVersions = %v, want [8.5]", orphans)
+	}
+	// No daemon dir at all: no orphans, and no home either.
+	if orphans := orphanDaemonVersions(filepath.Join(home, "no-such-home")); len(orphans) != 0 {
+		t.Errorf("orphanDaemonVersions on a missing home = %v, want none", orphans)
+	}
+	if orphans := orphanDaemonVersions(filepath.Join(home, "empty-home")); len(orphans) != 0 {
+		t.Errorf("orphanDaemonVersions on a home with no daemon dir = %v, want none", orphans)
+	}
+}
+
+// With only an orphan daemon registry and no distribution at all,
+// stopGradleDaemons used to return silently (B-F3) — now it warns
+// loudly, naming the orphaned version, and never invokes a stop.
+func TestUninstallWarnsOnOrphanDaemonsOnly(t *testing.T) {
+	home := t.TempDir()
+	setTestHome(t, home)
+	gradleHome := filepath.Join(home, ".aixfy-gradle")
+	if err := os.MkdirAll(filepath.Join(gradleHome, "daemon", "8.5"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gradleHome, "daemon", "8.5", "registry.bin"), []byte("fake"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	old := gradleStopRunner
+	gradleStopRunner = func(ctx context.Context, s, gh string, env []string) ([]byte, error) {
+		calls++
+		return []byte("stopped"), nil
+	}
+	t.Cleanup(func() { gradleStopRunner = old })
+	u := newUninstallTestCommand(t, t.TempDir(), filepath.Join(home, ".config", "aixfy"))
+	out, errOut := captureStdoutStderr(t, func() { u.stopGradleDaemons(gradleHome) })
+	if calls != 0 {
+		t.Errorf("stopGradleDaemons invoked --stop %d times with no distribution, want 0", calls)
+	}
+	if !strings.Contains(out+errOut, "8.5") || !strings.Contains(out+errOut, "could not be stopped") {
+		t.Errorf("stopGradleDaemons printed %q + %q, want a warning naming version 8.5", out, errOut)
+	}
+}
+
+// pollForRemoval (B-F5) reports a directory that disappears
+// mid-wait as gone, and one that survives the timeout as not.
+func TestPollForRemoval(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gone")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		os.RemoveAll(dir)
+	}()
+	if !pollForRemoval(dir, 5*time.Second) {
+		t.Error("pollForRemoval = false for a dir deleted after 300ms, want true")
+	}
+	staying := filepath.Join(t.TempDir(), "staying")
+	if err := os.MkdirAll(staying, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if pollForRemoval(staying, 300*time.Millisecond) {
+		t.Error("pollForRemoval = true for a dir that survives, want false")
+	}
+}
+
+// A hung --stop must not stall the uninstall for 60 s per
+// distribution (B-F4): the shared budget caps the whole daemon
+// stop, so with three distributions and a runner that never
+// returns on its own, the second stop is cut short by the total
+// budget and the third never starts.
+func TestStopGradleDaemonsSharesTimeBudget(t *testing.T) {
+	oldTimeout, oldTotal := gradleStopTimeout, gradleStopTotalTimeout
+	gradleStopTimeout, gradleStopTotalTimeout = 50*time.Millisecond, 80*time.Millisecond
+	t.Cleanup(func() { gradleStopTimeout, gradleStopTotalTimeout = oldTimeout, oldTotal })
+	home := t.TempDir()
+	setTestHome(t, home)
+	gradleHome := filepath.Join(home, ".aixfy-gradle")
+	name := "gradle"
+	if runtime.GOOS == "windows" {
+		name = "gradle.bat"
+	}
+	for _, v := range []string{"9.9.1", "9.9.2", services.GradleVersion} {
+		script := filepath.Join(gradleHome, "gradle-"+v, "bin", name)
+		if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(script, []byte("fake"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := 0
+	old := gradleStopRunner
+	gradleStopRunner = func(ctx context.Context, s, gh string, env []string) ([]byte, error) {
+		calls++
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	t.Cleanup(func() { gradleStopRunner = old })
+	u := newUninstallTestCommand(t, t.TempDir(), filepath.Join(home, ".config", "aixfy"))
+	start := time.Now()
+	out, errOut := captureStdoutStderr(t, func() { u.stopGradleDaemons(gradleHome) })
+	elapsed := time.Since(start)
+	if calls != 2 {
+		t.Errorf("stopGradleDaemons invoked --stop %d times, want 2 (third cut by the shared budget)", calls)
+	}
+	if elapsed > 5*time.Second {
+		t.Errorf("stopGradleDaemons took %s, want it bounded by the shared budget", elapsed)
+	}
+	if !strings.Contains(out+errOut, "time budget") {
+		t.Errorf("stopGradleDaemons printed %q + %q, want the exhausted-budget warning", out, errOut)
 	}
 }
