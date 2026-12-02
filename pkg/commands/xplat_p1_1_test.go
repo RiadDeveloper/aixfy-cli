@@ -47,7 +47,11 @@ func clearSDKEnvs(t *testing.T) {
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	// An empty HOME so no home-based SDK/NDK can be found.
+	// os.UserHomeDir reads USERPROFILE on Windows, not HOME,
+	// so the fake home must be set there too or the real
+	// profile (and any SDK under it) stays in play.
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
 }
 
 func TestDefaultWindowsSDKRoot(t *testing.T) {
@@ -170,12 +174,16 @@ func makeFakeDarwinSDK(t *testing.T, home, ndkVer, btVer string) string {
 }
 
 func TestDefaultDarwinSDKRoot(t *testing.T) {
+	// os.UserHomeDir reads USERPROFILE on Windows, so the
+	// unset case must clear that too or the real profile
+	// answers instead of "".
 	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
 	if got := defaultDarwinSDKRoot(); got != "" {
 		t.Fatalf("defaultDarwinSDKRoot with HOME unset = %q, want empty", got)
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	want := filepath.Join(home, "Library", "Android", "sdk")
 	if got := defaultDarwinSDKRoot(); got != want {
 		t.Fatalf("defaultDarwinSDKRoot = %q, want %q", got, want)
@@ -187,7 +195,7 @@ func TestFindNDKWithPathDarwinDefaultSDK(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", "")
 	home := t.TempDir()
 	sdk := makeFakeDarwinSDK(t, home, "28.2.13676358", "36.0.0")
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 
 	dir, ver := findNDKWithPathForGOOS("", "darwin")
 	want := filepath.Join(sdk, "ndk", "28.2.13676358")
@@ -210,7 +218,7 @@ func TestFindAidlToolDarwinDefaultSDK(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", "")
 	home := t.TempDir()
 	sdk := makeFakeDarwinSDK(t, home, "28.2.13676358", "36.0.0")
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	t.Setenv("AIXFY_HOME", t.TempDir())
 	fs, err := services.NewFileService(t.TempDir(), services.NewLogger())
 	if err != nil {
@@ -240,7 +248,7 @@ func TestFindBuildToolsDarwinDefaultSDK(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", "")
 	home := t.TempDir()
 	sdk := makeFakeDarwinSDK(t, home, "28.2.13676358", "36.0.0")
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	t.Setenv("AIXFY_HOME", t.TempDir())
 	fs, err := services.NewFileService(t.TempDir(), services.NewLogger())
 	if err != nil {

@@ -324,9 +324,11 @@ class itself, same as D8 does; the Cap fixture runs on JVM 17/21/25.)
   tools/android-sdk/ndk/* (aixfy's bundled-SDK location) →
   ~/.aixfy/ndk → ~/Android/Sdk/ndk/<highest> → on Windows only,
   %LOCALAPPDATA%\Android\Sdk\ndk/<highest> (the Android Studio
-  default — a stock Studio install sets no ANDROID_HOME).
+  default — a stock Studio install sets no ANDROID_HOME) → on
+  macOS only, ~/Library/Android/sdk/ndk/<highest> (the Android
+  Studio default).
   findAidlTool probes the same default SDK root's build-tools/
-  on Windows. NDK r28c (clang
+  on Windows and macOS. NDK r28c (clang
   19.0.1) + SDK cmake 3.22.1 is sufficient — r30 (738 MB) was
   NOT downloaded. `aixfy doctor` reports the NDK version, its
   directory, and llvm-strip + cmake presence; ndk-build is

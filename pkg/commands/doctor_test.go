@@ -631,7 +631,7 @@ func TestKnownSDKRootsDarwin(t *testing.T) {
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	want := filepath.Join(home, "Library", "Android", "sdk")
 	found := false
 	for _, r := range knownSDKRoots("darwin") {
@@ -658,7 +658,7 @@ func TestNDKDiscoverySourceDarwin(t *testing.T) {
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	t.Setenv("ANDROID_NDK_HOME", "")
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	ndkDir := filepath.Join(home, "Library", "Android", "sdk", "ndk", "28.2.13676358")
 	if got := ndkDiscoverySourceForGOOS(ndkDir, "darwin"); got != "~/Library/Android/sdk ndk/" {
 		t.Fatalf("ndkDiscoverySourceForGOOS(darwin) = %q, want %q", got, "~/Library/Android/sdk ndk/")
