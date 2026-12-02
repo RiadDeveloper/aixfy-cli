@@ -214,6 +214,23 @@ func TestReviewC8JarResolveDetail(t *testing.T) {
 	if got := jarResolveDetail(missingErr); !strings.HasPrefix(got, "missing: ") {
 		t.Fatalf("not-found detail = %q, want a 'missing' label", got)
 	}
+	// D-05: a bad manifest signature is tampering, not a missing
+	// file — the old hash-check-only special case labelled it
+	// "missing: ... signature is INVALID".
+	sigErr := errors.New("jar security: tools manifest signature is INVALID — the manifest was tampered with or signed with another key")
+	if got := jarResolveDetail(sigErr); !strings.HasPrefix(got, "failed verification: ") {
+		t.Fatalf("bad-signature detail = %q, want a 'failed verification' label", got)
+	} else if strings.Contains(got, "missing") {
+		t.Fatalf("bad-signature detail still says missing: %q", got)
+	}
+	keyErr := errors.New("jar security: manifest key_id \"k9\" is not known to this binary")
+	if got := jarResolveDetail(keyErr); !strings.HasPrefix(got, "failed verification: ") {
+		t.Fatalf("unknown-key detail = %q, want a 'failed verification' label", got)
+	}
+	unlistedErr := errors.New("jar security: jar is not listed in the signed tools manifest: /x/optimizers/proguard/planted.jar")
+	if got := jarResolveDetail(unlistedErr); !strings.HasPrefix(got, "failed verification: ") {
+		t.Fatalf("unlisted-jar detail = %q, want a 'failed verification' label", got)
+	}
 }
 
 // C-R9: in a project with no editor files, doctor must warn (the

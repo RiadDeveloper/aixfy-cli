@@ -925,10 +925,26 @@ func defaultWindowsSDKRoot() string {
 	return ""
 }
 
+// defaultDarwinSDKRoot is the Android Studio default SDK root on
+// macOS, ~/Library/Android/sdk — read from the user home, never
+// a hardcoded /Users/... prefix, so it follows the user no
+// matter where their profile lives. "" when the home directory
+// cannot be resolved. A stock Studio install sets no
+// ANDROID_HOME, so without this probe a default install is
+// invisible to NDK/aidl/build-tools discovery — the exact gap
+// the Windows probe above was added to fix.
+func defaultDarwinSDKRoot() string {
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, "Library", "Android", "sdk")
+	}
+	return ""
+}
+
 // findNDKWithPathForGOOS is findNDKWithPath parameterised by
-// GOOS (same pattern as ndkHostPrebuiltDirsFor): the Windows
-// default-SDK probe only runs when goos is "windows", and tests
-// can exercise it on Linux by passing "windows".
+// GOOS (same pattern as ndkHostPrebuiltDirsFor): the Windows and
+// macOS default-SDK probes only run when goos is "windows" /
+// "darwin", and tests can exercise them on Linux by passing the
+// GOOS explicitly.
 func findNDKWithPathForGOOS(explicit, goos string) (path, version string) {
 	if dir := strings.TrimSpace(explicit); dir != "" {
 		if v, ok := ndkVersion(dir); ok {
@@ -960,6 +976,13 @@ func findNDKWithPathForGOOS(explicit, goos string) (path, version string) {
 	}
 	if goos == "windows" {
 		if sdkRoot := defaultWindowsSDKRoot(); sdkRoot != "" {
+			if dir, v := newestNDKIn(filepath.Join(sdkRoot, "ndk")); dir != "" {
+				return dir, v
+			}
+		}
+	}
+	if goos == "darwin" {
+		if sdkRoot := defaultDarwinSDKRoot(); sdkRoot != "" {
 			if dir, v := newestNDKIn(filepath.Join(sdkRoot, "ndk")); dir != "" {
 				return dir, v
 			}

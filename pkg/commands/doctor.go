@@ -465,8 +465,17 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 	}
 
 	// ProGuard ships as several jars in optimizers/proguard/.
+	// D-06: PgJars fails verification (an unlisted jar, or a
+	// hash mismatch) when jars ARE present but refused — that
+	// must not report "none found", which hides the security
+	// event. "none found" stays for the genuinely-empty case
+	// (no jars on disk, or the cache fallback missing).
 	if pgJars, err := d.lib.PgJars(); err != nil || len(pgJars) == 0 {
-		checks = append(checks, doctorCheck{"ProGuard jars", "fail", "none found", "Restore optimizers/proguard/ from git."})
+		if err != nil && isJarVerificationFailure(err) {
+			checks = append(checks, doctorCheck{"ProGuard jars", "fail", "present but failed verification: " + err.Error(), "Restore optimizers/proguard/ from git."})
+		} else {
+			checks = append(checks, doctorCheck{"ProGuard jars", "fail", "none found", "Restore optimizers/proguard/ from git."})
+		}
 	} else {
 		bad := false
 		for _, p := range pgJars {
@@ -529,15 +538,51 @@ func (d *DoctorCommand) xtendDriverPresent() bool {
 	return false
 }
 
+// isJarVerificationFailure reports whether err is a signed-manifest
+// verification failure rather than a jar that is simply absent:
+// a hash mismatch, a bad manifest signature (tampered manifest or
+// a key the binary does not know), a malformed manifest, or a jar
+// the manifest does not list (a planted/unlisted jar refused by
+// the strict check). The no-manifest sentinels never reach here
+// as errors — the resolvers warn-and-proceed on those — so they
+// are deliberately not matched: a jar with no manifest to check
+// against is not a verification failure.
+func isJarVerificationFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, jarsecurity.ErrNoManifestEntry) {
+		return true
+	}
+	msg := err.Error()
+	for _, sub := range []string{
+		"failed manifest hash check",
+		"signature is INVALID",
+		"manifest signature is",
+		"manifest key_id",
+		"is not listed in the signed tools manifest",
+		"tools manifest is not valid JSON",
+		"tools manifest lists no files",
+	} {
+		if strings.Contains(msg, sub) {
+			return true
+		}
+	}
+	return false
+}
+
 // jarResolveDetail labels a failed jar resolution honestly (C-R8):
-// a jar that exists on disk but fails the signed-manifest hash
-// check is "failed verification", not "missing" — the old blanket
+// a jar that exists on disk but fails the signed-manifest check
+// is "failed verification", not "missing" — the old blanket
 // "missing: " prefix sent the user to restore a file that was
 // present, when the real problem is that the file was tampered
-// with or replaced. Anything else (not found, unreadable) is
-// still "missing".
+// with or replaced. That covers a hash mismatch AND a bad
+// manifest signature (D-05): a bad .sig fails in
+// loadVerifiedManifest with "signature is INVALID", which the old
+// hash-check-only special case missed. Anything else (not found,
+// unreadable) is still "missing".
 func jarResolveDetail(err error) string {
-	if strings.Contains(err.Error(), "failed manifest hash check") {
+	if isJarVerificationFailure(err) {
 		return "failed verification: " + err.Error()
 	}
 	return "missing: " + err.Error()
@@ -650,12 +695,21 @@ func (d *DoctorCommand) checkDesugarLibs() []doctorCheck {
 	name := "Desugar JDK-libs jar"
 	jar, err := d.lib.DesugarJdkLibsJar()
 	if err != nil {
-		return []doctorCheck{{name, "fail", "missing: " + err.Error(), "Restore tools/desugar_jdk_libs-2.1.5.jar from git, or run `aixfy sync`."}}
+		return []doctorCheck{{name, "fail", jarResolveDetail(err), "Restore tools/desugar_jdk_libs-2.1.5.jar from git, or run `aixfy sync`."}}
 	}
 	checks := []doctorCheck{d.checkJarFile(name, jar, "Restore tools/desugar_jdk_libs-2.1.5.jar from git.")}
 
 	configName := "Desugar JDK-libs config"
 	configJar, err := d.fs.ResolveFilePath("tools", "desugar_jdk_libs_configuration-2.1.5.jar")
+	// D-07: the config jar is the one bundled jar doctor used to
+	// check only as a valid zip — the build path hash-checks it
+	// against the signed manifest (DesugarJdkLibsConfig), so a
+	// tampered config jar passed doctor and was refused only at
+	// build time. Verify the bundled jar here too, the same way
+	// the Gradle launcher jar is verified above. Only the
+	// bundled path is verified: the build-libs-box fallback is
+	// Maven checksum-verified instead, outside the manifest.
+	bundled := err == nil
 	if err != nil {
 		// Bundled jar absent: the build-libs box may still hold
 		// the configuration artifact (installed without the
@@ -678,7 +732,21 @@ func (d *DoctorCommand) checkDesugarLibs() []doctorCheck {
 			return checks
 		}
 	}
-	checks = append(checks, d.checkJarFile(configName, configJar, "Restore tools/desugar_jdk_libs_configuration-2.1.5.jar from git."))
+	configCheck := d.checkJarFile(configName, configJar, "Restore tools/desugar_jdk_libs_configuration-2.1.5.jar from git.")
+	if configCheck.status == "ok" && bundled {
+		// A valid zip is not a verified jar — hash-check it
+		// against the signed manifest. A mismatch or a bad
+		// signature fails, like the other own jars; a missing /
+		// unsigned manifest or an unlisted jar stays silent
+		// here — the manifest check above already reports
+		// those, and the build only warns on them.
+		if root, ok := d.fs.ResolveLibPath(); ok {
+			if verr := jarsecurity.VerifyJar(root, configJar); verr != nil && !errors.Is(verr, jarsecurity.ErrNoManifest) && !errors.Is(verr, jarsecurity.ErrNoManifestSignature) && !errors.Is(verr, jarsecurity.ErrNoManifestEntry) {
+				configCheck = doctorCheck{configName, "fail", "failed verification: " + verr.Error(), "Restore tools/desugar_jdk_libs_configuration-2.1.5.jar from git."}
+			}
+		}
+	}
+	checks = append(checks, configCheck)
 	return checks
 }
 
@@ -841,6 +909,14 @@ func (d *DoctorCommand) ndkCheckResult(dir, version, source string) doctorCheck 
 // itself stays in findNDKWithPathForGOOS, so a label can never
 // change which NDK is found.
 func ndkDiscoverySource(dir string) string {
+	return ndkDiscoverySourceForGOOS(dir, runtime.GOOS)
+}
+
+// ndkDiscoverySourceForGOOS is ndkDiscoverySource parameterised by
+// GOOS (same pattern as findSDKCmakeForGOOS): the Windows and
+// macOS default-SDK branches only run for their GOOS, and tests
+// can exercise them on Linux by passing the GOOS explicitly.
+func ndkDiscoverySourceForGOOS(dir, goos string) string {
 	if v := strings.TrimSpace(os.Getenv("ANDROID_NDK_HOME")); v != "" && sameDirPath(v, dir) {
 		return "ANDROID_NDK_HOME"
 	}
@@ -860,9 +936,14 @@ func ndkDiscoverySource(dir string) string {
 			return "~/Android/Sdk ndk/"
 		}
 	}
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		if sdkRoot := defaultWindowsSDKRoot(); sdkRoot != "" && isWithinDir(dir, filepath.Join(sdkRoot, "ndk")) {
 			return "%LOCALAPPDATA%\\Android\\Sdk ndk/"
+		}
+	}
+	if goos == "darwin" {
+		if sdkRoot := defaultDarwinSDKRoot(); sdkRoot != "" && isWithinDir(dir, filepath.Join(sdkRoot, "ndk")) {
+			return "~/Library/Android/sdk ndk/"
 		}
 	}
 	return "environment"
@@ -1009,7 +1090,8 @@ func findSDKCmakeIn(sdkRoot string) string {
 // knownSDKRoots lists the SDK roots NDK discovery itself probes
 // (findNDKWithPathForGOOS), in the same order: ANDROID_HOME /
 // ANDROID_SDK_ROOT, aixfy's bundled-SDK location, the Android
-// Studio default, and on Windows only %LOCALAPPDATA%\Android\Sdk.
+// Studio default, and on Windows only %LOCALAPPDATA%\Android\Sdk
+// and on macOS only ~/Library/Android/sdk.
 // The NDK-only locations are deliberately absent: ~/.aixfy/ndk is
 // a bare NDK directory, not an SDK root — it has no cmake/
 // sibling to find.
@@ -1026,6 +1108,11 @@ func knownSDKRoots(goos string) []string {
 	}
 	if goos == "windows" {
 		if sdkRoot := defaultWindowsSDKRoot(); sdkRoot != "" {
+			roots = append(roots, sdkRoot)
+		}
+	}
+	if goos == "darwin" {
+		if sdkRoot := defaultDarwinSDKRoot(); sdkRoot != "" {
 			roots = append(roots, sdkRoot)
 		}
 	}

@@ -1226,7 +1226,8 @@ func buildToolsExeName(tool, goos string) string {
 // findBuildToolsBinary locates a binary from the Android SDK
 // build-tools — the same probe order as findAidlTool: the SDK
 // from ANDROID_HOME/ANDROID_SDK_ROOT, then the Android Studio
-// default SDK root on Windows, then PATH, then a bundled
+// default SDK root on Windows (%LOCALAPPDATA%\Android\Sdk) and
+// on macOS (~/Library/Android/sdk), then PATH, then a bundled
 // build-tools/ in the tool tree. The highest build-tools version
 // wins. A missing tool fails loudly naming every place checked
 // and how to install it.
@@ -1283,6 +1284,18 @@ func findBuildToolsPathForGOOS(fs *services.FileService, name, goos string, isJa
 		if goos == "windows" {
 			if sdkRoot := defaultWindowsSDKRoot(); sdkRoot != "" {
 				checked = append(checked, "LOCALAPPDATA="+sdkRoot)
+				if tool := findInBuildTools(filepath.Join(sdkRoot, "build-tools"), exeName, isJar); tool != "" {
+					return tool, nil
+				}
+			}
+		}
+		// macOS default SDK root (~/Library/Android/sdk) — same
+		// reason as Windows: a stock Studio install sets no
+		// ANDROID_HOME, so this is the only way a default
+		// install is found.
+		if goos == "darwin" {
+			if sdkRoot := defaultDarwinSDKRoot(); sdkRoot != "" {
+				checked = append(checked, "~/Library/Android/sdk="+sdkRoot)
 				if tool := findInBuildTools(filepath.Join(sdkRoot, "build-tools"), exeName, isJar); tool != "" {
 					return tool, nil
 				}

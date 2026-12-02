@@ -131,3 +131,136 @@ func TestFindAidlToolWindowsDefaultSDK(t *testing.T) {
 		t.Fatalf("linux lookup must not mention LOCALAPPDATA: %v", err)
 	}
 }
+
+// M-4 (review 2026-12-02 late): the macOS default Android SDK
+// location ~/Library/Android/sdk was never searched for the NDK,
+// aidl, or build-tools, so a stock Android Studio install on
+// macOS (no ANDROID_HOME set) reported "no NDK" / "aidl not
+// found" despite a complete SDK sitting in the default location
+// — the exact gap the Windows probe above was added to fix. The
+// GOOS-parameterised finders let these tests exercise the darwin
+// branch on Linux by passing "darwin" explicitly. macOS itself
+// is never run-tested here (no macOS runner in the sandbox or
+// for non-release CI); these tests pin the probe path, not a
+// live macOS run.
+
+// makeFakeDarwinSDK lays out a fake default SDK root under HOME:
+// <home>/Library/Android/sdk/ndk/<ndkVer>/source.properties and
+// <home>/Library/Android/sdk/build-tools/<btVer>/aidl + aapt2.
+func makeFakeDarwinSDK(t *testing.T, home, ndkVer, btVer string) string {
+	t.Helper()
+	sdk := filepath.Join(home, "Library", "Android", "sdk")
+	ndkDir := filepath.Join(sdk, "ndk", ndkVer)
+	if err := os.MkdirAll(ndkDir, 0755); err != nil {
+		t.Fatalf("mkdir fake NDK: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ndkDir, "source.properties"), []byte("Pkg.Revision = "+ndkVer+"\n"), 0644); err != nil {
+		t.Fatalf("write source.properties: %v", err)
+	}
+	btDir := filepath.Join(sdk, "build-tools", btVer)
+	if err := os.MkdirAll(btDir, 0755); err != nil {
+		t.Fatalf("mkdir fake build-tools: %v", err)
+	}
+	for _, tool := range []string{aidlExeName(), "aapt2"} {
+		if err := os.WriteFile(filepath.Join(btDir, tool), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+			t.Fatalf("write fake %s: %v", tool, err)
+		}
+	}
+	return sdk
+}
+
+func TestDefaultDarwinSDKRoot(t *testing.T) {
+	t.Setenv("HOME", "")
+	if got := defaultDarwinSDKRoot(); got != "" {
+		t.Fatalf("defaultDarwinSDKRoot with HOME unset = %q, want empty", got)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	want := filepath.Join(home, "Library", "Android", "sdk")
+	if got := defaultDarwinSDKRoot(); got != want {
+		t.Fatalf("defaultDarwinSDKRoot = %q, want %q", got, want)
+	}
+}
+
+func TestFindNDKWithPathDarwinDefaultSDK(t *testing.T) {
+	clearSDKEnvs(t)
+	t.Setenv("LOCALAPPDATA", "")
+	home := t.TempDir()
+	sdk := makeFakeDarwinSDK(t, home, "28.2.13676358", "36.0.0")
+	t.Setenv("HOME", home)
+
+	dir, ver := findNDKWithPathForGOOS("", "darwin")
+	want := filepath.Join(sdk, "ndk", "28.2.13676358")
+	if dir != want || ver != "28.2.13676358" {
+		t.Fatalf("findNDKWithPathForGOOS(darwin) = (%q, %q), want (%q, 28.2.13676358)", dir, ver, want)
+	}
+
+	// The same SDK must NOT be probed on Linux or Windows — the
+	// default root is a macOS-only location.
+	if dir, _ := findNDKWithPathForGOOS("", "linux"); dir != "" {
+		t.Fatalf("findNDKWithPathForGOOS(linux) found %q in the macOS default SDK, want nothing", dir)
+	}
+	if dir, _ := findNDKWithPathForGOOS("", "windows"); dir != "" {
+		t.Fatalf("findNDKWithPathForGOOS(windows) found %q in the macOS default SDK, want nothing", dir)
+	}
+}
+
+func TestFindAidlToolDarwinDefaultSDK(t *testing.T) {
+	clearSDKEnvs(t)
+	t.Setenv("LOCALAPPDATA", "")
+	home := t.TempDir()
+	sdk := makeFakeDarwinSDK(t, home, "28.2.13676358", "36.0.0")
+	t.Setenv("HOME", home)
+	t.Setenv("AIXFY_HOME", t.TempDir())
+	fs, err := services.NewFileService(t.TempDir(), services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+
+	got, err := findAidlToolForGOOS(fs, "darwin")
+	if err != nil {
+		t.Fatalf("findAidlToolForGOOS(darwin): %v", err)
+	}
+	want := filepath.Join(sdk, "build-tools", "36.0.0", aidlExeName())
+	if got != want {
+		t.Fatalf("findAidlToolForGOOS(darwin) = %q, want %q", got, want)
+	}
+
+	// On Linux the default SDK is not probed, so the same setup
+	// fails loudly (and must not name the macOS root).
+	if _, err := findAidlToolForGOOS(fs, "linux"); err == nil {
+		t.Fatal("findAidlToolForGOOS(linux) must not find aidl in the macOS default SDK")
+	} else if strings.Contains(err.Error(), "Library/Android/sdk") {
+		t.Fatalf("linux lookup must not mention the macOS default SDK: %v", err)
+	}
+}
+
+func TestFindBuildToolsDarwinDefaultSDK(t *testing.T) {
+	clearSDKEnvs(t)
+	t.Setenv("LOCALAPPDATA", "")
+	home := t.TempDir()
+	sdk := makeFakeDarwinSDK(t, home, "28.2.13676358", "36.0.0")
+	t.Setenv("HOME", home)
+	t.Setenv("AIXFY_HOME", t.TempDir())
+	fs, err := services.NewFileService(t.TempDir(), services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+
+	got, err := findBuildToolsBinary(fs, "aapt2", "darwin")
+	if err != nil {
+		t.Fatalf("findBuildToolsBinary(darwin): %v", err)
+	}
+	want := filepath.Join(sdk, "build-tools", "36.0.0", "aapt2")
+	if got != want {
+		t.Fatalf("findBuildToolsBinary(darwin) = %q, want %q", got, want)
+	}
+
+	// On Linux the default SDK is not probed, so the same setup
+	// fails loudly (and must not name the macOS root).
+	if _, err := findBuildToolsBinary(fs, "aapt2", "linux"); err == nil {
+		t.Fatal("findBuildToolsBinary(linux) must not find aapt2 in the macOS default SDK")
+	} else if strings.Contains(err.Error(), "Library/Android/sdk") {
+		t.Fatalf("linux lookup must not mention the macOS default SDK: %v", err)
+	}
+}

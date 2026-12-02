@@ -287,8 +287,13 @@ new key):
    machine (0700, files 0600).
 2. **HMAC token secret** (32 random bytes) + key-id — shared by the Go
    binary and all six jars; injected at build time, XOR-obscured, never a
-   plaintext literal. Rotation via `kid`; jars accept current + previous
-   for one transition release. Stored **outside the repo** with the
+   plaintext literal. Rotation via `kid` is NOT yet supported
+   (see §1): the binary and the jars validate against a single
+   kid, so a rotated secret today would make existing binaries
+   refuse the new tokens. A future rotation needs dual-key
+   support in the embed scripts, the Go verifier, and the jars'
+   token validation, shipped as one transition release that
+   accepts old + new before dropping the old key. Stored **outside the repo** with the
    Ed25519 keypair.
 3. **RSA keystore (PKCS12, 3072-bit, 25-year validity)** — `jarsigner`
    code signing. It lives IN the repo at

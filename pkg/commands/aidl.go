@@ -91,9 +91,10 @@ func aidlToolVersion(fs *services.FileService) string {
 }
 
 // findAidlToolForGOOS is findAidlTool parameterised by GOOS (same
-// pattern as findNDKWithPathForGOOS): the Windows default-SDK
-// probe only runs when goos is "windows", and tests can exercise
-// it on Linux by passing "windows".
+// pattern as findNDKWithPathForGOOS): the Windows and macOS
+// default-SDK probes only run when goos is "windows" / "darwin",
+// and tests can exercise them on Linux by passing the GOOS
+// explicitly.
 func findAidlToolForGOOS(fs *services.FileService, goos string) (string, error) {
 	// Android (Phase 1): no SDK build-tools exist on the phone.
 	// The only aidl that can ever run here is one bundled with
@@ -133,6 +134,20 @@ func findAidlToolForGOOS(fs *services.FileService, goos string) (string, error) 
 	if goos == "windows" {
 		if sdkRoot := defaultWindowsSDKRoot(); sdkRoot != "" {
 			checked = append(checked, "LOCALAPPDATA="+sdkRoot)
+			if tool := findAidlInBuildTools(filepath.Join(sdkRoot, "build-tools")); tool != "" {
+				return tool, nil
+			}
+		}
+	}
+
+	// 2b. On macOS, the Android Studio default SDK root
+	// (~/Library/Android/sdk) — see defaultDarwinSDKRoot in
+	// native.go. Same reason as Windows: a stock Studio install
+	// sets no ANDROID_HOME, so this is the only way a default
+	// install is found.
+	if goos == "darwin" {
+		if sdkRoot := defaultDarwinSDKRoot(); sdkRoot != "" {
+			checked = append(checked, "~/Library/Android/sdk="+sdkRoot)
 			if tool := findAidlInBuildTools(filepath.Join(sdkRoot, "build-tools")); tool != "" {
 				return tool, nil
 			}

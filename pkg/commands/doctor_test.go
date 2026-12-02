@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -620,5 +621,189 @@ func TestCheckToolsManifestNilLib(t *testing.T) {
 	d := testDoctorCommand(t, t.TempDir())
 	if got := d.checkToolsManifest(); got != nil {
 		t.Fatalf("checkToolsManifest() with no lib = %+v, want nil", got)
+	}
+}
+
+// M-4 (review 2026-12-02 late): knownSDKRoots must include the
+// macOS default SDK root ~/Library/Android/sdk on darwin — and
+// only on darwin.
+func TestKnownSDKRootsDarwin(t *testing.T) {
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	want := filepath.Join(home, "Library", "Android", "sdk")
+	found := false
+	for _, r := range knownSDKRoots("darwin") {
+		if r == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("knownSDKRoots(darwin) = %v, want it to contain %q", knownSDKRoots("darwin"), want)
+	}
+	for _, goos := range []string{"linux", "windows"} {
+		for _, r := range knownSDKRoots(goos) {
+			if r == want {
+				t.Fatalf("knownSDKRoots(%s) contains the macOS default SDK root %q, want it darwin-only", goos, want)
+			}
+		}
+	}
+}
+
+// M-4: the NDK source label must name the macOS default SDK for
+// an NDK discovered under it.
+func TestNDKDiscoverySourceDarwin(t *testing.T) {
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("ANDROID_NDK_HOME", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ndkDir := filepath.Join(home, "Library", "Android", "sdk", "ndk", "28.2.13676358")
+	if got := ndkDiscoverySourceForGOOS(ndkDir, "darwin"); got != "~/Library/Android/sdk ndk/" {
+		t.Fatalf("ndkDiscoverySourceForGOOS(darwin) = %q, want %q", got, "~/Library/Android/sdk ndk/")
+	}
+	if got := ndkDiscoverySourceForGOOS(ndkDir, "linux"); got != "environment" {
+		t.Fatalf("ndkDiscoverySourceForGOOS(linux) = %q, want %q", got, "environment")
+	}
+}
+
+// writeUnsignedToolsManifest writes an unsigned tools manifest
+// (no .sig) listing files with their expected SHA-256 hex
+// digests. Unsigned on purpose: the hash check still runs
+// (VerifyJar checks the hash before the signature), so a listed
+// jar with a wrong hash fails verification while an unlisted jar
+// yields ErrNoManifestEntry — both without needing the real
+// signing key.
+func writeUnsignedToolsManifest(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"version": "fixture", "files": files})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".aixfy-tools-manifest.json"), append(data, '\n'), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// doctorWithFixtureLib builds a DoctorCommand whose lib service
+// resolves its tool tree from root (root must hold tool dirs, so
+// it counts as an install root).
+func doctorWithFixtureLib(t *testing.T, root string) *DoctorCommand {
+	t.Helper()
+	t.Setenv("AIXFY_HOME", root)
+	fs, err := services.NewFileService(root, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	return NewDoctorCommand(fs, services.NewLogger(), lib)
+}
+
+// D-06 (review 2026-12-02 late): a ProGuard jar that is present
+// but refused by the signed-manifest check must not report "none
+// found" — the jars exist, verification refused them.
+func TestDoctorProGuardJarsRefusedNotNoneFound(t *testing.T) {
+	root := t.TempDir()
+	// Unsigned manifest listing an unrelated jar: the manifest
+	// exists, so the planted ProGuard jar is unlisted and the
+	// strict check refuses it (verifyOwnJarStrict hard-fails on
+	// ErrNoManifestEntry).
+	writeUnsignedToolsManifest(t, root, map[string]string{"tools/other.jar": sha256Hex([]byte("other"))})
+	makeTestJar(t, filepath.Join(root, "optimizers", "proguard", "proguard-7.10.0.jar"), "proguard/ProGuard.class")
+	d := doctorWithFixtureLib(t, root)
+	got := findDoctorCheck(t, d.checkToolJars(), "ProGuard jars")
+	if got.status != "fail" {
+		t.Fatalf("ProGuard jars with a refused jar: status = %q, want fail: %+v", got.status, got)
+	}
+	if strings.Contains(got.detail, "none found") {
+		t.Fatalf("refused ProGuard jars still report none found: %+v", got)
+	}
+	if !strings.Contains(got.detail, "failed verification") {
+		t.Fatalf("refused ProGuard jars do not say failed verification: %+v", got)
+	}
+}
+
+// The genuinely-empty case keeps "none found": no ProGuard jars
+// on disk at all, so PgJars fails in the cache fallback instead
+// of in verification.
+func TestDoctorProGuardJarsNoneFoundWhenAbsent(t *testing.T) {
+	root := t.TempDir()
+	d := doctorWithFixtureLib(t, root)
+	got := findDoctorCheck(t, d.checkToolJars(), "ProGuard jars")
+	if got.status != "fail" {
+		t.Fatalf("absent ProGuard jars: status = %q, want fail: %+v", got.status, got)
+	}
+	if got.detail != "none found" {
+		t.Fatalf("absent ProGuard jars detail = %q, want %q", got.detail, "none found")
+	}
+}
+
+// D-07 (review 2026-12-02 late): a tampered desugar config jar
+// must fail doctor — before this fix doctor only checked it as a
+// valid zip, so tampering passed doctor and was refused only at
+// build time.
+func TestDoctorDesugarConfigJarTamperedFails(t *testing.T) {
+	root := t.TempDir()
+	makeTestJar(t, filepath.Join(root, "tools", "desugar_jdk_libs-2.1.5.jar"), "j$/util/Desugar.class")
+	configPath := filepath.Join(root, "tools", "desugar_jdk_libs_configuration-2.1.5.jar")
+	makeTestJar(t, configPath, "META-INF/desugar/d8/desugar.json")
+	// An optimizers/ dir marks root as a tool tree (a bare
+	// tools/ dir alone does not — see paths.IsToolTreeDir), so
+	// the bundled jars resolve from here.
+	if err := os.MkdirAll(filepath.Join(root, "optimizers"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// The manifest wants a hash the config jar does not have.
+	writeUnsignedToolsManifest(t, root, map[string]string{
+		"tools/desugar_jdk_libs_configuration-2.1.5.jar": sha256Hex([]byte("not the config jar")),
+	})
+	d := doctorWithFixtureLib(t, root)
+	got := findDoctorCheck(t, d.checkDesugarLibs(), "Desugar JDK-libs config")
+	if got.status != "fail" {
+		t.Fatalf("tampered config jar: status = %q, want fail: %+v", got.status, got)
+	}
+	if strings.Contains(got.detail, "missing") {
+		t.Fatalf("tampered config jar is labelled missing: %+v", got)
+	}
+	if !strings.Contains(got.detail, "failed verification") {
+		t.Fatalf("tampered config jar does not say failed verification: %+v", got)
+	}
+}
+
+// The matching-hash control: an untampered config jar listed in
+// the manifest still passes doctor (the unsigned manifest only
+// warns elsewhere — the hash itself matches, so verification
+// succeeds as far as this check goes).
+func TestDoctorDesugarConfigJarVerifiedOk(t *testing.T) {
+	root := t.TempDir()
+	makeTestJar(t, filepath.Join(root, "tools", "desugar_jdk_libs-2.1.5.jar"), "j$/util/Desugar.class")
+	configPath := filepath.Join(root, "tools", "desugar_jdk_libs_configuration-2.1.5.jar")
+	makeTestJar(t, configPath, "META-INF/desugar/d8/desugar.json")
+	// An optimizers/ dir marks root as a tool tree (a bare
+	// tools/ dir alone does not — see paths.IsToolTreeDir), so
+	// the bundled jars resolve from here.
+	if err := os.MkdirAll(filepath.Join(root, "optimizers"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeUnsignedToolsManifest(t, root, map[string]string{
+		"tools/desugar_jdk_libs_configuration-2.1.5.jar": sha256Hex(data),
+	})
+	d := doctorWithFixtureLib(t, root)
+	checks := d.checkDesugarLibs()
+	if len(checks) != 2 {
+		t.Fatalf("checkDesugarLibs returned %d checks, want 2 (jar + config)", len(checks))
+	}
+	for _, c := range checks {
+		if c.status != "ok" {
+			t.Fatalf("checkDesugarLibs %q = %q (%s), want ok", c.name, c.status, c.detail)
+		}
 	}
 }
