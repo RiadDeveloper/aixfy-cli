@@ -192,19 +192,46 @@ func removeInstallRoot(installRoot, exePath string) (bool, error) {
 	return true, nil
 }
 
+// selfDeleteCmd builds the detached cmd that deletes the running
+// binary and the install root after this process exits (see
+// selfDeleteCmdLine). The command line is passed verbatim through
+// SysProcAttr.CmdLine — and it must be: exec.Command("cmd",
+// "/C", cmdLine) re-quotes the argument with EscapeArg, which
+// turns each inner " into \" — and cmd.exe has no backslash
+// escape, so it reads the backslash as a literal and the quote
+// as a toggle, mangling every quoted path. That was the real
+// cause of the CI run 46821197289 failures: the helper ran with
+// mangled paths, `if not exist` on them was trivially true, and
+// it exited 0 on the first attempt having deleted nothing —
+// while the root survived the 30 s wait. The os/exec docs name
+// cmd.exe as exactly the case for SysProcAttr.CmdLine ("you can
+// do the quoting yourself and provide the full command line in
+// SysProcAttr.CmdLine, leaving Args empty"); when CmdLine is
+// non-empty CreateProcess uses it verbatim instead of building
+// one from argv.
+func selfDeleteCmd(exePath, installRoot string) (*exec.Cmd, error) {
+	logPath := filepath.Join(installRoot, selfDeleteLogName)
+	cmdLine, err := selfDeleteCmdLine(exePath, installRoot, logPath)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command("cmd", "/C")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine:       "cmd /C " + cmdLine,
+		CreationFlags: detachedProcess | createNewProcessGroup,
+	}
+	return cmd, nil
+}
+
 // scheduleSelfDelete spawns a detached cmd that waits ~2 seconds
 // (long enough for this process to exit), then deletes the
 // running binary and the install root, retrying for a while —
 // see selfDeleteCmdLine. Detached, so it outlives this process;
 // it shows no window.
 func scheduleSelfDelete(exePath, installRoot string) error {
-	cmdLine, err := selfDeleteCmdLine(exePath, installRoot)
+	cmd, err := selfDeleteCmd(exePath, installRoot)
 	if err != nil {
 		return fmt.Errorf("could not schedule removal of the running binary %s: %v — delete %s by hand after this exits", exePath, err, exePath)
-	}
-	cmd := exec.Command("cmd", "/C", cmdLine)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: detachedProcess | createNewProcessGroup,
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("could not schedule removal of the running binary %s: %v — delete %s by hand after this exits", exePath, err, exePath)
@@ -229,20 +256,37 @@ func gradleStopCmdLine(script, gradleHome string) (string, error) {
 	return fmt.Sprintf(`call %s --gradle-user-home %s --stop`, qScript, qHome), nil
 }
 
+// gradleStopCmd builds the cmd that runs one Gradle
+// distribution's --stop (see gradleStopCmdLine). Same verbatim
+// SysProcAttr.CmdLine as selfDeleteCmd, for the same reason:
+// exec.Command("cmd", "/C", cmdLine) would re-quote the
+// hand-built line and mangle the quoted paths, so the
+// daemon-stop silently did nothing on Windows — the a0f37c9
+// daemon-stop fix was likely broken in production there too.
+func gradleStopCmd(ctx context.Context, script, gradleHome string, env []string) (*exec.Cmd, error) {
+	cmdLine, err := gradleStopCmdLine(script, gradleHome)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, "cmd", "/C")
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: "cmd /C " + cmdLine}
+	cmd.Env = env
+	return cmd, nil
+}
+
 // runGradleStop runs one extracted Gradle distribution's --stop
 // for the given Gradle user home. Windows: gradle.bat runs
 // through cmd.exe, and Go's own quoting (syscall.EscapeArg)
 // only handles spaces and quotes — a path with % & ^ would be
 // expanded or split by cmd — so the command line is built by
-// hand here with quoteCmdArg (see uninstall.go) and passed to
-// cmd /C as one argument. `call` keeps the batch file's exit
-// code as cmd's, so a failed --stop still reports as one.
+// hand with quoteCmdArg (see uninstall.go) and handed to cmd.exe
+// verbatim through SysProcAttr.CmdLine (see gradleStopCmd).
+// `call` keeps the batch file's exit code as cmd's, so a failed
+// --stop still reports as one.
 func runGradleStop(ctx context.Context, script, gradleHome string, env []string) ([]byte, error) {
-	cmdLine, err := gradleStopCmdLine(script, gradleHome)
+	cmd, err := gradleStopCmd(ctx, script, gradleHome, env)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "cmd", "/C", cmdLine)
-	cmd.Env = env
 	return cmd.CombinedOutput()
 }

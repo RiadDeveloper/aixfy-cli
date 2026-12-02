@@ -173,8 +173,10 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 		// The install root is gone only once the detached helper
 		// runs after this process exits, and the helper is never
 		// verified — so say exactly that instead of claiming a
-		// full uninstall.
-		u.lgr.Info(fmt.Sprintf("Aixfy is uninstalled. The install root (%s) is removed after this process exits — check that it is gone.", installRoot))
+		// full uninstall. The helper logs every attempt inside
+		// the root (see selfDeleteLogName): if the root survives,
+		// that log is where the reason is.
+		u.lgr.Info(fmt.Sprintf("Aixfy is uninstalled. The install root (%s) is removed after this process exits — check that it is gone; if it survives, the helper's log is at %s.", installRoot, filepath.Join(installRoot, selfDeleteLogName)))
 		return 0
 	}
 	u.lgr.Info("Aixfy is fully uninstalled.")
@@ -266,6 +268,15 @@ func quoteCmdArg(s string) (string, error) {
 	return `"` + strings.ReplaceAll(s, "%", "%%") + `"`, nil
 }
 
+// selfDeleteLogName is the helper's diagnostics log inside the
+// install root: every attempt, and the outcome, is appended
+// there. The log is deleted with the root on success, so it only
+// survives when the helper failed — which is exactly when the
+// failure message needs it to say why. The helper writes it
+// itself (see selfDeleteCmdLine); waitForRemoval in the tests
+// dumps it when the root survives.
+const selfDeleteLogName = ".aixfy-self-delete.log"
+
 // selfDeleteCmdLine builds the command line the detached Windows
 // helper runs (see scheduleSelfDelete): wait ~2 s for this process
 // to exit, then try up to 10 times — deleting the running binary
@@ -274,10 +285,16 @@ func quoteCmdArg(s string) (string, error) {
 // scan, an open editor or a concurrent build fails the first
 // del/rmdir, and a single attempt would leave the whole root
 // behind. `exit /b 0` ends the helper as soon as both are gone;
-// after the last attempt the helper simply exits and the root
-// stays — the uninstall reports that the removal was only
-// scheduled, never that it is done (see Run).
-func selfDeleteCmdLine(exePath, installRoot string) (string, error) {
+// after the last attempt the helper logs FAILED and exits, and
+// the root stays — the uninstall reports that the removal was
+// only scheduled, never that it is done (see Run). Every attempt
+// is appended to logPath (inside the root, so it vanishes with a
+// successful removal and survives exactly when the removal
+// failed), because a silent helper that deletes nothing is
+// otherwise undiagnosable — the CI run 46821197289 failure was
+// exactly that: the helper exited 0, the root survived 30 s, and
+// nothing anywhere said why.
+func selfDeleteCmdLine(exePath, installRoot, logPath string) (string, error) {
 	qExe, err := quoteCmdArg(exePath)
 	if err != nil {
 		return "", err
@@ -286,7 +303,11 @@ func selfDeleteCmdLine(exePath, installRoot string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(`ping -n 3 127.0.0.1>nul & for /l %%i in (1,1,10) do (del /f /q %s 2>nul & rmdir /s /q %s 2>nul & if not exist %s if not exist %s exit /b 0 & ping -n 3 127.0.0.1>nul)`, qExe, qRoot, qExe, qRoot), nil
+	qLog, err := quoteCmdArg(logPath)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`ping -n 3 127.0.0.1>nul & for /l %%i in (1,1,10) do (echo attempt %%i>>%s 2>&1 & del /f /q %s>>%s 2>&1 & rmdir /s /q %s>>%s 2>&1 & if not exist %s if not exist %s (echo deleted>>%s 2>&1 & exit /b 0) & ping -n 3 127.0.0.1>nul) & echo FAILED>>%s 2>&1`, qLog, qExe, qLog, qRoot, qLog, qExe, qRoot, qLog, qLog), nil
 }
 
 // stopGradleDaemons stops the Gradle daemons of this install's

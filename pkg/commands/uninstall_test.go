@@ -70,7 +70,15 @@ func waitForRemoval(t *testing.T, path string) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Errorf("%s still exists 30s after uninstall", path)
+			// The helper logs every attempt inside the root it
+			// failed to delete — dump it, so a failure says why
+			// the root survived instead of only that it did.
+			logPath := filepath.Join(path, selfDeleteLogName)
+			if log, err := os.ReadFile(logPath); err == nil {
+				t.Errorf("%s still exists 30s after uninstall; helper log:\n%s", path, log)
+			} else {
+				t.Errorf("%s still exists 30s after uninstall (no helper log at %s: %v)", path, logPath, err)
+			}
 			return
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -757,19 +765,24 @@ func TestQuoteCmdArg(t *testing.T) {
 // The self-delete command line must retry (one attempt leaves a
 // locked root behind) and must carry the paths quoted with %
 // doubled, so a profile/install path with cmd metacharacters is
-// passed through literally.
+// passed through literally. Every attempt is appended to the
+// helper log inside the root (deleted with it on success), and a
+// FAILED line is appended when all attempts are spent.
 func TestSelfDeleteCmdLine(t *testing.T) {
 	exe := `C:\Users\R%26D\.aixfy\aixfy.exe`
 	root := `C:\Users\R%26D\.aixfy`
-	line, err := selfDeleteCmdLine(exe, root)
+	log := `C:\Users\R%26D\.aixfy\.aixfy-self-delete.log`
+	line, err := selfDeleteCmdLine(exe, root, log)
 	if err != nil {
 		t.Fatalf("selfDeleteCmdLine: %v", err)
 	}
 	for _, want := range []string{
 		`for /l %i in (1,1,10) do (`,
-		`del /f /q "C:\Users\R%%26D\.aixfy\aixfy.exe"`,
-		`rmdir /s /q "C:\Users\R%%26D\.aixfy"`,
-		`if not exist "C:\Users\R%%26D\.aixfy\aixfy.exe" if not exist "C:\Users\R%%26D\.aixfy" exit /b 0`,
+		`echo attempt %i>>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
+		`del /f /q "C:\Users\R%%26D\.aixfy\aixfy.exe">>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
+		`rmdir /s /q "C:\Users\R%%26D\.aixfy">>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
+		`if not exist "C:\Users\R%%26D\.aixfy\aixfy.exe" if not exist "C:\Users\R%%26D\.aixfy" (echo deleted>>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1 & exit /b 0)`,
+		`echo FAILED>>"C:\Users\R%%26D\.aixfy\.aixfy-self-delete.log" 2>&1`,
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("self-delete command line %q does not contain %q", line, want)
@@ -791,7 +804,7 @@ func TestSelfDeleteCmdLine(t *testing.T) {
 		}
 		t.Errorf("self-delete command line %q has an unescaped %% at byte %d", line, i)
 	}
-	if _, err := selfDeleteCmdLine(`C:\A"B\aixfy.exe`, root); err == nil {
+	if _, err := selfDeleteCmdLine(`C:\A"B\aixfy.exe`, root, log); err == nil {
 		t.Error("selfDeleteCmdLine accepted a path with a double quote, want an error")
 	}
 }
