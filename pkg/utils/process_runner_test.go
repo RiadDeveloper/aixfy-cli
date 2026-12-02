@@ -163,7 +163,6 @@ func TestRunOutputStreamsLinesLive(t *testing.T) {
 	var mu sync.Mutex
 	var got []string
 	var firstAt time.Time
-	start := time.Now()
 	pr := &ProcessRunner{LogCallback: func(line string) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -184,6 +183,11 @@ func TestRunOutputStreamsLinesLive(t *testing.T) {
 	} else {
 		cmd = shell
 	}
+	// Start the clock only now: on Windows the fake executable is
+	// built by utilsFakeExeWith above, and a cold `go build` on the
+	// runner takes ~2s — counting it would make the first line look
+	// late even though it streams immediately once the process runs.
+	start := time.Now()
 	out, err := pr.RunOutput(cmd, args, nil)
 	if err != nil {
 		t.Fatalf("RunOutput: %v", err)
