@@ -280,8 +280,9 @@ func newRootCmd() *cobra.Command {
 	// which shows the root help), but returns an error for an
 	// unknown topic, so the exit code is 1.
 	rootCmd.SetHelpCommand(&cobra.Command{
-		Use:   "help [command]",
-		Short: "Help about any command",
+		Use:     "help [command]",
+		Short:   "Help about any command",
+		GroupID: "system",
 		Long: `Help provides help for any command in the application.
 Simply type aixfy help [path to command] for full details.`,
 		ValidArgsFunction: func(c *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
@@ -325,6 +326,12 @@ Simply type aixfy help [path to command] for full details.`,
 	rootCmd.InitDefaultCompletionCmd()
 	for _, sub := range rootCmd.Commands() {
 		if sub.Name() == "completion" {
+			// help and completion carry no group of their own, so
+			// cobra would list them under a trailing "Additional
+			// Commands:" heading — they belong with the system
+			// commands instead. (help gets its GroupID on the
+			// SetHelpCommand literal above.)
+			sub.GroupID = "system"
 			sub.Run = func(cmd *cobra.Command, args []string) {
 				_ = cmd.Help()
 			}
@@ -1489,7 +1496,45 @@ you already have is refused unless --force is given.`,
 		},
 	}
 
-	rootCmd.AddCommand(buildCmd, cleanCmd, uninstallCmd, createCmd, depsCmd, upgradeCmd, migrateCmd, syncCmd, jetifyCmd, classesCmd, checkCmd, apkCmd, sizeCmd, retraceCmd, diffCmd, doctorCmd, copyCmd, addCmd, testCmd, ideCmd, ciCmd, versionCmd)
+	// Command groups order the root help: cobra renders each group
+	// in AddGroup order, and the commands inside a group in
+	// AddCommand order — but only because command sorting is off
+	// (cobra sorts alphabetically by default, which would put add
+	// before create and scramble the logical order inside every
+	// group). The list a user sees starts with create, then the
+	// rest in the order they are used: build and verify, project
+	// tooling, system. Every command keeps its name, flags and
+	// behaviour; only the listing order changes.
+	cobra.EnableCommandSorting = false
+	rootCmd.AddGroup(
+		&cobra.Group{ID: "project", Title: "Project:"},
+		&cobra.Group{ID: "build", Title: "Build & verify:"},
+		&cobra.Group{ID: "tooling", Title: "Project tooling:"},
+		&cobra.Group{ID: "system", Title: "System:"},
+	)
+	createCmd.GroupID = "project"
+	addCmd.GroupID = "project"
+	buildCmd.GroupID = "build"
+	checkCmd.GroupID = "build"
+	apkCmd.GroupID = "build"
+	testCmd.GroupID = "build"
+	sizeCmd.GroupID = "build"
+	retraceCmd.GroupID = "build"
+	diffCmd.GroupID = "build"
+	classesCmd.GroupID = "build"
+	cleanCmd.GroupID = "build"
+	syncCmd.GroupID = "tooling"
+	depsCmd.GroupID = "tooling"
+	ideCmd.GroupID = "tooling"
+	ciCmd.GroupID = "tooling"
+	doctorCmd.GroupID = "tooling"
+	jetifyCmd.GroupID = "tooling"
+	migrateCmd.GroupID = "tooling"
+	copyCmd.GroupID = "tooling"
+	upgradeCmd.GroupID = "system"
+	uninstallCmd.GroupID = "system"
+	versionCmd.GroupID = "system"
+	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can
@@ -1716,10 +1761,14 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 	}
 	fmt.Println()
 
+	// The menu lists Create first, like the `aixfy --help` command
+	// list: starting a new project is the first thing a user
+	// here wants, and the old order (Build, Clean, Create) buried
+	// it third. The switch cases below follow this order.
 	options := []string{
+		"✨  Create new extension project",
 		"🛠️  Build extension project",
 		"🧹  Clean build files and caches",
-		"✨  Create new extension project",
 		"📦  Work with project dependencies",
 		"🚀  Upgrade AIXFY CLI",
 		"📖  Show usage help",
@@ -1755,7 +1804,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		}
 
 		switch choice {
-		case 0: // Build
+		case 1: // Build
 			fmt.Println("\nSelect build mode:")
 			fmt.Println("  [1] ⚡ Standard Build")
 			fmt.Println("  [2] 🔒 Optimized Build (shrinks & obfuscates using ProGuard)")
@@ -1798,7 +1847,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			builder := NewBuildCommand(fs, lgr, lib)
 			os.Exit(builder.Run(false, optChoice == 1, false, optChoice == 1, false, false, false, false, false, 0, false, false, false))
 
-		case 1: // Clean
+		case 2: // Clean
 			fmt.Println("\nSelect clean mode:")
 			fmt.Println("  [1] 🧹 Standard Clean (deletes only build cache)")
 			fmt.Println("  [2] 🗑️  Deep Clean (deletes build cache and out directory)")
@@ -1821,7 +1870,7 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			cleaner := NewCleanCommand(fs, lgr)
 			os.Exit(cleaner.Run(cleanChoice == 1))
 
-		case 2: // Create
+		case 0: // Create
 			fmt.Print("\nEnter your extension name: ")
 			nameInput, err := reader.ReadString('\n')
 			if err != nil {
@@ -1940,8 +1989,8 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 
 		case 5: // Usage
 			fmt.Println("\nRun the tool with individual commands to see specific options:")
-			fmt.Println("  aixfy build --help")
 			fmt.Println("  aixfy create --help")
+			fmt.Println("  aixfy build --help")
 			fmt.Println("  aixfy clean --help")
 			fmt.Println("  aixfy deps --help")
 			fmt.Println("  aixfy sync --help")

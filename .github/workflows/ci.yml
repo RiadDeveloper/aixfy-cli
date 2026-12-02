@@ -218,6 +218,18 @@ jobs:
           test -n "$MEMBER"
           unzip -p out/com.example.kt.ktext-v1.0.aix "$MEMBER" | grep -q '"libraries"'
 
+      - name: Build an Xtend extension
+        shell: bash
+        run: |
+          ./aixfy create XtExt --package com.example.xt --author "CI" --language xtend </dev/null
+          cd XtExt
+          ../aixfy build
+          test -f out/com.example.xt.xtext-v1.0.aix
+          unzip -t out/com.example.xt.xtext-v1.0.aix
+          MEMBER=$(jar tf out/com.example.xt.xtext-v1.0.aix | grep 'component_build_infos.json' | head -n 1)
+          test -n "$MEMBER"
+          unzip -p out/com.example.xt.xtext-v1.0.aix "$MEMBER" | grep -q '"libraries"'
+
       - name: Builds are reproducible
         shell: bash
         run: |
