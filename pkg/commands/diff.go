@@ -144,12 +144,17 @@ type diffResult struct {
 // diffIdentical reports whether the two .aix files differ in
 // nothing this command compares: no component added, removed or
 // renamed, no version change, no block change, no class change,
-// and no group size change. The file sizes are not compared
-// separately — two files with the same entries at the same sizes
-// compress to the same size, and a size difference with no group
-// difference cannot happen (the groups sum to the entries), so
-// the group check covers it.
+// no group size change, and no file-size change. The file size
+// is compared separately because two files with the same entries
+// at the same uncompressed sizes can still compress to different
+// sizes (different entry bytes, timestamps, or compression), so
+// the group check does not cover it — without the size check a
+// rebuild like that prints its size delta followed by "No
+// differences".
 func (r *diffResult) diffIdentical() bool {
+	if r.oldSize != r.newSize {
+		return false
+	}
 	if len(r.blocks) > 0 || len(r.classes) > 0 || len(r.groups) > 0 {
 		return false
 	}

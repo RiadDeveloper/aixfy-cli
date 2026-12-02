@@ -236,25 +236,47 @@ func assetEscapesAssets(entry string) bool {
 	return false
 }
 
-// pathBlockedByFile reports whether the nearest existing ancestor
-// of path is a file, not a directory — the ENOTDIR shape (a path
+// blockingFile returns the nearest existing ancestor of path
+// that is a file, not a directory — the ENOTDIR shape (a path
 // that runs through a file, e.g. assets/foo/bar.png where
-// assets/foo is a file). os.IsNotExist cannot tell the two apart
-// on Windows: the OS reports that shape as "not exist" there, so
-// the check walks the ancestors instead of trusting the errno.
-func pathBlockedByFile(path string) bool {
+// assets/foo is a file) — or "" when no ancestor is a file.
+// os.IsNotExist cannot tell the two apart on Windows: the OS
+// reports that shape as "not exist" there, so the check walks
+// the ancestors instead of trusting the errno.
+func blockingFile(path string) string {
 	dir := filepath.Dir(path)
 	for {
 		fi, err := os.Stat(dir)
 		if err == nil {
-			return !fi.IsDir()
+			if !fi.IsDir() {
+				return dir
+			}
+			return ""
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return false
+			return ""
 		}
 		dir = parent
 	}
+}
+
+// pathBlockedByFile reports whether the nearest existing ancestor
+// of path is a file, not a directory.
+func pathBlockedByFile(path string) bool {
+	return blockingFile(path) != ""
+}
+
+// blockedBySuffix names the file blocking path, for a diagnostic
+// that would otherwise only say the entry "could not be
+// checked": without it the user cannot tell a blocked path from
+// a permissions or I/O failure — and on Windows the OS error
+// itself reads as "does not exist". "" when nothing blocks it.
+func blockedBySuffix(path string) string {
+	if bf := blockingFile(path); bf != "" {
+		return fmt.Sprintf(" The path is blocked by file %q.", bf)
+	}
+	return ""
 }
 
 type AssetIntegrityRule struct{}
@@ -302,10 +324,13 @@ func (r *AssetIntegrityRule) Check(fs *services.FileService, cfg *config.Config,
 						// Any other Stat failure (permissions, I/O)
 						// is not "the file exists" — say the check
 						// itself could not run, instead of passing
-						// silently.
+						// silently. When a file blocks the path,
+						// name it: the raw OS error alone (on
+						// Windows, "does not exist") says nothing
+						// about what is in the way.
 						diags = append(diags, Diagnostic{
 							Level:      "WARNING",
-							Message:    fmt.Sprintf("Component '%s' declares icon '%s' in @DesignerComponent but it could not be checked: %v.", comp.Name, cleanIcon, err),
+							Message:    fmt.Sprintf("Component '%s' declares icon '%s' in @DesignerComponent but it could not be checked: %v.%s", comp.Name, cleanIcon, err, blockedBySuffix(iconPath)),
 							File:       "assets/" + cleanIcon,
 							Suggestion: fmt.Sprintf("Check that '%s' is readable inside the 'assets/' directory of your project.", cleanIcon),
 						})
@@ -339,10 +364,13 @@ func (r *AssetIntegrityRule) Check(fs *services.FileService, cfg *config.Config,
 				} else {
 					// Any other Stat failure (permissions, I/O)
 					// is not "the file exists" — fail loudly
-					// instead of passing silently.
+					// instead of passing silently. When a file
+					// blocks the path, name it: the raw OS error
+					// alone (on Windows, "does not exist") says
+					// nothing about what is in the way.
 					diags = append(diags, Diagnostic{
 						Level:      "ERROR",
-						Message:    fmt.Sprintf("Asset '%s' is declared in aixfy.yml but it could not be checked: %v.", asset, err),
+						Message:    fmt.Sprintf("Asset '%s' is declared in aixfy.yml but it could not be checked: %v.%s", asset, err, blockedBySuffix(assetPath)),
 						File:       "aixfy.yml",
 						Suggestion: fmt.Sprintf("Check that '%s' is readable inside the 'assets/' directory.", asset),
 					})

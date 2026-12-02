@@ -18,18 +18,40 @@ import (
 
 func TestApkSlug(t *testing.T) {
 	cases := map[string]string{
-		"com.example.props.proptest-v1.0.aix": "comexamplepropsproptest",
-		"com.other.proptest-v2.0.aix":         "comotherproptest",
-		"com.riaddeveloper.admob-v1.0.0.aix":  "comriaddeveloperadmob",
-		"com.example.myext.aix":               "comexamplemyext",
-		"MyExt-v2.3.aix":                      "myext",
-		"com.example.9lives-v1.0.aix":         "comexample9lives",
+		"com.example.props.proptest-v1.0.aix": "com_dexample_dprops_dproptest_hv1_d0",
+		"com.other.proptest-v2.0.aix":         "com_dother_dproptest_hv2_d0",
+		"com.riaddeveloper.admob-v1.0.0.aix":  "com_driaddeveloper_dadmob_hv1_d0_d0",
+		"com.example.myext.aix":               "com_dexample_dmyext",
+		"MyExt-v2.3.aix":                      "myext_hv2_d3",
+		"com.example.9lives-v1.0.aix":         "com_dexample_d9lives_hv1_d0",
 		"a.aix":                               "a",
 		".aix":                                "ext",
 	}
 	for in, want := range cases {
 		if got := apkSlugFromAixName(in); got != want {
 			t.Errorf("apkSlugFromAixName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// R-29: the old derivation stripped a "-v<digit>" suffix and
+// deleted all dots, so these pairs all collided onto one slug
+// (one app package, one work dir, one output file). Each pair
+// must map to two distinct slugs now — and a literal "_d"/"_h"
+// in a name must not masquerade as an encoded dot/hyphen.
+func TestApkSlugCollidingPairsStayDistinct(t *testing.T) {
+	pairs := [][2]string{
+		{"com.example.x", "comexample.x"},
+		{"foo-v2.aix", "foo.aix"},
+		{"foo-v2.aix", "foo_v2.aix"},
+		{"a.b", "a_d_b"},
+		{"a-b", "a_h_b"},
+		{"com.example.props.proptest-v1.0.aix", "com.other.proptest-v2.0.aix"},
+	}
+	for _, p := range pairs {
+		a, b := apkSlugFromAixName(p[0]), apkSlugFromAixName(p[1])
+		if a == b {
+			t.Errorf("apkSlugFromAixName(%q) == apkSlugFromAixName(%q) == %q, want distinct slugs", p[0], p[1], a)
 		}
 	}
 }
@@ -318,6 +340,82 @@ func TestApkAarPackage(t *testing.T) {
 	_ = f.Close()
 	if _, err := apkAarPackage(bin); err == nil || !strings.Contains(err.Error(), "binary") {
 		t.Errorf("binary manifest must fail naming it: %v", err)
+	}
+}
+
+// R-07: the provided-classes set must include the extension's
+// plain-jar libraries, not just the runtime/support jars —
+// otherwise an AAR embedding the same classes as a shipped
+// plain jar (gson in files/) is dexed twice and D8 fails on
+// the duplicate.
+func TestApkDexProvidedClassesIncludesPlainJars(t *testing.T) {
+	dir := t.TempDir()
+	writeJar := func(name string, entries map[string][]byte) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, buildJarBytes(t, entries), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	class := func() []byte { return []byte{0xCA, 0xFE, 0xBA, 0xBE} }
+	tools := &apkTools{
+		runtimeJar:  writeJar("runtime.jar", map[string][]byte{"com/example/Runtime.class": class()}),
+		kawaJar:     writeJar("kawa.jar", map[string][]byte{}),
+		supportJars: []string{writeJar("support.jar", map[string][]byte{"androidx/core/Core.class": class()})},
+	}
+	extRT := writeJar("AndroidRuntime.jar", map[string][]byte{"com/example/check/Ext.class": class()})
+	plainJar := writeJar("gson.jar", map[string][]byte{
+		"com/google/gson/Gson.class":        class(),
+		"com/google/gson/JsonElement.class": class(),
+	})
+	provided, err := apkDexProvidedClasses(tools, extRT, []string{plainJar})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"com.example.Runtime", "androidx.core.Core", "com.example.check.Ext",
+		"com.google.gson.Gson", "com.google.gson.JsonElement",
+	} {
+		if !provided[want] {
+			t.Errorf("provided is missing %q: %v", want, provided)
+		}
+	}
+	// The plain-jar class must now be filtered out of an AAR's
+	// classes.jar, while the AAR-only class survives.
+	aarJar := filepath.Join(dir, "aar-classes.jar")
+	if err := os.WriteFile(aarJar, buildJarBytes(t, map[string][]byte{
+		"com/google/gson/Gson.class": class(),
+		"com/example/aar/Only.class": class(),
+	}), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, kept, dropped, err := apkFilterClassesJar(aarJar, provided, filepath.Join(dir, "filtered.jar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept != 1 || dropped != 1 {
+		t.Errorf("filter kept=%d dropped=%d, want 1/1 (the gson dup filtered, the AAR-only class kept)", kept, dropped)
+	}
+}
+
+func TestApkPlainJarPaths(t *testing.T) {
+	ext := &apkExt{
+		pkgDir:    "com.example.dup",
+		libraries: []string{"gson-2.10.1.jar", "core-1.0.aar", "other.JAR", "notes.txt"},
+	}
+	got := apkPlainJarPaths(filepath.Join("ext"), ext)
+	want := []string{
+		filepath.Join("ext", "com.example.dup", "files", "gson-2.10.1.jar"),
+		filepath.Join("ext", "com.example.dup", "files", "other.JAR"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("apkPlainJarPaths = %v, want %v (only the .jar libraries, under files/)", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("apkPlainJarPaths = %v, want %v", got, want)
+		}
 	}
 }
 

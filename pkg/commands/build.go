@@ -3561,7 +3561,9 @@ func mergedJarsRefKotlin(jarPaths []string) (refClass, refJar string, found bool
 // .kotlin_module resources appended. Existing entries are copied
 // verbatim (CreateRaw, like normalizeJar) with pinned timestamps, so
 // the rewrite is deterministic; the appended resources get the same
-// pinned timestamp. The install is atomic (temp file + rename). An
+// pinned timestamp. The install is atomic (temp file + rename,
+// fsynced before the rename and the directory fsynced after, like
+// stripClassesFromJar), so a crash cannot lose the rewrite. An
 // entry a future R8 already kept is skipped, never duplicated.
 func restoreKotlinModuleEntries(jarPath string, modules map[string][]byte) error {
 	zr, err := zip.OpenReader(jarPath)
@@ -3638,6 +3640,13 @@ func restoreKotlinModuleEntries(jarPath string, modules map[string][]byte) error
 		tmp.Close()
 		return err
 	}
+	// Flush the rewritten jar to disk before the rename, so the
+	// new contents — not just the directory entry — survive a
+	// crash (same durability rule as stripClassesFromJar).
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("failed to fsync rewritten jar %s: %w", tmpName, err)
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
@@ -3657,6 +3666,22 @@ func restoreKotlinModuleEntries(jarPath string, modules map[string][]byte) error
 	}
 	if err := os.Rename(tmpName, jarPath); err != nil {
 		return fmt.Errorf("failed to install %s: %w", jarPath, err)
+	}
+	// Flush the directory entry itself, so the rename survives
+	// a crash too. The rewrite already succeeded at this point;
+	// failing loudly here is the honest signal, not a silent
+	// durability gap. Windows has no directory fsync:
+	// FlushFileBuffers on a directory handle fails with "Access
+	// is denied", so the step is Unix-only there (the file
+	// itself is already fsynced above).
+	if runtime.GOOS != "windows" {
+		if dirFile, err := os.Open(dir); err == nil {
+			syncErr := dirFile.Sync()
+			dirFile.Close()
+			if syncErr != nil {
+				return fmt.Errorf("failed to fsync directory %s after installing rewritten jar over %s: %w", dir, jarPath, syncErr)
+			}
+		}
 	}
 	return nil
 }

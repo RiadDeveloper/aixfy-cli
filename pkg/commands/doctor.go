@@ -870,16 +870,36 @@ func ndkDiscoverySource(dir string) string {
 
 // sameDirPath reports whether two paths name the same directory
 // (cleaned, so a trailing slash or `.` cannot defeat the match).
+// On a case-insensitive filesystem (Windows, macOS) the
+// comparison folds case, so a spelling that differs only by case
+// still matches — otherwise doctor mislabels the NDK's source as
+// generic "environment" instead of the SDK ndk/ dir it came from.
 func sameDirPath(a, b string) bool {
+	return sameDirPathFold(a, b, runtime.GOOS == "windows" || runtime.GOOS == "darwin")
+}
+
+// sameDirPathFold is sameDirPath with the fold decided by the
+// caller, so the case-insensitive shape is testable on Linux.
+func sameDirPathFold(a, b string, fold bool) bool {
+	if fold {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 // isWithinDir reports whether dir sits under parent (or is parent
 // itself): a string-prefix check would mistake /sdk/ndk2 for a
 // child of /sdk/ndk, so the parent is matched with its separator.
+// On a case-insensitive filesystem the comparison folds case,
+// like pathInsideDirFold does.
 func isWithinDir(dir, parent string) bool {
-	dir, parent = filepath.Clean(dir), filepath.Clean(parent)
-	return dir == parent || strings.HasPrefix(dir, parent+string(filepath.Separator))
+	return isWithinDirFold(dir, parent, runtime.GOOS == "windows" || runtime.GOOS == "darwin")
+}
+
+// isWithinDirFold is isWithinDir with the fold decided by the
+// caller, so the case-insensitive shape is testable on Linux.
+func isWithinDirFold(dir, parent string, fold bool) bool {
+	return pathInsideDirFold(parent, dir, fold)
 }
 
 // ndkReleaseName reads the human NDK release name (e.g. "r28c")

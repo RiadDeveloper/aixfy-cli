@@ -1051,31 +1051,44 @@ func apkFeatureRequired(fragment string) bool {
 }
 
 // apkSlugFromAixName derives the test-app slug from the .aix
-// file name: strip the version suffix (-v1.0.0), drop the dots,
-// lowercase it, keep [a-z0-9_], and make sure it starts with a
-// letter — so "com.example.props.proptest-v1.0.aix" becomes
-// "comexamplepropsproptest" and the app package is
-// aixfy.test.comexamplepropsproptest. The FULL name is the slug,
-// not just the last segment: two extensions whose file names
-// share a trailing segment (com.example.props.proptest-v1.0.aix
-// vs com.other.proptest-v2.0.aix) used to map to the same slug,
+// file name: lowercase it, then encode every character that
+// could collapse two names into one — a dot becomes "_d", a
+// hyphen "_h", an underscore "__" (so a literal "_d" or "_h" in
+// a name can never masquerade as an encoded dot or hyphen), and
+// anything else outside [a-z0-9] becomes "_x" plus six hex
+// digits — and make sure it starts with a letter, so
+// "com.example.props.proptest-v1.0.aix" becomes
+// "com_dexample_dprops_dproptest_hv1_d0" and the app package
+// is aixfy.test.com_dexample_dprops_dproptest_hv1_d0.
+// The FULL name is the slug, not just the last segment: two
+// extensions whose file names share a trailing segment
+// (com.example.props.proptest-v1.0.aix vs
+// com.other.proptest-v2.0.aix) used to map to the same slug,
 // package and output file, silently overwriting each other's
-// test APK. The package is the extension's identity, so the full
-// name is unique per extension. (Slugs change shape with this:
-// a test APK built before reinstalls as a separate app, since
-// its package differs — uninstall the old one if it lingers.)
+// test APK — and the old derivation made it worse, stripping a
+// "-v<digit>" suffix and deleting all dots, so com.example.x vs
+// comexample.x and foo-v2.aix vs foo.aix collided too. Nothing
+// is stripped or deleted now: the version suffix stays (it
+// distinguishes two files), and the encoding is injective, so
+// distinct .aix names always map to distinct slugs, packages,
+// work dirs and output files. (Slugs change shape with this: a
+// test APK built before reinstalls as a separate app, since its
+// package differs — uninstall the old one if it lingers.)
 func apkSlugFromAixName(base string) string {
 	base = strings.TrimSuffix(base, ".aix")
-	if i := strings.LastIndex(base, "-v"); i > 0 {
-		if _, err := strconv.Atoi(string(base[i+2])); err == nil {
-			base = base[:i]
-		}
-	}
-	base = strings.ReplaceAll(base, ".", "")
 	var b strings.Builder
 	for _, r := range strings.ToLower(base) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
 			b.WriteRune(r)
+		case r == '.':
+			b.WriteString("_d")
+		case r == '-':
+			b.WriteString("_h")
+		case r == '_':
+			b.WriteString("__")
+		default:
+			fmt.Fprintf(&b, "_x%06x", r)
 		}
 	}
 	slug := b.String()
@@ -1801,9 +1814,10 @@ type apkAar struct {
 // the package dedup, even when all its classes were filtered.
 func prepareApkAars(fs *services.FileService, ext *apkExt, tools *apkTools, extDir, workDir string) ([]apkAar, error) {
 	// The classes D8 already gets from the runtime jars, the
-	// support jars and the extension's own AndroidRuntime.jar —
-	// anything in here must not come from an AAR as well.
-	provided, err := apkDexProvidedClasses(tools, filepath.Join(extDir, ext.pkgDir, "files", "AndroidRuntime.jar"))
+	// support jars, the extension's own AndroidRuntime.jar and
+	// its plain-jar libraries — anything in here must not come
+	// from an AAR as well.
+	provided, err := apkDexProvidedClasses(tools, filepath.Join(extDir, ext.pkgDir, "files", "AndroidRuntime.jar"), apkPlainJarPaths(extDir, ext))
 	if err != nil {
 		return nil, err
 	}
@@ -2127,16 +2141,34 @@ func filteredClasses(path string, kept int) map[string]bool {
 	return names
 }
 
+// apkPlainJarPaths lists the extension's plain-jar libraries
+// (the .jar entries of its libraries list, under files/) — the
+// same jars dexApk feeds to D8, so their classes must count as
+// provided when AAR classes are duplicate-filtered.
+func apkPlainJarPaths(extDir string, ext *apkExt) []string {
+	var jars []string
+	for _, lib := range ext.libraries {
+		if strings.HasSuffix(strings.ToLower(lib), ".jar") {
+			jars = append(jars, filepath.Join(extDir, ext.pkgDir, "files", lib))
+		}
+	}
+	return jars
+}
+
 // apkDexProvidedClasses lists every class the dex inputs other
 // than the AARs already provide: the runtime jar, kawa, the 32
-// support jars and the extension's own AndroidRuntime.jar. The
-// list is the dedup set for AAR classes.jar filtering — a class
-// in here must not come from an AAR as well, or D8 fails on the
-// duplicate.
-func apkDexProvidedClasses(tools *apkTools, extAndroidRuntimeJar string) (map[string]bool, error) {
+// support jars, the extension's own AndroidRuntime.jar, and its
+// plain-jar libraries. The list is the dedup set for AAR
+// classes.jar filtering — a class in here must not come from an
+// AAR as well, or D8 fails on the duplicate. The plain jars
+// belong here because dexApk feeds them to D8 too: without them
+// an AAR embedding the same classes as a shipped plain jar
+// (e.g. gson in files/) would dex those classes twice.
+func apkDexProvidedClasses(tools *apkTools, extAndroidRuntimeJar string, plainJars []string) (map[string]bool, error) {
 	provided := make(map[string]bool)
 	jars := append([]string{tools.runtimeJar, tools.kawaJar}, tools.supportJars...)
 	jars = append(jars, extAndroidRuntimeJar)
+	jars = append(jars, plainJars...)
 	for _, jarPath := range jars {
 		data, err := os.ReadFile(jarPath)
 		if err != nil {

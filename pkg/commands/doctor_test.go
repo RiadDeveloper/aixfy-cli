@@ -27,6 +27,43 @@ func testDoctorCommand(t *testing.T, dir string) *DoctorCommand {
 // then failed the build. Now `java -version` is probed too:
 // a mismatched major warns, a `java` that cannot run warns, and
 // a `java` below 11 fails.
+// R-20: sameDirPath / isWithinDir must fold case on a
+// case-insensitive filesystem — a spelling that differs only by
+// case is the same dir (doctor otherwise mislabels the NDK's
+// source as generic "environment"). The fold is decided by GOOS
+// in the helpers, so the Fold variants are tested directly with
+// fold=true here (on Linux the helpers stay case-sensitive, as
+// the filesystem is).
+func TestSameDirPathAndIsWithinDirFoldCase(t *testing.T) {
+	// Same path, different case only: equal when folding.
+	if !sameDirPathFold(`C:\Users\Riad\AppData\Local\Android\Sdk\ndk\28.2.13676358`, `c:\users\riad\appdata\local\android\sdk\ndk\28.2.13676358`, true) {
+		t.Errorf("sameDirPathFold with fold=true must match case-differing spellings of the same dir")
+	}
+	if sameDirPathFold(`C:\Users\Riad\AppData\Local\Android\Sdk\ndk\28.2.13676358`, `c:\users\riad\appdata\local\android\sdk\ndk\28.2.13676358`, false) {
+		t.Errorf("sameDirPathFold with fold=false must not match case-differing spellings")
+	}
+	// Different dirs stay different, even folded.
+	if sameDirPathFold(`/sdk/ndk/28.2`, `/sdk/ndk/29.0`, true) {
+		t.Errorf("sameDirPathFold must not match different dirs")
+	}
+	// Within: case-differing child of the parent, folded.
+	if !isWithinDirFold(`/Sdk/Ndk/28.2.13676358`, `/sdk/ndk`, true) {
+		t.Errorf("isWithinDirFold with fold=true must match a case-differing child")
+	}
+	if isWithinDirFold(`/Sdk/Ndk/28.2.13676358`, `/sdk/ndk`, false) {
+		t.Errorf("isWithinDirFold with fold=false must not match a case-differing child")
+	}
+	// The separator rule survives the fold: /sdk/ndk2 is not a
+	// child of /sdk/ndk.
+	if isWithinDirFold(`/SDK/NDK2`, `/sdk/ndk`, true) {
+		t.Errorf("isWithinDirFold must not mistake /sdk/ndk2 for a child of /sdk/ndk")
+	}
+	// The parent itself counts as within.
+	if !isWithinDirFold(`/sdk/ndk`, `/SDK/NDK`, true) {
+		t.Errorf("isWithinDirFold must count the parent itself as within, folded")
+	}
+}
+
 func TestCheckJavaProbesJavaVersion(t *testing.T) {
 	writeFakeJDK := func(dir, javacVersion, javaVersion string, javaFails bool) {
 		t.Helper()

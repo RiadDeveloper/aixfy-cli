@@ -273,6 +273,44 @@ func TestDiff_SizeDeltaSign(t *testing.T) {
 	}
 }
 
+func TestDiff_SizeOnlyDifferenceNotIdentical(t *testing.T) {
+	// R-27: two .aix files with identical entries (same names,
+	// same uncompressed sizes, same blocks/classes/components)
+	// but different file sizes — the bytes compress differently
+	// — must not print "No differences" after a size delta.
+	dir := t.TempDir()
+	oldAix := filepath.Join(dir, "old.aix")
+	newAix := filepath.Join(dir, "new.aix")
+	pad := make([]byte, 5000)
+	for i := range pad {
+		pad[i] = byte(i % 251)
+	}
+	writeDiffFixture(t, oldAix, diffOldComponents, nil, nil, map[string][]byte{
+		"assets/pad.bin": bytes.Repeat([]byte{0x61}, 5000),
+	})
+	writeDiffFixture(t, newAix, diffOldComponents, nil, nil, map[string][]byte{
+		"assets/pad.bin": pad,
+	})
+	r, err := diffAix(oldAix, newAix)
+	if err != nil {
+		t.Fatalf("diffAix: %v", err)
+	}
+	if r.newSize == r.oldSize {
+		t.Fatalf("fixture sanity: file sizes are equal (%d), want them to differ", r.oldSize)
+	}
+	if len(r.groups) != 0 {
+		t.Fatalf("groups = %+v, want none — the entries are the same size uncompressed", r.groups)
+	}
+	if r.diffIdentical() {
+		t.Fatalf("diff is reported identical despite a %d B -> %d B size change: %+v", r.oldSize, r.newSize, r)
+	}
+	var buf bytes.Buffer
+	printDiffResult(&buf, r)
+	if strings.Contains(buf.String(), "No differences") {
+		t.Fatalf("size-only diff prints \"No differences\":\n%s", buf.String())
+	}
+}
+
 func TestDiff_Identical(t *testing.T) {
 	oldAix, _ := diffFixturePair(t)
 	r, err := diffAix(oldAix, oldAix)

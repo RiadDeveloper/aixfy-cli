@@ -324,7 +324,13 @@ func dexJarClassSizes(data []byte) (map[string]int64, int64, error) {
 			return nil, 0, fmt.Errorf("cannot read %s in the jar: %v", f.Name, err)
 		}
 		for name, size := range sizes {
-			out[name] += size
+			// A class present as both a .class entry and dex
+			// (a hand-built or non-D8 classes.jar) is one
+			// class, not two: keep the larger of the two sizes
+			// instead of adding them.
+			if old, seen := out[name]; !seen || size > old {
+				out[name] = size
+			}
 		}
 	}
 	return out, dexSize, nil

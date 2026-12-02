@@ -153,6 +153,69 @@ func TestStripClassesFromJarPreservesZipMetadata(t *testing.T) {
 	}
 }
 
+// --- R-08: restoreKotlinModuleEntries fsyncs like its sibling ---
+
+// R-08: restoring the snapshotted .kotlin_module entries must
+// rewrite the jar (existing entries kept verbatim, modules
+// appended, a module an entry already holds never duplicated)
+// through the same fsynced temp-file + rename install as
+// stripClassesFromJar — the flush itself is not observable from
+// the test, so the round-trip through the new code path is the
+// proof it runs, same pattern as the A-R4 test above.
+func TestRestoreKotlinModuleEntriesRestoresModules(t *testing.T) {
+	dir := t.TempDir()
+	jar := filepath.Join(dir, "art.jar")
+	writeTestZip(t, jar, map[string]string{
+		"com/example/Keep.class":          "keep",
+		"META-INF/existing.kotlin_module": "old",
+	})
+	modules := map[string][]byte{
+		// Already an entry: skipped on copy, appended once
+		// from the snapshot — never duplicated.
+		"META-INF/existing.kotlin_module": []byte("new"),
+		"META-INF/added.kotlin_module":    []byte("added"),
+		"com/example/Foo.kotlin_module":   []byte("foo"),
+	}
+	if err := restoreKotlinModuleEntries(jar, modules); err != nil {
+		t.Fatal(err)
+	}
+	r, err := zip.OpenReader(jar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	got := make(map[string]string)
+	for _, f := range r.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, dup := got[f.Name]; dup {
+			t.Fatalf("entry %q appears twice after the restore", f.Name)
+		}
+		got[f.Name] = string(data)
+	}
+	want := map[string]string{
+		"com/example/Keep.class":          "keep",
+		"META-INF/existing.kotlin_module": "new",
+		"META-INF/added.kotlin_module":    "added",
+		"com/example/Foo.kotlin_module":   "foo",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("entries after restore = %v, want %v", got, want)
+	}
+	for name, content := range want {
+		if got[name] != content {
+			t.Errorf("entry %q = %q, want %q", name, got[name], content)
+		}
+	}
+}
+
 // --- A-R3: DesignerComponent defaults match MIT ---
 
 // annotationDefaults parses the AnnotationDefault attributes of

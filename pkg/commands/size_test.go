@@ -288,6 +288,70 @@ func buildTestDexWithCode(t *testing.T, insns map[string]uint32) []byte {
 	return buf.Bytes()
 }
 
+func TestDexClassCodeSizes_NonASCIIClassName(t *testing.T) {
+	// R-26: a non-ASCII class name's MUTF-8 byte length exceeds
+	// its uleb128 (UTF-16 unit) length — slicing by the uleb128
+	// cuts it mid-character and the whole section is dropped.
+	// The parser must scan to the NUL terminator, like dex.go.
+	dex := buildTestDex(t, []string{"com.example.Café"}, nil)
+	sizes, err := dexClassCodeSizes(dex)
+	if err != nil {
+		t.Fatalf("dexClassCodeSizes: %v", err)
+	}
+	if _, ok := sizes["com.example.Café"]; !ok {
+		t.Fatalf("sizes = %v, want the non-ASCII class listed", sizes)
+	}
+}
+
+func TestSize_DexTopClassesNonASCII(t *testing.T) {
+	// R-26 at the `aixfy size` level: a classes.jar whose dex
+	// defines a non-ASCII class must still yield its top-classes
+	// section instead of warning and dropping it.
+	dir := t.TempDir()
+	aix := filepath.Join(dir, "cafe.aix")
+	dexJar := buildJarBytes(t, map[string][]byte{
+		"classes.dex": buildTestDex(t, []string{"com.example.Café"}, nil),
+	})
+	writeSizeFixture(t, aix, dexJar, nil, nil)
+	result, err := sizeAix(aix)
+	if err != nil {
+		t.Fatalf("sizeAix: %v", err)
+	}
+	if len(result.warnings) != 0 {
+		t.Fatalf("warnings = %v, want none — the non-ASCII dex must parse", result.warnings)
+	}
+	if len(result.dexClasses) != 1 || result.dexClasses[0].name != "com.example.Café" {
+		t.Fatalf("dexClasses = %+v, want the one non-ASCII class", result.dexClasses)
+	}
+}
+
+func TestDexJarClassSizes_ClassAndDexTakeMax(t *testing.T) {
+	// R-28: a class present as both a .class entry and dex in
+	// classes.jar is one class, not two — the size is the max
+	// of the two, not their sum.
+	jar := buildJarBytes(t, map[string][]byte{
+		"com/example/Foo.class": bytes.Repeat([]byte{0xCA}, 100),
+		"classes.dex": buildTestDexWithCode(t, map[string]uint32{
+			"com.example.Foo": 100, // dex code size 8 + 16 + 2*100 = 224
+			"com.example.Bar": 10,  // dex-only: 8 + 16 + 2*10 = 44
+		}),
+		"com/example/Baz.class": bytes.Repeat([]byte{0xCA}, 50), // .class-only
+	})
+	sizes, _, err := dexJarClassSizes(jar)
+	if err != nil {
+		t.Fatalf("dexJarClassSizes: %v", err)
+	}
+	if sizes["com.example.Foo"] != 224 {
+		t.Fatalf("Foo size = %d, want 224 (max of 100 .class / 224 dex, not the 324 sum)", sizes["com.example.Foo"])
+	}
+	if sizes["com.example.Bar"] != 44 {
+		t.Fatalf("Bar size = %d, want 44 (dex-only)", sizes["com.example.Bar"])
+	}
+	if sizes["com.example.Baz"] != 50 {
+		t.Fatalf("Baz size = %d, want 50 (.class-only)", sizes["com.example.Baz"])
+	}
+}
+
 func TestDexClassCodeSizes_RanksByCode(t *testing.T) {
 	dex := buildTestDexWithCode(t, map[string]uint32{
 		"com.example.Big":   100,

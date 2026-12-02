@@ -89,15 +89,26 @@ func dexClassCodeSizes(data []byte) (map[string]int64, error) {
 		if uint64(off) >= uint64(len(data)) {
 			return "", fmt.Errorf("dex string %d starts at offset %d, past the end of the %d-byte file", idx, off, len(data))
 		}
-		n, size := binary.Uvarint(data[off:])
+		// The uleb128 counts UTF-16 code units, NOT bytes —
+		// MUTF-8 encodes each unit in 1–3 bytes — so the byte
+		// length is only known from the NUL terminator (MUTF-8
+		// never holds a raw 0x00 byte: U+0000 is stored as
+		// 0xC0 0x80). Slicing by the uleb128 value would cut a
+		// non-ASCII string mid-character — the same rule dex.go
+		// already follows for its own string table.
+		_, size := binary.Uvarint(data[off:])
 		if size <= 0 {
 			return "", fmt.Errorf("dex string %d has an unreadable length", idx)
 		}
 		start := off + uint32(size)
-		if uint64(start)+n > uint64(len(data)) {
-			return "", fmt.Errorf("dex string %d (%d bytes at offset %d) runs past the end of the %d-byte file", idx, n, start, len(data))
+		if uint64(start) >= uint64(len(data)) {
+			return "", fmt.Errorf("dex string %d starts at offset %d, past the end of the %d-byte file", idx, start, len(data))
 		}
-		return decodeMUTF8(data[start : start+uint32(n)])
+		end := bytes.IndexByte(data[start:], 0)
+		if end < 0 {
+			return "", fmt.Errorf("dex string %d has no NUL terminator", idx)
+		}
+		return decodeMUTF8(data[start : start+uint32(end)])
 	}
 	typeDescriptor := func(idx uint32) (string, error) {
 		if idx >= typeIDsSize {
