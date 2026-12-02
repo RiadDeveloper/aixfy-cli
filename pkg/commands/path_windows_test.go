@@ -77,3 +77,66 @@ func TestShortPathsLeavesSourcesUnchanged(t *testing.T) {
 		t.Fatal("a jar path must come back non-empty")
 	}
 }
+
+// R-01 (review 2026-12-02): shortPaths must never shorten a .aidl
+// file either — on Windows getShortPath turned ".aidl" into ".AID"
+// and aidl rejected it, the same failure as ".java" -> ".JAV".
+// A real .aidl file must come back unchanged, suffix intact.
+func TestShortPathsLeavesAidlUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	aidl := filepath.Join(dir, "IMyService.aidl")
+	if err := os.WriteFile(aidl, []byte("package com.example;\ninterface IMyService {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := shortPaths([]string{aidl})
+	if got[0] != aidl {
+		t.Fatalf("a .aidl source must not be shortened, got %q want %q", got[0], aidl)
+	}
+	if !strings.HasSuffix(got[0], ".aidl") {
+		t.Fatalf("a .aidl source must keep its lowercase extension, got %q", got[0])
+	}
+}
+
+// R-02 (review 2026-12-02): shortPaths used to return source files
+// unchanged without calling getShortPath, so the long-path warning
+// never fired for them — a >200-char source path then failed
+// inside javac with no aixfy guidance. A long .java/.aidl source
+// passed through shortPaths must warn (once per path), while a
+// short source stays silent.
+func TestShortPathsWarnsForLongSourcePath(t *testing.T) {
+	prev := warnShortPathNoop
+	prevWarned := shortPathNoopWarned
+	defer func() {
+		warnShortPathNoop = prev
+		shortPathNoopWarned = prevWarned
+	}()
+	shortPathNoopWarned = map[string]bool{}
+
+	var warned []string
+	warnShortPathNoop = func(path string) { warned = append(warned, path) }
+
+	longJava := `C:\work\` + strings.Repeat("a", 201) + `\SomeLongClassName.java`
+	longAidl := `C:\work\` + strings.Repeat("b", 201) + `\IMyService.aidl`
+	got := shortPaths([]string{longJava, longAidl})
+	if got[0] != longJava || got[1] != longAidl {
+		t.Fatalf("long sources must come back unchanged, got %q", got)
+	}
+	if len(warned) != 2 || warned[0] != longJava || warned[1] != longAidl {
+		t.Fatalf("long source paths must warn once each, got %v", warned)
+	}
+
+	// A second pass over the same paths must not warn again.
+	warned = nil
+	shortPaths([]string{longJava, longAidl})
+	if len(warned) != 0 {
+		t.Fatalf("already-warned paths must not warn again, got %v", warned)
+	}
+
+	// A short source path stays silent.
+	warned = nil
+	shortPaths([]string{`C:\work\src\Foo.java`, `C:\work\src\IMyService.aidl`})
+	if len(warned) != 0 {
+		t.Fatalf("short source paths must not warn, got %v", warned)
+	}
+}

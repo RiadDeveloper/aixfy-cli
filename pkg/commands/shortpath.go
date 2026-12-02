@@ -11,20 +11,29 @@ import (
 // does not exist yet (an output file) is returned unchanged —
 // shortening is best-effort, and the tools still get a valid path.
 //
-// Java/Kotlin source files are never shortened: GetShortPathName
-// uppercases (and truncates to 3 chars) the extension — ".java"
-// becomes ".JAV" — and javac/kotlinc accept a source file only when
-// its name ends in ".java"/".kt"/".kts", case-sensitively, so the
+// Java/Kotlin source files — and .aidl files, which the aidl tool
+// likewise only accepts by their exact ".aidl" suffix — are never
+// shortened: GetShortPathName uppercases (and truncates to 3 chars)
+// the extension — ".java" becomes ".JAV", ".aidl" becomes ".AID" —
+// and javac/kotlinc/aidl accept a source file only when its name
+// ends in ".java"/".kt"/".kts"/".aidl", case-sensitively, so the
 // shortened path is rejected with "invalid flag" and the build fails
 // even for short project paths. Restoring the extension case does
 // not work either: the 8.3 name is a different name (".JAV" is 3
 // chars, ".java" is 4), so the patched path resolves to no file.
 // Every other path (jars, dirs, argfiles) is still shortened: those
 // tools open them by path and never check the suffix.
+//
+// A source file that is left unshortened still gets the long-path
+// warning (see maybeWarnLongSourcePath): without it a >200-char
+// source path would fail inside javac with no aixfy guidance,
+// because the getShortPath call that used to emit the warning is
+// the very call skipped here.
 func shortPaths(paths []string) []string {
 	out := make([]string, len(paths))
 	for i, p := range paths {
 		if isSourceFile(p) {
+			maybeWarnLongSourcePath(p)
 			out[i] = p
 			continue
 		}
@@ -33,13 +42,13 @@ func shortPaths(paths []string) []string {
 	return out
 }
 
-// isSourceFile reports whether path is a Java/Kotlin source file —
-// the files javac/kotlinc check by suffix. The match is
+// isSourceFile reports whether path is a Java/Kotlin/AIDL source
+// file — the files javac/kotlinc/aidl check by suffix. The match is
 // case-insensitive: a file already named ".JAVA" is broken for javac
 // regardless of shortening, and must still not be shortened.
 func isSourceFile(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".java", ".kt", ".kts":
+	case ".java", ".kt", ".kts", ".aidl":
 		return true
 	default:
 		return false

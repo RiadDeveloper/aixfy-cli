@@ -40,6 +40,21 @@ func getShortPath(path string) string {
 	return shortened
 }
 
+// maybeWarnLongSourcePath warns (once per path, via the hook set
+// by NewBuildCommand) when a source file shortPaths leaves
+// unshortened is long enough to risk MAX_PATH failures. Source
+// files never go through getShortPath — shortening would break
+// their extension — so without this call the warning in
+// maybeWarnShortPathNoop would never fire for them at all, and a
+// >200-char source path would fail inside javac with no aixfy
+// guidance. The length check is the same one
+// shortPathNoopNeedsWarning applies to an unshortened path
+// (original == shortened), so the threshold and the once-per-path
+// dedup stay in one place.
+func maybeWarnLongSourcePath(path string) {
+	maybeWarnShortPathNoop(path, path)
+}
+
 // maybeWarnShortPathNoop warns (once per path, via the hook set by
 // NewBuildCommand) when GetShortPathName left a long path
 // unchanged: on volumes with 8.3 name creation disabled — the

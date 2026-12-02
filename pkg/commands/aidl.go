@@ -305,7 +305,14 @@ func (bc *BuildCommand) compileAidlFiles(aidlFiles []string) ([]string, error) {
 			"--lang=java",
 			"-I" + getShortPath(bc.fs.SrcDir()),
 			"-o" + getShortPath(genDir),
-			getShortPath(aidlFile),
+			// Never shorten the .aidl path itself: isSourceFile
+			// covers .aidl, so shortPaths leaves it unchanged —
+			// a direct getShortPath here turned ".aidl" into
+			// ".AID" on 8.3 volumes and aidl rejected it, the
+			// same failure 0a207ef fixed for .java files. The
+			// src/gen dirs above are not sources, so they still
+			// shorten normally.
+			shortPaths([]string{aidlFile})[0],
 		}
 		pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 		if err := pr.RunExecutable(tool, args, nil); err != nil {

@@ -21,6 +21,12 @@ func TestIsSourceFile(t *testing.T) {
 		{`C:/work/src/Foo.java`, true},
 		{`src/com/example/Bar.kt`, true},
 		{`src/com/example/Baz.kts`, true},
+		// .aidl is a source file too (R-01, review 2026-12-02):
+		// aidl only accepts the exact ".aidl" suffix, so an
+		// 8.3-shortened ".AID" is rejected just like ".JAV"
+		// was for javac.
+		{`src/com/example/IMyService.aidl`, true},
+		{`C:\work\src\IMyService.AIDL`, true},
 		// Case-insensitive: an already-uppercase extension is
 		// still a source file, and must still not be shortened.
 		{`C:\work\src\Foo.JAVA`, true},
@@ -33,6 +39,7 @@ func TestIsSourceFile(t *testing.T) {
 		{`C:\work\args.txt`, false},
 		{`C:\work\src`, false},
 		{`C:\work\src\Foo.java.bak`, false},
+		{`C:\work\src\IMyService.aidl.bak`, false},
 		{`C:\work\src\Foo`, false},
 	}
 	for _, tc := range cases {
