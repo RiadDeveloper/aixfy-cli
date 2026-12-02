@@ -17,3 +17,10 @@
 aixfy-gradle-package/src/main/resources/gradle-9.9.3-bin.zip filter=lfs diff=lfs merge=lfs -text
 tools/aixfy-gradle-9.9.3.jar filter=lfs diff=lfs merge=lfs -text
 *.jar binary
+
+# Real-key fixture (2026-12-02, CI run 46814299198): the manifest is
+# signed with Ed25519 over its exact bytes, so a CRLF checkout
+# (Windows core.autocrlf=true) changes the bytes and breaks the
+# signature. Force LF so a checkout on any OS yields the signed bytes.
+pkg/jarsecurity/testdata/real-key/.aixfy-tools-manifest.json text eol=lf
+pkg/jarsecurity/testdata/real-key/.aixfy-tools-manifest.json.sig text eol=lf

@@ -1,6 +1,7 @@
 package jarsecurity
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -396,6 +397,19 @@ func TestVerifyJarRealEmbeddedKey(t *testing.T) {
 	// verifies against the real embedded key, and the jar hash
 	// matches — the full VerifyJar path, end to end.
 	root := copyFixture(t)
+	// Guard (CI run 46814299198): the manifest is signed over its
+	// exact bytes, so a CRLF checkout (Windows core.autocrlf=true)
+	// breaks the signature and VerifyJar fails with a misleading
+	// "signature is INVALID". Check the bytes first and fail with
+	// the real cause; the .gitattributes eol=lf rule on this
+	// fixture is what prevents it.
+	manifestBytes, err := os.ReadFile(filepath.Join(root, manifestFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(manifestBytes, []byte("\r")) {
+		t.Fatal("real-key fixture manifest contains CR bytes: the checkout converted its line endings to CRLF (e.g. Windows core.autocrlf=true), which changes the signed bytes and breaks the signature — .gitattributes must force eol=lf for pkg/jarsecurity/testdata/real-key/")
+	}
 	jarPath := filepath.Join(root, "tools", "fixture.jar")
 	if err := VerifyJar(root, jarPath); err != nil {
 		t.Fatalf("real-key fixture did not verify against the embedded key: %v", err)
