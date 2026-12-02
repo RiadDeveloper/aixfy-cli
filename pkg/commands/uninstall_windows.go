@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"aixfy/pkg/services"
 )
 
 // The Win32 constants below are stable ABI values; the stdlib
@@ -367,8 +369,8 @@ var (
 )
 
 const (
-	jobObjectInfoClassBasicLimit = 2
-	jobObjectLimitKillOnJobClose = 0x2000
+	jobObjectInfoClassExtendedLimit = 9
+	jobObjectLimitKillOnJobClose    = 0x2000
 	// Access rights OpenProcess needs for a handle that
 	// AssignProcessToJobObject accepts (Win32 docs).
 	processTerminate = 0x0001
@@ -392,6 +394,30 @@ type jobObjectBasicLimitInformation struct {
 	SchedulingClass         uint32
 }
 
+// jobObjectIoCounters mirrors IO_COUNTERS (Win32, 6 x 8 bytes).
+type jobObjectIoCounters struct {
+	ReadOperationCount  uint64
+	WriteOperationCount uint64
+	OtherOperationCount uint64
+	ReadTransferCount   uint64
+	WriteTransferCount  uint64
+	OtherTransferCount  uint64
+}
+
+// jobObjectExtendedLimitInformation mirrors
+// JOBOBJECT_EXTENDED_LIMIT_INFORMATION (Win32, 144 bytes on
+// 64-bit Windows): the basic limits first, then the I/O counters
+// and the four SIZE_T memory fields. Only the embedded
+// BasicLimitInformation is set here; the rest stays zero.
+type jobObjectExtendedLimitInformation struct {
+	BasicLimitInformation jobObjectBasicLimitInformation
+	IoInfo                jobObjectIoCounters
+	ProcessMemoryLimit    uintptr
+	JobMemoryLimit        uintptr
+	PeakProcessMemoryUsed uintptr
+	PeakJobMemoryUsed     uintptr
+}
+
 // newKillOnCloseJob creates a job object that terminates every
 // process in it when its last handle closes
 // (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). The Gradle JVM is a child
@@ -400,20 +426,35 @@ type jobObjectBasicLimitInformation struct {
 // holding its locks — B-F4. In the job, the JVM is a member too
 // (children inherit job membership unless they break away), so
 // closing the job after Wait kills the whole tree.
+//
+// The flag MUST go through JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+// (class 9), not the basic struct: the kernel only accepts
+// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE via the extended class —
+// SetInformationJobObject with the basic class (2) validates
+// LimitFlags against JOB_OBJECT_BASIC_LIMIT_VALID_FLAGS (0xFF),
+// and 0x2000 fails that check with ERROR_INVALID_PARAMETER
+// ("The parameter is incorrect"). The basic-class call looked
+// right and passed review, but failed on the first real Windows
+// run (CI run 46934620190).
 func newKillOnCloseJob() (syscall.Handle, error) {
 	r, _, errno := procCreateJobObjectW.Call(0, 0)
 	if r == 0 {
 		return 0, errno
 	}
 	job := syscall.Handle(r)
-	info := jobObjectBasicLimitInformation{LimitFlags: jobObjectLimitKillOnJobClose}
-	r, _, errno = procSetInformationJobObject.Call(uintptr(job), uintptr(jobObjectInfoClassBasicLimit), uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Sizeof(info)))
+	info := jobObjectExtendedLimitInformation{BasicLimitInformation: jobObjectBasicLimitInformation{LimitFlags: jobObjectLimitKillOnJobClose}}
+	r, _, errno = procSetInformationJobObject.Call(uintptr(job), uintptr(jobObjectInfoClassExtendedLimit), uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Sizeof(info)))
 	if r == 0 {
 		procCloseHandle.Call(uintptr(job))
 		return 0, errno
 	}
 	return job, nil
 }
+
+// newKillOnCloseJobFunc is newKillOnCloseJob behind a variable so
+// tests can force the job-creation failure path in runGradleStop
+// without a Windows kernel that refuses it.
+var newKillOnCloseJobFunc = newKillOnCloseJob
 
 // assignProcessToJob puts p in job. Best effort, by design: if
 // aixfy itself runs inside a job that forbids nesting, the child
@@ -454,7 +495,7 @@ func closeJobHandle(job syscall.Handle) {
 // buffer instead, with both streams sharing it as
 // CombinedOutput does. Closing the job after Wait terminates
 // any Gradle JVM the timed-out cmd left behind (B-F4).
-func runGradleStop(ctx context.Context, script, gradleHome string, env []string) ([]byte, error) {
+func runGradleStop(ctx context.Context, script, gradleHome string, env []string, lgr *services.Logger) ([]byte, error) {
 	cmd, err := gradleStopCmd(ctx, script, gradleHome, env)
 	if err != nil {
 		return nil, err
@@ -465,9 +506,16 @@ func runGradleStop(ctx context.Context, script, gradleHome string, env []string)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	if job, err := newKillOnCloseJob(); err == nil {
+	if job, err := newKillOnCloseJobFunc(); err == nil {
 		defer closeJobHandle(job)
 		assignProcessToJob(job, cmd.Process)
+	} else if lgr != nil {
+		// Loud, never silent: without the job a timed-out
+		// --stop kills only cmd.exe and may leave the Gradle
+		// JVM running with the cache locked (B-F4) — the
+		// stop still runs, but the tree-kill guarantee is
+		// gone, and the user must know.
+		lgr.Warn(fmt.Sprintf("Could not create the kill-on-close job object for the Gradle daemon-stop (%v) — a timed-out --stop may leave the Gradle JVM running and the Gradle cache locked; stop the daemons by hand (gradle --stop) before deleting the cache.", err))
 	}
 	err = cmd.Wait()
 	return out.bytes(), err

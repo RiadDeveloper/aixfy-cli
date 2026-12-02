@@ -1062,7 +1062,7 @@ func TestUninstallWarnsOnOrphanDaemonsOnly(t *testing.T) {
 	}
 	calls := 0
 	old := gradleStopRunner
-	gradleStopRunner = func(ctx context.Context, s, gh string, env []string) ([]byte, error) {
+	gradleStopRunner = func(ctx context.Context, s, gh string, env []string, lgr *services.Logger) ([]byte, error) {
 		calls++
 		return []byte("stopped"), nil
 	}
@@ -1127,7 +1127,7 @@ func TestStopGradleDaemonsSharesTimeBudget(t *testing.T) {
 	}
 	calls := 0
 	old := gradleStopRunner
-	gradleStopRunner = func(ctx context.Context, s, gh string, env []string) ([]byte, error) {
+	gradleStopRunner = func(ctx context.Context, s, gh string, env []string, lgr *services.Logger) ([]byte, error) {
 		calls++
 		<-ctx.Done()
 		return nil, ctx.Err()

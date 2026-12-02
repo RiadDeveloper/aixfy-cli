@@ -529,7 +529,7 @@ func (u *UninstallCommand) stopGradleDaemons(gradleHome string) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(totalCtx, gradleStopTimeout)
-		out, err := gradleStopRunner(ctx, script, gradleHome, env)
+		out, err := gradleStopRunner(ctx, script, gradleHome, env, u.lgr)
 		cancel()
 		if err != nil {
 			u.lgr.Warn(fmt.Sprintf("Could not stop the Gradle daemons for %s (%v) — the Gradle cache may survive as leftovers: %s", script, err, strings.TrimSpace(string(out))))

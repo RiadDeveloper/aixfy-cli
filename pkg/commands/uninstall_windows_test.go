@@ -4,10 +4,13 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"aixfy/pkg/services"
@@ -38,7 +41,7 @@ func TestUninstallStopGradleDaemonsWindowsInvocation(t *testing.T) {
 	var gotScript, gotHome string
 	var gotEnv []string
 	old := gradleStopRunner
-	gradleStopRunner = func(ctx context.Context, s, gh string, env []string) ([]byte, error) {
+	gradleStopRunner = func(ctx context.Context, s, gh string, env []string, lgr *services.Logger) ([]byte, error) {
 		gotScript, gotHome, gotEnv = s, gh, env
 		return []byte("stopped"), nil
 	}
@@ -215,5 +218,42 @@ func TestKillOnCloseJobCreates(t *testing.T) {
 	defer closeJobHandle(job)
 	if got := unsafe.Sizeof(jobObjectBasicLimitInformation{}); got != 64 {
 		t.Errorf("jobObjectBasicLimitInformation size = %d, want 64 (the Win32 struct)", got)
+	}
+	if got := unsafe.Sizeof(jobObjectExtendedLimitInformation{}); got != 144 {
+		t.Errorf("jobObjectExtendedLimitInformation size = %d, want 144 (the Win32 struct)", got)
+	}
+}
+
+// A failed job creation must warn loudly instead of silently
+// proceeding without the tree-kill: the stop still runs, but the
+// user must know a timed-out --stop may leave the Gradle JVM
+// behind. The job creation is forced to fail through the
+// newKillOnCloseJobFunc seam; the stop itself runs against a
+// fake gradle.bat that exits 0.
+func TestRunGradleStopWarnsWhenJobCreationFails(t *testing.T) {
+	old := newKillOnCloseJobFunc
+	newKillOnCloseJobFunc = func() (syscall.Handle, error) {
+		return 0, errors.New("fake job failure")
+	}
+	t.Cleanup(func() { newKillOnCloseJobFunc = old })
+
+	gradleHome := t.TempDir()
+	script := filepath.Join(gradleHome, "gradle-9.9.3", "bin", "gradle.bat")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("@echo off\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, errOut := captureStdoutStderr(t, func() {
+		if _, err := runGradleStop(ctx, script, gradleHome, os.Environ(), services.NewLogger()); err != nil {
+			t.Errorf("runGradleStop with a failing job creation: %v (want nil — the stop itself ran)", err)
+		}
+	})
+	if !strings.Contains(out+errOut, "kill-on-close") || !strings.Contains(out+errOut, "fake job failure") {
+		t.Errorf("runGradleStop with a failing job creation warned %q, want it to name the kill-on-close job and the failure", out+errOut)
 	}
 }

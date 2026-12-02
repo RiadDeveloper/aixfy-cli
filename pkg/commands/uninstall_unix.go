@@ -6,6 +6,8 @@ import (
 	"context"
 	"os"
 	"os/exec"
+
+	"aixfy/pkg/services"
 )
 
 func removeInstallRoot(installRoot, exePath string) (bool, error) {
@@ -15,8 +17,10 @@ func removeInstallRoot(installRoot, exePath string) (bool, error) {
 // runGradleStop runs one extracted Gradle distribution's --stop
 // for the given Gradle user home. Unix: the script is executed
 // directly — no shell is involved, so metacharacters in the path
-// are passed through literally.
-func runGradleStop(ctx context.Context, script, gradleHome string, env []string) ([]byte, error) {
+// are passed through literally. The logger is accepted for
+// signature parity with the Windows version (which warns when
+// its kill-on-close job cannot be created) and ignored here.
+func runGradleStop(ctx context.Context, script, gradleHome string, env []string, _ *services.Logger) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, script, "--gradle-user-home", gradleHome, "--stop")
 	cmd.Env = env
 	return cmd.CombinedOutput()
