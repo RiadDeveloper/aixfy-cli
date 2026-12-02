@@ -48,7 +48,32 @@ var (
 		"volatile": true, "while": true, "var": true, "record": true,
 		"sealed": true, "permits": true, "yield": true,
 	}
+	// windowsReservedDeviceNames are the DOS device names Windows
+	// refuses as a file or directory name, with or without an
+	// extension: CON, PRN, AUX, NUL, COM1–COM9, LPT1–LPT9. A
+	// project or package segment with one of these names scaffolds
+	// fine on Linux/macOS and fails only at the final rename (or a
+	// MkdirAll for a package segment) on Windows, with a bare OS
+	// error ("Access is denied") after all files were written — so
+	// they are rejected up front, here, with the name in the error.
+	// The match is case-insensitive and exact: COM1 is reserved,
+	// COM10 and myCOM1 are not.
+	windowsReservedDeviceNames = map[string]bool{
+		"con": true, "prn": true, "aux": true, "nul": true,
+		"com1": true, "com2": true, "com3": true, "com4": true,
+		"com5": true, "com6": true, "com7": true, "com8": true,
+		"com9": true,
+		"lpt1": true, "lpt2": true, "lpt3": true, "lpt4": true,
+		"lpt5": true, "lpt6": true, "lpt7": true, "lpt8": true,
+		"lpt9": true,
+	}
 )
+
+// isWindowsReservedDeviceName reports whether s is a Windows
+// reserved device name (see windowsReservedDeviceNames).
+func isWindowsReservedDeviceName(s string) bool {
+	return windowsReservedDeviceNames[strings.ToLower(s)]
+}
 
 // validateCreateArgs rejects names/packages that would escape the cwd
 // or scaffold invalid Java, BEFORE anything is written. With
@@ -69,6 +94,9 @@ func validateCreateArgs(name, orgName, lang string, caseSensitive bool) error {
 	if javaKeywords[strings.ToLower(toPascalCase(name))] {
 		return fmt.Errorf("invalid extension name %q — %q is a Java keyword and cannot be a class name", name, strings.ToLower(toPascalCase(name)))
 	}
+	if isWindowsReservedDeviceName(name) {
+		return fmt.Errorf("invalid extension name %q — %q is a Windows reserved device name (CON, PRN, AUX, NUL, COM1–COM9, LPT1–LPT9) and cannot be used as a file or directory name on Windows", name, name)
+	}
 	if orgName == "" {
 		return fmt.Errorf("package name is empty — pass --package com.example")
 	}
@@ -77,6 +105,13 @@ func validateCreateArgs(name, orgName, lang string, caseSensitive bool) error {
 		pkgRe = validPkgSegmentCaseSensitiveRe
 	}
 	for _, seg := range strings.Split(orgName, ".") {
+		// The reserved-name check comes first: a reserved segment
+		// is unusable on Windows whatever its case, so it gets
+		// the reserved-name error even when it also violates the
+		// lower-case rule (e.g. "COM1" without --case-sensitive).
+		if isWindowsReservedDeviceName(seg) {
+			return fmt.Errorf("invalid package segment %q in %q — %q is a Windows reserved device name (CON, PRN, AUX, NUL, COM1–COM9, LPT1–LPT9) and cannot be used as a directory name on Windows", seg, orgName, seg)
+		}
 		if !pkgRe.MatchString(seg) {
 			if caseSensitive {
 				return fmt.Errorf("invalid package segment %q in %q — each part must start with a letter and contain only letters, digits or '_'", seg, orgName)
@@ -166,6 +201,14 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		sameLastPart = lastPart == className
 	}
 	if !sameLastPart {
+		// The appended segment is derived from the extension name,
+		// so it can be a reserved device name even when the typed
+		// name and package are not ("c-o-n" appends "con") — check
+		// it too, before anything is written.
+		if isWindowsReservedDeviceName(appendSegment) {
+			c.lgr.Err(fmt.Sprintf("invalid extension name %q — its package segment %q is a Windows reserved device name (CON, PRN, AUX, NUL, COM1–COM9, LPT1–LPT9) and cannot be used as a directory name on Windows", name, appendSegment))
+			return 1
+		}
 		if caseSensitive {
 			orgName = orgName + "." + appendSegment
 		} else {

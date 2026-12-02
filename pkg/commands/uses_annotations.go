@@ -72,22 +72,50 @@ func (bc *BuildCommand) copyAnnotationAssets(cfg *config.Config) error {
 	if len(infos) == 0 {
 		return nil
 	}
-	staged := make(map[string]bool, len(cfg.Assets)+len(cfg.AppAssets))
+	// staged maps the case-folded staged name to the name as listed.
+	// An annotation name that differs only by case from a name
+	// already staged by copyAssets/copyAppAssets is a loud failure,
+	// not a skip: the staged file's spelling is what lands in the
+	// .aix, so skipping would leave component_build_infos.json
+	// listing a spelling MIT's build server cannot find — the same
+	// failure mode as two annotation names differing only by case
+	// (see `seen` below).
+	staged := make(map[string]string, len(cfg.Assets)+len(cfg.AppAssets))
 	for _, a := range cfg.Assets {
-		staged[a] = true
+		staged[strings.ToLower(a)] = a
 	}
 	for _, a := range cfg.AppAssets {
-		staged[filepath.Base(a)] = true
+		staged[strings.ToLower(filepath.Base(a))] = filepath.Base(a)
 	}
 	assetsDir := filepath.Join(bc.fs.Cwd, "assets")
 	assetsDestDir := filepath.Join(bc.fs.BuildRawDir(), "assets")
-	seen := make(map[string]bool)
+	// seen maps the case-folded annotation name to the name as
+	// listed: on Windows/macOS (case-insensitive filesystems) two
+	// names differing only by case stage to the same destination,
+	// so the second copy silently overwrites the first while the
+	// zip sees one entry and the metadata lists both — the same bug
+	// class already fixed with case-fold dedup for `assets:`,
+	// `app_assets:` and `res/`.
+	seen := make(map[string]string)
 	for _, info := range infos {
 		for _, name := range info.Assets {
-			if name == "" || staged[name] || seen[name] {
+			if name == "" {
 				continue
 			}
-			seen[name] = true
+			folded := strings.ToLower(name)
+			if prev, ok := staged[folded]; ok {
+				if prev == name {
+					continue
+				}
+				return fmt.Errorf("@UsesAssets names %q, but %q is already staged as an asset — they differ only by case, so on Windows/macOS (case-insensitive filesystems) they stage to the same file while component_build_infos.json lists both names, and MIT's build server then fails the app build for the missing spelling; give them different file names", name, prev)
+			}
+			if prev, ok := seen[folded]; ok {
+				if prev == name {
+					continue
+				}
+				return fmt.Errorf("@UsesAssets names both %q and %q — they differ only by case, so on Windows/macOS (case-insensitive filesystems) the second copy silently overwrites the first while component_build_infos.json lists both names, and MIT's build server then fails the app build for the missing spelling; give them different file names", prev, name)
+			}
+			seen[folded] = name
 			rel := filepath.FromSlash(name)
 			if filepath.IsAbs(rel) || rel != filepath.Clean(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
 				return fmt.Errorf("@UsesAssets names %q, which must be a plain file name relative to the project's assets/ directory, not an absolute or escaping path", name)

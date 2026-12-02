@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -2390,6 +2391,17 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	defer zr.Close()
 
 	addedPaths := make(map[string]bool)
+	// addedClassOrigins records, for every class merged from a
+	// dependency jar, which jar shipped the copy that won and the
+	// SHA-256 of those bytes. A later jar shipping the same class
+	// with different bytes is a real hazard (the wrong
+	// implementation ships from a green build), so mergeJarEntries
+	// warns loudly naming both jars instead of dropping the
+	// duplicate silently. Classes from the extension's own sources
+	// jar (step 1 above) have no origin here: the author's own code
+	// always wins over a dependency copy, and that is not a
+	// two-dependency collision.
+	addedClassOrigins := make(map[string]mergedClassOrigin)
 
 	for _, file := range zr.File {
 		if file.FileInfo().IsDir() {
@@ -2637,7 +2649,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 				// used to vanish here with only a warning.
 				return "", fmt.Errorf("failed to read dependency JAR %s for the merge into AndroidRuntime.jar (the .aix would ship without its classes): %w", jarPath, err)
 			}
-			if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, cfg, providedClasses, compressMethod); err != nil {
+			if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, addedClassOrigins, cfg, providedClasses, compressMethod); err != nil {
 				depZr.Close()
 				return "", err
 			}
@@ -2661,7 +2673,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// ship with the library's classes but no stdlib and crash with
 	// NoClassDefFoundError on first use.
 	_, _, depsRefKotlin := mergedJarsRefKotlin(requiredJars)
-	if err := bc.mergeKotlinRuntime(cfg, depsRefKotlin, zw, addedPaths, compressMethod); err != nil {
+	if err := bc.mergeKotlinRuntime(cfg, depsRefKotlin, zw, addedPaths, addedClassOrigins, compressMethod); err != nil {
 		return "", err
 	}
 	// Whatever the shape, the build must never again ship a green
@@ -2675,6 +2687,14 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	return artJarPath, nil
 }
 
+// mergedClassOrigin records which dependency jar first supplied a
+// merged class and the SHA-256 of the copy that shipped. See
+// mergeToAndroidRuntimeJar, step 2.
+type mergedClassOrigin struct {
+	jar string
+	sha [32]byte
+}
+
 // mergeJarEntries copies the mergeable entries of one dependency jar
 // into the runtime jar: .class files plus Kotlin module metadata
 // (META-INF entries only when they mention kotlin — the same rule as
@@ -2686,7 +2706,15 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 // map disables the filter — the stdlib fallback passes nil, because
 // MIT ships no kotlin and the stdlib must never be filtered out
 // (89840d9).
-func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, jarPath string, addedPaths map[string]bool, cfg *config.Config, providedClasses map[string]bool, compressMethod uint16) error {
+//
+// A skipped class whose bytes differ from the copy that already
+// shipped is warned about loudly, naming the class and both jars:
+// the winner is merge order, so a reordered dependency list or a
+// version bump that changes resolution order silently swaps which
+// implementation ships, and the losing copy may be the newer one.
+// Identical bytes stay silent — the shipped class is byte-identical
+// either way, so there is nothing to lose and nothing to decide.
+func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, jarPath string, addedPaths map[string]bool, addedClassOrigins map[string]mergedClassOrigin, cfg *config.Config, providedClasses map[string]bool, compressMethod uint16) error {
 	for _, file := range depZr.File {
 		if file.FileInfo().IsDir() {
 			continue
@@ -2707,6 +2735,27 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 		}
 
 		if addedPaths[file.Name] {
+			// A class already shipped by an earlier dependency
+			// jar: if this jar's copy differs, the build is
+			// about to ship one implementation while silently
+			// discarding another — say so, naming the class and
+			// both jars, like the whole-jar filter in
+			// deduplicateClasspathJars does. No origin is
+			// recorded for the extension's own classes (step 1),
+			// so a dependency copy of an author's own class
+			// stays silent: the author's code wins, and that is
+			// not a two-dependency collision. Identical bytes
+			// stay silent too (see the function comment).
+			if strings.HasSuffix(file.Name, ".class") {
+				if first, ok := addedClassOrigins[file.Name]; ok {
+					if rc, err := file.Open(); err == nil {
+						if data, err := io.ReadAll(rc); err == nil && sha256.Sum256(data) != first.sha {
+							bc.lgr.Warn(fmt.Sprintf("Duplicate class %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; if the dropped copy is the newer implementation, the extension may fail at runtime (NoSuchMethodError/NoSuchFieldError)", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
+						}
+						rc.Close()
+					}
+				}
+			}
 			continue
 		}
 		if cfg.FilterMitClasses && providedClasses[file.Name] {
@@ -2742,6 +2791,19 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 			continue
 		}
 		addedPaths[file.Name] = true
+		// Record the winning copy so a later jar shipping the
+		// same class with different bytes can be reported (see
+		// the skip above). Only .class entries are tracked: a
+		// .kotlin_module duplicate is metadata, not an
+		// implementation, and the first-wins rule there is
+		// harmless. A class dropped by the MethodHandle filter
+		// just above never reaches this line, so it is never
+		// recorded as shipped — a later jar's copy of it merges
+		// as the first winner instead of warning against a copy
+		// that is not in the jar.
+		if strings.HasSuffix(file.Name, ".class") {
+			addedClassOrigins[file.Name] = mergedClassOrigin{jar: jarPath, sha: sha256.Sum256(data)}
+		}
 
 		hdr := &zip.FileHeader{
 			Name:   file.Name,
@@ -2779,7 +2841,7 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 // without the fallback the library's classes would ship with no
 // stdlib behind them. The version is the configured compiler
 // version (or the default when the project sets none).
-func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin bool, zw *zip.Writer, addedPaths map[string]bool, compressMethod uint16) error {
+func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin bool, zw *zip.Writer, addedPaths map[string]bool, addedClassOrigins map[string]mergedClassOrigin, compressMethod uint16) error {
 	if !cfg.Kotlin.Enabled && !depsRefKotlin {
 		return nil
 	}
@@ -2806,7 +2868,7 @@ func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin boo
 			bc.lgr.Warn(fmt.Sprintf("Failed to read Kotlin runtime JAR: %s", jarPath))
 			continue
 		}
-		if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, cfg, nil, compressMethod); err != nil {
+		if err := bc.mergeJarEntries(zw, depZr, jarPath, addedPaths, addedClassOrigins, cfg, nil, compressMethod); err != nil {
 			depZr.Close()
 			return err
 		}

@@ -23,7 +23,10 @@ import (
 // Acquire uses O_CREATE|O_EXCL, so exactly one process wins. A lock
 // whose owner is dead (or whose timestamp is older than 24h, which
 // covers platforms where liveness cannot be probed) is stale and is
-// removed before retrying. A lock with neither a parseable PID nor a
+// removed before retrying. A live owner holds the lock, but only up
+// to liveLockMaxAge: PIDs are reused, so a lock older than any build
+// could run is a stale lock whose PID was recycled, not a running
+// build. A lock with neither a parseable PID nor a
 // parseable timestamp was never fully written — the owner was killed
 // between the create and the write, or the write tore — so it is
 // stale too: no owner can ever be shown to hold it. If the lock is
@@ -49,6 +52,17 @@ const buildLockAttempts = 3
 // staleLockAge is how old a lock must be to count as stale on age
 // alone (when the owner's liveness cannot be determined).
 const staleLockAge = 24 * time.Hour
+
+// liveLockMaxAge bounds how long a lock held by a provably live
+// owner is trusted. PIDs are reused (Windows reuses them aggressively
+// on a busy machine), so a lock left by a crashed build whose PID was
+// since recycled would otherwise be treated as held forever. No real
+// build holds the lock for days — builds are short, and the 24h rule
+// already treats anything older than a day as stale when liveness
+// cannot be probed — so a live-owned lock older than a week is a
+// recycled PID, not a running build. The bound must stay well above
+// the 25h-old live lock TestBuildLockLiveNotRemoved pins as held.
+const liveLockMaxAge = 7 * 24 * time.Hour
 
 // acquireBuildLock takes the exclusive build lock for the project fs
 // points at. It returns a release function (safe to call twice) or an
@@ -134,9 +148,11 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 // the raw file content, so the caller can re-check that the file it
 // is about to remove is still the stale one it just inspected.
 // A provably dead owner is stale whatever the age; a provably live
-// owner is never stale, however old the lock is. Only when liveness
-// cannot be determined (a platform where neither signal 0 nor a
-// native probe works) does the 24h age rule decide.
+// owner holds the lock, but only up to liveLockMaxAge — a PID can be
+// recycled after a crash, so a live-owned lock older than any build
+// could run is a stale lock with a reused PID, not a running build.
+// Only when liveness cannot be determined (a platform where neither
+// signal 0 nor a native probe works) does the 24h age rule decide.
 func lockIsStale(path string) (bool, string, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -172,9 +188,16 @@ func lockIsStale(path string) (bool, string, string) {
 	pid, pidErr := strconv.Atoi(owner)
 	if pidErr == nil && pid > 0 {
 		if alive, known := pidLiveness(pid); known {
-			// A provably live owner holds the lock however
-			// old it is; a provably dead owner is stale
-			// whatever the age.
+			// A provably live owner holds the lock — but only
+			// up to liveLockMaxAge. PIDs are reused, so a lock
+			// older than any build could run, whose PID happens
+			// to be live again, is a stale lock from a crashed
+			// build, not a running one; trusting liveness alone
+			// would block every later build forever. A provably
+			// dead owner is stale whatever the age.
+			if alive && time.Since(ts) > liveLockMaxAge {
+				return true, owner, content
+			}
 			return !alive, owner, content
 		}
 	}

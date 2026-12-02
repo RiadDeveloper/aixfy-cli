@@ -62,6 +62,29 @@ func TestBuildLockStaleRemoved(t *testing.T) {
 	unlock()
 }
 
+// TestBuildLockAncientLiveOwnerIsStale: a lock owned by a live
+// process (this test process) is NOT stale at 25h — but a lock
+// older than liveLockMaxAge is, even with a live owner. PIDs are
+// reused, so an ancient lock naming a live PID is a stale lock from
+// a crashed build whose PID was recycled, not a running build; it
+// must clear instead of blocking every later build forever.
+func TestBuildLockAncientLiveOwnerIsStale(t *testing.T) {
+	fs := lockTestFS(t)
+	dir := fs.DotAIXFYDir()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	ancient := fmt.Sprintf("%d\n%s\n", os.Getpid(), time.Now().UTC().Add(-(liveLockMaxAge + time.Hour)).Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(dir, buildLockFileName), []byte(ancient), 0644); err != nil {
+		t.Fatalf("write ancient lock: %v", err)
+	}
+	unlock, err := acquireBuildLock(fs)
+	if err != nil {
+		t.Fatalf("acquire over an ancient lock naming a live PID must recover, got: %v", err)
+	}
+	unlock()
+}
+
 // TestBuildLockLiveNotRemoved: a lock owned by a live process (this
 // test process) is NOT stale, even with an old timestamp.
 func TestBuildLockLiveNotRemoved(t *testing.T) {

@@ -159,6 +159,31 @@ func TestValidateXmlsDuplicate(t *testing.T) {
 	}
 }
 
+// E-L1 (review 2026-12-02-late): the duplicate check is case-folded —
+// two entries differing only by case stage to the same file on
+// Windows/macOS, so the second copy silently overwrites the first
+// while component_build_infos.json lists both. Same pattern as the
+// case-fold dedup already in place for `assets:`, `app_assets:` and
+// `res/`.
+func TestValidateXmlsCaseDifferingDuplicate(t *testing.T) {
+	dir := t.TempDir()
+	writeXmlTestFile(t, dir, "xml/fooBar.xml", "<root/>")
+	writeXmlTestFile(t, dir, "xml/foobar.xml", "<root/>")
+	if _, err := ValidateXmls(dir, []string{"xml/fooBar.xml", "xml/foobar.xml"}); err == nil {
+		t.Fatalf("ValidateXmls must fail on entries differing only by case")
+	} else if !strings.Contains(err.Error(), "differ only by case") {
+		t.Fatalf("error must say the entries differ only by case: %v", err)
+	}
+	// A qualifier dir differing only by case is the same collision.
+	writeXmlTestFile(t, dir, "layout-V21/main.xml", "<root/>")
+	writeXmlTestFile(t, dir, "layout-v21/main.xml", "<root/>")
+	if _, err := ValidateXmls(dir, []string{"layout-V21/main.xml", "layout-v21/main.xml"}); err == nil {
+		t.Fatalf("ValidateXmls must fail on qualifier dirs differing only by case")
+	} else if !strings.Contains(err.Error(), "differ only by case") {
+		t.Fatalf("error must say the entries differ only by case: %v", err)
+	}
+}
+
 func TestValidateXmlsMitPathRule(t *testing.T) {
 	dir := t.TempDir()
 	// A directory MIT does not allow, and a file name starting with

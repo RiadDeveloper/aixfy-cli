@@ -52,7 +52,10 @@ func ValidateXmls(projectDir string, xmls []string) ([]XmlFile, error) {
 	if len(xmls) == 0 {
 		return nil, nil
 	}
-	seen := make(map[string]bool, len(xmls))
+	// seen maps the case-folded path to the entry as listed, so the
+	// error can name both spellings when two entries differ only by
+	// case (see the dedup below).
+	seen := make(map[string]string, len(xmls))
 	out := make([]XmlFile, 0, len(xmls))
 	for _, entry := range xmls {
 		if entry == "" {
@@ -86,10 +89,23 @@ func ValidateXmls(projectDir string, xmls []string) ([]XmlFile, error) {
 		if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
 			return nil, fmt.Errorf("xml file %q escapes the project directory", entry)
 		}
-		if seen[rel] {
-			return nil, fmt.Errorf("xml file %q is listed more than once in xmls", entry)
+		// The dedup key is case-folded: on Windows/macOS
+		// (case-insensitive filesystems) two entries differing
+		// only by case stage to the same file, so the second copy
+		// silently overwrites the first while
+		// component_build_infos.json lists both — the same bug
+		// class already fixed with case-fold dedup for `assets:`
+		// (build.go), `app_assets:` (app_assets.go) and `res/`
+		// (res.go). An exact repeat is still "listed more than
+		// once"; a case-only difference names both spellings.
+		folded := strings.ToLower(rel)
+		if prev, ok := seen[folded]; ok {
+			if prev == rel {
+				return nil, fmt.Errorf("xml file %q is listed more than once in xmls", entry)
+			}
+			return nil, fmt.Errorf("xml files %q and %q differ only by case — on Windows/macOS (case-insensitive filesystems) they stage to the same file, so the second copy silently overwrites the first while component_build_infos.json lists both; give them different file names", prev, entry)
 		}
-		seen[rel] = true
+		seen[folded] = rel
 		if !strings.HasSuffix(rel, ".xml") {
 			return nil, fmt.Errorf("xml file %q must end in .xml", entry)
 		}

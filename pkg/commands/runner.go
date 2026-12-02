@@ -1895,9 +1895,10 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			fmt.Println("\nLanguage:")
 			fmt.Println("  [1] Java")
 			fmt.Println("  [2] Kotlin")
+			fmt.Println("  [3] Xtend")
 			var langChoice string
 			for {
-				fmt.Print("Enter selection (1-2): ")
+				fmt.Print("Enter selection (1-3): ")
 				input, err := reader.ReadString('\n')
 				if err != nil {
 					menuInputError()
@@ -1908,6 +1909,9 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 					break
 				} else if input == "2" {
 					langChoice = "Kotlin"
+					break
+				} else if input == "3" {
+					langChoice = "Xtend"
 					break
 				}
 				fmt.Println(color.RedString("Invalid selection. Try again."))

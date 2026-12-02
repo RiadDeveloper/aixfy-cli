@@ -264,3 +264,66 @@ func TestDefaultPackageFor(t *testing.T) {
 		}
 	}
 }
+
+// E-L3 (review 2026-12-02-late): Windows reserved device names must
+// be rejected up front — a project or package segment named CON,
+// PRN, AUX, NUL, COM1–COM9 or LPT1–LPT9 scaffolds fine on
+// Linux/macOS and fails only at the final rename on Windows, with a
+// bare OS error after all files were written. The match is
+// case-insensitive and exact: COM1 is reserved, COM10 and myCOM1
+// are not.
+func TestValidateCreateArgsWindowsReservedNames(t *testing.T) {
+	rejectedNames := []string{"con", "CON", "Con", "prn", "AUX", "nul", "com1", "COM9", "lpt1", "LPT9"}
+	for _, name := range rejectedNames {
+		if err := validateCreateArgs(name, "com.example", "java", false); err == nil {
+			t.Errorf("validateCreateArgs(%q) must fail — it is a Windows reserved device name", name)
+		} else if !strings.Contains(err.Error(), "reserved device name") {
+			t.Errorf("validateCreateArgs(%q) error must name the reserved device: %v", name, err)
+		}
+	}
+	rejectedPkgs := []string{"com.example.con", "com.COM1.foo", "com.example.NUL", "con.example", "com.lpt9"}
+	for _, pkg := range rejectedPkgs {
+		if err := validateCreateArgs("MyExt", pkg, "java", false); err == nil {
+			t.Errorf("validateCreateArgs(%q) must fail — a package segment is a Windows reserved device name", pkg)
+		} else if !strings.Contains(err.Error(), "reserved device name") {
+			t.Errorf("validateCreateArgs(%q) error must name the reserved device: %v", pkg, err)
+		}
+	}
+	// Exact match only: COM10, a name containing a reserved word,
+	// and COM0 (COM1–COM9 are reserved, COM0 is not) all pass.
+	accepted := [][2]string{
+		{"MyExt", "com.example.com10"},
+		{"myCOM1", "com.example"},
+		{"Concord", "com.example"},
+		{"MyExt", "com.example.com0"},
+		{"com10", "com.example"},
+	}
+	for _, tc := range accepted {
+		if err := validateCreateArgs(tc[0], tc[1], "java", false); err != nil {
+			t.Errorf("validateCreateArgs(%q, %q) must pass — not a reserved device name: %v", tc[0], tc[1], err)
+		}
+	}
+}
+
+// The appended package segment is derived from the extension name,
+// so it can be reserved even when the typed name and package are
+// not: "c-o-n" appends "con". Run must refuse before writing
+// anything.
+func TestCreateDerivedSegmentReservedName(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewLibService: %v", err)
+	}
+	cc := NewCreateCommand(fs, services.NewLogger(), lib)
+	if code := cc.Run("c-o-n", "com.example", "Test", "java", 4, false, false); code == 0 {
+		t.Fatalf("create c-o-n must fail — its appended package segment is the reserved name con")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "c-o-n")); !os.IsNotExist(err) {
+		t.Fatalf("refused create must not leave a project directory behind")
+	}
+}

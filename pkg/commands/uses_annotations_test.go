@@ -131,6 +131,69 @@ func TestCopyAnnotationAssets_StagesAnnotationOnlyFiles(t *testing.T) {
 	}
 }
 
+// E-L2 (review 2026-12-02-late): @UsesAssets names are deduped
+// case-folded — two names differing only by case stage to the same
+// destination on Windows/macOS, so the second copy silently
+// overwrites the first while the metadata lists both and MIT's Linux
+// build server then fails the app build for the missing spelling.
+// The same applies when an annotation name differs only by case from
+// a name already staged by `assets:`/`app_assets:`.
+func TestCopyAnnotationAssets_CaseDifferingNamesFailLoudly(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetsDir := filepath.Join(dir, "assets")
+	if err := os.MkdirAll(assetsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "Logo.png"), []byte("upper"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "logo.png"), []byte("lower"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","assets":["Logo.png","logo.png"]}]`)
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := bc.copyAnnotationAssets(&config.Config{}); err == nil {
+		t.Fatalf("copyAnnotationAssets must fail on annotation names differing only by case")
+	} else if !strings.Contains(err.Error(), "differ only by case") {
+		t.Fatalf("error must say the names differ only by case: %v", err)
+	}
+	// The same name twice (exact repeat) still stages once.
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","assets":["Logo.png","Logo.png"]}]`)
+	if err := bc.copyAnnotationAssets(&config.Config{}); err != nil {
+		t.Fatalf("exact-repeat annotation names must still stage once: %v", err)
+	}
+}
+
+func TestCopyAnnotationAssets_CaseDifferingStagedNameFailsLoudly(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetsDir := filepath.Join(dir, "assets")
+	if err := os.MkdirAll(assetsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "Logo.png"), []byte("upper"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "logo.png"), []byte("lower"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// `assets:` stages Logo.png; the annotation names logo.png.
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","assets":["logo.png"]}]`)
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := bc.copyAnnotationAssets(&config.Config{Assets: []string{"Logo.png"}}); err == nil {
+		t.Fatalf("copyAnnotationAssets must fail when an annotation name differs only by case from an assets: entry")
+	} else if !strings.Contains(err.Error(), "differ only by case") {
+		t.Fatalf("error must say the names differ only by case: %v", err)
+	}
+}
+
 func TestCopyAnnotationAssets_MissingFileFailsLoudly(t *testing.T) {
 	dir := t.TempDir()
 	fs, err := services.NewFileService(dir, services.NewLogger())
