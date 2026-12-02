@@ -172,3 +172,95 @@ func TestCreateDefaultStaysStarterSet(t *testing.T) {
 		t.Fatalf("default create should keep the commented dependency examples")
 	}
 }
+
+func TestValidateCreateArgsXtend(t *testing.T) {
+	for _, lang := range []string{"xtend", "Xtend", "XTEND"} {
+		if err := validateCreateArgs("MyExt", "com.example", lang, false); err != nil {
+			t.Fatalf("validateCreateArgs with %q should pass: %v", lang, err)
+		}
+	}
+	if err := validateCreateArgs("MyExt", "com.example", "groovy", false); err == nil {
+		t.Fatalf("an unsupported language should still fail")
+	}
+}
+
+func TestCreateXtendScaffoldsXtendProject(t *testing.T) {
+	dir := createTestProject(t, "XtendExt", "com.example", "xtend", false, false)
+	xtendSrc, err := os.ReadFile(filepath.Join(dir, "src", "com", "example", "xtendext", "XtendExt.xtend"))
+	if err != nil {
+		t.Fatalf("Xtend source not at the expected path: %v", err)
+	}
+	src := string(xtendSrc)
+	for _, want := range []string{
+		"package com.example.xtendext",
+		"class XtendExt extends AndroidNonvisibleComponent",
+		"def int SumAll(YailList listOfInts)",
+		"@DesignerComponent(",
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("Xtend starter is missing %q:\n%s", want, src)
+		}
+	}
+	// Exactly one source file, in Xtend: no Java/Kotlin starter.
+	if _, err := os.Stat(filepath.Join(dir, "src", "com", "example", "xtendext", "XtendExt.java")); err == nil {
+		t.Fatalf("Xtend project should not scaffold a .java starter")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "src", "com", "example", "xtendext", "XtendExt.kt")); err == nil {
+		t.Fatalf("Xtend project should not scaffold a .kt starter")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "aixfy.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "xtend: true") {
+		t.Fatalf("Xtend aixfy.yml must enable xtend:\n%s", string(data))
+	}
+	cfg, err := config.LoadConfig(filepath.Join(dir, "aixfy.yml"))
+	if err != nil {
+		t.Fatalf("Xtend aixfy.yml does not parse: %v", err)
+	}
+	if !cfg.Xtend {
+		t.Fatalf("Xtend aixfy.yml parsed with Xtend off")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Xtend aixfy.yml fails validation: %v", err)
+	}
+}
+
+func TestCreateXtendAllHasSingleXtendKey(t *testing.T) {
+	dir := createTestProject(t, "XtendAll", "com.example", "xtend", false, true)
+	data, err := os.ReadFile(filepath.Join(dir, "aixfy.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	yml := string(data)
+	if strings.Count(yml, "xtend:") != 1 {
+		t.Fatalf("--all Xtend aixfy.yml must carry exactly one xtend key, got %d:\n%s", strings.Count(yml, "xtend:"), yml)
+	}
+	if !strings.Contains(yml, "xtend: true") {
+		t.Fatalf("--all Xtend aixfy.yml must keep xtend: true:\n%s", yml)
+	}
+	if _, err := config.LoadConfig(filepath.Join(dir, "aixfy.yml")); err != nil {
+		t.Fatalf("--all Xtend aixfy.yml does not parse: %v", err)
+	}
+}
+
+func TestDefaultPackageFor(t *testing.T) {
+	cases := map[string]string{
+		"TestExt":      "com.example.testext",
+		"myExtension":  "com.example.myextension",
+		"my-extension": "com.example.myextension",
+		"MyExt2":       "com.example.myext2",
+	}
+	for name, want := range cases {
+		got, ok := defaultPackageFor(name)
+		if !ok || got != want {
+			t.Fatalf("defaultPackageFor(%q) = %q, %v; want %q, true", name, got, ok, want)
+		}
+	}
+	for _, name := range []string{"class", "123abc", ""} {
+		if got, ok := defaultPackageFor(name); ok {
+			t.Fatalf("defaultPackageFor(%q) = %q, true; want no default", name, got)
+		}
+	}
+}

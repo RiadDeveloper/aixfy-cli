@@ -541,15 +541,36 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				return strings.TrimSpace(input)
 			}
 			if packageOpt == "" {
-				packageOpt = prompt("Package name (e.g. com.example): ")
+				// The package is derivable from the project name
+				// (com.example.<name>): use it and say so, instead
+				// of asking. Only a name that cannot become a valid
+				// package segment (a digit start, a Java keyword)
+				// still prompts.
+				if def, ok := defaultPackageFor(name); ok {
+					packageOpt = def
+					fmt.Printf("Using package %s (pass --package to choose another).\n", def)
+				} else {
+					packageOpt = prompt("Package name (e.g. com.example): ")
+				}
 			}
 
 			if authorOpt == "" {
-				authorOpt = prompt("Author name: ")
+				// The author is usually already in git config: use
+				// it and say so. Only when nothing is configured
+				// does create still ask.
+				if gitName := gitUserName(); gitName != "" {
+					authorOpt = gitName
+					fmt.Printf("Using author %q from git config (pass --author to choose another).\n", gitName)
+				} else {
+					authorOpt = prompt("Author name: ")
+				}
 			}
 
+			// The language defaults to Java: an extension developer
+			// who wants Kotlin or Xtend passes -l. Asking on every
+			// create cost a question for the common case.
 			if languageOpt == "" {
-				languageOpt = prompt("Language (Java / Kotlin): ")
+				languageOpt = "java"
 			}
 
 			scaffolder := NewCreateCommand(fs, lgr, lib)
@@ -558,7 +579,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	}
 	createCmd.Flags().StringVarP(&packageOpt, "package", "p", "", "The organization name in reverse domain name notation.")
 	createCmd.Flags().StringVarP(&authorOpt, "author", "a", "", "The name of the extension developer.")
-	createCmd.Flags().StringVarP(&languageOpt, "language", "l", "", "The language for the starter template (Java or Kotlin).")
+	createCmd.Flags().StringVarP(&languageOpt, "language", "l", "", "The language for the starter template (Java, Kotlin or Xtend). Defaults to Java when not given.")
 	createCmd.Flags().StringVar(&ideOpt, "ide", "all", "Which editor configs to generate: intellij, eclipse, vscode or all.")
 	createCmd.Flags().BoolVar(&caseSensitiveOpt, "case-sensitive", false, "Keep the typed case in the project and package names instead of normalising them (mixed-case package segments are valid Java, just unconventional). The validity checks still apply.")
 	createCmd.Flags().BoolVar(&allOpt, "all", false, "Write the full aixfy.yml key set with defaults instead of the starter set (aixfy's own key set — Fast's -all output is not public).")

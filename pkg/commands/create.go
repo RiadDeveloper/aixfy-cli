@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -87,9 +88,9 @@ func validateCreateArgs(name, orgName, lang string, caseSensitive bool) error {
 		}
 	}
 	switch strings.ToLower(lang) {
-	case "java", "kotlin":
+	case "java", "kotlin", "xtend":
 	default:
-		return fmt.Errorf("invalid language %q — use java or kotlin", lang)
+		return fmt.Errorf("invalid language %q — use java, kotlin or xtend", lang)
 	}
 	return nil
 }
@@ -185,6 +186,7 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	// under `dependencies:`, bundled) — it reaches the initial IDE
 	// files through the KotlinRuntimeJars fallback below instead.
 	isKotlin := lang == "kotlin"
+	isXtend := lang == "xtend"
 	var createCfg *config.Config
 	if isKotlin {
 		createCfg = kotlinCreateConfig()
@@ -259,15 +261,17 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 
 	if lang == "java" {
 		filesToCreate[filepath.Join(extPath, pascalCasedName+".java")] = getExtensionTempJava(pascalCasedName, orgName)
-	} else {
+	} else if lang == "kotlin" {
 		filesToCreate[filepath.Join(extPath, pascalCasedName+".kt")] = getExtensionTempKt(pascalCasedName, orgName)
+	} else {
+		filesToCreate[filepath.Join(extPath, pascalCasedName+".xtend")] = getExtensionTempXtend(pascalCasedName, orgName)
 	}
 
 	filesToCreate[filepath.Join(projectDir, "src", "AndroidManifest.xml")] = androidManifestXml(orgName)
 	filesToCreate[filepath.Join(projectDir, "src", "proguard-rules.pro")] = pgRules(orgName)
-	ymlContent := configYml(isKotlin, orgName, author)
+	ymlContent := configYml(isKotlin, isXtend, orgName, author)
 	if all {
-		ymlContent = expandConfigYmlAll(ymlContent, isKotlin)
+		ymlContent = expandConfigYmlAll(ymlContent, isKotlin, isXtend)
 	}
 	filesToCreate[filepath.Join(projectDir, "aixfy.yml")] = ymlContent
 	filesToCreate[filepath.Join(projectDir, "README.md")] = readmeMd(pascalCasedName)
@@ -513,6 +517,33 @@ func splitWords(s string) []string {
 	return words
 }
 
+// defaultPackageFor derives the package a fresh project gets when
+// the user does not pass --package: com.example.<name>, with the
+// name lower-cased the way create lower-cases the appended package
+// segment. It reports false when the name cannot become a valid
+// package segment (starts with a digit, or is a Java keyword like
+// `class`) — then the caller asks instead of scaffolding a project
+// that could never build.
+func defaultPackageFor(name string) (string, bool) {
+	seg := strings.ToLower(toCamelCase(name))
+	if seg == "" || !validPkgSegmentRe.MatchString(seg) || javaKeywords[seg] {
+		return "", false
+	}
+	return "com.example." + seg, true
+}
+
+// gitUserName returns the git user.name when one is configured
+// (repo, else global), or "" when git is absent or nothing is set.
+// A fresh `create` uses it as the author default so the user is not
+// asked for a name they have already told git.
+func gitUserName() string {
+	out, err := exec.Command("git", "config", "user.name").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // Templates
 
 func getExtensionTempJava(name string, org string) string {
@@ -589,6 +620,43 @@ class ` + name + `(
 `
 }
 
+func getExtensionTempXtend(name string, org string) string {
+	return `package ` + org + `
+ 
+import com.google.appinventor.components.annotations.DesignerComponent
+import com.google.appinventor.components.annotations.SimpleFunction
+import com.google.appinventor.components.runtime.AndroidNonvisibleComponent
+import com.google.appinventor.components.runtime.ComponentContainer
+import com.google.appinventor.components.runtime.errors.YailRuntimeError
+import com.google.appinventor.components.runtime.util.YailList
+ 
+@DesignerComponent(
+        version = 1,
+        description = "Extension component for ` + name + `. Built with <3 and AIXFY.",
+        iconName = "icon.png"
+)
+class ` + name + ` extends AndroidNonvisibleComponent {
+
+    new(ComponentContainer container) {
+        super(container.$form())
+    }
+
+    @SimpleFunction(description = "Returns the sum of the given list of integers.")
+    def int SumAll(YailList listOfInts) {
+        var sum = 0
+        for (o : listOfInts.toArray()) {
+            try {
+                sum += Integer.parseInt(o.toString())
+            } catch (NumberFormatException e) {
+                throw new YailRuntimeError(e.toString(), "NumberFormatException")
+            }
+        }
+        return sum
+    }
+}
+`
+}
+
 func androidManifestXml(org string) string {
 	return `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="` + org + `">
@@ -641,7 +709,7 @@ func yamlSingleQuoted(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
 
-func configYml(enableKt bool, pkg string, author string) string {
+func configYml(enableKt bool, enableXtend bool, pkg string, author string) string {
 	ktPart := ""
 	if enableKt {
 		ktPart = `
@@ -651,6 +719,21 @@ func configYml(enableKt bool, pkg string, author string) string {
 
 # Kotlin compiler version to use.
 kotlin_version: '` + utils.DefaultKtVersion + `'
+`
+	}
+	xtPart := ""
+	if enableXtend {
+		xtPart = `
+# ---------------------------------------------------------------------------
+# Xtend
+# ---------------------------------------------------------------------------
+
+# Xtend sources (.xtend files under src/) are compiled with the
+# Xtend compiler to generated Java, which then feeds the normal
+# build. The two small runtime libraries the generated code may
+# need are fetched automatically at build time — never list them
+# in aixfy.yml yourself.
+xtend: true
 `
 	}
 
@@ -912,7 +995,7 @@ versioned_aix: true
 # assets/<name> file; this is the closest real destination.
 # app_assets:
 #   - 'app_assets/logo.png'
-` + ktPart
+` + ktPart + xtPart
 }
 
 // expandConfigYmlAll turns the starter aixfy.yml into the full key
@@ -935,7 +1018,7 @@ versioned_aix: true
 // native: (off when absent; any live value changes what ships —
 // shown commented as an example instead); the kotlin: map form
 // (kotlin_version above is the form this template uses).
-func expandConfigYmlAll(yml string, enableKt bool) string {
+func expandConfigYmlAll(yml string, enableKt bool, enableXtend bool) string {
 	// Single commented lines flipped to live lines with the default.
 	scalar := map[string]string{
 		"# license: 'LICENSE.txt'":                          "license: ''",
@@ -1016,7 +1099,15 @@ func expandConfigYmlAll(yml string, enableKt bool) string {
 		}
 		out = append(out, line)
 	}
-	return strings.Join(out, "\n") + allExtrasYml
+	// With Xtend on, the starter already writes `xtend: true` live
+	// above, so the extras' `xtend: false` must not land as well —
+	// a duplicate key would make the file unparseable. (Kotlin has
+	// no such clash: the extras carry no kotlin key.)
+	extras := allExtrasYml
+	if enableXtend {
+		extras = strings.Replace(extras, "xtend: false\n", "", 1)
+	}
+	return strings.Join(out, "\n") + extras
 }
 
 // commentedKey returns the key name of a commented key line

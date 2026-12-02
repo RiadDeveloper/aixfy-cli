@@ -273,7 +273,7 @@ v1 again from cache, fetch v2 while v1 stays cached).
 
 ## Extension projects — `aixfy create` → build
 
-A fresh `aixfy create` (Java or Kotlin) generates the project, its editor
+A fresh `aixfy create` (Java, Kotlin or Xtend) generates the project, its editor
 files (`.vscode/`, `.idea/`, `.classpath`, `workspace.json`) and the
 default config; `aixfy build` resolves dependencies from the caches
 above automatically — no manual step. The project tree is:
