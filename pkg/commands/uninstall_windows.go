@@ -199,6 +199,23 @@ func scheduleSelfDelete(exePath, installRoot string) error {
 	return nil
 }
 
+// gradleStopCmdLine builds the exact command line runGradleStop
+// hands to cmd.exe: `call` keeps the batch file's exit code as
+// cmd's, so a failed --stop still reports as one. Kept separate
+// from the exec call so tests can pin the invocation (script,
+// args, quoting) without running a batch file.
+func gradleStopCmdLine(script, gradleHome string) (string, error) {
+	qScript, err := quoteCmdArg(script)
+	if err != nil {
+		return "", err
+	}
+	qHome, err := quoteCmdArg(gradleHome)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`call %s --gradle-user-home %s --stop`, qScript, qHome), nil
+}
+
 // runGradleStop runs one extracted Gradle distribution's --stop
 // for the given Gradle user home. Windows: gradle.bat runs
 // through cmd.exe, and Go's own quoting (syscall.EscapeArg)
@@ -208,15 +225,10 @@ func scheduleSelfDelete(exePath, installRoot string) error {
 // cmd /C as one argument. `call` keeps the batch file's exit
 // code as cmd's, so a failed --stop still reports as one.
 func runGradleStop(ctx context.Context, script, gradleHome string, env []string) ([]byte, error) {
-	qScript, err := quoteCmdArg(script)
+	cmdLine, err := gradleStopCmdLine(script, gradleHome)
 	if err != nil {
 		return nil, err
 	}
-	qHome, err := quoteCmdArg(gradleHome)
-	if err != nil {
-		return nil, err
-	}
-	cmdLine := fmt.Sprintf(`call %s --gradle-user-home %s --stop`, qScript, qHome)
 	cmd := exec.CommandContext(ctx, "cmd", "/C", cmdLine)
 	cmd.Env = env
 	return cmd.CombinedOutput()

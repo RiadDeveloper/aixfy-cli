@@ -187,6 +187,23 @@ func (l *Logger) ParseAndLog(chunk string) {
 	}
 }
 
+// Prompt prints an interactive prompt (no trailing newline — the
+// user types on the same line). In JSON mode the prompt goes to
+// stderr instead of stdout, so stdout stays one JSON object per
+// line for the machine-readable consumer (the Android app's log
+// parser); a prompt on stdout would break that contract. A
+// discarding logger prints nothing at all.
+func (l *Logger) Prompt(msg string) {
+	if l.Discard {
+		return
+	}
+	if l.JSON {
+		fmt.Fprint(os.Stderr, msg)
+		return
+	}
+	fmt.Print(msg)
+}
+
 func (l *Logger) Log(message string, prefix ...string) {
 	// A discarding logger drops everything, including JSON lines
 	// and task decoration — it is the nil-logger default.

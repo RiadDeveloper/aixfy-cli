@@ -20,6 +20,13 @@ import (
 // can point the command at a fake install tree.
 var uninstallOsExecutable = os.Executable
 
+// gradleStopRunner is runGradleStop behind a variable so tests can
+// record the exact daemon-stop invocation (script, Gradle home,
+// environment) without executing a Gradle distribution — the
+// .bat form runs through cmd.exe on Windows, which the sandbox
+// cannot exercise.
+var gradleStopRunner = runGradleStop
+
 // uninstallTarget is one thing `aixfy uninstall` removes: a
 // directory (the install root, the data dir, the Gradle cache) or
 // the PATH entry (not a file — handled by the platform code).
@@ -99,7 +106,7 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 		removed = append(removed, fmt.Sprintf("%s (%s)", t.what, t.path))
 	}
 	for _, t := range targets {
-		if t.what == "install root" || t.path == "" {
+		if t.what == "install root" || t.what == "binary" || t.path == "" {
 			continue
 		}
 		// The Gradle cache first: a running Gradle daemon holds
@@ -178,7 +185,7 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 // including EOF, so a non-interactive run aborts instead of
 // hanging — cancels the uninstall.
 func (u *UninstallCommand) confirm() bool {
-	fmt.Print("Type yes to remove all of this: ")
+	u.lgr.Prompt("Type yes to remove all of this: ")
 	reader := bufio.NewReader(u.stdin)
 	input, err := reader.ReadString('\n')
 	if err != nil && input == "" {
@@ -325,7 +332,7 @@ func (u *UninstallCommand) stopGradleDaemons(gradleHome string) {
 	}
 	for _, script := range scripts {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		out, err := runGradleStop(ctx, script, gradleHome, env)
+		out, err := gradleStopRunner(ctx, script, gradleHome, env)
 		cancel()
 		if err != nil {
 			u.lgr.Warn(fmt.Sprintf("Could not stop the Gradle daemons for %s (%v) — the Gradle cache may survive as leftovers: %s", script, err, strings.TrimSpace(string(out))))
@@ -368,7 +375,17 @@ func (u *UninstallCommand) collectTargets(exePath string) ([]uninstallTarget, st
 	// the environment and the default location are checked too
 	// (see uninstallDataDirs).
 	for _, candidate := range uninstallDataDirs(u.fs.AIXFYHomeDir) {
-		if candidate == installRoot || !isSafeToRemove(candidate) {
+		if candidate == installRoot {
+			continue
+		}
+		// The go.mod checkout guard covers data-dir candidates
+		// too: if AIXFY_HOME points at a source checkout it is
+		// a repo, not a data dir, and must be refused exactly
+		// like an install root carrying go.mod.
+		if _, err := os.Stat(filepath.Join(candidate, "go.mod")); err == nil {
+			return nil, "", fmt.Errorf("refusing to uninstall: data dir %s carries go.mod, so it is a source checkout, not an Aixfy data dir", candidate)
+		}
+		if !isSafeToRemove(candidate) {
 			continue
 		}
 		if _, err := os.Stat(candidate); err == nil {
@@ -391,6 +408,16 @@ func (u *UninstallCommand) collectTargets(exePath string) ([]uninstallTarget, st
 		if _, err := os.Stat(stageDir); err == nil {
 			targets = append(targets, uninstallTarget{path: stageDir, what: "leftover install stage dir"})
 		}
+	}
+
+	// A system-wide install keeps its binary outside the tree
+	// (e.g. /usr/local/bin): it is listed here so --dry-run shows
+	// everything the real run removes — the real run deletes it
+	// in Run, after the install root (never in the loop above,
+	// which would try it before the root is gone and, on
+	// Windows, while the binary is still locked).
+	if exeDir := filepath.Dir(exePath); exeDir != installRoot {
+		targets = append(targets, uninstallTarget{path: exePath, what: "binary"})
 	}
 
 	// The PATH entry is listed last: it is removed by the
@@ -447,7 +474,12 @@ func isSafeToRemove(dir string) bool {
 // "C:/Users/Riad/.aixfy". Empty segments are kept as-is.
 func filterPathSegments(path, dir string) string {
 	normalize := func(s string) string {
-		return strings.ToLower(strings.TrimRight(filepath.Clean(strings.ReplaceAll(s, `\`, "/")), "/"))
+		// Expand 8.3 short names first: a PATH entry recorded
+		// in short form (C:\Users\RIADDE~1\.aixfy) never matches
+		// the long install root without it. On non-Windows
+		// getLongPath is the identity, so behaviour there is
+		// unchanged.
+		return strings.ToLower(strings.TrimRight(filepath.Clean(strings.ReplaceAll(getLongPath(s), `\`, "/")), "/"))
 	}
 	want := normalize(dir)
 	parts := strings.Split(path, ";")

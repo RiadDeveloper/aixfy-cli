@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -52,6 +53,31 @@ func overrideExe(t *testing.T, exe string) {
 	old := uninstallOsExecutable
 	uninstallOsExecutable = func() (string, error) { return exe, nil }
 	t.Cleanup(func() { uninstallOsExecutable = old })
+}
+
+// captureStdoutStderr runs fn with os.Stdout/os.Stderr pointed at
+// pipes and returns everything each captured. The uninstall tests
+// are not parallel, so swapping the process-wide descriptors here
+// cannot race another test.
+func captureStdoutStderr(t *testing.T, fn func()) (string, string) {
+	t.Helper()
+	oldOut, oldErr := os.Stdout, os.Stderr
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout, os.Stderr = outW, errW
+	fn()
+	outW.Close()
+	errW.Close()
+	os.Stdout, os.Stderr = oldOut, oldErr
+	out, _ := io.ReadAll(outR)
+	errOut, _ := io.ReadAll(errR)
+	return string(out), string(errOut)
 }
 
 func TestUninstallTargets(t *testing.T) {
@@ -149,6 +175,80 @@ func TestUninstallRefusesCheckout(t *testing.T) {
 		t.Fatal("collectTargets accepted a source checkout, want refusal")
 	} else if !strings.Contains(err.Error(), "go.mod") {
 		t.Errorf("refusal = %q, want it to name go.mod", err)
+	}
+}
+
+// A data dir carrying go.mod is a source checkout, not a data
+// dir — the checkout guard must refuse it exactly like an
+// install root carrying go.mod, instead of deleting the repo as
+// a "data dir".
+func TestUninstallRefusesCheckoutDataDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".aixfy")
+	exe := makeFakeInstall(t, root)
+	dataDir := filepath.Join(home, ".config", "aixfy")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "go.mod"), []byte("module aixfy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u := newUninstallTestCommand(t, t.TempDir(), dataDir)
+	if _, _, err := u.collectTargets(exe); err == nil {
+		t.Fatal("collectTargets accepted a data dir carrying go.mod, want refusal")
+	} else if !strings.Contains(err.Error(), "go.mod") || !strings.Contains(err.Error(), dataDir) {
+		t.Errorf("refusal = %q, want it to name go.mod and %q", err, dataDir)
+	}
+}
+
+// A system-wide install keeps its binary outside the install
+// root: the dry-run list must include it, since the real run
+// deletes it — and the dry run itself must remove nothing.
+func TestUninstallDryRunListsSystemWideBinary(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".aixfy")
+	makeFakeInstall(t, root)
+	// The binary lives outside the tree (e.g. /usr/local/bin);
+	// the install root is found through the data dir instead.
+	exeDir := filepath.Join(home, "bin")
+	if err := os.MkdirAll(exeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(exeDir, "aixfy")
+	if err := os.WriteFile(exe, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(home, ".config", "aixfy")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	u := newUninstallTestCommand(t, t.TempDir(), dataDir)
+	u.fs.AIXFYHomeDir = root
+	targets, _, err := u.collectTargets(exe)
+	if err != nil {
+		t.Fatalf("collectTargets: %v", err)
+	}
+	found := false
+	for _, tg := range targets {
+		if tg.what == "binary" && tg.path == exe {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("system-wide binary %q not among targets %v", exe, targets)
+	}
+
+	overrideExe(t, exe)
+	if code := u.Run(false, true); code != 0 {
+		t.Fatalf("Run(dry-run) = %d, want 0", code)
+	}
+	if _, err := os.Stat(exe); err != nil {
+		t.Errorf("system-wide binary is gone after a dry run: %v", err)
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Errorf("install root is gone after a dry run: %v", err)
 	}
 }
 
@@ -270,6 +370,82 @@ func TestUninstallNeedsConfirmation(t *testing.T) {
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Error("install root still exists after confirmed uninstall")
+	}
+}
+
+// The installer writes the zsh PATH line to
+// ${ZDOTDIR:-$HOME}/.zshrc: under a custom ZDOTDIR the line must
+// still be cleaned, and unrelated lines kept.
+func TestUninstallCleansZshrcUnderCustomZdotdir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	zdot := filepath.Join(home, "zdot")
+	if err := os.MkdirAll(zdot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZDOTDIR", zdot)
+	root := filepath.Join(home, ".aixfy")
+	exe := makeFakeInstall(t, root)
+	overrideExe(t, exe)
+	dataDir := filepath.Join(home, ".config", "aixfy")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc := filepath.Join(zdot, ".zshrc")
+	if err := os.WriteFile(rc, []byte("export PATH=\"$HOME/.aixfy:$PATH\"\n# my own line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u := newUninstallTestCommand(t, t.TempDir(), dataDir)
+	if code := u.Run(true, false); code != 0 {
+		t.Fatalf("Run(force) = %d, want 0", code)
+	}
+	after, err := os.ReadFile(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(after), ".aixfy") {
+		t.Errorf("ZDOTDIR .zshrc still has the installer line: %q", after)
+	}
+	if !strings.Contains(string(after), "# my own line") {
+		t.Errorf("ZDOTDIR .zshrc lost unrelated lines: %q", after)
+	}
+}
+
+// The confirmation prompt goes through the logger: in JSON mode
+// it must not appear on stdout (the machine-readable output
+// contract), while in human mode it still shows on stdout.
+func TestUninstallConfirmHonoursFormat(t *testing.T) {
+	// JSON mode: nothing on stdout; the prompt is on stderr.
+	fs, err := services.NewFileService(t.TempDir(), services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := NewUninstallCommand(fs, &services.Logger{JSON: true})
+	u.stdin = strings.NewReader("yes\n")
+	var confirmed bool
+	out, errOut := captureStdoutStderr(t, func() { confirmed = u.confirm() })
+	if !confirmed {
+		t.Error("confirm with answer \"yes\" returned false (JSON mode)")
+	}
+	if out != "" {
+		t.Errorf("confirm printed %q to stdout in JSON mode, want nothing", out)
+	}
+	if !strings.Contains(errOut, "Type yes to remove all of this: ") {
+		t.Errorf("confirm printed %q to stderr in JSON mode, want the prompt there", errOut)
+	}
+
+	// Human mode: the prompt is on stdout as before.
+	u = NewUninstallCommand(fs, services.NewLogger())
+	u.stdin = strings.NewReader("yes\n")
+	out, errOut = captureStdoutStderr(t, func() { confirmed = u.confirm() })
+	if !confirmed {
+		t.Error("confirm with answer \"yes\" returned false (human mode)")
+	}
+	if !strings.Contains(out, "Type yes to remove all of this: ") {
+		t.Errorf("confirm printed %q to stdout in human mode, want the prompt there", out)
+	}
+	if errOut != "" {
+		t.Errorf("confirm printed %q to stderr in human mode, want nothing", errOut)
 	}
 }
 

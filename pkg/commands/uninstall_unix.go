@@ -35,12 +35,26 @@ func removeInstallDirFromPath(installRoot string) error {
 	if err != nil || home == "" {
 		return nil
 	}
-	for _, rc := range []string{
+	rcs := []string{
 		filepath.Join(home, ".bashrc"),
 		filepath.Join(home, ".bash_profile"),
 		filepath.Join(home, ".zshrc"),
 		filepath.Join(home, ".config", "fish", "config.fish"),
-	} {
+	}
+	// The installer writes the zsh PATH line to
+	// ${ZDOTDIR:-$HOME}/.zshrc (install.sh), so under a custom
+	// ZDOTDIR the line lives outside $HOME and the $HOME-based
+	// list above never sees it. A relative ZDOTDIR is read
+	// relative to $HOME, matching the shell.
+	if zdot := os.Getenv("ZDOTDIR"); zdot != "" {
+		if !filepath.IsAbs(zdot) {
+			zdot = filepath.Join(home, zdot)
+		}
+		if zshrc := filepath.Join(zdot, ".zshrc"); zshrc != filepath.Join(home, ".zshrc") {
+			rcs = append(rcs, zshrc)
+		}
+	}
+	for _, rc := range rcs {
 		if err := stripInstallerPathLines(rc, installRoot); err != nil {
 			return err
 		}

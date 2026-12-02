@@ -40,6 +40,34 @@ func getShortPath(path string) string {
 	return shortened
 }
 
+// getLongPath expands 8.3 short names to the long form
+// (GetLongPathName), the inverse of getShortPath: a PATH entry
+// recorded in short form must still match the long install root
+// when uninstall filters it out. A path the API cannot expand
+// (missing, or a component that was never shortened) comes back
+// unchanged — expansion is best-effort, never an error.
+func getLongPath(path string) string {
+	utf16Ptr, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return path
+	}
+
+	buf := make([]uint16, 512)
+	n, err := syscall.GetLongPathName(utf16Ptr, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 {
+		return path
+	}
+	if n > uint32(len(buf)) {
+		buf = make([]uint16, n)
+		n, err = syscall.GetLongPathName(utf16Ptr, &buf[0], uint32(len(buf)))
+		if err != nil || n == 0 {
+			return path
+		}
+	}
+
+	return filepath.Clean(syscall.UTF16ToString(buf[:n]))
+}
+
 // maybeWarnLongSourcePath warns (once per path, via the hook set
 // by NewBuildCommand) when a source file shortPaths leaves
 // unshortened is long enough to risk MAX_PATH failures. Source
