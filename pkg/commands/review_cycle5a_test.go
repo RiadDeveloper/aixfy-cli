@@ -147,12 +147,18 @@ func TestKotlinMetadataClasses(t *testing.T) {
 	}
 }
 
-// A5-M1: when kotlin-reflect ships, gatherProguardRules must emit
-// a -keepnames rule for every class carrying @Metadata — that is
-// what stops R8/ProGuard renaming them and dropping the
-// annotation. Without reflect anywhere, no keepnames rule may
+// A5-M1 as amended by A6-M2: when kotlin-reflect ships,
+// gatherProguardRules must emit a -keep rule for every non-stdlib
+// class carrying @Metadata — that is what stops R8/ProGuard
+// renaming them and dropping the annotation. A5-M1 used -keepnames
+// here, but A6-M2 proved keepnames leaves ghost properties: the
+// shrinker removes unused accessors while @Metadata still names
+// them, so reflect throws reading them. Non-stdlib @Metadata
+// classes therefore get -keep (members survive too); stdlib
+// kotlin/* classes keep -keepnames, so the whole stdlib is not
+// kept alive. Without reflect anywhere, no keep/keepnames rule may
 // appear (non-reflect shrink output stays byte-identical).
-func TestGatherProguardRulesKeepnamesKotlinMetadataWhenReflectPresent(t *testing.T) {
+func TestGatherProguardRulesKeepKotlinMetadataWhenReflectPresent(t *testing.T) {
 	dir := t.TempDir()
 	fs, err := services.NewFileService(dir, services.NewLogger())
 	if err != nil {
@@ -171,22 +177,25 @@ func TestGatherProguardRulesKeepnamesKotlinMetadataWhenReflectPresent(t *testing
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
 	joined := strings.Join(rules, "\n")
-	if !strings.Contains(joined, "-keepnames class com.example.Widget { *; }") {
-		t.Errorf("gatherProguardRules missing keepnames for the @Metadata class with reflect present;\n got:\n%s", joined)
+	if !strings.Contains(joined, "-keep class com.example.Widget { *; }") {
+		t.Errorf("gatherProguardRules missing -keep for the @Metadata class with reflect present;\n got:\n%s", joined)
+	}
+	if strings.Contains(joined, "-keepnames class com.example.Widget") {
+		t.Errorf("gatherProguardRules keepnamed a non-stdlib @Metadata class (members would be ghosted, A6-M2);\n got:\n%s", joined)
 	}
 	if strings.Contains(joined, "-keepnames class com.example.Plain") {
 		t.Errorf("gatherProguardRules keepnamed a class without @Metadata;\n got:\n%s", joined)
 	}
 
 	// Negative: the same merged jar, no reflect anywhere, must
-	// get no keepnames rule at all.
+	// get no keep/keepnames rule at all.
 	bc2 := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	rules2, err := bc2.gatherProguardRules(&config.Config{CollectRules: false}, jarPath)
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}
-	if strings.Contains(strings.Join(rules2, "\n"), "-keepnames class com.example.") {
-		t.Errorf("gatherProguardRules keepnamed Kotlin classes with no reflect present;\n got:\n%s", strings.Join(rules2, "\n"))
+	if strings.Contains(strings.Join(rules2, "\n"), "-keepnames class com.example.") || strings.Contains(strings.Join(rules2, "\n"), "-keep class com.example.") {
+		t.Errorf("gatherProguardRules kept Kotlin classes with no reflect present;\n got:\n%s", strings.Join(rules2, "\n"))
 	}
 
 	// Negative: reflect present but no class carries @Metadata —
