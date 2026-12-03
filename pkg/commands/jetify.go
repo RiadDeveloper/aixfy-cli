@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -201,6 +202,15 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 
 	javaExe := j.fs.JavaExe()
 
+	// A missing Java runtime must fail here, before any file
+	// is hashed or backed up: jetifyOne used to be where it
+	// first surfaced, as a spawn error blaming the file, after
+	// backup work the failure path then had to undo.
+	if err := checkJetifyJavaRuntime(javaExe); err != nil {
+		j.lgr.Err(err.Error())
+		return 1
+	}
+
 	// Every file this run rewrites is backed up under
 	// .AIXFY/build/jetify-backup/ BEFORE jetifying, project-local
 	// files (deps/, extracted AARs) included — files under the
@@ -335,6 +345,34 @@ func (j *JetifyCommand) restoreJetified(done []jetifiedEntry) {
 // treatment as its stdout lines; a real failure still fails the run
 // with the same wrapped error, and the "You don't need to run
 // Jetifier" filter is kept.
+// checkJetifyJavaRuntime verifies up front that the Java
+// runtime jetify is about to spawn actually exists: an empty
+// value (no JDK anywhere, or a tampered JVM runner on Android
+// — see JavaExe), a path that is not there, or a bare name no
+// PATH entry resolves. The error names Java as the missing
+// piece, with the install fix — a spawn error from jetifyOne
+// would blame the file instead.
+func checkJetifyJavaRuntime(javaExe string) error {
+	javaExe = strings.TrimSpace(javaExe)
+	if javaExe == "" {
+		return fmt.Errorf("no Java runtime found — `aixfy jetify` needs a JDK to run the Jetifier: install a JDK 17+ and set JAVA_HOME to it, or put `java` on PATH")
+	}
+	if strings.ContainsRune(javaExe, os.PathSeparator) {
+		fi, err := os.Stat(javaExe)
+		if err != nil {
+			return fmt.Errorf("no Java runtime found — %s does not exist (%v): install a JDK 17+ and set JAVA_HOME to it, or put `java` on PATH", javaExe, err)
+		}
+		if fi.IsDir() {
+			return fmt.Errorf("no Java runtime found — %s is a directory, not a `java` executable: install a JDK 17+ and set JAVA_HOME to it, or put `java` on PATH", javaExe)
+		}
+		return nil
+	}
+	if _, err := exec.LookPath(javaExe); err != nil {
+		return fmt.Errorf("no Java runtime found — %q is not on PATH (%v): install a JDK 17+ and set JAVA_HOME to it, or put `java` on PATH", javaExe, err)
+	}
+	return nil
+}
+
 func (j *JetifyCommand) jetifyOne(jetifierJar, javaExe, f string) error {
 	tmp, err := os.CreateTemp(filepath.Dir(f), ".jetified-*")
 	if err != nil {

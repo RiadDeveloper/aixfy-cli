@@ -867,14 +867,44 @@ func checkBuildInfoFeatures(buildInfos []map[string]interface{}, result *checkRe
 // An AAR the build infos list but the .aix does not ship is
 // already reported by checkBuildInfoLibraries and skipped here.
 func checkAarNativeLibs(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult) {
+	// AARs are keyed three ways: by full zip path, by the path
+	// under aars/ (so a build-info entry like "sub/x.aar"
+	// finds <package>/aars/sub/x.aar), and by basename (the
+	// bare names the build writes). Basename-only keying used
+	// to miss a pathed library entry entirely — and silently
+	// skip its native-lib inspection — and to collapse two
+	// same-basename AARs to last-wins.
 	aars := make(map[string]*zip.File)
+	aarsByRel := make(map[string]*zip.File)
+	aarsByBase := make(map[string]*zip.File)
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
 		}
+		if !strings.HasSuffix(strings.ToLower(f.Name), ".aar") {
+			continue
+		}
 		parts := strings.Split(f.Name, "/")
-		if len(parts) >= 2 && parts[len(parts)-2] == "aars" && strings.HasSuffix(strings.ToLower(f.Name), ".aar") {
-			aars[parts[len(parts)-1]] = f
+		idx := -1
+		for i, p := range parts {
+			if p == "aars" {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		aars[f.Name] = f
+		if rel := strings.Join(parts[idx+1:], "/"); rel != "" {
+			if _, ok := aarsByRel[rel]; !ok {
+				aarsByRel[rel] = f
+			}
+		}
+		if base := parts[len(parts)-1]; base != "" {
+			if _, ok := aarsByBase[base]; !ok {
+				aarsByBase[base] = f
+			}
 		}
 	}
 	seen := make(map[string]bool)
@@ -890,6 +920,17 @@ func checkAarNativeLibs(buildInfos []map[string]interface{}, zr *zip.ReadCloser,
 			seen[lib] = true
 			f := aars[lib]
 			if f == nil {
+				f = aarsByRel[lib]
+			}
+			if f == nil {
+				f = aarsByBase[filepath.Base(lib)]
+			}
+			if f == nil {
+				// A library the build infos list but no
+				// lookup finds is named loudly instead of
+				// silently skipped: its native libraries
+				// were never inspected.
+				result.warnings = append(result.warnings, fmt.Sprintf("component_build_infos.json lists AAR %q but the .aix holds no such AAR — its native libraries were not inspected", lib))
 				continue
 			}
 			data, err := readZipEntry(f)

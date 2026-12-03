@@ -163,6 +163,12 @@ func sizeAix(path string) (*sizeResult, error) {
 	if err := verifyZipEntries(zr); err != nil {
 		return nil, fmt.Errorf("%q is not a readable .aix zip: %v", path, err)
 	}
+	// An empty zip is not an extension at all: `aixfy check`
+	// fails it with this wording, and size must agree instead
+	// of printing an empty breakdown and exiting 0.
+	if len(zr.File) == 0 {
+		return nil, fmt.Errorf("empty zip — the .aix contains no files at all, and the Designer cannot import it")
+	}
 
 	result := &sizeResult{path: path, fileSize: fi.Size()}
 	byGroup := make(map[string]*sizeGroup)

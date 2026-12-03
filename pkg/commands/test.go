@@ -484,6 +484,22 @@ func methodParams(src string, i int) (string, int) {
 	return src[i+1 : end-1], end
 }
 
+// componentAnnotationIndex returns the offset of the first
+// @DesignerComponent (or its short alias @Component)
+// annotation in a source file, or -1 when there is none.
+// "@Component" cannot match inside "@DesignerComponent" —
+// the '@' there is followed by 'D', not 'C' — so the two
+// searches never confuse each other.
+func componentAnnotationIndex(data []byte) int {
+	idx := -1
+	for _, ann := range []string{"@DesignerComponent", "@Component"} {
+		if i := strings.Index(string(data), ann); i >= 0 && (idx < 0 || i < idx) {
+			idx = i
+		}
+	}
+	return idx
+}
+
 // findComponents returns every source file under src/ that carries
 // @DesignerComponent (or its short alias @Component), with its
 // @SimpleFunction methods.
@@ -514,8 +530,25 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 		if lang == "kotlin" {
 			classRe = ktClassRe
 		}
-		if m := classRe.FindSubmatch(data); m != nil {
+		// The component class is the one the
+		// @DesignerComponent / @Component annotation sits on
+		// — not the first class in the file: a helper class
+		// (Java) or an enum/data class (Kotlin) declared above
+		// it used to win, and --init scaffolded a test for a
+		// class with no such constructor. Only when no class
+		// follows the annotation does the search fall back to
+		// the first class in the file.
+		classSrc := data
+		if idx := componentAnnotationIndex(data); idx >= 0 {
+			classSrc = data[idx:]
+		}
+		if m := classRe.FindSubmatch(classSrc); m != nil {
 			c.class = string(m[1])
+		}
+		if c.class == "" {
+			if m := classRe.FindSubmatch(data); m != nil {
+				c.class = string(m[1])
+			}
 		}
 		if c.class == "" {
 			return nil
@@ -763,6 +796,13 @@ func stripJavaParamModifiers(part string) string {
 // the regex: the scanner finds the parameter list with the
 // first `(` in the declaration, and an annotation's own parens
 // would come first.
+//
+// Modifiers and annotations may come in either order after
+// `public` (public static @NonNull String foo(), public
+// @NonNull static String foo()): both runs are skipped, the
+// modifiers kept, so the method regex still sees the return
+// type directly. A declaration with no return-type annotation
+// is returned untouched.
 func stripJavaReturnAnnotations(rest string) string {
 	if !strings.HasPrefix(rest, "public") {
 		return rest
@@ -771,10 +811,48 @@ func stripJavaReturnAnnotations(rest string) string {
 	if after == "" || (after[0] != ' ' && after[0] != '\t') {
 		return rest
 	}
-	if !strings.HasPrefix(strings.TrimLeft(after, " \t"), "@") {
+	kept := "public"
+	cur := after
+	stripped := false
+	for {
+		trimmed := strings.TrimLeft(cur, " \t")
+		if strings.HasPrefix(trimmed, "@") {
+			cur = skipAnnotations(trimmed)
+			stripped = true
+			continue
+		}
+		word := leadingJavaWord(trimmed)
+		if !isJavaMethodModifier(word) {
+			break
+		}
+		kept += " " + word
+		cur = trimmed[len(word):]
+	}
+	if !stripped {
 		return rest
 	}
-	return "public " + skipAnnotations(after)
+	return kept + " " + strings.TrimLeft(cur, " \t")
+}
+
+// leadingJavaWord returns the identifier at the start of s, or
+// "" when s starts with anything else.
+func leadingJavaWord(s string) string {
+	i := 0
+	for i < len(s) && (s[i] >= 'a' && s[i] <= 'z' || s[i] >= 'A' && s[i] <= 'Z' || s[i] >= '0' && s[i] <= '9' || s[i] == '_') {
+		i++
+	}
+	return s[:i]
+}
+
+// isJavaMethodModifier reports whether word is a modifier that
+// may sit between `public` and a return-type annotation on a
+// method declaration.
+func isJavaMethodModifier(word string) bool {
+	switch word {
+	case "static", "final", "abstract", "synchronized", "native", "strictfp", "default", "transient", "volatile":
+		return true
+	}
+	return false
 }
 
 // skipAnnotations advances past any annotations (each with an

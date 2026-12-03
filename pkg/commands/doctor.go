@@ -343,9 +343,18 @@ func isTermux() bool {
 // unless it is below the same JDK floor checkJava applies (< 11
 // fails, < 17 warns: FIMP-28 — on Termux this is the only javac
 // check, since checkJava does not run on Android, so JDK 8 used to
-// pass doctor and fail only at build time).
+// pass doctor and fail only at build time). Like checkJava it also
+// compares the project's java_version (FP2-24) and warns when the
+// version string cannot be parsed at all, instead of reading an
+// unparseable `javac -version` as ok.
 func (d *DoctorCommand) checkTermux() doctorCheck {
 	name := "Termux (Android)"
+	var cfg *config.Config
+	if cfgFile := d.fs.ConfigFile(); cfgFile != "" {
+		if c, err := config.LoadConfig(cfgFile); err == nil {
+			cfg = c
+		}
+	}
 	javacPath, err := exec.LookPath("javac")
 	if err != nil {
 		return doctorCheck{name, "fail", "no JDK installed", "Install OpenJDK 17 in Termux: `pkg install openjdk-17`, then run `aixfy doctor` again."}
@@ -359,23 +368,30 @@ func (d *DoctorCommand) checkTermux() doctorCheck {
 		return doctorCheck{name, "fail", "could not run `javac -version`", "Reinstall the JDK in Termux: `pkg install openjdk-17`."}
 	}
 	m := javacVersionRe.FindStringSubmatch(string(out))
-	ver := ""
-	major := 0
-	if m != nil {
-		major, _ = strconv.Atoi(m[1])
-		if major == 1 && m[2] != "" {
-			major, _ = strconv.Atoi(m[2])
-		}
-		ver = "javac " + strconv.Itoa(major)
+	if m == nil {
+		return doctorCheck{name, "warn", "could not parse version: " + strings.TrimSpace(string(out)), "Reinstall the JDK in Termux: `pkg install openjdk-17`."}
 	}
-	if ver == "" {
-		ver = strings.TrimSpace(string(out))
+	major, _ := strconv.Atoi(m[1])
+	if major == 1 && m[2] != "" {
+		major, _ = strconv.Atoi(m[2])
 	}
+	ver := "javac " + strconv.Itoa(major)
 	// Same JDK floor as checkJava: < 11 fails, < 17 warns.
-	if m != nil && major < 11 {
+	if major < 11 {
 		return doctorCheck{name, "fail", ver + " (need JDK 11 or newer)", "Install OpenJDK 17 in Termux: `pkg install openjdk-17`, then run `aixfy doctor` again."}
 	}
-	if m != nil && major < 17 {
+	// FP2-24, Termux form: the build compiles with
+	// `--release <java_version>`, so a JDK older than the
+	// project's java_version cannot build it even though javac
+	// itself is fine — doctor used to report "ok, javac 17"
+	// for a java_version: 21 project and the build then failed
+	// at `javac --release 21`. This sits above the 11–16
+	// warning, like checkJava.
+	if cfg != nil && cfg.JavaVersion != 0 && cfg.JavaRelease() > major {
+		need := strconv.Itoa(cfg.JavaRelease())
+		return doctorCheck{name, "fail", ver + " but the project needs --release " + need + " (java_version: " + need + ")", "Install OpenJDK " + need + " in Termux: `pkg install openjdk-" + need + "`, or lower java_version in aixfy.yml."}
+	}
+	if major < 17 {
 		return doctorCheck{name, "warn", ver + " (17+ recommended; JDK 11–16 is Java-only — Kotlin projects need 17+)", "JDK 17+ is recommended — install it in Termux: `pkg install openjdk-17`."}
 	}
 	return doctorCheck{name, "ok", "JDK found (" + ver + ")", ""}
@@ -871,13 +887,16 @@ func (d *DoctorCommand) ndkCheckResult(dir, version, source string) doctorCheck 
 	}
 	// R2-N7: on Android and arm64 Linux there is no NDK host
 	// prebuilt dir at all, so the loop above can never find a
-	// strip tool — yet findStripTool falls back to llvm-strip /
-	// strip on PATH and the build strips fine with it. Accept a
-	// PATH strip tool here too (same names, same order as
-	// findStripTool), instead of reporting llvm-strip missing
-	// on a machine where stripping works.
+	// strip tool — yet findStripTool falls back to a PATH strip
+	// tool and the build strips fine with it. Accept a PATH
+	// strip tool here too, with exactly the candidate list
+	// findStripTool uses (stripPathCandidatesFor) — the plain
+	// `strip` fallback is Linux/Windows-only, never macOS,
+	// where Apple's Mach-O-only strip can never strip an ELF
+	// .so — instead of reporting llvm-strip missing on a
+	// machine where stripping works.
 	if !stripFound {
-		for _, name := range []string{stripExeName(), exeNameFor("strip")} {
+		for _, name := range stripPathCandidatesFor(runtime.GOOS) {
 			if _, err := exec.LookPath(name); err == nil {
 				stripFound = true
 				stripFromPath = true

@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -578,6 +580,34 @@ var apkKnownABIs = map[string]bool{
 	"x86_64":      true,
 }
 
+// apkDescriptorEntry finds the component descriptor the way
+// MIT reads it: components.json (or the legacy component.json)
+// under the extension's package directory. A descriptor under
+// a package directory wins over a stray top-level copy, and
+// components.json wins over component.json — first-in-zip-order
+// would let either stray copy stand in for the real one.
+func apkDescriptorEntry(zr *zip.ReadCloser) *zip.File {
+	for _, want := range []string{"components.json", "component.json"} {
+		for _, f := range zr.File {
+			if f.FileInfo().IsDir() || filepath.Base(f.Name) != want {
+				continue
+			}
+			if strings.Contains(f.Name, "/") {
+				return f
+			}
+		}
+	}
+	for _, want := range []string{"components.json", "component.json"} {
+		for _, f := range zr.File {
+			if f.FileInfo().IsDir() || filepath.Base(f.Name) != want {
+				continue
+			}
+			return f
+		}
+	}
+	return nil
+}
+
 // readApkExt opens the .aix and pulls out the components and
 // every build-info key the manifest, resources and dex need.
 // The .aix has already passed checkAix, so a structural surprise
@@ -589,31 +619,34 @@ func readApkExt(aixPath string) (*apkExt, error) {
 	}
 	defer zr.Close()
 	byBase := make(map[string]*zip.File)
-	var pkgDir string
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
-		}
-		if pkgDir == "" {
-			if i := strings.IndexByte(f.Name, '/'); i > 0 {
-				pkgDir = f.Name[:i]
-			}
 		}
 		if _, ok := byBase[filepath.Base(f.Name)]; !ok {
 			byBase[filepath.Base(f.Name)] = f
 		}
 	}
-	ext := &apkExt{aixPath: aixPath, pkgDir: pkgDir, minSdk: apkMinSdkFloor}
+	ext := &apkExt{aixPath: aixPath, minSdk: apkMinSdkFloor}
 	ext.slug = apkSlugFromAixName(filepath.Base(aixPath))
 	ext.appPackage = "aixfy.test." + ext.slug
 
-	descFile, ok := byBase["components.json"]
-	if !ok {
-		descFile, ok = byBase["component.json"]
-	}
-	if !ok {
+	descFile := apkDescriptorEntry(zr)
+	if descFile == nil {
 		return nil, fmt.Errorf("%q holds no components.json — it cannot have passed `aixfy check`", aixPath)
 	}
+	// The package directory comes from the descriptor entry's
+	// own path — the same MIT-path keying `aixfy check` uses
+	// (D2-L2) — never from the first zip entry: a foreign
+	// .aix leading with another top-level dir (META-INF/, say)
+	// used to misdirect every path below (the .so scan silently
+	// dropped the extension's real libs, and resource prep
+	// failed with a misleading "cannot read components.json").
+	pkgDir := ""
+	if i := strings.LastIndexByte(descFile.Name, '/'); i >= 0 {
+		pkgDir = descFile.Name[:i]
+	}
+	ext.pkgDir = pkgDir
 	descData, err := readZipEntry(descFile)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read components.json from %q: %v", aixPath, err)
@@ -840,18 +873,26 @@ func readApkExt(aixPath string) (*apkExt, error) {
 			continue
 		}
 		parts := strings.Split(f.Name, "/")
-		if len(parts) != 4 || parts[0] != pkgDir || parts[1] != "files" {
+		var abi, name string
+		switch {
+		case pkgDir != "" && len(parts) == 4 && parts[0] == pkgDir && parts[1] == "files":
+			abi, name = parts[2], parts[3]
+		case pkgDir == "" && len(parts) == 3 && parts[0] == "files":
+			// A top-level descriptor: the libs sit at
+			// files/<abi>/<name>.so with no package dir.
+			abi, name = parts[1], parts[2]
+		default:
 			continue
 		}
-		if !apkKnownABIs[parts[2]] {
+		if !apkKnownABIs[abi] {
 			// D-R9: an ABI the test APK does not ship (e.g.
 			// armeabi) — the library is dropped below, and
 			// the drop is recorded here so it is loud, not
 			// silent (see also finishApkAar for AAR jni/).
-			ext.warnings = append(ext.warnings, fmt.Sprintf("the .aix ships native library files/%s/%s, but ABI %s is not one the test APK ships (arm64-v8a, armeabi-v7a, x86, x86_64) — the library is dropped from the test APK", parts[2], parts[3], parts[2]))
+			ext.warnings = append(ext.warnings, fmt.Sprintf("the .aix ships native library files/%s/%s, but ABI %s is not one the test APK ships (arm64-v8a, armeabi-v7a, x86, x86_64) — the library is dropped from the test APK", abi, name, abi))
 			continue
 		}
-		ext.nativeLibs = append(ext.nativeLibs, apkNativeLib{abi: parts[2], name: parts[3], zipPath: f.Name})
+		ext.nativeLibs = append(ext.nativeLibs, apkNativeLib{abi: abi, name: name, zipPath: f.Name})
 	}
 	sort.Slice(ext.nativeLibs, func(i, j int) bool {
 		if ext.nativeLibs[i].abi != ext.nativeLibs[j].abi {
@@ -1819,6 +1860,13 @@ type apkAar struct {
 	// pkg is the AAR manifest's package, lowercased (MIT's
 	// dedup key).
 	pkg string
+	// tag is the collision-proof work tag for this AAR's
+	// exploded dir, filtered jar and resource tag (see
+	// apkAarWorkTag): two AARs whose basenames differ only by
+	// case (Foo.aar vs foo.aar) used to explode into the same
+	// directory and overwrite each other on a
+	// case-insensitive filesystem.
+	tag string
 	dir string
 	// classesJar is the (possibly duplicate-filtered) classes
 	// jar to dex, or "" when every class was already provided
@@ -2028,8 +2076,22 @@ func apkWarnAarSo(warnings []string) {
 // It returns the unknown-ABI .so warnings for the caller to
 // print (or drop — the extension-AAR caller drops them because
 // checkAix already warned); a misaligned .so is an error.
+// apkAarWorkTag derives one AAR's work tag from the full path
+// of the file being exploded: the basename (minus .aar) plus a
+// short hash of the whole path, in the same spirit as the B2-L6
+// hash-suffix fix for IntelliJ library files. Two AARs whose
+// basenames differ only by case live at different paths, so
+// their tags — and therefore their exploded dirs, filtered jars
+// and resource tags — can never collide on a case-insensitive
+// filesystem, while the same file always gets the same tag.
+func apkAarWorkTag(aarPath string) string {
+	sum := sha256.Sum256([]byte(aarPath))
+	return strings.TrimSuffix(filepath.Base(aarPath), ".aar") + "-" + hex.EncodeToString(sum[:])[:8]
+}
+
 func finishApkAar(aarPath string, aar *apkAar, provided map[string]bool, workDir string) ([]string, error) {
-	aar.dir = filepath.Join(workDir, "aars", strings.TrimSuffix(aar.name, ".aar"))
+	aar.tag = apkAarWorkTag(aarPath)
+	aar.dir = filepath.Join(workDir, "aars", aar.tag)
 	if err := extractZipFile(aarPath, aar.dir); err != nil {
 		return nil, fmt.Errorf("cannot explode AAR %s: %v", aar.name, err)
 	}
@@ -2043,7 +2105,7 @@ func finishApkAar(aarPath string, aar *apkAar, provided map[string]bool, workDir
 	}
 	classesJar := filepath.Join(aar.dir, "classes.jar")
 	if fi, err := os.Stat(classesJar); err == nil && !fi.IsDir() {
-		filtered, kept, dropped, err := apkFilterClassesJar(classesJar, provided, filepath.Join(workDir, "aars-filtered", strings.TrimSuffix(aar.name, ".aar")+"-filtered.jar"))
+		filtered, kept, dropped, err := apkFilterClassesJar(classesJar, provided, filepath.Join(workDir, "aars-filtered", aar.tag+"-filtered.jar"))
 		if err != nil {
 			return nil, fmt.Errorf("cannot filter duplicate classes out of %s: %v", aar.name, err)
 		}
@@ -2140,7 +2202,8 @@ func resolveApkAarFile(fs *services.FileService, coord, why string) (string, err
 // support AAR never collides with a newer AAR of the same
 // name.
 func explodeApkSupportAar(aarPath string, aar *apkAar, workDir string) error {
-	aar.dir = filepath.Join(workDir, "aars-support", strings.TrimSuffix(aar.name, ".aar"))
+	aar.tag = apkAarWorkTag(aarPath)
+	aar.dir = filepath.Join(workDir, "aars-support", aar.tag)
 	if err := extractZipFile(aarPath, aar.dir); err != nil {
 		return fmt.Errorf("cannot explode AAR %s: %v", aar.name, err)
 	}
@@ -2371,12 +2434,21 @@ func prepareApkResources(ext *apkExt, tools *apkTools, extDir string, aars []apk
 	if err := os.MkdirAll(xmlDir, 0755); err != nil {
 		return nil, "", fmt.Errorf("cannot create res dir %s: %v", xmlDir, err)
 	}
+	// Two xmls entries at the same res path used to overwrite
+	// each other silently (last wins); like the AAR assets
+	// below, the first one now wins with a note naming both.
+	seenXmls := make(map[string]string)
 	for _, s := range ext.xmls {
 		i := strings.IndexByte(s, ':')
 		if i < 0 {
 			return nil, "", fmt.Errorf("component_build_infos.json holds a malformed xmls entry %q — MIT's form is \"dir/name:content\"", s)
 		}
 		rel, content := s[:i], s[i+1:]
+		if first, dup := seenXmls[rel]; dup {
+			fmt.Printf("xmls entry %q writes res/%s, already written by %q — keeping the first\n", s, rel, first)
+			continue
+		}
+		seenXmls[rel] = s
 		// Three res paths are always written by MIT's own
 		// generated files below; an xmls entry at one of them
 		// would be silently overwritten, so the test APK would
@@ -2448,6 +2520,11 @@ func prepareApkResources(ext *apkExt, tools *apkTools, extDir string, aars []apk
 	if err := os.MkdirAll(extAssetsDir, 0755); err != nil {
 		return nil, "", err
 	}
+	// Two assets with the same basename in different subdirs
+	// used to overwrite each other silently (last wins) when
+	// flattened into assets/<package>/; like the AAR assets
+	// below, the first one now wins with a note naming both.
+	seenExtAssets := make(map[string]string)
 	for _, asset := range ext.assets {
 		src := filepath.Join(extDir, ext.pkgDir, "assets", asset)
 		if _, err := os.Stat(src); err != nil {
@@ -2456,7 +2533,13 @@ func prepareApkResources(ext *apkExt, tools *apkTools, extDir string, aars []apk
 		if _, err := os.Stat(src); err != nil {
 			return nil, "", fmt.Errorf("component_build_infos.json lists asset %q but the unpacked .aix holds no such file under %s/assets/", asset, ext.pkgDir)
 		}
-		if err := copyFileBytes(src, filepath.Join(extAssetsDir, filepath.Base(asset))); err != nil {
+		base := filepath.Base(asset)
+		if first, dup := seenExtAssets[base]; dup {
+			fmt.Printf("asset %q stages as %s, already shipped by %q — keeping the first\n", asset, base, first)
+			continue
+		}
+		seenExtAssets[base] = asset
+		if err := copyFileBytes(src, filepath.Join(extAssetsDir, base)); err != nil {
 			return nil, "", fmt.Errorf("cannot stage asset %q: %v", asset, err)
 		}
 	}
@@ -2529,7 +2612,15 @@ func prepareApkResources(ext *apkExt, tools *apkTools, extDir string, aars []apk
 		if aar.resDir == "" {
 			continue
 		}
-		if err := compileRes(aar.resDir, "aar-"+strings.TrimSuffix(aar.name, ".aar")); err != nil {
+		// The resource tag is the AAR's work tag (set by
+		// finishApkAar / explodeApkSupportAar); an AAR built
+		// by hand in a test carries no tag, so it falls back
+		// to the bare basename exactly as before.
+		tag := aar.tag
+		if tag == "" {
+			tag = strings.TrimSuffix(aar.name, ".aar")
+		}
+		if err := compileRes(aar.resDir, "aar-"+tag); err != nil {
 			return nil, "", err
 		}
 	}

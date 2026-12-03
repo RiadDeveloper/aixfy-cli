@@ -142,8 +142,11 @@ func dexClassCodeSizes(data []byte) (map[string]int64, error) {
 	}
 	// codeItemSize is the size of the code_item at off: its
 	// 16-byte header, its instructions (2 bytes each) and its try
-	// entries (8 bytes each).
-	codeItemSize := func(off uint32) (int64, error) {
+	// entries (8 bytes each). off stays 64-bit until the bounds
+	// check: truncating a corrupt code_off to 32 bits first would
+	// wrap it to a wrong-but-in-bounds value and report a wrong
+	// size instead of an error.
+	codeItemSize := func(off uint64) (int64, error) {
 		if uint64(off)+16 > uint64(len(data)) {
 			return 0, fmt.Errorf("dex code item at offset %d runs past the end of the %d-byte file", off, len(data))
 		}
@@ -221,7 +224,7 @@ func dexClassCodeSizes(data []byte) (map[string]int64, error) {
 			if codeOff == 0 {
 				continue
 			}
-			sz, err := codeItemSize(uint32(codeOff))
+			sz, err := codeItemSize(codeOff)
 			if err != nil {
 				return nil, fmt.Errorf("dex class %s: %v", name, err)
 			}

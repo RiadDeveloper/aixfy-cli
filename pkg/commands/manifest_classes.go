@@ -691,9 +691,16 @@ func aixClassNames(aixPath string) (map[string]bool, error) {
 			if err != nil {
 				return nil, err
 			}
+			// A .jar-suffixed entry that is not a readable jar
+			// (a .jar shipped as an asset, say) is skipped
+			// with a warning naming the entry — failing the
+			// whole listing over one data file would hide the
+			// real jars, the same posture `aixfy diff` takes
+			// for an unreadable code jar.
 			names, err := dexJarClassNames(data)
 			if err != nil {
-				return nil, err
+				fmt.Fprintf(os.Stderr, "WARNING: skipping %q in %s: not a readable jar (%v)\n", f.Name, aixPath, err)
+				continue
 			}
 			for name := range names {
 				classes[name] = true

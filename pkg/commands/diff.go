@@ -139,6 +139,14 @@ type diffResult struct {
 	oldUncomp  int64
 	newUncomp  int64
 	warnings   []string
+	// dexCompared / runtimeCompared say whether that jar's
+	// classes were compared on BOTH sides (both jars readable).
+	// printDiffClasses reads these flags — never the warning
+	// text — to decide a jar was skipped: an .aix filename
+	// containing "classes.jar" used to match a warning about
+	// the other jar and hide real class changes.
+	dexCompared     bool
+	runtimeCompared bool
 }
 
 // diffIdentical reports whether the two .aix files differ in
@@ -160,6 +168,9 @@ func (r *diffResult) diffIdentical() bool {
 	}
 	for _, d := range r.components {
 		if d.Added || d.Removed || d.Renamed {
+			return false
+		}
+		if d.OldCategory != d.NewCategory {
 			return false
 		}
 		if compareGuardVersions(d.NewVersion, d.OldVersion) != 0 {
@@ -248,6 +259,8 @@ func diffAix(oldPath, newPath string) (*diffResult, error) {
 	})
 	result.classes = diffClassSets("classes.jar", oldData.dexClasses, newData.dexClasses, oldData.dexCompared, newData.dexCompared)
 	result.classes = append(result.classes, diffClassSets("files/AndroidRuntime.jar", oldData.runtimeClasses, newData.runtimeClasses, oldData.runtimeCompared, newData.runtimeCompared)...)
+	result.dexCompared = oldData.dexCompared && newData.dexCompared
+	result.runtimeCompared = oldData.runtimeCompared && newData.runtimeCompared
 	result.groups = diffGroupSizes(oldData.groups, newData.groups)
 	return result, nil
 }
@@ -359,10 +372,30 @@ func readDiffAix(path string) (*diffAixData, error) {
 		components: comps,
 		groups:     make(map[string]int64),
 	}
-	// The code jars are found by basename, like `aixfy check`
-	// finds them: they live at <package>/classes.jar and
+	// The code jars are found by their MIT paths, the way
+	// `aixfy check` keys them (D2-L2): they live at
+	// <package>/classes.jar and
 	// <package>/files/AndroidRuntime.jar, and the package
-	// directory varies.
+	// directory comes from the descriptor entry — never from
+	// zip order, where a stray top-level copy listed first
+	// would be compared instead of the extension's own jar.
+	// Only when the descriptor carries no package directory
+	// at all does the lookup fall back to the first jar by
+	// basename.
+	pkgDir := ""
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		base := filepath.Base(f.Name)
+		if base != "components.json" && base != "component.json" {
+			continue
+		}
+		if i := strings.LastIndexByte(f.Name, '/'); i >= 0 {
+			pkgDir = f.Name[:i]
+		}
+		break
+	}
 	var dexEntry, runtimeEntry *zip.File
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
@@ -372,6 +405,19 @@ func readDiffAix(path string) (*diffAixData, error) {
 		data.uncompressed += size
 		group := sizeGroupForEntry(f.Name)
 		data.groups[group] += size
+		if pkgDir != "" {
+			switch f.Name {
+			case pkgDir + "/classes.jar":
+				if dexEntry == nil {
+					dexEntry = f
+				}
+			case pkgDir + "/files/AndroidRuntime.jar":
+				if runtimeEntry == nil {
+					runtimeEntry = f
+				}
+			}
+			continue
+		}
 		switch filepath.Base(f.Name) {
 		case "classes.jar":
 			if dexEntry == nil {
@@ -519,13 +565,17 @@ func printDiffClasses(w io.Writer, r *diffResult) {
 		}
 		// A jar with no changes on either side still counts as
 		// compared when both sides read fine — it just has
-		// nothing to report. Only a jar named in a warning was
-		// skipped; detect that from the warning text.
-		skipped := false
-		for _, warn := range r.warnings {
-			if strings.Contains(warn, jar) && strings.Contains(warn, "not compared") {
-				skipped = true
-			}
+		// nothing to report. Only a jar whose classes were not
+		// compared on both sides was skipped; that is carried
+		// as a structured flag on the result, not re-derived
+		// from the warning text (an .aix filename containing
+		// "classes.jar" used to match a warning about the
+		// other jar and hide this jar's real changes).
+		skipped := true
+		if jar == "classes.jar" {
+			skipped = !r.dexCompared
+		} else {
+			skipped = !r.runtimeCompared
 		}
 		if skipped {
 			fmt.Fprintf(w, "Classes (%s):\n  (not compared — see the warning above)\n\n", jar)
