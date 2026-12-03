@@ -721,8 +721,6 @@ native:
 
 Each file is staged into the `.aix` at `files/<abi>/<name>.so` — exactly once per ABI, **STORED (uncompressed)** — which is the layout MIT's build server reads (`AttachNativeLibs` copies them into the APK's `lib/<abi>/`).
 
-Android loads `.so` files by mmap, which needs them stored uncompressed; a DEFLATED `.so` in the `.aix` would be wrong regardless of what the downstream packer does.
-
 #### Validation
 
 MIT validates nothing — a missing `.so` fails the whole app build with a generic error, and partial ABI coverage is silently accepted until `System.loadLibrary` crashes on a device. Aixfy fails the build before packaging when:

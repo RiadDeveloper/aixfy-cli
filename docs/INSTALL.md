@@ -347,7 +347,7 @@ full write-up for each one is in the [README](../README.md)
   manifest) survive the merge into the built app.
 - **Multiple config files** — `--yml <file>` (`build`, `sync`,
   `sync build`, `ci`, `doctor`, `ide`, `deps tree`, `deps outdated`,
-  `deps clean`, `test`) loads the config from a different file instead
+  `deps clean`, `test`, `jetify`) loads the config from a different file instead
   of `aixfy.yml`.
 
 ## Uninstall

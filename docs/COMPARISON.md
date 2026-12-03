@@ -8,7 +8,7 @@ anyone's word for it.
 
 ## At a glance
 
-| | Aixfy | Rush 2.1.2 (main, unreleased) | Fast 8.1.0 |
+| | Aixfy | Rush 2.1.2 (main, unreleased) | Fast 8.2.0 |
 |---|---|---|---|
 | CLI written in | Go | Dart | Java (closed source) |
 | License | MIT, free, no license key | GPLv3 | Custom, restrictive; per-device license token for premium |
@@ -35,16 +35,21 @@ anyone's word for it.
 | CI | GitHub Actions (Linux / Windows; macOS on release tags) | GitHub Actions | — |
 | Migration | `aixfy migrate` reads Rush, Fast, template and AI2-source projects | `rush migrate` (Rush 1.x → 2.x) | `fast migrate` reads Rush, template and AI2-source projects |
 
-Versions checked 2026-11-17, Fast re-checked 2026-11-21: Rush from
+Versions checked 2026-11-17, Fast re-checked 2026-12-03: Rush from
 [github.com/shreyashsaitwal/rush-cli](https://github.com/shreyashsaitwal/rush-cli)
 — 2.1.2 is the version in Rush's main branch, which is unreleased;
 the latest released Rush is 1.2.5 (Dec 2021). Fast from its wiki and
 release notes
 ([github.com/jewelshkjony/fast-cli](https://github.com/jewelshkjony/fast-cli)).
-Fast 8.1.0 is the latest version that could be verified (MIT App
-Inventor Community topic 129103, post #556, 4 Nov 2026); "8.1.1"
+Fast 8.2.0 is the latest version that could be verified (Kodular
+Community topic 275623, post #142, 3 Dec 2026); "8.1.1"
 appeared in an earlier draft of this page but could not be verified
-anywhere, so it is corrected here. Fast 8.0.0 (same topic, post #555,
+anywhere, so it is corrected here. Fast 8.2.0 (same topic, post #142)
+added Haxe source support (except component classes), a
+`fast check <file|url>` command for inspecting extension metadata,
+automatic SHA-256 checksums for built extensions, and faster builds;
+`@DesignerComponent` `version` is deprecated and `auto_version` was
+removed from `fast.yml`. Fast 8.0.0 (same topic, post #555,
 29 Oct 2026) added `shared_deps` (the same idea as Aixfy's, above),
 `override`, and renamed `filter_mit_classes` to
 `omit_provided_classes`.
