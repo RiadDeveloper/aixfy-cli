@@ -44,3 +44,15 @@ pkg/commands/obfuscate_strings_java.go text eol=lf
 # so it stays green on a checkout that ignored this.
 install.sh text eol=lf
 install.ps1 text eol=lf
+
+# Shell scripts (cycle 6, C6-L7): a Windows checkout
+# (core.autocrlf=true) turns these CRLF and bash dies on the
+# `\r` (verified live: `set: pipefail\r: invalid option name`,
+# exit 2 under `set -e`) — the user runs git from a Windows PC
+# now, so running scripts/release.sh from a Windows checkout is
+# a live path, not a hypothetical one. Force LF; the test
+# helper normalizes CRLF too, so the text-level tests stay
+# green on a checkout that ignored this. Batch files are
+# deliberately NOT listed — they want CRLF on Windows.
+scripts/*.sh text eol=lf
+package.sh text eol=lf

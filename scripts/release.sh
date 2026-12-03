@@ -629,6 +629,28 @@ tag_exists() { gh api "repos/$1/git/ref/tags/$VERSION" >/dev/null 2>&1; }
 tag_sha() { gh api "repos/$1/git/ref/tags/$VERSION" --jq '.object.sha' 2>/dev/null || true; }
 SOURCE_TAG_OLD_SHA="$(tag_sha "$SOURCE_REPO")"
 MIRROR_TAG_OLD_SHA="$(tag_sha "$MIRROR_REPO")"
+# C6-L5: fetch each pre-existing tag's target before anything
+# changes, so rollback can restore it. The restore push needs
+# the old commit object LOCALLY — that holds for tags this
+# script itself pushed (they point at source commits in local
+# history), but not for a tag created outside the script (e.g.
+# a release created on the mirror through the GitHub web UI,
+# whose tag points at the mirror repo's own HEAD, a commit this
+# clone never fetched). Without the fetch the restore push
+# fails with a missing object and rollback reports INCOMPLETE
+# with the re-pointed tag left at the new HEAD. Fetching the
+# tag ref with no destination refspec lands the object under
+# FETCH_HEAD without touching any local ref; a failed fetch
+# only warns (the restore may still work, or fail loudly
+# later in rollback).
+fetch_old_tag() {
+  local repo="$1" sha="$2"
+  if [ -n "$sha" ]; then
+    git fetch "https://github.com/$repo.git" "refs/tags/$VERSION" >/dev/null 2>&1 || echo "Warning: could not fetch the pre-run target of tag $VERSION on $repo ($sha) — rollback may not be able to restore it." >&2
+  fi
+}
+fetch_old_tag "$SOURCE_REPO" "$SOURCE_TAG_OLD_SHA"
+fetch_old_tag "$MIRROR_REPO" "$MIRROR_TAG_OLD_SHA"
 # Pre-flight: both repos must be reachable and authenticated BEFORE
 # anything is deleted or pushed — a dead token or network must fail
 # here, while nothing has changed yet, not halfway through.

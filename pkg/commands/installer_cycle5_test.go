@@ -261,8 +261,8 @@ func TestInstallShC5L2SystemDirs(t *testing.T) {
 	// The denylist must compare the resolved dir for exact
 	// equality with each system root — a prefix match would
 	// refuse the legitimate /usr/local/aixfy subdir install too.
-	if !strings.Contains(text, `for _sys in /usr /usr/local /opt /var /etc /bin /sbin /lib /lib64 /System /Library; do`) {
-		t.Error("install.sh must refuse an exact system-root denylist (/usr, /usr/local, /opt, /var, /etc, /bin, /sbin, /lib, /lib64, /System, /Library)")
+	if !strings.Contains(text, `for _sys in /usr /usr/local /opt /var /etc /bin /sbin /lib /lib64 /System /Library /private /private/var; do`) {
+		t.Error("install.sh must refuse an exact system-root denylist (/usr, /usr/local, /opt, /var, /etc, /bin, /sbin, /lib, /lib64, /System, /Library, /private, /private/var)")
 	}
 	if !strings.Contains(text, `[ "$_resolved_install_dir" = "$_sys" ]`) {
 		t.Error("install.sh system-dir denylist must compare for exact equality (a subdirectory of a system dir stays allowed)")

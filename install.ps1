@@ -130,6 +130,46 @@ function Resolve-LinkPath {
     throw "Could not resolve symlinks in '$Path' -- the path may contain a symlink loop."
 }
 
+# C6-L3: Expand-ShortPath expands 8.3 short names
+# (C:\PROGRA~1, C:\Users\RIADDE~1\.aixfy) to their long form
+# before the guard below compares -- neither
+# [IO.Path]::GetFullPath nor Get-Item (used by
+# Resolve-LinkPath) expands a short name, so a short-form
+# spelling used to pass every refusal (system dir, home
+# equality, shared temp) while `aixfy uninstall`
+# (normalizePathForCompare in pkg/commands/uninstall.go, which
+# expands 8.3 via getLongPath) then refused the install root as
+# unsafe. GetLongPathName is the same call getLongPath wraps on
+# the Go side. A path that does not exist yet, or any failure,
+# keeps its spelling: the guard still compares it, it just
+# cannot be expanded.
+try {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class AixfyLongPathName {
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    private static extern uint GetLongPathName(string lpszShortPath, StringBuilder lpszLongPath, uint cchBuffer);
+    public static string Expand(string path) {
+        if (string.IsNullOrEmpty(path)) return path;
+        var sb = new StringBuilder(260);
+        uint n = GetLongPathName(path, sb, (uint)sb.Capacity);
+        if (n == 0) return path;
+        if (n > sb.Capacity) {
+            sb = new StringBuilder((int)n);
+            if (GetLongPathName(path, sb, n) == 0) return path;
+        }
+        return sb.ToString();
+    }
+}
+"@ -ErrorAction Stop
+} catch { }
+function Expand-ShortPath {
+    param([string]$Path)
+    try { return [AixfyLongPathName]::Expand($Path) } catch { return $Path }
+}
+
 # C3-M1: refuse an install dir `aixfy uninstall` can never remove.
 # isSafeToRemove (pkg/commands/uninstall.go) refuses an empty,
 # relative, or filesystem-root path, $HOME itself, and any ancestor
@@ -138,8 +178,8 @@ function Resolve-LinkPath {
 # guard, which is worse: a later uninstall would delete the whole
 # shared directory. Refuse those here too, before anything is
 # staged or downloaded.
-$fullInstallDir = Resolve-LinkPath $InstallDir
-$fullHome = Resolve-LinkPath $env:USERPROFILE
+$fullInstallDir = Expand-ShortPath (Resolve-LinkPath $InstallDir)
+$fullHome = Expand-ShortPath (Resolve-LinkPath $env:USERPROFILE)
 $installRoot = [IO.Path]::GetPathRoot($fullInstallDir)
 if ((-not [IO.Path]::IsPathRooted($InstallDir)) -or ($fullInstallDir -eq $installRoot) -or ($fullInstallDir -eq $fullHome) -or $fullHome.StartsWith($fullInstallDir.TrimEnd('\', '/') + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw "Refusing to install into '$InstallDir' -- aixfy uninstall can never remove `$HOME, a filesystem root, or an ancestor of home; pick a directory under your home (the default is `$env:USERPROFILE\.aixfy)."
@@ -151,7 +191,7 @@ foreach ($shared in $sharedDirs) {
     # trailing separator, so a $env:TEMP spelled "C:\Temp\" never
     # matched the TrimEnd'd install dir and the install into the
     # shared temp dir proceeded.
-    $sharedFull = (Resolve-LinkPath $shared).TrimEnd('\', '/')
+    $sharedFull = (Expand-ShortPath (Resolve-LinkPath $shared)).TrimEnd('\', '/')
     if ($fullInstallDir -eq $sharedFull) {
         throw "Refusing to install into '$InstallDir' -- it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is `$env:USERPROFILE\.aixfy)."
     }
@@ -167,7 +207,7 @@ foreach ($shared in $sharedDirs) {
 # pkg/commands/uninstall.go).
 $systemDirs = @("C:\Windows", "C:\Program Files", "C:\Program Files (x86)", "C:\ProgramData")
 foreach ($sys in $systemDirs) {
-    $sysFull = [IO.Path]::GetFullPath($sys).TrimEnd('\', '/')
+    $sysFull = (Expand-ShortPath ([IO.Path]::GetFullPath($sys))).TrimEnd('\', '/')
     if ($fullInstallDir -eq $sysFull) {
         throw "Refusing to install into '$InstallDir' -- it is a system directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is `$env:USERPROFILE\.aixfy), or a subdirectory of the system dir (e.g. C:\Program Files\aixfy)."
     }
@@ -321,6 +361,18 @@ if (Test-Path $upgradeLock) {
     $upPid = (Get-Content $upgradeLock -TotalCount 1 -ErrorAction SilentlyContinue)
     if ($upPid -match '^\d+$' -and ($null -ne (Get-Process -Id ([int]$upPid) -ErrorAction SilentlyContinue))) {
         throw "Another aixfy upgrade is already running (lock $upgradeLock, pid $upPid) -- refusing to install while it runs."
+    } elseif (-not $upPid -or $upPid -notmatch '^\d+$') {
+        # C6-L2: no readable pid -- an upgrade that just created
+        # its lock may not have written its pid yet, the exact
+        # create-then-write window the install lock's C5-M1 grace
+        # (and the sh probe) already covers. A fresh empty lock
+        # is HELD; only an empty lock older than the 10 s grace
+        # is a torn write from a crashed upgrade. A numeric but
+        # dead pid falls through above and proceeds (stale).
+        $upLockItem = Get-Item $upgradeLock -ErrorAction SilentlyContinue
+        if ($upLockItem -and ((Get-Date) - $upLockItem.LastWriteTime) -lt (New-TimeSpan -Seconds 10)) {
+            throw "Another aixfy upgrade is already running or just starting (lock $upgradeLock, no owner pid yet) -- refusing to install while it runs."
+        }
     }
 }
 foreach ($marker in Get-ChildItem -Path (Join-Path $InstallDir "aixfy-build-*.lock") -ErrorAction SilentlyContinue) {

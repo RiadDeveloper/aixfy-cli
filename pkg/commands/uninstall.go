@@ -135,20 +135,6 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 		return 0
 	}
 
-	// C5-L4: uninstall shares no exclusion with the other
-	// mutators, and it RemoveAlls the install root — so it must
-	// refuse while an install, an upgrade, or a build holds the
-	// install. (What this does NOT cover: uninstall takes no
-	// lock of its own, so an install/upgrade/build that starts
-	// after this check can still race the removal, and a build
-	// that never takes the build lock is invisible to the marker
-	// scan. The check is a refusal, not a global lock — see the
-	// concurrency contract in install.sh.)
-	if err := u.checkNoLiveMutators(installRoot); err != nil {
-		u.lgr.Err(err.Error())
-		return 1
-	}
-
 	u.lgr.Info("This will remove:")
 	for _, t := range targets {
 		if t.path == "" {
@@ -161,6 +147,24 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 	if dryRun {
 		u.lgr.Info("Dry run: nothing was removed.")
 		return 0
+	}
+
+	// C5-L4: uninstall shares no exclusion with the other
+	// mutators, and it RemoveAlls the install root — so it must
+	// refuse while an install, an upgrade, or a build holds the
+	// install. (What this does NOT cover: uninstall takes no
+	// lock of its own, so an install/upgrade/build that starts
+	// after this check can still race the removal, and a build
+	// that never takes the build lock is invisible to the marker
+	// scan. The check is a refusal, not a global lock — see the
+	// concurrency contract in install.sh.)
+	// C6-L4: the check runs here, AFTER the dry-run return
+	// above — a dry run is a read-only listing, it never
+	// deletes, never takes a lock, and cannot race any mutator,
+	// so refusing it while one runs only hid the target list.
+	if err := u.checkNoLiveMutators(installRoot); err != nil {
+		u.lgr.Err(err.Error())
+		return 1
 	}
 
 	if !force {
@@ -800,8 +804,10 @@ func isSafeToRemove(dir string) bool {
 
 // isSystemRoot reports whether dir IS a well-known system
 // directory itself (C5-L2): /usr, /usr/local, /opt, /var, /etc,
-// /bin, /sbin, /lib, /lib64 on Unix, /System and /Library on
-// macOS, C:\Windows, C:\Program Files, C:\Program Files (x86),
+// /bin, /sbin, /lib, /lib64 on Unix, /System, /Library, /private
+// and /private/var on macOS (C6-L1: /var is a symlink to
+// /private/var there, so the resolved spelling must be listed
+// too, and /private itself was in neither list), C:\Windows,
 // C:\ProgramData on Windows. A subdirectory of one (e.g.
 // /usr/local/aixfy, the deliberate system-wide install) is NOT
 // a system root and stays allowed — only the exact dir is the
@@ -811,7 +817,7 @@ func isSafeToRemove(dir string) bool {
 // any OS and vice versa.
 var systemRootDenyList = []string{
 	"/usr", "/usr/local", "/opt", "/var", "/etc", "/bin", "/sbin",
-	"/lib", "/lib64", "/system", "/library", "/private/var",
+	"/lib", "/lib64", "/system", "/library", "/private", "/private/var",
 	"c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata",
 }
 

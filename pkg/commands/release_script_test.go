@@ -77,7 +77,50 @@ func TestReleaseShUsesExplicitRepos(t *testing.T) {
 	}
 }
 
-// TestReleaseShRollbackRestoresMovedTag (C5-L8): rollback must
+// TestReleaseShRollbackFetchesOldTag (C6-L5, residual of
+// C5-L8): rollback's tag restore pushes the recorded old sha
+// from the local clone — but a tag created outside this script
+// (e.g. a release created on the mirror through the GitHub web
+// UI) points at a commit this clone never fetched, so the
+// restore push fails with a missing object and rollback
+// reports INCOMPLETE. The script must fetch each pre-existing
+// tag's target before anything changes, so the object is local
+// when rollback needs it. No live release is published here;
+// this guards the script text.
+func TestReleaseShRollbackFetchesOldTag(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot, "scripts", "release.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+
+	// The fetch exists for both repos, and only when the tag
+	// pre-exists (an empty old sha means the run created the
+	// tag, and there is nothing to fetch).
+	for _, want := range []string{
+		`fetch_old_tag "$SOURCE_REPO" "$SOURCE_TAG_OLD_SHA"`,
+		`fetch_old_tag "$MIRROR_REPO" "$MIRROR_TAG_OLD_SHA"`,
+		`git fetch "https://github.com/$repo.git" "refs/tags/$VERSION"`,
+		`if [ -n "$sha" ]`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("release.sh tag-restore fetch (C6-L5) is missing %q", want)
+		}
+	}
+	// The fetch must happen before the first mutation — before
+	// any release is created or tag pushed — or it is useless.
+	fetch := strings.Index(text, `fetch_old_tag "$SOURCE_REPO"`)
+	create := strings.Index(text, "SOURCE_RELEASE_CREATED=true")
+	publishPush := strings.Index(text, `git push "https://github.com/$SOURCE_REPO.git" "$VERSION" --force`)
+	if fetch < 0 || create < 0 || publishPush < 0 || fetch > create || fetch > publishPush {
+		t.Error("release.sh must fetch the pre-run tag targets before the first mutation (C6-L5)")
+	}
+}
+
 // restore a tag the run re-pointed to its pre-run target —
 // "pre-existing → left as-is" was wrong for a tag the run itself
 // deleted and re-pushed (in the --replace path) or force-pushed

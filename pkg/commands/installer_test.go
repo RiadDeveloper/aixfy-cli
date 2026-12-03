@@ -1209,7 +1209,10 @@ func TestInstallPs1Cycle4Guards(t *testing.T) {
 	// shared-dir side the same way as the install-dir side --
 	// GetFullPath preserves a trailing separator, so a $env:TEMP
 	// spelled "C:\Temp\" never matched the TrimEnd'd install dir.
-	if !strings.Contains(text, "(Resolve-LinkPath $shared).TrimEnd('\\', '/')") {
+	// (C6-L3: the shared dir is 8.3-expanded first, like the
+	// install dir, so the TrimEnd now applies to the expanded
+	// form.)
+	if !strings.Contains(text, "(Expand-ShortPath (Resolve-LinkPath $shared)).TrimEnd('\\', '/')") {
 		t.Error("install.ps1 shared-temp comparison must TrimEnd the Resolve-LinkPath($shared) side (C4-L7, C5-M2)")
 	}
 	// C4-L4: the four small downloads carry -TimeoutSec 30 (the

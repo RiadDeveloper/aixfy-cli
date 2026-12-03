@@ -411,7 +411,14 @@ fi
 # subdirectory such as /usr/local/aixfy stays allowed, and
 # uninstall refuses the bare system dirs the same way
 # (isSafeToRemove in pkg/commands/uninstall.go).
-for _sys in /usr /usr/local /opt /var /etc /bin /sbin /lib /lib64 /System /Library; do
+# C6-L1: /private and /private/var too — on macOS /var is a
+# symlink to /private/var, so the guard compares the RESOLVED
+# dir (/private/var) and the /var entry never matched it, while
+# the Go side (isSystemRoot) already refused /private/var: an
+# install there succeeded and a later uninstall refused it
+# outright. /private itself was in neither list, so both sides
+# allowed an install directly into it.
+for _sys in /usr /usr/local /opt /var /etc /bin /sbin /lib /lib64 /System /Library /private /private/var; do
   if [ "$_resolved_install_dir" = "$_sys" ]; then
     echo "Error: refusing to install into '$INSTALL_DIR' — it is a system directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy), or a subdirectory of the system dir (e.g. /usr/local/aixfy)."
     exit 1
@@ -461,6 +468,18 @@ sha256_file() {
   else
     shasum -a 256 < "$1" | awk '{print $1}'
   fi
+}
+
+# read_sha256_sum <file>: the first field of a .sha256 file,
+# with any trailing CR stripped (C6-L6): `awk '{print $1}'` on
+# a bare-hash CRLF file (`<hash>\r\n`) returns the hash WITH the
+# `\r` attached, so verify_checksum refused a perfectly good
+# download with "SHA-256 mismatch" — while the two-field form
+# (`<hash>  <file>\r\n`) was unaffected, because $1 was clean
+# there. install.ps1 trims the same way (Test-Checksum compares
+# against $Expected.Trim()).
+read_sha256_sum() {
+  awk '{sub(/\r$/,""); print $1}' "$1"
 }
 
 # verify_checksum <file> <expected-sha256-or-empty> <label>: refuse an
@@ -888,7 +907,7 @@ else
   BIN_SUM=""
   if [ -n "$BIN_SUM_URL" ]; then
     github_small "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256"
-    BIN_SUM=$(awk '{print $1}' "$STAGE/$ARCHIVE.sha256")
+    BIN_SUM=$(read_sha256_sum "$STAGE/$ARCHIVE.sha256")
   fi
   verify_checksum "$STAGE/$ARCHIVE" "$BIN_SUM" "$ARCHIVE"
   echo "Downloading $TOOLS_ARCHIVE (~300 MB; the full tool tree) ..."
@@ -896,7 +915,7 @@ else
   TOOLS_SUM=""
   if [ -n "$TOOLS_SUM_URL" ]; then
     github_small "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256"
-    TOOLS_SUM=$(awk '{print $1}' "$STAGE/$TOOLS_ARCHIVE.sha256")
+    TOOLS_SUM=$(read_sha256_sum "$STAGE/$TOOLS_ARCHIVE.sha256")
   fi
   verify_checksum "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_SUM" "$TOOLS_ARCHIVE"
   # FP1-3: the signed tools manifest (+sig) are release assets
