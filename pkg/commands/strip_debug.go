@@ -1,19 +1,61 @@
 package commands
 
 import (
+	"archive/zip"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"aixfy/pkg/utils"
 )
+
+// jarHasKotlinReflect reports whether a jar carries kotlin-reflect's
+// implementation: kotlin/reflect/jvm/internal (the reflection engine)
+// or kotlin/reflect/full (member introspection). The stdlib's own
+// kotlin/reflect interfaces (KClass, KCallable, ...) do not count —
+// they cannot read @Metadata. It mirrors hasKotlinReflect in the
+// strip tool (aixfy-strip-debug/StripDebug.java); an unreadable jar
+// counts as no-reflect, the same way the tool treats one.
+func jarHasKotlinReflect(jarPath string) bool {
+	zr, err := zip.OpenReader(jarPath)
+	if err != nil {
+		return false
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "kotlin/reflect/jvm/internal/") ||
+			strings.HasPrefix(f.Name, "kotlin/reflect/full/") {
+			return true
+		}
+	}
+	return false
+}
+
+// refOnlyHasKotlinReflect reports whether any dependency that ships
+// whole (shared_deps, resource AARs shipped as-is — bc.refOnlyJars,
+// set during the merge) carries kotlin-reflect (A4-L2). The merged
+// jar alone cannot answer that: the reflect implementation ships in
+// the same .aix but never merges, so the strip tool and the
+// ProGuard rules must both be told about it.
+func (bc *BuildCommand) refOnlyHasKotlinReflect() bool {
+	for _, jarPath := range bc.refOnlyJars {
+		if jarHasKotlinReflect(jarPath) {
+			return true
+		}
+	}
+	return false
+}
 
 // stripKotlinMetadata runs the embedded ASM pass (stripDebugJava)
 // in meta-only mode over a jar in place: the kotlin.Metadata
 // annotation is dropped from every class except @Serializable
 // ones, and not at all when kotlin-reflect is in the jar — debug
-// attributes are left untouched. Run calls it on the merged jar
+// attributes are left untouched. kotlin-reflect in a dependency
+// that ships whole (shared_deps, resource AARs shipped as-is)
+// counts too (A4-L2): runStripTool passes those jars to the tool
+// as extra arguments, so the hatch sees them. Run calls it on the merged jar
 // BEFORE either shrinker, when Kotlin metadata is kept
 // (keepKotlin): with the annotations gone before shrinking, the
 // shrinkers cannot keep extra code alive through them either
@@ -84,6 +126,12 @@ func (bc *BuildCommand) runStripTool(jarPath string, extraArgs ...string) error 
 				jarPath,
 			}
 			args = append(args, extraArgs...)
+			// A4-L2: kotlin-reflect can ship whole (shared_deps,
+			// resource AARs shipped as-is) without merging — the
+			// strip tool scans these jars too before deciding
+			// whether @Metadata may be dropped. They travel as
+			// plain extra arguments, after the mode token.
+			args = append(args, bc.refOnlyJars...)
 			return pr.RunExecutable(bc.javaExe(), args, nil)
 		}
 	}
@@ -109,6 +157,8 @@ func (bc *BuildCommand) runStripTool(jarPath string, extraArgs ...string) error 
 		jarPath,
 	}
 	args = append(args, extraArgs...)
+	// A4-L2: see the precompiled branch above.
+	args = append(args, bc.refOnlyJars...)
 
 	return pr.RunExecutable(bc.javaExe(), args, nil)
 }

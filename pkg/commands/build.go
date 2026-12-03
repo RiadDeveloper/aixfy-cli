@@ -89,6 +89,15 @@ type BuildCommand struct {
 	// instead of merging into AndroidRuntime.jar. Set during the
 	// merge; staged by assemble(). See shared_deps.go.
 	sharedJarArts []resolver.Artifact
+	// refOnlyJars holds the classes jars of the dependencies that
+	// ship whole and never merge — shared dependencies and
+	// resource AARs shipped as-is (A3-M1). Set during the merge,
+	// from the same list the Kotlin stdlib gate reads. The
+	// kotlin-reflect hatch reads it too (A4-L2): the strip tool
+	// scans these jars as well as the merged jar, and
+	// gatherProguardRules keeps the metadata when any of them
+	// carries reflect.
+	refOnlyJars []string
 	// sharedJarNames holds the staged file names of sharedJarArts,
 	// for the "libraries" field of component_build_infos.json.
 	sharedJarNames []string
@@ -2446,16 +2455,23 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	defer zr.Close()
 
 	addedPaths := make(map[string]bool)
-	// addedClassOrigins records, for every class merged from a
-	// dependency jar, which jar shipped the copy that won and the
-	// SHA-256 of those bytes. A later jar shipping the same class
-	// with different bytes is a real hazard (the wrong
-	// implementation ships from a green build), so mergeJarEntries
-	// warns loudly naming both jars instead of dropping the
-	// duplicate silently. Classes from the extension's own sources
-	// jar (step 1 above) have no origin here: the author's own code
-	// always wins over a dependency copy, and that is not a
-	// two-dependency collision.
+	// addedClassOrigins records, for every class — and every
+	// .kotlin_module entry — merged from a dependency jar, which
+	// jar shipped the copy that won and the SHA-256 of those
+	// bytes. A later jar shipping the same entry with different
+	// bytes is a real hazard (the wrong implementation ships from
+	// a green build), so mergeJarEntries warns loudly naming both
+	// jars instead of dropping the duplicate silently. Classes
+	// from the extension's own sources jar (step 1 above) have no
+	// origin here: the author's own code always wins over a
+	// dependency copy, and that is not a two-dependency
+	// collision. A .kotlin_module from the sources jar IS
+	// recorded (A4-L3): a same-named module is a different module
+	// that happens to share the default name "main", not a copy
+	// of the author's code, so a dependency's differing module
+	// dropped in favour of the author's must warn too — the
+	// dropped module's top-level declarations would otherwise
+	// vanish from kotlin-reflect with no word.
 	addedClassOrigins := make(map[string]mergedClassOrigin)
 
 	for _, file := range zr.File {
@@ -2493,10 +2509,27 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 		if err != nil {
 			return "", err
 		}
-		_, err = io.Copy(w, rc)
-		rc.Close()
-		if err != nil {
-			return "", err
+		if isKotlinModule {
+			// A4-L3: record the extension's own module as the
+			// first-wins origin (see the addedClassOrigins
+			// comment above). Module files are a few hundred
+			// bytes, so reading one into memory costs nothing;
+			// classes keep streaming through io.Copy.
+			data, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				return "", err
+			}
+			addedClassOrigins[file.Name] = mergedClassOrigin{jar: sourcesJarPath, sha: sha256.Sum256(data)}
+			if _, err := w.Write(data); err != nil {
+				return "", err
+			}
+		} else {
+			_, err = io.Copy(w, rc)
+			rc.Close()
+			if err != nil {
+				return "", err
+			}
 		}
 	}
 
@@ -2603,6 +2636,12 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 			}
 		}
 	}
+
+	// Record the ship-whole jars on the command (A4-L2): the
+	// kotlin-reflect hatch in the strip tool and in
+	// gatherProguardRules reads them from here, and the merge
+	// below reads the same list for the stdlib gate.
+	bc.refOnlyJars = refOnlyJars
 
 	// A-P2-1: keepKotlin was only set for Kotlin projects (--kt or
 	// Kotlin.Enabled), so a Java project whose dependencies contain
@@ -2764,8 +2803,15 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// Whatever the shape, the build must never again ship a green
 	// .aix that crashes on first use: if any extension class
 	// symbolically references kotlin/* but the merged jar carries no
-	// kotlin/* classes, fail loudly instead of shipping it.
-	if err := checkKotlinStdlibGate(sourcesJarPath, allDepJars, addedPaths); err != nil {
+	// kotlin/* classes, fail loudly instead of shipping it. The
+	// gate names the configured Kotlin version (A4-L1): the old
+	// literal "<version>" placeholder told the user nothing the
+	// fallback warning just above it did not already know.
+	ktVer := cfg.Kotlin.CompilerVersion
+	if ktVer == "" {
+		ktVer = utils.DefaultKtVersion
+	}
+	if err := checkKotlinStdlibGate(sourcesJarPath, allDepJars, addedPaths, ktVer); err != nil {
 		return "", err
 	}
 
@@ -2792,13 +2838,17 @@ type mergedClassOrigin struct {
 // MIT ships no kotlin and the stdlib must never be filtered out
 // (89840d9).
 //
-// A skipped class whose bytes differ from the copy that already
-// shipped is warned about loudly, naming the class and both jars:
-// the winner is merge order, so a reordered dependency list or a
-// version bump that changes resolution order silently swaps which
-// implementation ships, and the losing copy may be the newer one.
-// Identical bytes stay silent — the shipped class is byte-identical
-// either way, so there is nothing to lose and nothing to decide.
+// A skipped class — or .kotlin_module entry — whose bytes differ
+// from the copy that already shipped is warned about loudly,
+// naming the entry and both jars: the winner is merge order, so a
+// reordered dependency list or a version bump that changes
+// resolution order silently swaps which implementation ships, and
+// the losing copy may be the newer one. A differing module is
+// warned about for the same reason even though first-wins stays
+// (two module files cannot be merged): the dropped module's
+// top-level declarations vanish from kotlin-reflect. Identical
+// bytes stay silent — the shipped entry is byte-identical either
+// way, so there is nothing to lose and nothing to decide.
 func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, jarPath string, addedPaths map[string]bool, addedClassOrigins map[string]mergedClassOrigin, cfg *config.Config, providedClasses map[string]bool, compressMethod uint16) error {
 	for _, file := range depZr.File {
 		if file.FileInfo().IsDir() {
@@ -2820,25 +2870,37 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 		}
 
 		if addedPaths[file.Name] {
-			// A class already shipped by an earlier dependency
-			// jar: if this jar's copy differs, the build is
-			// about to ship one implementation while silently
-			// discarding another — say so, naming the class and
-			// both jars, like the whole-jar filter in
-			// deduplicateClasspathJars does. No origin is
-			// recorded for the extension's own classes (step 1),
-			// so a dependency copy of an author's own class
+			// An entry already shipped by an earlier jar: if this
+			// jar's copy differs, the build is about to ship one
+			// copy while silently discarding another — say so,
+			// naming the entry and both jars, like the whole-jar
+			// filter in deduplicateClasspathJars does. No origin
+			// is recorded for the extension's own classes (step
+			// 1), so a dependency copy of an author's own class
 			// stays silent: the author's code wins, and that is
 			// not a two-dependency collision. Identical bytes
-			// stay silent too (see the function comment).
-			if strings.HasSuffix(file.Name, ".class") {
-				if first, ok := addedClassOrigins[file.Name]; ok {
-					if rc, err := file.Open(); err == nil {
-						if data, err := io.ReadAll(rc); err == nil && sha256.Sum256(data) != first.sha {
+			// stay silent too (see the function comment). A4-L3:
+			// the same rule covers .kotlin_module entries — the
+			// old code compared bytes only for .class, so a
+			// same-named module with different bytes (every
+			// tool-built Kotlin module is named "main") was
+			// dropped silently, and kotlin-reflect then found
+			// none of the dropped module's top-level
+			// declarations. First-wins stays (two module files
+			// cannot be merged); the author hears about it
+			// instead. The extension's own module IS recorded
+			// in step 1, so a dependency's differing module
+			// dropped in its favour warns too.
+			if first, ok := addedClassOrigins[file.Name]; ok {
+				if rc, err := file.Open(); err == nil {
+					if data, err := io.ReadAll(rc); err == nil && sha256.Sum256(data) != first.sha {
+						if strings.HasSuffix(file.Name, ".class") {
 							bc.lgr.Warn(fmt.Sprintf("Duplicate class %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; if the dropped copy is the newer implementation, the extension may fail at runtime (NoSuchMethodError/NoSuchFieldError)", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
+						} else {
+							bc.lgr.Warn(fmt.Sprintf("Duplicate Kotlin module %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; the dropped module's top-level declarations will not be visible to kotlin-reflect at runtime", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
 						}
-						rc.Close()
 					}
+					rc.Close()
 				}
 			}
 			continue
@@ -2877,16 +2939,18 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 		}
 		addedPaths[file.Name] = true
 		// Record the winning copy so a later jar shipping the
-		// same class with different bytes can be reported (see
-		// the skip above). Only .class entries are tracked: a
-		// .kotlin_module duplicate is metadata, not an
-		// implementation, and the first-wins rule there is
-		// harmless. A class dropped by the MethodHandle filter
-		// just above never reaches this line, so it is never
-		// recorded as shipped — a later jar's copy of it merges
-		// as the first winner instead of warning against a copy
-		// that is not in the jar.
-		if strings.HasSuffix(file.Name, ".class") {
+		// same entry with different bytes can be reported (see
+		// the skip above). .kotlin_module entries are tracked too
+		// (A4-L3): a module duplicate is metadata, not an
+		// implementation, but first-wins there is NOT harmless —
+		// the dropped module's top-level declarations vanish
+		// from kotlin-reflect — so the same warning applies. A
+		// class dropped by the MethodHandle filter just above
+		// never reaches this line, so it is never recorded as
+		// shipped — a later jar's copy of it merges as the first
+		// winner instead of warning against a copy that is not
+		// in the jar.
+		if strings.HasSuffix(file.Name, ".class") || isKotlinModule {
 			addedClassOrigins[file.Name] = mergedClassOrigin{jar: jarPath, sha: sha256.Sum256(data)}
 		}
 
@@ -2939,6 +3003,27 @@ func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin boo
 	}
 	jars, err := bc.lib.KotlinRuntimeJars(ktVer)
 	if err != nil {
+		// A4-L1: this fallback exists for exactly the case where
+		// no box holds the stdlib — a Java project whose merged
+		// dependency references kotlin/* while the stdlib is in
+		// no box (local jar with no POM; remote dep with
+		// provided/compileOnly stdlib). KotlinRuntimeJars has
+		// no live resolution path for that project: the stock
+		// kotlinc distribution is never downloaded, the
+		// build-libs box never receives the stdlib, and the
+		// sync only fetches it for Kotlin projects. So resolve
+		// it on demand here, into the build-libs box like the
+		// other dev coordinates, and retry once. A failed fetch
+		// (offline, unresolvable) keeps the old behaviour: warn
+		// and let the gate below fail loudly instead of
+		// shipping an extension that crashes on first use.
+		if ferr := bc.fetchKotlinStdlib(ktVer, cfg); ferr == nil {
+			jars, err = bc.lib.KotlinRuntimeJars(ktVer)
+		} else {
+			bc.lgr.Dbg(fmt.Sprintf("On-demand Kotlin stdlib fetch failed: %v", ferr))
+		}
+	}
+	if err != nil {
 		// Warn, don't fail: the gate below decides. A Kotlin
 		// project whose code never references kotlin/* (no Kotlin
 		// sources at all) builds fine without the stdlib; a
@@ -2966,6 +3051,35 @@ func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin boo
 	return nil
 }
 
+// fetchKotlinStdlib resolves org.jetbrains.kotlin:kotlin-stdlib:<ktVer>
+// into the build-libs box on demand, through the built-in Maven
+// engine (the same syncArtifacts path the sync uses for the other
+// dev coordinates). The resolved closure lands in the shared box,
+// so a later build — or a later project on the same machine —
+// finds it through KotlinRuntimeJars without fetching again. The
+// fetch is scoped to the stdlib coordinate only: no provided or
+// project state changes, and last_sync.json is untouched (the
+// stdlib is a build-time fallback, not a declared dependency).
+func (bc *BuildCommand) fetchKotlinStdlib(ktVer string, cfg *config.Config) error {
+	if bc.lib == nil || bc.lib.BuildLibsBox == nil {
+		return fmt.Errorf("build-libs cache is unavailable")
+	}
+	var repos []string
+	if cfg != nil {
+		repos = cfg.Repositories
+	}
+	coord := "org.jetbrains.kotlin:kotlin-stdlib:" + ktVer
+	dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
+	res := resolver.NewArtifactResolver(repos)
+	defer res.CloseHttpConn()
+	bc.lgr.Info("Resolving " + coord + " (Kotlin stdlib fallback)")
+	coords := map[resolver.Scope][]string{resolver.ScopeCompile: {coord}}
+	if _, err := dc.syncArtifacts(res, bc.lib.BuildLibsBox, coords, nil, true, false); err != nil {
+		return err
+	}
+	return nil
+}
+
 // checkKotlinStdlibGate fails the build loudly when any extension
 // class symbolically references the Kotlin standard library but the
 // merged jar carries no kotlin/* classes at all. The reference check
@@ -2977,7 +3091,7 @@ func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin boo
 // missing runtime jars, a filter regression), on every shrink path:
 // R8 and ProGuard run after the merge and can only shrink what is
 // there, never restore what is missing.
-func checkKotlinStdlibGate(sourcesJarPath string, depJarPaths []string, addedPaths map[string]bool) error {
+func checkKotlinStdlibGate(sourcesJarPath string, depJarPaths []string, addedPaths map[string]bool, ktVer string) error {
 	for name := range addedPaths {
 		if strings.HasPrefix(name, "kotlin/") && strings.HasSuffix(name, ".class") {
 			return nil
@@ -3001,7 +3115,7 @@ func checkKotlinStdlibGate(sourcesJarPath string, depJarPaths []string, addedPat
 		if err != nil || !classRefsKotlin(data) {
 			continue
 		}
-		return fmt.Errorf("extension class %s references the Kotlin standard library (kotlin/*) but no kotlin/* classes were merged into AndroidRuntime.jar — MIT's App Inventor runtime does not provide the stdlib, so the extension would crash with NoClassDefFoundError on first use; declare 'org.jetbrains.kotlin:kotlin-stdlib:<version>' under dependencies: in aixfy.yml so it is bundled", file.Name)
+		return fmt.Errorf("extension class %s references the Kotlin standard library (kotlin/*) but no kotlin/* classes were merged into AndroidRuntime.jar — MIT's App Inventor runtime does not provide the stdlib, so the extension would crash with NoClassDefFoundError on first use; declare 'org.jetbrains.kotlin:kotlin-stdlib:%s' under dependencies: in aixfy.yml so it is bundled", file.Name, ktVer)
 	}
 	// FP2-2: the gate used to inspect only the extension's own
 	// classes, so a Java project depending on a Kotlin-written
@@ -3013,7 +3127,7 @@ func checkKotlinStdlibGate(sourcesJarPath string, depJarPaths []string, addedPat
 	// already bundled it (in which case the addedPaths check at
 	// the top returned nil).
 	if refClass, refJar, found := mergedJarsRefKotlin(depJarPaths); found {
-		return fmt.Errorf("dependency class %s (in %s) references the Kotlin standard library (kotlin/*) but no kotlin/* classes were merged into AndroidRuntime.jar — MIT's App Inventor runtime does not provide the stdlib, so the extension would crash with NoClassDefFoundError on first use; declare 'org.jetbrains.kotlin:kotlin-stdlib:<version>' under dependencies: in aixfy.yml so it is bundled", refClass, kotlinRefJarLabel(refJar))
+		return fmt.Errorf("dependency class %s (in %s) references the Kotlin standard library (kotlin/*) but no kotlin/* classes were merged into AndroidRuntime.jar — MIT's App Inventor runtime does not provide the stdlib, so the extension would crash with NoClassDefFoundError on first use; declare 'org.jetbrains.kotlin:kotlin-stdlib:%s' under dependencies: in aixfy.yml so it is bundled", refClass, kotlinRefJarLabel(refJar), ktVer)
 	}
 	return nil
 }
@@ -6034,7 +6148,16 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 	// it from its output and its pg-compat parser rejects
 	// -keepresourcefiles, so execR8 snapshots it before R8 runs
 	// and re-adds it to the shrunk jar afterwards.)
-	if bc.keepKotlin {
+	// A4-L2: the same two rules are needed when kotlin-reflect
+	// ships whole (shared_deps / resource AAR shipped as-is) even
+	// when keepKotlin is false — the merged jar's Kotlin classes
+	// then came only from the stdlib fallback, so the flip never
+	// fired, but ProGuard still strips their @Metadata by default
+	// while a working reflect implementation ships in the same
+	// .aix. (The ASM strip hatch covers the same case on both
+	// shrinker paths; these rules cover ProGuard's own annotation
+	// stripping.)
+	if bc.keepKotlin || bc.refOnlyHasKotlinReflect() {
 		rules = append(rules, "-keepattributes RuntimeVisibleAnnotations")
 		rules = append(rules, "-keep class kotlin.Metadata { *; }")
 	}

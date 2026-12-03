@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"aixfy/pkg/resolver"
 )
 
 // Tests for the round-3 P2 Auditor C fixes.
@@ -64,9 +66,43 @@ func TestKotlinRuntimeJarsRequiresStdlib(t *testing.T) {
 	}
 }
 
-// C2: the kapt fallback must match the exact kapt jar name —
-// annotations-13.0.jar merely contains "annotation" and is not an
-// annotation processor.
+// A4-L1: the stdlib's home as a dev dependency is the provided box
+// (ensureKotlinDevDeps fetches it there), so KotlinRuntimeJars
+// must consult that box too — a stdlib an older sync fetched there
+// used to be invisible to the fallback, which then warned and let
+// the gate fail the build.
+func TestKotlinRuntimeJarsFindsStdlibInProvidedBox(t *testing.T) {
+	ls := fakeKotlincLib(t, "2.4.21", "annotations-13.0.jar")
+	if jars, err := ls.KotlinRuntimeJars("2.4.21"); err == nil {
+		t.Fatalf("no stdlib in any box but KotlinRuntimeJars succeeded with %v", jars)
+	}
+
+	// Seed the provided box with the stdlib, the way a sync does.
+	fakeJar := filepath.Join(t.TempDir(), "kotlin-stdlib-2.4.21.jar")
+	if err := os.WriteFile(fakeJar, []byte("fake stdlib"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	coord := "org.jetbrains.kotlin:kotlin-stdlib:2.4.21"
+	if err := ls.Ai2ProvidedDepsBox.Put(coord, resolver.Artifact{
+		Coordinate:   coord,
+		Scope:        resolver.ScopeCompile,
+		ArtifactFile: fakeJar,
+		Packaging:    "jar",
+	}); err != nil {
+		t.Fatalf("seeding the provided box: %v", err)
+	}
+	jars, err := ls.KotlinRuntimeJars("2.4.21")
+	if err != nil {
+		t.Fatalf("stdlib in the provided box but KotlinRuntimeJars failed: %v", err)
+	}
+	// The kotlinc lib dir's annotations-13.0.jar rides along (it
+	// was already in `jars` when the lib-dir lookup fell through
+	// to the cache); the stdlib itself must come from the
+	// provided box.
+	if len(jars) != 2 || jars[1] != fakeJar {
+		t.Fatalf("want [annotations, provided-box stdlib %q], got %v", fakeJar, jars)
+	}
+}
 func TestKaptJarsRejectsAnnotationsJar(t *testing.T) {
 	ls := fakeKotlincLib(t, "2.4.21", "annotations-13.0.jar")
 	if jars, err := ls.KaptJars("2.4.21"); err == nil {

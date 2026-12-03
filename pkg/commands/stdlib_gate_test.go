@@ -221,20 +221,20 @@ func TestCheckKotlinStdlibGate(t *testing.T) {
 	// Stdlib merged: gate passes whatever the code references.
 	merged := map[string]bool{"kotlin/jvm/internal/Intrinsics.class": true}
 	sources := makeSourcesJar(t, map[string][]byte{"com/example/Kt.class": real})
-	if err := checkKotlinStdlibGate(sources, nil, merged); err != nil {
+	if err := checkKotlinStdlibGate(sources, nil, merged, "2.4.21"); err != nil {
 		t.Fatalf("gate fired with the stdlib merged: %v", err)
 	}
 
 	// No stdlib merged, code references kotlin: gate fails loudly.
-	if err := checkKotlinStdlibGate(sources, nil, map[string]bool{}); err == nil {
+	if err := checkKotlinStdlibGate(sources, nil, map[string]bool{}, "2.4.21"); err == nil {
 		t.Fatal("gate passed with kotlin references and no kotlin classes merged")
-	} else if !strings.Contains(err.Error(), "NoClassDefFoundError") || !strings.Contains(err.Error(), "dependencies:") {
-		t.Fatalf("gate error must name the crash and the fix, got: %v", err)
+	} else if !strings.Contains(err.Error(), "NoClassDefFoundError") || !strings.Contains(err.Error(), "dependencies:") || !strings.Contains(err.Error(), "kotlin-stdlib:2.4.21") {
+		t.Fatalf("gate error must name the crash, the fix and the stdlib version, got: %v", err)
 	}
 
 	// No stdlib merged, code references nothing kotlin: gate passes.
 	plainSources := makeSourcesJar(t, map[string][]byte{"com/example/Plain.class": plain})
-	if err := checkKotlinStdlibGate(plainSources, nil, map[string]bool{}); err != nil {
+	if err := checkKotlinStdlibGate(plainSources, nil, map[string]bool{}, "2.4.21"); err != nil {
 		t.Fatalf("gate fired with no kotlin references: %v", err)
 	}
 
@@ -243,18 +243,18 @@ func TestCheckKotlinStdlibGate(t *testing.T) {
 	// Kotlin-written lib whose POM scopes the stdlib as provided).
 	// The error names the dependency class and its jar.
 	kotlinLib := makeSourcesJar(t, map[string][]byte{"com/lib/KtLib.class": real})
-	if err := checkKotlinStdlibGate(plainSources, []string{kotlinLib}, map[string]bool{}); err == nil {
+	if err := checkKotlinStdlibGate(plainSources, []string{kotlinLib}, map[string]bool{}, "2.4.21"); err == nil {
 		t.Fatal("gate passed with a dependency class referencing kotlin and no kotlin classes merged")
 	} else if !strings.Contains(err.Error(), "com/lib/KtLib.class") || !strings.Contains(err.Error(), "NoClassDefFoundError") {
 		t.Fatalf("gate error must name the dependency class and the crash, got: %v", err)
 	}
 	// Stdlib merged: the same dependency passes.
-	if err := checkKotlinStdlibGate(plainSources, []string{kotlinLib}, merged); err != nil {
+	if err := checkKotlinStdlibGate(plainSources, []string{kotlinLib}, merged, "2.4.21"); err != nil {
 		t.Fatalf("gate fired with the stdlib merged and a kotlin-referencing dependency: %v", err)
 	}
 	// A dependency referencing nothing kotlin passes.
 	plainLib := makeSourcesJar(t, map[string][]byte{"com/lib/Plain.class": plain})
-	if err := checkKotlinStdlibGate(plainSources, []string{plainLib}, map[string]bool{}); err != nil {
+	if err := checkKotlinStdlibGate(plainSources, []string{plainLib}, map[string]bool{}, "2.4.21"); err != nil {
 		t.Fatalf("gate fired with a plain dependency: %v", err)
 	}
 }
@@ -1172,6 +1172,34 @@ func TestKtDepsOldShapeBundlesStdlib(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(tmp, "KtDepsOld", "aixfy.yml")); err != nil || !strings.Contains(string(data), "compile_time:\n  - 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'") {
 		t.Fatalf("old-shape rewrite did not apply (err %v)", err)
 	}
+	assertStdlibBundled(t, aixPath)
+}
+
+// TestJavaProjectWithKotlinRefDepBundlesStdlib (A4-L1) proves the
+// stdlib fallback can actually resolve: a Java project whose only
+// Kotlin contact is a local dependency jar referencing kotlin/*
+// (no stdlib in any box on a cold install) must bundle the stdlib
+// instead of failing at the gate. Before the fix the fallback
+// warned "Could not resolve the Kotlin runtime libraries" and the
+// gate failed the build; the fix fetches the stdlib on demand
+// into the build-libs box. A plain (unshrunk) build, so
+// Intrinsics survives under its real name for the assertion —
+// the gate runs before shrinking either way. Gated on
+// AIXFY_TEST_FULL=1 like the old-shape test above: a full build
+// is minutes, and the default suite covers the fallback through
+// the unit tests.
+func TestJavaProjectWithKotlinRefDepBundlesStdlib(t *testing.T) {
+	if os.Getenv("AIXFY_TEST_FULL") == "" {
+		t.Skip("set AIXFY_TEST_FULL=1 to run the Kotlin-ref build (a ~2 minute build)")
+	}
+	root := repoRoot(t)
+	fixture := filepath.Join(testProjectsDir(t), "KtMetaTest")
+	if _, err := os.Stat(filepath.Join(fixture, "aixfy.yml")); err != nil {
+		t.Skipf("KtMetaTest fixture not found at %s", fixture)
+	}
+	tmp := t.TempDir()
+	bin := buildAixfyBinary(t, root, tmp)
+	aixPath := buildKtDepsCopy(t, bin, fixture, tmp, "KtMetaTest", nil)
 	assertStdlibBundled(t, aixPath)
 }
 

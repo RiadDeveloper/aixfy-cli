@@ -1615,17 +1615,20 @@ func (ls *LibService) KotlinRuntimeJars(ktVersion string) ([]string, error) {
 		}
 	}
 
-	// Fallback to checking caches
+	// Fallback to checking caches, in order: the build-libs box
+	// (other dev coordinates live there), the provided box (the
+	// stdlib's home as a dev dependency — ensureKotlinDevDeps
+	// fetches it there for Kotlin projects, so a stdlib an older
+	// sync fetched must be found here; A4-L1: this lookup was
+	// missing, so a provided-box stdlib never fed the fallback),
+	// then the extension box (a stdlib declared under
+	// dependencies: or pulled in transitively).
 	coord := "org.jetbrains.kotlin:kotlin-stdlib:" + ktVersion
-	if art, err := ls.BuildLibsBox.Get(coord); err == nil && art != nil {
-		ls.adjustArtifactPaths(art)
-		if cJar, err := art.ClassesJar(); err == nil && cJar != "" {
-			jars = append(jars, cJar)
-			return jars, nil
+	for _, box := range []*resolver.CacheBox{ls.BuildLibsBox, ls.Ai2ProvidedDepsBox, ls.ExtensionDepsBox} {
+		if box == nil {
+			continue
 		}
-	}
-	if ls.ExtensionDepsBox != nil {
-		if art, err := ls.ExtensionDepsBox.Get(coord); err == nil && art != nil {
+		if art, err := box.Get(coord); err == nil && art != nil {
 			ls.adjustArtifactPaths(art)
 			if cJar, err := art.ClassesJar(); err == nil && cJar != "" {
 				jars = append(jars, cJar)

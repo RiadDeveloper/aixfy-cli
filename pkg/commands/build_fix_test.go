@@ -485,6 +485,79 @@ func TestGatherProguardRulesDontwarnErrorProne(t *testing.T) {
 	}
 }
 
+// A4-L2: the reflect detector behind the strip hatch and the
+// ProGuard keep rules — a jar counts when it carries a
+// kotlin-reflect implementation class (jvm/internal or full); the
+// stdlib's own kotlin/reflect interfaces do not count, and an
+// unreadable jar counts as no-reflect.
+func TestRefOnlyHasKotlinReflect(t *testing.T) {
+	bc := &BuildCommand{}
+	if bc.refOnlyHasKotlinReflect() {
+		t.Fatal("empty refOnlyJars must not report reflect")
+	}
+	plain := makeTestClassJar(t, "com/example/Plain.class", "kotlin/reflect/KClass.class")
+	bc.refOnlyJars = []string{plain}
+	if bc.refOnlyHasKotlinReflect() {
+		t.Fatal("a ship-whole jar with only the stdlib's kotlin/reflect interfaces must not report reflect")
+	}
+	reflect := makeTestClassJar(t, "kotlin/reflect/jvm/internal/ReflectionFactory.class")
+	bc.refOnlyJars = []string{plain, reflect}
+	if !bc.refOnlyHasKotlinReflect() {
+		t.Fatal("a ship-whole jar with kotlin/reflect/jvm/internal must report reflect")
+	}
+	full := makeTestClassJar(t, "kotlin/reflect/full/KClasses.class")
+	bc.refOnlyJars = []string{full}
+	if !bc.refOnlyHasKotlinReflect() {
+		t.Fatal("a ship-whole jar with kotlin/reflect/full must report reflect")
+	}
+	bc.refOnlyJars = []string{filepath.Join(t.TempDir(), "missing.jar")}
+	if bc.refOnlyHasKotlinReflect() {
+		t.Fatal("an unreadable ship-whole jar must not report reflect")
+	}
+}
+
+// A4-L2: kotlin-reflect shipping whole (shared_deps / resource AAR
+// shipped as-is) must keep the @Metadata rules even when
+// keepKotlin is false — the merged jar's Kotlin classes then came
+// only from the stdlib fallback, so the flip never fired, but
+// ProGuard still strips their @Metadata by default while a working
+// reflect implementation ships in the same .aix.
+func TestGatherProguardRulesKeepsKotlinMetadataWhenReflectShipsWhole(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	reflectJar := makeTestClassJar(t, "kotlin/reflect/jvm/internal/ReflectionFactory.class")
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	bc.refOnlyJars = []string{reflectJar}
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "")
+	if err != nil {
+		t.Fatalf("gatherProguardRules: %v", err)
+	}
+	joined := strings.Join(rules, "\n")
+	for _, want := range []string{
+		"-keepattributes RuntimeVisibleAnnotations",
+		"-keep class kotlin.Metadata { *; }",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("gatherProguardRules missing %q with reflect in a ship-whole jar;\n got:\n%s", want, joined)
+		}
+	}
+	// Negative: a ship-whole jar without reflect adds nothing
+	// when keepKotlin is false.
+	plainJar := makeTestClassJar(t, "com/example/Plain.class")
+	bc2 := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	bc2.refOnlyJars = []string{plainJar}
+	rules2, err := bc2.gatherProguardRules(&config.Config{CollectRules: false}, "")
+	if err != nil {
+		t.Fatalf("gatherProguardRules: %v", err)
+	}
+	if strings.Contains(strings.Join(rules2, "\n"), "-keep class kotlin.Metadata") {
+		t.Errorf("gatherProguardRules kept kotlin.Metadata with no reflect anywhere and keepKotlin false;\n got:\n%s", strings.Join(rules2, "\n"))
+	}
+}
+
 // R3-P1-1: with no dependency manifests the extension's own manifest
 // components must still get keep rules. getManifestClasses falls back
 // to src/AndroidManifest.xml when no merged manifest exists, and

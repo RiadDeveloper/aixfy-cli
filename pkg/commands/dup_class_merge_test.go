@@ -2,6 +2,7 @@ package commands
 
 import (
 	"archive/zip"
+	"crypto/sha256"
 	"io"
 	"os"
 	"path/filepath"
@@ -201,5 +202,142 @@ func TestMergeJarEntriesSilentWhenDependencyDuplicatesOwnClass(t *testing.T) {
 	}
 	if strings.Contains(out, "Duplicate class") {
 		t.Fatalf("a dependency copy of the author's own class must stay silent; got:\n%s", out)
+	}
+}
+
+// A4-L3 (review 2026-12-03): the C-1 byte-compare warning covered
+// .class only, so a duplicate .kotlin_module with different bytes
+// was silently first-wins. Every tool-built Kotlin module is named
+// "main", so any Kotlin dep built with the same default ships the
+// same META-INF/main.kotlin_module with different content — and
+// the dropped module's top-level declarations vanish from
+// kotlin-reflect. The merge now warns naming the module and both
+// jars, like a duplicate class. First-wins stays (two module
+// files cannot be merged); identical bytes stay silent.
+
+func TestMergeJarEntriesWarnsOnDuplicateKotlinModuleDifferentContent(t *testing.T) {
+	dir := t.TempDir()
+	jarA := filepath.Join(dir, "mod-a.jar")
+	jarB := filepath.Join(dir, "mod-b.jar")
+	writeDupTestJar(t, jarA, map[string][]byte{
+		"META-INF/main.kotlin_module": []byte("module A bytes"),
+		"com/example/a/A.class":       []byte("only A"),
+	})
+	writeDupTestJar(t, jarB, map[string][]byte{
+		"META-INF/main.kotlin_module": []byte("module B bytes"),
+		"com/example/b/B.class":       []byte("only B"),
+	})
+	cfg := config.NewDefaultConfig()
+	cfg.MinSDK = 26
+	bc := &BuildCommand{lgr: services.NewLogger()}
+	bc.keepKotlin = true
+	mergedPath := filepath.Join(dir, "merged.jar")
+	mf, err := os.Create(mergedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(mf)
+	addedPaths := make(map[string]bool)
+	origins := make(map[string]mergedClassOrigin)
+	mergeDupTestJar(t, bc, zw, jarA, addedPaths, origins, cfg)
+	out := captureStdout(t, func() {
+		mergeDupTestJar(t, bc, zw, jarB, addedPaths, origins, cfg)
+	})
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := mf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"META-INF/main.kotlin_module", "mod-a.jar", "mod-b.jar"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("duplicate-module warning must name the module and both jars; got:\n%s", out)
+		}
+	}
+	merged := readDupTestJar(t, mergedPath)
+	if got := string(merged["META-INF/main.kotlin_module"]); got != "module A bytes" {
+		t.Fatalf("merged main.kotlin_module = %q, want the first jar's copy %q", got, "module A bytes")
+	}
+}
+
+func TestMergeJarEntriesSilentOnDuplicateKotlinModuleIdenticalContent(t *testing.T) {
+	dir := t.TempDir()
+	jarA := filepath.Join(dir, "mod-a.jar")
+	jarB := filepath.Join(dir, "mod-b.jar")
+	writeDupTestJar(t, jarA, map[string][]byte{
+		"META-INF/main.kotlin_module": []byte("same module bytes"),
+	})
+	writeDupTestJar(t, jarB, map[string][]byte{
+		"META-INF/main.kotlin_module": []byte("same module bytes"),
+	})
+	cfg := config.NewDefaultConfig()
+	cfg.MinSDK = 26
+	bc := &BuildCommand{lgr: services.NewLogger()}
+	bc.keepKotlin = true
+	mergedPath := filepath.Join(dir, "merged.jar")
+	mf, err := os.Create(mergedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(mf)
+	addedPaths := make(map[string]bool)
+	origins := make(map[string]mergedClassOrigin)
+	mergeDupTestJar(t, bc, zw, jarA, addedPaths, origins, cfg)
+	out := captureStdout(t, func() {
+		mergeDupTestJar(t, bc, zw, jarB, addedPaths, origins, cfg)
+	})
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := mf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Duplicate Kotlin module") {
+		t.Fatalf("identical duplicate module bytes must stay silent; got:\n%s", out)
+	}
+}
+
+// The extension's own module is the first-wins origin (step 1
+// records it), so a dependency shipping a same-named module with
+// different bytes warns — unlike a dependency copy of the author's
+// own class, which stays silent: the dependency's module is a
+// different module sharing the default name "main", not a copy of
+// the author's code.
+func TestMergeJarEntriesWarnsWhenDependencyDuplicatesOwnKotlinModule(t *testing.T) {
+	dir := t.TempDir()
+	jarB := filepath.Join(dir, "mod-b.jar")
+	writeDupTestJar(t, jarB, map[string][]byte{
+		"META-INF/main.kotlin_module": []byte("dependency module bytes"),
+	})
+	cfg := config.NewDefaultConfig()
+	cfg.MinSDK = 26
+	bc := &BuildCommand{lgr: services.NewLogger()}
+	bc.keepKotlin = true
+	mergedPath := filepath.Join(dir, "merged.jar")
+	mf, err := os.Create(mergedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(mf)
+	// Step 1 already merged the author's own module, and recorded
+	// it as the origin.
+	ownJar := filepath.Join(dir, "sources.jar")
+	addedPaths := map[string]bool{"META-INF/main.kotlin_module": true}
+	origins := map[string]mergedClassOrigin{
+		"META-INF/main.kotlin_module": {jar: ownJar, sha: sha256.Sum256([]byte("own module bytes"))},
+	}
+	out := captureStdout(t, func() {
+		mergeDupTestJar(t, bc, zw, jarB, addedPaths, origins, cfg)
+	})
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := mf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"META-INF/main.kotlin_module", "sources.jar", "mod-b.jar"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("duplicate-module warning must name the module and both jars; got:\n%s", out)
+		}
 	}
 }

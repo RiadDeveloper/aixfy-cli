@@ -19,8 +19,17 @@ public class StripDebug {
         // @Metadata. When its implementation is in the jar, some
         // code in the jar may reflect over Kotlin classes, so
         // leave every @Metadata alone (debug attributes are still
-        // stripped).
-        boolean keepMetadata = hasKotlinReflect(jarPath);
+        // stripped). A4-L2: kotlin-reflect can also ship whole
+        // without merging — a shared_deps jar or a resource AAR
+        // shipped as-is — so the caller passes those jars as
+        // extra arguments (after the mode token) and they are
+        // scanned too; the merged jar alone no longer decides.
+        java.util.List<Path> reflectJars = new java.util.ArrayList<>();
+        reflectJars.add(jarPath);
+        for (int i = metaOnly ? 2 : 1; i < args.length; i++) {
+            reflectJars.add(Paths.get(args[i]));
+        }
+        boolean keepMetadata = hasKotlinReflect(reflectJars);
         Path tempJarPath = jarPath.resolveSibling(jarPath.getFileName().toString().replace(".jar", "_temp.jar"));
         int strippedClasses = 0;
         int skippedClasses = 0;
@@ -77,25 +86,30 @@ public class StripDebug {
                     : (metadataDropped > 0 ? "; kotlin.Metadata dropped from " + metadataDropped + " classes" : "")));
     }
 
-    // True when the jar carries kotlin-reflect's implementation:
-    // kotlin/reflect/jvm/internal (the reflection engine) or
-    // kotlin/reflect/full (member introspection). The stdlib's own
-    // kotlin/reflect interfaces (KClass, KCallable, ...) do not
-    // count — they cannot read @Metadata. A jar that cannot be
-    // opened is reported as no-reflect here; the main loop fails
-    // loudly on it moments later, so this never hides a bad jar.
-    private static boolean hasKotlinReflect(Path jarPath) {
-        try (ZipFile zf = new ZipFile(jarPath.toFile())) {
-            java.util.Enumeration<? extends ZipEntry> entries = zf.entries();
-            while (entries.hasMoreElements()) {
-                String name = entries.nextElement().getName();
-                if (name.startsWith("kotlin/reflect/jvm/internal/")
-                        || name.startsWith("kotlin/reflect/full/")) {
-                    return true;
+    // True when any of the jars carries kotlin-reflect's
+    // implementation: kotlin/reflect/jvm/internal (the reflection
+    // engine) or kotlin/reflect/full (member introspection). The
+    // stdlib's own kotlin/reflect interfaces (KClass, KCallable,
+    // ...) do not count — they cannot read @Metadata. A jar that
+    // cannot be opened is reported as no-reflect here; the main
+    // loop fails loudly on the merged jar moments later, so this
+    // never hides a bad jar. An extra jar that cannot be opened
+    // is skipped the same way: it only feeds this decision, never
+    // the strip itself.
+    private static boolean hasKotlinReflect(java.util.List<Path> jarPaths) {
+        for (Path jarPath : jarPaths) {
+            try (ZipFile zf = new ZipFile(jarPath.toFile())) {
+                java.util.Enumeration<? extends ZipEntry> entries = zf.entries();
+                while (entries.hasMoreElements()) {
+                    String name = entries.nextElement().getName();
+                    if (name.startsWith("kotlin/reflect/jvm/internal/")
+                            || name.startsWith("kotlin/reflect/full/")) {
+                        return true;
+                    }
                 }
+            } catch (Exception e) {
+                // Fall through: not determinable, treat as absent.
             }
-        } catch (Exception e) {
-            // Fall through: not determinable, treat as absent.
         }
         return false;
     }

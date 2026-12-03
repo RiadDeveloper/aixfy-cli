@@ -315,19 +315,14 @@ public class MetaSer {
 }
 `
 
-func testMetadataJar(t *testing.T, withReflect bool, mode string) (dir, jarPath, metaPayload string) {
+// buildMetadataJar compiles the @Metadata fixtures into meta.jar
+// (no stripping yet): MetaPlain carries @Metadata with a 2 KB d2
+// payload, MetaSer carries @Metadata plus @Serializable, and
+// withReflect adds a kotlin-reflect implementation class to the
+// jar. testMetadataJar runs the strip tool over the result.
+func buildMetadataJar(t *testing.T, withReflect bool) (dir, jarPath, metaPayload string) {
 	t.Helper()
-	java := testJDKTool(t, "java")
-	_ = java
 	javac := testJDKTool(t, "javac")
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	asmJar := filepath.Join(filepath.Dir(thisFile), "..", "..", "tools", "asm-9.11.1.jar")
-	if _, err := os.Stat(asmJar); err != nil {
-		t.Fatalf("asm-9.11.1.jar is missing from tools/: %v", err)
-	}
 
 	dir = t.TempDir()
 	// A 2 KB d2 payload with a marker the test can grep for in the
@@ -409,6 +404,24 @@ func testMetadataJar(t *testing.T, withReflect bool, mode string) (dir, jarPath,
 		t.Fatal(err)
 	}
 
+	return dir, jarPath, metaPayload
+}
+
+// testMetadataJar builds the fixture jar and runs the strip tool
+// over it (mode "" for the full pass, "meta-only" for the
+// pre-shrink pass), returning the stripped jar.
+func testMetadataJar(t *testing.T, withReflect bool, mode string) (dir, jarPath, metaPayload string) {
+	t.Helper()
+	java := testJDKTool(t, "java")
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	asmJar := filepath.Join(filepath.Dir(thisFile), "..", "..", "tools", "asm-9.11.1.jar")
+	if _, err := os.Stat(asmJar); err != nil {
+		t.Fatalf("asm-9.11.1.jar is missing from tools/: %v", err)
+	}
+	dir, jarPath, metaPayload = buildMetadataJar(t, withReflect)
 	toolPath := filepath.Join(dir, "StripDebug.java")
 	if err := os.WriteFile(toolPath, []byte(stripDebugJava), 0644); err != nil {
 		t.Fatal(err)
@@ -417,7 +430,7 @@ func testMetadataJar(t *testing.T, withReflect bool, mode string) (dir, jarPath,
 	if mode != "" {
 		toolArgs = append(toolArgs, mode)
 	}
-	cmd = exec.Command(java, toolArgs...)
+	cmd := exec.Command(java, toolArgs...)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("strip tool: %v\n%s", err, out)
@@ -501,6 +514,72 @@ func TestStripKeepsKotlinMetadataWithReflect(t *testing.T) {
 	plainAfter := testJavapAttrs(t, java, jarPath, "MetaPlain")
 	if !strings.Contains(plainAfter, "kotlin.Metadata") {
 		t.Errorf("MetaPlain lost kotlin.Metadata even though kotlin-reflect is in the jar:\n%s", plainAfter)
+	}
+}
+
+// TestStripKeepsKotlinMetadataWithReflectInSeparateJar (A4-L2):
+// kotlin-reflect can ship whole — a shared_deps jar or a resource
+// AAR shipped as-is — without merging, so the merged jar alone
+// carries no reflect classes. The strip tool must still leave
+// every @Metadata alone when such a jar is passed to it as an
+// extra argument (the pre-shrink meta-only pass and the full
+// post-R8 pass alike). Without the extra jar the same input loses
+// its @Metadata (TestStripDropsKotlinMetadata).
+func TestStripKeepsKotlinMetadataWithReflectInSeparateJar(t *testing.T) {
+	for _, mode := range []string{"", "meta-only"} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			java := testJDKTool(t, "java")
+			_, thisFile, _, ok := runtime.Caller(0)
+			if !ok {
+				t.Fatal("runtime.Caller failed")
+			}
+			asmJar := filepath.Join(filepath.Dir(thisFile), "..", "..", "tools", "asm-9.11.1.jar")
+			if _, err := os.Stat(asmJar); err != nil {
+				t.Fatalf("asm-9.11.1.jar is missing from tools/: %v", err)
+			}
+			_, jarPath, _ := buildMetadataJar(t, false)
+			// A separate jar carrying only a kotlin-reflect
+			// implementation class: the merged jar has none.
+			reflectJar := filepath.Join(filepath.Dir(jarPath), "reflect.jar")
+			f, err := os.Create(reflectJar)
+			if err != nil {
+				t.Fatal(err)
+			}
+			zw := zip.NewWriter(f)
+			hdr := &zip.FileHeader{Name: "kotlin/reflect/jvm/internal/ReflectionFactory.class", Method: zip.Deflate}
+			hdr.SetModTime(time.Date(1980, time.January, 1, 0, 0, 0, 0, time.UTC))
+			w, err := zw.CreateHeader(hdr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte("fake reflect class")); err != nil {
+				t.Fatal(err)
+			}
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			toolPath := filepath.Join(filepath.Dir(jarPath), "StripDebug.java")
+			if err := os.WriteFile(toolPath, []byte(stripDebugJava), 0644); err != nil {
+				t.Fatal(err)
+			}
+			toolArgs := []string{"-cp", asmJar, toolPath, jarPath}
+			if mode != "" {
+				toolArgs = append(toolArgs, mode)
+			}
+			toolArgs = append(toolArgs, reflectJar)
+			cmd := exec.Command(java, toolArgs...)
+			cmd.Dir = filepath.Dir(jarPath)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("strip tool: %v\n%s", err, out)
+			}
+			plainAfter := testJavapAttrs(t, java, jarPath, "MetaPlain")
+			if !strings.Contains(plainAfter, "kotlin.Metadata") {
+				t.Errorf("MetaPlain lost kotlin.Metadata even though kotlin-reflect is in the separate jar (mode %q):\n%s", mode, plainAfter)
+			}
+		})
 	}
 }
 

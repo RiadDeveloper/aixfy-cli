@@ -142,6 +142,13 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 		os.Remove(outPath)
 		return fmt.Errorf("relocation failed: %w", err)
 	}
+	// A4-L4: a relocated Kotlin library's .kotlin_module entries
+	// name pre-relocation classes — drop the stale ones (with a
+	// loud warning) instead of shipping them into the .aix.
+	if _, err := dropStaleKotlinModules(outPath, classes, func(msg string) { bc.lgr.Warn(msg) }); err != nil {
+		os.Remove(outPath)
+		return fmt.Errorf("failed to drop stale Kotlin modules after relocation: %w", err)
+	}
 	// Install atomically, but do NOT normalize: the relocator's output
 	// is already reproducible — its entries carry pinned 1980-01-01
 	// timestamps, a zero extended-timestamp extra field, and sorted
