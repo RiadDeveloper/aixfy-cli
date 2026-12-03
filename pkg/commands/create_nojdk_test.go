@@ -99,7 +99,14 @@ func TestCreateFallsBackToPATHJDKOnJREJavaHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace.json was not written even though a JDK is on PATH: %v", err)
 	}
-	if !strings.Contains(string(ws), filepath.ToSlash(pathJDK)) {
+	// workspace.json names the JDK the way production resolved it:
+	// jdkHomeFromPATH runs filepath.EvalSymlinks, which expands
+	// 8.3 short names on Windows — so the file carries the long
+	// form (C:\Users\runneradmin\...) while the test's path is the
+	// short form (C:\Users\RUNNER~1\...) from t.TempDir(). Compare
+	// folded (long-path expansion + case-fold, like
+	// normalizePathForCompare) on both sides. (CI run 47005857142.)
+	if !strings.Contains(strings.ToLower(string(ws)), filepath.ToSlash(normalizePathForCompare(pathJDK))) {
 		t.Errorf("workspace.json does not name the PATH JDK %s:\n%s", pathJDK, ws)
 	}
 }

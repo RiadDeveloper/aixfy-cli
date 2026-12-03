@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,6 +39,24 @@ func makeFakeJDK(t *testing.T, dir, name string, exes ...string) string {
 		}
 	}
 	return jdk
+}
+
+// normalizeTestPath folds a path the way production resolves it:
+// jdkHomeFromPATH runs filepath.EvalSymlinks, which expands 8.3
+// short names on Windows — so a TempDir path spelled RUNNER~1
+// never equals the long form production returns unless both sides
+// are canonicalized first. (CI run 47005857142: the fallback
+// returned C:\Users\runneradmin\... while the test expected
+// C:\Users\RUNNER~1\... — same directory, different spelling.
+// Production is correct; the test must fold.) On non-Windows
+// EvalSymlinks is still the right fold: it resolves the /tmp
+// symlink macOS puts under TempDir paths the same way.
+func normalizeTestPath(t *testing.T, p string) string {
+	t.Helper()
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		p = resolved
+	}
+	return strings.ToLower(filepath.Clean(p))
 }
 
 func TestJavaHomeValidJDK(t *testing.T) {
@@ -184,7 +203,10 @@ func TestJavaHomeDirWithPATHFallback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fallback must resolve the PATH JDK, got: %v", err)
 		}
-		if home != pathJDK {
+		// Fold both sides: production returns the EvalSymlinks
+		// (long) form, the test's path is the TempDir (short)
+		// form — same directory, different spelling.
+		if normalizeTestPath(t, home) != normalizeTestPath(t, pathJDK) {
 			t.Errorf("fallback = %q, want %q", home, pathJDK)
 		}
 	})
@@ -196,7 +218,7 @@ func TestJavaHomeDirWithPATHFallback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fallback must resolve the PATH JDK, got: %v", err)
 		}
-		if home != pathJDK {
+		if normalizeTestPath(t, home) != normalizeTestPath(t, pathJDK) {
 			t.Errorf("fallback = %q, want %q", home, pathJDK)
 		}
 	})
@@ -220,7 +242,11 @@ func TestJavaHomeDirWithPATHFallback(t *testing.T) {
 		if err == nil {
 			t.Fatal("no JDK anywhere must fail")
 		}
-		if !strings.Contains(err.Error(), jre) || !strings.Contains(err.Error(), "javac") {
+		// The error formats JAVA_HOME with %q, so the path appears
+		// with doubled backslashes — match its quoted form, not
+		// the raw path. (CI run 47005857142: the raw jre string
+		// never matches the %q-escaped error text.)
+		if !strings.Contains(err.Error(), strconv.Quote(jre)) || !strings.Contains(err.Error(), "javac") {
 			t.Errorf("error %q must name the JRE JAVA_HOME and the missing javac", err.Error())
 		}
 		if !strings.Contains(err.Error(), "no JDK on PATH") {
