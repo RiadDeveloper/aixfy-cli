@@ -579,6 +579,13 @@ func (fs *FileService) javaHomeDirWithOverride(override string) (string, error) 
 		return javaHome, nil
 	}
 
+	return fs.jdkHomeFromPATH()
+}
+
+// jdkHomeFromPATH resolves the JDK from the `java` on PATH: the JDK
+// home is the parent of the parent of the resolved java binary, and
+// it must carry bin/javac (a JRE on PATH is not a JDK).
+func (fs *FileService) jdkHomeFromPATH() (string, error) {
 	exe, err := exec.LookPath("java")
 	if err != nil {
 		return "", fmt.Errorf("java binary not found in PATH: %v", err)
@@ -601,6 +608,50 @@ func (fs *FileService) javaHomeDirWithOverride(override string) (string, error) 
 		return "", fmt.Errorf("java on PATH (%s) is not a JDK: %v", exe, err)
 	}
 	return home, nil
+}
+
+// JavaHomeDirWithPATHFallback resolves the JDK the way JavaHomeDir
+// does, except an invalid JAVA_HOME falls back to the JDK on PATH
+// instead of erroring: a JAVA_HOME that points at a JRE (bin/java
+// but no bin/javac), a stale path, or a typo is not a JDK, but for
+// editor files (create's workspace.json) there is no build at
+// stake, and the PATH JDK is exactly what the JAVA_HOME-unset case
+// already resolves to. The fallback never applies to an explicit
+// project java_home: a pin must stay loud (build.go and doctor
+// fail on it), so a bad pin still errors here. On Android there
+// is no PATH JDK by design (the bundled JDK is the JDK), so the
+// fallback never runs there either.
+//
+// When no JDK is found anywhere, the error names both causes —
+// what JAVA_HOME pointed at and what was missing, and what the
+// PATH lookup found — instead of the bare "no JDK found" the
+// workspace writer used to report on its own.
+func (fs *FileService) JavaHomeDirWithPATHFallback() (string, error) {
+	home, err := fs.JavaHomeDir()
+	if err == nil {
+		return home, nil
+	}
+	// A project java_home is a pin, not a hint: never silently
+	// resolve it to a different JDK.
+	if strings.TrimSpace(fs.javaHomeOverride) != "" {
+		return "", err
+	}
+	// Android: the bundled JDK is the JDK, full stop — there is
+	// no PATH fallback to try.
+	if runtime.GOOS == "android" {
+		return "", err
+	}
+	// JAVA_HOME unset: JavaHomeDir already did the PATH lookup,
+	// so there is nothing left to fall back to — the error
+	// already names the PATH cause.
+	if strings.TrimSpace(os.Getenv("JAVA_HOME")) == "" {
+		return "", err
+	}
+	pathHome, pathErr := fs.jdkHomeFromPATH()
+	if pathErr == nil {
+		return pathHome, nil
+	}
+	return "", fmt.Errorf("%v; no JDK on PATH either (%v)", err, pathErr)
 }
 
 // checkJavac reports whether dir looks like a JDK (bin/javac present),

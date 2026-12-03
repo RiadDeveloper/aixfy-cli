@@ -424,8 +424,18 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	vscodeFailed := false
 	iconFailed := false
 	if editor == 3 || editor == 4 {
-		jdkHome, err := c.fs.JavaHomeDir()
-		if err != nil {
+		// The workspace file needs a JDK, but a bad JAVA_HOME must
+		// not hide the JDK on PATH: JavaHomeDir errors on a JRE /
+		// stale JAVA_HOME before any PATH lookup, and the old code
+		// swallowed that error into "" — so create warned "no JDK
+		// found" on machines that had a JDK all along (seen under
+		// a scripted pty, where JAVA_HOME often points at a JRE).
+		// Fall back to the PATH JDK here; only when no JDK exists
+		// anywhere does the workspace write fail, and then the
+		// warning names the actual cause (jdkErr) instead of the
+		// bare "no JDK found" updateKotlinWorkspace reports.
+		jdkHome, jdkErr := c.fs.JavaHomeDirWithPATHFallback()
+		if jdkErr != nil {
 			jdkHome = ""
 		}
 		if err := updateVSCodeSettings(projectDir, normalizedVSCodeJars, providedDepSourcesMap, jdkHome); err != nil {
@@ -446,7 +456,16 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		// unconditionally — create matches that.
 		if err := updateKotlinWorkspace(projectDir, normalizedVSCodeJars, providedDepSourcesMap, jdkHome); err != nil {
 			vscodeFailed = true
-			c.lgr.Warn(fmt.Sprintf("Could not write VS Code Kotlin workspace: %v", err))
+			if jdkErr != nil {
+				// updateKotlinWorkspace only knows jdkHome is
+				// empty, so its "no JDK found" hides whether
+				// JAVA_HOME pointed at a JRE, a stale path, or
+				// nothing was on PATH at all — report the cause
+				// the resolver actually found.
+				c.lgr.Warn(fmt.Sprintf("Could not write VS Code Kotlin workspace: %v — run `aixfy ide` once a JDK is installed to regenerate it", jdkErr))
+			} else {
+				c.lgr.Warn(fmt.Sprintf("Could not write VS Code Kotlin workspace: %v", err))
+			}
 		}
 	}
 

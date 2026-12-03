@@ -152,3 +152,106 @@ func TestJavaHomeConfigKey(t *testing.T) {
 		t.Errorf("JavaHome = %q, want %q", cfg.JavaHome, jdk)
 	}
 }
+
+// JavaHomeDirWithPATHFallback (scripted-pty create warning,
+// 2026-12-03): a JAVA_HOME that points at a JRE (bin/java but no
+// bin/javac), a stale path, or a typo falls back to the JDK on
+// PATH — the same JDK the JAVA_HOME-unset case resolves to —
+// instead of erroring before any PATH lookup. The strict
+// JavaHomeDir keeps erroring: build/doctor rely on it, so only
+// the fallback path forgives a bad JAVA_HOME. When no JDK exists
+// anywhere the error must name both causes.
+func TestJavaHomeDirWithPATHFallback(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := NewFileService(dir, NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pathJDK := makeFakeJDK(t, dir, "path-jdk", "java", "javac")
+	jre := makeFakeJDK(t, dir, "jre", "java")
+	emptyBin := filepath.Join(dir, "empty-bin")
+	if err := os.MkdirAll(emptyBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("JRE JAVA_HOME falls back to PATH JDK", func(t *testing.T) {
+		t.Setenv("JAVA_HOME", jre)
+		t.Setenv("PATH", filepath.Join(pathJDK, "bin"))
+		if _, err := fs.JavaHomeDir(); err == nil {
+			t.Fatal("JavaHomeDir must still fail on a JRE JAVA_HOME")
+		}
+		home, err := fs.JavaHomeDirWithPATHFallback()
+		if err != nil {
+			t.Fatalf("fallback must resolve the PATH JDK, got: %v", err)
+		}
+		if home != pathJDK {
+			t.Errorf("fallback = %q, want %q", home, pathJDK)
+		}
+	})
+
+	t.Run("stale JAVA_HOME falls back to PATH JDK", func(t *testing.T) {
+		t.Setenv("JAVA_HOME", filepath.Join(dir, "no-such-jdk"))
+		t.Setenv("PATH", filepath.Join(pathJDK, "bin"))
+		home, err := fs.JavaHomeDirWithPATHFallback()
+		if err != nil {
+			t.Fatalf("fallback must resolve the PATH JDK, got: %v", err)
+		}
+		if home != pathJDK {
+			t.Errorf("fallback = %q, want %q", home, pathJDK)
+		}
+	})
+
+	t.Run("valid JAVA_HOME unchanged", func(t *testing.T) {
+		t.Setenv("JAVA_HOME", pathJDK)
+		t.Setenv("PATH", emptyBin)
+		home, err := fs.JavaHomeDirWithPATHFallback()
+		if err != nil {
+			t.Fatalf("valid JAVA_HOME must resolve, got: %v", err)
+		}
+		if home != pathJDK {
+			t.Errorf("fallback = %q, want %q", home, pathJDK)
+		}
+	})
+
+	t.Run("no JDK anywhere names both causes", func(t *testing.T) {
+		t.Setenv("JAVA_HOME", jre)
+		t.Setenv("PATH", emptyBin)
+		_, err := fs.JavaHomeDirWithPATHFallback()
+		if err == nil {
+			t.Fatal("no JDK anywhere must fail")
+		}
+		if !strings.Contains(err.Error(), jre) || !strings.Contains(err.Error(), "javac") {
+			t.Errorf("error %q must name the JRE JAVA_HOME and the missing javac", err.Error())
+		}
+		if !strings.Contains(err.Error(), "no JDK on PATH") {
+			t.Errorf("error %q must name the failed PATH lookup", err.Error())
+		}
+	})
+
+	t.Run("JAVA_HOME unset and no JDK on PATH keeps the plain PATH error", func(t *testing.T) {
+		t.Setenv("JAVA_HOME", "")
+		t.Setenv("PATH", emptyBin)
+		_, err := fs.JavaHomeDirWithPATHFallback()
+		if err == nil {
+			t.Fatal("no JDK anywhere must fail")
+		}
+		if !strings.Contains(err.Error(), "not found in PATH") {
+			t.Errorf("error %q must be the plain PATH error", err.Error())
+		}
+		if strings.Contains(err.Error(), "either") {
+			t.Errorf("error %q must not claim a JAVA_HOME fallback was tried", err.Error())
+		}
+	})
+
+	t.Run("bad java_home pin never falls back", func(t *testing.T) {
+		t.Setenv("JAVA_HOME", "")
+		t.Setenv("PATH", filepath.Join(pathJDK, "bin"))
+		fs.SetJavaHome(jre)
+		defer fs.SetJavaHome("")
+		if _, err := fs.JavaHomeDirWithPATHFallback(); err == nil {
+			t.Fatal("a bad java_home pin must fail, never resolve to the PATH JDK")
+		} else if !strings.Contains(err.Error(), "java_home") {
+			t.Errorf("error %q must blame the java_home pin", err.Error())
+		}
+	})
+}
