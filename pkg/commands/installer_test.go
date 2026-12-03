@@ -84,28 +84,38 @@ func distManifest(t *testing.T, dist, manifest string, sig bool) {
 	}
 }
 
-func runInstallShDir(t *testing.T, home, dist, installDir string, args ...string) (string, error) {
+func runInstallShArgs(t *testing.T, home string, extraEnv []string, args ...string) (string, error) {
 	t.Helper()
 	// The repo root is two levels up from pkg/commands.
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmdArgs := append([]string{filepath.Join(repoRoot, "install.sh"), "--install-dir", installDir, "--from-dir", dist}, args...)
-	cmd := exec.Command("bash", cmdArgs...)
+	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot, "install.sh")}, args...)...)
 	// Run in the scratch home: a --install-dir the installer fails
 	// to expand (a literal ~user) would land here, where the test
 	// can see it, instead of under the repo checkout.
 	cmd.Dir = home
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"HOME=" + home,
 		"SHELL=/bin/bash",
 		"PATH=/usr/local/bin:/usr/bin:/bin",
 		"USER=tester",
-	}
+	}, extraEnv...)
 	// No TTY: without -y the installer must NOT edit rc files.
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+func runInstallShDir(t *testing.T, home, dist, installDir string, args ...string) (string, error) {
+	t.Helper()
+	return runInstallShDirEnv(t, home, dist, installDir, nil, args...)
+}
+
+func runInstallShDirEnv(t *testing.T, home, dist, installDir string, extraEnv []string, args ...string) (string, error) {
+	t.Helper()
+	cmdArgs := append([]string{"--install-dir", installDir, "--from-dir", dist}, args...)
+	return runInstallShArgs(t, home, extraEnv, cmdArgs...)
 }
 
 func runInstallSh(t *testing.T, home, dist string, args ...string) (string, error) {
@@ -498,7 +508,396 @@ func TestInstallShTildeUserInstallDir(t *testing.T) {
 	}
 }
 
-// TestInstallPs1GateIsAscii (C2-M2): install.ps1's header promises
+// TestInstallShRefusesUnsafeInstallDir (C3-M1): the installer must
+// refuse an install dir `aixfy uninstall` can never remove — $HOME
+// itself (including the `--install-dir ~` spelling), the filesystem
+// root, any ancestor of home, a relative path — and the shared temp
+// dirs, which pass the uninstall guard but would be wiped wholesale
+// by a later uninstall. The refusal must come before anything is
+// staged or installed.
+func TestInstallShRefusesUnsafeInstallDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
+	}
+	home := t.TempDir()
+	dist := fakeDist(t)
+	parent := filepath.Dir(home)
+
+	cases := map[string]string{
+		"home itself":         home,
+		"tilde":               "~",
+		"filesystem root":     "/",
+		"ancestor of home":    parent,
+		"shared temp dir":     "/tmp",
+		"relative path":       "rel-aixfy",
+		"home with slash":     home + "/",
+		"temp dir with slash": "/tmp/",
+	}
+	for name, dir := range cases {
+		out, err := runInstallShDir(t, home, dist, dir, "--no-modify-path")
+		if err == nil {
+			t.Errorf("%s (%q): install succeeded, want a loud refusal:\n%s", name, dir, out)
+			continue
+		}
+		if !strings.Contains(out, "refusing to install into") {
+			t.Errorf("%s (%q): refusal does not say so:\n%s", name, dir, out)
+		}
+		// The installer strips a trailing slash before refusing, so
+		// the message names the stripped dir for the "/tmp/" and
+		// "<home>/" spellings.
+		if !strings.Contains(out, dir) && dir != "~" && !strings.Contains(out, strings.TrimSuffix(dir, "/")) {
+			t.Errorf("%s (%q): refusal does not name the dir:\n%s", name, dir, out)
+		}
+	}
+	// Nothing was installed anywhere: no binary under home, under
+	// the parent, or in /tmp, and no stage dir left behind.
+	if _, err := os.Stat(filepath.Join(home, "aixfy")); !os.IsNotExist(err) {
+		t.Errorf("refused install left a binary in the scratch home")
+	}
+	if _, err := os.Stat(filepath.Join(parent, "aixfy")); !os.IsNotExist(err) {
+		t.Errorf("refused install left a binary under the parent of home")
+	}
+	if _, err := os.Stat("/tmp/aixfy"); !os.IsNotExist(err) {
+		t.Errorf("refused install left a binary in /tmp")
+	}
+	if _, err := os.Stat(home + ".tmp"); !os.IsNotExist(err) {
+		t.Errorf("refused install left a stage dir behind")
+	}
+
+	// The same refusal via the environment default: AIXFY_INSTALL
+	// pointing at home must refuse even with no --install-dir flag.
+	out, err := runInstallShArgs(t, home, []string{"AIXFY_INSTALL=" + home}, "--from-dir", dist, "--no-modify-path")
+	if err == nil {
+		t.Fatalf("AIXFY_INSTALL=$HOME install succeeded, want a loud refusal:\n%s", out)
+	}
+	if !strings.Contains(out, "refusing to install into") {
+		t.Errorf("AIXFY_INSTALL=$HOME refusal does not say so:\n%s", out)
+	}
+}
+
+// TestInstallShVersionNormalised (C3-L1): --version must accept
+// 1.0.0 and v1.0.0 alike (the way `aixfy upgrade --to` does) and
+// reject a bare "v" / doubled "v" / non-version locally, before any
+// network call. The download path needs the network, so the live
+// half asserts the normalised tag in the "Installing ..." line the
+// installer prints before its first API call (no network here, so
+// the run then fails at the API lookup); the invalid shapes must
+// fail with the local "invalid version" refusal instead.
+func TestInstallShVersionNormalised(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
+	}
+	home := t.TempDir()
+	installDir := filepath.Join(home, ".aixfy")
+
+	for _, version := range []string{"1.0.0", "v1.0.0", "V1.0.0", "1.0.0-rc.1"} {
+		out, err := runInstallShArgs(t, home, nil, "--install-dir", installDir, "--version", version)
+		if err == nil {
+			t.Fatalf("--version %s unexpectedly succeeded (no network here):\n%s", version, out)
+		}
+		want := "Installing v" + strings.TrimPrefix(strings.TrimPrefix(version, "v"), "V")
+		// 1.0.0-rc.1 keeps its suffix: v1.0.0-rc.1.
+		if version == "1.0.0-rc.1" {
+			want = "Installing v1.0.0-rc.1"
+		}
+		if !strings.Contains(out, want) {
+			t.Errorf("--version %s: installer did not normalise to the v-tag (want %q):\n%s", version, want, out)
+		}
+		if strings.Contains(out, "invalid version") {
+			t.Errorf("--version %s: installer rejected a valid version:\n%s", version, out)
+		}
+	}
+	for _, version := range []string{"v", "vv1.0.0", "abc", "1.0.0/x", ""} {
+		if version == "" {
+			continue // empty means "latest release", not a version
+		}
+		out, err := runInstallShArgs(t, home, nil, "--install-dir", installDir, "--version", version)
+		if err == nil {
+			t.Fatalf("--version %s succeeded, want a local refusal:\n%s", version, out)
+		}
+		if !strings.Contains(out, "invalid version") {
+			t.Errorf("--version %s: refusal does not name the invalid version:\n%s", version, out)
+		}
+	}
+}
+
+// TestInstallShInstallerTimeouts (C3-L2, sh half): the installer
+// must bound its network calls — 30s for the small GitHub API
+// calls (like upgrade's httpClient), 30 minutes for the archive
+// downloads (like httpDownloadClient). The calls themselves need
+// the network, so this guards the script text.
+func TestInstallShInstallerTimeouts(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if strings.Count(text, "--connect-timeout 30 --max-time 30") < 2 {
+		t.Error("install.sh github_api must bound both calls with --connect-timeout 30 --max-time 30 (like upgrade's 30s httpClient)")
+	}
+	if strings.Count(text, "--connect-timeout 30 --max-time 1800") < 2 {
+		t.Error("install.sh github_asset must bound both calls with --connect-timeout 30 --max-time 1800 (like upgrade's 30-minute httpDownloadClient)")
+	}
+}
+
+// TestInstallShLegacySlashedPathLine (C3-L3): a PATH block written
+// by the pre-C2-L2 installer carries a trailing slash
+// (export PATH="$HOME/.aixfy/:$PATH") and must still be recognised
+// on reinstall — both by the rc-file check and by already_on_path
+// against a live $PATH entry carrying the slash — or the reinstall
+// appends a duplicate block.
+func TestInstallShLegacySlashedPathLine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
+	}
+	home := t.TempDir()
+	dist := fakeDist(t)
+	installDir := filepath.Join(home, ".aixfy")
+	rcFile := installerRCFile(runtime.GOOS, home)
+
+	if out, err := runInstallShDir(t, home, dist, installDir, "-y"); err != nil {
+		t.Fatalf("first install failed: %v\n%s", err, out)
+	}
+	if n := countPathBlocks(t, rcFile); n != 1 {
+		t.Fatalf("%s has %d aixfy PATH blocks after first install, want 1", rcFile, n)
+	}
+	// Rewrite the installed line in its legacy slashed spelling.
+	rcData, err := os.ReadFile(rcFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slashed := strings.ReplaceAll(string(rcData), `"$HOME/.aixfy:$PATH"`, `"$HOME/.aixfy/:$PATH"`)
+	if slashed == string(rcData) {
+		t.Fatalf("rc file has no $HOME-form PATH line to slash:\n%s", rcData)
+	}
+	if err := os.WriteFile(rcFile, []byte(slashed), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reinstall with a plain PATH: the rc-file check must see the
+	// slashed line and not append a second block.
+	if out, err := runInstallShDir(t, home, dist, installDir, "-y"); err != nil {
+		t.Fatalf("reinstall failed: %v\n%s", err, out)
+	}
+	if n := countPathBlocks(t, rcFile); n != 1 {
+		t.Errorf("%s has %d aixfy PATH blocks after reinstall over a legacy slashed line, want 1", rcFile, n)
+	}
+
+	// Reinstall with the slashed dir already on the live PATH:
+	// already_on_path must match it and skip the rc edit entirely.
+	out, err := runInstallShDirEnv(t, home, dist, installDir, []string{"PATH=/usr/local/bin:/usr/bin:/bin:" + installDir + "/"}, "-y")
+	if err != nil {
+		t.Fatalf("reinstall with slashed PATH entry failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "aixfy is already on PATH.") {
+		t.Errorf("installer did not recognise the slashed PATH entry as already on PATH:\n%s", out)
+	}
+	if n := countPathBlocks(t, rcFile); n != 1 {
+		t.Errorf("%s has %d aixfy PATH blocks after reinstall with a slashed PATH entry, want 1", rcFile, n)
+	}
+}
+
+// installShGuardFunc extracts a top-level shell function definition
+// from install.sh by name, so a guard that only runs inside the
+// installer can be exercised directly in a test.
+func installShGuardFunc(t *testing.T, name string) string {
+	t.Helper()
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	start := strings.Index(text, name+"() {")
+	if start < 0 {
+		t.Fatalf("install.sh has no function %s", name)
+	}
+	rest := text[start:]
+	end := strings.Index(rest, "\n}\n")
+	if end < 0 {
+		t.Fatalf("install.sh function %s has no closing brace", name)
+	}
+	return rest[:end+3]
+}
+
+// TestInstallShStageSymlinksRefused (C3-L5): after extraction the
+// installer must refuse a stage holding any symlink, mirroring the
+// FIMP-18 check in release.sh. Proven two ways: the guard function
+// itself against a planted symlink, and end to end at the unzip
+// step — a zip holding a symlink entry extracts (plain `unzip -q
+// -o` restores it) and the guard must then refuse it. No crafted
+// zip-slip payloads are used: one plain symlink entry, nothing
+// else.
+func TestInstallShStageSymlinksRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
+	}
+	fn := installShGuardFunc(t, "check_stage_symlinks")
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The guard must be called on the download path, after both
+	// unzips and before anything is copied into place.
+	sh, err := os.ReadFile(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shText := string(sh)
+	unzipIdx := strings.Index(shText, `unzip -q -o "$STAGE/$TOOLS_ARCHIVE"`)
+	callIdx := strings.Index(shText, "check_stage_symlinks\n")
+	if unzipIdx < 0 || callIdx < 0 || callIdx < unzipIdx {
+		t.Error("install.sh must call check_stage_symlinks after extracting the tools archive")
+	}
+
+	runGuard := func(stage string) (string, error) {
+		script := fn + "\nSTAGE=" + strconv.Quote(stage) + "\ncheck_stage_symlinks\n"
+		cmd := exec.Command("bash", "-c", script)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	// Clean stage: the guard passes.
+	clean := filepath.Join(t.TempDir(), "stage")
+	if err := os.MkdirAll(filepath.Join(clean, "tools"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGuard(clean); err != nil {
+		t.Fatalf("guard refused a clean stage: %v\n%s", err, out)
+	}
+	// Planted symlink: the guard refuses loudly, naming the link.
+	if err := os.Symlink("../victim.txt", filepath.Join(clean, "tools", "link")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runGuard(clean)
+	if err == nil {
+		t.Fatalf("guard passed a stage holding a symlink, want refusal:\n%s", out)
+	}
+	if !strings.Contains(out, "symlinks") {
+		t.Errorf("guard refusal does not name symlinks:\n%s", out)
+	}
+
+	// Live zip half: a zip holding one symlink entry extracts with
+	// plain unzip into a real symlink, and the guard refuses it.
+	if _, err := exec.LookPath("zip"); err != nil {
+		t.Skip("zip is not installed; the guard-function half above already covers C3-L5")
+	}
+	if _, err := exec.LookPath("unzip"); err != nil {
+		t.Skip("unzip is not installed; the guard-function half above already covers C3-L5")
+	}
+	work := t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, "victim.txt"), []byte("victim"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(work, "tools"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../victim.txt", filepath.Join(work, "tools", "link")); err != nil {
+		t.Fatal(err)
+	}
+	zipCmd := exec.Command("zip", "--symlinks", "-qr", "evil.zip", "tools", "victim.txt")
+	zipCmd.Dir = work
+	if out, err := zipCmd.CombinedOutput(); err != nil {
+		t.Fatalf("zip --symlinks failed: %v\n%s", err, out)
+	}
+	stage := filepath.Join(t.TempDir(), "stage")
+	if err := os.MkdirAll(stage, 0755); err != nil {
+		t.Fatal(err)
+	}
+	unzipCmd := exec.Command("unzip", "-q", "-o", filepath.Join(work, "evil.zip"), "-d", stage)
+	if out, err := unzipCmd.CombinedOutput(); err != nil {
+		t.Fatalf("unzip failed: %v\n%s", err, out)
+	}
+	if info, err := os.Lstat(filepath.Join(stage, "tools", "link")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("unzipped stage holds no symlink at tools/link (the premise of C3-L5): %v", err)
+	}
+	out, err = runGuard(stage)
+	if err == nil {
+		t.Fatalf("guard passed a stage extracted from a zip holding a symlink entry, want refusal:\n%s", out)
+	}
+	if !strings.Contains(out, "symlinks") {
+		t.Errorf("guard refusal does not name symlinks:\n%s", out)
+	}
+}
+
+// TestInstallPs1Cycle3Guards (C3-M1, C3-L1, C3-L2, C3-L4): the
+// Windows installer has no PowerShell in this sandbox, so these
+// guard the script text (the live check is the CI windows-latest
+// installer job) — the same pattern as TestInstallPs1GateIsAscii.
+func TestInstallPs1Cycle3Guards(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot, "install.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+
+	// C3-L4: a drive root must keep its slash — the TrimEnd must be
+	// conditional on the dir not being a drive root or bare root,
+	// and a bare drive letter must fail loudly.
+	if !strings.Contains(text, `'^[A-Za-z]:[\\/]$'`) {
+		t.Error("install.ps1 must guard drive roots (C:\\) before trimming trailing slashes (C3-L4)")
+	}
+	if !strings.Contains(text, "not a bare drive letter") {
+		t.Error("install.ps1 must refuse a bare drive letter like C: (C3-L4)")
+	}
+	if !strings.Contains(text, "$InstallDir = $InstallDir.TrimEnd('\\', '/')") {
+		t.Error("install.ps1 must still trim trailing slashes for ordinary install dirs (C3-L4)")
+	}
+	// C3-M1: refuse home, the filesystem root, ancestors of home,
+	// and the shared temp dirs, before anything is staged.
+	for _, want := range []string{
+		"[IO.Path]::IsPathRooted($InstallDir)",
+		"[IO.Path]::GetPathRoot($fullInstallDir)",
+		"[IO.Path]::GetFullPath($env:USERPROFILE)",
+		"Refusing to install into",
+		`@("C:\Temp")`,
+		"$env:TEMP",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("install.ps1 unsafe-dir guard (C3-M1) is missing %q", want)
+		}
+	}
+	// C3-L1: normalise -Version the way `aixfy upgrade --to` does.
+	for _, want := range []string{
+		`$v = $Version.Trim()`,
+		`$Version = "v$v"`,
+		"Invalid version",
+		`^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.-]+)?$`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("install.ps1 version normalisation (C3-L1) is missing %q", want)
+		}
+	}
+	// C3-L2: every network call bounded — 30s for the API lookup,
+	// 30 minutes for the archive downloads.
+	if strings.Count(text, "Invoke-RestMethod -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing -TimeoutSec 30") != 1 {
+		t.Error("install.ps1 Get-Release must bound its API call with -TimeoutSec 30 (C3-L2)")
+	}
+	if strings.Count(text, "-TimeoutSec 1800") != 6 {
+		t.Errorf("install.ps1 must bound all 6 asset downloads with -TimeoutSec 1800 (C3-L2), found %d", strings.Count(text, "-TimeoutSec 1800"))
+	}
+	// C3-L3 (ps1 half): the registry PATH checks already normalise
+	// trailing slashes on both sides, so a legacy slashed entry
+	// matches — guard against a regression here.
+	if !strings.Contains(text, "$normEntries = $entries | ForEach-Object { $_.TrimEnd('\\', '/') }") {
+		t.Error("install.ps1 registry PATH check must keep its trailing-slash normalisation (C3-L3)")
+	}
+	if !strings.Contains(text, "$sessionEntries = ($env:Path -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\\', '/') })") {
+		t.Error("install.ps1 session PATH check must keep its trailing-slash normalisation (C3-L3)")
+	}
+}
+
 // pure ASCII with no BOM, because Windows PowerShell 5.1 decodes a
 // BOM-less script as ANSI — a literal fail/warn mark in the file
 // becomes mojibake and the R-22 gate can never match. The gate

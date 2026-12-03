@@ -680,7 +680,13 @@ fi
 # before creating the release. Without this, a --replace run deletes
 # both releases and then fails to recreate either of them.
 git tag -f "$VERSION" HEAD
-git push origin "$VERSION" --force
+# C3-L7: push the tag to the explicit source repo URL, not
+# `origin` — a clone whose origin is a fork would force-push the
+# tag there while the mirror release went to the canonical mirror,
+# a split-brain publish the ERR-trap rollback cannot repair (it
+# deletes releases by --repo on the canonical repos, where nothing
+# was created). Same shape as the mirror push below.
+git push "https://github.com/$SOURCE_REPO.git" "$VERSION" --force
 SOURCE_TAG_PUSHED=true
 # The mirror release needs the same tag: gh release create on the
 # mirror would otherwise create the tag at that repo's own HEAD,
@@ -711,6 +717,7 @@ gh release create "$VERSION" \
   "$OUT_DIR/$TOOLS_MANIFEST" \
   "$OUT_DIR/$TOOLS_MANIFEST.sig" \
   "${BUNDLE_ASSETS[@]}" \
+  --repo "$SOURCE_REPO" \
   --title "AIXFY $VERSION" \
   --notes "$NOTES"
 SOURCE_RELEASE_CREATED=true
@@ -746,5 +753,5 @@ MIRROR_RELEASE_CREATED=true
 # (e.g. printing the URLs below) must NOT roll anything back.
 trap - ERR
 
-echo "Done: $(gh release view "$VERSION" --json url -q .url)"
+echo "Done: $(gh release view "$VERSION" --repo "$SOURCE_REPO" --json url -q .url)"
 echo "Mirror: $(gh release view "$VERSION" --repo "$MIRROR_REPO" --json url -q .url)"

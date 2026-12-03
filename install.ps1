@@ -42,7 +42,7 @@
 #   -FromDir DIR    install from a local dist\ tree (aixfy.exe + tool dirs) --
 #                   no download. Used for local testing: build with
 #                   package.bat, then .\install.ps1 -FromDir dist\
-#   -Version vX.Y.Z install that release (default: latest release).
+#   -Version vX.Y.Z (or X.Y.Z) install that release (default: latest release).
 #   -NoPathUpdate   do not touch the user PATH; print the manual step.
 #   -Force          install even if a checksum file is missing.
 #   $env:AIXFY_INSTALL  install location (overrides the default).
@@ -74,7 +74,60 @@ if (-not $InstallDir) {
     if ($env:AIXFY_INSTALL) { $InstallDir = $env:AIXFY_INSTALL }
     else { $InstallDir = Join-Path $env:USERPROFILE ".aixfy" }
 }
-$InstallDir = $InstallDir.TrimEnd('\', '/')
+# C3-L4: TrimEnd mangles a drive root: "C:\".TrimEnd('\','/') is
+# "C:" -- a drive-relative path, not the drive root -- so the
+# install would scatter into whatever the current directory on C:
+# happens to be, and "\" trims to the empty string. Only trim when
+# the result stays a rooted path: a drive root (C:\) or a bare
+# \ / keeps its slash (install.sh keeps "/" the same way), and the
+# C3-M1 guard below refuses those spellings anyway. A bare drive
+# letter (C:) is drive-relative, not a root, so it fails loudly.
+if ($InstallDir -match '^[A-Za-z]:[\\/]$' -or $InstallDir -eq '\' -or $InstallDir -eq '/') {
+    # Drive root or bare root: keep the slash (C3-M1 refuses it below).
+} elseif ($InstallDir -match '^[A-Za-z]:$') {
+    throw "Invalid -InstallDir '$InstallDir' -- give an absolute path like C:\aixfy, not a bare drive letter."
+} else {
+    $InstallDir = $InstallDir.TrimEnd('\', '/')
+    if (-not $InstallDir) {
+        throw "Invalid -InstallDir -- give an absolute path like C:\aixfy."
+    }
+}
+
+# C3-M1: refuse an install dir `aixfy uninstall` can never remove.
+# isSafeToRemove (pkg/commands/uninstall.go) refuses an empty,
+# relative, or filesystem-root path, $HOME itself, and any ancestor
+# of home -- so installing there would scatter the tool tree into a
+# dir the tool can never uninstall. A shared temp dir passes that
+# guard, which is worse: a later uninstall would delete the whole
+# shared directory. Refuse those here too, before anything is
+# staged or downloaded.
+$fullInstallDir = [IO.Path]::GetFullPath($InstallDir)
+$fullHome = [IO.Path]::GetFullPath($env:USERPROFILE)
+$installRoot = [IO.Path]::GetPathRoot($fullInstallDir)
+if ((-not [IO.Path]::IsPathRooted($InstallDir)) -or ($fullInstallDir -eq $installRoot) -or ($fullInstallDir -eq $fullHome) -or $fullHome.StartsWith($fullInstallDir.TrimEnd('\', '/') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing to install into '$InstallDir' -- aixfy uninstall can never remove `$HOME, a filesystem root, or an ancestor of home; pick a directory under your home (the default is `$env:USERPROFILE\.aixfy)."
+}
+$sharedDirs = @("C:\Temp") + @($env:TEMP, $env:TMP) | Where-Object { $_ }
+foreach ($shared in $sharedDirs) {
+    if ($fullInstallDir -eq [IO.Path]::GetFullPath($shared)) {
+        throw "Refusing to install into '$InstallDir' -- it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is `$env:USERPROFILE\.aixfy)."
+    }
+}
+
+# C3-L1: normalise -Version the way `aixfy upgrade --to` does
+# (normalizeReleaseTag in pkg/commands/upgrade.go): accept 1.0.0
+# and v1.0.0, reject a bare "v" / doubled "v" / non-version shapes
+# locally, before any network call. The API 404 for a bare "1.0.0"
+# used to misdirect with a token hint -- no token would help,
+# because "1.0.0" is not a tag.
+if ($Version) {
+    $v = $Version.Trim()
+    if ($v -match '^[vV]') { $v = $v.Substring(1) }
+    if ((-not $v) -or ($v -match '^[vV]') -or ($v -match '[\s/\\]') -or ($v -notmatch '^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.-]+)?$')) {
+        throw "Invalid version '$Version' -- use a plain version number like 1.0.0."
+    }
+    $Version = "v$v"
+}
 
 # C2-L1: token order matches `aixfy upgrade` (and the gh CLI):
 # GH_TOKEN wins over GITHUB_TOKEN.
@@ -160,7 +213,7 @@ if ($FromDir) {
         param([string]$RepoName, [string]$Tag)
         $uri = if ($Tag) { "https://api.github.com/repos/$RepoName/releases/tags/$Tag" } else { "https://api.github.com/repos/$RepoName/releases/latest" }
         try {
-            return Invoke-RestMethod -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing
+            return Invoke-RestMethod -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing -TimeoutSec 30
         } catch {
             return $null
         }
@@ -197,18 +250,18 @@ if ($FromDir) {
     if (-not $binAsset) { throw "Release $Version has no $archive asset." }
     if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset -- a fresh install needs the full tool tree, not just the binary." }
     Write-Host "Downloading $archive ($Version) ..."
-    Invoke-WebRequest -Uri $binAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage $archive)
+    Invoke-WebRequest -Uri $binAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage $archive)
     $binSum = ""
     if ($binSumAsset) {
-        Invoke-WebRequest -Uri $binSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage "$archive.sha256")
+        Invoke-WebRequest -Uri $binSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage "$archive.sha256")
         $binSum = ((Get-Content (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $archive) -Expected $binSum -Label $archive
     Write-Host "Downloading $toolsArchive (~300 MB; the full tool tree) ..."
-    Invoke-WebRequest -Uri $toolsAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage $toolsArchive)
+    Invoke-WebRequest -Uri $toolsAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage $toolsArchive)
     $toolsSum = ""
     if ($toolsSumAsset) {
-        Invoke-WebRequest -Uri $toolsSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage "$toolsArchive.sha256")
+        Invoke-WebRequest -Uri $toolsSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage "$toolsArchive.sha256")
         $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
@@ -221,9 +274,9 @@ if ($FromDir) {
     $manifestSigAsset = $release.assets | Where-Object { $_.name -eq "$manifestName.sig" } | Select-Object -First 1
     if ($manifestAsset) {
         Write-Host "Downloading $manifestName ..."
-        Invoke-WebRequest -Uri $manifestAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json")
+        Invoke-WebRequest -Uri $manifestAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json")
         if ($manifestSigAsset) {
-            Invoke-WebRequest -Uri $manifestSigAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json.sig")
+            Invoke-WebRequest -Uri $manifestSigAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json.sig")
         } else {
             Write-Host "Warning: release $Version ships no $manifestName.sig -- the manifest is UNVERIFIED (jars are still hash-checked against it)."
         }

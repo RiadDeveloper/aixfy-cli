@@ -40,7 +40,7 @@
 #   --from-dir DIR   install from a local dist/ tree (binary + tool dirs) —
 #                    no download. Used for local testing and air-gapped
 #                    installs: ./package.sh && ./install.sh --from-dir dist/
-#   --version vX.Y.Z install that release (default: latest release).
+#   --version vX.Y.Z (or X.Y.Z) install that release (default: latest release).
 #   -y / --yes       add the install dir to PATH without asking.
 #   --no-modify-path do not touch shell rc files; print the manual line.
 #   --force          install even if a checksum file is missing.
@@ -107,6 +107,38 @@ if [ -z "$INSTALL_DIR" ]; then
   exit 1
 fi
 
+# C3-L1: normalise --version the way `aixfy upgrade --to` does
+# (normalizeReleaseTag in pkg/commands/upgrade.go): accept 1.0.0
+# and v1.0.0, reject a bare "v" / doubled "v" / non-version shapes
+# locally, before any network call. The API 404 for a bare "1.0.0"
+# used to misdirect with a token hint — no token would help,
+# because "1.0.0" is not a tag.
+if [ -n "$VERSION" ]; then
+  case "$VERSION" in
+    v*|V*) _version_num="${VERSION#?}" ;;
+    *) _version_num="$VERSION" ;;
+  esac
+  if [ -z "$_version_num" ]; then
+    echo "Error: invalid version '$VERSION' — use a plain version number like 1.0.0."
+    exit 1
+  fi
+  case "$_version_num" in
+    v*|V*)
+      echo "Error: invalid version '$VERSION' — use a plain version number like 1.0.0."
+      exit 1
+      ;;
+    *[[:space:]/\\]*)
+      echo "Error: invalid version '$VERSION' — use a plain version number like 1.0.0."
+      exit 1
+      ;;
+  esac
+  if ! printf '%s' "$_version_num" | grep -Eq '^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.-]+)?$'; then
+    echo "Error: invalid version '$VERSION' — use a plain version number like 1.0.0."
+    exit 1
+  fi
+  VERSION="v$_version_num"
+fi
+
 # A leading ~ in --install-dir is the user's home, not a directory
 # literally named ~.
 case "$INSTALL_DIR" in
@@ -152,6 +184,54 @@ esac
 while [ "${#INSTALL_DIR}" -gt 1 ] && [ "${INSTALL_DIR%/}" != "$INSTALL_DIR" ]; do
   INSTALL_DIR="${INSTALL_DIR%/}"
 done
+
+# C3-M1: refuse an install dir `aixfy uninstall` can never remove.
+# isSafeToRemove (pkg/commands/uninstall.go) refuses an empty,
+# relative, or filesystem-root path, $HOME itself, and any ancestor
+# of home — so installing there would scatter the tool tree into a
+# dir the tool can never uninstall (and --install-dir ~ is an easy
+# mistake for "the default location"). /tmp and /var/tmp pass that
+# guard, which is worse: a later uninstall would RemoveAll the
+# whole shared temp dir. Refuse them here too, before anything is
+# staged or downloaded.
+if [ "${INSTALL_DIR#/}" = "$INSTALL_DIR" ]; then
+  echo "Error: refusing to install into '$INSTALL_DIR' — --install-dir must be an absolute path (a relative install can never be uninstalled: aixfy uninstall refuses relative paths)."
+  exit 1
+fi
+_home_no_slash="$HOME"
+while [ "${#_home_no_slash}" -gt 1 ] && [ "${_home_no_slash%/}" != "$_home_no_slash" ]; do _home_no_slash="${_home_no_slash%/}"; done
+if [ "$INSTALL_DIR" = "/" ] || [ "$INSTALL_DIR" = "$_home_no_slash" ]; then
+  echo "Error: refusing to install into '$INSTALL_DIR' — aixfy uninstall can never remove \$HOME, the filesystem root, or an ancestor of home; pick a directory under your home (the default is \$HOME/.aixfy)."
+  exit 1
+fi
+# An ancestor of home: home starts with the install dir + "/".
+# (Quoted prefix removal, not a case pattern, so a dir name
+# carrying glob characters still compares literally.)
+_rest="${_home_no_slash#"$INSTALL_DIR"/}"
+if [ "$_rest" != "$_home_no_slash" ]; then
+  echo "Error: refusing to install into '$INSTALL_DIR' — it is an ancestor of your home directory ($_home_no_slash), and aixfy uninstall can never remove it; pick a directory under your home (the default is \$HOME/.aixfy)."
+  exit 1
+fi
+# Shared temp dirs pass the uninstall guard (they are not home or
+# an ancestor of it), so an uninstall there would delete the whole
+# shared directory. Refuse them, in their literal spellings and —
+# when realpath is available — in resolved form (/tmp is a symlink
+# to /private/tmp on macOS).
+for _shared in /tmp /var/tmp /private/tmp; do
+  if [ "$INSTALL_DIR" = "$_shared" ]; then
+    echo "Error: refusing to install into '$INSTALL_DIR' — it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy)."
+    exit 1
+  fi
+done
+if command -v realpath >/dev/null 2>&1; then
+  _resolved="$(realpath -m "$INSTALL_DIR" 2>/dev/null || printf '%s' "$INSTALL_DIR")"
+  for _shared in /tmp /var/tmp /private/tmp; do
+    if [ "$_resolved" = "$_shared" ]; then
+      echo "Error: refusing to install into '$INSTALL_DIR' — it resolves to the shared temp directory $_shared, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy)."
+      exit 1
+    fi
+  done
+fi
 
 # C2-L1: token order matches `aixfy upgrade` (and the gh CLI):
 # GH_TOKEN wins over GITHUB_TOKEN. Fold them into one variable
@@ -220,24 +300,30 @@ verify_checksum() {
 }
 
 # github_api <path>: GET the GitHub API, with a token when one is set
-# (the repo is private).
+# (the repo is private). C3-L2: a hung connection used to hang the
+# install forever (curl has no timeout by default) — bound the
+# small API calls at 30s, mirroring upgrade's 30s httpClient.
 github_api() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com$1"
+    curl -fsSL --connect-timeout 30 --max-time 30 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com$1"
   else
-    curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com$1"
+    curl -fsSL --connect-timeout 30 --max-time 30 -H "Accept: application/vnd.github+json" "https://api.github.com$1"
   fi
 }
 
 # github_asset <api-asset-url> <dest>: download a release asset. The
 # API URL (not browser_download_url) works for private repos with a
 # token; the octet-stream Accept header makes GitHub return the file
-# bytes instead of JSON metadata.
+# bytes instead of JSON metadata. C3-L2: bound the (up to ~300 MB)
+# downloads at 30 minutes, mirroring upgrade's httpDownloadClient
+# — 30s would be far too short for the tools archive on a slow
+# connection, but a hung connection must still fail instead of
+# blocking forever.
 github_asset() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$2" "$1"
+    curl -fsSL --connect-timeout 30 --max-time 1800 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$2" "$1"
   else
-    curl -fsSL -H "Accept: application/octet-stream" -o "$2" "$1"
+    curl -fsSL --connect-timeout 30 --max-time 1800 -H "Accept: application/octet-stream" -o "$2" "$1"
   fi
 }
 
@@ -263,6 +349,23 @@ asset_url() {
       fi
       printf '%s' "$url"
     }
+}
+
+# check_stage_symlinks: fail loudly when the extracted stage holds
+# any symlink (C3-L5). Plain `unzip -q -o` restores symlink entries
+# from a release archive, and the stage is copied into place with
+# `cp -R` — so without this check a symlinked tool file would land
+# in the install, where neither the R-22 gate nor doctor verifies
+# it (only manifest-listed jars are hash-checked). The trap removes
+# $STAGE on exit, so refusing here leaves nothing behind.
+check_stage_symlinks() {
+  local links
+  links="$(find "$STAGE" -type l -print 2>/dev/null || true)"
+  if [ -n "$links" ]; then
+    echo "Error: refusing to install — the release archive contains symlinks, which the installer never installs:"
+    printf '%s\n' "$links"
+    exit 1
+  fi
 }
 
 # Stage next to the install root (same filesystem, so moves are cheap)
@@ -385,6 +488,13 @@ else
   # The tools archive holds the tool dirs at its top level
   # (platform/, runtime/, compilers/, optimizers/, tools/).
   unzip -q -o "$STAGE/$TOOLS_ARCHIVE" -d "$STAGE"
+  # C3-L5: plain `unzip -q -o` restores symlink entries into the
+  # stage, and the stage is copied into place with `cp -R` next —
+  # a symlinked tool file would land in the install. Refuse loudly
+  # before anything is copied, mirroring the FIMP-18 check in
+  # scripts/release.sh (which fails the release on symlinked tool
+  # files) and pkg/utils Unzip (which refuses symlink entries).
+  check_stage_symlinks
   mv "$STAGE/bin-extract/aixfy" "$STAGE/aixfy"
   rm -rf "$STAGE/bin-extract" "$STAGE/$ARCHIVE" "$STAGE/$TOOLS_ARCHIVE"
 fi
@@ -712,10 +822,36 @@ case "$INSTALL_DIR" in
 esac
 
 already_on_path() {
-  case ":$PATH:" in
-    *":$INSTALL_DIR:"*) return 0 ;;
-  esac
-  return 1
+  # C3-L3: compare PATH segments with trailing slashes stripped —
+  # the pre-C2-L2 installer wrote the dir with a trailing slash
+  # (export PATH="$HOME/.aixfy/:$PATH"), so a live $PATH entry
+  # carrying the slash never matched the slash-free install dir
+  # and the installer appended a duplicate block on reinstall.
+  # noglob: a PATH entry carrying glob characters must compare
+  # literally, not expand against the working directory.
+  local _seg _old_ifs="$IFS" _found=1
+  set -f
+  IFS=':'
+  for _seg in ${PATH:-}; do
+    while [ "${#_seg}" -gt 1 ] && [ "${_seg%/}" != "$_seg" ]; do _seg="${_seg%/}"; done
+    if [ "$_seg" = "$INSTALL_DIR" ]; then _found=0; break; fi
+  done
+  IFS="$_old_ifs"
+  set +f
+  return "$_found"
+}
+
+# path_line_present <rc-file>: true when the rc file already holds
+# this install dir's PATH line, in either spelling — the exact line,
+# or the legacy slashed form the pre-C2-L2 installer wrote
+# (export PATH="$HOME/.aixfy/:$PATH", set -gx PATH ".../" $PATH for
+# fish). The old exact grep missed the slashed line and appended a
+# duplicate block on reinstall (C3-L3).
+path_line_present() {
+  grep -qF "$PATH_LINE" "$1" && return 0
+  local _slashed
+  _slashed="$(printf '%s' "$PATH_LINE" | sed -e 's|:\$PATH|/:$PATH|' -e 's|" \$PATH|/" $PATH|')"
+  [ -n "$_slashed" ] && [ "$_slashed" != "$PATH_LINE" ] && grep -qF "$_slashed" "$1"
 }
 
 do_setup="no"
@@ -743,8 +879,8 @@ else
     # The old check only looked for the marker comment, so reinstalling
     # to a different location found the marker from the first install
     # and never added the new dir to PATH. Check for this install
-    # dir's own line instead.
-    if grep -qF "$PATH_LINE" "$RC_FILE"; then
+    # dir's own line instead (either spelling — see path_line_present).
+    if path_line_present "$RC_FILE"; then
       echo "PATH already includes $INSTALL_DIR in $RC_FILE — not duplicated."
     else
       {

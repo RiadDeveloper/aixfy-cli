@@ -45,6 +45,18 @@ var httpDownloadClient = &http.Client{Timeout: 30 * time.Minute}
 // release mirror and carries the same releases.)
 const upgradeRepo = "RiadDeveloper/aixfy-cli"
 
+// maxArchiveDownloadBytes caps the archive downloads in
+// downloadFile (binary zip, tools zip): the small downloads in this
+// flow are capped at 1 MiB and the release JSON at 10 MiB, but the
+// archives used to copy unbounded — a compromised or hostile API
+// base (AIXFY_UPGRADE_API_BASE is user-overridable) could fill the
+// disk before the checksum ever runs, and the 30-minute download
+// timeout bounds time, not bytes. 2 GiB is far above any legitimate
+// archive (the tools zip is ~350 MB) and far below a disk-filling
+// stream. A var, not a const, so tests can lower it without
+// downloading gigabytes.
+var maxArchiveDownloadBytes = int64(2 << 30) // 2 GiB
+
 // maxSmallDownloadBytes caps the small metadata downloads in the
 // upgrade flow (tools manifest, its detached signature, checksum
 // files). The real ones are a few KB at most; the cap exists so a
@@ -853,9 +865,16 @@ func (u *UpgradeCommand) downloadFile(url string, dest string, token string) err
 
 	// Verify the size before the caller installs anything: a
 	// truncated download used to be written and installed as-is.
-	n, err := io.Copy(out, resp.Body)
+	// C3-L6: cap the total bytes read, even when the length is
+	// unknown (a chunked response skips the Content-Length check
+	// below entirely) — the LimitReader stops the copy at the cap
+	// instead of filling the disk first.
+	n, err := io.Copy(out, io.LimitReader(resp.Body, maxArchiveDownloadBytes+1))
 	if err != nil {
 		return err
+	}
+	if n > maxArchiveDownloadBytes {
+		return fmt.Errorf("download exceeds the %d-byte limit", maxArchiveDownloadBytes)
 	}
 	if resp.ContentLength > 0 && n != resp.ContentLength {
 		return fmt.Errorf("download is truncated: got %d bytes, expected %d", n, resp.ContentLength)
