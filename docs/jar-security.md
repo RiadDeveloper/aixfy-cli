@@ -432,7 +432,7 @@ No behaviour change besides the security checks.
 ## Verification (must pass before any commit touching this)
 
 - `gofmt` + `go vet` clean; full `go test ./...` green (13 pkgs).
-- Byte-identical rebuild pins: AdMob --r8 1,643,381 B / `032917f6…`,
+- Byte-identical rebuild pins: AdMob --r8 1,653,870 B / `94f7c4f3…`,
   OneSignal --r8 3,868,521 B / `3b7a7d6f…`, OneSignal --proguard
   3,993,236 B / `ad614944…`, XtendTest 9,064 B / `568cd1b3…`,
   PropTest --r8 6,040 B / `e994f4d4…`. (`--maven` resolver; sandbox Gradle is broken

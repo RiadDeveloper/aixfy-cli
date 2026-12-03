@@ -747,7 +747,7 @@ A 1 MB `.so` shipped for three ABIs costs 3 MB of the 4 MB Designer limit, so na
 
 On the R8 path only (`-s`), the build runs an ASM post-pass over the shrunk jar that drops exactly `SourceFile`, `SourceDebugExtension` (SMAP), `LineNumberTable`, `LocalVariableTable` and `LocalVariableTypeTable` — R8 itself cannot be told to drop them (its `-keepattributes` exclusions are no-ops for line numbers), and the ProGuard path needs no strip (ProGuard drops them by default) and is untouched.
 
-Measured on AdMob: `--r8` went from 2,021,862 B to 1,643,381 B.
+Measured on AdMob: `--r8` went from 2,021,862 B to 1,653,870 B.
 
 The deliberate tradeoff: stack traces from the shipped extension lose file names and line numbers (class and method still report). The shrinker's mapping file is saved next to the `.aix` in `out/` (`out/com.example.myext-v1.0.mapping.txt` pairs with `out/com.example.myext-v1.0.aix`), so a shipped trace can be retraced with [`aixfy retrace`](#aixfy-retrace).
 
