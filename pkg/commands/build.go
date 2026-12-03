@@ -4010,8 +4010,10 @@ func (bc *BuildCommand) assemble(cfg *config.Config) error {
 			zipPath := org + "/" + rel
 
 			// Native libraries are STORED, never DEFLATED (see
-			// aixZipMethod in native.go): Android loads .so files
-			// by mmap, which needs them uncompressed in the .aix.
+			// aixZipMethod in native.go). The .aix ships them
+			// uncompressed; MIT's server re-packs them DEFLATED
+			// into the APK and the libs are extracted at install,
+			// never mmap'd from the APK.
 			if aixZipMethod(zipPath) == zip.Store {
 				if err := writeStoredZipEntry(zw, zipPath, path); err != nil {
 					return err
