@@ -22,7 +22,7 @@ Own jars (scope — only these):
 | Xtend driver (AixfyXtend) | `aixfy-xtend-compiler/` | `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar` |
 | Category check (diagnostic-only, ungated — see §2) | `aixfy-category-check/` | `tools/aixfy-category-check.jar` |
 
-The seven jars above are the token-gated subset (see §2). The manifest itself covers the whole tool tree: the native `tools/aixfy-jvm-runner` binary (the Android JVM bridge, hash-checked by `VerifyJvmRunner` before every use), the six third-party apk AARs under `tools/apk-aars/`, and the ten precompiled one-shot classes under `tools/deannotate/`, `tools/obfuscate-strings/` and `tools/strip-debug/`.
+The six jars above (all but the category-check jar) are the token-gated subset (see §2). The manifest itself covers the whole tool tree: the native `tools/aixfy-jvm-runner` binary (the Android JVM bridge, hash-checked by `VerifyJvmRunner` before every use), the six third-party apk AARs under `tools/apk-aars/`, and the ten precompiled one-shot classes under `tools/deannotate/`, `tools/obfuscate-strings/` and `tools/strip-debug/`.
 
 NOT in scope: third-party engines (JetBrains Kotlin compiler engine, Eclipse
 Xtend/Xtext engine — EPL-2.0, redistributed unmodified, attribution kept),
