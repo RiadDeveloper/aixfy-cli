@@ -552,6 +552,19 @@ func TestInstallShRefusesUnsafeInstallDir(t *testing.T) {
 		"relative path":       "rel-aixfy",
 		"home with slash":     home + "/",
 		"temp dir with slash": "/tmp/",
+		// C4-M1: `..` / `/.` spellings of the same refusals --
+		// the guard used to compare the dir literally, so these
+		// passed and scattered the tool tree into an ancestor of
+		// home, home itself, and the filesystem root.
+		"parent via dotdot": home + "/..",
+		"home via dot":      home + "/.",
+		// $HOME/x/../.. resolves to an ancestor of home; enough
+		// ".." segments reach the filesystem root itself.
+		"ancestor via dotdot": home + "/x/../..",
+		"root via dotdot":     home + strings.Repeat("/..", 20),
+		// C4-L3: the shared-temp list used to be only the three
+		// literals -- /dev/shm (a shared tmpfs) was accepted.
+		"dev shm": "/dev/shm",
 	}
 	for name, dir := range cases {
 		out, err := runInstallShDir(t, home, dist, dir, "--no-modify-path")
@@ -568,6 +581,19 @@ func TestInstallShRefusesUnsafeInstallDir(t *testing.T) {
 		if !strings.Contains(out, dir) && dir != "~" && !strings.Contains(out, strings.TrimSuffix(dir, "/")) {
 			t.Errorf("%s (%q): refusal does not name the dir:\n%s", name, dir, out)
 		}
+	}
+	// C4-L3: a $TMPDIR-shaped dir is refused too -- the shared
+	// list used to be only the three literals, so installing into
+	// $TMPDIR was accepted.
+	tmpdir := filepath.Join(home, "mytmp")
+	if err := os.MkdirAll(tmpdir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runInstallShDirEnv(t, home, dist, tmpdir, []string{"TMPDIR=" + tmpdir}, "--no-modify-path")
+	if err == nil {
+		t.Errorf("$TMPDIR dir (%q): install succeeded, want a loud refusal:\n%s", tmpdir, out)
+	} else if !strings.Contains(out, "refusing to install into") {
+		t.Errorf("$TMPDIR dir (%q): refusal does not say so:\n%s", tmpdir, out)
 	}
 	// Nothing was installed anywhere: no binary under home, under
 	// the parent, or in /tmp, and no stage dir left behind.
@@ -586,7 +612,7 @@ func TestInstallShRefusesUnsafeInstallDir(t *testing.T) {
 
 	// The same refusal via the environment default: AIXFY_INSTALL
 	// pointing at home must refuse even with no --install-dir flag.
-	out, err := runInstallShArgs(t, home, []string{"AIXFY_INSTALL=" + home}, "--from-dir", dist, "--no-modify-path")
+	out, err = runInstallShArgs(t, home, []string{"AIXFY_INSTALL=" + home}, "--from-dir", dist, "--no-modify-path")
 	if err == nil {
 		t.Fatalf("AIXFY_INSTALL=$HOME install succeeded, want a loud refusal:\n%s", out)
 	}
@@ -625,17 +651,17 @@ func TestInstallShVersionNormalised(t *testing.T) {
 		"FAKE_CURL_LOG=" + curlLog,
 	}
 
-	for _, version := range []string{"1.0.0", "v1.0.0", "V1.0.0", "1.0.0-rc.1"} {
+	for _, version := range []string{"1.0.0", "v1.0.0", "V1.0.0", "1.0.0-rc.1", " 1.0.0 ", "1.0.0+build"} {
 		before, _ := os.ReadFile(curlLog)
 		out, err := runInstallShArgs(t, home, env, "--install-dir", installDir, "--version", version)
 		if err == nil {
 			t.Fatalf("--version %s unexpectedly succeeded (the fake curl must fail every API call):\n%s", version, out)
 		}
-		want := "Installing v" + strings.TrimPrefix(strings.TrimPrefix(version, "v"), "V")
-		// 1.0.0-rc.1 keeps its suffix: v1.0.0-rc.1.
-		if version == "1.0.0-rc.1" {
-			want = "Installing v1.0.0-rc.1"
-		}
+		// C4-L2: a whitespace-padded version normalises like the
+		// bare one -- normalizeReleaseTag trims it, and so does
+		// install.ps1. The tag is the trimmed, v-stripped form.
+		clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(version), "v"), "V"))
+		want := "Installing v" + clean
 		if !strings.Contains(out, want) {
 			t.Errorf("--version %s: installer did not normalise to the v-tag (want %q):\n%s", version, want, out)
 		}
@@ -648,7 +674,7 @@ func TestInstallShVersionNormalised(t *testing.T) {
 		// log accumulates across versions.
 		after, _ := os.ReadFile(curlLog)
 		added := string(after[len(before):])
-		tag := "v" + strings.TrimPrefix(strings.TrimPrefix(version, "v"), "V")
+		tag := "v" + clean
 		if !strings.Contains(added, "/releases/tags/"+tag) {
 			t.Errorf("--version %s: no API call used the normalised tag %q (curl saw):\n%s", version, tag, added)
 		}
@@ -656,7 +682,21 @@ func TestInstallShVersionNormalised(t *testing.T) {
 			t.Errorf("--version %s: an API call used the bare tag (want only %q):\n%s", version, tag, added)
 		}
 	}
-	for _, version := range []string{"v", "vv1.0.0", "abc", "1.0.0/x", ""} {
+	// The --version= form normalises the same way (C4-L2 coverage
+	// gap 2 in the cycle-4 register).
+	before, _ := os.ReadFile(curlLog)
+	out, err := runInstallShArgs(t, home, env, "--install-dir", installDir, "--version=1.0.0")
+	if err == nil {
+		t.Fatalf("--version=1.0.0 unexpectedly succeeded (the fake curl must fail every API call):\n%s", out)
+	}
+	if !strings.Contains(out, "Installing v1.0.0") {
+		t.Errorf("--version=1.0.0: installer did not normalise to the v-tag:\n%s", out)
+	}
+	after, _ := os.ReadFile(curlLog)
+	if added := string(after[len(before):]); !strings.Contains(added, "/releases/tags/v1.0.0") {
+		t.Errorf("--version=1.0.0: no API call used the normalised tag (curl saw):\n%s", added)
+	}
+	for _, version := range []string{"v", "vv1.0.0", "abc", "1.0.0/x", "", " ", "v "} {
 		if version == "" {
 			continue // empty means "latest release", not a version
 		}
@@ -673,7 +713,11 @@ func TestInstallShVersionNormalised(t *testing.T) {
 // TestInstallShInstallerTimeouts (C3-L2, sh half): the installer
 // must bound its network calls — 30s for the small GitHub API
 // calls (like upgrade's httpClient), 30 minutes for the archive
-// downloads (like httpDownloadClient). The calls themselves need
+// downloads (like httpDownloadClient). C4-L4: the small downloads
+// (.sha256, manifest, .sig) share the API's 30s bound, not the
+// archives' 1800s. C4-L5: every download is size-capped, and both
+// archives are refused before extraction when their uncompressed
+// size exceeds the 1 GiB utils.Unzip cap. The calls themselves need
 // the network, so this guards the script text.
 func TestInstallShInstallerTimeouts(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
@@ -685,11 +729,51 @@ func TestInstallShInstallerTimeouts(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	if strings.Count(text, "--connect-timeout 30 --max-time 30") < 2 {
-		t.Error("install.sh github_api must bound both calls with --connect-timeout 30 --max-time 30 (like upgrade's 30s httpClient)")
+	// 30s bound: github_api (2 calls) + github_small (2 calls).
+	if strings.Count(text, "--connect-timeout 30 --max-time 30") < 4 {
+		t.Error("install.sh github_api and github_small must bound all four small calls with --connect-timeout 30 --max-time 30 (like upgrade's 30s httpClient)")
 	}
 	if strings.Count(text, "--connect-timeout 30 --max-time 1800") < 2 {
 		t.Error("install.sh github_asset must bound both calls with --connect-timeout 30 --max-time 1800 (like upgrade's 30-minute httpDownloadClient)")
+	}
+	// C4-L4: the small downloads go through github_small, not the
+	// archive helper.
+	for _, want := range []string{
+		`github_small "$BIN_SUM_URL"`,
+		`github_small "$TOOLS_SUM_URL"`,
+		`github_small "$MANIFEST_URL"`,
+		`github_small "$MANIFEST_SIG_URL"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("install.sh small download must use github_small (30s bound): missing %q", want)
+		}
+	}
+	// C4-L5: the archives are capped at 2 GiB (upgrade's
+	// maxArchiveDownloadBytes), the small downloads at 10 MiB.
+	if !strings.Contains(text, "--max-filesize 2147483648") {
+		t.Error("install.sh github_asset must cap archive downloads with --max-filesize 2147483648 (2 GiB, like upgrade)")
+	}
+	if !strings.Contains(text, "--max-filesize 10485760") {
+		t.Error("install.sh github_small must cap small downloads with --max-filesize 10485760 (10 MiB)")
+	}
+	// C4-L5: both archives are size-checked before extraction.
+	for _, want := range []string{
+		`check_zip_size "$STAGE/$ARCHIVE"`,
+		`check_zip_size "$STAGE/$TOOLS_ARCHIVE"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("install.sh must check the uncompressed size before extracting: missing %q", want)
+		}
+	}
+	binCheck := strings.Index(text, `check_zip_size "$STAGE/$ARCHIVE"`)
+	binUnzip := strings.Index(text, `unzip -q -o "$STAGE/$ARCHIVE"`)
+	toolsCheck := strings.Index(text, `check_zip_size "$STAGE/$TOOLS_ARCHIVE"`)
+	toolsUnzip := strings.Index(text, `unzip -q -o "$STAGE/$TOOLS_ARCHIVE"`)
+	if binCheck < 0 || binUnzip < 0 || binCheck > binUnzip {
+		t.Error("install.sh must call check_zip_size on the binary archive before unzipping it")
+	}
+	if toolsCheck < 0 || toolsUnzip < 0 || toolsCheck > toolsUnzip {
+		t.Error("install.sh must call check_zip_size on the tools archive before unzipping it")
 	}
 }
 
@@ -801,9 +885,23 @@ func TestInstallShStageSymlinksRefused(t *testing.T) {
 	}
 	shText := string(sh)
 	unzipIdx := strings.Index(shText, `unzip -q -o "$STAGE/$TOOLS_ARCHIVE"`)
-	callIdx := strings.Index(shText, "check_stage_symlinks\n")
+	// The download-path call is the one after the tools unzip
+	// (the --from-dir call sits earlier in the file, before it).
+	callIdx := -1
+	if unzipIdx >= 0 {
+		if rel := strings.Index(shText[unzipIdx:], "check_stage_symlinks\n"); rel >= 0 {
+			callIdx = unzipIdx + rel
+		}
+	}
 	if unzipIdx < 0 || callIdx < 0 || callIdx < unzipIdx {
 		t.Error("install.sh must call check_stage_symlinks after extracting the tools archive")
+	}
+	// C4-L1: the --from-dir path needs the same call -- cp -R
+	// preserves symlinks, so a symlinked tool file in a local
+	// dist tree would otherwise land in the install verbatim.
+	// Two call sites: the download path and the --from-dir path.
+	if strings.Count(shText, "check_stage_symlinks\n") != 2 {
+		t.Errorf("install.sh must call check_stage_symlinks on both the download path and the --from-dir path (C4-L1), found %d call sites", strings.Count(shText, "check_stage_symlinks\n"))
 	}
 
 	runGuard := func(stage string) (string, error) {
@@ -874,6 +972,138 @@ func TestInstallShStageSymlinksRefused(t *testing.T) {
 	if !strings.Contains(out, "symlinks") {
 		t.Errorf("guard refusal does not name symlinks:\n%s", out)
 	}
+
+	// Live --from-dir half (C4-L1): a dist tree carrying a
+	// symlinked tool file must be refused end to end, and nothing
+	// installed.
+	home := t.TempDir()
+	dist := fakeDist(t)
+	if err := os.Symlink("/etc/passwd", filepath.Join(dist, "tools", "link")); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runInstallSh(t, home, dist, "--no-modify-path")
+	if err == nil {
+		t.Fatalf("--from-dir install with a symlinked tool file succeeded, want refusal:\n%s", out)
+	}
+	if !strings.Contains(out, "symlinks") {
+		t.Errorf("--from-dir refusal does not name symlinks:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".aixfy", "aixfy")); !os.IsNotExist(err) {
+		t.Errorf("--from-dir install with a symlink left a binary behind")
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".aixfy", "tools", "link")); !os.IsNotExist(err) {
+		t.Errorf("--from-dir install with a symlink left the link behind in the install")
+	}
+}
+
+// TestInstallShZipSizeCap (C4-L5, sh half): check_zip_size must
+// refuse an archive whose total uncompressed size exceeds the
+// cap, and pass one under it. The cap is the MAX_UNZIP_BYTES
+// variable (default 1 GiB, like utils.Unzip), so the test pins
+// the refusal with a small cap instead of a gigabyte of fixture.
+func TestInstallShZipSizeCap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
+	}
+	if _, err := exec.LookPath("zip"); err != nil {
+		t.Skip("zip is not installed; the text half of TestInstallShInstallerTimeouts already covers C4-L5")
+	}
+	fn := installShGuardFunc(t, "check_zip_size")
+	work := t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("hello world, this is more than ten bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	zipCmd := exec.Command("zip", "-qr", "small.zip", "a.txt")
+	zipCmd.Dir = work
+	if out, err := zipCmd.CombinedOutput(); err != nil {
+		t.Fatalf("zip failed: %v\n%s", err, out)
+	}
+	zipPath := filepath.Join(work, "small.zip")
+
+	runCheck := func(cap string) (string, error) {
+		script := fn + "\nMAX_UNZIP_BYTES=" + cap + "\ncheck_zip_size " + strconv.Quote(zipPath) + " small.zip\n"
+		cmd := exec.Command("bash", "-c", script)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	// Under a generous cap the check passes.
+	if out, err := runCheck("1073741824"); err != nil {
+		t.Fatalf("check_zip_size refused a small archive under the 1 GiB cap: %v\n%s", err, out)
+	}
+	// Under a 10-byte cap the same archive is refused loudly.
+	out, err := runCheck("10")
+	if err == nil {
+		t.Fatalf("check_zip_size passed an archive over the 10-byte cap, want refusal:\n%s", out)
+	}
+	if !strings.Contains(out, "exceeds") {
+		t.Errorf("check_zip_size refusal does not name the limit:\n%s", out)
+	}
+}
+
+// TestInstallShConcurrentInstallRefused (C4-L6, sh half): two
+// installs into the same dir must not share one stage -- the
+// second one's startup `rm -rf` used to wipe the first one's
+// in-progress download/copy, and the first one's exit trap
+// deleted the stage out from under the second. The lock dir
+// next to the install root serialises them: a live owner refuses
+// loudly, a stale lock (dead owner pid) is stolen and the
+// install proceeds.
+func TestInstallShConcurrentInstallRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
+	}
+	home := t.TempDir()
+	dist := fakeDist(t)
+	installDir := filepath.Join(home, ".aixfy")
+	lockDir := installDir + ".lock"
+
+	// Live owner: a sleeping process whose pid sits in the lock.
+	sleepCmd := exec.Command("sleep", "120")
+	if err := sleepCmd.Start(); err != nil {
+		t.Fatalf("starting sleep: %v", err)
+	}
+	defer func() { _ = sleepCmd.Process.Kill() }()
+	if err := os.MkdirAll(lockDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lockDir, "pid"), []byte(strconv.Itoa(sleepCmd.Process.Pid)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runInstallShDir(t, home, dist, installDir, "--no-modify-path")
+	if err == nil {
+		t.Fatalf("install into a locked dir succeeded, want a loud refusal:\n%s", out)
+	}
+	if !strings.Contains(out, "already running") {
+		t.Errorf("locked-dir refusal does not say another install is already running:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(installDir, "aixfy")); !os.IsNotExist(err) {
+		t.Errorf("locked-dir install left a binary behind")
+	}
+	// The live owner's lock is untouched: the refusing run must
+	// not delete a lock it does not own.
+	if _, err := os.Stat(filepath.Join(lockDir, "pid")); err != nil {
+		t.Errorf("refusing run removed a lock it does not own: %v", err)
+	}
+
+	// Stale owner: the lock's pid is dead, so the install steals
+	// the lock and proceeds -- and leaves no lock behind.
+	if err := sleepCmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = sleepCmd.Wait()
+	if err := os.WriteFile(filepath.Join(lockDir, "pid"), []byte("999999999"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runInstallShDir(t, home, dist, installDir, "--no-modify-path")
+	if err != nil {
+		t.Fatalf("install with a stale lock failed, want it to steal the lock and proceed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(installDir, "aixfy")); err != nil {
+		t.Errorf("installed binary missing after stale-lock install: %v", err)
+	}
+	if _, err := os.Stat(lockDir); !os.IsNotExist(err) {
+		t.Errorf("install left its lock dir behind")
+	}
 }
 
 // TestInstallPs1Cycle3Guards (C3-M1, C3-L1, C3-L2, C3-L4): the
@@ -929,12 +1159,17 @@ func TestInstallPs1Cycle3Guards(t *testing.T) {
 		}
 	}
 	// C3-L2: every network call bounded — 30s for the API lookup,
-	// 30 minutes for the archive downloads.
+	// 30 minutes for the archive downloads. C4-L4: the four small
+	// downloads (.sha256 x2, manifest, .sig) carry -TimeoutSec 30
+	// instead, so only the two archives keep 1800.
 	if strings.Count(text, "Invoke-RestMethod -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing -TimeoutSec 30") != 1 {
 		t.Error("install.ps1 Get-Release must bound its API call with -TimeoutSec 30 (C3-L2)")
 	}
-	if strings.Count(text, "-TimeoutSec 1800") != 6 {
-		t.Errorf("install.ps1 must bound all 6 asset downloads with -TimeoutSec 1800 (C3-L2), found %d", strings.Count(text, "-TimeoutSec 1800"))
+	if strings.Count(text, "-TimeoutSec 1800") != 2 {
+		t.Errorf("install.ps1 must bound only the 2 archive downloads with -TimeoutSec 1800 (C3-L2, C4-L4), found %d", strings.Count(text, "-TimeoutSec 1800"))
+	}
+	if strings.Count(text, "-TimeoutSec 30") != 5 {
+		t.Errorf("install.ps1 must bound the API call and the 4 small downloads with -TimeoutSec 30 (C4-L4), found %d", strings.Count(text, "-TimeoutSec 30"))
 	}
 	// C3-L3 (ps1 half): the registry PATH checks already normalise
 	// trailing slashes on both sides, so a legacy slashed entry
@@ -944,6 +1179,100 @@ func TestInstallPs1Cycle3Guards(t *testing.T) {
 	}
 	if !strings.Contains(text, "$sessionEntries = ($env:Path -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\\', '/') })") {
 		t.Error("install.ps1 session PATH check must keep its trailing-slash normalisation (C3-L3)")
+	}
+}
+
+// TestInstallPs1Cycle4Guards (C4-L4, C4-L5, C4-L6, C4-L7): the
+// Windows installer has no PowerShell in this sandbox, so these
+// guard the script text (the live check is the CI windows-latest
+// installer job) -- the same pattern as TestInstallPs1Cycle3Guards.
+func TestInstallPs1Cycle4Guards(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot, "install.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+
+	// C4-L7: the shared-temp comparison must normalise the
+	// shared-dir side the same way as the install-dir side --
+	// GetFullPath preserves a trailing separator, so a $env:TEMP
+	// spelled "C:\Temp\" never matched the TrimEnd'd install dir.
+	if !strings.Contains(text, "[IO.Path]::GetFullPath($shared).TrimEnd('\\', '/')") {
+		t.Error("install.ps1 shared-temp comparison must TrimEnd the GetFullPath($shared) side (C4-L7)")
+	}
+	// C4-L4: the four small downloads carry -TimeoutSec 30 (the
+	// count is pinned in TestInstallPs1Cycle3Guards); the
+	// .sha256/manifest/.sig lines must be the ones carrying it.
+	for _, want := range []string{
+		`Invoke-WebRequest -Uri $binSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30`,
+		`Invoke-WebRequest -Uri $toolsSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30`,
+		`Invoke-WebRequest -Uri $manifestAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30`,
+		`Invoke-WebRequest -Uri $manifestSigAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("install.ps1 small download must carry -TimeoutSec 30 (C4-L4): missing %q", want)
+		}
+	}
+	// C4-L5: the archives are capped at 2 GiB (upgrade's
+	// maxArchiveDownloadBytes), the small downloads at 10 MiB,
+	// and both archives are size-checked before extraction
+	// (Test-ZipSize sums the entries' uncompressed lengths, like
+	// utils.Unzip's 1 GiB cap on the upgrade path).
+	if strings.Count(text, "Test-DownloadSize -File (Join-Path $Stage $archive) -MaxBytes 2147483648") != 1 {
+		t.Error("install.ps1 must cap the binary archive download at 2 GiB (C4-L5)")
+	}
+	if strings.Count(text, "Test-DownloadSize -File (Join-Path $Stage $toolsArchive) -MaxBytes 2147483648") != 1 {
+		t.Error("install.ps1 must cap the tools archive download at 2 GiB (C4-L5)")
+	}
+	if strings.Count(text, "-MaxBytes 10485760") != 4 {
+		t.Errorf("install.ps1 must cap all 4 small downloads at 10 MiB (C4-L5), found %d", strings.Count(text, "-MaxBytes 10485760"))
+	}
+	if !strings.Contains(text, "if ($total -gt 1073741824)") {
+		t.Error("install.ps1 Test-ZipSize must refuse an archive over the 1 GiB uncompressed limit (C4-L5)")
+	}
+	for _, want := range []string{
+		`Test-ZipSize -ZipPath (Join-Path $Stage $archive) -Label $archive`,
+		`Test-ZipSize -ZipPath (Join-Path $Stage $toolsArchive) -Label $toolsArchive`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("install.ps1 must check the uncompressed size before extracting: missing %q", want)
+		}
+	}
+	binCheck := strings.Index(text, "Test-ZipSize -ZipPath (Join-Path $Stage $archive)")
+	binExpand := strings.Index(text, `Expand-Archive -Path (Join-Path $Stage $archive)`)
+	toolsCheck := strings.Index(text, "Test-ZipSize -ZipPath (Join-Path $Stage $toolsArchive)")
+	toolsExpand := strings.Index(text, `Expand-Archive -Path (Join-Path $Stage $toolsArchive)`)
+	if binCheck < 0 || binExpand < 0 || binCheck > binExpand {
+		t.Error("install.ps1 must call Test-ZipSize on the binary archive before expanding it")
+	}
+	if toolsCheck < 0 || toolsExpand < 0 || toolsCheck > toolsExpand {
+		t.Error("install.ps1 must call Test-ZipSize on the tools archive before expanding it")
+	}
+	// C4-L6: an install lock next to the install root -- a live
+	// owner refuses loudly, a stale lock is stolen, the trap
+	// releases the lock on error and the success path releases it
+	// at the end.
+	for _, want := range []string{
+		`$InstallLockDir = "$InstallDir.lock"`,
+		"already running",
+		"function Release-InstallLock",
+		"Release-InstallLock",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("install.ps1 install lock (C4-L6) is missing %q", want)
+		}
+	}
+	trapIdx := strings.Index(text, "trap {")
+	releaseIdx := strings.LastIndex(text, "Release-InstallLock")
+	if trapIdx < 0 || releaseIdx < 0 || releaseIdx < trapIdx {
+		t.Error("install.ps1 must release the install lock from its trap and at the end of a successful install (C4-L6)")
+	}
+	if strings.Count(text, "Release-InstallLock") < 3 {
+		t.Errorf("install.ps1 must call Release-InstallLock in the trap, in the function definition, and at the end (C4-L6), found %d mentions", strings.Count(text, "Release-InstallLock"))
 	}
 }
 

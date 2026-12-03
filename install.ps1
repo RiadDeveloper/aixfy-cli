@@ -109,7 +109,13 @@ if ((-not [IO.Path]::IsPathRooted($InstallDir)) -or ($fullInstallDir -eq $instal
 }
 $sharedDirs = @("C:\Temp") + @($env:TEMP, $env:TMP) | Where-Object { $_ }
 foreach ($shared in $sharedDirs) {
-    if ($fullInstallDir -eq [IO.Path]::GetFullPath($shared)) {
+    # C4-L7: normalise the shared-dir side the same way as the
+    # install-dir side -- [IO.Path]::GetFullPath preserves a
+    # trailing separator, so a $env:TEMP spelled "C:\Temp\" never
+    # matched the TrimEnd'd install dir and the install into the
+    # shared temp dir proceeded.
+    $sharedFull = [IO.Path]::GetFullPath($shared).TrimEnd('\', '/')
+    if ($fullInstallDir -eq $sharedFull) {
         throw "Refusing to install into '$InstallDir' -- it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is `$env:USERPROFILE\.aixfy)."
     }
 }
@@ -165,6 +171,79 @@ function Test-Checksum {
     }
 }
 
+function Test-DownloadSize {
+    param([string]$File, [long]$MaxBytes, [string]$Label)
+    $len = (Get-Item $File).Length
+    if ($len -gt $MaxBytes) {
+        throw "Downloaded $Label is $len bytes, over the $MaxBytes-byte limit -- refusing to install."
+    }
+}
+
+# C4-L5: refuse an archive whose total uncompressed size exceeds
+# the 1 GiB utils.Unzip cap -- Expand-Archive has no such cap, so
+# a zip bomb would expand without bound before anything is
+# checked. Sums the entries' uncompressed lengths without
+# extracting anything.
+function Test-ZipSize {
+    param([string]$ZipPath, [string]$Label)
+    try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { }
+    $zip = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        $total = 0
+        foreach ($entry in $zip.Entries) { $total += $entry.Length }
+        if ($total -gt 1073741824) {
+            throw "Refusing to extract $Label -- its uncompressed size ($total bytes) exceeds the 1 GiB limit."
+        }
+    } finally { $zip.Dispose() }
+}
+
+# C4-L6: serialise installs into the same dir (same shape as
+# install.sh's mkdir lock, and `aixfy upgrade`'s upgrade.lock).
+# Two concurrent runs used to share one $Stage ("$InstallDir.tmp"):
+# the second one's startup Remove-Item wiped the first one's
+# in-progress download/copy, and the first one's trap deleted the
+# stage out from under the second. The lock is a directory next
+# to the install root (New-Item is atomic enough here: it fails
+# when the directory already exists), holding the owner's pid so
+# a lock left by a crashed run can be recognised as stale and
+# stolen -- a live owner refuses loudly instead.
+$InstallLockDir = "$InstallDir.lock"
+$InstallLockOwned = $false
+function Release-InstallLock {
+    if ($InstallLockOwned) {
+        $pidFile = Join-Path $InstallLockDir "pid"
+        if ((Test-Path $pidFile) -and ((Get-Content $pidFile -TotalCount 1 -ErrorAction SilentlyContinue) -eq "$PID")) {
+            Remove-Item $InstallLockDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $script:InstallLockOwned = $false
+    }
+}
+$lockParent = Split-Path $InstallDir -Parent
+if ($lockParent) { New-Item -ItemType Directory -Path $lockParent -Force | Out-Null }
+$lockAttempts = 0
+while ($true) {
+    try {
+        New-Item -ItemType Directory -Path $InstallLockDir -ErrorAction Stop | Out-Null
+        Set-Content -Path (Join-Path $InstallLockDir "pid") -Value $PID -NoNewline
+        $InstallLockOwned = $true
+        break
+    } catch {
+        $lockAttempts++
+        $ownerPid = $null
+        $pidFile = Join-Path $InstallLockDir "pid"
+        if (Test-Path $pidFile) { $ownerPid = (Get-Content $pidFile -TotalCount 1 -ErrorAction SilentlyContinue) }
+        $ownerAlive = $false
+        if ($ownerPid -match '^\d+$') { $ownerAlive = $null -ne (Get-Process -Id ([int]$ownerPid) -ErrorAction SilentlyContinue) }
+        if ($ownerAlive) {
+            throw "Another install into '$InstallDir' is already running (lock $InstallLockDir, pid $ownerPid) -- refusing to run two installs into the same directory."
+        }
+        if ($lockAttempts -ge 3) {
+            throw "Could not acquire the install lock $InstallLockDir -- remove it by hand once you have checked no install is running."
+        }
+        Remove-Item $InstallLockDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # Stage next to the install root (same volume, so moves are cheap)
 # and remove any leftover stage from an interrupted run.
 $Stage = "$InstallDir.tmp"
@@ -173,9 +252,11 @@ New-Item -ItemType Directory -Path $Stage | Out-Null
 # FIMP-20: a failed download/install used to leave $Stage (~300 MB)
 # behind -- nothing cleaned it up. Remove it on any terminating
 # error (break rethrows, so the failure still surfaces); the
-# success path removes it explicitly below.
+# success path removes it explicitly below. The install lock goes
+# with it (C4-L6).
 trap {
     if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue }
+    Release-InstallLock
     break
 }
 
@@ -250,18 +331,33 @@ if ($FromDir) {
     if (-not $binAsset) { throw "Release $Version has no $archive asset." }
     if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset -- a fresh install needs the full tool tree, not just the binary." }
     Write-Host "Downloading $archive ($Version) ..."
+    # C4-L5: cap the archive downloads at 2 GiB, matching upgrade's
+    # maxArchiveDownloadBytes -- a compromised release or a hostile
+    # mirror serving an unbounded body used to fill the disk before
+    # the checksum was ever checked. Invoke-WebRequest has no
+    # --max-filesize, so the cap is checked on the landed file.
     Invoke-WebRequest -Uri $binAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage $archive)
+    Test-DownloadSize -File (Join-Path $Stage $archive) -MaxBytes 2147483648 -Label $archive
     $binSum = ""
     if ($binSumAsset) {
-        Invoke-WebRequest -Uri $binSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage "$archive.sha256")
+        # C4-L4: the small downloads (.sha256, manifest, .sig) get
+        # the 30 s bound `aixfy upgrade` uses for the same small
+        # requests, not the archives' 1800 s -- a hung connection
+        # on a few-KB file used to stall the install for up to 30
+        # minutes. Capped at 10 MiB (C4-L5), like upgrade's
+        # release-JSON cap: a checksum or a manifest is kilobytes.
+        Invoke-WebRequest -Uri $binSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage "$archive.sha256")
+        Test-DownloadSize -File (Join-Path $Stage "$archive.sha256") -MaxBytes 10485760 -Label "$archive.sha256"
         $binSum = ((Get-Content (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $archive) -Expected $binSum -Label $archive
     Write-Host "Downloading $toolsArchive (~300 MB; the full tool tree) ..."
     Invoke-WebRequest -Uri $toolsAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage $toolsArchive)
+    Test-DownloadSize -File (Join-Path $Stage $toolsArchive) -MaxBytes 2147483648 -Label $toolsArchive
     $toolsSum = ""
     if ($toolsSumAsset) {
-        Invoke-WebRequest -Uri $toolsSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage "$toolsArchive.sha256")
+        Invoke-WebRequest -Uri $toolsSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage "$toolsArchive.sha256")
+        Test-DownloadSize -File (Join-Path $Stage "$toolsArchive.sha256") -MaxBytes 10485760 -Label "$toolsArchive.sha256"
         $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
@@ -274,18 +370,25 @@ if ($FromDir) {
     $manifestSigAsset = $release.assets | Where-Object { $_.name -eq "$manifestName.sig" } | Select-Object -First 1
     if ($manifestAsset) {
         Write-Host "Downloading $manifestName ..."
-        Invoke-WebRequest -Uri $manifestAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json")
+        Invoke-WebRequest -Uri $manifestAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json")
+        Test-DownloadSize -File (Join-Path $Stage ".aixfy-tools-manifest.json") -MaxBytes 10485760 -Label $manifestName
         if ($manifestSigAsset) {
-            Invoke-WebRequest -Uri $manifestSigAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json.sig")
+            Invoke-WebRequest -Uri $manifestSigAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json.sig")
+            Test-DownloadSize -File (Join-Path $Stage ".aixfy-tools-manifest.json.sig") -MaxBytes 10485760 -Label "$manifestName.sig"
         } else {
             Write-Host "Warning: release $Version ships no $manifestName.sig -- the manifest is UNVERIFIED (jars are still hash-checked against it)."
         }
     } else {
         Write-Host "Warning: release $Version ships no $manifestName -- jar-security manifest will not be installed (aixfy upgrade --force installs it when a signed release is available)."
     }
+    # C4-L5: refuse a zip bomb before extracting it (Test-ZipSize
+    # sums the entries' uncompressed lengths, like utils.Unzip's
+    # 1 GiB cap on the upgrade path).
+    Test-ZipSize -ZipPath (Join-Path $Stage $archive) -Label $archive
     Expand-Archive -Path (Join-Path $Stage $archive) -DestinationPath (Join-Path $Stage "bin-extract") -Force
     # The tools archive holds the tool dirs at its top level
     # (platform\, runtime\, compilers\, optimizers\, tools\).
+    Test-ZipSize -ZipPath (Join-Path $Stage $toolsArchive) -Label $toolsArchive
     Expand-Archive -Path (Join-Path $Stage $toolsArchive) -DestinationPath $Stage -Force
     Move-Item (Join-Path $Stage "bin-extract\aixfy.exe") (Join-Path $Stage "aixfy.exe")
     Remove-Item (Join-Path $Stage "bin-extract") -Recurse -Force
@@ -687,3 +790,6 @@ Write-Host ""
 Write-Host "Done. Open a new terminal, then run:"
 Write-Host "  aixfy doctor"
 Write-Host "  aixfy --help"
+# C4-L6: the install is done -- release the lock (the trap above
+# releases it on any terminating error).
+Release-InstallLock

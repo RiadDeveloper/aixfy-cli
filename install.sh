@@ -114,6 +114,15 @@ fi
 # used to misdirect with a token hint — no token would help,
 # because "1.0.0" is not a tag.
 if [ -n "$VERSION" ]; then
+  # C4-L2: trim surrounding whitespace first — a pasted version
+  # (" 1.0.0 ") normalises the same way normalizeReleaseTag and
+  # install.ps1 accept it; without the trim the shape check below
+  # rejects it for the space.
+  VERSION="$(printf '%s' "$VERSION" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  if [ -z "$VERSION" ]; then
+    echo "Error: invalid version '$VERSION' — use a plain version number like 1.0.0."
+    exit 1
+  fi
   case "$VERSION" in
     v*|V*) _version_num="${VERSION#?}" ;;
     *) _version_num="$VERSION" ;;
@@ -194,44 +203,103 @@ done
 # guard, which is worse: a later uninstall would RemoveAll the
 # whole shared temp dir. Refuse them here too, before anything is
 # staged or downloaded.
+# C4-M1: canonicalise the install dir before the guard below.
+# canonical_install_dir <path>: resolve "." and ".." segments
+# lexically, without touching the filesystem, so the guard sees
+# the dir the install would actually land in — $HOME/.., $HOME/.
+# and $HOME/x/../.. used to pass the literal comparisons and
+# scatter the tool tree into an ancestor of home, home itself,
+# and the filesystem root. Pure shell, so it also works where
+# realpath is absent (stock macOS has none); a realpath -m pass
+# afterwards additionally resolves symlinks where it exists
+# (e.g. /tmp -> /private/tmp on macOS).
+canonical_install_dir() {
+  local _p="$1" _seg _old_ifs="$IFS" _joined _i _n
+  local _parts=() _clean=()
+  # noglob: a dir name carrying glob characters must split
+  # literally, not expand against the working directory.
+  set -f
+  IFS='/'
+  _parts=($_p)
+  IFS="$_old_ifs"
+  set +f
+  # Index-based loop and append: expanding an empty array under
+  # `set -u` is a fatal "unbound variable" on bash 3.2 (stock
+  # macOS /bin/bash) -- "${arr[@]}" on an empty array only became
+  # safe in bash 4.4, so this function must never do it.
+  _i=0
+  _n="${#_parts[@]}"
+  while [ "$_i" -lt "$_n" ]; do
+    _seg="${_parts[$_i]}"
+    case "$_seg" in
+      ""|".") ;;
+      "..")
+        # Pop the last kept segment; past the root there is
+        # nothing to pop, so ".." above "/" stays "/".
+        if [ "${#_clean[@]}" -gt 0 ]; then
+          unset "_clean[$((${#_clean[@]} - 1))]"
+        fi
+        ;;
+      *) _clean[${#_clean[@]}]="$_seg" ;;
+    esac
+    _i=$((_i + 1))
+  done
+  if [ "${#_clean[@]}" -eq 0 ]; then
+    printf '%s' "/"
+  else
+    _joined="$(IFS=/; printf '%s' "${_clean[*]}")"
+    printf '%s' "/$_joined"
+  fi
+}
+
 if [ "${INSTALL_DIR#/}" = "$INSTALL_DIR" ]; then
   echo "Error: refusing to install into '$INSTALL_DIR' — --install-dir must be an absolute path (a relative install can never be uninstalled: aixfy uninstall refuses relative paths)."
   exit 1
 fi
 _home_no_slash="$HOME"
 while [ "${#_home_no_slash}" -gt 1 ] && [ "${_home_no_slash%/}" != "$_home_no_slash" ]; do _home_no_slash="${_home_no_slash%/}"; done
-if [ "$INSTALL_DIR" = "/" ] || [ "$INSTALL_DIR" = "$_home_no_slash" ]; then
+# The guard compares canonical forms on both sides: the install
+# dir (above) and home (here), each resolved through realpath -m
+# where available so a symlinked spelling is caught too.
+_resolved_install_dir="$(canonical_install_dir "$INSTALL_DIR")"
+_resolved_home="$(canonical_install_dir "$_home_no_slash")"
+if command -v realpath >/dev/null 2>&1; then
+  _resolved_install_dir="$(realpath -m "$_resolved_install_dir" 2>/dev/null || printf '%s' "$_resolved_install_dir")"
+  _resolved_home="$(realpath -m "$_resolved_home" 2>/dev/null || printf '%s' "$_resolved_home")"
+fi
+if [ "$_resolved_install_dir" = "/" ] || [ "$_resolved_install_dir" = "$_resolved_home" ]; then
   echo "Error: refusing to install into '$INSTALL_DIR' — aixfy uninstall can never remove \$HOME, the filesystem root, or an ancestor of home; pick a directory under your home (the default is \$HOME/.aixfy)."
   exit 1
 fi
 # An ancestor of home: home starts with the install dir + "/".
 # (Quoted prefix removal, not a case pattern, so a dir name
 # carrying glob characters still compares literally.)
-_rest="${_home_no_slash#"$INSTALL_DIR"/}"
-if [ "$_rest" != "$_home_no_slash" ]; then
+_rest="${_resolved_home#"$_resolved_install_dir"/}"
+if [ "$_rest" != "$_resolved_home" ]; then
   echo "Error: refusing to install into '$INSTALL_DIR' — it is an ancestor of your home directory ($_home_no_slash), and aixfy uninstall can never remove it; pick a directory under your home (the default is \$HOME/.aixfy)."
   exit 1
 fi
 # Shared temp dirs pass the uninstall guard (they are not home or
 # an ancestor of it), so an uninstall there would delete the whole
 # shared directory. Refuse them, in their literal spellings and —
-# when realpath is available — in resolved form (/tmp is a symlink
-# to /private/tmp on macOS).
-for _shared in /tmp /var/tmp /private/tmp; do
-  if [ "$INSTALL_DIR" = "$_shared" ]; then
+# in resolved form (/tmp is a symlink to /private/tmp on macOS).
+# C4-L3: the list used to be only the three literals — $TMPDIR
+# (a per-user temp dir on macOS, an override on Linux) and
+# /dev/shm (a shared tmpfs) were accepted, while install.ps1
+# refuses $TEMP/$TMP. Refuse both here too.
+_shared_tmpdir=""
+if [ -n "${TMPDIR:-}" ]; then
+  _shared_tmpdir="$(canonical_install_dir "$TMPDIR")"
+  if command -v realpath >/dev/null 2>&1; then
+    _shared_tmpdir="$(realpath -m "$_shared_tmpdir" 2>/dev/null || printf '%s' "$_shared_tmpdir")"
+  fi
+fi
+for _shared in /tmp /var/tmp /private/tmp /dev/shm $_shared_tmpdir; do
+  if [ -n "$_shared" ] && [ "$_resolved_install_dir" = "$_shared" ]; then
     echo "Error: refusing to install into '$INSTALL_DIR' — it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy)."
     exit 1
   fi
 done
-if command -v realpath >/dev/null 2>&1; then
-  _resolved="$(realpath -m "$INSTALL_DIR" 2>/dev/null || printf '%s' "$INSTALL_DIR")"
-  for _shared in /tmp /var/tmp /private/tmp; do
-    if [ "$_resolved" = "$_shared" ]; then
-      echo "Error: refusing to install into '$INSTALL_DIR' — it resolves to the shared temp directory $_shared, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy)."
-      exit 1
-    fi
-  done
-fi
 
 # C2-L1: token order matches `aixfy upgrade` (and the gh CLI):
 # GH_TOKEN wins over GITHUB_TOKEN. Fold them into one variable
@@ -318,12 +386,57 @@ github_api() {
 # downloads at 30 minutes, mirroring upgrade's httpDownloadClient
 # — 30s would be far too short for the tools archive on a slow
 # connection, but a hung connection must still fail instead of
-# blocking forever.
+# blocking forever. C4-L5: cap the download at 2 GiB, matching
+# upgrade's maxArchiveDownloadBytes — a compromised release or a
+# hostile mirror serving an unbounded body used to fill the disk
+# before the checksum was ever checked. (curl's --max-filesize
+# only bites when the server sends Content-Length — the same
+# limitation the upgrade's old check had — so it is a bound, not
+# a streaming cap.)
 github_asset() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL --connect-timeout 30 --max-time 1800 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$2" "$1"
+    curl -fsSL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$2" "$1"
   else
-    curl -fsSL --connect-timeout 30 --max-time 1800 -H "Accept: application/octet-stream" -o "$2" "$1"
+    curl -fsSL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Accept: application/octet-stream" -o "$2" "$1"
+  fi
+}
+
+# github_small <api-asset-url> <dest>: the small downloads — the
+# .sha256 files, the manifest and its .sig. C4-L4: these used to
+# share github_asset's 1800 s archive timeout, so a hung
+# connection on a few-KB file stalled the install for up to 30
+# minutes; they get the 30 s bound `aixfy upgrade` uses for the
+# same small requests (its 30s httpClient). C4-L5: capped at
+# 10 MiB, matching upgrade's release-JSON cap — a checksum or a
+# manifest is kilobytes, never megabytes.
+github_small() {
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$2" "$1"
+  else
+    curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Accept: application/octet-stream" -o "$2" "$1"
+  fi
+}
+
+# check_zip_size <zip> <label>: refuse an archive whose total
+# uncompressed size exceeds the 1 GiB utils.Unzip cap (C4-L5) —
+# plain `unzip -q -o` has no such cap, so a zip bomb would expand
+# without bound before anything is checked. The total comes from
+# `unzip -l`'s footer line; an unreadable total fails closed.
+# MAX_UNZIP_BYTES is a variable (default 1 GiB) so tests can pin
+# the refusal with a small cap instead of a gigabyte of fixtures.
+MAX_UNZIP_BYTES="${MAX_UNZIP_BYTES:-1073741824}"
+check_zip_size() {
+  local zip="$1" label="$2" total
+  total="$(unzip -l "$zip" 2>/dev/null | tail -n 1 | awk '{print $1}')"
+  case "$total" in
+    ''|*[!0-9]*)
+      echo "Error: could not read the uncompressed size of $label — refusing to extract an unverified archive."
+      exit 1
+      ;;
+  esac
+  if [ "$total" -gt "$MAX_UNZIP_BYTES" ]; then
+    echo "Error: refusing to extract $label — its uncompressed size ($total bytes) exceeds the $MAX_UNZIP_BYTES-byte limit."
+    exit 1
   fi
 }
 
@@ -368,16 +481,66 @@ check_stage_symlinks() {
   fi
 }
 
+# C4-L6: serialise installs into the same dir. Two concurrent
+# runs used to share one $STAGE ("$INSTALL_DIR.tmp"): the second
+# one's startup `rm -rf` wiped the first one's in-progress
+# download/copy, and the first one's exit trap deleted the stage
+# out from under the second. The lock is a directory next to the
+# install root (mkdir is atomic), holding the owner's pid so a
+# lock left by a crashed run can be recognised as stale and
+# stolen — a live owner refuses loudly instead. `aixfy upgrade`
+# already serialises the same way on upgrade.lock.
+INSTALL_LOCK_DIR="$INSTALL_DIR.lock"
+INSTALL_LOCK_OWNED=false
+acquire_install_lock() {
+  local _pid _attempts=0
+  mkdir -p "$(dirname "$INSTALL_DIR")"
+  while true; do
+    if mkdir "$INSTALL_LOCK_DIR" 2>/dev/null; then
+      printf '%s' "$$" > "$INSTALL_LOCK_DIR/pid"
+      INSTALL_LOCK_OWNED=true
+      return 0
+    fi
+    # Contended: a live owner means another install is running;
+    # a dead (or missing) owner is a stale lock from a crashed
+    # run — remove it and retry. Bounded, so an unremovable lock
+    # fails loudly instead of spinning forever.
+    _pid="$(cat "$INSTALL_LOCK_DIR/pid" 2>/dev/null || true)"
+    case "$_pid" in
+      ''|*[!0-9]*) _pid="" ;;
+    esac
+    if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+      echo "Error: another install into '$INSTALL_DIR' is already running (lock $INSTALL_LOCK_DIR, pid $_pid) — refusing to run two installs into the same directory."
+      exit 1
+    fi
+    _attempts=$((_attempts + 1))
+    if [ "$_attempts" -ge 3 ]; then
+      echo "Error: could not acquire the install lock $INSTALL_LOCK_DIR — remove it by hand once you have checked no install is running."
+      exit 1
+    fi
+    rm -rf "$INSTALL_LOCK_DIR"
+  done
+}
+release_install_lock() {
+  if $INSTALL_LOCK_OWNED; then
+    if [ -f "$INSTALL_LOCK_DIR/pid" ] && [ "$(cat "$INSTALL_LOCK_DIR/pid" 2>/dev/null || true)" = "$$" ]; then
+      rm -rf "$INSTALL_LOCK_DIR"
+    fi
+    INSTALL_LOCK_OWNED=false
+  fi
+}
+
 # Stage next to the install root (same filesystem, so moves are cheap)
 # and remove any leftover stage from an interrupted run.
+acquire_install_lock
 STAGE="$INSTALL_DIR.tmp"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 # FIMP-20: a failed download/install used to leave $STAGE (~300 MB)
 # behind — nothing cleaned it up. Remove it on any exit; the success
 # path removes it explicitly first (the trap then no-ops on the
-# missing dir).
-trap 'rm -rf "$STAGE"' EXIT
+# missing dir). The install lock goes with it (C4-L6).
+trap 'rm -rf "$STAGE"; release_install_lock' EXIT
 
 if [ -n "$FROM_DIR" ]; then
   # Local install: the dist/ tree package.sh builds (binary + tool
@@ -403,6 +566,11 @@ if [ -n "$FROM_DIR" ]; then
   # tree carries it (same names as the installed files).
   if [ -f "$FROM_DIR/.aixfy-tools-manifest.json" ]; then cp "$FROM_DIR/.aixfy-tools-manifest.json" "$STAGE/.aixfy-tools-manifest.json"; fi
   if [ -f "$FROM_DIR/.aixfy-tools-manifest.json.sig" ]; then cp "$FROM_DIR/.aixfy-tools-manifest.json.sig" "$STAGE/.aixfy-tools-manifest.json.sig"; fi
+  # C4-L1: the download path checks the stage for symlinks after
+  # extraction (C3-L5); the local tree needs the same check — cp
+  # -R preserves symlinks, so a symlinked tool file in a
+  # --from-dir tree would otherwise land in the install verbatim.
+  check_stage_symlinks
   VERSION="local"
 else
   if [ -z "$VERSION" ]; then
@@ -450,7 +618,7 @@ else
   github_asset "$BIN_URL" "$STAGE/$ARCHIVE"
   BIN_SUM=""
   if [ -n "$BIN_SUM_URL" ]; then
-    github_asset "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256"
+    github_small "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256"
     BIN_SUM=$(awk '{print $1}' "$STAGE/$ARCHIVE.sha256")
   fi
   verify_checksum "$STAGE/$ARCHIVE" "$BIN_SUM" "$ARCHIVE"
@@ -458,7 +626,7 @@ else
   github_asset "$TOOLS_URL" "$STAGE/$TOOLS_ARCHIVE"
   TOOLS_SUM=""
   if [ -n "$TOOLS_SUM_URL" ]; then
-    github_asset "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256"
+    github_small "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256"
     TOOLS_SUM=$(awk '{print $1}' "$STAGE/$TOOLS_ARCHIVE.sha256")
   fi
   verify_checksum "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_SUM" "$TOOLS_ARCHIVE"
@@ -475,18 +643,20 @@ else
   MANIFEST_SIG_URL=$(asset_url "$RELEASE_JSON" "$MANIFEST_NAME.sig")
   if [ -n "$MANIFEST_URL" ]; then
     echo "Downloading $MANIFEST_NAME ..."
-    github_asset "$MANIFEST_URL" "$STAGE/.aixfy-tools-manifest.json"
+    github_small "$MANIFEST_URL" "$STAGE/.aixfy-tools-manifest.json"
     if [ -n "$MANIFEST_SIG_URL" ]; then
-      github_asset "$MANIFEST_SIG_URL" "$STAGE/.aixfy-tools-manifest.json.sig"
+      github_small "$MANIFEST_SIG_URL" "$STAGE/.aixfy-tools-manifest.json.sig"
     else
       echo "Warning: release $VERSION ships no $MANIFEST_NAME.sig — the manifest is UNVERIFIED (jars are still hash-checked against it)."
     fi
   else
     echo "Warning: release $VERSION ships no $MANIFEST_NAME — jar-security manifest will not be installed (aixfy upgrade --force installs it when a signed release is available)."
   fi
+  check_zip_size "$STAGE/$ARCHIVE" "$ARCHIVE"
   unzip -q -o "$STAGE/$ARCHIVE" -d "$STAGE/bin-extract"
   # The tools archive holds the tool dirs at its top level
   # (platform/, runtime/, compilers/, optimizers/, tools/).
+  check_zip_size "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_ARCHIVE"
   unzip -q -o "$STAGE/$TOOLS_ARCHIVE" -d "$STAGE"
   # C3-L5: plain `unzip -q -o` restores symlink entries into the
   # stage, and the stage is copied into place with `cp -R` next —
