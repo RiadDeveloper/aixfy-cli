@@ -371,3 +371,61 @@ func TestFingerprintCoversDeannotateAndBuildLibs(t *testing.T) {
 		t.Fatalf("editing a build-libs box jar did not change the fingerprint")
 	}
 }
+
+// A2-L1: the fingerprint must cover every precompiled tool class
+// file, not just the main class per tool — editing ONLY an inner
+// class (e.g. StripDebug$1, whose visitor holds the real logic,
+// while StripDebug.class itself stays byte-identical) must change
+// the fingerprint, or the next build skips as "up to date" and
+// ships the previous .aix with the old tool behaviour once.
+func TestFingerprintCoversToolInnerClasses(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+	if err := os.MkdirAll(filepath.Join(fs.Cwd, "compilers"), 0755); err != nil {
+		t.Fatalf("mkdir compilers marker: %v", err)
+	}
+	// All ten class files the signed tools manifest lists.
+	toolClasses := map[string][]string{
+		"deannotate":        {"Deannotate.class", "Deannotate$1.class", "Deannotate$1$1.class", "Deannotate$1$2.class"},
+		"strip-debug":       {"StripDebug.class", "StripDebug$1.class", "StripDebug$2.class"},
+		"obfuscate-strings": {"ObfuscateStrings.class", "ObfuscateStrings$ObfuscatingVisitor.class", "ObfuscateStrings$ObfuscatingVisitor$1.class"},
+	}
+	for dir, names := range toolClasses {
+		for _, name := range names {
+			p := filepath.Join(fs.Cwd, "tools", dir, name)
+			if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+				t.Fatalf("mkdir %s: %v", dir, err)
+			}
+			if err := os.WriteFile(p, []byte(name+"-v1"), 0644); err != nil {
+				t.Fatalf("write %s/%s: %v", dir, name, err)
+			}
+		}
+	}
+	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+	// Edit ONLY one inner class per tool, leaving every main
+	// class byte-identical: each edit alone must move the
+	// fingerprint.
+	innerEdits := map[string]string{
+		"deannotate":        "Deannotate$1.class",
+		"strip-debug":       "StripDebug$1.class",
+		"obfuscate-strings": "ObfuscateStrings$ObfuscatingVisitor.class",
+	}
+	for dir, name := range innerEdits {
+		p := filepath.Join(fs.Cwd, "tools", dir, name)
+		if err := os.WriteFile(p, []byte(name+"-v2"), 0644); err != nil {
+			t.Fatalf("rewrite %s/%s: %v", dir, name, err)
+		}
+		edited, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+		if err != nil {
+			t.Fatalf("ComputeFingerprint after editing %s/%s: %v", dir, name, err)
+		}
+		if edited == base {
+			t.Fatalf("editing inner class %s/%s did not change the fingerprint", dir, name)
+		}
+		if err := os.WriteFile(p, []byte(name+"-v1"), 0644); err != nil {
+			t.Fatalf("restore %s/%s: %v", dir, name, err)
+		}
+	}
+}

@@ -609,6 +609,52 @@ func checkUsesLibraryConflict(existing, incoming *Node) error {
 	return fmt.Errorf("conflicting android:required for <%s android:name=%q>: existing %q vs incoming %q — make the values agree, the merge cannot pick one", existing.Name.Local, name, want, got)
 }
 
+// attrDisplayName renders an attribute as it appears in a
+// manifest (android:protectionLevel, tools:replace, or a bare
+// local name) for conflict errors.
+func attrDisplayName(a xml.Attr) string {
+	if prefix, ok := namespaceMap[a.Name.Space]; ok {
+		return prefix + ":" + a.Name.Local
+	}
+	if a.Name.Space != "" {
+		return a.Name.Space + ":" + a.Name.Local
+	}
+	return a.Name.Local
+}
+
+// checkNamedChildAttrConflict fails loudly when a library's named
+// manifest-level element (e.g. <permission>, manifest-level
+// <meta-data>) shares an android:name with an element already
+// merged from ANOTHER library but disagrees on an attribute both
+// set. The sharp case is a <permission> whose
+// android:protectionLevel differs — a `signature` permission
+// downgraded to `normal` (or vice versa) changes whether other
+// apps can hold it, an install-time behaviour change from a green
+// build. Gradle's manifest merger fails on exactly this kind of
+// attribute conflict, and the <uses-library> android:required
+// rule above already fails the same way; silently picking the
+// first library's value is not a merge. Only library-vs-library
+// conflicts fail: when the existing entry is the main manifest's
+// own (fromLib false) the main manifest wins by policy and the
+// conflict is not an error — mergeNamedChild merges in only the
+// attributes the main entry lacks.
+func checkNamedChildAttrConflict(existing, incoming *Node) error {
+	if !existing.fromLib {
+		return nil
+	}
+	for _, a := range incoming.Attrs {
+		if a.Name.Space == "xmlns" {
+			continue
+		}
+		for _, e := range existing.Attrs {
+			if e.Name.Space == a.Name.Space && e.Name.Local == a.Name.Local && e.Value != a.Value {
+				return fmt.Errorf("conflicting %s for <%s android:name=%q>: existing %q vs incoming %q — make the values agree, the merge cannot pick one", attrDisplayName(a), existing.Name.Local, incoming.GetAndroidName(), e.Value, a.Value)
+			}
+		}
+	}
+	return nil
+}
+
 // mergeNamedChild merges one library manifest child into dest: when
 // it carries an android:name it is deduplicated by (element, name);
 // otherwise it is deduplicated by full structural equality. Used for
@@ -616,7 +662,14 @@ func checkUsesLibraryConflict(existing, incoming *Node) error {
 // <instrumentation> and manifest-level <meta-data>. A <uses-library>
 // whose android:required conflicts with the existing entry for the
 // same name is a hard error, not a silent pick (see
-// checkUsesLibraryConflict).
+// checkUsesLibraryConflict). Any other differing attribute on a
+// duplicate is a hard error too when the existing entry came from
+// another library (see checkNamedChildAttrConflict); when the
+// existing entry is the main manifest's own, the main manifest wins
+// and only the attributes it lacks are merged in — mirroring
+// mergeChildren for application-level duplicates, so a library
+// element's extra attributes are not silently dropped with the
+// whole element.
 // mergeNodeAttrs copies the attributes of src into dest that dest
 // does not already set. Existing attributes win — the main manifest
 // is authoritative. xmlns declarations are never copied (they are
@@ -644,7 +697,24 @@ func mergeNamedChild(dest *Node, src *Node) error {
 	name := src.GetAndroidName()
 	if name != "" {
 		if duplicate := findDuplicateNode(dest.Children, src.Name.Local, name); duplicate != nil {
-			return checkUsesLibraryConflict(duplicate, src)
+			if err := checkUsesLibraryConflict(duplicate, src); err != nil {
+				return err
+			}
+			if err := checkNamedChildAttrConflict(duplicate, src); err != nil {
+				return err
+			}
+			// Same android:name with no conflicting attribute:
+			// merge the library child's attributes the existing
+			// node lacks into it (main wins on conflict) and
+			// recurse into its children, so a library element's
+			// extra attributes are not silently dropped with the
+			// whole element — the mergeChildren rule, for
+			// manifest-level duplicates.
+			mergeNodeAttrs(duplicate, src)
+			if err := mergeChildren(duplicate, src); err != nil {
+				return err
+			}
+			return nil
 		}
 		dest.Children = append(dest.Children, cloneNode(src))
 		return nil

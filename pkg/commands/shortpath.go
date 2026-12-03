@@ -55,6 +55,21 @@ func isSourceFile(path string) bool {
 	}
 }
 
+// argsFileRef builds the "@file" reference for a JVM argfile: the
+// path itself is shortened (8.3 on Windows) before the "@" is
+// added. The JVM opens the argfile with plain Win32 file APIs, so
+// a project path deep enough that the argfile path exceeds MAX_PATH
+// fails that step with a file-not-found error — while the processor
+// and kotlinc steps on the same build work, because their argfiles
+// were shortened. Shortening only the paths *inside* the file is
+// not enough: the @file path itself must be short too (A2-L5 — the
+// desugar and R8 argfiles were passed unshortened). An .args file
+// is never a source file, so the extension case that forbids
+// shortening .java/.kt/.aidl does not apply here.
+func argsFileRef(argsFile string) string {
+	return "@" + getShortPath(argsFile)
+}
+
 // shortPathWarnThreshold is the length above which a path
 // GetShortPathName could not shorten is worth warning about:
 // Windows MAX_PATH is 260, and javac/kotlinc append file names to

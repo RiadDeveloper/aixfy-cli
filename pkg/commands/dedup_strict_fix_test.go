@@ -83,11 +83,15 @@ func TestTrimOverlappingClasspathJars(t *testing.T) {
 	// makeTestClassJar writes only class entries; add a non-class
 	// entry to B by hand so the test proves non-class entries survive
 	// the trim. (The helper creates a fresh jar per call, so rebuild
-	// B here with the extra entry.)
+	// B here with the extra entry.) The class bytes match jar A's
+	// ("fake-class-bytes", as makeTestClassJar writes): the shared
+	// class is byte-identical here, so no differing-bytes warning
+	// fires — that behaviour is covered by
+	// TestTrimOverlappingClasspathJarsWarnsOnDifferingBytes.
 	jarB = makeTestJarWithEntries(t, map[string]string{
-		"com/google/appinventor/components/annotations/SimpleFunction.class": "x",
-		"com/google/appinventor/components/annotations/Component.class":      "x",
-		"com/google/appinventor/components/annotations/Designer.class":       "x",
+		"com/google/appinventor/components/annotations/SimpleFunction.class": "fake-class-bytes",
+		"com/google/appinventor/components/annotations/Component.class":      "fake-class-bytes",
+		"com/google/appinventor/components/annotations/Designer.class":       "fake-class-bytes",
 		"META-INF/MANIFEST.MF": "Manifest-Version: 1.0\n",
 	})
 

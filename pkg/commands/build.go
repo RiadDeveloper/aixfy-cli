@@ -3064,7 +3064,7 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 		"-Djdk.internal.lambda.dumpProxyClasses="+tempDumpDir,
 		"-cp", desugarJar,
 		"com.riaddeveloper.aixfy.desugarcore.DesugarKt",
-		"@"+argsFile,
+		argsFileRef(argsFile),
 	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
@@ -3447,7 +3447,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	args := []string{
 		"-cp", r8Jar,
 		"com.android.tools.r8.R8",
-		"@" + argsFile,
+		argsFileRef(argsFile),
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
@@ -5397,6 +5397,36 @@ func (bc *BuildCommand) getJavaMajorVersion() int {
 	return 8
 }
 
+// hashZipClassEntry returns the SHA-256 of one .class entry's
+// bytes, for the classpath helpers below: two jars shipping the
+// same class name with different bytes is a real hazard, and the
+// only way to tell is to compare the bytes, not the names.
+// A read failure returns an error and the caller skips the
+// comparison for that class (the jar fails loudly downstream at
+// the shrinker if it is really unreadable).
+func hashZipClassEntry(f *zip.File) ([32]byte, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return [32]byte{}, err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(data), nil
+}
+
+// warnDifferingClass warns that two jars ship the same class with
+// different bytes, naming the class and both jars — the merge
+// loop's C-1 warning, for the provided-classpath helpers the merge
+// never sees (a provided-only jar is never merged, so the merge
+// warning cannot fire for it). keptJar is the jar whose copy wins;
+// resolution describes what happens to the other copy.
+func (bc *BuildCommand) warnDifferingClass(class, keptJar, otherJar, resolution string) {
+	bc.lgr.Warn(fmt.Sprintf("Duplicate class %s shipped by both %s and %s with different content — %s; if the other copy is the newer implementation, the extension may fail at runtime (NoSuchMethodError/NoSuchFieldError)", class, filepath.Base(keptJar), filepath.Base(otherJar), resolution))
+}
+
 // deduplicateClasspathJars drops jars that add nothing new — and ONLY
 // those. This is the single dedup pass over a library classpath:
 // the old second pass (deduplicateStrictClasspathJars, A-IMP-1) did
@@ -5412,6 +5442,7 @@ func (bc *BuildCommand) deduplicateClasspathJars(jarPaths []string) []string {
 	type JarInfo struct {
 		path    string
 		classes []string
+		hashes  map[string][32]byte
 	}
 
 	var jars []JarInfo
@@ -5422,16 +5453,33 @@ func (bc *BuildCommand) deduplicateClasspathJars(jarPaths []string) []string {
 			continue
 		}
 		var classes []string
+		hashes := make(map[string][32]byte)
 		for _, f := range r.File {
 			if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
 				classes = append(classes, f.Name)
+				if sha, err := hashZipClassEntry(f); err == nil {
+					hashes[f.Name] = sha
+				}
 			}
 		}
 		r.Close()
-		jars = append(jars, JarInfo{path: path, classes: classes})
+		jars = append(jars, JarInfo{path: path, classes: classes, hashes: hashes})
 	}
 
-	seenClasses := make(map[string]string)
+	// seenClasses records, per class, the jar whose copy wins and
+	// its bytes — first jar wins, like the trim below. A jar
+	// dropped whole here loses every one of its classes, so when
+	// a dropped class's bytes differ from the kept copy, warn
+	// naming the class and both jars instead of dropping the
+	// duplicate silently, the way mergeJarEntries does for merged
+	// deps (A2-L3). Identical bytes stay silent: the common
+	// overlap (annotations.jar vs AndroidRuntime.jar) is
+	// byte-identical by construction. A partially-overlapping jar
+	// is KEPT whole here — its duplicate classes are dropped
+	// downstream by trimOverlappingClasspathJars, which warns for
+	// them there — so this pass warns only for the jars it
+	// actually drops, and no class is warned about twice.
+	seenClasses := make(map[string]mergedClassOrigin)
 	var finalJars []string
 
 	for _, jar := range jars {
@@ -5441,19 +5489,30 @@ func (bc *BuildCommand) deduplicateClasspathJars(jarPaths []string) []string {
 		}
 
 		dupCount := 0
+		var differing []mergedClassOrigin
+		var differingNames []string
 		for _, cls := range jar.classes {
-			if _, exists := seenClasses[cls]; exists {
+			if origin, exists := seenClasses[cls]; exists {
 				dupCount++
+				if sha, ok := jar.hashes[cls]; ok && sha != origin.sha {
+					differing = append(differing, origin)
+					differingNames = append(differingNames, cls)
+				}
 			}
 		}
 
 		if dupCount == len(jar.classes) {
+			for i, cls := range differingNames {
+				bc.warnDifferingClass(cls, differing[i].jar, jar.path, fmt.Sprintf("keeping the copy from %s and dropping the one from %s", filepath.Base(differing[i].jar), filepath.Base(jar.path)))
+			}
 			bc.lgr.Warn(fmt.Sprintf("Filtering out duplicate classpath jar: %s (all %d classes already on the classpath)", filepath.Base(jar.path), len(jar.classes)))
 			continue
 		}
 
 		for _, cls := range jar.classes {
-			seenClasses[cls] = jar.path
+			if _, exists := seenClasses[cls]; !exists {
+				seenClasses[cls] = mergedClassOrigin{jar: jar.path, sha: jar.hashes[cls]}
+			}
 		}
 		finalJars = append(finalJars, jar.path)
 	}
@@ -5478,7 +5537,12 @@ func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir s
 	if err := os.MkdirAll(tmpDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create scratch dir for trimmed classpath jars: %w", err)
 	}
-	seenClasses := make(map[string]bool)
+	// seenClasses records, per class, the jar whose copy wins and
+	// its bytes — first jar wins. A later jar shipping the same
+	// class with different bytes is dropped below, so warn naming
+	// the class and both jars (A2-L3), the way mergeJarEntries
+	// does for merged deps; identical bytes stay silent.
+	seenClasses := make(map[string]mergedClassOrigin)
 	result := make([]string, 0, len(jarPaths))
 	for idx, path := range jarPaths {
 		r, err := zip.OpenReader(path)
@@ -5487,9 +5551,13 @@ func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir s
 			continue
 		}
 		var classes []string
+		hashes := make(map[string][32]byte)
 		for _, f := range r.File {
 			if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
 				classes = append(classes, f.Name)
+				if sha, err := hashZipClassEntry(f); err == nil {
+					hashes[f.Name] = sha
+				}
 			}
 		}
 		if len(classes) == 0 {
@@ -5499,13 +5567,16 @@ func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir s
 		}
 		dupCount := 0
 		for _, cls := range classes {
-			if seenClasses[cls] {
+			if origin, exists := seenClasses[cls]; exists {
 				dupCount++
+				if sha, ok := hashes[cls]; ok && sha != origin.sha {
+					bc.warnDifferingClass(cls, origin.jar, path, fmt.Sprintf("keeping the copy from %s and dropping the one from %s", filepath.Base(origin.jar), filepath.Base(path)))
+				}
 			}
 		}
 		if dupCount == 0 {
 			for _, cls := range classes {
-				seenClasses[cls] = true
+				seenClasses[cls] = mergedClassOrigin{jar: path, sha: hashes[cls]}
 			}
 			r.Close()
 			result = append(result, path)
@@ -5531,7 +5602,9 @@ func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir s
 		}
 		r.Close()
 		for _, cls := range classes {
-			seenClasses[cls] = true
+			if _, exists := seenClasses[cls]; !exists {
+				seenClasses[cls] = mergedClassOrigin{jar: path, sha: hashes[cls]}
+			}
 		}
 		bc.lgr.Warn(fmt.Sprintf("Trimming classpath jar %s: kept %d of %d classes (the rest already on the classpath)", filepath.Base(path), len(classes)-dupCount, len(classes)))
 		result = append(result, trimmedPath)
@@ -5543,7 +5616,7 @@ func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir s
 // entry except .class files whose name is in seen. Entry timestamps
 // are pinned to the reproducible time so the trimmed jar is stable
 // across builds.
-func writeTrimmedJar(src *zip.ReadCloser, dst string, seen map[string]bool) error {
+func writeTrimmedJar(src *zip.ReadCloser, dst string, seen map[string]mergedClassOrigin) error {
 	out, err := os.Create(dst)
 	if err != nil {
 		return err
@@ -5552,8 +5625,10 @@ func writeTrimmedJar(src *zip.ReadCloser, dst string, seen map[string]bool) erro
 	zw := zip.NewWriter(out)
 	defer zw.Close()
 	for _, f := range src.File {
-		if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") && seen[f.Name] {
-			continue
+		if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
+			if _, dup := seen[f.Name]; dup {
+				continue
+			}
 		}
 		rc, err := f.Open()
 		if err != nil {
@@ -5585,12 +5660,24 @@ func writeTrimmedJar(src *zip.ReadCloser, dst string, seen map[string]bool) erro
 // definitions across --lib and --classpath entries, but a jar with
 // even one unique class must stay, or that class is lost.
 func (bc *BuildCommand) filterJarsAgainstLibJar(jarPaths []string, libJar string) []string {
-	// Build the set of all class names in the lib jar
+	// Build the set of all class names in the lib jar, with the
+	// bytes of each: a jar fully shadowed by the lib jar is
+	// dropped below, and a dropped class whose bytes differ from
+	// the lib copy is a real hazard, so warn naming the class and
+	// both jars (A2-L3), the way mergeJarEntries does for merged
+	// deps; byte-identical overlap stays silent. Presence and
+	// bytes are separate maps: a class whose bytes cannot be read
+	// still counts as shadowed (the drop decision is by name),
+	// it just skips the byte comparison.
 	libClasses := make(map[string]bool)
+	libHashes := make(map[string][32]byte)
 	if r, err := zip.OpenReader(libJar); err == nil {
 		for _, f := range r.File {
 			if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
 				libClasses[f.Name] = true
+				if sha, err := hashZipClassEntry(f); err == nil {
+					libHashes[f.Name] = sha
+				}
 			}
 		}
 		r.Close()
@@ -5609,11 +5696,15 @@ func (bc *BuildCommand) filterJarsAgainstLibJar(jarPaths []string, libJar string
 		}
 		dupCount := 0
 		total := 0
+		hashes := make(map[string][32]byte)
 		for _, f := range r.File {
 			if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
 				total++
 				if libClasses[f.Name] {
 					dupCount++
+					if sha, err := hashZipClassEntry(f); err == nil {
+						hashes[f.Name] = sha
+					}
 				}
 			}
 		}
@@ -5622,6 +5713,11 @@ func (bc *BuildCommand) filterJarsAgainstLibJar(jarPaths []string, libJar string
 		// dropped anything with >10% overlap, silently losing the
 		// jar's unique classes (see deduplicateClasspathJars).
 		if total > 0 && dupCount == total {
+			for cls, sha := range hashes {
+				if libSha, ok := libHashes[cls]; ok && sha != libSha {
+					bc.warnDifferingClass(cls, libJar, path, fmt.Sprintf("keeping the copy from %s and dropping the one from %s", filepath.Base(libJar), filepath.Base(path)))
+				}
+			}
 			bc.lgr.Warn(fmt.Sprintf("Removing classpath jar shadowed by lib jar: %s (all %d classes overlap with %s)", filepath.Base(path), total, filepath.Base(libJar)))
 			continue
 		}

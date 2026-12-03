@@ -679,6 +679,78 @@ func TestAixSizeWarning(t *testing.T) {
 	if !strings.Contains(skipW, "Nothing was rebuilt") {
 		t.Errorf("skip-path warning must say nothing was rebuilt: %q", skipW)
 	}
+	// A2-L2: the build must warn at build time when the .aix is
+	// under the limit but within 500 KB of it (the M-3 headroom
+	// warning used to live only in `aixfy check`). A .aix with
+	// ~100 KB of headroom warns naming the size and the biggest
+	// entry, without claiming it is over the limit; one with
+	// ~600 KB of headroom stays silent.
+	near := filepath.Join(dir, "near.aix")
+	nearRaw := filepath.Join(dir, "nearfile.bin")
+	nearBlob := make([]byte, MaxAixSizeBytes-100*1024)
+	for i := range nearBlob {
+		nearBlob[i] = byte(i)
+	}
+	if err := os.WriteFile(nearRaw, nearBlob, 0644); err != nil {
+		t.Fatal(err)
+	}
+	nearOut, err := os.Create(near)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nearZw := zip.NewWriter(nearOut)
+	if err := writeStoredZipEntry(nearZw, "com.example.near/files/AndroidRuntime.jar", nearRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err := nearZw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := nearOut.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(near); err != nil {
+		t.Fatal(err)
+	} else if headroom := MaxAixSizeBytes - st.Size(); headroom >= aixSizeHeadroomWarnBytes || headroom <= 0 {
+		t.Fatalf("near-limit fixture headroom = %d, want between 0 and %d", headroom, aixSizeHeadroomWarnBytes)
+	}
+	nearW := aixSizeWarning(near, nil, true)
+	if nearW == "" {
+		t.Fatal("near-limit .aix produced no headroom warning")
+	}
+	for _, want := range []string{"only", "under the 4 MB", "AndroidRuntime.jar"} {
+		if !strings.Contains(nearW, want) {
+			t.Errorf("headroom warning %q does not contain %q", nearW, want)
+		}
+	}
+	if strings.Contains(nearW, "OVER") {
+		t.Errorf("headroom warning must not claim the .aix is over the limit: %q", nearW)
+	}
+	roomy := filepath.Join(dir, "roomy.aix")
+	roomyRaw := filepath.Join(dir, "roomyfile.bin")
+	roomyBlob := make([]byte, MaxAixSizeBytes-600*1024)
+	for i := range roomyBlob {
+		roomyBlob[i] = byte(i)
+	}
+	if err := os.WriteFile(roomyRaw, roomyBlob, 0644); err != nil {
+		t.Fatal(err)
+	}
+	roomyOut, err := os.Create(roomy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomyZw := zip.NewWriter(roomyOut)
+	if err := writeStoredZipEntry(roomyZw, "com.example.roomy/files/AndroidRuntime.jar", roomyRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err := roomyZw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := roomyOut.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if w := aixSizeWarning(roomy, nil, true); w != "" {
+		t.Errorf(".aix with ~600 KB headroom warned: %q", w)
+	}
 }
 
 func TestNativeLibsFromAix(t *testing.T) {

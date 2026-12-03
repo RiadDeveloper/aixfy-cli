@@ -676,15 +676,20 @@ func filterNativeBuildInfos(path string, targetABIs []string) (bool, error) {
 
 // aixSizeWarning reports an oversize finished .aix — for every
 // build, native or not. It returns "" when the .aix fits the 4 MB
-// Designer limit (or cannot be statted), and otherwise a loud
-// warning naming the limit, the actual size, and the biggest
-// contributors (largest zip entries by uncompressed size), with
-// the native payload itemised when the build staged any .so
-// files, so the author can see what to shrink. Oversize is a
-// WARNING, never a failure: the build succeeds and the .aix is
-// published — the Designer refuses extensions over 4 MB, so the
-// author must shrink it (strip the .so files, ship fewer ABIs,
-// shrink the Java side with R8) before it can be imported.
+// Designer limit with room to spare (or cannot be statted), and
+// otherwise a loud warning naming the limit, the actual size, and
+// the biggest contributors (largest zip entries by uncompressed
+// size), with the native payload itemised when the build staged
+// any .so files, so the author can see what to shrink. It also
+// warns when the .aix is under the limit but within
+// aixSizeHeadroomWarnBytes of it — the same headroom warning
+// `aixfy check` gives (M-3), so the author hears about it at
+// build time, the moment they are watching, instead of only when
+// they separately run check. Oversize and headroom are WARNINGS,
+// never failures: the build succeeds and the .aix is published —
+// the Designer refuses extensions over 4 MB, so the author must
+// shrink it (strip the .so files, ship fewer ABIs, shrink the
+// Java side with R8) before it can be imported.
 // published says whether this run published the file (a full
 // build) or is re-reporting the .aix a previous build published
 // (the fingerprint-skip path, which publishes nothing) — the
@@ -695,6 +700,24 @@ func aixSizeWarning(aixPath string, nativeLibs []NativeLib, published bool) stri
 		return ""
 	}
 	if fi.Size() <= MaxAixSizeBytes {
+		// Under the limit but within headroom of it: warn, so
+		// the next dependency does not tip the build over with
+		// no earlier warning (A2-L2 — the M-3 headroom warning
+		// used to live only in `aixfy check`). Same threshold
+		// and wording as checkAixSize; at exactly the threshold
+		// the headroom is still a full 500 KB, so no warning.
+		if headroom := MaxAixSizeBytes - fi.Size(); headroom < aixSizeHeadroomWarnBytes {
+			var b strings.Builder
+			fmt.Fprintf(&b, ".aix is %s, only %s under the 4 MB Designer limit — the next dependency you add may push it over, and the Designer refuses extensions over 4 MB", formatBytes(fi.Size()), formatBytes(headroom))
+			if top, err := largestZipEntries(aixPath, 5); err == nil && len(top) > 0 {
+				fmt.Fprintf(&b, "; biggest entries in the .aix:")
+				for _, e := range top {
+					fmt.Fprintf(&b, " %s %s", e.name, formatBytes(e.size))
+				}
+			}
+			fmt.Fprintf(&b, ". Shrink the extension: ship fewer ABIs with native.target_abis (arm64-v8a alone is usually enough), or shrink the Java side with R8 (R8: true).")
+			return b.String()
+		}
 		return ""
 	}
 	var b strings.Builder

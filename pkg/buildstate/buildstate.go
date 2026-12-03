@@ -421,37 +421,37 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 			}
 		}
 	}
-	// The precompiled Deannotate class (tools/deannotate/
-	// Deannotate.class, built by scripts/build-deannotate-class.sh):
-	// a rebuilt class changes the deannotated sources jar while
-	// every project input stays identical, so it must invalidate
-	// the incremental skip like every other tool jar above — a
-	// rebuild used to ship the previous good .aix once (FIMP-3).
-	// Missing is skipped, not an error: the build falls back to
-	// the Deannotate.java source launch when the class is absent.
-	if path, err := fs.ResolveFilePath("tools", "deannotate", "Deannotate.class"); err == nil {
-		if _, sha, err := HashFile(path); err == nil {
-			fmt.Fprintf(h, "tool:deannotate/Deannotate.class:%s\n", sha)
-		}
-	}
-	// The precompiled StripDebug and ObfuscateStrings classes
-	// (tools/strip-debug/StripDebug.class and
-	// tools/obfuscate-strings/ObfuscateStrings.class, built by
+	// The precompiled tool classes (tools/deannotate/,
+	// tools/strip-debug/, tools/obfuscate-strings/, built by
+	// scripts/build-deannotate-class.sh,
 	// scripts/build-strip-debug-class.sh and
-	// scripts/build-obfuscate-strings-class.sh): same rule as
-	// Deannotate above — a rebuilt class changes the shipped jar
-	// while every project input stays identical, so it must
-	// invalidate the incremental skip. Missing is skipped, not
-	// an error: the build falls back to the source launch when
-	// the class is absent.
-	if path, err := fs.ResolveFilePath("tools", "strip-debug", "StripDebug.class"); err == nil {
-		if _, sha, err := HashFile(path); err == nil {
-			fmt.Fprintf(h, "tool:strip-debug/StripDebug.class:%s\n", sha)
-		}
-	}
-	if path, err := fs.ResolveFilePath("tools", "obfuscate-strings", "ObfuscateStrings.class"); err == nil {
-		if _, sha, err := HashFile(path); err == nil {
-			fmt.Fprintf(h, "tool:obfuscate-strings/ObfuscateStrings.class:%s\n", sha)
+	// scripts/build-obfuscate-strings-class.sh): hash EVERY .class
+	// file in each directory, not just the main class — each tool
+	// ships inner classes that also execute (Deannotate$1,
+	// StripDebug$1/$2, ObfuscateStrings$ObfuscatingVisitor), and a
+	// rebuild that changes only an inner class's bytes used to
+	// leave the fingerprint untouched, so an incremental build
+	// skipped on the previous good .aix once (A2-L1; the FIMP-3
+	// fix covered only the main class). A rebuilt class changes
+	// the shipped jar while every project input stays identical,
+	// so every class file must invalidate the incremental skip
+	// like every other tool jar above. Missing dirs are skipped,
+	// not errors: the build falls back to the source launch when
+	// the class is absent. The per-file line keeps the old shape
+	// (tool:<dir>/<file>:<sha>), so only the new inner-class
+	// lines invalidate a stored fingerprint once.
+	for _, dir := range []string{"deannotate", "strip-debug", "obfuscate-strings"} {
+		if dirPath, err := fs.ResolveFilePath("tools", dir); err == nil {
+			if entries, err := os.ReadDir(dirPath); err == nil {
+				for _, e := range entries {
+					if e.IsDir() || !strings.HasSuffix(e.Name(), ".class") {
+						continue
+					}
+					if _, sha, err := HashFile(filepath.Join(dirPath, e.Name())); err == nil {
+						fmt.Fprintf(h, "tool:%s/%s:%s\n", dir, e.Name(), sha)
+					}
+				}
+			}
 		}
 	}
 	// R8/D8: optimizers/r8/d8.jar in the new layout, tools/d8.jar
