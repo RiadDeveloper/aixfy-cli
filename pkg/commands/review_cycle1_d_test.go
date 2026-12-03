@@ -342,8 +342,14 @@ func TestCycle1D_JetifyOneRenameFailureRestoresMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0444 {
-		t.Fatalf("mode after failed rename = %o, want 0444 (the original mode put back)", info.Mode().Perm())
+	// The invariant is "read-only again", not the exact bits: after
+	// the fake swaps f for a directory, Go reports a read-only
+	// directory as 0555 on Windows (directories always carry the
+	// execute bits) but 0444 on Unix — asserting == 0444 fails on
+	// Windows for a correctly restored mode. A mode left writable
+	// (0644/0666) fails this check on both.
+	if info.Mode().Perm()&0200 != 0 {
+		t.Fatalf("mode after failed rename = %o, want read-only (the original mode put back, not left writable)", info.Mode().Perm())
 	}
 }
 
