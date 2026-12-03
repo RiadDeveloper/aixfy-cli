@@ -583,8 +583,14 @@ fi
 # "Signed tools manifest" line itself is excluded: a missing or
 # unsigned manifest only warns (old releases ship neither — same
 # policy as doctor), and that line is handled by the manifest
-# check below.
-warn_manifest="$(printf '%s\n' "$doctor_out" | grep '⚠' | grep 'jar security:' | grep -v 'Signed tools manifest' || true)"
+# check below. The per-jar "no signed tools manifest" warnings
+# are excluded for the same reason: they only ever mean there is
+# no manifest at all (a dist/ install ships none, like old
+# releases), so each own jar warns and the install proceeds —
+# without this, every manifest-less install refuses. A real
+# hash mismatch against a present manifest never says "no signed
+# tools manifest", so the exclusion cannot hide one.
+warn_manifest="$(printf '%s\n' "$doctor_out" | grep '⚠' | grep 'jar security:' | grep -v 'Signed tools manifest' | grep -v 'no signed tools manifest' || true)"
 if [ -n "$warn_manifest" ]; then
   echo "Error: the installed tools manifest does not match the installed tool tree:"
   printf '%s\n' "$warn_manifest"

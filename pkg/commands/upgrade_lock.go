@@ -74,7 +74,15 @@ func acquirePidLock(path string) (func(), error) {
 			}, nil
 		}
 		if !os.IsExist(err) {
-			return nil, fmt.Errorf("could not create upgrade lock %s: %w", path, err)
+			// On Windows, opening a directory with O_CREATE|O_EXCL
+			// fails with EISDIR ("is a directory"), not EEXIST, so
+			// os.IsExist misses it — but something IS at the path,
+			// so the stale-lock handling below is the right path.
+			// Only report "could not create" when nothing is
+			// there at all.
+			if _, statErr := os.Stat(path); statErr != nil {
+				return nil, fmt.Errorf("could not create upgrade lock %s: %w", path, err)
+			}
 		}
 		stale, owner, seen := lockIsStale(path)
 		if !stale {

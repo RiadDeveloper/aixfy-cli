@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -276,21 +277,43 @@ func TestCycle1D_CheckLibrarySubpath(t *testing.T) {
 // must then put the original mode back.
 func TestCycle1D_JetifyOneRenameFailureRestoresMode(t *testing.T) {
 	dir := t.TempDir()
-	script := filepath.Join(dir, "fakejava.sh")
-	scriptBody := "#!/bin/sh\n" +
-		"in=\"\"; out=\"\"\n" +
-		"while [ $# -gt 0 ]; do\n" +
-		"  case \"$1\" in\n" +
-		"    -i) in=\"$2\"; shift 2;;\n" +
-		"    -o) out=\"$2\"; shift 2;;\n" +
-		"    *) shift;;\n" +
-		"  esac\n" +
-		"done\n" +
-		"cp \"$in\" \"$out\"\n" +
-		"rm \"$in\"\n" +
-		"mkdir \"$in\"\n" +
-		"touch \"$in/child\"\n" +
-		"chmod 0444 \"$in\"\n"
+	// The fake "java" jetifies successfully, then swaps the target
+	// file for a non-empty directory, so the rename fails even as
+	// root. On Windows a .sh script cannot execute ("%1 is not a
+	// valid Win32 application"), so the fake is a .bat there —
+	// exec.Command runs batch files via cmd.exe.
+	var script, scriptBody string
+	if runtime.GOOS == "windows" {
+		script = filepath.Join(dir, "fakejava.bat")
+		scriptBody = "@echo off\r\n" +
+			"set \"in=\"\r\n" +
+			"set \"out=\"\r\n" +
+			":parse\r\n" +
+			"if \"%~1\"==\"-i\" set \"in=%~2\" & shift & shift & goto parse\r\n" +
+			"if \"%~1\"==\"-o\" set \"out=%~2\" & shift & shift & goto parse\r\n" +
+			"if not \"%~1\"==\"\" shift & goto parse\r\n" +
+			"copy /y \"%in%\" \"%out%\" >nul\r\n" +
+			"del /f \"%in%\"\r\n" +
+			"mkdir \"%in%\"\r\n" +
+			"echo x > \"%in%\\child\"\r\n" +
+			"attrib +r \"%in%\"\r\n"
+	} else {
+		script = filepath.Join(dir, "fakejava.sh")
+		scriptBody = "#!/bin/sh\n" +
+			"in=\"\"; out=\"\"\n" +
+			"while [ $# -gt 0 ]; do\n" +
+			"  case \"$1\" in\n" +
+			"    -i) in=\"$2\"; shift 2;;\n" +
+			"    -o) out=\"$2\"; shift 2;;\n" +
+			"    *) shift;;\n" +
+			"  esac\n" +
+			"done\n" +
+			"cp \"$in\" \"$out\"\n" +
+			"rm \"$in\"\n" +
+			"mkdir \"$in\"\n" +
+			"touch \"$in/child\"\n" +
+			"chmod 0444 \"$in\"\n"
+	}
 	if err := os.WriteFile(script, []byte(scriptBody), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -299,6 +322,14 @@ func TestCycle1D_JetifyOneRenameFailureRestoresMode(t *testing.T) {
 	if err := os.Chmod(f, 0444); err != nil {
 		t.Fatal(err)
 	}
+	// The fake leaves f as a read-only directory holding a child;
+	// TempDir removal needs write permission on it, and a non-root
+	// runner cannot remove the child otherwise — make it writable
+	// and clear it here, before TempDir's own cleanup runs.
+	defer func() {
+		_ = os.Chmod(f, 0755)
+		_ = os.RemoveAll(f)
+	}()
 	j := &JetifyCommand{lgr: services.NewLogger()}
 	err := j.jetifyOne("jetifier.jar", script, f)
 	if err == nil {

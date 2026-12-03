@@ -28,7 +28,14 @@ import (
 // precompiled classes; the embedded consts are the desktop
 // fallback. If one changes without the other, the class and the
 // fallback silently diverge — and the class would no longer be
-// what the fallback's tests prove.
+// what the fallback's tests prove. Line endings are normalized
+// before comparing: a CRLF checkout (Windows
+// core.autocrlf=true) converts the .java file but the Go const
+// is compiled from the .go file as checked out, so a byte-exact
+// comparison fails on Windows for a difference that is not a
+// real drift. (.gitattributes also forces LF for these files;
+// the normalization keeps the test green even on a checkout
+// that ignored it.)
 func TestPrecompiledToolSourcesMatchEmbedded(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
@@ -46,10 +53,32 @@ func TestPrecompiledToolSourcesMatchEmbedded(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", tc.javaFile, err)
 		}
-		if string(got) != tc.embedded {
-			t.Fatalf("%s differs from the embedded Go const — change one, change the other, and rebuild the class", tc.javaFile)
+		want := strings.ReplaceAll(tc.embedded, "\r\n", "\n")
+		have := strings.ReplaceAll(string(got), "\r\n", "\n")
+		if have != want {
+			at := 0
+			for at < len(have) && at < len(want) && have[at] == want[at] {
+				at++
+			}
+			t.Fatalf("%s differs from the embedded Go const at byte %d (file %d bytes, const %d bytes) — change one, change the other, and rebuild the class; file context %q, const context %q",
+				tc.javaFile, at, len(have), len(want),
+				contextAround(have, at), contextAround(want, at))
 		}
 	}
+}
+
+// contextAround returns up to 80 bytes around offset at for a
+// mismatch message — enough to see what actually differs.
+func contextAround(s string, at int) string {
+	lo := at - 40
+	if lo < 0 {
+		lo = 0
+	}
+	hi := at + 40
+	if hi > len(s) {
+		hi = len(s)
+	}
+	return s[lo:hi]
 }
 
 // toolClassesFixture builds a FileService whose install root is a

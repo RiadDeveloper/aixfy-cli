@@ -492,8 +492,14 @@ if ($failedManifest) {
 # "Signed tools manifest" line itself is excluded: a missing or
 # unsigned manifest only warns (old releases ship neither — same
 # policy as doctor), and that line is handled by the manifest
-# check below.
-$warnManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match "⚠") -and ($_ -match "jar security:") -and ($_ -notmatch "Signed tools manifest") }
+# check below. The per-jar "no signed tools manifest" warnings
+# are excluded for the same reason: they only ever mean there is
+# no manifest at all (a dist/ install ships none, like old
+# releases), so each own jar warns and the install proceeds —
+# without this, every manifest-less install refuses. A real
+# hash mismatch against a present manifest never says "no signed
+# tools manifest", so the exclusion cannot hide one.
+$warnManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match "⚠") -and ($_ -match "jar security:") -and ($_ -notmatch "Signed tools manifest") -and ($_ -notmatch "no signed tools manifest") }
 if ($warnManifest) {
     Restore-Install
     throw "The installed tools manifest does not match the installed tool tree:`n$($warnManifest -join "`n") Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
