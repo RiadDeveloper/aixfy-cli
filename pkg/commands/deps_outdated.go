@@ -151,6 +151,18 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 		dc.lgr.Err(fmt.Sprintf("Failed to load the config file aixfy.yml: %v", err))
 		return 1
 	}
+	// B2-L1: take the build lock, like build/clean/test do. The
+	// outdated check reads the box and the resolver cache, and
+	// --update rewrites aixfy.yml and then runs a full sync — all
+	// of it races a concurrent build at the file level. The inner
+	// sync is told the lock is already held (LockHeld) so it does
+	// not take it again.
+	unlock, err := acquireBuildLock(dc.fs)
+	if err != nil {
+		dc.lgr.Err(err.Error())
+		return 1
+	}
+	defer unlock()
 
 	res := resolver.NewArtifactResolver(cfg.Repositories)
 	defer res.CloseHttpConn()
@@ -255,8 +267,9 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 	// not be left listing versions the cache does not hold (FIMP-8):
 	// restore the original bytes, so the next sync starts from the
 	// versions that actually resolved. The user re-runs --update
-	// once the sync works.
-	if rc := dc.RunSync(false, false, false, false, false); rc != 0 {
+	// once the sync works. The sync runs under the lock this
+	// command already holds (B2-L1: LockHeld).
+	if rc := dc.RunSyncWithOptions(false, false, false, false, false, SyncOptions{LockHeld: true}); rc != 0 {
 		if err := os.WriteFile(dc.fs.ConfigFile(), raw, 0644); err != nil {
 			dc.lgr.Err(fmt.Sprintf("Sync failed and aixfy.yml could not be restored to its previous dependency versions: %v — re-run `aixfy deps outdated --update` after fixing the sync", err))
 		} else {

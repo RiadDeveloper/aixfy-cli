@@ -447,14 +447,20 @@ func TestUpdateIntellijLibIndexPrunesStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Stale versioned files, a current one, a hand-kept file, and the
-	// two files the tool itself generates.
+	// two files the tool itself generates. The stale files carry
+	// the aixfy marker (B2-L7): only files the tool generated are
+	// pruned — a marker-less file is treated as hand-added and kept.
 	for _, name := range []string{
 		"com_example_foo_0_9_0.xml", // stale version of the current dep
 		"org_jetbrains_annotations_13_0.xml",
 		"local-deps.xml",
 		"notes.txt", // not xml: never touched
 	} {
-		if err := os.WriteFile(filepath.Join(libsDir, name), []byte("old"), 0644); err != nil {
+		content := "old"
+		if strings.HasSuffix(name, ".xml") && name != "local-deps.xml" {
+			content = intellijLibXMLMarker + content
+		}
+		if err := os.WriteFile(filepath.Join(libsDir, name), []byte(content), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}

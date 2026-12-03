@@ -1691,9 +1691,19 @@ func printLogo() {
 
 // menuLibraryCount is the "Libraries" row of the interactive menu's
 // project summary: every section that ships libraries into the
-// build, not just dependencies and provided_dependencies.
+// build, not just dependencies and provided_dependencies. An
+// `override:` replacement is a library the project ships (it
+// resolves and is substituted into the classpath), and with
+// `xtend: true` the two injected runtime libs
+// (XtendRuntimeLibCoords) are compile deps too — neither was
+// counted, so a project with 3 dependencies + 1 override + Xtend
+// reported "3 package(s)" for a 6-library classpath (B2-L10).
 func menuLibraryCount(cfg *config.Config) int {
-	return len(cfg.Dependencies) + len(cfg.ProvidedDependencies) + len(cfg.CompileTime) + len(cfg.SharedDeps)
+	n := len(cfg.Dependencies) + len(cfg.ProvidedDependencies) + len(cfg.CompileTime) + len(cfg.SharedDeps) + len(cfg.Override)
+	if cfg.Xtend {
+		n += len(services.XtendRuntimeLibCoords())
+	}
+	return n
 }
 
 // menuLanguageLabel is the "Language" row of the interactive menu's
@@ -1701,12 +1711,22 @@ func menuLibraryCount(cfg *config.Config) int {
 // names both — an Xtend-only project used to read "Java" here
 // because cfg.Xtend was never consulted.
 func menuLanguageLabel(cfg *config.Config) string {
-	kotlin := cfg.Kotlin.Enabled && cfg.Kotlin.CompilerVersion != ""
+	// B2-L9: Kotlin is on when enabled, version pin or not — a
+	// project with `kotlin: {enabled: true}` and no version is
+	// valid (the build compiles it with the default version), but
+	// the old check required a non-empty CompilerVersion, so it
+	// read "Java" (or "Xtend" when both were on). The version
+	// suffix stays conditional: "Kotlin" with no pin.
+	kotlin := cfg.Kotlin.Enabled
+	kotlinLabel := "Kotlin"
+	if cfg.Kotlin.CompilerVersion != "" {
+		kotlinLabel = "Kotlin (" + cfg.Kotlin.CompilerVersion + ")"
+	}
 	switch {
 	case kotlin && cfg.Xtend:
-		return "Kotlin (" + cfg.Kotlin.CompilerVersion + ") + Xtend"
+		return kotlinLabel + " + Xtend"
 	case kotlin:
-		return "Kotlin (" + cfg.Kotlin.CompilerVersion + ")"
+		return kotlinLabel
 	case cfg.Xtend:
 		return "Xtend"
 	default:

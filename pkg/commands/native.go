@@ -1132,13 +1132,39 @@ func ndkHostPrebuiltDirsFor(goos, goarch string) []string {
 	}
 }
 
+// stripPathCandidatesFor lists the strip tool names looked up on
+// PATH, for the given OS. The plain `strip` fallback is Linux and
+// Windows only (B2-M1): on macOS the `strip` on PATH is Apple's
+// Mach-O-only tool (/usr/bin/strip, Xcode CLT), which fails on an
+// ELF .so — so falling back to it hands the build a tool that can
+// never strip the staged libraries, and the build fails loudly
+// instead of warning and shipping unstripped like it does when no
+// strip tool is found at all. A macOS machine with no NDK and no
+// llvm-strip therefore gets "" (warn-and-ship-unstripped), the
+// same as a Linux machine with no binutils. GNU strip on macOS
+// installs as `gstrip`, never as `strip`, so nothing ELF-capable
+// is skipped by this gate.
+func stripPathCandidatesFor(goos string) []string {
+	llvmStrip, strip := "llvm-strip", "strip"
+	if goos == "windows" {
+		llvmStrip, strip = "llvm-strip.exe", "strip.exe"
+	}
+	names := []string{llvmStrip}
+	if goos != "darwin" {
+		names = append(names, strip)
+	}
+	return names
+}
+
 // findStripTool locates an llvm-strip binary for stripping staged
 // .so files: first the NDK's own llvm-strip (via findNDKWithPath,
 // so an explicit `native.ndk_path` wins exactly like it does for
 // compilation — a project that points at its own NDK must not get
 // a different NDK's strip tool, or no tool at all when the
 // configured NDK is the only one), then llvm-strip on PATH, then
-// plain `strip` on PATH (GNU strip understands ELF too). It
+// plain `strip` on PATH (GNU strip understands ELF too — except on
+// macOS, where plain `strip` is Apple's Mach-O-only tool and is
+// never a fallback; see stripPathCandidatesFor). It
 // returns "" when no strip tool is found anywhere — stripping is
 // then skipped with a loud warning, not a failure: phase 1 packs
 // prebuilt .so files and must work on a machine with no NDK
@@ -1153,7 +1179,7 @@ func findStripTool(ndkPath string) string {
 			}
 		}
 	}
-	for _, name := range []string{stripExeName(), exeNameFor("strip")} {
+	for _, name := range stripPathCandidatesFor(runtime.GOOS) {
 		if tool, err := exec.LookPath(name); err == nil {
 			return tool
 		}

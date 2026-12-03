@@ -41,7 +41,7 @@ func TestUpdateIntellijLibIndexPrunesStaleNestedLibs(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(libsDir, "old"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(libsDir, "old", "foo_aar.xml"), []byte("stale"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(libsDir, "old", "foo_aar.xml"), []byte(intellijLibXMLMarker+"stale"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(libsDir, "hand added.xml"), []byte("hand"), 0644); err != nil {

@@ -34,7 +34,7 @@ import (
 //     still pinned by other projects' boxes, and their builds
 //     could no longer sync). POMs are a few KB each; the jars are
 //     the bulk, so keeping them costs nothing.
-//   - the checksum sidecars (.sha1/.md5/.sha256) of every kept
+//   - the checksum sidecars (.sha1/.md5/.sha256/.sha512) of every kept
 //     file: a kept artifact without its checksum forces a
 //     re-download or fails verification,
 //   - maven-metadata.xml files (tiny, and version listing needs
@@ -61,6 +61,16 @@ func (dc *DepsCommand) RunDepsClean(dryRun bool) int {
 		dc.lgr.Err("`aixfy deps clean` prunes the shared dependency store around this project's cache — run it inside an extension project, not outside one")
 		return 1
 	}
+	// B2-L1: take the build lock, like build/clean/test do. The
+	// clean deletes store jars a concurrent build may be copying
+	// into AndroidRuntime.jar — the box index's own merge lock
+	// does not cover the files.
+	unlock, err := acquireBuildLock(dc.fs)
+	if err != nil {
+		dc.lgr.Err(err.Error())
+		return 1
+	}
+	defer unlock()
 	store := resolver.DefaultLocalRepository().RepositoryPath
 	if store == "" {
 		dc.lgr.Err("cannot locate the dependency store")
@@ -287,7 +297,7 @@ func isPomFile(base string) bool {
 	if strings.HasSuffix(base, ".pom") {
 		return true
 	}
-	for _, suffix := range []string{".pom.sha1", ".pom.md5", ".pom.sha256"} {
+	for _, suffix := range []string{".pom.sha1", ".pom.md5", ".pom.sha256", ".pom.sha512"} {
 		if strings.HasSuffix(base, suffix) {
 			return true
 		}
@@ -296,9 +306,13 @@ func isPomFile(base string) bool {
 }
 
 // checksumSuffix returns the checksum suffix of a sidecar file name
-// (".sha1", ".md5" or ".sha256"), or "" when it is not a sidecar.
+// (".sha1", ".md5", ".sha256" or ".sha512"), or "" when it is not a
+// sidecar. The set must match what the resolver writes and verifies
+// (pkg/resolver/repository.go caches .sha1/.sha256/.sha512 and
+// verifyCached tries them): a missing suffix here deletes the
+// sidecar of a kept file (B2-L2 — .sha512 was the missing one).
 func checksumSuffix(base string) string {
-	for _, suffix := range []string{".sha1", ".md5", ".sha256"} {
+	for _, suffix := range []string{".sha1", ".md5", ".sha256", ".sha512"} {
 		if strings.HasSuffix(base, suffix) {
 			return suffix
 		}
@@ -307,7 +321,7 @@ func checksumSuffix(base string) string {
 }
 
 // isChecksumSidecar reports whether a store file is a checksum
-// sidecar (.sha1/.md5/.sha256) of some artifact file.
+// sidecar (.sha1/.md5/.sha256/.sha512) of some artifact file.
 func isChecksumSidecar(base string) bool {
 	return checksumSuffix(base) != ""
 }

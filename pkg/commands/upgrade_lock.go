@@ -16,7 +16,9 @@ import (
 // timestamp — the same shape as the per-project build lock, so the
 // staleness rules match: a lock whose owner is dead (or older than
 // 24h where liveness cannot be probed) is stale and removed before
-// retrying, and a lock that was never fully written is stale too.
+// retrying, and a lock that was never fully written is stale too —
+// except a fresh empty file, which may be a lock whose owner has not
+// written yet (B2-L11, staleLockGrace in buildlock.go).
 // A live holder makes the upgrade fail loudly instead of queueing.
 //
 // The lock lives in the AIXFY home dir rather than next to the

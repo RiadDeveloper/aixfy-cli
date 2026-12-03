@@ -911,7 +911,17 @@ func TestIdeSyncDrift(t *testing.T) {
 	}
 	writeLastSync := func(t *testing.T, deps []string) {
 		t.Helper()
-		meta := SyncMetadata{Dependencies: deps, Resolver: "maven"}
+		// The recorded metadata must match the config on every
+		// field ideSyncDrift compares (B2-L8: all ten sync inputs,
+		// not just the dep lists) — a partial record would report
+		// drift for fields the test never changed.
+		meta := SyncMetadata{
+			Dependencies: deps, SharedDeps: cfg.SharedDeps,
+			ProvidedDependencies: cfg.ProvidedDependencies, CompileTime: cfg.CompileTime,
+			Overrides: cfg.Override, Excludes: cfg.Excludes,
+			KotlinEnabled: cfg.Kotlin.Enabled, KotlinVersion: cfg.Kotlin.CompilerVersion,
+			XtendEnabled: cfg.Xtend, Resolver: cfg.Resolver, Repositories: cfg.Repositories,
+		}
 		b, err := json.Marshal(meta)
 		if err != nil {
 			t.Fatal(err)

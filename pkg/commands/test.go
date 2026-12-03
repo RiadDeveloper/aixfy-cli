@@ -200,7 +200,10 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 		}
 		if needDevSync || needProjectSync {
 			dc := NewDepsCommand(tc.fs, tc.lgr, tc.lib)
-			if code := dc.RunSync(false, false, false, false, false); code != 0 {
+			// The test holds the build lock already (B2-L1:
+			// LockHeld), so its internal sync must not take it
+			// again — the lock is not re-entrant.
+			if code := dc.RunSyncWithOptions(false, false, false, false, false, SyncOptions{LockHeld: true}); code != 0 {
 				return code
 			}
 		}

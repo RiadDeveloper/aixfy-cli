@@ -94,7 +94,10 @@ func TestCycle1B_MenuLanguageLabel(t *testing.T) {
 		{"kotlin", &config.Config{Kotlin: config.KotlinConfig{Enabled: true, CompilerVersion: "2.4.21"}}, "Kotlin (2.4.21)"},
 		{"xtend", &config.Config{Xtend: true}, "Xtend"},
 		{"kotlin+xtend", &config.Config{Kotlin: config.KotlinConfig{Enabled: true, CompilerVersion: "2.4.21"}, Xtend: true}, "Kotlin (2.4.21) + Xtend"},
-		{"kotlin enabled but no version", &config.Config{Kotlin: config.KotlinConfig{Enabled: true}}, "Java"},
+		// B2-L9: Kotlin enabled with no version pin is still Kotlin
+		// (the build compiles it with the default version) — it
+		// used to read "Java" here.
+		{"kotlin enabled but no version", &config.Config{Kotlin: config.KotlinConfig{Enabled: true}}, "Kotlin"},
 	}
 	for _, tc := range cases {
 		if got := menuLanguageLabel(tc.cfg); got != tc.want {

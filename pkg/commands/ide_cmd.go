@@ -102,6 +102,27 @@ func ideSyncDrift(fs *services.FileService, cfg *config.Config) string {
 	diff("provided_dependencies", cfg.ProvidedDependencies, lastMeta.ProvidedDependencies)
 	diff("compile_time", cfg.CompileTime, lastMeta.CompileTime)
 	diff("override", cfg.Override, lastMeta.Overrides)
+	// The same ten sync inputs doProjectDepsNeedSync compares
+	// (B2-L8): the five dep lists above were the only ones
+	// diffed, so an excludes:/repositories: edit, a Kotlin or
+	// Xtend flip, or a resolver change wrote editor files from
+	// the stale box with no warning at all — while a one-word
+	// dependency edit warned loudly. The scalar fields name the
+	// changed input instead of listing values.
+	diff("excludes", cfg.Excludes, lastMeta.Excludes)
+	diff("repositories", cfg.Repositories, lastMeta.Repositories)
+	if cfg.Kotlin.Enabled != lastMeta.KotlinEnabled {
+		parts = append(parts, "kotlin enabled changed")
+	}
+	if cfg.Kotlin.CompilerVersion != lastMeta.KotlinVersion {
+		parts = append(parts, "kotlin version changed")
+	}
+	if cfg.Xtend != lastMeta.XtendEnabled {
+		parts = append(parts, "xtend enabled changed")
+	}
+	if cfg.Resolver != lastMeta.Resolver {
+		parts = append(parts, "resolver changed")
+	}
 	if len(parts) == 0 {
 		return ""
 	}
@@ -230,6 +251,17 @@ func (c *IdeCommand) Run() int {
 		}
 		c.lgr.Warn("No JDK found (" + err.Error() + ") — editor files will be generated without a java.home setting.")
 	}
+
+	// B2-L1: take the build lock, like build/clean/test do. `ide`
+	// rewrites the same .idea/.classpath/.vscode files a locked
+	// build regenerates, and reads the cached box a concurrent
+	// sync may be rewriting.
+	unlock, err := acquireBuildLock(c.fs)
+	if err != nil {
+		c.lgr.Err(err.Error())
+		return 1
+	}
+	defer unlock()
 
 	c.lgr.StartTask("Adding resolved dependencies to your IDE's lib index")
 

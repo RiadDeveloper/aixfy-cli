@@ -29,7 +29,10 @@ import (
 // build. A lock with neither a parseable PID nor a
 // parseable timestamp was never fully written — the owner was killed
 // between the create and the write, or the write tore — so it is
-// stale too: no owner can ever be shown to hold it. If the lock is
+// stale too, except for a FRESH empty file (B2-L11): the create and
+// the write are separate steps, so an empty file younger than
+// staleLockGrace may be a lock whose owner has not written yet, and
+// is treated as held until the grace passes. If the lock is
 // held by a live process the command fails with a clear error instead
 // of waiting — builds are short, and silently queueing behind an
 // unknown build hides what is happening.
@@ -63,6 +66,22 @@ const staleLockAge = 24 * time.Hour
 // recycled PID, not a running build. The bound must stay well above
 // the 25h-old live lock TestBuildLockLiveNotRemoved pins as held.
 const liveLockMaxAge = 7 * 24 * time.Hour
+
+// staleLockGrace is how long an EMPTY lock file is treated as held
+// (B2-L11). The owner creates the file (O_CREATE|O_EXCL) and then
+// writes "PID\ntimestamp\n" as a separate step, so a second process
+// whose create fails in between reads a still-empty file —
+// indistinguishable from a torn write left by a killed owner. The
+// old rule called every timestamp-less file stale at once, so the
+// second process removed the fresh lock, the first process's write
+// landed on an unlinked inode, and both believed they held the
+// lock. An empty file younger than this grace is therefore held,
+// not stale; a genuinely torn lock is still cleared, just seconds
+// later. The window only covers the empty shape: a non-empty file
+// with no timestamp can only be a partial write, and a writer is
+// only ever part-way through its single WriteString when it was
+// killed, so those stay immediately stale.
+const staleLockGrace = 10 * time.Second
 
 // acquireBuildLock takes the exclusive build lock for the project fs
 // points at. It returns a release function (safe to call twice) or an
@@ -217,8 +236,17 @@ func lockIsStale(path string) (bool, string, string) {
 	// WITH a parseable timestamp but no PID stays held: a torn
 	// write cannot carry a complete timestamp (the PID comes
 	// first), so that shape must be foreign/corrupt, and holding
-	// is the safe side there.
+	// is the safe side there. One exception (B2-L11): an EMPTY
+	// file may be a lock its owner created a moment ago and has
+	// not written yet — the create and the write are separate
+	// steps — so a fresh empty file is held for staleLockGrace,
+	// and only an empty file older than that is a torn write.
 	if !tsOK {
+		if content == "" {
+			if fi, err := os.Stat(path); err == nil && time.Since(fi.ModTime()) < staleLockGrace {
+				return false, owner, content
+			}
+		}
 		return true, owner, content
 	}
 	pid, pidErr := strconv.Atoi(owner)

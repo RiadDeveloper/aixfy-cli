@@ -488,8 +488,10 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
 		// The build already ran checkLocalDeps up front (see the
 		// validation block above), so the sync must not warn
-		// about the same unlisted files a second time.
-		if code := dc.RunSyncWithOptions(bc.syncOnlyDev, bc.syncOnlyProject, false, useGradle, useMaven, SyncOptions{SkipLocalDepsCheck: true}); code != 0 {
+		// about the same unlisted files a second time. It also
+		// runs under the build lock this command already holds
+		// (B2-L1: LockHeld), so it must not take the lock again.
+		if code := dc.RunSyncWithOptions(bc.syncOnlyDev, bc.syncOnlyProject, false, useGradle, useMaven, SyncOptions{SkipLocalDepsCheck: true, LockHeld: true}); code != 0 {
 			bc.logFinalLine(false)
 			return code
 		}

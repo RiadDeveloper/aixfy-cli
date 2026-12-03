@@ -253,17 +253,17 @@ func walkCppDir(projectDir, dir string, ancestors map[string]bool, out *[]string
 // (followed by whitespace, ")" or end of line): a source file
 // literally named imported.cpp must not count — the [A-Za-z]+
 // alone would match its "imported" prefix.
-var cmakeAddLibrary = regexp.MustCompile(`(?m)add_library\s*\(\s*"?((?:[A-Za-z0-9_.\-]+|\$\{[A-Za-z0-9_]+\})+)"?\s+([A-Za-z]+)(?:\s+([A-Za-z]+)(?:\s|\)|$))?`)
+var cmakeAddLibrary = regexp.MustCompile(`(?im)add_library\s*\(\s*"?((?:[A-Za-z0-9_.\-]+|\$\{[A-Za-z0-9_]+\})+)"?\s+([A-Za-z]+)(?:\s+([A-Za-z]+)(?:\s|\)|$))?`)
 
 // cmakeProjectRe matches project(<name> ...) — the first token
 // is the project name, which CMake also exposes as PROJECT_NAME.
-var cmakeProjectRe = regexp.MustCompile(`(?m)project\s*\(\s*([A-Za-z0-9_.\-]+)`)
+var cmakeProjectRe = regexp.MustCompile(`(?im)project\s*\(\s*([A-Za-z0-9_.\-]+)`)
 
 // cmakeSetRe matches a simple set(<VAR> <value>) — one literal
 // value, quoted or bare. Multi-value sets, CACHE/FORCE forms and
 // values built from other variables are not resolved: the first
 // literal token is what a library name can be.
-var cmakeSetRe = regexp.MustCompile(`(?m)set\s*\(\s*([A-Za-z0-9_]+)\s+(?:"([^"]*)"|([A-Za-z0-9_.\-/]+))`)
+var cmakeSetRe = regexp.MustCompile(`(?im)set\s*\(\s*([A-Za-z0-9_]+)\s+(?:"([^"]*)"|([A-Za-z0-9_.\-/]+))`)
 
 // cmakeVarRe matches one ${VAR} reference inside a target name.
 var cmakeVarRe = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)\}`)
@@ -291,16 +291,13 @@ func collectCMakeVars(stripped string) map[string]string {
 	return vars
 }
 
-// parseCMakeTargets reads the SHARED/MODULE library targets from
-// a CMakeLists.txt — each becomes one lib<name>.so per ABI.
-// CMake comments (# to end of line) are stripped first so a
-// commented-out add_library does not invent a target. It fails
-// loudly when no shared-library target exists: a CMakeLists.txt
-// that builds nothing shippable must not silently succeed.
-func parseCMakeTargets(cmakeListsPath string) ([]string, error) {
+// readStrippedCMakeLists reads a CMakeLists.txt with its comments
+// (# to end of line) removed, so a commented-out command never
+// invents a target or a property.
+func readStrippedCMakeLists(cmakeListsPath string) (string, error) {
 	data, err := os.ReadFile(cmakeListsPath)
 	if err != nil {
-		return nil, fmt.Errorf("unable to read %s: %v", cmakeListsPath, err)
+		return "", fmt.Errorf("unable to read %s: %v", cmakeListsPath, err)
 	}
 	var stripped strings.Builder
 	for _, line := range strings.Split(string(data), "\n") {
@@ -310,10 +307,186 @@ func parseCMakeTargets(cmakeListsPath string) ([]string, error) {
 		stripped.WriteString(line)
 		stripped.WriteString("\n")
 	}
+	return stripped.String(), nil
+}
+
+// cmakeSetTargetPropertiesRe matches a
+// set_target_properties(<target> PROPERTIES <name> <value> ...)
+// call — the per-target output properties that move the built .so
+// away from the build-dir root (B2-L5). The properties body is
+// captured up to the first ")": a value containing ")" is not
+// supported (no real OUTPUT_NAME or output directory contains one).
+var cmakeSetTargetPropertiesRe = regexp.MustCompile(`(?im)set_target_properties\s*\(\s*([A-Za-z0-9_.\-]+|\$\{[A-Za-z0-9_]+\})\s+PROPERTIES\s+([^)]*)\)`)
+
+// cmakeTargetProps are the per-target output properties that decide
+// the built .so's file name and directory: OUTPUT_NAME renames it,
+// PREFIX replaces the "lib" prefix ("" removes it), and
+// LIBRARY_OUTPUT_DIRECTORY moves it. An unset property keeps
+// cmake's default (prefix nil = "lib", outputName "" = the target
+// name, libOutDir "" = the build dir).
+type cmakeTargetProps struct {
+	outputName string
+	prefix     *string
+	libOutDir  string
+}
+
+// cmakePropString reads one "<name> <value>" property out of a
+// set_target_properties body: the value may be quoted or bare, and
+// a quoted "" is a real empty value (PREFIX ""), not an absent
+// property. A value built from a variable (${...}) or a generator
+// expression (<...>) is unresolvable here and counts as absent —
+// the build-dir scan in findBuiltNativeLib still finds the file.
+// ok is false when the property is not present at all.
+func cmakePropString(body, name string) (value string, ok bool) {
+	re := regexp.MustCompile(`(?i)\b` + name + `\s+(?:"([^"]*)"|([^\s)]+))`)
+	m := re.FindStringSubmatch(body)
+	if m == nil {
+		return "", false
+	}
+	if m[2] != "" {
+		value = m[2]
+	} else {
+		value = m[1]
+	}
+	if strings.Contains(value, "$") || strings.Contains(value, "<") || strings.Contains(value, ">") {
+		return "", false
+	}
+	return value, true
+}
+
+// parseCMakeTargetProps reads the per-target output properties a
+// CMakeLists.txt sets (OUTPUT_NAME, PREFIX,
+// LIBRARY_OUTPUT_DIRECTORY), keyed by target name. A property
+// block naming a ${VAR} target resolves it through the file's own
+// set()/project() bindings, like parseCMakeTargets does for
+// add_library names; an unresolvable name is skipped (the
+// default-name scan still runs for that target).
+func parseCMakeTargetProps(cmakeListsPath string) (map[string]cmakeTargetProps, error) {
+	stripped, err := readStrippedCMakeLists(cmakeListsPath)
+	if err != nil {
+		return nil, err
+	}
+	vars := collectCMakeVars(stripped)
+	props := make(map[string]cmakeTargetProps)
+	for _, m := range cmakeSetTargetPropertiesRe.FindAllStringSubmatch(stripped, -1) {
+		target := m[1]
+		if strings.Contains(target, "${") {
+			v := cmakeVarRe.FindStringSubmatch(target)[1]
+			val, ok := vars[v]
+			if !ok || val == "" {
+				continue
+			}
+			target = val
+		}
+		p := props[target]
+		if v, ok := cmakePropString(m[2], "OUTPUT_NAME"); ok {
+			p.outputName = v
+		}
+		if v, ok := cmakePropString(m[2], "PREFIX"); ok {
+			vv := v
+			p.prefix = &vv
+		}
+		if v, ok := cmakePropString(m[2], "LIBRARY_OUTPUT_DIRECTORY"); ok {
+			p.libOutDir = v
+		}
+		props[target] = p
+	}
+	return props, nil
+}
+
+// findBuiltNativeLib locates the .so cmake built for target under
+// buildDir (B2-L5). The old code looked only at
+// <buildDir>/lib<target>.so, so OUTPUT_NAME, PREFIX,
+// LIBRARY_OUTPUT_DIRECTORY and add_subdirectory() builds failed
+// loudly for a .so that cmake had built fine. The search, in
+// order: the build-dir root (the common case, and the only place
+// the old code looked), LIBRARY_OUTPUT_DIRECTORY when it names a
+// plain directory, then a walk of the whole build tree for the
+// expected name — which is where an add_subdirectory() target and
+// an unparsed output directory land. The default lib<target>.so
+// name is tried as well, in case OUTPUT_NAME came from a variable
+// this parser could not resolve. Several same-name files is a loud
+// error naming them (a stale same-name .so from an earlier build
+// is the only false hit, and the ELF check after this still
+// rejects a wrong-ABI file); no file at all names the build dir
+// that was searched, so the user can see the .so landed next door.
+func findBuiltNativeLib(buildDir, target string, props cmakeTargetProps) (name, soPath string, err error) {
+	prefix := "lib"
+	if props.prefix != nil {
+		prefix = *props.prefix
+	}
+	outName := target
+	if props.outputName != "" {
+		outName = props.outputName
+	}
+	expected := prefix + outName + ".so"
+	if p := filepath.Join(buildDir, expected); nativeLibFileExists(p) {
+		return expected, p, nil
+	}
+	if props.libOutDir != "" {
+		dir := props.libOutDir
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(buildDir, dir)
+		}
+		if p := filepath.Join(dir, expected); nativeLibFileExists(p) {
+			return expected, p, nil
+		}
+	}
+	candidates := []string{expected}
+	if def := "lib" + target + ".so"; def != expected {
+		candidates = append(candidates, def)
+	}
+	for _, cand := range candidates {
+		var found []string
+		_ = filepath.WalkDir(buildDir, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || d.Name() != cand {
+				return nil
+			}
+			found = append(found, path)
+			return nil
+		})
+		switch len(found) {
+		case 0:
+		case 1:
+			return cand, found[0], nil
+		default:
+			if props.libOutDir != "" {
+				dir := props.libOutDir
+				if !filepath.IsAbs(dir) {
+					dir = filepath.Join(buildDir, dir)
+				}
+				for _, p := range found {
+					if p == filepath.Join(dir, cand) {
+						return cand, p, nil
+					}
+				}
+			}
+			return "", "", fmt.Errorf("produced %d files named %s for target %q under %s (%s) — set LIBRARY_OUTPUT_DIRECTORY on the target (or give it a distinct OUTPUT_NAME) so the built .so is unambiguous", len(found), cand, target, buildDir, strings.Join(found, ", "))
+		}
+	}
+	return "", "", fmt.Errorf("produced no %s for target %q — searched the whole build directory %s (build-dir root, LIBRARY_OUTPUT_DIRECTORY, and subdirectories) and found no file of that name; check that cpp/CMakeLists.txt really builds a SHARED library named %q", expected, target, buildDir, target)
+}
+
+func nativeLibFileExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
+}
+
+// parseCMakeTargets reads the SHARED/MODULE library targets from
+// a CMakeLists.txt — each becomes one lib<name>.so per ABI.
+// CMake comments (# to end of line) are stripped first so a
+// commented-out add_library does not invent a target. It fails
+// loudly when no shared-library target exists: a CMakeLists.txt
+// that builds nothing shippable must not silently succeed.
+func parseCMakeTargets(cmakeListsPath string) ([]string, error) {
+	stripped, err := readStrippedCMakeLists(cmakeListsPath)
+	if err != nil {
+		return nil, err
+	}
 	seen := make(map[string]bool)
 	var targets []string
-	vars := collectCMakeVars(stripped.String())
-	for _, m := range cmakeAddLibrary.FindAllStringSubmatch(stripped.String(), -1) {
+	vars := collectCMakeVars(stripped)
+	for _, m := range cmakeAddLibrary.FindAllStringSubmatch(stripped, -1) {
 		kind := strings.ToUpper(m[2])
 		if kind != "SHARED" && kind != "MODULE" {
 			continue
@@ -478,6 +651,14 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 	if err != nil {
 		return nil, err
 	}
+	// Per-target output properties (OUTPUT_NAME/PREFIX/
+	// LIBRARY_OUTPUT_DIRECTORY) decide where the built .so lands;
+	// findBuiltNativeLib reads them when locating each target's
+	// file below (B2-L5).
+	targetProps, err := parseCMakeTargetProps(cmakeLists)
+	if err != nil {
+		return nil, err
+	}
 	// An armeabi-only target_abis leaves nothing the NDK can
 	// build: NativeCompileABIs filters armeabi out (the NDK
 	// removed it in r17), so without this check the loop below
@@ -616,11 +797,17 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 			return nil, fmt.Errorf("C/C++ build failed for ABI %s (NDK %s, cmake %s): %v\n%s", abi, version, cmakePath, err, cmakeOutputTail(out))
 		}
 		for _, target := range targets {
-			name := "lib" + target + ".so"
-			soPath := filepath.Join(buildDir, name)
+			// The .so is located, not assumed at the build-dir
+			// root (B2-L5): OUTPUT_NAME/PREFIX rename it,
+			// LIBRARY_OUTPUT_DIRECTORY moves it, and
+			// add_subdirectory() builds put it in a subdir.
+			name, soPath, err := findBuiltNativeLib(buildDir, target, targetProps[target])
+			if err != nil {
+				return nil, fmt.Errorf("CMake built ABI %s but %v; a failed native compile fails the whole build, never a silent success", abi, err)
+			}
 			info, err := os.Stat(soPath)
 			if err != nil {
-				return nil, fmt.Errorf("CMake built ABI %s but produced no %s (target %q) — check that cpp/CMakeLists.txt really builds a SHARED library named %q; a failed native compile fails the whole build, never a silent success", abi, name, target, target)
+				return nil, fmt.Errorf("CMake built ABI %s but the located library %s (target %q) vanished: %v", abi, name, target, err)
 			}
 			if err := checkELFMatchesABI(soPath, abi); err != nil {
 				return nil, fmt.Errorf("compiled native library %s (%s): %v", name, abi, err)

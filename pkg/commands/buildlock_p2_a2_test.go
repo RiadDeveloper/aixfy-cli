@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 )
 
 // P2 fix A2-4 (T2): an empty or corrupt build lock permanently blocked
@@ -27,6 +28,15 @@ func TestP2_A2_BuildLockEmptyLockRecoverable(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, buildLockFileName), []byte{}, 0644); err != nil {
 		t.Fatalf("write empty lock: %v", err)
+	}
+	// B2-L11: a FRESH empty file may be a lock its owner created a
+	// moment ago and has not written yet, so only an empty file
+	// older than staleLockGrace counts as a torn write — age this
+	// one past the grace, or the acquire below must (rightly)
+	// refuse it as held.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, buildLockFileName), old, old); err != nil {
+		t.Fatalf("chtimes: %v", err)
 	}
 	unlock, err := acquireBuildLock(fs)
 	if err != nil {
