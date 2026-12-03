@@ -40,43 +40,55 @@ type fakeExeBehavior struct {
 }
 
 var (
-	fakeExeOnce sync.Once
-	fakeExeBin  string
-	fakeExeErr  error
+	fakeExeMu  sync.Mutex
+	fakeExeBin string
 )
 
+// buildFakeExeOnce compiles testdata/fakeexe and returns the
+// binary's path. It needs the `go` tool at test time — true while
+// `go test` itself runs, but NOT necessarily on the test's PATH: a
+// test may empty PATH (t.Setenv("PATH", t.TempDir())) before the
+// first fake-exe build, so a build failure here is transient and
+// must never be cached — the old sync.Once shape cached the error
+// and poisoned every later writeFakeExe call in the run (any
+// filtered run starting at TestCheckTermux failed spuriously).
+func buildFakeExeOnce() (string, error) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", errFakeExeNoCaller
+	}
+	srcDir := filepath.Join(filepath.Dir(thisFile), "testdata", "fakeexe")
+	tmpDir, err := os.MkdirTemp("", "aixfy-fakeexe-*")
+	if err != nil {
+		return "", err
+	}
+	out := filepath.Join(tmpDir, "fakeexe")
+	if runtime.GOOS == "windows" {
+		out += ".exe"
+	}
+	cmd := exec.Command("go", "build", "-o", out, ".")
+	cmd.Dir = srcDir
+	if raw, err := cmd.CombinedOutput(); err != nil {
+		return "", errFakeExeBuildFailed{err, raw}
+	}
+	return out, nil
+}
+
 // builtFakeExe compiles testdata/fakeexe once and returns the
-// binary's path. It needs the `go` tool at test time — always true
-// while `go test` itself runs.
+// binary's path. Only a successful build is cached; a failed
+// build is retried on the next call (see buildFakeExeOnce).
 func builtFakeExe(t *testing.T) string {
 	t.Helper()
-	fakeExeOnce.Do(func() {
-		_, thisFile, _, ok := runtime.Caller(0)
-		if !ok {
-			fakeExeErr = errFakeExeNoCaller
-			return
-		}
-		srcDir := filepath.Join(filepath.Dir(thisFile), "testdata", "fakeexe")
-		tmpDir, err := os.MkdirTemp("", "aixfy-fakeexe-*")
-		if err != nil {
-			fakeExeErr = err
-			return
-		}
-		out := filepath.Join(tmpDir, "fakeexe")
-		if runtime.GOOS == "windows" {
-			out += ".exe"
-		}
-		cmd := exec.Command("go", "build", "-o", out, ".")
-		cmd.Dir = srcDir
-		if raw, err := cmd.CombinedOutput(); err != nil {
-			fakeExeErr = errFakeExeBuildFailed{err, raw}
-			return
-		}
-		fakeExeBin = out
-	})
-	if fakeExeErr != nil {
-		t.Fatalf("building the fake test executable: %v", fakeExeErr)
+	fakeExeMu.Lock()
+	defer fakeExeMu.Unlock()
+	if fakeExeBin != "" {
+		return fakeExeBin
 	}
+	out, err := buildFakeExeOnce()
+	if err != nil {
+		t.Fatalf("building the fake test executable: %v", err)
+	}
+	fakeExeBin = out
 	return fakeExeBin
 }
 

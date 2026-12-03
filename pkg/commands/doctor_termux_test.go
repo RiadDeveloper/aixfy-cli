@@ -31,6 +31,13 @@ func TestIsTermux(t *testing.T) {
 func TestCheckTermux(t *testing.T) {
 	d := testDoctorCommand(t, t.TempDir())
 
+	// Build the fake javac FIRST, while `go` is still on PATH:
+	// the no-JDK half below empties PATH, and a first fake-exe
+	// build with no `go` on PATH fails (retried on the next call
+	// now, but this test must not depend on that).
+	binDir := t.TempDir()
+	writeFakeExe(t, binDir, "javac", fakeExeBehavior{Stderr: "javac 17.0.9"})
+
 	// No javac anywhere: fail + Termux fix.
 	t.Setenv("TERMUX_VERSION", "0.118.0")
 	t.Setenv("PATH", t.TempDir())
@@ -43,8 +50,6 @@ func TestCheckTermux(t *testing.T) {
 	}
 
 	// A fake javac on PATH: ok + version.
-	binDir := t.TempDir()
-	writeFakeExe(t, binDir, "javac", fakeExeBehavior{Stderr: "javac 17.0.9"})
 	t.Setenv("PATH", binDir)
 	check = d.checkTermux()
 	if check.status != "ok" {

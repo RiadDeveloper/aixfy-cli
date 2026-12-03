@@ -520,6 +520,24 @@ func TestStripPathCandidatesFor(t *testing.T) {
 	}
 }
 
+// A failed fake-exe build must not poison later builds: a test
+// may empty PATH before the first fake-exe build (TestCheckTermux
+// used to), and the old sync.Once shape cached that failure, so
+// every later writeFakeExe call in the run failed spuriously.
+// With PATH emptied the build fails; with PATH restored the very
+// next build succeeds.
+func TestBuildFakeExeOnceRetriesAfterFailure(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	t.Setenv("PATH", t.TempDir())
+	if _, err := buildFakeExeOnce(); err == nil {
+		t.Fatalf("build with no `go` on PATH succeeded, want a build failure")
+	}
+	t.Setenv("PATH", origPath)
+	if _, err := buildFakeExeOnce(); err != nil {
+		t.Fatalf("build after restoring PATH failed: %v", err)
+	}
+}
+
 // D3-L13: doctor's Termux check must match checkJava — an
 // unparseable `javac -version` warns instead of reading as ok,
 // and a JDK older than the project's java_version fails.
