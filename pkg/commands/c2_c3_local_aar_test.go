@@ -159,7 +159,7 @@ func TestGatherProguardRulesIncludesLocalAar(t *testing.T) {
 		t.Fatalf("mergeProjectManifests: %v", err)
 	}
 	bc := &BuildCommand{fs: fs, lib: lib, lgr: services.NewLogger()}
-	rules, err := bc.gatherProguardRules(cfg)
+	rules, err := bc.gatherProguardRules(cfg, "")
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}

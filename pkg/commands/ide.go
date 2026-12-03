@@ -1476,7 +1476,15 @@ func updateKotlinWorkspace(projectDir string, jars []string, sources map[string]
 // resolve the JDK, and rewrite the VS Code / kotlin-lsp files for
 // fs.Cwd. Called from RunSync and `aixfy ide` (wiring done by the
 // caller). Returns the first error encountered.
-func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *config.Config) error {
+func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *config.Config, warn func(string)) error {
+	// warn is the caller's deduped warning channel (A3-L4): the
+	// stdlib collapse inside compileClasspathWithDeps is the same
+	// fact the caller may already have warned about from its own
+	// collapse call, so the caller passes its warnOnce here.
+	// A nil warn keeps the old direct behaviour.
+	if warn == nil {
+		warn = func(msg string) { fs.Warn(msg) }
+	}
 	// AARs must be extracted before ClasspathJars can resolve them to
 	// their classes.jar — ExtensionDependencies already extracts local
 	// AARs, but provided AARs are only extracted by sync, so do it here
@@ -1497,11 +1505,11 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 		}
 	}
 
-	jars, err := compileClasspathWithDeps(lib, cfg, deps, func(msg string) { fs.Warn(msg) }, false)
+	jars, err := compileClasspathWithDeps(lib, cfg, deps, warn, false)
 	if err != nil {
 		return err
 	}
-	sources, err := classpathSourcesWithDeps(lib, cfg, deps, func(msg string) { fs.Warn(msg) })
+	sources, err := classpathSourcesWithDeps(lib, cfg, deps, warn)
 	if err != nil {
 		return err
 	}

@@ -35,10 +35,11 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 
 	// The extension's package comes from components.json, the same way
 	// assemble() derives it: com.example.ktdeps.KtDeps -> com.example.ktdeps.
-	extPath, err := bc.extensionPackagePath()
+	extPaths, err := bc.extensionPackagePaths()
 	if err != nil {
 		return err
 	}
+	extPath := extPaths[0]
 	prefix := extPath + "/repacked/"
 
 	// Package prefixes to relocate, as jar paths (com.google.gson -> com/google/gson/).
@@ -75,9 +76,10 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 		}
 		internal := strings.TrimSuffix(name, ".class")
 		preClasses[strings.ReplaceAll(internal, "/", ".")] = true
-		// Never relocate the extension itself, and never relocate a
-		// class that is already under the target prefix.
-		if strings.HasPrefix(name, extPath+"/") || strings.HasPrefix(name, prefix) {
+		// Never relocate the extension itself — any component's
+		// package, not just the first (A3-L5) — and never relocate
+		// a class that is already under the target prefix.
+		if isOwnClass(name, extPaths, prefix) {
 			continue
 		}
 		for _, p := range relocatePrefixes {
@@ -172,28 +174,69 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 	return nil
 }
 
+// isOwnClass reports whether a jar entry name belongs to the
+// extension itself — under any component package — or already sits
+// under the relocation target prefix: such classes are never
+// relocated (App Inventor looks the components up by their real
+// package). A multi-package project has more than one own package
+// (A3-L5): guarding only the first let a relocate prefix covering
+// a second component's package rename its classes under the first
+// package's repacked/ tree.
+func isOwnClass(name string, extPaths []string, prefix string) bool {
+	if strings.HasPrefix(name, prefix) {
+		return true
+	}
+	for _, p := range extPaths {
+		if strings.HasPrefix(name, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // extensionPackagePath returns the extension's own package as a jar
 // path (com.example.ktdeps -> com/example/ktdeps), read from the first
 // component in components.json.
 func (bc *BuildCommand) extensionPackagePath() (string, error) {
+	paths, err := bc.extensionPackagePaths()
+	if err != nil {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+// extensionPackagePaths returns every component package as a jar
+// path, in first-seen order — the distinct packages of
+// components.json (componentPackages, the helper assemble() uses
+// for the same file). The relocation target prefix still comes from
+// the first package only; the guard exempts all of them.
+func (bc *BuildCommand) extensionPackagePaths() ([]string, error) {
 	data, err := os.ReadFile(filepath.Join(bc.fs.BuildRawDir(), "components.json"))
 	if err != nil {
-		return "", fmt.Errorf("failed to read components.json: %w", err)
+		return nil, fmt.Errorf("failed to read components.json: %w", err)
 	}
 	var comps []map[string]interface{}
 	if err := json.Unmarshal(data, &comps); err != nil {
-		return "", fmt.Errorf("failed to parse components.json: %w", err)
+		return nil, fmt.Errorf("failed to parse components.json: %w", err)
 	}
 	if len(comps) == 0 {
-		return "", fmt.Errorf("no component metadata found in components.json")
+		return nil, fmt.Errorf("no component metadata found in components.json")
 	}
+	// The first component must name a usable type, as before: it
+	// fixes the relocation target prefix, so a malformed first
+	// entry fails loudly instead of silently picking another
+	// component's package.
 	fullType, ok := comps[0]["type"].(string)
 	if !ok {
-		return "", fmt.Errorf("component type is missing or invalid")
+		return nil, fmt.Errorf("component type is missing or invalid")
 	}
-	idx := strings.LastIndex(fullType, ".")
-	if idx == -1 {
-		return "", fmt.Errorf("invalid package type format")
+	if strings.LastIndex(fullType, ".") == -1 {
+		return nil, fmt.Errorf("invalid package type format")
 	}
-	return strings.ReplaceAll(fullType[:idx], ".", "/"), nil
+	pkgs := componentPackages(comps)
+	paths := make([]string, 0, len(pkgs))
+	for _, pkg := range pkgs {
+		paths = append(paths, strings.ReplaceAll(pkg, ".", "/"))
+	}
+	return paths, nil
 }

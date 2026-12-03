@@ -134,6 +134,34 @@ type BuildCommand struct {
 	// an original class still matches after the class moved — see
 	// proguard_rewrite.go. Nil when there is no `relocate:`.
 	relocation *relocationInfo
+	// warnedMessages is the set of warning texts this build has
+	// already logged (see warnOnce): the stdlib collapse is
+	// recomputed at several steps — the auto-sync, the compile
+	// classpath, the shrinker and D8 — so the same warning would
+	// otherwise print several times with identical text.
+	warnedMessages map[string]bool
+}
+
+// warnOnce logs a warning at most once per build, keyed by its exact
+// text (A3-L4). The Kotlin stdlib collapse (F6) is recomputed by
+// buildCompileClasspath and again by providedLibraryJars in the
+// shrinker and D8 steps — and by the auto-sync before that (the
+// editor-lists collapse and refreshIDEFiles, which share this set
+// through the sync's DepsCommand) — so one build with a stdlib skew
+// warned several times with the same versions; identical text is the
+// same fact, so later copies are dropped. It is used for the
+// compile-classpath warnings (collapse, compiler-version skew,
+// runtime resolution) and the provided-library collapse warning —
+// all per-build facts with stable text.
+func (bc *BuildCommand) warnOnce(msg string) {
+	if bc.warnedMessages == nil {
+		bc.warnedMessages = make(map[string]bool)
+	}
+	if bc.warnedMessages[msg] {
+		return
+	}
+	bc.warnedMessages[msg] = true
+	bc.lgr.Warn(msg)
 }
 
 // logLine forwards one subprocess output line to the logger and, when a
@@ -486,6 +514,16 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			return 1
 		}
 		dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
+		// The sync's stdlib-collapse warning and the build's are
+		// the same fact (A3-L4): the sync warns from its
+		// editor-lists collapse and refreshIDEFiles, then the
+		// build warns again from the compile classpath and the
+		// shrinker steps. Share the dedup set so one build warns
+		// once in total, not once per phase.
+		if bc.warnedMessages == nil {
+			bc.warnedMessages = make(map[string]bool)
+		}
+		dc.warned = bc.warnedMessages
 		// The build already ran checkLocalDeps up front (see the
 		// validation block above), so the sync must not warn
 		// about the same unlisted files a second time. It also
@@ -1671,7 +1709,7 @@ func (bc *BuildCommand) javaLangArgs(cfg *config.Config) []string {
 // when the project uses Kotlin. Shared with `aixfy test`, which compiles
 // test sources against the same classpath.
 func (bc *BuildCommand) buildCompileClasspath(cfg *config.Config) ([]string, error) {
-	return compileClasspath(bc.lib, cfg, func(msg string) { bc.lgr.Warn(msg) })
+	return compileClasspath(bc.lib, cfg, bc.warnOnce)
 }
 
 // processorEnv is the environment for a child process that runs the
@@ -2479,6 +2517,25 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	}
 
 	var requiredJars []string
+	// refOnlyJars holds the classes jars of dependencies that ship
+	// whole and never merge — shared dependencies and resource AARs
+	// shipped as-is (A3-M1). Their classes are invisible to the
+	// merge, so the Kotlin checks below would never see them; these
+	// jars are scanned read-only for kotlin/* references, never
+	// merged.
+	var refOnlyJars []string
+	refOnlySeen := make(map[string]bool)
+	addRefOnly := func(art resolver.Artifact) {
+		cJar, err := art.ClassesJar()
+		if err != nil {
+			bc.lgr.Warn(fmt.Sprintf("Skipping dependency %s in the Kotlin stdlib check: cannot resolve its classes jar: %v", art.Coordinate, err))
+			return
+		}
+		if cJar != "" && !refOnlySeen[cJar] {
+			refOnlySeen[cJar] = true
+			refOnlyJars = append(refOnlyJars, cJar)
+		}
+	}
 	for _, art := range deps {
 		if art.Scope == resolver.ScopeCompile || art.Scope == resolver.ScopeRuntime {
 			// A shared dependency ships whole — AAR under aars/,
@@ -2490,6 +2547,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 				if err := bc.shipSharedDep(art); err != nil {
 					return "", err
 				}
+				addRefOnly(art)
 				continue
 			}
 			// AARs that carry resources ship whole (see aar.go): their
@@ -2512,6 +2570,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 						bc.lgr.Info(fmt.Sprintf("Shipping resource-only AAR (classes merged into AndroidRuntime.jar): %s", filepath.Base(art.ArtifactFile)))
 					} else {
 						bc.lgr.Info(fmt.Sprintf("Shipping AAR with resources as-is: %s", filepath.Base(art.ArtifactFile)))
+						addRefOnly(art)
 						continue
 					}
 				}
@@ -2674,7 +2733,16 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// through step 2, and without the fallback the extension would
 	// ship with the library's classes but no stdlib and crash with
 	// NoClassDefFoundError on first use.
-	_, _, depsRefKotlin := mergedJarsRefKotlin(requiredJars)
+	// A3-M1: the Kotlin checks must also see the dependencies that
+	// ship whole (refOnlyJars) — a Kotlin-written resource AAR or
+	// shared jar references kotlin/* from classes that never merge,
+	// and both checks below used to see only requiredJars, so a
+	// Java project using such an AAR built exit 0 and crashed with
+	// NoClassDefFoundError on first use.
+	allDepJars := make([]string, 0, len(requiredJars)+len(refOnlyJars))
+	allDepJars = append(allDepJars, requiredJars...)
+	allDepJars = append(allDepJars, refOnlyJars...)
+	_, _, depsRefKotlin := mergedJarsRefKotlin(allDepJars)
 	if err := bc.mergeKotlinRuntime(cfg, depsRefKotlin, zw, addedPaths, addedClassOrigins, compressMethod); err != nil {
 		return "", err
 	}
@@ -2682,7 +2750,7 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// .aix that crashes on first use: if any extension class
 	// symbolically references kotlin/* but the merged jar carries no
 	// kotlin/* classes, fail loudly instead of shipping it.
-	if err := checkKotlinStdlibGate(sourcesJarPath, requiredJars, addedPaths); err != nil {
+	if err := checkKotlinStdlibGate(sourcesJarPath, allDepJars, addedPaths); err != nil {
 		return "", err
 	}
 
@@ -2930,9 +2998,22 @@ func checkKotlinStdlibGate(sourcesJarPath string, depJarPaths []string, addedPat
 	// already bundled it (in which case the addedPaths check at
 	// the top returned nil).
 	if refClass, refJar, found := mergedJarsRefKotlin(depJarPaths); found {
-		return fmt.Errorf("dependency class %s (in %s) references the Kotlin standard library (kotlin/*) but no kotlin/* classes were merged into AndroidRuntime.jar — MIT's App Inventor runtime does not provide the stdlib, so the extension would crash with NoClassDefFoundError on first use; declare 'org.jetbrains.kotlin:kotlin-stdlib:<version>' under dependencies: in aixfy.yml so it is bundled", refClass, filepath.Base(refJar))
+		return fmt.Errorf("dependency class %s (in %s) references the Kotlin standard library (kotlin/*) but no kotlin/* classes were merged into AndroidRuntime.jar — MIT's App Inventor runtime does not provide the stdlib, so the extension would crash with NoClassDefFoundError on first use; declare 'org.jetbrains.kotlin:kotlin-stdlib:<version>' under dependencies: in aixfy.yml so it is bundled", refClass, kotlinRefJarLabel(refJar))
 	}
 	return nil
+}
+
+// kotlinRefJarLabel names a jar in the gate error: an AAR's
+// classes.jar is just "classes.jar" everywhere, so name its parent
+// directory (the AAR's extracted stem, e.g.
+// appcompat-1.7.0/classes.jar) instead — that names the shipped
+// AAR (A3-M1), where the bare file name would say nothing. Any
+// other jar keeps its file name.
+func kotlinRefJarLabel(jarPath string) string {
+	if filepath.Base(jarPath) == "classes.jar" {
+		return filepath.Base(filepath.Dir(jarPath)) + "/classes.jar"
+	}
+	return filepath.Base(jarPath)
 }
 
 func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config) error {
@@ -3090,7 +3171,7 @@ func (bc *BuildCommand) providedLibraryJars(cfg *config.Config, what string) ([]
 		return nil, fmt.Errorf("failed to list provided dependencies for the %s library classpath: %w", what, err)
 	}
 	if closure, err := bc.lib.ExtensionDependencies(cfg, false, false, true); err == nil {
-		provided = dropSupersededProvidedStdlib(closure, provided, func(msg string) { bc.lgr.Warn(msg) })
+		provided = dropSupersededProvidedStdlib(closure, provided, bc.warnOnce)
 	}
 	return bc.expandLibraryJars(provided, what)
 }
@@ -3193,7 +3274,7 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 
-	rules, err := bc.gatherProguardRules(cfg)
+	rules, err := bc.gatherProguardRules(cfg, artJarPath)
 	if err != nil {
 		return err
 	}
@@ -3387,7 +3468,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 
-	rules, err := bc.gatherProguardRules(cfg)
+	rules, err := bc.gatherProguardRules(cfg, artJarPath)
 	if err != nil {
 		return err
 	}
@@ -4181,11 +4262,30 @@ func (bc *BuildCommand) publishShrinkMapping(aixFile string) error {
 // so a failed publish leaves no stray .tmp. There is no size gate
 // here — oversize is a warning (aixSizeWarning, called from Run),
 // not a failure, so an oversize .aix is published like any other.
+// FIMP-22: the temp file is flushed to disk before the rename and
+// the directory after it, like copyFile — a bare rename used to
+// leave a truncated .aix behind after a crash in the window.
 func publishAix(tmpPath, finalPath string) error {
+	if f, err := os.OpenFile(tmpPath, os.O_RDWR, 0); err == nil {
+		syncErr := f.Sync()
+		closeErr := f.Close()
+		if syncErr != nil {
+			os.Remove(tmpPath)
+			return fmt.Errorf("failed to publish %s: could not flush %s: %w", finalPath, tmpPath, syncErr)
+		}
+		if closeErr != nil {
+			os.Remove(tmpPath)
+			return fmt.Errorf("failed to publish %s: %w", finalPath, closeErr)
+		}
+	}
+	// If the temp file cannot be opened for the flush, the rename
+	// below fails loudly on it anyway — do not mask that error
+	// with a sync error here.
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		os.Remove(tmpPath)
 		return fmt.Errorf("failed to publish %s: %w", finalPath, err)
 	}
+	syncDirBestEffort(filepath.Dir(finalPath))
 	return nil
 }
 
@@ -4340,6 +4440,9 @@ func replaceJarAtomic(src, dst string) error {
 	if err := os.Rename(tmpName, dst); err != nil {
 		return fmt.Errorf("failed to install %s: %w", dst, err)
 	}
+	// FIMP-22: the file itself is flushed by normalizeJar before
+	// the rename; flush the directory entry too, like copyFile.
+	syncDirBestEffort(dir)
 	return nil
 }
 
@@ -5430,14 +5533,53 @@ func hashZipClassEntry(f *zip.File) ([32]byte, error) {
 // bytes genuinely differ (36 classes in AdMob's build), so
 // warning about every one of them on every build is noise, not
 // signal — the pair is debug-logged instead, and any other pair
-// still warns. The match is by file name: no published artifact
-// ships under the bare name annotations.jar (JetBrains' is
-// versioned, annotations-*.jar), and the winner is
-// AndroidRuntime.jar either way.
+// still warns.
+//
+// The match is by tool-tree path, not by file name (A3-L1): a
+// local jar can legally be named anything, so a
+// provided_dependencies: entry for deps/annotations.jar used to
+// match by basename and silence a genuine differing-bytes warning
+// — and, when it sorted first, silently win over the
+// AndroidRuntime.jar copy. Both sides must be the bundled runtime
+// jars, in the same tool-tree directory.
 func knownDifferingClassPair(keptJar, otherJar string) bool {
-	a, b := filepath.Base(keptJar), filepath.Base(otherJar)
-	return (a == "AndroidRuntime.jar" && b == "annotations.jar") ||
-		(a == "annotations.jar" && b == "AndroidRuntime.jar")
+	if a, ok := toolRuntimeJarRoot(keptJar, "AndroidRuntime.jar"); ok {
+		if b, ok := toolRuntimeJarRoot(otherJar, "annotations.jar"); ok && a == b {
+			return true
+		}
+	}
+	if a, ok := toolRuntimeJarRoot(keptJar, "annotations.jar"); ok {
+		if b, ok := toolRuntimeJarRoot(otherJar, "AndroidRuntime.jar"); ok && a == b {
+			return true
+		}
+	}
+	return false
+}
+
+// toolRuntimeJarRoot reports whether jarPath is one of the bundled
+// runtime jars (name) in a tool-tree directory, and if so the
+// tool-tree root prefix before that directory. The bundled jars
+// live in runtime/ (new layout, absolute like
+// <toolRoot>/runtime/annotations.jar, or tool-root-relative as
+// runtime/annotations.jar) or lib/appinventor/ (old layout), and
+// ai2ProvidedParts falls back to a top-level libs/ directory — so
+// the parent directory's base name is one of "runtime",
+// "appinventor" or "libs". The root prefix must match on both
+// sides, so a local deps/annotations.jar next to a tool-tree
+// AndroidRuntime.jar never qualifies, and neither does a pair of
+// same-named jars in an unrelated directory.
+func toolRuntimeJarRoot(jarPath, name string) (string, bool) {
+	cleaned := filepath.Clean(jarPath)
+	for _, dir := range []string{"runtime", "appinventor", "libs"} {
+		rel := dir + string(filepath.Separator) + name
+		if cleaned == rel {
+			return "", true
+		}
+		if suffix := string(filepath.Separator) + rel; strings.HasSuffix(cleaned, suffix) {
+			return strings.TrimSuffix(cleaned, suffix), true
+		}
+	}
+	return "", false
 }
 
 // warnDifferingClass warns that two jars ship the same class with
@@ -5797,7 +5939,7 @@ func (bc *BuildCommand) getManifestClasses() ([]string, error) {
 // dependencies cannot be listed: a resolver failure used to leave
 // AAR proguard.txt rules out of the build, which only surfaced later
 // as a confusing shrinker error.
-func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error) {
+func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath string) ([]string, error) {
 	var rules []string
 	rules = append(rules, "# Default rules provided by AIXFY")
 	rules = append(rules, "-keep class * extends com.google.appinventor.components.runtime.AndroidNonvisibleComponent {")
@@ -6110,6 +6252,17 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 		}
 		rules = rewritten
 		bc.warnProguardRulesMatchingNothing(localRulesContent, collectedRules, info)
+	} else if artJarPath != "" {
+		// A3-L2: the same matches-nothing check on the
+		// non-relocation path, against the merged jar's own
+		// classes — a typo'd local/AAR keep rule used to be
+		// silently ignored on every normal build, and the
+		// shrinkers never warn about a keep that matches
+		// nothing. An unreadable jar skips the check: the
+		// shrinker fails loudly on it moments later.
+		if preClasses, err := listJarClasses(artJarPath); err == nil {
+			bc.warnProguardRulesMatchingNothing(localRulesContent, collectedRules, &relocationInfo{preClasses: preClasses})
+		}
 	}
 
 	return rules, nil

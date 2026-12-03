@@ -37,7 +37,7 @@ func TestR2B2_StaleRelocationSpecIgnoredWithoutRelocate(t *testing.T) {
 	}
 	// This build has no `relocate:` and no in-memory relocation.
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false})
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "")
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}

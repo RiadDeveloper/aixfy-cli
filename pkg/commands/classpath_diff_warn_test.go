@@ -25,7 +25,14 @@ import (
 // apart (makeTestClassJar names every jar test.jar).
 func makeNamedTestJar(t *testing.T, name string, entries map[string]string) string {
 	t.Helper()
-	dir := t.TempDir()
+	return makeNamedTestJarIn(t, t.TempDir(), name, entries)
+}
+
+// makeNamedTestJarIn is makeNamedTestJar in a given directory, so a
+// test can place two jars in the same tool-tree-shaped runtime/
+// directory (see TestTrimOverlappingClasspathJarsKnownPairStaysSilent).
+func makeNamedTestJarIn(t *testing.T, dir, name string, entries map[string]string) string {
+	t.Helper()
 	path := filepath.Join(dir, name)
 	f, err := os.Create(path)
 	if err != nil {
@@ -160,10 +167,17 @@ func TestTrimOverlappingClasspathJarsKnownPairStaysSilent(t *testing.T) {
 	// prints 36 unactionable warnings (72 across the two trim
 	// passes). A genuinely unknown pair must still warn (covered
 	// by TestTrimOverlappingClasspathJarsWarnsOnDifferingBytes).
-	runtimeJar := makeNamedTestJar(t, "AndroidRuntime.jar", map[string]string{
+	// A3-L1: the exemption matches the tool-tree pair, so the
+	// fixtures live together under a runtime/ directory, the
+	// shape the real build passes (see knownDifferingClassPair).
+	runtimeDir := filepath.Join(tmp, "runtime")
+	if err := os.MkdirAll(runtimeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runtimeJar := makeNamedTestJarIn(t, runtimeDir, "AndroidRuntime.jar", map[string]string{
 		"com/google/appinventor/components/annotations/SimpleFunction.class": "mit-java-v1",
 	})
-	annotationsJar := makeNamedTestJar(t, "annotations.jar", map[string]string{
+	annotationsJar := makeNamedTestJarIn(t, runtimeDir, "annotations.jar", map[string]string{
 		"com/google/appinventor/components/annotations/SimpleFunction.class": "aixfy-kotlin-v1",
 		"com/example/Unique.class": "unique",
 	})
@@ -183,7 +197,7 @@ func TestTrimOverlappingClasspathJarsKnownPairStaysSilent(t *testing.T) {
 	}
 	// The dedup path shares warnDifferingClass, so a fully
 	// shadowed annotations.jar must stay silent there too.
-	shadowed := makeNamedTestJar(t, "annotations.jar", map[string]string{
+	shadowed := makeNamedTestJarIn(t, runtimeDir, "annotations.jar", map[string]string{
 		"com/google/appinventor/components/annotations/SimpleFunction.class": "aixfy-kotlin-v1",
 	})
 	out = captureStdout(t, func() {
@@ -194,6 +208,52 @@ func TestTrimOverlappingClasspathJarsKnownPairStaysSilent(t *testing.T) {
 	})
 	if strings.Contains(out, "different content") {
 		t.Errorf("known annotations/AndroidRuntime pair warned in dedup: %s", out)
+	}
+}
+
+// A3-L1: a local jar literally named annotations.jar (legal under
+// provided_dependencies:) is NOT the tool-tree pair, so differing
+// bytes against AndroidRuntime.jar must warn — even when the local
+// jar sorts first and its copy wins.
+func TestTrimOverlappingClasspathJarsLocalAnnotationsJarWarns(t *testing.T) {
+	bc := newTestBuildCommand()
+	tmp := t.TempDir()
+	runtimeDir := filepath.Join(tmp, "runtime")
+	depsDir := filepath.Join(tmp, "deps")
+	if err := os.MkdirAll(runtimeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(depsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runtimeJar := makeNamedTestJarIn(t, runtimeDir, "AndroidRuntime.jar", map[string]string{
+		"com/google/appinventor/components/annotations/SimpleFunction.class": "mit-java-v1",
+	})
+	localJar := makeNamedTestJarIn(t, depsDir, "annotations.jar", map[string]string{
+		"com/google/appinventor/components/annotations/SimpleFunction.class": "user-v2",
+		"com/example/Unique.class": "unique",
+	})
+	// Tool-tree runtime jar first, local annotations.jar second.
+	out := captureStdout(t, func() {
+		if _, err := bc.trimOverlappingClasspathJars([]string{runtimeJar, localJar}, tmp); err != nil {
+			t.Fatalf("trim: %v", err)
+		}
+	})
+	for _, want := range []string{"com/google/appinventor/components/annotations/SimpleFunction.class", "AndroidRuntime.jar", "annotations.jar", "different content"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("local annotations.jar differing bytes must warn naming %q in: %s", want, out)
+		}
+	}
+	// Reversed: the local jar sorts first and its copy wins — the
+	// exemption used to silence this too, hiding that the intended
+	// winner lost.
+	out = captureStdout(t, func() {
+		if _, err := bc.trimOverlappingClasspathJars([]string{localJar, runtimeJar}, tmp); err != nil {
+			t.Fatalf("trim: %v", err)
+		}
+	})
+	if !strings.Contains(out, "different content") {
+		t.Errorf("local annotations.jar first must still warn about differing bytes: %s", out)
 	}
 }
 

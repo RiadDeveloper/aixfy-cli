@@ -401,7 +401,7 @@ func TestGatherProguardRulesRewritesLocalRules(t *testing.T) {
 		t.Fatalf("pipe: %v", err)
 	}
 	os.Stdout = w
-	rules, gatherErr := bc.gatherProguardRules(&config.Config{CollectRules: false})
+	rules, gatherErr := bc.gatherProguardRules(&config.Config{CollectRules: false}, "")
 	w.Close()
 	os.Stdout = oldStdout
 	if gatherErr != nil {
@@ -427,6 +427,50 @@ func TestGatherProguardRulesRewritesLocalRules(t *testing.T) {
 	}
 }
 
+// A3-L2: without relocation, a typo'd local keep rule used to be
+// silently ignored — the matches-nothing warning only ran inside
+// the relocation branch. gatherProguardRules now checks the local
+// (and collected) rules against the merged jar's class set on the
+// non-relocation path too; the rule stays in the list verbatim, the
+// warning is the only signal.
+func TestGatherProguardRulesWarnsTypoWithoutRelocation(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	if err := os.MkdirAll(fs.SrcDir(), 0755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	// The merged jar carries exactly one class.
+	artJar := filepath.Join(dir, "AndroidRuntime.jar")
+	writeZipWithEntry(t, artJar, "com/example/real/Real.class", []byte{0xCA, 0xFE, 0xBA, 0xBE})
+	local := "-keep class com.example.real.Real { *; }\n" +
+		"-keep class com.example.real.Typo { *; }\n"
+	if err := os.WriteFile(filepath.Join(fs.SrcDir(), "proguard-rules.pro"), []byte(local), 0644); err != nil {
+		t.Fatalf("write local rules: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	var rules []string
+	out := captureStdout(t, func() {
+		var err error
+		rules, err = bc.gatherProguardRules(&config.Config{CollectRules: false}, artJar)
+		if err != nil {
+			t.Fatalf("gatherProguardRules: %v", err)
+		}
+	})
+	joined := strings.Join(rules, "\n")
+	if !strings.Contains(joined, "-keep class com.example.real.Typo { *; }") {
+		t.Errorf("typo'd keep rule was dropped or rewritten;\n got:\n%s", joined)
+	}
+	if !strings.Contains(out, "matches no class") || !strings.Contains(out, "Typo") {
+		t.Errorf("no matches-nothing warning for the typo'd rule; logged:\n%s", out)
+	}
+	if strings.Contains(out, "com.example.real.Real") {
+		t.Errorf("the keep naming a real class must not warn; logged:\n%s", out)
+	}
+}
+
 // With no relocation the rules pass through byte-identical: the
 // local file lands in the list verbatim.
 func TestGatherProguardRulesNoRelocationPassthrough(t *testing.T) {
@@ -443,7 +487,7 @@ func TestGatherProguardRulesNoRelocationPassthrough(t *testing.T) {
 		t.Fatalf("write local rules: %v", err)
 	}
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
-	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false})
+	rules, err := bc.gatherProguardRules(&config.Config{CollectRules: false}, "")
 	if err != nil {
 		t.Fatalf("gatherProguardRules: %v", err)
 	}

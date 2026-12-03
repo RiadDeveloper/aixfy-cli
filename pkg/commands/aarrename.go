@@ -1122,6 +1122,14 @@ func normalizeJar(inPath, outPath string) error {
 		outFile.Close()
 		return err
 	}
+	// FIMP-22: flush the content to disk before the caller renames
+	// the file into place (same rule as copyFile): without it a
+	// crash can leave a truncated jar behind after the rename, even
+	// though the write "succeeded".
+	if err := outFile.Sync(); err != nil {
+		outFile.Close()
+		return err
+	}
 	return outFile.Close()
 }
 

@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -77,6 +78,54 @@ func TestPublishAixMissingTmpFailsWithoutTouchingFinal(t *testing.T) {
 	}
 	if got, err := os.ReadFile(final); err != nil || string(got) != "previous-good-aix" {
 		t.Fatalf("previous good .aix changed after a failed publish: %q, %v", got, err)
+	}
+}
+
+// A3-L3: replaceJarAtomic installs the normalized jar atomically —
+// the temp file is flushed (normalizeJar) before the rename and
+// the directory after it (FIMP-22). The sync itself is not
+// observable from a unit test; this pins the install behaviour the
+// change must not break: the previous jar is replaced by exactly
+// the normalized bytes, and a failure leaves the previous jar
+// untouched.
+func TestReplaceJarAtomicInstallsNormalizedJar(t *testing.T) {
+	dir := t.TempDir()
+	src := makeNamedTestJar(t, "src.jar", map[string]string{
+		"b/B.class": "b-bytes",
+		"a/A.class": "a-bytes",
+	})
+	dst := filepath.Join(dir, "dst.jar")
+	if err := os.WriteFile(dst, []byte("previous-good-jar"), 0644); err != nil {
+		t.Fatalf("write previous jar: %v", err)
+	}
+	if err := replaceJarAtomic(src, dst); err != nil {
+		t.Fatalf("replaceJarAtomic: %v", err)
+	}
+	expected := filepath.Join(dir, "expected.jar")
+	if err := normalizeJar(src, expected); err != nil {
+		t.Fatalf("normalizeJar: %v", err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatalf("read installed jar: %v", err)
+	}
+	want, err := os.ReadFile(expected)
+	if err != nil {
+		t.Fatalf("read expected jar: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("installed jar is not the normalized jar")
+	}
+	// A corrupt source fails and leaves the previous jar untouched.
+	badSrc := filepath.Join(dir, "bad.jar")
+	if err := os.WriteFile(badSrc, []byte("not a zip"), 0644); err != nil {
+		t.Fatalf("write bad jar: %v", err)
+	}
+	if err := replaceJarAtomic(badSrc, dst); err == nil {
+		t.Fatal("replaceJarAtomic with a corrupt source succeeded")
+	}
+	if got, err := os.ReadFile(dst); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("previous jar changed after a failed install: %v", err)
 	}
 }
 

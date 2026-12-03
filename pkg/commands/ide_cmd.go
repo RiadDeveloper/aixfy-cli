@@ -23,10 +23,32 @@ type IdeCommand struct {
 	lgr    *services.Logger
 	lib    *services.LibService
 	editor int
+	// warned is the set of warning texts this command has already
+	// logged (see warnOnce) — the same shape as DepsCommand.warned:
+	// the stdlib collapse is recomputed by the editor-lists step
+	// and again inside refreshIDEFiles, so one `aixfy ide` run
+	// with a stdlib skew would otherwise warn twice.
+	warned map[string]bool
 }
 
 func NewIdeCommand(fs *services.FileService, lgr *services.Logger, lib *services.LibService) *IdeCommand {
 	return &IdeCommand{fs: fs, lgr: lgr, lib: lib, editor: editorAll}
+}
+
+// warnOnce logs a warning at most once per command run, keyed by
+// its exact text (A3-L4) — the same shape as DepsCommand.warnOnce
+// and BuildCommand.warnOnce.
+func (c *IdeCommand) warnOnce(msg string) {
+	if c.warned == nil {
+		c.warned = make(map[string]bool)
+	}
+	if c.warned[msg] {
+		return
+	}
+	c.warned[msg] = true
+	if c.lgr != nil {
+		c.lgr.Warn(msg)
+	}
 }
 
 // Editor values for `aixfy ide --ide` — the same mapping `aixfy
@@ -285,7 +307,7 @@ func (c *IdeCommand) Run() int {
 	// Stdlib version collapse (F6), same as the compile classpath:
 	// the editor lists must never show a provided stdlib version
 	// the build does not compile against.
-	providedList = collapseProvidedStdlib(c.lib, cfg, providedList, func(msg string) { c.lgr.Warn(msg) })
+	providedList = collapseProvidedStdlib(c.lib, cfg, providedList, c.warnOnce)
 
 	var projectAars []string
 	for _, art := range extDeps {
@@ -356,7 +378,7 @@ func (c *IdeCommand) Run() int {
 	}
 
 	if wantVSCode {
-		if err := refreshIDEFiles(c.fs, c.lib, cfg); err != nil {
+		if err := refreshIDEFiles(c.fs, c.lib, cfg, c.warnOnce); err != nil {
 			c.lgr.StopTask(false)
 			c.lgr.Err(fmt.Sprintf("Failed to regenerate editor files: %v", err))
 			return 1

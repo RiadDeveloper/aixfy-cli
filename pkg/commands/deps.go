@@ -139,6 +139,14 @@ type DepsCommand struct {
 	// paths (ide, ensureEditorFiles, update*), and a malformed
 	// file would otherwise warn once per call for the same file.
 	stripWarned map[string]bool
+	// warned is the set of warning texts this command has
+	// already logged (see warnOnce): the stdlib collapse is
+	// recomputed by the editor-lists step and again by
+	// refreshIDEFiles, so the same skew would otherwise warn
+	// twice in one sync. A build shares its own set here (see
+	// build.go) so the sync and build phases warn once between
+	// them, not once each.
+	warned map[string]bool
 }
 
 // resolveCategoryCheckJar resolves tools/aixfy-category-check.jar
@@ -239,6 +247,23 @@ func (dc *DepsCommand) warn(msg string) {
 	if dc.lgr != nil {
 		dc.lgr.Warn(msg)
 	}
+}
+
+// warnOnce logs a warning at most once per command run, keyed by
+// its exact text (A3-L4) — the same shape as BuildCommand.warnOnce.
+// The stdlib collapse (F6) is recomputed by the editor-lists step
+// and again inside refreshIDEFiles, so one sync with a stdlib
+// skew warned twice with identical text; identical text is the
+// same fact, so later copies are dropped.
+func (dc *DepsCommand) warnOnce(msg string) {
+	if dc.warned == nil {
+		dc.warned = make(map[string]bool)
+	}
+	if dc.warned[msg] {
+		return
+	}
+	dc.warned[msg] = true
+	dc.warn(msg)
 }
 
 func NewDepsCommand(fs *services.FileService, lgr *services.Logger, lib *services.LibService) *DepsCommand {
@@ -935,7 +960,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		// Stdlib version collapse (F6), same as the compile classpath:
 		// the editor lists must never show a provided stdlib version
 		// the build does not compile against.
-		providedList = collapseProvidedStdlib(dc.lib, cfg, providedList, func(msg string) { dc.lgr.Warn(msg) })
+		providedList = collapseProvidedStdlib(dc.lib, cfg, providedList, dc.warnOnce)
 
 		if err := dc.ensureEditorFiles(providedList, extDeps, editorAll); err != nil {
 			dc.lgr.StopTask(false)
@@ -955,7 +980,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 			return 1
 		}
 
-		if err := refreshIDEFiles(dc.fs, dc.lib, cfg); err != nil {
+		if err := refreshIDEFiles(dc.fs, dc.lib, cfg, dc.warnOnce); err != nil {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err(fmt.Sprintf("Failed to update VS Code configuration: %v", err))
 			return 1

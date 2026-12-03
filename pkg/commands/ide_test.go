@@ -763,7 +763,7 @@ func TestRefreshIDEFiles(t *testing.T) {
 		}
 	}
 
-	if err := refreshIDEFiles(fs, lib, cfg); err != nil {
+	if err := refreshIDEFiles(fs, lib, cfg, nil); err != nil {
 		t.Fatal(err)
 	}
 	settings := readJSON(t, filepath.Join(projectDir, ".vscode", "settings.json"))
@@ -801,7 +801,7 @@ func TestRefreshIDEFiles(t *testing.T) {
 	// cfg.Kotlin.Enabled — a .kt file without Kotlin enabled gets
 	// neither the server nor the stdlib.)
 	cfg.Kotlin.Enabled = true
-	if err := refreshIDEFiles(fs, lib, cfg); err != nil {
+	if err := refreshIDEFiles(fs, lib, cfg, nil); err != nil {
 		t.Fatal(err)
 	}
 	ext = readJSON(t, filepath.Join(projectDir, ".vscode", "extensions.json"))

@@ -46,7 +46,7 @@ func TestGatherProguardRulesXtend(t *testing.T) {
 			t.Fatal(err)
 		}
 		bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
-		rules, err := bc.gatherProguardRules(cfg)
+		rules, err := bc.gatherProguardRules(cfg, "")
 		if err != nil {
 			t.Fatalf("gatherProguardRules(%q): %v", tc.yml, err)
 		}
