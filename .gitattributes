@@ -36,3 +36,11 @@ aixfy-strip-debug/StripDebug.java text eol=lf
 aixfy-obfuscate-strings/ObfuscateStrings.java text eol=lf
 pkg/commands/strip_debug_java.go text eol=lf
 pkg/commands/obfuscate_strings_java.go text eol=lf
+
+# Installer scripts (cycle-5 CI run 47193584222): text-level tests
+# scan install.sh / install.ps1 for exact patterns, so a CRLF
+# checkout breaks them the same way it broke the precompiled
+# sources above. Force LF; the test helper also normalizes CRLF,
+# so it stays green on a checkout that ignored this.
+install.sh text eol=lf
+install.ps1 text eol=lf

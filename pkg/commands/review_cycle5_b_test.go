@@ -266,8 +266,16 @@ func TestCycle5B_SaveSyncMetadataAtomicAndModePreserving(t *testing.T) {
 			t.Fatalf("atomic write left a temp file behind: %s", e.Name())
 		}
 	}
-	// A 0600 file keeps its mode through a re-save.
+	// A 0600 file keeps its mode through a re-save. Compare
+	// against the mode the file actually has after the chmod,
+	// not a literal 0600: Go reports any writable file as 0666
+	// on Windows, so an exact-bits assertion can never pass
+	// there (cycle-5 CI run 47193584222).
 	if err := os.Chmod(metaPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(metaPath)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := dc.saveSyncMetadata(meta); err != nil {
@@ -275,7 +283,7 @@ func TestCycle5B_SaveSyncMetadataAtomicAndModePreserving(t *testing.T) {
 	}
 	if fi, err := os.Stat(metaPath); err != nil {
 		t.Fatal(err)
-	} else if fi.Mode().Perm() != 0600 {
-		t.Fatalf("last_sync.json mode after re-save = %o, want 0600", fi.Mode().Perm())
+	} else if fi.Mode().Perm() != before.Mode().Perm() {
+		t.Fatalf("last_sync.json mode after re-save = %o, want the pre-save mode %o", fi.Mode().Perm(), before.Mode().Perm())
 	}
 }

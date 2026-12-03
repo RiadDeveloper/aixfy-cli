@@ -848,6 +848,12 @@ func installShGuardFunc(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	text := string(data)
+	// A Windows checkout (core.autocrlf=true) stores the script
+	// with CRLF line endings, so the closing-brace scan below
+	// must not depend on bare "\n" — normalize first (cycle-5
+	// CI run 47193584222: TestInstallShC5L6ReleaseJsonCapped
+	// failed on Windows with "no closing brace").
+	text = strings.ReplaceAll(text, "\r\n", "\n")
 	start := strings.Index(text, name+"() {")
 	if start < 0 {
 		t.Fatalf("install.sh has no function %s", name)

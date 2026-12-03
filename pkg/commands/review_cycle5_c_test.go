@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,7 +45,16 @@ func TestIsSafeToRemoveRefusesSystemDirs(t *testing.T) {
 			t.Errorf("isSafeToRemove(%q) = true, want false for a system directory", dir)
 		}
 	}
-	for _, dir := range []string{"/usr/local/aixfy", "/opt/aixfy", "/etc/aixfy"} {
+	// A subdirectory of a system dir stays allowed — but the
+	// spelling has to be absolute on the running OS:
+	// filepath.IsAbs("/usr/local/aixfy") is false on Windows,
+	// so isSafeToRemove fail-closes there (cycle-5 CI run
+	// 47193584222). Test each platform's own spellings.
+	subdirs := []string{"/usr/local/aixfy", "/opt/aixfy", "/etc/aixfy"}
+	if runtime.GOOS == "windows" {
+		subdirs = []string{`C:\Program Files\aixfy`, `C:\Windows\aixfy`, `C:\ProgramData\aixfy`}
+	}
+	for _, dir := range subdirs {
 		if !isSafeToRemove(dir) {
 			t.Errorf("isSafeToRemove(%q) = false, want true for a subdirectory of a system dir", dir)
 		}
