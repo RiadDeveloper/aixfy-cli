@@ -12,8 +12,13 @@ import (
 // name only — when the dropped bytes differ from the kept copy, the
 // build must warn naming the class and both jars (the C-1 merge
 // warning's counterpart for the provided classpath, which the merge
-// never sees). Byte-identical overlap stays silent: the common case
-// (annotations.jar vs AndroidRuntime.jar) must not start warning.
+// never sees). Byte-identical overlap stays silent. One exception:
+// the known annotations.jar vs AndroidRuntime.jar pair (aixfy's
+// Kotlin-compiled MIT annotation classes vs MIT's Java ones, with
+// AndroidRuntime.jar the intended winner by design) differs by
+// construction, so it is debug-logged, never warned — see
+// knownDifferingClassPair in build.go and
+// TestTrimOverlappingClasspathJarsKnownPairStaysSilent below.
 
 // makeNamedTestJar writes a jar with the given file name and
 // per-entry contents, so a warning naming both jars can be told
@@ -142,6 +147,53 @@ func TestTrimOverlappingClasspathJarsWarnsOnDifferingBytes(t *testing.T) {
 	})
 	if strings.Contains(out, "different content") {
 		t.Errorf("byte-identical overlap warned about differing bytes: %s", out)
+	}
+}
+
+func TestTrimOverlappingClasspathJarsKnownPairStaysSilent(t *testing.T) {
+	bc := newTestBuildCommand()
+	tmp := t.TempDir()
+	// The known pair, with genuinely differing bytes for the
+	// shared class (aixfy's Kotlin-compiled annotation classes
+	// vs MIT's Java ones): the trim still drops the annotations
+	// copy, but must NOT warn — otherwise every AdMob build
+	// prints 36 unactionable warnings (72 across the two trim
+	// passes). A genuinely unknown pair must still warn (covered
+	// by TestTrimOverlappingClasspathJarsWarnsOnDifferingBytes).
+	runtimeJar := makeNamedTestJar(t, "AndroidRuntime.jar", map[string]string{
+		"com/google/appinventor/components/annotations/SimpleFunction.class": "mit-java-v1",
+	})
+	annotationsJar := makeNamedTestJar(t, "annotations.jar", map[string]string{
+		"com/google/appinventor/components/annotations/SimpleFunction.class": "aixfy-kotlin-v1",
+		"com/example/Unique.class": "unique",
+	})
+	var trimmed []string
+	out := captureStdout(t, func() {
+		var err error
+		trimmed, err = bc.trimOverlappingClasspathJars([]string{runtimeJar, annotationsJar}, tmp)
+		if err != nil {
+			t.Fatalf("trim: %v", err)
+		}
+	})
+	if len(trimmed) != 2 {
+		t.Fatalf("trim returned %d jars, want 2; got %v", len(trimmed), trimmed)
+	}
+	if strings.Contains(out, "different content") {
+		t.Errorf("known annotations/AndroidRuntime pair warned about differing bytes: %s", out)
+	}
+	// The dedup path shares warnDifferingClass, so a fully
+	// shadowed annotations.jar must stay silent there too.
+	shadowed := makeNamedTestJar(t, "annotations.jar", map[string]string{
+		"com/google/appinventor/components/annotations/SimpleFunction.class": "aixfy-kotlin-v1",
+	})
+	out = captureStdout(t, func() {
+		kept := bc.deduplicateClasspathJars([]string{runtimeJar, shadowed})
+		if len(kept) != 1 || kept[0] != runtimeJar {
+			t.Fatalf("dedup kept %v, want [%s]", kept, runtimeJar)
+		}
+	})
+	if strings.Contains(out, "different content") {
+		t.Errorf("known annotations/AndroidRuntime pair warned in dedup: %s", out)
 	}
 }
 

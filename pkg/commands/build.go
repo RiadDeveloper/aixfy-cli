@@ -5417,6 +5417,25 @@ func hashZipClassEntry(f *zip.File) ([32]byte, error) {
 	return sha256.Sum256(data), nil
 }
 
+// knownDifferingClassPair reports whether two jars are the known
+// annotations.jar / AndroidRuntime.jar pair: aixfy ships its own
+// Kotlin-compiled versions of the MIT annotation classes in
+// runtime/annotations.jar while MIT's Java versions live in
+// runtime/AndroidRuntime.jar, and AndroidRuntime.jar leads the
+// classpath, so its copy is the intended winner by design. The
+// bytes genuinely differ (36 classes in AdMob's build), so
+// warning about every one of them on every build is noise, not
+// signal — the pair is debug-logged instead, and any other pair
+// still warns. The match is by file name: no published artifact
+// ships under the bare name annotations.jar (JetBrains' is
+// versioned, annotations-*.jar), and the winner is
+// AndroidRuntime.jar either way.
+func knownDifferingClassPair(keptJar, otherJar string) bool {
+	a, b := filepath.Base(keptJar), filepath.Base(otherJar)
+	return (a == "AndroidRuntime.jar" && b == "annotations.jar") ||
+		(a == "annotations.jar" && b == "AndroidRuntime.jar")
+}
+
 // warnDifferingClass warns that two jars ship the same class with
 // different bytes, naming the class and both jars — the merge
 // loop's C-1 warning, for the provided-classpath helpers the merge
@@ -5424,6 +5443,11 @@ func hashZipClassEntry(f *zip.File) ([32]byte, error) {
 // warning cannot fire for it). keptJar is the jar whose copy wins;
 // resolution describes what happens to the other copy.
 func (bc *BuildCommand) warnDifferingClass(class, keptJar, otherJar, resolution string) {
+	if knownDifferingClassPair(keptJar, otherJar) {
+		// Known pair, intended winner: debug only, no warning.
+		bc.lgr.Dbg(fmt.Sprintf("Duplicate class %s shipped by both %s and %s with different content — keeping the copy from %s by design (aixfy's annotations.jar vs MIT's AndroidRuntime.jar)", class, filepath.Base(keptJar), filepath.Base(otherJar), filepath.Base(keptJar)))
+		return
+	}
 	bc.lgr.Warn(fmt.Sprintf("Duplicate class %s shipped by both %s and %s with different content — %s; if the other copy is the newer implementation, the extension may fail at runtime (NoSuchMethodError/NoSuchFieldError)", class, filepath.Base(keptJar), filepath.Base(otherJar), resolution))
 }
 
