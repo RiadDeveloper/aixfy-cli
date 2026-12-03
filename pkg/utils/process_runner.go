@@ -34,7 +34,9 @@ type ProcessRunner struct {
 	// set this own the files: close the parent's copies after
 	// Start — RunExecutableWithToken does this for the token pipe
 	// via its cleanup. Plain RunExecutable callers pass nil, and
-	// their behaviour is unchanged.
+	// their behaviour is unchanged. The token methods refuse a
+	// non-empty ExtraFiles outright (C1-L3): the token pipe must
+	// be FD 3, and extra files would shift it.
 	ExtraFiles []*os.File
 }
 
@@ -176,6 +178,15 @@ func (pr *ProcessRunner) RunExecutable(exe string, args []string, extraEnv []str
 // is spawned. Callers that do not pass a token keep the old
 // behaviour exactly — RunExecutable never mints one.
 func (pr *ProcessRunner) RunExecutableWithToken(exe string, args []string, extraEnv []string, jarID string) error {
+	// C1-L3: Go assigns child FDs from ExtraFiles starting at 3,
+	// in order — so with a non-empty pr.ExtraFiles the token pipe
+	// would land on FD 3+len(pr.ExtraFiles) while the jar is told
+	// to read FD 3, and the build would fail with a confusing
+	// token-gate error (or read the wrong file as a token). Fail
+	// loudly here instead of handing the child a misaligned FD.
+	if len(pr.ExtraFiles) > 0 {
+		return fmt.Errorf("cannot run %s with a token: ProcessRunner.ExtraFiles is set (%d file(s)) — the token pipe must be FD 3, but extra files shift it to FD %d", exe, len(pr.ExtraFiles), 3+len(pr.ExtraFiles))
+	}
 	token, err := jarsecurity.MintToken(jarID)
 	if err != nil {
 		return err
@@ -312,6 +323,10 @@ func (pr *ProcessRunner) RunOutput(exe string, args []string, extraEnv []string)
 // child's combined output. The Gradle resolver site is the only
 // caller — it needs CombinedOutput plus a working directory.
 func (pr *ProcessRunner) RunExecutableWithTokenOutput(exe string, args []string, extraEnv []string, jarID string) (string, error) {
+	// C1-L3: same FD-3 rule as RunExecutableWithToken — see there.
+	if len(pr.ExtraFiles) > 0 {
+		return "", fmt.Errorf("cannot run %s with a token: ProcessRunner.ExtraFiles is set (%d file(s)) — the token pipe must be FD 3, but extra files shift it to FD %d", exe, len(pr.ExtraFiles), 3+len(pr.ExtraFiles))
+	}
 	token, err := jarsecurity.MintToken(jarID)
 	if err != nil {
 		return "", err

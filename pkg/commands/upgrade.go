@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -113,9 +114,15 @@ func resolveGitHubToken(flagToken string) string {
 // with a non-200 status. Callers that need to tell "private repo"
 // (404) from "rate limited" (403) inspect it with errors.As; the
 // body is the first 512 bytes of the response, already trimmed.
+// RetryAfter / RateLimitReset carry GitHub's own rate-limit reset
+// guidance when the response sent it (Retry-After in seconds,
+// X-RateLimit-Reset as a Unix epoch), so the 403 hint can say when
+// to retry instead of only how (C1-L6).
 type releaseAPIError struct {
-	StatusCode int
-	Body       string
+	StatusCode     int
+	Body           string
+	RetryAfter     string
+	RateLimitReset string
 }
 
 func (e *releaseAPIError) Error() string {
@@ -152,7 +159,12 @@ func fetchRelease(url, token string, client *http.Client) (*GitHubRelease, error
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, &releaseAPIError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(body))}
+		return nil, &releaseAPIError{
+			StatusCode:     resp.StatusCode,
+			Body:           strings.TrimSpace(string(body)),
+			RetryAfter:     resp.Header.Get("Retry-After"),
+			RateLimitReset: resp.Header.Get("X-RateLimit-Reset"),
+		}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseJSONBytes+1))
 	if err != nil {
@@ -166,6 +178,50 @@ func fetchRelease(url, token string, client *http.Client) (*GitHubRelease, error
 		return nil, err
 	}
 	return &release, nil
+}
+
+// forbiddenHint builds the 403 hint for `aixfy upgrade`: whether a
+// token was already set changes the advice (C1-L6) — without one,
+// the fix is to supply one; with one, the limit is secondary or
+// abuse detection, and the fix is to wait or try another token.
+// GitHub's own reset guidance is appended when the response
+// carried it.
+func forbiddenHint(tokenPresent bool, apiErr *releaseAPIError) string {
+	var hint string
+	if tokenPresent {
+		hint = " — you may be rate limited even with a token set (GitHub secondary limits and abuse detection apply per token too); wait and retry, or try a different token"
+	} else {
+		hint = " — you may be rate limited; pass --access-token with a GitHub token or set GH_TOKEN"
+	}
+	return hint + rateLimitResetHint(apiErr)
+}
+
+// rateLimitResetHint turns GitHub's rate-limit reset headers into
+// user guidance ("retry after 60s", "resets in about 12m"), or ""
+// when the response carried neither. Retry-After is seconds;
+// X-RateLimit-Reset is a Unix epoch; Retry-After wins when both
+// are present (C1-L6).
+func rateLimitResetHint(apiErr *releaseAPIError) string {
+	if apiErr == nil {
+		return ""
+	}
+	if retryAfter := strings.TrimSpace(apiErr.RetryAfter); retryAfter != "" {
+		if secs, err := strconv.Atoi(retryAfter); err == nil && secs > 0 {
+			return fmt.Sprintf(" — GitHub says to retry after %ds", secs)
+		}
+		return fmt.Sprintf(" — GitHub says to retry after %s", retryAfter)
+	}
+	if reset := strings.TrimSpace(apiErr.RateLimitReset); reset != "" {
+		if epoch, err := strconv.ParseInt(reset, 10, 64); err == nil && epoch > 0 {
+			if wait := time.Until(time.Unix(epoch, 0)); wait > 0 {
+				if wait < time.Minute {
+					return fmt.Sprintf(" — GitHub rate limit resets in about %ds", int(wait.Seconds()))
+				}
+				return fmt.Sprintf(" — GitHub rate limit resets in about %dm", int(wait.Minutes()))
+			}
+		}
+	}
+	return ""
 }
 
 // versionShapeRe is what a --to version looks like: digits and dots,
@@ -289,7 +345,14 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 			case http.StatusNotFound:
 				hint = " — the repo may be private; pass --access-token with a GitHub token that can read it or set GH_TOKEN"
 			case http.StatusForbidden:
-				hint = " — you may be rate limited; pass --access-token with a GitHub token or set GH_TOKEN"
+				// C1-L6: the old hint assumed no token was set —
+				// a user who already set GH_TOKEN and hit a
+				// secondary rate limit (or abuse detection) was
+				// told to do the thing they already did. Say
+				// which side of that line they are on, and add
+				// GitHub's own reset guidance when the response
+				// carried it.
+				hint = forbiddenHint(token != "", apiErr)
 			case http.StatusUnauthorized:
 				hint = " — the token is missing or invalid; pass --access-token with a valid GitHub token or set GH_TOKEN"
 			}

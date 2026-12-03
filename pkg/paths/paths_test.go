@@ -2,6 +2,7 @@ package paths
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -104,6 +105,28 @@ func TestIsToolTreeDir(t *testing.T) {
 	for _, c := range cases {
 		if got := IsToolTreeDir(mk(t, c.entries...)); got != c.want {
 			t.Errorf("%s: IsToolTreeDir = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// C1-L5: ~user/... resolves through the OS user database — the
+// standard shell form for another user's home — instead of being
+// used as a relative path. An unknown user leaves the path as-is
+// (NewFileService then refuses it loudly instead of using it).
+func TestExpandHomeUser(t *testing.T) {
+	if u, err := user.Current(); err == nil && u.Username != "" && !strings.ContainsAny(u.Username, `\ /`) {
+		if looked, err := user.Lookup(u.Username); err == nil && looked.HomeDir != "" {
+			if got := ExpandHome("~" + u.Username); got != looked.HomeDir {
+				t.Errorf("ExpandHome(~%s) = %q, want %q", u.Username, got, looked.HomeDir)
+			}
+			if got := ExpandHome("~" + u.Username + "/sub"); got != filepath.Join(looked.HomeDir, "sub") {
+				t.Errorf("ExpandHome(~%s/sub) = %q, want %q", u.Username, got, filepath.Join(looked.HomeDir, "sub"))
+			}
+		}
+	}
+	for _, p := range []string{"~no-such-user-aixfy-test", "~no-such-user-aixfy-test/sub"} {
+		if got := ExpandHome(p); got != p {
+			t.Errorf("ExpandHome(%q) = %q, want it unchanged for an unknown user", p, got)
 		}
 	}
 }

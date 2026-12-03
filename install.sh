@@ -564,13 +564,30 @@ doctor_out="$("$INSTALL_DIR/aixfy" doctor 2>&1 || true)"
 # bad, doctor reports no "Signed tools manifest" line at all (its
 # manifest check bails out when the processor jar cannot be
 # resolved), so the jar line is the only signal — and a bad
-# signature surfaces there as "missing: jar security: ...", never
-# as "failed verification". Every VerifyJar failure carries a "jar
-# security:" prefix, while a jar that is merely absent says
-# "missing:" — so this cannot trip on a missing jar.
+# signature surfaces there as "failed verification: jar security:
+# ..." (D-05), never as "missing: ...". Every VerifyJar failure
+# carries a "jar security:" prefix, while a jar that is merely
+# absent says "missing:" — so this cannot trip on a missing jar.
 if printf '%s\n' "$doctor_out" | grep '✗' | grep -q 'jar security:'; then
   echo "Error: the installed tools manifest does not match the installed tool tree:"
   printf '%s\n' "$doctor_out" | grep '✗' | grep 'jar security:'
+  echo "Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+  rollback_install
+  exit 1
+fi
+# C1-M1: the Gradle launcher jar's manifest-hash failure is only a
+# warning in doctor (Maven covers sync without Gradle), so it
+# surfaces as a ⚠ line, never ✗ — but a launcher that disagrees
+# with the signed manifest is exactly what this gate exists to
+# catch, so a ⚠ jar-security line refuses the install too. The
+# "Signed tools manifest" line itself is excluded: a missing or
+# unsigned manifest only warns (old releases ship neither — same
+# policy as doctor), and that line is handled by the manifest
+# check below.
+warn_manifest="$(printf '%s\n' "$doctor_out" | grep '⚠' | grep 'jar security:' | grep -v 'Signed tools manifest' || true)"
+if [ -n "$warn_manifest" ]; then
+  echo "Error: the installed tools manifest does not match the installed tool tree:"
+  printf '%s\n' "$warn_manifest"
   echo "Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
   rollback_install
   exit 1

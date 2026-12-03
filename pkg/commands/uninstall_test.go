@@ -68,10 +68,17 @@ func waitForRemoval(t *testing.T, path string) {
 	if pollForRemoval(path, 30*time.Second) {
 		return
 	}
-	// The helper logs every attempt inside the root it
-	// failed to delete — dump it, so a failure says why
-	// the root survived instead of only that it did.
-	logPath := filepath.Join(path, selfDeleteLogName)
+	// The helper logs every attempt — dump it, so a failure says
+	// why the root survived instead of only that it did. The log
+	// lives in %TEMP% next to the script (C1-M2), not inside the
+	// root; the in-root path is only a fallback for a helper
+	// from before that move.
+	logPath := selfDeleteLogPath()
+	if log, err := os.ReadFile(logPath); err == nil {
+		t.Errorf("%s still exists 30s after uninstall; helper log:\n%s", path, log)
+		return
+	}
+	logPath = filepath.Join(path, selfDeleteLogName)
 	if log, err := os.ReadFile(logPath); err == nil {
 		t.Errorf("%s still exists 30s after uninstall; helper log:\n%s", path, log)
 	} else {
@@ -723,43 +730,6 @@ func TestUninstallStopsOtherGradleVersionsWhenPinnedMissing(t *testing.T) {
 	}
 }
 
-// quoteCmdArg quotes one argument for cmd.exe's command-line
-// parser (cmd /C ...): inside the quotes & and ^ are literal, and
-// a % is passed through as-is — the command-line parser does NOT
-// collapse %% the way a batch file does, so doubling it would
-// corrupt the path (M-2: R%%26D would be looked up literally). A
-// double quote cannot be represented and is an error. A %NAME%
-// pair naming a real variable would still expand on a /C line,
-// which is why user paths never go on one (see quoteBatchArg and
-// selfDeleteScript); quoteCmdArg only ever carries a wrapper's own
-// path, once.
-func TestQuoteCmdArg(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{`C:\Users\Riad\.aixfy`, `"C:\Users\Riad\.aixfy"`},
-		{`C:\Users\R%26D\.aixfy`, `"C:\Users\R%26D\.aixfy"`},
-		{`C:\A&B\.aixfy`, `"C:\A&B\.aixfy"`},
-		{`C:\A^B\.aixfy`, `"C:\A^B\.aixfy"`},
-		{`C:\A B\.aixfy`, `"C:\A B\.aixfy"`},
-		{``, `""`},
-	}
-	for _, tc := range cases {
-		got, err := quoteCmdArg(tc.in)
-		if err != nil {
-			t.Errorf("quoteCmdArg(%q) errored: %v", tc.in, err)
-			continue
-		}
-		if got != tc.want {
-			t.Errorf("quoteCmdArg(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-	if _, err := quoteCmdArg(`C:\A"B\.aixfy`); err == nil {
-		t.Error("quoteCmdArg accepted a path with a double quote, want an error")
-	}
-}
-
 // quoteBatchArg quotes one argument for a batch file, where %% DOES
 // collapse to % — the opposite of the command-line rule: a literal
 // % is doubled, and parens pass through because the helpers that
@@ -834,6 +804,11 @@ func TestSelfDeleteScript(t *testing.T) {
 		`if exist "C:\Users\R%%26D (x86)\.aixfy\aixfy.exe" goto :aixfy_still`,
 		`if exist "C:\Users\R%%26D (x86)\.aixfy" goto :aixfy_still`,
 		`echo deleted>>"C:\Users\R%%26D (x86)\.aixfy\.aixfy-self-delete.log" 2>&1`,
+		// C1-M2: the log lives in %TEMP% now, outside the root,
+		// so the helper deletes it itself on success instead of
+		// relying on the root's removal — on the FAILED path
+		// below it stays, as the evidence.
+		`del /f /q "C:\Users\R%%26D (x86)\.aixfy\.aixfy-self-delete.log" 2>nul`,
 		`del /f /q "%~f0" 2>nul & exit /b 0`,
 		":aixfy_still",
 		`echo attempt %aixfy_try%: root still exists>>"C:\Users\R%%26D (x86)\.aixfy\.aixfy-self-delete.log" 2>&1`,
@@ -946,6 +921,77 @@ func TestInstallerPathLine(t *testing.T) {
 	}
 	if installerPathLine(`export PATH="C:\Users\Riad\.aixfy\bin:$PATH"`, winDir) {
 		t.Error("installerPathLine matched a non-install dir in forward-slash form")
+	}
+}
+
+// C1-L4: on macOS the default filesystem is case-insensitive, so
+// an install path spelled with different case (a case-variant
+// $PWD at install time) is the same directory — the $HOME-form rc
+// line must still match and be cleaned on uninstall. Darwin-only:
+// on Linux the filesystem is case-sensitive, so no fold applies.
+func TestInstallerPathLineCaseFoldsOnDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("case-folding only applies on darwin (and windows, covered by the shared test)")
+	}
+	home := t.TempDir()
+	setTestHome(t, home)
+	dir := filepath.Join(home, ".AIXFY")
+	if !installerPathLine(`export PATH="$HOME/.aixfy:$PATH"`, dir) {
+		t.Error("installerPathLine missed the $HOME form of an install dir spelled in another case")
+	}
+	if installerPathLine(`export PATH="$HOME/.other:$PATH"`, dir) {
+		t.Error("installerPathLine matched a different dir in another case")
+	}
+}
+
+// C1-M2: the root and a system-wide binary outside it share one
+// self-delete wait — pollForRemovalUntil polls against the shared
+// deadline instead of taking the full timeout per path.
+func TestPollForRemovalUntil(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "gone")
+	if !pollForRemovalUntil(gone, time.Now().Add(time.Second)) {
+		t.Error("pollForRemovalUntil on a missing path returned false, want true")
+	}
+	present := filepath.Join(t.TempDir(), "present")
+	if err := os.WriteFile(present, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if pollForRemovalUntil(present, time.Now().Add(-time.Second)) {
+		t.Error("pollForRemovalUntil on a present path with a past deadline returned true, want false")
+	}
+}
+
+// C1-L7: one unreadable rc file must not abort the rest of the
+// PATH cleanup — the error is reported, but the remaining files
+// are still cleaned.
+func TestRemoveInstallDirFromPathContinuesPastBadRcFile(t *testing.T) {
+	home := t.TempDir()
+	setTestHome(t, home)
+	t.Setenv("ZDOTDIR", "")
+	installRoot := filepath.Join(home, ".aixfy")
+	// .bashrc as a directory: ReadFile fails, so it is the bad file.
+	if err := os.Mkdir(filepath.Join(home, ".bashrc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// .zshrc carries a real installer line plus a line to keep.
+	zshrc := filepath.Join(home, ".zshrc")
+	content := "export PATH=\"" + installRoot + ":$PATH\"\nexport KEEP_ME=1\n"
+	if err := os.WriteFile(zshrc, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := removeInstallDirFromPath(installRoot)
+	if err == nil {
+		t.Fatal("removeInstallDirFromPath with an unreadable rc file returned nil error, want the .bashrc failure")
+	}
+	if !strings.Contains(err.Error(), ".bashrc") {
+		t.Errorf("removeInstallDirFromPath error %q does not name the unreadable .bashrc", err.Error())
+	}
+	kept, err := os.ReadFile(zshrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(kept) != "export KEEP_ME=1\n" {
+		t.Errorf("removeInstallDirFromPath left .zshrc as %q, want only the kept line (the installer line should still have been stripped)", string(kept))
 	}
 }
 

@@ -7,6 +7,7 @@ package paths
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 )
@@ -68,7 +69,12 @@ func migrateAixfyHomeDir(base string) string {
 }
 
 // ExpandHome expands a leading "~" (or "~/" / "~\") in a user-supplied
-// path to the user's home directory. Anything else is returned as-is.
+// path to the user's home directory, and a leading "~user" (or
+// "~user/" / "~user\") to that user's home directory via the OS
+// user database (C1-L5). An unknown user leaves the path as-is —
+// the caller must not use it as a relative path: NewFileService
+// refuses a non-absolute AIXFY_HOME loudly instead. Anything else
+// is returned as-is.
 func ExpandHome(path string) string {
 	if path == "~" {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -79,6 +85,22 @@ func ExpandHome(path string) string {
 	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, path[2:])
+		}
+		return path
+	}
+	if strings.HasPrefix(path, "~") {
+		rest := path[1:]
+		name, tail := rest, ""
+		if i := strings.IndexAny(rest, `/\`); i >= 0 {
+			name, tail = rest[:i], rest[i:]
+		}
+		if name != "" {
+			if u, err := user.Lookup(name); err == nil && u.HomeDir != "" {
+				if tail == "" {
+					return u.HomeDir
+				}
+				return filepath.Join(u.HomeDir, tail)
+			}
 		}
 	}
 	return path

@@ -475,14 +475,28 @@ $doctorOut = & $installedExe doctor 2>&1 | Out-String
 # bad, doctor reports no "Signed tools manifest" line at all (its
 # manifest check bails out when the processor jar cannot be
 # resolved), so the jar line is the only signal — and a bad
-# signature surfaces there as "missing: jar security: ...", never
-# as "failed verification". Every VerifyJar failure carries a "jar
-# security:" prefix, while a jar that is merely absent says
-# "missing:" — so this cannot trip on a missing jar.
+# signature surfaces there as "failed verification: jar security:
+# ..." (D-05), never as "missing: ...". Every VerifyJar failure
+# carries a "jar security:" prefix, while a jar that is merely
+# absent says "missing:" — so this cannot trip on a missing jar.
 $failedManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match "✗") -and ($_ -match "jar security:") }
 if ($failedManifest) {
     Restore-Install
     throw "The installed tools manifest does not match the installed tool tree:`n$($failedManifest -join "`n") Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+}
+# C1-M1: the Gradle launcher jar's manifest-hash failure is only a
+# warning in doctor (Maven covers sync without Gradle), so it
+# surfaces as a ⚠ line, never ✗ — but a launcher that disagrees
+# with the signed manifest is exactly what this gate exists to
+# catch, so a ⚠ jar-security line refuses the install too. The
+# "Signed tools manifest" line itself is excluded: a missing or
+# unsigned manifest only warns (old releases ship neither — same
+# policy as doctor), and that line is handled by the manifest
+# check below.
+$warnManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match "⚠") -and ($_ -match "jar security:") -and ($_ -notmatch "Signed tools manifest") }
+if ($warnManifest) {
+    Restore-Install
+    throw "The installed tools manifest does not match the installed tool tree:`n$($warnManifest -join "`n") Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
 }
 $manifestLine = ($doctorOut -split "`n") | Where-Object { $_ -match "Signed tools manifest" } | Select-Object -First 1
 if ($manifestLine) {

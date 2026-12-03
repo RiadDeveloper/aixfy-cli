@@ -2,9 +2,11 @@ package commands
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +53,62 @@ func TestFetchReleaseRejectsOversizedJSON(t *testing.T) {
 	}
 	if rel.TagName != "v1.2.3" {
 		t.Fatalf("small release JSON: TagName = %q, want v1.2.3", rel.TagName)
+	}
+}
+
+// C1-L6: a 403 must surface GitHub's own reset guidance —
+// Retry-After / X-RateLimit-Reset — instead of only telling the
+// user to pass a token, and the hint must not tell a user who
+// already set a token to do the thing they already did.
+func TestFetchReleaseCapturesRateLimitHeaders(t *testing.T) {
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	limited := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		w.Header().Set("X-RateLimit-Reset", "1893456000")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"message":"API rate limit exceeded"}`)
+	}))
+	defer limited.Close()
+	_, err := fetchRelease(limited.URL, "tok", client)
+	var apiErr *releaseAPIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("403 release fetch: error %v is not a *releaseAPIError", err)
+	}
+	if apiErr.StatusCode != http.StatusForbidden {
+		t.Errorf("403 release fetch: StatusCode = %d, want 403", apiErr.StatusCode)
+	}
+	if apiErr.RetryAfter != "120" {
+		t.Errorf("403 release fetch: RetryAfter = %q, want \"120\"", apiErr.RetryAfter)
+	}
+	if apiErr.RateLimitReset != "1893456000" {
+		t.Errorf("403 release fetch: RateLimitReset = %q, want \"1893456000\"", apiErr.RateLimitReset)
+	}
+	if got := rateLimitResetHint(apiErr); !strings.Contains(got, "120s") {
+		t.Errorf("rateLimitResetHint with Retry-After 120 = %q, want it to say retry after 120s", got)
+	}
+	// Retry-After wins when both headers are present.
+	if got := forbiddenHint(true, apiErr); !strings.Contains(got, "even with a token set") || !strings.Contains(got, "120s") {
+		t.Errorf("forbiddenHint with a token + Retry-After = %q, want the with-token advice and the retry guidance", got)
+	}
+	if got := forbiddenHint(false, apiErr); !strings.Contains(got, "--access-token") || strings.Contains(got, "even with a token set") {
+		t.Errorf("forbiddenHint without a token = %q, want the pass-a-token advice, not the with-token one", got)
+	}
+
+	// X-RateLimit-Reset alone: a reset ~10 minutes out.
+	resetOnly := &releaseAPIError{StatusCode: http.StatusForbidden, RateLimitReset: strconv.FormatInt(time.Now().Add(10*time.Minute).Unix(), 10)}
+	if got := rateLimitResetHint(resetOnly); !strings.Contains(got, "resets in about") || !strings.Contains(got, "m") {
+		t.Errorf("rateLimitResetHint with a reset 10m out = %q, want \"resets in about …m\"", got)
+	}
+	// A reset already past, and no headers at all: no guidance.
+	if got := rateLimitResetHint(&releaseAPIError{StatusCode: http.StatusForbidden, RateLimitReset: "1"}); got != "" {
+		t.Errorf("rateLimitResetHint with a past reset = %q, want \"\"", got)
+	}
+	if got := rateLimitResetHint(&releaseAPIError{StatusCode: http.StatusForbidden}); got != "" {
+		t.Errorf("rateLimitResetHint with no headers = %q, want \"\"", got)
+	}
+	if got := rateLimitResetHint(nil); got != "" {
+		t.Errorf("rateLimitResetHint(nil) = %q, want \"\"", got)
 	}
 }
 

@@ -56,6 +56,40 @@ func pollForRemoval(path string, timeout time.Duration) bool {
 	}
 }
 
+// pollForRemovalUntil is pollForRemoval against an absolute
+// deadline: the install root and a system-wide binary outside it
+// share one self-delete wait (C1-M2) instead of each taking the
+// full timeout. A deadline already past is one last stat, not a
+// sleep.
+func pollForRemovalUntil(path string, deadline time.Time) bool {
+	if remaining := time.Until(deadline); remaining > 0 {
+		return pollForRemoval(path, remaining)
+	}
+	_, err := os.Stat(path)
+	return os.IsNotExist(err)
+}
+
+// selfDeleteLogPath is where the detached Windows helper writes
+// its diagnostics log: %TEMP%, next to its batch file — NOT
+// inside the install root, so the log survives the root's removal
+// and stays readable exactly when the removal failed (C1-M2).
+// The helper deletes it on success, so a successful uninstall
+// leaves no log behind.
+func selfDeleteLogPath() string {
+	return filepath.Join(os.TempDir(), selfDeleteLogName)
+}
+
+// helperLogEvidence appends the self-delete helper's log to a
+// failure message when it exists, or names where to look when it
+// does not — the log is the only evidence for why a scheduled
+// removal did not finish.
+func helperLogEvidence(msg string) string {
+	if log, logErr := os.ReadFile(selfDeleteLogPath()); logErr == nil && strings.TrimSpace(string(log)) != "" {
+		return msg + fmt.Sprintf(" — helper log:\n%s", strings.TrimSpace(string(log)))
+	}
+	return msg + fmt.Sprintf(" — check the helper log at %s", selfDeleteLogPath())
+}
+
 // uninstallTarget is one thing `aixfy uninstall` removes: a
 // directory (the install root, the data dir, the Gradle cache) or
 // the PATH entry (not a file — handled by the platform code).
@@ -184,16 +218,29 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 		// helper's log as the evidence, and the exit code says
 		// so — a script checking $? no longer concludes success
 		// for an install that is still on disk.
-		if pollForRemoval(installRoot, selfDeleteVerifyTimeout) {
+		//
+		// C1-M2: the same wait covers a system-wide binary
+		// outside the root (Windows only): the helper deletes
+		// that too, but nothing re-checked it — a root gone
+		// with the exe still locked past all helper retries
+		// reported full success. Both polls share one deadline,
+		// so the wait never doubles.
+		deadline := time.Now().Add(selfDeleteVerifyTimeout)
+		if pollForRemovalUntil(installRoot, deadline) {
 			removed = append(removed, fmt.Sprintf("install root (%s)", installRoot))
 		} else {
 			msg := fmt.Sprintf("install root (%s): the scheduled removal did not finish within %s — the install root is still there", installRoot, selfDeleteVerifyTimeout)
-			if log, logErr := os.ReadFile(filepath.Join(installRoot, selfDeleteLogName)); logErr == nil && strings.TrimSpace(string(log)) != "" {
-				msg += fmt.Sprintf(" — helper log:\n%s", strings.TrimSpace(string(log)))
-			} else {
-				msg += fmt.Sprintf(" — check the helper log at %s", filepath.Join(installRoot, selfDeleteLogName))
+			failed = append(failed, helperLogEvidence(msg))
+		}
+		if runtime.GOOS == "windows" {
+			if exeDir := filepath.Dir(exePath); exeDir != installRoot {
+				if pollForRemovalUntil(exePath, deadline) {
+					removed = append(removed, fmt.Sprintf("binary (%s)", exePath))
+				} else {
+					msg := fmt.Sprintf("binary (%s): the scheduled removal did not finish within %s — the system-wide binary is still there", exePath, selfDeleteVerifyTimeout)
+					failed = append(failed, helperLogEvidence(msg))
+				}
 			}
-			failed = append(failed, msg)
 		}
 	}
 
@@ -201,7 +248,8 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 	// (e.g. /usr/local/bin): try to remove it too. On Windows the
 	// running binary is locked — the deferred helper scheduled by
 	// removeInstallRootWindows deletes it after this process
-	// exits, so no direct attempt is made there.
+	// exits, so no direct attempt is made there; the scheduled
+	// block above verifies the helper actually removed it.
 	if exeDir := filepath.Dir(exePath); exeDir != installRoot && runtime.GOOS != "windows" {
 		if err := os.Remove(exePath); err != nil {
 			failed = append(failed, fmt.Sprintf("binary (%s): %v — delete it by hand", exePath, err))
@@ -292,34 +340,20 @@ func gradleStopScripts(gradleHome string) []string {
 	return rest
 }
 
-// quoteCmdArg quotes one argument for cmd.exe's command-line parser
-// (cmd /C ...). Inside double quotes & ^ | < > ( ) are literal, and a
-// lone % is literal too: cmd only expands % as part of a %NAME% pair,
-// scanned in a single left-to-right pass. Doubling % to %% does NOT
-// collapse there — that is a batch-file rule only (SS64: at the
-// command line "doubling a percent character is not needed and will
-// not work as an escape") — so %% would reach the program literally
-// and a path like C:\Users\R%26D\... would be looked up as
-// C:\Users\R%%26D\... (M-2). A double quote cannot be represented
-// and is refused. One limit stays: a %NAME% pair that names a real
-// environment variable WILL expand, so a path containing such a pair
-// must never be placed on a /C line at all — the helpers that carry
-// user paths use generated batch files (quoteBatchArg) instead, and
-// only a wrapper's own path, once, goes on a /C line.
-func quoteCmdArg(s string) (string, error) {
-	if strings.Contains(s, `"`) {
-		return "", fmt.Errorf("path %q contains a double quote, which cannot be passed to cmd.exe", s)
-	}
-	return `"` + s + `"`, nil
-}
-
 // quoteBatchArg quotes one argument for a batch file: inside a .bat
 // the batch parser DOES collapse %% to %, so a literal % is doubled
-// there — the exact opposite of quoteCmdArg's command-line rule.
-// Parens pass through untouched: a batch file has no parenthesised
-// block in the helpers that use this (see selfDeleteScript), and on
-// a plain line a quoted ( or ) is literal to cmd. A double quote
-// cannot be represented and is refused, as in quoteCmdArg.
+// there — the exact opposite of the command-line rule (on a cmd /C
+// line doubling % does NOT collapse — SS64: at the command line
+// "doubling a percent character is not needed and will not work as
+// an escape" — so %% would reach the program literally and a path
+// like C:\Users\R%26D\... would be looked up as C:\Users\R%%26D\...
+// (M-2)). That is why no user path ever goes on a /C line as a
+// literal: the helpers that carry them use generated batch files
+// (this function) or environment variables (see selfDeleteCmd and
+// gradleStopCmdLine). Parens pass through untouched: a batch file
+// has no parenthesised block in the helpers that use this (see
+// selfDeleteScript), and on a plain line a quoted ( or ) is literal
+// to cmd. A double quote cannot be represented and is refused.
 func quoteBatchArg(s string) (string, error) {
 	if strings.Contains(s, `"`) {
 		return "", fmt.Errorf("path %q contains a double quote, which cannot be passed to cmd.exe", s)
@@ -327,13 +361,17 @@ func quoteBatchArg(s string) (string, error) {
 	return `"` + strings.ReplaceAll(s, "%", "%%") + `"`, nil
 }
 
-// selfDeleteLogName is the helper's diagnostics log inside the
-// install root: every attempt, and the outcome, is appended
-// there. The log is deleted with the root on success, so it only
-// survives when the helper failed — which is exactly when the
-// failure message needs it to say why. The helper writes it
-// itself (see selfDeleteScript); waitForRemoval in the tests
-// dumps it when the root survives.
+// selfDeleteLogName is the helper's diagnostics log, in %TEMP%
+// next to its batch file (see selfDeleteLogPath): every attempt,
+// and the outcome, is appended there. It used to live inside the
+// install root, so it vanished with a successful removal — but
+// the root can go while a system-wide exe outside it survives,
+// and then the log (the only evidence) was deleted with the root
+// (C1-M2). In %TEMP% it survives exactly when the removal failed;
+// the helper deletes it itself on success, so a successful
+// uninstall leaves no log behind. The helper writes it itself
+// (see selfDeleteScript); waitForRemoval in the tests dumps it
+// when the root survives.
 const selfDeleteLogName = ".aixfy-self-delete.log"
 
 // selfDeleteScript builds the batch file the detached Windows
@@ -346,12 +384,12 @@ const selfDeleteLogName = ".aixfy-self-delete.log"
 // behind. After the last attempt the helper logs FAILED and exits
 // 1, and the root stays — the uninstall polls for the root and
 // fails honestly when it survives (see Run). Every attempt is
-// appended to logPath (inside the root, so it vanishes with a
-// successful removal and survives exactly when the removal
-// failed), because a silent helper that deletes nothing is
-// otherwise undiagnosable — the CI run 46821197289 failure was
-// exactly that: the helper exited 0, the root survived 30 s, and
-// nothing anywhere said why.
+// appended to logPath (in %TEMP% next to the script, so it
+// survives the root's removal; the helper deletes it on success
+// — see selfDeleteCmd), because a silent helper that deletes
+// nothing is otherwise undiagnosable — the CI run 46821197289
+// failure was exactly that: the helper exited 0, the root
+// survived 30 s, and nothing anywhere said why.
 //
 // The script is a batch FILE, not a cmd /C line, and it has no
 // parenthesised block anywhere — both are load-bearing:
@@ -416,6 +454,11 @@ func selfDeleteScript(exePath, installRoot, logPath string) (string, error) {
 		`if exist ` + qExe + ` goto :aixfy_still`,
 		`if exist ` + qRoot + ` goto :aixfy_still`,
 		`echo deleted>>` + qLog + ` 2>&1`,
+		// The log lives in %TEMP%, outside the root, so it does
+		// not vanish with a successful removal — delete it here
+		// instead, or every uninstall litters %TEMP% (C1-M2).
+		// On the FAILED path below it stays, as the evidence.
+		`del /f /q ` + qLog + ` 2>nul`,
 		`del /f /q "%~f0" 2>nul & exit /b 0`,
 		`:aixfy_still`,
 		`echo attempt %aixfy_try%: root still exists>>` + qLog + ` 2>&1`,
@@ -755,7 +798,13 @@ func installerPathLine(line, installDir string) bool {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		norm := func(p string) string {
 			p = filepath.Clean(getLongPath(p))
-			if runtime.GOOS == "windows" {
+			// Case-insensitive filesystems: Windows, and macOS
+			// by default — a case-differing spelling of the
+			// same directory must still match (C1-L4). The
+			// registry PATH cleanup (filterPathSegments) folds
+			// unconditionally; sameDirPath folds on
+			// windows+darwin too.
+			if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 				p = strings.ToLower(p)
 			}
 			return p
@@ -829,11 +878,12 @@ func stripInstallerPathLines(rcFile, installRoot string) error {
 	if !changed {
 		return nil
 	}
-	info, err := os.Stat(rcFile)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(rcFile, []byte(strings.Join(kept, "\n")), info.Mode().Perm())
+	// C1-L2: the rewrite goes through replaceFileAtomic (temp file
+	// + rename + fsync, preserving the file's mode) instead of a
+	// straight WriteFile onto the user's shell rc file — a kill
+	// mid-write must never leave a truncated .bashrc/.zshrc
+	// behind, breaking every new terminal until hand-repaired.
+	return replaceFileAtomic(rcFile, []byte(strings.Join(kept, "\n")))
 }
 
 // removeInstallRoot deletes the install tree; the platform files

@@ -4,6 +4,8 @@ package commands
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 
@@ -31,15 +33,20 @@ func runGradleStop(ctx context.Context, script, gradleHome string, env []string,
 // have touched (see uninstallRcFiles). Only exact installer lines
 // are removed — every other line stays byte-for-byte, and a file
 // is rewritten only when a line was actually dropped.
+//
+// C1-L7: one unreadable rc file must not abort the rest of the
+// cleanup — per-file errors are collected and the remaining files
+// are still tried; the joined error is returned at the end.
 func removeInstallDirFromPath(installRoot string) error {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return nil
 	}
+	var errs []error
 	for _, rc := range uninstallRcFiles(home) {
 		if err := stripInstallerPathLines(rc, installRoot); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("%s: %w", rc, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

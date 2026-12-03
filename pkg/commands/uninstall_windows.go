@@ -55,20 +55,27 @@ var (
 // the registry Path is not the whole story on Windows, and those
 // lines were never cleaned here before.
 func removeInstallDirFromPath(installRoot string) error {
+	// C1-L7: one unreadable rc file must not abort the rest of the
+	// PATH cleanup — per-file errors are collected and the
+	// registry Path cleanup below still runs; the joined error
+	// is returned at the end.
+	var errs []error
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		for _, rc := range uninstallRcFiles(home) {
 			if err := stripInstallerPathLines(rc, installRoot); err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("%s: %w", rc, err))
 			}
 		}
 	}
 	subKey, err := syscall.UTF16PtrFromString(`Environment`)
 	if err != nil {
-		return err
+		errs = append(errs, err)
+		return errors.Join(errs...)
 	}
 	valueName, err := syscall.UTF16PtrFromString("Path")
 	if err != nil {
-		return err
+		errs = append(errs, err)
+		return errors.Join(errs...)
 	}
 	var hKey syscall.Handle
 	ret, _, _ := procRegOpenKeyExW.Call(
@@ -80,7 +87,7 @@ func removeInstallDirFromPath(installRoot string) error {
 	)
 	if ret != 0 {
 		// No Environment key at all: nothing to remove.
-		return nil
+		return errors.Join(errs...)
 	}
 	defer procRegCloseKey.Call(uintptr(hKey))
 
@@ -96,10 +103,11 @@ func removeInstallDirFromPath(installRoot string) error {
 	)
 	if ret != 0 {
 		// No Path value: nothing to remove.
-		return nil
+		return errors.Join(errs...)
 	}
 	if valueType != regSZ && valueType != regExpandSZ {
-		return fmt.Errorf("user Path has unexpected type %d, leaving it alone", valueType)
+		errs = append(errs, fmt.Errorf("user Path has unexpected type %d, leaving it alone", valueType))
+		return errors.Join(errs...)
 	}
 	buf := make([]uint16, size/2+1)
 	ret, _, _ = procRegQueryValueExW.Call(
@@ -111,16 +119,18 @@ func removeInstallDirFromPath(installRoot string) error {
 		uintptr(unsafe.Pointer(&size)),
 	)
 	if ret != 0 {
-		return fmt.Errorf("could not read user Path (error %d)", ret)
+		errs = append(errs, fmt.Errorf("could not read user Path (error %d)", ret))
+		return errors.Join(errs...)
 	}
 	oldPath := syscall.UTF16ToString(buf)
 	newPath := filterPathSegments(oldPath, installRoot)
 	if newPath == oldPath {
-		return nil
+		return errors.Join(errs...)
 	}
 	utf16, err := syscall.UTF16FromString(newPath)
 	if err != nil {
-		return err
+		errs = append(errs, err)
+		return errors.Join(errs...)
 	}
 	ret, _, _ = procRegSetValueExW.Call(
 		uintptr(hKey),
@@ -131,13 +141,14 @@ func removeInstallDirFromPath(installRoot string) error {
 		uintptr(len(utf16)*2),
 	)
 	if ret != 0 {
-		return fmt.Errorf("could not update user Path (error %d)", ret)
+		errs = append(errs, fmt.Errorf("could not update user Path (error %d)", ret))
+		return errors.Join(errs...)
 	}
 	// Best effort: tell open windows the environment changed, the
 	// way install.ps1 does. New terminals read the registry fresh
 	// either way, so a failed broadcast is not an error.
 	broadcastEnvironmentChange()
-	return nil
+	return errors.Join(errs...)
 }
 
 func broadcastEnvironmentChange() {
@@ -221,10 +232,20 @@ func writeBatchFile(content string) (string, error) {
 // cmd /C string — a literal % or ( ) in the install/profile path
 // cannot survive on a /C line (M-2, B-F2), while in the file %%
 // collapses to % and no path ever sits inside a (...) block.
-// Only the script's own path goes on the /C line, exactly once,
-// and in 8.3 short form whenever the volume provides one (short
-// names have no %, parens or spaces); a lone % in it is literal
-// to cmd's command-line parser, which only expands %NAME% pairs.
+// The script's own path reaches cmd through the
+// %AIXFY_SELF_DELETE_SCRIPT% environment variable (the
+// gradleStopCmdLine pattern), never as a literal on the /C line
+// at all: when 8.3 name creation is disabled on the volume (the
+// default on modern Windows system drives), GetShortPathName
+// returns the long path unchanged, and a %NAME% pair in a long
+// %TEMP% path would expand on the /C line (C1-L8). An env-var
+// expansion is expanded once by cmd's percent phase and never
+// re-scanned, so a % (or parens, & or ^) inside the path can
+// never pair up — the same reason gradleStopCmdLine passes its
+// paths by environment. A double quote in the script path is
+// refused — it would toggle the quoting after expansion — and
+// NTFS forbids " in a name anyway.
+//
 // The command line is passed verbatim through SysProcAttr.CmdLine
 // — and it must be: exec.Command("cmd", "/C", cmdLine) re-quotes
 // the argument with EscapeArg, which turns each inner " into \"
@@ -243,8 +264,17 @@ func writeBatchFile(content string) (string, error) {
 // script must NOT be deleted by the caller on success (the
 // helper deletes itself), only when the spawn itself fails —
 // see scheduleSelfDelete.
+//
+// The helper's diagnostics log sits in %TEMP% next to the script
+// (see selfDeleteLogPath), not inside the install root: the root
+// can go while a system-wide exe outside it survives, and a log
+// inside the root would be deleted with it — the only evidence,
+// gone (C1-M2). A stale log from an earlier failed run is
+// removed here, before the spawn, so a log Run later reads was
+// written by this run's helper and never misattributed.
 func selfDeleteCmd(exePath, installRoot string) (*exec.Cmd, string, error) {
-	logPath := filepath.Join(installRoot, selfDeleteLogName)
+	logPath := selfDeleteLogPath()
+	_ = os.Remove(logPath)
 	script, err := selfDeleteScript(exePath, installRoot, logPath)
 	if err != nil {
 		return nil, "", err
@@ -253,21 +283,36 @@ func selfDeleteCmd(exePath, installRoot string) (*exec.Cmd, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	launchPath := scriptPath
-	if short := getShortPath(scriptPath); short != scriptPath && !strings.ContainsAny(short, "%()") {
-		launchPath = short
-	}
-	qScript, err := quoteCmdArg(launchPath)
-	if err != nil {
+	if strings.Contains(scriptPath, `"`) {
 		os.Remove(scriptPath)
-		return nil, "", err
+		return nil, "", fmt.Errorf("self-delete script path %q contains a double quote, which cannot be passed to cmd.exe", scriptPath)
 	}
 	cmd := exec.Command("cmd", "/C")
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CmdLine:       "cmd /C call " + qScript,
+		CmdLine:       "cmd /C " + selfDeleteCmdLine(),
 		CreationFlags: detachedProcess | createNewProcessGroup,
 	}
+	cmd.Env = append(os.Environ(), selfDeleteEnvScript+"="+scriptPath)
 	return cmd, scriptPath, nil
+}
+
+// selfDeleteEnvScript is the environment variable that carries the
+// self-delete helper's script path into cmd.exe (see
+// selfDeleteCmd).
+const selfDeleteEnvScript = "AIXFY_SELF_DELETE_SCRIPT"
+
+// selfDeleteCmdLine is the exact command line scheduleSelfDelete
+// hands to cmd.exe: the helper's script path arrives through
+// %AIXFY_SELF_DELETE_SCRIPT%, never as a literal on the line.
+// The line is wrapped in an extra pair of quotes because cmd /C
+// strips the first and last quote of a /C string that starts with
+// one; after that strip the line reads
+// "%AIXFY_SELF_DELETE_SCRIPT%". No `call`: it would re-parse the
+// line a second time and re-pair the %s the expansion just
+// inserted — and no call is needed for the exit code either,
+// since cmd /C exits with the batch file's code directly.
+func selfDeleteCmdLine() string {
+	return `""%` + selfDeleteEnvScript + `%""`
 }
 
 // scheduleSelfDelete spawns a detached cmd that waits ~2 seconds

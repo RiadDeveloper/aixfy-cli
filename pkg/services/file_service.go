@@ -129,9 +129,24 @@ func NewFileService(cwd string, lgr *Logger) (*FileService, error) {
 		if homeDir == "" {
 			if val := os.Getenv("AIXFY_HOME"); val != "" {
 				homeDir = ExpandHome(val)
+				// C1-L5: a value ExpandHome could not resolve to
+				// an absolute path — a plain relative path, or
+				// ~user/ for an unknown user — must fail loudly
+				// here instead of being used as the data dir
+				// relative to the cwd (dependency store, caches
+				// and upgrade temp landing inside a project
+				// tree, and uninstall then refusing it as
+				// non-absolute, so the stray data is never
+				// cleaned up either).
+				if !filepath.IsAbs(homeDir) {
+					return nil, fmt.Errorf("AIXFY_HOME %q does not resolve to an absolute path — use an absolute path, or ~ or ~/... for your home directory", val)
+				}
 			} else if val := os.Getenv("AIXFY_DATA_DIR"); val != "" {
 				lgr.Warn("AIXFY_DATA_DIR env var is deprecated. Use AIXFY_HOME instead.")
 				homeDir = ExpandHome(val)
+				if !filepath.IsAbs(homeDir) {
+					return nil, fmt.Errorf("AIXFY_DATA_DIR %q does not resolve to an absolute path — use an absolute path, or ~ or ~/... for your home directory", val)
+				}
 			} else {
 				// Per-user data directory, always user-writable. The old
 				// fallback (the executable's directory) breaks every

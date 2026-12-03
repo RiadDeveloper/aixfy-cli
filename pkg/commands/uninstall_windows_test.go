@@ -134,6 +134,14 @@ func TestFilterPathSegmentsExpandsShortNames(t *testing.T) {
 // having deleted nothing — while the install root survived the
 // 30 s wait. The same broken pattern meant the a0f37c9
 // daemon-stop likely did nothing on Windows either.
+//
+// C1-L8: the self-delete script's own path reaches cmd through
+// the %AIXFY_SELF_DELETE_SCRIPT% environment variable (the
+// gradleStopCmdLine pattern), never as a literal on the /C line:
+// when 8.3 names are disabled the long %TEMP% path — including
+// any %NAME% pair in it — would expand on the line. C1-M2: the
+// helper log sits in %TEMP% next to the script, not inside the
+// install root, so it survives the root's removal.
 func TestSelfDeleteCmdIsVerbatim(t *testing.T) {
 	exe := `C:\Users\R%26D\.aixfy\aixfy.exe`
 	root := `C:\Users\R%26D\.aixfy`
@@ -151,16 +159,32 @@ func TestSelfDeleteCmdIsVerbatim(t *testing.T) {
 	if cmd.SysProcAttr != nil {
 		got = cmd.SysProcAttr.CmdLine
 	}
-	if !strings.HasPrefix(got, `cmd /C call "`) {
-		t.Fatalf("self-delete CmdLine = %q, want it to start with `cmd /C call \"`", got)
+	if got != "cmd /C "+selfDeleteCmdLine() {
+		t.Fatalf("self-delete CmdLine = %q, want %q", got, "cmd /C "+selfDeleteCmdLine())
 	}
 	if strings.Contains(got, `\"`) {
 		t.Errorf("self-delete CmdLine %q contains a backslash-escaped quote — cmd.exe would mangle it", got)
 	}
+	// No literal path on the line at all: the script path arrives
+	// through the environment, so a % or parens in %TEMP% can
+	// never pair up or close a block there.
+	if strings.Contains(got, scriptPath) {
+		t.Errorf("self-delete CmdLine %q carries the literal script path %q — it must arrive through %%%s%%", got, scriptPath, selfDeleteEnvScript)
+	}
+	foundScript := false
+	for _, e := range cmd.Env {
+		if e == selfDeleteEnvScript+"="+scriptPath {
+			foundScript = true
+		}
+	}
+	if !foundScript {
+		t.Errorf("self-delete cmd env %v has no %s=%s", cmd.Env, selfDeleteEnvScript, scriptPath)
+	}
 	// The script the command launches is exactly the generated
 	// helper (M-2/B-F2): the % in the path doubled to %% for the
-	// batch parser, no for-loop block anywhere.
-	wantScript, err := selfDeleteScript(exe, root, filepath.Join(root, selfDeleteLogName))
+	// batch parser, no for-loop block anywhere — and the log
+	// path is the %TEMP% log, not one inside the root.
+	wantScript, err := selfDeleteScript(exe, root, selfDeleteLogPath())
 	if err != nil {
 		t.Fatal(err)
 	}
