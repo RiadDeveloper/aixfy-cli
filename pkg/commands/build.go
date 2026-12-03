@@ -67,6 +67,15 @@ type BuildCommand struct {
 	// `aixfy build` leaves both false (sync whatever is needed).
 	syncOnlyDev     bool
 	syncOnlyProject bool
+	// lockHeld says the build lock is already held by the caller
+	// (B3-L6): `aixfy sync build` takes the lock once for the
+	// whole sync+build sequence, so the build step must not take
+	// it again — the lock file is not re-entrant, and a second
+	// acquire would fail as if another build were running. It is
+	// the same shape as SyncOptions.LockHeld for the sync step.
+	// A plain `aixfy build` leaves it false and takes the lock
+	// itself.
+	lockHeld bool
 	// shippedAars holds the .aar files that ship whole inside the .aix
 	// (under <package>/aars/), because they carry resources. Set during
 	// the merge; staged by assemble(). See aar.go.
@@ -228,14 +237,20 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 
 	// Serialize builds and cleans of this project: two concurrent
 	// builds would race on the same build dirs and .aix file.
-	unlock, err := acquireBuildLock(bc.fs)
-	if err != nil {
-		bc.lgr.StopTask(false)
-		bc.lgr.Err(err.Error())
-		bc.logFinalLine(false)
-		return 1
+	// Skipped when the caller already holds the lock (B3-L6:
+	// `aixfy sync build` holds one lock across sync+build).
+	var unlock func()
+	if !bc.lockHeld {
+		var lockErr error
+		unlock, lockErr = acquireBuildLock(bc.fs)
+		if lockErr != nil {
+			bc.lgr.StopTask(false)
+			bc.lgr.Err(lockErr.Error())
+			bc.logFinalLine(false)
+			return 1
+		}
+		defer unlock()
 	}
-	defer unlock()
 
 	cfg, err := config.LoadConfig(bc.fs.ConfigFile())
 	if err != nil {

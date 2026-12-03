@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1471,6 +1472,18 @@ func updateKotlinWorkspace(projectDir string, jars []string, sources map[string]
 	return writeJSONFile(filepath.Join(projectDir, "workspace.json"), ws)
 }
 
+// errIDEFileWrite marks a refreshIDEFiles failure that happened
+// while writing the editor files themselves (B3-L5): the
+// dependencies resolved fine, only the VS Code / kotlin-lsp files
+// could not be written (e.g. a read-only .vscode/). Callers that
+// treat the editor files as optional extras (`aixfy sync`, like
+// `aixfy create`) test for it with errors.Is and warn instead of
+// failing; callers for whom the files are the whole point
+// (`aixfy ide`) fail on any error, sentinel or not. Resolution
+// failures (unresolvable deps, AAR extraction, classpath) are
+// returned plain and still fail every caller.
+var errIDEFileWrite = errors.New("failed to write IDE files")
+
 // refreshIDEFiles is the sync-path entry point for the IDE files: extract
 // project AARs (idempotent), compute the compile classpath + sources,
 // resolve the JDK, and rewrite the VS Code / kotlin-lsp files for
@@ -1527,13 +1540,13 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 
 	projectDir := fs.Cwd
 	if err := updateVSCodeSettings(projectDir, jars, sources, jdkHome); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errIDEFileWrite, err)
 	}
 	if err := updateVSCodeExtensions(projectDir, kotlin); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errIDEFileWrite, err)
 	}
 	if err := updateVSCodeSnippets(projectDir); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errIDEFileWrite, err)
 	}
 	if jdkHome == "" {
 		// No JDK: do not write an SDK-less workspace.json (its
@@ -1542,5 +1555,8 @@ func refreshIDEFiles(fs *services.FileService, lib *services.LibService, cfg *co
 		fs.Warn("No JDK found — skipping workspace.json (set JAVA_HOME or java_home in aixfy.yml to generate it).")
 		return nil
 	}
-	return updateKotlinWorkspace(projectDir, jars, sources, jdkHome)
+	if err := updateKotlinWorkspace(projectDir, jars, sources, jdkHome); err != nil {
+		return fmt.Errorf("%w: %v", errIDEFileWrite, err)
+	}
+	return nil
 }

@@ -344,30 +344,74 @@ func checkNoUnlistedStagedLibs(projectDir string, cfg *config.NativeConfig, list
 			if _, err := os.Stat(dir); err != nil {
 				continue // No such ABI directory — nothing staged for it.
 			}
-			err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			// B3-L10: follow symlinked directories, the same
+			// shape as walkCppDir (native_cpp.go):
+			// filepath.WalkDir never descends into one, so a .so
+			// reachable only through a symlinked dir inside
+			// the ABI dir was silently dropped from the build
+			// — exactly what this scan exists to prevent.
+			// ancestors holds the real paths on the current
+			// descent chain, so a symlink loop fails loudly
+			// instead of recursing forever; sibling symlinks
+			// to one directory are walked under each spelling.
+			var walkStaged func(base, dir string, ancestors map[string]bool) error
+			walkStaged = func(base, dir string, ancestors map[string]bool) error {
+				real, err := filepath.EvalSymlinks(dir)
 				if err != nil {
 					return err
 				}
-				if d.IsDir() {
-					return nil
+				real = filepath.Clean(real)
+				if ancestors[real] {
+					return fmt.Errorf("native library staging directory %q is part of a symlink loop — a symlinked directory points back at one of its own ancestors", dir)
 				}
-				if !strings.HasSuffix(strings.ToLower(d.Name()), ".so") {
-					return nil
-				}
-				rel, err := filepath.Rel(dir, path)
+				ancestors[real] = true
+				defer delete(ancestors, real)
+				entries, err := os.ReadDir(dir)
 				if err != nil {
 					return err
 				}
-				// The listed keys are lowercased (see
-				// ValidateNativeLibs: case-insensitive
-				// filesystems), so the lookup lowercases too.
-				if _, ok := listed[abi+"/"+strings.ToLower(filepath.ToSlash(rel))]; ok {
-					return nil
+				for _, e := range entries {
+					path := filepath.Join(dir, e.Name())
+					if e.IsDir() {
+						if err := walkStaged(base, path, ancestors); err != nil {
+							return err
+						}
+						continue
+					}
+					if e.Type()&os.ModeSymlink != 0 {
+						if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+							if err := walkStaged(base, path, ancestors); err != nil {
+								return err
+							}
+							continue
+						}
+						// A symlink to a file (or a dangling
+						// one) falls through to the .so check
+						// below, exactly as WalkDir treated it.
+					}
+					if !strings.HasSuffix(strings.ToLower(e.Name()), ".so") {
+						continue
+					}
+					// rel is against the ABI dir, not the
+					// directory the file was found in: a .so
+					// under a symlinked subdir is listed (if
+					// at all) by its ABI-relative path.
+					rel, err := filepath.Rel(base, path)
+					if err != nil {
+						return err
+					}
+					// The listed keys are lowercased (see
+					// ValidateNativeLibs: case-insensitive
+					// filesystems), so the lookup lowercases too.
+					if _, ok := listed[abi+"/"+strings.ToLower(filepath.ToSlash(rel))]; ok {
+						continue
+					}
+					relProj := filepath.ToSlash(filepath.Join(root, abi, rel))
+					return fmt.Errorf("native library %q (%s) is in the staging directory but is not listed in native.jni_libs — it is never staged into the .aix: add %q to jni_libs in aixfy.yml (and declare it with @UsesNativeLibraries), or remove the file", relProj, abi, relProj)
 				}
-				relProj := filepath.ToSlash(filepath.Join(root, abi, rel))
-				return fmt.Errorf("native library %q (%s) is in the staging directory but is not listed in native.jni_libs — it is never staged into the .aix: add %q to jni_libs in aixfy.yml (and declare it with @UsesNativeLibraries), or remove the file", relProj, abi, relProj)
-			})
-			if err != nil {
+				return nil
+			}
+			if err := walkStaged(dir, dir, make(map[string]bool)); err != nil {
 				return err
 			}
 		}

@@ -60,11 +60,17 @@ func TestGradleRepositoriesBlockDollarEscaped(t *testing.T) {
 // parts and silently dropped it, so the Gradle sync shipped the
 // excluded group's artifacts.
 func TestGradleExcludeRulesGroupOnly(t *testing.T) {
-	rules := gradleExcludeRules([]string{"com.example"})
+	rules, err := gradleExcludeRules([]string{"com.example"})
+	if err != nil {
+		t.Fatalf("gradleExcludeRules(group-only) = error %v", err)
+	}
 	if !strings.Contains(rules, `exclude group: "com.example"`) {
 		t.Fatalf("group-only exclusion must render, got:\n%s", rules)
 	}
-	rules = gradleExcludeRules([]string{"com.example:lib", " com.other : other-lib ", "g:a:1.0", "", "  "})
+	rules, err = gradleExcludeRules([]string{"com.example:lib", " com.other : other-lib ", "g:a:1.0", "", "  "})
+	if err != nil {
+		t.Fatalf("gradleExcludeRules(mixed) = error %v", err)
+	}
 	if !strings.Contains(rules, `exclude group: "com.example", module: "lib"`) {
 		t.Fatalf("group+module exclusion must render, got:\n%s", rules)
 	}

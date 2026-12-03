@@ -407,7 +407,7 @@ func TestCycle2B_IntellijPruneKeepsHandAddedLib(t *testing.T) {
 // changes — not just the five dependency lists.
 func TestCycle2B_IdeSyncDriftExtraFields(t *testing.T) {
 	projectDir := t.TempDir()
-	yml := "dependencies:\n  - 'com.google.code.gson:gson:2.10.1'\n"
+	yml := "resolver: gradle\ndependencies:\n  - 'com.google.code.gson:gson:2.10.1'\n"
 	if err := os.WriteFile(filepath.Join(projectDir, "aixfy.yml"), []byte(yml), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -482,6 +482,9 @@ func TestCycle2B_IdeSyncDriftExtraFields(t *testing.T) {
 	}
 	// Resolver changed since the last sync (the loaded default is
 	// gradle on desktop, so flipping to maven is a real change).
+	// The yml must declare `resolver:` explicitly here (M-1):
+	// with the key unset, a recorded --maven sync is not a yml
+	// change and must not warn.
 	writeMeta(t, metaFor(cfg))
 	cfg.Resolver = "maven"
 	if got := ideSyncDrift(fs, cfg); !strings.Contains(got, "resolver changed") {
@@ -604,13 +607,18 @@ func TestCycle2B_IdeRefusesWhenBuildLockHeld(t *testing.T) {
 	cycle2BAssertLockIntact(t, fs, before)
 }
 
+// B3-L2 changed this: a read-only `deps outdated` takes no lock
+// at all (the listing phase writes nothing), so it must NOT refuse
+// while a build holds the lock — only `deps outdated --update`
+// refuses, at the rewrite (see TestCycle3B_OutdatedUpdateRefuses-
+// WhenBuildLockHeld). The lock file must still be untouched.
 func TestCycle2B_OutdatedRefusesWhenBuildLockHeld(t *testing.T) {
 	_, fs, lib := cycle2BLockTestProject(t)
 	unlock, before := cycle2BHoldLock(t, fs)
 	defer unlock()
 	dc := NewDepsCommand(fs, services.NewLogger(), lib)
-	if code := dc.RunOutdated(false); code == 0 {
-		t.Fatal("deps outdated succeeded while a build held the lock, want a loud refusal")
+	if code := dc.RunOutdated(false); code != 0 {
+		t.Fatalf("read-only deps outdated failed with %d while a build held the lock, want 0 (B3-L2: it takes no lock)", code)
 	}
 	cycle2BAssertLockIntact(t, fs, before)
 }

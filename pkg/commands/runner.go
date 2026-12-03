@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
 
@@ -773,7 +774,29 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// everything the sync step had just scoped out.
 			builder.syncOnlyDev = sbDevDepsFlag
 			builder.syncOnlyProject = sbProjectDepsFlag
-			os.Exit(runSyncThenBuild(
+			// B3-L6: one lock across the sync+build sequence.
+			// The sync step used to release the lock on return
+			// and the build step took it again, so a concurrent
+			// clean/outdated/ide could interleave between the
+			// two steps of what presents as one atomic command.
+			// Both steps are told the lock is already held
+			// (LockHeld / lockHeld) so neither takes it again —
+			// the lock file is not re-entrant. Only inside a
+			// project: outside one the sync fails on the
+			// missing aixfy.yml, and taking a lock there would
+			// create a stray .AIXFY dir in the cwd (the same
+			// rule RunSyncWithOptions applies).
+			var sbUnlock func()
+			if _, statErr := os.Stat(fs.ConfigFile()); statErr == nil {
+				var sbLockErr error
+				sbUnlock, sbLockErr = acquireBuildLock(fs)
+				if sbLockErr != nil {
+					lgr.Err(sbLockErr.Error())
+					os.Exit(1)
+				}
+				builder.lockHeld = true
+			}
+			sbCode := runSyncThenBuild(
 				func() int {
 					code := deps.RunSyncWithOptions(sbDevDepsFlag, sbProjectDepsFlag, sbForceFlag, sbGradleFlag, sbMavenFlag, SyncOptions{
 						Self:      sbSelfFlag,
@@ -781,6 +804,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 						DelRemote: sbDelRemoteFlag,
 						DelLocal:  sbDelLocalFlag,
 						NoSources: sbNoSourcesFlag,
+						LockHeld:  true,
 					})
 					// Same upgrade notice as `aixfy sync`: only
 					// after the sync itself succeeded, never
@@ -793,7 +817,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				func() int {
 					return builder.Run(sbDebugFlag, sbPgFlag, sbR8Flag, sbOptimizeFlag, sbR8DexFlag, sbBlocksFlag, sbKeepManifestFlag, sbGradleFlag, sbMavenFlag, sbMinSdkFlag, sbKtFlag, sbVersionedAixFlag, sbAlphabeticalFlag)
 				},
-			))
+			)
+			if sbUnlock != nil {
+				sbUnlock()
+			}
+			os.Exit(sbCode)
 		},
 	}
 	syncBuildCmd.Flags().BoolVarP(&sbDebugFlag, "debug", "d", false, "Debug build: keeps intermediate files (sources.jar, desugar output) and compiles Java with -g debug info, instead of stripping them.")
@@ -1698,10 +1726,51 @@ func printLogo() {
 // (XtendRuntimeLibCoords) are compile deps too — neither was
 // counted, so a project with 3 dependencies + 1 override + Xtend
 // reported "3 package(s)" for a 6-library classpath (B2-L10).
+//
+// But an override whose target is already declared in one of the
+// lists (B3-L7) must not be counted twice: ValidateOverrides
+// requires the overridden library to stay declared (or be a
+// bundled runtime jar), so the common override — a provided gson
+// 2.10.1 replaced by an override gson 2.11.0 — is one library on
+// the classpath, not two. Only overrides whose target is NOT
+// declared (a bundled runtime jar) add one, and the same rule
+// applies to the injected Xtend libs when the user already lists
+// one of them explicitly. An entry that does not parse as a
+// coordinate (and is not a local file) cannot match a declared
+// target, so it still counts — a malformed entry fails loudly
+// elsewhere, and the count must not silently drop it here.
 func menuLibraryCount(cfg *config.Config) int {
-	n := len(cfg.Dependencies) + len(cfg.ProvidedDependencies) + len(cfg.CompileTime) + len(cfg.SharedDeps) + len(cfg.Override)
+	declared := make(map[string]bool)
+	declaredFiles := make(map[string]bool)
+	for _, dep := range append(append(append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...) {
+		if services.HasExtFold(dep, ".jar") || services.HasExtFold(dep, ".aar") {
+			declaredFiles[filepath.Base(dep)] = true
+			continue
+		}
+		if c, err := resolver.ParseArtifactCoordinate(dep); err == nil {
+			declared[c.GroupID+":"+c.ArtifactID] = true
+		}
+	}
+	n := len(cfg.Dependencies) + len(cfg.ProvidedDependencies) + len(cfg.CompileTime) + len(cfg.SharedDeps)
+	for _, ov := range cfg.Override {
+		if services.HasExtFold(ov, ".jar") || services.HasExtFold(ov, ".aar") {
+			if declaredFiles[filepath.Base(ov)] {
+				continue
+			}
+		} else if c, err := resolver.ParseArtifactCoordinate(ov); err == nil {
+			if declared[c.GroupID+":"+c.ArtifactID] {
+				continue
+			}
+		}
+		n++
+	}
 	if cfg.Xtend {
-		n += len(services.XtendRuntimeLibCoords())
+		for _, coord := range services.XtendRuntimeLibCoords() {
+			if c, err := resolver.ParseArtifactCoordinate(coord); err == nil && declared[c.GroupID+":"+c.ArtifactID] {
+				continue
+			}
+			n++
+		}
 	}
 	return n
 }

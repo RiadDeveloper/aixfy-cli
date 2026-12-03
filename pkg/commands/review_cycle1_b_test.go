@@ -209,7 +209,10 @@ func TestCycle1B_GroovyDoubleQuotedControlChars(t *testing.T) {
 // groovyDoubleQuoted does — Go %q does not, and Groovy would
 // interpolate it as a GString expression.
 func TestCycle1B_GradleExcludeRulesDollarEscaped(t *testing.T) {
-	rules := gradleExcludeRules([]string{"com.example:lib-$ver", "com.$group"})
+	rules, err := gradleExcludeRules([]string{"com.example:lib-$ver", "com.$group"})
+	if err != nil {
+		t.Fatalf("gradleExcludeRules = error %v", err)
+	}
 	// Every "$" must be escaped: the escaped form `\$ver` still
 	// contains "$ver" as a substring, so check the char before
 	// each "$" instead of the bare substring.

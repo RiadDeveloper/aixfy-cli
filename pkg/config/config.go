@@ -242,8 +242,19 @@ type Config struct {
 	Proguard       *bool    `yaml:"proguard"`
 	CollectRules   bool     `yaml:"collect_rules"`
 	Resolver       string   `yaml:"resolver"`
-	Repositories   []string `yaml:"repositories"`
-	Dependencies   []string `yaml:"dependencies"`
+	// ResolverSet reports whether aixfy.yml actually sets
+	// `resolver:` (M-1): LoadConfig fills Resolver with the
+	// platform default (gradle on desktop, maven on Android)
+	// when the key is absent, so the value alone cannot tell an
+	// explicit `resolver: gradle` from an unset key. That
+	// distinction matters to ideSyncDrift — an unset key must
+	// match whatever resolver the last sync used (often a CLI
+	// --maven flag), or `aixfy ide` warns "resolver changed" on
+	// every run for a project whose yml never changed. Never
+	// decoded from YAML; set by LoadConfig only.
+	ResolverSet  bool     `yaml:"-"`
+	Repositories []string `yaml:"repositories"`
+	Dependencies []string `yaml:"dependencies"`
 	// SharedDeps lists dependencies to bundle whole, unoptimized, with
 	// the extension — the same coordinate form as `dependencies:`
 	// (e.g. 'com.google.code.gson:gson:2.10.1'). A shared dependency
@@ -510,6 +521,18 @@ func LoadConfig(filePath string) (*Config, error) {
 	if len(cfg.Authors) == 0 && cfg.Author != "" {
 		cfg.Authors = []string{cfg.Author}
 	}
+	// M-1: record whether `resolver:` was actually set. The
+	// main decode above runs over NewDefaultConfig, so an unset
+	// key is indistinguishable from an explicit default in the
+	// value alone. A pointer probe tells them apart: nil means
+	// the key is absent. The file already passed strict decoding
+	// above, so a probe error here is impossible in practice.
+	var keyProbe struct {
+		Resolver *string `yaml:"resolver"`
+	}
+	if err := yaml.Unmarshal(data, &keyProbe); err == nil && keyProbe.Resolver != nil {
+		cfg.ResolverSet = true
+	}
 	// A java_home written with forward slashes (C:/Users/...) must
 	// come back in the OS-native form: every other path the tool
 	// produces uses native separators, and a raw yml value would
@@ -672,6 +695,22 @@ func (c *Config) NativePlatform() int {
 
 // Validate checks the parsed values: min_sdk must be a real Android
 // API level and resolver must be one of the engines the tool knows.
+// isWindowsAbsolutePath reports whether s is an absolute Windows
+// path: a drive-letter path (C:\... or C:/...) or a UNC path
+// (\\server\share\...). filepath.IsAbs cannot be used for this —
+// it answers for the runtime OS, so on Linux a Windows path looks
+// relative and slipped through Validate's absolute-path check,
+// only to fail later as "missing from deps/". The string itself
+// is checked, so the rejection holds on every OS. A drive-relative
+// path (C:foo.jar, no slash after the colon) is not absolute and
+// is left for the later check to reject as missing.
+func isWindowsAbsolutePath(s string) bool {
+	if len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
+		return true
+	}
+	return strings.HasPrefix(s, `\\`)
+}
+
 func (c *Config) Validate() error {
 	if c.MinSDK < 1 || c.MinSDK > 37 {
 		return fmt.Errorf("min_sdk %d is out of range (1-37)", c.MinSDK)
@@ -865,7 +904,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("override: an entry is empty (want a Maven coordinate like \"group:artifact:version\" or a local file like \"my-lib.jar\")")
 		}
 		if strings.HasSuffix(strings.ToLower(entry), ".jar") || strings.HasSuffix(strings.ToLower(entry), ".aar") {
-			if strings.HasPrefix(entry, "/") || strings.Contains(entry, "..") {
+			if strings.HasPrefix(entry, "/") || isWindowsAbsolutePath(entry) || strings.Contains(entry, "..") {
 				return fmt.Errorf("override: %q must be a file inside deps/ (no absolute paths, no \"..\")", entry)
 			}
 			continue

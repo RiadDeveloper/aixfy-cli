@@ -151,19 +151,16 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 		dc.lgr.Err(fmt.Sprintf("Failed to load the config file aixfy.yml: %v", err))
 		return 1
 	}
-	// B2-L1: take the build lock, like build/clean/test do. The
-	// outdated check reads the box and the resolver cache, and
-	// --update rewrites aixfy.yml and then runs a full sync — all
-	// of it races a concurrent build at the file level. The inner
-	// sync is told the lock is already held (LockHeld) so it does
-	// not take it again.
-	unlock, err := acquireBuildLock(dc.fs)
-	if err != nil {
-		dc.lgr.Err(err.Error())
-		return 1
-	}
-	defer unlock()
-
+	// B2-L1/B3-L2: the build lock is only needed for the --update
+	// tail (the aixfy.yml rewrite + the inner sync). The listing
+	// phase below is read-only — ListVersions does no store writes
+	// and the box index it reads is written atomically (temp +
+	// rename) — so taking the lock up front held it across
+	// minutes of network calls and failed every concurrent build
+	// for a read-only report. Without --update this command takes
+	// no lock at all; with it, the lock is taken just before the
+	// rewrite below, and the inner sync is told it is already
+	// held (LockHeld) so it does not take it again.
 	res := resolver.NewArtifactResolver(cfg.Repositories)
 	defer res.CloseHttpConn()
 
@@ -235,6 +232,17 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 		return 0
 	}
 
+	// B3-L2: take the build lock here, just before the rewrite —
+	// the rewrite and the sync below race a concurrent build at
+	// the file level, while the listing phase above needed no
+	// exclusion at all.
+	unlock, err := acquireBuildLock(dc.fs)
+	if err != nil {
+		dc.lgr.Err(err.Error())
+		return 1
+	}
+	defer unlock()
+
 	// Rewrite aixfy.yml in place, one list item at a time: replace the
 	// old coordinate only on the line inside its own section
 	// (dependencies: / provided_dependencies:) that actually lists
@@ -258,7 +266,13 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 		}
 		dc.lgr.Log(fmt.Sprintf("Updated %s:%s to %s.", e.group, e.artifact, e.latest))
 	}
-	if err := os.WriteFile(dc.fs.ConfigFile(), []byte(strings.Join(lines, "\n")), 0644); err != nil {
+	// B3-L3: write through replaceFileAtomic (temp + rename +
+	// fsync), not truncate-in-place WriteFile — a crash mid-write
+	// used to leave a torn aixfy.yml that no longer parses, and
+	// the FIMP-8 restore below only covers a sync failure after
+	// a successful write. The atomic write also preserves the
+	// file's existing mode instead of forcing 0644.
+	if err := replaceFileAtomic(dc.fs.ConfigFile(), []byte(strings.Join(lines, "\n"))); err != nil {
 		dc.lgr.Err(fmt.Sprintf("Could not write aixfy.yml: %v", err))
 		return 1
 	}
@@ -270,7 +284,7 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 	// once the sync works. The sync runs under the lock this
 	// command already holds (B2-L1: LockHeld).
 	if rc := dc.RunSyncWithOptions(false, false, false, false, false, SyncOptions{LockHeld: true}); rc != 0 {
-		if err := os.WriteFile(dc.fs.ConfigFile(), raw, 0644); err != nil {
+		if err := replaceFileAtomic(dc.fs.ConfigFile(), raw); err != nil {
 			dc.lgr.Err(fmt.Sprintf("Sync failed and aixfy.yml could not be restored to its previous dependency versions: %v — re-run `aixfy deps outdated --update` after fixing the sync", err))
 		} else {
 			dc.lgr.Warn("Sync failed — aixfy.yml was restored to its previous dependency versions.")

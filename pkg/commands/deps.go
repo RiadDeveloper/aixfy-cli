@@ -981,12 +981,27 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 
 		if err := refreshIDEFiles(dc.fs, dc.lib, cfg, dc.warnOnce); err != nil {
-			dc.lgr.StopTask(false)
-			dc.lgr.Err(fmt.Sprintf("Failed to update VS Code configuration: %v", err))
-			return 1
+			if errors.Is(err, errIDEFileWrite) {
+				// B3-L5: only the VS Code files failed to write
+				// — the dependencies resolved and synced fine,
+				// and the editor files are optional extras,
+				// regenerable with `aixfy ide` (the same
+				// treatment `aixfy create` gives them). Warn
+				// and let the sync complete and save
+				// last_sync.json instead of failing the whole
+				// sync over them. A resolution failure inside
+				// refreshIDEFiles is a plain error, not this
+				// sentinel, and still fails the sync below.
+				dc.lgr.StopTask(true)
+				dc.lgr.Warn(fmt.Sprintf("Could not update VS Code configuration: %v — the editor files are optional extras, regenerable with `aixfy ide`; sync continues.", err))
+			} else {
+				dc.lgr.StopTask(false)
+				dc.lgr.Err(fmt.Sprintf("Failed to update VS Code configuration: %v", err))
+				return 1
+			}
+		} else {
+			dc.lgr.StopTask(true)
 		}
-
-		dc.lgr.StopTask(true)
 	}
 
 	// Save sync metadata to .AIXFY/last_sync.json
@@ -2968,7 +2983,19 @@ func groovyDoubleQuoted(s string) string {
 // segment (g:a:v) has no meaning in a Gradle exclude rule and is
 // ignored, like Gradle's own POM-exclusion mapping; surrounding
 // whitespace is trimmed, like the Maven path.
-func gradleExcludeRules(excludes []string) string {
+//
+// A `*` segment is a wildcard on the Maven side (exclusionMatches:
+// "*" matches any value in that segment), and Gradle has no
+// wildcard form — its group/module values match exactly. But the
+// two one-sided forms express the same thing: `group:*` excludes
+// the whole group, so it renders as a group-only rule, and
+// `*:module` excludes that module in any group, so it renders as
+// a module-only rule. Only a wildcard in BOTH segments (`*:*`, or
+// a bare `*` which Maven reads as "any group") has no Gradle
+// form at all, and that fails loudly here naming the entry
+// instead of rendering `module: "*"` (or `group: "*"`) and
+// silently excluding nothing.
+func gradleExcludeRules(excludes []string) (string, error) {
 	var b strings.Builder
 	for _, ex := range excludes {
 		parts := strings.Split(ex, ":")
@@ -2983,6 +3010,23 @@ func gradleExcludeRules(excludes []string) string {
 		if group == "" && module == "" {
 			continue
 		}
+		if group == "*" && module == "*" {
+			return "", fmt.Errorf("excludes: %q excludes every dependency, which the Gradle resolver cannot express (Gradle exclude rules match group/module exactly, with no wildcard) — use a group or module name, or switch to `resolver: maven`, where \"*\" matches any value in that segment", ex)
+		}
+		if group == "*" && module == "" {
+			return "", fmt.Errorf("excludes: %q excludes every dependency, which the Gradle resolver cannot express (Gradle exclude rules match group/module exactly, with no wildcard) — use a group or module name, or switch to `resolver: maven`, where \"*\" matches any value in that segment", ex)
+		}
+		// A wildcard in one segment drops that side of the
+		// rule: the remaining side already means "any value
+		// here" in Gradle (a group-only rule matches every
+		// module in the group; a module-only rule matches the
+		// module in every group).
+		if group == "*" {
+			group = ""
+		}
+		if module == "*" {
+			module = ""
+		}
 		// Both parts go through groovyDoubleQuoted, not Go %q:
 		// %q escapes control characters but not "$", and Groovy
 		// would interpolate an unescaped "$" as a GString
@@ -2996,7 +3040,7 @@ func gradleExcludeRules(excludes []string) string {
 			b.WriteString(fmt.Sprintf("\t\texclude module: %s\n", groovyDoubleQuoted(module)))
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // gradleNotation translates a Maven coordinate (g:a:v,
@@ -3260,7 +3304,10 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 
 	reposBlock := gradleRepositoriesBlock(cfg.Repositories)
 
-	excludesBlock := gradleExcludeRules(cfg.Excludes)
+	excludesBlock, err := gradleExcludeRules(cfg.Excludes)
+	if err != nil {
+		return err
+	}
 
 	depsBlock, err := gradleDependenciesBlock(compileCoords, providedCoords)
 	if err != nil {

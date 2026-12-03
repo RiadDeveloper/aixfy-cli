@@ -154,6 +154,13 @@ func TestLoadConfigOverride(t *testing.T) {
 		{"empty part", "override:\n  - 'com.google.code.gson::2.11.0'\n"},
 		{"absolute file", "override:\n  - '/tmp/evil.jar'\n"},
 		{"traversal", "override:\n  - '../evil.jar'\n"},
+		// B3-L9: Windows absolute paths must be rejected on every
+		// OS, not just on Windows — filepath.IsAbs answers for
+		// the runtime OS, so on Linux these used to pass Validate
+		// and fail later as "missing from deps/".
+		{"windows drive-letter backslash", "override:\n  - 'C:\\deps\\evil.jar'\n"},
+		{"windows drive-letter slash", "override:\n  - 'C:/deps/evil.jar'\n"},
+		{"windows UNC", "override:\n  - '\\\\server\\share\\evil.jar'\n"},
 	}
 	for _, tc := range invalid {
 		dir := t.TempDir()
@@ -163,6 +170,35 @@ func TestLoadConfigOverride(t *testing.T) {
 		}
 		if _, err := LoadConfig(p); err == nil {
 			t.Errorf("%s: LoadConfig should have failed", tc.name)
+		}
+	}
+}
+
+// M-1: LoadConfig records whether `resolver:` was actually set
+// — an unset key loads as the platform default, which must not
+// be mistaken for an explicit choice.
+func TestLoadConfigResolverSet(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yml  string
+		want bool
+	}{
+		{"unset", "dependencies:\n  - 'com.example:demo:1.0'\n", false},
+		{"explicit gradle", "resolver: gradle\n", true},
+		{"explicit maven", "resolver: maven\n", true},
+		{"commented out", "name: Test\n# resolver: gradle\n", false},
+	} {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "aixfy.yml")
+		if err := os.WriteFile(p, []byte(tc.yml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil {
+			t.Fatalf("%s: LoadConfig failed: %v", tc.name, err)
+		}
+		if cfg.ResolverSet != tc.want {
+			t.Errorf("%s: ResolverSet = %v, want %v (Resolver = %q)", tc.name, cfg.ResolverSet, tc.want, cfg.Resolver)
 		}
 	}
 }

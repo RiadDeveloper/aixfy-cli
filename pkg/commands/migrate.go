@@ -116,6 +116,35 @@ func (m *MigrateCommand) refreshMigratedEditorFiles(destDir string) bool {
 	return true
 }
 
+// lockInPlaceDest takes the build lock on destDir for an in-place
+// migration (B3-L4): the migration rewrites the live project
+// directory — aixfy.yml, sources, editor files — while a
+// concurrent `aixfy build` on the same project reads exactly
+// those files under its own lock, so an unlocked in-place migrate
+// races the build the same way an unlocked sync used to (B2-L1).
+// A fresh-directory migration writes a directory no build can be
+// running in, so it stays unlocked. The lock is taken before any
+// file is written and held for the whole migration, including the
+// editor refresh (which never takes the lock itself, so there is
+// no re-entrancy). It returns the unlock func, or false when the
+// lock could not be taken (the error is already logged).
+func (m *MigrateCommand) lockInPlaceDest(destDir string, inPlace bool) (func(), bool) {
+	if !inPlace {
+		return nil, true
+	}
+	fs2, err := services.NewFileService(destDir, m.lgr)
+	if err != nil {
+		m.lgr.Err(fmt.Sprintf("Could not open the migrated project directory: %v", err))
+		return nil, false
+	}
+	unlock, err := acquireBuildLock(fs2)
+	if err != nil {
+		m.lgr.Err(err.Error())
+		return nil, false
+	}
+	return unlock, true
+}
+
 // relOrAbs returns destDir relative to cwd when possible, otherwise
 // the path itself: filepath.Rel fails cross-volume (e.g. different
 // Windows drives) and the old code ignored that error, so the
@@ -172,6 +201,15 @@ func (m *MigrateCommand) RunRush(projectDir string, inPlace bool, minSdkOverride
 		return 1
 	}
 
+	// B3-L4: lock the live project before rewriting it.
+	unlock, ok := m.lockInPlaceDest(projectDir, inPlace)
+	if !ok {
+		return 1
+	}
+	if unlock != nil {
+		defer unlock()
+	}
+
 	m.lgr.StartTask("Migrating Rush project")
 
 	providedJars, providedSources := m.getProvidedDeps()
@@ -209,6 +247,16 @@ func (m *MigrateCommand) RunTemplate(buildXmlPath, extensionAixPath string, inPl
 	if _, err := os.Stat(extensionAixPath); err != nil {
 		m.lgr.Err(fmt.Sprintf("extension aix file not found at: %s", extensionAixPath))
 		return 1
+	}
+
+	// B3-L4: lock the live project before rewriting it. In
+	// place, the destination is the build.xml directory.
+	unlock, ok := m.lockInPlaceDest(filepath.Dir(buildXmlPath), inPlace)
+	if !ok {
+		return 1
+	}
+	if unlock != nil {
+		defer unlock()
 	}
 
 	m.lgr.StartTask("Migrating legacy template project")
@@ -250,6 +298,16 @@ func (m *MigrateCommand) RunAI2(buildXmlPath, extensionAixPath string, inPlace b
 		return 1
 	}
 
+	// B3-L4: lock the live project before rewriting it. In
+	// place, the destination is the build.xml directory.
+	unlock, ok := m.lockInPlaceDest(filepath.Dir(buildXmlPath), inPlace)
+	if !ok {
+		return 1
+	}
+	if unlock != nil {
+		defer unlock()
+	}
+
 	m.lgr.StartTask("Migrating AI2 source project")
 
 	providedJars, providedSources := m.getProvidedDeps()
@@ -287,6 +345,15 @@ func (m *MigrateCommand) RunFast(projectDir string, inPlace bool, minSdkOverride
 	if _, err := os.Stat(fastYmlPath); err != nil {
 		m.lgr.Err(fmt.Sprintf("fast.yml file not found in: %s", projectDir))
 		return 1
+	}
+
+	// B3-L4: lock the live project before rewriting it.
+	unlock, ok := m.lockInPlaceDest(projectDir, inPlace)
+	if !ok {
+		return 1
+	}
+	if unlock != nil {
+		defer unlock()
 	}
 
 	m.lgr.StartTask("Migrating FAST-CLI project")

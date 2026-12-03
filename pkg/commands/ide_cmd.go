@@ -142,7 +142,16 @@ func ideSyncDrift(fs *services.FileService, cfg *config.Config) string {
 	if cfg.Xtend != lastMeta.XtendEnabled {
 		parts = append(parts, "xtend enabled changed")
 	}
-	if cfg.Resolver != lastMeta.Resolver {
+	// M-1: only compare the resolver when aixfy.yml actually
+	// sets it. The recorded value is the EFFECTIVE resolver of
+	// the last sync — including a CLI --maven/--gradle flag —
+	// while an unset key loads as the platform default, so an
+	// unset key compared against a flagged sync warns "resolver
+	// changed" on every `aixfy ide` run although aixfy.yml never
+	// changed, and re-syncing never clears it (the sync
+	// re-records the flagged resolver). An explicitly set key
+	// still compares: editing it is a real yml change.
+	if cfg.ResolverSet && cfg.Resolver != lastMeta.Resolver {
 		parts = append(parts, "resolver changed")
 	}
 	if len(parts) == 0 {
@@ -151,26 +160,38 @@ func ideSyncDrift(fs *services.FileService, cfg *config.Config) string {
 	return strings.Join(parts, "; ")
 }
 
-// listDiff returns the set differences between two string lists
-// (order- and duplicate-insensitive, like slicesEqual).
+// listDiff returns the multiset differences between two string
+// lists: order does not matter, but duplicates do — like
+// slicesEqual, which doProjectDepsNeedSync uses for the same ten
+// sync inputs. The old set diff missed duplicate-only changes
+// (now=[a, a], was=[a] reported no drift), so a duplicated
+// coordinate line in aixfy.yml triggered a re-sync at build time
+// while `aixfy ide` wrote editor files from the stale box with no
+// warning at all. An entry that appears once more in `now` than
+// in `was` is listed once per excess copy in `added` (and
+// symmetrically for `removed`), in first-appearance order.
 func listDiff(now, was []string) (added, removed []string) {
-	nowSet := make(map[string]bool, len(now))
-	for _, s := range now {
-		nowSet[s] = true
-	}
-	wasSet := make(map[string]bool, len(was))
+	wasCounts := make(map[string]int, len(was))
 	for _, s := range was {
-		wasSet[s] = true
+		wasCounts[s]++
 	}
 	for _, s := range now {
-		if !wasSet[s] {
-			added = append(added, s)
+		if wasCounts[s] > 0 {
+			wasCounts[s]--
+			continue
 		}
+		added = append(added, s)
+	}
+	nowCounts := make(map[string]int, len(now))
+	for _, s := range now {
+		nowCounts[s]++
 	}
 	for _, s := range was {
-		if !nowSet[s] {
-			removed = append(removed, s)
+		if nowCounts[s] > 0 {
+			nowCounts[s]--
+			continue
 		}
+		removed = append(removed, s)
 	}
 	return added, removed
 }
