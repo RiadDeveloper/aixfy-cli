@@ -171,6 +171,19 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 		return 0
 	}
 
+	// Take the same build lock `aixfy build` holds: from here on
+	// the command compiles into the shared build dirs
+	// (bc.compile() RemoveAlls the classes/kapt dirs, and the
+	// Kotlin test compile writes the shared kotlinc.args), so a
+	// concurrent build or clean would race it. --init and --list
+	// never touch the build dirs and return before this point.
+	unlock, err := acquireBuildLock(tc.fs)
+	if err != nil {
+		tc.lgr.Err(err.Error())
+		return 1
+	}
+	defer unlock()
+
 	bc := NewBuildCommand(tc.fs, tc.lgr, tc.lib)
 	if !noBuild {
 		// Same sync check as `aixfy build`: a first run must fetch the
@@ -394,6 +407,14 @@ func (tc *TestCommand) runInit(cfg *config.Config, filter string) int {
 			tc.lgr.Err(fmt.Sprintf("Could not write %s: %v", testPath, err))
 			return 1
 		}
+		// A method whose parameters the scaffold cannot fabricate
+		// a literal for is silently dropped from the generated
+		// test (only the fallback builds() test remains): name
+		// the skipped methods so the developer knows the
+		// scaffold did not cover them.
+		if skippedMethods := skippedScaffoldMethods(comp); len(skippedMethods) > 0 {
+			tc.lgr.Warn(fmt.Sprintf("%s: no test generated for %s — the scaffold has no literal for one of their parameter types; add a test for them by hand.", comp.class, strings.Join(skippedMethods, ", ")))
+		}
 		tc.lgr.Info(fmt.Sprintf("Created %s — run `aixfy test` to run it.", testPath))
 		created++
 	}
@@ -415,8 +436,10 @@ var (
 	// annotation (the annotation itself is skipped with balanced
 	// parens first — its description may contain ')').
 	javaMethodRe = regexp.MustCompile(`(?m)\A\s*public\s+([A-Za-z0-9_<>\[\].,? ]+?)\s+([A-Za-z][A-Za-z0-9_]*)\s*\(`)
-	// Kotlin: a fun declaration after the @SimpleFunction annotation.
-	ktMethodRe = regexp.MustCompile(`(?m)\A\s*(?:open\s+)?fun\s+([A-Za-z][A-Za-z0-9_]*)\s*\(`)
+	// Kotlin: a fun declaration after the @SimpleFunction
+	// annotation. Modifier runs before fun (public, override,
+	// open, ...) are allowed, like the Java side.
+	ktMethodRe = regexp.MustCompile(`(?m)\A\s*(?:(?:public|open|override|internal|protected|final|suspend|actual|expect)\s+)*fun\s+([A-Za-z][A-Za-z0-9_]*)\s*\(`)
 )
 
 // skipBalancedParens advances past a '(' ... ')' group starting at
@@ -525,6 +548,10 @@ func scanJavaMethods(src string) []componentMethod {
 			}
 			rest = rest[end:]
 		}
+		// Another annotation may sit between @SimpleFunction
+		// and the declaration (@Deprecated, say): skip it so
+		// the method is still recognised.
+		rest = skipAnnotations(rest)
 		if m := javaMethodRe.FindStringSubmatch(rest); m != nil {
 			// Find the '(' that opens the parameter list.
 			parenIdx := strings.Index(rest, "(")
@@ -564,6 +591,10 @@ func scanKotlinMethods(src string) []componentMethod {
 			}
 			rest = rest[end:]
 		}
+		// Another annotation may sit between @SimpleFunction
+		// and the declaration (@Deprecated, say): skip it so
+		// the method is still recognised.
+		rest = skipAnnotations(rest)
 		if m := ktMethodRe.FindStringSubmatch(rest); m != nil {
 			parenIdx := strings.Index(rest, "(")
 			if parenIdx >= 0 {
@@ -675,6 +706,89 @@ func cutDefaultValue(s string) string {
 	return s
 }
 
+// stripJavaParamModifiers drops the leading `final` and any
+// parameter annotations from one Java parameter declaration, so
+// "final String name" and "@Asset String file" both parse to type
+// String. Annotations may carry an argument list (with nested
+// parens and commas), which is skipped with balanced parens; the
+// loop handles either order ("final @Asset String" and
+// "@Asset final String").
+func stripJavaParamModifiers(part string) string {
+	for {
+		part = strings.TrimLeft(part, " \t")
+		if strings.HasPrefix(part, "final ") || strings.HasPrefix(part, "final\t") {
+			part = part[len("final"):]
+			continue
+		}
+		if !strings.HasPrefix(part, "@") {
+			return part
+		}
+		i := 1
+		for i < len(part) && (part[i] >= 'a' && part[i] <= 'z' || part[i] >= 'A' && part[i] <= 'Z' || part[i] >= '0' && part[i] <= '9' || part[i] == '_' || part[i] == '.') {
+			i++
+		}
+		part = part[i:]
+		part = strings.TrimLeft(part, " \t")
+		if strings.HasPrefix(part, "(") {
+			end := skipBalancedParens(part, 0)
+			if end < 0 {
+				// Unbalanced: leave the rest alone rather
+				// than eating the type along with it.
+				return part
+			}
+			part = part[end:]
+			continue
+		}
+	}
+}
+
+// skipAnnotations advances past any annotations (each with an
+// optional (...) argument list) at the start of rest, so a method
+// with another annotation — @Deprecated, say — between
+// @SimpleFunction and its declaration is still recognised.
+func skipAnnotations(rest string) string {
+	for {
+		rest = strings.TrimLeft(rest, " \t\r\n")
+		if !strings.HasPrefix(rest, "@") {
+			return rest
+		}
+		i := 1
+		for i < len(rest) && (rest[i] >= 'a' && rest[i] <= 'z' || rest[i] >= 'A' && rest[i] <= 'Z' || rest[i] >= '0' && rest[i] <= '9' || rest[i] == '_' || rest[i] == '.') {
+			i++
+		}
+		rest = rest[i:]
+		rest = strings.TrimLeft(rest, " \t")
+		if strings.HasPrefix(rest, "(") {
+			end := skipBalancedParens(rest, 0)
+			if end < 0 {
+				return rest
+			}
+			rest = rest[end:]
+		}
+	}
+}
+
+// skippedScaffoldMethods returns the names of the @SimpleFunction
+// methods --init cannot generate a test for: a method is skipped
+// whole when any parameter type has no scaffold literal
+// (defaultArg). runInit warns with these names.
+func skippedScaffoldMethods(comp *componentInfo) []string {
+	var skipped []string
+	for _, m := range comp.methods {
+		skip := false
+		for _, p := range m.params {
+			if defaultArg(p.typeName, comp.lang == "kotlin") == "" {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			skipped = append(skipped, m.name)
+		}
+	}
+	return skipped
+}
+
 // parseParamList splits a "Type name, Type name" list into typed params.
 // Unknown/empty entries are dropped by the caller when scaffolding.
 func parseParamList(list string, kotlin bool) []componentParam {
@@ -701,10 +815,19 @@ func parseParamList(list string, kotlin bool) []componentParam {
 				continue
 			}
 		}
+		// Java: leading `final` and parameter annotations are
+		// not part of the type — strip them before the type
+		// lookup, or the method is skipped as untestable.
+		part = stripJavaParamModifiers(part)
 		fields := strings.Fields(part)
 		if len(fields) >= 2 {
+			typeName := strings.Join(fields[:len(fields)-1], " ")
+			// Varargs ("String... args") take a single value
+			// in a call, so the "..." is dropped and the
+			// base type's literal is used.
+			typeName = strings.TrimSuffix(typeName, "...")
 			params = append(params, componentParam{
-				typeName: strings.Join(fields[:len(fields)-1], " "),
+				typeName: typeName,
 				name:     fields[len(fields)-1],
 			})
 		}

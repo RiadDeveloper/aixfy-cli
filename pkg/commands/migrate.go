@@ -188,18 +188,7 @@ func (m *MigrateCommand) RunRush(projectDir string, inPlace bool, minSdkOverride
 	m.lgr.StopTask(true)
 
 	relDir := relOrAbs(m.fs.Cwd, destDir)
-	fmt.Println()
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  🎉        %s\n", color.New(color.FgGreen, color.Bold).Sprint("RUSH PROJECT MIGRATED SUCCESSFULLY!"))
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Printf("  📁 Directory: %s\n\n", color.BlueString(relDir))
-	fmt.Println("  👉 Next steps:")
-	if relDir != "." && relDir != "" {
-		fmt.Printf("    1. %s into %s\n", color.YellowString("cd"), color.BlueString(relDir))
-	}
-	fmt.Printf("    2. Run %s to build your migrated extension!\n", color.YellowString("aixfy build"))
-	fmt.Println("  ✨ ══════════════════════════════════════════════════ ✨")
-	fmt.Println()
+	printMigrateBanner("RUSH PROJECT MIGRATED SUCCESSFULLY!", relDir)
 	if !editorOK {
 		editorFilesNote()
 	}

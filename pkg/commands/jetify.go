@@ -238,16 +238,23 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		}
 		entry.BackedUp = true
 		entry.BackupPath = backupPath
+		// Record the entry BEFORE jetifying: if jetifyOne fails
+		// partway (a rename/chmod failure after the file was
+		// already made writable, or jetified), the fail path
+		// below restores this file from its backup — otherwise
+		// it was left jetified-but-unrecorded with mode 0644
+		// and no manifest entry, so the next build's
+		// fingerprint could not tell it was jetified.
+		done = append(done, entry)
 
 		if err := j.jetifyOne(jetifierJar, javaExe, f); err != nil {
-			return fail("Jetifier execution failed for: %s. Error: %v", f, err)
+			return fail("Failed to jetify %s: %v", f, err)
 		}
 		afterSHA, err := fileSHA256(f)
 		if err != nil {
 			return fail("Could not hash %s after jetifying: %v", f, err)
 		}
-		entry.AfterSHA = afterSHA
-		done = append(done, entry)
+		done[len(done)-1].AfterSHA = afterSHA
 	}
 
 	// Record the run: the build fingerprint hashes this manifest, so
@@ -350,6 +357,12 @@ func (j *JetifyCommand) jetifyOne(jetifierJar, javaExe, f string) error {
 	}
 	_ = os.Chmod(f, 0644)
 	if err := os.Rename(tmpName, f); err != nil {
+		// The rename failed after the destination was made
+		// writable: put its mode back, so a read-only
+		// shared-cache jar is not left writable by a failed
+		// run. (The caller also restores the file from its
+		// backup; this covers the mode even if that fails.)
+		_ = os.Chmod(f, origMode)
 		return fmt.Errorf("failed to replace %s with jetified output: %w", f, err)
 	}
 	if err := os.Chmod(f, origMode); err != nil {

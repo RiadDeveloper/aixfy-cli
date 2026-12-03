@@ -2363,6 +2363,15 @@ func prepareApkResources(ext *apkExt, tools *apkTools, extDir string, aars []apk
 			return nil, "", fmt.Errorf("component_build_infos.json holds a malformed xmls entry %q — MIT's form is \"dir/name:content\"", s)
 		}
 		rel, content := s[:i], s[i+1:]
+		// Three res paths are always written by MIT's own
+		// generated files below; an xmls entry at one of them
+		// would be silently overwritten, so the test APK would
+		// carry the generated content instead of the
+		// extension's — fail loudly naming the entry.
+		switch rel {
+		case "xml/provider_paths.xml", "xml/network_security_config.xml", "values/styles.xml":
+			return nil, "", fmt.Errorf("component_build_infos.json holds an xmls entry %q at the reserved res path %q — MIT always generates that file for the test app, so the extension's content would be silently overwritten; rename the xmls entry", s, rel)
+		}
 		clean := filepath.Clean("/" + rel)
 		target := filepath.Join(appRes, clean)
 		if !strings.HasPrefix(target, filepath.Clean(appRes)+string(os.PathSeparator)) {
@@ -3193,6 +3202,25 @@ func ensureApkKeystore(tools *apkTools, keystorePath, workDir string, javaEnv []
 	return nil
 }
 
+// apksignerScriptCmd returns the command to run the apksigner
+// wrapper script with args. On Windows the script is
+// apksigner.bat, which Go's os/exec cannot execute directly
+// (CreateProcess has no .bat handling — a direct exec fails with
+// "is not a valid Win32 application"), so it goes through
+// cmd /C call, the same shape the Gradle stop uses. The leading
+// `call` also keeps cmd from stripping quotes off a
+// space-carrying script path. Elsewhere the script runs directly.
+func apksignerScriptCmd(script string, args []string) (string, []string) {
+	return apksignerScriptCmdFor(runtime.GOOS, script, args)
+}
+
+func apksignerScriptCmdFor(goos, script string, args []string) (string, []string) {
+	if goos == "windows" {
+		return "cmd.exe", append([]string{"/C", "call", script}, args...)
+	}
+	return script, args
+}
+
 // signApk signs the zipaligned APK with the debug keystore —
 // via `java -jar apksigner.jar` when the jar is present, else
 // the apksigner wrapper script.
@@ -3214,7 +3242,8 @@ func signApk(tools *apkTools, keystorePath, inApk, outApk, workDir string, javaE
 		}
 		return nil
 	}
-	if err := runTool(tools.apksignerScript, common, javaEnv); err != nil {
+	exe, args := apksignerScriptCmd(tools.apksignerScript, common)
+	if err := runTool(exe, args, javaEnv); err != nil {
 		return fmt.Errorf("apksigner failed to sign the test APK: %v", err)
 	}
 	return nil
@@ -3239,7 +3268,8 @@ func verifyApk(ext *apkExt, tools *apkTools, aars []apkAar, apkPath, workDir str
 			return fmt.Errorf("apksigner verify did not confirm the signature on %s:\n%s", apkPath, out)
 		}
 	} else {
-		if _, err := runToolOutput(tools.apksignerScript, []string{"verify", "--verbose", apkPath}, javaEnv); err != nil {
+		exe, args := apksignerScriptCmd(tools.apksignerScript, []string{"verify", "--verbose", apkPath})
+		if _, err := runToolOutput(exe, args, javaEnv); err != nil {
 			return fmt.Errorf("apksigner verify failed on %s: %v", apkPath, err)
 		}
 	}

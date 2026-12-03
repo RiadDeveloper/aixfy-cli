@@ -122,7 +122,10 @@ func jarBytesClassNames(data []byte) (map[string]bool, error) {
 
 // aarClassNames lists the classes inside an AAR's classes.jar.
 // An AAR with no classes.jar (code-less AAR) yields an empty
-// set, not an error — there is simply nothing to check.
+// set, not an error — there is simply nothing to check. The
+// classes.jar is read dex-aware: a built classes.jar holds
+// classes.dex, not .class files, and a plain listing would come
+// back empty for exactly the extension's own classes.
 func aarClassNames(aarPath string) (map[string]bool, error) {
 	zr, err := zip.OpenReader(aarPath)
 	if err != nil {
@@ -142,7 +145,7 @@ func aarClassNames(aarPath string) (map[string]bool, error) {
 		if err != nil {
 			return nil, err
 		}
-		return jarBytesClassNames(data)
+		return dexJarClassNames(data)
 	}
 	return make(map[string]bool), nil
 }
@@ -167,7 +170,7 @@ func aarBytesClassNames(data []byte) (map[string]bool, error) {
 		if err != nil {
 			return nil, err
 		}
-		return jarBytesClassNames(inner)
+		return dexJarClassNames(inner)
 	}
 	return make(map[string]bool), nil
 }
@@ -658,6 +661,10 @@ func (bc *BuildCommand) validateManifestClasses(cfg *config.Config, artJarPath s
 // aixClassNames lists every class a built .aix ships: the merged
 // AndroidRuntime.jar, every shared plain jar under files/, and
 // every shipped AAR's classes.jar. Used by `aixfy classes`.
+// Jars are read dex-aware (dexJarClassNames): a built .aix ships
+// its code as a dex jar — classes.jar holds classes.dex, not
+// .class files — and a plain listing would omit every one of the
+// extension's own component classes.
 func aixClassNames(aixPath string) (map[string]bool, error) {
 	zr, err := zip.OpenReader(aixPath)
 	if err != nil {
@@ -680,7 +687,7 @@ func aixClassNames(aixPath string) (map[string]bool, error) {
 			if err != nil {
 				return nil, err
 			}
-			names, err := jarBytesClassNames(data)
+			names, err := dexJarClassNames(data)
 			if err != nil {
 				return nil, err
 			}

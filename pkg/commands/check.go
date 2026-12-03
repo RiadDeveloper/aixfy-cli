@@ -664,16 +664,29 @@ func stringArray(obj map[string]interface{}, key string) ([]string, bool) {
 
 // checkBuildInfoLibraries requires every "libraries" entry to name
 // a file the .aix ships under aars/ or files/ — that is where MIT
-// reads each library from at app-build time.
+// reads each library from at app-build time, verbatim from the
+// build-info string. The shipped set is keyed by the full path
+// under the package dir (<package>/aars/<name>), not by basename:
+// a bare basename used to pass a library shipped only at
+// aars/sub/gone.aar (MIT reads aars/gone.aar and the app build
+// fails), and to fail an entry "sub/gone.aar" that exists exactly
+// where MIT reads it.
 func checkBuildInfoLibraries(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult) {
 	shipped := make(map[string]bool)
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
 		}
-		parts := strings.Split(f.Name, "/")
-		if len(parts) >= 2 && (parts[len(parts)-2] == "aars" || parts[len(parts)-2] == "files") {
-			shipped[parts[len(parts)-1]] = true
+		// Entries live under the package dir
+		// (<package>/aars/<name>); strip that first segment so
+		// the key is the path MIT reads from.
+		rel := f.Name
+		if i := strings.IndexByte(rel, '/'); i >= 0 {
+			rel = rel[i+1:]
+		}
+		parts := strings.Split(rel, "/")
+		if len(parts) >= 2 && (parts[0] == "aars" || parts[0] == "files") {
+			shipped[rel] = true
 		}
 	}
 	for _, info := range buildInfos {
@@ -687,7 +700,7 @@ func checkBuildInfoLibraries(buildInfos []map[string]interface{}, zr *zip.ReadCl
 			if lib == "" {
 				continue
 			}
-			if !shipped[lib] {
+			if !shipped["aars/"+lib] && !shipped["files/"+lib] {
 				result.errors = append(result.errors, fmt.Sprintf("component_build_infos.json entry for %q lists library %q but the .aix ships no such file under aars/ or files/ — MIT's build server reads every library from there and the app build fails without it", typ, lib))
 			}
 		}

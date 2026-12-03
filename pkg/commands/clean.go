@@ -65,8 +65,9 @@ func (c *CleanCommand) Run(cleanOut bool) int {
 
 // cleanDotAIXFY removes everything under .AIXFY except the build
 // lock file, which the caller holds (release() removes it at the
-// end). A directory that cannot be read used to be silently
-// skipped while clean still reported success.
+// end), and the shared debug keystore (see cleanApkDir). A
+// directory that cannot be read used to be silently skipped while
+// clean still reported success.
 func (c *CleanCommand) cleanDotAIXFY() error {
 	dotAixfy := c.fs.DotAIXFYDir()
 	if _, err := os.Stat(dotAixfy); err != nil {
@@ -83,10 +84,45 @@ func (c *CleanCommand) cleanDotAIXFY() error {
 			continue
 		}
 		path := filepath.Join(dotAixfy, d.Name())
+		if d.Name() == "apk" && d.IsDir() {
+			// The apk dir holds the per-slug work dirs (clean
+			// those) plus the shared debug keystore — that
+			// one stays, or the next `aixfy apk` signs with a
+			// fresh key and cannot install over the test app
+			// already on the phone (see apk.go).
+			if err := c.cleanApkDir(path); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := os.RemoveAll(path); err != nil {
 			return fmt.Errorf("Failed to remove %s: %v", path, err)
 		}
 	}
+	return nil
+}
+
+// cleanApkDir removes everything under .AIXFY/apk/ except the
+// shared debug keystore (debug.keystore): the keystore is what
+// keeps a rebuilt test APK's signature stable across rebuilds,
+// and a routine clean must not rotate it. The dir itself is
+// removed when nothing is left in it.
+func (c *CleanCommand) cleanApkDir(apkDir string) error {
+	entries, err := os.ReadDir(apkDir)
+	if err != nil {
+		return fmt.Errorf("could not read %s: %w", apkDir, err)
+	}
+	for _, e := range entries {
+		if e.Name() == "debug.keystore" {
+			continue
+		}
+		path := filepath.Join(apkDir, e.Name())
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("Failed to remove %s: %v", path, err)
+		}
+	}
+	// Nothing left but (maybe) the keystore: drop the empty dir.
+	_ = os.Remove(apkDir)
 	return nil
 }
 

@@ -92,6 +92,10 @@ func TestJavaMajorFromPath(t *testing.T) {
 		"/usr/lib/jvm/java-21-openjdk":       21,
 		"/home/u/tools/jdk-17":               17,
 		"C:\\Program Files\\Temurin\\jdk-11": 11,
+		// Old-style "1.x" paths: the real major is the second
+		// number (JDK 8), not 1.
+		"/usr/lib/jvm/java-1.8.0-openjdk-amd64": 8,
+		"C:\\Program Files\\Java\\jdk1.8.0_392": 8,
 	}
 	for in, want := range cases {
 		if got, ok := javaMajorFromPath(in); !ok || got != want {

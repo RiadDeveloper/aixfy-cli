@@ -212,15 +212,33 @@ var javaHomeVersionRe = regexp.MustCompile(`(?i)(?:jdk|java|temurin|openjdk)[-_]
 var javaVersionProbeTimeout = 10 * time.Second
 
 // javaMajorFromPath pulls a major version out of a java_home path
-// such as /usr/lib/jvm/java-21-openjdk or ~/tools/jdk-17.
+// such as /usr/lib/jvm/java-21-openjdk or ~/tools/jdk-17. An
+// old-style "1.x" path (e.g. /usr/lib/jvm/java-1.8.0-openjdk-amd64
+// for JDK 8) reports the second number, the same 1. -> rule
+// javaMajorFromVersionOutput applies to `java -version` output —
+// without it the JDK 8 path matched "java-1" and was reported as
+// version 1.
 func javaMajorFromPath(path string) (int, bool) {
-	m := javaHomeVersionRe.FindStringSubmatch(path)
-	if m == nil {
+	loc := javaHomeVersionRe.FindStringSubmatchIndex(path)
+	if loc == nil {
 		return 0, false
 	}
-	v, err := strconv.Atoi(m[1])
+	v, err := strconv.Atoi(path[loc[2]:loc[3]])
 	if err != nil {
 		return 0, false
+	}
+	if v == 1 {
+		// "1.8.0...": the real major follows the dot.
+		rest := path[loc[1]:]
+		if len(rest) > 1 && rest[0] == '.' && rest[1] >= '0' && rest[1] <= '9' {
+			end := 1
+			for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+				end++
+			}
+			if n, err := strconv.Atoi(rest[1:end]); err == nil {
+				return n, true
+			}
+		}
 	}
 	return v, true
 }
