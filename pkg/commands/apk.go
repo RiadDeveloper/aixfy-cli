@@ -343,6 +343,20 @@ func runApkCommand(fs *services.FileService, lgr *services.Logger, lib *services
 		fmt.Fprintf(os.Stderr, "aixfy apk: %v\n", err)
 		return 1
 	}
+	// Take the same build lock `aixfy build` holds: from here on
+	// the command RemoveAlls the per-slug work dir and generates
+	// the shared debug keystore, so a concurrent build, clean or
+	// second `aixfy apk` would race it. The lock is taken only
+	// AFTER resolveApkTarget returns: that step may run the
+	// extension build first, and the build takes the lock itself
+	// — the lock is not re-entrant, so holding it across the
+	// build would deadlock the command into a lock-held error.
+	unlock, err := acquireBuildLock(fs)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "aixfy apk: %v\n", err)
+		return 1
+	}
+	defer unlock()
 	// The .aix must be one the Designer would import — refuse
 	// it here with the same defects named, instead of building
 	// an APK around a broken extension.
@@ -417,7 +431,7 @@ func resolveApkTarget(fs *services.FileService, lgr *services.Logger, lib *servi
 			return "", err
 		}
 	}
-	matches, err := filepath.Glob(filepath.Join(fs.Cwd, "out", "*.aix"))
+	matches, err := globAixFiles(filepath.Join(fs.Cwd, "out"))
 	if err != nil {
 		return "", err
 	}
@@ -426,7 +440,7 @@ func resolveApkTarget(fs *services.FileService, lgr *services.Logger, lib *servi
 		if err := runExtensionBuild(fs, lgr, lib); err != nil {
 			return "", err
 		}
-		matches, err = filepath.Glob(filepath.Join(fs.Cwd, "out", "*.aix"))
+		matches, err = globAixFiles(filepath.Join(fs.Cwd, "out"))
 		if err != nil {
 			return "", err
 		}

@@ -115,6 +115,19 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		cfg.Resolver = "maven"
 	}
 
+	// Take the same build lock `aixfy build` holds: from here on
+	// the command rewrites deps/, the extracted AARs and the
+	// shared dependency-cache jars in place, so a concurrent
+	// build, clean or test would race it — and a `clean` landing
+	// mid-run would delete the jetify-backup dir the failure
+	// path restores from.
+	unlock, err := acquireBuildLock(j.fs)
+	if err != nil {
+		j.lgr.Err(err.Error())
+		return 1
+	}
+	defer unlock()
+
 	jetifierJar, err := j.lib.JetifierJar()
 	if err != nil {
 		j.lgr.Err(fmt.Sprintf("jetifier library is absent: %v", err))

@@ -101,13 +101,17 @@ func zipClassNames(z *zip.Reader) map[string]bool {
 // listJarClasses lists every class in a jar file, as
 // fully-qualified names. A jar that cannot be opened is an
 // error: silently skipping it would let a typo'd class pass.
+// The listing is dex-aware (dexJarClassNames): a built jar
+// holds classes.dex, not .class files, and a plain listing
+// would come back empty for exactly the classes the jar
+// carries — the same empty answer the .aix path used to give
+// before it went dex-aware.
 func listJarClasses(jarPath string) (map[string]bool, error) {
-	zr, err := zip.OpenReader(jarPath)
+	data, err := os.ReadFile(jarPath)
 	if err != nil {
 		return nil, err
 	}
-	defer zr.Close()
-	return zipClassNames(&zr.Reader), nil
+	return dexJarClassNames(data)
 }
 
 // jarBytesClassNames is listJarClasses for jar bytes already in

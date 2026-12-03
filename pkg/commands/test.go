@@ -438,8 +438,10 @@ var (
 	javaMethodRe = regexp.MustCompile(`(?m)\A\s*public\s+([A-Za-z0-9_<>\[\].,? ]+?)\s+([A-Za-z][A-Za-z0-9_]*)\s*\(`)
 	// Kotlin: a fun declaration after the @SimpleFunction
 	// annotation. Modifier runs before fun (public, override,
-	// open, ...) are allowed, like the Java side.
-	ktMethodRe = regexp.MustCompile(`(?m)\A\s*(?:(?:public|open|override|internal|protected|final|suspend|actual|expect)\s+)*fun\s+([A-Za-z][A-Za-z0-9_]*)\s*\(`)
+	// open, ...) are allowed, like the Java side. A generic
+	// declaration carries its type parameters between `fun` and
+	// the name (fun <T> foo(), fun <T, R> foo()).
+	ktMethodRe = regexp.MustCompile(`(?m)\A\s*(?:(?:public|open|override|internal|protected|final|suspend|actual|expect)\s+)*fun\s+(?:<[^>]*>\s+)?([A-Za-z][A-Za-z0-9_]*)\s*\(`)
 )
 
 // skipBalancedParens advances past a '(' ... ')' group starting at
@@ -552,6 +554,13 @@ func scanJavaMethods(src string) []componentMethod {
 		// and the declaration (@Deprecated, say): skip it so
 		// the method is still recognised.
 		rest = skipAnnotations(rest)
+		// A TYPE_USE annotation may sit on the return type, after
+		// `public` (public @Options(X.class) String foo() — the
+		// documented @Options shape): strip it so the method
+		// regex sees the return type directly. Without this the
+		// method never enters comp.methods, so not even the
+		// skipped-method warning names it.
+		rest = stripJavaReturnAnnotations(rest)
 		if m := javaMethodRe.FindStringSubmatch(rest); m != nil {
 			// Find the '(' that opens the parameter list.
 			parenIdx := strings.Index(rest, "(")
@@ -740,6 +749,29 @@ func stripJavaParamModifiers(part string) string {
 			continue
 		}
 	}
+}
+
+// stripJavaReturnAnnotations removes a run of annotations on
+// the return type after `public` (public @Options(X.class)
+// String foo(), public @NonNull String foo()): the method regex
+// has no `@` in its return-type group, so the annotations must
+// go before it sees the declaration. Anything else is left
+// alone. Stripping happens here, in the scanner, rather than in
+// the regex: the scanner finds the parameter list with the
+// first `(` in the declaration, and an annotation's own parens
+// would come first.
+func stripJavaReturnAnnotations(rest string) string {
+	if !strings.HasPrefix(rest, "public") {
+		return rest
+	}
+	after := rest[len("public"):]
+	if after == "" || (after[0] != ' ' && after[0] != '\t') {
+		return rest
+	}
+	if !strings.HasPrefix(strings.TrimLeft(after, " \t"), "@") {
+		return rest
+	}
+	return "public " + skipAnnotations(after)
 }
 
 // skipAnnotations advances past any annotations (each with an

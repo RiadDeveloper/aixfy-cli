@@ -174,6 +174,25 @@ func resolveCheckTarget(args []string) (string, error) {
 	return resolveAixTarget(args, "check")
 }
 
+// globAixFiles lists the .aix files in dir, matching the
+// extension case-insensitively: filepath.Glob("*.aix") is
+// case-sensitive on every OS, so an out/FOO.AIX was missed by
+// the no-argument discovery while an explicit .AIX path was
+// accepted.
+func globAixFiles(dir string) ([]string, error) {
+	entries, err := filepath.Glob(filepath.Join(dir, "*"))
+	if err != nil {
+		return nil, err
+	}
+	var matches []string
+	for _, e := range entries {
+		if strings.HasSuffix(strings.ToLower(e), ".aix") {
+			matches = append(matches, e)
+		}
+	}
+	return matches, nil
+}
+
 // resolveAixTarget picks the .aix for a command that reads one:
 // an explicit path, or the single .aix in out/ when no argument
 // is given. cmdName is the invoking command ("check", "size",
@@ -196,7 +215,7 @@ func resolveAixTarget(args []string, cmdName string) (string, error) {
 		}
 		return path, nil
 	}
-	matches, err := filepath.Glob(filepath.Join(getCwd(), "out", "*.aix"))
+	matches, err := globAixFiles(filepath.Join(getCwd(), "out"))
 	if err != nil {
 		return "", err
 	}
@@ -252,20 +271,34 @@ func checkAix(path string) *checkResult {
 		result.errors = append(result.errors, "empty zip — the .aix contains no files at all, and the Designer cannot import it")
 		return result
 	}
+	// The four files MIT reads live at fixed paths under the
+	// extension's package directory (<package>/components.json,
+	// <package>/files/component_build_infos.json,
+	// <package>/classes.jar,
+	// <package>/files/AndroidRuntime.jar), so the lookup is keyed
+	// by the path with that first segment stripped — a stray copy
+	// at any other path (top level of the package dir, under
+	// files/, or under another package) no longer satisfies it.
+	// entryTop records the stripped segment for each key, so the
+	// four files can also be checked to live under ONE package
+	// directory (see checkAixPackageDirs).
 	entries := make(map[string]*zip.File)
+	entryTop := make(map[string]string)
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
 		}
-		base := filepath.Base(f.Name)
-		if _, ok := entries[base]; !ok {
-			entries[base] = f
+		rel, top := aixRelPath(f.Name)
+		if _, ok := entries[rel]; !ok {
+			entries[rel] = f
+			entryTop[rel] = top
 		}
 	}
 
 	components := checkDescriptors(entries, result)
 	result.components = components
 	buildInfos := checkBuildInfos(entries, result)
+	checkAixPackageDirs(entries, entryTop, result)
 	if len(components) > 0 && len(buildInfos) > 0 {
 		checkDescriptorBuildInfoMatch(components, buildInfos, result)
 	}
@@ -426,6 +459,60 @@ func nonEmptyString(obj map[string]interface{}, key string) (string, bool) {
 	return s, true
 }
 
+// aixRelPath strips the extension's package directory (the
+// first path segment) from a .aix entry name, returning the
+// path MIT reads from and the stripped segment. An entry at
+// the top level of the zip has no package directory, so its
+// top is "".
+func aixRelPath(name string) (rel, top string) {
+	if i := strings.IndexByte(name, '/'); i >= 0 {
+		return name[i+1:], name[:i]
+	}
+	return name, ""
+}
+
+// checkAixPackageDirs requires the four files MIT reads — the
+// descriptor, the build infos and the two jars — to live under
+// ONE package directory in the .aix. The build server reads
+// them all from a single directory
+// (assets/external_comps/<package>/), so a descriptor from
+// another package than the build infos (or a stray top-level
+// copy of any of them) imports into the Designer and then fails
+// the app build. Files that are missing altogether already have
+// their own error and are skipped here.
+func checkAixPackageDirs(entries map[string]*zip.File, entryTop map[string]string, result *checkResult) {
+	descKey := "components.json"
+	if _, ok := entries[descKey]; !ok {
+		descKey = "component.json"
+	}
+	biKey := "files/component_build_infos.json"
+	if _, ok := entries[biKey]; !ok {
+		biKey = "files/component_build_info.json"
+	}
+	keys := []string{descKey, biKey, "classes.jar", "files/AndroidRuntime.jar"}
+	var found []string
+	distinct := make(map[string]bool)
+	for _, k := range keys {
+		f, ok := entries[k]
+		if !ok {
+			continue
+		}
+		found = append(found, f.Name)
+		distinct[entryTop[k]] = true
+	}
+	if len(found) < 2 {
+		return
+	}
+	if len(distinct) == 1 {
+		for top := range distinct {
+			if top != "" {
+				return
+			}
+		}
+	}
+	result.errors = append(result.errors, fmt.Sprintf("the .aix's descriptor, build infos and jars do not all sit under one package directory (%s) — MIT's build server reads them all from a single directory (assets/external_comps/<package>/), so the app build fails even though the Designer imports the .aix; keep every file under the same <package>/ directory", strings.Join(found, ", ")))
+}
+
 // checkDescriptors validates components.json (or legacy
 // component.json): it must exist, parse, hold at least one
 // descriptor, and every descriptor needs a non-empty "type" and
@@ -494,9 +581,9 @@ func checkDescriptors(entries map[string]*zip.File, result *checkResult) []check
 // parse, and every entry needs a "type". The entries are returned
 // for the cross-checks (descriptor match, libraries, assets).
 func checkBuildInfos(entries map[string]*zip.File, result *checkResult) []map[string]interface{} {
-	f, fileName := entries["component_build_infos.json"], "files/component_build_infos.json"
+	f, fileName := entries["files/component_build_infos.json"], "files/component_build_infos.json"
 	if f == nil {
-		f, fileName = entries["component_build_info.json"], "files/component_build_info.json"
+		f, fileName = entries["files/component_build_info.json"], "files/component_build_info.json"
 	}
 	if f == nil {
 		result.errors = append(result.errors, "no files/component_build_infos.json (or legacy files/component_build_info.json) in the .aix — MIT's build server throws \"No component_build_info.json in extension\" for the component and the app build fails")
@@ -590,7 +677,7 @@ func checkClassJars(entries map[string]*zip.File, result *checkResult) (map[stri
 		return names
 	}
 	classesJar := readJar("classes.jar", "classes.jar", dexJarClassNames)
-	androidRuntime := readJar("AndroidRuntime.jar", "files/AndroidRuntime.jar", jarBytesClassNames)
+	androidRuntime := readJar("files/AndroidRuntime.jar", "files/AndroidRuntime.jar", jarBytesClassNames)
 	return classesJar, androidRuntime
 }
 
@@ -718,9 +805,13 @@ func checkBuildInfoAssets(buildInfos []map[string]interface{}, zr *zip.ReadClose
 		if f.FileInfo().IsDir() {
 			continue
 		}
-		parts := strings.Split(f.Name, "/")
-		if len(parts) >= 2 && parts[len(parts)-2] == "assets" {
-			shipped[parts[len(parts)-1]] = true
+		// Assets live at <package>/assets/<name>: key by the
+		// full path with the package directory stripped, so an
+		// asset filed under files/ (or under any directory
+		// that merely contains an `assets` segment) no longer
+		// satisfies a listing MIT reads only from assets/.
+		if rel, _ := aixRelPath(f.Name); strings.HasPrefix(rel, "assets/") {
+			shipped[rel] = true
 		}
 	}
 	for _, info := range buildInfos {
@@ -734,7 +825,7 @@ func checkBuildInfoAssets(buildInfos []map[string]interface{}, zr *zip.ReadClose
 			if asset == "" {
 				continue
 			}
-			if !shipped[filepath.Base(asset)] && !shipped[asset] {
+			if !shipped["assets/"+asset] {
 				result.errors = append(result.errors, fmt.Sprintf("component_build_infos.json entry for %q lists asset %q but the .aix ships no file at <package>/assets/%s — MIT's build server copies every listed asset from there into the APK and the app build fails without it", typ, asset, filepath.Base(asset)))
 			}
 		}
