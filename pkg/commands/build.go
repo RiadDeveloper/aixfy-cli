@@ -3195,6 +3195,19 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	if err != nil {
 		return err
 	}
+	// Keep ProGuard from ever naming an obfuscated class `R` (see
+	// proguard_dictionary.go): a class renamed to `R` in a package
+	// that has resources collides with the real resource `R` class
+	// `aixfy apk` generates for that package, and D8 then fails
+	// with "defined multiple times". The dictionary is ProGuard-only
+	// — R8's generated names never contain an uppercase `R`, so the
+	// shared rule set (and the --r8 pin) is left untouched.
+	dictPath, err := writeProguardClassDictionary(bc.fs.BuildFilesDir())
+	if err != nil {
+		return err
+	}
+	defer os.Remove(dictPath)
+	rules = append(rules, "-classobfuscationdictionary "+getShortPath(dictPath))
 	tempRulesFile := filepath.Join(bc.fs.BuildFilesDir(), "proguard-rules-temp.pro")
 	if err := os.WriteFile(tempRulesFile, []byte(strings.Join(rules, "\n")), 0644); err != nil {
 		return err
@@ -5688,6 +5701,11 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config) ([]string, error
 	//  - **.R / **.R$*: a library's R class is compile-time only —
 	//    its fields are inlined by javac, and modern AARs do not ship
 	//    R.class in classes.jar, so every R reference looks missing.
+	//    (That is only about references: ProGuard itself can still
+	//    CREATE an `R.class` by renaming a real class to `R`, which
+	//    then collides with the resource R class `aixfy apk`
+	//    generates — that collision is fixed by the class
+	//    obfuscation dictionary in execProGuard, not here.)
 	rules = append(rules, "-dontwarn sun.misc.**")
 	rules = append(rules, "-dontwarn java.lang.instrument.**")
 	rules = append(rules, "-dontwarn org.codehaus.mojo.animal_sniffer.**")
