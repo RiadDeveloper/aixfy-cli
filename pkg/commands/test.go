@@ -702,6 +702,89 @@ func matchingBrace(src string, open int) int {
 	return -1
 }
 
+// firstCodeBrace returns the index of the first '{' at or after
+// src[from] that is real code — not inside a line or block
+// comment, a string or char literal, or a Kotlin raw string /
+// Java text block (D6-L2) — or -1 when there is no such brace.
+// findComponents must hand matchingBrace the class's own
+// opening brace: a '{' inside the @DesignerComponent
+// description string ("Use {name} here") or in a comment
+// between the annotation and the class used to win the raw
+// first-'{' search, so the span closed inside the same string
+// (the class's methods were never scanned) or ran past the
+// class into the next component (whose methods leaked into
+// this component's test, which then did not compile). The scan
+// mirrors matchingBrace's skipping, so the two agree on what
+// counts as code.
+func firstCodeBrace(src string, from int) int {
+	inLineComment, inBlockComment := false, false
+	inStr, inChar := false, false
+	for i := from; i < len(src); i++ {
+		c := src[i]
+		if inLineComment {
+			if c == '\n' {
+				inLineComment = false
+			}
+			continue
+		}
+		if inBlockComment {
+			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
+				inBlockComment = false
+				i++
+			}
+			continue
+		}
+		if inStr {
+			if c == '\\' {
+				i++
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if inChar {
+			if c == '\\' {
+				i++
+			} else if c == '\'' {
+				inChar = false
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			inLineComment = true
+			i++
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
+			inBlockComment = true
+			i++
+			continue
+		}
+		// A Kotlin raw string / Java text block is one
+		// literal (D5-L4): skip it whole, as matchingBrace
+		// does, so a '"' inside it never flips the string
+		// state.
+		if c == '"' && strings.HasPrefix(src[i:], `"""`) {
+			if end := strings.Index(src[i+3:], `"""`); end >= 0 {
+				i += 3 + end + 2
+				continue
+			}
+			// Unterminated raw string: nothing after it is
+			// code, so there is no class brace to find.
+			return -1
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '\'':
+			inChar = true
+		case '{':
+			return i
+		}
+	}
+	return -1
+}
+
 // findComponents returns every @DesignerComponent (or
 // @Component) class in the project, one componentInfo per
 // annotation — a file declaring two components yields two
@@ -754,11 +837,11 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 			// (Kotlin) declared above it used to win, and
 			// --init scaffolded a test for a class with no
 			// such constructor (D3-L10).
-			m := classRe.FindSubmatch(data[idx:])
+			m := classRe.FindSubmatchIndex(data[idx:])
 			if m == nil {
 				continue
 			}
-			class := string(m[1])
+			class := string(data[idx+m[2] : idx+m[3]])
 			if seen[class] {
 				continue
 			}
@@ -772,7 +855,12 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 			// annotation instead so nothing after it leaks
 			// in either.
 			span := string(data[idx:])
-			braceRel := strings.IndexByte(span, '{')
+			// The class's opening brace is the first '{'
+			// in real code after the class name (D6-L2):
+			// a '{' inside the annotation's description
+			// string or in a comment before the class is
+			// not the class brace.
+			braceRel := firstCodeBrace(span, m[1])
 			if braceRel >= 0 {
 				if end := matchingBrace(span, braceRel); end >= 0 {
 					span = span[:end]
@@ -831,6 +919,12 @@ func scanJavaMethods(src string) []componentMethod {
 	for idx := strings.Index(src, "@SimpleFunction"); idx != -1; idx = strings.Index(src, "@SimpleFunction") {
 		rest := src[idx+len("@SimpleFunction"):]
 		rest = strings.TrimLeft(rest, " \t")
+		// A comment may sit between the annotation and its
+		// (...) arguments, or between the annotation and the
+		// declaration (D6-L3): skip it, or the method regex
+		// below never matches and the method is silently
+		// dropped from the scaffold.
+		rest = skipWhitespaceAndComments(rest)
 		if strings.HasPrefix(rest, "(") {
 			end := skipBalancedParens(rest, 0)
 			if end < 0 {
@@ -853,6 +947,7 @@ func scanJavaMethods(src string) []componentMethod {
 		// method never enters comp.methods, so not even the
 		// skipped-method warning names it.
 		rest = stripJavaReturnAnnotations(rest)
+		rest = skipWhitespaceAndComments(rest)
 		if m := javaMethodRe.FindStringSubmatch(rest); m != nil {
 			// Find the '(' that opens the parameter list.
 			parenIdx := strings.Index(rest, "(")
@@ -881,6 +976,12 @@ func scanKotlinMethods(src string) []componentMethod {
 	for idx := strings.Index(src, "@SimpleFunction"); idx != -1; idx = strings.Index(src, "@SimpleFunction") {
 		rest := src[idx+len("@SimpleFunction"):]
 		rest = strings.TrimLeft(rest, " \t")
+		// A comment may sit between the annotation and its
+		// (...) arguments, or between the annotation and the
+		// declaration (D6-L3): skip it, or the method regex
+		// below never matches and the method is silently
+		// dropped from the scaffold.
+		rest = skipWhitespaceAndComments(rest)
 		if strings.HasPrefix(rest, "(") {
 			end := skipBalancedParens(rest, 0)
 			if end < 0 {
@@ -896,6 +997,7 @@ func scanKotlinMethods(src string) []componentMethod {
 		// and the declaration (@Deprecated, say): skip it so
 		// the method is still recognised.
 		rest = skipAnnotations(rest)
+		rest = skipWhitespaceAndComments(rest)
 		if m := ktMethodRe.FindStringSubmatch(rest); m != nil {
 			parenIdx := strings.Index(rest, "(")
 			if parenIdx >= 0 {
@@ -1111,13 +1213,43 @@ func isJavaMethodModifier(word string) bool {
 	return false
 }
 
+// skipWhitespaceAndComments advances past whitespace and line /
+// block comments at the start of s (D6-L3): a comment between a
+// @SimpleFunction annotation and its declaration — a TODO, say
+// — used to break the method regex, so the method was silently
+// dropped from the scaffold with no warning naming it. It
+// returns the rest unchanged when s starts with anything else,
+// and "" when a comment runs to end-of-input unterminated.
+func skipWhitespaceAndComments(s string) string {
+	for {
+		s = strings.TrimLeft(s, " \t\r\n")
+		if strings.HasPrefix(s, "//") {
+			if i := strings.IndexByte(s, '\n'); i >= 0 {
+				s = s[i+1:]
+				continue
+			}
+			return ""
+		}
+		if strings.HasPrefix(s, "/*") {
+			if i := strings.Index(s, "*/"); i >= 0 {
+				s = s[i+2:]
+				continue
+			}
+			return ""
+		}
+		return s
+	}
+}
+
 // skipAnnotations advances past any annotations (each with an
 // optional (...) argument list) at the start of rest, so a method
 // with another annotation — @Deprecated, say — between
 // @SimpleFunction and its declaration is still recognised.
+// Comments between annotations are skipped too (D6-L3), so a
+// comment there does not stop the scan either.
 func skipAnnotations(rest string) string {
 	for {
-		rest = strings.TrimLeft(rest, " \t\r\n")
+		rest = skipWhitespaceAndComments(rest)
 		if !strings.HasPrefix(rest, "@") {
 			return rest
 		}

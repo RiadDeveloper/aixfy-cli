@@ -798,7 +798,12 @@ func stringArray(obj map[string]interface{}, key string) ([]string, bool) {
 // a bare basename used to pass a library shipped only at
 // aars/sub/gone.aar (MIT reads aars/gone.aar and the app build
 // fails), and to fail an entry "sub/gone.aar" that exists exactly
-// where MIT reads it.
+// where MIT reads it. The directory is suffix-specific (D6-L1):
+// MIT reads a .aar only from aars/ (AttachAarLibs) and a .jar
+// only from files/ (GenerateClasses), so a listed .aar shipped
+// only under files/ — or a listed .jar shipped only under aars/
+// — fails here naming the directory it belongs in. Any other
+// suffix keeps the either-dir rule.
 func checkBuildInfoLibraries(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult, pkgDir string, pkgKnown bool) {
 	shipped := make(map[string]bool)
 	for _, f := range zr.File {
@@ -832,8 +837,23 @@ func checkBuildInfoLibraries(buildInfos []map[string]interface{}, zr *zip.ReadCl
 			if lib == "" {
 				continue
 			}
-			if !shipped["aars/"+lib] && !shipped["files/"+lib] {
-				result.errors = append(result.errors, fmt.Sprintf("component_build_infos.json entry for %q lists library %q but the .aix ships no such file under aars/ or files/ — MIT's build server reads every library from there and the app build fails without it", typ, lib))
+			// MIT reads each library from exactly one
+			// directory, by suffix (D6-L1): a .aar only
+			// from aars/, a .jar only from files/. The
+			// either-dir check below is only for a suffix
+			// neither consumer claims.
+			dir := "aars/ or files/"
+			ok := shipped["aars/"+lib] || shipped["files/"+lib]
+			switch {
+			case strings.HasSuffix(strings.ToLower(lib), ".aar"):
+				dir = "aars/"
+				ok = shipped["aars/"+lib]
+			case strings.HasSuffix(strings.ToLower(lib), ".jar"):
+				dir = "files/"
+				ok = shipped["files/"+lib]
+			}
+			if !ok {
+				result.errors = append(result.errors, fmt.Sprintf("component_build_infos.json entry for %q lists library %q but the .aix ships no such file under %s — MIT's build server reads every library from there and the app build fails without it", typ, lib, dir))
 			}
 		}
 	}
