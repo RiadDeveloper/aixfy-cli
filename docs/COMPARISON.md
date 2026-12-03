@@ -19,7 +19,7 @@ anyone's word for it.
 | Watch mode | Yes — `aixfy build --watch` | No | No |
 | Versioned `.aix` output | Yes — `<package>-v<version>.aix` | No | No |
 | Per-project JDK (`java_home`) | Yes, free (the Gradle daemon still uses the system JDK) | No — deliberately out of scope | Yes, but premium-only |
-| Library relocation | Yes — opt-in per package (`relocate:`), own ASM relocator | Yes — private libraries relocated by default, own Java relocator | — |
+| Library relocation | Yes — opt-in per package (`relocate:`), own ASM relocator | Yes — private libraries relocated by default, own Java relocator | Yes — premium-only (Package Relocator, since 7.0.0) |
 | AARs with resources | Yes — ship whole under `<package>/aars/`, listed in build infos | Yes — resource AARs repacked and shipped | — |
 | Repackaging resource AARs | Yes — `repackage_aars:` renames classes, resources (prefix `<ext-pkg-with-dots-as-underscores>_repacked_`, e.g. `com_example_ext_repacked_`) and manifest under your own package | Yes — private AARs repacked (`<ext-pkg>_repacked_` resources) | — |
 | Shared dependencies | Yes — `shared_deps:` ships a library whole (AAR under `<package>/aars/`, plain JAR under `<package>/files/`), so several extensions in one app share one copy | — | Yes — since Fast 8.0.0 |
@@ -41,10 +41,10 @@ Versions checked 2026-11-17, Fast re-checked 2026-12-03: Rush from
 the latest released Rush is 1.2.5 (Dec 2021). Fast from its wiki and
 release notes
 ([github.com/jewelshkjony/fast-cli](https://github.com/jewelshkjony/fast-cli)).
-Fast 8.2.0 is the latest version that could be verified (Kodular
-Community topic 275623, post #142, 3 Dec 2026); "8.1.1"
-appeared in an earlier draft of this page but could not be verified
-anywhere, so it is corrected here. Fast 8.2.0 (same topic, post #142)
+Fast 8.1.1 (12 Nov 2026) updated the Gradle resolver to 8.14.7
+(Fast `ReleaseNotes.md`); 8.2.0 is the latest version that could
+be verified (Kodular Community topic 275623, post #142, 3 Dec
+2026). Fast 8.2.0 (same topic, post #142)
 added Haxe source support (except component classes), a
 `fast check <file|url>` command for inspecting extension metadata,
 automatic SHA-256 checksums for built extensions, and faster builds;
