@@ -93,6 +93,43 @@ if ($InstallDir -match '^[A-Za-z]:[\\/]$' -or $InstallDir -eq '\' -or $InstallDi
     }
 }
 
+# C5-M2: Resolve-LinkPath <path>: resolve every reparse point
+# (symlink / junction) on an absolute path, without realpath.
+# [IO.Path]::GetFullPath resolves "." / ".." lexically but never
+# follows a link, so a junction to $env:TEMP or to
+# $env:USERPROFILE used to pass the guard below. This walks the
+# path from the full path down to the root looking for a component
+# with a LinkType, and replaces it with its target (a relative
+# target resolves against the link's parent), then starts over --
+# so a link followed by ".." resolves through the link too.
+# .Target can be an array (multiple targets); the first wins. A
+# link with no readable target is left as-is (Get-Item reports
+# LinkType only for real reparse points). A path that keeps
+# resolving after 40 hops is a loop and fails loudly.
+function Resolve-LinkPath {
+    param([string]$Path)
+    $resolved = [IO.Path]::GetFullPath($Path)
+    for ($i = 0; $i -lt 40; $i++) {
+        $p = $resolved
+        $found = $null
+        while ($p -and $p -ne [IO.Path]::GetPathRoot($p)) {
+            $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+            if ($item -and $item.LinkType) { $found = $item; break }
+            $p = Split-Path $p -Parent
+        }
+        if (-not $found) { return $resolved }
+        $target = $found.Target
+        if (-not $target) { return $resolved }
+        if ($target -is [array]) { $target = $target[0] }
+        $parent = Split-Path $found.FullName -Parent
+        if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path $parent $target }
+        $rest = $resolved.Substring($found.FullName.Length).TrimStart('\', '/')
+        if ($rest) { $resolved = Join-Path $target $rest } else { $resolved = $target }
+        $resolved = [IO.Path]::GetFullPath($resolved)
+    }
+    throw "Could not resolve symlinks in '$Path' -- the path may contain a symlink loop."
+}
+
 # C3-M1: refuse an install dir `aixfy uninstall` can never remove.
 # isSafeToRemove (pkg/commands/uninstall.go) refuses an empty,
 # relative, or filesystem-root path, $HOME itself, and any ancestor
@@ -101,8 +138,8 @@ if ($InstallDir -match '^[A-Za-z]:[\\/]$' -or $InstallDir -eq '\' -or $InstallDi
 # guard, which is worse: a later uninstall would delete the whole
 # shared directory. Refuse those here too, before anything is
 # staged or downloaded.
-$fullInstallDir = [IO.Path]::GetFullPath($InstallDir)
-$fullHome = [IO.Path]::GetFullPath($env:USERPROFILE)
+$fullInstallDir = Resolve-LinkPath $InstallDir
+$fullHome = Resolve-LinkPath $env:USERPROFILE
 $installRoot = [IO.Path]::GetPathRoot($fullInstallDir)
 if ((-not [IO.Path]::IsPathRooted($InstallDir)) -or ($fullInstallDir -eq $installRoot) -or ($fullInstallDir -eq $fullHome) -or $fullHome.StartsWith($fullInstallDir.TrimEnd('\', '/') + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw "Refusing to install into '$InstallDir' -- aixfy uninstall can never remove `$HOME, a filesystem root, or an ancestor of home; pick a directory under your home (the default is `$env:USERPROFILE\.aixfy)."
@@ -114,9 +151,25 @@ foreach ($shared in $sharedDirs) {
     # trailing separator, so a $env:TEMP spelled "C:\Temp\" never
     # matched the TrimEnd'd install dir and the install into the
     # shared temp dir proceeded.
-    $sharedFull = [IO.Path]::GetFullPath($shared).TrimEnd('\', '/')
+    $sharedFull = (Resolve-LinkPath $shared).TrimEnd('\', '/')
     if ($fullInstallDir -eq $sharedFull) {
         throw "Refusing to install into '$InstallDir' -- it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is `$env:USERPROFILE\.aixfy)."
+    }
+}
+# C5-L2: system directories themselves are refused too -- the
+# installer is per-user, no admin, yet -InstallDir C:\Windows
+# used to scatter the tool tree into C:\Windows, and a later
+# `aixfy uninstall` would RemoveAll the whole system tree. Only
+# the system dir ITSELF is refused (exact equality, never a
+# prefix match): a deliberate install into a subdirectory such
+# as C:\Program Files\aixfy stays allowed, and uninstall refuses
+# the bare system dirs the same way (isSafeToRemove in
+# pkg/commands/uninstall.go).
+$systemDirs = @("C:\Windows", "C:\Program Files", "C:\Program Files (x86)", "C:\ProgramData")
+foreach ($sys in $systemDirs) {
+    $sysFull = [IO.Path]::GetFullPath($sys).TrimEnd('\', '/')
+    if ($fullInstallDir -eq $sysFull) {
+        throw "Refusing to install into '$InstallDir' -- it is a system directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is `$env:USERPROFILE\.aixfy), or a subdirectory of the system dir (e.g. C:\Program Files\aixfy)."
     }
 }
 
@@ -197,6 +250,25 @@ function Test-ZipSize {
     } finally { $zip.Dispose() }
 }
 
+# C5-L12: Test-NoStageSymlinks refuses a stage holding any
+# symlink, mirroring install.sh's check_stage_symlinks (C3-L5) --
+# the two installers diverged in policy: install.sh refuses any
+# symlinked tool file while install.ps1 silently installed
+# whatever the copy/extract produced. On Windows Copy-Item
+# -Recurse dereferences symlinks and Expand-Archive extracts a
+# symlink entry as a regular file, so the outcome is a stray
+# file, not a live link -- but the R-22 gate only hash-checks
+# manifest-listed jars, so a stray planted file is never
+# examined. Scan the source tree before copying (-FromDir) and
+# the stage after extraction (download path).
+function Test-NoStageSymlinks {
+    param([string]$Path, [string]$Label)
+    $links = Get-ChildItem -Path $Path -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { $_.LinkType }
+    if ($links) {
+        throw "Refusing to install -- $Label contains symlinks, which the installer never installs: $(($links | ForEach-Object { $_.FullName }) -join ', ')"
+    }
+}
+
 # C4-L6: serialise installs into the same dir (same shape as
 # install.sh's mkdir lock, and `aixfy upgrade`'s upgrade.lock).
 # Two concurrent runs used to share one $Stage ("$InstallDir.tmp"):
@@ -209,13 +281,52 @@ function Test-ZipSize {
 # stolen -- a live owner refuses loudly instead.
 $InstallLockDir = "$InstallDir.lock"
 $InstallLockOwned = $false
+# C5-M1: the pid file carries the pid AND a Unix-epoch timestamp
+# (second line), so a live pid on an ancient lock can be
+# recognised as a recycled pid (the Go locks' liveLockMaxAge).
+# The lock dir's LastWriteTime is the lock's age: a fresh
+# empty/missing pid file is a holder that has not written yet,
+# not a stale lock.
+function Get-InstallLockPid {
+    $pidFile = Join-Path $InstallLockDir "pid"
+    if (-not (Test-Path $pidFile)) { return $null }
+    $first = (Get-Content $pidFile -TotalCount 1 -ErrorAction SilentlyContinue)
+    if ($first -match '^\d+$') { return $first }
+    return $null
+}
+function Get-InstallLockAge {
+    $dir = Get-Item $InstallLockDir -ErrorAction SilentlyContinue
+    if (-not $dir) { return [TimeSpan]::Zero }
+    return (Get-Date) - $dir.LastWriteTime
+}
 function Release-InstallLock {
     if ($InstallLockOwned) {
-        $pidFile = Join-Path $InstallLockDir "pid"
-        if ((Test-Path $pidFile) -and ((Get-Content $pidFile -TotalCount 1 -ErrorAction SilentlyContinue) -eq "$PID")) {
+        if ((Get-InstallLockPid) -eq "$PID") {
             Remove-Item $InstallLockDir -Recurse -Force -ErrorAction SilentlyContinue
         }
         $script:InstallLockOwned = $false
+    }
+}
+# C5-L4: refuse while an upgrade or a build is mutating this
+# install. The upgrade lock lives in the install root (the AIXFY
+# home dir in portable mode) and the build markers too; a stale
+# (dead-pid) lock or marker never blocks the install. This is a
+# probe, not a global lock: the upgrade probes the install lock
+# the same way, and uninstall refuses while either lock is held --
+# but two mutators started at the same instant can still both
+# pass their probes, so the probes catch sequential overlap, not
+# a simultaneous start (see the contract in install.sh).
+$upgradeLock = Join-Path $InstallDir "upgrade.lock"
+if (Test-Path $upgradeLock) {
+    $upPid = (Get-Content $upgradeLock -TotalCount 1 -ErrorAction SilentlyContinue)
+    if ($upPid -match '^\d+$' -and ($null -ne (Get-Process -Id ([int]$upPid) -ErrorAction SilentlyContinue))) {
+        throw "Another aixfy upgrade is already running (lock $upgradeLock, pid $upPid) -- refusing to install while it runs."
+    }
+}
+foreach ($marker in Get-ChildItem -Path (Join-Path $InstallDir "aixfy-build-*.lock") -ErrorAction SilentlyContinue) {
+    $mPid = $marker.BaseName -replace '^aixfy-build-', ''
+    if ($mPid -match '^\d+$' -and ($null -ne (Get-Process -Id ([int]$mPid) -ErrorAction SilentlyContinue))) {
+        throw "Another aixfy build is already running (marker $($marker.FullName), pid $mPid) -- refusing to install while it runs."
     }
 }
 $lockParent = Split-Path $InstallDir -Parent
@@ -224,22 +335,55 @@ $lockAttempts = 0
 while ($true) {
     try {
         New-Item -ItemType Directory -Path $InstallLockDir -ErrorAction Stop | Out-Null
-        Set-Content -Path (Join-Path $InstallLockDir "pid") -Value $PID -NoNewline
+        Set-Content -Path (Join-Path $InstallLockDir "pid") -Value "$PID`n$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" -NoNewline
         $InstallLockOwned = $true
         break
     } catch {
         $lockAttempts++
-        $ownerPid = $null
-        $pidFile = Join-Path $InstallLockDir "pid"
-        if (Test-Path $pidFile) { $ownerPid = (Get-Content $pidFile -TotalCount 1 -ErrorAction SilentlyContinue) }
-        $ownerAlive = $false
-        if ($ownerPid -match '^\d+$') { $ownerAlive = $null -ne (Get-Process -Id ([int]$ownerPid) -ErrorAction SilentlyContinue) }
-        if ($ownerAlive) {
-            throw "Another install into '$InstallDir' is already running (lock $InstallLockDir, pid $ownerPid) -- refusing to run two installs into the same directory."
+        $ownerPid = Get-InstallLockPid
+        $lockAge = Get-InstallLockAge
+        # C5-M1: the lock is a directory, and the owner's pid is
+        # written as a SEPARATE step after the New-Item -- so an
+        # empty or missing pid file does not mean the lock is
+        # stale. A fresh empty lock is HELD (the holder has not
+        # written yet); only an empty lock older than the 10 s
+        # grace is a torn write from a crashed run. A live pid
+        # holds the lock too -- except when the lock is older than
+        # 7 days, when the pid is a recycled one (the Go locks'
+        # liveLockMaxAge in pkg/commands/buildlock.go).
+        if ($ownerPid -and ($null -ne (Get-Process -Id ([int]$ownerPid) -ErrorAction SilentlyContinue))) {
+            if ($lockAge -gt (New-TimeSpan -Days 7)) {
+                # Stale despite the live pid -- recycled pid; fall
+                # through to steal it below.
+            } else {
+                throw "Another install into '$InstallDir' is already running (lock $InstallLockDir, pid $ownerPid) -- refusing to run two installs into the same directory."
+            }
+        } elseif (-not $ownerPid) {
+            if ($lockAge -lt (New-TimeSpan -Seconds 10)) {
+                # Grace: the holder may be about to write its
+                # pid. Wait briefly and re-read; only a lock
+                # still empty after the grace may be stolen.
+                Start-Sleep -Seconds 1
+                $ownerPid = Get-InstallLockPid
+                if ($ownerPid -and ($null -ne (Get-Process -Id ([int]$ownerPid) -ErrorAction SilentlyContinue))) {
+                    throw "Another install into '$InstallDir' is already running (lock $InstallLockDir, pid $ownerPid) -- refusing to run two installs into the same directory."
+                }
+                if ((-not $ownerPid) -and ((Get-InstallLockAge) -lt (New-TimeSpan -Seconds 10))) {
+                    throw "Another install into '$InstallDir' is already running or just starting (lock $InstallLockDir, no owner pid yet) -- refusing to run two installs into the same directory."
+                }
+            }
+            # Still empty and past the grace: a torn write -- steal it.
         }
         if ($lockAttempts -ge 3) {
             throw "Could not acquire the install lock $InstallLockDir -- remove it by hand once you have checked no install is running."
         }
+        # Steal: re-read the pid immediately before removing, and
+        # only remove the exact content just checked -- a lock
+        # that changed hands between the read and the remove must
+        # not be deleted out from under its new owner (the Go
+        # locks do the same re-read in acquirePidLock).
+        $currentPid = Get-InstallLockPid
+        if ($currentPid -ne $ownerPid) { continue }
         Remove-Item $InstallLockDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
@@ -271,6 +415,10 @@ if ($FromDir) {
     if ($missingDirs) {
         throw "Missing tool dirs under $FromDir: $($missingDirs -join ', ') -- -FromDir needs a dist\ tree with the full tool tree."
     }
+    # C5-L12: refuse a symlinked entry in the local tree before
+    # copying -- Copy-Item -Recurse dereferences symlinks, so a
+    # scan after the copy would see nothing.
+    Test-NoStageSymlinks -Path $FromDir -Label "the local dist tree"
     Copy-Item $exe (Join-Path $Stage "aixfy.exe")
     foreach ($toolDir in @("platform", "runtime", "compilers", "optimizers", "tools")) {
         $src = Join-Path $FromDir $toolDir
@@ -293,10 +441,20 @@ if ($FromDir) {
     function Get-Release {
         param([string]$RepoName, [string]$Tag)
         $uri = if ($Tag) { "https://api.github.com/repos/$RepoName/releases/tags/$Tag" } else { "https://api.github.com/repos/$RepoName/releases/latest" }
+        # C5-L6: the release JSON used to be fetched with
+        # Invoke-RestMethod, which holds the whole body in memory
+        # with no size check -- the one small download with no cap
+        # (upgrade caps the release JSON at 10 MiB). Fetch to a
+        # file and size-check it like the other small downloads.
+        $releaseFile = Join-Path $Stage "release.json"
         try {
-            return Invoke-RestMethod -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing -TimeoutSec 30
+            Invoke-WebRequest -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile $releaseFile
+            Test-DownloadSize -File $releaseFile -MaxBytes 10485760 -Label "release JSON"
+            return Get-Content -Path $releaseFile -Raw | ConvertFrom-Json
         } catch {
             return $null
+        } finally {
+            if (Test-Path $releaseFile) { Remove-Item $releaseFile -Force -ErrorAction SilentlyContinue }
         }
     }
     if (-not $Version) {
@@ -390,6 +548,9 @@ if ($FromDir) {
     # (platform\, runtime\, compilers\, optimizers\, tools\).
     Test-ZipSize -ZipPath (Join-Path $Stage $toolsArchive) -Label $toolsArchive
     Expand-Archive -Path (Join-Path $Stage $toolsArchive) -DestinationPath $Stage -Force
+    # C5-L12: refuse a symlinked entry in the extracted stage,
+    # like install.sh's check_stage_symlinks after extraction.
+    Test-NoStageSymlinks -Path $Stage -Label "the release archive"
     Move-Item (Join-Path $Stage "bin-extract\aixfy.exe") (Join-Path $Stage "aixfy.exe")
     Remove-Item (Join-Path $Stage "bin-extract") -Recurse -Force
     Remove-Item (Join-Path $Stage $archive), (Join-Path $Stage $toolsArchive) -Force
@@ -781,7 +942,19 @@ Write-Host ""
 & $exePath --help | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "$exePath --help failed (exit $LASTEXITCODE)." }
 Write-Host "Verified: $exePath runs."
-if ($env:Path -like "*$InstallDir*") {
+# C5-L9: the session-PATH add above was fixed in FIMP-24 to split
+# on ';' and compare entries exactly, because the substring check
+# matched any entry merely containing the dir (e.g.
+# C:\tools\aixfy2) -- but this final verification still used the
+# substring form, so with C:\tools\aixfy2 on PATH it ran THAT
+# install's `aixfy --help` and printed "Verified" even though
+# THIS install's dir is not on PATH. Compare entries exactly,
+# like the session-add check (and like install.sh's
+# already_on_path), so a dir merely containing this one never
+# counts -- and a dir carrying [ ] never misbehaves, since
+# -contains is not a wildcard match.
+$sessionVerifyEntries = ($env:Path -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') })
+if ($sessionVerifyEntries -contains $InstallDir) {
     aixfy --help | Out-Null
     if ($LASTEXITCODE -eq 0) { Write-Host "Verified: 'aixfy' works from this shell." }
 }

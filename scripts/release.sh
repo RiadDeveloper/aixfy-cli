@@ -603,9 +603,10 @@ Available for Linux, Windows, macOS, and Android (Termux)."
 # source release deleted by --replace while the mirror delete
 # failed. Everything below tracks what this run changed, and the
 # ERR trap armed just before the first mutation rolls it back:
-# releases this run created are deleted again, tags this run pushed
-# are deleted again (unless the tag already existed before this
-# run — a pre-existing tag is left alone and reported). A --replace
+# releases this run created are deleted again, and tags this run
+# pushed are restored to the commit they pointed at before the
+# run (or deleted again when the run created them) — a tag the run
+# re-pointed is never "left as-is" at its new target. A --replace
 # deletion cannot be undone, so the failure message names exactly
 # which repo lost its old release and says to re-run with --replace.
 SOURCE_REPO="RiadDeveloper/aixfy-cli-go"
@@ -615,11 +616,19 @@ SOURCE_TAG_PUSHED=false
 MIRROR_TAG_PUSHED=false
 SOURCE_RELEASE_DELETED=false
 MIRROR_RELEASE_DELETED=false
-SOURCE_TAG_PREEXISTED=false
-MIRROR_TAG_PREEXISTED=false
 tag_exists() { gh api "repos/$1/git/ref/tags/$VERSION" >/dev/null 2>&1; }
-if tag_exists "$SOURCE_REPO"; then SOURCE_TAG_PREEXISTED=true; fi
-if tag_exists "$MIRROR_REPO"; then MIRROR_TAG_PREEXISTED=true; fi
+# C5-L8: record each tag's pre-run target BEFORE anything
+# changes. The old rollback keyed on "pre-existed" and left a
+# pre-existing tag alone — but the run itself re-points the tag
+# (git tag -f + push, in the --replace path after deleting the
+# old tag, and in the normal path over the old target), so
+# "pre-existing" did not mean "untouched": a mid-publish failure
+# left the mirror tag re-pointed at the new HEAD with no release
+# while reporting it was "left as-is". With the old target
+# recorded, rollback restores it instead.
+tag_sha() { gh api "repos/$1/git/ref/tags/$VERSION" --jq '.object.sha' 2>/dev/null || true; }
+SOURCE_TAG_OLD_SHA="$(tag_sha "$SOURCE_REPO")"
+MIRROR_TAG_OLD_SHA="$(tag_sha "$MIRROR_REPO")"
 # Pre-flight: both repos must be reachable and authenticated BEFORE
 # anything is deleted or pushed — a dead token or network must fail
 # here, while nothing has changed yet, not halfway through.
@@ -638,18 +647,29 @@ rollback_publish() {
   if $SOURCE_RELEASE_CREATED; then
     echo "Rollback: deleting the release this run created on $SOURCE_REPO ..." >&2
     gh release delete "$VERSION" --repo "$SOURCE_REPO" --yes --cleanup-tag >/dev/null 2>&1 || { echo "Error: rollback could NOT delete release $VERSION on $SOURCE_REPO — it is still published there." >&2; rb_failed=1; }
-  elif $SOURCE_TAG_PUSHED && ! $SOURCE_TAG_PREEXISTED; then
-    gh api -X DELETE "repos/$SOURCE_REPO/git/refs/tags/$VERSION" >/dev/null 2>&1 || { echo "Error: rollback could NOT delete tag $VERSION on $SOURCE_REPO — it still points at HEAD with no release." >&2; rb_failed=1; }
   elif $SOURCE_TAG_PUSHED; then
-    echo "Note: tag $VERSION on $SOURCE_REPO already existed before this run — left as-is (it points at HEAD, with no release attached)." >&2
+    # The run re-pointed this tag at the new HEAD (and, in the
+    # --replace path, deleted the old tag first) — restore the
+    # pre-run target, or delete the tag when the run created it.
+    # The old commit is in local history, so a force-push of the
+    # recorded sha restores it exactly.
+    if [ -n "$SOURCE_TAG_OLD_SHA" ]; then
+      echo "Rollback: restoring tag $VERSION on $SOURCE_REPO to its pre-run target $SOURCE_TAG_OLD_SHA ..." >&2
+      git push "https://github.com/$SOURCE_REPO.git" "$SOURCE_TAG_OLD_SHA:refs/tags/$VERSION" --force >/dev/null 2>&1 || { echo "Error: rollback could NOT restore tag $VERSION on $SOURCE_REPO to $SOURCE_TAG_OLD_SHA — it still points at HEAD with no release. Restore it by hand: git push https://github.com/$SOURCE_REPO.git $SOURCE_TAG_OLD_SHA:refs/tags/$VERSION --force" >&2; rb_failed=1; }
+    else
+      gh api -X DELETE "repos/$SOURCE_REPO/git/refs/tags/$VERSION" >/dev/null 2>&1 || { echo "Error: rollback could NOT delete tag $VERSION on $SOURCE_REPO — it still points at HEAD with no release." >&2; rb_failed=1; }
+    fi
   fi
   if $MIRROR_RELEASE_CREATED; then
     echo "Rollback: deleting the release this run created on $MIRROR_REPO ..." >&2
     gh release delete "$VERSION" --repo "$MIRROR_REPO" --yes --cleanup-tag >/dev/null 2>&1 || { echo "Error: rollback could NOT delete release $VERSION on $MIRROR_REPO — it is still published there." >&2; rb_failed=1; }
-  elif $MIRROR_TAG_PUSHED && ! $MIRROR_TAG_PREEXISTED; then
-    gh api -X DELETE "repos/$MIRROR_REPO/git/refs/tags/$VERSION" >/dev/null 2>&1 || { echo "Error: rollback could NOT delete tag $VERSION on $MIRROR_REPO — it still points at HEAD with no release." >&2; rb_failed=1; }
   elif $MIRROR_TAG_PUSHED; then
-    echo "Note: tag $VERSION on $MIRROR_REPO already existed before this run — left as-is (it points at HEAD, with no release attached)." >&2
+    if [ -n "$MIRROR_TAG_OLD_SHA" ]; then
+      echo "Rollback: restoring tag $VERSION on $MIRROR_REPO to its pre-run target $MIRROR_TAG_OLD_SHA ..." >&2
+      git push "https://github.com/$MIRROR_REPO.git" "$MIRROR_TAG_OLD_SHA:refs/tags/$VERSION" --force >/dev/null 2>&1 || { echo "Error: rollback could NOT restore tag $VERSION on $MIRROR_REPO to $MIRROR_TAG_OLD_SHA — it still points at HEAD with no release. Restore it by hand: git push https://github.com/$MIRROR_REPO.git $MIRROR_TAG_OLD_SHA:refs/tags/$VERSION --force" >&2; rb_failed=1; }
+    else
+      gh api -X DELETE "repos/$MIRROR_REPO/git/refs/tags/$VERSION" >/dev/null 2>&1 || { echo "Error: rollback could NOT delete tag $VERSION on $MIRROR_REPO — it still points at HEAD with no release." >&2; rb_failed=1; }
+    fi
   fi
   if $SOURCE_RELEASE_DELETED || $MIRROR_RELEASE_DELETED; then
     echo "Error: --replace had already deleted the previous release on$(if $SOURCE_RELEASE_DELETED; then echo " $SOURCE_REPO"; fi)$(if $MIRROR_RELEASE_DELETED; then echo " $MIRROR_REPO"; fi) — a deleted release cannot be restored by rollback. Re-run ./scripts/release.sh $VERSION --replace to recreate both releases from the freshly built archives in dist-release/." >&2

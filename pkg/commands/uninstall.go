@@ -135,6 +135,20 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 		return 0
 	}
 
+	// C5-L4: uninstall shares no exclusion with the other
+	// mutators, and it RemoveAlls the install root — so it must
+	// refuse while an install, an upgrade, or a build holds the
+	// install. (What this does NOT cover: uninstall takes no
+	// lock of its own, so an install/upgrade/build that starts
+	// after this check can still race the removal, and a build
+	// that never takes the build lock is invisible to the marker
+	// scan. The check is a refusal, not a global lock — see the
+	// concurrency contract in install.sh.)
+	if err := u.checkNoLiveMutators(installRoot); err != nil {
+		u.lgr.Err(err.Error())
+		return 1
+	}
+
 	u.lgr.Info("This will remove:")
 	for _, t := range targets {
 		if t.path == "" {
@@ -580,6 +594,39 @@ func (u *UninstallCommand) stopGradleDaemons(gradleHome string) {
 	}
 }
 
+// checkNoLiveMutators refuses the uninstall while another
+// operation is mutating the install: a live installer lock next
+// to the install root, a live upgrade lock (in the install root
+// or the data dir — the upgrade lock lives in the AIXFY home
+// dir, which is the install root in portable mode and a separate
+// data dir otherwise), or a live build marker. A stale lock or
+// marker (dead owner) never blocks the uninstall — its leftover
+// is removed with the install (see collectTargets).
+func (u *UninstallCommand) checkNoLiveMutators(installRoot string) error {
+	if held, owner := installerLockHeld(installRoot); held {
+		lockDir := installRoot + ".lock"
+		if owner != "" {
+			return fmt.Errorf("another aixfy install into %s is already running (lock %s, pid %s); wait for it to finish before uninstalling, or delete %s if that install crashed", installRoot, lockDir, owner, lockDir)
+		}
+		return fmt.Errorf("another aixfy install into %s is already running (lock %s, no owner pid yet); wait for it to finish before uninstalling, or delete %s if that install crashed", installRoot, lockDir, lockDir)
+	}
+	seen := map[string]bool{}
+	for _, dir := range []string{installRoot, u.fs.AIXFYHomeDir} {
+		if dir == "" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		lockPath := filepath.Join(dir, upgradeLockFileName)
+		if held, owner := globalLockHeldByOther(lockPath); held {
+			return fmt.Errorf("another aixfy upgrade is already running (lock %s, owner PID %s); wait for it to finish before uninstalling, or delete %s if that upgrade crashed", lockPath, owner, lockPath)
+		}
+	}
+	if err := checkNoLiveBuildMarkers(u.fs.AIXFYHomeDir, "uninstalling the tool tree"); err != nil {
+		return err
+	}
+	return nil
+}
+
 // collectTargets finds everything the uninstall removes. The
 // install root is the directory of the running binary when it
 // holds a tool tree — never the working directory: a source
@@ -647,6 +694,14 @@ func (u *UninstallCommand) collectTargets(exePath string) ([]uninstallTarget, st
 	if stageDir := installRoot + ".tmp"; isSafeToRemove(stageDir) {
 		if _, err := os.Stat(stageDir); err == nil {
 			targets = append(targets, uninstallTarget{path: stageDir, what: "leftover install stage dir"})
+		}
+	}
+
+	// A leftover installer lock dir (<install root>.lock) from an
+	// interrupted install.
+	if lockDir := installRoot + ".lock"; isSafeToRemove(lockDir) {
+		if _, err := os.Stat(lockDir); err == nil {
+			targets = append(targets, uninstallTarget{path: lockDir, what: "leftover install lock"})
 		}
 	}
 
@@ -731,12 +786,43 @@ func isSafeToRemove(dir string) bool {
 	if filepath.Dir(clean) == clean {
 		return false
 	}
+	// C5-L2: never RemoveAll a system directory itself.
+	if isSystemRoot(dir) {
+		return false
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		if rel, err := filepath.Rel(normalizePathForCompare(dir), normalizePathForCompare(home)); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return false
 		}
 	}
 	return true
+}
+
+// isSystemRoot reports whether dir IS a well-known system
+// directory itself (C5-L2): /usr, /usr/local, /opt, /var, /etc,
+// /bin, /sbin, /lib, /lib64 on Unix, /System and /Library on
+// macOS, C:\Windows, C:\Program Files, C:\Program Files (x86),
+// C:\ProgramData on Windows. A subdirectory of one (e.g.
+// /usr/local/aixfy, the deliberate system-wide install) is NOT
+// a system root and stays allowed — only the exact dir is the
+// hazard, because uninstalling it would RemoveAll the whole
+// system tree. Compared on the cleaned, case-folded form with
+// separators normalised, so a Windows spelling is refused on
+// any OS and vice versa.
+var systemRootDenyList = []string{
+	"/usr", "/usr/local", "/opt", "/var", "/etc", "/bin", "/sbin",
+	"/lib", "/lib64", "/system", "/library", "/private/var",
+	"c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata",
+}
+
+func isSystemRoot(dir string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(filepath.Clean(dir), `\`, "/"))
+	for _, denied := range systemRootDenyList {
+		if norm == denied {
+			return true
+		}
+	}
+	return false
 }
 
 // filterPathSegments drops every ';'-separated segment of a

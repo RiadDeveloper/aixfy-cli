@@ -1138,7 +1138,7 @@ func TestInstallPs1Cycle3Guards(t *testing.T) {
 	for _, want := range []string{
 		"[IO.Path]::IsPathRooted($InstallDir)",
 		"[IO.Path]::GetPathRoot($fullInstallDir)",
-		"[IO.Path]::GetFullPath($env:USERPROFILE)",
+		"Resolve-LinkPath $env:USERPROFILE",
 		"Refusing to install into",
 		`@("C:\Temp")`,
 		"$env:TEMP",
@@ -1161,9 +1161,11 @@ func TestInstallPs1Cycle3Guards(t *testing.T) {
 	// C3-L2: every network call bounded — 30s for the API lookup,
 	// 30 minutes for the archive downloads. C4-L4: the four small
 	// downloads (.sha256 x2, manifest, .sig) carry -TimeoutSec 30
-	// instead, so only the two archives keep 1800.
-	if strings.Count(text, "Invoke-RestMethod -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing -TimeoutSec 30") != 1 {
-		t.Error("install.ps1 Get-Release must bound its API call with -TimeoutSec 30 (C3-L2)")
+	// instead, so only the two archives keep 1800. C5-L6: the
+	// release-JSON fetch goes to a file and is size-checked, so
+	// it is an Invoke-WebRequest, not an Invoke-RestMethod.
+	if strings.Count(text, "Invoke-WebRequest -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile $releaseFile") != 1 {
+		t.Error("install.ps1 Get-Release must bound its API call with -TimeoutSec 30 and fetch to a file (C3-L2, C5-L6)")
 	}
 	if strings.Count(text, "-TimeoutSec 1800") != 2 {
 		t.Errorf("install.ps1 must bound only the 2 archive downloads with -TimeoutSec 1800 (C3-L2, C4-L4), found %d", strings.Count(text, "-TimeoutSec 1800"))
@@ -1201,8 +1203,8 @@ func TestInstallPs1Cycle4Guards(t *testing.T) {
 	// shared-dir side the same way as the install-dir side --
 	// GetFullPath preserves a trailing separator, so a $env:TEMP
 	// spelled "C:\Temp\" never matched the TrimEnd'd install dir.
-	if !strings.Contains(text, "[IO.Path]::GetFullPath($shared).TrimEnd('\\', '/')") {
-		t.Error("install.ps1 shared-temp comparison must TrimEnd the GetFullPath($shared) side (C4-L7)")
+	if !strings.Contains(text, "(Resolve-LinkPath $shared).TrimEnd('\\', '/')") {
+		t.Error("install.ps1 shared-temp comparison must TrimEnd the Resolve-LinkPath($shared) side (C4-L7, C5-M2)")
 	}
 	// C4-L4: the four small downloads carry -TimeoutSec 30 (the
 	// count is pinned in TestInstallPs1Cycle3Guards); the
@@ -1228,8 +1230,8 @@ func TestInstallPs1Cycle4Guards(t *testing.T) {
 	if strings.Count(text, "Test-DownloadSize -File (Join-Path $Stage $toolsArchive) -MaxBytes 2147483648") != 1 {
 		t.Error("install.ps1 must cap the tools archive download at 2 GiB (C4-L5)")
 	}
-	if strings.Count(text, "-MaxBytes 10485760") != 4 {
-		t.Errorf("install.ps1 must cap all 4 small downloads at 10 MiB (C4-L5), found %d", strings.Count(text, "-MaxBytes 10485760"))
+	if strings.Count(text, "-MaxBytes 10485760") != 5 {
+		t.Errorf("install.ps1 must cap all 4 small downloads plus the release JSON at 10 MiB (C4-L5, C5-L6), found %d", strings.Count(text, "-MaxBytes 10485760"))
 	}
 	if !strings.Contains(text, "if ($total -gt 1073741824)") {
 		t.Error("install.ps1 Test-ZipSize must refuse an archive over the 1 GiB uncompressed limit (C4-L5)")

@@ -32,8 +32,14 @@ func TestReleaseShUsesExplicitRepos(t *testing.T) {
 	if !strings.Contains(text, `git push "https://github.com/$SOURCE_REPO.git" "$VERSION" --force`) {
 		t.Error("release.sh must push the tag to the explicit source repo URL (C3-L7)")
 	}
-	if strings.Contains(text, "git push") && strings.Count(text, "git push") != 2 {
-		t.Errorf("release.sh has %d git push calls, want exactly 2 (source + mirror)", strings.Count(text, "git push"))
+	// Exactly two publish pushes (source + mirror); the two
+	// rollback restore pushes (C5-L8) push a recorded old sha to
+	// refs/tags/, not "$VERSION", so they are not counted here.
+	if strings.Count(text, `git push "https://github.com/$SOURCE_REPO.git" "$VERSION" --force`) != 1 {
+		t.Errorf("release.sh must push the tag to the source repo exactly once, found %d", strings.Count(text, `git push "https://github.com/$SOURCE_REPO.git" "$VERSION" --force`))
+	}
+	if strings.Count(text, `git push "https://github.com/RiadDeveloper/aixfy-cli.git" "$VERSION" --force`) != 1 {
+		t.Errorf("release.sh must push the tag to the mirror repo exactly once, found %d", strings.Count(text, `git push "https://github.com/RiadDeveloper/aixfy-cli.git" "$VERSION" --force`))
 	}
 
 	// The source `gh release create` (the one before
@@ -68,5 +74,71 @@ func TestReleaseShUsesExplicitRepos(t *testing.T) {
 	}
 	if !strings.Contains(text, `gh release view "$VERSION" --repo "$SOURCE_REPO"`) {
 		t.Error("release.sh Done line must view the release on $SOURCE_REPO (C3-L7)")
+	}
+}
+
+// TestReleaseShRollbackRestoresMovedTag (C5-L8): rollback must
+// restore a tag the run re-pointed to its pre-run target —
+// "pre-existing → left as-is" was wrong for a tag the run itself
+// deleted and re-pushed (in the --replace path) or force-pushed
+// over (in the normal path). The old target is recorded with gh
+// api before anything changes, and rollback force-pushes that
+// sha back; a tag the run created (no pre-run target) is deleted
+// instead. No live release is published here; this guards the
+// script text.
+func TestReleaseShRollbackRestoresMovedTag(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot, "scripts", "release.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+
+	// The pre-run target is recorded for both repos before any
+	// mutation (the flag is set next to the other publish state,
+	// before the pre-flight checks).
+	for _, want := range []string{
+		`SOURCE_TAG_OLD_SHA="$(tag_sha "$SOURCE_REPO")"`,
+		`MIRROR_TAG_OLD_SHA="$(tag_sha "$MIRROR_REPO")"`,
+		`tag_sha() { gh api "repos/$1/git/ref/tags/$VERSION"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("release.sh rollback (C5-L8) is missing %q", want)
+		}
+	}
+	// Rollback restores the recorded target on both repos (a
+	// force-push of the old sha to refs/tags/), and deletes the
+	// tag only when the run created it (no old sha).
+	for _, want := range []string{
+		`git push "https://github.com/$SOURCE_REPO.git" "$SOURCE_TAG_OLD_SHA:refs/tags/$VERSION" --force`,
+		`git push "https://github.com/$MIRROR_REPO.git" "$MIRROR_TAG_OLD_SHA:refs/tags/$VERSION" --force`,
+		"restoring tag $VERSION on $SOURCE_REPO to its pre-run target",
+		"restoring tag $VERSION on $MIRROR_REPO to its pre-run target",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("release.sh rollback (C5-L8) is missing %q", want)
+		}
+	}
+	// The old lie is gone: no branch reports a re-pointed tag as
+	// "left as-is", and the pre-existed flag it keyed on is gone.
+	// (The phrase survives only in the comments describing the
+	// fix itself, not in any rollback message.)
+	if strings.Contains(text, "already existed before this run — left as-is") {
+		t.Error("release.sh rollback must not leave a re-pointed tag 'as-is' (C5-L8)")
+	}
+	if strings.Contains(text, "TAG_PREEXISTED") {
+		t.Error("release.sh must not key rollback on TAG_PREEXISTED any more — the pre-run target is what rollback restores (C5-L8)")
+	}
+	// The restore must happen inside rollback_publish (after the
+	// release-delete branch, before the --replace note), not
+	// somewhere the ERR trap never reaches.
+	rbStart := strings.Index(text, "rollback_publish() {")
+	restore := strings.Index(text, "$SOURCE_TAG_OLD_SHA:refs/tags/$VERSION")
+	replaceNote := strings.Index(text, "SOURCE_RELEASE_DELETED || $MIRROR_RELEASE_DELETED")
+	if rbStart < 0 || restore < 0 || restore < rbStart || (replaceNote > 0 && restore > replaceNote) {
+		t.Error("release.sh tag restore must live inside rollback_publish (C5-L8)")
 	}
 }

@@ -52,7 +52,7 @@
 # non-TTY it does what the flag says. The edit is an idempotent,
 # clearly-marked block — running the installer twice never duplicates
 # it. bash -> ~/.bashrc (or ~/.bash_profile when that exists / macOS),
-# zsh -> ~/.zshrc, fish -> ~/.config/fish/config.fish.
+# zsh -> ~/.zshrc, fish -> ${XDG_CONFIG_HOME:-~/.config}/fish/config.fish.
 #
 # The installer NEVER installs a JDK. If javac is missing it says so
 # and tells you where to get one (Adoptium Temurin 17+); aixfy needs
@@ -118,7 +118,14 @@ if [ -n "$VERSION" ]; then
   # (" 1.0.0 ") normalises the same way normalizeReleaseTag and
   # install.ps1 accept it; without the trim the shape check below
   # rejects it for the space.
-  VERSION="$(printf '%s' "$VERSION" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  # C5-L3: sed works line by line, so a LEADING newline survives
+  # the trim as an empty first line (command substitution strips
+  # only trailing newlines) and the shape check rejects the
+  # version for the whitespace — while TrimSpace/Trim() strip
+  # newlines on both ends. Fold newlines to spaces first, so the
+  # sed trim sees them; an interior newline becomes a space and
+  # is still rejected by the shape check below.
+  VERSION="$(printf '%s' "$VERSION" | tr '\n' ' ' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
   if [ -z "$VERSION" ]; then
     echo "Error: invalid version '$VERSION' — use a plain version number like 1.0.0."
     exit 1
@@ -256,17 +263,107 @@ if [ "${INSTALL_DIR#/}" = "$INSTALL_DIR" ]; then
   echo "Error: refusing to install into '$INSTALL_DIR' — --install-dir must be an absolute path (a relative install can never be uninstalled: aixfy uninstall refuses relative paths)."
   exit 1
 fi
+
+# C5-M2: resolve_path_symlinks <abs-path>: resolve every symlink
+# component of an absolute path, without realpath (stock macOS
+# has none). canonical_install_dir is purely lexical, so it
+# cannot do this: $HOME/link (→ a shared temp dir) canonicalises
+# to $HOME/link and passes the guard, and $HOME/link/../evil
+# canonicalises to $HOME/evil while the filesystem resolves it
+# through the link. This walks the path segment by segment,
+# following each symlink it meets — including ".." segments,
+# which pop against the already-resolved prefix, so they resolve
+# through the link too. readlink (BSD and GNU both) reads one
+# link; a relative target resolves against the link's parent.
+# A symlink loop (or a link readlink cannot read) fails closed
+# instead of returning an unverified path.
+resolve_path_symlinks() {
+  local _todo="$1" _stack="" _seg _rest _target _resolved _guard=0
+  if ! command -v readlink >/dev/null 2>&1; then
+    echo "Error: cannot resolve symlinks in '$_todo' — readlink is not on PATH, so the install dir cannot be verified." >&2
+    return 1
+  fi
+  # Strip a leading slash: the first segment is empty and skipped.
+  _todo="${_todo#/}"
+  while [ -n "$_todo" ]; do
+    _guard=$((_guard + 1))
+    if [ "$_guard" -gt 500 ]; then
+      echo "Error: too many symlink hops while resolving '$1' — the path may contain a symlink loop." >&2
+      return 1
+    fi
+    _seg="${_todo%%/*}"
+    if [ "$_todo" = "$_seg" ]; then _rest=""; else _rest="${_todo#*/}"; fi
+    case "$_seg" in
+      ""|".") _todo="$_rest"; continue ;;
+      "..")
+        # Pop the last resolved segment; past the root there is
+        # nothing to pop.
+        case "$_stack" in
+          */*) _stack="${_stack%/*}" ;;
+          *) _stack="" ;;
+        esac
+        _todo="$_rest"
+        continue
+        ;;
+    esac
+    if [ -n "$_stack" ]; then _stack="$_stack/$_seg"; else _stack="$_seg"; fi
+    _resolved="/$_stack"
+    if [ -L "$_resolved" ]; then
+      _target="$(readlink "$_resolved" 2>/dev/null || true)"
+      if [ -z "$_target" ]; then
+        echo "Error: cannot read the symlink at '$_resolved' while resolving '$1'." >&2
+        return 1
+      fi
+      # Drop the link component, then queue its target (plus
+      # whatever is left) for the same segment-by-segment walk —
+      # a target carrying ".." or a further link resolves
+      # against the resolved prefix, not lexically.
+      case "$_stack" in
+        */*) _stack="${_stack%/*}" ;;
+        *) _stack="" ;;
+      esac
+      case "$_target" in
+        /*)
+          _stack=""
+          _target="${_target#/}"
+          ;;
+      esac
+      if [ -n "$_rest" ]; then _todo="$_target/$_rest"; else _todo="$_target"; fi
+    else
+      _todo="$_rest"
+    fi
+  done
+  if [ -n "$_stack" ]; then printf '%s' "/$_stack"; else printf '%s' "/"; fi
+}
+
+# resolve_install_path <path>: the fully resolved absolute form
+# of a path for the guard below — lexical "." / ".." first, then
+# symlinks via realpath -m where it exists, else via
+# resolve_path_symlinks (C5-M2). The lexical pass runs only on
+# the realpath branch: realpath -m resolves ".." through links
+# itself, while the no-realpath branch must feed the RAW path to
+# the resolver (a lexical pass first would collapse link/../evil
+# to /evil's sibling before the link was ever seen).
+resolve_install_path() {
+  if command -v realpath >/dev/null 2>&1; then
+    local _lex
+    _lex="$(canonical_install_dir "$1")"
+    realpath -m "$_lex" 2>/dev/null || printf '%s' "$_lex"
+  else
+    resolve_path_symlinks "$1"
+  fi
+}
+
 _home_no_slash="$HOME"
 while [ "${#_home_no_slash}" -gt 1 ] && [ "${_home_no_slash%/}" != "$_home_no_slash" ]; do _home_no_slash="${_home_no_slash%/}"; done
 # The guard compares canonical forms on both sides: the install
 # dir (above) and home (here), each resolved through realpath -m
-# where available so a symlinked spelling is caught too.
-_resolved_install_dir="$(canonical_install_dir "$INSTALL_DIR")"
-_resolved_home="$(canonical_install_dir "$_home_no_slash")"
-if command -v realpath >/dev/null 2>&1; then
-  _resolved_install_dir="$(realpath -m "$_resolved_install_dir" 2>/dev/null || printf '%s' "$_resolved_install_dir")"
-  _resolved_home="$(realpath -m "$_resolved_home" 2>/dev/null || printf '%s' "$_resolved_home")"
-fi
+# where available so a symlinked spelling is caught too — and
+# through resolve_path_symlinks where realpath is absent (C5-M2:
+# stock macOS has no realpath, and the lexical canonicaliser
+# cannot see through a link).
+_resolved_install_dir="$(resolve_install_path "$INSTALL_DIR")" || { echo "Error: cannot verify the install dir '$INSTALL_DIR' — refusing to install into a path whose symlinks cannot be resolved."; exit 1; }
+_resolved_home="$(resolve_install_path "$_home_no_slash")" || { echo "Error: cannot verify your home directory '$_home_no_slash' — refusing to install into a path whose symlinks cannot be resolved."; exit 1; }
 if [ "$_resolved_install_dir" = "/" ] || [ "$_resolved_install_dir" = "$_resolved_home" ]; then
   echo "Error: refusing to install into '$INSTALL_DIR' — aixfy uninstall can never remove \$HOME, the filesystem root, or an ancestor of home; pick a directory under your home (the default is \$HOME/.aixfy)."
   exit 1
@@ -289,14 +386,34 @@ fi
 # refuses $TEMP/$TMP. Refuse both here too.
 _shared_tmpdir=""
 if [ -n "${TMPDIR:-}" ]; then
-  _shared_tmpdir="$(canonical_install_dir "$TMPDIR")"
-  if command -v realpath >/dev/null 2>&1; then
-    _shared_tmpdir="$(realpath -m "$_shared_tmpdir" 2>/dev/null || printf '%s' "$_shared_tmpdir")"
-  fi
+  _shared_tmpdir="$(resolve_install_path "$TMPDIR")" || { echo "Error: cannot verify \$TMPDIR '$TMPDIR' — refusing to install into a path whose symlinks cannot be resolved."; exit 1; }
 fi
-for _shared in /tmp /var/tmp /private/tmp /dev/shm $_shared_tmpdir; do
-  if [ -n "$_shared" ] && [ "$_resolved_install_dir" = "$_shared" ]; then
+for _shared in /tmp /var/tmp /private/tmp /dev/shm; do
+  if [ "$_resolved_install_dir" = "$_shared" ]; then
     echo "Error: refusing to install into '$INSTALL_DIR' — it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy)."
+    exit 1
+  fi
+done
+# C5-L1: $TMPDIR is compared as a single quoted word, not spliced
+# into the loop list — a $TMPDIR containing a space used to be
+# word-split there ("/tmp/my dir" became "/tmp/my" and "dir"),
+# so installing into exactly $TMPDIR proceeded.
+if [ -n "$_shared_tmpdir" ] && [ "$_resolved_install_dir" = "$_shared_tmpdir" ]; then
+  echo "Error: refusing to install into '$INSTALL_DIR' — it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy)."
+  exit 1
+fi
+# C5-L2: system directories themselves are refused too — the
+# installer is per-user, no sudo, yet --install-dir /usr/local
+# used to scatter the tool tree into /usr/local, and a later
+# `aixfy uninstall` would RemoveAll the whole system tree. Only
+# the system dir ITSELF is refused (exact equality, never a
+# prefix match): a deliberate system-wide install into a
+# subdirectory such as /usr/local/aixfy stays allowed, and
+# uninstall refuses the bare system dirs the same way
+# (isSafeToRemove in pkg/commands/uninstall.go).
+for _sys in /usr /usr/local /opt /var /etc /bin /sbin /lib /lib64 /System /Library; do
+  if [ "$_resolved_install_dir" = "$_sys" ]; then
+    echo "Error: refusing to install into '$INSTALL_DIR' — it is a system directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy), or a subdirectory of the system dir (e.g. /usr/local/aixfy)."
     exit 1
   fi
 done
@@ -371,11 +488,14 @@ verify_checksum() {
 # (the repo is private). C3-L2: a hung connection used to hang the
 # install forever (curl has no timeout by default) — bound the
 # small API calls at 30s, mirroring upgrade's 30s httpClient.
+# C5-L6: capped at 10 MiB like github_small — the release JSON
+# was the one small download with no size cap, and an unbounded
+# body would stream into the install for the whole 30 s.
 github_api() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL --connect-timeout 30 --max-time 30 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com$1"
+    curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com$1"
   else
-    curl -fsSL --connect-timeout 30 --max-time 30 -H "Accept: application/vnd.github+json" "https://api.github.com$1"
+    curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Accept: application/vnd.github+json" "https://api.github.com$1"
   fi
 }
 
@@ -490,40 +610,189 @@ check_stage_symlinks() {
 # lock left by a crashed run can be recognised as stale and
 # stolen — a live owner refuses loudly instead. `aixfy upgrade`
 # already serialises the same way on upgrade.lock.
+# C5-L4 concurrency contract: this lock serialises install-vs-
+# install only. Install-vs-upgrade and install-vs-build are
+# covered by probes, not by a shared lock — the installer probes
+# upgrade.lock and live build markers before taking its lock
+# (probe_other_mutators), `aixfy upgrade` probes this lock before
+# fetching, and `aixfy uninstall` refuses while any of the three
+# is held. What the probes do NOT cover: two mutators started at
+# the same instant can both pass their probes before either takes
+# its lock, and uninstall takes no lock of its own, so an install
+# started after uninstall's check can still race the removal.
+# The probes catch sequential overlap, not a simultaneous start.
+# _lock_mtime <path>: epoch mtime of a file/dir, or 0 when it
+# cannot be read. Linux stat -c %Y first, macOS stat -f %m second.
+_lock_mtime() {
+  local _m
+  _m="$(stat -c %Y "$1" 2>/dev/null || true)"
+  if [ -n "$_m" ]; then printf '%s' "$_m"; return 0; fi
+  _m="$(stat -f %m "$1" 2>/dev/null || true)"
+  if [ -n "$_m" ]; then printf '%s' "$_m"; return 0; fi
+  printf '0'
+}
+
+# _lock_pid: the owner pid recorded in the install lock (first
+# line of the pid file — the file also carries an epoch timestamp
+# on the second line, C5-M1), or empty when the file is missing,
+# empty, or unparseable.
+_lock_pid() {
+  local _p
+  _p="$(sed -n '1p' "$INSTALL_LOCK_DIR/pid" 2>/dev/null || true)"
+  case "$_p" in
+    ''|*[!0-9]*) printf '' ;;
+    *) printf '%s' "$_p" ;;
+  esac
+}
+
+# _lock_age: age of the install lock dir in seconds. 0 when the
+# time cannot be read — which reads as "fresh", i.e. held: failing
+# open would steal a lock whose age is unknown.
+_lock_age() {
+  local _now _mtime
+  _now="$(date +%s 2>/dev/null || printf '0')"
+  _mtime="$(_lock_mtime "$INSTALL_LOCK_DIR")"
+  if [ "$_now" -gt 0 ] && [ "$_mtime" -gt 0 ] && [ "$_now" -ge "$_mtime" ]; then
+    printf '%s' "$((_now - _mtime))"
+  else
+    printf '0'
+  fi
+}
+
+# probe_other_mutators: refuse while an upgrade or a build is
+# mutating this install (C5-L4). The upgrade lock lives in the
+# install root (the AIXFY home dir in portable mode) and the
+# build markers too; a stale (dead-pid) lock or marker never
+# blocks the install. This is a probe, not a global lock: the
+# upgrade probes the install lock the same way, and uninstall
+# refuses while either lock is held — but two mutators started
+# at the same instant can still both pass their probes, so the
+# probes catch sequential overlap, not a simultaneous start.
+probe_other_mutators() {
+  local _up _upid _umtime _unow _marker _mpid _base
+  _up="$INSTALL_DIR/upgrade.lock"
+  if [ -f "$_up" ]; then
+    _upid="$(sed -n '1p' "$_up" 2>/dev/null || true)"
+    case "$_upid" in
+      ''|*[!0-9]*)
+        # No readable pid: an upgrade that just created its lock
+        # may not have written yet — held while the file is
+        # fresh (the same 10 s grace as the install lock), stale
+        # once it is old.
+        _umtime="$(_lock_mtime "$_up")"
+        _unow="$(date +%s 2>/dev/null || printf '0')"
+        if [ "$_umtime" -gt 0 ] && [ "$_unow" -ge "$_umtime" ] && [ $((_unow - _umtime)) -lt 10 ]; then
+          echo "Error: another aixfy upgrade is already running or just starting (lock $_up, no owner pid yet) — refusing to install while it runs."
+          exit 1
+        fi
+        ;;
+      *)
+        if kill -0 "$_upid" 2>/dev/null; then
+          echo "Error: another aixfy upgrade is already running (lock $_up, pid $_upid) — refusing to install while it runs."
+          exit 1
+        fi
+        ;;
+    esac
+  fi
+  for _marker in "$INSTALL_DIR"/aixfy-build-*.lock; do
+    [ -e "$_marker" ] || continue
+    _base="$(basename "$_marker")"
+    _mpid="${_base#aixfy-build-}"
+    _mpid="${_mpid%.lock}"
+    case "$_mpid" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    if kill -0 "$_mpid" 2>/dev/null; then
+      echo "Error: another aixfy build is already running (marker $_marker, pid $_mpid) — refusing to install while it runs."
+      exit 1
+    fi
+  done
+}
+
 INSTALL_LOCK_DIR="$INSTALL_DIR.lock"
 INSTALL_LOCK_OWNED=false
 acquire_install_lock() {
-  local _pid _attempts=0
-  mkdir -p "$(dirname "$INSTALL_DIR")"
+  local _pid _attempts=0 _seen _seen_pid
+  # C5-L11: a parent component that is a regular file used to
+  # kill the script here with a bare mkdir error under set -e —
+  # no "Error: ..." context, no mention of the install dir.
+  mkdir -p "$(dirname "$INSTALL_DIR")" || { echo "Error: cannot create the parent directory of '$INSTALL_DIR' — a component of its path is not a directory (or it cannot be created); check the --install-dir spelling."; exit 1; }
+  probe_other_mutators
   while true; do
     if mkdir "$INSTALL_LOCK_DIR" 2>/dev/null; then
-      printf '%s' "$$" > "$INSTALL_LOCK_DIR/pid"
+      # C5-M1: the pid file carries the pid AND an epoch
+      # timestamp (second line), so a live pid on an ancient lock
+      # can be recognised as a recycled pid below.
+      printf '%s\n%s\n' "$$" "$(date +%s 2>/dev/null || printf '0')" > "$INSTALL_LOCK_DIR/pid"
       INSTALL_LOCK_OWNED=true
       return 0
     fi
-    # Contended: a live owner means another install is running;
-    # a dead (or missing) owner is a stale lock from a crashed
-    # run — remove it and retry. Bounded, so an unremovable lock
-    # fails loudly instead of spinning forever.
-    _pid="$(cat "$INSTALL_LOCK_DIR/pid" 2>/dev/null || true)"
-    case "$_pid" in
-      ''|*[!0-9]*) _pid="" ;;
-    esac
+    # Contended. C5-M1: the lock is a directory, and the owner's
+    # pid is written as a SEPARATE step after the mkdir — so an
+    # empty or missing pid file does not mean the lock is stale.
+    # It means the holder has not written yet (or stalled in
+    # between): a fresh empty lock is HELD, not stale — the old
+    # code stole it at once, and both installs then raced on the
+    # shared stage. Only an empty lock older than the 10 s grace
+    # is a torn write from a crashed run. A live pid holds the
+    # lock too — except when the lock dir is older than 7 days,
+    # when the pid is a recycled one (the Go locks' liveLockMaxAge
+    # in pkg/commands/buildlock.go).
+    _pid="$(_lock_pid)"
     if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
-      echo "Error: another install into '$INSTALL_DIR' is already running (lock $INSTALL_LOCK_DIR, pid $_pid) — refusing to run two installs into the same directory."
-      exit 1
+      if [ "$(_lock_age)" -gt 604800 ]; then
+        : # stale despite the live pid — fall through to steal it
+      else
+        echo "Error: another install into '$INSTALL_DIR' is already running (lock $INSTALL_LOCK_DIR, pid $_pid) — refusing to run two installs into the same directory."
+        exit 1
+      fi
+    elif [ -z "$_pid" ]; then
+      if [ "$(_lock_age)" -lt 10 ]; then
+        # Grace: the holder may be about to write its pid. Wait
+        # briefly and re-read; only a lock still empty after the
+        # grace may be stolen.
+        sleep 1
+        _pid="$(_lock_pid)"
+        if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+          echo "Error: another install into '$INSTALL_DIR' is already running (lock $INSTALL_LOCK_DIR, pid $_pid) — refusing to run two installs into the same directory."
+          exit 1
+        fi
+        if [ -z "$_pid" ] && [ "$(_lock_age)" -lt 10 ]; then
+          echo "Error: another install into '$INSTALL_DIR' is already running or just starting (lock $INSTALL_LOCK_DIR, no owner pid yet) — refusing to run two installs into the same directory."
+          exit 1
+        fi
+      fi
+      # Still empty and past the grace: a torn write — steal it.
     fi
+    # Bounded, so an unremovable lock fails loudly instead of
+    # spinning forever.
     _attempts=$((_attempts + 1))
     if [ "$_attempts" -ge 3 ]; then
       echo "Error: could not acquire the install lock $INSTALL_LOCK_DIR — remove it by hand once you have checked no install is running."
       exit 1
     fi
-    rm -rf "$INSTALL_LOCK_DIR"
+    # Steal: re-read the pid immediately before removing, and
+    # only remove the exact content just checked — a lock that
+    # changed hands between the read and the rm must not be
+    # deleted out from under its new owner (the Go locks do the
+    # same re-read in acquirePidLock).
+    _seen="$(cat "$INSTALL_LOCK_DIR/pid" 2>/dev/null || true)"
+    _seen_pid="$(printf '%s' "$_seen" | sed -n '1p' 2>/dev/null || true)"
+    case "$_seen_pid" in
+      ''|*[!0-9]*) _seen_pid="" ;;
+    esac
+    if [ "$_seen_pid" != "$_pid" ]; then
+      continue
+    fi
+    # C5-L11: the steal-path rm used to die the same bare way
+    # under set -e when the lock dir could not be removed (e.g.
+    # owned by another user) — fail loudly with the remedy.
+    rm -rf "$INSTALL_LOCK_DIR" || { echo "Error: could not remove the stale install lock $INSTALL_LOCK_DIR — remove it by hand once you have checked no install is running."; exit 1; }
   done
 }
 release_install_lock() {
   if $INSTALL_LOCK_OWNED; then
-    if [ -f "$INSTALL_LOCK_DIR/pid" ] && [ "$(cat "$INSTALL_LOCK_DIR/pid" 2>/dev/null || true)" = "$$" ]; then
+    if [ -f "$INSTALL_LOCK_DIR/pid" ] && [ "$(_lock_pid)" = "$$" ]; then
       rm -rf "$INSTALL_LOCK_DIR"
     fi
     INSTALL_LOCK_OWNED=false
@@ -969,7 +1238,10 @@ RC_FILE=""
 PATH_LINE=""
 case "$USER_SHELL" in
   fish)
-    RC_FILE="$HOME/.config/fish/config.fish"
+    # C5-L10: fish follows the XDG base directory — with
+    # $XDG_CONFIG_HOME set elsewhere, $HOME/.config/fish is a
+    # file fish never reads, so the PATH line landed nowhere.
+    RC_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
     PATH_LINE="set -gx PATH \"$INSTALL_DIR\" \$PATH"
     ;;
   zsh)
@@ -1101,7 +1373,18 @@ if already_on_path || [ "$do_setup" = "yes" ]; then
       echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
     fi
   elif [ "$USER_SHELL" = "zsh" ]; then
-    if env -i HOME="$HOME" zsh -i -c 'aixfy --help' >/dev/null 2>&1; then
+    # C5-L10: the rc file above is ${ZDOTDIR:-$HOME}/.zshrc, but
+    # this check used to run under env -i, which drops ZDOTDIR —
+    # so zsh read $HOME/.zshrc instead of the file just edited
+    # and a correct install printed a false "not on PATH yet"
+    # note. Pass ZDOTDIR through when it is set.
+    if [ -n "${ZDOTDIR:-}" ]; then
+      if env -i HOME="$HOME" ZDOTDIR="$ZDOTDIR" zsh -i -c 'aixfy --help' >/dev/null 2>&1; then
+        echo "Verified: 'aixfy' works from a fresh shell."
+      else
+        echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
+      fi
+    elif env -i HOME="$HOME" zsh -i -c 'aixfy --help' >/dev/null 2>&1; then
       echo "Verified: 'aixfy' works from a fresh shell."
     else
       echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"

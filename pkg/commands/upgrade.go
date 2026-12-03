@@ -45,6 +45,38 @@ var httpDownloadClient = &http.Client{Timeout: 30 * time.Minute}
 // release mirror and carries the same releases.)
 const upgradeRepo = "RiadDeveloper/aixfy-cli"
 
+// upgradeSourceRepo is the source repo, RiadDeveloper/aixfy-cli-go:
+// the installers try it first and fall back to the mirror when a
+// release is missing there (the primary release "vanished twice
+// before"), and `aixfy upgrade` does the same (C5-L7) instead of
+// reading the mirror only.
+const upgradeSourceRepo = "RiadDeveloper/aixfy-cli-go"
+
+// fetchReleaseForRepos fetches a release by tag (or the latest
+// release when tag is "") trying each repo in order, and returns
+// the release plus the repo that answered it. When no repo
+// answers, the first repo's error is returned, so a 404 on the
+// source still reads as "version not found" rather than a
+// fallback error. The caller keeps the repo so error messages
+// can name where the release was (not) found.
+func fetchReleaseForRepos(repos []string, tag, token string, client *http.Client) (*GitHubRelease, string, error) {
+	var firstErr error
+	for _, repo := range repos {
+		url := upgradeAPIBase() + "/repos/" + repo + "/releases/latest"
+		if tag != "" {
+			url = upgradeAPIBase() + "/repos/" + repo + "/releases/tags/" + tag
+		}
+		release, err := fetchRelease(url, token, client)
+		if err == nil {
+			return release, repo, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return nil, "", firstErr
+}
+
 // maxArchiveDownloadBytes caps the archive downloads in
 // downloadFile (binary zip, tools zip): the small downloads in this
 // flow are capped at 1 MiB and the release JSON at 10 MiB, but the
@@ -336,6 +368,26 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		return 1
 	}
 
+	// C5-L4: refuse while an installer holds this install's
+	// lock — the installer swaps the same binary and tool tree
+	// the upgrade is about to swap. The installer probes the
+	// upgrade lock the same way, and uninstall refuses while
+	// either lock is held; what none of the three does is take
+	// a single global lock, so two mutators started at the same
+	// instant can still both pass their probes — the probes
+	// catch sequential overlap, not a simultaneous start.
+	if exePath, exeErr := os.Executable(); exeErr == nil {
+		if held, owner := installerLockHeld(filepath.Dir(exePath)); held {
+			lockDir := filepath.Dir(exePath) + ".lock"
+			if owner != "" {
+				u.lgr.Err(fmt.Sprintf("Another aixfy install is already running (lock %s, pid %s); wait for it to finish before upgrading, or delete %s if that install crashed", lockDir, owner, lockDir))
+			} else {
+				u.lgr.Err(fmt.Sprintf("Another aixfy install is already running (lock %s, no owner pid yet); wait for it to finish before upgrading, or delete %s if that install crashed", lockDir, lockDir))
+			}
+			return 1
+		}
+	}
+
 	if targetTag != "" {
 		u.lgr.Info(fmt.Sprintf("Checking for version %s...", targetTag))
 	} else {
@@ -343,12 +395,11 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	}
 
 	// A specific version is fetched by tag; otherwise the latest
-	// release, exactly as before.
-	releaseURL := upgradeAPIBase() + "/repos/" + upgradeRepo + "/releases/latest"
-	if targetTag != "" {
-		releaseURL = upgradeAPIBase() + "/repos/" + upgradeRepo + "/releases/tags/" + targetTag
-	}
-	release, err := fetchRelease(releaseURL, token, httpClient)
+	// release, exactly as before. The source repo is tried first
+	// and the mirror second (C5-L7) — the installers' order, so
+	// a release missing from one repo still upgrades from the
+	// other instead of failing as "not found".
+	release, releaseRepo, err := fetchReleaseForRepos([]string{upgradeSourceRepo, upgradeRepo}, targetTag, token, httpClient)
 	if err != nil {
 		var apiErr *releaseAPIError
 		if errors.As(err, &apiErr) {
@@ -359,7 +410,8 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 				// user never asked for. A 404 can also mean the repo
 				// is private and no usable token was given, so say
 				// that too instead of claiming the version is gone.
-				u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s, or the repo is private and needs a GitHub token that can read it (--access-token or GH_TOKEN). Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeRepo, upgradeRepo))
+				// Both repos were tried (source, then mirror).
+				u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s or %s, or the repos are private and need a GitHub token that can read them (--access-token or GH_TOKEN). Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeSourceRepo, upgradeRepo, upgradeSourceRepo))
 				return 1
 			}
 			// Include the response body hint: a bare status hides the
@@ -393,6 +445,11 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	}
 
 	releaseVersion := release.TagName
+	// Say which repo answered, so a mirror fallback is visible
+	// instead of silent (C5-L7).
+	if releaseRepo != upgradeSourceRepo {
+		u.lgr.Info(fmt.Sprintf("Using the release from %s (not found on %s).", releaseRepo, upgradeSourceRepo))
+	}
 	releaseVer := resolver.ParseMavenVersion(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(releaseVersion), "v"), "V"))
 	currentVer := resolver.ParseMavenVersion(utils.PackageVersion)
 
