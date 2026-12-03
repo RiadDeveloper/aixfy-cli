@@ -45,7 +45,7 @@
 #   --no-modify-path do not touch shell rc files; print the manual line.
 #   --force          install even if a checksum file is missing.
 #   AIXFY_INSTALL    install location (overrides the default).
-#   GITHUB_TOKEN     token for the private repo (release downloads).
+#   GH_TOKEN / GITHUB_TOKEN  token for the private repo (release downloads; GH_TOKEN wins).
 #
 # PATH handling (follows Deno/Bun/Flyctl): on a TTY it asks before
 # editing your rc file (default yes); with -y, --no-modify-path or a
@@ -111,7 +111,52 @@ fi
 # literally named ~.
 case "$INSTALL_DIR" in
   "~"|"~/"*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;;
+  "~"*)
+    # C2-L3: ~user/ is that user's home (the Go side resolves the
+    # same shape in ExpandHome). getent answers it on Linux;
+    # macOS answers the same question with dscl. An unresolvable
+    # user fails loudly here instead of installing into a junk
+    # directory literally named ~user under the current directory.
+    _tilde_user="${INSTALL_DIR#\~}"
+    _tilde_user="${_tilde_user%%/*}"
+    case "$_tilde_user" in
+      ""|*[!a-zA-Z0-9_.-]*)
+        echo "Error: bad user '$_tilde_user' in --install-dir '$INSTALL_DIR' — expected ~user[/...] with a plain username."
+        exit 1
+        ;;
+    esac
+    _tilde_home=""
+    # The `|| true` matters: with `set -euo pipefail` a failing
+    # lookup (getent exits 2 for an unknown user) would kill the
+    # script silently here, before the loud error below runs.
+    if command -v getent >/dev/null 2>&1; then
+      _tilde_home="$(getent passwd "$_tilde_user" 2>/dev/null | cut -d: -f6 || true)"
+    elif command -v dscl >/dev/null 2>&1; then
+      _tilde_home="$(dscl . -read "/Users/$_tilde_user" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
+    fi
+    if [ -z "$_tilde_home" ]; then
+      echo "Error: no such user '$_tilde_user' — cannot expand '~$_tilde_user' in --install-dir."
+      exit 1
+    fi
+    INSTALL_DIR="$_tilde_home${INSTALL_DIR#\~$_tilde_user}"
+    ;;
 esac
+
+# C2-L2: strip trailing slashes from the install dir (install.ps1
+# does the same with TrimEnd). With --install-dir /tmp/foo/, the
+# stage would land at /tmp/foo/.tmp instead of the sibling
+# /tmp/foo.tmp the uninstall expects, the PATH line would carry
+# the slash so uninstall never matches it, and a reinstall would
+# append a duplicate PATH block. The root "/" itself keeps its
+# slash.
+while [ "${#INSTALL_DIR}" -gt 1 ] && [ "${INSTALL_DIR%/}" != "$INSTALL_DIR" ]; do
+  INSTALL_DIR="${INSTALL_DIR%/}"
+done
+
+# C2-L1: token order matches `aixfy upgrade` (and the gh CLI):
+# GH_TOKEN wins over GITHUB_TOKEN. Fold them into one variable
+# here so the download helpers below need no change.
+GITHUB_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -263,7 +308,7 @@ else
     if ! github_api "/repos/$REPO/releases/latest" > "$RELEASE_JSON"; then
       echo "Warning: could not fetch the latest release from $REPO — trying the aixfy-cli mirror ..."
       if ! github_api "/repos/$MIRROR_REPO/releases/latest" > "$RELEASE_JSON"; then
-        echo "Error: could not reach the GitHub release API (is the repo private? set GITHUB_TOKEN)."
+        echo "Error: could not reach the GitHub release API (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
         exit 1
       fi
     fi
@@ -271,7 +316,7 @@ else
     VERSION=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['tag_name'])" "$RELEASE_JSON" 2>/dev/null \
       || grep -o '"tag_name": *"[^"]*"' "$RELEASE_JSON" | head -n 1 | sed -E 's/.*"([^"]*)"$/\1/')
     if [ -z "$VERSION" ]; then
-      echo "Error: could not determine the latest release (is the repo private? set GITHUB_TOKEN)."
+      echo "Error: could not determine the latest release (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
       exit 1
     fi
   else
@@ -280,7 +325,7 @@ else
     if ! github_api "/repos/$REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
       echo "Warning: could not fetch release $VERSION from $REPO — trying the aixfy-cli mirror ..."
       if ! github_api "/repos/$MIRROR_REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
-        echo "Error: could not fetch release $VERSION from GitHub (is the repo private? set GITHUB_TOKEN)."
+        echo "Error: could not fetch release $VERSION from GitHub (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
         exit 1
       fi
     fi
@@ -590,7 +635,14 @@ fi
 # without this, every manifest-less install refuses. A real
 # hash mismatch against a present manifest never says "no signed
 # tools manifest", so the exclusion cannot hide one.
-warn_manifest="$(printf '%s\n' "$doctor_out" | grep '⚠' | grep 'jar security:' | grep -v 'Signed tools manifest' | grep -v 'no signed tools manifest' || true)"
+# C2-M1: a manifest present WITHOUT a .sig warns a second way —
+# verifyOwnJar logs "jar security: ... tools manifest has no
+# signature file ..." once per doctor run, and that line contains
+# neither of the two phrases above, so the gate used to refuse an
+# install the installer itself had just staged with an
+# "UNVERIFIED" warning. Exclude it too: it only ever means the
+# manifest is unsigned, which doctor itself only warns about.
+warn_manifest="$(printf '%s\n' "$doctor_out" | grep '⚠' | grep 'jar security:' | grep -v 'Signed tools manifest' | grep -v 'no signed tools manifest' | grep -v 'has no signature file' || true)"
 if [ -n "$warn_manifest" ]; then
   echo "Error: the installed tools manifest does not match the installed tool tree:"
   printf '%s\n' "$warn_manifest"

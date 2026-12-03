@@ -46,7 +46,7 @@
 #   -NoPathUpdate   do not touch the user PATH; print the manual step.
 #   -Force          install even if a checksum file is missing.
 #   $env:AIXFY_INSTALL  install location (overrides the default).
-#   $env:GITHUB_TOKEN   token for the private repo (release downloads).
+#   $env:GH_TOKEN / $env:GITHUB_TOKEN  token for the private repo (release downloads; GH_TOKEN wins).
 #
 # PATH handling (follows Deno/Bun/Flyctl): the install dir is appended
 # to the USER PATH (HKCU\Environment, never the machine PATH -- no
@@ -76,15 +76,24 @@ if (-not $InstallDir) {
 }
 $InstallDir = $InstallDir.TrimEnd('\', '/')
 
+# C2-L1: token order matches `aixfy upgrade` (and the gh CLI):
+# GH_TOKEN wins over GITHUB_TOKEN.
+function Get-GitHubToken {
+    if ($env:GH_TOKEN) { return $env:GH_TOKEN }
+    return $env:GITHUB_TOKEN
+}
+
 function Get-ApiHeaders {
     $h = @{ Accept = "application/vnd.github+json" }
-    if ($env:GITHUB_TOKEN) { $h["Authorization"] = "token $($env:GITHUB_TOKEN)" }
+    $token = Get-GitHubToken
+    if ($token) { $h["Authorization"] = "token $token" }
     return $h
 }
 
 function Get-AssetHeaders {
     $h = @{ Accept = "application/octet-stream" }
-    if ($env:GITHUB_TOKEN) { $h["Authorization"] = "token $($env:GITHUB_TOKEN)" }
+    $token = Get-GitHubToken
+    if ($token) { $h["Authorization"] = "token $token" }
     return $h
 }
 
@@ -160,14 +169,14 @@ if ($FromDir) {
         Write-Host "Finding the latest release ..."
         $release = Get-Release $Repo ""
         if (-not $release) { $release = Get-Release $MirrorRepo "" }
-        if (-not $release) { throw "Could not determine the latest release (is the repo private? set `$env:GITHUB_TOKEN)." }
+        if (-not $release) { throw "Could not determine the latest release (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN)." }
         $Version = $release.tag_name
-        if (-not $Version) { throw "Could not determine the latest release (is the repo private? set `$env:GITHUB_TOKEN)." }
+        if (-not $Version) { throw "Could not determine the latest release (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN)." }
     } else {
         Write-Host "Installing $Version ..."
         $release = Get-Release $Repo $Version
         if (-not $release) { $release = Get-Release $MirrorRepo $Version }
-        if (-not $release) { throw "Could not fetch release $Version (is the repo private? set `$env:GITHUB_TOKEN)." }
+        if (-not $release) { throw "Could not fetch release $Version (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN)." }
     }
     $os = "windows"
     # Under 32-bit (WOW64) PowerShell on ARM64 Windows,
@@ -455,61 +464,83 @@ if ($missingInstalled) {
 Remove-Item $Stage -Recurse -Force
 
 # R-22: verify the signed tools manifest against the installed
-# tree with the tool's own verifier — `aixfy doctor` checks the
+# tree with the tool's own verifier -- `aixfy doctor` checks the
 # manifest signature and the processor jar hash via
 # jarsecurity.VerifyJar, and its jar checks verify every own jar
 # the same way. A stale or wrong-version manifest used to install
 # "successfully" and only fail later at the first build, so a
 # manifest failure refuses the install here. A missing/unsigned
-# manifest only warns (old releases ship neither — same policy as
+# manifest only warns (old releases ship neither -- same policy as
 # doctor itself), and any other doctor failure (no JDK yet, no
 # network, a merely missing jar) never refuses the install: only
 # the manifest lines are read. Doctor's exit code is ignored on
-# purpose — it is 1 whenever any check fails.
+# purpose -- it is 1 whenever any check fails.
+# C2-M2: doctor prints its check marks as UTF-8, but Windows
+# PowerShell 5.1 reads a BOM-less script file as ANSI and decodes
+# a native exe's output with [Console]::OutputEncoding (the OEM
+# code page on a stock console) -- so a literal mark in this file
+# decodes to mojibake and can never match, and the gate below
+# would be dead on the documented .\install.ps1 / install.bat
+# invocation. Build the marks from their code points instead
+# (U+2717 fail mark, U+26A0 warn mark): the escapes are pure
+# ASCII, so they survive any file decoding. Decode doctor's
+# output as UTF-8 too, or the marks arrive as mojibake from the
+# other side and still never match.
+$failMark = [char]0x2717
+$warnMark = [char]0x26A0
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $installedExe = Join-Path $InstallDir "aixfy.exe"
 $doctorOut = & $installedExe doctor 2>&1 | Out-String
 # Any own jar failing against the signed manifest means the
-# manifest does not match the extracted tree — refuse. This check
+# manifest does not match the extracted tree -- refuse. This check
 # runs first and does not depend on the manifest line: when the
 # processor jar itself mismatches, or the manifest signature is
 # bad, doctor reports no "Signed tools manifest" line at all (its
 # manifest check bails out when the processor jar cannot be
-# resolved), so the jar line is the only signal — and a bad
+# resolved), so the jar line is the only signal -- and a bad
 # signature surfaces there as "failed verification: jar security:
 # ..." (D-05), never as "missing: ...". Every VerifyJar failure
 # carries a "jar security:" prefix, while a jar that is merely
-# absent says "missing:" — so this cannot trip on a missing jar.
-$failedManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match "✗") -and ($_ -match "jar security:") }
+# absent says "missing:" -- so this cannot trip on a missing jar.
+$failedManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match $failMark) -and ($_ -match "jar security:") }
 if ($failedManifest) {
     Restore-Install
     throw "The installed tools manifest does not match the installed tool tree:`n$($failedManifest -join "`n") Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
 }
 # C1-M1: the Gradle launcher jar's manifest-hash failure is only a
 # warning in doctor (Maven covers sync without Gradle), so it
-# surfaces as a ⚠ line, never ✗ — but a launcher that disagrees
+# surfaces as a warn-mark line, never a fail-mark line -- but a
+# launcher that disagrees
 # with the signed manifest is exactly what this gate exists to
-# catch, so a ⚠ jar-security line refuses the install too. The
+# catch, so a warn-mark jar-security line refuses the install too. The
 # "Signed tools manifest" line itself is excluded: a missing or
-# unsigned manifest only warns (old releases ship neither — same
+# unsigned manifest only warns (old releases ship neither -- same
 # policy as doctor), and that line is handled by the manifest
 # check below. The per-jar "no signed tools manifest" warnings
 # are excluded for the same reason: they only ever mean there is
 # no manifest at all (a dist/ install ships none, like old
-# releases), so each own jar warns and the install proceeds —
+# releases), so each own jar warns and the install proceeds --
 # without this, every manifest-less install refuses. A real
 # hash mismatch against a present manifest never says "no signed
 # tools manifest", so the exclusion cannot hide one.
-$warnManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match "⚠") -and ($_ -match "jar security:") -and ($_ -notmatch "Signed tools manifest") -and ($_ -notmatch "no signed tools manifest") }
+# C2-M1: a manifest present WITHOUT a .sig warns a second way --
+# verifyOwnJar logs "jar security: ... tools manifest has no
+# signature file ..." once per doctor run, and that line contains
+# neither of the two phrases above, so the gate used to refuse an
+# install the installer itself had just staged with an
+# "UNVERIFIED" warning. Exclude it too: it only ever means the
+# manifest is unsigned, which doctor itself only warns about.
+$warnManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match $warnMark) -and ($_ -match "jar security:") -and ($_ -notmatch "Signed tools manifest") -and ($_ -notmatch "no signed tools manifest") -and ($_ -notmatch "has no signature file") }
 if ($warnManifest) {
     Restore-Install
     throw "The installed tools manifest does not match the installed tool tree:`n$($warnManifest -join "`n") Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
 }
 $manifestLine = ($doctorOut -split "`n") | Where-Object { $_ -match "Signed tools manifest" } | Select-Object -First 1
 if ($manifestLine) {
-    if ($manifestLine -match "✗") {
+    if ($manifestLine -match $failMark) {
         Restore-Install
         throw "The installed tools manifest FAILED verification:$($manifestLine -replace '^.*Signed tools manifest','') Refusing to install a tool tree whose manifest does not match it. The previous install has been restored; restore the release files and re-run the installer (or run `aixfy upgrade --force` once a signed release is available)."
-    } elseif ($manifestLine -match "⚠") {
+    } elseif ($manifestLine -match $warnMark) {
         Write-Host "Warning:$($manifestLine -replace '^.*Signed tools manifest','')"
     } else {
         Write-Host "Verified: signed tools manifest matches the installed tool tree."

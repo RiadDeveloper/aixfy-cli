@@ -27,7 +27,7 @@ Options (both installers): `--install-dir` / `-InstallDir` (default
 `--from-dir dist/` / `-FromDir` (install from a local `dist/` tree built by
 `package.sh` / `package.bat` — no download), `--no-modify-path` /
 `-NoPathUpdate` (skip PATH setup), `--force` / `-Force` (install even if a
-checksum file is missing). `GITHUB_TOKEN` supplies a token for the private
+checksum file is missing). `GH_TOKEN` (or `GITHUB_TOKEN`; `GH_TOKEN` wins when both are set) supplies a token for the private
 repo.
 
 A fresh install downloads two things: the small binary zip for your

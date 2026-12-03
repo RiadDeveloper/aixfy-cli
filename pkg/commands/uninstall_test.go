@@ -1193,3 +1193,51 @@ func TestStopGradleDaemonsSharesTimeBudget(t *testing.T) {
 		t.Errorf("stopGradleDaemons printed %q + %q, want the exhausted-budget warning", out, errOut)
 	}
 }
+
+// TestStripInstallerPathLinesFollowsSymlink (C2-L4): uninstalling
+// when ~/.bashrc is a symlink — the normal shape for
+// dotfiles-managed homes (~/.bashrc -> ~/dotfiles/bashrc) — must
+// strip the installer PATH line out of the link TARGET and leave
+// the symlink itself intact. Before the fix the C1-L2 atomic
+// rewrite renamed a temp file over the symlink, silently unlinking
+// it: the content came out right, but future dotfiles updates no
+// longer reached the shell.
+func TestStripInstallerPathLinesFollowsSymlink(t *testing.T) {
+	home := t.TempDir()
+	setTestHome(t, home)
+	installRoot := filepath.Join(home, ".aixfy")
+	target := filepath.Join(home, "dotfiles-bashrc")
+	rc := filepath.Join(home, ".bashrc")
+	line := `export PATH="` + installRoot + `:$PATH"`
+	content := "# my rc\nexport FOO=1\n" + line + "\n"
+	if err := os.WriteFile(target, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, rc); err != nil {
+		t.Fatal(err)
+	}
+	if err := stripInstallerPathLines(rc, installRoot); err != nil {
+		t.Fatalf("stripInstallerPathLines: %v", err)
+	}
+	// The symlink itself must survive, still pointing at the target.
+	fi, err := os.Lstat(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf(".bashrc is no longer a symlink after strip (mode %v) — the rewrite replaced the link", fi.Mode())
+	}
+	if got, err := os.Readlink(rc); err != nil || got != target {
+		t.Errorf("symlink now points at %q, want %q", got, target)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), line) {
+		t.Errorf("target still contains the installer PATH line:\n%s", got)
+	}
+	if !strings.Contains(string(got), "export FOO=1") || !strings.Contains(string(got), "# my rc") {
+		t.Errorf("target lost unrelated lines:\n%s", got)
+	}
+}

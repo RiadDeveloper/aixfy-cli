@@ -878,12 +878,23 @@ func stripInstallerPathLines(rcFile, installRoot string) error {
 	if !changed {
 		return nil
 	}
+	// C2-L4: a symlinked rc file (the normal shape for
+	// dotfiles-managed homes: ~/.bashrc -> ~/dotfiles/bashrc) must
+	// keep its link. replaceFileAtomic renames a temp file over
+	// its path, which replaces the symlink itself instead of
+	// following it — the old straight WriteFile it replaced (C1-L2)
+	// did follow it. Resolve the link first and rewrite the
+	// target, so the content changes and the symlink survives.
+	target := rcFile
+	if resolved, err := filepath.EvalSymlinks(rcFile); err == nil {
+		target = resolved
+	}
 	// C1-L2: the rewrite goes through replaceFileAtomic (temp file
 	// + rename + fsync, preserving the file's mode) instead of a
 	// straight WriteFile onto the user's shell rc file — a kill
 	// mid-write must never leave a truncated .bashrc/.zshrc
 	// behind, breaking every new terminal until hand-repaired.
-	return replaceFileAtomic(rcFile, []byte(strings.Join(kept, "\n")))
+	return replaceFileAtomic(target, []byte(strings.Join(kept, "\n")))
 }
 
 // removeInstallRoot deletes the install tree; the platform files
