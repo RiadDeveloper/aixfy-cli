@@ -623,13 +623,31 @@ func TestCycle2B_OutdatedRefusesWhenBuildLockHeld(t *testing.T) {
 	cycle2BAssertLockIntact(t, fs, before)
 }
 
+// B5-L3 / matrix M-1 changed the dry-run half of this: a dry-run
+// clean deletes nothing, so it takes no lock at all and must
+// SUCCEED while a build holds the lock. Only the REAL clean
+// refuses under the lock — that half is unchanged.
 func TestCycle2B_DepsCleanRefusesWhenBuildLockHeld(t *testing.T) {
 	_, fs, lib := cycle2BLockTestProject(t)
 	unlock, before := cycle2BHoldLock(t, fs)
 	defer unlock()
 	dc := NewDepsCommand(fs, services.NewLogger(), lib)
-	if code := dc.RunDepsClean(true); code == 0 {
-		t.Fatal("deps clean succeeded while a build held the lock, want a loud refusal")
+	if code := dc.RunDepsClean(true); code != 0 {
+		t.Fatalf("dry-run deps clean failed with %d while a build held the lock, want 0 (B5-L3: a dry run deletes nothing and takes no lock)", code)
+	}
+	// The real clean refuses under the lock — but only once it
+	// gets past the empty-store early return, which takes no lock
+	// either (B5-L3): with no store on disk there is nothing to
+	// delete, so make the store exist first.
+	store := resolver.DefaultLocalRepository().RepositoryPath
+	if store == "" {
+		t.Fatal("test setup: no dependency store path")
+	}
+	if err := os.MkdirAll(store, 0755); err != nil {
+		t.Fatalf("mkdir store: %v", err)
+	}
+	if code := dc.RunDepsClean(false); code == 0 {
+		t.Fatal("real deps clean succeeded while a build held the lock, want a loud refusal")
 	}
 	cycle2BAssertLockIntact(t, fs, before)
 }

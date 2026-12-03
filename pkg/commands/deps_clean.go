@@ -72,13 +72,12 @@ func (dc *DepsCommand) RunDepsClean(dryRun bool) int {
 	// B2-L1: take the build lock, like build/clean/test do. The
 	// clean deletes store jars a concurrent build may be copying
 	// into AndroidRuntime.jar — the box index's own merge lock
-	// does not cover the files.
-	unlock, err := acquireBuildLock(dc.fs)
-	if err != nil {
-		dc.lgr.Err(err.Error())
-		return 1
-	}
-	defer unlock()
+	// does not cover the files. A dry run deletes nothing and an
+	// empty store has nothing to delete, so neither takes any
+	// lock at all (B5-L3): the lock is taken only below, on the
+	// real-clean path, after the dry-run / empty-store early
+	// returns. Taking it up here made a read-only dry run refuse
+	// while a build ran in the same project.
 	store := resolver.DefaultLocalRepository().RepositoryPath
 	if store == "" {
 		dc.lgr.Err("cannot locate the dependency store")
@@ -87,6 +86,14 @@ func (dc *DepsCommand) RunDepsClean(dryRun bool) int {
 	if _, err := os.Stat(store); err != nil {
 		dc.lgr.Info("Dependency store is empty — nothing to clean.")
 		return 0
+	}
+	if !dryRun {
+		unlock, err := acquireBuildLock(dc.fs)
+		if err != nil {
+			dc.lgr.Err(err.Error())
+			return 1
+		}
+		defer unlock()
 	}
 	// B4-L6: the build lock above serializes only against a build
 	// in THIS project, but the store is machine-shared — a build

@@ -129,6 +129,24 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 	}
 	defer unlock()
 
+	// B5-L4: the build lock above serializes only against a build
+	// in THIS project, but the jars rewritten here live in the
+	// machine-shared store — a build in another project probes
+	// only the store-clean and upgrade locks, which jetify never
+	// holds, so it would compile against a jar being rewritten.
+	// Refuse loudly while any live build marker exists, the same
+	// check clean and upgrade run after taking their exclusive
+	// lock. This is the narrow safe form: no global lock is taken
+	// (jetify must not deadlock with the marker protocol — the
+	// scan only reads the home dir, and the caller's own marker
+	// is excluded by PID), and a racing build can still only see
+	// a half-jetified set, never a torn jar (jetifyOne renames a
+	// complete temp file into place).
+	if err := checkNoLiveBuildMarkers(j.fs.AIXFYHomeDir, "jetifying the shared dependency store"); err != nil {
+		j.lgr.Err(err.Error())
+		return 1
+	}
+
 	jetifierJar, err := j.lib.JetifierJar()
 	if err != nil {
 		j.lgr.Err(fmt.Sprintf("jetifier library is absent: %v", err))

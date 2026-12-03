@@ -562,6 +562,10 @@ func LoadConfig(filePath string) (*Config, error) {
 	// above, so a probe error here is impossible in practice.
 	var keyProbe struct {
 		Resolver *string `yaml:"resolver"`
+		// Kotlin is probed the same way: whether the `kotlin:`
+		// key is present at all decides whether a top-level
+		// `kotlin_version:` pin may imply Kotlin-on (B5-M1).
+		Kotlin *yaml.Node `yaml:"kotlin"`
 	}
 	if err := yaml.Unmarshal(data, &keyProbe); err == nil && keyProbe.Resolver != nil {
 		cfg.ResolverSet = true
@@ -578,8 +582,17 @@ func LoadConfig(filePath string) (*Config, error) {
 	if cfg.DesugarDex || cfg.DesugarSources || cfg.DesugarDeps {
 		cfg.Desugar = true
 	}
+	// B5-M1: a pin implies Kotlin-on ONLY when the `kotlin:` key
+	// is absent — the create template enables Kotlin for Kotlin
+	// projects by writing `kotlin_version:` alone. Applied
+	// unconditionally, the pin vetoed an explicit off-switch
+	// (`kotlin: false` / `kotlin: {enabled: false}`) and silently
+	// re-enabled Kotlin. When the key is present, the author's
+	// choice stands; the pin still sets the version.
 	if cfg.KotlinVersion != "" {
-		cfg.Kotlin.Enabled = true
+		if keyProbe.Kotlin == nil {
+			cfg.Kotlin.Enabled = true
+		}
 		cfg.Kotlin.CompilerVersion = cfg.KotlinVersion
 	}
 	if cfg.Kotlin.Enabled && cfg.Kotlin.CompilerVersion == "" {

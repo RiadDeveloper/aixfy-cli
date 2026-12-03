@@ -301,7 +301,7 @@ func TestCycle1B_UpgradeLockUnremovableStaleLock(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(lockDir, "keep"), []byte("x"), 0644); err != nil {
 		t.Fatalf("write lock dir contents: %v", err)
 	}
-	_, err := acquirePidLock(lockDir)
+	_, err := acquirePidLock(lockDir, "upgrade")
 	if err == nil {
 		t.Fatal("acquired over an unremovable stale upgrade lock")
 	}

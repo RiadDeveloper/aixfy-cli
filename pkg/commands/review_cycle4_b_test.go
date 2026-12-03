@@ -302,7 +302,7 @@ func TestCycle4B_AddRefusesWhenBuildLockHeld(t *testing.T) {
 // upgrade is swapping file by file.
 func TestCycle4B_BuildLockRefusesDuringUpgrade(t *testing.T) {
 	_, home, fs := cycle4BProjectFS(t)
-	release, err := acquirePidLock(filepath.Join(home, upgradeLockFileName))
+	release, err := acquirePidLock(filepath.Join(home, upgradeLockFileName), "upgrade")
 	if err != nil {
 		t.Fatalf("pre-hold the upgrade lock: %v", err)
 	}
@@ -442,7 +442,7 @@ func TestCycle4B_UpgradeRefusesWhileBuildRunning(t *testing.T) {
 func TestCycle4B_ReadOnlyOutdatedIgnoresUpgradeLock(t *testing.T) {
 	_, fs, lib := cycle2BLockTestProject(t)
 	home := os.Getenv("AIXFY_HOME")
-	release, err := acquirePidLock(filepath.Join(home, upgradeLockFileName))
+	release, err := acquirePidLock(filepath.Join(home, upgradeLockFileName), "upgrade")
 	if err != nil {
 		t.Fatalf("pre-hold the upgrade lock: %v", err)
 	}

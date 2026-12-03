@@ -33,8 +33,12 @@ const upgradeLockAttempts = 3
 
 // acquirePidLock takes the exclusive lock at path. It returns a
 // release function (safe to call twice) or an error when another
-// live process holds the lock.
-func acquirePidLock(path string) (func(), error) {
+// live process holds the lock. display names the lock for the
+// refusal messages ("upgrade", "deps clean") — the lock is shared
+// by the upgrade and the store-clean lock, and a hardcoded
+// "upgrade" told a second concurrent `deps clean` that an upgrade
+// was running when none was (B5-L2).
+func acquirePidLock(path, display string) (func(), error) {
 	content := fmt.Sprintf("%d\n%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
 	// See acquireBuildLock: record what the stale-removal attempts
 	// actually did, so the final error reports a failed removal
@@ -55,12 +59,12 @@ func acquirePidLock(path string) (func(), error) {
 					_ = os.Remove(path)
 				}
 				if werr != nil {
-					return nil, fmt.Errorf("could not write upgrade lock %s: %w", path, werr)
+					return nil, fmt.Errorf("could not write %s lock %s: %w", display, path, werr)
 				}
 				if cerr != nil {
-					return nil, fmt.Errorf("could not close upgrade lock %s: %w", path, cerr)
+					return nil, fmt.Errorf("could not close %s lock %s: %w", display, path, cerr)
 				}
-				return nil, fmt.Errorf("could not write upgrade lock %s: short write (%d of %d bytes)", path, n, len(content))
+				return nil, fmt.Errorf("could not write %s lock %s: short write (%d of %d bytes)", display, path, n, len(content))
 			}
 			released := false
 			return func() {
@@ -83,12 +87,12 @@ func acquirePidLock(path string) (func(), error) {
 			// Only report "could not create" when nothing is
 			// there at all.
 			if _, statErr := os.Stat(path); statErr != nil {
-				return nil, fmt.Errorf("could not create upgrade lock %s: %w", path, err)
+				return nil, fmt.Errorf("could not create %s lock %s: %w", display, path, err)
 			}
 		}
 		stale, owner, seen := lockIsStale(path)
 		if !stale {
-			return nil, fmt.Errorf("another aixfy upgrade is already running (lock %s, owner PID %s); wait for it to finish, or delete %s if that process crashed", path, owner, path)
+			return nil, fmt.Errorf("another aixfy %s is already running (lock %s, owner PID %s); wait for it to finish, or delete %s if that process crashed", display, path, owner, path)
 		}
 		// Stale lock: re-read it immediately before removing, and
 		// only remove the exact content just checked.
@@ -102,7 +106,7 @@ func acquirePidLock(path string) (func(), error) {
 			removeErr = nil
 		}
 	}
-	return nil, lockAcquireExhaustedError("upgrade lock", "aixfy upgrade", path, upgradeLockAttempts, removedAny, removeErr)
+	return nil, lockAcquireExhaustedError(display+" lock", "aixfy "+display, path, upgradeLockAttempts, removedAny, removeErr)
 }
 
 // acquireUpgradeLock takes the upgrade lock for this install's
@@ -111,7 +115,7 @@ func (u *UpgradeCommand) acquireUpgradeLock() (func(), error) {
 	if err := os.MkdirAll(u.fs.AIXFYHomeDir, 0755); err != nil {
 		return nil, fmt.Errorf("could not create %s for the upgrade lock: %w", u.fs.AIXFYHomeDir, err)
 	}
-	return acquirePidLock(filepath.Join(u.fs.AIXFYHomeDir, upgradeLockFileName))
+	return acquirePidLock(filepath.Join(u.fs.AIXFYHomeDir, upgradeLockFileName), "upgrade")
 }
 
 // removeStaleOldBinary deletes the <exe>.old a previous upgrade

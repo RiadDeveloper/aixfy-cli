@@ -11,20 +11,20 @@ import (
 // under each other — the second one fails loudly instead.
 func TestAcquirePidLockSecondAcquireFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "upgrade.lock")
-	release, err := acquirePidLock(path)
+	release, err := acquirePidLock(path, "upgrade")
 	if err != nil {
 		t.Fatalf("first acquire: %v", err)
 	}
 	defer release()
 
-	if _, err := acquirePidLock(path); err == nil {
+	if _, err := acquirePidLock(path, "upgrade"); err == nil {
 		t.Fatalf("second acquire succeeded while the lock is held")
 	} else if !strings.Contains(err.Error(), "already running") {
 		t.Fatalf("second acquire error %q does not say another upgrade is running", err.Error())
 	}
 
 	release()
-	if _, err := acquirePidLock(path); err != nil {
+	if _, err := acquirePidLock(path, "upgrade"); err != nil {
 		t.Fatalf("acquire after release: %v", err)
 	}
 }
@@ -37,7 +37,7 @@ func TestAcquirePidLockRemovesStaleLock(t *testing.T) {
 	if err := os.WriteFile(path, []byte("99999999\n2000-01-01T00:00:00Z\n"), 0644); err != nil {
 		t.Fatalf("write stale lock: %v", err)
 	}
-	release, err := acquirePidLock(path)
+	release, err := acquirePidLock(path, "upgrade")
 	if err != nil {
 		t.Fatalf("acquire with stale lock present: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestUpgradeRunRefusesWhileLocked(t *testing.T) {
 	u := newUpgradeTestCommand(t, api)
 
 	home := os.Getenv("AIXFY_HOME")
-	release, err := acquirePidLock(filepath.Join(home, "upgrade.lock"))
+	release, err := acquirePidLock(filepath.Join(home, "upgrade.lock"), "upgrade")
 	if err != nil {
 		t.Fatalf("pre-hold the upgrade lock: %v", err)
 	}

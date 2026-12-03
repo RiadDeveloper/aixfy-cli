@@ -198,5 +198,5 @@ func acquireStoreCleanLock(homeDir string) (func(), error) {
 	if err := os.MkdirAll(homeDir, 0755); err != nil {
 		return nil, fmt.Errorf("could not create %s for the store-clean lock: %w", homeDir, err)
 	}
-	return acquirePidLock(filepath.Join(homeDir, storeCleanLockFileName))
+	return acquirePidLock(filepath.Join(homeDir, storeCleanLockFileName), "deps clean")
 }

@@ -94,20 +94,34 @@ func ideEditorNames(editor int) string {
 
 // ideSyncDrift describes how aixfy.yml's dependency lists differ from
 // the last sync recorded in .AIXFY/last_sync.json, or "" when they
-// match. A missing or unreadable last_sync.json also yields "" — a
-// fresh project has no box yet, so there is nothing stale to warn
-// about. `aixfy ide` regenerates from the last synced resolution, so a
+// match. A missing last_sync.json also yields "" — a fresh project
+// has no box yet, so there is nothing stale to warn about. A file
+// that exists but is unreadable or unparseable yields a warning
+// naming it instead (B5-L5): the sync state is unknown, and
+// silently reporting "no drift" would let `aixfy ide` write editor
+// files from the stale box with no warning at all.
 // dependency added to or removed from aixfy.yml is invisible to it
 // until the next sync; the caller warns with this instead of silently
 // writing editor files for the old set.
 func ideSyncDrift(fs *services.FileService, cfg *config.Config) string {
-	metaBytes, err := os.ReadFile(filepath.Join(fs.DotAIXFYDir(), "last_sync.json"))
+	metaPath := filepath.Join(fs.DotAIXFYDir(), "last_sync.json")
+	metaBytes, err := os.ReadFile(metaPath)
 	if err != nil {
-		return ""
+		if os.IsNotExist(err) {
+			return ""
+		}
+		// B5-L5: the file exists but cannot be read — say so
+		// instead of silently reporting no drift and letting
+		// `ide` write editor files from the stale box.
+		return fmt.Sprintf("last_sync.json is unreadable (%v) — the last sync state is unknown, run `aixfy sync` first", err)
 	}
 	var lastMeta SyncMetadata
 	if err := json.Unmarshal(metaBytes, &lastMeta); err != nil {
-		return ""
+		// B5-L5: same for a torn file — a kill mid-write used to
+		// leave exactly this behind (saveSyncMetadata now writes
+		// atomically, but a file torn by an older build, or by
+		// hand, must still warn rather than read as "in sync").
+		return fmt.Sprintf("last_sync.json is unreadable (%v) — the last sync state is unknown, run `aixfy sync` first", err)
 	}
 	var parts []string
 	diff := func(label string, now, was []string) {

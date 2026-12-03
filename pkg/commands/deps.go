@@ -1448,6 +1448,10 @@ func pluralize(n int, singular, plural string) string {
 // saveSyncMetadata records the sync in .AIXFY/last_sync.json, so the
 // next run can tell whether anything changed. A failed write used
 // to be ignored silently, leaving stale metadata behind.
+// B5-L5: written through replaceFileAtomic (temp + fsync +
+// rename), like every other state file in this area — a plain
+// WriteFile torn by a kill mid-write left a corrupt last_sync.json
+// that `ide` then read as "no drift" with no warning.
 func (dc *DepsCommand) saveSyncMetadata(meta SyncMetadata) error {
 	metaBytes, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -1456,7 +1460,7 @@ func (dc *DepsCommand) saveSyncMetadata(meta SyncMetadata) error {
 	if err := os.MkdirAll(dc.fs.DotAIXFYDir(), 0755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dc.fs.DotAIXFYDir(), "last_sync.json"), metaBytes, 0644)
+	return replaceFileAtomic(filepath.Join(dc.fs.DotAIXFYDir(), "last_sync.json"), metaBytes)
 }
 
 // parseGradleDepLine splits one dependencies.txt line — the format
@@ -3044,17 +3048,20 @@ func gradleExcludeRules(excludes []string) (string, error) {
 		// module in every group).
 		//
 		// B4-L2: that drop is only sound when the entry has no
-		// version segment. With one, the version is a real
-		// constraint on the Maven side (exclusionMatches matches
-		// only that version) and Gradle has no form for "any
-		// module at this version" — rendering the remaining side
-		// bare silently over-excludes every version. Fail
-		// loudly, like `*:*` already does, naming the entry.
+		// version segment, or when the version segment is "*"
+		// (B5-L1): "*" means "any version" on the Maven side, and
+		// the remaining side already means "any value here" in
+		// Gradle — a group-only rule excludes every version, which
+		// is exactly what `group:*:*` means. Only a REAL version
+		// is a constraint Gradle cannot express with a wildcard
+		// side: rendering the remaining side bare would silently
+		// over-exclude every version. Fail loudly then, like
+		// `*:*` already does, naming the entry.
 		version := ""
 		if len(parts) >= 3 {
 			version = strings.TrimSpace(parts[2])
 		}
-		if version != "" && (group == "*" || module == "*") {
+		if version != "" && version != "*" && (group == "*" || module == "*") {
 			return "", fmt.Errorf("excludes: %q combines a wildcard with a version, which the Gradle resolver cannot express (Gradle exclude rules match group/module exactly — a group-only rule would exclude every version, not just %s) — drop the version, or switch to `resolver: maven`, where \"*\" matches any value in that segment", ex, version)
 		}
 		if group == "*" {
