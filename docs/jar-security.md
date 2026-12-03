@@ -106,7 +106,7 @@ v1.<kid>.<base64url(nonce 32B)>.<unix-exp>.<jar-id>.<base64url(HMAC-SHA256)>
 1. Parse strictly; malformed / missing / empty token → exit non-zero
    immediately, generic error, **never echo the token** in logs or stderr.
 2. `kid` known, `jar-id` matches this jar, `exp` in the future and not more
-   than 60 s ahead (clock-skew allowance).
+   than 360 s ahead (300 s lifetime + 60 s clock-skew allowance).
 3. Recompute the HMAC and compare with `MessageDigest.isEqual`
    (constant-time). Never `String.equals` — it short-circuits and leaks the
    match prefix via timing.

@@ -466,7 +466,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var uninstallCmd = &cobra.Command{
 		Use:   "uninstall",
 		Short: "Removes the entire Aixfy installation.",
-		Long:  "Removes the whole Aixfy installation: the install dir (tool tree and binary), the per-user data dir, the Gradle module cache (~/.aixfy-gradle), and the install dir's PATH entry.\n\nYour extension projects are never touched — their sources, .AIXFY/ and out/ stay exactly where they are; only the tool itself goes.\n\nAsks for confirmation (type yes) unless --force is given. --dry-run lists what would be removed without removing anything.",
+		Long:  "Removes the whole Aixfy installation: the install dir (tool tree and binary), the per-user data dir, the Gradle module cache (~/.aixfy-gradle), a leftover <install dir>.tmp stage dir from an interrupted install, and the install dir's PATH entry.\n\nYour extension projects are never touched — their sources, .AIXFY/ and out/ stay exactly where they are; only the tool itself goes.\n\nAsks for confirmation (type yes) unless --force is given. --dry-run lists what would be removed without removing anything.",
 		Args:  noPositionalArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()

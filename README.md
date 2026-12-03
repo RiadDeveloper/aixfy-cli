@@ -83,7 +83,7 @@ Import the `.aix` from `out/` into the App Inventor Designer (Palette → Extens
 1. `aixfy build` starts, `aixfy.yml` is read.
 2. Dependencies are synced into the local cache.
 3. `javac` (or the AixfyC Kotlin compiler driver) compiles the sources; the bundled annotation processor writes `components.json`.
-4. The analyzer lints `components.json` and your sources (bad block types, duplicate block names, version bumps, min-SDK API use, naming conventions, dispatchEvent checks) and aborts the build on an error rule — warnings only warn.
+4. The analyzer lints `components.json` and your sources (bad block types, duplicate block names, `@Uses*` annotation mistakes, min-SDK API use, naming conventions, dispatchEvent checks) and aborts the build on an error rule — warnings only warn. Version bumps are not an analyzer rule: they are checked after the build by the version-bump guard (see [Version-bump guard](#version-bump-guard)).
 5. `d8` converts the classes to DEX.
 6. Everything is zipped into the `.aix` in `out/`.
 
@@ -526,10 +526,12 @@ Besides the post-compile checks, the analyzer reads your sources before compilin
 
 - a duplicate block name in one component
 - a block returning or taking a type App Inventor cannot represent (with the fix — for example `HashMap` → `YailDictionary`)
-- a version number that was not bumped after a change (warning)
+- a `@Uses*` annotation mistake — an unknown `@Uses*` name (warning), a `@UsesAssets` file that does not exist under `assets/`, or a `@UsesLibraries` name that is not a `.aar`/`.jar` file
 - a Java API call that needs a higher `min_sdk` than the project sets (for example `java.time.*` below SDK 26)
 - a component, block or parameter name that breaks MIT's UpperCamelCase naming convention (warning)
 - an event method whose `dispatchEvent` call names the wrong event or passes the wrong number of arguments (error — this one fails the build)
+
+Version bumps are not one of the six: the version-bump warning comes from the separate post-build version-bump guard ([Version-bump guard](#version-bump-guard)), which diffs the new `.aix` against the previous one.
 
 ### Procedures as parameters (`YailProcedure`)
 
@@ -573,7 +575,7 @@ By default the build uses `JAVA_HOME` or the JDK on `PATH`. Set `java_home:` in 
 java_home: '/usr/lib/jvm/java-17-openjdk-amd64'
 ```
 
-The path may be absolute or relative to the project directory (a leading `~` expands to your home directory). It is validated at load time and fails loudly when it is not a directory, has no `bin/java`, or has no `bin/javac` — a JRE is not a JDK, so pointing at one is an error, not a silent fallback to whatever `java` happens to be on `PATH`.
+The path may be absolute or relative to the project directory (a leading `~` expands to your home directory). It is validated when a build starts and fails loudly before any compile work when it is not a directory, has no `bin/java`, or has no `bin/javac` — a JRE is not a JDK, so pointing at one is an error, not a silent fallback to whatever `java` happens to be on `PATH`.
 
 One exception, by design: the Gradle daemon that resolves dependencies always uses the system JDK (it needs 17+), so `java_home` never breaks dependency sync.
 
@@ -752,7 +754,7 @@ Native libraries work in **APK/AAB builds only — there is no Companion/live-te
 
 Load by the library name without the `lib` prefix or `.so` suffix — `System.loadLibrary("nativetest")` loads `libnativetest.so` — and only call the native methods from code paths that run in the built app.
 
-The NDK itself is **not bundled** with aixfy: install it once (`sdkmanager "ndk;30.0.16248370"`, or Android Studio's SDK Manager) and aixfy finds it via `ANDROID_NDK_HOME`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, or `~/Android/Sdk` — `aixfy doctor` reports the NDK version it found (or that none is installed) and whether `llvm-strip` and `cmake` are present. Test project: `NativeTest` (`~/workspace/aixfy-test-projects/NativeTest/`), with a real ELF `.so` per ABI built with the NDK.
+The NDK itself is **not bundled** with aixfy: install it once (`sdkmanager "ndk;30.0.16248370"`, or Android Studio's SDK Manager) and aixfy finds it via `ANDROID_NDK_HOME`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `~/Android/Sdk`, or a stock Android Studio install (`%LOCALAPPDATA%\Android\Sdk` on Windows, `~/Library/Android/sdk` on macOS) — `aixfy doctor` reports the NDK version it found (or that none is installed) and whether `llvm-strip` and `cmake` are present. Test project: `NativeTest` (`~/workspace/aixfy-test-projects/NativeTest/`), with a real ELF `.so` per ABI built with the NDK.
 
 ### Compiling C/C++ with CMake (NDK phase 2)
 
@@ -781,7 +783,7 @@ NDK r28+ aligns 64-bit ABIs by default, but 32-bit `armeabi-v7a` still defaults 
 
 #### Toolchain discovery, in order
 
-`ndk_path:` in `aixfy.yml` → `ANDROID_NDK_HOME` → `ANDROID_HOME`/`ANDROID_SDK_ROOT` + `ndk/<highest version>` → aixfy's bundled-SDK location (`~/workspace/tools/android-sdk/ndk/*`) → `~/.aixfy/ndk` → `~/Android/Sdk/ndk/<highest version>`. **Aixfy does not bundle an NDK** (738 MB–2.2 GB per OS is not shippable in a CLI release zip) — install it once and aixfy finds it:
+`ndk_path:` in `aixfy.yml` → `ANDROID_NDK_HOME` → `ANDROID_HOME`/`ANDROID_SDK_ROOT` + `ndk/<highest version>` → aixfy's bundled-SDK location (`~/workspace/tools/android-sdk/ndk/*`) → `~/.aixfy/ndk` → `~/Android/Sdk/ndk/<highest version>` → on Windows only, `%LOCALAPPDATA%\Android\Sdk\ndk/<highest version>` (the Android Studio default) → on macOS only, `~/Library/Android/sdk/ndk/<highest version>` (the Android Studio default). **Aixfy does not bundle an NDK** (738 MB–2.2 GB per OS is not shippable in a CLI release zip) — install it once and aixfy finds it:
 
 - Linux/macOS: `sdkmanager "ndk;30.0.16248370" "cmake;3.22.1"` (or Android Studio: SDK Manager → SDK Tools → NDK (Side by side) + CMake), then set `ANDROID_NDK_HOME` to the NDK directory, e.g. `$ANDROID_HOME/ndk/30.0.16248370`.
 - Windows: same `sdkmanager` command (or Android Studio's SDK Manager), then set `ANDROID_NDK_HOME` to e.g. `%LOCALAPPDATA%\Android\Sdk\ndk\30.0.16248370`.
@@ -878,7 +880,7 @@ Run `./scripts/release.sh --dry-run` first to check the archives without publish
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every push and pull request to `main` (Ubuntu, Windows, macOS). It covers:
+`.github/workflows/ci.yml` runs on every push and pull request to `main` (Ubuntu, Windows; macOS on release tags). It covers:
 
 - Go build, vet and tests
 - `aixfy doctor`

@@ -34,7 +34,16 @@ A fresh install downloads two things: the small binary zip for your
 OS/arch, and the tools archive (`AIXFY-tools-<version>.zip`, ~350 MB
 compressed) with the whole tool tree. Both are SHA-256 verified
 against the release's `.sha256` files; an unverified download is refused
-unless `--force` is given. The installer then verifies itself: it runs the
+unless `--force` is given. Before that self-check, the installer runs the
+installed `aixfy doctor` and refuses the install when the signed tools
+manifest does not match the installed tool tree — a stale or wrong-version
+manifest used to install "successfully" and only fail later at the first
+build. A refused install restores the previous install (the installer keeps
+its backups until this gate passes). A missing or unsigned manifest only
+warns (old releases ship neither), and any other doctor failure (no JDK
+yet, no network) never refuses the install. A good manifest prints
+`Verified: signed tools manifest matches the installed tool tree.`
+The installer then verifies itself: it runs the
 installed `aixfy --help` from a fresh shell in an unrelated directory.
 
 ### PATH
@@ -343,9 +352,6 @@ full write-up for each one is in the [README](../README.md)
 
 ## Uninstall
 
-There is no uninstaller yet. To remove aixfy manually: delete the install
-root (`~/.aixfy` / `%USERPROFILE%\.aixfy`), remove the PATH line (the
-`# Added by aixfy installer` block in your rc file, or the install-dir
-entry in the user PATH on Windows), and optionally delete the data dir
-(`~/.config/aixfy` etc.) and `~/.aixfy-gradle` if you do not want the
-caches kept.
+Run `aixfy uninstall`. It removes the install dir (tool tree and binary), the per-user data dir, the Gradle module cache (`~/.aixfy-gradle`), a leftover `<install dir>.tmp` stage dir from an interrupted install, and the install dir's PATH entry. It asks for confirmation (type `yes`) unless `--force` (`-f`) is given; `--dry-run` lists what would be removed without removing anything. Your extension projects are never touched. On Android it refuses — the CLI lives inside the app, so uninstall the app itself.
+
+If the install is broken and `aixfy uninstall` cannot run, remove it manually: delete the install root (`~/.aixfy` / `%USERPROFILE%\.aixfy`), remove the PATH line (the `# Added by aixfy installer` block in your rc file, or the install-dir entry in the user PATH on Windows), and optionally delete the data dir (`~/.config/aixfy` etc.) and `~/.aixfy-gradle` if you do not want the caches kept.

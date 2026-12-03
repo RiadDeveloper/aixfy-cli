@@ -27,12 +27,12 @@ anyone's word for it.
 | Incremental builds | Yes — unchanged projects skip in ~1s with the built-in Maven resolver, ~3–8s with the Gradle resolver; `--force` rebuilds take ~15–30s (PropTest/DepTest) to ~90s (AdMob) | — | — |
 | Unit tests (`aixfy test`) | Yes — JUnit 5 console runner, JUnit 4 tests too, `--init` scaffolds one test file per component | — | — |
 | `deps outdated` | Yes — lists newer stable versions, `-u` updates `aixfy.yml` and re-syncs | — | — |
-| Source analyzer rules | Yes — duplicate blocks, bad block types, version bumps, min-SDK API use, naming conventions, dispatchEvent errors, before compiling | — | — |
+| Source analyzer rules | Yes — duplicate blocks, bad block types, `@Uses*` annotation mistakes, min-SDK API use, naming conventions, dispatchEvent errors, before compiling | — | — |
 | Block images | Yes — `build -b` renders per-block PNGs + a combined `blocks.png` per platform + a per-builder `components.png` with the whole extension's blocks | — | Yes — `build -b` renders `blocks.png` + per-builder `components.png` |
 | Copy blocks to clipboard | Yes — `aixfy copy` (Blockly XML) | — | Yes — `fast copy` |
 | Multi-component projects | Yes — `aixfy add` scaffolds another component in the same project | — | — |
 | Reproducible builds | Yes — pinned timestamps, `SOURCE_DATE_EPOCH` honoured, checked in CI | — | — |
-| CI | GitHub Actions (Linux / Windows / macOS) | GitHub Actions | — |
+| CI | GitHub Actions (Linux / Windows; macOS on release tags) | GitHub Actions | — |
 | Migration | `aixfy migrate` reads Rush, Fast, template and AI2-source projects | `rush migrate` (Rush 1.x → 2.x) | `fast migrate` reads Rush, template and AI2-source projects |
 
 Versions checked 2026-11-17, Fast re-checked 2026-11-21: Rush from
