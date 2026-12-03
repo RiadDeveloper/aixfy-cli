@@ -415,13 +415,15 @@ No behaviour change besides the security checks.
   `processor` instead (the stock kotlinc engine validates
   nothing). Same shape in `test.go`.
 - **Verified but tokenless:** `deannotateSources` hash-checks the
-  desugar jar but mints no token — it runs `java Deannotate.java`
-  (generated code), not the desugar jar's code.
+  desugar jar but mints no token — it runs the precompiled
+  `Deannotate` class (hash-checked itself, like the StripDebug
+  and ObfuscateStrings classes), not the desugar jar's code.
 - **Deliberately skipped (no own-jar code runs there):** ProGuard /
   R8 / D8 and the R8 `--version` probe, the stock kotlinc/kapt
   fallback, the Eclipse Xtend-engine fallback, Jetifier, the ASM
-  one-shot tools (`obfuscate_strings`, `strip_debug`,
-  `deannotate`), the JUnit console runner, `compileJavaTests`
+  one-shot tools' source-launch fallback (`obfuscate_strings`,
+  `strip_debug`, `deannotate` — the precompiled classes ARE
+  hash-checked before they run), the JUnit console runner, `compileJavaTests`
   (`-proc:none`), and the `java -version` probes. `XtendCompilerJars`
   (sync-box Eclipse engine) is not manifest-verified either.
 

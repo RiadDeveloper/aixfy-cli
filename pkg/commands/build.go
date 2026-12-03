@@ -4141,13 +4141,33 @@ func (bc *BuildCommand) publishShrinkMapping(aixFile string) error {
 		return fmt.Errorf("cannot read the mapping this build's shrinker wrote at %s (%v) — the shrunk .aix is published, but without its mapping `aixfy retrace` cannot map its crash reports back", bc.shrinkMapping, err)
 	}
 	tmpPath := mappingPath + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+	// FIMP-22: flush the content to disk before the rename (same
+	// tmp.Sync-before-Close as replaceFileAtomic in
+	// components_order.go): without it a crash can leave a
+	// truncated or missing mapping beside a published .aix.
+	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return fmt.Errorf("cannot save the mapping next to the .aix at %s (%v) — the shrunk .aix is published, but without its mapping `aixfy retrace` cannot map its crash reports back", mappingPath, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("cannot save the mapping next to the .aix at %s (%v) — the shrunk .aix is published, but without its mapping `aixfy retrace` cannot map its crash reports back", mappingPath, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("cannot save the mapping next to the .aix at %s (%v) — the shrunk .aix is published, but without its mapping `aixfy retrace` cannot map its crash reports back", mappingPath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
 		return fmt.Errorf("cannot save the mapping next to the .aix at %s (%v) — the shrunk .aix is published, but without its mapping `aixfy retrace` cannot map its crash reports back", mappingPath, err)
 	}
 	if err := os.Rename(tmpPath, mappingPath); err != nil {
 		os.Remove(tmpPath)
 		return fmt.Errorf("cannot save the mapping next to the .aix at %s (%v) — the shrunk .aix is published, but without its mapping `aixfy retrace` cannot map its crash reports back", mappingPath, err)
 	}
+	syncDirBestEffort(filepath.Dir(mappingPath))
 	bc.lgr.Info(fmt.Sprintf("Saved mapping file at %s — keep it: it retraces crash reports from this build (`aixfy retrace`)", filepath.Base(mappingPath)))
 	return nil
 }
@@ -4890,6 +4910,51 @@ var deannotateClassFiles = []string{
 // once and proceeds).
 func (bc *BuildCommand) verifyDeannotateClasses(classDir string) error {
 	for _, name := range deannotateClassFiles {
+		if err := verifyOwnJarFile(bc.fs, bc.lgr, filepath.Join(classDir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// stripDebugClassFiles are the precompiled StripDebug class files
+// listed in the signed tools manifest (tools/strip-debug/). All
+// three run as JVM code in the precompiled branch of runStripTool,
+// so all three are verified — not just the main class.
+var stripDebugClassFiles = []string{
+	"StripDebug.class",
+	"StripDebug$1.class",
+	"StripDebug$2.class",
+}
+
+// verifyStripDebugClasses hash-checks every precompiled StripDebug
+// class file against the signed tools manifest, like
+// verifyDeannotateClasses above.
+func (bc *BuildCommand) verifyStripDebugClasses(classDir string) error {
+	for _, name := range stripDebugClassFiles {
+		if err := verifyOwnJarFile(bc.fs, bc.lgr, filepath.Join(classDir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// obfuscateStringsClassFiles are the precompiled ObfuscateStrings
+// class files listed in the signed tools manifest
+// (tools/obfuscate-strings/). All three run as JVM code in the
+// precompiled branch of obfuscateStrings, so all three are
+// verified — not just the main class.
+var obfuscateStringsClassFiles = []string{
+	"ObfuscateStrings.class",
+	"ObfuscateStrings$ObfuscatingVisitor.class",
+	"ObfuscateStrings$ObfuscatingVisitor$1.class",
+}
+
+// verifyObfuscateStringsClasses hash-checks every precompiled
+// ObfuscateStrings class file against the signed tools manifest,
+// like verifyDeannotateClasses above.
+func (bc *BuildCommand) verifyObfuscateStringsClasses(classDir string) error {
+	for _, name := range obfuscateStringsClassFiles {
 		if err := verifyOwnJarFile(bc.fs, bc.lgr, filepath.Join(classDir, name)); err != nil {
 			return err
 		}

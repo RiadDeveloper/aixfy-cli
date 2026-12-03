@@ -255,13 +255,19 @@ func (bc *BuildCommand) stageSharedJars() error {
 	staged := make(map[string]bool, len(bc.sharedJarArts))
 	for _, art := range bc.sharedJarArts {
 		base := filepath.Base(art.ArtifactFile)
-		if base == "AndroidRuntime.jar" {
+		// The guard is case-insensitive: on a case-insensitive
+		// filesystem androidruntime.jar IS AndroidRuntime.jar
+		// and would overwrite the extension's own runtime jar.
+		if strings.EqualFold(base, "AndroidRuntime.jar") {
 			return fmt.Errorf("shared_deps: %q resolves to a file named AndroidRuntime.jar, which would overwrite the extension's own runtime jar", art.Coordinate)
 		}
-		if staged[base] {
+		// The key is lowercased: on a case-insensitive
+		// filesystem Foo-1.0.jar and foo-1.0.jar are the same
+		// staged file (same rule as stageShippedAars).
+		if staged[strings.ToLower(base)] {
 			return fmt.Errorf("shared_deps: two shared dependencies resolve to the same file name %q — only one version of a library can be shared", base)
 		}
-		staged[base] = true
+		staged[strings.ToLower(base)] = true
 		dest := filepath.Join(filesDir, base)
 		if err := copyFile(art.ArtifactFile, dest); err != nil {
 			return fmt.Errorf("failed to stage shared dependency %s: %w", art.Coordinate, err)

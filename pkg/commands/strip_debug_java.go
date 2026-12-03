@@ -8,11 +8,12 @@ package commands
 // functions carry one). The SMAP text itself survives inside the
 // kotlin.jvm.internal.SourceDebugExtension runtime annotation,
 // which the pass keeps, so the only loss is debugger stepping
-// into inlined Kotlin code. It
-// runs as a single-file Java program
-// (java -cp asm-9.11.1.jar StripDebug.java <jar>), the same shape
-// as obfuscateStringsJava: the tool is embedded here so it ships
-// with the CLI and needs no separate build step.
+// into inlined Kotlin code. It normally runs as the precompiled
+// class (tools/strip-debug/StripDebug.class — see runStripTool in
+// strip_debug.go); the single-file launch below is the desktop
+// fallback for checkouts that predate the class. The tool is
+// embedded here so it ships with the CLI and needs no separate
+// build step.
 //
 // WHY THIS EXISTS — R8 cannot strip these attributes itself, and
 // the obvious config cannot either (verified live against the

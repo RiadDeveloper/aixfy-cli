@@ -313,6 +313,8 @@ jarsec_verify_manifest "$OUT_DIR/$TOOLS_MANIFEST"
 #                          Gradle-on-device is a later phase)
 #   tools/aixfy-jvm-runner the native JVM bridge (NDK clang, arm64)
 #   tools/deannotate/      the precompiled Deannotate class
+#   tools/strip-debug/     the precompiled StripDebug class
+#   tools/obfuscate-strings/ the precompiled ObfuscateStrings class
 #   dependencies/ cache/   empty dirs (user data lives here at runtime)
 #   .aixfy-tools-manifest.json + .sig
 #                          the signed tools manifest (jar-security:
@@ -525,7 +527,7 @@ if command -v unzip >/dev/null 2>&1; then
     rm -rf "$SMOKE_DIR/bundle"
     mkdir -p "$SMOKE_DIR/bundle"
     unzip -q "$OUT_DIR/$BUNDLE_ARCHIVE" -d "$SMOKE_DIR/bundle"
-    for need in aixfy tools/aixfy-jvm-runner tools/deannotate/Deannotate.class jdk/lib/server/libjvm.so platform/android-36/android.jar .aixfy-tools-manifest.json .aixfy-tools-manifest.json.sig "$BUNDLE_MANIFEST" "$BUNDLE_MANIFEST.sig"; do
+    for need in aixfy tools/aixfy-jvm-runner tools/deannotate/Deannotate.class tools/strip-debug/StripDebug.class tools/obfuscate-strings/ObfuscateStrings.class jdk/lib/server/libjvm.so platform/android-36/android.jar .aixfy-tools-manifest.json .aixfy-tools-manifest.json.sig "$BUNDLE_MANIFEST" "$BUNDLE_MANIFEST.sig"; do
       if [ ! -f "$SMOKE_DIR/bundle/$need" ]; then
         echo "Error: android bundle is missing $need."
         exit 1

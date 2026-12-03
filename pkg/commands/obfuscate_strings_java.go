@@ -1,10 +1,12 @@
 package commands
 
 // obfuscateStringsJava is the ASM pass that hides the extension's
-// string constants. It runs as a single-file Java program
-// (java -cp asm-9.11.1.jar ObfuscateStrings.java <sources.jar>),
-// the same shape as deannotateSources: the tool is embedded here so
-// it ships with the CLI and needs no separate build step.
+// string constants. It normally runs as the precompiled class
+// (tools/obfuscate-strings/ObfuscateStrings.class — see
+// obfuscateStrings in obfuscate_strings.go); the single-file
+// launch below is the desktop fallback for checkouts that
+// predate the class. The tool is embedded here so it ships with
+// the CLI and needs no separate build step.
 //
 // What it does, per class in the jar (the sources jar holds only
 // the extension's own classes, so dependencies are never touched):

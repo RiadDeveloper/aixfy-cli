@@ -246,6 +246,63 @@ func TestStageSharedJarsAndBuildInfosLibraries(t *testing.T) {
 	}
 }
 
+// A-L1: the dedup key and the AndroidRuntime guard are
+// case-insensitive. Two shared jars whose names differ only by
+// case stage to the same files/ entry on Windows/macOS, and a
+// shared jar named androidruntime.jar would overwrite the
+// extension's own runtime jar there — both must fail loudly.
+func TestStageSharedJarsRejectsCaseOnlyCollision(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+
+	upper := filepath.Join(dir, "Foo-1.0.jar")
+	lower := filepath.Join(dir, "foo-1.0.jar")
+	for _, p := range []string{upper, lower} {
+		if err := os.WriteFile(p, []byte("fake-jar-bytes"), 0644); err != nil {
+			t.Fatalf("write fake jar: %v", err)
+		}
+	}
+	bc.sharedJarArts = []resolver.Artifact{
+		{Coordinate: "com.example:foo-upper:1.0", Scope: resolver.ScopeCompile, ArtifactFile: upper, Packaging: "jar"},
+		{Coordinate: "com.example:foo-lower:1.0", Scope: resolver.ScopeCompile, ArtifactFile: lower, Packaging: "jar"},
+	}
+	err = bc.stageSharedJars()
+	if err == nil {
+		t.Fatal("two shared jars differing only by case staged without error, want a loud failure")
+	}
+	if !strings.Contains(err.Error(), "same file name") {
+		t.Fatalf("error = %q, want it to name the colliding file name", err.Error())
+	}
+}
+
+func TestStageSharedJarsRejectsAndroidRuntimeCaseVariant(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+
+	jarPath := filepath.Join(dir, "androidruntime.jar")
+	if err := os.WriteFile(jarPath, []byte("fake-jar-bytes"), 0644); err != nil {
+		t.Fatalf("write fake jar: %v", err)
+	}
+	bc.sharedJarArts = []resolver.Artifact{
+		{Coordinate: "com.example:evil:1.0", Scope: resolver.ScopeCompile, ArtifactFile: jarPath, Packaging: "jar"},
+	}
+	err = bc.stageSharedJars()
+	if err == nil {
+		t.Fatal("a shared jar named androidruntime.jar staged without error, want a loud failure")
+	}
+	if !strings.Contains(err.Error(), "AndroidRuntime.jar") {
+		t.Fatalf("error = %q, want it to name AndroidRuntime.jar", err.Error())
+	}
+}
+
 func TestStageShippedAarsKeepsSharedAarWholeWithOptimize(t *testing.T) {
 	dir := t.TempDir()
 	fs, err := services.NewFileService(dir, services.NewLogger())

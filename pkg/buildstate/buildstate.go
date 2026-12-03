@@ -434,6 +434,26 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 			fmt.Fprintf(h, "tool:deannotate/Deannotate.class:%s\n", sha)
 		}
 	}
+	// The precompiled StripDebug and ObfuscateStrings classes
+	// (tools/strip-debug/StripDebug.class and
+	// tools/obfuscate-strings/ObfuscateStrings.class, built by
+	// scripts/build-strip-debug-class.sh and
+	// scripts/build-obfuscate-strings-class.sh): same rule as
+	// Deannotate above — a rebuilt class changes the shipped jar
+	// while every project input stays identical, so it must
+	// invalidate the incremental skip. Missing is skipped, not
+	// an error: the build falls back to the source launch when
+	// the class is absent.
+	if path, err := fs.ResolveFilePath("tools", "strip-debug", "StripDebug.class"); err == nil {
+		if _, sha, err := HashFile(path); err == nil {
+			fmt.Fprintf(h, "tool:strip-debug/StripDebug.class:%s\n", sha)
+		}
+	}
+	if path, err := fs.ResolveFilePath("tools", "obfuscate-strings", "ObfuscateStrings.class"); err == nil {
+		if _, sha, err := HashFile(path); err == nil {
+			fmt.Fprintf(h, "tool:obfuscate-strings/ObfuscateStrings.class:%s\n", sha)
+		}
+	}
 	// R8/D8: optimizers/r8/d8.jar in the new layout, tools/d8.jar
 	// in the old one. ResolveFilePath translates the new name to
 	// the old one, so the first lookup covers both; the explicit

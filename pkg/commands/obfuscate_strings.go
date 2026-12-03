@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/utils"
@@ -16,7 +17,9 @@ import (
 // desugarer, and before the merge — so the merged AndroidRuntime.jar
 // (and the DEX) carry the obfuscated classes, while dependencies,
 // which merge in later, are never touched. The single-file Java
-// launch needs asm-9.11.1.jar on the classpath, like deannotateSources.
+// launch needs asm-9.11.1.jar on the classpath, like deannotateSources —
+// but the precompiled class below is what runs whenever it exists
+// (it is the only form the Android JVM bridge supports).
 func (bc *BuildCommand) obfuscateStrings(sourcesJarPath string, cfg *config.Config) error {
 	asmJar, err := bc.fs.ResolveFilePath("tools", "asm-9.11.1.jar")
 	if err != nil {
@@ -28,18 +31,57 @@ func (bc *BuildCommand) obfuscateStrings(sourcesJarPath string, cfg *config.Conf
 		return err
 	}
 
-	javaFile := filepath.Join(bc.fs.BuildFilesDir(), "ObfuscateStrings.java")
-	if err := os.WriteFile(javaFile, []byte(obfuscateStringsJava), 0644); err != nil {
-		return err
-	}
-	defer os.Remove(javaFile)
-
 	env := []string{
 		"AIXFY_PROJECT_ROOT=" + bc.fs.Cwd,
 		"AIXFY_VERSION=" + utils.PackageVersion,
 		"AIXFY_BUILT_WITH=" + utils.BuiltWithString,
 		"AIXFY_HOME=" + bc.fs.AIXFYHomeDir,
 	}
+
+	// Precompiled ObfuscateStrings
+	// (tools/obfuscate-strings/ObfuscateStrings.class, built by
+	// scripts/build-obfuscate-strings-class.sh from
+	// aixfy-obfuscate-strings/ObfuscateStrings.java): running the
+	// class is the only form the Android JVM bridge supports —
+	// the old `java ObfuscateStrings.java` single-file launch
+	// does not exist under the bridge (or on ART). The class is
+	// also used on desktop when present: same source, same ASM,
+	// same output. Only when the class is missing (a checkout
+	// that predates it) does the build fall back to writing
+	// ObfuscateStrings.java and launching it as a source file,
+	// exactly as before.
+	if classDir, err := bc.fs.ResolveFilePath("tools", "obfuscate-strings"); err == nil {
+		if _, err := os.Stat(filepath.Join(classDir, "ObfuscateStrings.class")); err == nil {
+			// R2-J1: the precompiled classes run as JVM code —
+			// hash-check them against the signed tools manifest
+			// before executing, like the ASM jar above.
+			if err := bc.verifyObfuscateStringsClasses(classDir); err != nil {
+				return err
+			}
+			pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+			cp := asmJar + string(filepath.ListSeparator) + classDir
+			args := []string{
+				"-cp", cp,
+				"ObfuscateStrings",
+				sourcesJarPath,
+			}
+			return pr.RunExecutable(bc.javaExe(), args, env)
+		}
+	}
+
+	// Android: the source-file fallback below cannot run under
+	// the JVM bridge (`java File.java` source launch does not
+	// exist there) — fail loudly naming the missing precompiled
+	// class instead of dying cryptically inside the runner.
+	if runtime.GOOS == "android" {
+		return fmt.Errorf("tools/obfuscate-strings/ObfuscateStrings.class is missing — the Android bundle is incomplete (reinstall the app)")
+	}
+
+	javaFile := filepath.Join(bc.fs.BuildFilesDir(), "ObfuscateStrings.java")
+	if err := os.WriteFile(javaFile, []byte(obfuscateStringsJava), 0644); err != nil {
+		return err
+	}
+	defer os.Remove(javaFile)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	args := []string{
