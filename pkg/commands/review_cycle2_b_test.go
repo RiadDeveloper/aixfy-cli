@@ -638,7 +638,10 @@ func TestCycle2B_DepsCleanRefusesWhenBuildLockHeld(t *testing.T) {
 	// The real clean refuses under the lock — but only once it
 	// gets past the empty-store early return, which takes no lock
 	// either (B5-L3): with no store on disk there is nothing to
-	// delete, so make the store exist first.
+	// delete, so make the store exist first. B6-L2 extends that
+	// to an existing-but-empty store, so the store must also hold
+	// a file here — the planted jar is the newest version of its
+	// artifact, so the clean keeps it and removes nothing.
 	store := resolver.DefaultLocalRepository().RepositoryPath
 	if store == "" {
 		t.Fatal("test setup: no dependency store path")
@@ -646,6 +649,7 @@ func TestCycle2B_DepsCleanRefusesWhenBuildLockHeld(t *testing.T) {
 	if err := os.MkdirAll(store, 0755); err != nil {
 		t.Fatalf("mkdir store: %v", err)
 	}
+	writeStoreFile(t, filepath.Join(store, "com/example/foo/1.0/foo-1.0.jar"), "fake")
 	if code := dc.RunDepsClean(false); code == 0 {
 		t.Fatal("real deps clean succeeded while a build held the lock, want a loud refusal")
 	}

@@ -1022,9 +1022,14 @@ versioned_aix: true
 # provided_dependencies:
 #   - 'com.example:foo-bar:1.2.3'
 
-# Dependencies to skip during resolve [Remote only].
+# Dependencies to skip during resolve [Remote only]. An entry is
+# "group:artifact" (every version) or a bare "group" — the Gradle
+# resolver (the default) has no version dimension in its exclude
+# rules, so a versioned or classifier entry ("group:artifact:1.2.3")
+# fails the sync loudly. Version-scoped excludes need
+# resolver: maven.
 # excludes:
-#   - 'com.example:foo-bar:1.2.3'
+#   - 'com.example:foo-bar'
 
 # ---------------------------------------------------------------------------
 # Libraries and assets

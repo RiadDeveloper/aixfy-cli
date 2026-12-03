@@ -118,6 +118,19 @@ func cycle5BDepsCleanProject(t *testing.T) (*DepsCommand, *services.FileService)
 // refuse under the same lock.
 func TestCycle5B_DepsCleanDryRunIgnoresBuildLock(t *testing.T) {
 	dc, fs := cycle5BDepsCleanProject(t)
+	// B6-L2: the store must hold a file here — an empty store is
+	// a no-op clean that takes no lock at all, so the refusal
+	// below only applies to a store with something to delete. The
+	// planted jar is the newest version of its artifact, so the
+	// clean keeps it and removes nothing.
+	store := resolver.DefaultLocalRepository().RepositoryPath
+	planted := filepath.Join(store, "com", "example", "foo", "1.0", "foo-1.0.jar")
+	if err := os.MkdirAll(filepath.Dir(planted), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(planted, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	unlock, err := acquireBuildLock(fs)
 	if err != nil {
 		t.Fatalf("acquire build lock: %v", err)

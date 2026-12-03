@@ -67,7 +67,7 @@ func TestGradleExcludeRulesGroupOnly(t *testing.T) {
 	if !strings.Contains(rules, `exclude group: "com.example"`) {
 		t.Fatalf("group-only exclusion must render, got:\n%s", rules)
 	}
-	rules, err = gradleExcludeRules([]string{"com.example:lib", " com.other : other-lib ", "g:a:1.0", "", "  "})
+	rules, err = gradleExcludeRules([]string{"com.example:lib", " com.other : other-lib "})
 	if err != nil {
 		t.Fatalf("gradleExcludeRules(mixed) = error %v", err)
 	}
@@ -77,10 +77,15 @@ func TestGradleExcludeRulesGroupOnly(t *testing.T) {
 	if !strings.Contains(rules, `exclude group: "com.other", module: "other-lib"`) {
 		t.Fatalf("whitespace around segments must be trimmed, got:\n%s", rules)
 	}
-	if !strings.Contains(rules, `exclude group: "g", module: "a"`) {
-		t.Fatalf("version segment must be ignored, got:\n%s", rules)
+	if strings.Count(rules, "exclude") != 2 {
+		t.Fatalf("expected exactly 2 rules, got:\n%s", rules)
 	}
-	if strings.Count(rules, "exclude") != 3 {
-		t.Fatalf("empty entries must not render, got:\n%s", rules)
+	// B6-M1/B6-L3: a versioned entry ("g:a:1.0") and an empty
+	// entry ("", "  ") no longer render or skip silently — both
+	// fail loudly now (see TestCycle6B_GradleExcludeRulesVersionedAndEmpty).
+	for _, bad := range []string{"g:a:1.0", "", "  "} {
+		if _, err := gradleExcludeRules([]string{bad}); err == nil {
+			t.Fatalf("gradleExcludeRules(%q) succeeded, want a loud error", bad)
+		}
 	}
 }

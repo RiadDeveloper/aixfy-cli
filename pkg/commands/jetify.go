@@ -129,19 +129,31 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 	}
 	defer unlock()
 
-	// B5-L4: the build lock above serializes only against a build
-	// in THIS project, but the jars rewritten here live in the
-	// machine-shared store — a build in another project probes
-	// only the store-clean and upgrade locks, which jetify never
-	// holds, so it would compile against a jar being rewritten.
-	// Refuse loudly while any live build marker exists, the same
-	// check clean and upgrade run after taking their exclusive
-	// lock. This is the narrow safe form: no global lock is taken
-	// (jetify must not deadlock with the marker protocol — the
-	// scan only reads the home dir, and the caller's own marker
-	// is excluded by PID), and a racing build can still only see
-	// a half-jetified set, never a torn jar (jetifyOne renames a
-	// complete temp file into place).
+	// B6-L1 (and B5-L4): the build lock above serializes only
+	// against a build in THIS project, but the jars rewritten here
+	// live in the machine-shared store — a build in another project
+	// probes only the store-clean and upgrade locks, so jetify must
+	// hold one of them for the whole run, exactly mirroring
+	// RunDepsClean: store-clean lock FIRST, then the marker scan
+	// below. A build that starts after the scan registers its marker
+	// and probes this lock (already held) and refuses, instead of
+	// compiling against a jar being rewritten — that is the
+	// guarantee global_lock.go states, and without this lock jetify
+	// violated its premise (B5-L4 closed only the other direction:
+	// a build already running when jetify starts is seen by the
+	// scan). There is no deadlock shape here: builds never acquire
+	// the store-clean lock, they only probe it read-only via
+	// lockIsStale, and acquirePidLock is fail-fast (never waits).
+	// A racing build can still only see a half-jetified set, never
+	// a torn jar (jetifyOne renames a complete temp file into
+	// place).
+	releaseStoreLock, err := acquireStoreCleanLock(j.fs.AIXFYHomeDir)
+	if err != nil {
+		j.lgr.Err(err.Error())
+		return 1
+	}
+	defer releaseStoreLock()
+
 	if err := checkNoLiveBuildMarkers(j.fs.AIXFYHomeDir, "jetifying the shared dependency store"); err != nil {
 		j.lgr.Err(err.Error())
 		return 1

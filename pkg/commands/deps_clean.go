@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -74,7 +75,8 @@ func (dc *DepsCommand) RunDepsClean(dryRun bool) int {
 	// into AndroidRuntime.jar — the box index's own merge lock
 	// does not cover the files. A dry run deletes nothing and an
 	// empty store has nothing to delete, so neither takes any
-	// lock at all (B5-L3): the lock is taken only below, on the
+	// lock at all (B5-L3, extended to an existing-but-empty store
+	// by B6-L2 below): the lock is taken only below, on the
 	// real-clean path, after the dry-run / empty-store early
 	// returns. Taking it up here made a read-only dry run refuse
 	// while a build ran in the same project.
@@ -88,6 +90,17 @@ func (dc *DepsCommand) RunDepsClean(dryRun bool) int {
 		return 0
 	}
 	if !dryRun {
+		// B6-L2: the early return above only fires when the store
+		// directory does not exist at all. A store that exists
+		// but holds nothing — the normal state after any sync has
+		// created it, and after every previous clean has emptied
+		// it — is the same no-op, so it must not take the build
+		// lock either: a real clean there refused while a build
+		// ran in the same project, removing 0 files.
+		if storeIsEmpty(store) {
+			dc.lgr.Info("Dependency store is empty — nothing to clean.")
+			return 0
+		}
 		unlock, err := acquireBuildLock(dc.fs)
 		if err != nil {
 			dc.lgr.Err(err.Error())
@@ -317,6 +330,28 @@ func cleanDepStore(storePath string, keepFiles map[string]bool, dryRun bool) (re
 		removeEmptyDirs(storePath)
 	}
 	return removed, freed, kept, nil
+}
+
+// errStoreNonEmpty stops the storeIsEmpty walk at the first file.
+var errStoreNonEmpty = errors.New("store holds a file")
+
+// storeIsEmpty reports whether the dependency store holds no files
+// at all. Empty directories alone do not count as content:
+// cleanDepStore would remove nothing from them either, so a clean
+// there is a no-op (B6-L2).
+func storeIsEmpty(store string) bool {
+	empty := true
+	_ = filepath.WalkDir(store, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() {
+			empty = false
+			return errStoreNonEmpty
+		}
+		return nil
+	})
+	return empty
 }
 
 // looksLikeVersion reports whether a directory name looks like a

@@ -3001,10 +3001,25 @@ func groovyDoubleQuoted(s string) string {
 // whole group and a module-only entry excludes that module in any
 // group — the old code required two parts and silently dropped a
 // group-only exclusion, while the Maven path honoured it
-// (exclusionMatches, one segment = group). A version/classifier
-// segment (g:a:v) has no meaning in a Gradle exclude rule and is
-// ignored, like Gradle's own POM-exclusion mapping; surrounding
-// whitespace is trimmed, like the Maven path.
+// (exclusionMatches, one segment = group). Surrounding whitespace
+// is trimmed, like the Maven path.
+//
+// A version/classifier/packaging segment has NO Gradle form, so it
+// fails loudly here instead of being dropped (B6-M1/B6-L3): Gradle
+// exclude rules match group/module exactly, with no version
+// dimension — rendering `g:a:1.0` as a bare group+module rule would
+// silently exclude every version of the module, while Maven
+// excludes only 1.0, and a classifier segment (`g:a:sources`)
+// would widen from one variant to the whole module. The error
+// names the entry and points at `resolver: maven`, where the same
+// entry is a version-scoped exclusion. A `*` version is the one
+// exception: it means "any version" on the Maven side, and the
+// bare rule already means that in Gradle (B5-L1). An entry with
+// an empty segment (`com.example:`, `:foo:1.0`, `com.example::1.0`)
+// fails loudly too: under Maven it matches nothing, under Gradle
+// the remaining side would exclude a whole group or module —
+// Config.Validate rejects the same spellings at load time on both
+// resolvers, and this is the backstop for configs built in code.
 //
 // A `*` segment is a wildcard on the Maven side (exclusionMatches:
 // "*" matches any value in that segment), and Gradle has no
@@ -3020,32 +3035,55 @@ func groovyDoubleQuoted(s string) string {
 // segment (`group:*:1.0`) fails loudly too (B4-L2): Gradle has no
 // "any module at this version" form, and rendering the remaining
 // side bare would over-exclude every version.
+// hasRealExtraSegment reports whether an excludes entry carries a
+// version, classifier or packaging segment naming a real value —
+// anything past group:artifact that is neither empty nor "*".
+// Such a segment has no Gradle form (B6-M1/B6-L3).
+func hasRealExtraSegment(parts []string) bool {
+	if len(parts) < 3 {
+		return false
+	}
+	for _, seg := range parts[2:] {
+		if seg != "" && seg != "*" {
+			return true
+		}
+	}
+	return false
+}
+
 func gradleExcludeRules(excludes []string) (string, error) {
 	var b strings.Builder
 	for _, ex := range excludes {
 		parts := strings.Split(ex, ":")
-		if len(parts) == 0 {
-			continue
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
 		}
-		group := strings.TrimSpace(parts[0])
+		group := parts[0]
 		module := ""
 		if len(parts) >= 2 {
-			module = strings.TrimSpace(parts[1])
+			module = parts[1]
 		}
-		if group == "" && module == "" {
-			continue
+		// B6-L3: an empty segment matches nothing under Maven
+		// but would render as a whole-group/module exclusion
+		// here (the empty side drops out of the rule), so a
+		// typo-shaped entry like `com.example:` or `:foo:1.0`
+		// must fail loudly naming the entry, not widen.
+		for _, seg := range parts {
+			if seg == "" {
+				return "", fmt.Errorf("excludes: %q has an empty segment — an exclusion entry is \"group\", \"group:artifact\", or a full coordinate \"group:artifact:version\" with no empty part; under Maven an empty segment matches nothing, while the Gradle resolver would exclude a whole group or module", ex)
+			}
 		}
-		if group == "*" && module == "*" {
-			return "", fmt.Errorf("excludes: %q excludes every dependency, which the Gradle resolver cannot express (Gradle exclude rules match group/module exactly, with no wildcard) — use a group or module name, or switch to `resolver: maven`, where \"*\" matches any value in that segment", ex)
-		}
-		if group == "*" && module == "" {
-			return "", fmt.Errorf("excludes: %q excludes every dependency, which the Gradle resolver cannot express (Gradle exclude rules match group/module exactly, with no wildcard) — use a group or module name, or switch to `resolver: maven`, where \"*\" matches any value in that segment", ex)
-		}
-		// A wildcard in one segment drops that side of the
-		// rule: the remaining side already means "any value
-		// here" in Gradle (a group-only rule matches every
-		// module in the group; a module-only rule matches the
-		// module in every group).
+		// A version/classifier/packaging segment (anything past
+		// group:artifact) that names a real value has no Gradle
+		// form: the rule below would drop it and exclude every
+		// version (B6-M1) or every variant (B6-L3) of the module.
+		// A `*` segment is fine (B5-L1): it means "any version"
+		// on the Maven side and the bare rule already means that
+		// in Gradle. The wildcard+version check runs before the
+		// `*:*` errors below so `*:*:1.0` gets its accurate
+		// message instead of "excludes every dependency" (under
+		// Maven it excludes every dependency at version 1.0
+		// only).
 		//
 		// B4-L2: that drop is only sound when the entry has no
 		// version segment, or when the version segment is "*"
@@ -3059,11 +3097,25 @@ func gradleExcludeRules(excludes []string) (string, error) {
 		// `*:*` already does, naming the entry.
 		version := ""
 		if len(parts) >= 3 {
-			version = strings.TrimSpace(parts[2])
+			version = parts[2]
 		}
 		if version != "" && version != "*" && (group == "*" || module == "*") {
-			return "", fmt.Errorf("excludes: %q combines a wildcard with a version, which the Gradle resolver cannot express (Gradle exclude rules match group/module exactly — a group-only rule would exclude every version, not just %s) — drop the version, or switch to `resolver: maven`, where \"*\" matches any value in that segment", ex, version)
+			return "", fmt.Errorf("excludes: %q combines a wildcard with a version, which the Gradle resolver cannot express (Gradle exclude rules match group/module exactly — the remaining side would exclude every version, not just %s) — drop the version, or switch to `resolver: maven`, where \"*\" matches any value in that segment", ex, version)
 		}
+		if hasRealExtraSegment(parts) {
+			return "", fmt.Errorf("excludes: %q carries a version/classifier segment (%s) which the Gradle resolver cannot express (Gradle exclude rules match group/module exactly, with no version dimension — rendering it as a group/module rule would exclude every version of the module, not just the one named) — drop the version/classifier, or switch to `resolver: maven`, where each segment matches literally", ex, strings.Join(parts[2:], ":"))
+		}
+		if group == "*" && module == "*" {
+			return "", fmt.Errorf("excludes: %q excludes every dependency, which the Gradle resolver cannot express (Gradle exclude rules match group/module exactly, with no wildcard) — use a group or module name, or switch to `resolver: maven`, where \"*\" matches any value in that segment", ex)
+		}
+		if group == "*" && module == "" {
+			return "", fmt.Errorf("excludes: %q excludes every dependency, which the Gradle resolver cannot express (Gradle exclude rules match group/module exactly, with no wildcard) — use a group or module name, or switch to `resolver: maven`, where \"*\" matches any value in that segment", ex)
+		}
+		// A wildcard in one segment drops that side of the
+		// rule: the remaining side already means "any value
+		// here" in Gradle (a group-only rule matches every
+		// module in the group; a module-only rule matches the
+		// module in every group).
 		if group == "*" {
 			group = ""
 		}

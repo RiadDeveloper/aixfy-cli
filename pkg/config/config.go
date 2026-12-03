@@ -593,6 +593,28 @@ func LoadConfig(filePath string) (*Config, error) {
 		if keyProbe.Kotlin == nil {
 			cfg.Kotlin.Enabled = true
 		}
+		// B6-L4: the pin must not silently overwrite an explicit
+		// `kotlin.compiler_version:` — when the map sets a
+		// different version, the two author-chosen versions
+		// contradict each other, and the map value used to be
+		// discarded without a word (a template pin vetoed a
+		// deliberate downgrade). Refuse loudly naming both; an
+		// equal value is the same version twice and loads fine.
+		// The keyProbe.Kotlin node cannot be read for this: a
+		// *yaml.Node probe field comes back empty (Kind 0) in
+		// this yaml.v3 — it only supports the nil check B5-M1
+		// uses. Probe the map's compiler_version with a second,
+		// struct-shaped decode instead; a scalar `kotlin:`
+		// (true/false) fails that decode, which just means there
+		// is no map version to conflict with.
+		var kotlinMapProbe struct {
+			Kotlin *struct {
+				CompilerVersion *string `yaml:"compiler_version"`
+			} `yaml:"kotlin"`
+		}
+		if err := yaml.Unmarshal(data, &kotlinMapProbe); err == nil && kotlinMapProbe.Kotlin != nil && kotlinMapProbe.Kotlin.CompilerVersion != nil && *kotlinMapProbe.Kotlin.CompilerVersion != "" && *kotlinMapProbe.Kotlin.CompilerVersion != cfg.KotlinVersion {
+			return nil, fmt.Errorf("kotlin_version: %q conflicts with kotlin.compiler_version: %q — both set the Kotlin compiler version; remove one, or make them agree", cfg.KotlinVersion, *kotlinMapProbe.Kotlin.CompilerVersion)
+		}
 		cfg.Kotlin.CompilerVersion = cfg.KotlinVersion
 	}
 	if cfg.Kotlin.Enabled && cfg.Kotlin.CompilerVersion == "" {
@@ -883,13 +905,33 @@ func (c *Config) Validate() error {
 		return err
 	}
 	c.TargetPlatform = normalized
-	// Shape check for shared_deps: entries must name something.
+	// Shape checks for `shared_deps`: entries must name something.
 	// Whether the coordinate parses and resolves is checked at
 	// build/sync time (resolveSharedDeps), where the error can name
 	// the entry and say what to do about it.
 	for _, dep := range c.SharedDeps {
 		if strings.TrimSpace(dep) == "" {
 			return fmt.Errorf("shared_deps: an entry is empty (want a dependency coordinate like \"group:artifact:version\")")
+		}
+	}
+	// Shape checks for `excludes:` — an empty segment matches
+	// nothing under Maven (exclusionMatches: "" never equals a
+	// group, artifact or version) but would widen to a whole group
+	// or module under Gradle (gradleExcludeRules drops the empty
+	// side), so a typo-shaped entry must fail at load time on both
+	// resolvers naming the entry, instead of silently doing
+	// nothing on one and over-excluding on the other (B6-L3). A
+	// version/classifier segment is NOT rejected here: it is a real
+	// Maven exclusion, and only the Gradle render rejects it
+	// (B6-M1) — a Maven project may keep using it.
+	for _, ex := range c.Excludes {
+		if strings.TrimSpace(ex) == "" {
+			return fmt.Errorf("excludes: an entry is empty (want an exclusion like \"group:artifact\")")
+		}
+		for _, seg := range strings.Split(ex, ":") {
+			if strings.TrimSpace(seg) == "" {
+				return fmt.Errorf("excludes: %q has an empty segment — an exclusion entry is \"group\", \"group:artifact\", or a full coordinate \"group:artifact:version\" with no empty part", ex)
+			}
 		}
 	}
 	// Shape checks for `native:`: entries must name something, and

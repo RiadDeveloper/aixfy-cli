@@ -87,14 +87,16 @@ func TestCycle4B_GradleExcludeRulesWildcardVersion(t *testing.T) {
 		t.Fatalf("*:module must render as a module-only rule, got:\n%s", rules)
 	}
 
-	// A plain version-qualified entry still drops the version, as
-	// documented (that predates the wildcard fix and is not filed).
-	rules, err = gradleExcludeRules([]string{"com.example:lib:1.0"})
-	if err != nil {
-		t.Fatalf("gradleExcludeRules(plain versioned) = error %v", err)
-	}
-	if !strings.Contains(rules, `exclude group: "com.example", module: "lib"`) {
-		t.Fatalf("plain versioned exclusion changed, got:\n%s", rules)
+	// B6-M1 supersedes the old rule below: a plain version-qualified
+	// entry used to drop the version silently (rendering a bare
+	// group+module rule that excluded every version), but that is
+	// exactly the over-exclusion B4-L2 already forbids for the
+	// wildcard spelling — the template's own example form. It fails
+	// loudly now, naming the entry and pointing at `resolver: maven`.
+	if _, err := gradleExcludeRules([]string{"com.example:lib:1.0"}); err == nil {
+		t.Fatal("gradleExcludeRules(plain versioned) succeeded, want a loud error (Gradle cannot express a version-scoped exclusion)")
+	} else if !strings.Contains(err.Error(), "com.example:lib:1.0") || !strings.Contains(err.Error(), "maven") {
+		t.Fatalf("gradleExcludeRules(plain versioned) error = %v, want it to name the entry and the Maven-only behaviour", err)
 	}
 }
 
@@ -398,6 +400,12 @@ func TestCycle4B_DepsCleanRefusesWhileBuildRunning(t *testing.T) {
 	if err := os.MkdirAll(store, 0755); err != nil {
 		t.Fatalf("mkdir store: %v", err)
 	}
+	// B6-L2: an existing-but-empty store is a no-op clean that
+	// takes no lock at all, so the refusal below only applies to
+	// a store with something to delete. The planted jar is the
+	// newest version of its artifact, so the clean keeps it and
+	// removes nothing.
+	writeStoreFile(t, filepath.Join(store, "com/example/foo/1.0/foo-1.0.jar"), "fake")
 	dc := NewDepsCommand(fs, services.NewLogger(), lib)
 
 	cleanup := cycle4BLiveMarker(t, home)
