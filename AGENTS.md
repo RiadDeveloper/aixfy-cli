@@ -469,16 +469,25 @@ was WRONG in principle — d2 is a string pool, not a per-member record
 — and was replaced). The class bytes are read through the helper
 classloader; the class itself is never loaded. The old workarounds (a
 setter, or returning the enum type directly) still work but are no
-longer needed. ProGuard gotchas, all proven live 2026-11-27: (1)
-`kotlin.Metadata` method names must survive (`-keepnames`, NOT
-`-keep` — `-keep` arms ProGuard's Kotlin metadata support, which
-cannot read Kotlin 2.4 metadata at all); (2) kotlinx-metadata's
+longer needed. ProGuard gotchas, all proven live 2026-11-27 — and all about the
+PROCESSOR-jar build only (`scripts/rebuild-processor-jar.sh`,
+ProGuard 7.4.2 + kotlinx-metadata 0.6.0 on its classpath), NOT
+the shrinker path: (1) `kotlin.Metadata` method names must
+survive (`-keepnames`, NOT `-keep` — `-keep` arms ProGuard's
+Kotlin metadata support, which cannot read Kotlin 2.4 metadata
+at all, in that 7.4.2 invocation); (2) kotlinx-metadata's
 ServiceLoader lookup needs its interface + implementation class
 names kept; (3) ProGuard's own classpath must carry
 kotlinx-metadata-jvm 0.6.0 (its declared dependency — 0.9.0 removed
 the getAnnotationData() it calls), and `.kotlin_module` files must
 be excluded from its input (0.9.0 refuses Kotlin 2.4.0 module
 files). See `scripts/rebuild-processor-jar.sh` + `proguard-rules.pro`.
+The shrinker path is different: it bundles ProGuard 7.10.0, which
+rewrites @Metadata d1/d2 live (cycle 6 proved it drops removed
+accessors and renames a constructor parameter), so -keep on
+@Metadata classes there does NOT arm a metadata reader that
+cannot read Kotlin 2.4 metadata — A6-M2 uses -keep for
+non-stdlib @Metadata classes on both shrinker paths.
 Same ordering reason breaks positional
 `@Asset([".png", ".jpg"])` in Kotlin: `AndroidRuntime.jar` (MIT's Java
 `Asset`, `@Target(PARAMETER)` only) leads the classpath and shadows

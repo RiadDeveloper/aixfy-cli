@@ -173,13 +173,131 @@ func classSuperAndInterfaces(data []byte) (super string, ifaces []string, ok boo
 	return super, ifaces, true
 }
 
-// classHasKotlinMetadata reports whether a .class file carries the
-// class-level kotlin.Metadata annotation (a RuntimeVisibleAnnotations
-// entry whose type is Lkotlin/Metadata;). Only the class-level
-// attribute counts: a class that merely references the annotation
-// type in code, or carries it on a member, does not count. Malformed
-// input returns false, like the other helpers in this file.
+// classMemberNames returns the names of a .class file's fields
+// and methods (constructors included, as "<init>"), or ok=false
+// when the bytes do not parse. Used by the A6-M2 backstop: a
+// member the shrinker removed from a class whose @Metadata still
+// names it is a ghost the backstop warns about by name.
+func classMemberNames(data []byte) ([]string, bool) {
+	cp, ok := parseClassConstantPool(data)
+	if !ok {
+		return nil, false
+	}
+	off := cp.poolEnd
+	u16 := func() (int, bool) {
+		if off+2 > len(data) {
+			return 0, false
+		}
+		v := int(binary.BigEndian.Uint16(data[off : off+2]))
+		off += 2
+		return v, true
+	}
+	u32 := func() (int, bool) {
+		if off+4 > len(data) {
+			return 0, false
+		}
+		v := int(binary.BigEndian.Uint32(data[off : off+4]))
+		off += 4
+		return v, true
+	}
+	if _, ok := u16(); !ok { // access_flags
+		return nil, false
+	}
+	if _, ok := u16(); !ok { // this_class
+		return nil, false
+	}
+	if _, ok := u16(); !ok { // super_class
+		return nil, false
+	}
+	n, ok := u16() // interfaces_count
+	if !ok {
+		return nil, false
+	}
+	for i := 0; i < n; i++ {
+		if _, ok := u16(); !ok {
+			return nil, false
+		}
+	}
+	var members []string
+	collectMembers := func() bool {
+		count, ok := u16()
+		if !ok {
+			return false
+		}
+		for i := 0; i < count; i++ {
+			if _, ok := u16(); !ok { // access_flags
+				return false
+			}
+			nameIdx, ok := u16()
+			if !ok {
+				return false
+			}
+			if _, ok := u16(); !ok { // descriptor_index
+				return false
+			}
+			members = append(members, cp.utf8[nameIdx])
+			attrs, ok := u16()
+			if !ok {
+				return false
+			}
+			for a := 0; a < attrs; a++ {
+				if _, ok := u16(); !ok {
+					return false
+				}
+				length, ok := u32()
+				if !ok || off+length > len(data) {
+					return false
+				}
+				off += length
+			}
+		}
+		return true
+	}
+	if !collectMembers() || !collectMembers() {
+		return nil, false
+	}
+	return members, true
+}
+
+// classHasAnnotationDefault reports whether a .class file carries
+// at least one AnnotationDefault attribute — i.e. whether its
+// constant pool names the attribute at all. A6-M2 backstop:
+// ProGuard strips AnnotationDefault from kotlin/Metadata unless
+// the rules keep it, and a @Metadata instance omitting an element
+// then throws IncompleteAnnotationException when read through
+// the annotation proxy. Malformed input returns false.
+func classHasAnnotationDefault(data []byte) bool {
+	cp, ok := parseClassConstantPool(data)
+	if !ok {
+		return false
+	}
+	for _, s := range cp.utf8 {
+		if s == "AnnotationDefault" {
+			return true
+		}
+	}
+	return false
+}
+
 func classHasKotlinMetadata(data []byte) bool {
+	return classHasAnnotation(data, "Lkotlin/Metadata;")
+}
+
+// classHasSerializable reports whether a .class file carries the
+// class-level kotlinx.serialization @Serializable annotation
+// (A6-L1: the strip exempts exactly these classes from the
+// @Metadata drop, so the shrinker rules must protect them too).
+func classHasSerializable(data []byte) bool {
+	return classHasAnnotation(data, "Lkotlinx/serialization/Serializable;")
+}
+
+// classHasAnnotation reports whether a .class file carries a
+// class-level RuntimeVisibleAnnotations entry of the given
+// descriptor. Only the class-level attribute counts: a class that
+// merely references the annotation type in code, or carries it on
+// a member, does not count. Malformed input returns false, like
+// the other helpers in this file.
+func classHasAnnotation(data []byte, descriptor string) bool {
 	cp, ok := parseClassConstantPool(data)
 	if !ok {
 		return false
@@ -285,7 +403,7 @@ func classHasKotlinMetadata(data []byte) bool {
 			}
 			typeIdx := int(binary.BigEndian.Uint16(body[p : p+2]))
 			p += 2
-			if cp.utf8[typeIdx] == "Lkotlin/Metadata;" {
+			if cp.utf8[typeIdx] == descriptor {
 				return true
 			}
 			var ok bool
