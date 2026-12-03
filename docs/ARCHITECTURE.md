@@ -71,8 +71,9 @@ user-facing detail):
 1. **Command invoked**: `pkg/commands/build.go` starts the process.
 2. **Config read**: `pkg/config/` parses `aixfy.yml`.
 3. **Dependency sync**: `pkg/resolver/` ensures all required `.jar` files are present in the local cache.
-4. **Compilation**: `pkg/commands/build.go` drives `javac` or the AixfyC Kotlin compiler driver.
+4. **Compilation**: `pkg/commands/build.go` drives `javac`, the AixfyC Kotlin compiler driver, or the AixfyXtend driver.
 5. **Metadata generation**: the `aixfy-annotation-processor` generates `components.json`.
 6. **Linting check**: `pkg/analyzer/` reads `components.json` and runs all registered rules. If a rule fails (e.g., `Block Return Type Check`), the build is aborted immediately. (The source-level analyzer rules run even earlier, before compiling; the incremental-build skip runs before that.)
-7. **Dexing**: if linting passes, the `.class` files are sent to `d8` to be converted to Android DEX format.
-8. **Packaging**: the `.dex` files, `components.json`, and any `assets/` are zipped into the final `.aix` file in the `out/` directory.
+7. **Shrink and strip**: before dexing, `pkg/commands/build.go` rewrites the merged jar — `obfuscateStrings` on the extension's own classes (before the merge), `relocateArtJar` for `relocate:` (after the merge), `stripKotlinMetadata` (before either shrinker), then `execR8` / `execProGuard`, with `stripDebugAttributes` on the R8 output.
+8. **Dexing**: if linting passes, the `.class` files are sent to `d8` to be converted to Android DEX format.
+9. **Packaging**: the `.dex` files, `components.json`, and any `assets/` are zipped into the final `.aix` file in the `out/` directory.
