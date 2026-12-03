@@ -392,6 +392,14 @@ func (d *DoctorCommand) checkTermux() doctorCheck {
 		return doctorCheck{name, "fail", ver + " but the project needs --release " + need + " (java_version: " + need + ")", "Install OpenJDK " + need + " in Termux: `pkg install openjdk-" + need + "`, or lower java_version in aixfy.yml."}
 	}
 	if major < 17 {
+		// Same Kotlin distinction as checkJava (D4-L8): a
+		// Kotlin project on JDK 11–16 fails — the Kotlin
+		// daemon needs JDK 17+ — instead of merely warning.
+		// On Termux this is the only javac check, so a warn
+		// here used to let the build fail later instead.
+		if cfg != nil && cfg.Kotlin.Enabled {
+			return doctorCheck{name, "fail", ver + " (Kotlin projects need JDK 17+)", "Install OpenJDK 17 in Termux: `pkg install openjdk-17` — the Kotlin daemon needs JDK 17+."}
+		}
 		return doctorCheck{name, "warn", ver + " (17+ recommended; JDK 11–16 is Java-only — Kotlin projects need 17+)", "JDK 17+ is recommended — install it in Termux: `pkg install openjdk-17`."}
 	}
 	return doctorCheck{name, "ok", "JDK found (" + ver + ")", ""}

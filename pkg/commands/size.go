@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -172,7 +173,17 @@ func sizeAix(path string) (*sizeResult, error) {
 
 	result := &sizeResult{path: path, fileSize: fi.Size()}
 	byGroup := make(map[string]*sizeGroup)
-	var jars map[string][]byte
+	// The two code jars are found by their MIT paths, the way
+	// `aixfy check`/`diff` key them (D4-L1): they live at
+	// <package>/classes.jar and
+	// <package>/files/AndroidRuntime.jar, with the package
+	// directory taken from the descriptor entry — never by
+	// group/first-in-zip-order, where a stray top-level jar
+	// listed first used to win the top-classes sections. Only
+	// when the descriptor carries no package directory at all
+	// does the lookup fall back to the first jar by basename.
+	pkgDir := sizeDescriptorPkgDir(zr)
+	var dexEntry, runtimeEntry *zip.File
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
@@ -188,23 +199,44 @@ func sizeAix(path string) (*sizeResult, error) {
 		}
 		g.size += size
 		g.entries++
-		// The two code jars are read fully for their top
-		// classes; anything else is sized from the outer zip
-		// alone and never opened.
-		if group == "classes.jar" || group == "files/AndroidRuntime.jar" {
-			if jars == nil {
-				jars = make(map[string][]byte)
-			}
-			if _, seen := jars[group]; !seen {
-				data, err := readZipEntry(f)
-				if err != nil {
-					result.warnings = append(result.warnings, fmt.Sprintf("cannot read %s from the .aix (%v) — top classes for that jar are skipped", group, err))
-					continue
+		if pkgDir != "" {
+			switch f.Name {
+			case pkgDir + "/classes.jar":
+				if dexEntry == nil {
+					dexEntry = f
 				}
-				jars[group] = data
+			case pkgDir + "/files/AndroidRuntime.jar":
+				if runtimeEntry == nil {
+					runtimeEntry = f
+				}
+			}
+			continue
+		}
+		switch filepath.Base(f.Name) {
+		case "classes.jar":
+			if dexEntry == nil {
+				dexEntry = f
+			}
+		case "AndroidRuntime.jar":
+			if runtimeEntry == nil {
+				runtimeEntry = f
 			}
 		}
 	}
+	jars := make(map[string][]byte)
+	readJar := func(group string, entry *zip.File) {
+		if entry == nil {
+			return
+		}
+		data, err := readZipEntry(entry)
+		if err != nil {
+			result.warnings = append(result.warnings, fmt.Sprintf("cannot read %s from the .aix (%v) — top classes for that jar are skipped", group, err))
+			return
+		}
+		jars[group] = data
+	}
+	readJar("classes.jar", dexEntry)
+	readJar("files/AndroidRuntime.jar", runtimeEntry)
 	for _, g := range byGroup {
 		result.groups = append(result.groups, *g)
 	}
@@ -241,6 +273,28 @@ func sizeAix(path string) (*sizeResult, error) {
 	return result, nil
 }
 
+// sizeDescriptorPkgDir returns the package directory of the
+// .aix's descriptor entry (the directory components.json — or
+// the legacy component.json — lives under), or "" when the
+// descriptor is top-level. The same derivation `aixfy diff`
+// uses to find the code jars by MIT path.
+func sizeDescriptorPkgDir(zr *zip.ReadCloser) string {
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		base := filepath.Base(f.Name)
+		if base != "components.json" && base != "component.json" {
+			continue
+		}
+		if i := strings.LastIndexByte(f.Name, '/'); i >= 0 {
+			return f.Name[:i]
+		}
+		return ""
+	}
+	return ""
+}
+
 // sizeGroupForEntry names the breakdown group one .aix entry
 // belongs to. Entries sit under the package directory
 // (<package>/...), so the group is the segment after it: the two
@@ -248,8 +302,14 @@ func sizeAix(path string) (*sizeResult, error) {
 // its directory (aars/, assets/, files/, res/, ...) — a lone file
 // at the package root (components.json) is its own group, named
 // after itself. An entry with no package prefix groups the same
-// way on its own first segment.
+// way on its own first segment. A top-level
+// files/AndroidRuntime.jar (the no-package-dir layout) is the
+// runtime jar's group, not a bare "AndroidRuntime.jar" group —
+// without this its top classes were never read (D4-L1).
 func sizeGroupForEntry(name string) string {
+	if name == "files/AndroidRuntime.jar" {
+		return "files/AndroidRuntime.jar"
+	}
 	parts := strings.Split(name, "/")
 	rest := parts
 	if len(parts) >= 2 {

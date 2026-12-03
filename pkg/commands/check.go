@@ -969,27 +969,39 @@ func checkAixNativeLibs(zr *zip.ReadCloser, result *checkResult) {
 		if f.FileInfo().IsDir() || !strings.HasSuffix(f.Name, ".so") {
 			continue
 		}
+		// Two shapes carry a native lib: the packaged
+		// <package>/files/<abi>/<name>.so, and — for a
+		// top-level descriptor — files/<abi>/<name>.so with
+		// no package directory (D4-L3). The second shape
+		// used to be skipped silently even though `aixfy
+		// apk` stages it, so a garbage .so there passed
+		// check unvalidated.
 		parts := strings.Split(f.Name, "/")
-		if len(parts) != 4 || parts[1] != "files" {
+		var abi, name, display string
+		switch {
+		case len(parts) == 4 && parts[1] == "files":
+			abi, name, display = parts[2], parts[3], f.Name
+		case len(parts) == 3 && parts[0] == "files":
+			abi, name, display = parts[1], parts[2], f.Name
+		default:
 			continue
 		}
-		abi, name := parts[2], parts[3]
 		if !apkKnownABIs[abi] {
-			result.warnings = append(result.warnings, fmt.Sprintf("the .aix ships native library files/%s/%s, but ABI %s is not one the test APK ships (arm64-v8a, armeabi-v7a, x86, x86_64) — the library is dropped from the test APK", abi, name, abi))
+			result.warnings = append(result.warnings, fmt.Sprintf("the .aix ships native library %s, but ABI %s is not one the test APK ships (arm64-v8a, armeabi-v7a, x86, x86_64) — the library is dropped from the test APK", display, abi))
 			continue
 		}
 		data, err := readZipEntry(f)
 		if err != nil {
-			result.errors = append(result.errors, fmt.Sprintf("cannot read native library files/%s/%s from the .aix: %v", abi, name, err))
+			result.errors = append(result.errors, fmt.Sprintf("cannot read native library %s from the .aix: %v", display, err))
 			continue
 		}
 		tmp := filepath.Join(tmpDir, abi+"-"+name)
 		if err := os.WriteFile(tmp, data, 0644); err != nil {
-			result.errors = append(result.errors, fmt.Sprintf("cannot stage native library files/%s/%s for checking: %v", abi, name, err))
+			result.errors = append(result.errors, fmt.Sprintf("cannot stage native library %s for checking: %v", display, err))
 			continue
 		}
 		if err := checkELFMatchesABI(tmp, abi); err != nil {
-			result.errors = append(result.errors, fmt.Sprintf("native library files/%s/%s in the .aix %v — the app will crash on 16 KB page-size devices unless the library is rebuilt or dropped", abi, name, err))
+			result.errors = append(result.errors, fmt.Sprintf("native library %s in the .aix %v — the app will crash on 16 KB page-size devices unless the library is rebuilt or dropped", display, err))
 		}
 	}
 }

@@ -715,9 +715,16 @@ func aixClassNames(aixPath string) (map[string]bool, error) {
 			if err != nil {
 				return nil, err
 			}
+			// An .aar-suffixed entry that is not a readable
+			// AAR (an .aar shipped as an asset, say) is
+			// skipped with a warning naming the entry — the
+			// same posture as the .jar case above (D4-L4):
+			// failing the whole listing over one data file
+			// used to hide the real jars.
 			names, err := aarBytesClassNames(data)
 			if err != nil {
-				return nil, err
+				fmt.Fprintf(os.Stderr, "WARNING: skipping %q in %s: not a readable AAR (%v)\n", f.Name, aixPath, err)
+				continue
 			}
 			for name := range names {
 				classes[name] = true

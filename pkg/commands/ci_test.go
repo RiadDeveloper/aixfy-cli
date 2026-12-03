@@ -237,9 +237,12 @@ func TestRunCIWarnsWhenJavaVersionFloored(t *testing.T) {
 
 // NDK P2-6 — a native project must get the NDK + CMake install steps
 // (and ANDROID_NDK_HOME) in its workflow; a plain project must not.
+// D4-L9: sdkmanager is invoked by its full SDK path, not as a bare
+// command on PATH — the old expectation pinned the bare call, which
+// only works when the runner happens to ship it.
 func TestGenerateWorkflowYAMLNativeInstallsNDK(t *testing.T) {
 	out := GenerateWorkflowYAML(17, true)
-	for _, want := range []string{`sdkmanager "ndk;30.0.16248370" "cmake;3.22.1"`, "ANDROID_NDK_HOME"} {
+	for _, want := range []string{`"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;30.0.16248370" "cmake;3.22.1"`, "ANDROID_NDK_HOME"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("native workflow is missing %q:\n%s", want, out)
 		}

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,7 +29,10 @@ type fileState struct {
 // were unwatched too (D19), so editing one never rebuilt either even
 // though it changes the .aix. cpp/ was unwatched as well (R2-N9):
 // editing a native source or CMakeLists.txt never rebuilt, even
-// though the fingerprint hashes the whole cpp/ tree.
+// though the fingerprint hashes the whole cpp/ tree. The prebuilt
+// native.jni_libs files and the license: file are watched the same
+// way (D4-L7): the fingerprint hashes both, so editing either
+// changes the .aix.
 func snapshotProject(fs *services.FileService) map[string]fileState {
 	snap := map[string]fileState{}
 
@@ -64,6 +68,31 @@ func snapshotProject(fs *services.FileService) map[string]fileState {
 			}
 			if info, err := os.Stat(path); err == nil && !info.IsDir() {
 				snap[path] = fileState{info.ModTime(), info.Size()}
+			}
+		}
+		// Prebuilt native libraries and the license file are
+		// the same shape (D4-L7): they live outside the
+		// watched dirs, the fingerprint hashes both, so
+		// editing either changes the .aix — but watch never
+		// noticed, and the watcher kept reporting a stale
+		// .aix. A `license:` URL has no local file to watch.
+		if cfg.Native != nil {
+			for _, rel := range cfg.Native.JniLibs {
+				path := filepath.Join(fs.Cwd, filepath.FromSlash(rel))
+				if !pathInsideDir(fs.Cwd, path) {
+					continue
+				}
+				if info, err := os.Stat(path); err == nil && !info.IsDir() {
+					snap[path] = fileState{info.ModTime(), info.Size()}
+				}
+			}
+		}
+		if lic := cfg.License; lic != "" && !strings.HasPrefix(lic, "http://") && !strings.HasPrefix(lic, "https://") {
+			path := filepath.Join(fs.Cwd, filepath.FromSlash(lic))
+			if pathInsideDir(fs.Cwd, path) {
+				if info, err := os.Stat(path); err == nil && !info.IsDir() {
+					snap[path] = fileState{info.ModTime(), info.Size()}
+				}
 			}
 		}
 	}

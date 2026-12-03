@@ -345,17 +345,18 @@ func (j *JetifyCommand) restoreJetified(done []jetifiedEntry) {
 // treatment as its stdout lines; a real failure still fails the run
 // with the same wrapped error, and the "You don't need to run
 // Jetifier" filter is kept.
-// checkJetifyJavaRuntime verifies up front that the Java
-// runtime jetify is about to spawn actually exists: an empty
-// value (no JDK anywhere, or a tampered JVM runner on Android
-// — see JavaExe), a path that is not there, or a bare name no
-// PATH entry resolves. The error names Java as the missing
-// piece, with the install fix — a spawn error from jetifyOne
-// would blame the file instead.
-func checkJetifyJavaRuntime(javaExe string) error {
+// checkJavaRuntime verifies up front that the Java runtime a
+// command is about to spawn actually exists: an empty value
+// (no JDK anywhere, or a tampered JVM runner on Android — see
+// JavaExe), a path that is not there, or a bare name no PATH
+// entry resolves. The error names Java as the missing piece,
+// with the install fix — a spawn error would blame the file
+// instead. `purpose` names what the command needs the JVM
+// for, e.g. "`aixfy jetify` needs a JDK to run the Jetifier".
+func checkJavaRuntime(javaExe, purpose string) error {
 	javaExe = strings.TrimSpace(javaExe)
 	if javaExe == "" {
-		return fmt.Errorf("no Java runtime found — `aixfy jetify` needs a JDK to run the Jetifier: install a JDK 17+ and set JAVA_HOME to it, or put `java` on PATH")
+		return fmt.Errorf("no Java runtime found — %s: install a JDK 17+ and set JAVA_HOME to it, or put `java` on PATH", purpose)
 	}
 	if strings.ContainsRune(javaExe, os.PathSeparator) {
 		fi, err := os.Stat(javaExe)
@@ -371,6 +372,17 @@ func checkJetifyJavaRuntime(javaExe string) error {
 		return fmt.Errorf("no Java runtime found — %q is not on PATH (%v): install a JDK 17+ and set JAVA_HOME to it, or put `java` on PATH", javaExe, err)
 	}
 	return nil
+}
+
+// checkJetifyJavaRuntime verifies up front that the Java
+// runtime jetify is about to spawn actually exists: an empty
+// value (no JDK anywhere, or a tampered JVM runner on Android
+// — see JavaExe), a path that is not there, or a bare name no
+// PATH entry resolves. The error names Java as the missing
+// piece, with the install fix — a spawn error from jetifyOne
+// would blame the file instead.
+func checkJetifyJavaRuntime(javaExe string) error {
+	return checkJavaRuntime(javaExe, "`aixfy jetify` needs a JDK to run the Jetifier")
 }
 
 func (j *JetifyCommand) jetifyOne(jetifierJar, javaExe, f string) error {

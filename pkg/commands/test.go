@@ -484,25 +484,116 @@ func methodParams(src string, i int) (string, int) {
 	return src[i+1 : end-1], end
 }
 
+// componentAnnotationIndices returns the offset of every
+// @DesignerComponent (or its short alias @Component)
+// annotation in a source file, in order. "@Component" cannot
+// match inside "@DesignerComponent" — the '@' there is
+// followed by 'D', not 'C' — so the two searches never
+// confuse each other.
+func componentAnnotationIndices(data []byte) []int {
+	var out []int
+	src := string(data)
+	for i := 0; i < len(src); i++ {
+		if src[i] != '@' {
+			continue
+		}
+		rest := src[i:]
+		if strings.HasPrefix(rest, "@DesignerComponent") {
+			out = append(out, i)
+			i += len("@DesignerComponent") - 1
+		} else if strings.HasPrefix(rest, "@Component") {
+			out = append(out, i)
+			i += len("@Component") - 1
+		}
+	}
+	return out
+}
+
 // componentAnnotationIndex returns the offset of the first
 // @DesignerComponent (or its short alias @Component)
 // annotation in a source file, or -1 when there is none.
-// "@Component" cannot match inside "@DesignerComponent" —
-// the '@' there is followed by 'D', not 'C' — so the two
-// searches never confuse each other.
 func componentAnnotationIndex(data []byte) int {
-	idx := -1
-	for _, ann := range []string{"@DesignerComponent", "@Component"} {
-		if i := strings.Index(string(data), ann); i >= 0 && (idx < 0 || i < idx) {
-			idx = i
-		}
+	if idxs := componentAnnotationIndices(data); len(idxs) > 0 {
+		return idxs[0]
 	}
-	return idx
+	return -1
 }
 
-// findComponents returns every source file under src/ that carries
-// @DesignerComponent (or its short alias @Component), with its
-// @SimpleFunction methods.
+// matchingBrace returns the index just past the '}' matching
+// the '{' at src[open], or -1 when the braces never balance.
+// String/char literals and comments are skipped, so a brace
+// inside them never counts.
+func matchingBrace(src string, open int) int {
+	depth := 0
+	inStr, inChar, escaped := false, false, false
+	inLineComment, inBlockComment := false, false
+	for i := open; i < len(src); i++ {
+		c := src[i]
+		if inLineComment {
+			if c == '\n' {
+				inLineComment = false
+			}
+			continue
+		}
+		if inBlockComment {
+			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
+				inBlockComment = false
+				i++
+			}
+			continue
+		}
+		if inStr {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if inChar {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '\'' {
+				inChar = false
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			inLineComment = true
+			i++
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
+			inBlockComment = true
+			i++
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '\'':
+			inChar = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
+// findComponents returns every @DesignerComponent (or
+// @Component) class in the project, one componentInfo per
+// annotation — a file declaring two components yields two
+// entries, each with only its own class's @SimpleFunction
+// methods (D4-L5).
 func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 	var comps []*componentInfo
 	err := filepath.WalkDir(tc.fs.SrcDir(), func(path string, d os.DirEntry, err error) error {
@@ -522,43 +613,91 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 		if ext == ".kt" {
 			lang = "kotlin"
 		}
-		c := &componentInfo{lang: lang}
+		pkg := ""
 		if m := packageLineRe.FindSubmatch(data); m != nil {
-			c.pkg = string(m[1])
+			pkg = string(m[1])
 		}
 		classRe := javaClassRe
 		if lang == "kotlin" {
 			classRe = ktClassRe
 		}
-		// The component class is the one the
-		// @DesignerComponent / @Component annotation sits on
-		// — not the first class in the file: a helper class
-		// (Java) or an enum/data class (Kotlin) declared above
-		// it used to win, and --init scaffolded a test for a
-		// class with no such constructor. Only when no class
-		// follows the annotation does the search fall back to
-		// the first class in the file.
-		classSrc := data
-		if idx := componentAnnotationIndex(data); idx >= 0 {
-			classSrc = data[idx:]
+		// One componentInfo per @DesignerComponent / @Component
+		// annotation (D4-L5): a file may declare two components
+		// (idiomatic in Kotlin, legal in Java), and the old
+		// one-per-file shape merged them — the second
+		// component's methods were scaffolded onto the first
+		// component's test, which does not compile, and no
+		// test was ever created for the second. Each
+		// component's methods are scanned only inside its own
+		// class body, so the other component's methods never
+		// leak in.
+		seen := make(map[string]bool)
+		var fileComps []*componentInfo
+		annIdxs := componentAnnotationIndices(data)
+		for ai, idx := range annIdxs {
+			// The component class is the one the annotation
+			// sits on — not the first class in the file: a
+			// helper class (Java) or an enum/data class
+			// (Kotlin) declared above it used to win, and
+			// --init scaffolded a test for a class with no
+			// such constructor (D3-L10).
+			m := classRe.FindSubmatch(data[idx:])
+			if m == nil {
+				continue
+			}
+			class := string(m[1])
+			if seen[class] {
+				continue
+			}
+			seen[class] = true
+			c := &componentInfo{lang: lang, pkg: pkg, class: class}
+			// Scope the method scan to this class's body:
+			// from the annotation to the matching close
+			// brace of the class's opening brace. A class
+			// with no body (a Kotlin class with no braces)
+			// has no methods to scan; scope to the next
+			// annotation instead so nothing after it leaks
+			// in either.
+			span := string(data[idx:])
+			braceRel := strings.IndexByte(span, '{')
+			if braceRel >= 0 {
+				if end := matchingBrace(span, braceRel); end >= 0 {
+					span = span[:end]
+				}
+			} else if ai+1 < len(annIdxs) {
+				// No class body (a bodiless Kotlin class):
+				// stop at the next annotation so the next
+				// component's methods never leak in.
+				span = span[:annIdxs[ai+1]-idx]
+			}
+			if lang == "kotlin" {
+				c.methods = scanKotlinMethods(span)
+			} else {
+				c.methods = scanJavaMethods(span)
+			}
+			fileComps = append(fileComps, c)
 		}
-		if m := classRe.FindSubmatch(classSrc); m != nil {
-			c.class = string(m[1])
-		}
-		if c.class == "" {
+		if len(fileComps) == 0 {
+			// No annotation was followed by a class: fall
+			// back to the first class in the file with a
+			// file-wide method scan, as before — an
+			// annotation with no class after it must not
+			// make the whole file invisible.
+			c := &componentInfo{lang: lang, pkg: pkg}
 			if m := classRe.FindSubmatch(data); m != nil {
 				c.class = string(m[1])
 			}
+			if c.class == "" {
+				return nil
+			}
+			if lang == "kotlin" {
+				c.methods = scanKotlinMethods(string(data))
+			} else {
+				c.methods = scanJavaMethods(string(data))
+			}
+			fileComps = append(fileComps, c)
 		}
-		if c.class == "" {
-			return nil
-		}
-		if lang == "kotlin" {
-			c.methods = scanKotlinMethods(string(data))
-		} else {
-			c.methods = scanJavaMethods(string(data))
-		}
-		comps = append(comps, c)
+		comps = append(comps, fileComps...)
 		return nil
 	})
 	if err != nil {

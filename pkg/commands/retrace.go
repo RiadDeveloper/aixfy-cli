@@ -100,6 +100,17 @@ func runRetraceCommand(fs *services.FileService, lib *services.LibService, args 
 		return 1
 	}
 	defer cleanup()
+	// The Java runtime is checked before the mapping is
+	// resolved or validated (D4-L6): with a stale JAVA_HOME
+	// the failure used to surface only at spawn time as
+	// "fork/exec ... no such file", after the mapping had
+	// already been validated — pointing at the wrong thing.
+	// Same existence check `aixfy jetify` uses (D3-L15).
+	javaExe := fs.JavaExe()
+	if err := checkJavaRuntime(javaExe, "`aixfy retrace` needs a JDK to run R8's Retrace"); err != nil {
+		fmt.Fprintf(os.Stderr, "aixfy retrace: %v\n", err)
+		return 1
+	}
 	mapping, err := resolveRetraceMapping(getCwd(), mappingFlag)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "aixfy retrace: %v\n", err)
@@ -112,11 +123,6 @@ func runRetraceCommand(fs *services.FileService, lib *services.LibService, args 
 	r8Jar, err := lib.R8Jar()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "aixfy retrace: cannot find the bundled R8 jar (%v) — run `aixfy doctor` to check the install\n", err)
-		return 1
-	}
-	javaExe := fs.JavaExe()
-	if javaExe == "" {
-		fmt.Fprintf(os.Stderr, "aixfy retrace: no Java runtime found — retracing runs R8's Retrace on a JVM, so install a JDK (see `aixfy doctor`)\n")
 		return 1
 	}
 	fmt.Fprintf(os.Stderr, "Retracing with %s\n", filepath.Base(mapping))

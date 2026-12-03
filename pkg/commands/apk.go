@@ -608,6 +608,39 @@ func apkDescriptorEntry(zr *zip.ReadCloser) *zip.File {
 	return nil
 }
 
+// apkBuildInfosEntry finds the build-infos file the way MIT
+// reads it: files/component_build_infos.json (or the legacy
+// files/component_build_info.json) under the extension's
+// package directory. A copy under the package directory wins
+// over a stray top-level copy, and the plural name wins over
+// the singular — first-in-zip-order would let either stray
+// copy stand in for the real one. Only when no such path
+// exists does the lookup fall back to the first file by
+// basename.
+func apkBuildInfosEntry(zr *zip.ReadCloser, pkgDir string) *zip.File {
+	if pkgDir != "" {
+		for _, want := range []string{"component_build_infos.json", "component_build_info.json"} {
+			for _, f := range zr.File {
+				if f.FileInfo().IsDir() {
+					continue
+				}
+				if f.Name == pkgDir+"/files/"+want {
+					return f
+				}
+			}
+		}
+	}
+	for _, want := range []string{"component_build_infos.json", "component_build_info.json"} {
+		for _, f := range zr.File {
+			if f.FileInfo().IsDir() || filepath.Base(f.Name) != want {
+				continue
+			}
+			return f
+		}
+	}
+	return nil
+}
+
 // readApkExt opens the .aix and pulls out the components and
 // every build-info key the manifest, resources and dex need.
 // The .aix has already passed checkAix, so a structural surprise
@@ -618,15 +651,6 @@ func readApkExt(aixPath string) (*apkExt, error) {
 		return nil, fmt.Errorf("cannot open %q: %v", aixPath, err)
 	}
 	defer zr.Close()
-	byBase := make(map[string]*zip.File)
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		if _, ok := byBase[filepath.Base(f.Name)]; !ok {
-			byBase[filepath.Base(f.Name)] = f
-		}
-	}
 	ext := &apkExt{aixPath: aixPath, minSdk: apkMinSdkFloor}
 	ext.slug = apkSlugFromAixName(filepath.Base(aixPath))
 	ext.appPackage = "aixfy.test." + ext.slug
@@ -675,11 +699,16 @@ func readApkExt(aixPath string) (*apkExt, error) {
 	}
 	ext.label = ext.components[0].name + " test"
 
-	infoFile, ok := byBase["component_build_infos.json"]
-	if !ok {
-		infoFile, ok = byBase["component_build_info.json"]
-	}
-	if !ok {
+	// The build infos are resolved the way the descriptor is
+	// (D4-L2): files/component_build_infos.json — then the
+	// legacy singular — under the descriptor's package
+	// directory first, falling back to the first file by
+	// basename only when no such path exists. A stray
+	// top-level copy listed first used to win here and make
+	// apk fail (or silently build from the wrong infos) on a
+	// file `aixfy check` passes.
+	infoFile := apkBuildInfosEntry(zr, pkgDir)
+	if infoFile == nil {
 		return nil, fmt.Errorf("%q holds no component_build_infos.json — it cannot have passed `aixfy check`", aixPath)
 	}
 	infoData, err := readZipEntry(infoFile)
