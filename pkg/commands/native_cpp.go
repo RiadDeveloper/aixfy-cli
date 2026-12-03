@@ -585,7 +585,14 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 		// incrementally (a no-change build is a ~0.3s no-op per
 		// ABI, and only changed sources recompile).
 		stamp := filepath.Join(buildDir, ".aixfy-configure-args")
-		stampContent := strings.Join(configureArgs, "\n") + "\ncmake=" + cmakePath + "\nndk=" + ndkDir + "\n"
+		// The stamp records the NDK version as well as its path:
+		// an NDK replaced in place (unzipped over the old one, or
+		// behind a symlinked dir) keeps the same path, so a
+		// path-only stamp matched and ninja shipped .so files
+		// built with the old NDK — the build fingerprint does
+		// record the version, but a fingerprint-mismatched rebuild
+		// only cleans the staging dir, never this build dir.
+		stampContent := strings.Join(configureArgs, "\n") + "\ncmake=" + cmakePath + "\nndk=" + ndkDir + "\nndkVersion=" + version + "\n"
 		needConfigure := true
 		if old, err := os.ReadFile(stamp); err == nil && string(old) == stampContent {
 			needConfigure = false

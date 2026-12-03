@@ -1816,6 +1816,21 @@ func healCrossRootPath(libRoot, path string) string {
 	return ""
 }
 
+// AdjustArtifactPaths rebases an artifact's stored file paths onto
+// the current install layout (the old lib/ wrapper, a moved install
+// root, a renamed tool dir). It is the exported form of
+// adjustArtifactPaths for callers that read a box directly instead
+// of going through ProvidedDependencies / ExtensionDependencies /
+// BuildLibArtifacts — `deps clean` collects its keep set from the
+// raw boxes, so without this a box entry recorded under the old
+// layout (lib/dependencies/...) names a file that matches nothing
+// on disk and the real jar looks unreferenced (M-1). The argument
+// is the copy CacheBox.Get returns, so healing it never writes
+// back into the box.
+func (ls *LibService) AdjustArtifactPaths(art *resolver.Artifact) {
+	ls.adjustArtifactPaths(art)
+}
+
 func (ls *LibService) adjustArtifactPaths(art *resolver.Artifact) {
 	if art == nil {
 		return

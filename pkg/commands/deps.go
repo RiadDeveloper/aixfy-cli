@@ -585,23 +585,42 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 				toolsToFetch[resolver.ScopeCompile] = append(toolsToFetch[resolver.ScopeCompile], coord)
 			}
 		}
+	}
 
-		// Verify existing cached files on disk
-		for _, art := range providedList {
-			if _, err := os.Stat(art.ArtifactFile); os.IsNotExist(err) && art.Coordinate != "" {
-				if !strings.Contains(art.Coordinate, ":") {
-					continue
-				}
-				ai2ProvidedToFetch[art.Scope] = append(ai2ProvidedToFetch[art.Scope], art.Coordinate)
+	// Verify existing cached files on disk. This used to live
+	// inside the !hasLocalTools block above, so on any install
+	// with local tools (the normal case) a box-referenced jar
+	// that was deleted — `deps clean` pruning a file whose box
+	// path had gone stale is the proven case (M-1) — was never
+	// noticed: the sync reported success and the next build
+	// failed on the missing file instead. The check runs always
+	// now: a missing file is queued for fetch under its recorded
+	// scope, and the fetch gate below fires on it. The tool's own
+	// coordinates are skipped — they are not published Maven
+	// artifacts, so a missing one must fail loudly at the jar
+	// resolution that needs it (a Maven 404 here would hide a
+	// broken local tree), and the local tree is their source
+	// anyway when hasLocalTools is true.
+	for _, art := range providedList {
+		if _, err := os.Stat(art.ArtifactFile); os.IsNotExist(err) && art.Coordinate != "" {
+			if !strings.Contains(art.Coordinate, ":") {
+				continue
 			}
+			if art.Coordinate == ai2RuntimeCoord || art.Coordinate == ai2AnnotationCoord {
+				continue
+			}
+			ai2ProvidedToFetch[art.Scope] = append(ai2ProvidedToFetch[art.Scope], art.Coordinate)
 		}
-		for _, art := range buildList {
-			if _, err := os.Stat(art.ArtifactFile); os.IsNotExist(err) && art.Coordinate != "" {
-				if !strings.Contains(art.Coordinate, ":") {
-					continue
-				}
-				toolsToFetch[art.Scope] = append(toolsToFetch[art.Scope], art.Coordinate)
+	}
+	for _, art := range buildList {
+		if _, err := os.Stat(art.ArtifactFile); os.IsNotExist(err) && art.Coordinate != "" {
+			if !strings.Contains(art.Coordinate, ":") {
+				continue
 			}
+			if art.Coordinate == services.AIXFYApCoord || art.Coordinate == services.DesugarCoord {
+				continue
+			}
+			toolsToFetch[art.Scope] = append(toolsToFetch[art.Scope], art.Coordinate)
 		}
 	}
 
@@ -823,8 +842,12 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// A bad `override:` (unknown provided library, unresolvable
 	// replacement) must fail the sync, not the build that runs
 	// after it — the replacement was just downloaded (or not), so
-	// this is the first moment the check can pass.
-	if !onlyDev {
+	// this is the first moment the check can pass. A --force run
+	// syncs the project deps even under --dev-deps (the force
+	// branch above), so it validates them too: skipping the check
+	// here used to save last_sync.json as a full sync while a bad
+	// override sat unvalidated until build time.
+	if !onlyDev || force {
 		if err := dc.lib.ValidateOverrides(cfg); err != nil {
 			dc.lgr.Err(err.Error())
 			return 1
@@ -839,8 +862,10 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// downloaded, failing loudly on the first missing file (a
 	// project whose project deps were never synced). The
 	// project sync that owns those artifacts refreshes the IDE
-	// files when it runs; the build regenerates them too.
-	if !onlyDev {
+	// files when it runs; the build regenerates them too. A
+	// --force run is not dev-only in that sense — it just synced
+	// the project deps above — so it refreshes as well.
+	if !onlyDev || force {
 		// Update IDE Configuration. Resolve the dependency lists first and
 		// abort on any resolution failure BEFORE touching the IDE files:
 		// updateIntellijLibIndex prunes stale library files and rewrites
@@ -1751,75 +1776,23 @@ func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []r
 		return true // No last sync metadata, sync is needed
 	}
 
-	// Check if any remote dependency in config is missing from ExtensionDepsBox cache
+	// Check if any remote dependency in config is missing from ExtensionDepsBox cache.
+	// remoteConfigRoots is the same set deleteRemoteDeps deletes:
+	// the five config lists plus the Xtend runtime libs the sync
+	// injects when xtend is on. Checking only the config lists
+	// used to miss the injected libs, so after `sync --del-remote`
+	// an Xtend project skipped its re-sync (last_sync.json still
+	// matched) and failed in javac with a misleading
+	// missing-package error. Local .jar/.aar entries are already
+	// skipped inside remoteConfigRoots.
 	if dc.lib.ExtensionDepsBox != nil {
-		for _, coord := range cfg.Dependencies {
-			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
-				continue
-			}
-			if !dc.boxHasCoord(dc.lib.ExtensionDepsBox, coord) {
-				return true // missing from cache!
-			}
-		}
-		for _, coord := range cfg.ProvidedDependencies {
-			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
-				continue
-			}
-			if !dc.boxHasCoord(dc.lib.ExtensionDepsBox, coord) {
-				return true // missing from cache!
-			}
-		}
-		for _, coord := range cfg.CompileTime {
-			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
-				continue
-			}
-			if !dc.boxHasCoord(dc.lib.ExtensionDepsBox, coord) {
-				return true // missing from cache!
-			}
-		}
-		for _, coord := range cfg.SharedDeps {
-			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
-				continue
-			}
-			if !dc.boxHasCoord(dc.lib.ExtensionDepsBox, coord) {
-				return true // missing from cache!
-			}
-		}
-		for _, coord := range cfg.Override {
-			if services.HasExtFold(coord, ".jar") || services.HasExtFold(coord, ".aar") {
-				continue
-			}
+		for _, coord := range remoteConfigRoots(cfg) {
 			if !dc.boxHasCoord(dc.lib.ExtensionDepsBox, coord) {
 				return true // missing from cache!
 			}
 		}
 	} else {
-		hasRemote := false
-		for _, coord := range cfg.Dependencies {
-			if !services.HasExtFold(coord, ".jar") && !services.HasExtFold(coord, ".aar") {
-				hasRemote = true
-				break
-			}
-		}
-		for _, coord := range cfg.ProvidedDependencies {
-			if !services.HasExtFold(coord, ".jar") && !services.HasExtFold(coord, ".aar") {
-				hasRemote = true
-				break
-			}
-		}
-		for _, coord := range cfg.CompileTime {
-			if !services.HasExtFold(coord, ".jar") && !services.HasExtFold(coord, ".aar") {
-				hasRemote = true
-				break
-			}
-		}
-		for _, coord := range cfg.SharedDeps {
-			if !services.HasExtFold(coord, ".jar") && !services.HasExtFold(coord, ".aar") {
-				hasRemote = true
-				break
-			}
-		}
-		if hasRemote {
+		if len(remoteConfigRoots(cfg)) > 0 {
 			return true
 		}
 	}
@@ -2368,15 +2341,27 @@ func (dc *DepsCommand) RunTree() int {
 	// module as a root. Say so once, instead of showing a flat tree
 	// with no explanation — one `aixfy sync` refreshes the box with
 	// edges, and the tree then nests transitives under their parents.
+	// But an edgeless box is not always stale: a project whose
+	// direct dependencies have no transitives of their own (gson is
+	// the classic case — it depends on nothing) legitimately has no
+	// edges at all, and warning after every fresh sync cried wolf
+	// (M-2). Only warn when the box holds an artifact that is not a
+	// declared root: such an artifact can only have arrived as a
+	// transitive, so transitives present with no edges means the
+	// graph really is stale. A leaf-only project has no such
+	// artifact, and its flat tree is correct.
 	if !noRemoteDeps {
 		hasEdges := false
+		hasNonRoot := false
 		for _, art := range remoteExtDepIndex {
 			if len(art.Dependencies) > 0 {
 				hasEdges = true
-				break
+			}
+			if !isTreeRoot(art.Coordinate, cfg) {
+				hasNonRoot = true
 			}
 		}
-		if !hasEdges {
+		if !hasEdges && hasNonRoot {
 			dc.lgr.Warn("dependency graph has no edges (this box was synced before the Gradle graph fix) — run `aixfy sync` once to refresh it, then the tree shows transitives nested under their parents")
 		}
 	}
@@ -2430,6 +2415,29 @@ func isDirectDep(coord string, cfg *config.Config) bool {
 		return false
 	}
 	for _, dep := range append(append(append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...) {
+		if d, err := resolver.ParseArtifactCoordinate(dep); err == nil &&
+			d.GroupID == c.GroupID && d.ArtifactID == c.ArtifactID {
+			return true
+		}
+	}
+	return false
+}
+
+// isTreeRoot reports whether a box artifact is a declared root of
+// the project for the stale-graph warning (M-2): a direct
+// dependency, or an `override:` replacement. A replacement is a
+// sync root too — its group:artifact is the override entry itself
+// — so an edgeless box holding only roots and their replacements
+// is a genuinely flat graph, not a stale one.
+func isTreeRoot(coord string, cfg *config.Config) bool {
+	if isDirectDep(coord, cfg) {
+		return true
+	}
+	c, err := resolver.ParseArtifactCoordinate(coord)
+	if err != nil {
+		return false
+	}
+	for _, dep := range cfg.Override {
 		if d, err := resolver.ParseArtifactCoordinate(dep); err == nil &&
 			d.GroupID == c.GroupID && d.ArtifactID == c.ArtifactID {
 			return true
@@ -2800,7 +2808,14 @@ func gradleRepositoriesBlock(customRepos []string) string {
 // which Groovy would still interpolate as a GString expression
 // (a repository URL carrying a "$" would resolve to the wrong
 // URL — or fail on an undefined variable). Escape it too, so the
-// value is taken verbatim.
+// value is taken verbatim. Control characters are escaped as
+// well: a newline in a `repositories:` entry (a YAML block scalar,
+// or a pasted multi-line value) used to land raw inside the
+// literal, and Groovy double-quoted strings cannot span lines —
+// the Gradle sync then failed with a parse error naming no
+// `aixfy.yml` entry. Config validation rejects such entries
+// outright; the escaping here is the backstop, so a value that
+// slips through still renders a valid script.
 func groovyDoubleQuoted(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')
@@ -2809,8 +2824,18 @@ func groovyDoubleQuoted(s string) string {
 		case '\\', '"', '$':
 			b.WriteByte('\\')
 			b.WriteRune(c)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
 		default:
-			b.WriteRune(c)
+			if c < 0x20 || c == 0x7f {
+				fmt.Fprintf(&b, `\u%04x`, c)
+			} else {
+				b.WriteRune(c)
+			}
 		}
 	}
 	b.WriteByte('"')
@@ -2843,13 +2868,17 @@ func gradleExcludeRules(excludes []string) string {
 		if group == "" && module == "" {
 			continue
 		}
+		// Both parts go through groovyDoubleQuoted, not Go %q:
+		// %q escapes control characters but not "$", and Groovy
+		// would interpolate an unescaped "$" as a GString
+		// expression (a loud MissingPropertyException at best).
 		switch {
 		case group != "" && module != "":
-			b.WriteString(fmt.Sprintf("\t\texclude group: %q, module: %q\n", group, module))
+			b.WriteString(fmt.Sprintf("\t\texclude group: %s, module: %s\n", groovyDoubleQuoted(group), groovyDoubleQuoted(module)))
 		case group != "":
-			b.WriteString(fmt.Sprintf("\t\texclude group: %q\n", group))
+			b.WriteString(fmt.Sprintf("\t\texclude group: %s\n", groovyDoubleQuoted(group)))
 		default:
-			b.WriteString(fmt.Sprintf("\t\texclude module: %q\n", module))
+			b.WriteString(fmt.Sprintf("\t\texclude module: %s\n", groovyDoubleQuoted(module)))
 		}
 	}
 	return b.String()

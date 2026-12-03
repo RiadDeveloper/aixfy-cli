@@ -526,14 +526,17 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// stdin (scripts, CI) used to hit EOF on the first
 			// prompt and exit 0 — success, having done nothing.
 			// Without a TTY and with flags missing, fail loudly
-			// and say which flags to pass instead.
-			if packageOpt == "" || authorOpt == "" || languageOpt == "" {
+			// and say which flags to pass instead. Only package
+			// and author can prompt: the language never prompts
+			// (it defaults to Java below), so a missing
+			// --language must not fail a scripted create.
+			if packageOpt == "" || authorOpt == "" {
 				// A ModeCharDevice check is not enough here: /dev/null
 				// is a character device too, so `create ... </dev/null`
 				// slipped past the guard and died on the first prompt
 				// instead (P2-15). stdinIsTerminal asks the OS.
 				if !stdinIsTerminal() {
-					fmt.Fprintln(os.Stderr, "create needs --package, --author and --language in scripts (no terminal to prompt on).")
+					fmt.Fprintln(os.Stderr, "create needs --package and --author in scripts (no terminal to prompt on).")
 					os.Exit(1)
 				}
 			}
@@ -542,7 +545,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				fmt.Print(label)
 				input, err := reader.ReadString('\n')
 				if err != nil {
-					fmt.Fprintln(os.Stderr, "create was interrupted (EOF on stdin) — pass --package/--author/--language in scripts.")
+					fmt.Fprintln(os.Stderr, "create was interrupted (EOF on stdin) — pass --package/--author in scripts.")
 					os.Exit(1)
 				}
 				return strings.TrimSpace(input)
@@ -1693,6 +1696,42 @@ func menuLibraryCount(cfg *config.Config) int {
 	return len(cfg.Dependencies) + len(cfg.ProvidedDependencies) + len(cfg.CompileTime) + len(cfg.SharedDeps)
 }
 
+// menuLanguageLabel is the "Language" row of the interactive menu's
+// project summary. Kotlin and Xtend can both be on, so the label
+// names both — an Xtend-only project used to read "Java" here
+// because cfg.Xtend was never consulted.
+func menuLanguageLabel(cfg *config.Config) string {
+	kotlin := cfg.Kotlin.Enabled && cfg.Kotlin.CompilerVersion != ""
+	switch {
+	case kotlin && cfg.Xtend:
+		return "Kotlin (" + cfg.Kotlin.CompilerVersion + ") + Xtend"
+	case kotlin:
+		return "Kotlin (" + cfg.Kotlin.CompilerVersion + ")"
+	case cfg.Xtend:
+		return "Xtend"
+	default:
+		return "Java"
+	}
+}
+
+// menuObfuscationLabel is the "Obfuscation" row of the interactive
+// menu's project summary. R8 is a shrinker too — a project with
+// `R8: true` used to read "Disabled" here because only ProGuard
+// was checked — so the label names which one is on.
+func menuObfuscationLabel(cfg *config.Config) string {
+	proguard := cfg.Proguard != nil && *cfg.Proguard
+	switch {
+	case cfg.R8 && proguard:
+		return "Enabled (R8 + ProGuard)"
+	case cfg.R8:
+		return "Enabled (R8)"
+	case proguard:
+		return "Enabled (ProGuard)"
+	default:
+		return "Disabled"
+	}
+}
+
 func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *services.LibService) {
 	hasConfig := false
 	if _, err := os.Stat(fs.ConfigFile()); err == nil {
@@ -1720,18 +1759,12 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 		formatRow("Directory", filepath.Base(fs.Cwd), func(s string) string { return color.New(color.FgCyan, color.Bold).Sprint(s) })
 		formatRow("Version", cfg.Version, func(s string) string { return color.GreenString(s) })
 		formatRow("Min SDK", strconv.Itoa(cfg.MinSDK), func(s string) string { return color.MagentaString(s) })
-		lang := "Java"
-		if cfg.Kotlin.Enabled && cfg.Kotlin.CompilerVersion != "" {
-			lang = "Kotlin (" + cfg.Kotlin.CompilerVersion + ")"
-		}
+		lang := menuLanguageLabel(cfg)
 		formatRow("Language", lang, func(s string) string { return color.CyanString(s) })
 		libCount := menuLibraryCount(cfg)
 		formatRow("Libraries", strconv.Itoa(libCount)+" package(s)", func(s string) string { return color.BlueString(s) })
 
-		obfuscation := "Disabled"
-		if cfg.Proguard != nil && *cfg.Proguard {
-			obfuscation = "Enabled"
-		}
+		obfuscation := menuObfuscationLabel(cfg)
 		formatRow("Obfuscation", obfuscation, func(s string) string {
 			if strings.HasPrefix(s, "Enabled") {
 				return color.GreenString(s)
@@ -1878,19 +1911,36 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			}
 			name := strings.TrimSpace(nameInput)
 
-			fmt.Print("Package name (e.g. com.example): ")
-			pkgInput, err := reader.ReadString('\n')
-			if err != nil {
-				menuInputError()
+			// The package and author are derivable the same way the
+			// `create` flags derive them — only ask when there is
+			// nothing to derive from. An empty package used to be
+			// a hard error after four prompts, and an empty author
+			// silently became "AIXFY" instead of the git name.
+			var pkg string
+			if def, ok := defaultPackageFor(name); ok {
+				pkg = def
+				fmt.Printf("Using package %s (pass --package to choose another).\n", def)
+			} else {
+				fmt.Print("Package name (e.g. com.example): ")
+				pkgInput, err := reader.ReadString('\n')
+				if err != nil {
+					menuInputError()
+				}
+				pkg = strings.TrimSpace(pkgInput)
 			}
-			pkg := strings.TrimSpace(pkgInput)
 
-			fmt.Print("Author name: ")
-			authorInput, err := reader.ReadString('\n')
-			if err != nil {
-				menuInputError()
+			var authorName string
+			if gitName := gitUserName(); gitName != "" {
+				authorName = gitName
+				fmt.Printf("Using author %q from git config (pass --author to choose another).\n", gitName)
+			} else {
+				fmt.Print("Author name: ")
+				authorInput, err := reader.ReadString('\n')
+				if err != nil {
+					menuInputError()
+				}
+				authorName = strings.TrimSpace(authorInput)
 			}
-			authorName := strings.TrimSpace(authorInput)
 
 			fmt.Println("\nLanguage:")
 			fmt.Println("  [1] Java")

@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -727,6 +728,39 @@ func (c *Config) Validate() error {
 	case "", "gradle", "maven":
 	default:
 		return fmt.Errorf("resolver %q is not supported (want gradle or maven)", c.Resolver)
+	}
+	// Shape checks for `repositories:` — a URL is the only thing
+	// that can go here, and both resolvers take it verbatim: the
+	// Maven path joins it into HTTP requests, the Gradle path
+	// renders it into the generated build script. A newline in an
+	// entry (a YAML block scalar, or a pasted multi-line value)
+	// used to reach the Gradle script raw and fail the sync with
+	// a Groovy parse error naming no `aixfy.yml` entry, so reject
+	// control characters and non-URLs here, at load time, with
+	// the entry named. http(s) needs a host; file:// is allowed
+	// for a local Gradle/Maven repo dir.
+	for _, repo := range c.Repositories {
+		if strings.TrimSpace(repo) == "" {
+			return fmt.Errorf("repositories: an entry is empty (want a repository URL like \"https://example.com/maven2\")")
+		}
+		for _, r := range repo {
+			if r < 0x20 || r == 0x7f {
+				return fmt.Errorf("repositories: %q contains a control character — a repository URL must be a single line", repo)
+			}
+		}
+		u, err := url.Parse(repo)
+		if err != nil {
+			return fmt.Errorf("repositories: %q is not a valid URL (%v)", repo, err)
+		}
+		switch u.Scheme {
+		case "http", "https":
+			if u.Host == "" {
+				return fmt.Errorf("repositories: %q is not a valid repository URL (an http(s) URL needs a host)", repo)
+			}
+		case "file":
+		default:
+			return fmt.Errorf("repositories: %q is not a valid repository URL (want an http(s):// or file:// URL)", repo)
+		}
 	}
 	normalized, err := NormalizeTargetPlatform(c.TargetPlatform)
 	if err != nil {

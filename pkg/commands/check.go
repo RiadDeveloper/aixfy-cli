@@ -81,7 +81,9 @@ import (
 //   - Size is checked against the 4 MB Designer limit
 //     (MaxAixSizeBytes), but oversize is a LOUD WARNING, never a
 //     failure — same rule as the build itself: the build succeeds
-//     and publishes an oversize .aix, and check mirrors that.
+//     and publishes an oversize .aix, and check mirrors that. A
+//     .aix within 500 KB of the limit warns too, so the author
+//     hears about it before the next dependency tips it over.
 //
 // Duplicate component types fail: the server collapses them into
 // one entry (makeComponentMap / getExtensionClasses use a set),
@@ -860,31 +862,55 @@ func checkAixNativeLibs(zr *zip.ReadCloser, result *checkResult) {
 	}
 }
 
+// aixSizeHeadroomWarnBytes is the headroom below the 4 MB Designer
+// limit at which `aixfy check` warns even though the .aix still
+// imports: at 3.61 MB only ~405 KB of headroom is left, and the
+// next dependency added can push the extension over the limit with
+// no warning until it is already too big (M-3). Warning only, never
+// a failure — like the oversize warning below and the build's own
+// rule.
+const aixSizeHeadroomWarnBytes = 500 * 1024
+
 // checkAixSize warns loudly when the .aix is over the 4 MB
 // Designer limit, naming the size and the biggest entries — but
 // never fails the check, mirroring the build's own rule that an
-// oversize .aix still builds and publishes.
+// oversize .aix still builds and publishes. It also warns when the
+// .aix is under the limit but within aixSizeHeadroomWarnBytes of
+// it, so an author shipping close to the limit hears about it
+// before the next dependency tips it over.
 func checkAixSize(path string, result *checkResult) {
-	if result.size <= MaxAixSizeBytes {
+	if result.size > MaxAixSizeBytes {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s is %s, OVER the 4 MB Designer limit (%d bytes) — the Designer refuses extensions over 4 MB, so this .aix cannot be imported until you shrink it", filepath.Base(path), formatBytes(result.size), MaxAixSizeBytes)
+		if libs := nativeLibsFromAix(path); len(libs) > 0 {
+			var nativeTotal int64
+			fmt.Fprintf(&b, "; native libraries:")
+			for _, lib := range libs {
+				nativeTotal += lib.StrippedSize
+				fmt.Fprintf(&b, " %s (%s) %s", lib.Name, lib.ABI, formatBytes(lib.StrippedSize))
+			}
+			fmt.Fprintf(&b, " — native total %s", formatBytes(nativeTotal))
+		}
+		if top, err := largestZipEntries(path, 5); err == nil && len(top) > 0 {
+			fmt.Fprintf(&b, "; biggest entries in the .aix:")
+			for _, e := range top {
+				fmt.Fprintf(&b, " %s %s", e.name, formatBytes(e.size))
+			}
+		}
+		fmt.Fprintf(&b, ". Shrink the extension: strip the .so files (on by default), ship fewer ABIs with native.target_abis, or shrink the Java side with R8 (R8: true).")
+		result.warnings = append(result.warnings, b.String())
 		return
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s is %s, OVER the 4 MB Designer limit (%d bytes) — the Designer refuses extensions over 4 MB, so this .aix cannot be imported until you shrink it", filepath.Base(path), formatBytes(result.size), MaxAixSizeBytes)
-	if libs := nativeLibsFromAix(path); len(libs) > 0 {
-		var nativeTotal int64
-		fmt.Fprintf(&b, "; native libraries:")
-		for _, lib := range libs {
-			nativeTotal += lib.StrippedSize
-			fmt.Fprintf(&b, " %s (%s) %s", lib.Name, lib.ABI, formatBytes(lib.StrippedSize))
+	if headroom := MaxAixSizeBytes - result.size; headroom < aixSizeHeadroomWarnBytes {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s is %s, only %s under the 4 MB Designer limit — the next dependency you add may push it over, and the Designer refuses extensions over 4 MB", filepath.Base(path), formatBytes(result.size), formatBytes(headroom))
+		if top, err := largestZipEntries(path, 5); err == nil && len(top) > 0 {
+			fmt.Fprintf(&b, "; biggest entries in the .aix:")
+			for _, e := range top {
+				fmt.Fprintf(&b, " %s %s", e.name, formatBytes(e.size))
+			}
 		}
-		fmt.Fprintf(&b, " — native total %s", formatBytes(nativeTotal))
+		fmt.Fprintf(&b, ". Shrink the extension: ship fewer ABIs with native.target_abis, or shrink the Java side with R8 (R8: true).")
+		result.warnings = append(result.warnings, b.String())
 	}
-	if top, err := largestZipEntries(path, 5); err == nil && len(top) > 0 {
-		fmt.Fprintf(&b, "; biggest entries in the .aix:")
-		for _, e := range top {
-			fmt.Fprintf(&b, " %s %s", e.name, formatBytes(e.size))
-		}
-	}
-	fmt.Fprintf(&b, ". Shrink the extension: strip the .so files (on by default), ship fewer ABIs with native.target_abis, or shrink the Java side with R8 (R8: true).")
-	result.warnings = append(result.warnings, b.String())
 }

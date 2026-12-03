@@ -34,6 +34,11 @@ const upgradeLockAttempts = 3
 // live process holds the lock.
 func acquirePidLock(path string) (func(), error) {
 	content := fmt.Sprintf("%d\n%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+	// See acquireBuildLock: record what the stale-removal attempts
+	// actually did, so the final error reports a failed removal
+	// instead of claiming one happened.
+	removedAny := false
+	var removeErr error
 	for attempt := 0; attempt < upgradeLockAttempts; attempt++ {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if err == nil {
@@ -80,9 +85,14 @@ func acquirePidLock(path string) (func(), error) {
 		if cur, err := os.ReadFile(path); err == nil && string(cur) != seen {
 			continue
 		}
-		_ = os.Remove(path)
+		if err := os.Remove(path); err != nil {
+			removeErr = err
+		} else {
+			removedAny = true
+			removeErr = nil
+		}
 	}
-	return nil, fmt.Errorf("could not acquire upgrade lock %s: still held after removing a stale lock", path)
+	return nil, lockAcquireExhaustedError("upgrade lock", "aixfy upgrade", path, upgradeLockAttempts, removedAny, removeErr)
 }
 
 // acquireUpgradeLock takes the upgrade lock for this install's

@@ -74,6 +74,13 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 	}
 	path := filepath.Join(dir, buildLockFileName)
 	content := fmt.Sprintf("%d\n%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+	// removedAny / removeErr record what the stale-removal attempts
+	// actually did: the old final error claimed a removal happened
+	// ("still held after removing a stale lock") while the remove
+	// itself was `_ = os.Remove(path)` — a failed or never-attempted
+	// removal reported as a success, and named no remedy.
+	removedAny := false
+	var removeErr error
 	for attempt := 0; attempt < buildLockAttempts; attempt++ {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if err == nil {
@@ -138,9 +145,30 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 		if cur, err := os.ReadFile(path); err == nil && string(cur) != seen {
 			continue
 		}
-		_ = os.Remove(path)
+		if err := os.Remove(path); err != nil {
+			removeErr = err
+		} else {
+			removedAny = true
+			removeErr = nil
+		}
 	}
-	return nil, fmt.Errorf("could not acquire build lock %s: still held after removing a stale lock", path)
+	return nil, lockAcquireExhaustedError("build lock", "aixfy build", path, buildLockAttempts, removedAny, removeErr)
+}
+
+// lockAcquireExhaustedError builds the error for a lock that could
+// not be acquired after all attempts. It says what actually
+// happened to the stale lock instead of claiming a removal, and
+// it always names the remedy — the lock file to delete by hand —
+// the way the live-holder error already does.
+func lockAcquireExhaustedError(lockKind, runningWhat, path string, attempts int, removedAny bool, removeErr error) error {
+	remedy := fmt.Sprintf("delete %s by hand if no %s is running", path, runningWhat)
+	if removeErr != nil {
+		return fmt.Errorf("could not acquire %s %s: could not remove the stale lock file: %v — %s", lockKind, path, removeErr, remedy)
+	}
+	if removedAny {
+		return fmt.Errorf("could not acquire %s %s: still held after removing a stale lock — %s", lockKind, path, remedy)
+	}
+	return fmt.Errorf("could not acquire %s %s: still held after %d attempts (the lock file kept changing, so no stale lock could be cleared) — %s", lockKind, path, attempts, remedy)
 }
 
 // lockIsStale reports whether the lock file at path is stale, and the

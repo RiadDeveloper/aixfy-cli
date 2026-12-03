@@ -70,7 +70,7 @@ func (dc *DepsCommand) RunDepsClean(dryRun bool) int {
 		dc.lgr.Info("Dependency store is empty — nothing to clean.")
 		return 0
 	}
-	keep := dc.depStoreKeepFiles()
+	keep := dc.depStoreKeepFiles(store)
 	removed, freed, kept, err := cleanDepStore(store, keep, dryRun)
 	if err != nil {
 		dc.lgr.Err(fmt.Sprintf("Failed to clean the dependency store: %v", err))
@@ -91,7 +91,28 @@ func (dc *DepsCommand) RunDepsClean(dryRun bool) int {
 // the artifact file and the sources jar of each entry in this
 // project's box and in the two shared dev boxes. Paths are cleaned
 // so they compare equal with walked store paths.
-func (dc *DepsCommand) depStoreKeepFiles() map[string]bool {
+//
+// A box entry is kept three ways, because the stored path alone
+// cannot be trusted (M-1): a box written before the 2026-11-23
+// layout redesign records artifacts under the stale old-layout
+// path (lib/dependencies/...), which matches no real file —
+// keeping only literal paths deleted a jar the build still needed
+// (annotations 13.0, pinned by kotlin-stdlib's POM), while the
+// build kept working only because every other reader heals the
+// path in memory. So each entry contributes:
+//
+//   - its literal ArtifactFile / SourcesJar (covers snapshots,
+//     whose real file is timestamped, and any file whose name does
+//     not follow the coordinate),
+//   - the same paths after AdjustArtifactPaths rebases them onto
+//     the current layout (covers the stale lib/ prefix),
+//   - the path derived from the coordinate itself
+//     (<store>/<group>/<artifact>/<version>/<artifact>-<version>.<ext>)
+//     — the exact path the resolver writes — which does not depend
+//     on the stored path at all, so no stale-path shape can hide a
+//     referenced jar. The sources jar is derived the same way
+//     DownloadSourcesJar derives it.
+func (dc *DepsCommand) depStoreKeepFiles(store string) map[string]bool {
 	keep := make(map[string]bool)
 	add := func(box *resolver.CacheBox) {
 		if box == nil {
@@ -107,6 +128,28 @@ func (dc *DepsCommand) depStoreKeepFiles() map[string]bool {
 			}
 			if art.SourcesJar != "" {
 				keep[filepath.Clean(art.SourcesJar)] = true
+			}
+			// Healed paths: the same entry rebased onto the
+			// current layout. CacheBox.Get returns a copy, so
+			// healing here never writes back into the box.
+			healed := *art
+			dc.lib.AdjustArtifactPaths(&healed)
+			if healed.ArtifactFile != "" {
+				keep[filepath.Clean(healed.ArtifactFile)] = true
+			}
+			if healed.SourcesJar != "" {
+				keep[filepath.Clean(healed.SourcesJar)] = true
+			}
+			// Coordinate-derived paths: independent of whatever
+			// path the box recorded.
+			if coord, err := resolver.ParseArtifactCoordinate(art.Coordinate); err == nil {
+				eff := coord
+				if art.Packaging != "" {
+					eff.Packaging = art.Packaging
+				}
+				keep[filepath.Clean(filepath.Join(store, eff.ArtifactFilePath("")))] = true
+				sourcesPath := strings.TrimSuffix(coord.ArtifactFilePath("jar"), ".jar") + "-sources.jar"
+				keep[filepath.Clean(filepath.Join(store, sourcesPath))] = true
 			}
 		}
 	}
