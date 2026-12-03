@@ -1021,17 +1021,14 @@ func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Confi
 	}
 	// A4-L4: same as relocateArtJar — the AAR's classes.jar can
 	// carry .kotlin_module entries naming classes the spec just
-	// moved. The spec covers this AAR's classes (relocated) plus
-	// the other repackaged AARs' classes (extra), so both sets
-	// count as relocated here.
-	relocatedClasses := make(map[string]bool, len(relocated)+len(extra))
-	for c := range relocated {
-		relocatedClasses[c] = true
-	}
-	for _, c := range extra {
-		relocatedClasses[c] = true
-	}
-	if _, err := dropStaleKotlinModules(relocatedJar, relocatedClasses, func(msg string) { bc.lgr.Warn(msg) }); err != nil {
+	// moved. Only this AAR's own moved classes count (A5-L4):
+	// the spec also lists the other repackaged AARs' classes
+	// (extra) so references to them get rewritten, but a
+	// .kotlin_module file names only this AAR's own declarations
+	// — passing extra would drop this AAR's module whenever its
+	// package appears in a sibling AAR, even when nothing in
+	// this jar moved.
+	if _, err := dropStaleKotlinModules(relocatedJar, relocated, func(msg string) { bc.lgr.Warn(msg) }); err != nil {
 		os.Remove(relocatedJar)
 		return "", fmt.Errorf("dropping stale Kotlin modules from %s failed: %w", plan.origName, err)
 	}

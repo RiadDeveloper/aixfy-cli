@@ -39,8 +39,32 @@ import (
 // only when at least one module is dropped; otherwise it is left
 // byte-identical. warn is called once per dropped module.
 func dropStaleKotlinModules(jarPath string, relocatedClasses map[string]bool, warn func(string)) ([]string, error) {
+	return dropStaleKotlinModulesNamed(jarPath, relocatedClasses, warn, func(name string, pkgs []string) string {
+		return fmt.Sprintf("Dropping stale Kotlin module %s from the relocated jar: it names relocated package(s) %s, whose classes moved — kotlin-reflect would resolve the module's top-level declarations to classes that no longer exist under those names; the declarations stay callable as plain classes, but reflective lookup over them will find nothing", name, strings.Join(pkgs, ", "))
+	})
+}
+
+// dropStaleKotlinModulesAfterShrink is the same drop for the
+// shrinker paths (A5-L2): the .kotlin_module files restored after
+// R8/ProGuard ran name the classes the shrinker renamed or removed.
+// movedClasses are the pre-shrink internal class names that are no
+// longer in the jar under those names (renamed or removed — the
+// module cannot tell them apart, and both make its names stale).
+// The warning names the shrinker instead of a relocation, so a
+// build log never claims a relocation moved the classes.
+func dropStaleKotlinModulesAfterShrink(jarPath string, movedClasses map[string]bool, shrinker string, warn func(string)) ([]string, error) {
+	return dropStaleKotlinModulesNamed(jarPath, movedClasses, warn, func(name string, pkgs []string) string {
+		return fmt.Sprintf("Dropping stale Kotlin module %s from the shrunk jar: it names package(s) %s, whose classes %s renamed or removed — kotlin-reflect would resolve the module's top-level declarations to classes that no longer exist under those names; the declarations stay callable as plain classes, but reflective lookup over them will find nothing", name, strings.Join(pkgs, ", "), shrinker)
+	})
+}
+
+// dropStaleKotlinModulesNamed is the shared core of the two drops
+// above: it removes the .kotlin_module entries from a jar whose
+// bytes name a package whose classes moved, and warns once per
+// dropped module with the caller-supplied wording.
+func dropStaleKotlinModulesNamed(jarPath string, movedClasses map[string]bool, warn func(string), warnMsg func(name string, pkgs []string) string) ([]string, error) {
 	packages := make(map[string]bool)
-	for cls := range relocatedClasses {
+	for cls := range movedClasses {
 		if i := strings.LastIndex(cls, "/"); i > 0 {
 			packages[strings.ReplaceAll(cls[:i], "/", ".")] = true
 		}
@@ -168,7 +192,7 @@ func dropStaleKotlinModules(jarPath string, relocatedClasses map[string]bool, wa
 
 	sort.Strings(dropped)
 	for _, name := range dropped {
-		warn(fmt.Sprintf("Dropping stale Kotlin module %s from the relocated jar: it names relocated package(s) %s, whose classes moved — kotlin-reflect would resolve the module's top-level declarations to classes that no longer exist under those names; the declarations stay callable as plain classes, but reflective lookup over them will find nothing", name, strings.Join(droppedPkgs[name], ", ")))
+		warn(warnMsg(name, droppedPkgs[name]))
 	}
 	return dropped, nil
 }

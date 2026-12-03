@@ -173,6 +173,201 @@ func classSuperAndInterfaces(data []byte) (super string, ifaces []string, ok boo
 	return super, ifaces, true
 }
 
+// classHasKotlinMetadata reports whether a .class file carries the
+// class-level kotlin.Metadata annotation (a RuntimeVisibleAnnotations
+// entry whose type is Lkotlin/Metadata;). Only the class-level
+// attribute counts: a class that merely references the annotation
+// type in code, or carries it on a member, does not count. Malformed
+// input returns false, like the other helpers in this file.
+func classHasKotlinMetadata(data []byte) bool {
+	cp, ok := parseClassConstantPool(data)
+	if !ok {
+		return false
+	}
+	off := cp.poolEnd
+	u16 := func() (int, bool) {
+		if off+2 > len(data) {
+			return 0, false
+		}
+		v := int(binary.BigEndian.Uint16(data[off : off+2]))
+		off += 2
+		return v, true
+	}
+	u32 := func() (int, bool) {
+		if off+4 > len(data) {
+			return 0, false
+		}
+		v := int(binary.BigEndian.Uint32(data[off : off+4]))
+		off += 4
+		return v, true
+	}
+	// Access flags, this_class, super_class, interfaces.
+	if _, ok := u16(); !ok {
+		return false
+	}
+	if _, ok := u16(); !ok {
+		return false
+	}
+	if _, ok := u16(); !ok {
+		return false
+	}
+	n, ok := u16()
+	if !ok {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if _, ok := u16(); !ok {
+			return false
+		}
+	}
+	// Skip one member list (fields, then methods): each member is
+	// access_flags + name_index + descriptor_index + attributes,
+	// each attribute name_index + length + bytes.
+	skipMembers := func() bool {
+		count, ok := u16()
+		if !ok {
+			return false
+		}
+		for i := 0; i < count; i++ {
+			for j := 0; j < 3; j++ {
+				if _, ok := u16(); !ok {
+					return false
+				}
+			}
+			attrs, ok := u16()
+			if !ok {
+				return false
+			}
+			for a := 0; a < attrs; a++ {
+				if _, ok := u16(); !ok {
+					return false
+				}
+				length, ok := u32()
+				if !ok || off+length > len(data) {
+					return false
+				}
+				off += length
+			}
+		}
+		return true
+	}
+	if !skipMembers() || !skipMembers() {
+		return false
+	}
+	// Class attributes: find RuntimeVisibleAnnotations and check
+	// its annotation entries' type indexes.
+	attrs, ok := u16()
+	if !ok {
+		return false
+	}
+	for a := 0; a < attrs; a++ {
+		nameIdx, ok := u16()
+		if !ok {
+			return false
+		}
+		length, ok := u32()
+		if !ok || off+length > len(data) {
+			return false
+		}
+		body := data[off : off+length]
+		off += length
+		if cp.utf8[nameIdx] != "RuntimeVisibleAnnotations" {
+			continue
+		}
+		if len(body) < 2 {
+			return false
+		}
+		num := int(binary.BigEndian.Uint16(body[0:2]))
+		p := 2
+		for i := 0; i < num; i++ {
+			if p+2 > len(body) {
+				return false
+			}
+			typeIdx := int(binary.BigEndian.Uint16(body[p : p+2]))
+			p += 2
+			if cp.utf8[typeIdx] == "Lkotlin/Metadata;" {
+				return true
+			}
+			var ok bool
+			p, ok = skipAnnotationPairs(body, p)
+			if !ok {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+// skipAnnotationPairs skips one annotation's element_value_pairs
+// (u2 count, then per pair a u2 name index and one element_value)
+// and returns the offset just past them. An element_value starts
+// with a tag byte: primitive/String constants and class info take
+// one u2, enum constants two, a nested annotation recurses, and an
+// array takes a u2 count plus one element_value per element.
+func skipAnnotationPairs(body []byte, p int) (int, bool) {
+	if p+2 > len(body) {
+		return 0, false
+	}
+	num := int(binary.BigEndian.Uint16(body[p : p+2]))
+	p += 2
+	for i := 0; i < num; i++ {
+		if p+2 > len(body) {
+			return 0, false
+		}
+		p += 2 // element_name_index
+		var ok bool
+		p, ok = skipElementValue(body, p)
+		if !ok {
+			return 0, false
+		}
+	}
+	return p, true
+}
+
+func skipElementValue(body []byte, p int) (int, bool) {
+	if p >= len(body) {
+		return 0, false
+	}
+	switch tag := body[p]; tag {
+	case 'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z', 's', 'c':
+		p++
+		if p+2 > len(body) {
+			return 0, false
+		}
+		return p + 2, true
+	case 'e':
+		p++
+		if p+4 > len(body) {
+			return 0, false
+		}
+		return p + 4, true
+	case '@':
+		p++
+		if p+2 > len(body) {
+			return 0, false
+		}
+		p += 2 // nested annotation's type index
+		return skipAnnotationPairs(body, p)
+	case '[':
+		p++
+		if p+2 > len(body) {
+			return 0, false
+		}
+		num := int(binary.BigEndian.Uint16(body[p : p+2]))
+		p += 2
+		for i := 0; i < num; i++ {
+			var ok bool
+			p, ok = skipElementValue(body, p)
+			if !ok {
+				return 0, false
+			}
+		}
+		return p, true
+	default:
+		return 0, false
+	}
+}
+
 // classRefsKotlin reports whether a .class file has a symbolic
 // (constant-pool CONSTANT_Class) reference to any kotlin/* class —
 // a real type the code loads, calls, or extends. A kotlin name that
