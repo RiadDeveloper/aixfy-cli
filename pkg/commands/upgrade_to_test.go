@@ -181,7 +181,7 @@ func TestUpgradeToNonexistentVersionFailsCleanly(t *testing.T) {
 		t.Errorf("upgrade --to 9.9.9: error did not name the --access-token flag: %q", out)
 	}
 	if len(api.pathsSnapshot()) != 2 || !api.saw("/repos/"+upgradeSourceRepo+"/releases/tags/v9.9.9") || !api.saw("/repos/"+upgradeRepo+"/releases/tags/v9.9.9") {
-		t.Errorf("upgrade --to 9.9.9: expected exactly two API calls (source repo, then the mirror fallback — C5-L7); paths seen: %v", api.pathsSnapshot())
+		t.Errorf("upgrade --to 9.9.9: expected exactly two API calls (mirror, then the source fallback — C5-L7); paths seen: %v", api.pathsSnapshot())
 	}
 	// Nothing was downloaded and no temp dir was created.
 	home := os.Getenv("AIXFY_HOME")

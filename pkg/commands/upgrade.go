@@ -46,17 +46,19 @@ var httpDownloadClient = &http.Client{Timeout: 30 * time.Minute}
 const upgradeRepo = "RiadDeveloper/aixfy-cli"
 
 // upgradeSourceRepo is the source repo, RiadDeveloper/aixfy-cli-go:
-// the installers try it first and fall back to the mirror when a
-// release is missing there (the primary release "vanished twice
-// before"), and `aixfy upgrade` does the same (C5-L7) instead of
-// reading the mirror only.
+// the fallback when a release is missing from the mirror —
+// the installers try the source first and fall back to the
+// mirror (the primary release "vanished twice before"), but
+// `aixfy upgrade` reads the mirror first, because the mirror is
+// the ordered update source (C5-L7 keeps that order and only
+// adds the source as a fallback).
 const upgradeSourceRepo = "RiadDeveloper/aixfy-cli-go"
 
 // fetchReleaseForRepos fetches a release by tag (or the latest
 // release when tag is "") trying each repo in order, and returns
 // the release plus the repo that answered it. When no repo
 // answers, the first repo's error is returned, so a 404 on the
-// source still reads as "version not found" rather than a
+// mirror still reads as "version not found" rather than a
 // fallback error. The caller keeps the repo so error messages
 // can name where the release was (not) found.
 func fetchReleaseForRepos(repos []string, tag, token string, client *http.Client) (*GitHubRelease, string, error) {
@@ -395,11 +397,12 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	}
 
 	// A specific version is fetched by tag; otherwise the latest
-	// release, exactly as before. The source repo is tried first
-	// and the mirror second (C5-L7) — the installers' order, so
-	// a release missing from one repo still upgrades from the
+	// release, exactly as before. The mirror repo is tried first
+	// and the source second (C5-L7) — the mirror is the ordered
+	// update source, the source is only the fallback — so a
+	// release missing from one repo still upgrades from the
 	// other instead of failing as "not found".
-	release, releaseRepo, err := fetchReleaseForRepos([]string{upgradeSourceRepo, upgradeRepo}, targetTag, token, httpClient)
+	release, releaseRepo, err := fetchReleaseForRepos([]string{upgradeRepo, upgradeSourceRepo}, targetTag, token, httpClient)
 	if err != nil {
 		var apiErr *releaseAPIError
 		if errors.As(err, &apiErr) {
@@ -410,8 +413,8 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 				// user never asked for. A 404 can also mean the repo
 				// is private and no usable token was given, so say
 				// that too instead of claiming the version is gone.
-				// Both repos were tried (source, then mirror).
-				u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s or %s, or the repos are private and need a GitHub token that can read them (--access-token or GH_TOKEN). Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeSourceRepo, upgradeRepo, upgradeSourceRepo))
+				// Both repos were tried (mirror, then source).
+				u.lgr.Err(fmt.Sprintf("Version %s not found: no release with tag %q exists in %s or %s, or the repos are private and need a GitHub token that can read them (--access-token or GH_TOKEN). Check the version number and try again (see https://github.com/%s/releases).", targetTag, targetTag, upgradeRepo, upgradeSourceRepo, upgradeRepo))
 				return 1
 			}
 			// Include the response body hint: a bare status hides the
@@ -445,10 +448,10 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	}
 
 	releaseVersion := release.TagName
-	// Say which repo answered, so a mirror fallback is visible
+	// Say which repo answered, so a source fallback is visible
 	// instead of silent (C5-L7).
-	if releaseRepo != upgradeSourceRepo {
-		u.lgr.Info(fmt.Sprintf("Using the release from %s (not found on %s).", releaseRepo, upgradeSourceRepo))
+	if releaseRepo != upgradeRepo {
+		u.lgr.Info(fmt.Sprintf("Using the release from %s (not found on %s).", releaseRepo, upgradeRepo))
 	}
 	releaseVer := resolver.ParseMavenVersion(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(releaseVersion), "v"), "V"))
 	currentVer := resolver.ParseMavenVersion(utils.PackageVersion)

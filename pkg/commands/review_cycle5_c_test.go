@@ -335,24 +335,24 @@ func (f *twoRepoReleaseServer) pathsSnapshot() []string {
 	return out
 }
 
-// TestUpgradeFallsBackToMirrorRepo (C5-L7): `aixfy upgrade` used
+// TestUpgradeFallsBackToSourceRepo (C5-L7): `aixfy upgrade` used
 // to read releases from the mirror repo only. It must try the
-// source repo first (the installers' order) and fall back to the
-// mirror when the source has no such release — and the other way
-// round it must never ask the mirror at all.
-func TestUpgradeFallsBackToMirrorRepo(t *testing.T) {
+// mirror first (the ordered update source) and fall back to the
+// source repo when the mirror has no such release — and the
+// other way round it must never ask the source at all.
+func TestUpgradeFallsBackToSourceRepo(t *testing.T) {
 	// newUpgradeTestCommand only needs the server URL, so the
 	// two-repo server is wrapped in a fakeReleaseAPIServer shell.
 	wrap := func(api *twoRepoReleaseServer) *UpgradeCommand {
 		return newUpgradeTestCommand(t, &fakeReleaseAPIServer{server: api.server})
 	}
 
-	// The mirror has v1.0.1; the source does not.
+	// The source has v1.0.1; the mirror does not.
 	api := newTwoRepoReleaseServer(t)
-	api.releases[upgradeRepo] = map[string]GitHubRelease{
+	api.releases[upgradeSourceRepo] = map[string]GitHubRelease{
 		"v1.0.1": {TagName: "v1.0.1", HTMLURL: api.server.URL + "/v1.0.1"},
 	}
-	api.releases[upgradeSourceRepo] = map[string]GitHubRelease{}
+	api.releases[upgradeRepo] = map[string]GitHubRelease{}
 	u := wrap(api)
 	var code int
 	out := captureStdout(t, func() { code = u.Run(false, "", "1.0.1") })
@@ -362,35 +362,35 @@ func TestUpgradeFallsBackToMirrorRepo(t *testing.T) {
 	if !strings.Contains(out, "Could not find release asset") {
 		t.Errorf("upgrade --to 1.0.1 did not reach the asset lookup after the fallback:\n%s", out)
 	}
-	if !api.saw("/repos/" + upgradeSourceRepo + "/releases/tags/v1.0.1") {
-		t.Errorf("upgrade did not try the source repo first; paths seen: %v", api.pathsSnapshot())
-	}
 	if !api.saw("/repos/" + upgradeRepo + "/releases/tags/v1.0.1") {
-		t.Errorf("upgrade did not fall back to the mirror repo; paths seen: %v", api.pathsSnapshot())
+		t.Errorf("upgrade did not try the mirror repo first; paths seen: %v", api.pathsSnapshot())
+	}
+	if !api.saw("/repos/" + upgradeSourceRepo + "/releases/tags/v1.0.1") {
+		t.Errorf("upgrade did not fall back to the source repo; paths seen: %v", api.pathsSnapshot())
 	}
 
-	// Source HAS the release: the mirror must never be asked.
+	// Mirror HAS the release: the source must never be asked.
 	api2 := newTwoRepoReleaseServer(t)
-	api2.releases[upgradeSourceRepo] = map[string]GitHubRelease{
+	api2.releases[upgradeRepo] = map[string]GitHubRelease{
 		"v1.0.1": {TagName: "v1.0.1", HTMLURL: api2.server.URL + "/v1.0.1"},
 	}
-	api2.releases[upgradeRepo] = map[string]GitHubRelease{
+	api2.releases[upgradeSourceRepo] = map[string]GitHubRelease{
 		"v1.0.1": {TagName: "v1.0.1", HTMLURL: api2.server.URL + "/v1.0.1"},
 	}
 	u2 := wrap(api2)
 	out = captureStdout(t, func() { code = u2.Run(false, "", "1.0.1") })
 	if code == 0 {
-		t.Fatalf("upgrade --to 1.0.1 (source) succeeded, want failure (no binary asset):\n%s", out)
+		t.Fatalf("upgrade --to 1.0.1 (mirror) succeeded, want failure (no binary asset):\n%s", out)
 	}
-	if api2.saw("/repos/" + upgradeRepo + "/releases/tags/v1.0.1") {
-		t.Errorf("upgrade asked the mirror even though the source had the release; paths seen: %v", api2.pathsSnapshot())
+	if api2.saw("/repos/" + upgradeSourceRepo + "/releases/tags/v1.0.1") {
+		t.Errorf("upgrade asked the source even though the mirror had the release; paths seen: %v", api2.pathsSnapshot())
 	}
 
 	// Neither repo has it: the error still names the version,
 	// and both repos were tried.
 	api3 := newTwoRepoReleaseServer(t)
-	api3.releases[upgradeSourceRepo] = map[string]GitHubRelease{}
 	api3.releases[upgradeRepo] = map[string]GitHubRelease{}
+	api3.releases[upgradeSourceRepo] = map[string]GitHubRelease{}
 	u3 := wrap(api3)
 	out = captureStdout(t, func() { code = u3.Run(false, "", "9.9.9") })
 	if code == 0 {
@@ -400,7 +400,7 @@ func TestUpgradeFallsBackToMirrorRepo(t *testing.T) {
 		t.Errorf("upgrade --to 9.9.9 error did not name the missing version: %q", out)
 	}
 	if len(api3.pathsSnapshot()) != 2 {
-		t.Errorf("upgrade --to 9.9.9 made %d API calls, want 2 (source + mirror); paths seen: %v", len(api3.pathsSnapshot()), api3.pathsSnapshot())
+		t.Errorf("upgrade --to 9.9.9 made %d API calls, want 2 (mirror + source); paths seen: %v", len(api3.pathsSnapshot()), api3.pathsSnapshot())
 	}
 }
 
@@ -410,34 +410,34 @@ func TestUpgradeFallsBackToMirrorRepo(t *testing.T) {
 func TestFetchReleaseForRepos(t *testing.T) {
 	api := newTwoRepoReleaseServer(t)
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
-	api.releases[upgradeSourceRepo] = map[string]GitHubRelease{}
-	api.releases[upgradeRepo] = map[string]GitHubRelease{
-		"v2.0.0": {TagName: "v2.0.0"},
-	}
-	rel, repo, err := fetchReleaseForRepos([]string{upgradeSourceRepo, upgradeRepo}, "v2.0.0", "", http.DefaultClient)
-	if err != nil {
-		t.Fatalf("fetchReleaseForRepos: %v", err)
-	}
-	if rel.TagName != "v2.0.0" || repo != upgradeRepo {
-		t.Errorf("fetchReleaseForRepos = (%q, %q), want (v2.0.0, mirror)", rel.TagName, repo)
-	}
-	// Source has it: the mirror is never asked.
+	api.releases[upgradeRepo] = map[string]GitHubRelease{}
 	api.releases[upgradeSourceRepo] = map[string]GitHubRelease{
 		"v2.0.0": {TagName: "v2.0.0"},
 	}
-	before := len(api.pathsSnapshot())
-	rel, repo, err = fetchReleaseForRepos([]string{upgradeSourceRepo, upgradeRepo}, "v2.0.0", "", http.DefaultClient)
+	rel, repo, err := fetchReleaseForRepos([]string{upgradeRepo, upgradeSourceRepo}, "v2.0.0", "", http.DefaultClient)
 	if err != nil {
-		t.Fatalf("fetchReleaseForRepos (source): %v", err)
+		t.Fatalf("fetchReleaseForRepos: %v", err)
 	}
-	if repo != upgradeSourceRepo {
-		t.Errorf("fetchReleaseForRepos repo = %q, want the source repo", repo)
+	if rel.TagName != "v2.0.0" || repo != upgradeSourceRepo {
+		t.Errorf("fetchReleaseForRepos = (%q, %q), want (v2.0.0, source)", rel.TagName, repo)
+	}
+	// Mirror has it: the source is never asked.
+	api.releases[upgradeRepo] = map[string]GitHubRelease{
+		"v2.0.0": {TagName: "v2.0.0"},
+	}
+	before := len(api.pathsSnapshot())
+	rel, repo, err = fetchReleaseForRepos([]string{upgradeRepo, upgradeSourceRepo}, "v2.0.0", "", http.DefaultClient)
+	if err != nil {
+		t.Fatalf("fetchReleaseForRepos (mirror): %v", err)
+	}
+	if repo != upgradeRepo {
+		t.Errorf("fetchReleaseForRepos repo = %q, want the mirror repo", repo)
 	}
 	if got := len(api.pathsSnapshot()) - before; got != 1 {
-		t.Errorf("fetchReleaseForRepos (source) made %d API calls, want 1", got)
+		t.Errorf("fetchReleaseForRepos (mirror) made %d API calls, want 1", got)
 	}
 	// Neither has it: an error, and both were tried.
-	_, _, err = fetchReleaseForRepos([]string{upgradeSourceRepo, upgradeRepo}, "v9.9.9", "", http.DefaultClient)
+	_, _, err = fetchReleaseForRepos([]string{upgradeRepo, upgradeSourceRepo}, "v9.9.9", "", http.DefaultClient)
 	if err == nil {
 		t.Fatal("fetchReleaseForRepos with no release anywhere succeeded, want an error")
 	}
