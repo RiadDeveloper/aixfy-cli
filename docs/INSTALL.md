@@ -53,7 +53,7 @@ first on a TTY (default yes; `-y` / `--yes` / `--setup-path` to force,
 `--no-modify-path` to skip, non-interactive runs never edit rc files
 unprompted), appending an idempotent, clearly-marked block (`# Added by
 aixfy installer`) to `~/.bashrc` (or `~/.bash_profile` when that exists /
-on macOS), `~/.zshrc`, or `~/.config/fish/config.fish` (fish syntax).
+on macOS), `~/.zshrc` (`$ZDOTDIR/.zshrc` when `ZDOTDIR` is set), or `~/.config/fish/config.fish` (`$XDG_CONFIG_HOME/fish/config.fish` when `XDG_CONFIG_HOME` is set) (fish syntax).
 Running the installer twice never duplicates the block. On Windows it
 appends to the **user** PATH (`HKCU\Environment`, never the machine PATH),
 skips when already present (case-insensitive), updates the current

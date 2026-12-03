@@ -434,7 +434,7 @@ No behaviour change besides the security checks.
 - `gofmt` + `go vet` clean; full `go test ./...` green (13 pkgs).
 - Byte-identical rebuild pins: AdMob --r8 1,643,381 B / `032917f6…`,
   OneSignal --r8 3,868,521 B / `3b7a7d6f…`, OneSignal --proguard
-  3,980,349 B / `90b0a73d…`, XtendTest 9,064 B / `568cd1b3…`,
+  3,993,236 B / `ad614944…`, XtendTest 9,064 B / `568cd1b3…`,
   PropTest --r8 6,040 B / `e994f4d4…`. (`--maven` resolver; sandbox Gradle is broken
   environmentally. `TMPDIR=~/workspace/.tmp`,
   `JAVA_HOME=~/workspace/tools/jdk-17`.)

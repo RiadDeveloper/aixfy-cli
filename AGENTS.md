@@ -230,7 +230,7 @@ class itself, same as D8 does; the Cap fixture runs on JVM 17/21/25.)
   over the 4 MB limit; stripping before shrinking brings it
   back under on both shrinkers, with nothing at runtime reading
   the dropped annotations — OneSignal `--r8` 4,133,682 →
-  3,868,521 B, `--proguard` 4,668,321 → 3,980,349 B; AdMob
+  3,868,521 B, `--proguard` 4,668,321 → 3,993,236 B; AdMob
   `--r8` 1,642,927 → 1,642,024 B. Shipped stack traces lose
   file/line info; the shrinker's mapping file is saved next to
   the `.aix` and retraced with `aixfy retrace` (feature 7,
