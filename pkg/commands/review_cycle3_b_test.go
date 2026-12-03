@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -150,6 +151,9 @@ func TestCycle3B_OutdatedUpdateRefusesWhenBuildLockHeld(t *testing.T) {
 // (replaceFileAtomic), so a 0600 config keeps its mode through
 // the rewrite and the FIMP-8 restore after the failed sync —
 // the old truncate-in-place WriteFile forced 0644 on both.
+// On Windows the exact-bits half cannot apply (Go reports any
+// writable file as 0666 there), so the Windows half asserts the
+// file stayed writable instead.
 func TestCycle3B_OutdatedUpdatePreservesYmlMode(t *testing.T) {
 	srv := cycle3BOutdatedServer(t)
 	defer srv.Close()
@@ -169,6 +173,15 @@ func TestCycle3B_OutdatedUpdatePreservesYmlMode(t *testing.T) {
 	}
 	if fi, err := os.Stat(filepath.Join(dir, "aixfy.yml")); err != nil {
 		t.Fatal(err)
+	} else if runtime.GOOS == "windows" {
+		// Windows has no 0600/0644 distinction: Go reports any
+		// writable file as 0666 and any read-only file as 0444, so
+		// an exact-bits assertion can never pass there (same
+		// lesson as the cycle-1 0555-vs-0444 directory modes).
+		// All the OS can say is whether the file stayed writable.
+		if fi.Mode().Perm()&0200 == 0 {
+			t.Fatalf("aixfy.yml became read-only on Windows (mode %o), want it still writable", fi.Mode().Perm())
+		}
 	} else if fi.Mode().Perm() != 0600 {
 		t.Fatalf("aixfy.yml mode = %o, want 0600 (the atomic rewrite must preserve the file's mode)", fi.Mode().Perm())
 	}

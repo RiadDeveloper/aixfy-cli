@@ -84,6 +84,26 @@ func distManifest(t *testing.T, dist, manifest string, sig bool) {
 	}
 }
 
+// fakeCurlDir returns a directory holding a fake `curl` that records
+// every invocation (its args, one line each) in the file named by
+// the FAKE_CURL_LOG env var and always fails with exit 22 (like a
+// 404). Installer tests that must fail at the API lookup use it so
+// they never touch the network: CI runners DO have network access,
+// so a live --version 1.0.0 run really installs from the mirror
+// release instead of failing at the lookup the way it does in this
+// sandbox (CI run 47109600422 proved it).
+func fakeCurlDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"echo \"$@\" >> \"$FAKE_CURL_LOG\"\n" +
+		"exit 22\n"
+	if err := os.WriteFile(filepath.Join(dir, "curl"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func runInstallShArgs(t *testing.T, home string, extraEnv []string, args ...string) (string, error) {
 	t.Helper()
 	// The repo root is two levels up from pkg/commands.
@@ -578,22 +598,38 @@ func TestInstallShRefusesUnsafeInstallDir(t *testing.T) {
 // TestInstallShVersionNormalised (C3-L1): --version must accept
 // 1.0.0 and v1.0.0 alike (the way `aixfy upgrade --to` does) and
 // reject a bare "v" / doubled "v" / non-version locally, before any
-// network call. The download path needs the network, so the live
-// half asserts the normalised tag in the "Installing ..." line the
-// installer prints before its first API call (no network here, so
-// the run then fails at the API lookup); the invalid shapes must
-// fail with the local "invalid version" refusal instead.
+// network call. The live half runs install.sh against a fake `curl`
+// (PATH, first entry) that records its args and always fails like a
+// 404, so the run fails at the API lookup on every machine — the
+// test must never touch the network (CI run 47109600422: the
+// runners DO have network access, so a live --version 1.0.0 run
+// really installed from the mirror release). The assertions are
+// the normalised tag in the "Installing ..." line the installer
+// prints before its first API call AND in the API URL the fake
+// curl actually received; the invalid shapes must fail with the
+// local "invalid version" refusal instead.
 func TestInstallShVersionNormalised(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
 	}
 	home := t.TempDir()
 	installDir := filepath.Join(home, ".aixfy")
+	curlLog := filepath.Join(home, "curl.log")
+	curlDir := fakeCurlDir(t)
+	// The fake curl dir goes FIRST on PATH so install.sh's curl
+	// calls hit the fake; the rest is the same minimal PATH
+	// runInstallShArgs uses. Go's exec keeps the LAST value for a
+	// duplicated env key, so this PATH wins over the helper's.
+	env := []string{
+		"PATH=" + curlDir + ":/usr/local/bin:/usr/bin:/bin",
+		"FAKE_CURL_LOG=" + curlLog,
+	}
 
 	for _, version := range []string{"1.0.0", "v1.0.0", "V1.0.0", "1.0.0-rc.1"} {
-		out, err := runInstallShArgs(t, home, nil, "--install-dir", installDir, "--version", version)
+		before, _ := os.ReadFile(curlLog)
+		out, err := runInstallShArgs(t, home, env, "--install-dir", installDir, "--version", version)
 		if err == nil {
-			t.Fatalf("--version %s unexpectedly succeeded (no network here):\n%s", version, out)
+			t.Fatalf("--version %s unexpectedly succeeded (the fake curl must fail every API call):\n%s", version, out)
 		}
 		want := "Installing v" + strings.TrimPrefix(strings.TrimPrefix(version, "v"), "V")
 		// 1.0.0-rc.1 keeps its suffix: v1.0.0-rc.1.
@@ -606,12 +642,25 @@ func TestInstallShVersionNormalised(t *testing.T) {
 		if strings.Contains(out, "invalid version") {
 			t.Errorf("--version %s: installer rejected a valid version:\n%s", version, out)
 		}
+		// The API URL the fake curl received must carry the
+		// normalised tag — the bare form 404s on GitHub, which is
+		// the bug C3-L1 fixed. Only this run's calls count: the
+		// log accumulates across versions.
+		after, _ := os.ReadFile(curlLog)
+		added := string(after[len(before):])
+		tag := "v" + strings.TrimPrefix(strings.TrimPrefix(version, "v"), "V")
+		if !strings.Contains(added, "/releases/tags/"+tag) {
+			t.Errorf("--version %s: no API call used the normalised tag %q (curl saw):\n%s", version, tag, added)
+		}
+		if strings.Contains(added, "/releases/tags/"+strings.TrimPrefix(tag, "v")) {
+			t.Errorf("--version %s: an API call used the bare tag (want only %q):\n%s", version, tag, added)
+		}
 	}
 	for _, version := range []string{"v", "vv1.0.0", "abc", "1.0.0/x", ""} {
 		if version == "" {
 			continue // empty means "latest release", not a version
 		}
-		out, err := runInstallShArgs(t, home, nil, "--install-dir", installDir, "--version", version)
+		out, err := runInstallShArgs(t, home, env, "--install-dir", installDir, "--version", version)
 		if err == nil {
 			t.Fatalf("--version %s succeeded, want a local refusal:\n%s", version, out)
 		}
