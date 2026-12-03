@@ -942,6 +942,13 @@ auto_version: false
 # (Code default when the line is left out: false.)
 versioned_aix: true
 
+# Draw a value into every method-parameter and setter socket in the
+# generated block images: the parameter's existing default value when
+# it has one, else a type-based placeholder (text "text", number 0,
+# boolean true, ...). PNG-only: it changes the generated docs images,
+# never the .aix itself.
+# shadow_blocks: false
+
 # Default values for method parameters, keyed by Component.Method.
 # Each entry is checked against the real method signature at build
 # time (unknown component/method/parameter or a wrong-typed value
@@ -1091,6 +1098,7 @@ func expandConfigYmlAll(yml string, enableKt bool, enableXtend bool) string {
 		"# desugar_sources: false":                          "desugar_sources: false",
 		"# desugar_deps: false":                             "desugar_deps: false",
 		"# optimize_aars: false":                            "optimize_aars: false",
+		"# shadow_blocks: false":                            "shadow_blocks: false",
 		"# resolver: gradle":                                "resolver: gradle",
 		"# java_home: '/usr/lib/jvm/java-17-openjdk-amd64'": "java_home: ''",
 	}

@@ -50,14 +50,17 @@ func TestCycle3B_GradleExcludeRulesWildcard(t *testing.T) {
 		t.Fatalf("*:module must not render a group, got:\n%s", rules)
 	}
 
-	// A wildcard in the module slot with a version segment still
-	// drops the module side (the version is ignored, as before).
-	rules, err = gradleExcludeRules([]string{"com.example:*:1.0"})
-	if err != nil {
-		t.Fatalf("gradleExcludeRules(com.example:*:1.0) = error %v", err)
-	}
-	if !strings.Contains(rules, `exclude group: "com.example"`) || strings.Contains(rules, "module:") {
-		t.Fatalf("group:*:version must render group-only, got:\n%s", rules)
+	// B4-L2 supersedes the cycle-3 assertion below it: a wildcard
+	// combined with a version segment now fails loudly instead of
+	// rendering group-only (Gradle has no "any module at this
+	// version" form, and the bare group rule would over-exclude
+	// every version while Maven excludes only 1.0).
+	for _, bad := range []string{"com.example:*:1.0", "*:lib:2.0"} {
+		if _, err := gradleExcludeRules([]string{bad}); err == nil {
+			t.Fatalf("gradleExcludeRules(%q) succeeded, want a loud error (Gradle cannot express a wildcard at one version)", bad)
+		} else if !strings.Contains(err.Error(), bad) || !strings.Contains(err.Error(), "maven") {
+			t.Fatalf("gradleExcludeRules(%q) error = %v, want it to name the entry and the Maven-only behaviour", bad, err)
+		}
 	}
 
 	for _, bad := range []string{"*:*", "*"} {
@@ -394,8 +397,8 @@ func TestCycle3B_MenuLibraryCountDedupesOverrides(t *testing.T) {
 		ProvidedDependencies: []string{"com.google.code.gson:gson:2.10.1"},
 		Override:             []string{"com.google.code.gson:gson:2.11.0"},
 	}
-	if got := menuLibraryCount(cfg); got != 3 {
-		t.Fatalf("menuLibraryCount = %d, want 3 (2 deps + 1 provided, the override replaces the declared gson)", got)
+	if got := menuLibraryCount(cfg); got != 2 {
+		t.Fatalf("menuLibraryCount = %d, want 2 (gson + other: the gson in provided_dependencies is the same artifact as the one in dependencies:, and the override replaces it — B4-L4)", got)
 	}
 	cfg = &config.Config{
 		Dependencies: []string{"org.eclipse.xtend:org.eclipse.xtend.lib:2.38.0", "com.example:other:1.0"},

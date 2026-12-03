@@ -91,6 +91,35 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, fmt.Errorf("could not create %s for the build lock: %w", dir, err)
 	}
+	// B4-L6/B4-L7: register this build globally BEFORE probing for
+	// a running clean or upgrade, and remove the registration on
+	// every failure path below (the defer) or on release (the
+	// success wrapper). The order is the protocol: marker first,
+	// then probe — see global_lock.go. A nil fs or an empty home
+	// dir skips the global half entirely (the per-project lock
+	// below still applies); marker creation is best-effort and
+	// never fails the acquire.
+	releaseMarker := func() {}
+	acquired := false
+	defer func() {
+		if !acquired {
+			releaseMarker()
+		}
+	}()
+	if fs != nil && fs.AIXFYHomeDir != "" {
+		releaseMarker = acquireBuildMarker(fs.AIXFYHomeDir)
+		for _, g := range []struct {
+			path string
+			what string
+		}{
+			{filepath.Join(fs.AIXFYHomeDir, upgradeLockFileName), "upgrade"},
+			{filepath.Join(fs.AIXFYHomeDir, storeCleanLockFileName), "deps clean"},
+		} {
+			if held, owner := globalLockHeldByOther(g.path); held {
+				return nil, fmt.Errorf("another aixfy %s is already running (lock %s, owner PID %s); wait for it to finish, or delete %s if that process crashed", g.what, g.path, owner, g.path)
+			}
+		}
+	}
 	path := filepath.Join(dir, buildLockFileName)
 	content := fmt.Sprintf("%d\n%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
 	// removedAny / removeErr record what the stale-removal attempts
@@ -131,7 +160,7 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 				return nil, fmt.Errorf("could not write build lock %s: short write (%d of %d bytes)", path, n, len(content))
 			}
 			released := false
-			return func() {
+			removeBuildLock := func() {
 				if released {
 					return
 				}
@@ -146,6 +175,11 @@ func acquireBuildLock(fs *services.FileService) (func(), error) {
 					return
 				}
 				_ = os.Remove(path)
+			}
+			acquired = true
+			return func() {
+				releaseMarker()
+				removeBuildLock()
 			}, nil
 		}
 		if !os.IsExist(err) {

@@ -51,6 +51,14 @@ import (
 // jar pinned by ANOTHER project's box (and not the newest version)
 // can still be pruned; its POM survives (rule above), so the next
 // sync re-resolves from cache and fetches only the jar.
+// Concurrency (B4-L6): the prune itself is serialized against
+// builds through the machine-global store-clean lock plus the live
+// build-marker scan in RunDepsClean — a build in another project
+// that took the build lock makes the clean refuse loudly instead
+// of deleting a jar mid-copy. That cover only reaches builds
+// sharing this install's AIXFY home dir; a build under a different
+// home (a second install) is invisible to it, and the failure then
+// is still loud (the build fails on the vanished file and re-runs).
 // --dry-run reports the same numbers without deleting anything.
 // The store is a cache: only downloaded artifacts live there (the
 // tool's own jars are under runtime/, compilers/, tools/), so the
@@ -79,6 +87,27 @@ func (dc *DepsCommand) RunDepsClean(dryRun bool) int {
 	if _, err := os.Stat(store); err != nil {
 		dc.lgr.Info("Dependency store is empty — nothing to clean.")
 		return 0
+	}
+	// B4-L6: the build lock above serializes only against a build
+	// in THIS project, but the store is machine-shared — a build
+	// in another project can be mid-copy of a jar this clean
+	// deletes. Take the machine-global store-clean lock, then scan
+	// for live build markers (a build registers its marker before
+	// probing for this lock, and this scan runs after the lock is
+	// held, so either side sees the other — see global_lock.go)
+	// and refuse loudly while any build runs. A dry run deletes
+	// nothing, so it needs neither: it stays non-blocking.
+	if !dryRun {
+		releaseStoreLock, err := acquireStoreCleanLock(dc.fs.AIXFYHomeDir)
+		if err != nil {
+			dc.lgr.Err(err.Error())
+			return 1
+		}
+		defer releaseStoreLock()
+		if err := checkNoLiveBuildMarkers(dc.fs.AIXFYHomeDir, "pruning the dependency store"); err != nil {
+			dc.lgr.Err(err.Error())
+			return 1
+		}
 	}
 	keep := dc.depStoreKeepFiles(store)
 	removed, freed, kept, err := cleanDepStore(store, keep, dryRun)

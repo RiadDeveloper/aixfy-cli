@@ -32,6 +32,23 @@ import (
 // list it came from — the same up-front validation xmls:/assets:/
 // app_assets:/native.jni_libs already get.
 
+// localDepEntryEscapes reports whether a local .jar/.aar entry
+// names a file outside deps/: an absolute path (Unix, Windows
+// drive-letter or UNC) or any ".." segment. This mirrors
+// config.validateLocalDepFile — it is duplicated here because
+// checkLocalDeps also runs on configs built in code, which bypass
+// Config.Validate, and the build must never compile against a jar
+// outside deps/ on any path (B4-L3).
+func localDepEntryEscapes(entry string) bool {
+	if strings.HasPrefix(entry, "/") || strings.Contains(entry, "..") {
+		return true
+	}
+	if len(entry) >= 3 && ((entry[0] >= 'A' && entry[0] <= 'Z') || (entry[0] >= 'a' && entry[0] <= 'z')) && entry[1] == ':' && (entry[2] == '\\' || entry[2] == '/') {
+		return true
+	}
+	return strings.HasPrefix(entry, `\\`)
+}
+
 func listedLocalDepEntries(cfg *config.Config) map[string]string {
 	// normalised deps/-relative path -> "list name: entry as written"
 	out := make(map[string]string)
@@ -84,6 +101,27 @@ func unlistedLocalDepFiles(fs *services.FileService, listed map[string]bool) []s
 func checkLocalDeps(fs *services.FileService, cfg *config.Config, warn func(string)) error {
 	if cfg == nil {
 		return nil
+	}
+	// B4-L3: reject escaping local entries here too, not only in
+	// Config.Validate — a config built in code bypasses Validate,
+	// and the stat below would otherwise resolve deps/../x.jar
+	// to the project root and use it.
+	for _, l := range []struct {
+		name    string
+		entries []string
+	}{
+		{"dependencies:", cfg.Dependencies},
+		{"shared_deps:", cfg.SharedDeps},
+		{"provided_dependencies:", cfg.ProvidedDependencies},
+		{"compile_time:", cfg.CompileTime},
+		{"override:", cfg.Override},
+	} {
+		for _, e := range l.entries {
+			e = strings.TrimSpace(e)
+			if (services.HasExtFold(e, ".jar") || services.HasExtFold(e, ".aar")) && localDepEntryEscapes(e) {
+				return fmt.Errorf("%s %q must be a file inside deps/ (no absolute paths, no \"..\")", l.name, e)
+			}
+		}
 	}
 	listed := listedLocalDepEntries(cfg)
 

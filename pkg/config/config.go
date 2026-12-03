@@ -23,24 +23,57 @@ type KotlinConfig struct {
 
 // UnmarshalYAML implements custom unmarshaling for KotlinConfig to support both map and boolean formats.
 func (kc *KotlinConfig) UnmarshalYAML(value *yaml.Node) error {
+	if value.Tag == "!!null" {
+		kc.Enabled = false
+		return nil
+	}
 	var enabled bool
 	if err := value.Decode(&enabled); err == nil {
 		kc.Enabled = enabled
 		return nil
 	}
 
-	type tempKotlin KotlinConfig
-	var tk tempKotlin
-	if err := value.Decode(&tk); err == nil {
-		kc.Enabled = true
-		kc.CompilerVersion = tk.CompilerVersion
-		return nil
-	} else {
+	// Map form: `kotlin: {enabled: false, compiler_version: ...}`.
+	// The old code decoded into a struct whose Enabled field
+	// carried `yaml:"-"`, so an `enabled:` sub-key was swallowed
+	// and every map enabled Kotlin — `enabled: false` silently
+	// meant on (B4-M1). Read it explicitly: an absent key keeps
+	// the old "a map means on" behaviour, a present key is
+	// honoured. Unknown sub-keys are rejected, so the strict
+	// known-fields promise holds inside the map too.
+	if value.Kind != yaml.MappingNode {
 		// Garbage like `kotlin: "banana"` used to be swallowed (nil)
 		// and silently treated as Kotlin-off. Surface the decode
 		// error instead.
+		var tk struct {
+			CompilerVersion string `yaml:"compiler_version"`
+		}
+		if err := value.Decode(&tk); err != nil {
+			return err
+		}
+		return fmt.Errorf("kotlin: %q is neither a boolean nor a map with enabled/compiler_version", value.Value)
+	}
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		switch value.Content[i].Value {
+		case "enabled", "compiler_version":
+		default:
+			return fmt.Errorf("kotlin: unknown key %q (want enabled or compiler_version)", value.Content[i].Value)
+		}
+	}
+	var km struct {
+		Enabled         *bool  `yaml:"enabled"`
+		CompilerVersion string `yaml:"compiler_version"`
+	}
+	if err := value.Decode(&km); err != nil {
 		return err
 	}
+	if km.Enabled == nil {
+		kc.Enabled = true
+	} else {
+		kc.Enabled = *km.Enabled
+	}
+	kc.CompilerVersion = km.CompilerVersion
+	return nil
 }
 
 // apiLevel is an integer API level that rejects non-integer YAML
@@ -711,6 +744,37 @@ func isWindowsAbsolutePath(s string) bool {
 	return strings.HasPrefix(s, `\\`)
 }
 
+// validateLocalDepFile rejects a local .jar/.aar entry that is not
+// a file inside deps/: absolute paths (Unix or Windows, including
+// UNC) and any ".." segment escape deps/ and would compile against
+// a jar outside the project. A drive-relative path (C:foo.jar, no
+// slash after the colon) is not absolute and is left for the later
+// check to reject as missing, as in B3-L9.
+func validateLocalDepFile(entry string) error {
+	if strings.HasPrefix(entry, "/") || isWindowsAbsolutePath(entry) || strings.Contains(entry, "..") {
+		return fmt.Errorf("%q must be a file inside deps/ (no absolute paths, no \"..\")", entry)
+	}
+	return nil
+}
+
+// validateLocalDepLists applies validateLocalDepFile to the local
+// .jar/.aar entries of a dep list. Maven coordinates carry no
+// .jar/.aar suffix and pass through untouched.
+func validateLocalDepLists(listName string, entries []string) error {
+	for _, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.HasSuffix(strings.ToLower(entry), ".jar") || strings.HasSuffix(strings.ToLower(entry), ".aar") {
+			if err := validateLocalDepFile(entry); err != nil {
+				return fmt.Errorf("%s: %v", listName, err)
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Config) Validate() error {
 	if c.MinSDK < 1 || c.MinSDK > 37 {
 		return fmt.Errorf("min_sdk %d is out of range (1-37)", c.MinSDK)
@@ -892,20 +956,46 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("java_version %d is not supported (want 11, 17 or 21; omit it for the 1.8 default)", c.JavaVersion)
 	}
+	// B4-L3: the deps/ rule for the other four lists (see the
+	// override check below): a local .jar/.aar entry must be a
+	// file inside deps/, so `../escape.jar` fails here at load
+	// time instead of compiling against a jar outside deps/.
+	for _, l := range []struct {
+		name    string
+		entries []string
+	}{
+		{"dependencies:", c.Dependencies},
+		{"shared_deps:", c.SharedDeps},
+		{"provided_dependencies:", c.ProvidedDependencies},
+		{"compile_time:", c.CompileTime},
+	} {
+		if err := validateLocalDepLists(l.name, l.entries); err != nil {
+			return err
+		}
+	}
 	// Shape checks for override: each entry is a Maven coordinate
 	// (group:artifact:version, at least three colon-separated
 	// non-empty parts) or a local .jar/.aar file in deps/. Whether
 	// the named provided library exists and the replacement
 	// resolves is checked at build/sync time (ValidateOverrides),
 	// where the error can name the entry and say what to do.
+	//
+	// B4-L3: the same "a file inside deps/" rule applies to a
+	// local .jar/.aar entry in any of the other four lists, not
+	// just override: (B3-L9 closed it for override: only).
+	// A `../escape.jar` under dependencies: used to pass Validate
+	// and compile against a jar outside deps/; an absolute path
+	// failed later as a nonsense "deps/<abs-path>" missing file.
+	// validateLocalDepFile is shared by all five lists so the
+	// check fires at load time for every one of them.
 	for _, entry := range c.Override {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			return fmt.Errorf("override: an entry is empty (want a Maven coordinate like \"group:artifact:version\" or a local file like \"my-lib.jar\")")
 		}
 		if strings.HasSuffix(strings.ToLower(entry), ".jar") || strings.HasSuffix(strings.ToLower(entry), ".aar") {
-			if strings.HasPrefix(entry, "/") || isWindowsAbsolutePath(entry) || strings.Contains(entry, "..") {
-				return fmt.Errorf("override: %q must be a file inside deps/ (no absolute paths, no \"..\")", entry)
+			if err := validateLocalDepFile(entry); err != nil {
+				return fmt.Errorf("override: %v", err)
 			}
 			continue
 		}

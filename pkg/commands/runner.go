@@ -1742,6 +1742,11 @@ func printLogo() {
 func menuLibraryCount(cfg *config.Config) int {
 	declared := make(map[string]bool)
 	declaredFiles := make(map[string]bool)
+	// B4-L4: an entry that parses as neither a coordinate nor a
+	// local file still counts (it fails loudly elsewhere, and the
+	// count must not silently drop it) — but once, per distinct
+	// spelling, not once per duplicated line.
+	unparseable := make(map[string]bool)
 	for _, dep := range append(append(append(append([]string(nil), cfg.Dependencies...), cfg.SharedDeps...), cfg.ProvidedDependencies...), cfg.CompileTime...) {
 		if services.HasExtFold(dep, ".jar") || services.HasExtFold(dep, ".aar") {
 			declaredFiles[filepath.Base(dep)] = true
@@ -1749,9 +1754,17 @@ func menuLibraryCount(cfg *config.Config) int {
 		}
 		if c, err := resolver.ParseArtifactCoordinate(dep); err == nil {
 			declared[c.GroupID+":"+c.ArtifactID] = true
+		} else {
+			unparseable[dep] = true
 		}
 	}
-	n := len(cfg.Dependencies) + len(cfg.ProvidedDependencies) + len(cfg.CompileTime) + len(cfg.SharedDeps)
+	// B4-L4: the base count is the deduped declared set, not the
+	// raw length sum of the four lists — a coordinate in both
+	// dependencies: and shared_deps: is one library on the
+	// classpath, and a duplicated line in one list is one library
+	// too. (B3-L7 deduped overrides and injected Xtend libs
+	// against this set but left the base sum raw.)
+	n := len(declared) + len(declaredFiles) + len(unparseable)
 	for _, ov := range cfg.Override {
 		if services.HasExtFold(ov, ".jar") || services.HasExtFold(ov, ".aar") {
 			if declaredFiles[filepath.Base(ov)] {

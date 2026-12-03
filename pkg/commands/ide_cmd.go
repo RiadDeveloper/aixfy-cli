@@ -142,17 +142,27 @@ func ideSyncDrift(fs *services.FileService, cfg *config.Config) string {
 	if cfg.Xtend != lastMeta.XtendEnabled {
 		parts = append(parts, "xtend enabled changed")
 	}
-	// M-1: only compare the resolver when aixfy.yml actually
-	// sets it. The recorded value is the EFFECTIVE resolver of
-	// the last sync — including a CLI --maven/--gradle flag —
-	// while an unset key loads as the platform default, so an
-	// unset key compared against a flagged sync warns "resolver
-	// changed" on every `aixfy ide` run although aixfy.yml never
-	// changed, and re-syncing never clears it (the sync
-	// re-records the flagged resolver). An explicitly set key
-	// still compares: editing it is a real yml change.
-	if cfg.ResolverSet && cfg.Resolver != lastMeta.Resolver {
-		parts = append(parts, "resolver changed")
+	// B4-L1: compare like with like. The recorded Resolver is the
+	// EFFECTIVE resolver of the last sync — including a CLI
+	// --maven/--gradle flag — while cfg.Resolver is the yml value,
+	// so comparing them directly warns "resolver changed" on every
+	// `aixfy ide` run after any flagged sync, and re-syncing never
+	// clears it (the sync re-records the flagged resolver). The
+	// M-1 fix only skipped the comparison when `resolver:` is
+	// unset; an explicitly set key still compared the wrong two
+	// things. Warn only when the yml value changed since the last
+	// sync: against YmlResolver when the metadata records it,
+	// against the effective Resolver for metadata written before
+	// that field existed (the old behaviour, which at least clears
+	// after a flag-free sync).
+	if cfg.ResolverSet {
+		was := lastMeta.YmlResolver
+		if was == "" {
+			was = lastMeta.Resolver
+		}
+		if cfg.Resolver != was {
+			parts = append(parts, "resolver changed")
+		}
 	}
 	if len(parts) == 0 {
 		return ""

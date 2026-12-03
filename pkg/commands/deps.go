@@ -37,7 +37,16 @@ type SyncMetadata struct {
 	KotlinVersion        string   `json:"kotlin_version"`
 	XtendEnabled         bool     `json:"xtend_enabled"`
 	Resolver             string   `json:"resolver"`
-	Repositories         []string `json:"repositories"`
+	// YmlResolver is the resolver aixfy.yml actually sets (B4-L1):
+	// Resolver above is the EFFECTIVE resolver of the last sync,
+	// including a CLI --maven/--gradle flag, so comparing the yml
+	// value against it warns "resolver changed" on every `aixfy
+	// ide` run after any flagged sync. The drift check compares
+	// the yml value against this field instead. Empty in metadata
+	// written before this field existed; readers fall back to
+	// Resolver then.
+	YmlResolver  string   `json:"yml_resolver,omitempty"`
+	Repositories []string `json:"repositories"`
 }
 
 // slicesEqual compares two string lists as sets: order and duplicates
@@ -502,6 +511,14 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// (A-IMP-2: the java_home validation above is the only one —
 	// the old second copy here ran the same check again, and
 	// nothing between the two could change the result.)
+	// B4-L1: capture the yml resolver BEFORE the flag mutation
+	// below overwrites it — saveSyncMetadata records the effective
+	// resolver in Resolver, and the yml value alongside it in
+	// YmlResolver, so the drift check can compare like with like.
+	ymlResolver := ""
+	if cfg != nil {
+		ymlResolver = cfg.Resolver
+	}
 	if cfg != nil {
 		if useGradle {
 			cfg.Resolver = "gradle"
@@ -1016,6 +1033,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		KotlinVersion:        cfg.Kotlin.CompilerVersion,
 		XtendEnabled:         cfg.Xtend,
 		Resolver:             cfg.Resolver,
+		YmlResolver:          ymlResolver,
 		Repositories:         cfg.Repositories,
 	}
 	if err := dc.saveSyncMetadata(meta); err != nil {
@@ -2994,7 +3012,10 @@ func groovyDoubleQuoted(s string) string {
 // a bare `*` which Maven reads as "any group") has no Gradle
 // form at all, and that fails loudly here naming the entry
 // instead of rendering `module: "*"` (or `group: "*"`) and
-// silently excluding nothing.
+// silently excluding nothing. A wildcard combined with a version
+// segment (`group:*:1.0`) fails loudly too (B4-L2): Gradle has no
+// "any module at this version" form, and rendering the remaining
+// side bare would over-exclude every version.
 func gradleExcludeRules(excludes []string) (string, error) {
 	var b strings.Builder
 	for _, ex := range excludes {
@@ -3021,6 +3042,21 @@ func gradleExcludeRules(excludes []string) (string, error) {
 		// here" in Gradle (a group-only rule matches every
 		// module in the group; a module-only rule matches the
 		// module in every group).
+		//
+		// B4-L2: that drop is only sound when the entry has no
+		// version segment. With one, the version is a real
+		// constraint on the Maven side (exclusionMatches matches
+		// only that version) and Gradle has no form for "any
+		// module at this version" — rendering the remaining side
+		// bare silently over-excludes every version. Fail
+		// loudly, like `*:*` already does, naming the entry.
+		version := ""
+		if len(parts) >= 3 {
+			version = strings.TrimSpace(parts[2])
+		}
+		if version != "" && (group == "*" || module == "*") {
+			return "", fmt.Errorf("excludes: %q combines a wildcard with a version, which the Gradle resolver cannot express (Gradle exclude rules match group/module exactly — a group-only rule would exclude every version, not just %s) — drop the version, or switch to `resolver: maven`, where \"*\" matches any value in that segment", ex, version)
+		}
 		if group == "*" {
 			group = ""
 		}

@@ -93,6 +93,7 @@ func TestCreateAllWritesFullKeySet(t *testing.T) {
 		"desugar_deps: false",
 		"desugar_dex: false",
 		"optimize_aars: false",
+		"shadow_blocks: false",
 		"resolver: gradle",
 		"license: ''",
 		"java_home: ''",

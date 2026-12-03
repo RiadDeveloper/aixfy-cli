@@ -98,6 +98,18 @@ func (c *AddCommand) Run(name string) int {
 		return 1
 	}
 
+	// B4-L8: take the build lock like every other project mutator
+	// (build/test/clean/sync/ide/migrate). os.WriteFile below
+	// truncates then writes, so a build compiling at that instant
+	// could read the new source file half-written; the lock makes
+	// a concurrent build fail loudly instead, as `ide` does.
+	unlock, err := acquireBuildLock(c.fs)
+	if err != nil {
+		c.lgr.Err(err.Error())
+		return 1
+	}
+	defer unlock()
+
 	pascalName := toPascalCase(name)
 	if pascalName == "" || !regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`).MatchString(pascalName) {
 		c.lgr.Err(fmt.Sprintf("'%s' is not a valid component name — use letters and digits, starting with a letter.", name))

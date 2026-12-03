@@ -323,6 +323,19 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 	}
 	defer releaseLock()
 
+	// B4-L7: the upgrade swaps tool files one by one while any
+	// project's build shells out to those jars, and the build lock
+	// is per-project — it never sees the upgrade. The other half
+	// of the protocol is in acquireBuildLock (a build registers a
+	// marker, then refuses while this lock is held); this half
+	// refuses the upgrade while any build marker is live, checked
+	// here — after the lock is held, before any file is swapped
+	// or any network call is made.
+	if err := checkNoLiveBuildMarkers(u.fs.AIXFYHomeDir, "upgrading the tool tree"); err != nil {
+		u.lgr.Err(err.Error())
+		return 1
+	}
+
 	if targetTag != "" {
 		u.lgr.Info(fmt.Sprintf("Checking for version %s...", targetTag))
 	} else {
