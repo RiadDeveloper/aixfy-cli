@@ -306,13 +306,17 @@ func checkAix(path string) *checkResult {
 	if len(components) > 0 && (classesJar != nil || androidRuntime != nil) {
 		checkComponentClasses(components, classesJar, androidRuntime, result)
 	}
+	// The descriptor's package directory is the only directory
+	// MIT reads libraries, assets and native libs from (D5-L1,
+	// D5-L2): the checks below are scoped to it.
+	pkgDir, pkgKnown := descriptorPackageDir(entries, entryTop)
 	if len(buildInfos) > 0 {
-		checkBuildInfoLibraries(buildInfos, zr, result)
-		checkBuildInfoAssets(buildInfos, zr, result)
+		checkBuildInfoLibraries(buildInfos, zr, result, pkgDir, pkgKnown)
+		checkBuildInfoAssets(buildInfos, zr, result, pkgDir, pkgKnown)
 		checkBuildInfoFeatures(buildInfos, result)
-		checkAarNativeLibs(buildInfos, zr, result)
+		checkAarNativeLibs(buildInfos, zr, result, pkgDir, pkgKnown)
 	}
-	checkAixNativeLibs(zr, result)
+	checkAixNativeLibs(zr, result, pkgDir, pkgKnown)
 	checkAixSize(path, result)
 	return result
 }
@@ -469,6 +473,41 @@ func aixRelPath(name string) (rel, top string) {
 		return name[i+1:], name[:i]
 	}
 	return name, ""
+}
+
+// descriptorPackageDir returns the package directory the
+// descriptor (components.json, or legacy component.json) lives
+// under — the directory MIT reads every other file from — and
+// whether a descriptor was found at all. A top-level
+// descriptor has package directory "".
+func descriptorPackageDir(entries map[string]*zip.File, entryTop map[string]string) (string, bool) {
+	key := "components.json"
+	if _, ok := entries[key]; !ok {
+		key = "component.json"
+	}
+	top, ok := entryTop[key]
+	if !ok {
+		return "", false
+	}
+	return top, true
+}
+
+// aixEntryUnderPkg returns the path MIT reads an .aix entry
+// from (the path with the package directory stripped), but
+// only when the entry really lives under the descriptor's
+// package directory (D5-L1, D5-L2): a library, asset or native
+// lib filed under any other top-level directory is dead weight
+// MIT never reads, so it must neither satisfy a listing nor be
+// validated as if it were the extension's own. When the
+// package directory is not known (no descriptor at all — the
+// file already fails for that), the old first-segment strip
+// applies, so no extra noise is added to that failure.
+func aixEntryUnderPkg(name, pkgDir string, pkgKnown bool) (string, bool) {
+	rel, top := aixRelPath(name)
+	if !pkgKnown || top == pkgDir {
+		return rel, true
+	}
+	return "", false
 }
 
 // checkAixPackageDirs requires the four files MIT reads — the
@@ -760,7 +799,7 @@ func stringArray(obj map[string]interface{}, key string) ([]string, bool) {
 // aars/sub/gone.aar (MIT reads aars/gone.aar and the app build
 // fails), and to fail an entry "sub/gone.aar" that exists exactly
 // where MIT reads it.
-func checkBuildInfoLibraries(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult) {
+func checkBuildInfoLibraries(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult, pkgDir string, pkgKnown bool) {
 	shipped := make(map[string]bool)
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
@@ -768,10 +807,14 @@ func checkBuildInfoLibraries(buildInfos []map[string]interface{}, zr *zip.ReadCl
 		}
 		// Entries live under the package dir
 		// (<package>/aars/<name>); strip that first segment so
-		// the key is the path MIT reads from.
-		rel := f.Name
-		if i := strings.IndexByte(rel, '/'); i >= 0 {
-			rel = rel[i+1:]
+		// the key is the path MIT reads from — and only entries
+		// under the descriptor's package dir count (D5-L2), so
+		// a library filed under another top-level directory
+		// never satisfies a listing MIT reads only from
+		// <package>/aars/ or <package>/files/.
+		rel, ok := aixEntryUnderPkg(f.Name, pkgDir, pkgKnown)
+		if !ok {
+			continue
 		}
 		parts := strings.Split(rel, "/")
 		if len(parts) >= 2 && (parts[0] == "aars" || parts[0] == "files") {
@@ -799,7 +842,7 @@ func checkBuildInfoLibraries(buildInfos []map[string]interface{}, zr *zip.ReadCl
 // checkBuildInfoAssets requires every "assets" entry to exist at
 // <package>/assets/<name> in the .aix — that is where MIT copies
 // it from into the APK at app-build time.
-func checkBuildInfoAssets(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult) {
+func checkBuildInfoAssets(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult, pkgDir string, pkgKnown bool) {
 	shipped := make(map[string]bool)
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
@@ -809,8 +852,10 @@ func checkBuildInfoAssets(buildInfos []map[string]interface{}, zr *zip.ReadClose
 		// full path with the package directory stripped, so an
 		// asset filed under files/ (or under any directory
 		// that merely contains an `assets` segment) no longer
-		// satisfies a listing MIT reads only from assets/.
-		if rel, _ := aixRelPath(f.Name); strings.HasPrefix(rel, "assets/") {
+		// satisfies a listing MIT reads only from assets/ —
+		// and only entries under the descriptor's package dir
+		// count at all (D5-L2).
+		if rel, ok := aixEntryUnderPkg(f.Name, pkgDir, pkgKnown); ok && strings.HasPrefix(rel, "assets/") {
 			shipped[rel] = true
 		}
 	}
@@ -866,7 +911,7 @@ func checkBuildInfoFeatures(buildInfos []map[string]interface{}, result *checkRe
 // under an ABI the test APK does not ship only warns (D-R9).
 // An AAR the build infos list but the .aix does not ship is
 // already reported by checkBuildInfoLibraries and skipped here.
-func checkAarNativeLibs(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult) {
+func checkAarNativeLibs(buildInfos []map[string]interface{}, zr *zip.ReadCloser, result *checkResult, pkgDir string, pkgKnown bool) {
 	// AARs are keyed three ways: by full zip path, by the path
 	// under aars/ (so a build-info entry like "sub/x.aar"
 	// finds <package>/aars/sub/x.aar), and by basename (the
@@ -884,7 +929,17 @@ func checkAarNativeLibs(buildInfos []map[string]interface{}, zr *zip.ReadCloser,
 		if !strings.HasSuffix(strings.ToLower(f.Name), ".aar") {
 			continue
 		}
-		parts := strings.Split(f.Name, "/")
+		// Only AARs under the descriptor's package dir are
+		// MIT's to read (D5-L2): one filed under another
+		// top-level directory must not be inspected as if it
+		// were the listed library. The rel path is the path
+		// under the package dir, so "aars" is its first
+		// segment when it is one at all.
+		rel, ok := aixEntryUnderPkg(f.Name, pkgDir, pkgKnown)
+		if !ok {
+			continue
+		}
+		parts := strings.Split(rel, "/")
 		idx := -1
 		for i, p := range parts {
 			if p == "aars" {
@@ -958,7 +1013,7 @@ func checkAarNativeLibs(buildInfos []map[string]interface{}, zr *zip.ReadCloser,
 // misaligned .so past the build — and the check is the gate
 // before `aixfy apk`, so it fails here too. A .so under an
 // ABI the test APK does not ship only warns (D-R9).
-func checkAixNativeLibs(zr *zip.ReadCloser, result *checkResult) {
+func checkAixNativeLibs(zr *zip.ReadCloser, result *checkResult, pkgDir string, pkgKnown bool) {
 	tmpDir, err := os.MkdirTemp("", "aixfy-aix-so-*")
 	if err != nil {
 		result.errors = append(result.errors, fmt.Sprintf("cannot create temp dir to check the native libraries in the .aix: %v", err))
@@ -969,17 +1024,22 @@ func checkAixNativeLibs(zr *zip.ReadCloser, result *checkResult) {
 		if f.FileInfo().IsDir() || !strings.HasSuffix(f.Name, ".so") {
 			continue
 		}
-		// Two shapes carry a native lib: the packaged
-		// <package>/files/<abi>/<name>.so, and — for a
-		// top-level descriptor — files/<abi>/<name>.so with
-		// no package directory (D4-L3). The second shape
-		// used to be skipped silently even though `aixfy
-		// apk` stages it, so a garbage .so there passed
-		// check unvalidated.
+		// A native lib is carried only at <package>/files/<abi>/
+		// <name>.so under the descriptor's package directory —
+		// or, for a top-level descriptor, at top-level
+		// files/<abi>/<name>.so with no package directory
+		// (D4-L3). That is the two shapes `aixfy apk` stages,
+		// and no more (D5-L1): a .so under any other top-level
+		// directory (otherpkg/files/<abi>/) is dead weight
+		// neither MIT nor `apk` ever reads, so the 4-part
+		// case is scoped to the package dir. The 3-part
+		// top-level case stays as it was (D4-L3 pins it):
+		// a top-level files/<abi>/*.so is validated
+		// whichever layout the descriptor uses.
 		parts := strings.Split(f.Name, "/")
 		var abi, name, display string
 		switch {
-		case len(parts) == 4 && parts[1] == "files":
+		case len(parts) == 4 && parts[1] == "files" && (!pkgKnown || parts[0] == pkgDir):
 			abi, name, display = parts[2], parts[3], f.Name
 		case len(parts) == 3 && parts[0] == "files":
 			abi, name, display = parts[1], parts[2], f.Name

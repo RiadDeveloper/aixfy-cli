@@ -486,27 +486,124 @@ func methodParams(src string, i int) (string, int) {
 
 // componentAnnotationIndices returns the offset of every
 // @DesignerComponent (or its short alias @Component)
-// annotation in a source file, in order. "@Component" cannot
-// match inside "@DesignerComponent" — the '@' there is
+// annotation in a source file, in order. Mentions inside
+// comments or string literals are not annotations (D5-L3): a
+// comment mentioning @Component above a plain helper class
+// used to scaffold an uncompilable test for that class. A
+// longer name such as @Components or @ComponentScan is not
+// one either — the name must end at a word boundary. "@Component"
+// cannot match inside "@DesignerComponent" — the '@' there is
 // followed by 'D', not 'C' — so the two searches never
 // confuse each other.
 func componentAnnotationIndices(data []byte) []int {
 	var out []int
 	src := string(data)
-	for i := 0; i < len(src); i++ {
-		if src[i] != '@' {
+	inLineComment, inBlockComment := false, false
+	inStr, inChar, inRawStr := false, false, false
+	for i := 0; i < len(src); {
+		c := src[i]
+		if inLineComment {
+			if c == '\n' {
+				inLineComment = false
+			}
+			i++
 			continue
 		}
-		rest := src[i:]
-		if strings.HasPrefix(rest, "@DesignerComponent") {
-			out = append(out, i)
-			i += len("@DesignerComponent") - 1
-		} else if strings.HasPrefix(rest, "@Component") {
-			out = append(out, i)
-			i += len("@Component") - 1
+		if inBlockComment {
+			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
+				inBlockComment = false
+				i += 2
+				continue
+			}
+			i++
+			continue
 		}
+		if inRawStr {
+			// Kotlin raw string / Java text block: skip to
+			// the closing """.
+			if strings.HasPrefix(src[i:], `"""`) {
+				inRawStr = false
+				i += 3
+				continue
+			}
+			i++
+			continue
+		}
+		if inStr {
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			if c == '"' {
+				inStr = false
+			}
+			i++
+			continue
+		}
+		if inChar {
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			if c == '\'' {
+				inChar = false
+			}
+			i++
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			inLineComment = true
+			i += 2
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
+			inBlockComment = true
+			i += 2
+			continue
+		}
+		if c == '"' {
+			if strings.HasPrefix(src[i:], `"""`) {
+				inRawStr = true
+				i += 3
+				continue
+			}
+			inStr = true
+			i++
+			continue
+		}
+		if c == '\'' {
+			inChar = true
+			i++
+			continue
+		}
+		if c == '@' {
+			rest := src[i:]
+			name := ""
+			if strings.HasPrefix(rest, "@DesignerComponent") {
+				name = "@DesignerComponent"
+			} else if strings.HasPrefix(rest, "@Component") {
+				name = "@Component"
+			}
+			if name != "" {
+				after := i + len(name)
+				if after >= len(src) || !isAnnotationNameChar(src[after]) {
+					out = append(out, i)
+				}
+				i += len(name)
+				continue
+			}
+		}
+		i++
 	}
 	return out
+}
+
+// isAnnotationNameChar reports whether c can continue an
+// annotation name — a letter, digit or underscore after
+// @Component means a longer name (@Components,
+// @ComponentScan), not the annotation itself.
+func isAnnotationNameChar(c byte) bool {
+	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 // componentAnnotationIndex returns the offset of the first
@@ -521,7 +618,8 @@ func componentAnnotationIndex(data []byte) int {
 
 // matchingBrace returns the index just past the '}' matching
 // the '{' at src[open], or -1 when the braces never balance.
-// String/char literals and comments are skipped, so a brace
+// String/char literals (including Kotlin raw strings and Java
+// text blocks, D5-L4) and comments are skipped, so a brace
 // inside them never counts.
 func matchingBrace(src string, open int) int {
 	depth := 0
@@ -571,6 +669,21 @@ func matchingBrace(src string, open int) int {
 			inBlockComment = true
 			i++
 			continue
+		}
+		// A Kotlin raw string / Java text block is one literal
+		// (D5-L4): a `"` inside it must never toggle the
+		// string state, or an odd number of interior quotes
+		// flips the parity and a `{` after the flip is counted
+		// as a real brace. Skip the whole literal to its
+		// closing """.
+		if c == '"' && strings.HasPrefix(src[i:], `"""`) {
+			if end := strings.Index(src[i+3:], `"""`); end >= 0 {
+				i += 3 + end + 2
+				continue
+			}
+			// Unterminated raw string: nothing after it is
+			// code, so the braces never balance.
+			return -1
 		}
 		switch c {
 		case '"':
@@ -677,12 +790,16 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 			}
 			fileComps = append(fileComps, c)
 		}
-		if len(fileComps) == 0 {
+		if len(fileComps) == 0 && len(annIdxs) > 0 {
 			// No annotation was followed by a class: fall
 			// back to the first class in the file with a
 			// file-wide method scan, as before — an
 			// annotation with no class after it must not
-			// make the whole file invisible.
+			// make the whole file invisible. When there is
+			// no real annotation at all (every mention was
+			// in a comment or a string, or a longer name —
+			// D5-L3), the file holds no component and the
+			// fallback must not scaffold one either.
 			c := &componentInfo{lang: lang, pkg: pkg}
 			if m := classRe.FindSubmatch(data); m != nil {
 				c.class = string(m[1])
