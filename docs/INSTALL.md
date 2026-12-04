@@ -40,8 +40,8 @@ manifest does not match the installed tool tree — a stale or wrong-version
 manifest used to install "successfully" and only fail later at the first
 build. A refused install restores the previous install (the installer keeps
 its backups until this gate passes). A missing or unsigned manifest only
-warns (old releases ship neither), and any other doctor failure (no JDK
-yet, no network) never refuses the install. If the installer staged a manifest but doctor reports no manifest check at all, the install is likewise refused and rolled back — the gate cannot verify the tree, so it does not proceed blind. A good manifest prints
+warns (old releases ship neither), and other doctor failures that leave the manifest check intact (no JDK
+yet, no network) never refuse the install. If the installer staged a manifest but doctor reports no manifest check at all, the install is likewise refused and rolled back — the gate cannot verify the tree, so it does not proceed blind. That happens, for example, when the processor jar itself is missing from the staged tree: doctor's manifest check bails out then, and the refusal prints doctor's fail lines so the cause is named instead of a misleading "fix the release files". A good manifest prints
 `Verified: signed tools manifest matches the installed tool tree.`
 The installer then verifies itself: it runs the
 installed `aixfy --help` from a fresh shell in an unrelated directory.
