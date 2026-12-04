@@ -955,7 +955,8 @@ if [ -n "$FROM_DIR" ]; then
   # installed as a complete success. Every smoke-test jar must
   # now also be a valid jar file (non-empty, "PK" zip signature),
   # and every jar a glob matches is checked too — runtime/ in
-  # full, since doctor validity-checks no runtime/ jar at all.
+  # full, even though doctor now validity-checks runtime/ jars
+  # too (C8R9-01): the gate still refuses before any copy happens.
   missing_jars=""
   invalid_jars=""
   for jar in \

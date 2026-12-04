@@ -564,8 +564,9 @@ if ($FromDir) {
     # for), and installed as a complete success. Every smoke-test
     # jar must now also be a valid jar file (non-empty, "PK" zip
     # signature), and every jar a glob matches is checked too --
-    # runtime\ in full, since doctor validity-checks no runtime\
-    # jar at all.
+    # runtime\ in full, even though doctor now validity-checks
+    # runtime\ jars too (C8R9-01): the gate still refuses before
+    # any copy happens.
     $missingJars = @()
     $invalidJars = @()
     foreach ($jar in @("tools/aixfy-processor.jar", "tools/aixfy-desugar.jar", "tools/aixfy-relocator.jar", "tools/aixfy-gradle-9.9.3.jar", "optimizers/r8/d8.jar", "tools/jetifier.jar", "tools/asm-9.11.1.jar", "optimizers/proguard/proguard-7.10.0.jar", "tools/rt.jar", "platform/android-36/android.jar")) {
