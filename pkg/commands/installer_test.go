@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"archive/zip"
 	"bytes"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The Linux installer is tested end to end in a scratch HOME: fake
@@ -17,6 +19,13 @@ import (
 // directory. The Windows installer has no PowerShell on this machine,
 // so it is review-only here plus a CI job on windows-latest
 // (see .github/workflows/ci.yml).
+
+// minimalZip is a valid, empty ZIP archive: just the
+// end-of-central-directory record (22 bytes: "PK\x05\x06" + 18
+// zero bytes). The --from-dir gate validity-checks jars now
+// (C8R8-02), so fixture jars are built from this instead of the
+// literal bytes "jar".
+var minimalZip = []byte{'P', 'K', 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 
 func fakeDist(t *testing.T) string {
 	t.Helper()
@@ -46,6 +55,15 @@ func fakeDist(t *testing.T) string {
 		"if [ \"$1\" = \"--help\" ]; then echo \"aixfy test binary\"; exit 0; fi\n" +
 		"if [ \"$1\" = \"doctor\" ]; then\n" +
 		"  if grep -q tampered \"$DIR/tools/aixfy-processor.jar\" 2>/dev/null; then echo \"\u2717 Annotation processor jar \u2014 failed verification: jar security: tools manifest hash check failed\"; exit 1; fi\n" +
+		// C8R8-02: the category-check jar is the one jar doctor
+		// validity-checks that the --from-dir gate does NOT list,
+		// so it is the live pin for the R-22 gate's invalid-jar
+		// filter: a corrupt one must be refused by the R-22 gate,
+		// not by the --from-dir gate. The fake doctor reports it
+		// the way the real doctor does ("is not a valid jar
+		// file") when the file is empty or lacks the "PK" zip
+		// signature.
+		"  if [ -f \"$DIR/tools/aixfy-category-check.jar\" ]; then if [ ! -s \"$DIR/tools/aixfy-category-check.jar\" ] || [ \"$(head -c 2 \"$DIR/tools/aixfy-category-check.jar\")\" != \"PK\" ]; then echo \"\u2717 Category-check jar \u2014 aixfy-category-check.jar is not a valid jar file\"; exit 1; fi; fi\n" +
 		"  if [ -f \"$DIR/.aixfy-tools-manifest.json\" ]; then if [ -f \"$DIR/.aixfy-tools-manifest.json.sig\" ]; then echo \"\u2713 Signed tools manifest \u2014 signature valid, processor jar hash-checked\"; else echo \"\u26a0 Signed tools manifest \u2014 no signature: manifest is UNVERIFIED\"; echo \"\u26a0 warn  jar security: jar security: tools manifest has no signature file (hash checked against the unsigned manifest) \u2014 proceeding without full manifest verification for $DIR/tools/aixfy-processor.jar\"; fi; fi\n" +
 		"  exit 0\n" +
 		"fi\n" +
@@ -59,10 +77,17 @@ func fakeDist(t *testing.T) string {
 	// C8R6-01: a real dist/ tree carries the smoke-test jars
 	// package.sh step 5 checks, and install.sh's --from-dir gate
 	// now requires them — so the fake dist carries them too (as
-	// empty files; the fake binary never reads them), or every
-	// installer test using this fixture would trip the gate.
+	// minimal valid zips; the fake binary never reads them), or
+	// every installer test using this fixture would trip the gate.
 	// Tests that need a missing jar build their own dist or
 	// delete the file after fakeDist returns.
+	// C8R8-02: the jars must be real zips, not the old literal
+	// "jar" bytes — the --from-dir gate now validity-checks every
+	// smoke-test jar (non-empty, "PK" zip signature), so a
+	// literal-text jar would trip the gate and every installer
+	// test using this fixture would fail at the gate instead of
+	// exercising its own case. minimalZip is a valid empty ZIP
+	// archive: just the end-of-central-directory record.
 	for _, jar := range []string{
 		"tools/aixfy-processor.jar",
 		"tools/aixfy-desugar.jar",
@@ -82,7 +107,7 @@ func fakeDist(t *testing.T) string {
 		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte("jar"), 0644); err != nil {
+		if err := os.WriteFile(p, minimalZip, 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -92,12 +117,41 @@ func fakeDist(t *testing.T) string {
 	return dist
 }
 
+// distProcessorBytes builds the jar distProcessor writes for a
+// marker: a minimal zip with the marker stored uncompressed under
+// marker.txt, with a fixed 1980-01-01 timestamp so the bytes are
+// deterministic — two dists built from the same marker are
+// byte-identical, which the rollback tests assert when they check
+// the good jar came back.
+func distProcessorBytes(t *testing.T, marker string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	hdr := &zip.FileHeader{Name: "marker.txt", Method: zip.Store}
+	hdr.Modified = time.Date(1980, time.January, 1, 0, 0, 0, 0, time.UTC)
+	f, err := w.CreateHeader(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte(marker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 // distProcessor writes tools/aixfy-processor.jar with the given
 // marker content into dist. The fake binary's doctor fails the
-// R-22 gate when the marker contains "tampered".
+// R-22 gate when the marker contains "tampered". The jar is a
+// real (minimal) zip with the marker stored uncompressed, so the
+// --from-dir gate's validity check passes and the fake doctor's
+// grep still finds the marker (C8R8-02: a literal-text jar would
+// now trip the gate before doctor ever runs).
 func distProcessor(t *testing.T, dist, marker string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dist, "tools", "aixfy-processor.jar"), []byte(marker), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dist, "tools", "aixfy-processor.jar"), distProcessorBytes(t, marker), 0644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -368,7 +422,7 @@ func TestInstallShTamperedJarRollsBack(t *testing.T) {
 	// The old tool tree is intact: the good processor jar is back,
 	// the old manifest + sig are back, and no rollback backup is
 	// left behind.
-	if got, _ := os.ReadFile(filepath.Join(installDir, "tools", "aixfy-processor.jar")); string(got) != "good-processor-jar" {
+	if got, _ := os.ReadFile(filepath.Join(installDir, "tools", "aixfy-processor.jar")); string(got) != string(distProcessorBytes(t, "good-processor-jar")) {
 		t.Errorf("processor jar after refused install is %q, want the good jar back", got)
 	}
 	if got, _ := os.ReadFile(filepath.Join(installDir, ".aixfy-tools-manifest.json")); string(got) != `{"version":"good"}` {

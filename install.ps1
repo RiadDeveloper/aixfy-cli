@@ -290,6 +290,32 @@ function Test-ZipSize {
     } finally { $zip.Dispose() }
 }
 
+# C8R8-02: Test-ValidJarFile -- a jar is a zip archive, so it
+# must be non-empty and start with the "PK" zip signature (a
+# local-file header PK\x03\x04, or the empty-archive end record
+# PK\x05\x06). Cheap and dependency-free: no unzip/jar/JDK at
+# install time (a JDK is not guaranteed yet). It closes the
+# shapes the -FromDir gate used to miss -- a zero-byte jar from
+# an interrupted copy, and a garbage-content jar. It does not
+# prove the zip is undamaged past the header; the manifest hash
+# check and the R-22 doctor gate below are the deeper checks.
+function Test-ValidJarFile {
+    param([string]$Path)
+    $item = Get-Item $Path -ErrorAction SilentlyContinue
+    if (-not $item -or $item.Length -eq 0) { return $false }
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        $bytes = New-Object byte[] 2
+        $read = $stream.Read($bytes, 0, 2)
+        return ($read -eq 2 -and $bytes[0] -eq 0x50 -and $bytes[1] -eq 0x4B)
+    } catch {
+        return $false
+    } finally {
+        if ($stream) { $stream.Dispose() }
+    }
+}
+
 # C5-L12: Test-NoStageSymlinks refuses a stage holding any
 # symlink, mirroring install.sh's check_stage_symlinks (C3-L5) --
 # the two installers diverged in policy: install.sh refuses any
@@ -515,19 +541,51 @@ if ($FromDir) {
     # (it says "missing:", not "jar security:"). Require the same
     # smoke-test jars package.bat step 6 checks, so a partial or
     # hand-assembled dist is refused here, before any copy happens.
+    # C8R8-02: existence alone still was not enough -- a jar that
+    # is present but corrupt (zero bytes, or garbage content)
+    # passed the gate and the R-22 gate too (doctor reports it as
+    # "is not a valid jar file", which carries neither the "jar
+    # security:" nor the "missing:" prefix either filter looks
+    # for), and installed as a complete success. Every smoke-test
+    # jar must now also be a valid jar file (non-empty, "PK" zip
+    # signature), and every jar a glob matches is checked too --
+    # runtime\ in full, since doctor validity-checks no runtime\
+    # jar at all.
     $missingJars = @()
+    $invalidJars = @()
     foreach ($jar in @("tools/aixfy-processor.jar", "tools/aixfy-desugar.jar", "tools/aixfy-relocator.jar", "tools/aixfy-gradle-9.9.3.jar", "optimizers/r8/d8.jar", "tools/jetifier.jar", "tools/asm-9.11.1.jar", "optimizers/proguard/proguard-7.10.0.jar", "tools/rt.jar", "platform/android-36/android.jar")) {
-        if (-not (Test-Path (Join-Path $FromDir $jar))) { $missingJars += $jar }
+        $full = Join-Path $FromDir $jar
+        if (-not (Test-Path $full)) { $missingJars += $jar }
+        elseif ((Get-Item $full).Length -eq 0) { $invalidJars += "$jar (empty)" }
+        elseif (-not (Test-ValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }
     }
     # The kotlin-compiler jar is checked by glob, not by versioned
     # name, and the Xtend driver jar by glob too -- same as
     # package.bat step 6. runtime\ is a whole tree: require at
-    # least one jar in it.
-    if (-not (Test-Path (Join-Path $FromDir "compilers/kotlin-compiler/kotlin-compiler-*.jar"))) { $missingJars += "compilers/kotlin-compiler/kotlin-compiler-*.jar" }
-    if (-not (Test-Path (Join-Path $FromDir "compilers/xtend-compiler/*.jar"))) { $missingJars += "compilers/xtend-compiler/*.jar" }
-    if (-not (Test-Path (Join-Path $FromDir "runtime/*.jar"))) { $missingJars += "runtime/*.jar" }
+    # least one jar in it, and validity-check every jar it holds.
+    $kotlinJars = @(Get-ChildItem (Join-Path $FromDir "compilers/kotlin-compiler") -Filter "kotlin-compiler-*.jar" -File -ErrorAction SilentlyContinue)
+    if (-not $kotlinJars) { $missingJars += "compilers/kotlin-compiler/kotlin-compiler-*.jar" }
+    foreach ($j in $kotlinJars) {
+        if ($j.Length -eq 0) { $invalidJars += "compilers/kotlin-compiler/$($j.Name) (empty)" }
+        elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "compilers/kotlin-compiler/$($j.Name) (not a valid jar file)" }
+    }
+    $xtendJars = @(Get-ChildItem (Join-Path $FromDir "compilers/xtend-compiler") -Filter "*.jar" -File -ErrorAction SilentlyContinue)
+    if (-not $xtendJars) { $missingJars += "compilers/xtend-compiler/*.jar" }
+    foreach ($j in $xtendJars) {
+        if ($j.Length -eq 0) { $invalidJars += "compilers/xtend-compiler/$($j.Name) (empty)" }
+        elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "compilers/xtend-compiler/$($j.Name) (not a valid jar file)" }
+    }
+    $runtimeJars = @(Get-ChildItem (Join-Path $FromDir "runtime") -Filter "*.jar" -File -ErrorAction SilentlyContinue)
+    if (-not $runtimeJars) { $missingJars += "runtime/*.jar" }
+    foreach ($j in $runtimeJars) {
+        if ($j.Length -eq 0) { $invalidJars += "runtime/$($j.Name) (empty)" }
+        elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "runtime/$($j.Name) (not a valid jar file)" }
+    }
     if ($missingJars) {
         throw "Missing tool jars under $FromDir: $($missingJars -join ', ') -- -FromDir needs a dist\ tree with the full tool tree (run package.bat first, or point at a complete dist\)."
+    }
+    if ($invalidJars) {
+        throw "Tool jars under $FromDir are not valid jar files: $($invalidJars -join ', ') -- a jar must be a non-empty zip archive (a zero-byte or garbage-content jar means an interrupted copy or a hand-assembled dist\; run package.bat first, or point at a complete dist\)."
     }
     # C5-L12: refuse a symlinked entry in the local tree before
     # copying -- Copy-Item -Recurse dereferences symlinks, so a
@@ -991,10 +1049,29 @@ try {
 # ..." (D-05), never as "missing: ...". Every VerifyJar failure
 # carries a "jar security:" prefix, while a jar that is merely
 # absent says "missing:" -- so this cannot trip on a missing jar.
+# A jar that is present but corrupt says neither: doctor reports
+# it as "is not a valid jar file", which the check below (C8R8-02)
+# refuses on.
 $failedManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match $failMark) -and ($_ -match "jar security:") }
 if ($failedManifest) {
     Restore-Install
     throw "The installed tools manifest does not match the installed tool tree:`n$($failedManifest -join "`n") Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+}
+# C8R8-02: a jar that is present but corrupt says neither "jar
+# security:" nor "missing:" -- doctor reports it as a fail-mark
+# line reading "is not a valid jar file", which the filter above
+# never matches, so a corrupt jar installed as a complete success
+# on the manifest-less -FromDir path. The -FromDir gate above now
+# validity-checks the smoke-test jars, but doctor also checks jars
+# the gate does not list (e.g. the category-check jar), so this
+# filter is the backstop for those. Scoped to that phrase only: a
+# blanket refuse-on-any-fail would break the by-design no-JDK-yet
+# install (doctor reports a fail-mark JDK line and the install
+# correctly proceeds).
+$failedInvalidJar = ($doctorOut -split "`n") | Where-Object { ($_ -match $failMark) -and ($_ -match "is not a valid jar") }
+if ($failedInvalidJar) {
+    Restore-Install
+    throw "The installed tool tree contains a jar that is not a valid jar file:`n$($failedInvalidJar -join "`n") Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
 }
 # C1-M1: the Gradle launcher jar's manifest-hash failure is only a
 # warning in doctor (Maven covers sync without Gradle), so it
@@ -1061,18 +1138,6 @@ if ($manifestLine) {
     }
     Write-Host "Warning: could not probe the signed tools manifest (doctor reported no manifest check) -- own jars run without the manifest hash check."
 }
-
-# The R-22 gate passed: the new tree matches its manifest, so the
-# rollback backups are no longer needed. They are deleted here,
-# not in the swap loop above (M-3), so a refused install can still
-# restore the previous tree.
-foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
-    $oldTarget = Join-Path $InstallDir "$sub.old"
-    if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
-}
-Remove-Item (Join-Path $InstallDir "aixfy.exe.old") -Force -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json.bak") -Force -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json.sig.bak") -Force -ErrorAction SilentlyContinue
 
 Write-Host "Installed AIXFY $Version to $InstallDir"
 
@@ -1148,6 +1213,22 @@ $helpOut = & $exePath --help 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) { throw "$exePath --help failed (exit $LASTEXITCODE)." }
 if (-not $helpOut -or $helpOut -notmatch '(?m)^\s*aixfy(\s|$)') { throw "$exePath --help produced no output starting with 'aixfy' -- the installed binary does not look like the aixfy CLI." }
 Write-Host "Verified: $exePath runs."
+# C8R8-01: the rollback backups are deleted only now -- after the
+# final verification passed, not after the R-22 gate. The gate
+# passing used to delete them, so a final-check refusal left the
+# broken binary installed and destroyed the previous working
+# install with no backup left. They are still deleted here, not
+# in the swap loop above (M-3), so any refused install can still
+# restore the previous tree -- the file-level trap calls
+# Restore-Install on the throws above, and it now finds the
+# backups still in place.
+foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
+    $oldTarget = Join-Path $InstallDir "$sub.old"
+    if (Test-Path $oldTarget) { Remove-Item $oldTarget -Recurse -Force }
+}
+Remove-Item (Join-Path $InstallDir "aixfy.exe.old") -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json.bak") -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json.sig.bak") -Force -ErrorAction SilentlyContinue
 # C5-L9: the session-PATH add above was fixed in FIMP-24 to split
 # on ';' and compare entries exactly, because the substring check
 # matched any entry merely containing the dir (e.g.

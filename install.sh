@@ -644,6 +644,21 @@ asset_url() {
     }
 }
 
+# is_valid_jar_file <path>: a jar is a zip archive — it must be
+# non-empty and start with the "PK" zip signature (a local-file
+# header PK\x03\x04, or the empty-archive end record PK\x05\x06).
+# Cheap and dependency-free: it needs no unzip/jar/JDK at install
+# time (a JDK is not guaranteed yet), and it closes the shapes
+# the --from-dir gate used to miss — a zero-byte jar from an
+# interrupted copy, and a garbage-content jar (C8R8-02). It does
+# not prove the zip is undamaged past the header; the manifest
+# hash check (download path / manifest-carrying dist) and the
+# R-22 doctor gate below are the deeper checks.
+is_valid_jar_file() {
+  [ -s "$1" ] || return 1
+  [ "$(head -c 2 -- "$1" 2>/dev/null)" = "PK" ]
+}
+
 # check_stage_symlinks: fail loudly when the extracted stage holds
 # any symlink (C3-L5). Plain `unzip -q -o` restores symlink entries
 # from a release archive, and the stage is copied into place with
@@ -932,7 +947,17 @@ if [ -n "$FROM_DIR" ]; then
   # the same smoke-test jars package.sh step 5 checks, so a
   # partial or hand-assembled dist is refused here, before any
   # copy happens.
+  # C8R8-02: existence alone still was not enough — a jar that is
+  # present but corrupt (zero bytes, or garbage content) passed
+  # the gate and the R-22 gate too (doctor reports it as "is not
+  # a valid jar file", which carries neither the "jar security:"
+  # nor the "missing:" prefix either filter looks for), and
+  # installed as a complete success. Every smoke-test jar must
+  # now also be a valid jar file (non-empty, "PK" zip signature),
+  # and every jar a glob matches is checked too — runtime/ in
+  # full, since doctor validity-checks no runtime/ jar at all.
   missing_jars=""
+  invalid_jars=""
   for jar in \
     "tools/aixfy-processor.jar" \
     "tools/aixfy-desugar.jar" \
@@ -944,23 +969,54 @@ if [ -n "$FROM_DIR" ]; then
     "optimizers/proguard/proguard-7.10.0.jar" \
     "tools/rt.jar" \
     "platform/android-36/android.jar" ; do
-    if [ ! -f "$FROM_DIR/$jar" ]; then missing_jars="$missing_jars $jar"; fi
+    if [ ! -f "$FROM_DIR/$jar" ]; then
+      missing_jars="$missing_jars $jar"
+    elif [ ! -s "$FROM_DIR/$jar" ]; then
+      invalid_jars="$invalid_jars $jar (empty)"
+    elif ! is_valid_jar_file "$FROM_DIR/$jar"; then
+      invalid_jars="$invalid_jars $jar (not a valid jar file)"
+    fi
   done
   # The kotlin-compiler jar is checked by glob, not by versioned
   # name, and the Xtend driver jar by glob too — same as
   # package.sh step 5. runtime/ is a whole tree: require at least
-  # one jar in it.
-  if ! ls "$FROM_DIR/compilers/kotlin-compiler/"kotlin-compiler-*.jar >/dev/null 2>&1; then
+  # one jar in it, and validity-check every jar it holds.
+  kotlin_found=""
+  for f in "$FROM_DIR/compilers/kotlin-compiler/"kotlin-compiler-*.jar; do
+    [ -f "$f" ] || continue
+    kotlin_found=1
+    if [ ! -s "$f" ]; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (empty)";
+    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
+  done
+  if [ -z "$kotlin_found" ]; then
     missing_jars="$missing_jars compilers/kotlin-compiler/kotlin-compiler-*.jar"
   fi
-  if ! ls "$FROM_DIR/compilers/xtend-compiler/"*.jar >/dev/null 2>&1; then
+  xtend_found=""
+  for f in "$FROM_DIR/compilers/xtend-compiler/"*.jar; do
+    [ -f "$f" ] || continue
+    xtend_found=1
+    if [ ! -s "$f" ]; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (empty)";
+    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
+  done
+  if [ -z "$xtend_found" ]; then
     missing_jars="$missing_jars compilers/xtend-compiler/*.jar"
   fi
-  if ! ls "$FROM_DIR/runtime/"*.jar >/dev/null 2>&1; then
+  runtime_found=""
+  for f in "$FROM_DIR/runtime/"*.jar; do
+    [ -f "$f" ] || continue
+    runtime_found=1
+    if [ ! -s "$f" ]; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (empty)";
+    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
+  done
+  if [ -z "$runtime_found" ]; then
     missing_jars="$missing_jars runtime/*.jar"
   fi
   if [ -n "$missing_jars" ]; then
     echo "Error: $FROM_DIR is missing tool jars:$missing_jars — --from-dir needs a dist/ tree with the full tool tree (run ./package.sh first, or point at a complete dist/)."
+    exit 1
+  fi
+  if [ -n "$invalid_jars" ]; then
+    echo "Error: $FROM_DIR has tool jars that are not valid jar files:$invalid_jars — a jar must be a non-empty zip archive (a zero-byte or garbage-content jar means an interrupted copy or a hand-assembled dist/; run ./package.sh first, or point at a complete dist/)."
     exit 1
   fi
   cp "$FROM_DIR/aixfy" "$STAGE/aixfy"
@@ -1310,9 +1366,30 @@ doctor_out="$(cd "$INSTALL_DIR" && "$INSTALL_DIR/aixfy" doctor 2>&1 || true)"
 # ..." (D-05), never as "missing: ...". Every VerifyJar failure
 # carries a "jar security:" prefix, while a jar that is merely
 # absent says "missing:" — so this cannot trip on a missing jar.
+# A jar that is present but corrupt says neither: doctor reports
+# it as "is not a valid jar file", which the check below (C8R8-02)
+# refuses on.
 if printf '%s\n' "$doctor_out" | grep '✗' | grep -q 'jar security:'; then
   echo "Error: the installed tools manifest does not match the installed tool tree:"
   printf '%s\n' "$doctor_out" | grep '✗' | grep 'jar security:'
+  echo "Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+  rollback_install
+  exit 1
+fi
+# C8R8-02: a jar that is present but corrupt says neither "jar
+# security:" nor "missing:" — doctor reports it as "✗ … is not a
+# valid jar file", which the filter above never matches, so a
+# corrupt jar installed as a complete success on the manifest-less
+# --from-dir path. The --from-dir gate above now validity-checks
+# the smoke-test jars, but doctor also checks jars the gate does
+# not list (e.g. the category-check jar), so this filter is the
+# backstop for those. Scoped to that phrase only: a blanket
+# refuse-on-any-✗ would break the by-design no-JDK-yet install
+# (doctor reports "✗ JDK (javac) — not found on PATH" and the
+# install correctly proceeds).
+if printf '%s\n' "$doctor_out" | grep '✗' | grep -q 'is not a valid jar'; then
+  echo "Error: the installed tool tree contains a jar that is not a valid jar file:"
+  printf '%s\n' "$doctor_out" | grep '✗' | grep 'is not a valid jar'
   echo "Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
   rollback_install
   exit 1
@@ -1394,15 +1471,6 @@ else
   fi
   echo "Warning: could not probe the signed tools manifest (doctor reported no manifest check) — own jars run without the manifest hash check."
 fi
-
-# The R-22 gate passed: the new tree matches its manifest, so the
-# rollback backups are no longer needed. They are deleted here,
-# not in the swap loop above (M-3), so a refused install can still
-# restore the previous tree.
-for sub in platform runtime compilers optimizers tools; do
-  rm -rf "$INSTALL_DIR/$sub.old"
-done
-rm -f "$INSTALL_DIR/aixfy.old" "$INSTALL_DIR/.aixfy-tools-manifest.json.bak" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak"
 
 echo "Installed AIXFY $VERSION to $INSTALL_DIR"
 
@@ -1544,18 +1612,35 @@ if [ -x "$INSTALL_DIR/aixfy" ]; then
     if printf '%s' "$help_out" | grep -qiE '^[[:space:]]*aixfy([[:space:]]|$)'; then
       echo "Verified: $INSTALL_DIR/aixfy runs."
     else
-      echo "Error: $INSTALL_DIR/aixfy --help produced no output starting with 'aixfy' — the installed binary does not look like the aixfy CLI. Remove $INSTALL_DIR and re-run the installer."
+      echo "Error: $INSTALL_DIR/aixfy --help produced no output starting with 'aixfy' — the installed binary does not look like the aixfy CLI."
+      echo "Refusing to install. The previous install has been restored; fix the dist files and re-run the installer."
+      rollback_install
       exit 1
     fi
   else
     code=$?
-    echo "Error: $INSTALL_DIR/aixfy --help failed (exit $code) — the installed binary does not run. Remove $INSTALL_DIR and re-run the installer."
+    echo "Error: $INSTALL_DIR/aixfy --help failed (exit $code) — the installed binary does not run."
+    echo "Refusing to install. The previous install has been restored; fix the dist files and re-run the installer."
+    rollback_install
     exit 1
   fi
 else
   echo "Error: $INSTALL_DIR/aixfy is not executable after install."
+  echo "Refusing to install. The previous install has been restored; fix the dist files and re-run the installer."
+  rollback_install
   exit 1
 fi
+# C8R8-01: the rollback backups are deleted only now — after the
+# final verification passed, not after the R-22 gate. The gate
+# passing used to delete them, and the final --help refusal above
+# never rolled back, so a refused install over a good install
+# destroyed the working install with no backup left. They are
+# still deleted here, not in the swap loop above (M-3), so any
+# refused install can still restore the previous tree.
+for sub in platform runtime compilers optimizers tools; do
+  rm -rf "$INSTALL_DIR/$sub.old"
+done
+rm -f "$INSTALL_DIR/aixfy.old" "$INSTALL_DIR/.aixfy-tools-manifest.json.bak" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak"
 if already_on_path || [ "$do_setup" = "yes" ]; then
   # Fresh interactive shell, so the edited rc file is actually read.
   if [ "$USER_SHELL" = "fish" ]; then

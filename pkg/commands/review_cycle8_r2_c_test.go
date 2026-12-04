@@ -111,7 +111,7 @@ func TestInstallShC8R2BlindDoctorPrintsMissingProcessorJar(t *testing.T) {
 	// The old tool tree is intact: the good processor jar is back,
 	// the old manifest + sig are back, and no rollback backup is
 	// left behind.
-	if got, _ := os.ReadFile(filepath.Join(installDir, "tools", "aixfy-processor.jar")); string(got) != "good-processor-jar" {
+	if got, _ := os.ReadFile(filepath.Join(installDir, "tools", "aixfy-processor.jar")); string(got) != string(distProcessorBytes(t, "good-processor-jar")) {
 		t.Errorf("processor jar after refused install is %q, want the good jar back", got)
 	}
 	if got, _ := os.ReadFile(filepath.Join(installDir, ".aixfy-tools-manifest.json")); string(got) != `{"version":"good"}` {
