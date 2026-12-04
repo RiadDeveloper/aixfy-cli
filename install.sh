@@ -900,6 +900,22 @@ if [ -n "$FROM_DIR" ]; then
     echo "Error: $FROM_DIR/aixfy not found — --from-dir needs a dist/ tree (run ./package.sh first, or point at one)."
     exit 1
   fi
+  # C8R7-01: existence alone proves nothing — a zero-byte aixfy,
+  # or a symlink to an unrelated program, used to install as a
+  # complete success (exit 0, "Verified: runs"): bash runs an
+  # empty executable as an empty script (ENOEXEC fallback), so
+  # the final --help check passed on exit code alone, and cp
+  # dereferences symlinks before check_stage_symlinks can see
+  # them. Refuse both here, before any copy happens. (A mode-644
+  # real binary still installs fine: chmod 755 below.)
+  if [ -L "$FROM_DIR/aixfy" ]; then
+    echo "Error: $FROM_DIR/aixfy is a symlink — --from-dir needs the real aixfy binary in the dist/ tree, not a link to another program."
+    exit 1
+  fi
+  if [ ! -s "$FROM_DIR/aixfy" ]; then
+    echo "Error: $FROM_DIR/aixfy is empty (zero bytes) — --from-dir needs a real aixfy binary in the dist/ tree (run ./package.sh first, or point at a complete dist/)."
+    exit 1
+  fi
   missing=""
   for sub in platform runtime compilers optimizers tools; do
     if [ ! -d "$FROM_DIR/$sub" ]; then missing="$missing $sub"; fi
@@ -1250,8 +1266,9 @@ rm -rf "$STAGE"
 
 # Verify the install actually landed: a partial copy must fail loudly
 # here, not surface later as a mysterious build failure.
+# C8R7-01: -s, not -f — a zero-byte binary is not a landed binary.
 missing=""
-[ -f "$INSTALL_DIR/aixfy" ] || missing="$missing aixfy"
+[ -s "$INSTALL_DIR/aixfy" ] || missing="$missing aixfy"
 for sub in platform runtime compilers optimizers tools; do
   if [ ! -d "$INSTALL_DIR/$sub" ]; then missing="$missing $sub"; fi
 done
@@ -1512,8 +1529,24 @@ fi
 # not at the first build. ---
 echo ""
 if [ -x "$INSTALL_DIR/aixfy" ]; then
-  if "$INSTALL_DIR/aixfy" --help >/dev/null; then
-    echo "Verified: $INSTALL_DIR/aixfy runs."
+  # C8R7-01: --help's exit code alone proves nothing — bash runs an
+  # unrecognised executable as a shell script (ENOEXEC fallback),
+  # so a zero-byte file or any exit-0 program "runs" fine. Require
+  # real output naming the CLI — and anchor it to the START of a
+  # line: a foreign program echoes its own argv[0] in its usage
+  # line, and argv[0] here is $INSTALL_DIR/aixfy, so a bare
+  # `grep aixfy` matches e.g. /bin/true's "Usage:
+  # /…/.aixfy/aixfy [ignored …]" (proven live). The real CLI
+  # prints its name at a line start ("Aixfy CLI — …" banner,
+  # "  aixfy [flags]" usage), and so does the test stand-in
+  # ("aixfy test binary"); a dead or foreign binary never does.
+  if help_out=$("$INSTALL_DIR/aixfy" --help 2>&1); then
+    if printf '%s' "$help_out" | grep -qiE '^[[:space:]]*aixfy([[:space:]]|$)'; then
+      echo "Verified: $INSTALL_DIR/aixfy runs."
+    else
+      echo "Error: $INSTALL_DIR/aixfy --help produced no output starting with 'aixfy' — the installed binary does not look like the aixfy CLI. Remove $INSTALL_DIR and re-run the installer."
+      exit 1
+    fi
   else
     code=$?
     echo "Error: $INSTALL_DIR/aixfy --help failed (exit $code) — the installed binary does not run. Remove $INSTALL_DIR and re-run the installer."

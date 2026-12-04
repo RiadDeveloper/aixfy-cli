@@ -491,6 +491,19 @@ if ($FromDir) {
     if (-not (Test-Path $exe)) {
         throw "$exe not found -- -FromDir needs a dist\ tree (run package.bat first, or point at one)."
     }
+    # C8R7-01: existence alone proves nothing -- a zero-byte
+    # aixfy.exe, or a symlink to an unrelated program, used to
+    # install as a complete success. (The symlink shape is also
+    # caught by Test-NoStageSymlinks below, but refuse it here at
+    # the gate so the error names the binary.) Refuse both here,
+    # before any copy happens.
+    $exeItem = Get-Item $exe
+    if ($exeItem.LinkType) {
+        throw "$exe is a symlink ($($exeItem.LinkType)) -- -FromDir needs the real aixfy.exe binary in the dist\ tree, not a link to another program."
+    }
+    if ($exeItem.Length -eq 0) {
+        throw "$exe is empty (zero bytes) -- -FromDir needs a real aixfy.exe binary in the dist\ tree (run package.bat first, or point at a complete dist\)."
+    }
     $missingDirs = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path (Join-Path $FromDir $_)) }
     if ($missingDirs) {
         throw "Missing tool dirs under $FromDir: $($missingDirs -join ', ') -- -FromDir needs a dist\ tree with the full tool tree."
@@ -901,7 +914,10 @@ if (Test-Path $stageManifest) {
 # Verify the install actually landed: a partial copy must fail loudly
 # here, not surface later as a mysterious build failure.
 $missingInstalled = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path (Join-Path $InstallDir $_)) }
-if (-not (Test-Path (Join-Path $InstallDir "aixfy.exe"))) { $missingInstalled += "aixfy.exe" }
+# C8R7-01: a zero-byte exe is not a landed binary -- treat it as
+# missing, the same as an absent one.
+$installedExeCheck = Join-Path $InstallDir "aixfy.exe"
+if (-not (Test-Path $installedExeCheck) -or (Get-Item $installedExeCheck).Length -eq 0) { $missingInstalled += "aixfy.exe" }
 if ($missingInstalled) {
     Restore-Install
     throw "Install incomplete -- missing under $InstallDir: $($missingInstalled -join ', ')."
@@ -1118,9 +1134,19 @@ if ($javac) {
 }
 
 # --- Verify: the installed binary runs. ---
+# C8R7-01: the exit code alone proves nothing -- any program that
+# exits 0 would pass. Require real output naming the CLI -- and
+# anchor it to the START of a line: a foreign program echoes its
+# own argv[0] in its usage line, and argv[0] here is
+# $InstallDir\aixfy.exe, so a bare -match 'aixfy' would match e.g.
+# a foreign exe's "Usage: C:\...\aixfy\aixfy.exe ..." (the sh side
+# proved the same trap live with /bin/true). The real CLI prints
+# its name at a line start ("Aixfy CLI -- ..." banner,
+# "  aixfy [flags]" usage); a dead or foreign binary never does.
 Write-Host ""
-& $exePath --help | Out-Null
+$helpOut = & $exePath --help 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) { throw "$exePath --help failed (exit $LASTEXITCODE)." }
+if (-not $helpOut -or $helpOut -notmatch '(?m)^\s*aixfy(\s|$)') { throw "$exePath --help produced no output starting with 'aixfy' -- the installed binary does not look like the aixfy CLI." }
 Write-Host "Verified: $exePath runs."
 # C5-L9: the session-PATH add above was fixed in FIMP-24 to split
 # on ';' and compare entries exactly, because the substring check
