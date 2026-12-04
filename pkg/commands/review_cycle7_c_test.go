@@ -201,6 +201,10 @@ func countStrings(list []string, want string) int {
 // installed in this sandbox, so the full-installer half asserts
 // the write side only — with fish unresolvable under env -i the
 // note outcome there cannot distinguish fixed from unfixed.
+// The mechanism pair and the end-to-end run are Unix-only
+// (skipped on Windows — a C:\... temp dir breaks the PATH
+// element GNU env is given, so fish is never found there);
+// the text pin still runs on every platform.
 func TestInstallShC7L2FishXdgFreshShell(t *testing.T) {
 	// Text pin: the fish fresh-shell check must pass
 	// XDG_CONFIG_HOME through env -i, like ZDOTDIR below it.
@@ -210,6 +214,12 @@ func TestInstallShC7L2FishXdgFreshShell(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `XDG_CONFIG_HOME="$XDG_CONFIG_HOME"`) {
 		t.Error("install.sh fish fresh-shell verification must pass XDG_CONFIG_HOME through env -i (C7-L2)")
+	}
+
+	// The env -i fish mechanism below and the install.sh
+	// end-to-end run are Unix-only (see the doc comment above).
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
 	}
 
 	// Fake fish: resolves its config the way real fish does
@@ -278,9 +288,6 @@ func TestInstallShC7L2FishXdgFreshShell(t *testing.T) {
 	// End to end, write side: the installer with SHELL=fake-fish
 	// and XDG_CONFIG_HOME set writes the PATH line to the XDG
 	// config, not to $HOME/.config.
-	if runtime.GOOS == "windows" {
-		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
-	}
 	home2 := t.TempDir()
 	dist := fakeDist(t)
 	xdg2 := filepath.Join(home2, "xdg")
