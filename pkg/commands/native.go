@@ -333,6 +333,39 @@ func checkNoUnlistedStagedLibs(projectDir string, cfg *config.NativeConfig, list
 	// was never scanned, so a library the author meant to ship
 	// was silently dropped.
 	roots["jni"] = true
+	// E8R4-01: the root set must come from the filesystem, not
+	// just from the listed entries. A bare project-root ABI dir
+	// (arm64-v8a/libfoo.so — a layout ValidateNativeLibs itself
+	// accepts, since the ABI is the entry's parent dir) has no
+	// listed entry under it by definition when it is the stray,
+	// and neither does any other staging root (libs/, vendor/,
+	// ...) a listed entry never uses — so both were silently
+	// missed. Always scan the "." root, and every top-level
+	// directory that holds a known ABI directory. Only the top
+	// level is probed: build outputs live deeper
+	// (.AIXFY/build/native/<abi>/ holds the compiled .so files,
+	// which are intermediates, not staging), and a deeper walk
+	// would false-positive on them. Dot-dirs are skipped
+	// (.AIXFY, .git) for the same reason.
+	roots["."] = true
+	if entries, err := os.ReadDir(projectDir); err == nil {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			child := filepath.Join(projectDir, e.Name())
+			fi, err := os.Stat(child)
+			if err != nil || !fi.IsDir() {
+				continue
+			}
+			for _, abi := range NativeABIs {
+				if st, err := os.Stat(filepath.Join(child, abi)); err == nil && st.IsDir() {
+					roots[e.Name()] = true
+					break
+				}
+			}
+		}
+	}
 	sortedRoots := make([]string, 0, len(roots))
 	for root := range roots {
 		sortedRoots = append(sortedRoots, root)

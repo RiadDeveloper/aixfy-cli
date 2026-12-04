@@ -2,6 +2,7 @@ package commands
 
 import (
 	"archive/zip"
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,6 +111,73 @@ func TestAarClassNames_WithAndWithoutClassesJar(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("classes = %v, want empty", got)
+	}
+}
+
+// TestAixClassNames_UppercaseJarAndAarSuffixes (E8R4-02a):
+// aixClassNames matched .jar/.aar suffixes case-sensitively, so
+// `aixfy classes` on an .aix staging files/Foo.JAR or
+// aars/Foo.AAR listed 0 classes with no warning — while
+// aixHasCodeEntries (which lowercases) still saw a code jar, so
+// even the "holds no .jar/.aar entries" warning never fired.
+func TestAixClassNames_UppercaseJarAndAarSuffixes(t *testing.T) {
+	dir := t.TempDir()
+	classBytes := []byte{0xCA, 0xFE, 0xBA, 0xBE}
+	lowerJar := buildJarBytes(t, map[string][]byte{"com/example/Lower.class": classBytes})
+	upperJar := buildJarBytes(t, map[string][]byte{"com/example/Upper.class": classBytes})
+	aarClasses := buildJarBytes(t, map[string][]byte{"com/lib/AarClass.class": classBytes})
+	var aarBuf bytes.Buffer
+	zw := zip.NewWriter(&aarBuf)
+	w, err := zw.Create("classes.jar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(aarClasses); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zw.Create("AndroidManifest.xml"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	aix := filepath.Join(dir, "upper.aix")
+	f, err := os.Create(aix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	azw := zip.NewWriter(f)
+	for name, data := range map[string][]byte{
+		"files/lower.jar": lowerJar,
+		"files/Foo.JAR":   upperJar,
+		"aars/Foo.AAR":    aarBuf.Bytes(),
+	} {
+		w, err := azw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := azw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := aixClassNames(aix)
+	if err != nil {
+		t.Fatalf("aixClassNames: %v", err)
+	}
+	want := []string{"com.example.Lower", "com.example.Upper", "com.lib.AarClass"}
+	if len(got) != len(want) {
+		t.Fatalf("classes = %v, want %v", got, want)
+	}
+	for _, w := range want {
+		if !got[w] {
+			t.Fatalf("classes = %v, want %v", got, want)
+		}
 	}
 }
 

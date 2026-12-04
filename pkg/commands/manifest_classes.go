@@ -680,8 +680,16 @@ func aixClassNames(aixPath string) (map[string]bool, error) {
 		if f.FileInfo().IsDir() {
 			continue
 		}
+		// E8R4-02: the suffix check is case-insensitive — a
+		// staged Foo.JAR / Foo.AAR is a jar/AAR everywhere else
+		// in the tool (HasExtFold at listing, sync and merge
+		// time), so skipping it here listed 0 classes with no
+		// warning while aixHasCodeEntries (which lowercases)
+		// still saw a code jar. The entry's original spelling
+		// is kept for the warning messages below.
+		name := strings.ToLower(f.Name)
 		switch {
-		case strings.HasSuffix(f.Name, ".jar"):
+		case strings.HasSuffix(name, ".jar"):
 			rc, err := f.Open()
 			if err != nil {
 				return nil, err
@@ -705,7 +713,7 @@ func aixClassNames(aixPath string) (map[string]bool, error) {
 			for name := range names {
 				classes[name] = true
 			}
-		case strings.HasSuffix(f.Name, ".aar"):
+		case strings.HasSuffix(name, ".aar"):
 			rc, err := f.Open()
 			if err != nil {
 				return nil, err

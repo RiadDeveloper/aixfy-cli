@@ -208,17 +208,29 @@ func (bc *BuildCommand) validateBuildInfoLibraries() error {
 				return fmt.Errorf("component %s lists library %q in @UsesLibraries, but it is not a plain file name — library names must not contain path separators (MIT's build server reads them from the extension's aars/ or files/ directory)", info.Type, lib)
 			}
 			var dir string
+			// E8R4-02: the suffix check is case-insensitive —
+			// HasExtFold accepts Foo.JAR/Foo.AAR as a jar/AAR at
+			// listing, sync and merge time, and local deps get
+			// their Packaging lowercased, so a local Foo.AAR
+			// flows through the merge loop as an AAR and stages
+			// with its original case preserved. Rejecting it
+			// here for the case blamed the file name instead of
+			// the real problem (a missing staged file, reported
+			// below). The staged name keeps its original
+			// spelling in messages and in the stat, so the
+			// check still finds the file on disk.
+			lower := strings.ToLower(lib)
 			switch {
-			case strings.HasSuffix(lib, ".aar"):
+			case strings.HasSuffix(lower, ".aar"):
 				dir = filepath.Join(bc.fs.BuildRawDir(), "aars")
-			case strings.HasSuffix(lib, ".jar"):
+			case strings.HasSuffix(lower, ".jar"):
 				dir = filepath.Join(bc.fs.BuildRawDir(), "files")
 			default:
 				return fmt.Errorf("component %s lists library %q in @UsesLibraries, but it is not a .aar or .jar file name — MIT's build server only reads library files from the extension", info.Type, lib)
 			}
 			if _, err := os.Stat(filepath.Join(dir, lib)); err != nil {
 				kind := "a dependency"
-				if strings.HasSuffix(lib, ".jar") {
+				if strings.HasSuffix(lower, ".jar") {
 					kind = "`shared_deps:` (to ship the jar whole)"
 				}
 				return fmt.Errorf("component %s lists library %q in @UsesLibraries, but no such file is staged in the .aix — add it as %s, or drop the name", info.Type, lib, kind)

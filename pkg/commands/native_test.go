@@ -1379,7 +1379,84 @@ func TestFIMP25_StripNativeLibFastTool(t *testing.T) {
 	}
 }
 
-// TestCheckNoUnlistedStagedLibsScansJniRoot (R2-N4): the
+// TestCheckNoUnlistedStagedLibsScansBareRootAndOtherRoots
+// (E8R4-01): the root set came only from the listed jni_libs
+// entries plus the hard-coded "jni" root — a stray .so in a bare
+// project-root ABI dir (arm64-v8a/libstray.so, a layout
+// ValidateNativeLibs itself accepts) or under another staging
+// root such as libs/ was never scanned, so the build succeeded
+// while silently dropping a library the author meant to ship.
+func TestCheckNoUnlistedStagedLibsScansBareRootAndOtherRoots(t *testing.T) {
+	dir := t.TempDir()
+	for _, p := range []string{
+		"jni/arm64-v8a/liba.so",
+		"arm64-v8a/libstray.so",
+		"libs/arm64-v8a/libstray.so",
+	} {
+		abs := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte("fake-so"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &config.NativeConfig{JniLibs: []string{"jni/arm64-v8a/liba.so"}}
+	listed := map[string]string{"arm64-v8a/liba.so": "jni/arm64-v8a/liba.so"}
+
+	// A stray .so in the bare project-root ABI dir fails loudly.
+	if err := checkNoUnlistedStagedLibs(dir, cfg, listed); err == nil {
+		t.Fatal("unlisted arm64-v8a/libstray.so at the project root was not reported")
+	} else if !strings.Contains(err.Error(), "arm64-v8a/libstray.so") {
+		t.Fatalf("error = %q, want it to name arm64-v8a/libstray.so", err.Error())
+	}
+
+	// A stray .so under another staging root (libs/) fails too.
+	// Remove the root stray so this case names the libs/ one.
+	if err := os.Remove(filepath.Join(dir, "arm64-v8a", "libstray.so")); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkNoUnlistedStagedLibs(dir, cfg, listed); err == nil {
+		t.Fatal("unlisted libs/arm64-v8a/libstray.so was not reported")
+	} else if !strings.Contains(err.Error(), "libs/arm64-v8a/libstray.so") {
+		t.Fatalf("error = %q, want it to name libs/arm64-v8a/libstray.so", err.Error())
+	}
+
+	// Same gap with zero listed entries: only "jni" was scanned,
+	// so a .so at ./arm64-v8a/ with empty jni_libs was missed.
+	if err := os.WriteFile(filepath.Join(dir, "arm64-v8a", "libstray.so"), []byte("fake-so"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "libs", "arm64-v8a", "libstray.so")); err != nil {
+		t.Fatal(err)
+	}
+	empty := &config.NativeConfig{JniLibs: nil}
+	if err := checkNoUnlistedStagedLibs(dir, empty, map[string]string{}); err == nil {
+		t.Fatal("unlisted arm64-v8a/libstray.so was not reported with empty jni_libs")
+	}
+
+	// All three .so files listed (one per root) passes cleanly —
+	// the wider scan must not false-positive on listed entries.
+	// The listed map is keyed abi+"/"+lower(name), so the libs/
+	// entry gets its own key via a distinct file name.
+	if err := os.WriteFile(filepath.Join(dir, "libs", "arm64-v8a", "libother.so"), []byte("fake-so"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg2 := &config.NativeConfig{JniLibs: []string{
+		"jni/arm64-v8a/liba.so",
+		"arm64-v8a/libstray.so",
+		"libs/arm64-v8a/libother.so",
+	}}
+	listed2 := map[string]string{
+		"arm64-v8a/liba.so":     "jni/arm64-v8a/liba.so",
+		"arm64-v8a/libstray.so": "arm64-v8a/libstray.so",
+		"arm64-v8a/libother.so": "libs/arm64-v8a/libother.so",
+	}
+	if err := checkNoUnlistedStagedLibs(dir, cfg2, listed2); err != nil {
+		t.Fatalf("all .so files listed, want no error, got %v", err)
+	}
+}
+
 // conventional jni/ root was only scanned when jni_libs was
 // empty — as soon as any entry lived elsewhere (e.g. libs/),
 // an unlisted .so sitting in jni/ was never scanned, so a

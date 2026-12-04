@@ -384,6 +384,60 @@ func TestValidateBuildInfoLibraries_StagedFilesPass(t *testing.T) {
 	}
 }
 
+// TestValidateBuildInfoLibraries_UppercaseSuffixesPass
+// (E8R4-02b): the suffix check was case-sensitive, so a staged
+// Foo.AAR failed the build with "it is not a .aar or .jar file
+// name" — the wrong reason: HasExtFold accepts Foo.AAR as an AAR
+// at listing, sync and merge time, and local deps get their
+// Packaging lowercased, so the file reaches the .aix with its
+// original case preserved.
+func TestValidateBuildInfoLibraries_UppercaseSuffixesPass(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"aars", "files"} {
+		if err := os.MkdirAll(filepath.Join(fs.BuildRawDir(), d), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "aars", "Foo.AAR"), []byte("aar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "files", "Bar.JAR"), []byte("jar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","libraries":["Foo.AAR","Bar.JAR"]}]`)
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	if err := bc.validateBuildInfoLibraries(); err != nil {
+		t.Fatalf("staged uppercase libraries must pass: %v", err)
+	}
+}
+
+// TestValidateBuildInfoLibraries_UppercaseMissingAarNamesRealProblem
+// (E8R4-02b): a missing staged Foo.AAR must fail naming the real
+// problem (no such file is staged), not the case of the suffix.
+func TestValidateBuildInfoLibraries_UppercaseMissingAarNamesRealProblem(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeUsesTestBuildInfos(t, fs, `[{"type":"com.example.Foo","libraries":["Foo.AAR"]}]`)
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	err = bc.validateBuildInfoLibraries()
+	if err == nil {
+		t.Fatal("a libraries entry with no staged file must fail the build")
+	}
+	if strings.Contains(err.Error(), "not a .aar or .jar file name") {
+		t.Fatalf("error blames the file name instead of the missing staged file: %v", err)
+	}
+	if !strings.Contains(err.Error(), "no such file is staged") {
+		t.Fatalf("error must name the real problem (no staged file), got: %v", err)
+	}
+}
+
 func TestGetBuildInfoClasses_ResolvesRelativeNames(t *testing.T) {
 	dir := t.TempDir()
 	fs, err := services.NewFileService(dir, services.NewLogger())
