@@ -47,12 +47,15 @@ internal class InfoGen(
     fun gen() {
         val yaml = loadYaml(projectRoot)
         val arr = JSONArray()
-        val authorStr = if (yaml.authors.isNotEmpty()) yaml.authors.joinToString(", ") else yaml.author
+        // A bare key in aixfy.yml decodes to null (see AixfyYaml):
+        // null means the field's old default here.
+        val authors = yaml.authors ?: listOf()
+        val authorStr = if (authors.isNotEmpty()) authors.joinToString(", ") else (yaml.author ?: "")
 
         for (ext in exts) {
             // Same threshold as above: the annotation default is 14, so
             // only a value above 14 counts as explicitly set.
-            val finalMinSdk = finSdk(ext.androidMinSdk, yaml.minSdk)
+            val finalMinSdk = finSdk(ext.androidMinSdk, yaml.minSdk ?: 7)
             val o = JSONObject()
                 .put("type", ext.fqcn)
                 .put("androidMinSdk", listOf(finalMinSdk.toString()))
@@ -60,7 +63,7 @@ internal class InfoGen(
 
             // Assets: the `assets:` list from aixfy.yml plus any
             // @UsesAssets file names, deduped (see mrgAssets).
-            val assets = mrgAssets(yaml.assets, ext.uses.assets)
+            val assets = mrgAssets(yaml.assets ?: listOf(), ext.uses.assets)
             o.put("assets", assets)
             // Libraries: the @UsesLibraries names go verbatim into
             // "libraries" (the Go build appends the shipped AAR /
@@ -235,10 +238,11 @@ internal class InfoGen(
     // build-info file.
     private fun xmlsStrs(yaml: AixfyYaml): JSONArray {
         val out = JSONArray()
-        if (yaml.xmls.isEmpty()) return out
+        val xmls = yaml.xmls ?: listOf()
+        if (xmls.isEmpty()) return out
         val projectDir = Paths.get(projectRoot).toAbsolutePath().normalize()
         val seen = mutableSetOf<String>()
-        for (entry in yaml.xmls) {
+        for (entry in xmls) {
             if (entry.isBlank()) {
                 throw IllegalStateException("xmls: entry must not be empty")
             }

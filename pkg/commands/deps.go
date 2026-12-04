@@ -1021,23 +1021,37 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		}
 	}
 
-	// Save sync metadata to .AIXFY/last_sync.json
-	meta := SyncMetadata{
-		Dependencies:         cfg.Dependencies,
-		SharedDeps:           cfg.SharedDeps,
-		ProvidedDependencies: cfg.ProvidedDependencies,
-		CompileTime:          cfg.CompileTime,
-		Overrides:            cfg.Override,
-		Excludes:             cfg.Excludes,
-		KotlinEnabled:        cfg.Kotlin.Enabled,
-		KotlinVersion:        cfg.Kotlin.CompilerVersion,
-		XtendEnabled:         cfg.Xtend,
-		Resolver:             cfg.Resolver,
-		YmlResolver:          ymlResolver,
-		Repositories:         cfg.Repositories,
-	}
-	if err := dc.saveSyncMetadata(meta); err != nil {
-		dc.lgr.Warn(fmt.Sprintf("Could not record sync metadata: %v — the next run will sync again.", err))
+	// Save sync metadata to .AIXFY/last_sync.json — only when the
+	// project sync actually ran (or was verified current by one):
+	// the same `!onlyDev || force` gate as the IDE refresh above.
+	// A dev-only sync (--dev-deps, or --self inside a project,
+	// which scopes to dev-only) never syncs the project
+	// dependencies, so it has no project-sync outcome to record —
+	// stamping the current aixfy.yml lists here used to claim
+	// they were synced, and the next plain sync then skipped the
+	// project sync (doProjectDepsNeedSync trusts the stamp), so
+	// a dependency removed from the yml kept shipping in the
+	// .aix forever (E8-01). A --force run is not dev-only in
+	// that sense — it just synced the project deps — so it
+	// stamps as well.
+	if !onlyDev || force {
+		meta := SyncMetadata{
+			Dependencies:         cfg.Dependencies,
+			SharedDeps:           cfg.SharedDeps,
+			ProvidedDependencies: cfg.ProvidedDependencies,
+			CompileTime:          cfg.CompileTime,
+			Overrides:            cfg.Override,
+			Excludes:             cfg.Excludes,
+			KotlinEnabled:        cfg.Kotlin.Enabled,
+			KotlinVersion:        cfg.Kotlin.CompilerVersion,
+			XtendEnabled:         cfg.Xtend,
+			Resolver:             cfg.Resolver,
+			YmlResolver:          ymlResolver,
+			Repositories:         cfg.Repositories,
+		}
+		if err := dc.saveSyncMetadata(meta); err != nil {
+			dc.lgr.Warn(fmt.Sprintf("Could not record sync metadata: %v — the next run will sync again.", err))
+		}
 	}
 
 	// --manifest merges after the sync: the merge reads the

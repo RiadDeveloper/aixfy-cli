@@ -68,33 +68,47 @@ data class Ext(
 
 @Serializable
 data class AixfyYaml(
-    val version: String = "",
-    val license: String = "",
-    val homepage: String = "",
-    val desugar: Boolean = false,
-    val proguard: Boolean = false,
-    val assets: List<String> = listOf(),
-    val authors: List<String> = listOf(),
-    @SerialName("dependencies") val runtimeDeps: List<String> = listOf(),
-    @SerialName("comptime_dependencies") val compileDeps: List<String> = listOf(),
-    @SerialName("min_sdk") val minSdk: Int = 7,
-    val author: String = "",
-    @SerialName("compile_sdk") val compileSdkField: Int = 36,
-    val syntax: Boolean = false,
-    @SerialName("desugar_dex") val desugarDex: Boolean = false,
-    @SerialName("R8") val r8: Boolean = false,
-    @SerialName("proguard_version") val proguardVersion: String = "",
-    @SerialName("collect_rules") val collectRules: Boolean = false,
-    val resolver: String = "",
-    val repositories: List<String> = listOf(),
-    @SerialName("compile_time") val compileTime: List<String> = listOf(),
-    val excludes: List<String> = listOf(),
-    val xmls: List<String> = listOf(),
-    val aars: List<String> = listOf(),
-    val manifests: List<String> = listOf(),
-    @SerialName("gen_docs") val genDocs: Boolean = false,
-    @SerialName("shadow_blocks") val shadowBlocks: Boolean = false,
-    @SerialName("auto_version") val autoVersion: Boolean = false,
-    val deannonate: Boolean = false,
-    @SerialName("filter_mit_classes") val filterMitClasses: Boolean = false,
+    // Every field is nullable with a null default: a key left
+    // present-but-empty in aixfy.yml (`dependencies:` with no
+    // items) is an explicit YAML null, and kaml rejects an
+    // explicit null for a non-null field — `Value for
+    // 'dependencies' is invalid: Unexpected null or empty value
+    // for non-null field` — surfacing only at "Compiling
+    // sources" inside javac, naming neither aixfy.yml nor the
+    // fix. kaml 0.47.0 (pinned) has no `explicitNulls = false`
+    // option, so nullability is the tolerance mechanism: a bare
+    // key decodes to null and every reader treats null as the
+    // field's old default (empty list / "" / false / 7 / 36).
+    // This covers ALL fields, not just dependencies — the same
+    // shape bites assets, excludes, xmls, and every scalar the
+    // same way.
+    val version: String? = null,
+    val license: String? = null,
+    val homepage: String? = null,
+    val desugar: Boolean? = null,
+    val proguard: Boolean? = null,
+    val assets: List<String>? = null,
+    val authors: List<String>? = null,
+    @SerialName("dependencies") val runtimeDeps: List<String>? = null,
+    @SerialName("comptime_dependencies") val compileDeps: List<String>? = null,
+    @SerialName("min_sdk") val minSdk: Int? = null,
+    val author: String? = null,
+    @SerialName("compile_sdk") val compileSdkField: Int? = null,
+    val syntax: Boolean? = null,
+    @SerialName("desugar_dex") val desugarDex: Boolean? = null,
+    @SerialName("R8") val r8: Boolean? = null,
+    @SerialName("proguard_version") val proguardVersion: String? = null,
+    @SerialName("collect_rules") val collectRules: Boolean? = null,
+    val resolver: String? = null,
+    val repositories: List<String>? = null,
+    @SerialName("compile_time") val compileTime: List<String>? = null,
+    val excludes: List<String>? = null,
+    val xmls: List<String>? = null,
+    val aars: List<String>? = null,
+    val manifests: List<String>? = null,
+    @SerialName("gen_docs") val genDocs: Boolean? = null,
+    @SerialName("shadow_blocks") val shadowBlocks: Boolean? = null,
+    @SerialName("auto_version") val autoVersion: Boolean? = null,
+    val deannonate: Boolean? = null,
+    @SerialName("filter_mit_classes") val filterMitClasses: Boolean? = null,
 )

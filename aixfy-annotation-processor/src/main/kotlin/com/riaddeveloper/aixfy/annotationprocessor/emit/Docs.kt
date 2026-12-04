@@ -54,7 +54,10 @@ internal class DocsGen(
 
         for (ext in exts) {
             val o = JSONObject()
-            val authorStr = if (yaml.authors.isNotEmpty()) yaml.authors.joinToString(", ") else yaml.author
+            // A bare key in aixfy.yml decodes to null (see
+            // AixfyYaml): null means the field's old default here.
+            val authors = yaml.authors ?: listOf()
+            val authorStr = if (authors.isNotEmpty()) authors.joinToString(", ") else (yaml.author ?: "")
 
             o
                 .put("external", "true")
@@ -63,15 +66,15 @@ internal class DocsGen(
                 .put("nonVisible", ext.nonVisible.toString())
                 .put("author", authorStr)
 
-            val finalMinSdk = finSdk(ext.androidMinSdk, yaml.minSdk)
+            val finalMinSdk = finSdk(ext.androidMinSdk, yaml.minSdk ?: 7)
 
             o
                 .put("name", ext.name)
                 .put("helpString", mdToHtml(ext.helpDescription))
                 .put("type", ext.fqcn)
-                .put("helpUrl", cleanHelpUrl(ext.helpUrl.ifBlank { yaml.homepage }))
-                .put("licenseName", ext.licenseName.ifBlank { yaml.license })
-                .put("versionName", ext.versionName.ifBlank { yaml.version })
+                .put("helpUrl", cleanHelpUrl(ext.helpUrl.ifBlank { yaml.homepage ?: "" }))
+                .put("licenseName", ext.licenseName.ifBlank { yaml.license ?: "" })
+                .put("versionName", ext.versionName.ifBlank { yaml.version ?: "" })
                 .put("version", ext.version.toString())
                 .put("androidMinSdk", finalMinSdk.toString())
                 // MIT emits these keys in components.json: the
@@ -84,7 +87,7 @@ internal class DocsGen(
                 // empty, and never includes permissionConstraints
                 // here — the old code wrote an empty array, which
                 // is not MIT's shape at all).
-                .put("assets", mrgAssets(yaml.assets, ext.uses.assets))
+                .put("assets", mrgAssets(yaml.assets ?: listOf(), ext.uses.assets))
                 .put("provider", JSONArray())
                 .put("providermodel", JSONArray())
             if (ext.uses.conditionals.isNotEmpty()) {
