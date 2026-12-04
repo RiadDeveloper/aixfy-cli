@@ -151,6 +151,17 @@ func (c *AddCommand) Run(name string) int {
 		return 1
 	}
 
+	// B8R8-01: the templates always declare iconName = "icon.png",
+	// but the project may have no assets/icon.png — `create` ships
+	// icon-less projects exactly like that (B8R5-02), and an added
+	// component declaring the missing icon breaks the next build.
+	// Apply the same strip `create` uses, against the *project's*
+	// icon (the home icon is irrelevant here — the project already
+	// exists); with a real assets/icon.png the member is kept.
+	if _, err := os.Stat(filepath.Join(c.fs.Cwd, "assets", "icon.png")); err != nil {
+		content = stripScaffoldIconName(content)
+	}
+
 	if err := os.MkdirAll(extPath, 0755); err != nil {
 		c.lgr.Err(err.Error())
 		return 1
