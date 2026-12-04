@@ -1227,7 +1227,7 @@ fi
 # policy as doctor), and that line is handled by the manifest
 # check below. The per-jar "no signed tools manifest" warnings
 # are excluded for the same reason: they only ever mean there is
-# no manifest at all (a dist/ install ships none, like old
+# no manifest at all (a dist/ install built without signing keys ships none, like old
 # releases), so each own jar warns and the install proceeds —
 # without this, every manifest-less install refuses. A real
 # hash mismatch against a present manifest never says "no signed

@@ -41,7 +41,7 @@ manifest used to install "successfully" and only fail later at the first
 build. A refused install restores the previous install (the installer keeps
 its backups until this gate passes). A missing or unsigned manifest only
 warns (old releases ship neither), and any other doctor failure (no JDK
-yet, no network) never refuses the install. A good manifest prints
+yet, no network) never refuses the install. If the installer staged a manifest but doctor reports no manifest check at all, the install is likewise refused and rolled back — the gate cannot verify the tree, so it does not proceed blind. A good manifest prints
 `Verified: signed tools manifest matches the installed tool tree.`
 The installer then verifies itself: it runs the
 installed `aixfy --help` from a fresh shell in an unrelated directory.
