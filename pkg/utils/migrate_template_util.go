@@ -927,37 +927,69 @@ func ParseUsesLibraries(filePath string) (map[string]bool, error) {
 	return libs, nil
 }
 
+// designerComponentIconName resolves the icon name a migrated
+// @DesignerComponent would declare: a leading aiwebres/ is the
+// asset-directory marker, anything else is the name as declared.
+// "" means the metadata names no icon at all — the caller must
+// omit iconName, never invent "icon.png" (B8R6-03).
+func designerComponentIconName(meta ComponentMetadata) string {
+	return strings.TrimPrefix(meta.IconName, "aiwebres/")
+}
+
+// iconAssetExists reports whether the icon the metadata names is
+// among the assets extracted into assetsDir. An empty assetsDir
+// means "no asset information" and counts as absent — declaring
+// an icon that may not exist is the bug (B8R6-03), so the safe
+// answer is to omit it. A directory at the icon path is absent
+// too. The basename is tried as well: an icon declared with a
+// directory prefix the extraction flattened still resolves.
+func iconAssetExists(assetsDir, icon string) bool {
+	if assetsDir == "" || icon == "" {
+		return false
+	}
+	for _, cand := range []string{icon, filepath.Base(icon)} {
+		if fi, err := os.Stat(filepath.Join(assetsDir, filepath.FromSlash(cand))); err == nil && !fi.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 // BuildDesignerComponentString creates the @DesignerComponent annotation block
-func BuildDesignerComponentString(meta ComponentMetadata) string {
+func BuildDesignerComponentString(meta ComponentMetadata, assetsDir string) string {
 	// Only a LEADING aiwebres/ is the asset directory marker;
 	// ReplaceAll also cut it out of the middle of a name
 	// ("myaiwebres/icon.png" became "myicon.png").
-	icon := strings.TrimPrefix(meta.IconName, "aiwebres/")
-	if icon == "" {
-		icon = "icon.png"
-	}
+	//
+	// B8R6-03 (the Rush rule, M8R4-02, for template/AI2): the
+	// annotation names an icon only when the file it names is
+	// among the extracted assets. The old code always emitted
+	// iconName — defaulting an empty meta.IconName to "icon.png"
+	// — so a migrated project with no icon file reported success
+	// and then failed its first build naming the missing icon.
+	// An empty meta.IconName omits the member instead of
+	// inventing one, and a named-but-absent icon omits it too.
+	icon := designerComponentIconName(meta)
 	desc := EscapeJavaString(meta.HelpString)
 	license := EscapeJavaString(meta.LicenseName)
 	help := EscapeJavaString(meta.HelpUrl)
 
-	sb := fmt.Sprintf(`@DesignerComponent(
-        version = %d,
-        versionName = "%s",
-        description = "%s",`, meta.Version, EscapeJavaString(meta.VersionName), desc)
-
+	members := []string{
+		fmt.Sprintf("version = %d", meta.Version),
+		fmt.Sprintf(`versionName = "%s"`, EscapeJavaString(meta.VersionName)),
+		fmt.Sprintf(`description = "%s"`, desc),
+	}
 	if license != "" {
-		sb += fmt.Sprintf(`
-        licenseName = "%s",`, license)
+		members = append(members, fmt.Sprintf(`licenseName = "%s"`, license))
 	}
 	if help != "" {
-		sb += fmt.Sprintf(`
-        helpUrl = "%s",`, help)
+		members = append(members, fmt.Sprintf(`helpUrl = "%s"`, help))
 	}
-	sb += fmt.Sprintf(`
-        iconName = "%s"
-)`, EscapeJavaString(icon))
+	if iconAssetExists(assetsDir, icon) {
+		members = append(members, fmt.Sprintf(`iconName = "%s"`, EscapeJavaString(icon)))
+	}
 
-	return sb
+	return "@DesignerComponent(\n        " + strings.Join(members, ",\n        ") + "\n)"
 }
 
 // processMigratedSources walks srcPkgDir recursively and cleans up
@@ -992,7 +1024,7 @@ func distinctPackagePaths(buildInfos []ComponentBuildInfo) []string {
 	return paths
 }
 
-func processMigratedSources(srcPkgDir string, compMap map[string]ComponentMetadata) (allUsesLibs map[string]bool, isKotlin bool, err error) {
+func processMigratedSources(srcPkgDir string, compMap map[string]ComponentMetadata, assetsDir string) (allUsesLibs map[string]bool, isKotlin bool, err error) {
 	allUsesLibs = make(map[string]bool)
 	if _, err := os.Stat(srcPkgDir); err != nil {
 		return allUsesLibs, false, nil
@@ -1031,7 +1063,16 @@ func processMigratedSources(srcPkgDir string, compMap map[string]ComponentMetada
 			}
 
 			// Inject DesignerComponent
-			designerCompStr := BuildDesignerComponentString(meta)
+			designerCompStr := BuildDesignerComponentString(meta, assetsDir)
+			// B8R6-03: when the metadata names an icon that never
+			// made it into the extracted assets, the annotation
+			// above omits iconName (the Rush rule, M8R4-02) —
+			// say so with the same "will have no icon" warning
+			// Rush prints, instead of reporting success while
+			// the migrated project silently has no icon.
+			if icon := designerComponentIconName(meta); icon != "" && !iconAssetExists(assetsDir, icon) {
+				fmt.Fprintf(os.Stderr, "warning: @DesignerComponent iconName %q not found in the migrated project — the migrated extension will have no icon\n", icon)
+			}
 			if err := InjectDesignerComponent(path, designerCompStr); err != nil {
 				return fmt.Errorf("failed to inject DesignerComponent into %s: %v", path, err)
 			}
@@ -1303,7 +1344,7 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, inPlace bool, 
 	isKotlin := false
 	for _, packagePath := range distinctPackagePaths(buildInfos) {
 		srcPkgDir := filepath.Join(destSrc, packagePath)
-		libs, kotlin, err := processMigratedSources(srcPkgDir, compMap)
+		libs, kotlin, err := processMigratedSources(srcPkgDir, compMap, destAssets)
 		if err != nil {
 			return "", err
 		}
@@ -1546,7 +1587,7 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, inPlace bool, min
 	isKotlin := false
 	for _, packagePath := range distinctPackagePaths(buildInfos) {
 		srcPkgDir := filepath.Join(destSrc, packagePath)
-		libs, kotlin, err := processMigratedSources(srcPkgDir, compMap)
+		libs, kotlin, err := processMigratedSources(srcPkgDir, compMap, destAssets)
 		if err != nil {
 			return "", err
 		}

@@ -1460,7 +1460,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	var testYmlFlag string
 	var testCmd = &cobra.Command{
 		Use:   "test [filter]",
-		Short: "Runs the project's JUnit tests (test/*Test.java or *Test.kt) on a plain JVM — no phone needed.",
+		Short: "Runs the project's JUnit tests (test/*Test.java or *Test.kt; components may be Java, Kotlin or Xtend) on a plain JVM — no phone needed.",
 		Args:  cobra.MaximumNArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
 			lgr := services.NewLogger()

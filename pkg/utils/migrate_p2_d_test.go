@@ -867,23 +867,49 @@ func TestP2_D_LegacyAnnotationCheckKeepsComments(t *testing.T) {
 // P2 T3 (migrate): BuildDesignerComponentString used ReplaceAll
 // to strip "aiwebres/", so an icon named "myaiwebres/icon.png"
 // became "myicon.png" and a doubled prefix lost both. Only a
-// leading prefix is a directory marker.
+// leading prefix is a directory marker. B8R6-03: the builder now
+// takes the extracted-assets dir and omits iconName when the named
+// icon is not among them — it never invents "icon.png" from an
+// empty IconName, and a named-but-absent icon is omitted too (the
+// Rush rule, M8R4-02, for template/AI2).
 func TestP2_D_BuildDesignerComponentIconPrefix(t *testing.T) {
+	assets := t.TempDir()
+	for _, name := range []string{"icon.png", "myaiwebres/icon.png"} {
+		p := filepath.Join(assets, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("fake png"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	meta := ComponentMetadata{Version: 1, VersionName: "1.0.0", HelpString: "d", IconName: "myaiwebres/icon.png"}
-	if got := BuildDesignerComponentString(meta); !strings.Contains(got, `iconName = "myaiwebres/icon.png"`) {
+	if got := BuildDesignerComponentString(meta, assets); !strings.Contains(got, `iconName = "myaiwebres/icon.png"`) {
 		t.Errorf("mid-name aiwebres/ was cut:\n%s", got)
 	}
 	meta.IconName = "aiwebres/icon.png"
-	if got := BuildDesignerComponentString(meta); !strings.Contains(got, `iconName = "icon.png"`) {
+	if got := BuildDesignerComponentString(meta, assets); !strings.Contains(got, `iconName = "icon.png"`) {
 		t.Errorf("leading aiwebres/ was not stripped:\n%s", got)
 	}
 	meta.IconName = "aiwebres/aiwebres/icon.png"
-	if got := BuildDesignerComponentString(meta); !strings.Contains(got, `iconName = "aiwebres/icon.png"`) {
+	if got := BuildDesignerComponentString(meta, assets); !strings.Contains(got, `iconName = "aiwebres/icon.png"`) {
 		t.Errorf("only one leading prefix should be stripped:\n%s", got)
 	}
+	// Empty icon: no iconName is invented.
 	meta.IconName = ""
-	if got := BuildDesignerComponentString(meta); !strings.Contains(got, `iconName = "icon.png"`) {
-		t.Errorf("empty icon did not default to icon.png:\n%s", got)
+	if got := BuildDesignerComponentString(meta, assets); strings.Contains(got, "iconName") {
+		t.Errorf("empty icon invented an iconName:\n%s", got)
+	}
+	// Named icon, absent from the extracted assets: omitted.
+	meta.IconName = "missing.png"
+	if got := BuildDesignerComponentString(meta, assets); strings.Contains(got, "iconName") {
+		t.Errorf("absent icon kept its iconName:\n%s", got)
+	}
+	// No asset information at all: omitted too — declaring an
+	// icon that may not exist is the bug.
+	meta.IconName = "icon.png"
+	if got := BuildDesignerComponentString(meta, ""); strings.Contains(got, "iconName") {
+		t.Errorf("iconName emitted with no asset information:\n%s", got)
 	}
 }
 

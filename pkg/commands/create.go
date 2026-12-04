@@ -520,6 +520,30 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		iconFailed = true
 		c.lgr.Warn(fmt.Sprintf("Could not copy default icon.png: %v", err))
 	}
+	if iconFailed {
+		// B8R6-01: the up-front stat only proves the icon path
+		// exists, not that the copy landed — a directory at
+		// AIXFY_HOME/icon.png (or any other copy failure) left
+		// hasIcon true, so the scaffold still declared iconName
+		// while assets/ stayed empty and the first build failed
+		// naming the missing icon. The copy outcome is the
+		// signal that matters: re-strip iconName from the
+		// already-written source when the copy failed. A
+		// failure here only warns — the project is otherwise
+		// complete, and the banner below already tells the
+		// user to add their own assets/icon.png.
+		ext := map[string]string{"java": "java", "kotlin": "kt", "xtend": "xtend"}[lang]
+		srcPath := filepath.Join(extPath, pascalCasedName+"."+ext)
+		if data, err := os.ReadFile(srcPath); err == nil {
+			if stripped := stripScaffoldIconName(string(data)); stripped != string(data) {
+				if err := os.WriteFile(srcPath, []byte(stripped), 0644); err != nil {
+					c.lgr.Warn(fmt.Sprintf("Could not remove iconName from the scaffolded source: %v", err))
+				}
+			}
+		} else {
+			c.lgr.Warn(fmt.Sprintf("Could not read the scaffolded source to remove iconName: %v", err))
+		}
+	}
 
 	// The project itself is fully scaffolded at this point — the
 	// editor files are optional extras, regenerable with
@@ -680,7 +704,10 @@ func gitUserName() string {
 // caller keeps the member only when the default icon was found
 // (hasIcon); without an icon file the fresh project must build
 // out of the box, and the user re-adds the member when they add
-// their own assets/icon.png.
+// their own assets/icon.png. B8R6-01: the same strip runs again
+// after the copy attempt when the copy failed — the stat only
+// proves the icon path exists, the copy outcome proves it
+// landed.
 func stripScaffoldIconName(src string) string {
 	return strings.Replace(src, ",\n        iconName = \"icon.png\"", "", 1)
 }

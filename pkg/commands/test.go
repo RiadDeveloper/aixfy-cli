@@ -23,7 +23,10 @@ import (
 //
 // Runs JUnit tests for the extension on a plain JVM — no phone, no
 // Companion. Test sources live in test/, mirroring src/, and are named
-// *Test.java / *Test.kt. They compile against the exact classpath the
+// *Test.java / *Test.kt. Components may be Java, Kotlin or Xtend:
+// `test --init` discovers all three and scaffolds a Java test for an
+// Xtend component (B8R6-02 — the Xtend class compiles to a Java class
+// the Java test calls directly). They compile against the exact classpath the
 // build uses (project deps + provided deps + android.jar + kawa.jar),
 // plus the compiled extension classes, and run under the JUnit Platform
 // Console Standalone runner (one jar, runs JUnit 5 and JUnit 4 tests).
@@ -301,7 +304,7 @@ type componentParam struct {
 
 type componentInfo struct {
 	pkg     string
-	lang    string // "java" or "kotlin"
+	lang    string // "java", "kotlin" or "xtend"
 	class   string
 	methods []componentMethod
 }
@@ -404,6 +407,9 @@ func (tc *TestCommand) runInit(cfg *config.Config, filter string) int {
 		if comp.lang == "kotlin" {
 			content = scaffoldKotlinTest(comp)
 		} else {
+			// Java and Xtend alike: an Xtend component compiles
+			// to a Java class, so the Java test calls it
+			// directly (B8R6-02).
 			content = scaffoldJavaTest(comp)
 		}
 		if err := os.WriteFile(testPath, []byte(content), 0644); err != nil {
@@ -445,6 +451,16 @@ var (
 	// declaration carries its type parameters between `fun` and
 	// the name (fun <T> foo(), fun <T, R> foo()).
 	ktMethodRe = regexp.MustCompile(`(?m)\A\s*(?:(?:public|open|override|internal|protected|final|suspend|actual|expect)\s+)*fun\s+(?:<[^>]*>\s+)?([A-Za-z][A-Za-z0-9_]*)\s*\(`)
+	// Xtend: a def declaration after the @SimpleFunction
+	// annotation (B8R6-02). The return type is optional
+	// (`def int SumAll(...)`, `def SumAll(...)`), and `override`
+	// may precede `def`. The Java scanner finds zero methods
+	// here — Xtend has no `public <Type> name(` shape — so the
+	// scaffold would otherwise emit only the builds() fallback
+	// and never test the component's methods. The optional
+	// return-type group is lazy: on `def SumAll(` it backtracks
+	// to empty so the name group still wins.
+	xtendMethodRe = regexp.MustCompile(`(?m)\A\s*(?:(?:override|public|protected|private|static|final|abstract|def)\s+)*def\s+(?:([A-Za-z][A-Za-z0-9_<>\[\].,? ]*?)\s+)?([A-Za-z][A-Za-z0-9_]*)\s*\(`)
 )
 
 // skipBalancedParens advances past a '(' ... ')' group starting at
@@ -937,7 +953,7 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(path))
-		if ext != ".java" && ext != ".kt" {
+		if ext != ".java" && ext != ".kt" && ext != ".xtend" {
 			return nil
 		}
 		data, err := os.ReadFile(path)
@@ -948,6 +964,15 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 		lang := "java"
 		if ext == ".kt" {
 			lang = "kotlin"
+		} else if ext == ".xtend" {
+			// B8R6-02: Xtend projects were invisible to --init —
+			// the walk skipped every non-.java/.kt file, so a
+			// scaffolded Xtend component reported "no component
+			// found under src/". Xtend declares classes like Java
+			// (`class Foo extends ...`), so the Java class regex
+			// finds the component; only the method scan is
+			// Xtend-specific (`def`, see scanXtendMethods).
+			lang = "xtend"
 		}
 		pkg := ""
 		if m := packageLineRe.FindSubmatch(data); m != nil {
@@ -1018,6 +1043,8 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 			}
 			if lang == "kotlin" {
 				c.methods = scanKotlinMethods(span)
+			} else if lang == "xtend" {
+				c.methods = scanXtendMethods(span)
 			} else {
 				c.methods = scanJavaMethods(span)
 			}
@@ -1042,6 +1069,8 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 			}
 			if lang == "kotlin" {
 				c.methods = scanKotlinMethods(string(data))
+			} else if lang == "xtend" {
+				c.methods = scanXtendMethods(string(data))
 			} else {
 				c.methods = scanJavaMethods(string(data))
 			}
@@ -1260,6 +1289,58 @@ func scanKotlinMethods(src string) []componentMethod {
 				methods = append(methods, componentMethod{
 					name:   m[1],
 					params: parseParamList(params, true),
+				})
+			}
+		}
+		src = src[idx+len("@SimpleFunction"):]
+	}
+	return methods
+}
+
+// scanXtendMethods mirrors scanJavaMethods for Xtend sources
+// (B8R6-02): @SimpleFunction methods are `def` declarations with an
+// optional return type, and Xtend parameters are Java-shaped
+// (`Type name`), so the shared param parsing applies. Annotations
+// between @SimpleFunction and the declaration, and comments between
+// the annotation and its arguments, are skipped exactly as on the
+// Java side.
+func scanXtendMethods(src string) []componentMethod {
+	var methods []componentMethod
+	for idx := nextSimpleFunctionIndex(src); idx != -1; idx = nextSimpleFunctionIndex(src) {
+		rest := src[idx+len("@SimpleFunction"):]
+		rest = strings.TrimLeft(rest, " \t")
+		rest = skipWhitespaceAndComments(rest)
+		if strings.HasPrefix(rest, "(") {
+			end := skipBalancedParens(rest, 0)
+			if end < 0 {
+				// Unbalanced parens in one annotation must not
+				// abort the whole scan: skip this occurrence
+				// and keep looking for the next method.
+				src = src[idx+len("@SimpleFunction"):]
+				continue
+			}
+			rest = rest[end:]
+		}
+		// Another annotation may sit between @SimpleFunction
+		// and the declaration (@Deprecated, say): skip it so
+		// the method is still recognised.
+		rest = skipAnnotations(rest)
+		rest = skipWhitespaceAndComments(rest)
+		if m := xtendMethodRe.FindStringSubmatch(rest); m != nil {
+			// Find the '(' that opens the parameter list.
+			parenIdx := strings.Index(rest, "(")
+			if parenIdx >= 0 {
+				params, end := methodParams(rest, parenIdx)
+				if end < 0 {
+					// Unbalanced parens in this method's
+					// parameter list: skip the method, keep
+					// scanning the rest.
+					src = src[idx+len("@SimpleFunction"):]
+					continue
+				}
+				methods = append(methods, componentMethod{
+					name:   m[2],
+					params: parseParamList(params, false),
 				})
 			}
 		}

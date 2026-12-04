@@ -23,6 +23,40 @@ type FastConfig struct {
 	KotlinVersion string   `yaml:"kotlin_version"`
 }
 
+// stripMissingFastIconNames applies the Rush icon rule (M8R4-02)
+// to a migrated Fast project (B8R6-03): Fast copies sources
+// verbatim, so a @DesignerComponent naming an icon that never
+// landed in the destination's assets/ must lose the member, or
+// the migrated project fails its first build. Each dropped icon
+// warns with the same wording Rush uses.
+func stripMissingFastIconNames(destProjectDir string) error {
+	srcDir := filepath.Join(destProjectDir, "src")
+	if _, err := os.Stat(srcDir); err != nil {
+		return nil
+	}
+	return filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if !hasExtFold(d.Name(), ".java") && !hasExtFold(d.Name(), ".kt") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("failed to read migrated source %s: %v", path, err)
+		}
+		stripped, dropped := stripMissingRushIconName(string(data), destProjectDir)
+		if dropped == "" {
+			return nil
+		}
+		fmt.Fprintf(os.Stderr, "warning: @DesignerComponent iconName %q not found in the migrated project — the migrated extension will have no icon\n", dropped)
+		if err := os.WriteFile(path, []byte(stripped), 0644); err != nil {
+			return fmt.Errorf("failed to strip missing iconName from %s: %v", path, err)
+		}
+		return nil
+	})
+}
+
 // MigrateFast migrates a legacy FAST extension project to the AIXFY layout.
 func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd string, providedJars []string, providedSources []string) (dest string, err error) {
 	// 1. Read fast.yml
@@ -153,6 +187,18 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		if err := CopyDir(srcOut, filepath.Join(destProjectDir, "out")); err != nil {
 			return "", fmt.Errorf("failed to copy out folder: %v", err)
 		}
+	}
+
+	// B8R6-03: Fast copies sources verbatim, so a source declaring
+	// iconName = "icon.png" with no icon in the migrated assets/
+	// used to migrate as-is and fail its first build — the Rush
+	// rule (M8R4-02) applied to the copied sources. Strip the
+	// member from every migrated source whose named icon is absent
+	// from the destination's assets/, with the same "will have no
+	// icon" warning Rush prints. The copies above already landed,
+	// so the check reads the destination, not the Fast original.
+	if err := stripMissingFastIconNames(destProjectDir); err != nil {
+		return "", err
 	}
 
 	// 2. Map dependencies
