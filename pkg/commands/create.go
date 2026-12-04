@@ -275,8 +275,8 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 				} else {
 					if jar != "" {
 						providedDepSourcesMap[filepath.ToSlash(jar)] = filepath.ToSlash(art.SourcesJar)
+						providedDepSources = append(providedDepSources, art.SourcesJar)
 					}
-					providedDepSources = append(providedDepSources, art.SourcesJar)
 				}
 			}
 		}

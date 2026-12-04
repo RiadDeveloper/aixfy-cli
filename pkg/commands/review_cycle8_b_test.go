@@ -111,6 +111,9 @@ func TestCycle8B_CreateNonTTYErrorNamesOnlyMissing(t *testing.T) {
 // B8-03: a stale provided-deps box entry (file deleted) must not
 // land in any editor file of a fresh project, and the warning must
 // name the coordinate and the dead path.
+// B8R2-01: the same holds for the entry's sources jar when it still
+// exists on disk — a stale binary jar's orphaned sources jar must
+// not land in any editor file either.
 func TestCycle8B_CreateSkipsStaleProvidedJar(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AIXFY_HOME", home)
@@ -125,10 +128,17 @@ func TestCycle8B_CreateSkipsStaleProvidedJar(t *testing.T) {
 	}
 	// A box entry pointing at a path that was never created — the
 	// shape a deleted test temp dir (or a moved cache) leaves.
+	// B8R2-01: the artifact also carries a sources jar that DOES
+	// still exist on disk, so the stale binary's orphaned sources
+	// must not leak into any editor file either.
 	dead := filepath.Join(t.TempDir(), "kotlin-stdlib-2.4.21.jar")
+	sources := filepath.Join(t.TempDir(), "kotlin-stdlib-2.4.21-sources.jar")
+	if err := os.WriteFile(sources, []byte("fake sources jar"), 0o644); err != nil {
+		t.Fatalf("write sources jar: %v", err)
+	}
 	stale := resolver.Artifact{
 		Coordinate: "org.jetbrains.kotlin:kotlin-stdlib:2.4.21", Scope: resolver.ScopeProvided,
-		ArtifactFile: dead, Packaging: "jar",
+		ArtifactFile: dead, Packaging: "jar", SourcesJar: sources,
 	}
 	if err := lib.Ai2ProvidedDepsBox.PutAll(map[string]resolver.Artifact{
 		stale.Coordinate: stale,
@@ -159,6 +169,9 @@ func TestCycle8B_CreateSkipsStaleProvidedJar(t *testing.T) {
 		}
 		if strings.Contains(string(data), dead) {
 			t.Errorf("dead path %s leaked into %s", dead, f)
+		}
+		if strings.Contains(string(data), sources) {
+			t.Errorf("orphaned sources jar %s leaked into %s", sources, f)
 		}
 	}
 }
