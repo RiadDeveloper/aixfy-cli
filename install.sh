@@ -1297,7 +1297,9 @@ cp "$STAGE/aixfy" "$INSTALL_DIR/aixfy.new"
 chmod 755 "$INSTALL_DIR/aixfy.new"
 # Back the old binary up before replacing it, so a refused install
 # below can restore it along with the tool tree (M-3). The backup
-# is deleted once the R-22 gate passes.
+# is deleted only once the final --help verification passes
+# (C8R8-01), not after the R-22 gate — so a final-check refusal can
+# still restore the previous binary.
 if [ -f "$INSTALL_DIR/aixfy" ]; then mv "$INSTALL_DIR/aixfy" "$INSTALL_DIR/aixfy.old"; PREVIOUS_INSTALL=true; fi
 mv "$INSTALL_DIR/aixfy.new" "$INSTALL_DIR/aixfy"
 # The shipped icon is installed only when there is none yet: in a
@@ -1353,9 +1355,10 @@ for sub in platform runtime compilers optimizers tools; do
       exit 1
     fi
     # M-3: the .old backup is NOT deleted here any more. It is kept
-    # until the R-22 doctor gate below passes, so a refused install
-    # can restore the previous tool tree; the gate's success path
-    # deletes the backups.
+    # until the final --help verification passes (C8R8-01), so any
+    # refused install — at the R-22 gate or at the final check —
+    # can restore the previous tool tree; the backups are deleted
+    # only after that final check passes.
   fi
 done
 # R2-J4: the signed tools manifest (+sig), when the stage carries
@@ -1372,8 +1375,8 @@ if [ -f "$STAGE/.aixfy-tools-manifest.json" ]; then
   # The old manifest is backed up first, so even a copy failure
   # here restores the previous manifest instead of leaving new
   # tools under the old manifest (or vice versa). The .bak files
-  # are kept until the R-22 gate below passes (M-3), not deleted
-  # here.
+  # are kept until the final --help verification passes (M-3,
+  # C8R8-01), not deleted here.
   if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json" ]; then cp "$INSTALL_DIR/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json.bak"; MANIFEST_BAK=true; fi
   if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig" ]; then cp "$INSTALL_DIR/.aixfy-tools-manifest.json.sig" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak"; MANIFEST_SIG_BAK=true; fi
   if ! cp "$STAGE/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json"; then

@@ -38,13 +38,21 @@ unless `--force` is given. Before that self-check, the installer runs the
 installed `aixfy doctor` and refuses the install when the signed tools
 manifest does not match the installed tool tree — a stale or wrong-version
 manifest used to install "successfully" and only fail later at the first
-build. A refused install restores the previous install (the installer keeps
-its backups until this gate passes). A missing or unsigned manifest only
-warns (old releases ship neither), and other doctor failures that leave the manifest check intact (no JDK
-yet, no network) never refuse the install. If the installer staged a manifest but doctor reports no manifest check at all, the install is likewise refused and rolled back — the gate cannot verify the tree, so it does not proceed blind. That happens, for example, when the processor jar itself is missing from the staged tree: doctor's manifest check bails out then, and the refusal prints doctor's fail lines so the cause is named instead of a misleading "fix the release files". A good manifest prints
+build. A refused install restores the previous install: the installer keeps
+its backups until the final `--help` verification passes, so a refusal at
+that last check restores the previous install too. A missing or unsigned
+manifest only warns (old releases ship neither), and other doctor failures
+that leave the manifest check intact (no JDK yet, no network) never refuse
+the install — except a doctor failure naming a jar that is not a valid jar
+file, which refuses: doctor's manifest check only verifies the manifest
+signature plus the processor jar hash, so a corrupt jar (for example the
+category-check jar) can print a ✓ manifest line and still refuse on its own
+✗ line. If the installer staged a manifest but doctor reports no manifest check at all, the install is likewise refused and rolled back — the gate cannot verify the tree, so it does not proceed blind. That happens, for example, when the processor jar itself is missing from the staged tree: doctor's manifest check bails out then, and the refusal prints doctor's fail lines so the cause is named instead of a misleading "fix the release files". A good manifest prints
 `Verified: signed tools manifest matches the installed tool tree.`
 The installer then verifies itself: it runs the
-installed `aixfy --help` from a fresh shell in an unrelated directory.
+installed `aixfy --help` from a fresh shell in an unrelated directory; if
+that check fails, the install is likewise refused and the previous install
+restored.
 
 ### PATH
 

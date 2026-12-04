@@ -836,12 +836,13 @@ function Restore-Exe {
 }
 
 # Restore-Install: restore the previous install after a failure
-# past the point of no return (a swap-loop failure, or the R-22
-# doctor gate refusing the install). The gate runs AFTER the
+# past the point of no return (a swap-loop failure, the R-22
+# doctor gate refusing the install, or the final --help check
+# refusing it). The gate runs AFTER the
 # tool-dir swaps, so a refused install used to leave the new
 # (mismatched) tool tree under the old manifest and every later
-# build failed; the .old backups are kept until the gate passes
-# (see below), so the old tree can come back here. Any .old
+# build failed; the .old backups are kept until the final --help
+# verification passes (see below), so the old tree can come back here. Any .old
 # present was made by this run -- the pre-swap check below refuses
 # when one is left over from an earlier run -- so restoring every
 # .old found is safe. Best effort throughout: one unrestorable
@@ -935,7 +936,9 @@ Copy-Item (Join-Path $Stage "aixfy.exe") $newExe -Force
 $exeTarget = Join-Path $InstallDir "aixfy.exe"
 # Back the old binary up before replacing it, so a refused install
 # below can restore it along with the tool tree (M-3). The backup
-# is deleted once the R-22 gate passes.
+# is deleted only once the final --help verification passes
+# (C8R8-01), not after the R-22 gate -- so a final-check refusal can
+# still restore the previous binary.
 if (Test-Path $exeTarget) { Move-Item $exeTarget $oldExe; $script:PreviousInstall = $true }
 try {
     Move-Item $newExe $exeTarget -Force
@@ -1005,9 +1008,10 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
             throw
         }
         # M-3: the .old backup is NOT deleted here any more. It is
-        # kept until the R-22 doctor gate below passes, so a refused
-        # install can restore the previous tool tree; the gate's
-        # success path deletes the backups.
+        # kept until the final --help verification passes (C8R8-01),
+        # so any refused install -- at the R-22 gate or at the final
+        # check -- can restore the previous tool tree; the backups
+        # are deleted only after that final check passes.
     }
 }
 # R2-J4: the signed tools manifest (+sig), when the stage carries it
@@ -1029,8 +1033,8 @@ if (Test-Path $stageManifest) {
     # The old manifest is backed up first, so even a copy failure
     # here restores the previous manifest instead of leaving new
     # tools under the old manifest (or vice versa). The .bak files
-    # are kept until the R-22 gate below passes (M-3), not deleted
-    # here.
+    # are kept until the final --help verification passes (M-3,
+    # C8R8-01), not deleted here.
     if (Test-Path $installedManifest) { Copy-Item $installedManifest $manifestBak -Force; $ManifestBakCreated = $true }
     if (Test-Path $installedManifestSig) { Copy-Item $installedManifestSig $manifestSigBak -Force; $ManifestSigBakCreated = $true }
     try {
