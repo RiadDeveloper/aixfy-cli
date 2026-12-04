@@ -23,7 +23,12 @@ ROOT="${1:-$REPO_ROOT}"
 MANIFEST="$ROOT/.aixfy-tools-manifest.json"
 
 source "$REPO_ROOT/scripts/jar-security-keys.sh"
-jarsec_check_keys
+# C8R2-02: the manifest path needs only the Ed25519 keypair — the
+# manifest-only check, not the full six-file check (which also
+# requires the jarsigner keystore + HMAC files that this step never
+# uses). A machine with Ed25519 keys but no keystore must still
+# get a signed manifest.
+jarsec_check_manifest_keys
 
 python3 - "$ROOT" "$MANIFEST" <<'EOF'
 import hashlib, json, os, sys

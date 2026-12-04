@@ -1264,15 +1264,30 @@ if [ -n "$manifest_line" ]; then
       ;;
   esac
 else
-  # C8-06: this run installed a manifest, so a missing manifest
-  # line means doctor produced no verdict at all (crashed or
-  # truncated output) — the gate is blind, not manifest-less.
-  # Refuse + roll back like the other gate refusals above (the
-  # ✗/⚠ jar-security checks already ran, so reaching here with a
-  # staged manifest leaves only the blind-gate case). The warning
-  # below stays for the genuinely manifest-less case.
+  # C8-06 / C8R2-01: this run installed a manifest, so a missing
+  # manifest line means the gate has no verdict to read — but that
+  # is NOT only the blind-gate case (doctor crashed / output
+  # truncated). Doctor's manifest check also bails out when the
+  # processor jar itself cannot be resolved, and then doctor DOES
+  # report the cause — as a fail line with a "missing:" detail
+  # ("✗ Annotation processor jar — missing: ..."), which carries
+  # no "jar security:" prefix, so neither filter above fires and
+  # the run lands here. Refuse + roll back like the other gate
+  # refusals above, but print doctor's fail lines (or the whole
+  # captured output when there are none) with the refusal, so the
+  # real cause reaches the operator instead of a misleading "fix
+  # the release files". The warning below stays for the genuinely
+  # manifest-less case.
   if [ "$MANIFEST_INSTALLED" = true ]; then
     echo "Error: the installer staged a signed tools manifest but doctor reported no manifest check — the gate cannot verify the installed tool tree."
+    fail_lines="$(printf '%s\n' "$doctor_out" | grep '✗' || true)"
+    if [ -n "$fail_lines" ]; then
+      echo "Doctor reported these failures (this also happens when the processor jar itself is missing from the staged tree — doctor's manifest check bails out then):"
+      printf '%s\n' "$fail_lines"
+    else
+      echo "Doctor output:"
+      printf '%s\n' "$doctor_out"
+    fi
     echo "Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
     rollback_install
     exit 1

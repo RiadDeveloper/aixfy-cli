@@ -224,7 +224,10 @@ echo "==> All bundled tools present."
 # not fail for lack of keys; a manifest-less dist/ installs with
 # a warning, like an old release.
 echo "==> Regenerating signed tools manifest into dist/..."
-if (source "$AIXFY_HOME/scripts/jar-security-keys.sh" && jarsec_check_keys) >/dev/null 2>&1; then
+# C8R2-02: gate on the manifest-only key check — manifest signing
+# uses only the Ed25519 keypair, so a machine with those keys but
+# no jarsigner keystore must still get a signed manifest.
+if (source "$AIXFY_HOME/scripts/jar-security-keys.sh" && jarsec_check_manifest_keys) >/dev/null 2>&1; then
     if "$AIXFY_HOME/scripts/regenerate-tools-manifest.sh" "$DIST_DIR"; then
         echo "==> Signed tools manifest written to dist/.aixfy-tools-manifest.json"
     else

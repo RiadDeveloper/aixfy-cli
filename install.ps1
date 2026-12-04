@@ -929,17 +929,29 @@ if ($manifestLine) {
         Write-Host "Verified: signed tools manifest matches the installed tool tree."
     }
 } else {
-    # C8-06: this run installed a manifest, so a missing manifest
-    # line means doctor produced no verdict at all (crashed or
-    # truncated output) -- the gate is blind, not manifest-less.
-    # Refuse + roll back like the other gate refusals above (the
-    # fail-mark / warn-mark jar-security checks already ran, so
-    # reaching here with a staged manifest leaves only the
-    # blind-gate case). The warning below stays for the genuinely
-    # manifest-less case.
+    # C8-06 / C8R2-01: this run installed a manifest, so a missing
+    # manifest line means the gate has no verdict to read -- but
+    # that is NOT only the blind-gate case (doctor crashed /
+    # truncated output). Doctor's manifest check also bails out
+    # when the processor jar itself cannot be resolved, and then
+    # doctor DOES report the cause -- as a fail line with a
+    # "missing:" detail ("Annotation processor jar -- missing:
+    # ..."), which carries no "jar security:" prefix, so neither
+    # filter above fires and the run lands here. Refuse + roll back
+    # like the other gate refusals above, but print doctor's fail
+    # lines (or the whole captured output when there are none)
+    # with the refusal, so the real cause reaches the operator
+    # instead of a misleading "fix the release files". The warning
+    # below stays for the genuinely manifest-less case.
     if ($ManifestInstalled) {
+        $failLines = ($doctorOut -split "`n") | Where-Object { $_ -match $failMark }
+        if ($failLines) {
+            $doctorDetail = "Doctor reported these failures (this also happens when the processor jar itself is missing from the staged tree -- doctor's manifest check bails out then):`n$($failLines -join "`n")"
+        } else {
+            $doctorDetail = "Doctor output:`n$doctorOut"
+        }
         Restore-Install
-        throw "The installer staged a signed tools manifest but doctor reported no manifest check -- the gate cannot verify the installed tool tree. Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+        throw "The installer staged a signed tools manifest but doctor reported no manifest check -- the gate cannot verify the installed tool tree. $doctorDetail Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
     }
     Write-Host "Warning: could not probe the signed tools manifest (doctor reported no manifest check) -- own jars run without the manifest hash check."
 }

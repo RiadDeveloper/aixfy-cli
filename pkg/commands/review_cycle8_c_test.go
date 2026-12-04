@@ -326,7 +326,10 @@ func TestPackageShC8ManifestIntoDist(t *testing.T) {
 	shText := string(sh)
 	for _, want := range []string{
 		`regenerate-tools-manifest.sh" "$DIST_DIR"`,
-		`jarsec_check_keys`,
+		// C8R2-02: the gate is the manifest-only check now — the
+		// manifest path uses only the Ed25519 keypair, never the
+		// jarsigner keystore the full check requires.
+		`jarsec_check_manifest_keys`,
 		"Signing keys not available",
 	} {
 		if !strings.Contains(shText, want) {
@@ -394,8 +397,10 @@ func TestRegenerateToolsManifestIntoDist(t *testing.T) {
 	javaHome := filepath.Dir(filepath.Dir(javaReal))
 
 	keyDir := c8ThrowawayKeyDir(t)
-	// Dummy jarsigner keystore + passfile: jarsec_check_keys only
-	// checks they exist; the manifest path never uses them.
+	// Dummy jarsigner keystore + passfile: the manifest path never
+	// uses them (C8R2-02 — regenerate now gates on the manifest-only
+	// Ed25519 check), but keep them present so this test still
+	// proves the full-check files are not needed either way.
 	ks := filepath.Join(t.TempDir(), "keystore.p12")
 	if err := os.WriteFile(ks, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)

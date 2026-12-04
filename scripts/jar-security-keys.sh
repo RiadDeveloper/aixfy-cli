@@ -61,6 +61,33 @@ jarsec_check_keys() {
   fi
 }
 
+# Manifest-only key check (C8R2-02): manifest signing
+# (jarsec_sign_manifest) uses only the Ed25519 private key and
+# verification (jarsec_verify_manifest) only the Ed25519 public
+# key — the jarsigner keystore and the HMAC files are never
+# touched by the manifest path. The manifest-generation gate
+# (package.sh, scripts/regenerate-tools-manifest.sh) must use THIS
+# check, not the full jarsec_check_keys above: on a machine with
+# the Ed25519 keys but no keystore (a fresh clone — the keystore
+# is gitignored and hand-copied separately from the keys) the full
+# check refuses a step that would have succeeded. Keep the full
+# check where jars are actually signed (jarsec_sign_jar,
+# jarsec_generate_token_secret, jarsec_mint_token, and the
+# rebuild-*.sh / release.sh callers).
+jarsec_check_manifest_keys() {
+  local missing=0
+  for f in ed25519-private.pem ed25519-public.pem; do
+    if [ ! -f "$KEY_DIR/$f" ]; then
+      echo "jar-security: missing key file: $KEY_DIR/$f" >&2
+      missing=1
+    fi
+  done
+  if [ "$missing" -eq 1 ]; then
+    echo "jar-security: refusing to build without the signing keys (see docs/jar-security.md)" >&2
+    return 1
+  fi
+}
+
 # Raw Ed25519 public key (32 bytes), base64, no newlines.
 # Ed25519 SPKI DER is 44 bytes: a 12-byte prefix + the 32-byte key.
 # base64 via openssl, not the base64(1) tool: macOS base64 has no -w flag

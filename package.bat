@@ -240,12 +240,21 @@ echo ==^> All bundled tools present.
 :: — packaging must not fail for lack of keys; a manifest-less
 :: dist\ installs with a warning, like an old release. The
 :: regenerate script itself is bash, so without bash on PATH this
-:: step is skipped the same way.
+:: step is skipped the same way. C8R2-02: the manifest path needs
+:: only the Ed25519 keypair, so only those two files are checked
+:: here (a machine with them but no keystore / HMAC files must
+:: still get a signed manifest). The checked dir is also handed to
+:: the bash step as AIXFY_KEY_DIR (forward slashes, so Git Bash
+:: reads it as-is): the script resolves keys under Git Bash $HOME
+:: by default, which need not be %USERPROFILE% — a HOME override
+:: used to make this check pass and the regenerate step fail, both
+:: landing in the same warn-and-skip. With AIXFY_KEY_DIR set, the
+:: script uses exactly the location checked above.
 echo ==^> Regenerating signed tools manifest into dist\...
 set "KEY_DIR=%USERPROFILE%\.config\aixfy\jar-security"
 if defined AIXFY_KEY_DIR set "KEY_DIR=%AIXFY_KEY_DIR%"
 set "KEYS_OK=1"
-for %%k in (ed25519-private.pem ed25519-public.pem hmac-secret.b64 hmac-kid) do (
+for %%k in (ed25519-private.pem ed25519-public.pem) do (
     if not exist "%KEY_DIR%\%%k" set "KEYS_OK=0"
 )
 where bash >nul 2>&1
@@ -258,6 +267,7 @@ if %errorlevel% neq 0 (
     set "DIST_FWD=!DIST_ABS:\=/!"
     set "SCRIPT_FWD=%AIXFY_HOME%scripts\regenerate-tools-manifest.sh"
     set "SCRIPT_FWD=!SCRIPT_FWD:\=/!"
+    set "AIXFY_KEY_DIR=!KEY_DIR:\=/!"
     bash "!SCRIPT_FWD!" "!DIST_FWD!"
     if !errorlevel! neq 0 (
         echo [WARNING] Failed to regenerate the tools manifest into dist\ — install.ps1 -FromDir dist\ will install without manifest enforcement.
