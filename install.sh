@@ -517,11 +517,45 @@ verify_checksum() {
 # C5-L6: capped at 10 MiB like github_small — the release JSON
 # was the one small download with no size cap, and an unbounded
 # body would stream into the install for the whole 30 s.
+# C8R4-02: the HTTP status is recorded in GITHUB_API_STATUS (000
+# when the request never reached GitHub) — the callers need it to
+# tell "no such release" (404) from an auth failure (401/403),
+# which used to be conflated into one "is the repo private?"
+# message. The body still goes to stdout and the exit code is
+# still curl's, so the `if ! github_api ...` call sites are
+# unchanged: curl writes the body to a temp file and -w prints
+# the status, which is captured here instead of landing in the
+# release JSON.
 github_api() {
+  GITHUB_API_STATUS=000
+  local _tmp _code _rc
+  _tmp="$(mktemp)" || return 1
   if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com$1"
+    _code=$(curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" -o "$_tmp" -w '%{http_code}' "https://api.github.com$1"); _rc=$?
   else
-    curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Accept: application/vnd.github+json" "https://api.github.com$1"
+    _code=$(curl -fsSL --connect-timeout 30 --max-time 30 --max-filesize 10485760 -H "Accept: application/vnd.github+json" -o "$_tmp" -w '%{http_code}' "https://api.github.com$1"); _rc=$?
+  fi
+  GITHUB_API_STATUS="${_code:-000}"
+  if [ -s "$_tmp" ]; then cat "$_tmp"; fi
+  rm -f "$_tmp"
+  return "$_rc"
+}
+
+# github_fetch_error <primary-status> <mirror-status> <notfound-msg> <auth-msg>:
+# the error for a release lookup that failed on both repos
+# (C8R4-02). A 404 on both means the release/tag does not exist —
+# say so plainly: a token cannot help, and the old "is the repo
+# private?" hint sent the user chasing auth for a mistyped
+# version. A 401/403 on either keeps the token hint; anything
+# else names the statuses so a network failure is diagnosable.
+github_fetch_error() {
+  local _primary="$1" _mirror="$2" _notfound="$3" _auth="$4"
+  if [ "$_primary" = "404" ] && [ "$_mirror" = "404" ]; then
+    echo "Error: $_notfound"
+  elif [ "$_primary" = "401" ] || [ "$_primary" = "403" ] || [ "$_mirror" = "401" ] || [ "$_mirror" = "403" ]; then
+    echo "Error: $_auth"
+  else
+    echo "Error: could not reach the GitHub release API (HTTP $_primary / $_mirror) — check the network and try again."
   fi
 }
 
@@ -894,9 +928,10 @@ else
     echo "Finding the latest release ..."
     RELEASE_JSON="$STAGE/release.json"
     if ! github_api "/repos/$REPO/releases/latest" > "$RELEASE_JSON"; then
+      _api_primary="$GITHUB_API_STATUS"
       echo "Warning: could not fetch the latest release from $REPO — trying the aixfy-cli mirror ..."
       if ! github_api "/repos/$MIRROR_REPO/releases/latest" > "$RELEASE_JSON"; then
-        echo "Error: could not reach the GitHub release API (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
+        github_fetch_error "$_api_primary" "$GITHUB_API_STATUS" "neither $REPO nor $MIRROR_REPO has any release yet — there is no latest release to install." "could not reach the GitHub release API (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
         exit 1
       fi
     fi
@@ -911,9 +946,10 @@ else
     echo "Installing $VERSION ..."
     RELEASE_JSON="$STAGE/release.json"
     if ! github_api "/repos/$REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
+      _api_primary="$GITHUB_API_STATUS"
       echo "Warning: could not fetch release $VERSION from $REPO — trying the aixfy-cli mirror ..."
       if ! github_api "/repos/$MIRROR_REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
-        echo "Error: could not fetch release $VERSION from GitHub (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
+        github_fetch_error "$_api_primary" "$GITHUB_API_STATUS" "could not fetch release $VERSION from GitHub — no release $VERSION exists on either repo ($REPO or $MIRROR_REPO). Check the version number; a token cannot help, the tag does not exist." "could not fetch release $VERSION from GitHub (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
         exit 1
       fi
     fi

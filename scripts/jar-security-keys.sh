@@ -113,6 +113,25 @@ jarsec_check_release_manifest_keys() {
     echo "jar-security: refusing to build without the signing keys (see docs/jar-security.md)" >&2
     return 1
   fi
+  # C8R4-01: the release manifest writer stamps the kid verbatim
+  # into JSON ("key_id": "<kid>"), so a kid with a quote, a
+  # backslash or a newline passes the existence-only check above
+  # and ships a signed-but-unparseable manifest — signed over the
+  # raw bytes, so sign/verify still pass, and the smoke test never
+  # parses the key_id line. Reject unsafe kids here, with the same
+  # charset guard jarsec_generate_token_secret / jarsec_mint_token
+  # use ([A-Za-z0-9_.-]) — this gate already runs before either
+  # writer, so both manifests are covered. An EMPTY kid stays
+  # allowed: the Go verifier treats it as "verify against the
+  # single embedded key", so it is not unsafe, only unusual.
+  local kid
+  kid="$(jarsec_kid)" || return 1
+  case "$kid" in
+    *[!A-Za-z0-9_.-]*)
+      echo "jar-security: unsafe hmac-kid in $KEY_DIR/hmac-kid — use only letters, digits, '.', '_' and '-' (a quote, backslash or newline would ship an unparseable manifest)" >&2
+      return 1
+      ;;
+  esac
 }
 
 # Raw Ed25519 public key (32 bytes), base64, no newlines.

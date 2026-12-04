@@ -1307,14 +1307,34 @@ func buildToolsExeName(tool, goos string) string {
 	return tool
 }
 
+// defaultHomeSDKRoot is the Android Studio default SDK root on
+// Linux, ~/Android/Sdk — read from the user home, never a
+// hardcoded /home/... prefix, so it follows the user no matter
+// where their profile lives. A stock Studio install sets no
+// ANDROID_HOME, so without this probe a default install is
+// invisible to build-tools/aidl discovery — the exact gap the
+// Windows (%LOCALAPPDATA%\Android\Sdk) and macOS
+// (~/Library/Android/sdk) probes were added to fix. It lives
+// here, not in native.go next to those two, because this batch
+// (M8R4-01) may only touch apk.go/aidl.go/doctor.go; NDK
+// discovery already probes this same root unconditionally (see
+// findNDKWithPathForGOOS). "" when the home directory cannot be
+// resolved.
+func defaultHomeSDKRoot() string {
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, "Android", "Sdk")
+	}
+	return ""
+}
+
 // findBuildToolsBinary locates a binary from the Android SDK
 // build-tools — the same probe order as findAidlTool: the SDK
 // from ANDROID_HOME/ANDROID_SDK_ROOT, then the Android Studio
-// default SDK root on Windows (%LOCALAPPDATA%\Android\Sdk) and
-// on macOS (~/Library/Android/sdk), then PATH, then a bundled
-// build-tools/ in the tool tree. The highest build-tools version
-// wins. A missing tool fails loudly naming every place checked
-// and how to install it.
+// default SDK root (~/Android/Sdk on Linux,
+// %LOCALAPPDATA%\Android\Sdk on Windows, ~/Library/Android/sdk
+// on macOS), then PATH, then a bundled build-tools/ in the tool
+// tree. The highest build-tools version wins. A missing tool
+// fails loudly naming every place checked and how to install it.
 func findBuildToolsBinary(fs *services.FileService, tool, goos string) (string, error) {
 	return findBuildToolsPathForGOOS(fs, tool, goos, false)
 }
@@ -1363,6 +1383,21 @@ func findBuildToolsPathForGOOS(fs *services.FileService, name, goos string, isJa
 				if tool := findInBuildTools(filepath.Join(sdkRoot, "build-tools"), exeName, isJar); tool != "" {
 					return tool, nil
 				}
+			}
+		}
+		// M8R4-01: the Android Studio default SDK root
+		// (~/Android/Sdk) — the same root NDK discovery already
+		// probes (findNDKWithPathForGOOS). A stock Studio
+		// install on Linux sets no ANDROID_HOME, so without
+		// this probe a default install's build-tools were
+		// invisible and `aixfy apk` failed with "aapt2 not
+		// found" while the tools sat right there. Probed on
+		// every desktop OS, like the NDK does — a ~/Android/Sdk
+		// on Windows/macOS is unusual but harmless to check.
+		if sdkRoot := defaultHomeSDKRoot(); sdkRoot != "" {
+			checked = append(checked, "~/Android/Sdk="+sdkRoot)
+			if tool := findInBuildTools(filepath.Join(sdkRoot, "build-tools"), exeName, isJar); tool != "" {
+				return tool, nil
 			}
 		}
 		if goos == "windows" {

@@ -465,6 +465,20 @@ New-Item -ItemType Directory -Path $Stage | Out-Null
 # success path removes it explicitly below. The install lock goes
 # with it (C4-L6).
 trap {
+    # C8R4-03: restore the previous install too -- a terminating
+    # error after the swap (e.g. the R-22 doctor call on a binary
+    # that cannot launch) used to leave the broken new tree in
+    # place with the .old backups behind, which the next run
+    # refuses outright. Restore-Install is a no-op when nothing
+    # was swapped yet (no .old exists), so calling it here is
+    # safe for failures before the swap as well. It runs before
+    # the lock release so the rollback itself stays under the
+    # lock. The Get-Command guard is load-bearing: this trap is
+    # defined before Restore-Install, and PowerShell does not
+    # hoist function definitions -- a failure before that
+    # definition runs would otherwise make the trap itself fail
+    # on an unknown command.
+    if (Get-Command Restore-Install -ErrorAction SilentlyContinue) { Restore-Install }
     if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue }
     Release-InstallLock
     break
@@ -504,6 +518,21 @@ if ($FromDir) {
     # aixfy-cli mirror, identical assets); if the primary has no
     # release (it vanished twice before), fall back to the mirror.
     $MirrorRepo = "RiadDeveloper/aixfy-cli"
+    # C8R4-02: the error for a release lookup that failed on both
+    # repos. A 404 on both means the release/tag does not exist --
+    # say so plainly: a token cannot help, and the old "is the
+    # repo private?" hint sent the user chasing auth for a
+    # mistyped version. A 401/403 on either keeps the token hint;
+    # anything else names the statuses. The statuses come from
+    # Get-Release, which records the last HTTP status in
+    # $script:GetReleaseStatus (0 when the request never reached
+    # GitHub).
+    function Get-ReleaseFetchError {
+        param([int]$PrimaryStatus, [int]$MirrorStatus, [string]$NotFound, [string]$Auth)
+        if (($PrimaryStatus -eq 404) -and ($MirrorStatus -eq 404)) { return $NotFound }
+        if (($PrimaryStatus -eq 401) -or ($PrimaryStatus -eq 403) -or ($MirrorStatus -eq 401) -or ($MirrorStatus -eq 403)) { return $Auth }
+        return "Could not reach the GitHub release API (HTTP $PrimaryStatus / $MirrorStatus) -- check the network and try again."
+    }
     function Get-Release {
         param([string]$RepoName, [string]$Tag)
         $uri = if ($Tag) { "https://api.github.com/repos/$RepoName/releases/tags/$Tag" } else { "https://api.github.com/repos/$RepoName/releases/latest" }
@@ -516,8 +545,18 @@ if ($FromDir) {
         try {
             Invoke-WebRequest -Uri $uri -Headers (Get-ApiHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile $releaseFile
             Test-DownloadSize -File $releaseFile -MaxBytes 10485760 -Label "release JSON"
+            $script:GetReleaseStatus = 200
             return Get-Content -Path $releaseFile -Raw | ConvertFrom-Json
         } catch {
+            # C8R4-02: record the HTTP status before returning
+            # $null -- every failure used to look the same, so a
+            # mistyped version was misdiagnosed as an auth
+            # problem. 0 means the request never reached GitHub
+            # (network failure, not an HTTP status).
+            $script:GetReleaseStatus = 0
+            if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+                $script:GetReleaseStatus = [int]$_.Exception.Response.StatusCode
+            }
             return $null
         } finally {
             if (Test-Path $releaseFile) { Remove-Item $releaseFile -Force -ErrorAction SilentlyContinue }
@@ -526,15 +565,17 @@ if ($FromDir) {
     if (-not $Version) {
         Write-Host "Finding the latest release ..."
         $release = Get-Release $Repo ""
+        $primaryStatus = $script:GetReleaseStatus
         if (-not $release) { $release = Get-Release $MirrorRepo "" }
-        if (-not $release) { throw "Could not determine the latest release (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN)." }
+        if (-not $release) { throw (Get-ReleaseFetchError $primaryStatus $script:GetReleaseStatus "Neither $Repo nor $MirrorRepo has any release yet -- there is no latest release to install." "Could not determine the latest release (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN).") }
         $Version = $release.tag_name
         if (-not $Version) { throw "Could not determine the latest release (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN)." }
     } else {
         Write-Host "Installing $Version ..."
         $release = Get-Release $Repo $Version
+        $primaryStatus = $script:GetReleaseStatus
         if (-not $release) { $release = Get-Release $MirrorRepo $Version }
-        if (-not $release) { throw "Could not fetch release $Version (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN)." }
+        if (-not $release) { throw (Get-ReleaseFetchError $primaryStatus $script:GetReleaseStatus "Could not fetch release $Version from GitHub -- no release $Version exists on either repo ($Repo or $MirrorRepo). Check the version number; a token cannot help, the tag does not exist." "Could not fetch release $Version (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN).") }
     }
     $os = "windows"
     # Under 32-bit (WOW64) PowerShell on ARM64 Windows,
@@ -873,7 +914,21 @@ $failMark = [char]0x2717
 $warnMark = [char]0x26A0
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $installedExe = Join-Path $InstallDir "aixfy.exe"
-$doctorOut = & $installedExe doctor 2>&1 | Out-String
+# C8R4-03: a binary that cannot launch throws a terminating error
+# under $ErrorActionPreference = "Stop" -- the file-level trap
+# cleans the stage + lock but never called Restore-Install, so
+# the broken tree stayed installed and the leftover .old backups
+# blocked the next run. Guard the call the way install.sh does
+# (`doctor ... || true`): a launch failure lands in the blind
+# branch below (refuse + Restore-Install) instead of aborting in
+# the trap. A doctor that merely exits non-zero never throws --
+# native exit codes are captured in $doctorOut -- so this only
+# catches a binary that cannot launch at all.
+try {
+    $doctorOut = & $installedExe doctor 2>&1 | Out-String
+} catch {
+    $doctorOut = ""
+}
 # Any own jar failing against the signed manifest means the
 # manifest does not match the extracted tree -- refuse. This check
 # runs first and does not depend on the manifest line: when the

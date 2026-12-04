@@ -35,8 +35,9 @@ import (
 // The `aidl` tool is NOT bundled with Aixfy — it ships with the
 // Android SDK build-tools, which most Android developers already
 // have. findAidlTool looks in ANDROID_HOME/ANDROID_SDK_ROOT, then
-// — on Windows only — the Android Studio default SDK root
-// %LOCALAPPDATA%\Android\Sdk, then on PATH, then in a bundled
+// the Android Studio default SDK root (~/Android/Sdk, and — on
+// Windows only — %LOCALAPPDATA%\Android\Sdk, on macOS only
+// ~/Library/Android/sdk), then on PATH, then in a bundled
 // `build-tools/` (for a future release that ships one), and
 // fails loudly — naming every place checked and how to install
 // it — when no tool is found. On Android the order is different
@@ -55,13 +56,13 @@ func aidlExeName() string {
 
 // findAidlTool locates the `aidl` binary from the Android SDK
 // build-tools: $ANDROID_HOME (or $ANDROID_SDK_ROOT) /build-tools/<highest
-// version with an aidl executable>, then — on Windows only — the
-// Android Studio default SDK root %LOCALAPPDATA%\Android\Sdk
-// (a stock Studio install sets no ANDROID_HOME, so without this
-// step aidl was never found there), then `aidl` on PATH, then a
-// bundled build-tools/ copy. The highest build-tools version
-// wins — newer aidl understands newer AIDL syntax, and the tool is
-// backwards compatible with older .aidl files.
+// version with an aidl executable>, then the Android Studio
+// default SDK root (~/Android/Sdk on Linux — M8R4-01, the same
+// root NDK discovery already probes; %LOCALAPPDATA%\Android\Sdk
+// on Windows only; ~/Library/Android/sdk on macOS only), then
+// `aidl` on PATH, then a bundled build-tools/ copy. The highest
+// build-tools version wins — newer aidl understands newer AIDL
+// syntax, and the tool is backwards compatible with older .aidl files.
 func findAidlTool(fs *services.FileService) (string, error) {
 	return findAidlToolForGOOS(fs, runtime.GOOS)
 }
@@ -124,6 +125,20 @@ func findAidlToolForGOOS(fs *services.FileService, goos string) (string, error) 
 			if tool := findAidlInBuildTools(filepath.Join(sdkRoot, "build-tools")); tool != "" {
 				return tool, nil
 			}
+		}
+	}
+
+	// 1b. The Android Studio default SDK root (~/Android/Sdk) —
+	// M8R4-01, the same root NDK discovery already probes
+	// (findNDKWithPathForGOOS) and the build-tools lookup now
+	// probes too. A stock Studio install on Linux sets no
+	// ANDROID_HOME, so without this step a default install's
+	// aidl was never found. Probed on every desktop OS, like
+	// the NDK does.
+	if sdkRoot := defaultHomeSDKRoot(); sdkRoot != "" {
+		checked = append(checked, "~/Android/Sdk="+sdkRoot)
+		if tool := findAidlInBuildTools(filepath.Join(sdkRoot, "build-tools")); tool != "" {
+			return tool, nil
 		}
 	}
 

@@ -78,6 +78,7 @@ func (d *DoctorCommand) Run() int {
 	checks = append(checks, d.checkConfig())
 	checks = append(checks, d.checkCompileSDK())
 	checks = append(checks, d.checkNDK())
+	checks = append(checks, d.checkBuildTools())
 	checks = append(checks, d.checkEditorFiles())
 	if runtime.GOOS != "android" {
 		checks = append(checks, d.checkGitLFS(d.gradleLauncherNeedsLFS()))
@@ -929,6 +930,44 @@ func (d *DoctorCommand) ndkCheckResult(dir, version, source string) doctorCheck 
 		return doctorCheck{name, "ok", detail + " — llvm-strip (from PATH) and cmake present", ""}
 	}
 	return doctorCheck{name, "ok", detail + " — llvm-strip and cmake present", ""}
+}
+
+// checkBuildTools reports the Android SDK build-tools (M8R4-01):
+// `aixfy apk` needs aapt2/zipalign/apksigner from them, and doctor
+// used to pass fully while `apk` could not run at all — the
+// build-tools lookup never probed the default SDK roots, so a
+// stock Studio install's tools were invisible. The lookup is the
+// same one `apk` uses (findBuildToolsBinary: ANDROID_HOME /
+// ANDROID_SDK_ROOT, then ~/Android/Sdk, then the Windows/macOS
+// default SDK roots, then PATH, then a bundled build-tools/), so
+// doctor can never pass this check while `apk` cannot find aapt2.
+// Build-tools are optional — only `apk` (and .aidl builds, via
+// the same roots) need them — so a missing toolset warns, like a
+// missing NDK, instead of failing. On Android the lookup checks
+// the app's bundled build-tools + PATH, the only sources that can
+// ever exist on a phone.
+func (d *DoctorCommand) checkBuildTools() doctorCheck {
+	name := "Android build-tools (aapt2, for aixfy apk)"
+	aapt2, err := findBuildToolsBinary(d.fs, "aapt2", runtime.GOOS)
+	if err != nil {
+		return doctorCheck{name, "warn", "not found — `aixfy apk` cannot run without the Android SDK build-tools (aapt2 was not found in ANDROID_HOME/ANDROID_SDK_ROOT, ~/Android/Sdk, the Windows/macOS default SDK root, PATH, or a bundled build-tools/)", "Install them with `sdkmanager \"build-tools;36.0.0\"` (or Android Studio's SDK Manager) and set ANDROID_HOME to the SDK root, or put `aapt2` on PATH."}
+	}
+	detail := aapt2
+	if v := buildToolsVersionOf(aapt2); v != "" {
+		detail = fmt.Sprintf("aapt2 %s (%s)", v, aapt2)
+	}
+	return doctorCheck{name, "ok", detail, ""}
+}
+
+// buildToolsVersionOf returns the build-tools version directory
+// (e.g. "36.0.0") a tool path sits under, or "" when the tool was
+// not resolved from a <sdk>/build-tools/<version>/ tree (a PATH
+// tool, or a bundled copy without a versioned parent).
+func buildToolsVersionOf(tool string) string {
+	if filepath.Base(filepath.Dir(filepath.Dir(tool))) != "build-tools" {
+		return ""
+	}
+	return filepath.Base(filepath.Dir(tool))
 }
 
 // ndkDiscoverySource names where an environment-discovered NDK came
