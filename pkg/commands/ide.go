@@ -268,8 +268,12 @@ func classpathSourcesWithDeps(lib *services.LibService, cfg *config.Config, deps
 			// (still on-disk) sources jar into the editor
 			// files. The warning names the dead binary; in
 			// the refresh run compileClasspathWithDeps
-			// already warned the same text, and the
-			// caller's warnOnce dedups the copy.
+			// already warned the same text, and the copy
+			// here is deduped ONLY because the caller passes
+			// one shared warnOnce for the whole run (B8R4-01:
+			// a fresh warn func per call would print it
+			// again — that is exactly what `ide` and
+			// `migrate` used to do).
 			if !checkEditorJar(art.Coordinate, jar, art.Scope == resolver.ScopeProvided, warn) {
 				continue
 			}

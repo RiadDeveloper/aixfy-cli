@@ -2035,6 +2035,30 @@ func checkEditorJar(coord, jar string, provided bool, warn func(string)) bool {
 	return false
 }
 
+// checkEditorSourcesJar stats a sources jar that is about to be
+// attached to a binary jar in an editor file (B8R4-02): the binary
+// guard above does not cover it, so a live binary with a dead
+// sources jar used to land as a dead <SOURCES> root in IntelliJ
+// and a dead sourcepath in Eclipse, with no warning — while
+// `create` skipped it with a warning and the VS Code writer
+// skipped it silently, so the three editors disagreed after one
+// `ide` run. A missing sources jar is skipped with a warning in
+// create's wording (B8-03) and attached only when it exists. warn
+// is nil-safe.
+func checkEditorSourcesJar(coord, sourcesJar string, provided bool, warn func(string)) bool {
+	if _, err := os.Stat(sourcesJar); err == nil {
+		return true
+	}
+	if warn != nil {
+		if provided {
+			warn(fmt.Sprintf("skipping provided %s sources jar: %s does not exist — run `aixfy sync`", coord, sourcesJar))
+		} else {
+			warn(fmt.Sprintf("Skipping dependency %s sources jar in editor files: %s does not exist — run `aixfy sync`", coord, sourcesJar))
+		}
+	}
+	return false
+}
+
 // collectEditorJars gathers the classes jars (deduped, provided first)
 // and the binary-jar -> sources-jar map for the IntelliJ/Eclipse
 // editor files, from the same artifact lists the update* calls take.
@@ -2075,7 +2099,11 @@ func collectEditorJars(provided, extension []resolver.Artifact, warn func(string
 			}
 			seen[jar] = true
 			classes = append(classes, jar)
-			if art.SourcesJar != "" {
+			// B8R4-02: a sources jar is only attached when it
+			// is on disk (same guard as create, B8-03) — a
+			// live binary with a dead sources jar used to
+			// land as a dead <SOURCES>/sourcepath entry.
+			if art.SourcesJar != "" && checkEditorSourcesJar(art.Coordinate, art.SourcesJar, provided, warn) {
 				sources[jar] = filepath.ToSlash(art.SourcesJar)
 			}
 		}
@@ -2177,7 +2205,12 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 					continue
 				}
 				providedJars = append(providedJars, filepath.ToSlash(jar))
-				if art.SourcesJar != "" {
+				// B8R4-02: attach the sources jar only when
+				// it exists on disk (same guard as create,
+				// B8-03) — a dead sources jar used to land
+				// in provided-deps.xml as a dead <SOURCES>
+				// root with no warning.
+				if art.SourcesJar != "" && checkEditorSourcesJar(art.Coordinate, art.SourcesJar, true, dc.warnOnce) {
 					providedSources = append(providedSources, filepath.ToSlash(art.SourcesJar))
 				}
 			} else if dc.lgr != nil {
@@ -2273,7 +2306,9 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 				continue
 			}
 			providedJars = append(providedJars, filepath.ToSlash(jar))
-			if art.SourcesJar != "" {
+			// B8R4-02: attach the sources jar only when it
+			// exists on disk (same guard as create, B8-03).
+			if art.SourcesJar != "" && checkEditorSourcesJar(art.Coordinate, art.SourcesJar, true, dc.warnOnce) {
 				providedSources = append(providedSources, filepath.ToSlash(art.SourcesJar))
 			}
 		} else {
@@ -2337,7 +2372,11 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 		}
 
 		sourcesPart := ""
-		if lib.SourcesJar != "" {
+		// B8R4-02: attach the sources jar only when it exists
+		// on disk (same guard as create, B8-03) — a dead
+		// sources jar used to land in the library XML as a
+		// dead <SOURCES> root with no warning.
+		if lib.SourcesJar != "" && checkEditorSourcesJar(lib.Coordinate, lib.SourcesJar, false, dc.warnOnce) {
 			sourcesPart = `<root url="jar://` + filepath.ToSlash(lib.SourcesJar) + `!/" />`
 		}
 

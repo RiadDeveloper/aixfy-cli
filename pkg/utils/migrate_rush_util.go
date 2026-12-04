@@ -39,6 +39,111 @@ type RushConfig struct {
 	Deps []string `yaml:"deps"`
 }
 
+// rushIconDestExists reports whether the icon named by rush.yml's
+// assets.icon (default icon.png) exists in the migrated project's
+// assets/ dir — i.e. whether the migrated @DesignerComponent may
+// name it. It mirrors copyRushIcon's resolution (a leading
+// "assets/" is a directory marker, not part of the name); a URL
+// icon, an absolute path, or one escaping the project has no local
+// file and counts as absent.
+func rushIconDestExists(destProjectDir, icon string) bool {
+	if icon == "" {
+		icon = "icon.png"
+	}
+	if strings.HasPrefix(icon, "http://") || strings.HasPrefix(icon, "https://") {
+		return false
+	}
+	clean := filepath.Clean(icon)
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return false
+	}
+	rel := strings.TrimPrefix(filepath.ToSlash(clean), "assets/")
+	if _, err := os.Stat(filepath.Join(destProjectDir, "assets", filepath.FromSlash(rel))); err != nil {
+		return false
+	}
+	return true
+}
+
+// stripMissingRushIconName removes the iconName member from a
+// @DesignerComponent annotation already in the migrated source
+// when the file it names is not in the migrated project's assets/
+// dir, and returns the new source plus the dropped icon name ("" when
+// nothing was dropped). A migrated project naming a missing icon
+// fails its first build (M8R4-02), so the member goes — the same
+// "will have no icon" outcome copyRushIcon already warns about.
+// Only the one-member-per-line form is stripped (the shape the
+// migration itself writes and hand-written sources use); an
+// iconName sharing a line with other members is left alone rather
+// than risk corrupting the annotation, and the build then fails
+// loudly on it as before. The presence check runs on the
+// comment- and literal-stripped source (as MigrateRush's own
+// presence checks do), so a comment or string mentioning iconName
+// never counts; the edit itself applies to the original lines.
+// When the dropped member was the last one (no trailing comma),
+// the trailing comma on the previous member goes with it, so the
+// annotation never ends with a dangling comma before ")".
+func stripMissingRushIconName(src, destProjectDir string) (string, string) {
+	lines := strings.Split(src, "\n")
+	codeLines := strings.Split(stripJavaLiterals(stripJavaComments(src)), "\n")
+	// The stripped lines have every literal blanked (quotes and
+	// contents become spaces), so the member shape is matched
+	// there — `iconName = "icon.png"` reads as `iconName =` plus
+	// spaces — and the value itself is read back from the
+	// original line.
+	iconMemberRe := regexp.MustCompile(`^iconName\s*=\s*,?\s*$`)
+	iconValueRe := regexp.MustCompile(`iconName\s*=\s*"([^"]*)"`)
+	start := -1
+	for i, l := range codeLines {
+		if strings.Contains(l, "@DesignerComponent") {
+			start = i
+			break
+		}
+	}
+	if start == -1 {
+		return src, ""
+	}
+	end := -1
+	for j := start; j < len(codeLines); j++ {
+		if strings.Contains(codeLines[j], ")") {
+			end = j
+			break
+		}
+	}
+	if end == -1 {
+		return src, ""
+	}
+	for k := start; k <= end; k++ {
+		if !iconMemberRe.MatchString(strings.TrimSpace(codeLines[k])) {
+			continue
+		}
+		m := iconValueRe.FindStringSubmatch(lines[k])
+		if m == nil {
+			// Not a string literal (a constant reference?) —
+			// leave it; the build fails loudly on it as before.
+			return src, ""
+		}
+		name := m[1]
+		if rushIconDestExists(destProjectDir, name) {
+			return src, ""
+		}
+		hadComma := strings.HasSuffix(strings.TrimSpace(lines[k]), ",")
+		lines = append(lines[:k], lines[k+1:]...)
+		if !hadComma {
+			// Last member: the previous member's trailing
+			// comma would dangle before ")".
+			for p := k - 1; p >= start; p-- {
+				if strings.TrimSpace(lines[p]) == "" {
+					continue
+				}
+				lines[p] = strings.TrimSuffix(lines[p], ",")
+				break
+			}
+		}
+		return strings.Join(lines, "\n"), name
+	}
+	return src, ""
+}
+
 // copyRushIcon copies the extension icon named by rush.yml's
 // assets.icon into the migrated project's assets/ dir.
 //
@@ -304,6 +409,16 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	}
 	srcContent := string(srcBytes)
 
+	// M8R4-02: a @DesignerComponent already in the source keeps
+	// its iconName only when the file it names migrated into
+	// assets/ — otherwise the migrated project fails its first
+	// build on the missing icon. The injected annotation below
+	// is gated the same way.
+	if stripped, dropped := stripMissingRushIconName(srcContent, destProjectDir); dropped != "" {
+		fmt.Fprintf(os.Stderr, "warning: @DesignerComponent iconName %q not found in the migrated project — the migrated extension will have no icon\n", dropped)
+		srcContent = stripped
+	}
+
 	// Prepare DesignerComponent string
 	version := 1
 	if rushCfg.Version.Number != nil {
@@ -349,19 +464,27 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 	designerComponent := fmt.Sprintf(`@DesignerComponent(
         version = %d,
         versionName = "%s",
-        description = "%s",`, version, EscapeJavaString(versionName), description)
+        description = "%s"`, version, EscapeJavaString(versionName), description)
 
 	if licenseName != "" {
-		designerComponent += fmt.Sprintf(`
-        licenseName = "%s",`, licenseName)
+		designerComponent += fmt.Sprintf(`,
+        licenseName = "%s"`, licenseName)
 	}
 	if helpUrl != "" {
-		designerComponent += fmt.Sprintf(`
-        helpUrl = "%s",`, helpUrl)
+		designerComponent += fmt.Sprintf(`,
+        helpUrl = "%s"`, helpUrl)
 	}
-	designerComponent += fmt.Sprintf(`
-        iconName = "%s"
-)`, EscapeJavaString(iconName))
+	// M8R4-02: name the icon only when its file migrated into
+	// assets/ — otherwise the migrated project fails its first
+	// build on the missing file, despite the "will have no icon"
+	// warning in copyRushIcon. Members are joined with a leading
+	// comma each, so omitting the last one leaves no trailing
+	// comma before ")".
+	if rushIconDestExists(destProjectDir, rushCfg.Assets.Icon) {
+		designerComponent += fmt.Sprintf(`,
+        iconName = "%s"`, EscapeJavaString(iconName))
+	}
+	designerComponent += "\n)"
 
 	// Check if import needs to be added
 	importStr := "import com.google.appinventor.components.annotations.DesignerComponent;"

@@ -349,6 +349,21 @@ func (c *IdeCommand) Run() int {
 		c.lgr.Err(fmt.Sprintf("Failed to resolve project dependencies: %v", err))
 		return 1
 	}
+	// B8R4-01: one shared warned map for the whole run. The
+	// stale-jar warning fires from several writers with
+	// identical text — the IntelliJ/Eclipse refresh through
+	// DepsCommand.warnOnce, the VS Code refresh through
+	// IdeCommand.warnOnce — and two separate maps printed it
+	// twice per `ide` run (four times under `migrate
+	// template`). Construct the DepsCommand once, up front,
+	// and point it at this command's map, so every warnOnce in
+	// the run dedups against the same set.
+	deps := NewDepsCommand(c.fs, c.lgr, c.lib)
+	if c.warned == nil {
+		c.warned = make(map[string]bool)
+	}
+	deps.warned = c.warned
+
 	// Stdlib version collapse (F6), same as the compile classpath:
 	// the editor lists must never show a provided stdlib version
 	// the build does not compile against.
@@ -375,7 +390,10 @@ func (c *IdeCommand) Run() int {
 	wantEclipse := c.editor == editorEclipse || c.editor == editorAll
 	wantVSCode := c.editor == editorVSCode || c.editor == editorAll
 
-	deps := NewDepsCommand(c.fs, c.lgr, c.lib)
+	// The DepsCommand was constructed (and its warned map shared)
+	// above, before the stdlib collapse, so the IntelliJ/Eclipse
+	// writers below dedup against the same map as the VS Code
+	// refresh (B8R4-01).
 
 	// A refused check jar strips its stale wiring from BOTH
 	// editor files whatever --ide says (B-R1): --ide vscode never

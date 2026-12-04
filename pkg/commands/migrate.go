@@ -17,6 +17,13 @@ type MigrateCommand struct {
 	fs  *services.FileService
 	lgr *services.Logger
 	lib *services.LibService
+	// warned is the set of warning texts this command has already
+	// logged (see warnOnce) — the same shape as IdeCommand.warned
+	// and DepsCommand.warned: getProvidedDeps and the editor
+	// refresh below warn about the same stale jar, so one
+	// `aixfy migrate` run used to print it up to four times
+	// (B8R4-01).
+	warned map[string]bool
 }
 
 func NewMigrateCommand(fs *services.FileService, lgr *services.Logger, lib *services.LibService) *MigrateCommand {
@@ -24,6 +31,22 @@ func NewMigrateCommand(fs *services.FileService, lgr *services.Logger, lib *serv
 		fs:  fs,
 		lgr: lgr,
 		lib: lib,
+	}
+}
+
+// warnOnce logs a warning at most once per command run, keyed by
+// its exact text (A3-L4) — the same shape as IdeCommand.warnOnce
+// and DepsCommand.warnOnce.
+func (m *MigrateCommand) warnOnce(msg string) {
+	if m.warned == nil {
+		m.warned = make(map[string]bool)
+	}
+	if m.warned[msg] {
+		return
+	}
+	m.warned[msg] = true
+	if m.lgr != nil {
+		m.lgr.Warn(msg)
 	}
 }
 
@@ -63,7 +86,11 @@ func (m *MigrateCommand) getProvidedDeps() ([]string, []string) {
 			// sources jar must not be attached to a
 			// skipped binary (the attach below runs only
 			// when the binary survived this check).
-			if checkEditorJar(art.Coordinate, jar, true, m.lgr.Warn) {
+			// B8R4-01: warn through m.warnOnce, not raw
+			// m.lgr.Warn — the editor refresh below warns
+			// the identical text, and one migrate run
+			// must print it once, not four times.
+			if checkEditorJar(art.Coordinate, jar, true, m.warnOnce) {
 				providedDepJars = append(providedDepJars, jar)
 				jarOK = true
 			}
@@ -73,7 +100,14 @@ func (m *MigrateCommand) getProvidedDeps() ([]string, []string) {
 			// files quietly omitted a library the build expects.
 			m.lgr.Warn(fmt.Sprintf("Could not resolve classes jar for provided dependency %s: %v — editor files will omit it.", art.Coordinate, err))
 		}
-		if jarOK && art.SourcesJar != "" {
+		// B8R4-02: attach the sources jar only when it exists
+		// on disk (same guard as create, B8-03) — a live binary
+		// with a dead sources jar used to land in the migrated
+		// project's editor files as a dead <SOURCES>/sourcepath
+		// entry with no warning. The refresh writers below warn
+		// the identical text through the shared warnOnce map
+		// (B8R4-01), so one migrate run still prints it once.
+		if jarOK && art.SourcesJar != "" && checkEditorSourcesJar(art.Coordinate, art.SourcesJar, true, m.warnOnce) {
 			providedDepSources = append(providedDepSources, art.SourcesJar)
 		}
 	}
@@ -116,11 +150,20 @@ func (m *MigrateCommand) refreshMigratedEditorFiles(destDir string) bool {
 	if err != nil {
 		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
+	// B8R4-01: the refresh shares this command's warned map
+	// (see warnOnce): ensureEditorFiles warns about a stale jar
+	// through DepsCommand.warnOnce and refreshIDEFiles through
+	// m.warnOnce, and both must dedup against the same set —
+	// a fresh DepsCommand printed the identical warning again.
 	deps := NewDepsCommand(fs2, m.lgr, lib2)
+	if m.warned == nil {
+		m.warned = make(map[string]bool)
+	}
+	deps.warned = m.warned
 	if err := deps.ensureEditorFiles(provided, ext, editorAll); err != nil {
 		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
-	if err := refreshIDEFiles(fs2, lib2, cfg, func(msg string) { fs2.Warn(msg) }); err != nil {
+	if err := refreshIDEFiles(fs2, lib2, cfg, m.warnOnce); err != nil {
 		return fail("Could not refresh editor files for the migrated project: %v", err)
 	}
 	return true

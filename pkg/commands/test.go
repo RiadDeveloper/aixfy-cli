@@ -1686,6 +1686,7 @@ func scaffoldJavaTest(comp *componentInfo) string {
 		b.WriteString("package " + comp.pkg + ";\n\n")
 	}
 	b.WriteString(`import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.google.appinventor.components.runtime.AndroidViewComponent;
 import com.google.appinventor.components.runtime.Component;
@@ -1759,6 +1760,7 @@ import com.google.appinventor.components.runtime.Form
 import com.google.appinventor.components.runtime.util.YailDictionary
 import com.google.appinventor.components.runtime.util.YailList
 import org.junit.jupiter.api.Assertions.assertDoesNotThrow
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 `)

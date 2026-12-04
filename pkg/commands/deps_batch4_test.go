@@ -491,7 +491,13 @@ func TestCollectEditorJarsWarnsOnClassesJarError(t *testing.T) {
 	if err := os.WriteFile(jarPath, []byte("fake jar"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// B8R4-02: the sources jar must exist on disk too — the
+	// refresh writers stat it the way create does, so a fixture
+	// sources jar that was never written is skipped, not mapped.
 	srcPath := filepath.Join(t.TempDir(), "foo-1.0-sources.jar")
+	if err := os.WriteFile(srcPath, []byte("fake sources jar"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	jar := resolver.Artifact{Coordinate: "com.example:foo:1.0", ArtifactFile: jarPath, Packaging: "jar", SourcesJar: srcPath}
 	pom := resolver.Artifact{Coordinate: "com.example:bom:1.0", ArtifactFile: "/tmp/bom-1.0.pom", Packaging: "pom"}
 	weird := resolver.Artifact{Coordinate: "com.example:weird:1.0", ArtifactFile: "/tmp/weird-1.0.bundle", Packaging: "bundle"}
