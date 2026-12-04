@@ -9,17 +9,27 @@ echo.
 :: 1. Build executable
 echo ==^> Compiling Go executable...
 set "CGO_ENABLED=0"
+set "AIXFY_HOME=%~dp0"
+
+:: Build from the repo root, not the caller's working directory
+:: (C8R5-03): invoked from anywhere else the go build below failed
+:: at once with "go.mod file not found", even though every other
+:: path in this script is already absolute. %~dp0 always ends
+:: with a backslash, so %AIXFY_HOME%dist below is absolute too.
+cd /d "%AIXFY_HOME%"
+if %errorlevel% neq 0 (
+    echo [ERROR] Failed to change to the repo root %AIXFY_HOME%.
+    exit /b %errorlevel%
+)
 go build -trimpath -ldflags "-s -w" -o aixfy.exe main.go
 if %errorlevel% neq 0 (
     echo [ERROR] Go compilation failed.
     exit /b %errorlevel%
 )
 
-set "AIXFY_HOME=%~dp0"
-
 :: 2. Structure dist folder
 echo ==^> Structuring dist/ directory...
-set "DIST_DIR=dist"
+set "DIST_DIR=%AIXFY_HOME%dist"
 if exist "%DIST_DIR%" rd /s /q "%DIST_DIR%"
 mkdir "%DIST_DIR%"
 
@@ -43,23 +53,44 @@ if exist "%AIXFY_HOME%\icon.png" (
 :: (Same steps as package.sh: annotation processor, desugarer,
 :: relocator and Gradle launcher, whose jars live in tools/.)
 :: Uses the Gradle wrapper of each module; needs network on first run.
+:: A failed Gradle rebuild FAILS the run, like package.sh: keeping the
+:: existing jar and printing [SUCCESS] shipped a stale jar as if
+:: freshly built, and the regenerated manifest afterwards verified
+:: the stale jars against their own fresh hashes, so nothing
+:: downstream caught it. Failures — a failed rebuild, or a missing
+:: wrapper, which means no rebuild at all — are accumulated in
+:: GRADLE_FAILED / GRADLE_FAILED_LIST and the run aborts at the
+:: gate after step 4, before the tool tree is copied into dist/.
+:: The manual scripts/rebuild-*.sh scripts exist for environments
+:: where Gradle cannot run — rebuild the failed jar with the
+:: matching one, then re-run package.bat.
 :: NOTE: %errorlevel% must be captured into a variable immediately
 :: after each `call gradlew.bat`, BEFORE popd: popd resets %errorlevel%
 :: to 0 on success, so a check after popd could never fire. Inside the
 :: parenthesised blocks below the capture uses !errorlevel! (delayed
 :: expansion): %errorlevel% there would expand when the block is parsed,
-:: i.e. before gradlew.bat has even run.
+:: i.e. before gradlew.bat has even run. The failure checks below use
+:: !GRADLE_ERR! for the same reason: %GRADLE_ERR% inside the block
+:: would expand to the value from BEFORE the block ran — the
+:: previous rebuild's result, or empty — so the check could never
+:: fire on this rebuild's failure.
+set "GRADLE_FAILED=0"
+set "GRADLE_FAILED_LIST="
 if exist "%AIXFY_HOME%\aixfy-annotation-processor\gradlew.bat" (
     echo ==^> Rebuilding annotation processor jar...
     pushd "%AIXFY_HOME%\aixfy-annotation-processor"
     call gradlew.bat copyProcessorJar --no-daemon -q
     set "GRADLE_ERR=!errorlevel!"
     popd
-    if %GRADLE_ERR% neq 0 (
-        echo [WARNING] Annotation processor Gradle build failed; keeping the existing tools\aixfy-processor.jar
+    if !GRADLE_ERR! neq 0 (
+        echo [ERROR] Annotation processor Gradle build failed.
+        set "GRADLE_FAILED=1"
+        set "GRADLE_FAILED_LIST=!GRADLE_FAILED_LIST! tools\aixfy-processor.jar"
     )
 ) else (
-    echo [WARNING] gradlew.bat not found in aixfy-annotation-processor; using the existing tools\aixfy-processor.jar
+    echo [ERROR] gradlew.bat not found in aixfy-annotation-processor; cannot rebuild tools\aixfy-processor.jar
+    set "GRADLE_FAILED=1"
+    set "GRADLE_FAILED_LIST=!GRADLE_FAILED_LIST! tools\aixfy-processor.jar"
 )
 
 if exist "%AIXFY_HOME%\aixfy-desugar-core\gradlew.bat" (
@@ -68,11 +99,15 @@ if exist "%AIXFY_HOME%\aixfy-desugar-core\gradlew.bat" (
     call gradlew.bat copyDesugarJar --no-daemon -q
     set "GRADLE_ERR=!errorlevel!"
     popd
-    if %GRADLE_ERR% neq 0 (
-        echo [WARNING] Desugar Gradle build failed; keeping the existing tools\aixfy-desugar.jar
+    if !GRADLE_ERR! neq 0 (
+        echo [ERROR] Desugar Gradle build failed.
+        set "GRADLE_FAILED=1"
+        set "GRADLE_FAILED_LIST=!GRADLE_FAILED_LIST! tools\aixfy-desugar.jar"
     )
 ) else (
-    echo [WARNING] gradlew.bat not found in aixfy-desugar-core; using the existing tools\aixfy-desugar.jar
+    echo [ERROR] gradlew.bat not found in aixfy-desugar-core; cannot rebuild tools\aixfy-desugar.jar
+    set "GRADLE_FAILED=1"
+    set "GRADLE_FAILED_LIST=!GRADLE_FAILED_LIST! tools\aixfy-desugar.jar"
 )
 
 if exist "%AIXFY_HOME%\aixfy-relocator\gradlew.bat" (
@@ -81,11 +116,15 @@ if exist "%AIXFY_HOME%\aixfy-relocator\gradlew.bat" (
     call gradlew.bat copyRelocatorJar --no-daemon -q
     set "GRADLE_ERR=!errorlevel!"
     popd
-    if %GRADLE_ERR% neq 0 (
-        echo [WARNING] Relocator Gradle build failed; keeping the existing tools\aixfy-relocator.jar
+    if !GRADLE_ERR! neq 0 (
+        echo [ERROR] Relocator Gradle build failed.
+        set "GRADLE_FAILED=1"
+        set "GRADLE_FAILED_LIST=!GRADLE_FAILED_LIST! tools\aixfy-relocator.jar"
     )
 ) else (
-    echo [WARNING] gradlew.bat not found in aixfy-relocator; using the existing tools\aixfy-relocator.jar
+    echo [ERROR] gradlew.bat not found in aixfy-relocator; cannot rebuild tools\aixfy-relocator.jar
+    set "GRADLE_FAILED=1"
+    set "GRADLE_FAILED_LIST=!GRADLE_FAILED_LIST! tools\aixfy-relocator.jar"
 )
 
 if exist "%AIXFY_HOME%\aixfy-gradle-package\gradlew.bat" (
@@ -94,17 +133,23 @@ if exist "%AIXFY_HOME%\aixfy-gradle-package\gradlew.bat" (
     call gradlew.bat shadowJar --no-daemon -q
     set "GRADLE_ERR=!errorlevel!"
     popd
-    if %GRADLE_ERR% neq 0 (
-        echo [WARNING] Gradle launcher build failed; keeping the existing tools\aixfy-gradle-9.9.3.jar
+    if !GRADLE_ERR! neq 0 (
+        echo [ERROR] Gradle launcher build failed.
+        set "GRADLE_FAILED=1"
+        set "GRADLE_FAILED_LIST=!GRADLE_FAILED_LIST! tools\aixfy-gradle-9.9.3.jar"
     )
 ) else (
-    echo [WARNING] gradlew.bat not found in aixfy-gradle-package; using the existing tools\aixfy-gradle-9.9.3.jar
+    echo [ERROR] gradlew.bat not found in aixfy-gradle-package; cannot rebuild tools\aixfy-gradle-9.9.3.jar
+    set "GRADLE_FAILED=1"
+    set "GRADLE_FAILED_LIST=!GRADLE_FAILED_LIST! tools\aixfy-gradle-9.9.3.jar"
 )
 
 :: 4. Build AixfyC compiler driver
-:: Same guard as step 3 (and as package.sh): a missing wrapper used
-:: to abort the whole package run, while the other rebuilds warn and
-:: keep the existing jar.
+:: Same fail-closed guard as step 3 (and as package.sh): a failed
+:: rebuild, or a missing wrapper, records GRADLE_FAILED and the run
+:: aborts at the gate below instead of installing a stale jar.
+:: The stale build output is still deleted first, so if gradlew
+:: fails the missing-jar check below fires as well.
 if exist "%AIXFY_HOME%\aixfy-kotlin-compiler\gradlew.bat" (
     echo ==^> Compiling and packaging custom AixfyC compiler driver...
     pushd "%AIXFY_HOME%\aixfy-kotlin-compiler"
@@ -115,8 +160,10 @@ if exist "%AIXFY_HOME%\aixfy-kotlin-compiler\gradlew.bat" (
     call gradlew.bat clean shadowJar --no-daemon -q
     set "GRADLE_ERR=!errorlevel!"
     popd
-    if %GRADLE_ERR% neq 0 (
-        echo [WARNING] AixfyC Gradle build failed; keeping the existing compilers\kotlin-compiler\kotlin-compiler-*.jar
+    if !GRADLE_ERR! neq 0 (
+        echo [ERROR] AixfyC Gradle build failed; no fresh jar was built.
+        set "GRADLE_FAILED=1"
+        set "GRADLE_FAILED_LIST=!GRADLE_FAILED_LIST! compilers\kotlin-compiler\kotlin-compiler-*.jar"
     )
 
     if not exist "%AIXFY_HOME%\compilers\kotlin-compiler" mkdir "%AIXFY_HOME%\compilers\kotlin-compiler"
@@ -144,7 +191,20 @@ if exist "%AIXFY_HOME%\aixfy-kotlin-compiler\gradlew.bat" (
         exit /b 1
     )
 ) else (
-    echo [WARNING] gradlew.bat not found in aixfy-kotlin-compiler; using the existing compilers\kotlin-compiler\kotlin-compiler-*.jar
+    echo [ERROR] gradlew.bat not found in aixfy-kotlin-compiler; cannot rebuild compilers\kotlin-compiler\kotlin-compiler-*.jar
+    set "GRADLE_FAILED=1"
+    set "GRADLE_FAILED_LIST=!GRADLE_FAILED_LIST! compilers\kotlin-compiler\kotlin-compiler-*.jar"
+)
+
+:: No stale jars ship as SUCCESS: if any rebuild failed, stop here —
+:: before the tool tree is copied into dist/ — with the full list.
+:: Rebuild the failed jars with the matching scripts/rebuild-*.sh
+:: scripts (or fix Gradle) and re-run package.bat. (Same rule as
+:: package.sh.)
+if "%GRADLE_FAILED%"=="1" (
+    echo [ERROR] Packaging aborted: Gradle rebuild failed for:%GRADLE_FAILED_LIST%
+    echo [ERROR] dist\ was NOT packaged with fresh jars.
+    exit /b 1
 )
 
 :: The Gradle launcher jar is a Git LFS file: a fresh clone without
@@ -190,7 +250,7 @@ for %%j in (
     "optimizers\r8\d8.jar"
     "tools\jetifier.jar"
     "tools\asm-9.11.1.jar"
-    "optimizers\proguard\proguard-7.9.1.jar"
+    "optimizers\proguard\proguard-7.10.0.jar"
     "tools\rt.jar"
     "platform\android-36\android.jar"
 ) do (

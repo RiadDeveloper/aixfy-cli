@@ -6,12 +6,18 @@ echo "  Aixfy Go CLI - Packaging Tool (macOS / Linux)"
 echo "============================================================"
 echo
 
+# The repo root is this script's own directory: build and package
+# from there, not from the caller's working directory (C8R5-03).
+# Invoked from anywhere else the go build below failed at once
+# with "go.mod file not found", even though every other path in
+# this script is already absolute.
+AIXFY_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DIST_DIR="$AIXFY_HOME/dist"
+cd "$AIXFY_HOME"
+
 # 1. Build executable
 echo "==> Compiling Go executable..."
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o aixfy main.go
-
-AIXFY_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DIST_DIR="$AIXFY_HOME/dist"
 
 # 2. Structure dist folder
 echo "==> Structuring dist/ directory..."
