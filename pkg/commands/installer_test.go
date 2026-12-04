@@ -543,6 +543,26 @@ func TestInstallShRefusesUnsafeInstallDir(t *testing.T) {
 	dist := fakeDist(t)
 	parent := filepath.Dir(home)
 
+	// D8-01: /tmp/aixfy is a shared global path — a sibling
+	// agent's test binary (or any stray file of that name) may
+	// already be there, and this test must neither fail for it
+	// nor delete it. Snapshot it before the cases; when it is
+	// absent, plant a dummy of our own so the "untouched
+	// afterwards" check also covers the foreign-file-present
+	// shape, and remove only our own dummy afterwards.
+	const globalBin = "/tmp/aixfy"
+	before, beforeErr := os.Stat(globalBin)
+	if os.IsNotExist(beforeErr) {
+		if err := os.WriteFile(globalBin, []byte("aixfy test dummy — not a real binary\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(globalBin) })
+		before, beforeErr = os.Stat(globalBin)
+	}
+	if beforeErr != nil {
+		t.Fatal(beforeErr)
+	}
+
 	cases := map[string]string{
 		"home itself":         home,
 		"tilde":               "~",
@@ -603,8 +623,19 @@ func TestInstallShRefusesUnsafeInstallDir(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(parent, "aixfy")); !os.IsNotExist(err) {
 		t.Errorf("refused install left a binary under the parent of home")
 	}
-	if _, err := os.Stat("/tmp/aixfy"); !os.IsNotExist(err) {
-		t.Errorf("refused install left a binary in /tmp")
+	// The refused installs must not have touched /tmp/aixfy: a
+	// pre-existing foreign file is still there unchanged, and
+	// our own planted dummy is intact. (The old check failed
+	// whenever any stray file of that name existed, even though
+	// no case under test could have written it.)
+	after, afterErr := os.Stat(globalBin)
+	switch {
+	case os.IsNotExist(afterErr):
+		t.Errorf("refused install removed /tmp/aixfy")
+	case afterErr != nil:
+		t.Errorf("refused install left /tmp/aixfy unreadable: %v", afterErr)
+	case after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()):
+		t.Errorf("refused install modified /tmp/aixfy (size %d -> %d)", before.Size(), after.Size())
 	}
 	if _, err := os.Stat(home + ".tmp"); !os.IsNotExist(err) {
 		t.Errorf("refused install left a stage dir behind")

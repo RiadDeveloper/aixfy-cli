@@ -390,7 +390,7 @@ Two numbers are kept apart on purpose, because conflating them makes the breakdo
 
 Below the groups, the 10 biggest classes in each jar are listed. For `files/AndroidRuntime.jar` — a plain jar — each `.class` entry's size is read straight from the zip, so the numbers match `unzip -l` on the jar exactly. For `classes.jar` the classes live in `classes.dex`, not as `.class` files, so the dex is parsed and each class is sized by its own code (its class-data plus its methods' code items). That is an estimate, and it says so: a dex stores no per-class size, the shared string/type pools belong to no single class, so the per-class sizes sum to less than the dex itself — the section names the dex's own uncompressed size so the gap is visible. A class with no code sizes 0.
 
-`--verbose` (`-v`, the global flag) lists every entry in the `.aix`, largest first, between the groups table and the top classes; the default stays compact — groups and top 10 classes only. A jar inside the `.aix` that cannot be read for its top classes warns loudly on stderr but still prints the breakdown, since the group sizes come from the outer zip and are unaffected.
+`--verbose` (`-v`, the global flag) lists every entry in the `.aix`, largest first, between the groups table and the top classes; the default stays compact — groups and top 10 classes only. A jar inside the `.aix` that cannot be read — or a code jar that is absent entirely — warns loudly on stderr naming the jar, but still prints the breakdown, since the group sizes come from the outer zip and are unaffected.
 
 ### `aixfy retrace`
 
