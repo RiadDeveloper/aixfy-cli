@@ -688,8 +688,12 @@ except Exception:
 # any symlink (C3-L5). Plain `unzip -q -o` restores symlink entries
 # from a release archive, and the stage is copied into place with
 # `cp -R` — so without this check a symlinked tool file would land
-# in the install, where neither the R-22 gate nor doctor verifies
-# it (only manifest-listed jars are hash-checked). The trap removes
+# in the install, where no hash check covers it (only
+# manifest-listed jars are hash-checked; doctor validity-checks
+# the runtime/ jars and bundled AARs, so a symlinked jar with a
+# garbage body is caught, but a symlinked non-jar tool file, or
+# a valid jar with wrong content outside the manifest, is never
+# examined). The trap removes
 # $STAGE on exit, so refusing here leaves nothing behind.
 check_stage_symlinks() {
   local links
@@ -1270,8 +1274,8 @@ rollback_binary() {
 # doctor gate refusing the install). The gate runs AFTER the
 # tool-dir swaps, so a refused install used to leave the new
 # (mismatched) tool tree under the old manifest and every later
-# build failed; the .old backups are kept until the gate passes
-# (see below), so the old tree can come back here. Any .old
+# build failed; the .old backups are kept until the final --help
+# verification passes (see below), so the old tree can come back here. Any .old
 # present was made by this run — the pre-swap check below refuses
 # when one is left over from an earlier run — so restoring every
 # .old found is safe. Best effort throughout: one unrestorable
@@ -1506,9 +1510,12 @@ fi
 # fail later at the first build, so a manifest failure refuses the
 # install here. A missing/unsigned manifest only warns (old
 # releases ship neither — same policy as doctor itself), and any
-# other doctor failure (no JDK yet, no network) never refuses the
-# install: only the manifest lines are read. Doctor's exit code is
-# ignored on purpose — it is 1 whenever any check fails.
+# other doctor failure (no JDK yet, no network, a merely missing
+# jar) never refuses the install — except a doctor failure naming
+# a jar that is not a valid jar file, and a jar-security failure
+# (hash mismatch), which the filters below refuse on. Doctor's
+# exit code is ignored on purpose — it is 1 whenever any check
+# fails.
 # C8R6-02: run doctor from the install dir, not the caller's
 # working directory — doctor resolves each jar through
 # ResolveLibPath, which substitutes jars from the CWD tree for

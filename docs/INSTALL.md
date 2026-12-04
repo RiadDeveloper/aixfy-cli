@@ -38,7 +38,9 @@ unless `--force` is given. Before that self-check, the installer runs the
 installed `aixfy doctor` and refuses the install when the signed tools
 manifest does not match the installed tool tree — a stale or wrong-version
 manifest used to install "successfully" and only fail later at the first
-build. A refused install restores the previous install: the installer keeps
+build. A refused install restores the previous install — on a fresh install
+with no previous install to restore, the incomplete install is removed
+instead: the installer keeps
 its backups until the final `--help` verification passes, so a refusal at
 that last check restores the previous install too. A missing or unsigned
 manifest only warns (old releases ship neither), and other doctor failures
@@ -52,7 +54,7 @@ category-check jar) can print a ✓ manifest line and still refuse on its own
 The installer then verifies itself: it runs the
 installed `aixfy --help` from a fresh shell in an unrelated directory; if
 that check fails, the install is likewise refused and the previous install
-restored.
+restored (or, on a fresh install, the incomplete install removed).
 
 ### PATH
 

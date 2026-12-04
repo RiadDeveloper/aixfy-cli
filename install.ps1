@@ -355,7 +355,11 @@ function Test-DeepValidJarFile {
 # symlink entry as a regular file, so the outcome is a stray
 # file, not a live link -- but the R-22 gate only hash-checks
 # manifest-listed jars, so a stray planted file is never
-# examined. Scan the source tree before copying (-FromDir) and
+# hash-checked. Doctor validity-checks the runtime/ jars and
+# bundled AARs, so a stray jar with a garbage body is caught,
+# but a stray non-jar tool file, or a valid jar with wrong
+# content outside the manifest, is never examined. Scan the
+# source tree before copying (-FromDir) and
 # the stage after extraction (download path).
 function Test-NoStageSymlinks {
     param([string]$Path, [string]$Label)
@@ -1162,8 +1166,10 @@ Remove-Item $Stage -Recurse -Force
 # manifest failure refuses the install here. A missing/unsigned
 # manifest only warns (old releases ship neither -- same policy as
 # doctor itself), and any other doctor failure (no JDK yet, no
-# network, a merely missing jar) never refuses the install: only
-# the manifest lines are read. Doctor's exit code is ignored on
+# network, a merely missing jar) never refuses the install --
+# except a doctor failure naming a jar that is not a valid jar
+# file, and a jar-security failure (hash mismatch), which the
+# filters below refuse on. Doctor's exit code is ignored on
 # purpose -- it is 1 whenever any check fails.
 # C2-M2: doctor prints its check marks as UTF-8, but Windows
 # PowerShell 5.1 reads a BOM-less script file as ANSI and decodes
