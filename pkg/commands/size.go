@@ -103,8 +103,9 @@ type sizeResult struct {
 	// per-class dex sizes sum to less than this — the gap is the
 	// shared string/type pools.
 	dexSize int64
-	// warnings name jars that could not be read for their top
-	// classes; the breakdown itself is unaffected.
+	// warnings name jars that could not be read — or are absent
+	// entirely — for their top classes; the breakdown itself is
+	// unaffected.
 	warnings []string
 }
 
@@ -226,6 +227,15 @@ func sizeAix(path string) (*sizeResult, error) {
 	jars := make(map[string][]byte)
 	readJar := func(group string, entry *zip.File) {
 		if entry == nil {
+			// A missing jar is worse than an unreadable
+			// one (D7-L5): without this the top-classes
+			// sections are silently absent and a reader
+			// concludes the extension has no classes at
+			// all, when the jars are simply not in the
+			// .aix. Warn loudly naming the jar, like diff
+			// does per side, and still print the breakdown
+			// with exit 0.
+			result.warnings = append(result.warnings, fmt.Sprintf("no %s in the .aix — its top classes are skipped", group))
 			return
 		}
 		data, err := readZipEntry(entry)

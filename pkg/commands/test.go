@@ -598,6 +598,125 @@ func componentAnnotationIndices(data []byte) []int {
 	return out
 }
 
+// maskCommentsAndStrings returns a copy of src with every byte
+// inside a line or block comment, a string or char literal, or
+// a Kotlin raw string / Java text block replaced by a space,
+// except newlines, which are kept so (?m)^ line anchors still
+// line up (D7-L4). Offsets are unchanged, so a regex match on
+// the masked text names the same span in the original. Used by
+// findComponents' class search: the D5-L3 awareness lives in
+// componentAnnotationIndices, but the class regex that runs
+// right after it used to match a `class` inside a comment — a
+// commented-out old implementation between the annotation and
+// the real class won, and --init scaffolded a test for a class
+// that does not exist.
+func maskCommentsAndStrings(src string) string {
+	out := []byte(src)
+	inLineComment, inBlockComment := false, false
+	inStr, inChar, inRawStr := false, false, false
+	blank := func(i int) {
+		if out[i] != '\n' {
+			out[i] = ' '
+		}
+	}
+	for i := 0; i < len(src); {
+		c := src[i]
+		if inLineComment {
+			blank(i)
+			if c == '\n' {
+				inLineComment = false
+			}
+			i++
+			continue
+		}
+		if inBlockComment {
+			blank(i)
+			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
+				blank(i + 1)
+				inBlockComment = false
+				i += 2
+				continue
+			}
+			i++
+			continue
+		}
+		if inRawStr {
+			blank(i)
+			if strings.HasPrefix(src[i:], `"""`) {
+				blank(i + 1)
+				blank(i + 2)
+				inRawStr = false
+				i += 3
+				continue
+			}
+			i++
+			continue
+		}
+		if inStr {
+			blank(i)
+			if c == '\\' && i+1 < len(src) {
+				blank(i + 1)
+				i += 2
+				continue
+			}
+			if c == '"' {
+				inStr = false
+			}
+			i++
+			continue
+		}
+		if inChar {
+			blank(i)
+			if c == '\\' && i+1 < len(src) {
+				blank(i + 1)
+				i += 2
+				continue
+			}
+			if c == '\'' {
+				inChar = false
+			}
+			i++
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			blank(i)
+			blank(i + 1)
+			inLineComment = true
+			i += 2
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
+			blank(i)
+			blank(i + 1)
+			inBlockComment = true
+			i += 2
+			continue
+		}
+		if c == '"' {
+			if strings.HasPrefix(src[i:], `"""`) {
+				blank(i)
+				blank(i + 1)
+				blank(i + 2)
+				inRawStr = true
+				i += 3
+				continue
+			}
+			blank(i)
+			inStr = true
+			i++
+			continue
+		}
+		if c == '\'' {
+			blank(i)
+			inChar = true
+			i++
+			continue
+		}
+		i++
+	}
+	return string(out)
+}
+
 // isAnnotationNameChar reports whether c can continue an
 // annotation name — a letter, digit or underscore after
 // @Component means a longer name (@Components,
@@ -716,9 +835,22 @@ func matchingBrace(src string, open int) int {
 // this component's test, which then did not compile). The scan
 // mirrors matchingBrace's skipping, so the two agree on what
 // counts as code.
+//
+// A '{' can also legally sit in the class header itself, before
+// the class's own brace (D7-L2): a lambda default value in the
+// primary constructor, or a lambda argument to a superclass
+// constructor call — `class Super(val onReady: () -> Unit =
+// { println("hi") }, ...)` — so a '{' inside balanced parens
+// never wins either: the header's parens are tracked and only
+// a '{' at paren depth 0 counts. Angle brackets need no
+// tracking: a '{' cannot legally appear inside a type-argument
+// list. Java is immune (no '{' can sit between a Java class
+// name and its brace); Kotlin is not, but the rule is harmless
+// for both.
 func firstCodeBrace(src string, from int) int {
 	inLineComment, inBlockComment := false, false
 	inStr, inChar := false, false
+	parenDepth := 0
 	for i := from; i < len(src); i++ {
 		c := src[i]
 		if inLineComment {
@@ -778,8 +910,16 @@ func firstCodeBrace(src string, from int) int {
 			inStr = true
 		case '\'':
 			inChar = true
+		case '(':
+			parenDepth++
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
 		case '{':
-			return i
+			if parenDepth == 0 {
+				return i
+			}
 		}
 	}
 	return -1
@@ -836,8 +976,13 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 			// helper class (Java) or an enum/data class
 			// (Kotlin) declared above it used to win, and
 			// --init scaffolded a test for a class with no
-			// such constructor (D3-L10).
-			m := classRe.FindSubmatchIndex(data[idx:])
+			// such constructor (D3-L10). The search runs
+			// over the comment/string-masked text (D7-L4),
+			// so a commented-out class between the
+			// annotation and the real class never wins;
+			// masking keeps offsets, so the match still
+			// names the class in the original bytes.
+			m := classRe.FindSubmatchIndex([]byte(maskCommentsAndStrings(string(data[idx:]))))
 			if m == nil {
 				continue
 			}
@@ -889,7 +1034,7 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 			// D5-L3), the file holds no component and the
 			// fallback must not scaffold one either.
 			c := &componentInfo{lang: lang, pkg: pkg}
-			if m := classRe.FindSubmatch(data); m != nil {
+			if m := classRe.FindSubmatch([]byte(maskCommentsAndStrings(string(data)))); m != nil {
 				c.class = string(m[1])
 			}
 			if c.class == "" {
@@ -914,9 +1059,112 @@ func (tc *TestCommand) findComponents() ([]*componentInfo, error) {
 	return comps, nil
 }
 
+// nextSimpleFunctionIndex returns the offset of the next
+// @SimpleFunction annotation in src that is real code — not
+// inside a line or block comment, a string or char literal, or
+// a Kotlin raw string / Java text block (D7-L1) — or -1 when
+// there is none. The D5-L3 awareness that
+// componentAnnotationIndices has for @DesignerComponent never
+// reached this loop: a mention in a method body's comment
+// ("// @SimpleFunction public void Fake(...)") or string
+// ("\"@SimpleFunction ...\"") used to scaffold a phantom test
+// for a method that does not exist, and the generated test did
+// not compile. The name must end at a word boundary, like the
+// component annotations.
+func nextSimpleFunctionIndex(src string) int {
+	const name = "@SimpleFunction"
+	inLineComment, inBlockComment := false, false
+	inStr, inChar, inRawStr := false, false, false
+	for i := 0; i < len(src); {
+		c := src[i]
+		if inLineComment {
+			if c == '\n' {
+				inLineComment = false
+			}
+			i++
+			continue
+		}
+		if inBlockComment {
+			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
+				inBlockComment = false
+				i += 2
+				continue
+			}
+			i++
+			continue
+		}
+		if inRawStr {
+			if strings.HasPrefix(src[i:], `"""`) {
+				inRawStr = false
+				i += 3
+				continue
+			}
+			i++
+			continue
+		}
+		if inStr {
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			if c == '"' {
+				inStr = false
+			}
+			i++
+			continue
+		}
+		if inChar {
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			if c == '\'' {
+				inChar = false
+			}
+			i++
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			inLineComment = true
+			i += 2
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
+			inBlockComment = true
+			i += 2
+			continue
+		}
+		if c == '"' {
+			if strings.HasPrefix(src[i:], `"""`) {
+				inRawStr = true
+				i += 3
+				continue
+			}
+			inStr = true
+			i++
+			continue
+		}
+		if c == '\'' {
+			inChar = true
+			i++
+			continue
+		}
+		if c == '@' && strings.HasPrefix(src[i:], name) {
+			after := i + len(name)
+			if after >= len(src) || !isAnnotationNameChar(src[after]) {
+				return i
+			}
+			i += len(name)
+			continue
+		}
+		i++
+	}
+	return -1
+}
+
 func scanJavaMethods(src string) []componentMethod {
 	var methods []componentMethod
-	for idx := strings.Index(src, "@SimpleFunction"); idx != -1; idx = strings.Index(src, "@SimpleFunction") {
+	for idx := nextSimpleFunctionIndex(src); idx != -1; idx = nextSimpleFunctionIndex(src) {
 		rest := src[idx+len("@SimpleFunction"):]
 		rest = strings.TrimLeft(rest, " \t")
 		// A comment may sit between the annotation and its
@@ -973,7 +1221,7 @@ func scanJavaMethods(src string) []componentMethod {
 
 func scanKotlinMethods(src string) []componentMethod {
 	var methods []componentMethod
-	for idx := strings.Index(src, "@SimpleFunction"); idx != -1; idx = strings.Index(src, "@SimpleFunction") {
+	for idx := nextSimpleFunctionIndex(src); idx != -1; idx = nextSimpleFunctionIndex(src) {
 		rest := src[idx+len("@SimpleFunction"):]
 		rest = strings.TrimLeft(rest, " \t")
 		// A comment may sit between the annotation and its
@@ -1391,6 +1639,26 @@ func lowerFirst(s string) string {
 	return strings.ToLower(s[:1]) + s[1:]
 }
 
+// dedupTestName returns base the first time it is seen and
+// base2, base3, ... after that (D7-L3): overloaded @SimpleFunction
+// methods — or two methods differing only by case, which collide
+// once lowerFirst runs — used to emit the same test-method name
+// twice, and the generated test did not compile. The used set is
+// per scaffold, so the first method keeps the plain name.
+func dedupTestName(base string, used map[string]bool) string {
+	if !used[base] {
+		used[base] = true
+		return base
+	}
+	for i := 2; ; i++ {
+		cand := fmt.Sprintf("%s%d", base, i)
+		if !used[cand] {
+			used[cand] = true
+			return cand
+		}
+	}
+}
+
 const javaStubContainer = `    // The component's constructor needs a ComponentContainer, but the
     // methods under test never touch it — a stub whose $form() returns
     // null is enough. (AndroidNonvisibleComponent's constructor only
@@ -1431,6 +1699,7 @@ import org.junit.jupiter.api.Test;
 	b.WriteString(javaStubContainer)
 	b.WriteString("\n")
 	wrote := 0
+	usedNames := map[string]bool{}
 	for _, m := range comp.methods {
 		var args []string
 		skip := false
@@ -1446,8 +1715,8 @@ import org.junit.jupiter.api.Test;
 			continue
 		}
 		call := "ext." + m.name + "(" + strings.Join(args, ", ") + ")"
-		fmt.Fprintf(&b, "    @Test\n    public void %sRuns() {\n        %s ext = new %s(stubContainer());\n        assertDoesNotThrow(() -> %s);\n        // TODO: check the result, e.g. assertEquals(..., %s);\n    }\n\n",
-			lowerFirst(m.name), comp.class, comp.class, call, call)
+		fmt.Fprintf(&b, "    @Test\n    public void %s() {\n        %s ext = new %s(stubContainer());\n        assertDoesNotThrow(() -> %s);\n        // TODO: check the result, e.g. assertEquals(..., %s);\n    }\n\n",
+			dedupTestName(lowerFirst(m.name)+"Runs", usedNames), comp.class, comp.class, call, call)
 		wrote++
 	}
 	if wrote == 0 {
@@ -1497,6 +1766,7 @@ import org.junit.jupiter.api.Test
 	b.WriteString(kotlinStubContainer)
 	b.WriteString("\n")
 	wrote := 0
+	usedNames := map[string]bool{}
 	for _, m := range comp.methods {
 		var args []string
 		skip := false
@@ -1512,8 +1782,8 @@ import org.junit.jupiter.api.Test
 			continue
 		}
 		call := "ext." + m.name + "(" + strings.Join(args, ", ") + ")"
-		fmt.Fprintf(&b, "    @Test\n    fun %sRuns() {\n        val ext = %s(stubContainer())\n        assertDoesNotThrow { %s }\n        // TODO: check the result, e.g. assertEquals(..., %s)\n    }\n\n",
-			lowerFirst(m.name), comp.class, call, call)
+		fmt.Fprintf(&b, "    @Test\n    fun %s() {\n        val ext = %s(stubContainer())\n        assertDoesNotThrow { %s }\n        // TODO: check the result, e.g. assertEquals(..., %s)\n    }\n\n",
+			dedupTestName(lowerFirst(m.name)+"Runs", usedNames), comp.class, call, call)
 		wrote++
 	}
 	if wrote == 0 {

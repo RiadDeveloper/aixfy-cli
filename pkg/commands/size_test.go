@@ -317,8 +317,14 @@ func TestSize_DexTopClassesNonASCII(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sizeAix: %v", err)
 	}
-	if len(result.warnings) != 0 {
-		t.Fatalf("warnings = %v, want none — the non-ASCII dex must parse", result.warnings)
+	// The dex must parse: no warning may blame classes.jar.
+	// (A warning about the missing runtime jar is expected
+	// here — the fixture ships no AndroidRuntime.jar, D7-L5 —
+	// and must not fail this test, whose subject is the dex.)
+	for _, w := range result.warnings {
+		if strings.Contains(w, "classes.jar") {
+			t.Fatalf("warnings = %v, want none about classes.jar — the non-ASCII dex must parse", result.warnings)
+		}
 	}
 	if len(result.dexClasses) != 1 || result.dexClasses[0].name != "com.example.Café" {
 		t.Fatalf("dexClasses = %+v, want the one non-ASCII class", result.dexClasses)
