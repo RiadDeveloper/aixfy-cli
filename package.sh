@@ -211,6 +211,29 @@ if [ "$MISSING" -ne 0 ]; then
 fi
 echo "==> All bundled tools present."
 
+# 6. Regenerate the signed tools manifest into dist/ (C8-05): the
+# installers' --from-dir manifest copy had no producer — the only
+# producer, scripts/regenerate-tools-manifest.sh, writes to the
+# repo root, not dist/, so `./package.sh && ./install.sh
+# --from-dir dist/` always installed without manifest enforcement.
+# The manifest is generated AFTER the jars are copied above: a
+# stale repo-root manifest would mismatch the fresh dist/ jars
+# and the R-22 gate would refuse the install outright, so the
+# repo-root pair is never copied in. When the signing keys are
+# absent (a machine without them) warn and skip — packaging must
+# not fail for lack of keys; a manifest-less dist/ installs with
+# a warning, like an old release.
+echo "==> Regenerating signed tools manifest into dist/..."
+if (source "$AIXFY_HOME/scripts/jar-security-keys.sh" && jarsec_check_keys) >/dev/null 2>&1; then
+    if "$AIXFY_HOME/scripts/regenerate-tools-manifest.sh" "$DIST_DIR"; then
+        echo "==> Signed tools manifest written to dist/.aixfy-tools-manifest.json"
+    else
+        echo "[WARNING] Failed to regenerate the tools manifest into dist/ — install.sh --from-dir dist/ will install without manifest enforcement."
+    fi
+else
+    echo "[WARNING] Signing keys not available — skipping tools manifest generation for dist/ (install.sh --from-dir dist/ will install without manifest enforcement)."
+fi
+
 echo
 echo "============================================================"
 echo "[SUCCESS] Portable Go CLI package created under dist/"

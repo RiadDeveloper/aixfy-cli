@@ -901,7 +901,14 @@ func TestInstallerPathLine(t *testing.T) {
 		{`export PATH="$HOME/.aixfy:$PATH"`, true},
 		{`set -gx PATH "` + dir + `" $PATH`, true},
 		{`set -gx PATH "$HOME/.aixfy" $PATH`, true},
+		// C8-04: the legacy slashed spelling the pre-C2-L2
+		// installer wrote — uninstall must strip it too.
+		{`export PATH="` + dir + `/:$PATH"`, true},
+		{`export PATH="$HOME/.aixfy/:$PATH"`, true},
+		{`set -gx PATH "` + dir + `/" $PATH`, true},
+		{`set -gx PATH "$HOME/.aixfy/" $PATH`, true},
 		{`export PATH="/usr/local/bin:$PATH"`, false},
+		{`export PATH="/usr/local/bin/:$PATH"`, false},
 		{`export PATH="` + dir + `/bin:$PATH"`, false},
 		{`# export PATH="` + dir + `:$PATH"`, false},
 		{`export PATH=$HOME/.aixfy:$PATH`, false},

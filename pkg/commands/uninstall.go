@@ -903,7 +903,9 @@ func filterPathSegments(path, dir string) string {
 // the PATH line install.sh wrote for this install dir — the sh
 // form (export PATH="<dir>:$PATH") or the fish form
 // (set -gx PATH "<dir>" $PATH), with the dir literal, in its
-// $HOME form, or with forward slashes. Only exact matches: no
+// $HOME form, or with forward slashes — each also in its legacy
+// slashed spelling (a trailing slash before :$PATH / $PATH,
+// C8-04). Only exact matches: no
 // other user line is ever touched.
 //
 // The $HOME form is derived from the path relative to the user's
@@ -949,7 +951,15 @@ func installerPathLine(line, installDir string) bool {
 		}
 	}
 	for _, dir := range forms {
-		if line == `export PATH="`+dir+`:$PATH"` || line == `set -gx PATH "`+dir+`" $PATH` {
+		// C8-04: accept the legacy slashed form per dir form too
+		// (`export PATH="<dir>/:$PATH"`, fish `set -gx PATH
+		// "<dir>/" $PATH`) — the pre-C2-L2 installer wrote the
+		// dir with a trailing slash, and the installer side
+		// already recognises that spelling (path_line_present,
+		// C3-L3), so a reinstall never adds a second line but
+		// uninstall never removed the slashed one either.
+		if line == `export PATH="`+dir+`:$PATH"` || line == `export PATH="`+dir+`/:$PATH"` ||
+			line == `set -gx PATH "`+dir+`" $PATH` || line == `set -gx PATH "`+dir+`/" $PATH` {
 			return true
 		}
 	}

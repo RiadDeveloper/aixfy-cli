@@ -929,6 +929,18 @@ if ($manifestLine) {
         Write-Host "Verified: signed tools manifest matches the installed tool tree."
     }
 } else {
+    # C8-06: this run installed a manifest, so a missing manifest
+    # line means doctor produced no verdict at all (crashed or
+    # truncated output) -- the gate is blind, not manifest-less.
+    # Refuse + roll back like the other gate refusals above (the
+    # fail-mark / warn-mark jar-security checks already ran, so
+    # reaching here with a staged manifest leaves only the
+    # blind-gate case). The warning below stays for the genuinely
+    # manifest-less case.
+    if ($ManifestInstalled) {
+        Restore-Install
+        throw "The installer staged a signed tools manifest but doctor reported no manifest check -- the gate cannot verify the installed tool tree. Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+    }
     Write-Host "Warning: could not probe the signed tools manifest (doctor reported no manifest check) -- own jars run without the manifest hash check."
 }
 

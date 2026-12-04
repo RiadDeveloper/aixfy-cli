@@ -113,6 +113,30 @@ if [ -z "$VERSION" ]; then
   VERSION="v$PKG_VERSION"
 fi
 
+# C8-02: validate the version argument's shape before building
+# anything — the way install.sh (C3-L1) and `aixfy upgrade --to`
+# (normalizeReleaseTag) do. The only gate used to be the mismatch
+# warning below, and --yes skips its confirm, so `./release.sh
+# --yes banana` built, tagged and published `banana` on both repos.
+# Accept an optional `v` + dotted numbers + an optional -pre/+build
+# suffix; a bare `v`, a doubled `v`, spaces/slashes and bare words
+# fail loudly here. The tag is normalised to the `v`-prefixed form.
+case "$VERSION" in
+  v*|V*) _version_num="${VERSION#?}" ;;
+  *) _version_num="$VERSION" ;;
+esac
+case "$_version_num" in
+  ""|v*|V*|*[[:space:]/\\]*)
+    echo "Error: invalid version '$VERSION' — use a version tag like v$PKG_VERSION."
+    exit 1
+    ;;
+esac
+if ! printf '%s' "$_version_num" | grep -Eq '^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.-]+)?$'; then
+  echo "Error: invalid version '$VERSION' — use a version tag like v$PKG_VERSION."
+  exit 1
+fi
+VERSION="v$_version_num"
+
 # confirm prints a prompt and aborts unless the user answers y/Y.
 # --yes skips it (scripted releases).
 confirm() {
@@ -475,7 +499,11 @@ if command -v unzip >/dev/null 2>&1; then
   rm -rf "$SMOKE_DIR/tools"
   mkdir -p "$SMOKE_DIR/tools"
   unzip -q "$OUT_DIR/$TOOLS_ARCHIVE" -d "$SMOKE_DIR/tools"
-  if unzip -l "$OUT_DIR/$TOOLS_ARCHIVE" | grep -Eq '(^|/)(dependencies|repository|cache)/'; then
+  # C8-03: match on the name field — `unzip -l` lines start with
+  # spaces before the name, so `^` never matched a top-level entry
+  # (and a top-level entry has no `/` before its name either): the
+  # old `(^|/)...` pattern only caught nested occurrences.
+  if unzip -l "$OUT_DIR/$TOOLS_ARCHIVE" | grep -Eq '(^|[/ ])(dependencies|repository|cache)/'; then
     echo "Error: tools archive contains user-data entries (dependencies/, repository/ or cache/)."
     exit 1
   fi

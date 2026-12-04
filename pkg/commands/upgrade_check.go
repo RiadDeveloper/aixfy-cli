@@ -15,8 +15,11 @@ import (
 // upgradeCheckTimeout bounds the version check `aixfy sync` runs
 // after a successful sync. A few seconds: long enough for a normal
 // GitHub round-trip, short enough that an offline sync is not
-// noticeably slowed down. Tests lower it to prove a hung API does
-// not stall the check.
+// noticeably slowed down. The bound covers the mirror + source
+// pair together (C8-07), not each attempt: the client's Timeout is
+// per request, so without the shared deadline two sequential
+// black-holed attempts stalled a sync by up to twice this long.
+// Tests lower it to prove a hung API does not stall the check.
 var upgradeCheckTimeout = 5 * time.Second
 
 // upgradeCheckDisabled reports whether the user opted out of the
@@ -49,7 +52,32 @@ func checkForNewerVersion() (latest string, newer bool, skipped string) {
 	// upgrade` uses (fetchReleaseForRepos, C5-L7). The check used
 	// to query the mirror alone, so a release present only on
 	// the source repo never produced the notice.
-	release, _, err := fetchReleaseForRepos([]string{upgradeRepo, upgradeSourceRepo}, "", resolveGitHubToken(""), client)
+	//
+	// C8-07: the two attempts share ONE deadline. The client's
+	// Timeout is per request, so two sequential black-holed
+	// attempts used to stall a sync by up to twice
+	// upgradeCheckTimeout. The lookup runs in a goroutine and
+	// the caller waits at most upgradeCheckTimeout for the pair:
+	// a late answer is discarded, and the abandoned attempt is
+	// still bounded by the per-request client timeout, so nothing
+	// runs past one extra timeout in the background.
+	type lookupResult struct {
+		release *GitHubRelease
+		err     error
+	}
+	done := make(chan lookupResult, 1)
+	go func() {
+		release, _, err := fetchReleaseForRepos([]string{upgradeRepo, upgradeSourceRepo}, "", resolveGitHubToken(""), client)
+		done <- lookupResult{release, err}
+	}()
+	var release *GitHubRelease
+	var err error
+	select {
+	case res := <-done:
+		release, err = res.release, res.err
+	case <-time.After(upgradeCheckTimeout):
+		return "", false, "upgrade check timed out"
+	}
 	if err != nil {
 		return "", false, err.Error()
 	}

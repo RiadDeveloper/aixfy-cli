@@ -228,6 +228,44 @@ if "%MISSING%"=="1" (
 )
 echo ==^> All bundled tools present.
 
+:: 7. Regenerate the signed tools manifest into dist\ (C8-05): the
+:: installers' -FromDir manifest copy had no producer — the only
+:: producer, scripts\regenerate-tools-manifest.sh, writes to the
+:: repo root, not dist\, so a local install always ran without
+:: manifest enforcement. The manifest is generated AFTER the jars
+:: are copied above: a stale repo-root manifest would mismatch the
+:: fresh dist\ jars and the R-22 gate would refuse the install
+:: outright, so the repo-root pair is never copied in. When the
+:: signing keys are absent (a machine without them) warn and skip
+:: — packaging must not fail for lack of keys; a manifest-less
+:: dist\ installs with a warning, like an old release. The
+:: regenerate script itself is bash, so without bash on PATH this
+:: step is skipped the same way.
+echo ==^> Regenerating signed tools manifest into dist\...
+set "KEY_DIR=%USERPROFILE%\.config\aixfy\jar-security"
+if defined AIXFY_KEY_DIR set "KEY_DIR=%AIXFY_KEY_DIR%"
+set "KEYS_OK=1"
+for %%k in (ed25519-private.pem ed25519-public.pem hmac-secret.b64 hmac-kid) do (
+    if not exist "%KEY_DIR%\%%k" set "KEYS_OK=0"
+)
+where bash >nul 2>&1
+if %errorlevel% neq 0 (
+    echo [WARNING] bash not found — skipping tools manifest generation for dist\ (install.ps1 -FromDir dist\ will install without manifest enforcement).
+) else if "%KEYS_OK%"=="0" (
+    echo [WARNING] Signing keys not available — skipping tools manifest generation for dist\ (install.ps1 -FromDir dist\ will install without manifest enforcement).
+) else (
+    set "DIST_ABS=%AIXFY_HOME%dist"
+    set "DIST_FWD=!DIST_ABS:\=/!"
+    set "SCRIPT_FWD=%AIXFY_HOME%scripts\regenerate-tools-manifest.sh"
+    set "SCRIPT_FWD=!SCRIPT_FWD:\=/!"
+    bash "!SCRIPT_FWD!" "!DIST_FWD!"
+    if !errorlevel! neq 0 (
+        echo [WARNING] Failed to regenerate the tools manifest into dist\ — install.ps1 -FromDir dist\ will install without manifest enforcement.
+    ) else (
+        echo ==^> Signed tools manifest written to dist\.aixfy-tools-manifest.json
+    )
+)
+
 echo.
 echo ============================================================
 echo [SUCCESS] Portable Go CLI package created under dist/

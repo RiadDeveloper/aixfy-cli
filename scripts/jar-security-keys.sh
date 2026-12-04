@@ -191,15 +191,24 @@ jarsec_verify_manifest() {
   [ -f "$manifest.sig" ] || { echo "jar-security: no signature file: $manifest.sig" >&2; return 1; }
   local sig_tmp
   sig_tmp="$(mktemp)"
-  openssl base64 -d -A -in "$manifest.sig" -out "$sig_tmp"
-  openssl pkeyutl -verify -pubin -inkey "$KEY_DIR/ed25519-public.pem" -rawin \
-    -in "$manifest" -sigfile "$sig_tmp" >/dev/null 2>&1
-  local rc=$?
-  rm -f "$sig_tmp"
-  if [ "$rc" -ne 0 ]; then
+  # C8-01: both commands below used to run bare with the failure
+  # captured afterwards (`local rc=$?`), which is dead code under
+  # `set -e` — a failing simple command exits the shell immediately,
+  # so the INVALID message never printed and the temp file leaked.
+  # Each failure is now a tested context that prints the diagnosis
+  # and cleans up before returning.
+  if ! openssl base64 -d -A -in "$manifest.sig" -out "$sig_tmp" 2>/dev/null; then
+    rm -f "$sig_tmp"
     echo "jar-security: manifest signature INVALID: $manifest" >&2
     return 1
   fi
+  if ! openssl pkeyutl -verify -pubin -inkey "$KEY_DIR/ed25519-public.pem" -rawin \
+      -in "$manifest" -sigfile "$sig_tmp" >/dev/null 2>&1; then
+    rm -f "$sig_tmp"
+    echo "jar-security: manifest signature INVALID: $manifest" >&2
+    return 1
+  fi
+  rm -f "$sig_tmp"
   echo "manifest signature OK: $manifest"
 }
 
