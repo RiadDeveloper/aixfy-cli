@@ -661,7 +661,15 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			// recorded .aix may have been deleted, truncated or
 			// replaced since the last build. Verify what is actually
 			// on disk (size + SHA-256 when recorded) before skipping.
-			if ok, why := buildstate.VerifyLastBuildAix(st); ok {
+			// The verification is project-scoped (A8R8-03): a
+			// copied project dir carries its record with it, still
+			// pointing at the original project's out/ — the
+			// fingerprint matches (identical inputs) and the
+			// foreign .aix would verify, so the copy's first build
+			// would "succeed" without compiling anything and
+			// report another project's file as its output. A
+			// record pointing outside this project is stale.
+			if ok, why := buildstate.VerifyLastBuildAixForProject(st, bc.fs.Cwd); ok {
 				// And re-check the size on the file as it is
 				// now, to WARN (not rebuild): an oversize
 				// recorded .aix is still valid output — the
@@ -1254,7 +1262,18 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// when nothing changed — so the skip works. On a recompute
 	// failure the pre-build fingerprint is recorded instead: a
 	// stale fingerprint only costs a rebuild, never a bad skip.
-	if fpErr == nil && bc.outputAix != "" {
+	//
+	// The record is written even when the fingerprint FAILED
+	// (A8R8-02): the record carries more than the fingerprint —
+	// the per-component auto_version floors and the .aix
+	// size/hash — and gating the whole write on fpErr left the
+	// floors stale, so the next auto_version build bumped from
+	// the annotation base again and re-shipped the same version.
+	// A failed fingerprint records as "" (ComputeFingerprint
+	// returns "" on error), and an empty fingerprint can never
+	// equal a computed one, so the skip stays disabled — the
+	// next build simply rebuilds — while the floor advances.
+	if bc.outputAix != "" {
 		recordFp := fp
 		if postFp, postErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts); postErr == nil {
 			recordFp = postFp
@@ -5509,8 +5528,8 @@ func (bc *BuildCommand) copyResFiles(cfg *config.Config) error {
 // into the raw build directory at files/<abi>/<name>.so — the
 // directory MIT's AttachNativeLibs reads. Only the ABIs in
 // target_abis are staged: a file listed for another ABI is skipped
-// with a loud warning (it was validated up front, but the config
-// says not to ship that ABI). Stripping is on by default (see
+// silently here — validateNativeBuildInfos already warned for it,
+// naming the declaring component (A8R8-01). Stripping is on by default (see
 // NativeConfig.Strip): each staged copy is run through llvm-strip
 // --strip-all when a strip tool can be found. When no strip tool
 // is found the .so files ship unstripped and the build warns
@@ -5539,7 +5558,13 @@ func (bc *BuildCommand) copyNativeLibs(cfg *config.Config) error {
 	var staged []NativeLib
 	for _, lib := range libs {
 		if !target[lib.ABI] {
-			bc.lgr.Warn(fmt.Sprintf("native library %s (%s) is not staged: ABI %s is not in target_abis (%s)", lib.Entry, lib.ABI, lib.ABI, strings.Join(cfg.NativeTargetABIs(), ", ")))
+			// No warning here: validateNativeBuildInfos already
+			// warned for this exact (ABI, .so) — naming the
+			// declaring component — before copyNativeLibs runs,
+			// and an undeclared out-of-target lib fails that
+			// step loudly first. Warning here too announced the
+			// same dropped .so a second time in every build
+			// (A8R8-01).
 			continue
 		}
 		staged = append(staged, lib)

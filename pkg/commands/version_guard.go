@@ -540,8 +540,16 @@ func (bc *BuildCommand) resolvePreviousAix() (string, error) {
 		return p, nil
 	}
 	if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil && st.AixFile != "" {
-		if _, err := os.Stat(st.AixFile); err == nil {
-			return st.AixFile, nil
+		// The recorded path is trusted only when it belongs to
+		// this project (A8R8-03): a copied project dir carries a
+		// record still pointing at the original project's out/,
+		// and the guard must compare against this project's
+		// previous build, not another project's .aix. A foreign
+		// record falls through to the out/ scan below.
+		if buildstate.AixFileInProject(st, bc.fs.Cwd) {
+			if _, err := os.Stat(st.AixFile); err == nil {
+				return st.AixFile, nil
+			}
 		}
 	}
 	matches, err := filepath.Glob(filepath.Join(bc.fs.Cwd, "out", "*.aix"))

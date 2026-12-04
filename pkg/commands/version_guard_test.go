@@ -397,6 +397,37 @@ func TestResolvePreviousAix(t *testing.T) {
 	}
 }
 
+// TestResolvePreviousAixIgnoresForeignRecord (A8R8-03): a
+// last-build record pointing at another project's .aix (the
+// copied-project case) must not be trusted by the version guard —
+// it falls back to this project's own out/ instead of comparing
+// against foreign blocks.
+func TestResolvePreviousAixIgnoresForeignRecord(t *testing.T) {
+	dir := t.TempDir()
+	other := t.TempDir()
+	lgr := services.NewDiscardingLogger()
+	fs, err := services.NewFileService(dir, lgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := NewBuildCommand(fs, lgr, nil)
+
+	outDir := filepath.Join(dir, "out")
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	ownAix := filepath.Join(outDir, "com.example.guard-v1.0.aix")
+	writeGuardFixtureAix(t, ownAix, guardCompV1)
+	foreign := filepath.Join(other, "foreign.aix")
+	writeGuardFixtureAix(t, foreign, guardCompV1)
+	if err := buildstate.WriteLastBuild(fs, buildstate.LastBuild{Version: "1.0", AixFile: foreign}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := bc.resolvePreviousAix(); err != nil || got != ownAix {
+		t.Errorf("foreign record must fall back to own out/: got %q, err %v", got, err)
+	}
+}
+
 func TestRunVersionGuardSilentNoPrevious(t *testing.T) {
 	// No previous .aix: the guard returns before touching the
 	// logger or the disk. A discarding logger would hide output,

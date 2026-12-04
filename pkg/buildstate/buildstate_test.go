@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"aixfy/pkg/config"
@@ -191,6 +192,115 @@ func TestVerifyLastBuildAix(t *testing.T) {
 	sizeOnly := &LastBuild{Fingerprint: "fp", AixFile: aix, AixSize: 9}
 	if ok, _ := VerifyLastBuildAix(sizeOnly); ok {
 		t.Fatalf("size-only record passed verification for a file of a different size")
+	}
+}
+
+// TestVerifyLastBuildAixForProject (A8R8-03): a record whose .aix
+// lives outside the project must fail verification even when the
+// file on disk still matches the recorded size and hash — it is
+// another project's output. This is the copied-project case:
+// cp -r copies last-build.json with it, still pointing at the
+// original project's out/, and the fingerprint matches (identical
+// inputs), so without the project-boundary check the copy's first
+// build would "succeed" without compiling anything.
+func TestVerifyLastBuildAixForProject(t *testing.T) {
+	root := t.TempDir()
+	proj := filepath.Join(root, "proj")
+	other := filepath.Join(root, "proj2")
+	for _, d := range []string{filepath.Join(proj, "out"), filepath.Join(other, "out")} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	own := filepath.Join(proj, "out", "x.aix")
+	if err := os.WriteFile(own, []byte("own-aix-bytes"), 0644); err != nil {
+		t.Fatalf("write own aix: %v", err)
+	}
+	size, sha, err := HashFile(own)
+	if err != nil {
+		t.Fatalf("HashFile: %v", err)
+	}
+	// The project's own .aix verifies.
+	if ok, why := VerifyLastBuildAixForProject(&LastBuild{Fingerprint: "fp", AixFile: own, AixSize: size, AixSHA256: sha}, proj); !ok {
+		t.Fatalf("own .aix failed project verification: %s", why)
+	}
+	// Another project's .aix — byte-identical size and hash and
+	// all — does not: the record is foreign to this project.
+	foreign := filepath.Join(other, "out", "x.aix")
+	if err := os.WriteFile(foreign, []byte("own-aix-bytes"), 0644); err != nil {
+		t.Fatalf("write foreign aix: %v", err)
+	}
+	if ok, why := VerifyLastBuildAixForProject(&LastBuild{Fingerprint: "fp", AixFile: foreign, AixSize: size, AixSHA256: sha}, proj); ok {
+		t.Fatalf("foreign .aix passed project verification")
+	} else if !strings.Contains(why, "outside this project") {
+		t.Fatalf("foreign .aix rejected for the wrong reason: %s", why)
+	}
+	// The sibling-prefix trap: "/proj2/..." starts with "/proj"
+	// as a string, but it is not under "/proj".
+	if AixFileInProject(&LastBuild{AixFile: foreign}, proj) {
+		t.Fatalf("sibling dir %q counted as inside project %q", other, proj)
+	}
+	// A relative recorded path reads as relative to the project.
+	if !AixFileInProject(&LastBuild{AixFile: filepath.Join("out", "x.aix")}, proj) {
+		t.Fatalf("project-relative recorded path counted as outside the project")
+	}
+	if AixFileInProject(&LastBuild{AixFile: filepath.Join("..", "proj2", "out", "x.aix")}, proj) {
+		t.Fatalf("escaping relative recorded path counted as inside the project")
+	}
+	if AixFileInProject(nil, proj) || AixFileInProject(&LastBuild{}, proj) || AixFileInProject(&LastBuild{AixFile: own}, "") {
+		t.Fatalf("nil/empty record or project must never count as in-project")
+	}
+}
+
+// TestLastBuildRoundTripsEmptyFingerprint (A8R8-02): a build whose
+// fingerprint failed still records its auto_version floors and
+// .aix identity, with an empty fingerprint — and that empty
+// fingerprint must never equal a computed one, so the incremental
+// skip stays disabled while the floor advances.
+func TestLastBuildRoundTripsEmptyFingerprint(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+	fp, err := ComputeFingerprint(fs, cfg, FingerprintOptions{})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+	if fp == "" {
+		t.Fatalf("computed fingerprint must not be empty")
+	}
+	aix := filepath.Join(fs.Cwd, "out", "x.aix")
+	if err := os.MkdirAll(filepath.Dir(aix), 0755); err != nil {
+		t.Fatalf("mkdir out: %v", err)
+	}
+	if err := os.WriteFile(aix, []byte("aix-bytes"), 0644); err != nil {
+		t.Fatalf("write aix: %v", err)
+	}
+	size, sha, err := HashFile(aix)
+	if err != nil {
+		t.Fatalf("HashFile: %v", err)
+	}
+	want := LastBuild{
+		Version: "1.0", Fingerprint: "", AixFile: aix,
+		AixSize: size, AixSHA256: sha,
+		ComponentVersion:  "2",
+		ComponentVersions: map[string]string{"com.example.Foo": "2"},
+	}
+	if err := WriteLastBuild(fs, want); err != nil {
+		t.Fatalf("write last build: %v", err)
+	}
+	st, err := ReadLastBuild(fs)
+	if err != nil {
+		t.Fatalf("read last build: %v", err)
+	}
+	if st.Fingerprint != "" {
+		t.Fatalf("empty fingerprint must round-trip as empty, got %q", st.Fingerprint)
+	}
+	if st.Fingerprint == fp {
+		t.Fatalf("empty fingerprint must never equal a computed one")
+	}
+	if st.ComponentVersion != "2" || len(st.ComponentVersions) != 1 || st.ComponentVersions["com.example.Foo"] != "2" {
+		t.Fatalf("auto_version floors must round-trip with an empty fingerprint, got %+v", st)
+	}
+	if st.AixSize != size || st.AixSHA256 != sha {
+		t.Fatalf(".aix size/hash must round-trip with an empty fingerprint, got %+v", st)
 	}
 }
 

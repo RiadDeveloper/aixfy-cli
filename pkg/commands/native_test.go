@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"aixfy/pkg/config"
+	"aixfy/pkg/services"
 	"aixfy/pkg/utils"
 )
 
@@ -105,6 +106,41 @@ func writeNativeFixture(t *testing.T, dir, rel string, is64 bool, machine uint16
 	}
 	writeTestELF(t, abs, is64, machine)
 	return abs
+}
+
+// TestCopyNativeLibsOutOfTargetWarnsOnce (A8R8-01): an out-of-target
+// .so must not be warned about again in copyNativeLibs —
+// validateNativeBuildInfos already announced the drop, naming the
+// declaring component, and an undeclared staged lib fails that step
+// loudly first, so this warning could never be the only one. The
+// lib is still dropped from the staged set.
+func TestCopyNativeLibsOutOfTargetWarnsOnce(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AIXFY_HOME", dir)
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Native: &config.NativeConfig{
+		TargetABIs: []string{"arm64-v8a", "armeabi-v7a"},
+	}}
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger(), validatedNative: []NativeLib{
+		{Entry: "jni/x86_64/libnativetest.so", ABI: "x86_64", Name: "libnativetest.so", AbsPath: filepath.Join(dir, "jni", "x86_64", "libnativetest.so"), Size: 100},
+	}}
+	out := captureStdout(t, func() {
+		if err := bc.copyNativeLibs(cfg); err != nil {
+			t.Fatalf("copyNativeLibs: %v", err)
+		}
+	})
+	if strings.Contains(out, "is not staged") {
+		t.Fatalf("out-of-target .so warned again in copyNativeLibs; output was:\n%s", out)
+	}
+	if strings.Contains(out, "not in target_abis") {
+		t.Fatalf("out-of-target .so warned again in copyNativeLibs; output was:\n%s", out)
+	}
+	if len(bc.validatedNative) != 0 {
+		t.Fatalf("out-of-target lib must be dropped from validatedNative, got %+v", bc.validatedNative)
+	}
 }
 
 func TestNativeBuildInfoNameRoundTrip(t *testing.T) {

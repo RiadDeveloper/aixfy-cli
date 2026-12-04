@@ -114,6 +114,56 @@ func VerifyLastBuildAix(st *LastBuild) (bool, string) {
 	return true, ""
 }
 
+// AixFileInProject reports whether the .aix recorded in st lives
+// under projectDir — the trust boundary for a copied project
+// (A8R8-03). last-build.json records the .aix as an absolute path,
+// so copying a project directory (cp -r, zip, file manager) copies
+// the record still pointing at the original project's out/.
+// The copy's inputs are byte-identical, so without this check the
+// fingerprint matches, VerifyLastBuildAix happily hashes the
+// OTHER project's .aix, and the copy's first build "succeeds"
+// without compiling anything — reporting a foreign file as its
+// output. A record pointing outside this project is stale: the
+// build must run for real. A relative recorded path reads as
+// relative to the project dir (the only sane reading — the record
+// is written by a build run in the project); a nil record, an
+// empty path or an empty project dir is not in any project.
+func AixFileInProject(st *LastBuild, projectDir string) bool {
+	if st == nil || st.AixFile == "" || projectDir == "" {
+		return false
+	}
+	absProj, err := filepath.Abs(projectDir)
+	if err != nil {
+		return false
+	}
+	absAix := st.AixFile
+	if !filepath.IsAbs(absAix) {
+		absAix = filepath.Join(absProj, absAix)
+	}
+	absAix = filepath.Clean(absAix)
+	rel, err := filepath.Rel(absProj, absAix)
+	if err != nil {
+		return false
+	}
+	// Rel is ".." or starts with "../" exactly when the file
+	// escapes the project dir. A plain prefix check would be
+	// fooled by a sibling named "<project>2" ("/proj2/out/x.aix"
+	// starts with "/proj"), so the Rel form is the check.
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// VerifyLastBuildAixForProject is VerifyLastBuildAix plus the
+// project-boundary check (A8R8-03): a record whose .aix lives
+// outside projectDir fails verification even when the file on
+// disk still matches the recorded size and hash — it is another
+// project's output, not this build's.
+func VerifyLastBuildAixForProject(st *LastBuild, projectDir string) (bool, string) {
+	if !AixFileInProject(st, projectDir) {
+		return false, "recorded .aix is outside this project"
+	}
+	return VerifyLastBuildAix(st)
+}
+
 func lastBuildPath(fs *services.FileService) string {
 	return filepath.Join(fs.BuildDir(), "last-build.json")
 }
