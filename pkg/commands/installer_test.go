@@ -72,7 +72,18 @@ func fakeDist(t *testing.T) string {
 		// the way the real doctor does ("is not a valid jar
 		// file") when the file is empty or lacks the "PK" zip
 		// signature, or fails its entry CRC check (C8R11-01).
+		// C8R12-01: the real doctor checks the LFS pointer FIRST
+		// (checkJarFile), before the zip check, and reports a
+		// pointer as "is a Git LFS pointer, not the real jar" —
+		// so the fake does the same, or a pointer fixture would
+		// fall through to the invalid-jar line and the R-22
+		// LFS-pointer filter would pass vacuously. The same
+		// mirror for the two desugar jars (checkDesugarLibs
+		// runs them through checkJarFile too).
+		"  if [ -f \"$DIR/tools/aixfy-category-check.jar\" ]; then if head -c 64 \"$DIR/tools/aixfy-category-check.jar\" | grep -Fq \"version https://git-lfs.github.com/spec/v1\"; then echo \"\u2717 Category-check jar \u2014 aixfy-category-check.jar is a Git LFS pointer, not the real jar\"; exit 1; fi; fi\n" +
 		"  if [ -f \"$DIR/tools/aixfy-category-check.jar\" ]; then if [ ! -s \"$DIR/tools/aixfy-category-check.jar\" ] || [ \"$(head -c 2 \"$DIR/tools/aixfy-category-check.jar\")\" != \"PK\" ] || ! valid_zip \"$DIR/tools/aixfy-category-check.jar\"; then echo \"\u2717 Category-check jar \u2014 aixfy-category-check.jar is not a valid jar file\"; exit 1; fi; fi\n" +
+		"  if [ -f \"$DIR/tools/desugar_jdk_libs-2.1.5.jar\" ]; then if head -c 64 \"$DIR/tools/desugar_jdk_libs-2.1.5.jar\" | grep -Fq \"version https://git-lfs.github.com/spec/v1\"; then echo \"\u2717 Desugar JDK-libs jar \u2014 desugar_jdk_libs-2.1.5.jar is a Git LFS pointer, not the real jar\"; exit 1; fi; fi\n" +
+		"  if [ -f \"$DIR/tools/desugar_jdk_libs_configuration-2.1.5.jar\" ]; then if head -c 64 \"$DIR/tools/desugar_jdk_libs_configuration-2.1.5.jar\" | grep -Fq \"version https://git-lfs.github.com/spec/v1\"; then echo \"\u2717 Desugar JDK-libs config \u2014 desugar_jdk_libs_configuration-2.1.5.jar is a Git LFS pointer, not the real jar\"; exit 1; fi; fi\n" +
 		"  for j in \"$DIR/runtime/\"*.jar; do [ -f \"$j\" ] || continue; if ! valid_zip \"$j\"; then echo \"\u2717 Runtime jars \u2014 $(basename \"$j\") is not a valid jar file\"; exit 1; fi; done\n" +
 		"  for j in \"$DIR/tools/apk-aars/\"*.aar; do [ -f \"$j\" ] || continue; if ! valid_zip \"$j\"; then echo \"\u2717 Bundled AARs \u2014 $(basename \"$j\") is not a valid jar file\"; exit 1; fi; done\n" +
 		// C8R10-01: the real doctor deep-checks tools/asm-9.11.1.jar

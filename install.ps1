@@ -1091,7 +1091,15 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
         } catch {
             if (Test-Path $newTarget) { Remove-Item $newTarget -Recurse -Force }
             Restore-Install
-            throw
+            # C8R12-02: name the rollback outcome like the sh half
+            # does ("failed to install $sub/ -- <rollback action>")
+            # instead of rethrowing the raw Move-Item error, which
+            # says nothing about what happened to the previous
+            # install. Get-RollbackPhrase reads the same flags
+            # Restore-Install just used, and Restore-Install does
+            # not clear them, so the phrase names the outcome that
+            # just happened.
+            throw "Failed to install $sub/ -- $(Get-RollbackPhrase). ($($_.Exception.Message))"
         }
         # C8R10-02: record that this run swapped this dir in --
         # Restore-Install only touches dirs on this list or the
@@ -1255,6 +1263,19 @@ $failedInvalidJar = ($doctorOut -split "`n") | Where-Object { ($_ -match $failMa
 if ($failedInvalidJar) {
     Restore-Install
     throw "The installed tool tree contains a jar that is not a valid jar file:`n$($failedInvalidJar -join "`n") Refusing to install. $(Get-RefusalTail 'fix the release files and re-run the installer.')"
+}
+# C8R12-01: a jar that is a Git LFS pointer says none of the above
+# either -- doctor reports it as a fail-mark line reading "is a Git
+# LFS pointer, not the real jar" (checkJarFile checks the pointer
+# first, before the zip check), which neither the "jar security:"
+# filter nor the "is not a valid jar" filter matches, so a pointer
+# category-check / desugar-libs jar -- the jars the -FromDir gate
+# does not list -- installed with exit 0. Refuse on that phrase
+# too, the same way.
+$failedLfsPointer = ($doctorOut -split "`n") | Where-Object { ($_ -match $failMark) -and ($_ -match "is a Git LFS pointer") }
+if ($failedLfsPointer) {
+    Restore-Install
+    throw "The installed tool tree contains a jar that is a Git LFS pointer, not the real jar:`n$($failedLfsPointer -join "`n") Refusing to install. $(Get-RefusalTail 'fix the release files and re-run the installer.')"
 }
 # C1-M1: the Gradle launcher jar's manifest-hash failure is only a
 # warning in doctor (Maven covers sync without Gradle), so it

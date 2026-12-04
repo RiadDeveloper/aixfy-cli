@@ -1571,6 +1571,20 @@ if printf '%s\n' "$doctor_out" | grep '✗' | grep -q 'is not a valid jar'; then
   rollback_install
   exit 1
 fi
+# C8R12-01: a jar that is a Git LFS pointer says none of the above
+# either — doctor reports it as "✗ … is a Git LFS pointer, not the
+# real jar" (checkJarFile checks the pointer first, before the zip
+# check), which neither the "jar security:" filter nor the
+# "is not a valid jar" filter matches, so a pointer category-check
+# / desugar-libs jar — the jars the --from-dir gate does not list —
+# installed with exit 0. Refuse on that phrase too, the same way.
+if printf '%s\n' "$doctor_out" | grep '✗' | grep -q 'is a Git LFS pointer'; then
+  echo "Error: the installed tool tree contains a jar that is a Git LFS pointer, not the real jar:"
+  printf '%s\n' "$doctor_out" | grep '✗' | grep 'is a Git LFS pointer'
+  echo "Refusing to install. $(refusal_tail "fix the release files and re-run the installer.")"
+  rollback_install
+  exit 1
+fi
 # C1-M1: the Gradle launcher jar's manifest-hash failure is only a
 # warning in doctor (Maven covers sync without Gradle), so it
 # surfaces as a ⚠ line, never ✗ — but a launcher that disagrees
