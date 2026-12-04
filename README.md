@@ -350,7 +350,7 @@ The manifest also carries `android:theme="@style/AppTheme"`, the way MIT's build
 
 Before reporting success the command verifies the finished APK four ways — `apksigner verify`, `zipalign -c`, `aapt2 dump badging` (package, SDK versions, launchable activity), and a dex read proving the screen and every component class are inside. If any of those fail, no APK is claimed: the file is removed from `out/` again and the failure is printed.
 
-What it needs: a JDK (javac, java, keytool) and the Android SDK build-tools (`aapt2`, `zipalign`, `apksigner` — `ANDROID_HOME` or `ANDROID_SDK_ROOT`, or the tools on PATH). A missing tool fails loudly naming the tool and how to install it (`sdkmanager "build-tools;36.0.0"`), never with a fake success. The `.aix` is also validated with `aixfy check` first — an `.aix` the Designer would refuse is refused here too.
+What it needs: a JDK (javac, java, keytool) and the Android SDK build-tools (`aapt2`, `zipalign`, `apksigner` — `ANDROID_HOME` or `ANDROID_SDK_ROOT`, the Android Studio default SDK location (`~/Android/Sdk`, `%LOCALAPPDATA%\Android\Sdk` on Windows, `~/Library/Android/sdk` on macOS), or the tools on PATH). A missing tool fails loudly naming the tool and how to install it (`sdkmanager "build-tools;36.0.0"`), never with a fake success. The `.aix` is also validated with `aixfy check` first — an `.aix` the Designer would refuse is refused here too.
 
 Two honest limits: installing and launching on a phone cannot be checked from here, so that part stays unverified until you install it — the screen tells you what loaded. And the screen instantiates components but runs no blocks, so a component that only fails when a block runs is not caught here.
 
@@ -818,7 +818,7 @@ IMyService service = new IMyService.Stub() {
 
 The generated Java lives in `.AIXFY/build/gen/aidl/` (a build intermediate, never in `src/`), and editing a `.aidl` file triggers a rebuild — the fingerprint hashes the whole `src/` tree. A broken `.aidl` file, or a missing `aidl` tool, fails the build loudly with the file named.
 
-The tool is **not bundled** with Aixfy: install the Android SDK build-tools (`sdkmanager "build-tools;36.0.0"`, or Android Studio's SDK Manager) and set `ANDROID_HOME` to the SDK root, or put `aidl` on PATH. MIT's own build server has no AIDL step — this is Aixfy's own support, matching what Fast and Bolt advertise. Test project: `AidlTest` (`~/workspace/aixfy-test-projects/AidlTest/`).
+The tool is **not bundled** with Aixfy: install the Android SDK build-tools (`sdkmanager "build-tools;36.0.0"`, or Android Studio's SDK Manager) — aixfy finds them via `ANDROID_HOME`/`ANDROID_SDK_ROOT`, the Android Studio default SDK location (`~/Android/Sdk`, `%LOCALAPPDATA%\Android\Sdk` on Windows, `~/Library/Android/sdk` on macOS), or `aidl` on PATH. MIT's own build server has no AIDL step — this is Aixfy's own support, matching what Fast and Bolt advertise. Test project: `AidlTest` (`~/workspace/aixfy-test-projects/AidlTest/`).
 
 ### Xtend sources (`.xtend` under `src/`, `xtend: true`)
 

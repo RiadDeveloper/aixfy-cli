@@ -242,10 +242,13 @@ class itself, same as D8 does; the Cap fixture runs on JVM 17/21/25.)
   in a staging ABI directory (`jni/<abi>/`) but missing from
   `native.jni_libs` used to be silently ignored — never validated,
   never staged, never cross-checked — so the N04 mutation (c)
-  built successfully. `ValidateNativeLibs` now scans every ABI
-  directory under each staging root (plus the conventional `jni/`
-  root when `jni_libs` is empty) and fails loudly naming the file
-  and ABI. Non-.so files and directories named `*.so` do not trip
+  built successfully. `checkNoUnlistedStagedLibs` (called by `ValidateNativeLibs`)
+  scans every ABI directory under each staging root and fails
+  loudly naming the file and ABI. The roots are the staging root
+  of each listed entry, plus always the conventional `jni/` root,
+  plus always the project root (`.`), plus every top-level
+  directory holding a known ABI directory — only the top level
+  is probed, and dot-dirs are skipped. Non-.so files and directories named `*.so` do not trip
   it. This was pre-existing, never a regression: the
   `validateNativeBuildInfos` undeclared check only ever saw the
   listed entries.
