@@ -16,6 +16,7 @@ import (
 	"github.com/fatih/color"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 var (
@@ -66,6 +67,191 @@ func applyYmlFlag(fs *services.FileService, yml string) error {
 func noPositionalArgs(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		return fmt.Errorf("unexpected argument %q — %s takes flags only", args[0], cmd.CommandPath())
+	}
+	return nil
+}
+
+// B8R11-01: a positional after the --help/-h flag ("build --help
+// bogus", "--help bogus") used to print the help and exit 0 —
+// Cobra short-circuits on the help flag before Args validation
+// runs, so the junk was silently dropped, while the same request
+// spelled through the help command ("help build bogus") already
+// errors loudly (B8R10-02). The check below runs in the root help
+// func, the one hook Cobra calls with the full arg list on the
+// help path, and reports the junk after the help flag ("" when
+// there is no help flag or no junk after it). The help command
+// itself is exempt: "help build --help" keeps printing the help
+// command's own help, per the finding (out of scope).
+
+// helpFlagJunk scans args for a --help/-h flag and returns the
+// positional junk after it, space-joined like the B8R10-02
+// message. Tokens before the help flag are only walked to skip
+// flag values (a value may itself look like a flag: "build
+// --against --help" must not mistake "--help" for the help flag,
+// and "build --help --against foo" must not mistake "foo" for
+// junk); command-path words and pre-help positionals are not
+// this check's business.
+func helpFlagJunk(cmd *cobra.Command, args []string) string {
+	if cmd.Name() == "help" {
+		return ""
+	}
+	helpSeen := false
+	afterDashDash := false
+	var junk []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if helpSeen {
+			if afterDashDash {
+				junk = append(junk, arg)
+				continue
+			}
+			if arg == "--" {
+				afterDashDash = true
+				continue
+			}
+			if strings.HasPrefix(arg, "-") && arg != "-" {
+				// A flag after --help: skip it, and its
+				// value when it takes one. Unknown flags
+				// are left for Cobra, which already fails
+				// them loudly ("--help --bogus" exits 1).
+				i += helpFlagValueSkip(cmd, arg)
+				continue
+			}
+			junk = append(junk, arg)
+			continue
+		}
+		if afterDashDash {
+			continue
+		}
+		if arg == "--" {
+			afterDashDash = true
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			if isHelpFlagToken(cmd, arg) {
+				helpSeen = true
+				continue
+			}
+			i += helpFlagValueSkip(cmd, arg)
+			continue
+		}
+	}
+	return strings.Join(junk, " ")
+}
+
+// helpBoolValue parses a --help=<value> / -h=<value> the way
+// pflag does. An invalid value never reaches here (Cobra fails
+// flag parsing first), so it reports true.
+func helpBoolValue(value string) bool {
+	b, err := strconv.ParseBool(value)
+	if err != nil {
+		return true
+	}
+	return b
+}
+
+// isHelpFlagToken reports whether a flag token turns help on: a
+// bare --help/-h, --help=<trueish>, or a short cluster
+// containing h (-vh). A short flag that takes a value swallows
+// the rest of its cluster as the value, so -ph is -p with value
+// "h", not -p plus -h; an unknown shorthand is not a help flag
+// (Cobra fails it loudly instead).
+func isHelpFlagToken(cmd *cobra.Command, arg string) bool {
+	if strings.HasPrefix(arg, "--") {
+		name := arg[2:]
+		if eq := strings.Index(name, "="); eq >= 0 {
+			return name[:eq] == "help" && helpBoolValue(name[eq+1:])
+		}
+		return name == "help"
+	}
+	cluster := arg[1:]
+	value := ""
+	hasValue := false
+	if eq := strings.Index(cluster, "="); eq >= 0 {
+		value, cluster, hasValue = cluster[eq+1:], cluster[:eq], true
+	}
+	for j := 0; j < len(cluster); j++ {
+		c := cluster[j]
+		if c == 'h' {
+			if hasValue && j == len(cluster)-1 {
+				return helpBoolValue(value)
+			}
+			return true
+		}
+		f := lookupShortFlag(cmd, string(c))
+		if f == nil || f.NoOptDefVal == "" {
+			return false
+		}
+	}
+	return false
+}
+
+// helpFlagValueSkip returns how many following args a flag token
+// consumes as its value (0 or 1): a long flag without "=" that
+// takes a value consumes the next arg; a short cluster consumes
+// the next arg only when its last shorthand takes a value and no
+// value is attached in the token itself.
+func helpFlagValueSkip(cmd *cobra.Command, arg string) int {
+	if strings.HasPrefix(arg, "--") {
+		name := arg[2:]
+		if strings.Contains(name, "=") {
+			return 0
+		}
+		if f := lookupHelpFlag(cmd, name); f != nil && f.NoOptDefVal == "" {
+			return 1
+		}
+		return 0
+	}
+	cluster := arg[1:]
+	if eq := strings.Index(cluster, "="); eq >= 0 {
+		return 0
+	}
+	for j := 0; j < len(cluster); j++ {
+		f := lookupShortFlag(cmd, string(cluster[j]))
+		if f == nil {
+			return 0
+		}
+		if f.NoOptDefVal == "" {
+			if j < len(cluster)-1 {
+				return 0
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+// lookupHelpFlag finds a long flag by name on cmd or any parent
+// (persistent flags are inherited, and the help func runs after
+// flag parsing merged them — but the walk covers the pre-merge
+// shape too).
+func lookupHelpFlag(cmd *cobra.Command, name string) *pflag.Flag {
+	for c := cmd; c != nil; c = c.Parent() {
+		if f := c.Flags().Lookup(name); f != nil {
+			return f
+		}
+		if f := c.PersistentFlags().Lookup(name); f != nil {
+			return f
+		}
+		if f := c.LocalFlags().Lookup(name); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+// lookupShortFlag finds a shorthand flag on cmd or any parent.
+func lookupShortFlag(cmd *cobra.Command, shorthand string) *pflag.Flag {
+	for c := cmd; c != nil; c = c.Parent() {
+		if f := c.Flags().ShorthandLookup(shorthand); f != nil {
+			return f
+		}
+		if f := c.PersistentFlags().ShorthandLookup(shorthand); f != nil {
+			return f
+		}
+		if f := c.LocalFlags().ShorthandLookup(shorthand); f != nil {
+			return f
+		}
 	}
 	return nil
 }
@@ -189,6 +375,12 @@ func Execute() {
 // stderr, once bare on stdout).
 func runRootCmd(rootCmd *cobra.Command) int {
 	if err := rootCmd.Execute(); err != nil {
+		return 1
+	}
+	// B8R11-01: the help func cannot return an error — Cobra
+	// treats a help display as success — so it records junk after
+	// --help in an annotation and this returns 1 instead.
+	if rootCmd.Annotations["aixfy.helpJunk"] != "" {
 		return 1
 	}
 	return 0
@@ -358,6 +550,39 @@ Simply type aixfy help [path to command] for full details.`,
 			}
 		}
 	}
+
+	// B8R11-01: reject a positional after --help/-h. Cobra prints
+	// help and exits 0 as soon as the help flag is set, before
+	// Args validation runs — so without this the junk is silently
+	// dropped. The help func is the one hook Cobra calls with the
+	// full arg list on that path (ExecuteC invokes it with the
+	// resolved command and the original args on ErrHelp, and
+	// Help() with empty args, which never trips the scan). On
+	// junk it prints the error once — same wording as the
+	// B8R10-02 help-topic error — records it in an annotation
+	// for runRootCmd to turn into exit 1, and prints no help;
+	// every clean help path delegates to the default help func
+	// unchanged.
+	defaultHelpFunc := rootCmd.HelpFunc()
+	rootCmd.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		if junk := helpFlagJunk(cmd, args); junk != "" {
+			var msg string
+			if cmd.Root() == cmd {
+				msg = fmt.Sprintf("unknown help topic %q for %q — run `aixfy help` for the command list", junk, cmd.CommandPath())
+			} else {
+				parent := strings.TrimPrefix(cmd.CommandPath(), "aixfy ")
+				msg = fmt.Sprintf("unknown help topic %q for %q — run `aixfy help %s` for its subcommands", junk, cmd.CommandPath(), parent)
+			}
+			fmt.Fprintln(cmd.ErrOrStderr(), "Error: "+msg)
+			root := cmd.Root()
+			if root.Annotations == nil {
+				root.Annotations = map[string]string{}
+			}
+			root.Annotations["aixfy.helpJunk"] = msg
+			return
+		}
+		defaultHelpFunc(cmd, args)
+	})
 
 	return rootCmd
 }
