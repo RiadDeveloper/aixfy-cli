@@ -908,8 +908,10 @@ function Restore-Exe {
 # build failed; the .old backups are kept until the final --help
 # verification passes (see below), so the old tree can come back here. Any .old
 # present was made by this run -- the pre-swap check below refuses
-# when one is left over from an earlier run -- so restoring every
-# .old found is safe. Best effort throughout: one unrestorable
+# when one is left over from an earlier run -- so every .old
+# present belongs to this run; which ones are restored is decided
+# by the flags below (C8R10-02), not by scanning for .old files.
+# Best effort throughout: one unrestorable
 # entry must not stop the rest, and the failure is reported, not
 # hidden.
 # C8R10-02: each component is restored or removed on its own

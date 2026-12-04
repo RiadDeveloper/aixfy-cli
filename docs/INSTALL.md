@@ -46,10 +46,12 @@ that last check restores the previous install too. A missing or unsigned
 manifest only warns (old releases ship neither), and other doctor failures
 that leave the manifest check intact (no JDK yet, no network) never refuse
 the install — except a doctor failure naming a jar that is not a valid jar
-file, which refuses: doctor's manifest check only verifies the manifest
+file, which refuses, and a jar-security failure (hash mismatch), which
+refuses too: doctor's manifest check only verifies the manifest
 signature plus the processor jar hash, so a corrupt jar (for example the
 category-check jar) can print a ✓ manifest line and still refuse on its own
-✗ line. If the installer staged a manifest but doctor reports no manifest check at all, the install is likewise refused and rolled back — the gate cannot verify the tree, so it does not proceed blind. That happens, for example, when the processor jar itself is missing from the staged tree: doctor's manifest check bails out then, and the refusal prints doctor's fail lines so the cause is named instead of a misleading "fix the release files". A good manifest prints
+✗ line, and a tampered Gradle launcher jar can print a ✓ manifest line and
+only warn (⚠) in doctor yet still refuse on that warning line. If the installer staged a manifest but doctor reports no manifest check at all, the install is likewise refused and rolled back — the gate cannot verify the tree, so it does not proceed blind. That happens, for example, when the processor jar itself is missing from the staged tree: doctor's manifest check bails out then, and the refusal prints doctor's fail lines so the cause is named instead of a misleading "fix the release files". A good manifest prints
 `Verified: signed tools manifest matches the installed tool tree.`
 The installer then verifies itself: it runs the
 installed `aixfy --help` from a fresh shell in an unrelated directory; if
