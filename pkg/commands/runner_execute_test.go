@@ -103,6 +103,55 @@ func TestHelpBogusTopicExitsOne(t *testing.T) {
 	}
 }
 
+// B8R10-02 (review cycle 8 round 10): a bogus subtopic after a
+// valid parent ("help deps bogus", "help deps tre" for "tree")
+// used to print the parent's help and exit 0 — Cobra's Find
+// returns the deepest matched command plus the leftover args
+// without error. It now exits 1, naming the unknown subtopic
+// and pointing at the parent's help. Valid paths still exit 0.
+func TestHelpBogusSubtopicExitsOne(t *testing.T) {
+	for _, args := range [][]string{
+		{"help", "deps", "bogus"},
+		{"help", "build", "bogus"},
+		{"help", "sync", "build", "bogus"},
+		{"help", "deps", "tre"},
+	} {
+		root := newRootCmd()
+		var outBuf, errBuf bytes.Buffer
+		root.SetOut(&outBuf)
+		root.SetErr(&errBuf)
+		root.SetArgs(args)
+		if code := runRootCmd(root); code != 1 {
+			t.Fatalf("aixfy %v: exit code %d, want 1", args, code)
+		}
+		combined := outBuf.String() + errBuf.String()
+		if !strings.Contains(combined, "unknown help topic") {
+			t.Fatalf("aixfy %v: output does not name the unknown topic:\n%s", args, combined)
+		}
+		parent := strings.Join(args[1:len(args)-1], " ")
+		if !strings.Contains(combined, "aixfy help "+parent) {
+			t.Fatalf("aixfy %v: output does not suggest `aixfy help %s`:\n%s", args, parent, combined)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"help"},
+		{"help", "deps"},
+		{"help", "deps", "tree"},
+		{"help", "build"},
+		{"help", "sync", "build"},
+		{"help", "migrate", "rush"},
+	} {
+		root := newRootCmd()
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		root.SetArgs(args)
+		if code := runRootCmd(root); code != 0 {
+			t.Fatalf("aixfy %v: exit code %d, want 0", args, code)
+		}
+	}
+}
+
 // (c) Stray args used to be reported as `unknown command "x" for
 // "aixfy build"` — the value is a positional argument, not a
 // command. The message now says so and names the command.

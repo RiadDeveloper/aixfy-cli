@@ -279,7 +279,9 @@ func newRootCmd() *cobra.Command {
 	// bogus topic and exits 0 (P2-14). This one keeps the default
 	// behaviour for a known topic (and for bare `aixfy help`,
 	// which shows the root help), but returns an error for an
-	// unknown topic, so the exit code is 1.
+	// unknown topic, so the exit code is 1 — including a bogus
+	// subtopic after a valid parent (B8R10-02: "help deps bogus"
+	// used to show the deps help and exit 0).
 	rootCmd.SetHelpCommand(&cobra.Command{
 		Use:     "help [command]",
 		Short:   "Help about any command",
@@ -303,9 +305,27 @@ Simply type aixfy help [path to command] for full details.`,
 			return completions, cobra.ShellCompDirectiveNoFileComp
 		},
 		RunE: func(c *cobra.Command, args []string) error {
-			cmd, _, e := c.Root().Find(args)
+			cmd, leftovers, e := c.Root().Find(args)
 			if cmd == nil || e != nil {
 				return fmt.Errorf("unknown help topic %q — run `aixfy help` for the command list", strings.Join(args, " "))
+			}
+			// Find returns the deepest matched command plus the
+			// args it could not match, without error — so a bogus
+			// subtopic after a valid parent ("help deps bogus")
+			// used to silently show the parent's help and exit 0
+			// (B8R10-02). A trailing topic that is not one of the
+			// parent's subcommands is an unknown topic too.
+			// Flag-looking leftovers ("help build --help") are
+			// not topics and stay ignored.
+			var unknown []string
+			for _, a := range leftovers {
+				if !strings.HasPrefix(a, "-") {
+					unknown = append(unknown, a)
+				}
+			}
+			if len(unknown) > 0 {
+				parent := strings.TrimPrefix(cmd.CommandPath(), "aixfy ")
+				return fmt.Errorf("unknown help topic %q for %q — run `aixfy help %s` for its subcommands", strings.Join(unknown, " "), cmd.CommandPath(), parent)
 			}
 			cmd.InitDefaultHelpFlag()
 			cmd.InitDefaultVersionFlag()
