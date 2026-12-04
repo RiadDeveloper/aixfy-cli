@@ -78,11 +78,14 @@ func TestInstallShC8R2BlindDoctorPrintsMissingProcessorJar(t *testing.T) {
 		t.Fatalf("good install failed: %v\n%s", err, out)
 	}
 
-	// Reinstall from a dist with a staged manifest + .sig but NO
-	// processor jar, whose doctor reports the missing jar exactly
-	// the way the real one does (checkToolsManifest bails out when
-	// the processor jar cannot be resolved, so there is no
-	// manifest line at all — only this fail line).
+	// Reinstall from a dist with a staged manifest + .sig whose
+	// doctor reports the processor jar missing exactly the way
+	// the real one does (checkToolsManifest bails out when the
+	// processor jar cannot be resolved, so there is no manifest
+	// line at all — only this fail line). The dist itself carries
+	// the smoke-test jars, so it passes the --from-dir jar gate
+	// (C8R6-01); the custom doctor below simulates the
+	// unresolvable-processor bail-out.
 	missing := fakeDist(t)
 	distManifest(t, missing, `{"version":"good"}`, true)
 	missingExe := "#!/bin/sh\n" +

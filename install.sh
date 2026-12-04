@@ -908,6 +908,45 @@ if [ -n "$FROM_DIR" ]; then
     echo "Error: $FROM_DIR is missing tool dirs:$missing — --from-dir needs a dist/ tree with the full tool tree."
     exit 1
   fi
+  # C8R6-01: the gate used to require only the five tool dirs to
+  # exist, so a dist/ whose dirs exist but hold no jars installed
+  # "successfully" (exit 0, "Installed") and only failed later at
+  # the first build — the R-22 gate never refuses on a merely
+  # missing jar (it says "missing:", not "jar security:"). Require
+  # the same smoke-test jars package.sh step 5 checks, so a
+  # partial or hand-assembled dist is refused here, before any
+  # copy happens.
+  missing_jars=""
+  for jar in \
+    "tools/aixfy-processor.jar" \
+    "tools/aixfy-desugar.jar" \
+    "tools/aixfy-relocator.jar" \
+    "tools/aixfy-gradle-9.9.3.jar" \
+    "optimizers/r8/d8.jar" \
+    "tools/jetifier.jar" \
+    "tools/asm-9.11.1.jar" \
+    "optimizers/proguard/proguard-7.10.0.jar" \
+    "tools/rt.jar" \
+    "platform/android-36/android.jar" ; do
+    if [ ! -f "$FROM_DIR/$jar" ]; then missing_jars="$missing_jars $jar"; fi
+  done
+  # The kotlin-compiler jar is checked by glob, not by versioned
+  # name, and the Xtend driver jar by glob too — same as
+  # package.sh step 5. runtime/ is a whole tree: require at least
+  # one jar in it.
+  if ! ls "$FROM_DIR/compilers/kotlin-compiler/"kotlin-compiler-*.jar >/dev/null 2>&1; then
+    missing_jars="$missing_jars compilers/kotlin-compiler/kotlin-compiler-*.jar"
+  fi
+  if ! ls "$FROM_DIR/compilers/xtend-compiler/"*.jar >/dev/null 2>&1; then
+    missing_jars="$missing_jars compilers/xtend-compiler/*.jar"
+  fi
+  if ! ls "$FROM_DIR/runtime/"*.jar >/dev/null 2>&1; then
+    missing_jars="$missing_jars runtime/*.jar"
+  fi
+  if [ -n "$missing_jars" ]; then
+    echo "Error: $FROM_DIR is missing tool jars:$missing_jars — --from-dir needs a dist/ tree with the full tool tree (run ./package.sh first, or point at a complete dist/)."
+    exit 1
+  fi
   cp "$FROM_DIR/aixfy" "$STAGE/aixfy"
   for tool_dir in platform runtime compilers optimizers tools; do
     if [ -d "$FROM_DIR/$tool_dir" ]; then cp -R "$FROM_DIR/$tool_dir" "$STAGE/"; fi
@@ -1234,7 +1273,15 @@ fi
 # other doctor failure (no JDK yet, no network) never refuses the
 # install: only the manifest lines are read. Doctor's exit code is
 # ignored on purpose — it is 1 whenever any check fails.
-doctor_out="$("$INSTALL_DIR/aixfy" doctor 2>&1 || true)"
+# C8R6-02: run doctor from the install dir, not the caller's
+# working directory — doctor resolves each jar through
+# ResolveLibPath, which substitutes jars from the CWD tree for
+# missing installed ones, so run from a checkout holding a tool
+# tree (the documented ./package.sh && ./install.sh --from-dir
+# dist/ flow) the gate verified the wrong tree. The subshell cd
+# makes the exe dir and the CWD both point at the installed tree,
+# so no CWD substitution can happen.
+doctor_out="$(cd "$INSTALL_DIR" && "$INSTALL_DIR/aixfy" doctor 2>&1 || true)"
 # Any own jar failing against the signed manifest means the
 # manifest does not match the extracted tree — refuse. This check
 # runs first and does not depend on the manifest line: when the

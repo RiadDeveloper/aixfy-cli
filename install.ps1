@@ -495,6 +495,27 @@ if ($FromDir) {
     if ($missingDirs) {
         throw "Missing tool dirs under $FromDir: $($missingDirs -join ', ') -- -FromDir needs a dist\ tree with the full tool tree."
     }
+    # C8R6-01: the gate used to require only the five tool dirs
+    # to exist, so a dist\ whose dirs exist but hold no jars
+    # installed "successfully" and only failed later at the first
+    # build -- the R-22 gate never refuses on a merely missing jar
+    # (it says "missing:", not "jar security:"). Require the same
+    # smoke-test jars package.bat step 6 checks, so a partial or
+    # hand-assembled dist is refused here, before any copy happens.
+    $missingJars = @()
+    foreach ($jar in @("tools/aixfy-processor.jar", "tools/aixfy-desugar.jar", "tools/aixfy-relocator.jar", "tools/aixfy-gradle-9.9.3.jar", "optimizers/r8/d8.jar", "tools/jetifier.jar", "tools/asm-9.11.1.jar", "optimizers/proguard/proguard-7.10.0.jar", "tools/rt.jar", "platform/android-36/android.jar")) {
+        if (-not (Test-Path (Join-Path $FromDir $jar))) { $missingJars += $jar }
+    }
+    # The kotlin-compiler jar is checked by glob, not by versioned
+    # name, and the Xtend driver jar by glob too -- same as
+    # package.bat step 6. runtime\ is a whole tree: require at
+    # least one jar in it.
+    if (-not (Test-Path (Join-Path $FromDir "compilers/kotlin-compiler/kotlin-compiler-*.jar"))) { $missingJars += "compilers/kotlin-compiler/kotlin-compiler-*.jar" }
+    if (-not (Test-Path (Join-Path $FromDir "compilers/xtend-compiler/*.jar"))) { $missingJars += "compilers/xtend-compiler/*.jar" }
+    if (-not (Test-Path (Join-Path $FromDir "runtime/*.jar"))) { $missingJars += "runtime/*.jar" }
+    if ($missingJars) {
+        throw "Missing tool jars under $FromDir: $($missingJars -join ', ') -- -FromDir needs a dist\ tree with the full tool tree (run package.bat first, or point at a complete dist\)."
+    }
     # C5-L12: refuse a symlinked entry in the local tree before
     # copying -- Copy-Item -Recurse dereferences symlinks, so a
     # scan after the copy would see nothing.
@@ -924,10 +945,24 @@ $installedExe = Join-Path $InstallDir "aixfy.exe"
 # the trap. A doctor that merely exits non-zero never throws --
 # native exit codes are captured in $doctorOut -- so this only
 # catches a binary that cannot launch at all.
+# C8R6-02: run doctor from the install dir, not the caller's
+# working directory -- doctor resolves each jar through
+# ResolveLibPath, which substitutes jars from the CWD tree for
+# missing installed ones, so run from a checkout holding a tool
+# tree the gate verified the wrong tree. Push-Location /
+# Pop-Location (rather than Start-Process -WorkingDirectory)
+# keeps the output capture exactly as it was, and the exe dir
+# and the CWD then both point at the installed tree, so no CWD
+# substitution can happen.
+$doctorDirPushed = $false
 try {
+    Push-Location $InstallDir
+    $doctorDirPushed = $true
     $doctorOut = & $installedExe doctor 2>&1 | Out-String
 } catch {
     $doctorOut = ""
+} finally {
+    if ($doctorDirPushed) { Pop-Location }
 }
 # Any own jar failing against the signed manifest means the
 # manifest does not match the extracted tree -- refuse. This check

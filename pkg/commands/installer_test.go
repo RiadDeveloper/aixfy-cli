@@ -23,7 +23,9 @@ func fakeDist(t *testing.T) string {
 	dist := filepath.Join(t.TempDir(), "dist")
 	// A real dist/ tree carries all five tool dirs (install.sh's
 	// --from-dir check and post-install verification both require
-	// them), so the fake one does too — only tools/ holds a file.
+	// them), so the fake one does too — tools/ holds a dummy jar
+	// plus the smoke-test jars (see below), the other dirs hold
+	// their smoke-test jars.
 	for _, dir := range []string{"platform", "runtime", "compilers", "optimizers", "tools"} {
 		if err := os.MkdirAll(filepath.Join(dist, dir), 0755); err != nil {
 			t.Fatal(err)
@@ -53,6 +55,36 @@ func fakeDist(t *testing.T) string {
 	}
 	if err := os.WriteFile(filepath.Join(dist, "tools", "dummy.jar"), []byte("jar"), 0644); err != nil {
 		t.Fatal(err)
+	}
+	// C8R6-01: a real dist/ tree carries the smoke-test jars
+	// package.sh step 5 checks, and install.sh's --from-dir gate
+	// now requires them — so the fake dist carries them too (as
+	// empty files; the fake binary never reads them), or every
+	// installer test using this fixture would trip the gate.
+	// Tests that need a missing jar build their own dist or
+	// delete the file after fakeDist returns.
+	for _, jar := range []string{
+		"tools/aixfy-processor.jar",
+		"tools/aixfy-desugar.jar",
+		"tools/aixfy-relocator.jar",
+		"tools/aixfy-gradle-9.9.3.jar",
+		"optimizers/r8/d8.jar",
+		"tools/jetifier.jar",
+		"tools/asm-9.11.1.jar",
+		"optimizers/proguard/proguard-7.10.0.jar",
+		"tools/rt.jar",
+		"platform/android-36/android.jar",
+		"compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar",
+		"compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar",
+		"runtime/AndroidRuntime.jar",
+	} {
+		p := filepath.Join(dist, filepath.FromSlash(jar))
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("jar"), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(dist, "icon.png"), []byte("png"), 0644); err != nil {
 		t.Fatal(err)
