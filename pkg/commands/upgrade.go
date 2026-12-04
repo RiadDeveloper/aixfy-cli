@@ -341,8 +341,12 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		// strings: "1.0" and "1.0.0" are the same version.
 		targetVer := resolver.ParseMavenVersion(strings.TrimPrefix(targetTag, "v"))
 		if targetVer.Equal(resolver.ParseMavenVersion(utils.PackageVersion)) {
+			// B8-07: an explicit --to install that is refused
+			// as already-installed exits non-zero — a scripted
+			// `upgrade --to X && echo installed` must not
+			// proceed as if X were installed when nothing was.
 			u.lgr.Info(fmt.Sprintf("You're already on version %s. Use `--force` to reinstall it.", currentVersion))
-			return 0
+			return 1
 		}
 	}
 
@@ -469,8 +473,13 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 		switch {
 		case releaseVer.Equal(currentVer):
 			if !force {
+				// B8-07: same as the pre-network refusal above
+				// — a --to install refused as already-installed
+				// exits non-zero. This is the backstop for a
+				// lookup that returns the running version
+				// despite the pre-network check.
 				u.lgr.Info(fmt.Sprintf("You're already on version %s. Use `--force` to reinstall it.", releaseVersion))
-				return 0
+				return 1
 			}
 			u.lgr.Info(fmt.Sprintf("Reinstalling AIXFY %s (--force given).", releaseVersion))
 		case releaseVer.LessThan(currentVer):
@@ -479,6 +488,12 @@ func (u *UpgradeCommand) Run(force bool, token string, target string) int {
 			u.lgr.Info(fmt.Sprintf("Installing AIXFY %s (current version is %s).", releaseVersion, currentVersion))
 		}
 	} else if releaseVer.Equal(currentVer) {
+		// Deliberate, documented: a bare `upgrade` that finds
+		// the running version already the latest is a successful
+		// no-op (exit 0) — nothing was asked to install, so there
+		// is nothing to refuse. Only an explicit `--to` refusal
+		// (above) exits non-zero, because the user named a version
+		// to install and nothing was installed.
 		if !force {
 			u.lgr.Info("You're already on the latest version of AIXFY. Use `--force` to upgrade anyway.")
 			return 0

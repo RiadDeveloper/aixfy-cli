@@ -246,14 +246,16 @@ func TestUpgradeToCurrentVersionNeedsForce(t *testing.T) {
 	api := newFakeReleaseAPIServer(t)
 	api.releases[currentTag] = api.release(currentTag, api.server.URL+"/"+currentTag)
 
-	// Without -f: a clear refusal, exit 0, and no API call at all —
-	// the refusal happens before the network fetch, so it also
-	// works offline or rate-limited.
+	// Without -f: a clear refusal, non-zero exit, and no API call
+	// at all — the refusal happens before the network fetch, so it
+	// also works offline or rate-limited. B8-07: the refusal used
+	// to exit 0, so a scripted `upgrade --to X && echo installed`
+	// proceeded as if X were installed when nothing was.
 	u := newUpgradeTestCommand(t, api)
 	var code int
 	out := captureStdout(t, func() { code = u.Run(false, "", utils.PackageVersion) })
-	if code != 0 {
-		t.Fatalf("upgrade --to %s without --force exited %d, want 0: %q", currentTag, code, out)
+	if code == 0 {
+		t.Fatalf("upgrade --to %s without --force exited 0, want non-zero (refused install): %q", currentTag, out)
 	}
 	if !strings.Contains(out, "already on version "+currentTag) {
 		t.Errorf("upgrade --to %s without --force: unexpected output %q", currentTag, out)
@@ -330,7 +332,8 @@ func TestUpgradeLatestOlderThanCurrentIsNotNewer(t *testing.T) {
 }
 
 // P2 T1 R F2: refusing --to <current version> must not need the
-// network at all — a dead API must still refuse, exit 0.
+// network at all — a dead API must still refuse. B8-07: the refusal
+// exits non-zero (a refused install is not success).
 func TestUpgradeToCurrentVersionRefusesOffline(t *testing.T) {
 	t.Setenv("AIXFY_UPGRADE_API_BASE", "http://127.0.0.1:9")
 	home := t.TempDir()
@@ -342,8 +345,8 @@ func TestUpgradeToCurrentVersionRefusesOffline(t *testing.T) {
 	u := NewUpgradeCommand(fs, services.NewLogger())
 	var code int
 	out := captureStdout(t, func() { code = u.Run(false, "", utils.PackageVersion) })
-	if code != 0 {
-		t.Fatalf("offline upgrade --to %s exited %d, want 0: %q", utils.PackageVersion, code, out)
+	if code == 0 {
+		t.Fatalf("offline upgrade --to %s exited 0, want non-zero (refused install): %q", utils.PackageVersion, out)
 	}
 	if !strings.Contains(out, "already on version v"+utils.PackageVersion) {
 		t.Errorf("offline refusal: unexpected output %q", out)

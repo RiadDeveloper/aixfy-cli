@@ -20,6 +20,11 @@ import (
 // same versions. This drives that exact production sequence over a
 // seeded skew and counts the warning.
 func TestStdlibCollapseWarnsOncePerBuild(t *testing.T) {
+	// B8-03: the seeded fake artifacts used to be PutAll'd into
+	// the shared per-user box (~/.config/aixfy/cache), so a later
+	// `create` wrote the deleted test temp-dir paths into fresh
+	// projects' editor files. Isolate AIXFY_HOME per test.
+	t.Setenv("AIXFY_HOME", t.TempDir())
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\nversion: '1.0'\nmin_sdk: 7\n"), 0644); err != nil {
 		t.Fatal(err)
@@ -128,6 +133,8 @@ func TestDepsAndIdeWarnOnceDedupsByText(t *testing.T) {
 // (R8), D8 — with the sync's DepsCommand sharing the build's
 // dedup set exactly as build.go wires it, and counts the warning.
 func TestStdlibCollapseWarnsOnceAcrossSyncAndBuild(t *testing.T) {
+	// B8-03: isolate AIXFY_HOME — see TestStdlibCollapseWarnsOncePerBuild.
+	t.Setenv("AIXFY_HOME", t.TempDir())
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("author: 'Test'\nversion: '1.0'\nmin_sdk: 7\n"), 0644); err != nil {
 		t.Fatal(err)

@@ -523,6 +523,37 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 
+			// B8-02: derive BEFORE the non-TTY guard. The
+			// package (com.example.<name>) and the author (git
+			// user.name) are zero-question defaults, not
+			// prompts — the guard used to run first and demand
+			// both flags in scripts even when the values were
+			// derivable, and its message named flags that were
+			// already given. Only a value still missing after
+			// derivation can fail a scripted create, and the
+			// error names exactly the missing flag(s).
+			if packageOpt == "" {
+				// The package is derivable from the project name
+				// (com.example.<name>): use it and say so, instead
+				// of asking. Only a name that cannot become a valid
+				// package segment (a digit start, a Java keyword)
+				// still prompts.
+				if def, ok := defaultPackageFor(name); ok {
+					packageOpt = def
+					fmt.Printf("Using package %s (pass --package to choose another).\n", def)
+				}
+			}
+
+			if authorOpt == "" {
+				// The author is usually already in git config: use
+				// it and say so. Only when nothing is configured
+				// does create still ask.
+				if gitName := gitUserName(); gitName != "" {
+					authorOpt = gitName
+					fmt.Printf("Using author %q from git config (pass --author to choose another).\n", gitName)
+				}
+			}
+
 			// P1-12: prompting only makes sense on a TTY. Piped
 			// stdin (scripts, CI) used to hit EOF on the first
 			// prompt and exit 0 — success, having done nothing.
@@ -537,7 +568,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				// slipped past the guard and died on the first prompt
 				// instead (P2-15). stdinIsTerminal asks the OS.
 				if !stdinIsTerminal() {
-					fmt.Fprintln(os.Stderr, "create needs --package and --author in scripts (no terminal to prompt on).")
+					fmt.Fprintln(os.Stderr, createNonTTYError(packageOpt, authorOpt))
 					os.Exit(1)
 				}
 			}
@@ -552,29 +583,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				return strings.TrimSpace(input)
 			}
 			if packageOpt == "" {
-				// The package is derivable from the project name
-				// (com.example.<name>): use it and say so, instead
-				// of asking. Only a name that cannot become a valid
-				// package segment (a digit start, a Java keyword)
-				// still prompts.
-				if def, ok := defaultPackageFor(name); ok {
-					packageOpt = def
-					fmt.Printf("Using package %s (pass --package to choose another).\n", def)
-				} else {
-					packageOpt = prompt("Package name (e.g. com.example): ")
-				}
+				packageOpt = prompt("Package name (e.g. com.example): ")
 			}
 
 			if authorOpt == "" {
-				// The author is usually already in git config: use
-				// it and say so. Only when nothing is configured
-				// does create still ask.
-				if gitName := gitUserName(); gitName != "" {
-					authorOpt = gitName
-					fmt.Printf("Using author %q from git config (pass --author to choose another).\n", gitName)
-				} else {
-					authorOpt = prompt("Author name: ")
-				}
+				authorOpt = prompt("Author name: ")
 			}
 
 			// The language defaults to Java: an extension developer
@@ -980,7 +993,9 @@ Kept: every file this project's box and the two shared dev boxes still reference
 Use --to to install a specific version instead, e.g. "aixfy upgrade --to 1.0.1"
 (or "--to v1.0.1" — the leading "v" is optional). If that version does not
 exist, the upgrade fails without changing anything. Installing the version
-you already have is refused unless --force is given.`,
+you already have is refused unless --force is given, and the refusal exits
+non-zero so scripts do not mistake it for an install. A bare "upgrade" that
+finds you already on the latest version is a successful no-op (exit 0).`,
 		// No positionals: upgrade takes flags only. NoArgs makes a
 		// stray argument a loud error instead of silently ignoring it.
 		Args: noPositionalArgs,

@@ -332,6 +332,15 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
+	// B8-04: an explicit --against file that cannot be read fails
+	// here, before sync/compile — the same message the snapshot
+	// step used to produce after the whole build. A mistyped path
+	// must not cost a full build cycle to learn about.
+	if err := bc.validateAgainstAix(); err != nil {
+		bc.lgr.Err(fmt.Sprintf("version-bump guard failed: %v — fix the --against path and rebuild", err))
+		bc.logFinalLine(false)
+		return 1
+	}
 	// Apply the override HERE, before anything compiles: the native
 	// C++ compile below derives its platform from cfg.MinSDK
 	// (native.platform defaults to max(21, min_sdk)), so applying

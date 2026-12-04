@@ -55,7 +55,7 @@ func (c *AddCommand) findComponentPackage() (string, string, error) {
 			return err
 		}
 		ext := strings.ToLower(filepath.Ext(path))
-		if ext != ".java" && ext != ".kt" {
+		if ext != ".java" && ext != ".kt" && ext != ".xtend" {
 			return nil
 		}
 		data, err := os.ReadFile(path)
@@ -68,8 +68,14 @@ func (c *AddCommand) findComponentPackage() (string, string, error) {
 		}
 		pkg := string(m[1])
 		lang := "java"
-		if ext == ".kt" {
+		switch ext {
+		case ".kt":
 			lang = "kotlin"
+		case ".xtend":
+			// Xtend uses the same `package` declaration as
+			// Java/Kotlin (no trailing ';', like Kotlin), so
+			// the shared packageLine regex already matches.
+			lang = "xtend"
 		}
 		if first == "" {
 			first, firstLang = pkg, lang
@@ -128,10 +134,14 @@ func (c *AddCommand) Run(name string) int {
 	}
 
 	var fileName, content string
-	if lang == "kotlin" {
+	switch lang {
+	case "kotlin":
 		fileName = pascalName + ".kt"
 		content = getExtensionTempKt(pascalName, pkg)
-	} else {
+	case "xtend":
+		fileName = pascalName + ".xtend"
+		content = getExtensionTempXtend(pascalName, pkg)
+	default:
 		fileName = pascalName + ".java"
 		content = getExtensionTempJava(pascalName, pkg)
 	}

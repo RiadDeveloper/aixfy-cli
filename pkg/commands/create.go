@@ -248,16 +248,36 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		for _, art := range artifacts {
 			jar, err := art.ClassesJar()
 			if err == nil {
-				providedDepJars = append(providedDepJars, jar)
-				if art.Coordinate == services.KotlinGroupId+":kotlin-stdlib:"+utils.DefaultKtVersion {
-					kotlinStdlibJar = jar
-				}
-				if art.SourcesJar != "" {
-					providedDepSourcesMap[filepath.ToSlash(jar)] = filepath.ToSlash(art.SourcesJar)
+				// B8-03: the shared provided-deps box can hold
+				// stale entries (a deleted cache, an interrupted
+				// sync, a test temp dir). A jar that no longer
+				// exists must never land in the editor files —
+				// skip it and say so, naming the coordinate and
+				// the dead path, instead of scaffolding broken
+				// IDE completion into a fresh project.
+				if _, statErr := os.Stat(jar); statErr != nil {
+					c.lgr.Warn(fmt.Sprintf("skipping provided %s: %s does not exist — run `aixfy sync`", art.Coordinate, jar))
+					jar = ""
+				} else {
+					providedDepJars = append(providedDepJars, jar)
+					if art.Coordinate == services.KotlinGroupId+":kotlin-stdlib:"+utils.DefaultKtVersion {
+						kotlinStdlibJar = jar
+					}
 				}
 			}
 			if art.SourcesJar != "" {
-				providedDepSources = append(providedDepSources, art.SourcesJar)
+				// A sources jar is only useful when it is on
+				// disk: a stale one is skipped the same way (the
+				// ide refresh already skips missing sources jars
+				// in classpathSources).
+				if _, statErr := os.Stat(art.SourcesJar); statErr != nil {
+					c.lgr.Warn(fmt.Sprintf("skipping provided %s sources jar: %s does not exist — run `aixfy sync`", art.Coordinate, art.SourcesJar))
+				} else {
+					if jar != "" {
+						providedDepSourcesMap[filepath.ToSlash(jar)] = filepath.ToSlash(art.SourcesJar)
+					}
+					providedDepSources = append(providedDepSources, art.SourcesJar)
+				}
 			}
 		}
 	}
@@ -592,6 +612,28 @@ func defaultPackageFor(name string) (string, bool) {
 		return "", false
 	}
 	return "com.example." + seg, true
+}
+
+// createNonTTYError names exactly the create flags still missing
+// AFTER derivation (defaultPackageFor, gitUserName), for the
+// non-TTY refusal: a flag that was given, or derived, must never
+// be named. It returns "" when nothing is missing. The reasons
+// say why each flag could not be derived — the name is not a
+// valid package segment, or no git user.name is configured.
+func createNonTTYError(packageOpt, authorOpt string) string {
+	var missing, reasons []string
+	if packageOpt == "" {
+		missing = append(missing, "--package")
+		reasons = append(reasons, "the project name is not a valid package segment")
+	}
+	if authorOpt == "" {
+		missing = append(missing, "--author")
+		reasons = append(reasons, "no git user.name is configured")
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("create needs %s in scripts (no terminal to prompt on, and %s).", strings.Join(missing, " and "), strings.Join(reasons, " and "))
 }
 
 // gitUserName returns the git user.name when one is configured

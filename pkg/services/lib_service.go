@@ -101,6 +101,12 @@ type LibService struct {
 	Ai2ProvidedDepsBox *resolver.CacheBox
 	BuildLibsBox       *resolver.CacheBox
 	ExtensionDepsBox   *resolver.CacheBox
+	// loggedFindErrs dedupes the missing-library error findArtifact
+	// logs: doctor looks the same jar up twice (checkToolJars and
+	// checkToolJarVersions both call R8Jar), so one missing jar
+	// used to print the identical error twice in the preamble —
+	// before the check list reported it a third time.
+	loggedFindErrs map[string]bool
 }
 
 func NewLibService(fs *FileService, lgr *Logger) (*LibService, error) {
@@ -1040,12 +1046,29 @@ func (ls *LibService) BuildLibArtifacts() ([]resolver.Artifact, error) {
 func (ls *LibService) findArtifact(box *resolver.CacheBox, coord string) (*resolver.Artifact, error) {
 	art, err := box.Get(coord)
 	if err != nil || art == nil {
-		ls.lgr.Err(fmt.Sprintf("Unable to find a required library in cache: %s", coord))
-		ls.lgr.Log("Try running `aixfy sync`", color.GreenString("help  "))
+		ls.logFindArtifactErrorOnce(coord)
 		return nil, fmt.Errorf("missing library in cache: %s", coord)
 	}
 	ls.adjustArtifactPaths(art)
 	return art, nil
+}
+
+// logFindArtifactErrorOnce reports a missing library in the cache
+// only the first time that exact coordinate is missed in this
+// process: several callers resolve the same jar in one run
+// (doctor checks it twice), and the error is still returned every
+// time — only the preamble noise is deduped. Different coordinates
+// still print each once.
+func (ls *LibService) logFindArtifactErrorOnce(coord string) {
+	if ls.loggedFindErrs == nil {
+		ls.loggedFindErrs = make(map[string]bool)
+	}
+	if ls.loggedFindErrs[coord] {
+		return
+	}
+	ls.loggedFindErrs[coord] = true
+	ls.lgr.Err(fmt.Sprintf("Unable to find a required library in cache: %s", coord))
+	ls.lgr.Log("Try running `aixfy sync`", color.GreenString("help  "))
 }
 
 func (ls *LibService) ProcessorJar() (string, error) {

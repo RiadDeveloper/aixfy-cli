@@ -561,6 +561,20 @@ func (bc *BuildCommand) resolvePreviousAix() (string, error) {
 	return matches[0], nil
 }
 
+// validateAgainstAix stats the explicit --against file up front,
+// before sync/compile: a mistyped path used to fail only after the
+// whole build, at the snapshot step. It reuses
+// snapshotPreviousComponents so the error is the same one the late
+// snapshot would report — only before any work is done. A missing
+// default (no --against) is not an error.
+func (bc *BuildCommand) validateAgainstAix() error {
+	if bc.againstAix == "" {
+		return nil
+	}
+	_, _, err := bc.snapshotPreviousComponents()
+	return err
+}
+
 // snapshotPreviousComponents reads the previous .aix's block surface
 // NOW — before assemble() overwrites that file with the new build.
 // It returns nil, "", nil when no previous .aix exists (the guard

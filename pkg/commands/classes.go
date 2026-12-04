@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"archive/zip"
 	"fmt"
 	"os"
 	"sort"
@@ -22,6 +23,29 @@ import (
 // against the class names. Class names go to stdout (one per
 // line, sorted, so the output pipes into grep); the count goes
 // to stderr. No match for a filter exits 1.
+// aixHasCodeEntries reports whether the .aix zip holds any .jar
+// or .aar entry at all — the code jars a class listing could come
+// from. A jar-less .aix is not an error (the file may be a valid
+// descriptor-only package), but "0 classes" without a note sends
+// the author looking for a manifest typo that does not exist.
+func aixHasCodeEntries(aixPath string) (bool, error) {
+	zr, err := zip.OpenReader(aixPath)
+	if err != nil {
+		return false, err
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		name := strings.ToLower(f.Name)
+		if strings.HasSuffix(name, ".jar") || strings.HasSuffix(name, ".aar") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func runClassesCommand(file, filter string) int {
 	var classes map[string]bool
 	var err error
@@ -39,6 +63,15 @@ func runClassesCommand(file, filter string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "aixfy classes: cannot read %q: %v\n", file, err)
 		return 1
+	}
+	// B8-05: an .aix with no code jars at all says "0 classes"
+	// with no note — the same silent-absence shape `size`/`diff`
+	// already warn about. Warn, and keep exit 0: the file read
+	// fine, there is simply nothing to list.
+	if strings.HasSuffix(strings.ToLower(file), ".aix") {
+		if hasCode, cerr := aixHasCodeEntries(file); cerr == nil && !hasCode {
+			fmt.Fprintf(os.Stderr, "WARNING: %s holds no .jar/.aar entries — no classes to list\n", file)
+		}
 	}
 	names := make([]string, 0, len(classes))
 	for name := range classes {
