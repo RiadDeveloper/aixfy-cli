@@ -87,7 +87,7 @@ func TestIncrementComponentVersionsIgnoresPackageVersionFloor(t *testing.T) {
 	if err := buildstate.WriteLastBuild(fs, buildstate.LastBuild{Version: "1.0", Fingerprint: "x"}); err != nil {
 		t.Fatalf("write last build: %v", err)
 	}
-	ver, err := bc.incrementComponentVersions()
+	ver, _, err := bc.incrementComponentVersions("1.0")
 	if err != nil {
 		t.Fatalf("incrementComponentVersions: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestIncrementComponentVersionsFloorFromRecordedComponentVersion(t *testing.
 	if err := buildstate.WriteLastBuild(fs, buildstate.LastBuild{Version: "1.0", ComponentVersion: "2", Fingerprint: "x"}); err != nil {
 		t.Fatalf("write last build: %v", err)
 	}
-	ver, err := bc.incrementComponentVersions()
+	ver, _, err := bc.incrementComponentVersions("1.0")
 	if err != nil {
 		t.Fatalf("incrementComponentVersions: %v", err)
 	}

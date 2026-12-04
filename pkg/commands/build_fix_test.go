@@ -229,7 +229,7 @@ func TestIncrementComponentVersionsFilename(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "files", "component_build_infos.json"), []byte(infos), 0644); err != nil {
 		t.Fatalf("write build infos: %v", err)
 	}
-	ver, err := bc.incrementComponentVersions()
+	ver, _, err := bc.incrementComponentVersions("1.0")
 	if err != nil {
 		t.Fatalf("incrementComponentVersions: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestIncrementComponentVersionsCumulative(t *testing.T) {
 	if err := buildstate.WriteLastBuild(fs, buildstate.LastBuild{Version: "1.0", ComponentVersion: "5", Fingerprint: "x"}); err != nil {
 		t.Fatalf("write last build: %v", err)
 	}
-	ver, err := bc.incrementComponentVersions()
+	ver, _, err := bc.incrementComponentVersions("1.0")
 	if err != nil {
 		t.Fatalf("incrementComponentVersions: %v", err)
 	}
@@ -753,7 +753,7 @@ func TestIncrementComponentVersionsInfosFailure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "files", "component_build_infos.json"), []byte(`[{"type": "com.example.Foo", "version": 1`), 0644); err != nil {
 		t.Fatalf("write build infos: %v", err)
 	}
-	if _, err := bc.incrementComponentVersions(); err == nil {
+	if _, _, err := bc.incrementComponentVersions("1.0"); err == nil {
 		t.Fatal("corrupt component_build_infos.json must fail the version bump, got nil error")
 	}
 }
@@ -775,7 +775,7 @@ func TestIncrementComponentVersionsBumpsInfos(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "files", "component_build_infos.json"), []byte(`[{"type": "com.example.Foo", "version": 1}]`), 0644); err != nil {
 		t.Fatalf("write build infos: %v", err)
 	}
-	if _, err := bc.incrementComponentVersions(); err != nil {
+	if _, _, err := bc.incrementComponentVersions("1.0"); err != nil {
 		t.Fatalf("incrementComponentVersions: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(fs.BuildRawDir(), "files", "component_build_infos.json"))
@@ -1112,7 +1112,7 @@ func TestIncrementComponentVersionsNumberStringConsistent(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "components.json"), []byte(tc.in), 0644); err != nil {
 			t.Fatalf("write components.json: %v", err)
 		}
-		if _, err := bc.incrementComponentVersions(); err != nil {
+		if _, _, err := bc.incrementComponentVersions("1.0"); err != nil {
 			t.Fatalf("incrementComponentVersions(%s): %v", tc.in, err)
 		}
 		data, err := os.ReadFile(filepath.Join(fs.BuildRawDir(), "components.json"))
@@ -1143,7 +1143,7 @@ func TestIncrementComponentVersionsNoHTMLEscape(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "components.json"), []byte(comps), 0644); err != nil {
 		t.Fatalf("write components.json: %v", err)
 	}
-	if _, err := bc.incrementComponentVersions(); err != nil {
+	if _, _, err := bc.incrementComponentVersions("1.0"); err != nil {
 		t.Fatalf("incrementComponentVersions: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(fs.BuildRawDir(), "components.json"))

@@ -937,16 +937,22 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// auto_version floor for the NEXT build, recorded in
 	// last-build.json separately from the package version).
 	// Empty when auto_version is off or nothing was bumped.
+	// A8R2-01: the same, per component — the map is the floor
+	// each component counts up from next build.
 	componentVersion := ""
+	var componentVersions map[string]string
 	if cfg.AutoVersion {
-		if newVersion, err := bc.incrementComponentVersions(); err != nil {
+		if newVersion, newVersions, err := bc.incrementComponentVersions(cfg.Version); err != nil {
 			bc.catchAndStop(err)
 			return 1
-		} else if newVersion != "" {
-			// The output filename (versioned_aix) must use the
-			// bumped version, not the pre-bump aixfy.yml version.
-			cfg.Version = newVersion
-			componentVersion = newVersion
+		} else {
+			componentVersions = newVersions
+			if newVersion != "" {
+				// The output filename (versioned_aix) must use the
+				// bumped version, not the pre-bump aixfy.yml version.
+				cfg.Version = newVersion
+				componentVersion = newVersion
+			}
 		}
 	}
 
@@ -1258,17 +1264,25 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		// carries the previous record's component version
 		// forward, so turning auto_version off for one build
 		// does not wipe the floor the next auto build counts
-		// up from.
+		// up from. A8R2-01: the per-component map is carried
+		// forward the same way — but a map this build just
+		// bumped wins over the previous record's, even when
+		// the first component had nothing to bump (so its
+		// version stayed empty).
 		if componentVersion == "" {
 			if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil {
 				componentVersion = st.ComponentVersion
+				if len(componentVersions) == 0 {
+					componentVersions = st.ComponentVersions
+				}
 			}
 		}
 		lastBuild := buildstate.LastBuild{
-			Version:          cfg.Version,
-			Fingerprint:      recordFp,
-			AixFile:          bc.outputAix,
-			ComponentVersion: componentVersion,
+			Version:           cfg.Version,
+			Fingerprint:       recordFp,
+			AixFile:           bc.outputAix,
+			ComponentVersion:  componentVersion,
+			ComponentVersions: componentVersions,
 		}
 		if size, sha, err := buildstate.HashFile(bc.outputAix); err == nil {
 			lastBuild.AixSize = size
@@ -5616,7 +5630,12 @@ func (bc *BuildCommand) copyXmls(cfg *config.Config) error {
 // incrementComponentVersions bumps the version of every component in
 // components.json (and component_build_infos.json) by one and returns
 // the new version of the first component ("" when nothing was bumped),
-// so the output filename can use the bumped version.
+// so the output filename can use the bumped version. It also returns
+// the bumped version of every component by type, so Run can record
+// the per-component floors in last-build.json (A8R2-01). pkgVersion
+// is the aixfy.yml package version (before the bump); it is only
+// used for the A8R2-02 old-format migration, compared with
+// compareVersions, never string equality.
 // compareVersions compares two version strings segment by segment:
 // numeric segments compare numerically ("2" > "1.1", "1.10" >
 // "1.9"), non-numeric segments lexically, and a shorter version
@@ -5686,15 +5705,15 @@ func marshalJSONNoEscape(v interface{}) ([]byte, error) {
 	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
-func (bc *BuildCommand) incrementComponentVersions() (string, error) {
+func (bc *BuildCommand) incrementComponentVersions(pkgVersion string) (string, map[string]string, error) {
 	componentsFile := filepath.Join(bc.fs.BuildRawDir(), "components.json")
 	if _, err := os.Stat(componentsFile); os.IsNotExist(err) {
-		return "", nil
+		return "", nil, nil
 	}
 
 	compBytes, err := os.ReadFile(componentsFile)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	var comps []map[string]interface{}
@@ -5706,7 +5725,7 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 	dec := json.NewDecoder(bytes.NewReader(compBytes))
 	dec.UseNumber()
 	if err := dec.Decode(&comps); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	incrVersion := func(v interface{}) interface{} {
@@ -5757,47 +5776,99 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 	// so bumping the fresh value alone always yields base+1
 	// (1 -> 2, 2, 2, ...) — the version never moves past the
 	// first bump. The last built COMPONENT version (recorded in
-	// last-build.json's componentVersion, A8-02) is the floor:
-	// bump from whichever base is higher, so 2 -> 3 -> 4 ...;
-	// raising the base in the sources still wins when it passes
-	// the last built version. The record's version field must
-	// NOT be the floor: it holds the aixfy.yml package version
-	// ("1.0" in every new project) whenever auto_version was
-	// off, and comparing a component version against it bumped
-	// 1 to "1.1" on the first build after enabling auto_version.
-	// When no component version was ever recorded, there is no
-	// floor — bump from the annotation base alone.
-	lastBuilt := ""
+	// last-build.json's componentVersions map, A8R2-01) is the
+	// floor, per component: bump from whichever base is higher,
+	// so 2 -> 3 -> 4 ...; raising the base in the sources still
+	// wins when it passes the last built version. A component
+	// with no recorded floor of its own bumps from its
+	// annotation base alone — never from another component's
+	// version: the old single floor (last-build.json's
+	// componentVersion, the FIRST component's version, A8-02)
+	// yanked every trailing component up to the first
+	// component's version + 1. That single value is kept only
+	// as the legacy floor for the first component, for records
+	// written before the map existed. The record's version
+	// field must NOT be the floor on its own: it holds the
+	// aixfy.yml package version ("1.0" in every new project)
+	// whenever auto_version was off, and comparing a component
+	// version against it bumped 1 to "1.1" on the first build
+	// after enabling auto_version. The one exception is the
+	// A8R2-02 migration: a record written by the pre-fix tool
+	// after an auto_version build holds the bumped component
+	// version in Version and nothing else, so when neither a
+	// per-component floor nor the legacy single floor exists,
+	// Version IS the floor — but only when it differs from the
+	// current aixfy.yml package version (compareVersions, not
+	// string equality). A Version equal to the package version
+	// can only be the verbatim package version from an
+	// auto_version-off build, never a bump. When no floor of
+	// any kind exists, there is no floor — bump from the
+	// annotation base alone.
+	floors := map[string]string{}
+	firstFloor := ""
 	if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil {
-		lastBuilt = st.ComponentVersion
+		floors = st.ComponentVersions
+		if st.ComponentVersion != "" {
+			firstFloor = st.ComponentVersion
+		} else if len(st.ComponentVersions) == 0 && st.Version != "" &&
+			compareVersions(st.Version, buildstate.NormalizeVersion(pkgVersion)) != 0 {
+			// A8R2-02 migration (old-format record): the
+			// bumped first-component version is the only
+			// floor this record can offer.
+			firstFloor = st.Version
+		}
 	}
-	bumpVersion := func(v interface{}) interface{} {
-		if lastBuilt != "" && compareVersions(formatVersion(v), lastBuilt) < 0 {
-			return incrVersion(lastBuilt)
+	// The legacy single floor belongs to the first component
+	// only: it is that component's last built version, and no
+	// other component may count up from it.
+	firstType := ""
+	if len(comps) > 0 {
+		firstType, _ = comps[0]["type"].(string)
+	}
+	floorFor := func(compType string) string {
+		if compType != "" {
+			if f, ok := floors[compType]; ok && f != "" {
+				return f
+			}
+			if compType == firstType && firstFloor != "" {
+				return firstFloor
+			}
+		}
+		return ""
+	}
+	bumpVersion := func(compType string, v interface{}) interface{} {
+		if floor := floorFor(compType); floor != "" && compareVersions(formatVersion(v), floor) < 0 {
+			return incrVersion(floor)
 		}
 		return incrVersion(v)
 	}
 
+	newVersions := map[string]string{}
 	for _, comp := range comps {
 		if v, ok := comp["version"]; ok {
-			comp["version"] = bumpVersion(v)
+			compType, _ := comp["type"].(string)
+			bumped := bumpVersion(compType, v)
+			comp["version"] = bumped
+			if compType != "" {
+				newVersions[compType] = formatVersion(bumped)
+			}
 		}
 	}
 
 	updatedBytes, err := marshalJSONNoEscape(comps)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	if err := os.WriteFile(componentsFile, updatedBytes, 0644); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	buildInfosFile := filepath.Join(bc.fs.BuildRawDir(), "files", "component_build_infos.json")
 	if _, err := os.Stat(buildInfosFile); err == nil {
 		infoBytes, err := os.ReadFile(buildInfosFile)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		// The processor writes component_build_infos.json as a JSON
 		// array of objects (not a map), so unmarshal into a slice.
@@ -5805,33 +5876,34 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 		infoDec := json.NewDecoder(bytes.NewReader(infoBytes))
 		infoDec.UseNumber()
 		if err := infoDec.Decode(&buildInfos); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		for _, infoMap := range buildInfos {
 			if v, ok := infoMap["version"]; ok {
-				infoMap["version"] = bumpVersion(v)
+				infoType, _ := infoMap["type"].(string)
+				infoMap["version"] = bumpVersion(infoType, v)
 			}
 		}
 		updatedInfoBytes, err := marshalJSONNoEscape(buildInfos)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if err := os.WriteFile(buildInfosFile, updatedInfoBytes, 0644); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	} else if !os.IsNotExist(err) {
 		// A stat failure other than "missing" (e.g. permissions) is
 		// a real failure, not "no infos file": report it instead of
 		// silently shipping components.json at N+1 with infos at N.
-		return "", err
+		return "", nil, err
 	}
 
 	if len(comps) > 0 {
 		if v, ok := comps[0]["version"]; ok {
-			return formatVersion(v), nil
+			return formatVersion(v), newVersions, nil
 		}
 	}
-	return "", nil
+	return "", newVersions, nil
 }
 
 // deannotateClassFiles are the precompiled Deannotate class files

@@ -56,6 +56,20 @@ type LastBuild struct {
 	// recorded one; then the bump counts from the annotation
 	// base alone.
 	ComponentVersion string `json:"componentVersion,omitempty"`
+	// ComponentVersions is the bumped version of EVERY component
+	// by component type (A8R2-01), recorded by the last
+	// auto_version build. ComponentVersion above holds only the
+	// FIRST component's version, and applying that one floor to
+	// every component yanked each trailing component up to the
+	// first component's version + 1 on every auto build (bases
+	// 5 / 1 with floor "6" shipped both at 7; correct is 7 / 3).
+	// incrementComponentVersions bumps each component from its
+	// own entry here; a component with no entry bumps from its
+	// annotation base alone, never from another component's
+	// version. ComponentVersion is kept as the first component's
+	// entry for backward compatibility with records (and
+	// readers) that only know the single value.
+	ComponentVersions map[string]string `json:"componentVersions,omitempty"`
 }
 
 // HashFile returns the size and hex SHA-256 of a file's contents.

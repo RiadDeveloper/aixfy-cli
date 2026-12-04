@@ -34,7 +34,7 @@ func TestFixF_AutoVersionBumpsDottedVersion(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "files", "component_build_infos.json"), []byte(infos), 0644); err != nil {
 		t.Fatalf("write build infos: %v", err)
 	}
-	ver, err := bc.incrementComponentVersions()
+	ver, _, err := bc.incrementComponentVersions("1.0")
 	if err != nil {
 		t.Fatalf("incrementComponentVersions: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestFixF_AutoVersionLeavesNonNumericSuffixAlone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "components.json"), []byte(comps), 0644); err != nil {
 		t.Fatalf("write components.json: %v", err)
 	}
-	ver, err := bc.incrementComponentVersions()
+	ver, _, err := bc.incrementComponentVersions("1.0")
 	if err != nil {
 		t.Fatalf("incrementComponentVersions: %v", err)
 	}
