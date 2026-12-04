@@ -76,11 +76,15 @@ func TestDoctorRuntimeJarsNoneFoundFails(t *testing.T) {
 
 // TestInstallShC8R9PkgGarbageRuntimeJarRefusedByR22Gate
 // (C8R9-01, live sh): a dist whose runtime/kawa.jar has an
-// intact "PK" header but a garbage body must be refused by the
-// R-22 gate, not the --from-dir gate — the gate's 2-byte check
-// passes it, so doctor's deep check is the one that catches it.
-// A fresh install refused there must also leave nothing behind
-// and must not claim a previous install was restored (M8R9-07).
+// intact "PK" header but a garbage body must be refused —
+// originally by the R-22 gate, since the --from-dir gate's
+// 2-byte check passed it. (C8R11-01 generalized the gate's deep
+// check to every gate jar, so the gate refuses it now, before any
+// copy happens; the R-22 backstop for a jar the gate does not
+// list is pinned by TestInstallShC8R11CrcCorruptCategoryCheck-
+// RefusedByR22Gate.) A fresh install refused there must leave
+// nothing behind and must not claim a previous install was
+// restored (M8R9-07).
 func TestInstallShC8R9PkgGarbageRuntimeJarRefusedByR22Gate(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
@@ -96,24 +100,21 @@ func TestInstallShC8R9PkgGarbageRuntimeJarRefusedByR22Gate(t *testing.T) {
 	if err == nil {
 		t.Fatalf("install from a PK-garbage-runtime-jar dist succeeded, want refusal:\n%s", out)
 	}
-	// The refusal must come from the R-22 gate (doctor's line),
-	// not the --from-dir gate.
-	if strings.Contains(out, "has tool jars that are not valid jar files") {
-		t.Errorf("PK-garbage runtime jar was refused by the --from-dir gate, want the R-22 gate to catch it:\n%s (C8R9-01)", out)
-	}
-	if !strings.Contains(out, "Runtime jars") || !strings.Contains(out, "kawa.jar is not a valid jar file") {
-		t.Errorf("R-22 refusal does not show doctor's invalid runtime-jar line:\n%s (C8R9-01)", out)
+	// The refusal comes from the --from-dir gate now (C8R11-01):
+	// the deep check fails on the garbage body before any copy.
+	if !strings.Contains(out, "has tool jars that are not valid jar files") || !strings.Contains(out, "runtime/kawa.jar") {
+		t.Errorf("PK-garbage runtime jar was not refused by the --from-dir gate naming it:\n%s (C8R9-01 / C8R11-01)", out)
 	}
 	if strings.Contains(out, "Verified:") {
 		t.Errorf("PK-garbage runtime-jar install still claims Verified:\n%s (C8R9-01)", out)
 	}
-	// Fresh install: nothing to restore, so nothing may be left
-	// behind and the message must not claim a restore (M8R9-07).
+	// Fresh install: nothing was ever installed, so nothing may
+	// be left behind and the message must not claim a restore
+	// (M8R9-07). (A pre-swap gate refusal prints no refusal
+	// tail — there is nothing to restore — so only the absence
+	// of a restore claim is asserted here.)
 	if strings.Contains(out, "previous install has been restored") {
 		t.Errorf("fresh-install refusal claims a previous install was restored:\n%s (M8R9-07)", out)
-	}
-	if !strings.Contains(out, "no previous install to restore") {
-		t.Errorf("fresh-install refusal does not say there was nothing to restore:\n%s (M8R9-07)", out)
 	}
 	assertInstallTreeGone(t, installDir)
 }
@@ -225,9 +226,10 @@ func TestInstallShC8R9ZeroByteBundledAarRefused(t *testing.T) {
 
 // TestInstallShC8R9PkgGarbageBundledAarRefusedByR22Gate
 // (C8R9-02, live sh): a dist whose bundled AAR has an intact
-// "PK" header but a garbage body must be refused by the R-22
-// gate — the gate's 2-byte check passes it, so doctor's deep
-// check is the one that catches it.
+// "PK" header but a garbage body must be refused — originally by
+// the R-22 gate, since the --from-dir gate's 2-byte check passed
+// it. (C8R11-01 generalized the gate's deep check to every gate
+// jar, so the gate refuses it now, before any copy happens.)
 func TestInstallShC8R9PkgGarbageBundledAarRefusedByR22Gate(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
@@ -243,11 +245,10 @@ func TestInstallShC8R9PkgGarbageBundledAarRefusedByR22Gate(t *testing.T) {
 	if err == nil {
 		t.Fatalf("install from a PK-garbage-AAR dist succeeded, want refusal:\n%s", out)
 	}
-	if strings.Contains(out, "has tool jars that are not valid jar files") {
-		t.Errorf("PK-garbage AAR was refused by the --from-dir gate, want the R-22 gate to catch it:\n%s (C8R9-02)", out)
-	}
-	if !strings.Contains(out, "Bundled AARs") || !strings.Contains(out, "core-1.9.0.aar is not a valid jar file") {
-		t.Errorf("R-22 refusal does not show doctor's invalid-AAR line:\n%s (C8R9-02)", out)
+	// The refusal comes from the --from-dir gate now (C8R11-01):
+	// the deep check fails on the garbage body before any copy.
+	if !strings.Contains(out, "has tool jars that are not valid jar files") || !strings.Contains(out, "tools/apk-aars/core-1.9.0.aar") {
+		t.Errorf("PK-garbage AAR was not refused by the --from-dir gate naming it:\n%s (C8R9-02 / C8R11-01)", out)
 	}
 	if strings.Contains(out, "Verified:") {
 		t.Errorf("PK-garbage-AAR install still claims Verified:\n%s (C8R9-02)", out)
@@ -358,9 +359,11 @@ func TestInstallPs1C8R9GateAarsAndFreshRollback(t *testing.T) {
 	// for a fresh one. (C8R10-02: the single PreviousInstall flag
 	// is now the separate PreviousBinary / PreviousToolDirs
 	// flags, and Restore-Install removes per component instead
-	// of calling Remove-FreshInstall.)
+	// of calling Remove-FreshInstall. C8R11-02: a dir counts as
+	// this run's when it is in either list, so a dir whose swap
+	// failed is restored from .old instead of stranded.)
 	for _, want := range []string{
-		"if ($script:SwappedToolDirs -notcontains $sub) { continue }",
+		"if (($script:SwappedToolDirs -notcontains $sub) -and ($script:BackedUpToolDirs -notcontains $sub)) { continue }",
 		"if ($script:BackedUpToolDirs -contains $sub) {",
 		"if ($script:PreviousBinary) {",
 		"$script:PreviousBinary = $true",

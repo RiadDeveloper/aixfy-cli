@@ -103,7 +103,8 @@ func isLFSpointerFile(path string) bool {
 // multi-MB jar is validated by reading only its headers. Entry
 // *contents* are still not verified — that needs a CRC pass over
 // the decompressed data — so corruption inside an entry is caught
-// later, when the entry is actually read.
+// later, when the entry is actually read. isDeepValidJarFile below
+// does that CRC pass, for the checks that need it (doctor).
 func isValidJarFile(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -126,6 +127,45 @@ func isValidJarFile(path string) bool {
 		}
 		// The declared compressed bytes must actually be in the file.
 		if dataOff > size || uint64(size-dataOff) < fh.CompressedSize64 {
+			return false
+		}
+	}
+	return true
+}
+
+// isDeepValidJarFile reports whether path is a readable ZIP archive
+// whose entry *contents* verify: every entry is decompressed and
+// its CRC checked (C8R11-01). isValidJarFile above only reads
+// headers and bounds, so a jar whose entry bytes were corrupted in
+// place — same file size, central directory and local headers
+// intact — passes it, and installed with exit 0 while doctor
+// reported a clean bill of health. A valid empty zip (no entries)
+// still passes: there is nothing to verify, and a legal jar shape
+// must not be refused. Reading every entry costs a full
+// decompression pass over the jar, so this is used for doctor's
+// jar checks (and the installers' --from-dir gate) only — not for
+// sync-time availability probes, which only need the shallow check.
+func isDeepValidJarFile(path string) bool {
+	if !isValidJarFile(path) {
+		return false
+	}
+	r, err := zip.OpenReader(path)
+	if err != nil {
+		return false
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		rc, err := f.Open()
+		if err != nil {
+			return false
+		}
+		// Reading to EOF verifies the entry's CRC (a mismatch or
+		// a broken deflate stream fails the read).
+		if _, err := io.Copy(io.Discard, rc); err != nil {
+			rc.Close()
+			return false
+		}
+		if err := rc.Close(); err != nil {
 			return false
 		}
 	}

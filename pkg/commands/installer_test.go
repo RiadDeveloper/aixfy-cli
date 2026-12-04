@@ -55,6 +55,15 @@ func fakeDist(t *testing.T) string {
 		"if [ \"$1\" = \"--help\" ]; then echo \"aixfy test binary\"; exit 0; fi\n" +
 		"if [ \"$1\" = \"doctor\" ]; then\n" +
 		"  if grep -q tampered \"$DIR/tools/aixfy-processor.jar\" 2>/dev/null; then echo \"\u2717 Annotation processor jar \u2014 failed verification: jar security: tools manifest hash check failed\"; exit 1; fi\n" +
+		// C8R9-01/02 + C8R11-01: the real doctor deep-checks
+		// every runtime/ jar, bundled AAR and the category-check
+		// jar (full zip validity incl. entry CRCs), so a corrupt
+		// one is refused by the R-22 gate, not installed. Mirror that
+		// here with python3's zipfile (unzip -t as fallback);
+		// with neither tool available the check is skipped, so
+		// a missing python3 fails the pin tests loudly instead
+		// of silently passing a corrupt jar.
+		"  valid_zip() { if command -v python3 >/dev/null 2>&1; then python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); sys.exit(1 if z.testzip() else 0)' \"$1\" 2>/dev/null; elif command -v unzip >/dev/null 2>&1; then unzip -t -q \"$1\" >/dev/null 2>&1; else return 0; fi; }\n" +
 		// C8R8-02: the category-check jar is the one jar doctor
 		// validity-checks that the --from-dir gate does NOT list,
 		// so it is the live pin for the R-22 gate's invalid-jar
@@ -62,17 +71,8 @@ func fakeDist(t *testing.T) string {
 		// not by the --from-dir gate. The fake doctor reports it
 		// the way the real doctor does ("is not a valid jar
 		// file") when the file is empty or lacks the "PK" zip
-		// signature.
-		"  if [ -f \"$DIR/tools/aixfy-category-check.jar\" ]; then if [ ! -s \"$DIR/tools/aixfy-category-check.jar\" ] || [ \"$(head -c 2 \"$DIR/tools/aixfy-category-check.jar\")\" != \"PK\" ]; then echo \"\u2717 Category-check jar \u2014 aixfy-category-check.jar is not a valid jar file\"; exit 1; fi; fi\n" +
-		// C8R9-01/02: the real doctor deep-checks every runtime/
-		// jar and bundled AAR (zip central directory + entry
-		// bounds), so a PK-header garbage runtime jar / AAR is
-		// refused by the R-22 gate, not installed. Mirror that
-		// here with python3's zipfile (unzip -t as fallback);
-		// with neither tool available the check is skipped, so
-		// a missing python3 fails the pin tests loudly instead
-		// of silently passing a corrupt jar.
-		"  valid_zip() { if command -v python3 >/dev/null 2>&1; then python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); sys.exit(1 if z.testzip() else 0)' \"$1\" 2>/dev/null; elif command -v unzip >/dev/null 2>&1; then unzip -t -q \"$1\" >/dev/null 2>&1; else return 0; fi; }\n" +
+		// signature, or fails its entry CRC check (C8R11-01).
+		"  if [ -f \"$DIR/tools/aixfy-category-check.jar\" ]; then if [ ! -s \"$DIR/tools/aixfy-category-check.jar\" ] || [ \"$(head -c 2 \"$DIR/tools/aixfy-category-check.jar\")\" != \"PK\" ] || ! valid_zip \"$DIR/tools/aixfy-category-check.jar\"; then echo \"\u2717 Category-check jar \u2014 aixfy-category-check.jar is not a valid jar file\"; exit 1; fi; fi\n" +
 		"  for j in \"$DIR/runtime/\"*.jar; do [ -f \"$j\" ] || continue; if ! valid_zip \"$j\"; then echo \"\u2717 Runtime jars \u2014 $(basename \"$j\") is not a valid jar file\"; exit 1; fi; done\n" +
 		"  for j in \"$DIR/tools/apk-aars/\"*.aar; do [ -f \"$j\" ] || continue; if ! valid_zip \"$j\"; then echo \"\u2717 Bundled AARs \u2014 $(basename \"$j\") is not a valid jar file\"; exit 1; fi; done\n" +
 		// C8R10-01: the real doctor deep-checks tools/asm-9.11.1.jar
@@ -80,6 +80,13 @@ func fakeDist(t *testing.T) string {
 		// here with the same check names and wording.
 		"  if [ -f \"$DIR/tools/asm-9.11.1.jar\" ]; then if ! valid_zip \"$DIR/tools/asm-9.11.1.jar\"; then echo \"\u2717 ASM jar \u2014 asm-9.11.1.jar is not a valid jar file\"; exit 1; fi; fi\n" +
 		"  if [ -f \"$DIR/tools/rt.jar\" ]; then if ! valid_zip \"$DIR/tools/rt.jar\"; then echo \"\u2717 rt.jar \u2014 rt.jar is not a valid jar file\"; exit 1; fi; fi\n" +
+		// D8R11-02: the real doctor reports a tampered Gradle
+		// launcher only as a warning (Maven covers sync without
+		// Gradle), so a launcher whose jar contains "tampered"
+		// prints the warn-mark jar-security line the C1-M1
+		// filter refuses on — and nothing else: no exit 1, since
+		// doctor returns 0 for a warn-only run.
+		"  if grep -q tampered \"$DIR/tools/aixfy-gradle-9.9.3.jar\" 2>/dev/null; then echo \"\u26a0 Gradle launcher jar \u2014 failed the signed-manifest hash check: jar security: tools/aixfy-gradle-9.9.3.jar failed manifest hash check \u2014 the jar was tampered with or replaced\"; fi\n" +
 		"  if [ -f \"$DIR/.aixfy-tools-manifest.json\" ]; then if [ -f \"$DIR/.aixfy-tools-manifest.json.sig\" ]; then echo \"\u2713 Signed tools manifest \u2014 signature valid, processor jar hash-checked\"; else echo \"\u26a0 Signed tools manifest \u2014 no signature: manifest is UNVERIFIED\"; echo \"\u26a0 warn  jar security: jar security: tools manifest has no signature file (hash checked against the unsigned manifest) \u2014 proceeding without full manifest verification for $DIR/tools/aixfy-processor.jar\"; fi; fi\n" +
 		"  exit 0\n" +
 		"fi\n" +

@@ -323,8 +323,10 @@ function Test-ValidJarFile {
 # the jars that need this get it in the -FromDir gate, before any
 # copy happens. When the .NET zip types cannot load on this host,
 # the 2-byte verdict stands and doctor's deep check at the R-22
-# gate below is the backstop, so a corrupt jar is still refused,
-# just later -- never refuse a good jar for a missing reader.
+# gate below is the backstop (C8R11-01) -- doctor deep-checks the
+# same jars (every own jar, every runtime\ jar and every bundled
+# AAR; see checkToolJars), so a corrupt one of those is still
+# refused, just later -- never refuse a good jar for a missing reader.
 function Test-DeepValidJarFile {
     param([string]$Path)
     if (-not (Test-ValidJarFile $Path)) { return $false }
@@ -398,7 +400,11 @@ $InstallLockOwned = $false
 # earlier Restore-Install call must not be mistaken for a fresh
 # one: the flags, not the .old files, decide what the rollback
 # does (the file-level trap calls Restore-Install a second time
-# on a rethrown failure). $SwapStarted says whether the swap has
+# on a rethrown failure).
+# C8R11-02: Restore-Install restores a dir in $BackedUpToolDirs
+# even when it never reached $SwappedToolDirs (its swap Move-Item
+# failed) -- its old tree is in .old, not in place. Only a dir in
+# neither list was never reached and is left alone. $SwapStarted says whether the swap has
 # started (the new exe is in place): a refusal before the swap
 # installed nothing, so nothing is removed then. $IconInstalled
 # tracks whether this run installed the shipped icon (only when
@@ -616,28 +622,15 @@ if ($FromDir) {
     # any copy happens.
     $missingJars = @()
     $invalidJars = @()
+    # C8R11-01: every gate jar gets the deep check, not just asm/rt
+    # (C8R10-01) -- a CRC-corrupt processor, runtime jar or bundled
+    # AAR passed the 2-byte check and installed with exit 0.
     foreach ($jar in @("tools/aixfy-processor.jar", "tools/aixfy-desugar.jar", "tools/aixfy-relocator.jar", "tools/aixfy-gradle-9.9.3.jar", "optimizers/r8/d8.jar", "tools/jetifier.jar", "tools/asm-9.11.1.jar", "optimizers/proguard/proguard-7.10.0.jar", "tools/rt.jar", "platform/android-36/android.jar")) {
         $full = Join-Path $FromDir $jar
         if (-not (Test-Path $full)) { $missingJars += $jar }
         elseif ((Get-Item $full).Length -eq 0) { $invalidJars += "$jar (empty)" }
         elseif (-not (Test-ValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }
-    }
-    # C8R10-01: tools/asm-9.11.1.jar and tools/rt.jar are the last
-    # two jars neither this gate nor doctor deep-checked -- a
-    # PK-header garbage body passed the 2-byte check above and
-    # installed with exit 0, failing only later (asm breaks every
-    # --r8 build's strip step; rt breaks desugar on a legacy JDK).
-    # Deep-check both here, so a body-corrupt one is refused at
-    # the gate, before any copy happens; doctor's checkToolJars
-    # lines are the R-22 backstop for the same files. Only jars
-    # that exist, are non-empty and pass the 2-byte check reach
-    # the deep check -- a missing or empty one is already recorded
-    # above, and must not be reported twice.
-    foreach ($jar in @("tools/asm-9.11.1.jar", "tools/rt.jar")) {
-        $full = Join-Path $FromDir $jar
-        if ((Test-Path $full) -and ((Get-Item $full).Length -gt 0) -and (Test-ValidJarFile $full)) {
-            if (-not (Test-DeepValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }
-        }
+        elseif (-not (Test-DeepValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }
     }
     # The kotlin-compiler jar is checked by glob, not by versioned
     # name, and the Xtend driver jar by glob too -- same as
@@ -648,31 +641,37 @@ if ($FromDir) {
     foreach ($j in $kotlinJars) {
         if ($j.Length -eq 0) { $invalidJars += "compilers/kotlin-compiler/$($j.Name) (empty)" }
         elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "compilers/kotlin-compiler/$($j.Name) (not a valid jar file)" }
+        elseif (-not (Test-DeepValidJarFile $j.FullName)) { $invalidJars += "compilers/kotlin-compiler/$($j.Name) (not a valid jar file)" }
     }
     $xtendJars = @(Get-ChildItem (Join-Path $FromDir "compilers/xtend-compiler") -Filter "*.jar" -File -ErrorAction SilentlyContinue)
     if (-not $xtendJars) { $missingJars += "compilers/xtend-compiler/*.jar" }
     foreach ($j in $xtendJars) {
         if ($j.Length -eq 0) { $invalidJars += "compilers/xtend-compiler/$($j.Name) (empty)" }
         elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "compilers/xtend-compiler/$($j.Name) (not a valid jar file)" }
+        elseif (-not (Test-DeepValidJarFile $j.FullName)) { $invalidJars += "compilers/xtend-compiler/$($j.Name) (not a valid jar file)" }
     }
     $runtimeJars = @(Get-ChildItem (Join-Path $FromDir "runtime") -Filter "*.jar" -File -ErrorAction SilentlyContinue)
     if (-not $runtimeJars) { $missingJars += "runtime/*.jar" }
     foreach ($j in $runtimeJars) {
         if ($j.Length -eq 0) { $invalidJars += "runtime/$($j.Name) (empty)" }
         elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "runtime/$($j.Name) (not a valid jar file)" }
+        elseif (-not (Test-DeepValidJarFile $j.FullName)) { $invalidJars += "runtime/$($j.Name) (not a valid jar file)" }
     }
     # C8R9-02: the bundled AARs under tools\apk-aars\ are zips
     # too, but neither this gate nor doctor looked at them -- a
     # corrupt bundled AAR installed with exit 0 and failed only
     # later, loudly, at `aixfy apk` time. Require at least one
-    # AAR, and validity-check every AAR the directory holds; a
-    # body-corrupt one passes this 2-byte check but is caught by
-    # doctor's deep check and the R-22 invalid-jar filter below.
+    # AAR, and validity-check every AAR the directory holds,
+    # deep-checking each one (C8R11-01) so a body-corrupt AAR is
+    # refused at the gate; doctor's deep check and the R-22
+    # invalid-jar filter below stay the backstop for the jars
+    # this gate does not list.
     $aarFiles = @(Get-ChildItem (Join-Path $FromDir "tools/apk-aars") -Filter "*.aar" -File -ErrorAction SilentlyContinue)
     if (-not $aarFiles) { $missingJars += "tools/apk-aars/*.aar" }
     foreach ($j in $aarFiles) {
         if ($j.Length -eq 0) { $invalidJars += "tools/apk-aars/$($j.Name) (empty)" }
         elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "tools/apk-aars/$($j.Name) (not a valid jar file)" }
+        elseif (-not (Test-DeepValidJarFile $j.FullName)) { $invalidJars += "tools/apk-aars/$($j.Name) (not a valid jar file)" }
     }
     if ($missingJars) {
         throw "Missing tool jars under $FromDir: $($missingJars -join ', ') -- -FromDir needs a dist\ tree with the full tool tree (run package.bat first, or point at a complete dist\)."
@@ -928,7 +927,12 @@ function Restore-Exe {
 # one and delete it.
 function Restore-Install {
     foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
-        if ($script:SwappedToolDirs -notcontains $sub) { continue }
+        # C8R11-02: a dir counts as this run's when it is in
+        # either list -- $SwappedToolDirs is appended only after
+        # the swap Move-Item succeeds, but a dir whose swap failed
+        # is already in $BackedUpToolDirs with its old tree in
+        # .old, not in place, so skipping it strands the backup.
+        if (($script:SwappedToolDirs -notcontains $sub) -and ($script:BackedUpToolDirs -notcontains $sub)) { continue }
         if ($script:BackedUpToolDirs -contains $sub) {
             # This dir had a previous copy, moved aside to .old:
             # put it back. A missing .old means an earlier
@@ -1088,9 +1092,9 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
             throw
         }
         # C8R10-02: record that this run swapped this dir in --
-        # Restore-Install only touches dirs on this list, so a
-        # dir never reached by a partway swap failure keeps the
-        # old tree.
+        # Restore-Install only touches dirs on this list or the
+        # backed-up list, so a dir never reached by a partway swap
+        # failure keeps the old tree.
         $script:SwappedToolDirs += $sub
         # M-3: the .old backup is NOT deleted here any more. It is
         # kept until the final --help verification passes (C8R8-01),

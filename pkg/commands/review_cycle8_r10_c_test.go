@@ -253,11 +253,14 @@ func TestInstallShC8R10MixedToolDirsOnlyRefusalRemovesBinary(t *testing.T) {
 
 // TestInstallShC8R10MixedBinaryOnlyRefusalRemovesToolTree
 // (C8R10-02 M2, live sh): an install dir holding only the binary,
-// installed over with a PK-garbage-runtime-jar dist, must refuse
-// at the R-22 gate AND remove the just-installed tool tree and
-// icon — and its message must say the previous binary was
+// installed over with a PK-garbage-category-check-jar dist, must
+// refuse at the R-22 gate AND remove the just-installed tool tree
+// and icon — and its message must say the previous binary was
 // restored and the just-installed tool dirs were removed, never
-// that the previous install was restored.
+// that the previous install was restored. (C8R11-01 moved the
+// runtime-jar refusal to the --from-dir gate, so M2 uses the
+// category-check jar — the one jar the gate does not list — to
+// still reach the R-22 gate.)
 func TestInstallShC8R10MixedBinaryOnlyRefusalRemovesToolTree(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
@@ -281,15 +284,15 @@ func TestInstallShC8R10MixedBinaryOnlyRefusalRemovesToolTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	bad := fakeDist(t)
-	if err := os.WriteFile(filepath.Join(bad, "runtime", "kawa.jar"), []byte("PK\x03\x04GARBAGEGARBAGE"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(bad, "tools", "aixfy-category-check.jar"), []byte("PK\x03\x04GARBAGEGARBAGE"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	out, err = runInstallShDir(t, home, bad, installDir, "--no-modify-path")
 	if err == nil {
-		t.Fatalf("install from a PK-garbage-runtime-jar dist over a binary-only dir succeeded, want refusal:\n%s", out)
+		t.Fatalf("install from a PK-garbage-category-check-jar dist over a binary-only dir succeeded, want refusal:\n%s", out)
 	}
-	if !strings.Contains(out, "kawa.jar is not a valid jar file") {
-		t.Errorf("R-22 refusal does not show doctor's invalid runtime-jar line:\n%s (C8R10-02)", out)
+	if !strings.Contains(out, "aixfy-category-check.jar is not a valid jar file") {
+		t.Errorf("R-22 refusal does not show doctor's invalid category-check-jar line:\n%s (C8R10-02)", out)
 	}
 	if strings.Contains(out, "The previous install has been restored") {
 		t.Errorf("mixed-state refusal claims the previous install was restored:\n%s (C8R10-02)", out)
@@ -339,10 +342,12 @@ func TestInstallPs1C8R10GateAsmRtAndMixedRollback(t *testing.T) {
 
 	// C8R10-01 gate: the two jars get a full zip-validity check
 	// on top of the 2-byte check, before any copy happens.
+	// (C8R11-01 generalized this: every gate jar is deep-checked
+	// now, so the asm/rt-only loop is gone — the fixed-list deep
+	// branch below is its successor.)
 	for _, want := range []string{
 		"function Test-DeepValidJarFile {",
-		`foreach ($jar in @("tools/asm-9.11.1.jar", "tools/rt.jar")) {`,
-		`if (-not (Test-DeepValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }`,
+		`elseif (-not (Test-DeepValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }`,
 		"$zip = [IO.Compression.ZipFile]::OpenRead($Path)",
 	} {
 		if !strings.Contains(text, want) {
@@ -361,15 +366,17 @@ func TestInstallPs1C8R10GateAsmRtAndMixedRollback(t *testing.T) {
 	deepIdx := strings.Index(fromDir, "Test-DeepValidJarFile $full")
 	copyIdx := strings.Index(fromDir, "Copy-Item $exe")
 	if deepIdx < 0 || copyIdx < 0 || deepIdx > copyIdx {
-		t.Error("install.ps1 --from-dir asm/rt deep gate must sit before the copy (C8R10-01)")
+		t.Error("install.ps1 --from-dir deep gate must sit before the copy (C8R10-01)")
 	}
 
 	// C8R10-02 rollback: Restore-Install restores or removes
 	// per component, decided by the swap-time flags (not the
 	// .old files), so the trap's second call cannot mistake the
-	// restored install for a fresh one.
+	// restored install for a fresh one. (C8R11-02: a dir counts
+	// as this run's when it is in either list, so a dir whose
+	// swap failed is restored from .old instead of stranded.)
 	for _, want := range []string{
-		"if ($script:SwappedToolDirs -notcontains $sub) { continue }",
+		"if (($script:SwappedToolDirs -notcontains $sub) -and ($script:BackedUpToolDirs -notcontains $sub)) { continue }",
 		"if ($script:BackedUpToolDirs -contains $sub) {",
 		"if ($script:PreviousBinary) {",
 		"elseif ($script:SwapStarted) {",

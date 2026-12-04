@@ -514,7 +514,7 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 	} else {
 		bad := false
 		for _, p := range pgJars {
-			if !isValidJarFile(p) {
+			if !isDeepValidJarFile(p) {
 				checks = append(checks, doctorCheck{"ProGuard jars", "fail", filepath.Base(p) + " is not a valid jar", "Restore optimizers/proguard/ from git."})
 				bad = true
 				break
@@ -557,7 +557,7 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 					bad = filepath.Base(p) + " is a Git LFS pointer, not the real jar"
 					break
 				}
-				if !isValidJarFile(p) {
+				if !isDeepValidJarFile(p) {
 					bad = filepath.Base(p) + " is not a valid jar file"
 					break
 				}
@@ -603,7 +603,7 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 					bad = filepath.Base(p) + " is a Git LFS pointer, not the real AAR"
 					break
 				}
-				if !isValidJarFile(p) {
+				if !isDeepValidJarFile(p) {
 					bad = filepath.Base(p) + " is not a valid jar file"
 					break
 				}
@@ -623,7 +623,7 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "not found", "Run `git lfs pull` to download it, or keep using Maven (the default fallback)."})
 	} else if isLFSpointerFile(gradleJar) {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "is a Git LFS pointer, not the real jar", "Run `git lfs pull` to download it, or keep using Maven (the default fallback)."})
-	} else if !isValidJarFile(gradleJar) {
+	} else if !isDeepValidJarFile(gradleJar) {
 		checks = append(checks, doctorCheck{"Gradle launcher jar", "warn", "is not a valid jar file", "Run `git lfs pull` to re-download it."})
 	} else if info, err := os.Stat(gradleJar); err == nil {
 		// B-R3: a valid zip is not a verified jar — hash-check
@@ -718,7 +718,11 @@ func (d *DoctorCommand) checkJarFile(name, path, fix string) doctorCheck {
 	if isLFSpointerFile(path) {
 		return doctorCheck{name, "fail", filepath.Base(path) + " is a Git LFS pointer, not the real jar", "Run `git lfs pull` to download it."}
 	}
-	if !isValidJarFile(path) {
+	// C8R11-01: the deep check (every entry decompressed, CRC
+	// verified), not the header+bounds check — a jar whose entry
+	// bytes were corrupted in place passes the shallow check and
+	// must fail here, so the R-22 invalid-jar filter refuses it.
+	if !isDeepValidJarFile(path) {
 		return doctorCheck{name, "fail", filepath.Base(path) + " is not a valid jar file", fix}
 	}
 	info, err := os.Stat(path)

@@ -669,7 +669,9 @@ is_valid_jar_file() {
 # valid empty zip is a legal jar shape the gate must not refuse.
 # Without python3 there is no deep check here: the 2-byte verdict
 # stands, and doctor's deep check at the R-22 gate below is the
-# backstop, so a corrupt jar is still refused, just later.
+# backstop (C8R11-01) — doctor deep-checks the same jars (every own
+# jar, every runtime/ jar and every bundled AAR; see checkToolJars),
+# so a corrupt one of those is still refused, just later.
 is_deep_valid_jar_file() {
   is_valid_jar_file "$1" || return 1
   if command -v python3 >/dev/null 2>&1; then
@@ -988,6 +990,9 @@ if [ -n "$FROM_DIR" ]; then
   # too (C8R9-01): the gate still refuses before any copy happens.
   missing_jars=""
   invalid_jars=""
+  # C8R11-01: every gate jar gets the deep check, not just asm/rt
+  # (C8R10-01) — a CRC-corrupt processor, runtime jar or bundled
+  # AAR passed the 2-byte check and installed with exit 0.
   for jar in \
     "tools/aixfy-processor.jar" \
     "tools/aixfy-desugar.jar" \
@@ -1005,24 +1010,8 @@ if [ -n "$FROM_DIR" ]; then
       invalid_jars="$invalid_jars $jar (empty)"
     elif ! is_valid_jar_file "$FROM_DIR/$jar"; then
       invalid_jars="$invalid_jars $jar (not a valid jar file)"
-    fi
-  done
-  # C8R10-01: tools/asm-9.11.1.jar and tools/rt.jar are the last
-  # two jars neither this gate nor doctor deep-checked — a
-  # PK-header garbage body passed the 2-byte check above and
-  # installed with exit 0, failing only later (asm breaks every
-  # --r8 build's strip step; rt breaks desugar on a legacy JDK).
-  # Deep-check both here, so a body-corrupt one is refused at
-  # the gate, before any copy happens; doctor's checkToolJars
-  # lines are the R-22 backstop for the same files. Only jars
-  # that exist, are non-empty and pass the 2-byte check reach
-  # the deep check — a missing or empty one is already recorded
-  # above, and must not be reported twice.
-  for jar in "tools/asm-9.11.1.jar" "tools/rt.jar"; do
-    if [ -f "$FROM_DIR/$jar" ] && [ -s "$FROM_DIR/$jar" ] && is_valid_jar_file "$FROM_DIR/$jar"; then
-      if ! is_deep_valid_jar_file "$FROM_DIR/$jar"; then
-        invalid_jars="$invalid_jars $jar (not a valid jar file)"
-      fi
+    elif ! is_deep_valid_jar_file "$FROM_DIR/$jar"; then
+      invalid_jars="$invalid_jars $jar (not a valid jar file)"
     fi
   done
   # The kotlin-compiler jar is checked by glob, not by versioned
@@ -1034,7 +1023,8 @@ if [ -n "$FROM_DIR" ]; then
     [ -f "$f" ] || continue
     kotlin_found=1
     if [ ! -s "$f" ]; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (empty)";
-    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
+    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)";
+    elif ! is_deep_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
   done
   if [ -z "$kotlin_found" ]; then
     missing_jars="$missing_jars compilers/kotlin-compiler/kotlin-compiler-*.jar"
@@ -1044,7 +1034,8 @@ if [ -n "$FROM_DIR" ]; then
     [ -f "$f" ] || continue
     xtend_found=1
     if [ ! -s "$f" ]; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (empty)";
-    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
+    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)";
+    elif ! is_deep_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
   done
   if [ -z "$xtend_found" ]; then
     missing_jars="$missing_jars compilers/xtend-compiler/*.jar"
@@ -1054,7 +1045,8 @@ if [ -n "$FROM_DIR" ]; then
     [ -f "$f" ] || continue
     runtime_found=1
     if [ ! -s "$f" ]; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (empty)";
-    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
+    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)";
+    elif ! is_deep_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
   done
   if [ -z "$runtime_found" ]; then
     missing_jars="$missing_jars runtime/*.jar"
@@ -1063,15 +1055,17 @@ if [ -n "$FROM_DIR" ]; then
   # but neither this gate nor doctor looked at them — a corrupt
   # bundled AAR installed with exit 0 and failed only later,
   # loudly, at `aixfy apk` time. Require at least one AAR, and
-  # validity-check every AAR the directory holds; a body-corrupt
-  # one passes this 2-byte check but is caught by doctor's deep
-  # check and the R-22 invalid-jar filter below.
+  # validity-check every AAR the directory holds, deep-checking
+  # each one (C8R11-01) so a body-corrupt AAR is refused at the
+  # gate; doctor's deep check and the R-22 invalid-jar filter
+  # below stay the backstop for the jars this gate does not list.
   aars_found=""
   for f in "$FROM_DIR/tools/apk-aars/"*.aar; do
     [ -f "$f" ] || continue
     aars_found=1
     if [ ! -s "$f" ]; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (empty)";
-    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
+    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)";
+    elif ! is_deep_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
   done
   if [ -z "$aars_found" ]; then
     missing_jars="$missing_jars tools/apk-aars/*.aar"
@@ -1230,6 +1224,10 @@ MANIFEST_SIG_INSTALLED=false
 # left alone, not removed, and a dir already restored by an
 # earlier rollback call must not be mistaken for a fresh one: the
 # flags, not the .old files, decide what the rollback does.
+# C8R11-02: the rollback restores a dir in BACKED_UP even when it
+# never reached SWAPPED (its swap rename failed) — its old tree is
+# in .old, not in place. Only a dir in neither list was never
+# reached and is left alone.
 # BINARY_SWAPPED is set once the new binary is in place.
 # ICON_INSTALLED tracks whether this run installed the shipped
 # icon (only when none existed yet), so the rollback knows to take
@@ -1291,7 +1289,13 @@ rollback_binary() {
 # the same logic with nothing to restore (M8R9-07 holds).
 rollback_install() {
   for sub in platform runtime compilers optimizers tools; do
-    case " $SWAPPED_TOOL_DIRS " in
+    # C8R11-02: a dir counts as this run's when it is in either
+    # list — SWAPPED is appended only after the swap rename
+    # succeeds, but a dir whose swap rename failed is already in
+    # BACKED_UP with its old tree in .old, not in place, so
+    # skipping it strands the backup (the old tree is gone and
+    # the next run refuses on the leftover .old).
+    case " $SWAPPED_TOOL_DIRS $BACKED_UP_TOOL_DIRS " in
       *" $sub "*) ;;
       *) continue ;;
     esac
@@ -1429,14 +1433,15 @@ for sub in platform runtime compilers optimizers tools; do
       BACKED_UP_TOOL_DIRS="$BACKED_UP_TOOL_DIRS $sub"
     fi
     if ! mv "$INSTALL_DIR/$sub.new" "$INSTALL_DIR/$sub"; then
-      echo "Error: failed to install $sub/."
+      echo "Error: failed to install $sub/ — $(_rollback_action)."
       rm -rf "$INSTALL_DIR/$sub.new"
       rollback_install
       exit 1
     fi
     # C8R10-02: record that this run swapped this dir in — the
-    # rollback above only touches dirs on this list, so a dir
-    # never reached by a partway swap failure keeps the old tree.
+    # rollback above only touches dirs on this list or the
+    # backed-up list, so a dir never reached by a partway swap
+    # failure keeps the old tree.
     SWAPPED_TOOL_DIRS="$SWAPPED_TOOL_DIRS $sub"
     # M-3: the .old backup is NOT deleted here any more. It is kept
     # until the final --help verification passes (C8R8-01), so any
