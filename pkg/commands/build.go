@@ -5786,8 +5786,17 @@ func (bc *BuildCommand) incrementComponentVersions(pkgVersion string) (string, m
 	// componentVersion, the FIRST component's version, A8-02)
 	// yanked every trailing component up to the first
 	// component's version + 1. That single value is kept only
-	// as the legacy floor for the first component, for records
-	// written before the map existed. The record's version
+	// as the legacy floor, and only when it is unambiguous:
+	// the record stores no component type, so it is
+	// attributable to a component only when the project has
+	// exactly one (A8R3-02). With several components it
+	// applies to nobody — each bumps from its annotation base
+	// alone — because component order is lexical source order
+	// and a component added since the record was written
+	// would otherwise inherit another component's floor. The
+	// true owner re-ships one build lower; the per-component
+	// map this build writes closes the window after one
+	// build. The record's version
 	// field must NOT be the floor on its own: it holds the
 	// aixfy.yml package version ("1.0" in every new project)
 	// whenever auto_version was off, and comparing a component
@@ -5798,12 +5807,14 @@ func (bc *BuildCommand) incrementComponentVersions(pkgVersion string) (string, m
 	// version in Version and nothing else, so when neither a
 	// per-component floor nor the legacy single floor exists,
 	// Version IS the floor — but only when it differs from the
-	// current aixfy.yml package version (compareVersions, not
-	// string equality). A Version equal to the package version
-	// can only be the verbatim package version from an
-	// auto_version-off build, never a bump. When no floor of
-	// any kind exists, there is no floor — bump from the
-	// annotation base alone.
+	// current aixfy.yml package version (compareGuardVersions,
+	// not string equality, and not compareVersions: the
+	// comparison must be spelling-insensitive, so "2" and
+	// "2.0" count as the same version — A8R3-01). A Version
+	// equal to the package version can only be the verbatim
+	// package version from an auto_version-off build, never a
+	// bump. When no floor of any kind exists, there is no
+	// floor — bump from the annotation base alone.
 	floors := map[string]string{}
 	firstFloor := ""
 	if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil {
@@ -5811,18 +5822,33 @@ func (bc *BuildCommand) incrementComponentVersions(pkgVersion string) (string, m
 		if st.ComponentVersion != "" {
 			firstFloor = st.ComponentVersion
 		} else if len(st.ComponentVersions) == 0 && st.Version != "" &&
-			compareVersions(st.Version, buildstate.NormalizeVersion(pkgVersion)) != 0 {
+			compareGuardVersions(st.Version, buildstate.NormalizeVersion(pkgVersion)) != 0 {
 			// A8R2-02 migration (old-format record): the
 			// bumped first-component version is the only
-			// floor this record can offer.
+			// floor this record can offer. A8R3-01: the
+			// comparison is spelling-insensitive —
+			// compareGuardVersions pads missing segments
+			// with 0, so "2" and "2.0" are the same version;
+			// compareVersions' shorter-is-smaller rule
+			// misread a respelled verbatim package version
+			// as a bump floor.
 			firstFloor = st.Version
 		}
 	}
-	// The legacy single floor belongs to the first component
-	// only: it is that component's last built version, and no
-	// other component may count up from it.
+	// The legacy single floor belongs to exactly one
+	// component, but the record stores no component type, so
+	// it is only attributable when the project has exactly
+	// one component — then it must be that component's. With
+	// several components the single value cannot say whose it
+	// was (component order is lexical source order, and
+	// adding a component that sorts first moves the floor
+	// onto a different component — A8R3-02), so it applies
+	// to nobody: every component bumps from its annotation
+	// base alone. The true owner re-ships one build lower;
+	// the per-component map this build writes closes the
+	// window after one build.
 	firstType := ""
-	if len(comps) > 0 {
+	if len(comps) == 1 {
 		firstType, _ = comps[0]["type"].(string)
 	}
 	floorFor := func(compType string) string {

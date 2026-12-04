@@ -134,10 +134,17 @@ func TestIncrementComponentVersionsNoCrossComponentFloor(t *testing.T) {
 	}
 }
 
-// A8R2-01 (legacy record): a record written before the map
-// existed holds only the first component's version in
-// componentVersion. That floor belongs to the first component
-// alone — the trailing component still bumps from its base.
+// A8R2-01 (legacy record), as revised by A8R3-02: a record
+// written before the map existed holds only one component's
+// version in componentVersion — but it stores no component
+// type, so with several components the single value cannot
+// say whose it was. It now applies to nobody: Alpha bumps
+// from its base alone (5 -> 6, not 7) and Beta from its base
+// (1 -> 2). The old expectation (Alpha 7) attributed the
+// floor to whoever happened to be first today, which moved
+// the floor onto a different component when a new component
+// sorted first. The true owner re-ships one build lower;
+// the per-component map this build writes closes the window.
 func TestIncrementComponentVersionsLegacyFloorFirstComponentOnly(t *testing.T) {
 	fs, bc := r2aSetup(t)
 	comps := `[{"type": "com.example.Alpha", "version": 5}, {"type": "com.example.Beta", "version": 1}]`
@@ -151,15 +158,18 @@ func TestIncrementComponentVersionsLegacyFloorFirstComponentOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("incrementComponentVersions: %v", err)
 	}
-	if ver != "7" {
-		t.Fatalf("expected first-component bumped version %q, got %q", "7", ver)
+	if ver != "6" {
+		t.Fatalf("expected first-component bumped version %q, got %q", "6", ver)
+	}
+	if versions["com.example.Alpha"] != "6" {
+		t.Fatalf("Alpha must bump from its base alone (5 -> 6) when the legacy floor cannot be attributed, got %q", versions["com.example.Alpha"])
 	}
 	if versions["com.example.Beta"] != "2" {
 		t.Fatalf("Beta must not inherit Alpha's legacy floor (1 -> 2, not 7), got %q", versions["com.example.Beta"])
 	}
 	got := readR2AVersions(t, filepath.Join(fs.BuildRawDir(), "components.json"))
-	if got["com.example.Alpha"] != "7" || got["com.example.Beta"] != "2" {
-		t.Fatalf("components.json must show Alpha 7, Beta 2, got %v", got)
+	if got["com.example.Alpha"] != "6" || got["com.example.Beta"] != "2" {
+		t.Fatalf("components.json must show Alpha 6, Beta 2, got %v", got)
 	}
 }
 
