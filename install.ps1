@@ -1139,6 +1139,11 @@ if ($manifestLine) {
     Write-Host "Warning: could not probe the signed tools manifest (doctor reported no manifest check) -- own jars run without the manifest hash check."
 }
 
+# The R-22 gate passed: the new tree matches its manifest, so the
+# install proceeds to the final --help verification. The rollback
+# backups are deleted only after that check passes (C8R8-01), not
+# here, so a final-check refusal can still restore the previous tree.
+
 Write-Host "Installed AIXFY $Version to $InstallDir"
 
 # --- PATH (user level, no admin) ---
