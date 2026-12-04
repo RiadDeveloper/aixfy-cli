@@ -240,8 +240,14 @@ func TestGatherProguardRulesKeepsStdlibClassesReferencedByReflect(t *testing.T) 
 		t.Fatalf("NewFileService: %v", err)
 	}
 	jarPath := filepath.Join(dir, "merged.jar")
+	// The program jar must actually contain the referenced
+	// stdlib classes (A7-L2: the A6-M3 rules are intersected
+	// with the program jar, so a referenced class that is not
+	// in it gets no rule).
 	writeDupTestJar(t, jarPath, map[string][]byte{
-		"com/example/Widget.class": minimalClassWithMetadata(t, "Lkotlin/Metadata;", false),
+		"com/example/Widget.class":             minimalClassWithMetadata(t, "Lkotlin/Metadata;", false),
+		"kotlin/jvm/internal/Intrinsics.class": {},
+		"kotlin/text/StringsKt.class":          {},
 	})
 	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
 	bc.refOnlyJars = []string{reflectJar}

@@ -2471,7 +2471,10 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	// of the author's code, so a dependency's differing module
 	// dropped in favour of the author's must warn too — the
 	// dropped module's top-level declarations would otherwise
-	// vanish from kotlin-reflect with no word.
+	// vanish from the module a Kotlin compiler or IDE reads,
+	// with no word. (A7-L4: not from kotlin-reflect — no
+	// reflect version in the shipped stack opens a
+	// .kotlin_module file; reflect reads @Metadata directly.)
 	addedClassOrigins := make(map[string]mergedClassOrigin)
 
 	for _, file := range zr.File {
@@ -2858,7 +2861,8 @@ type mergedClassOrigin struct {
 // the losing copy may be the newer one. A differing module is
 // warned about for the same reason even though first-wins stays
 // (two module files cannot be merged): the dropped module's
-// top-level declarations vanish from kotlin-reflect. Identical
+// top-level declarations vanish from the module a Kotlin
+// compiler or IDE reads. Identical
 // bytes stay silent — the shipped entry is byte-identical either
 // way, so there is nothing to lose and nothing to decide.
 func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, jarPath string, addedPaths map[string]bool, addedClassOrigins map[string]mergedClassOrigin, cfg *config.Config, providedClasses map[string]bool, compressMethod uint16) error {
@@ -2909,9 +2913,10 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 			// old code compared bytes only for .class, so a
 			// same-named module with different bytes (every
 			// tool-built Kotlin module is named "main") was
-			// dropped silently, and kotlin-reflect then found
-			// none of the dropped module's top-level
-			// declarations. First-wins stays (two module files
+			// dropped silently, and a Kotlin compiler or IDE
+			// reading the jar then found none of the dropped
+			// module's top-level declarations through the
+			// module. First-wins stays (two module files
 			// cannot be merged); the author hears about it
 			// instead. The extension's own module IS recorded
 			// in step 1, so a dependency's differing module
@@ -2924,7 +2929,7 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 						} else if strings.HasSuffix(strings.ToLower(file.Name), ".kotlin_builtins") {
 							bc.lgr.Warn(fmt.Sprintf("Duplicate Kotlin builtins file %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; the dropped copy's built-in descriptors will not be visible to kotlin-reflect at runtime", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
 						} else {
-							bc.lgr.Warn(fmt.Sprintf("Duplicate Kotlin module %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; the dropped module's top-level declarations will not be visible to kotlin-reflect at runtime", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
+							bc.lgr.Warn(fmt.Sprintf("Duplicate Kotlin module %s shipped by both %s and %s with different content — keeping the copy from %s and dropping the one from %s; the dropped module's top-level declarations will not be found through the module by a Kotlin compiler or IDE reading this jar (the classes themselves still ship and stay callable as plain classes)", file.Name, filepath.Base(first.jar), filepath.Base(jarPath), filepath.Base(first.jar), filepath.Base(jarPath)))
 						}
 					}
 					rc.Close()
@@ -2971,7 +2976,8 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 		// (A4-L3): a module duplicate is metadata, not an
 		// implementation, but first-wins there is NOT harmless —
 		// the dropped module's top-level declarations vanish
-		// from kotlin-reflect — so the same warning applies. A
+		// from the module a Kotlin compiler or IDE reads — so
+		// the same warning applies. A
 		// class dropped by the MethodHandle filter just above
 		// never reaches this line, so it is never recorded as
 		// shipped — a later jar's copy of it merges as the first
@@ -4315,6 +4321,13 @@ type kotlinShrinkSnapshot struct {
 	// serializableMetadata counts the @Serializable classes that
 	// carried @Metadata before shrinking (A6-L1 backstop).
 	serializableMetadata int
+	// serializableClasses lists those classes by internal name
+	// (A7-L1 backstop): the pre-shrink @Serializable list, so a
+	// class that lost the @Serializable marker annotation itself
+	// in the shrinker output is still named when its @Metadata
+	// goes too — re-deriving the set post-shrink is blind to
+	// exactly that failure mode.
+	serializableClasses []string
 }
 
 // snapshotKotlinBeforeShrink captures the pre-shrink state of
@@ -4374,6 +4387,7 @@ func (bc *BuildCommand) snapshotKotlinBeforeShrink(artJarPath string) (*kotlinSh
 	// carried @Metadata going in. Computed whenever a snapshot
 	// is taken (keepKotlin builds), reflect or not.
 	serializableMetadata := 0
+	var serializableClasses []string
 	if serializable, err := kotlinSerializableClasses(artJarPath); err != nil {
 		return nil, fmt.Errorf("failed to list @Serializable classes before shrinking: %w", err)
 	} else if len(serializable) > 0 {
@@ -4388,6 +4402,7 @@ func (bc *BuildCommand) snapshotKotlinBeforeShrink(artJarPath string) (*kotlinSh
 		for _, cls := range serializable {
 			if metaSet[cls] {
 				serializableMetadata++
+				serializableClasses = append(serializableClasses, cls)
 			}
 		}
 	}
@@ -4399,6 +4414,7 @@ func (bc *BuildCommand) snapshotKotlinBeforeShrink(artJarPath string) (*kotlinSh
 		metadataClasses:      metadataClasses,
 		metadataMembers:      metadataMembers,
 		serializableMetadata: serializableMetadata,
+		serializableClasses:  serializableClasses,
 	}, nil
 }
 
@@ -4413,8 +4429,11 @@ func (bc *BuildCommand) snapshotKotlinBeforeShrink(artJarPath string) (*kotlinSh
 // the classes the shrinker renamed or removed — a module naming
 // those classes is dropped with the same loud warning the
 // relocation drop gives, instead of being restored stale. Without
-// reflect nothing reads the modules, so they are restored verbatim
-// and shrink output for non-reflect builds is unchanged.
+// reflect the restored modules skip that check and are restored
+// verbatim, so shrink output for non-reflect builds is unchanged.
+// (A7-L4: the drop protects the Kotlin compiler/IDE view of the
+// jar, not a runtime reader — nothing in the shipped stack reads
+// .kotlin_module files at runtime.)
 func (bc *BuildCommand) restoreKotlinModulesAfterShrink(artJarPath string, snap *kotlinShrinkSnapshot, shrinker string) error {
 	if snap == nil || (len(snap.modules) == 0 && len(snap.builtins) == 0) {
 		return nil
@@ -4541,23 +4560,74 @@ func (bc *BuildCommand) warnIfShrinkerLostKotlinMetadata(artJarPath string, snap
 	// A6-L1: @Serializable classes that went in with @Metadata
 	// and come out without it — the strip exempted them
 	// deliberately, so a silent loss here defeats that
-	// exemption. Runs with or without reflect.
+	// exemption. Runs with or without reflect. A7-L1: the
+	// comparison is against the PRE-shrink @Serializable list
+	// in the snapshot, not a post-shrink re-scan — a class the
+	// shrinker stripped of the @Serializable marker itself is
+	// invisible to a post-shrink scan, so the old check never
+	// fired for exactly the failure R8 produces (marker lost
+	// first, @Metadata dropped by the strip second).
 	if snap.serializableMetadata > 0 {
-		if serializable, err := kotlinSerializableClasses(artJarPath); err == nil && len(serializable) > 0 {
+		// The pre-shrink list is the authority; only a
+		// snapshot built before this field existed (never in
+		// this codebase — the field landed with the list)
+		// falls back to the post-shrink scan.
+		before := snap.serializableClasses
+		if len(before) == 0 {
+			if serializable, err := kotlinSerializableClasses(artJarPath); err == nil {
+				before = serializable
+			}
+		}
+		if len(before) > 0 {
 			if meta, err := kotlinMetadataClasses(artJarPath); err == nil {
 				metaSet := make(map[string]bool, len(meta))
 				for _, cls := range meta {
 					metaSet[cls] = true
 				}
+				// A class the shrinker removed entirely is
+				// legitimate tree-shaking, not metadata loss:
+				// an unreferenced @Serializable library class
+				// (e.g. kotlinx-serialization-json's JsonArray
+				// in a build that never touches JSON) is
+				// removed, annotations and all, and warning
+				// about it would cry wolf on every build. Only
+				// a class that SURVIVES without its @Metadata
+				// is a loss — that is the A7-L1 failure mode.
+				// A jar that cannot be listed fails the check
+				// silently (no post set to compare against).
+				postClasses, err := jarClassNameSet(artJarPath)
+				if err != nil {
+					return
+				}
 				var lost []string
-				for _, cls := range serializable {
-					if !metaSet[cls] {
+				for _, cls := range before {
+					if postClasses[cls] && !metaSet[cls] {
 						lost = append(lost, cls)
 					}
 				}
 				if len(lost) > 0 {
 					sort.Strings(lost)
-					bc.lgr.Warn(fmt.Sprintf("the %s output dropped @Metadata from @Serializable class(es) %s, although %d @Serializable class(es) carried it before shrinking — the strip exempts @Serializable classes from the metadata drop precisely so their metadata survives, so this loss is silent breakage for kotlinx.serialization's reflective lookup; please report this build", shrinker, strings.Join(lost, ", "), snap.serializableMetadata))
+					// Name the classes that also lost the
+					// @Serializable marker itself: that is the
+					// silent mode, and the warning is the only
+					// place it surfaces.
+					var markerLost []string
+					if postSerializable, err := kotlinSerializableClasses(artJarPath); err == nil {
+						postSet := make(map[string]bool, len(postSerializable))
+						for _, cls := range postSerializable {
+							postSet[cls] = true
+						}
+						for _, cls := range lost {
+							if !postSet[cls] {
+								markerLost = append(markerLost, cls)
+							}
+						}
+					}
+					msg := fmt.Sprintf("the %s output dropped @Metadata from @Serializable class(es) %s, although %d @Serializable class(es) carried it before shrinking — the strip exempts @Serializable classes from the metadata drop precisely so their metadata survives, so this loss is silent breakage for kotlinx.serialization's reflective lookup; please report this build", shrinker, strings.Join(lost, ", "), snap.serializableMetadata)
+					if len(markerLost) > 0 {
+						msg += fmt.Sprintf(" — %s also lost the @Serializable annotation itself in the %s output, so a post-shrink scan would not even have seen it as @Serializable", strings.Join(markerLost, ", "), shrinker)
+					}
+					bc.lgr.Warn(msg)
 				}
 			}
 		}
@@ -6855,6 +6925,32 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 		if referenced, err := jarReferencedKotlinClasses(reflectJar); err != nil {
 			bc.lgr.Warn(fmt.Sprintf("Could not scan %s for the Kotlin stdlib classes kotlin-reflect references — the shrinker may tree-shake the stdlib underneath the shipped-whole reflect jar; the build continues without those keep rules: %v", reflectJar, err))
 		} else if len(referenced) > 0 {
+			// A7-L2: the scan returns every kotlin/* class the
+			// reflect jar references, including the ~2,400
+			// kotlin/reflect/jvm/internal/impl/** and
+			// kotlin/reflect/full/** classes that live in the
+			// reflect jar itself and never in the merged program
+			// jar — each became a dead -keep rule and R8
+			// reported all 2,401 as "does not match anything",
+			// burying real warnings. Intersect with the
+			// program jar's classes first: only keep what the
+			// shrinker can actually see. With no program jar
+			// (unit tests calling gatherProguardRules with no
+			// jar) there is nothing to intersect against, so
+			// the scan stands as-is.
+			if artJarPath != "" {
+				if program, err := jarClassNameSet(artJarPath); err != nil {
+					bc.lgr.Warn(fmt.Sprintf("Could not list the classes of %s to intersect the kotlin-reflect keep rules — the shrinker rules may name classes that are not in the program jar: %v", artJarPath, err))
+				} else {
+					kept := referenced[:0]
+					for _, cls := range referenced {
+						if program[cls] {
+							kept = append(kept, cls)
+						}
+					}
+					referenced = kept
+				}
+			}
 			rules = append(rules, "# A6-M3: keep the stdlib classes the shipped-whole kotlin-reflect jar references, so the shrinkers cannot tree-shake them away underneath it")
 			for _, cls := range referenced {
 				if cls == "kotlin/Metadata" {
@@ -6881,6 +6977,23 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 		if serializable, err := kotlinSerializableClasses(artJarPath); err != nil {
 			bc.lgr.Warn(fmt.Sprintf("Could not scan %s for @Serializable classes — the shrinker may rename them and drop their @Metadata even though the strip exempts them: %v", artJarPath, err))
 		} else if len(serializable) > 0 {
+			// A7-L1: keep the kotlinx.serialization.Serializable
+			// annotation type itself, not just the annotated
+			// classes' names. The A6-L1 keepnames rule keeps a
+			// @Serializable class's @Metadata through R8 — but
+			// R8 strips the @Serializable annotation off the
+			// class when nothing keeps the annotation type, and
+			// the post-shrink strip then sees a class with
+			// @Metadata but no @Serializable, so its exemption
+			// no longer fires and it drops the @Metadata the
+			// keepnames were protecting (verified live: R8
+			// keeps both annotations only with this rule).
+			// Emitted whenever any @Serializable class is
+			// present, even when every such class is already
+			// covered by the reflect -keep rules above — those
+			// rules keep the classes, not the annotation type.
+			rules = append(rules, "# A7-L1: keep the kotlinx.serialization.Serializable annotation type itself, so R8 cannot strip it off @Serializable classes and the post-shrink strip then drop their @Metadata")
+			rules = append(rules, "-keep class kotlinx.serialization.Serializable { *; }")
 			covered := make(map[string]bool)
 			if bc.kotlinReflectPresent(artJarPath) {
 				if meta, err := kotlinMetadataClasses(artJarPath); err == nil {

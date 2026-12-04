@@ -18,14 +18,24 @@ import (
 // package fragment it lists the module's top-level declarations
 // with their (pre-relocation) class names, so after relocation
 // those names point at classes that no longer exist under them.
-// kotlin-reflect — the only runtime reader — then fails to resolve
-// the relocated library's top-level declarations (or resolves them
-// to stale names). Rewriting the payload would need a protobuf
-// implementation of the module format; instead the stale entries
-// are dropped with a loud warning naming the module and the
-// package, so reflect sees "no module" instead of a stale one.
+// A7-L4: the readers that use those names are the Kotlin compiler
+// and IDEs, which read .kotlin_module files when the jar is on a
+// compile classpath — NOT kotlin-reflect at runtime. No class in
+// kotlin-reflect 1.9.20 or 2.4.21 (or the merged stdlib) contains
+// the literal ".kotlin_module" or "ModuleMapping", so no code path
+// in the shipped stack can open one; reflect resolves top-level
+// declarations through the facade classes' @Metadata directly
+// (verified live: deleting every .kotlin_module file leaves
+// reflect output byte-identical). The drop therefore keeps the
+// jar consistent for the compiler/IDE view, not for a runtime
+// reader: a stale module would point those readers at classes
+// that no longer exist under those names. Rewriting the payload
+// would need a protobuf implementation of the module format;
+// instead the stale entries are dropped with a loud warning
+// naming the module and the package, so tools reading the module
+// see "no module" instead of a stale one.
 // The declarations themselves stay callable as plain classes; only
-// reflective lookup over them finds nothing.
+// lookup through the module finds nothing.
 //
 // relocatedClasses are the internal class names the relocation
 // moved (com/example/lib/Foo). A module names a package, never a
@@ -40,7 +50,7 @@ import (
 // byte-identical. warn is called once per dropped module.
 func dropStaleKotlinModules(jarPath string, relocatedClasses map[string]bool, warn func(string)) ([]string, error) {
 	return dropStaleKotlinModulesNamed(jarPath, relocatedClasses, warn, func(name string, pkgs []string) string {
-		return fmt.Sprintf("Dropping stale Kotlin module %s from the relocated jar: it names relocated package(s) %s, whose classes moved — kotlin-reflect would resolve the module's top-level declarations to classes that no longer exist under those names; the declarations stay callable as plain classes, but reflective lookup over them will find nothing", name, strings.Join(pkgs, ", "))
+		return fmt.Sprintf("Dropping stale Kotlin module %s from the relocated jar: it names relocated package(s) %s, whose classes moved — a Kotlin compiler or IDE reading this jar would resolve the module's top-level declarations to classes that no longer exist under those names; the declarations stay callable as plain classes, but lookup through the module will find nothing", name, strings.Join(pkgs, ", "))
 	})
 }
 
@@ -54,7 +64,7 @@ func dropStaleKotlinModules(jarPath string, relocatedClasses map[string]bool, wa
 // build log never claims a relocation moved the classes.
 func dropStaleKotlinModulesAfterShrink(jarPath string, movedClasses map[string]bool, shrinker string, warn func(string)) ([]string, error) {
 	return dropStaleKotlinModulesNamed(jarPath, movedClasses, warn, func(name string, pkgs []string) string {
-		return fmt.Sprintf("Dropping stale Kotlin module %s from the shrunk jar: it names package(s) %s, whose classes %s renamed or removed — kotlin-reflect would resolve the module's top-level declarations to classes that no longer exist under those names; the declarations stay callable as plain classes, but reflective lookup over them will find nothing", name, strings.Join(pkgs, ", "), shrinker)
+		return fmt.Sprintf("Dropping stale Kotlin module %s from the shrunk jar: it names package(s) %s, whose classes %s renamed or removed — a Kotlin compiler or IDE reading this jar would resolve the module's top-level declarations to classes that no longer exist under those names; the declarations stay callable as plain classes, but lookup through the module will find nothing", name, strings.Join(pkgs, ", "), shrinker)
 	})
 }
 

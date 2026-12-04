@@ -740,6 +740,19 @@ func mergeChildren(dest, src *Node) error {
 				if err := checkUsesLibraryConflict(duplicate, srcChild); err != nil {
 					return err
 				}
+				// A7-L3: the same lib-vs-lib attribute
+				// conflict check the manifest-level path
+				// applies (A2-L4) — two libraries declaring
+				// the same activity/service/receiver/provider
+				// with different attributes used to merge
+				// silently first-wins. The main manifest's
+				// own entry still wins by policy
+				// (checkNamedChildAttrConflict returns nil
+				// when the existing entry is not from a
+				// library).
+				if err := checkNamedChildAttrConflict(duplicate, srcChild); err != nil {
+					return err
+				}
 				// Same android:name but different attributes:
 				// merge the library child's attributes the
 				// existing node lacks into it (main wins on
