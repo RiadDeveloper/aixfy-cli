@@ -86,10 +86,20 @@ func TestCycle2D_ApkTakesBuildLock(t *testing.T) {
 
 // D2-M1: `aixfy jetify` never took the build lock either. With
 // the lock held, the run must fail loudly instead of rewriting
-// deps/ and the shared cache jars in place.
+// deps/ and the shared cache jars in place. B7-L4: the project
+// needs something to jetify for the lock to matter — an empty
+// project is a lock-free no-op now, so the fixture keeps a jar in
+// deps/ (the gather finds it before any lock is taken).
 func TestCycle2D_JetifyTakesBuildLock(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("java_home: /nonexistent-jdk\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	depsDir := filepath.Join(dir, "deps")
+	if err := os.MkdirAll(depsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(depsDir, "x.jar"), []byte("fake"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	fs, err := services.NewFileService(dir, services.NewLogger())

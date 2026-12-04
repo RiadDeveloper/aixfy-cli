@@ -479,13 +479,23 @@ func (ar *ArtifactResolver) resolveCoordVersion(coordinate string, dependentPom 
 // classifier form ("g:a:classifier"); each segment matches literally
 // except "*" which matches any value in that segment.
 func exclusionMatches(ex, coordinate string) bool {
+	// B7-L1: trim each segment, not just the entry's outer
+	// whitespace — "com.example :foo" must exclude like
+	// "com.example:foo". The Gradle render (gradleExcludeRules)
+	// already trims per segment, and a Maven exclusion that
+	// silently matches nothing is worse than a trimmed one.
+	ex = strings.TrimSpace(ex)
 	coord, err := ParseArtifactCoordinate(coordinate)
 	if err != nil {
 		// Unparseable coordinate: fall back to the old plain
 		// equality/prefix check.
 		return ex == coordinate || strings.HasPrefix(coordinate, ex+":")
 	}
-	segs := strings.Split(strings.TrimSpace(ex), ":")
+	rawSegs := strings.Split(ex, ":")
+	segs := make([]string, len(rawSegs))
+	for i, s := range rawSegs {
+		segs[i] = strings.TrimSpace(s)
+	}
 	seg := func(pattern, value string) bool {
 		return pattern == "*" || pattern == value
 	}

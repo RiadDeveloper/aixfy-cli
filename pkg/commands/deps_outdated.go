@@ -312,15 +312,31 @@ func updatedCoordinate(parsed resolver.ArtifactCoordinate, latest string) string
 	return newCoord
 }
 
-// updateCoordLine replaces oldCoord with newCoord on the single
+// updateCoordLine replaces oldCoord with newCoord on every
 // list-item line that carries it inside the given top-level section
 // (a "- ..." line, quoted or not, or a flow-style "[...]" list),
 // and reports whether it replaced anything. Comment lines are never
 // touched, lines in other sections are never touched, and oldCoord
 // must match as a whole token: a line holding "com.example:foo:1.0.0.1"
 // is not a match for "com.example:foo:1.0.0" (replacing there used to
-// corrupt the version into "com.example:foo:2.0.0.1").
+// corrupt the version into "com.example:foo:2.0.0.1"). B7-L5: every
+// occurrence is rewritten, not just the first — a duplicated
+// coordinate (copy-paste) used to come back half-updated, and the
+// next `deps outdated` run re-reported it as still outdated.
 func updateCoordLine(lines []string, section, oldCoord, newCoord string) bool {
+	// Replacing a coordinate with itself would loop forever in
+	// the per-line replace loop below (replaceCoordToken keeps
+	// finding the same whole token); the caller only updates to a
+	// newer version, but refuse the no-op outright.
+	if oldCoord == newCoord {
+		return false
+	}
+	replaced := false
+	replaceAll := func(line *string) {
+		for replaceCoordToken(line, oldCoord, newCoord) {
+			replaced = true
+		}
+	}
 	currentSection := ""
 	inFlowList := false
 	for i, line := range lines {
@@ -339,9 +355,7 @@ func updateCoordLine(lines []string, section, oldCoord, newCoord string) bool {
 					// It used to be skipped with a warning.
 					currentSection = name
 					inFlowList = !strings.Contains(rest, "]")
-					if replaceCoordToken(&lines[i], oldCoord, newCoord) {
-						return true
-					}
+					replaceAll(&lines[i])
 					continue
 				} else {
 					inFlowList = false
@@ -352,9 +366,7 @@ func updateCoordLine(lines []string, section, oldCoord, newCoord string) bool {
 		// the section until the closing bracket.
 		trimmed := strings.TrimSpace(line)
 		if inFlowList && currentSection == section {
-			if replaceCoordToken(&lines[i], oldCoord, newCoord) {
-				return true
-			}
+			replaceAll(&lines[i])
 			if strings.Contains(line, "]") {
 				inFlowList = false
 			}
@@ -366,9 +378,7 @@ func updateCoordLine(lines []string, section, oldCoord, newCoord string) bool {
 		// skipped and the update warned "could not find" instead.
 		if currentSection == section && strings.HasPrefix(trimmed, "[") {
 			inFlowList = !strings.Contains(line, "]")
-			if replaceCoordToken(&lines[i], oldCoord, newCoord) {
-				return true
-			}
+			replaceAll(&lines[i])
 			continue
 		}
 		if strings.HasPrefix(trimmed, "#") || !strings.HasPrefix(trimmed, "-") {
@@ -378,11 +388,9 @@ func updateCoordLine(lines []string, section, oldCoord, newCoord string) bool {
 			continue
 		}
 		// Find a whole-token occurrence of oldCoord on this line.
-		if replaceCoordToken(&lines[i], oldCoord, newCoord) {
-			return true
-		}
+		replaceAll(&lines[i])
 	}
-	return false
+	return replaced
 }
 
 // replaceCoordToken replaces oldCoord with newCoord in *line when it

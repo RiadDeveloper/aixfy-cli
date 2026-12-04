@@ -89,6 +89,73 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// gatherJetifyFiles collects every file jetify would rewrite —
+// deps/, the extracted AARs, and the resolved dependencies from
+// the cache — and dedupes them. It only reads, so Run calls it
+// before taking any lock (B7-L4): an empty result is a no-op that
+// returns without refusing on a running build.
+func (j *JetifyCommand) gatherJetifyFiles(cfg *config.Config) ([]string, error) {
+	// 1. Gather files inside deps/ directory
+	var filesToJetify []string
+	depsDir := filepath.Join(j.fs.Cwd, "deps")
+	if _, err := os.Stat(depsDir); err == nil {
+		if err := filepath.Walk(depsDir, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() && (services.HasExtFold(path, ".jar") || services.HasExtFold(path, ".aar")) {
+				filesToJetify = append(filesToJetify, path)
+			}
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("Failed to scan deps/ for files to jetify: %v", err)
+		}
+	}
+
+	// 2. Gather files inside the extracted-AARs dir (.AIXFY/build/extracted-aars).
+	// The old code looked in ".aixfy/aars/compile" and ".aixfy/aars/runtime",
+	// which never exist: the build dir is ".AIXFY" (uppercase, see
+	// FileService.BuildAarsDir) and AARs are extracted there, not under aars/.
+	aarsDir := j.fs.BuildAarsDir()
+	if _, err := os.Stat(aarsDir); err == nil {
+		if err := filepath.Walk(aarsDir, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() && (services.HasExtFold(path, ".jar") || services.HasExtFold(path, ".aar")) {
+				filesToJetify = append(filesToJetify, path)
+			}
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("Failed to scan extracted AARs for files to jetify: %v", err)
+		}
+	}
+
+	// 3. Gather resolved dependencies from cache. A nil lib
+	// (tests construct JetifyCommand without one) skips this
+	// step the same way a failed listing does — the run covers
+	// fewer files, and says so, instead of dereferencing nil.
+	if j.lib == nil {
+		j.lgr.Warn("Could not list resolved dependencies: no library service — only deps/ and extracted AARs will be jetified.")
+	} else if extDeps, err := j.lib.ExtensionDependencies(cfg, false, true, true); err != nil {
+		// Only the cache listing failed: deps/ and the extracted
+		// AARs above are still jetified, but say so — the run
+		// covers fewer files than the user asked for.
+		j.lgr.Warn(fmt.Sprintf("Could not list resolved dependencies: %v — only deps/ and extracted AARs will be jetified.", err))
+	} else {
+		for _, art := range extDeps {
+			if art.ArtifactFile != "" {
+				if _, err := os.Stat(art.ArtifactFile); err == nil {
+					filesToJetify = append(filesToJetify, art.ArtifactFile)
+				}
+			}
+		}
+	}
+
+	// Remove duplicates (normalizing first — see dedupeJetifyPaths).
+	return dedupeJetifyPaths(filesToJetify), nil
+}
+
 func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 	// --gradle and --maven together (P2-04): Gradle used to win
 	// silently wherever the choice was an if/else. Reject the
@@ -114,6 +181,24 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		cfg.Resolver = "gradle"
 	} else if useMaven {
 		cfg.Resolver = "maven"
+	}
+
+	// B7-L4: gather the file list BEFORE taking any lock — the
+	// gather only reads (deps/ walk, extracted-AARs walk, cache
+	// listing), and a run with nothing to jetify is a no-op that
+	// must not refuse while a build runs (the B6-L2 shape, jetify
+	// side: an empty deps clean returns lock-free, and so must an
+	// empty jetify). The locks below are only needed once files
+	// will actually be rewritten.
+	finalFiles, err := j.gatherJetifyFiles(cfg)
+	if err != nil {
+		j.lgr.Err(err.Error())
+		return 1
+	}
+
+	if len(finalFiles) == 0 {
+		j.lgr.Info("No dependencies found to jetify.")
+		return 0
 	}
 
 	// Take the same build lock `aixfy build` holds: from here on
@@ -165,69 +250,8 @@ func (j *JetifyCommand) Run(useGradle, useMaven bool) int {
 		return 1
 	}
 
-	// 1. Gather files inside deps/ directory
-	var filesToJetify []string
-	depsDir := filepath.Join(j.fs.Cwd, "deps")
-	if _, err := os.Stat(depsDir); err == nil {
-		if err := filepath.Walk(depsDir, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			if !info.IsDir() && (services.HasExtFold(path, ".jar") || services.HasExtFold(path, ".aar")) {
-				filesToJetify = append(filesToJetify, path)
-			}
-			return nil
-		}); err != nil {
-			j.lgr.Err(fmt.Sprintf("Failed to scan deps/ for files to jetify: %v", err))
-			return 1
-		}
-	}
-
-	// 2. Gather files inside the extracted-AARs dir (.AIXFY/build/extracted-aars).
-	// The old code looked in ".aixfy/aars/compile" and ".aixfy/aars/runtime",
-	// which never exist: the build dir is ".AIXFY" (uppercase, see
-	// FileService.BuildAarsDir) and AARs are extracted there, not under aars/.
-	aarsDir := j.fs.BuildAarsDir()
-	if _, err := os.Stat(aarsDir); err == nil {
-		if err := filepath.Walk(aarsDir, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			if !info.IsDir() && (services.HasExtFold(path, ".jar") || services.HasExtFold(path, ".aar")) {
-				filesToJetify = append(filesToJetify, path)
-			}
-			return nil
-		}); err != nil {
-			j.lgr.Err(fmt.Sprintf("Failed to scan extracted AARs for files to jetify: %v", err))
-			return 1
-		}
-	}
-
-	// 3. Gather resolved dependencies from cache
-	extDeps, err := j.lib.ExtensionDependencies(cfg, false, true, true)
-	if err != nil {
-		// Only the cache listing failed: deps/ and the extracted
-		// AARs above are still jetified, but say so — the run
-		// covers fewer files than the user asked for.
-		j.lgr.Warn(fmt.Sprintf("Could not list resolved dependencies: %v — only deps/ and extracted AARs will be jetified.", err))
-	} else {
-		for _, art := range extDeps {
-			if art.ArtifactFile != "" {
-				if _, err := os.Stat(art.ArtifactFile); err == nil {
-					filesToJetify = append(filesToJetify, art.ArtifactFile)
-				}
-			}
-		}
-	}
-
-	// Remove duplicates (normalizing first — see dedupeJetifyPaths).
-	finalFiles := dedupeJetifyPaths(filesToJetify)
-
 	if len(finalFiles) > 0 {
 		j.lgr.Info(fmt.Sprintf("- Jetifying total %d dependencies", len(finalFiles)))
-	} else {
-		j.lgr.Info("No dependencies found to jetify.")
-		return 0
 	}
 
 	javaExe := j.fs.JavaExe()

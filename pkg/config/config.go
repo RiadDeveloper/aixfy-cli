@@ -589,7 +589,18 @@ func LoadConfig(filePath string) (*Config, error) {
 	// (`kotlin: false` / `kotlin: {enabled: false}`) and silently
 	// re-enabled Kotlin. When the key is present, the author's
 	// choice stands; the pin still sets the version.
+	// B7-L2: normalise the pin (and the map version) once here —
+	// a padded pin (' 2.4.21') used to load untrimmed, then fail
+	// every downstream use (getKotlinLibDir joins the raw version
+	// into a path) and false-conflict with the identical map
+	// version. validKotlinVersionPin already treats the trimmed
+	// form as canonical, so trim (and unquote) at load. A pin
+	// that trims to nothing is left as-is so Validate still
+	// rejects it as not-a-version.
 	if cfg.KotlinVersion != "" {
+		if trimmed := normalizeKotlinVersionPin(cfg.KotlinVersion); trimmed != "" {
+			cfg.KotlinVersion = trimmed
+		}
 		if keyProbe.Kotlin == nil {
 			cfg.Kotlin.Enabled = true
 		}
@@ -612,10 +623,23 @@ func LoadConfig(filePath string) (*Config, error) {
 				CompilerVersion *string `yaml:"compiler_version"`
 			} `yaml:"kotlin"`
 		}
-		if err := yaml.Unmarshal(data, &kotlinMapProbe); err == nil && kotlinMapProbe.Kotlin != nil && kotlinMapProbe.Kotlin.CompilerVersion != nil && *kotlinMapProbe.Kotlin.CompilerVersion != "" && *kotlinMapProbe.Kotlin.CompilerVersion != cfg.KotlinVersion {
-			return nil, fmt.Errorf("kotlin_version: %q conflicts with kotlin.compiler_version: %q — both set the Kotlin compiler version; remove one, or make them agree", cfg.KotlinVersion, *kotlinMapProbe.Kotlin.CompilerVersion)
+		if err := yaml.Unmarshal(data, &kotlinMapProbe); err == nil && kotlinMapProbe.Kotlin != nil && kotlinMapProbe.Kotlin.CompilerVersion != nil {
+			mapVer := normalizeKotlinVersionPin(*kotlinMapProbe.Kotlin.CompilerVersion)
+			// B7-L2: skip the conflict when Kotlin is disabled —
+			// neither version is ever used there, so a disabled
+			// feature must not veto the whole config.
+			if cfg.Kotlin.Enabled && mapVer != "" && mapVer != cfg.KotlinVersion {
+				return nil, fmt.Errorf("kotlin_version: %q conflicts with kotlin.compiler_version: %q — both set the Kotlin compiler version; remove one, or make them agree", cfg.KotlinVersion, mapVer)
+			}
 		}
 		cfg.Kotlin.CompilerVersion = cfg.KotlinVersion
+	}
+	// B7-L2: a map-only version is normalised too, for the same
+	// downstream reason (the getKotlinLibDir path join).
+	if cfg.Kotlin.CompilerVersion != "" {
+		if trimmed := normalizeKotlinVersionPin(cfg.Kotlin.CompilerVersion); trimmed != "" {
+			cfg.Kotlin.CompilerVersion = trimmed
+		}
 	}
 	if cfg.Kotlin.Enabled && cfg.Kotlin.CompilerVersion == "" {
 		cfg.Kotlin.CompilerVersion = utils.DefaultKtVersion
@@ -835,7 +859,17 @@ func (c *Config) Validate() error {
 	// utils.DefaultKtVersion — the bundled engine version, which
 	// must track services.KotlinEngineVersion (guarded by
 	// TestKotlinEngineVersionMatchesDefault in pkg/services).
-	for _, ver := range []string{c.KotlinVersion, c.Kotlin.CompilerVersion} {
+	// B7-L3: the error names the key the user actually wrote —
+	// a map-only `kotlin.compiler_version:` used to fail as
+	// `kotlin_version:`, a key that does not exist in the file.
+	for _, kv := range []struct {
+		label string
+		ver   string
+	}{
+		{"kotlin_version", c.KotlinVersion},
+		{"kotlin.compiler_version", c.Kotlin.CompilerVersion},
+	} {
+		ver := kv.ver
 		if ver == "" {
 			continue
 		}
@@ -849,17 +883,17 @@ func (c *Config) Validate() error {
 		// anything that is not dotted numbers (one "-RC" style
 		// suffix tolerated) before anything else reads it.
 		if !validKotlinVersionPin(ver) {
-			return fmt.Errorf("kotlin_version %q is not a version like \"2.4.21\"", ver)
+			return fmt.Errorf("%s %q is not a version like \"2.4.21\"", kv.label, ver)
 		}
 		major, _, ok := parseKotlinVersion(ver)
 		if !ok {
-			return fmt.Errorf("kotlin_version %q is not a version like \"2.4.21\"", ver)
+			return fmt.Errorf("%s %q is not a version like \"2.4.21\"", kv.label, ver)
 		}
 		if major < 2 {
-			return fmt.Errorf("kotlin_version %q is no longer supported — the Kotlin 2.4 compiler dropped language versions 1.x; remove the pin or raise it to 2.0 or newer (the bundled default is %s)", ver, utils.DefaultKtVersion)
+			return fmt.Errorf("%s %q is no longer supported — the Kotlin 2.4 compiler dropped language versions 1.x; remove the pin or raise it to 2.0 or newer (the bundled default is %s)", kv.label, ver, utils.DefaultKtVersion)
 		}
 		if cmp, ok := compareKotlinVersion(ver, utils.DefaultKtVersion); ok && cmp > 0 {
-			return fmt.Errorf("kotlin_version %q is newer than the bundled Kotlin compiler engine (%s) — the build would silently compile with %s instead; remove the pin or set it to %s or older", ver, utils.DefaultKtVersion, utils.DefaultKtVersion, utils.DefaultKtVersion)
+			return fmt.Errorf("%s %q is newer than the bundled Kotlin compiler engine (%s) — the build would silently compile with %s instead; remove the pin or set it to %s or older", kv.label, ver, utils.DefaultKtVersion, utils.DefaultKtVersion, utils.DefaultKtVersion)
 		}
 	}
 	switch c.Resolver {
@@ -1108,6 +1142,15 @@ func compareKotlinVersion(a, b string) (int, bool) {
 	default:
 		return 0, true
 	}
+}
+
+// normalizeKotlinVersionPin trims surrounding whitespace and quotes
+// from a version pin — the canonical form validKotlinVersionPin
+// checks against. Used at load time (B7-L2) so a padded pin
+// (' 2.4.21') never reaches a path join or a version compare
+// untrimmed.
+func normalizeKotlinVersionPin(ver string) string {
+	return strings.Trim(strings.TrimSpace(ver), `"'`)
 }
 
 // validKotlinVersionPin reports whether ver is a plain dotted version

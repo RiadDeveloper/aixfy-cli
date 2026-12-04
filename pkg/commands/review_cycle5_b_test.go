@@ -159,9 +159,19 @@ func TestCycle5B_DepsCleanDryRunIgnoresBuildLock(t *testing.T) {
 // the marker scan after the build lock is the narrow safe form
 // (a lock would have to be held across the whole rewrite, and the
 // build side already probes the store-clean/upgrade locks only).
+// B7-L4: the fixture keeps a jar in deps/ — an empty project is a
+// lock-free no-op now, so the marker refusal only triggers when
+// the run actually has files to rewrite.
 func TestCycle5B_JetifyRefusesWhileBuildRunning(t *testing.T) {
 	dir, home, fs := cycle4BProjectFS(t)
 	if err := os.WriteFile(filepath.Join(dir, "aixfy.yml"), []byte("name: JetTest\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	depsDir := filepath.Join(dir, "deps")
+	if err := os.MkdirAll(depsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(depsDir, "x.jar"), []byte("fake"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	lib, err := services.NewLibService(fs, services.NewLogger())
