@@ -1288,6 +1288,104 @@ func TestListSourceFilesFollowsSymlinkedSubdir(t *testing.T) {
 	}
 }
 
+// TestListSourceFilesSymlinkedSubdirNoDuplicates (A8R7-01): a
+// symlinked src/ subdir pointing at a real subdir that is also
+// walked must not compile the same file twice. The real-dir branch
+// used to only mark seenDirs without checking it, so when the
+// symlink sorted before its target dir the files under the target
+// were collected twice under two logical paths — Kotlin builds
+// failed with a misleading "Redeclaration" naming both paths for
+// the same file, Java builds compiled the file redundantly. Three
+// shapes: (1) symlink-to-sibling dir, (2) two symlinks to the same
+// dir, (3) an A<->B symlink cycle (must terminate, no duplicates).
+func TestListSourceFilesSymlinkedSubdirNoDuplicates(t *testing.T) {
+	write := func(path, content string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// noCanonicalDupes fails when the same underlying file shows up
+	// twice under different logical paths.
+	noCanonicalDupes := func(files []string) {
+		seen := make(map[string]bool)
+		for _, f := range files {
+			canon, err := filepath.EvalSymlinks(f)
+			if err != nil {
+				t.Fatalf("EvalSymlinks(%s): %v", f, err)
+			}
+			if seen[canon] {
+				t.Fatalf("duplicate source file %s (canonical %s) in %v", f, canon, files)
+			}
+			seen[canon] = true
+		}
+	}
+
+	// Shape 1: symlink-to-sibling dir under src/ (the live repro:
+	// aaa sorts before impl, so the symlink walk runs first).
+	dir1 := t.TempDir()
+	impl := filepath.Join(dir1, "src", "com", "riaddeveloper", "ktbasic", "impl")
+	write(filepath.Join(impl, "KtBasic.java"), "package com.riaddeveloper.ktbasic; class KtBasic {}")
+	write(filepath.Join(impl, "KtBasic.kt"), "package com.riaddeveloper.ktbasic\nclass KtBasicKt")
+	if err := os.Symlink("impl", filepath.Join(dir1, "src", "com", "riaddeveloper", "ktbasic", "aaa")); err != nil {
+		t.Fatal(err)
+	}
+	javaFiles, ktFiles, _, _, err := listSourceFiles(filepath.Join(dir1, "src"))
+	if err != nil {
+		t.Fatalf("listSourceFiles (shape 1): %v", err)
+	}
+	if len(javaFiles) != 1 || len(ktFiles) != 1 {
+		t.Fatalf("shape 1: java = %v, kotlin = %v, want exactly 1 of each", javaFiles, ktFiles)
+	}
+	noCanonicalDupes(javaFiles)
+	noCanonicalDupes(ktFiles)
+
+	// Shape 2: two symlinks to the same dir.
+	dir2 := t.TempDir()
+	real := filepath.Join(dir2, "real")
+	write(filepath.Join(real, "Foo.java"), "package x; class Foo {}")
+	src2 := filepath.Join(dir2, "src")
+	if err := os.MkdirAll(src2, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../real", filepath.Join(src2, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../real", filepath.Join(src2, "b")); err != nil {
+		t.Fatal(err)
+	}
+	javaFiles, _, _, _, err = listSourceFiles(src2)
+	if err != nil {
+		t.Fatalf("listSourceFiles (shape 2): %v", err)
+	}
+	if len(javaFiles) != 1 {
+		t.Fatalf("shape 2: java = %v, want exactly 1 file", javaFiles)
+	}
+	noCanonicalDupes(javaFiles)
+
+	// Shape 3: A<->B symlink cycle under src/.
+	dir3 := t.TempDir()
+	src3 := filepath.Join(dir3, "src")
+	write(filepath.Join(src3, "A", "Foo.java"), "package x; class Foo {}")
+	write(filepath.Join(src3, "B", "Bar.java"), "package x; class Bar {}")
+	if err := os.Symlink("../B", filepath.Join(src3, "A", "toB")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../A", filepath.Join(src3, "B", "toA")); err != nil {
+		t.Fatal(err)
+	}
+	javaFiles, _, _, _, err = listSourceFiles(src3)
+	if err != nil {
+		t.Fatalf("listSourceFiles (shape 3): %v", err)
+	}
+	if len(javaFiles) != 2 {
+		t.Fatalf("shape 3: java = %v, want exactly 2 files (Foo + Bar, no cycle duplicates)", javaFiles)
+	}
+	noCanonicalDupes(javaFiles)
+}
+
 // TestComponentPackages (A-P2-8): the distinct packages of a
 // components.json, in first-seen order; entries without a usable
 // type are skipped.

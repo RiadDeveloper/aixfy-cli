@@ -1571,6 +1571,21 @@ func listSourceFiles(srcDir string) (javaFiles, ktFiles, aidlFiles, xtendFiles [
 			}
 			if d.IsDir() {
 				if resolved, evalErr := filepath.EvalSymlinks(path); evalErr == nil {
+					// A8R7-01: the real dir may already have been
+					// walked through a symlink that sorts before
+					// it (or through a second symlink / a cycle),
+					// so check seenDirs before descending —
+					// otherwise its files are collected twice
+					// under two logical paths and Kotlin fails
+					// with a misleading "Redeclaration". The
+					// walk root itself is exempt: the symlink
+					// branch marks the target seen before
+					// recursing into it, so the root of a
+					// symlinked walk is always "seen" by
+					// construction and must still be descended.
+					if seenDirs[resolved] && path != root {
+						return filepath.SkipDir
+					}
 					seenDirs[resolved] = true
 				}
 				return nil
