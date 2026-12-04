@@ -1175,6 +1175,46 @@ func TestKtDepsOldShapeBundlesStdlib(t *testing.T) {
 	assertStdlibBundled(t, aixPath)
 }
 
+// TestKtBasicNoKotlinKeyOldShapeBundlesStdlib (A8R4-01) proves the
+// merge fallback is keyed on the compiled sources, not the config
+// flag: a Kotlin project with NO `kotlin:` key and NO
+// `kotlin_version:` pin, whose stdlib sits under `compile_time:`
+// (the old-template shape), must bundle the stdlib — compile()
+// already compiles its .kt files (R2-B4), so the fallback must
+// cover it exactly like the keyed shape. Before the fix the build
+// failed at the stdlib gate; the identical project with
+// `kotlin: enabled: true` built fine. Gated on AIXFY_TEST_FULL=1
+// like the old-shape test above: a full build is minutes.
+func TestKtBasicNoKotlinKeyOldShapeBundlesStdlib(t *testing.T) {
+	if os.Getenv("AIXFY_TEST_FULL") == "" {
+		t.Skip("set AIXFY_TEST_FULL=1 to run the no-key old-shape build (a ~3 minute build)")
+	}
+	root := repoRoot(t)
+	fixture := filepath.Join(testProjectsDir(t), "KtBasic")
+	if _, err := os.Stat(filepath.Join(fixture, "aixfy.yml")); err != nil {
+		t.Skipf("KtBasic fixture not found at %s", fixture)
+	}
+	tmp := t.TempDir()
+	bin := buildAixfyBinary(t, root, tmp)
+	rewrite := func(yml string) string {
+		// Drop the version pin: neither it nor a `kotlin:` key
+		// may imply Kotlin-on for this shape.
+		yml = strings.Replace(yml, "kotlin_version: '2.4.21'\n", "", 1)
+		// Move the stdlib from dependencies: to compile_time:.
+		yml = strings.Replace(yml, "dependencies:\n  - 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'\n", "dependencies: []\n", 1)
+		yml = strings.Replace(yml, "# compile_time:\n#   - 'com.example:foo-bar:1.2.3'",
+			"compile_time:\n  - 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'", 1)
+		return yml
+	}
+	aixPath := buildKtDepsCopy(t, bin, fixture, tmp, "KtBasicNoKey", rewrite)
+	if data, err := os.ReadFile(filepath.Join(tmp, "KtBasicNoKey", "aixfy.yml")); err != nil ||
+		!strings.Contains(string(data), "compile_time:\n  - 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'") ||
+		strings.Contains(string(data), "kotlin_version:") {
+		t.Fatalf("no-key old-shape rewrite did not apply (err %v)", err)
+	}
+	assertStdlibBundled(t, aixPath)
+}
+
 // TestJavaProjectWithKotlinRefDepBundlesStdlib (A4-L1) proves the
 // stdlib fallback can actually resolve: a Java project whose only
 // Kotlin contact is a local dependency jar referencing kotlin/*

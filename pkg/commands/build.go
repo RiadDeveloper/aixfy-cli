@@ -1187,6 +1187,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	prevComps, prevAixPath, prevErr := bc.snapshotPreviousComponents()
 	if prevErr != nil && bc.againstAix != "" {
 		bc.lgr.Err(fmt.Sprintf("version-bump guard failed: %v — fix the --against path and rebuild", prevErr))
+		// A8R4-02: the only failure return in Run without the
+		// banner — every other one calls logFinalLine(false).
+		bc.logFinalLine(false)
 		return 1
 	}
 
@@ -3066,7 +3069,14 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 // stdlib behind them. The version is the configured compiler
 // version (or the default when the project sets none).
 func (bc *BuildCommand) mergeKotlinRuntime(cfg *config.Config, depsRefKotlin bool, zw *zip.Writer, addedPaths map[string]bool, addedClassOrigins map[string]mergedClassOrigin, compressMethod uint16) error {
-	if !cfg.Kotlin.Enabled && !depsRefKotlin {
+	// A8R4-01: key the fallback on keepKotlin, not on the config
+	// flag. compile() flips keepKotlin for real .kt sources even
+	// with no `kotlin:` key (R2-B4), so a no-key Kotlin project
+	// whose stdlib sits under `compile_time:` reaches this
+	// fallback exactly like the keyed shape — gating on
+	// cfg.Kotlin.Enabled left it to fail at the stdlib gate
+	// below instead.
+	if !bc.keepKotlin && !depsRefKotlin {
 		return nil
 	}
 	if addedPaths["kotlin/jvm/internal/Intrinsics.class"] {

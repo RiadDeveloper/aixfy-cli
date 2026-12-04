@@ -3,6 +3,7 @@ package commands
 import (
 	"archive/zip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -409,4 +410,88 @@ func TestRunVersionGuardSilentNoPrevious(t *testing.T) {
 	}
 	bc := NewBuildCommand(fs, lgr, nil)
 	bc.runVersionGuard(nil, "", nil)
+}
+
+// TestAgainstLateSnapshotFailurePrintsBanner (A8R4-02) proves the
+// --against late-snapshot failure prints the BUILD FAILED banner
+// like every other build failure: build PropTest once, then rebuild
+// with --against a copy of its own .aix while deleting that copy
+// mid-build — after the up-front validation has passed (the
+// "Compiling sources" marker) but before the late snapshot, which
+// runs after DEX generation. Before the fix the build exited 1
+// with the error line and no banner; after it, the banner is
+// printed. Gated on AIXFY_TEST_FULL=1: two full builds, ~3 minutes.
+func TestAgainstLateSnapshotFailurePrintsBanner(t *testing.T) {
+	if os.Getenv("AIXFY_TEST_FULL") == "" {
+		t.Skip("set AIXFY_TEST_FULL=1 to run the --against banner build (two ~90s builds)")
+	}
+	root := repoRoot(t)
+	fixture := filepath.Join(testProjectsDir(t), "PropTest")
+	if _, err := os.Stat(filepath.Join(fixture, "aixfy.yml")); err != nil {
+		t.Skipf("PropTest fixture not found at %s", fixture)
+	}
+	tmp := t.TempDir()
+	bin := buildAixfyBinary(t, root, tmp)
+	prevAix := buildKtDepsCopy(t, bin, fixture, tmp, "PropTest", nil)
+	proj := filepath.Join(tmp, "PropTest")
+	againstPath := filepath.Join(tmp, "against.aix")
+	data, err := os.ReadFile(prevAix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(againstPath, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	logPath := filepath.Join(tmp, "against-build.log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "build", "--force", "--maven", "--against", againstPath)
+	cmd.Dir = proj
+	cmd.Env = javaEnv(t)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		logFile.Close()
+		t.Fatal(err)
+	}
+	// Delete the --against file as soon as compilation starts:
+	// validation has passed by then, the snapshot is still a full
+	// compile + merge + DEX away.
+	deleted := false
+	deadline := time.Now().Add(3 * time.Minute)
+	for time.Now().Before(deadline) {
+		logData, _ := os.ReadFile(logPath)
+		if strings.Contains(string(logData), "Compiling sources") {
+			if err := os.Remove(againstPath); err != nil {
+				logFile.Close()
+				t.Fatalf("removing --against file mid-build: %v", err)
+			}
+			deleted = true
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !deleted {
+		logFile.Close()
+		t.Fatal("build never reached Compiling sources within 3 minutes; --against file left in place")
+	}
+	waitErr := cmd.Wait()
+	logFile.Close()
+	if waitErr == nil {
+		t.Fatal("build succeeded with the --against file deleted mid-build; want exit 1 at the late snapshot")
+	}
+	logData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(logData)
+	if !strings.Contains(log, "version-bump guard failed") {
+		t.Fatalf("log must name the version-bump guard failure, got:\n%s", log)
+	}
+	if !strings.Contains(log, "BUILD FAILED") {
+		t.Fatalf("late-snapshot failure printed no BUILD FAILED banner, got:\n%s", log)
+	}
 }
