@@ -8,7 +8,7 @@ anyone's word for it.
 
 ## At a glance
 
-| | Aixfy | Rush 2.1.2 (main, unreleased) | Fast 8.2.0 |
+| | Aixfy | Rush 2.1.2 (main, unreleased) | Fast 8.3.0 |
 |---|---|---|---|
 | CLI written in | Go | Dart | Java (closed source) |
 | License | MIT, free, no license key | GPLv3 | Custom, restrictive; per-device license token for premium |
@@ -30,22 +30,23 @@ anyone's word for it.
 | Source analyzer rules | Yes — duplicate blocks, bad block types, `@Uses*` annotation mistakes, min-SDK API use, naming conventions, dispatchEvent errors, before compiling | — | — |
 | Block images | Yes — `build -b` renders per-block PNGs + a combined `blocks.png` per platform + a per-builder `components.png` with the whole extension's blocks | — | Yes — `build -b` renders `blocks.png` + per-builder `components.png` |
 | Copy blocks to clipboard | Yes — `aixfy copy` (Blockly XML) | — | Yes — `fast copy` |
-| Multi-component projects | Yes — `aixfy add` scaffolds another component in the same project | — | — |
+| Multi-component projects | Yes — `aixfy add` scaffolds another component in the same project | — | Yes — `fast add` (since 8.3.0) |
 | Reproducible builds | Yes — pinned timestamps, `SOURCE_DATE_EPOCH` honoured, checked in CI | — | — |
 | CI | GitHub Actions (Linux / Windows; macOS on release tags) | GitHub Actions | — |
 | Migration | `aixfy migrate` reads Rush, Fast, template and AI2-source projects | `rush migrate` (Rush 1.x → 2.x) | `fast migrate` reads Rush, template and AI2-source projects |
 
-Versions checked 2026-11-17, Fast re-checked 2026-12-03: Rush from
+Versions checked 2026-11-17, Fast re-checked 2026-12-04: Rush from
 [github.com/shreyashsaitwal/rush-cli](https://github.com/shreyashsaitwal/rush-cli)
 — 2.1.2 is the version in Rush's main branch, which is unreleased;
 the latest released Rush is 1.2.5 (Dec 2021). Fast from its wiki and
 release notes
 ([github.com/jewelshkjony/fast-cli](https://github.com/jewelshkjony/fast-cli)).
 Fast 8.1.1 (12 Nov 2026) updated the Gradle resolver to 8.14.7
-(Fast `ReleaseNotes.md`); 8.2.0 is the latest version that could
+(Fast `ReleaseNotes.md`); 8.3.0 is the latest version that could
 be verified (Kodular Community topic 275623, post #142, 3 Dec
-2026). Fast 8.2.0 (same topic, post #142)
-added Haxe source support (except component classes), a
+2026; built 04.12.26.00.22), adding `fast add <component|helper>`
+to create a new component or helper enum in a project. Fast 8.2.0
+(same post) added Haxe source support (except component classes), a
 `fast check <file|url>` command for inspecting extension metadata,
 automatic SHA-256 checksums for built extensions, and faster builds;
 `@DesignerComponent` `version` is deprecated and `auto_version` was

@@ -321,7 +321,7 @@ aixfy check
 aixfy check out/com.example.myext-v1.0.aix
 ```
 
-It checks that the file is a readable, non-empty `.aix` zip; that `components.json` (or legacy `component.json`) is present, parses as one JSON object or an array of them, and every descriptor has a non-empty `type` and `name`; that no two components declare the same type; that `files/component_build_infos.json` is present with a `type` on every entry and an entry for every declared component; that `classes.jar` is present and every declared type exists as a class in it (the classes live in `classes.dex` inside the jar, as both aixfy and MIT ship it — the check parses the dex) and in `files/AndroidRuntime.jar` (what the app build compiles against); that every `libraries` entry names a file shipped under `aars/` or `files/`, and every `assets` entry exists at `<package>/assets/<name>`; and that the file fits the 4 MB Designer limit. A real defect fails loudly (non-zero exit, one line per problem, naming the exact file, field and value). An oversize `.aix` is a loud warning, not a failure — same rule as the build: it still builds and publishes, and `check` mirrors that. A passing run prints a short summary:
+It checks that the file is a readable, non-empty `.aix` zip; that `components.json` (or legacy `component.json`) is present, parses as one JSON object or an array of them, and every descriptor has a non-empty `type` and `name`; that no two components declare the same type; that `files/component_build_infos.json` is present with a `type` on every entry and an entry for every declared component; that `classes.jar` is present and every declared type exists as a class in it (the classes live in `classes.dex` inside the jar, as both aixfy and MIT ship it — the check parses the dex) and in `files/AndroidRuntime.jar` (what the app build compiles against); that every `libraries` entry names a file shipped under `aars/` (`.aar` entries) or `files/` (`.jar` entries), and every `assets` entry exists at `<package>/assets/<name>`; and that the file fits the 4 MB Designer limit. A real defect fails loudly (non-zero exit, one line per problem, naming the exact file, field and value). An oversize `.aix` is a loud warning, not a failure — same rule as the build: it still builds and publishes, and `check` mirrors that. A passing run prints a short summary:
 
 ```
 PASS: out/com.example.myext-v1.0.aix (9.1 KB, 1 component)
@@ -367,18 +367,18 @@ aixfy size --verbose
 With no argument it sizes the `.aix` in `out/` (exactly one must be there); pass a path to size a specific file. It is read-only — it never modifies the `.aix` or the project — and a missing or unreadable `.aix` fails loudly. What it prints, for AdMob:
 
 ```
-Size: out/com.riaddeveloper.admob-v1.0.0.aix — 1643381 B (1.57 MB)
-Designer limit: 4.00 MB (4194304 B) — 2550923 B (2.43 MB) headroom
+Size: out/com.riaddeveloper.admob-v1.0.0.aix — 1653870 B (1.58 MB)
+Designer limit: 4.00 MB (4194304 B) — 2540434 B (2.42 MB) headroom
 
 Breakdown (uncompressed sizes, largest first):
-  files/AndroidRuntime.jar     1230983 B   1.17 MB   59.4%  (1 entry)
-  classes.jar                   355592 B  347.26 KB   17.2%  (1 entry)
-  aars/                         300558 B  293.51 KB   14.5%  (18 entries)
+  files/AndroidRuntime.jar     1242295 B   1.18 MB   59.6%  (1 entry)
+  classes.jar                   355592 B  347.26 KB   17.1%  (1 entry)
+  aars/                         300558 B  293.51 KB   14.4%  (18 entries)
   components.json               105907 B  103.42 KB    5.1%  (1 entry)
   files/                         76784 B   74.98 KB    3.7%  (1 entry)
   aiwebres/                       1540 B    1.50 KB    0.1%  (1 entry)
-  Total (uncompressed)         2071364 B   1.98 MB  100.0%
-File on disk: 1643381 B (1.57 MB) — compression saves 427983 B (417.95 KB)
+  Total (uncompressed)         2082676 B   1.99 MB  100.0%
+File on disk: 1653870 B (1.58 MB) — compression saves 428806 B (418.76 KB)
 
 Largest classes in files/AndroidRuntime.jar:
   com.google.android.gms.internal.ads.b0               65079 B  63.55 KB
