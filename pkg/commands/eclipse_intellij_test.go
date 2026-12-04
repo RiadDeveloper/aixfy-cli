@@ -121,15 +121,26 @@ func TestUpdateEclipseClasspathDedupesAndAttachesSources(t *testing.T) {
 	dc := testDepsCommand(t, dir)
 
 	// Same jar twice (provided + extension, as KtDeps had for
-	// kotlin-stdlib) with a sources jar on one copy.
-	jar := "/libs/kotlin-stdlib-2.4.21.jar"
+	// kotlin-stdlib) with a sources jar on one copy. B8R3-01:
+	// both jars must really exist on disk — a missing binary
+	// jar is a stale box entry and is skipped, not written.
+	// They live outside the project dir, so the entries stay
+	// absolute (see below).
+	libsDir := t.TempDir()
+	jar := filepath.Join(libsDir, "kotlin-stdlib-2.4.21.jar")
+	src := filepath.Join(libsDir, "kotlin-stdlib-2.4.21-sources.jar")
+	for _, p := range []string{jar, src} {
+		if err := os.WriteFile(p, []byte("fake"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Outside-project jars are written absolute (Abs + forward
 	// slashes) — on Windows that is D:/libs/..., so derive the
 	// expectation instead of hard-coding a Unix path.
 	jarPath := absSlash(jar)
-	srcPath := absSlash("/libs/kotlin-stdlib-2.4.21-sources.jar")
+	srcPath := absSlash(src)
 	provided := []resolver.Artifact{
-		{Coordinate: "org.jetbrains.kotlin:kotlin-stdlib:2.4.21", ArtifactFile: jar, Packaging: "jar", SourcesJar: "/libs/kotlin-stdlib-2.4.21-sources.jar"},
+		{Coordinate: "org.jetbrains.kotlin:kotlin-stdlib:2.4.21", ArtifactFile: jar, Packaging: "jar", SourcesJar: src},
 	}
 	extension := []resolver.Artifact{
 		{Coordinate: "org.jetbrains.kotlin:kotlin-stdlib:2.4.21", ArtifactFile: jar, Packaging: "jar"},
@@ -163,8 +174,14 @@ func TestUpdateIntellijLibIndexUsesLocalDeps(t *testing.T) {
 	}
 
 	dc := testDepsCommand(t, dir)
+	// B8R3-01: the jar must really exist on disk — a missing
+	// binary jar is a stale box entry and is skipped, not written.
+	fooJar := filepath.Join(t.TempDir(), "foo-1.0.0.jar")
+	if err := os.WriteFile(fooJar, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	ext := []resolver.Artifact{
-		{Coordinate: "com.example:foo:1.0.0", ArtifactFile: "/libs/foo-1.0.0.jar", Packaging: "jar"},
+		{Coordinate: "com.example:foo:1.0.0", ArtifactFile: fooJar, Packaging: "jar"},
 	}
 	if err := dc.updateIntellijLibIndex(nil, ext); err != nil {
 		t.Fatalf("updateIntellijLibIndex: %v", err)
@@ -215,11 +232,24 @@ func TestEnsureEditorFilesCreatesMissing(t *testing.T) {
 	dir := t.TempDir()
 	dc := testDepsCommand(t, dir)
 
+	// B8R3-01: the jars must really exist on disk — a missing
+	// binary jar is a stale box entry and is skipped, not
+	// written. They live outside the project dir, so the
+	// .classpath entries stay absolute (see below).
+	libsDir := t.TempDir()
+	provJar := filepath.Join(libsDir, "prov-1.0.jar")
+	provSrc := filepath.Join(libsDir, "prov-1.0-sources.jar")
+	fooJar := filepath.Join(libsDir, "foo-1.0.0.jar")
+	for _, p := range []string{provJar, provSrc, fooJar} {
+		if err := os.WriteFile(p, []byte("fake"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	provided := []resolver.Artifact{
-		{Coordinate: "com.example:prov:1.0", ArtifactFile: "/libs/prov-1.0.jar", Packaging: "jar", SourcesJar: "/libs/prov-1.0-sources.jar"},
+		{Coordinate: "com.example:prov:1.0", ArtifactFile: provJar, Packaging: "jar", SourcesJar: provSrc},
 	}
 	extension := []resolver.Artifact{
-		{Coordinate: "com.example:foo:1.0.0", ArtifactFile: "/libs/foo-1.0.0.jar", Packaging: "jar"},
+		{Coordinate: "com.example:foo:1.0.0", ArtifactFile: fooJar, Packaging: "jar"},
 	}
 	if err := dc.ensureEditorFiles(provided, extension, editorAll); err != nil {
 		t.Fatalf("ensureEditorFiles: %v", err)
@@ -256,7 +286,7 @@ func TestEnsureEditorFilesCreatesMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(providedDeps), "/libs/prov-1.0.jar") {
+	if !strings.Contains(string(providedDeps), absSlash(provJar)) {
 		t.Errorf("provided-deps.xml does not list the provided jar:\n%s", providedDeps)
 	}
 
@@ -270,10 +300,10 @@ func TestEnsureEditorFilesCreatesMissing(t *testing.T) {
 	// Outside-project jars are written absolute — derive the
 	// expectation from Abs (Windows: D:/libs/...) instead of
 	// hard-coding a Unix path.
-	if !strings.Contains(string(classpath), `path="`+absSlash("/libs/prov-1.0.jar")+`" sourcepath="`+absSlash("/libs/prov-1.0-sources.jar")+`"`) {
+	if !strings.Contains(string(classpath), `path="`+absSlash(provJar)+`" sourcepath="`+absSlash(provSrc)+`"`) {
 		t.Errorf(".classpath has no sourcepath attribute:\n%s", classpath)
 	}
-	if !strings.Contains(string(classpath), `path="`+absSlash("/libs/foo-1.0.0.jar")+`"`) {
+	if !strings.Contains(string(classpath), `path="`+absSlash(fooJar)+`"`) {
 		t.Errorf(".classpath is missing the extension jar:\n%s", classpath)
 	}
 
@@ -313,8 +343,19 @@ func TestEnsureEditorFilesWarnsOnClassesJarError(t *testing.T) {
 	dir := t.TempDir()
 	dc := testDepsCommand(t, dir)
 
+	// B8R3-01: the good jar must really exist on disk — a
+	// missing binary jar is a stale box entry and is skipped,
+	// not written.
+	libsDir := t.TempDir()
+	provJar := filepath.Join(libsDir, "prov-1.0.jar")
+	provSrc := filepath.Join(libsDir, "prov-1.0-sources.jar")
+	for _, p := range []string{provJar, provSrc} {
+		if err := os.WriteFile(p, []byte("fake"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	provided := []resolver.Artifact{
-		{Coordinate: "com.example:prov:1.0", ArtifactFile: "/libs/prov-1.0.jar", Packaging: "jar", SourcesJar: "/libs/prov-1.0-sources.jar"},
+		{Coordinate: "com.example:prov:1.0", ArtifactFile: provJar, Packaging: "jar", SourcesJar: provSrc},
 		{Coordinate: "com.example:weird:1.0", ArtifactFile: "/tmp/weird-1.0.bundle", Packaging: "bundle"},
 		{Coordinate: "com.example:bom:1.0", ArtifactFile: "/tmp/bom-1.0.pom", Packaging: "pom"},
 	}
@@ -338,7 +379,7 @@ func TestEnsureEditorFilesWarnsOnClassesJarError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(providedDeps), "/libs/prov-1.0.jar") {
+	if !strings.Contains(string(providedDeps), absSlash(provJar)) {
 		t.Errorf("provided-deps.xml does not list the good provided jar:\n%s", providedDeps)
 	}
 	if strings.Contains(string(providedDeps), "weird") {
@@ -470,8 +511,16 @@ func TestUpdateIntellijLibIndexPrunesStale(t *testing.T) {
 	}
 
 	dc := testDepsCommand(t, dir)
+	// B8R3-01: the jar must really exist on disk — a missing
+	// binary jar is a stale box entry: its library XML is
+	// skipped (and pruned as stale) instead of rewritten.
+	libs := t.TempDir()
+	fooJar := filepath.Join(libs, "foo-1.0.0.jar")
+	if err := os.WriteFile(fooJar, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	ext := []resolver.Artifact{
-		{Coordinate: "com.example:foo:1.0.0", ArtifactFile: "/libs/foo-1.0.0.jar", Packaging: "jar", SourcesJar: "/libs/foo-1.0.0-sources.jar"},
+		{Coordinate: "com.example:foo:1.0.0", ArtifactFile: fooJar, Packaging: "jar", SourcesJar: filepath.Join(libs, "foo-1.0.0-sources.jar")},
 	}
 	if err := dc.updateIntellijLibIndex(nil, ext); err != nil {
 		t.Fatalf("updateIntellijLibIndex: %v", err)
@@ -538,13 +587,27 @@ func TestUpdateEclipseClasspathRelativizesInProjectJars(t *testing.T) {
 	// A jar inside the project (local dep) must be written relative
 	// — .classpath lib entries are project-relative by format —
 	// while a jar outside it stays absolute.
+	// B8R3-01: both jars must really exist on disk — a missing
+	// binary jar is a stale box entry and is skipped, not written.
 	inJar := filepath.Join(dir, "deps", "local-1.0.jar")
 	inSrc := filepath.Join(dir, "deps", "local-1.0-sources.jar")
+	if err := os.MkdirAll(filepath.Join(dir, "deps"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{inJar, inSrc} {
+		if err := os.WriteFile(p, []byte("fake"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outJar := filepath.Join(t.TempDir(), "out-1.0.jar")
+	if err := os.WriteFile(outJar, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	provided := []resolver.Artifact{
 		{Coordinate: "com.example:local:1.0", ArtifactFile: inJar, Packaging: "jar", SourcesJar: inSrc},
 	}
 	extension := []resolver.Artifact{
-		{Coordinate: "com.example:out:1.0", ArtifactFile: "/libs/out-1.0.jar", Packaging: "jar"},
+		{Coordinate: "com.example:out:1.0", ArtifactFile: outJar, Packaging: "jar"},
 	}
 	if err := dc.updateEclipseClasspath(provided, extension); err != nil {
 		t.Fatalf("updateEclipseClasspath: %v", err)
@@ -558,7 +621,7 @@ func TestUpdateEclipseClasspathRelativizesInProjectJars(t *testing.T) {
 	}
 	// Outside the project the jar stays absolute — on Windows Abs
 	// prepends the current drive, so derive the expectation.
-	if !strings.Contains(string(out), `kind="lib" path="`+absSlash("/libs/out-1.0.jar")+`"`) {
+	if !strings.Contains(string(out), `kind="lib" path="`+absSlash(outJar)+`"`) {
 		t.Errorf("outside jar not kept absolute:\n%s", out)
 	}
 }

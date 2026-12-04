@@ -54,16 +54,26 @@ func (m *MigrateCommand) getProvidedDeps() ([]string, []string) {
 		return providedDepJars, providedDepSources
 	}
 	for _, art := range artifacts {
+		jarOK := false
 		jar, err := art.ClassesJar()
 		if err == nil {
-			providedDepJars = append(providedDepJars, jar)
+			// B8R3-01: same guard as create (B8-03) — a
+			// stale box entry must not land in the
+			// migrated project's editor files, and its
+			// sources jar must not be attached to a
+			// skipped binary (the attach below runs only
+			// when the binary survived this check).
+			if checkEditorJar(art.Coordinate, jar, true, m.lgr.Warn) {
+				providedDepJars = append(providedDepJars, jar)
+				jarOK = true
+			}
 		} else {
 			// A provided artifact whose classes jar cannot be
 			// resolved used to be skipped silently, so the editor
 			// files quietly omitted a library the build expects.
 			m.lgr.Warn(fmt.Sprintf("Could not resolve classes jar for provided dependency %s: %v — editor files will omit it.", art.Coordinate, err))
 		}
-		if art.SourcesJar != "" {
+		if jarOK && art.SourcesJar != "" {
 			providedDepSources = append(providedDepSources, art.SourcesJar)
 		}
 	}

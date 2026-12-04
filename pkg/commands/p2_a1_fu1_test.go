@@ -8,6 +8,25 @@ import (
 	"aixfy/pkg/resolver"
 )
 
+// materializeAarClassesJar writes the extracted classes.jar a local
+// AAR resolves to, mirroring the post-extraction state the real
+// `ide`/`sync` flow guarantees before the writer runs (B8R3-01: a
+// stale — unextracted — AAR is skipped, not written, so the
+// classes.jar must really exist for the library XML to appear).
+func materializeAarClassesJar(t *testing.T, art resolver.Artifact) {
+	t.Helper()
+	jar, err := art.ClassesJar()
+	if err != nil {
+		t.Fatalf("ClassesJar: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(jar), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jar, []byte("fake classes jar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // IDE lib sync must not break for local deps in sub-directories
 // (P2 FU1 side observation): the library file for "a/foo.aar" is
 // .idea/libraries/a/foo_aar.xml, and its parent directory was never
@@ -21,6 +40,9 @@ func TestUpdateIntellijLibIndexSubdirLocalDeps(t *testing.T) {
 	extension := []resolver.Artifact{
 		{Coordinate: "a/foo.aar", ArtifactFile: filepath.Join(dir, "deps", "a", "foo.aar"), Packaging: "aar"},
 		{Coordinate: "b/foo.aar", ArtifactFile: filepath.Join(dir, "deps", "b", "foo.aar"), Packaging: "aar"},
+	}
+	for _, art := range extension {
+		materializeAarClassesJar(t, art)
 	}
 	if err := dc.updateIntellijLibIndex(nil, extension); err != nil {
 		t.Fatalf("updateIntellijLibIndex: %v", err)
@@ -50,6 +72,9 @@ func TestUpdateIntellijLibIndexPrunesStaleNestedLibs(t *testing.T) {
 	dc := testDepsCommand(t, dir)
 	extension := []resolver.Artifact{
 		{Coordinate: "a/foo.aar", ArtifactFile: filepath.Join(dir, "deps", "a", "foo.aar"), Packaging: "aar"},
+	}
+	for _, art := range extension {
+		materializeAarClassesJar(t, art)
 	}
 	if err := dc.updateIntellijLibIndex(nil, extension); err != nil {
 		t.Fatalf("updateIntellijLibIndex: %v", err)

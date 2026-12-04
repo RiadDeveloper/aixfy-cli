@@ -97,10 +97,23 @@ func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps
 				}
 			}
 			for _, jar := range jars {
-				if !seen[jar] && jar != "" {
-					seen[jar] = true
-					compileClasspath = append(compileClasspath, jar)
+				if jar == "" || seen[jar] {
+					continue
 				}
+				seen[jar] = true
+				// B8R3-01, editor path only (strict is the
+				// build: it must keep failing loudly on a
+				// bad classpath, never silently compile
+				// against a partial one): a stale box entry
+				// resolves to a dead path, which must not
+				// land in the VS Code include list or
+				// workspace.json — skip it, warned, naming
+				// the coordinate and the dead path, in
+				// create's wording for provided deps.
+				if !strict && !checkEditorJar(art.Coordinate, jar, art.Scope == resolver.ScopeProvided, warn) {
+					continue
+				}
+				compileClasspath = append(compileClasspath, jar)
 			}
 		}
 	}
@@ -247,9 +260,20 @@ func classpathSourcesWithDeps(lib *services.LibService, cfg *config.Config, deps
 			}
 		}
 		for _, jar := range jars {
-			if jar != "" {
-				sources[jar] = art.SourcesJar
+			if jar == "" {
+				continue
 			}
+			// B8R3-01: the sources map is keyed by the binary
+			// jar — a stale binary must not carry its
+			// (still on-disk) sources jar into the editor
+			// files. The warning names the dead binary; in
+			// the refresh run compileClasspathWithDeps
+			// already warned the same text, and the
+			// caller's warnOnce dedups the copy.
+			if !checkEditorJar(art.Coordinate, jar, art.Scope == resolver.ScopeProvided, warn) {
+				continue
+			}
+			sources[jar] = art.SourcesJar
 		}
 	}
 	return sources, nil

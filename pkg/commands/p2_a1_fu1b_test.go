@@ -21,6 +21,9 @@ func TestUpdateIntellijLibIndexLocalAarPointsAtExtractedJar(t *testing.T) {
 	extension := []resolver.Artifact{
 		{Coordinate: "a/foo.aar", ArtifactFile: filepath.Join(dir, "deps", "a", "foo.aar"), Packaging: "aar"},
 	}
+	for _, art := range extension {
+		materializeAarClassesJar(t, art)
+	}
 	if err := dc.updateIntellijLibIndex(nil, extension); err != nil {
 		t.Fatalf("updateIntellijLibIndex: %v", err)
 	}

@@ -1964,11 +1964,7 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 		return nil // Not an eclipse project
 	}
 
-	classes, sources := collectEditorJars(provided, extension, func(msg string) {
-		if dc.lgr != nil {
-			dc.lgr.Warn(msg)
-		}
-	})
+	classes, sources := collectEditorJars(provided, extension, dc.warnOnce)
 
 	// .classpath lib entries are project-relative by format: jars
 	// inside the project stay relative, outside ones absolute.
@@ -2016,6 +2012,29 @@ func (dc *DepsCommand) updateEclipseClasspath(provided []resolver.Artifact, exte
 	return nil
 }
 
+// checkEditorJar stats a jar that is about to be written into an
+// editor file. A missing jar is a stale box entry (B8-03/B8R3-01 —
+// a deleted cache, an interrupted sync): it must never land in an
+// editor file, and neither must its sources jar, so the caller
+// skips the artifact when this returns false. The warning names
+// the coordinate and the dead path, in create's wording for
+// provided-deps box entries. warn is nil-safe; ClassesJar() itself
+// only computes the path, so this is the check that makes a
+// "classes-jar-present" branch actually mean the file is there.
+func checkEditorJar(coord, jar string, provided bool, warn func(string)) bool {
+	if _, err := os.Stat(jar); err == nil {
+		return true
+	}
+	if warn != nil {
+		if provided {
+			warn(fmt.Sprintf("skipping provided %s: %s does not exist — run `aixfy sync`", coord, jar))
+		} else {
+			warn(fmt.Sprintf("Skipping dependency %s in editor files: %s does not exist — run `aixfy sync`", coord, jar))
+		}
+	}
+	return false
+}
+
 // collectEditorJars gathers the classes jars (deduped, provided first)
 // and the binary-jar -> sources-jar map for the IntelliJ/Eclipse
 // editor files, from the same artifact lists the update* calls take.
@@ -2028,7 +2047,7 @@ func collectEditorJars(provided, extension []resolver.Artifact, warn func(string
 	var classes []string
 	sources := make(map[string]string)
 	seen := make(map[string]bool)
-	add := func(arts []resolver.Artifact) {
+	add := func(arts []resolver.Artifact, provided bool) {
 		for _, art := range arts {
 			if art.Packaging == "pom" {
 				continue // pom marker (C1): no classes of its own
@@ -2038,6 +2057,16 @@ func collectEditorJars(provided, extension []resolver.Artifact, warn func(string
 				if warn != nil {
 					warn(fmt.Sprintf("Skipping dependency %s in editor files: %v", art.Coordinate, err))
 				}
+				continue
+			}
+			// B8R3-01: ClassesJar() succeeding does not mean the
+			// file is there — a stale box entry resolves to a
+			// dead path. Skip it (warned, naming the dead
+			// path) instead of writing it into .classpath,
+			// and never attach its sources jar either: the
+			// sources attach below runs only when the binary
+			// jar survived this check.
+			if !checkEditorJar(art.Coordinate, jar, provided, warn) {
 				continue
 			}
 			jar = filepath.ToSlash(jar)
@@ -2051,8 +2080,8 @@ func collectEditorJars(provided, extension []resolver.Artifact, warn func(string
 			}
 		}
 	}
-	add(provided)
-	add(extension)
+	add(provided, true)
+	add(extension, false)
 	return classes, sources
 }
 
@@ -2138,6 +2167,15 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 			}
 			jar, err := art.ClassesJar()
 			if err == nil {
+				// B8R3-01: same guard as create (B8-03) — a
+				// stale box entry must not land in
+				// provided-deps.xml, and its sources jar
+				// must not be attached to a skipped binary
+				// (the attach below runs only when the
+				// binary survived this check).
+				if !checkEditorJar(art.Coordinate, jar, true, dc.warnOnce) {
+					continue
+				}
 				providedJars = append(providedJars, filepath.ToSlash(jar))
 				if art.SourcesJar != "" {
 					providedSources = append(providedSources, filepath.ToSlash(art.SourcesJar))
@@ -2188,11 +2226,7 @@ func (dc *DepsCommand) ensureEditorFiles(provided, extension []resolver.Artifact
 		if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".project"), dotProject(paramName)); err != nil {
 			return err
 		}
-		classes, sources := collectEditorJars(provided, extension, func(msg string) {
-			if dc.lgr != nil {
-				dc.lgr.Warn(msg)
-			}
-		})
+		classes, sources := collectEditorJars(provided, extension, dc.warnOnce)
 		if err := writeEditorFileIfMissing(filepath.Join(projectDir, ".classpath"), dotClasspath(relativizePaths(projectDir, classes), relativizePathMap(projectDir, sources))); err != nil {
 			return err
 		}
@@ -2230,6 +2264,14 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 		}
 		jar, err := art.ClassesJar()
 		if err == nil {
+			// B8R3-01: same guard as create (B8-03) — a stale
+			// box entry must not land in provided-deps.xml,
+			// and its sources jar must not be attached to a
+			// skipped binary (the attach below runs only
+			// when the binary survived this check).
+			if !checkEditorJar(art.Coordinate, jar, true, dc.warnOnce) {
+				continue
+			}
 			providedJars = append(providedJars, filepath.ToSlash(jar))
 			if art.SourcesJar != "" {
 				providedSources = append(providedSources, filepath.ToSlash(art.SourcesJar))
@@ -2282,6 +2324,15 @@ func (dc *DepsCommand) updateIntellijLibIndex(provided []resolver.Artifact, exte
 			// library XML as stale below (keepLibs is only set on
 			// success, so the old file survives for the next sync).
 			dc.lgr.Warn(fmt.Sprintf("Skipping dependency %s in IntelliJ lib index: %v", lib.Coordinate, err))
+			continue
+		}
+
+		// B8R3-01: a stale box entry (dead classes.jar) must
+		// not get a library XML, and its sources jar must not
+		// be attached to a skipped binary — same guard as
+		// create (B8-03), same warn-and-skip shape as the
+		// ClassesJar failure above.
+		if !checkEditorJar(lib.Coordinate, cJar, false, dc.warnOnce) {
 			continue
 		}
 

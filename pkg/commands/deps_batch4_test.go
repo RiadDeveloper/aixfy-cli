@@ -484,15 +484,23 @@ func TestEnsureXtendDevDepsWithoutLocalTools(t *testing.T) {
 // about, not silently dropped from the editor files. A "pom"
 // artifact carries no classes and is still skipped silently.
 func TestCollectEditorJarsWarnsOnClassesJarError(t *testing.T) {
-	jar := resolver.Artifact{Coordinate: "com.example:foo:1.0", ArtifactFile: "/tmp/foo-1.0.jar", Packaging: "jar", SourcesJar: "/tmp/foo-1.0-sources.jar"}
+	// B8R3-01: the healthy jar must really exist on disk now —
+	// a missing binary jar is a stale box entry and is skipped
+	// (warned) instead of landing in the editor files.
+	jarPath := filepath.Join(t.TempDir(), "foo-1.0.jar")
+	if err := os.WriteFile(jarPath, []byte("fake jar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	srcPath := filepath.Join(t.TempDir(), "foo-1.0-sources.jar")
+	jar := resolver.Artifact{Coordinate: "com.example:foo:1.0", ArtifactFile: jarPath, Packaging: "jar", SourcesJar: srcPath}
 	pom := resolver.Artifact{Coordinate: "com.example:bom:1.0", ArtifactFile: "/tmp/bom-1.0.pom", Packaging: "pom"}
 	weird := resolver.Artifact{Coordinate: "com.example:weird:1.0", ArtifactFile: "/tmp/weird-1.0.bundle", Packaging: "bundle"}
 	var warned []string
 	classes, sources := collectEditorJars([]resolver.Artifact{pom, weird}, []resolver.Artifact{jar}, func(msg string) { warned = append(warned, msg) })
-	if len(classes) != 1 || classes[0] != "/tmp/foo-1.0.jar" {
-		t.Fatalf("classes = %v, want [/tmp/foo-1.0.jar]", classes)
+	if len(classes) != 1 || classes[0] != filepath.ToSlash(jarPath) {
+		t.Fatalf("classes = %v, want [%s]", classes, jarPath)
 	}
-	if sources["/tmp/foo-1.0.jar"] != "/tmp/foo-1.0-sources.jar" {
+	if sources[filepath.ToSlash(jarPath)] != filepath.ToSlash(srcPath) {
 		t.Fatalf("sources = %v, want the foo sources jar mapped", sources)
 	}
 	if len(warned) != 1 {
