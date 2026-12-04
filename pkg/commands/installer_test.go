@@ -75,6 +75,11 @@ func fakeDist(t *testing.T) string {
 		"  valid_zip() { if command -v python3 >/dev/null 2>&1; then python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); sys.exit(1 if z.testzip() else 0)' \"$1\" 2>/dev/null; elif command -v unzip >/dev/null 2>&1; then unzip -t -q \"$1\" >/dev/null 2>&1; else return 0; fi; }\n" +
 		"  for j in \"$DIR/runtime/\"*.jar; do [ -f \"$j\" ] || continue; if ! valid_zip \"$j\"; then echo \"\u2717 Runtime jars \u2014 $(basename \"$j\") is not a valid jar file\"; exit 1; fi; done\n" +
 		"  for j in \"$DIR/tools/apk-aars/\"*.aar; do [ -f \"$j\" ] || continue; if ! valid_zip \"$j\"; then echo \"\u2717 Bundled AARs \u2014 $(basename \"$j\") is not a valid jar file\"; exit 1; fi; done\n" +
+		// C8R10-01: the real doctor deep-checks tools/asm-9.11.1.jar
+		// and tools/rt.jar too (checkToolJars), so mirror that
+		// here with the same check names and wording.
+		"  if [ -f \"$DIR/tools/asm-9.11.1.jar\" ]; then if ! valid_zip \"$DIR/tools/asm-9.11.1.jar\"; then echo \"\u2717 ASM jar \u2014 asm-9.11.1.jar is not a valid jar file\"; exit 1; fi; fi\n" +
+		"  if [ -f \"$DIR/tools/rt.jar\" ]; then if ! valid_zip \"$DIR/tools/rt.jar\"; then echo \"\u2717 rt.jar \u2014 rt.jar is not a valid jar file\"; exit 1; fi; fi\n" +
 		"  if [ -f \"$DIR/.aixfy-tools-manifest.json\" ]; then if [ -f \"$DIR/.aixfy-tools-manifest.json.sig\" ]; then echo \"\u2713 Signed tools manifest \u2014 signature valid, processor jar hash-checked\"; else echo \"\u26a0 Signed tools manifest \u2014 no signature: manifest is UNVERIFIED\"; echo \"\u26a0 warn  jar security: jar security: tools manifest has no signature file (hash checked against the unsigned manifest) \u2014 proceeding without full manifest verification for $DIR/tools/aixfy-processor.jar\"; fi; fi\n" +
 		"  exit 0\n" +
 		"fi\n" +

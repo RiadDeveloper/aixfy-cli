@@ -316,6 +316,36 @@ function Test-ValidJarFile {
     }
 }
 
+# C8R10-01: Test-DeepValidJarFile -- full zip validity, not just
+# the 2-byte "PK" prefix: the whole central directory must parse
+# and every entry must read through (reading an entry verifies
+# its CRC). A PK-header garbage body passes Test-ValidJarFile, so
+# the jars that need this get it in the -FromDir gate, before any
+# copy happens. When the .NET zip types cannot load on this host,
+# the 2-byte verdict stands and doctor's deep check at the R-22
+# gate below is the backstop, so a corrupt jar is still refused,
+# just later -- never refuse a good jar for a missing reader.
+function Test-DeepValidJarFile {
+    param([string]$Path)
+    if (-not (Test-ValidJarFile $Path)) { return $false }
+    try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { return $true }
+    try {
+        $zip = [IO.Compression.ZipFile]::OpenRead($Path)
+        try {
+            foreach ($entry in $zip.Entries) {
+                $entryStream = $entry.Open()
+                try {
+                    $buffer = New-Object byte[] 8192
+                    while (($entryStream.Read($buffer, 0, $buffer.Length)) -gt 0) { }
+                } finally { $entryStream.Dispose() }
+            }
+            return $true
+        } finally { $zip.Dispose() }
+    } catch {
+        return $false
+    }
+}
+
 # C5-L12: Test-NoStageSymlinks refuses a stage holding any
 # symlink, mirroring install.sh's check_stage_symlinks (C3-L5) --
 # the two installers diverged in policy: install.sh refuses any
@@ -347,19 +377,32 @@ function Test-NoStageSymlinks {
 # stolen -- a live owner refuses loudly instead.
 $InstallLockDir = "$InstallDir.lock"
 $InstallLockOwned = $false
-# M8R9-07 rollback state. Whether this run displaced a previous
-# install ($PreviousInstall: the old exe or any tool dir was
-# moved aside) and whether the swap has started ($SwapStarted:
-# the new exe is in place): Restore-Install restores the
-# previous install when one was displaced, and removes the
-# just-installed tree when a fresh install is refused after the
-# swap -- a fresh install refused there used to leave the new
-# (broken) tree in place while claiming the previous install had
-# been restored, when there was no previous install at all. A
-# refusal before the swap installed nothing, so nothing is
-# removed then. $IconInstalled tracks whether this run installed
-# the shipped icon (only when none existed yet).
-$PreviousInstall = $false
+# C8R10-02 rollback state. The previous exe and the previous
+# tool dirs are tracked SEPARATELY now -- one flag for both was
+# the M8R9-07 shape, and it lied on a mixed-state install dir:
+# tool-dirs-without-an-exe left the foreign exe (and the new
+# icon) installed while claiming "the previous install has been
+# restored", and an exe-without-tool-dirs left the corrupt new
+# tool tree under the restored exe with the same message.
+# $PreviousBinary is set when this run moved the old exe aside;
+# $PreviousToolDirs when it moved any tool dir aside.
+# $SwappedToolDirs lists the tool dirs this run actually swapped
+# in, and $BackedUpToolDirs the ones among them that had a
+# previous copy moved aside -- a dir that was never reached (a
+# swap-loop failure partway) still holds the old tree and must be
+# left alone, not removed, and a dir already restored by an
+# earlier Restore-Install call must not be mistaken for a fresh
+# one: the flags, not the .old files, decide what the rollback
+# does (the file-level trap calls Restore-Install a second time
+# on a rethrown failure). $SwapStarted says whether the swap has
+# started (the new exe is in place): a refusal before the swap
+# installed nothing, so nothing is removed then. $IconInstalled
+# tracks whether this run installed the shipped icon (only when
+# none existed yet).
+$PreviousBinary = $false
+$PreviousToolDirs = $false
+$SwappedToolDirs = @()
+$BackedUpToolDirs = @()
 $SwapStarted = $false
 $IconInstalled = $false
 # C5-M1: the pid file carries the pid AND a Unix-epoch timestamp
@@ -574,6 +617,23 @@ if ($FromDir) {
         if (-not (Test-Path $full)) { $missingJars += $jar }
         elseif ((Get-Item $full).Length -eq 0) { $invalidJars += "$jar (empty)" }
         elseif (-not (Test-ValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }
+    }
+    # C8R10-01: tools/asm-9.11.1.jar and tools/rt.jar are the last
+    # two jars neither this gate nor doctor deep-checked -- a
+    # PK-header garbage body passed the 2-byte check above and
+    # installed with exit 0, failing only later (asm breaks every
+    # --r8 build's strip step; rt breaks desugar on a legacy JDK).
+    # Deep-check both here, so a body-corrupt one is refused at
+    # the gate, before any copy happens; doctor's checkToolJars
+    # lines are the R-22 backstop for the same files. Only jars
+    # that exist, are non-empty and pass the 2-byte check reach
+    # the deep check -- a missing or empty one is already recorded
+    # above, and must not be reported twice.
+    foreach ($jar in @("tools/asm-9.11.1.jar", "tools/rt.jar")) {
+        $full = Join-Path $FromDir $jar
+        if ((Test-Path $full) -and ((Get-Item $full).Length -gt 0) -and (Test-ValidJarFile $full)) {
+            if (-not (Test-DeepValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }
+        }
     }
     # The kotlin-compiler jar is checked by glob, not by versioned
     # name, and the Xtend driver jar by glob too -- same as
@@ -849,77 +909,91 @@ function Restore-Exe {
 # .old found is safe. Best effort throughout: one unrestorable
 # entry must not stop the rest, and the failure is reported, not
 # hidden.
+# C8R10-02: each component is restored or removed on its own
+# record -- a tool dir (or the exe) this run installed fresh,
+# with no previous copy to restore, is taken back instead of left
+# in place; a dir this run never swapped is left alone. So a
+# refused install over a mixed-state dir leaves exactly what was
+# there before: the previous exe and/or tool dirs restored,
+# nothing of this run's left behind. The fresh-install case is
+# the same logic with nothing to restore (M8R9-07 holds). The
+# flags (not the .old files) decide: the file-level trap calls
+# Restore-Install a second time on a rethrown failure, after the
+# first call already restored the .old backups -- reading the
+# filesystem then would mistake the restored install for a fresh
+# one and delete it.
 function Restore-Install {
     foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
-        $oldTarget = Join-Path $InstallDir "$sub.old"
-        if (Test-Path $oldTarget) {
+        if ($script:SwappedToolDirs -notcontains $sub) { continue }
+        if ($script:BackedUpToolDirs -contains $sub) {
+            # This dir had a previous copy, moved aside to .old:
+            # put it back. A missing .old means an earlier
+            # Restore-Install call already restored it -- leave
+            # the restored dir alone.
+            $oldTarget = Join-Path $InstallDir "$sub.old"
+            if (Test-Path $oldTarget) {
+                $target = Join-Path $InstallDir $sub
+                if (Test-Path $target) { Remove-Item $target -Recurse -Force -ErrorAction SilentlyContinue }
+                try {
+                    Move-Item $oldTarget $target
+                } catch {
+                    Write-Host "Error: ROLLBACK FAILED -- could not restore the previous $sub from $sub.old. The install under $InstallDir is incomplete; restore $sub.old by hand or reinstall."
+                }
+            }
+        } else {
+            # No previous copy of this dir existed -- this run
+            # installed it fresh, so take it back (C8R10-02).
             $target = Join-Path $InstallDir $sub
             if (Test-Path $target) { Remove-Item $target -Recurse -Force -ErrorAction SilentlyContinue }
-            try {
-                Move-Item $oldTarget $target
-            } catch {
-                Write-Host "Error: ROLLBACK FAILED -- could not restore the previous $sub from $sub.old. The install under $InstallDir is incomplete; restore $sub.old by hand or reinstall."
-            }
         }
     }
     Restore-ManifestBackup
-    Restore-Exe
-    # M8R9-07: on a fresh install there is no previous install
-    # to restore -- the refusal used to leave the new (broken)
-    # tree in place while claiming a restore. Remove the tree
-    # this run installed instead. The flag (not the .old files)
-    # decides: the file-level trap calls Restore-Install a
-    # second time on a rethrown swap failure, after the first
-    # call already restored the .old backups -- reading the
-    # filesystem then would mistake the restored install for a
-    # fresh one and delete it.
-    if ((-not $script:PreviousInstall) -and $script:SwapStarted) {
-        Remove-FreshInstall
+    if ($script:PreviousBinary) {
+        Restore-Exe
+    } elseif ($script:SwapStarted) {
+        # No previous exe existed -- the exe in place is this
+        # run's, so take it back (C8R10-02).
+        $exeTarget = Join-Path $InstallDir "aixfy.exe"
+        if (Test-Path $exeTarget) { Remove-Item $exeTarget -Force -ErrorAction SilentlyContinue }
     }
-}
-
-# Remove-FreshInstall: remove the tree this run installed, for a
-# refused install with no previous install to restore (M8R9-07).
-# Only the distribution's own files are removed (exe, icon when
-# this run installed it, and the managed tool dirs); user data
-# under the install root is left alone. When $PreviousInstall is
-# false no tool dir or exe existed before the swap, so every one
-# present was installed by this run. A manifest this run
-# installed was already removed (or the previous one restored)
-# by Restore-ManifestBackup above; a restored previous manifest
-# is left alone.
-function Remove-FreshInstall {
-    foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
-        $target = Join-Path $InstallDir $sub
-        if (Test-Path $target) { Remove-Item $target -Recurse -Force -ErrorAction SilentlyContinue }
-    }
-    $exeTarget = Join-Path $InstallDir "aixfy.exe"
-    if (Test-Path $exeTarget) { Remove-Item $exeTarget -Force -ErrorAction SilentlyContinue }
-    if (-not $script:ManifestBakCreated) { Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json") -Force -ErrorAction SilentlyContinue }
-    if (-not $script:ManifestSigBakCreated) { Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json.sig") -Force -ErrorAction SilentlyContinue }
     if ($script:IconInstalled) { Remove-Item (Join-Path $InstallDir "icon.png") -Force -ErrorAction SilentlyContinue }
 }
 
 # Get-RefusalTail: the closing sentence of a refusal message
-# after the swap. When this run displaced a previous install it
-# was restored; on a fresh install there was nothing to restore,
-# so the incomplete install was removed instead -- claiming a
-# restore there misled a first-time installer into believing a
-# working tool was back (M8R9-07).
+# after the swap. When this run displaced a complete previous
+# install it was restored; on a fresh install there was nothing
+# to restore, so the incomplete install was removed instead --
+# claiming a restore there misled a first-time installer into
+# believing a working tool was back (M8R9-07).
+# C8R10-02: on a mixed-state dir the message names what actually
+# happened per component -- the previous exe restored and the
+# just-installed tool dirs removed, or the other way round -- and
+# never claims a restore for a component that did not exist
+# before this run.
 function Get-RefusalTail {
     param([string]$NextSteps)
-    if ($script:PreviousInstall) {
+    if ($script:PreviousBinary -and $script:PreviousToolDirs) {
         return "The previous install has been restored; $NextSteps"
     }
-    return "There was no previous install to restore; the incomplete install has been removed. $NextSteps"
+    if ((-not $script:PreviousBinary) -and (-not $script:PreviousToolDirs)) {
+        return "There was no previous install to restore; the incomplete install has been removed. $NextSteps"
+    }
+    if ($script:PreviousBinary) {
+        return "The previous binary was restored and the just-installed tool dirs were removed; $NextSteps"
+    }
+    return "The previous tool dirs were restored and the just-installed binary was removed; $NextSteps"
 }
 
 # Get-RollbackPhrase: what Restore-Install is about to do, for
 # messages printed before it runs ("the previous install was
-# restored" / "the incomplete install was removed").
+# restored" / "the incomplete install was removed"). Mixed state
+# (C8R10-02) names the per-component outcome the same way
+# Get-RefusalTail does.
 function Get-RollbackPhrase {
-    if ($script:PreviousInstall) { return "the previous install was restored" }
-    return "the incomplete install was removed"
+    if ($script:PreviousBinary -and $script:PreviousToolDirs) { return "the previous install was restored" }
+    if ((-not $script:PreviousBinary) -and (-not $script:PreviousToolDirs)) { return "the incomplete install was removed" }
+    if ($script:PreviousBinary) { return "the previous binary was restored and the just-installed tool dirs were removed" }
+    return "the previous tool dirs were restored and the just-installed binary was removed"
 }
 # Copy to a temp name and rename over the old binary, like install.sh:
 # Copy-Item truncates the destination in place, so replacing a binary
@@ -940,7 +1014,7 @@ $exeTarget = Join-Path $InstallDir "aixfy.exe"
 # is deleted only once the final --help verification passes
 # (C8R8-01), not after the R-22 gate -- so a final-check refusal can
 # still restore the previous binary.
-if (Test-Path $exeTarget) { Move-Item $exeTarget $oldExe; $script:PreviousInstall = $true }
+if (Test-Path $exeTarget) { Move-Item $exeTarget $oldExe; $script:PreviousBinary = $true }
 try {
     Move-Item $newExe $exeTarget -Force
     $script:SwapStarted = $true
@@ -999,7 +1073,8 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
                 Restore-Install
                 throw
             }
-            $script:PreviousInstall = $true
+            $script:PreviousToolDirs = $true
+            $script:BackedUpToolDirs += $sub
         }
         try {
             Move-Item $newTarget $target
@@ -1008,6 +1083,11 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
             Restore-Install
             throw
         }
+        # C8R10-02: record that this run swapped this dir in --
+        # Restore-Install only touches dirs on this list, so a
+        # dir never reached by a partway swap failure keeps the
+        # old tree.
+        $script:SwappedToolDirs += $sub
         # M-3: the .old backup is NOT deleted here any more. It is
         # kept until the final --help verification passes (C8R8-01),
         # so any refused install -- at the R-22 gate or at the final

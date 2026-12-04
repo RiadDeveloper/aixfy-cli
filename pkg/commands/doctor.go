@@ -457,6 +457,16 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 		{"Relocator jar", d.lib.RelocatorJar, "Rebuild it: cd aixfy-relocator && ./gradlew copyRelocatorJar (or restore tools/aixfy-relocator.jar from git)."},
 		{"R8/D8 jar", d.lib.R8Jar, "Restore optimizers/r8/d8.jar from git."},
 		{"Jetifier jar", d.lib.JetifierJar, "Restore tools/jetifier.jar from git."},
+		// ASM + rt.jar (C8R10-01): the last two jars doctor never
+		// deep-checked — a PK-header garbage body in either
+		// installed with exit 0 and doctor reported a clean bill
+		// of health. asm is live on every --r8 build (the strip
+		// step puts it on the JVM classpath); rt is dormant on
+		// JDK 17 but breaks desugar on a legacy JDK. Both are
+		// validity-checked like the other own jars, so the R-22
+		// invalid-jar filter refuses a corrupt one.
+		{"ASM jar", d.lib.AsmJar, "Restore tools/asm-9.11.1.jar from git."},
+		{"rt.jar", d.lib.RtJar, "Restore tools/rt.jar from git."},
 		{"AixfyC Kotlin compiler jar", d.lib.AixfycJar, "Rebuild it: ./package.sh (or restore compilers/kotlin-compiler/ from git)."},
 		{"Android runtime jar", d.lib.AndroidJarPath, "Restore the tool tree from git."},
 	}

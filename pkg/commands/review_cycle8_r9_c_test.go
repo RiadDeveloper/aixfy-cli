@@ -350,20 +350,31 @@ func TestInstallPs1C8R9GateAarsAndFreshRollback(t *testing.T) {
 		t.Error("install.ps1 --from-dir AAR gate must sit before the copy (C8R9-02)")
 	}
 
-	// M8R9-07 rollback: Restore-Install removes the fresh tree
-	// when no previous install was displaced, and only then —
-	// the flag (not the .old files) decides, so the trap's
-	// second Restore-Install call on a rethrown swap failure
-	// cannot mistake the restored install for a fresh one.
+	// M8R9-07 rollback: Restore-Install removes the just-installed
+	// components when no previous install was displaced, and only
+	// those -- the per-component flags (not the .old files)
+	// decide, so the trap's second Restore-Install call on a
+	// rethrown swap failure cannot mistake the restored install
+	// for a fresh one. (C8R10-02: the single PreviousInstall flag
+	// is now the separate PreviousBinary / PreviousToolDirs
+	// flags, and Restore-Install removes per component instead
+	// of calling Remove-FreshInstall.)
 	for _, want := range []string{
-		"function Remove-FreshInstall {",
-		"if ((-not $script:PreviousInstall) -and $script:SwapStarted) {",
-		"$script:PreviousInstall = $true",
+		"if ($script:SwappedToolDirs -notcontains $sub) { continue }",
+		"if ($script:BackedUpToolDirs -contains $sub) {",
+		"if ($script:PreviousBinary) {",
+		"$script:PreviousBinary = $true",
+		"$script:PreviousToolDirs = $true",
+		"$script:SwappedToolDirs += $sub",
+		"$script:BackedUpToolDirs += $sub",
 		"$script:SwapStarted = $true",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("install.ps1 fresh-install rollback (M8R9-07) is missing %q", want)
 		}
+	}
+	if strings.Contains(text, "Remove-FreshInstall") || strings.Contains(text, "PreviousInstall") {
+		t.Error("install.ps1 still references the removed single-flag fresh-install rollback (M8R9-07 / C8R10-02)")
 	}
 	restoreIdx := strings.Index(text, "function Restore-Install {")
 	if restoreIdx < 0 {
@@ -374,8 +385,8 @@ func TestInstallPs1C8R9GateAarsAndFreshRollback(t *testing.T) {
 		t.Fatal("install.ps1 Restore-Install has no end")
 	}
 	restoreBody := text[restoreIdx : restoreIdx+restoreEnd]
-	if !strings.Contains(restoreBody, "Remove-FreshInstall") {
-		t.Error("install.ps1 Restore-Install (M8R9-07) must call Remove-FreshInstall for a refused fresh install")
+	if !strings.Contains(restoreBody, "Restore-ManifestBackup") || !strings.Contains(restoreBody, "Restore-Exe") {
+		t.Error("install.ps1 Restore-Install (M8R9-07) must restore the manifest backup and the previous exe")
 	}
 
 	// M8R9-07 messages: the refusal wording is conditional —

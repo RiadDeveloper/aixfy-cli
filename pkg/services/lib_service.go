@@ -1110,6 +1110,47 @@ func (ls *LibService) CategoryCheckJar() (string, error) {
 	return path, nil
 }
 
+// AsmJar resolves tools/asm-9.11.1.jar — the ASM library the R8
+// debug-attribute strip (runStripTool), deannotateSources and
+// obfuscate_strings all put on a JVM classpath. It is verified
+// against the signed tools manifest like the other own jars
+// (verifyOwnJar warns and proceeds when the manifest has no
+// entry for it, e.g. a stale install). There is no CacheBox
+// fallback: the jar ships only in the tool tree, never as a
+// Maven artifact. Doctor checks it (C8R10-01): a body-corrupt
+// asm jar used to install with exit 0 and fail only later, at
+// the first --r8 build.
+func (ls *LibService) AsmJar() (string, error) {
+	path, err := ls.fs.ResolveFilePath("tools", "asm-9.11.1.jar")
+	if err != nil {
+		return "", err
+	}
+	if err := ls.verifyOwnJar(path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// RtJar resolves tools/rt.jar — the desugar bootclasspath
+// fallback for a JDK-8-layout JDK (the build falls back to it
+// when the JDK carries neither jmods/java.base.jmod nor its own
+// rt.jar). Verified against the signed tools manifest like the
+// other own jars; no CacheBox fallback — it ships only in the
+// tool tree. Doctor checks it (C8R10-01): on the supported JDK
+// 17 the bundled rt.jar is dormant, but a corrupt one is still
+// refused at install time rather than left to break desugar on
+// a legacy JDK.
+func (ls *LibService) RtJar() (string, error) {
+	path, err := ls.fs.ResolveFilePath("tools", "rt.jar")
+	if err != nil {
+		return "", err
+	}
+	if err := ls.verifyOwnJar(path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
 func (ls *LibService) R8Jar() (string, error) {
 	// NEW-16: the signed tools manifest was regenerated +
 	// re-signed from the current tree (release.sh --dry-run,

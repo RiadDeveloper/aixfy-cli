@@ -659,6 +659,31 @@ is_valid_jar_file() {
   [ "$(head -c 2 -- "$1" 2>/dev/null)" = "PK" ]
 }
 
+# is_deep_valid_jar_file <path>: full zip validity, not just the
+# 2-byte "PK" prefix — the whole central directory must parse
+# and every entry's CRC must check out (C8R10-01). A PK-header
+# garbage body passes is_valid_jar_file above, so the jars that
+# need this get it in the --from-dir gate, before any copy
+# happens. python3's zipfile is the reader: it also accepts a
+# valid empty zip, which `unzip -t` warns on (exit 1) — and a
+# valid empty zip is a legal jar shape the gate must not refuse.
+# Without python3 there is no deep check here: the 2-byte verdict
+# stands, and doctor's deep check at the R-22 gate below is the
+# backstop, so a corrupt jar is still refused, just later.
+is_deep_valid_jar_file() {
+  is_valid_jar_file "$1" || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import sys, zipfile
+try:
+    z = zipfile.ZipFile(sys.argv[1])
+    sys.exit(1 if z.testzip() else 0)
+except Exception:
+    sys.exit(1)' "$1" 2>/dev/null
+  else
+    return 0
+  fi
+}
+
 # check_stage_symlinks: fail loudly when the extracted stage holds
 # any symlink (C3-L5). Plain `unzip -q -o` restores symlink entries
 # from a release archive, and the stage is copied into place with
@@ -978,6 +1003,24 @@ if [ -n "$FROM_DIR" ]; then
       invalid_jars="$invalid_jars $jar (not a valid jar file)"
     fi
   done
+  # C8R10-01: tools/asm-9.11.1.jar and tools/rt.jar are the last
+  # two jars neither this gate nor doctor deep-checked — a
+  # PK-header garbage body passed the 2-byte check above and
+  # installed with exit 0, failing only later (asm breaks every
+  # --r8 build's strip step; rt breaks desugar on a legacy JDK).
+  # Deep-check both here, so a body-corrupt one is refused at
+  # the gate, before any copy happens; doctor's checkToolJars
+  # lines are the R-22 backstop for the same files. Only jars
+  # that exist, are non-empty and pass the 2-byte check reach
+  # the deep check — a missing or empty one is already recorded
+  # above, and must not be reported twice.
+  for jar in "tools/asm-9.11.1.jar" "tools/rt.jar"; do
+    if [ -f "$FROM_DIR/$jar" ] && [ -s "$FROM_DIR/$jar" ] && is_valid_jar_file "$FROM_DIR/$jar"; then
+      if ! is_deep_valid_jar_file "$FROM_DIR/$jar"; then
+        invalid_jars="$invalid_jars $jar (not a valid jar file)"
+      fi
+    fi
+  done
   # The kotlin-compiler jar is checked by glob, not by versioned
   # name, and the Xtend driver jar by glob too — same as
   # package.sh step 5. runtime/ is a whole tree: require at least
@@ -1167,17 +1210,31 @@ MANIFEST_BAK=false
 MANIFEST_SIG_BAK=false
 MANIFEST_INSTALLED=false
 MANIFEST_SIG_INSTALLED=false
-# M8R9-07 rollback state. Whether this run displaced a previous
-# install (moved the old binary or any tool dir aside): the
-# rollback below restores it when one existed, and removes the
-# just-installed tree when none did — a fresh install refused
-# after the swap used to leave the new (broken) tree in place
-# while claiming the previous install had been restored, when
-# there was no previous install at all. ICON_INSTALLED tracks
-# whether this run installed the shipped icon (only when none
-# existed yet), so the fresh-install removal knows to take it
-# back too.
-PREVIOUS_INSTALL=false
+# C8R10-02 rollback state. The previous binary and the previous
+# tool dirs are tracked SEPARATELY now — one boolean for both was
+# the M8R9-07 shape, and it lied on a mixed-state install dir:
+# tool-dirs-without-a-binary left the foreign binary (and the new
+# icon) installed while claiming "the previous install has been
+# restored", and a binary-without-tool-dirs left the corrupt new
+# tool tree under the restored binary with the same message.
+# PREVIOUS_BINARY is set when this run moved the old binary aside;
+# PREVIOUS_TOOL_DIRS when it moved any tool dir aside.
+# SWAPPED_TOOL_DIRS lists the tool dirs this run actually swapped
+# in, and BACKED_UP_TOOL_DIRS the ones among them that had a
+# previous copy moved aside — a dir that was never reached (a
+# swap-loop failure partway) still holds the old tree and must be
+# left alone, not removed, and a dir already restored by an
+# earlier rollback call must not be mistaken for a fresh one: the
+# flags, not the .old files, decide what the rollback does.
+# BINARY_SWAPPED is set once the new binary is in place.
+# ICON_INSTALLED tracks whether this run installed the shipped
+# icon (only when none existed yet), so the rollback knows to take
+# it back too.
+PREVIOUS_BINARY=false
+PREVIOUS_TOOL_DIRS=false
+SWAPPED_TOOL_DIRS=""
+BACKED_UP_TOOL_DIRS=""
+BINARY_SWAPPED=false
 ICON_INSTALLED=false
 
 # restore_manifest_backup: put the manifest (+sig) back the way
@@ -1220,67 +1277,83 @@ rollback_binary() {
 # .old found is safe. Best effort throughout: one unrestorable
 # entry must not stop the rest, and the failure is reported, not
 # hidden.
+# C8R10-02: each component is restored or removed on its own
+# record — a tool dir (or the binary) this run installed fresh,
+# with no previous copy to restore, is taken back instead of left
+# in place; a dir this run never swapped is left alone. So a
+# refused install over a mixed-state dir leaves exactly what was
+# there before: the previous binary and/or tool dirs restored,
+# nothing of this run's left behind. The fresh-install case is
+# the same logic with nothing to restore (M8R9-07 holds).
 rollback_install() {
   for sub in platform runtime compilers optimizers tools; do
-    if [ -d "$INSTALL_DIR/$sub.old" ]; then
-      rm -rf "$INSTALL_DIR/$sub"
-      if ! mv "$INSTALL_DIR/$sub.old" "$INSTALL_DIR/$sub"; then
-        echo "Error: ROLLBACK FAILED — could not restore the previous $sub/ from $sub.old. The install under $INSTALL_DIR is incomplete; restore $sub.old by hand or reinstall."
-      fi
-    fi
+    case " $SWAPPED_TOOL_DIRS " in
+      *" $sub "*) ;;
+      *) continue ;;
+    esac
+    case " $BACKED_UP_TOOL_DIRS " in
+      *" $sub "*)
+        # This dir had a previous copy, moved aside to .old: put
+        # it back. A missing .old means an earlier rollback call
+        # already restored it — leave the restored dir alone.
+        if [ -d "$INSTALL_DIR/$sub.old" ]; then
+          rm -rf "$INSTALL_DIR/$sub"
+          if ! mv "$INSTALL_DIR/$sub.old" "$INSTALL_DIR/$sub"; then
+            echo "Error: ROLLBACK FAILED — could not restore the previous $sub/ from $sub.old. The install under $INSTALL_DIR is incomplete; restore $sub.old by hand or reinstall."
+          fi
+        fi
+        ;;
+      *)
+        # No previous copy of this dir existed — this run
+        # installed it fresh, so take it back (C8R10-02).
+        rm -rf "$INSTALL_DIR/$sub"
+        ;;
+    esac
   done
   restore_manifest_backup
-  rollback_binary
-  if ! $PREVIOUS_INSTALL; then
-    # M8R9-07: a fresh install has no previous install to
-    # restore — the refused install must not leave its tree
-    # behind (a foreign binary answering as `aixfy` on PATH).
-    # When PREVIOUS_INSTALL is true the restores above already
-    # put the old tree back, so nothing is removed then.
-    remove_fresh_install
+  if $PREVIOUS_BINARY; then
+    rollback_binary
+  elif $BINARY_SWAPPED; then
+    # No previous binary existed — the binary in place is this
+    # run's, so take it back (C8R10-02).
+    rm -f "$INSTALL_DIR/aixfy"
   fi
-}
-
-# remove_fresh_install: remove the tree this run installed, for
-# a refused install with no previous install to restore
-# (M8R9-07). Only the distribution's own files are removed
-# (binary, icon when this run installed it, and the managed tool
-# dirs); anything else under the install root is left alone —
-# including user data (dependencies/, cache/). When
-# PREVIOUS_INSTALL is false no tool dir or binary existed before
-# the swap, so every one present was installed by this run. A
-# manifest this run installed is already gone
-# (restore_manifest_backup removes it when no backup exists); a
-# restored previous manifest is left alone.
-remove_fresh_install() {
-  for sub in platform runtime compilers optimizers tools; do
-    rm -rf "$INSTALL_DIR/$sub"
-  done
-  rm -f "$INSTALL_DIR/aixfy"
-  if ! $MANIFEST_BAK; then rm -f "$INSTALL_DIR/.aixfy-tools-manifest.json"; fi
-  if ! $MANIFEST_SIG_BAK; then rm -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"; fi
   if $ICON_INSTALLED; then rm -f "$INSTALL_DIR/icon.png"; fi
 }
 
 # refusal_tail <next-steps>: the closing sentence of a refusal
-# message after the swap. When this run displaced a previous
-# install it was restored; on a fresh install there was nothing
-# to restore, so the incomplete install was removed instead —
-# claiming a restore there misled a first-time installer into
-# believing a working tool was back (M8R9-07).
+# message after the swap. When this run displaced a complete
+# previous install it was restored; on a fresh install there was
+# nothing to restore, so the incomplete install was removed
+# instead — claiming a restore there misled a first-time
+# installer into believing a working tool was back (M8R9-07).
+# C8R10-02: on a mixed-state dir the message names what actually
+# happened per component — the previous binary restored and the
+# just-installed tool dirs removed, or the other way round — and
+# never claims a restore for a component that did not exist
+# before this run.
 refusal_tail() {
-  if $PREVIOUS_INSTALL; then
+  if $PREVIOUS_BINARY && $PREVIOUS_TOOL_DIRS; then
     printf 'The previous install has been restored; %s' "$1"
-  else
+  elif ! $PREVIOUS_BINARY && ! $PREVIOUS_TOOL_DIRS; then
     printf 'There was no previous install to restore; the incomplete install has been removed. %s' "$1"
+  elif $PREVIOUS_BINARY; then
+    printf 'The previous binary was restored and the just-installed tool dirs were removed; %s' "$1"
+  else
+    printf 'The previous tool dirs were restored and the just-installed binary was removed; %s' "$1"
   fi
 }
 
 # _rollback_action: what rollback_install is about to do, for
 # messages printed before it runs ("restoring the previous
-# install" / "removing the incomplete install").
+# install" / "removing the incomplete install"). Mixed state
+# (C8R10-02) names the per-component outcome the same way
+# refusal_tail does.
 _rollback_action() {
-  if $PREVIOUS_INSTALL; then printf 'restoring the previous install'; else printf 'removing the incomplete install'; fi
+  if $PREVIOUS_BINARY && $PREVIOUS_TOOL_DIRS; then printf 'restoring the previous install';
+  elif ! $PREVIOUS_BINARY && ! $PREVIOUS_TOOL_DIRS; then printf 'removing the incomplete install';
+  elif $PREVIOUS_BINARY; then printf 'restoring the previous binary and removing the just-installed tool dirs';
+  else printf 'restoring the previous tool dirs and removing the just-installed binary'; fi
 }
 # Copy to a temp name and rename over the old binary: cp truncates
 # the destination in place, so replacing a binary that is currently
@@ -1301,8 +1374,9 @@ chmod 755 "$INSTALL_DIR/aixfy.new"
 # is deleted only once the final --help verification passes
 # (C8R8-01), not after the R-22 gate — so a final-check refusal can
 # still restore the previous binary.
-if [ -f "$INSTALL_DIR/aixfy" ]; then mv "$INSTALL_DIR/aixfy" "$INSTALL_DIR/aixfy.old"; PREVIOUS_INSTALL=true; fi
+if [ -f "$INSTALL_DIR/aixfy" ]; then mv "$INSTALL_DIR/aixfy" "$INSTALL_DIR/aixfy.old"; PREVIOUS_BINARY=true; fi
 mv "$INSTALL_DIR/aixfy.new" "$INSTALL_DIR/aixfy"
+BINARY_SWAPPED=true
 # The shipped icon is installed only when there is none yet: in a
 # portable install the user's own default icon lives at this same
 # path (<install root>/icon.png), and reinstalling must not clobber it.
@@ -1347,7 +1421,8 @@ for sub in platform runtime compilers optimizers tools; do
         rollback_install
         exit 1
       fi
-      PREVIOUS_INSTALL=true
+      PREVIOUS_TOOL_DIRS=true
+      BACKED_UP_TOOL_DIRS="$BACKED_UP_TOOL_DIRS $sub"
     fi
     if ! mv "$INSTALL_DIR/$sub.new" "$INSTALL_DIR/$sub"; then
       echo "Error: failed to install $sub/."
@@ -1355,6 +1430,10 @@ for sub in platform runtime compilers optimizers tools; do
       rollback_install
       exit 1
     fi
+    # C8R10-02: record that this run swapped this dir in — the
+    # rollback above only touches dirs on this list, so a dir
+    # never reached by a partway swap failure keeps the old tree.
+    SWAPPED_TOOL_DIRS="$SWAPPED_TOOL_DIRS $sub"
     # M-3: the .old backup is NOT deleted here any more. It is kept
     # until the final --help verification passes (C8R8-01), so any
     # refused install — at the R-22 gate or at the final check —
