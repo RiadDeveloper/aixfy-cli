@@ -90,6 +90,15 @@ func runClassesCommand(file, filter string) int {
 		fmt.Fprintf(os.Stderr, "aixfy classes: no class matching %q in %s (%d classes total)\n", filter, file, len(names))
 		return 1
 	}
+	// B8R7-01: with a filter the summary used to print the file
+	// total as if it were the listed count — the list above it
+	// holds only the matches. Report the shown count, with the
+	// total in parentheses (mirroring the no-match wording);
+	// unfiltered runs keep the plain total.
+	if filter != "" {
+		fmt.Fprintf(os.Stderr, "%d classes matching %q in %s (%d total)\n", shown, filter, file, len(names))
+		return 0
+	}
 	fmt.Fprintf(os.Stderr, "%d classes in %s\n", len(names), file)
 	return 0
 }
