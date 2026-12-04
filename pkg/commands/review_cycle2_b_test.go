@@ -296,9 +296,23 @@ func TestCycle2B_IntellijLibFileNameCollision(t *testing.T) {
 		t.Fatal(err)
 	}
 	dc := testDepsCommand(t, dir)
+	// The writer skips jars that do not exist on disk (B8R3-01), so
+	// the fixture jars must be real files — the collision under test
+	// is the folded filename, not the jar paths.
+	fixtureLibs := filepath.Join(dir, "libs")
+	if err := os.MkdirAll(fixtureLibs, 0755); err != nil {
+		t.Fatal(err)
+	}
+	fooJar := filepath.Join(fixtureLibs, "foo-1.0.jar")
+	foo2Jar := filepath.Join(fixtureLibs, "foo2-1.0.jar")
+	for _, p := range []string{fooJar, foo2Jar} {
+		if err := os.WriteFile(p, []byte("fake jar"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ext := []resolver.Artifact{
-		{Coordinate: "com.example:foo:1.0", ArtifactFile: "/libs/foo-1.0.jar", Packaging: "jar"},
-		{Coordinate: "com:example.foo:1.0", ArtifactFile: "/libs/foo2-1.0.jar", Packaging: "jar"},
+		{Coordinate: "com.example:foo:1.0", ArtifactFile: fooJar, Packaging: "jar"},
+		{Coordinate: "com:example.foo:1.0", ArtifactFile: foo2Jar, Packaging: "jar"},
 	}
 	if err := dc.updateIntellijLibIndex(nil, ext); err != nil {
 		t.Fatalf("updateIntellijLibIndex: %v", err)
@@ -386,9 +400,18 @@ func TestCycle2B_IntellijPruneKeepsHandAddedLib(t *testing.T) {
 		t.Fatal("stale aixfy-generated library file survived the sync")
 	}
 	// And a file the tool generates now carries the marker, so a
-	// later sync can tell it apart from a hand-added one.
+	// later sync can tell it apart from a hand-added one. The
+	// writer skips jars that do not exist on disk (B8R3-01), so
+	// the fixture jar must be a real file.
+	fooJar := filepath.Join(dir, "libs", "foo-1.0.jar")
+	if err := os.MkdirAll(filepath.Dir(fooJar), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fooJar, []byte("fake jar"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	ext := []resolver.Artifact{
-		{Coordinate: "com.example:foo:1.0", ArtifactFile: "/libs/foo-1.0.jar", Packaging: "jar"},
+		{Coordinate: "com.example:foo:1.0", ArtifactFile: fooJar, Packaging: "jar"},
 	}
 	if err := dc.updateIntellijLibIndex(nil, ext); err != nil {
 		t.Fatalf("updateIntellijLibIndex: %v", err)
