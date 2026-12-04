@@ -162,6 +162,13 @@ func TestHelpBogusSubtopicExitsOne(t *testing.T) {
 // ("--help --bogus") still fails loudly via Cobra; and "help
 // build --help" keeps printing the help command's own help
 // (out of scope, per the finding).
+//
+// B8R12-01 / D8R12-01 (review cycle 8 round 12): the same junk
+// spelled before the flag ("build bogus --help") was still
+// silently dropped — the scan only covered junk after --help.
+// It now exits 1 too, naming the rejected positionals, while a
+// positional the command accepts ("create Foo --help") still
+// exits 0.
 func TestHelpFlagJunkExitsOne(t *testing.T) {
 	for _, args := range [][]string{
 		{"build", "--help", "bogus"},
@@ -227,6 +234,14 @@ func TestHelpFlagJunkExitsOne(t *testing.T) {
 		// whose value follows it.
 		{"build", "--help", "--force"},
 		{"build", "--help", "--against", "foo"},
+		// B8R12-01 / D8R12-01: a positional before --help that
+		// the command accepts stays exit 0 — including one that
+		// spells the command name itself.
+		{"create", "Foo", "--help"},
+		{"create", "create", "--help"},
+		{"migrate", "rush", "extra", "--help"},
+		{"check", "a.aix", "--help"},
+		{"diff", "a.aix", "b.aix", "--help"},
 	} {
 		root := newRootCmd()
 		root.SetOut(io.Discard)
@@ -234,6 +249,57 @@ func TestHelpFlagJunkExitsOne(t *testing.T) {
 		root.SetArgs(args)
 		if code := runRootCmd(root); code != 0 {
 			t.Fatalf("aixfy %v: exit code %d, want 0", args, code)
+		}
+	}
+
+	// B8R12-01 / D8R12-01 (review cycle 8 round 12): the same
+	// junk spelled BEFORE the flag ("build bogus --help") used to
+	// print the help and exit 0 — the B8R11-01 scan only covered
+	// junk after --help/-h. It now exits 1 with the same
+	// unknown-help-topic error, naming the rejected positionals
+	// space-joined (the whole list the command's Args validator
+	// rejects, e.g. "Foo Bar" for create). A flag value before
+	// --help must not hide the junk, and junk on both sides of
+	// the flag is reported together.
+	for _, tc := range []struct {
+		args []string
+		junk string
+	}{
+		{[]string{"build", "bogus", "--help"}, "bogus"},
+		{[]string{"version", "extra", "--help"}, "extra"},
+		{[]string{"deps", "bogus", "--help"}, "bogus"},
+		{[]string{"deps", "tree", "widget", "--help"}, "widget"},
+		{[]string{"create", "Foo", "Bar", "--help"}, "Foo Bar"},
+		{[]string{"check", "a", "b", "--help"}, "a b"},
+		{[]string{"diff", "a", "b", "c", "--help"}, "a b c"},
+		{[]string{"add", "Foo", "Bar", "--help"}, "Foo Bar"},
+		{[]string{"sync", "build", "bogus", "--help"}, "bogus"},
+		{[]string{"build", "--against", "foo", "bogus", "--help"}, "bogus"},
+		{[]string{"completion", "bash", "extra", "--help"}, "extra"},
+		{[]string{"migrate", "zzz-no-such-target", "--help"}, "zzz-no-such-target"},
+		{[]string{"migrate", "a", "b", "c", "--help"}, "a b c"},
+		{[]string{"build", "bogus", "--help", "extra"}, "bogus extra"},
+		// A persistent flag before the subcommand must not hide
+		// the junk, and a path word is not a positional.
+		{[]string{"--dir", "/tmp", "build", "bogus", "--help"}, "bogus"},
+		// --help=false is not help: the positional after it is
+		// still junk on the help path the trailing --help opens.
+		{[]string{"build", "--help=false", "bogus", "--help"}, "bogus"},
+	} {
+		root := newRootCmd()
+		var outBuf, errBuf bytes.Buffer
+		root.SetOut(&outBuf)
+		root.SetErr(&errBuf)
+		root.SetArgs(tc.args)
+		if code := runRootCmd(root); code != 1 {
+			t.Fatalf("aixfy %v: exit code %d, want 1", tc.args, code)
+		}
+		combined := outBuf.String() + errBuf.String()
+		if !strings.Contains(combined, "unknown help topic") || !strings.Contains(combined, tc.junk) {
+			t.Fatalf("aixfy %v: output does not name the junk %q:\n%s", tc.args, tc.junk, combined)
+		}
+		if strings.Contains(outBuf.String(), "Usage:") {
+			t.Fatalf("aixfy %v: help was printed despite the junk:\n%s", tc.args, combined)
 		}
 	}
 

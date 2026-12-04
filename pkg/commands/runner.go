@@ -82,15 +82,27 @@ func noPositionalArgs(cmd *cobra.Command, args []string) error {
 // there is no help flag or no junk after it). The help command
 // itself is exempt: "help build --help" keeps printing the help
 // command's own help, per the finding (out of scope).
+//
+// B8R12-01 / D8R12-01: the same junk spelled before the flag
+// ("build bogus --help") still printed the help and exited 0 —
+// the pre-flag tokens were only walked to skip flag values, so a
+// positional before --help never reached the scan. The check now
+// collects those too and reports the ones the resolved command's
+// own Args validator would reject, so both spellings of the same
+// typo agree; a positional the command accepts ("create Foo
+// --help", "migrate rush <path> --help") still exits 0.
 
 // helpFlagJunk scans args for a --help/-h flag and returns the
-// positional junk after it, space-joined like the B8R10-02
-// message. Tokens before the help flag are only walked to skip
-// flag values (a value may itself look like a flag: "build
-// --against --help" must not mistake "--help" for the help flag,
-// and "build --help --against foo" must not mistake "foo" for
-// junk); command-path words and pre-help positionals are not
-// this check's business.
+// positional junk on the help path, space-joined like the
+// B8R10-02 message: the junk after the flag, plus any positional
+// before it that the resolved command would reject. Tokens
+// before the help flag are walked to skip flag values (a value
+// may itself look like a flag: "build --against --help" must not
+// mistake "--help" for the help flag, and "build --help --against
+// foo" must not mistake "foo" for junk); command-path words are
+// consumed in order and are not positionals ("deps tree --help"
+// carries "deps" and "tree" as path words, not as the tree
+// command's arguments).
 func helpFlagJunk(cmd *cobra.Command, args []string) string {
 	if cmd.Name() == "help" {
 		return ""
@@ -98,6 +110,9 @@ func helpFlagJunk(cmd *cobra.Command, args []string) string {
 	helpSeen := false
 	afterDashDash := false
 	var junk []string
+	var pre []string
+	pathWords := strings.Fields(strings.TrimPrefix(cmd.CommandPath(), "aixfy"))
+	pathIdx := 0
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if helpSeen {
@@ -135,8 +150,55 @@ func helpFlagJunk(cmd *cobra.Command, args []string) string {
 			i += helpFlagValueSkip(cmd, arg)
 			continue
 		}
+		// A positional before the help flag: a command-path
+		// word is not one, so consume the path words in
+		// order and collect the rest.
+		if pathIdx < len(pathWords) && arg == pathWords[pathIdx] {
+			pathIdx++
+			continue
+		}
+		pre = append(pre, arg)
+	}
+	if !helpSeen {
+		return ""
+	}
+	if bad := rejectedPreHelpPositionals(cmd, pre); bad != "" {
+		junk = append([]string{bad}, junk...)
 	}
 	return strings.Join(junk, " ")
+}
+
+// rejectedPreHelpPositionals reports the pre-help positionals the
+// resolved command would reject on the non-help path,
+// space-joined ("" when it would accept them all). With an Args
+// validator that is the validator itself — every Args validator
+// in this tree is a pure length check, so calling it here has no
+// side effects. Two parent commands carry no Args validator
+// because their arguments go through Run instead: deps rejects
+// any argument in its RunE, so any pre-help positional is junk
+// there; migrate accepts 0–2 path arguments, so a positional is
+// junk only when it names no migration target, exactly as the
+// non-help path would fail it (pickMigrateTarget, which only
+// stats the filesystem). The root never reaches here with a
+// pre-help positional — Cobra's Find rejects it first via
+// legacyArgs — so the fallthrough only ever fires for deps.
+func rejectedPreHelpPositionals(cmd *cobra.Command, pre []string) string {
+	if len(pre) == 0 {
+		return ""
+	}
+	if cmd.Args != nil {
+		if err := cmd.Args(cmd, pre); err != nil {
+			return strings.Join(pre, " ")
+		}
+		return ""
+	}
+	if cmd.Name() == "migrate" {
+		if pickMigrateTarget(getCwd(), pre).kind == "" {
+			return strings.Join(pre, " ")
+		}
+		return ""
+	}
+	return strings.Join(pre, " ")
 }
 
 // helpBoolValue parses a --help=<value> / -h=<value> the way
@@ -554,9 +616,12 @@ Simply type aixfy help [path to command] for full details.`,
 	// B8R11-01: reject a positional after --help/-h. Cobra prints
 	// help and exits 0 as soon as the help flag is set, before
 	// Args validation runs — so without this the junk is silently
-	// dropped. The help func is the one hook Cobra calls with the
-	// full arg list on that path (ExecuteC invokes it with the
-	// resolved command and the original args on ErrHelp, and
+	// dropped. B8R12-01 / D8R12-01 extended it to a positional
+	// before the flag ("build bogus --help"), which helpFlagJunk
+	// now validates against the resolved command's own Args
+	// validator. The help func is the one hook Cobra calls with
+	// the full arg list on that path (ExecuteC invokes it with
+	// the resolved command and the original args on ErrHelp, and
 	// Help() with empty args, which never trips the scan). On
 	// junk it prints the error once — same wording as the
 	// B8R10-02 help-topic error — records it in an annotation
