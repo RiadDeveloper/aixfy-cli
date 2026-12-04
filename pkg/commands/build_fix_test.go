@@ -250,6 +250,10 @@ func TestIncrementComponentVersionsFilename(t *testing.T) {
 // every build, so without the last-built version as a floor the bump
 // always yields base+1 (1 -> 2, 2, 2, ...). With a last build at
 // version 5, a fresh version 1 must bump to 6, not 2.
+// A8-02: the floor is the recorded COMPONENT version, not the
+// package version — the record here carries package version "1.0"
+// alongside component version 5, and the bump must still count
+// from 5.
 func TestIncrementComponentVersionsCumulative(t *testing.T) {
 	dir := t.TempDir()
 	fs, err := services.NewFileService(dir, services.NewLogger())
@@ -264,7 +268,7 @@ func TestIncrementComponentVersionsCumulative(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fs.BuildRawDir(), "components.json"), []byte(comps), 0644); err != nil {
 		t.Fatalf("write components.json: %v", err)
 	}
-	if err := buildstate.WriteLastBuild(fs, buildstate.LastBuild{Version: "5", Fingerprint: "x"}); err != nil {
+	if err := buildstate.WriteLastBuild(fs, buildstate.LastBuild{Version: "1.0", ComponentVersion: "5", Fingerprint: "x"}); err != nil {
 		t.Fatalf("write last build: %v", err)
 	}
 	ver, err := bc.incrementComponentVersions()

@@ -44,6 +44,18 @@ type LastBuild struct {
 	// verifying by existence only.
 	AixSize   int64  `json:"aixSize,omitempty"`
 	AixSHA256 string `json:"aixSha256,omitempty"`
+	// ComponentVersion is the version of the first component as
+	// bumped by the last auto_version build (A8-02). It is the
+	// floor incrementComponentVersions counts up from, recorded
+	// separately from Version on purpose: Version holds
+	// cfg.Version, which is the aixfy.yml PACKAGE version
+	// ("1.0" in every new project) whenever auto_version was
+	// off — using it as the component floor bumped a component
+	// version 1 to "1.1" on the first build after enabling
+	// auto_version. Empty when no auto_version build has ever
+	// recorded one; then the bump counts from the annotation
+	// base alone.
+	ComponentVersion string `json:"componentVersion,omitempty"`
 }
 
 // HashFile returns the size and hex SHA-256 of a file's contents.

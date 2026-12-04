@@ -924,6 +924,11 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		return 1
 	}
 
+	// A8-02: the component version this build bumped to (the
+	// auto_version floor for the NEXT build, recorded in
+	// last-build.json separately from the package version).
+	// Empty when auto_version is off or nothing was bumped.
+	componentVersion := ""
 	if cfg.AutoVersion {
 		if newVersion, err := bc.incrementComponentVersions(); err != nil {
 			bc.catchAndStop(err)
@@ -932,6 +937,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			// The output filename (versioned_aix) must use the
 			// bumped version, not the pre-bump aixfy.yml version.
 			cfg.Version = newVersion
+			componentVersion = newVersion
 		}
 	}
 
@@ -1237,10 +1243,23 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		} else {
 			bc.lgr.Dbg(fmt.Sprintf("Could not recompute the build fingerprint after the build (%v); recording the pre-build fingerprint instead.", postErr))
 		}
+		// A8-02: record the component version separately from
+		// the package version (see the field comment in
+		// buildstate.LastBuild). A build that did not bump
+		// carries the previous record's component version
+		// forward, so turning auto_version off for one build
+		// does not wipe the floor the next auto build counts
+		// up from.
+		if componentVersion == "" {
+			if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil {
+				componentVersion = st.ComponentVersion
+			}
+		}
 		lastBuild := buildstate.LastBuild{
-			Version:     cfg.Version,
-			Fingerprint: recordFp,
-			AixFile:     bc.outputAix,
+			Version:          cfg.Version,
+			Fingerprint:      recordFp,
+			AixFile:          bc.outputAix,
+			ComponentVersion: componentVersion,
 		}
 		if size, sha, err := buildstate.HashFile(bc.outputAix); err == nil {
 			lastBuild.AixSize = size
@@ -4503,15 +4522,25 @@ func (bc *BuildCommand) warnIfShrinkerLostKotlinMetadata(artJarPath string, snap
 		}
 		if len(post) == 0 {
 			bc.lgr.Warn(fmt.Sprintf("kotlin-reflect is present but the %s output carries no @Metadata on any class, although %d class(es) carried it before shrinking — the shrinker dropped the Kotlin metadata, so reflection over Kotlin classes (for example ::class.members or findAnnotation) will find nothing; the kept names in the shrinker rules did not survive, please report this build", shrinker, snap.metadataClasses))
-			return
+			// A8-01: do NOT return here — the @Serializable
+			// backstop below must still run. Total loss is
+			// exactly when it matters most: it names the
+			// @Serializable classes that lost their @Metadata
+			// (and whether they also lost the marker), which
+			// this generic warning cannot. Only the A6-M2
+			// member check below needs surviving @Metadata
+			// classes, so that section alone is guarded on
+			// len(post) instead.
 		}
 		// A6-M2 member-level backstop, for the classes the
 		// -keep rules protect (non-stdlib @Metadata classes).
 		// A class that lost its @Metadata entirely is already
 		// covered above by the class-level check only when
 		// none survives; here a surviving class is checked
-		// member by member.
-		if len(snap.metadataMembers) > 0 {
+		// member by member. Guarded on len(post): with no
+		// surviving @Metadata class there is nothing to
+		// compare members against (A8-01).
+		if len(post) > 0 && len(snap.metadataMembers) > 0 {
 			postSet := make(map[string]bool, len(post))
 			for _, cls := range post {
 				postSet[cls] = true
@@ -5718,13 +5747,20 @@ func (bc *BuildCommand) incrementComponentVersions() (string, error) {
 	// @DesignerComponent version in the sources) on every build,
 	// so bumping the fresh value alone always yields base+1
 	// (1 -> 2, 2, 2, ...) — the version never moves past the
-	// first bump. The last built version (recorded in
-	// last-build.json) is the floor: bump from whichever base is
-	// higher, so 2 -> 3 -> 4 ...; raising the base in the sources
-	// still wins when it passes the last built version.
+	// first bump. The last built COMPONENT version (recorded in
+	// last-build.json's componentVersion, A8-02) is the floor:
+	// bump from whichever base is higher, so 2 -> 3 -> 4 ...;
+	// raising the base in the sources still wins when it passes
+	// the last built version. The record's version field must
+	// NOT be the floor: it holds the aixfy.yml package version
+	// ("1.0" in every new project) whenever auto_version was
+	// off, and comparing a component version against it bumped
+	// 1 to "1.1" on the first build after enabling auto_version.
+	// When no component version was ever recorded, there is no
+	// floor — bump from the annotation base alone.
 	lastBuilt := ""
 	if st, err := buildstate.ReadLastBuild(bc.fs); err == nil && st != nil {
-		lastBuilt = st.Version
+		lastBuilt = st.ComponentVersion
 	}
 	bumpVersion := func(v interface{}) interface{} {
 		if lastBuilt != "" && compareVersions(formatVersion(v), lastBuilt) < 0 {
