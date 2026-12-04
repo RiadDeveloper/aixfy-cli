@@ -142,16 +142,29 @@ jobs:
           # Throwaway keys only: the real signing keys never exist in CI.
           # This exercises scripts/release.sh end to end (cross-compile,
           # tools archive, manifest + Ed25519 signature + smoke tests).
-          # C8R3-01: the release flow signs manifests only (Ed25519 pair
-          # + hmac-kid), so no jarsigner keystore is generated here —
-          # release.sh no longer demands one.
           KEYDIR=$(mktemp -d)
           openssl genpkey -algorithm ed25519 -out "$KEYDIR/ed25519-private.pem" 2>/dev/null
           openssl pkey -in "$KEYDIR/ed25519-private.pem" -pubout -out "$KEYDIR/ed25519-public.pem" 2>/dev/null
           openssl rand 32 | openssl base64 -A > "$KEYDIR/hmac-secret.b64"
           printf 'ci-test-kid' > "$KEYDIR/hmac-kid"
-          trap 'rm -rf "$KEYDIR" dist-release' EXIT
+          # The dry-run never signs a jar, but jarsec_check_keys (called
+          # by release.sh before the manifest is written) also demands
+          # the jarsigner keystore, so generate a throwaway one on the
+          # runner and point the script at it via the documented
+          # overrides. It is created here, used only by this step, and
+          # deleted with the temp dirs below — the real keystore never
+          # enters CI, in any form.
+          SIGN_DIR=$(mktemp -d)
+          SIGNPASS=$(openssl rand -base64 24 | tr -d '\n')
+          keytool -genkeypair -keystore "$SIGN_DIR/aixfy-signing.p12" -storetype PKCS12 \
+            -alias aixfy -keyalg RSA -keysize 3072 -validity 1 \
+            -storepass "$SIGNPASS" -keypass "$SIGNPASS" \
+            -dname "CN=Aixfy CI throwaway, OU=CI, O=Aixfy, C=US" 2>/dev/null
+          printf '%s' "$SIGNPASS" > "$SIGN_DIR/keystore-pass"
+          trap 'rm -rf "$KEYDIR" "$SIGN_DIR" dist-release' EXIT
           AIXFY_KEY_DIR="$KEYDIR" \
+            AIXFY_JARSIGNER_KEYSTORE="$SIGN_DIR/aixfy-signing.p12" \
+            AIXFY_JARSIGNER_PASSFILE="$SIGN_DIR/keystore-pass" \
             ./scripts/release.sh --dry-run --yes
           ls dist-release/*.manifest.json.sig >/dev/null
 
