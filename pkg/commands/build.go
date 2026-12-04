@@ -1548,8 +1548,10 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 // compiled. Symlinked dirs are resolved and walked once per resolved
 // path — a symlink cycle, or two symlinks to the same dir, must
 // neither hang the build nor compile the same files twice. A
-// symlink to a single file is collected by extension like a regular
-// file (javac follows it).
+// symlink to a single file whose target is also walked is
+// collected once (A9R9-01, seenFiles below); a symlink to a file
+// outside src/ is collected by extension like a regular file
+// (javac follows it).
 //
 // R2-B3: files found through a symlinked subdir are reported by
 // their LOGICAL path (through the symlink, under srcDir), not the
@@ -1563,6 +1565,13 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 // symlink, so the logical path compiles exactly the same file.
 func listSourceFiles(srcDir string) (javaFiles, ktFiles, aidlFiles, xtendFiles []string, err error) {
 	seenDirs := make(map[string]bool)
+	// A9R9-01: resolved paths of files already collected. A symlinked
+	// file whose target is also walked (the real file alongside the
+	// link) must be collected once — otherwise the same file is
+	// compiled twice under two logical paths and Kotlin fails with a
+	// misleading "Redeclaration" (and the analyzer fails the build
+	// first with phantom duplicate blocks; see AnalyzeSources).
+	seenFiles := make(map[string]bool)
 	var walkSrc func(root, logicalRoot string) error
 	walkSrc = func(root, logicalRoot string) error {
 		return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -1609,6 +1618,22 @@ func listSourceFiles(srcDir string) (javaFiles, ktFiles, aidlFiles, xtendFiles [
 				}
 				return nil
 			}
+			// A9R9-01: dedup by resolved path. A symlink to a file
+			// resolves to the same file the walk also reaches
+			// directly (or through a second symlink); without this
+			// the same file is collected twice under two logical
+			// paths. A symlink to a file outside src/ is unaffected
+			// — it is only ever reached once, by design. A broken
+			// symlink keeps its logical path so the compiler still
+			// fails loudly on it instead of silently dropping it.
+			resolved := path
+			if canon, evalErr := filepath.EvalSymlinks(path); evalErr == nil {
+				resolved = canon
+			}
+			if seenFiles[resolved] {
+				return nil
+			}
+			seenFiles[resolved] = true
 			// Case-insensitive: a Foo.JAVA / Foo.KT file must compile
 			// (or fail loudly in javac) — never be silently skipped
 			// on case-insensitive filesystems.

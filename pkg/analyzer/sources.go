@@ -96,6 +96,14 @@ func AnalyzeSources(fs *services.FileService, cfg *config.Config, fingerprint st
 	var diagnostics []Diagnostic
 
 	srcDir := fs.SrcDir()
+	// A9R9-01: dedup by resolved path, mirroring listSourceFiles
+	// (pkg/commands/build.go). A symlinked file whose target is
+	// also walked would otherwise be scanned twice, so the same
+	// @Simple* member is declared twice and the Duplicate Block
+	// Name rule fails the build before compilation — even though
+	// there is only one such member. A symlink to a file outside
+	// src/ is unaffected: it is only ever reached once, by design.
+	seenFiles := make(map[string]bool)
 	_ = filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
@@ -111,6 +119,14 @@ func AnalyzeSources(fs *services.FileService, cfg *config.Config, fingerprint st
 		default:
 			return nil
 		}
+		resolved := path
+		if canon, evalErr := filepath.EvalSymlinks(path); evalErr == nil {
+			resolved = canon
+		}
+		if seenFiles[resolved] {
+			return nil
+		}
+		seenFiles[resolved] = true
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil

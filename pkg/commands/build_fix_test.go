@@ -1386,6 +1386,117 @@ func TestListSourceFilesSymlinkedSubdirNoDuplicates(t *testing.T) {
 	noCanonicalDupes(javaFiles)
 }
 
+// TestListSourceFilesSymlinkedFileNoDuplicates (A9R9-01): a
+// symlinked src/ *file* pointing at a real file that is also
+// walked must be collected once. The A8R7-01 fix dedups symlinked
+// *directories* only; a symlink to a file fell through to the
+// extension switch and was collected by its logical path while the
+// real file was collected separately — the same file twice, so
+// Kotlin builds failed with a misleading "Redeclaration" and the
+// analyzer failed Java builds first with phantom duplicate blocks.
+// Shapes: (1) Java file + symlink to it, (2) Kotlin file + symlink
+// to it, (3) symlink to a file outside src/ (collected once, by
+// design), (4) two symlinks to the same file.
+func TestListSourceFilesSymlinkedFileNoDuplicates(t *testing.T) {
+	write := func(path, content string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noCanonicalDupes := func(files []string) {
+		seen := make(map[string]bool)
+		for _, f := range files {
+			canon, err := filepath.EvalSymlinks(f)
+			if err != nil {
+				t.Fatalf("EvalSymlinks(%s): %v", f, err)
+			}
+			if seen[canon] {
+				t.Fatalf("duplicate source file %s (canonical %s) in %v", f, canon, files)
+			}
+			seen[canon] = true
+		}
+	}
+
+	// Shape 1: Java file + symlink to it in the same dir (the live
+	// repro: PropTest.java + PropTestLink.java -> PropTest.java).
+	dir1 := t.TempDir()
+	pkg1 := filepath.Join(dir1, "src", "com", "example", "props", "proptest")
+	write(filepath.Join(pkg1, "PropTest.java"), "package com.example.props.proptest; class PropTest {}")
+	if err := os.Symlink("PropTest.java", filepath.Join(pkg1, "PropTestLink.java")); err != nil {
+		t.Fatal(err)
+	}
+	javaFiles, _, _, _, err := listSourceFiles(filepath.Join(dir1, "src"))
+	if err != nil {
+		t.Fatalf("listSourceFiles (shape 1): %v", err)
+	}
+	if len(javaFiles) != 1 {
+		t.Fatalf("shape 1: java = %v, want exactly 1 file", javaFiles)
+	}
+	noCanonicalDupes(javaFiles)
+
+	// Shape 2: Kotlin file + symlink to it (the live repro:
+	// KtBasic.kt + KtBasicLink.kt -> KtBasic.kt).
+	dir2 := t.TempDir()
+	pkg2 := filepath.Join(dir2, "src", "com", "riaddeveloper", "ktbasic")
+	write(filepath.Join(pkg2, "KtBasic.kt"), "package com.riaddeveloper.ktbasic\nclass KtBasic")
+	if err := os.Symlink("KtBasic.kt", filepath.Join(pkg2, "KtBasicLink.kt")); err != nil {
+		t.Fatal(err)
+	}
+	_, ktFiles, _, _, err := listSourceFiles(filepath.Join(dir2, "src"))
+	if err != nil {
+		t.Fatalf("listSourceFiles (shape 2): %v", err)
+	}
+	if len(ktFiles) != 1 {
+		t.Fatalf("shape 2: kotlin = %v, want exactly 1 file", ktFiles)
+	}
+	noCanonicalDupes(ktFiles)
+
+	// Shape 3: symlink to a file outside src/ — collected once,
+	// by design (that is how a symlinked file is meant to work).
+	dir3 := t.TempDir()
+	write(filepath.Join(dir3, "shared", "Shared.java"), "package x; class Shared {}")
+	src3 := filepath.Join(dir3, "src")
+	if err := os.MkdirAll(src3, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../shared/Shared.java", filepath.Join(src3, "Shared.java")); err != nil {
+		t.Fatal(err)
+	}
+	javaFiles, _, _, _, err = listSourceFiles(src3)
+	if err != nil {
+		t.Fatalf("listSourceFiles (shape 3): %v", err)
+	}
+	if len(javaFiles) != 1 {
+		t.Fatalf("shape 3: java = %v, want exactly 1 file", javaFiles)
+	}
+
+	// Shape 4: two symlinks to the same file (neither is the real
+	// file itself — both must collapse to one collection).
+	dir4 := t.TempDir()
+	write(filepath.Join(dir4, "real", "Foo.java"), "package x; class Foo {}")
+	src4 := filepath.Join(dir4, "src")
+	if err := os.MkdirAll(src4, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../real/Foo.java", filepath.Join(src4, "a.java")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../real/Foo.java", filepath.Join(src4, "b.java")); err != nil {
+		t.Fatal(err)
+	}
+	javaFiles, _, _, _, err = listSourceFiles(src4)
+	if err != nil {
+		t.Fatalf("listSourceFiles (shape 4): %v", err)
+	}
+	if len(javaFiles) != 1 {
+		t.Fatalf("shape 4: java = %v, want exactly 1 file", javaFiles)
+	}
+	noCanonicalDupes(javaFiles)
+}
+
 // TestComponentPackages (A-P2-8): the distinct packages of a
 // components.json, in first-seen order; entries without a usable
 // type are skipped.

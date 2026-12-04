@@ -1,8 +1,12 @@
 package analyzer
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"aixfy/pkg/services"
 )
 
 // A read/write @SimpleProperty is one getter + one setter with the same
@@ -328,4 +332,84 @@ func TestBlockReturnTypeRule_AnnotatedParams(t *testing.T) {
 	if diags := (&BlockReturnTypeRule{}).Check(ctx); len(diags) != 0 {
 		t.Fatalf("@Options/@Asset members flagged: %+v", diags)
 	}
+}
+
+// TestAnalyzeSourcesSymlinkedFileNoDuplicates (A9R9-01): a symlinked
+// src/ *file* pointing at a real file that is also walked must be
+// scanned once. AnalyzeSources used to WalkDir the file and its
+// symlink as two separate sources, so every @Simple* member was
+// declared twice and the Duplicate Block Name rule failed the build
+// before compilation — even though there is only one such member.
+// This is the analyzer half of the fix; listSourceFiles
+// (pkg/commands) has the same dedup, pinned by
+// TestListSourceFilesSymlinkedFileNoDuplicates. Both shapes from
+// the live repro: Java (PropTest) and Kotlin (KtBasic).
+func TestAnalyzeSourcesSymlinkedFileNoDuplicates(t *testing.T) {
+	noDuplicateBlockErrors := func(t *testing.T, diags []Diagnostic) {
+		t.Helper()
+		for _, d := range diags {
+			if d.Level == "ERROR" && d.Rule == "Duplicate Block Name Check" {
+				t.Fatalf("phantom duplicate-block error: %+v (all diags: %+v)", d, diags)
+			}
+		}
+	}
+
+	// Java shape: PropTest.java + PropTestLink.java -> PropTest.java.
+	javaDir := t.TempDir()
+	javaPkg := filepath.Join(javaDir, "src", "com", "example", "props", "proptest")
+	if err := os.MkdirAll(javaPkg, 0755); err != nil {
+		t.Fatal(err)
+	}
+	javaSrc := `package com.example.props.proptest;
+import com.google.appinventor.components.annotations.*;
+import com.google.appinventor.components.runtime.*;
+@DesignerComponent(version = 1, description = "", category = ComponentCategory.EXTENSION, nonVisible = true, iconName = "")
+@SimpleObject(external = true)
+public class PropTest extends AndroidNonvisibleComponent {
+  public PropTest(ComponentContainer container) { super(container.$form()); }
+  @SimpleFunction(description = "")
+  public String SumAll(String a, String b) { return a + b; }
+  @SimpleProperty(description = "")
+  public String Text() { return ""; }
+}
+`
+	if err := os.WriteFile(filepath.Join(javaPkg, "PropTest.java"), []byte(javaSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("PropTest.java", filepath.Join(javaPkg, "PropTestLink.java")); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(javaDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noDuplicateBlockErrors(t, AnalyzeSources(fs, nil, "", nil))
+
+	// Kotlin shape: KtBasic.kt + KtBasicLink.kt -> KtBasic.kt.
+	ktDir := t.TempDir()
+	ktPkg := filepath.Join(ktDir, "src", "com", "riaddeveloper", "ktbasic")
+	if err := os.MkdirAll(ktPkg, 0755); err != nil {
+		t.Fatal(err)
+	}
+	ktSrc := `package com.riaddeveloper.ktbasic
+import com.google.appinventor.components.annotations.*
+import com.google.appinventor.components.runtime.*
+@DesignerComponent(version = 1, description = "", category = ComponentCategory.EXTENSION, nonVisible = true, iconName = "")
+@SimpleObject(external = true)
+class KtBasic(container: ComponentContainer) : AndroidNonvisibleComponent(container.$form()) {
+  @SimpleFunction(description = "")
+  fun SumAll(a: String, b: String): String = a + b
+}
+`
+	if err := os.WriteFile(filepath.Join(ktPkg, "KtBasic.kt"), []byte(ktSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("KtBasic.kt", filepath.Join(ktPkg, "KtBasicLink.kt")); err != nil {
+		t.Fatal(err)
+	}
+	fs, err = services.NewFileService(ktDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noDuplicateBlockErrors(t, AnalyzeSources(fs, nil, "", nil))
 }
