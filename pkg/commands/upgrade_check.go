@@ -44,7 +44,12 @@ func checkForNewerVersion() (latest string, newer bool, skipped string) {
 		return "", false, "upgrade check disabled (AIXFY_NO_UPGRADE_CHECK=1)"
 	}
 	client := &http.Client{Timeout: upgradeCheckTimeout}
-	release, err := fetchRelease(upgradeAPIBase()+"/repos/"+upgradeRepo+"/releases/latest", resolveGitHubToken(""), client)
+	// C7-L6: query the source repo as a fallback when the mirror
+	// has no release — the same mirror-first order `aixfy
+	// upgrade` uses (fetchReleaseForRepos, C5-L7). The check used
+	// to query the mirror alone, so a release present only on
+	// the source repo never produced the notice.
+	release, _, err := fetchReleaseForRepos([]string{upgradeRepo, upgradeSourceRepo}, "", resolveGitHubToken(""), client)
 	if err != nil {
 		return "", false, err.Error()
 	}
@@ -62,7 +67,8 @@ func checkForNewerVersion() (latest string, newer bool, skipped string) {
 // notifyNewerVersionAvailable checks the latest release and, only
 // when it is newer than the running version, prints one line telling
 // the user to run `aixfy upgrade`. It reuses the upgrade path's
-// release client (fetchRelease, same releases API endpoint and
+// release client (fetchReleaseForRepos, mirror first with the
+// source repo as fallback, same releases API endpoint and
 // AIXFY_UPGRADE_API_BASE override) with a short timeout and the
 // GH_TOKEN/GITHUB_TOKEN fallback (resolveGitHubToken(""), the same
 // order as `aixfy upgrade` — without it the notice silently never

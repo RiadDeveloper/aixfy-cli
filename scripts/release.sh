@@ -739,26 +739,36 @@ SOURCE_TAG_PUSHED=true
 # objects; the mirror's branches are untouched.
 git push "https://github.com/RiadDeveloper/aixfy-cli.git" "$VERSION" --force
 MIRROR_TAG_PUSHED=true
+# C7-L7: the release asset list, built once for both repos.
+# ARCHIVES holds the seven zips in build order; each ships with
+# its .sha256 next to it, then the tools archive + manifest, then
+# the bundle assets — but only when present. Expanding an empty
+# array under `set -u` is a fatal "unbound variable" on bash 3.2
+# (stock macOS /bin/bash) — "${arr[@]}" on an empty array only
+# became safe in bash 4.4 (see the canonical_install_dir comment
+# in install.sh) — and BUNDLE_ASSETS is empty on every normal
+# release (it is only filled by --android-bundle), so the old
+# "${BUNDLE_ASSETS[@]}" in both `gh release create` calls below
+# died on macOS /bin/bash after both tags were pushed. The length
+# check is safe on an empty array on every bash (it expands to
+# 0), so the bundle assets are appended only when present, and
+# RELEASE_ASSETS itself is non-empty by construction, so
+# "${RELEASE_ASSETS[@]}" below is safe on 3.2 too.
+RELEASE_ASSETS=()
+for _archive in "${ARCHIVES[@]}"; do
+  RELEASE_ASSETS+=("$OUT_DIR/$_archive" "$OUT_DIR/$_archive.sha256")
+done
+RELEASE_ASSETS+=(
+  "$OUT_DIR/$TOOLS_ARCHIVE"
+  "$OUT_DIR/$TOOLS_ARCHIVE.sha256"
+  "$OUT_DIR/$TOOLS_MANIFEST"
+  "$OUT_DIR/$TOOLS_MANIFEST.sig"
+)
+if [ "${#BUNDLE_ASSETS[@]}" -gt 0 ]; then
+  RELEASE_ASSETS+=("${BUNDLE_ASSETS[@]}")
+fi
 gh release create "$VERSION" \
-  "$OUT_DIR/AIXFY-x86_64-windows.zip" \
-  "$OUT_DIR/AIXFY-x86_64-windows.zip.sha256" \
-  "$OUT_DIR/AIXFY-x86_64-linux.zip" \
-  "$OUT_DIR/AIXFY-x86_64-linux.zip.sha256" \
-  "$OUT_DIR/AIXFY-x86_64-apple-darwin.zip" \
-  "$OUT_DIR/AIXFY-x86_64-apple-darwin.zip.sha256" \
-  "$OUT_DIR/AIXFY-arm64-windows.zip" \
-  "$OUT_DIR/AIXFY-arm64-windows.zip.sha256" \
-  "$OUT_DIR/AIXFY-arm64-linux.zip" \
-  "$OUT_DIR/AIXFY-arm64-linux.zip.sha256" \
-  "$OUT_DIR/AIXFY-arm64-apple-darwin.zip" \
-  "$OUT_DIR/AIXFY-arm64-apple-darwin.zip.sha256" \
-  "$OUT_DIR/AIXFY-arm64-android.zip" \
-  "$OUT_DIR/AIXFY-arm64-android.zip.sha256" \
-  "$OUT_DIR/$TOOLS_ARCHIVE" \
-  "$OUT_DIR/$TOOLS_ARCHIVE.sha256" \
-  "$OUT_DIR/$TOOLS_MANIFEST" \
-  "$OUT_DIR/$TOOLS_MANIFEST.sig" \
-  "${BUNDLE_ASSETS[@]}" \
+  "${RELEASE_ASSETS[@]}" \
   --repo "$SOURCE_REPO" \
   --title "AIXFY $VERSION" \
   --notes "$NOTES"
@@ -768,25 +778,7 @@ SOURCE_RELEASE_CREATED=true
 # only release files. The tag was pushed to the mirror above, so it
 # points at the released commit in both repos.
 gh release create "$VERSION" \
-  "$OUT_DIR/AIXFY-x86_64-windows.zip" \
-  "$OUT_DIR/AIXFY-x86_64-windows.zip.sha256" \
-  "$OUT_DIR/AIXFY-x86_64-linux.zip" \
-  "$OUT_DIR/AIXFY-x86_64-linux.zip.sha256" \
-  "$OUT_DIR/AIXFY-x86_64-apple-darwin.zip" \
-  "$OUT_DIR/AIXFY-x86_64-apple-darwin.zip.sha256" \
-  "$OUT_DIR/AIXFY-arm64-windows.zip" \
-  "$OUT_DIR/AIXFY-arm64-windows.zip.sha256" \
-  "$OUT_DIR/AIXFY-arm64-linux.zip" \
-  "$OUT_DIR/AIXFY-arm64-linux.zip.sha256" \
-  "$OUT_DIR/AIXFY-arm64-apple-darwin.zip" \
-  "$OUT_DIR/AIXFY-arm64-apple-darwin.zip.sha256" \
-  "$OUT_DIR/AIXFY-arm64-android.zip" \
-  "$OUT_DIR/AIXFY-arm64-android.zip.sha256" \
-  "$OUT_DIR/$TOOLS_ARCHIVE" \
-  "$OUT_DIR/$TOOLS_ARCHIVE.sha256" \
-  "$OUT_DIR/$TOOLS_MANIFEST" \
-  "$OUT_DIR/$TOOLS_MANIFEST.sig" \
-  "${BUNDLE_ASSETS[@]}" \
+  "${RELEASE_ASSETS[@]}" \
   --repo "$MIRROR_REPO" \
   --title "AIXFY $VERSION" \
   --notes "$NOTES"
@@ -795,5 +787,13 @@ MIRROR_RELEASE_CREATED=true
 # (e.g. printing the URLs below) must NOT roll anything back.
 trap - ERR
 
-echo "Done: $(gh release view "$VERSION" --repo "$SOURCE_REPO" --json url -q .url)"
-echo "Mirror: $(gh release view "$VERSION" --repo "$MIRROR_REPO" --json url -q .url)"
+# C7-L8: both releases are published and the ERR trap is disarmed
+# by now — these two `gh release view` calls are pure reporting,
+# so a transient failure here must not fail the run: under
+# `set -e` a failed command substitution would exit 1 and report
+# failure after a successful publish. Tolerate the failure and
+# fall back to the tag URL, which is deterministic.
+src_url="$(gh release view "$VERSION" --repo "$SOURCE_REPO" --json url -q .url || true)"
+mirror_url="$(gh release view "$VERSION" --repo "$MIRROR_REPO" --json url -q .url || true)"
+echo "Done: ${src_url:-https://github.com/$SOURCE_REPO/releases/tag/$VERSION}"
+echo "Mirror: ${mirror_url:-https://github.com/$MIRROR_REPO/releases/tag/$VERSION}"

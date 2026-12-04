@@ -794,6 +794,15 @@ func isSafeToRemove(dir string) bool {
 	if isSystemRoot(dir) {
 		return false
 	}
+	// C7-L1: never RemoveAll a shared temp directory itself
+	// either — the same four literals install.sh refuses, plus
+	// the live $TMPDIR. The installer can no longer create such
+	// an install, but a hand-placed tree (or one predating the
+	// installer guard) would otherwise pass every check here
+	// and delete the whole shared directory.
+	if isSharedTempDir(dir) {
+		return false
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		if rel, err := filepath.Rel(normalizePathForCompare(dir), normalizePathForCompare(home)); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return false
@@ -825,6 +834,39 @@ func isSystemRoot(dir string) bool {
 	norm := strings.ToLower(strings.ReplaceAll(filepath.Clean(dir), `\`, "/"))
 	for _, denied := range systemRootDenyList {
 		if norm == denied {
+			return true
+		}
+	}
+	return false
+}
+
+// sharedTempDenyList is the shared-temp half of the uninstall
+// guard (C7-L1): the same four literals install.sh refuses, in
+// their literal spellings and — in resolved form — /private/tmp
+// (/tmp is a symlink to it on macOS). Only the exact dir is
+// refused: a subdirectory (e.g. /tmp/aixfy) is a normal install
+// root and stays allowed, exactly like the system-root list
+// above. Compared on the cleaned, case-folded form, so a
+// Windows spelling is refused on any OS and vice versa.
+var sharedTempDenyList = []string{
+	"/tmp", "/var/tmp", "/private/tmp", "/dev/shm",
+}
+
+// isSharedTempDir reports whether dir IS a shared temp directory
+// itself (C7-L1) — one of the four literals above, or the live
+// temp dir (os.TempDir(), i.e. $TMPDIR), which install.sh refuses
+// as well. The live value matters where $TMPDIR points elsewhere:
+// a per-user dir under /var/folders on macOS, an override on
+// Linux. Only the exact dir counts — never a subdirectory.
+func isSharedTempDir(dir string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(filepath.Clean(dir), `\`, "/"))
+	for _, denied := range sharedTempDenyList {
+		if norm == denied {
+			return true
+		}
+	}
+	if tmp := os.TempDir(); tmp != "" {
+		if norm == strings.ToLower(strings.ReplaceAll(filepath.Clean(tmp), `\`, "/")) {
 			return true
 		}
 	}
@@ -918,7 +960,8 @@ func installerPathLine(line, installDir string) bool {
 // have written a PATH line into, resolved against home: the
 // Unix set (~/.bashrc, ~/.bash_profile, ~/.zshrc, fish's
 // config.fish), plus ${ZDOTDIR:-$HOME}/.zshrc when ZDOTDIR is
-// set. Shared by the Unix and Windows PATH cleanup — install.sh
+// set and ${XDG_CONFIG_HOME}/fish/config.fish when
+// XDG_CONFIG_HOME is set (C7-L3). Shared by the Unix and Windows PATH cleanup — install.sh
 // under Git Bash writes the same lines on Windows, so they need
 // the same cleanup even though the registry Path is
 // Windows-only.
@@ -940,6 +983,22 @@ func uninstallRcFiles(home string) []string {
 		}
 		if zshrc := filepath.Join(zdot, ".zshrc"); zshrc != filepath.Join(home, ".zshrc") {
 			rcs = append(rcs, zshrc)
+		}
+	}
+	// C7-L3: the installer writes the fish PATH line to
+	// ${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish
+	// (install.sh), so under a custom XDG_CONFIG_HOME the line
+	// lives outside $HOME/.config and the $HOME-based list above
+	// never sees it — the stale line survived uninstall. Same
+	// shape as the ZDOTDIR branch above: a relative
+	// XDG_CONFIG_HOME is read relative to $HOME, and the entry
+	// is skipped when it duplicates the $HOME/.config one.
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		if !filepath.IsAbs(xdg) {
+			xdg = filepath.Join(home, xdg)
+		}
+		if fishrc := filepath.Join(xdg, "fish", "config.fish"); fishrc != filepath.Join(home, ".config", "fish", "config.fish") {
+			rcs = append(rcs, fishrc)
 		}
 	}
 	return rcs

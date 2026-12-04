@@ -360,7 +360,16 @@ $upgradeLock = Join-Path $InstallDir "upgrade.lock"
 if (Test-Path $upgradeLock) {
     $upPid = (Get-Content $upgradeLock -TotalCount 1 -ErrorAction SilentlyContinue)
     if ($upPid -match '^\d+$' -and ($null -ne (Get-Process -Id ([int]$upPid) -ErrorAction SilentlyContinue))) {
-        throw "Another aixfy upgrade is already running (lock $upgradeLock, pid $upPid) -- refusing to install while it runs."
+        # C7-L4: a live pid on a lock older than 7 days is a
+        # recycled pid, not a running upgrade -- the same bound
+        # the install lock below already applies (and the Go
+        # locks' liveLockMaxAge in pkg/commands/buildlock.go).
+        # An unreadable age (no item) reads as fresh -- held.
+        $upLockItem = Get-Item $upgradeLock -ErrorAction SilentlyContinue
+        $upLockAge = if ($upLockItem) { (Get-Date) - $upLockItem.LastWriteTime } else { [TimeSpan]::Zero }
+        if ($upLockAge -le (New-TimeSpan -Days 7)) {
+            throw "Another aixfy upgrade is already running (lock $upgradeLock, pid $upPid) -- refusing to install while it runs."
+        }
     } elseif (-not $upPid -or $upPid -notmatch '^\d+$') {
         # C6-L2: no readable pid -- an upgrade that just created
         # its lock may not have written its pid yet, the exact
@@ -378,7 +387,12 @@ if (Test-Path $upgradeLock) {
 foreach ($marker in Get-ChildItem -Path (Join-Path $InstallDir "aixfy-build-*.lock") -ErrorAction SilentlyContinue) {
     $mPid = $marker.BaseName -replace '^aixfy-build-', ''
     if ($mPid -match '^\d+$' -and ($null -ne (Get-Process -Id ([int]$mPid) -ErrorAction SilentlyContinue))) {
-        throw "Another aixfy build is already running (marker $($marker.FullName), pid $mPid) -- refusing to install while it runs."
+        # C7-L4: same 7-day recycled-pid bound as the upgrade
+        # lock above -- a live pid on a marker older than 7 days
+        # is a recycled pid, not a running build.
+        if (((Get-Date) - $marker.LastWriteTime) -le (New-TimeSpan -Days 7)) {
+            throw "Another aixfy build is already running (marker $($marker.FullName), pid $mPid) -- refusing to install while it runs."
+        }
     }
 }
 $lockParent = Split-Path $InstallDir -Parent

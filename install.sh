@@ -451,10 +451,17 @@ need() {
     exit 1
   fi
 }
-need unzip
-need mktemp
+# C7-L5: unzip is only ever invoked on the download path
+# (check_zip_size and the two extractions below), and mktemp is
+# not invoked anywhere in this script — so neither may be
+# required up front: the --from-dir install (local dist tree,
+# the air-gapped path) copies files with cp and never touches a
+# zip, yet used to fail here on a minimal machine that lacks
+# them. curl already had the conditional treatment; unzip gets
+# it too, and the mktemp requirement is dropped outright.
 if [ -z "$FROM_DIR" ]; then
   need curl
+  need unzip
 fi
 
 sha256_file() {
@@ -707,8 +714,22 @@ probe_other_mutators() {
         ;;
       *)
         if kill -0 "$_upid" 2>/dev/null; then
-          echo "Error: another aixfy upgrade is already running (lock $_up, pid $_upid) — refusing to install while it runs."
-          exit 1
+          # C7-L4: a live pid on a lock older than 7 days is a
+          # recycled pid, not a running upgrade — the same bound
+          # the install lock already applies (and the Go locks'
+          # liveLockMaxAge in pkg/commands/buildlock.go). mtime
+          # via _lock_mtime: the lock carries an epoch timestamp
+          # on its second line too, but its mtime is what this
+          # probe can read without parsing it, and an unreadable
+          # mtime (0) reads as fresh — held.
+          _umtime="$(_lock_mtime "$_up")"
+          _unow="$(date +%s 2>/dev/null || printf '0')"
+          if [ "$_umtime" -gt 0 ] && [ "$_unow" -ge "$_umtime" ] && [ $((_unow - _umtime)) -gt 604800 ]; then
+            : # stale despite the live pid — fall through
+          else
+            echo "Error: another aixfy upgrade is already running (lock $_up, pid $_upid) — refusing to install while it runs."
+            exit 1
+          fi
         fi
         ;;
     esac
@@ -722,6 +743,14 @@ probe_other_mutators() {
       ''|*[!0-9]*) continue ;;
     esac
     if kill -0 "$_mpid" 2>/dev/null; then
+      # C7-L4: same 7-day recycled-pid bound as the upgrade lock
+      # above — a live pid on a marker older than 7 days is a
+      # recycled pid, not a running build.
+      _umtime="$(_lock_mtime "$_marker")"
+      _unow="$(date +%s 2>/dev/null || printf '0')"
+      if [ "$_umtime" -gt 0 ] && [ "$_unow" -ge "$_umtime" ] && [ $((_unow - _umtime)) -gt 604800 ]; then
+        continue
+      fi
       echo "Error: another aixfy build is already running (marker $_marker, pid $_mpid) — refusing to install while it runs."
       exit 1
     fi
@@ -1386,7 +1415,21 @@ fi
 if already_on_path || [ "$do_setup" = "yes" ]; then
   # Fresh interactive shell, so the edited rc file is actually read.
   if [ "$USER_SHELL" = "fish" ]; then
-    if env -i HOME="$HOME" fish -ic 'aixfy --help' >/dev/null 2>&1; then
+    # C7-L2: the rc file above is
+    # ${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish, but
+    # this check used to run under env -i, which drops
+    # XDG_CONFIG_HOME — so fish read $HOME/.config/fish/
+    # config.fish instead of the file just edited and a correct
+    # install printed a false "not on PATH yet" note. Pass
+    # XDG_CONFIG_HOME through when it is set — the C5-L10 fix
+    # for ZDOTDIR in the zsh branch below, one shell later.
+    if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+      if env -i HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" fish -ic 'aixfy --help' >/dev/null 2>&1; then
+        echo "Verified: 'aixfy' works from a fresh shell."
+      else
+        echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
+      fi
+    elif env -i HOME="$HOME" fish -ic 'aixfy --help' >/dev/null 2>&1; then
       echo "Verified: 'aixfy' works from a fresh shell."
     else
       echo "Note: 'aixfy' is not on PATH in a fresh shell yet — restart your terminal or run: source $RC_FILE"
