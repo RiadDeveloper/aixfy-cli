@@ -413,3 +413,129 @@ class KtBasic(container: ComponentContainer) : AndroidNonvisibleComponent(contai
 	}
 	noDuplicateBlockErrors(t, AnalyzeSources(fs, nil, "", nil))
 }
+
+// TestAnalyzeSourcesSymlinkedDirIsScanned (A8R10-01 + E8R10-07): a
+// component reachable ONLY through a symlinked directory must still
+// be scanned — a duplicate block name in it must fail the build.
+// The analyzer's old plain WalkDir never descended into a symlinked
+// dir, so the duplicate shipped silently in the .aix while the
+// compiler compiled the same file fine. Shapes: (1) the component's
+// own dir is a symlink to a dir outside src/ (A8R10-01 live repro:
+// PropTest.java moved to extsrc/, aaa -> extsrc); (2) a symlinked
+// src/ subdir holding the component (E8R10-07 live repro: linkdir
+// -> extsrc). Control: the same symlinked-dir layout with no
+// duplicate — no duplicate error (the file is scanned exactly once,
+// not twice).
+func TestAnalyzeSourcesSymlinkedDirIsScanned(t *testing.T) {
+	dupSrc := `package com.example.props.proptest;
+import com.google.appinventor.components.annotations.*;
+import com.google.appinventor.components.runtime.*;
+@DesignerComponent(version = 1, description = "", category = ComponentCategory.EXTENSION, nonVisible = true, iconName = "")
+@SimpleObject(external = true)
+public class PropTest extends AndroidNonvisibleComponent {
+  public PropTest(ComponentContainer container) { super(container.$form()); }
+  @SimpleFunction(description = "")
+  public String SumAll(String a, String b) { return a + b; }
+  @SimpleFunction(description = "")
+  public int SumAll(int a, int b) { return a + b; }
+}
+`
+	singleSrc := `package com.example.props.proptest;
+import com.google.appinventor.components.annotations.*;
+import com.google.appinventor.components.runtime.*;
+@DesignerComponent(version = 1, description = "", category = ComponentCategory.EXTENSION, nonVisible = true, iconName = "")
+@SimpleObject(external = true)
+public class PropTest extends AndroidNonvisibleComponent {
+  public PropTest(ComponentContainer container) { super(container.$form()); }
+  @SimpleFunction(description = "")
+  public String SumAll(String a, String b) { return a + b; }
+}
+`
+	hasDuplicateBlockError := func(t *testing.T, diags []Diagnostic) {
+		t.Helper()
+		for _, d := range diags {
+			if d.Level == "ERROR" && d.Rule == "Duplicate Block Name Check" {
+				return
+			}
+		}
+		t.Fatalf("want a Duplicate Block Name ERROR, got %+v", diags)
+	}
+	noDuplicateBlockErrors := func(t *testing.T, diags []Diagnostic) {
+		t.Helper()
+		for _, d := range diags {
+			if d.Level == "ERROR" && d.Rule == "Duplicate Block Name Check" {
+				t.Fatalf("phantom duplicate-block error: %+v (all diags: %+v)", d, diags)
+			}
+		}
+	}
+	build := func(t *testing.T, linkName, src string) []Diagnostic {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "extsrc"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "extsrc", "PropTest.java"), []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+		pkg := filepath.Join(dir, "src", "com", "example", "props", "proptest")
+		if err := os.MkdirAll(pkg, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../../../../../extsrc", filepath.Join(pkg, linkName)); err != nil {
+			t.Fatal(err)
+		}
+		fs, err := services.NewFileService(dir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return AnalyzeSources(fs, nil, "", nil)
+	}
+
+	// Shape 1 (A8R10-01): aaa -> extsrc, duplicate SumAll.
+	hasDuplicateBlockError(t, build(t, "aaa", dupSrc))
+	// Shape 2 (E8R10-07): linkdir -> extsrc, duplicate SumAll.
+	hasDuplicateBlockError(t, build(t, "linkdir", dupSrc))
+	// Control: same layout, no duplicate — scanned once, no error.
+	noDuplicateBlockErrors(t, build(t, "aaa", singleSrc))
+}
+
+// TestAnalyzeSourcesSymlinkedFileLinkSortsFirst (B8R10-01): a
+// symlinked file whose name sorts BEFORE its target's
+// (Linked.java -> PropTest.java) must be scanned exactly once — no
+// phantom duplicate-block error. The shared walk now also prefers
+// the real file's path (pinned at the walker level and in
+// TestListSourceFilesSymlinkedFilePrefersRealPath), so the analyzer
+// sees the file under its real name.
+func TestAnalyzeSourcesSymlinkedFileLinkSortsFirst(t *testing.T) {
+	dir := t.TempDir()
+	pkg := filepath.Join(dir, "src", "com", "example", "props", "proptest")
+	if err := os.MkdirAll(pkg, 0755); err != nil {
+		t.Fatal(err)
+	}
+	src := `package com.example.props.proptest;
+import com.google.appinventor.components.annotations.*;
+import com.google.appinventor.components.runtime.*;
+@DesignerComponent(version = 1, description = "", category = ComponentCategory.EXTENSION, nonVisible = true, iconName = "")
+@SimpleObject(external = true)
+public class PropTest extends AndroidNonvisibleComponent {
+  public PropTest(ComponentContainer container) { super(container.$form()); }
+  @SimpleFunction(description = "")
+  public String SumAll(String a, String b) { return a + b; }
+}
+`
+	if err := os.WriteFile(filepath.Join(pkg, "PropTest.java"), []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("PropTest.java", filepath.Join(pkg, "Linked.java")); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range AnalyzeSources(fs, nil, "", nil) {
+		if d.Level == "ERROR" && d.Rule == "Duplicate Block Name Check" {
+			t.Fatalf("phantom duplicate-block error: %+v", d)
+		}
+	}
+}

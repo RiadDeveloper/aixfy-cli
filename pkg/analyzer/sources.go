@@ -3,6 +3,7 @@ package analyzer
 import (
 	"aixfy/pkg/config"
 	"aixfy/pkg/services"
+	"aixfy/pkg/sourcewalk"
 	"archive/zip"
 	"fmt"
 	"io"
@@ -96,18 +97,18 @@ func AnalyzeSources(fs *services.FileService, cfg *config.Config, fingerprint st
 	var diagnostics []Diagnostic
 
 	srcDir := fs.SrcDir()
-	// A9R9-01: dedup by resolved path, mirroring listSourceFiles
-	// (pkg/commands/build.go). A symlinked file whose target is
-	// also walked would otherwise be scanned twice, so the same
-	// @Simple* member is declared twice and the Duplicate Block
-	// Name rule fails the build before compilation — even though
-	// there is only one such member. A symlink to a file outside
-	// src/ is unaffected: it is only ever reached once, by design.
-	seenFiles := make(map[string]bool)
-	_ = filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
+	// The walk is the shared sourcewalk.WalkSources (pkg/sourcewalk),
+	// the same walk listSourceFiles (pkg/commands) uses — so the
+	// analyzer and the compiler can never disagree about which
+	// files exist. A plain filepath.WalkDir never descends into a
+	// symlinked directory (A8R10-01 / E8R10-07), so a component
+	// reachable only through a symlinked dir — a symlinked dir
+	// pointing outside src/, or a symlinked src/ subdir — was
+	// compiled but never scanned, and a duplicate block name in it
+	// shipped silently. The shared walk also dedups symlinked files
+	// by resolved path (A9R9-01) and prefers the real file over a
+	// link that sorts before it (B8R10-01).
+	_ = sourcewalk.WalkSources(srcDir, func(path string) error {
 		lang := ""
 		switch strings.ToLower(filepath.Ext(path)) {
 		case ".java":
@@ -119,14 +120,6 @@ func AnalyzeSources(fs *services.FileService, cfg *config.Config, fingerprint st
 		default:
 			return nil
 		}
-		resolved := path
-		if canon, evalErr := filepath.EvalSymlinks(path); evalErr == nil {
-			resolved = canon
-		}
-		if seenFiles[resolved] {
-			return nil
-		}
-		seenFiles[resolved] = true
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil

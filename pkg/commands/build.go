@@ -28,6 +28,7 @@ import (
 	"aixfy/pkg/jarsecurity"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
+	"aixfy/pkg/sourcewalk"
 	"aixfy/pkg/utils"
 
 	"github.com/fatih/color"
@@ -1543,114 +1544,30 @@ func (bc *BuildCommand) mergeManifests(cfg *config.Config) error {
 }
 
 // listSourceFiles collects the .java/.kt/.aidl/.xtend sources under
-// srcDir. WalkDir never follows symlinked directories (A-P2-7): a
-// symlinked src/ subdir was silently skipped, so its sources never
-// compiled. Symlinked dirs are resolved and walked once per resolved
-// path — a symlink cycle, or two symlinks to the same dir, must
-// neither hang the build nor compile the same files twice. A
-// symlink to a single file whose target is also walked is
-// collected once (A9R9-01, seenFiles below); a symlink to a file
-// outside src/ is collected by extension like a regular file
-// (javac follows it).
-//
-// R2-B3: files found through a symlinked subdir are reported by
-// their LOGICAL path (through the symlink, under srcDir), not the
-// resolved target path. The old code reported target paths, so a
-// .xtend file under src/com/example/link/ came back as
-// /real/…/Foo.xtend and compileXtendFiles' filepath.Rel(SrcDir, f)
-// escaped src/ (../…) — the expected Java output landed outside
-// the gen dir and the build failed with the misleading "Xtend
-// compiler produced no Java" even though the Java was generated.
-// Every consumer (javac, kotlinc, the compilers) follows the
-// symlink, so the logical path compiles exactly the same file.
+// srcDir, via the shared sourcewalk.WalkSources (pkg/sourcewalk) —
+// the same walk the pre-compile analyzer uses, so the compiler and
+// the analyzer can never disagree about which files exist or which
+// path names them. See sourcewalk for the rules: symlinked dirs are
+// followed once per resolved target, files are reported by logical
+// path, symlinked files are deduped by resolved path with the real
+// file preferred over a link (B8R10-01).
 func listSourceFiles(srcDir string) (javaFiles, ktFiles, aidlFiles, xtendFiles []string, err error) {
-	seenDirs := make(map[string]bool)
-	// A9R9-01: resolved paths of files already collected. A symlinked
-	// file whose target is also walked (the real file alongside the
-	// link) must be collected once — otherwise the same file is
-	// compiled twice under two logical paths and Kotlin fails with a
-	// misleading "Redeclaration" (and the analyzer fails the build
-	// first with phantom duplicate blocks; see AnalyzeSources).
-	seenFiles := make(map[string]bool)
-	var walkSrc func(root, logicalRoot string) error
-	walkSrc = func(root, logicalRoot string) error {
-		return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			// Logical path of this entry: the path as seen from
-			// the project, through any symlink above it.
-			logicalPath := path
-			if rel, relErr := filepath.Rel(root, path); relErr == nil {
-				logicalPath = filepath.Join(logicalRoot, rel)
-			}
-			if d.Type()&os.ModeSymlink != 0 {
-				if st, statErr := os.Stat(path); statErr == nil && st.IsDir() {
-					target, evalErr := filepath.EvalSymlinks(path)
-					if evalErr != nil {
-						return evalErr
-					}
-					if seenDirs[target] {
-						return nil
-					}
-					seenDirs[target] = true
-					return walkSrc(target, logicalPath)
-				}
-			}
-			if d.IsDir() {
-				if resolved, evalErr := filepath.EvalSymlinks(path); evalErr == nil {
-					// A8R7-01: the real dir may already have been
-					// walked through a symlink that sorts before
-					// it (or through a second symlink / a cycle),
-					// so check seenDirs before descending —
-					// otherwise its files are collected twice
-					// under two logical paths and Kotlin fails
-					// with a misleading "Redeclaration". The
-					// walk root itself is exempt: the symlink
-					// branch marks the target seen before
-					// recursing into it, so the root of a
-					// symlinked walk is always "seen" by
-					// construction and must still be descended.
-					if seenDirs[resolved] && path != root {
-						return filepath.SkipDir
-					}
-					seenDirs[resolved] = true
-				}
-				return nil
-			}
-			// A9R9-01: dedup by resolved path. A symlink to a file
-			// resolves to the same file the walk also reaches
-			// directly (or through a second symlink); without this
-			// the same file is collected twice under two logical
-			// paths. A symlink to a file outside src/ is unaffected
-			// — it is only ever reached once, by design. A broken
-			// symlink keeps its logical path so the compiler still
-			// fails loudly on it instead of silently dropping it.
-			resolved := path
-			if canon, evalErr := filepath.EvalSymlinks(path); evalErr == nil {
-				resolved = canon
-			}
-			if seenFiles[resolved] {
-				return nil
-			}
-			seenFiles[resolved] = true
-			// Case-insensitive: a Foo.JAVA / Foo.KT file must compile
-			// (or fail loudly in javac) — never be silently skipped
-			// on case-insensitive filesystems.
-			switch strings.ToLower(filepath.Ext(path)) {
-			case ".java":
-				javaFiles = append(javaFiles, logicalPath)
-			case ".kt":
-				ktFiles = append(ktFiles, logicalPath)
-			case ".aidl":
-				aidlFiles = append(aidlFiles, logicalPath)
-			case ".xtend":
-				xtendFiles = append(xtendFiles, logicalPath)
-			}
-			return nil
-		})
-	}
-	err = walkSrc(srcDir, srcDir)
+	err = sourcewalk.WalkSources(srcDir, func(logicalPath string) error {
+		// Case-insensitive: a Foo.JAVA / Foo.KT file must compile
+		// (or fail loudly in javac) — never be silently skipped
+		// on case-insensitive filesystems.
+		switch strings.ToLower(filepath.Ext(logicalPath)) {
+		case ".java":
+			javaFiles = append(javaFiles, logicalPath)
+		case ".kt":
+			ktFiles = append(ktFiles, logicalPath)
+		case ".aidl":
+			aidlFiles = append(aidlFiles, logicalPath)
+		case ".xtend":
+			xtendFiles = append(xtendFiles, logicalPath)
+		}
+		return nil
+	})
 	return javaFiles, ktFiles, aidlFiles, xtendFiles, err
 }
 

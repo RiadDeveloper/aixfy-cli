@@ -1622,3 +1622,63 @@ func TestValidComponentTypeUnicode(t *testing.T) {
 		}
 	}
 }
+
+// TestListSourceFilesSymlinkedFilePrefersRealPath (B8R10-01): when a
+// symlinked source file and its real target are both walked, the
+// kept path must be the REAL file's — whichever order the walk
+// visits them in. WalkDir visits in lexical order, so a link whose
+// name sorts before its target's (Linked.java -> SymLink.java) used
+// to be kept and the real file dropped, and javac failed with
+// "class SymLink is public, should be declared in a file named
+// SymLink.java" (the Xtend compiler likewise produced no Java for
+// the mismatched file). The round-9 live repros (PropTestLink.java,
+// KtBasicLink.kt) both had link names sorting AFTER the target, so
+// the real path won there — the fix holds for that ordering only.
+// Shapes: link sorts before the target (Java, Xtend, Kotlin),
+// real file sorts first (control).
+func TestListSourceFilesSymlinkedFilePrefersRealPath(t *testing.T) {
+	write := func(path, content string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Link sorts before the target: the real path must win.
+	linkFirst := func(realName, linkName string, pick func(java, kt, _, xtend []string) []string) {
+		dir := t.TempDir()
+		pkg := filepath.Join(dir, "src", "com", "example")
+		write(filepath.Join(pkg, realName), "package x; class Foo {}")
+		if err := os.Symlink(realName, filepath.Join(pkg, linkName)); err != nil {
+			t.Fatal(err)
+		}
+		javaFiles, ktFiles, _, xtendFiles, err := listSourceFiles(filepath.Join(dir, "src"))
+		if err != nil {
+			t.Fatalf("listSourceFiles (%s + %s): %v", realName, linkName, err)
+		}
+		got := pick(javaFiles, ktFiles, nil, xtendFiles)
+		if len(got) != 1 || filepath.Base(got[0]) != realName {
+			t.Fatalf("%s + %s: files = %v, want exactly [%s] (the real file, not the link)", realName, linkName, got, realName)
+		}
+	}
+	linkFirst("SymLink.java", "Linked.java", func(java, _, _, _ []string) []string { return java })
+	linkFirst("LinkX.xtend", "ALink.xtend", func(_, _, _, xtend []string) []string { return xtend })
+	linkFirst("LinkK.kt", "ALink.kt", func(_, kt, _, _ []string) []string { return kt })
+
+	// Control: real file sorts first — the real path won even before
+	// the fix, and must keep winning.
+	dir := t.TempDir()
+	pkg := filepath.Join(dir, "src", "com", "example")
+	write(filepath.Join(pkg, "SymLink.java"), "package x; class SymLink {}")
+	if err := os.Symlink("SymLink.java", filepath.Join(pkg, "ZLinked.java")); err != nil {
+		t.Fatal(err)
+	}
+	javaFiles, _, _, _, err := listSourceFiles(filepath.Join(dir, "src"))
+	if err != nil {
+		t.Fatalf("listSourceFiles (control): %v", err)
+	}
+	if len(javaFiles) != 1 || filepath.Base(javaFiles[0]) != "SymLink.java" {
+		t.Fatalf("control: java = %v, want exactly [SymLink.java]", javaFiles)
+	}
+}
