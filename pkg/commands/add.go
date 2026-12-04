@@ -35,6 +35,60 @@ func NewAddCommand(fs *services.FileService, lgr *services.Logger) *AddCommand {
 	return &AddCommand{fs: fs, lgr: lgr}
 }
 
+// iconNamePattern matches the iconName member of a scaffolded
+// @DesignerComponent annotation, e.g. iconName = "myicon.png".
+var iconNamePattern = regexp.MustCompile(`iconName\s*=\s*"([^"]+)"`)
+
+// projectIconName returns the icon file name an added component
+// should declare, or "" when the project has no usable icon.
+//
+// B8R9-01: a directory at assets/icon.png is not an icon — the
+// stat must prove a regular file, or the build ships a dangling
+// aiwebres/icon.png reference that `check` passes too.
+// B8R9-02: the project icon may be named something else
+// (myicon.png) — copy the name an existing component already
+// declares, but only when that file really exists under assets/.
+// A sibling naming an icon that is missing (or a directory) does
+// not count, and only a plain file name under assets/ is accepted.
+func (c *AddCommand) projectIconName() string {
+	assetsDir := filepath.Join(c.fs.Cwd, "assets")
+	if info, err := os.Stat(filepath.Join(assetsDir, "icon.png")); err == nil && info.Mode().IsRegular() {
+		return "icon.png"
+	}
+	var found string
+	srcDir := filepath.Join(c.fs.Cwd, "src")
+	_ = filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
+		if found != "" || err != nil || d.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".java" && ext != ".kt" && ext != ".xtend" {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		if !strings.Contains(string(data), "@DesignerComponent") &&
+			!strings.Contains(string(data), "@Component") {
+			return nil
+		}
+		m := iconNamePattern.FindSubmatch(data)
+		if m == nil {
+			return nil
+		}
+		name := string(m[1])
+		if name == "" || filepath.Base(name) != name {
+			return nil
+		}
+		if info, err := os.Stat(filepath.Join(assetsDir, name)); err == nil && info.Mode().IsRegular() {
+			found = name
+		}
+		return nil
+	})
+	return found
+}
+
 // packageLine matches a package declaration with or without the
 // trailing ';' — Kotlin package lines have none, so the old regex
 // (which required ';') made `aixfy add` fail on every Kotlin project.
@@ -151,14 +205,22 @@ func (c *AddCommand) Run(name string) int {
 		return 1
 	}
 
-	// B8R8-01: the templates always declare iconName = "icon.png",
-	// but the project may have no assets/icon.png — `create` ships
-	// icon-less projects exactly like that (B8R5-02), and an added
-	// component declaring the missing icon breaks the next build.
-	// Apply the same strip `create` uses, against the *project's*
-	// icon (the home icon is irrelevant here — the project already
-	// exists); with a real assets/icon.png the member is kept.
-	if _, err := os.Stat(filepath.Join(c.fs.Cwd, "assets", "icon.png")); err != nil {
+	// B8R8-01 / B8R9-01 / B8R9-02: the templates always declare
+	// iconName = "icon.png", but the project may have no icon
+	// (B8R8-01), a directory at the icon path (B8R9-01), or an
+	// icon under a different name (B8R9-02). Keep the template
+	// member only for a real assets/icon.png; otherwise carry
+	// the project's actual icon name when a sibling declares
+	// one whose file exists, else strip the member like
+	// `create` does — a declared icon with no file behind it
+	// breaks the next build (or, for a directory, ships a
+	// dangling reference no tool flags).
+	switch icon := c.projectIconName(); {
+	case icon == "icon.png":
+		// Keep the template member as rendered.
+	case icon != "":
+		content = strings.Replace(content, `iconName = "icon.png"`, `iconName = "`+icon+`"`, 1)
+	default:
 		content = stripScaffoldIconName(content)
 	}
 
