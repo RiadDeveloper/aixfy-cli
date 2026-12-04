@@ -88,8 +88,9 @@ func TestInstallShC8R8GarbageDesugarJarRefused(t *testing.T) {
 // TestInstallShC8R8ZeroByteRuntimeJarRefused (C8R8-02, live sh):
 // a dist whose runtime/AndroidRuntime.jar is zero bytes must be
 // refused by the --from-dir gate — the gate validity-checks every
-// runtime/ jar, because doctor validity-checks no runtime/ jar
-// at all, so the gate is the only check for them.
+// runtime/ jar, and doctor now deep-checks them too (C8R9-01),
+// so a header-intact body-corrupt runtime jar is refused by the
+// R-22 gate instead.
 func TestInstallShC8R8ZeroByteRuntimeJarRefused(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")

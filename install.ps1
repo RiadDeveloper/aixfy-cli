@@ -347,6 +347,21 @@ function Test-NoStageSymlinks {
 # stolen -- a live owner refuses loudly instead.
 $InstallLockDir = "$InstallDir.lock"
 $InstallLockOwned = $false
+# M8R9-07 rollback state. Whether this run displaced a previous
+# install ($PreviousInstall: the old exe or any tool dir was
+# moved aside) and whether the swap has started ($SwapStarted:
+# the new exe is in place): Restore-Install restores the
+# previous install when one was displaced, and removes the
+# just-installed tree when a fresh install is refused after the
+# swap -- a fresh install refused there used to leave the new
+# (broken) tree in place while claiming the previous install had
+# been restored, when there was no previous install at all. A
+# refusal before the swap installed nothing, so nothing is
+# removed then. $IconInstalled tracks whether this run installed
+# the shipped icon (only when none existed yet).
+$PreviousInstall = $false
+$SwapStarted = $false
+$IconInstalled = $false
 # C5-M1: the pid file carries the pid AND a Unix-epoch timestamp
 # (second line), so a live pid on an ancient lock can be
 # recognised as a recycled pid (the Go locks' liveLockMaxAge).
@@ -580,6 +595,19 @@ if ($FromDir) {
     foreach ($j in $runtimeJars) {
         if ($j.Length -eq 0) { $invalidJars += "runtime/$($j.Name) (empty)" }
         elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "runtime/$($j.Name) (not a valid jar file)" }
+    }
+    # C8R9-02: the bundled AARs under tools\apk-aars\ are zips
+    # too, but neither this gate nor doctor looked at them -- a
+    # corrupt bundled AAR installed with exit 0 and failed only
+    # later, loudly, at `aixfy apk` time. Require at least one
+    # AAR, and validity-check every AAR the directory holds; a
+    # body-corrupt one passes this 2-byte check but is caught by
+    # doctor's deep check and the R-22 invalid-jar filter below.
+    $aarFiles = @(Get-ChildItem (Join-Path $FromDir "tools/apk-aars") -Filter "*.aar" -File -ErrorAction SilentlyContinue)
+    if (-not $aarFiles) { $missingJars += "tools/apk-aars/*.aar" }
+    foreach ($j in $aarFiles) {
+        if ($j.Length -eq 0) { $invalidJars += "tools/apk-aars/$($j.Name) (empty)" }
+        elseif (-not (Test-ValidJarFile $j.FullName)) { $invalidJars += "tools/apk-aars/$($j.Name) (not a valid jar file)" }
     }
     if ($missingJars) {
         throw "Missing tool jars under $FromDir: $($missingJars -join ', ') -- -FromDir needs a dist\ tree with the full tool tree (run package.bat first, or point at a complete dist\)."
@@ -834,6 +862,62 @@ function Restore-Install {
     }
     Restore-ManifestBackup
     Restore-Exe
+    # M8R9-07: on a fresh install there is no previous install
+    # to restore -- the refusal used to leave the new (broken)
+    # tree in place while claiming a restore. Remove the tree
+    # this run installed instead. The flag (not the .old files)
+    # decides: the file-level trap calls Restore-Install a
+    # second time on a rethrown swap failure, after the first
+    # call already restored the .old backups -- reading the
+    # filesystem then would mistake the restored install for a
+    # fresh one and delete it.
+    if ((-not $script:PreviousInstall) -and $script:SwapStarted) {
+        Remove-FreshInstall
+    }
+}
+
+# Remove-FreshInstall: remove the tree this run installed, for a
+# refused install with no previous install to restore (M8R9-07).
+# Only the distribution's own files are removed (exe, icon when
+# this run installed it, and the managed tool dirs); user data
+# under the install root is left alone. When $PreviousInstall is
+# false no tool dir or exe existed before the swap, so every one
+# present was installed by this run. A manifest this run
+# installed was already removed (or the previous one restored)
+# by Restore-ManifestBackup above; a restored previous manifest
+# is left alone.
+function Remove-FreshInstall {
+    foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
+        $target = Join-Path $InstallDir $sub
+        if (Test-Path $target) { Remove-Item $target -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    $exeTarget = Join-Path $InstallDir "aixfy.exe"
+    if (Test-Path $exeTarget) { Remove-Item $exeTarget -Force -ErrorAction SilentlyContinue }
+    if (-not $script:ManifestBakCreated) { Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json") -Force -ErrorAction SilentlyContinue }
+    if (-not $script:ManifestSigBakCreated) { Remove-Item (Join-Path $InstallDir ".aixfy-tools-manifest.json.sig") -Force -ErrorAction SilentlyContinue }
+    if ($script:IconInstalled) { Remove-Item (Join-Path $InstallDir "icon.png") -Force -ErrorAction SilentlyContinue }
+}
+
+# Get-RefusalTail: the closing sentence of a refusal message
+# after the swap. When this run displaced a previous install it
+# was restored; on a fresh install there was nothing to restore,
+# so the incomplete install was removed instead -- claiming a
+# restore there misled a first-time installer into believing a
+# working tool was back (M8R9-07).
+function Get-RefusalTail {
+    param([string]$NextSteps)
+    if ($script:PreviousInstall) {
+        return "The previous install has been restored; $NextSteps"
+    }
+    return "There was no previous install to restore; the incomplete install has been removed. $NextSteps"
+}
+
+# Get-RollbackPhrase: what Restore-Install is about to do, for
+# messages printed before it runs ("the previous install was
+# restored" / "the incomplete install was removed").
+function Get-RollbackPhrase {
+    if ($script:PreviousInstall) { return "the previous install was restored" }
+    return "the incomplete install was removed"
 }
 # Copy to a temp name and rename over the old binary, like install.sh:
 # Copy-Item truncates the destination in place, so replacing a binary
@@ -852,9 +936,10 @@ $exeTarget = Join-Path $InstallDir "aixfy.exe"
 # Back the old binary up before replacing it, so a refused install
 # below can restore it along with the tool tree (M-3). The backup
 # is deleted once the R-22 gate passes.
-if (Test-Path $exeTarget) { Move-Item $exeTarget $oldExe }
+if (Test-Path $exeTarget) { Move-Item $exeTarget $oldExe; $script:PreviousInstall = $true }
 try {
     Move-Item $newExe $exeTarget -Force
+    $script:SwapStarted = $true
 } catch {
     Remove-Item $newExe -Force -ErrorAction SilentlyContinue
     Restore-Exe
@@ -864,7 +949,7 @@ try {
 # portable install the user's own default icon lives at this same
 # path (<install root>\icon.png), and reinstalling must not clobber it.
 $stageIcon = Join-Path $Stage "icon.png"
-if ((Test-Path $stageIcon) -and (-not (Test-Path (Join-Path $InstallDir "icon.png")))) { Copy-Item $stageIcon (Join-Path $InstallDir "icon.png") -Force }
+if ((Test-Path $stageIcon) -and (-not (Test-Path (Join-Path $InstallDir "icon.png")))) { Copy-Item $stageIcon (Join-Path $InstallDir "icon.png") -Force; $script:IconInstalled = $true }
 foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
     $oldTarget = Join-Path $InstallDir "$sub.old"
     if (Test-Path $oldTarget) {
@@ -910,6 +995,7 @@ foreach ($sub in @("platform", "runtime", "compilers", "optimizers", "tools")) {
                 Restore-Install
                 throw
             }
+            $script:PreviousInstall = $true
         }
         try {
             Move-Item $newTarget $target
@@ -966,7 +1052,7 @@ if (Test-Path $stageManifest) {
         }
     } catch {
         Restore-Install
-        throw "Could not install the tools manifest -- the previous install was restored. ($($_.Exception.Message))"
+        throw "Could not install the tools manifest -- $(Get-RollbackPhrase). ($($_.Exception.Message))"
     }
 }
 # Verify the install actually landed: a partial copy must fail loudly
@@ -1055,7 +1141,7 @@ try {
 $failedManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match $failMark) -and ($_ -match "jar security:") }
 if ($failedManifest) {
     Restore-Install
-    throw "The installed tools manifest does not match the installed tool tree:`n$($failedManifest -join "`n") Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+    throw "The installed tools manifest does not match the installed tool tree:`n$($failedManifest -join "`n") Refusing to install. $(Get-RefusalTail 'fix the release files and re-run the installer.')"
 }
 # C8R8-02: a jar that is present but corrupt says neither "jar
 # security:" nor "missing:" -- doctor reports it as a fail-mark
@@ -1071,7 +1157,7 @@ if ($failedManifest) {
 $failedInvalidJar = ($doctorOut -split "`n") | Where-Object { ($_ -match $failMark) -and ($_ -match "is not a valid jar") }
 if ($failedInvalidJar) {
     Restore-Install
-    throw "The installed tool tree contains a jar that is not a valid jar file:`n$($failedInvalidJar -join "`n") Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+    throw "The installed tool tree contains a jar that is not a valid jar file:`n$($failedInvalidJar -join "`n") Refusing to install. $(Get-RefusalTail 'fix the release files and re-run the installer.')"
 }
 # C1-M1: the Gradle launcher jar's manifest-hash failure is only a
 # warning in doctor (Maven covers sync without Gradle), so it
@@ -1099,13 +1185,13 @@ if ($failedInvalidJar) {
 $warnManifest = ($doctorOut -split "`n") | Where-Object { ($_ -match $warnMark) -and ($_ -match "jar security:") -and ($_ -notmatch "Signed tools manifest") -and ($_ -notmatch "no signed tools manifest") -and ($_ -notmatch "has no signature file") }
 if ($warnManifest) {
     Restore-Install
-    throw "The installed tools manifest does not match the installed tool tree:`n$($warnManifest -join "`n") Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+    throw "The installed tools manifest does not match the installed tool tree:`n$($warnManifest -join "`n") Refusing to install. $(Get-RefusalTail 'fix the release files and re-run the installer.')"
 }
 $manifestLine = ($doctorOut -split "`n") | Where-Object { $_ -match "Signed tools manifest" } | Select-Object -First 1
 if ($manifestLine) {
     if ($manifestLine -match $failMark) {
         Restore-Install
-        throw "The installed tools manifest FAILED verification:$($manifestLine -replace '^.*Signed tools manifest','') Refusing to install a tool tree whose manifest does not match it. The previous install has been restored; restore the release files and re-run the installer (or run `aixfy upgrade --force` once a signed release is available)."
+        throw "The installed tools manifest FAILED verification:$($manifestLine -replace '^.*Signed tools manifest','') Refusing to install a tool tree whose manifest does not match it. $(Get-RefusalTail 'restore the release files and re-run the installer (or run `aixfy upgrade --force` once a signed release is available).')"
     } elseif ($manifestLine -match $warnMark) {
         Write-Host "Warning:$($manifestLine -replace '^.*Signed tools manifest','')"
     } else {
@@ -1134,7 +1220,7 @@ if ($manifestLine) {
             $doctorDetail = "Doctor output:`n$doctorOut"
         }
         Restore-Install
-        throw "The installer staged a signed tools manifest but doctor reported no manifest check -- the gate cannot verify the installed tool tree. $doctorDetail Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+        throw "The installer staged a signed tools manifest but doctor reported no manifest check -- the gate cannot verify the installed tool tree. $doctorDetail Refusing to install. $(Get-RefusalTail 'fix the release files and re-run the installer.')"
     }
     Write-Host "Warning: could not probe the signed tools manifest (doctor reported no manifest check) -- own jars run without the manifest hash check."
 }

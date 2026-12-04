@@ -515,6 +515,97 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 		}
 	}
 
+	// Runtime jars (C8R9-01): the ~80 MIT jars under runtime/ are
+	// bundled into every .aix and dexed into APKs, but doctor
+	// never validity-checked any of them — and the --from-dir
+	// gate only reads their 2-byte "PK" prefix. A header-intact
+	// but body-corrupt runtime jar therefore installed with exit
+	// 0 and doctor reported a clean bill of health. Check every
+	// jar the directory holds, aggregated into one line like the
+	// ProGuard jars: a missing/empty runtime/ fails (every build
+	// needs these jars), and a present-but-invalid jar fails
+	// naming it, so the R-22 invalid-jar filter refuses the
+	// install.
+	if runtimeDir, err := d.fs.ResolveFilePath("runtime"); err != nil {
+		checks = append(checks, doctorCheck{"Runtime jars", "fail", "missing: runtime/ directory not found", "Restore runtime/ from git."})
+	} else if entries, err := os.ReadDir(runtimeDir); err != nil {
+		checks = append(checks, doctorCheck{"Runtime jars", "fail", "missing: cannot list runtime/: " + err.Error(), "Restore runtime/ from git."})
+	} else {
+		var jars []string
+		for _, e := range entries {
+			if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".jar") {
+				continue
+			}
+			jars = append(jars, filepath.Join(runtimeDir, e.Name()))
+		}
+		if len(jars) == 0 {
+			checks = append(checks, doctorCheck{"Runtime jars", "fail", "none found", "Restore runtime/ from git."})
+		} else {
+			bad := ""
+			for _, p := range jars {
+				if isLFSpointerFile(p) {
+					bad = filepath.Base(p) + " is a Git LFS pointer, not the real jar"
+					break
+				}
+				if !isValidJarFile(p) {
+					bad = filepath.Base(p) + " is not a valid jar file"
+					break
+				}
+			}
+			if bad != "" {
+				checks = append(checks, doctorCheck{"Runtime jars", "fail", bad, "Restore runtime/ from git."})
+			} else {
+				checks = append(checks, doctorCheck{"Runtime jars", "ok", fmt.Sprintf("%d jar(s)", len(jars)), ""})
+			}
+		}
+	}
+
+	// Bundled AARs (C8R9-02): the six AARs under tools/apk-aars/
+	// are exploded by `aixfy apk`, but neither the --from-dir
+	// gate nor doctor ever looked at them — a corrupt bundled
+	// AAR installed with exit 0 and failed only later, loudly,
+	// at apk time. Validity-check every AAR the directory
+	// holds, aggregated into one line: a present-but-invalid
+	// AAR fails naming it, so the R-22 invalid-jar filter
+	// refuses the install. A missing/empty apk-aars/ only warns
+	// — extension builds never touch these files, so a missing
+	// AAR must not fail doctor the way a missing runtime jar
+	// does (the --from-dir gate still refuses a dist without
+	// one).
+	if aarDir, err := d.fs.ResolveFilePath("tools", "apk-aars"); err != nil {
+		checks = append(checks, doctorCheck{"Bundled AARs", "warn", "not found: tools/apk-aars/ directory is missing", "Restore tools/apk-aars/ from git."})
+	} else if entries, err := os.ReadDir(aarDir); err != nil {
+		checks = append(checks, doctorCheck{"Bundled AARs", "warn", "not found: cannot list tools/apk-aars/: " + err.Error(), "Restore tools/apk-aars/ from git."})
+	} else {
+		var aars []string
+		for _, e := range entries {
+			if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".aar") {
+				continue
+			}
+			aars = append(aars, filepath.Join(aarDir, e.Name()))
+		}
+		if len(aars) == 0 {
+			checks = append(checks, doctorCheck{"Bundled AARs", "warn", "none found", "Restore tools/apk-aars/ from git."})
+		} else {
+			bad := ""
+			for _, p := range aars {
+				if isLFSpointerFile(p) {
+					bad = filepath.Base(p) + " is a Git LFS pointer, not the real AAR"
+					break
+				}
+				if !isValidJarFile(p) {
+					bad = filepath.Base(p) + " is not a valid jar file"
+					break
+				}
+			}
+			if bad != "" {
+				checks = append(checks, doctorCheck{"Bundled AARs", "fail", bad, "Restore tools/apk-aars/ from git."})
+			} else {
+				checks = append(checks, doctorCheck{"Bundled AARs", "ok", fmt.Sprintf("%d AAR(s)", len(aars)), ""})
+			}
+		}
+	}
+
 	// Gradle launcher jar: the one file that is a Git LFS pointer in a
 	// fresh clone. Maven covers sync without it, so this is a
 	// warning, not a failure.

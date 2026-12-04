@@ -1011,6 +1011,23 @@ if [ -n "$FROM_DIR" ]; then
   if [ -z "$runtime_found" ]; then
     missing_jars="$missing_jars runtime/*.jar"
   fi
+  # C8R9-02: the bundled AARs under tools/apk-aars/ are zips too,
+  # but neither this gate nor doctor looked at them — a corrupt
+  # bundled AAR installed with exit 0 and failed only later,
+  # loudly, at `aixfy apk` time. Require at least one AAR, and
+  # validity-check every AAR the directory holds; a body-corrupt
+  # one passes this 2-byte check but is caught by doctor's deep
+  # check and the R-22 invalid-jar filter below.
+  aars_found=""
+  for f in "$FROM_DIR/tools/apk-aars/"*.aar; do
+    [ -f "$f" ] || continue
+    aars_found=1
+    if [ ! -s "$f" ]; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (empty)";
+    elif ! is_valid_jar_file "$f"; then invalid_jars="$invalid_jars ${f#$FROM_DIR/} (not a valid jar file)"; fi
+  done
+  if [ -z "$aars_found" ]; then
+    missing_jars="$missing_jars tools/apk-aars/*.aar"
+  fi
   if [ -n "$missing_jars" ]; then
     echo "Error: $FROM_DIR is missing tool jars:$missing_jars — --from-dir needs a dist/ tree with the full tool tree (run ./package.sh first, or point at a complete dist/)."
     exit 1
@@ -1149,6 +1166,18 @@ MANIFEST_BAK=false
 MANIFEST_SIG_BAK=false
 MANIFEST_INSTALLED=false
 MANIFEST_SIG_INSTALLED=false
+# M8R9-07 rollback state. Whether this run displaced a previous
+# install (moved the old binary or any tool dir aside): the
+# rollback below restores it when one existed, and removes the
+# just-installed tree when none did — a fresh install refused
+# after the swap used to leave the new (broken) tree in place
+# while claiming the previous install had been restored, when
+# there was no previous install at all. ICON_INSTALLED tracks
+# whether this run installed the shipped icon (only when none
+# existed yet), so the fresh-install removal knows to take it
+# back too.
+PREVIOUS_INSTALL=false
+ICON_INSTALLED=false
 
 # restore_manifest_backup: put the manifest (+sig) back the way
 # this run found it — the .bak copy when one was backed up, or
@@ -1201,6 +1230,56 @@ rollback_install() {
   done
   restore_manifest_backup
   rollback_binary
+  if ! $PREVIOUS_INSTALL; then
+    # M8R9-07: a fresh install has no previous install to
+    # restore — the refused install must not leave its tree
+    # behind (a foreign binary answering as `aixfy` on PATH).
+    # When PREVIOUS_INSTALL is true the restores above already
+    # put the old tree back, so nothing is removed then.
+    remove_fresh_install
+  fi
+}
+
+# remove_fresh_install: remove the tree this run installed, for
+# a refused install with no previous install to restore
+# (M8R9-07). Only the distribution's own files are removed
+# (binary, icon when this run installed it, and the managed tool
+# dirs); anything else under the install root is left alone —
+# including user data (dependencies/, cache/). When
+# PREVIOUS_INSTALL is false no tool dir or binary existed before
+# the swap, so every one present was installed by this run. A
+# manifest this run installed is already gone
+# (restore_manifest_backup removes it when no backup exists); a
+# restored previous manifest is left alone.
+remove_fresh_install() {
+  for sub in platform runtime compilers optimizers tools; do
+    rm -rf "$INSTALL_DIR/$sub"
+  done
+  rm -f "$INSTALL_DIR/aixfy"
+  if ! $MANIFEST_BAK; then rm -f "$INSTALL_DIR/.aixfy-tools-manifest.json"; fi
+  if ! $MANIFEST_SIG_BAK; then rm -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"; fi
+  if $ICON_INSTALLED; then rm -f "$INSTALL_DIR/icon.png"; fi
+}
+
+# refusal_tail <next-steps>: the closing sentence of a refusal
+# message after the swap. When this run displaced a previous
+# install it was restored; on a fresh install there was nothing
+# to restore, so the incomplete install was removed instead —
+# claiming a restore there misled a first-time installer into
+# believing a working tool was back (M8R9-07).
+refusal_tail() {
+  if $PREVIOUS_INSTALL; then
+    printf 'The previous install has been restored; %s' "$1"
+  else
+    printf 'There was no previous install to restore; the incomplete install has been removed. %s' "$1"
+  fi
+}
+
+# _rollback_action: what rollback_install is about to do, for
+# messages printed before it runs ("restoring the previous
+# install" / "removing the incomplete install").
+_rollback_action() {
+  if $PREVIOUS_INSTALL; then printf 'restoring the previous install'; else printf 'removing the incomplete install'; fi
 }
 # Copy to a temp name and rename over the old binary: cp truncates
 # the destination in place, so replacing a binary that is currently
@@ -1219,12 +1298,12 @@ chmod 755 "$INSTALL_DIR/aixfy.new"
 # Back the old binary up before replacing it, so a refused install
 # below can restore it along with the tool tree (M-3). The backup
 # is deleted once the R-22 gate passes.
-if [ -f "$INSTALL_DIR/aixfy" ]; then mv "$INSTALL_DIR/aixfy" "$INSTALL_DIR/aixfy.old"; fi
+if [ -f "$INSTALL_DIR/aixfy" ]; then mv "$INSTALL_DIR/aixfy" "$INSTALL_DIR/aixfy.old"; PREVIOUS_INSTALL=true; fi
 mv "$INSTALL_DIR/aixfy.new" "$INSTALL_DIR/aixfy"
 # The shipped icon is installed only when there is none yet: in a
 # portable install the user's own default icon lives at this same
 # path (<install root>/icon.png), and reinstalling must not clobber it.
-if [ -f "$STAGE/icon.png" ] && [ ! -f "$INSTALL_DIR/icon.png" ]; then cp "$STAGE/icon.png" "$INSTALL_DIR/icon.png"; fi
+if [ -f "$STAGE/icon.png" ] && [ ! -f "$INSTALL_DIR/icon.png" ]; then cp "$STAGE/icon.png" "$INSTALL_DIR/icon.png"; ICON_INSTALLED=true; fi
 for sub in platform runtime compilers optimizers tools; do
   if [ -e "$INSTALL_DIR/$sub.old" ]; then
     # FIMP-20: a leftover .old is the ONLY copy of the previous
@@ -1265,6 +1344,7 @@ for sub in platform runtime compilers optimizers tools; do
         rollback_install
         exit 1
       fi
+      PREVIOUS_INSTALL=true
     fi
     if ! mv "$INSTALL_DIR/$sub.new" "$INSTALL_DIR/$sub"; then
       echo "Error: failed to install $sub/."
@@ -1297,14 +1377,14 @@ if [ -f "$STAGE/.aixfy-tools-manifest.json" ]; then
   if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json" ]; then cp "$INSTALL_DIR/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json.bak"; MANIFEST_BAK=true; fi
   if [ -f "$INSTALL_DIR/.aixfy-tools-manifest.json.sig" ]; then cp "$INSTALL_DIR/.aixfy-tools-manifest.json.sig" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig.bak"; MANIFEST_SIG_BAK=true; fi
   if ! cp "$STAGE/.aixfy-tools-manifest.json" "$INSTALL_DIR/.aixfy-tools-manifest.json"; then
-    echo "Error: failed to install the tools manifest — restoring the previous install."
+    echo "Error: failed to install the tools manifest — $(_rollback_action)."
     rollback_install
     exit 1
   fi
   MANIFEST_INSTALLED=true
   if [ -f "$STAGE/.aixfy-tools-manifest.json.sig" ]; then
     if ! cp "$STAGE/.aixfy-tools-manifest.json.sig" "$INSTALL_DIR/.aixfy-tools-manifest.json.sig"; then
-      echo "Error: failed to install the tools manifest signature — restoring the previous install."
+      echo "Error: failed to install the tools manifest signature — $(_rollback_action)."
       rollback_install
       exit 1
     fi
@@ -1372,7 +1452,7 @@ doctor_out="$(cd "$INSTALL_DIR" && "$INSTALL_DIR/aixfy" doctor 2>&1 || true)"
 if printf '%s\n' "$doctor_out" | grep '✗' | grep -q 'jar security:'; then
   echo "Error: the installed tools manifest does not match the installed tool tree:"
   printf '%s\n' "$doctor_out" | grep '✗' | grep 'jar security:'
-  echo "Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+  echo "Refusing to install. $(refusal_tail "fix the release files and re-run the installer.")"
   rollback_install
   exit 1
 fi
@@ -1390,7 +1470,7 @@ fi
 if printf '%s\n' "$doctor_out" | grep '✗' | grep -q 'is not a valid jar'; then
   echo "Error: the installed tool tree contains a jar that is not a valid jar file:"
   printf '%s\n' "$doctor_out" | grep '✗' | grep 'is not a valid jar'
-  echo "Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+  echo "Refusing to install. $(refusal_tail "fix the release files and re-run the installer.")"
   rollback_install
   exit 1
 fi
@@ -1420,7 +1500,7 @@ warn_manifest="$(printf '%s\n' "$doctor_out" | grep '⚠' | grep 'jar security:'
 if [ -n "$warn_manifest" ]; then
   echo "Error: the installed tools manifest does not match the installed tool tree:"
   printf '%s\n' "$warn_manifest"
-  echo "Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+  echo "Refusing to install. $(refusal_tail "fix the release files and re-run the installer.")"
   rollback_install
   exit 1
 fi
@@ -1429,7 +1509,7 @@ if [ -n "$manifest_line" ]; then
   case "$manifest_line" in
     *"✗"*)
       echo "Error: the installed tools manifest FAILED verification:${manifest_line#*Signed tools manifest}"
-      echo "Refusing to install a tool tree whose manifest does not match it. The previous install has been restored; restore the release files and re-run the installer (or run \`aixfy upgrade --force\` once a signed release is available)."
+      echo "Refusing to install a tool tree whose manifest does not match it. $(refusal_tail "restore the release files and re-run the installer (or run \`aixfy upgrade --force\` once a signed release is available).")"
       rollback_install
       exit 1
       ;;
@@ -1465,7 +1545,7 @@ else
       echo "Doctor output:"
       printf '%s\n' "$doctor_out"
     fi
-    echo "Refusing to install. The previous install has been restored; fix the release files and re-run the installer."
+    echo "Refusing to install. $(refusal_tail "fix the release files and re-run the installer.")"
     rollback_install
     exit 1
   fi
@@ -1618,20 +1698,20 @@ if [ -x "$INSTALL_DIR/aixfy" ]; then
       echo "Verified: $INSTALL_DIR/aixfy runs."
     else
       echo "Error: $INSTALL_DIR/aixfy --help produced no output starting with 'aixfy' — the installed binary does not look like the aixfy CLI."
-      echo "Refusing to install. The previous install has been restored; fix the dist files and re-run the installer."
+      echo "Refusing to install. $(refusal_tail "fix the dist files and re-run the installer.")"
       rollback_install
       exit 1
     fi
   else
     code=$?
     echo "Error: $INSTALL_DIR/aixfy --help failed (exit $code) — the installed binary does not run."
-    echo "Refusing to install. The previous install has been restored; fix the dist files and re-run the installer."
+    echo "Refusing to install. $(refusal_tail "fix the dist files and re-run the installer.")"
     rollback_install
     exit 1
   fi
 else
   echo "Error: $INSTALL_DIR/aixfy is not executable after install."
-  echo "Refusing to install. The previous install has been restored; fix the dist files and re-run the installer."
+  echo "Refusing to install. $(refusal_tail "fix the dist files and re-run the installer.")"
   rollback_install
   exit 1
 fi

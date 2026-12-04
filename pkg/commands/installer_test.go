@@ -64,6 +64,17 @@ func fakeDist(t *testing.T) string {
 		// file") when the file is empty or lacks the "PK" zip
 		// signature.
 		"  if [ -f \"$DIR/tools/aixfy-category-check.jar\" ]; then if [ ! -s \"$DIR/tools/aixfy-category-check.jar\" ] || [ \"$(head -c 2 \"$DIR/tools/aixfy-category-check.jar\")\" != \"PK\" ]; then echo \"\u2717 Category-check jar \u2014 aixfy-category-check.jar is not a valid jar file\"; exit 1; fi; fi\n" +
+		// C8R9-01/02: the real doctor deep-checks every runtime/
+		// jar and bundled AAR (zip central directory + entry
+		// bounds), so a PK-header garbage runtime jar / AAR is
+		// refused by the R-22 gate, not installed. Mirror that
+		// here with python3's zipfile (unzip -t as fallback);
+		// with neither tool available the check is skipped, so
+		// a missing python3 fails the pin tests loudly instead
+		// of silently passing a corrupt jar.
+		"  valid_zip() { if command -v python3 >/dev/null 2>&1; then python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); sys.exit(1 if z.testzip() else 0)' \"$1\" 2>/dev/null; elif command -v unzip >/dev/null 2>&1; then unzip -t -q \"$1\" >/dev/null 2>&1; else return 0; fi; }\n" +
+		"  for j in \"$DIR/runtime/\"*.jar; do [ -f \"$j\" ] || continue; if ! valid_zip \"$j\"; then echo \"\u2717 Runtime jars \u2014 $(basename \"$j\") is not a valid jar file\"; exit 1; fi; done\n" +
+		"  for j in \"$DIR/tools/apk-aars/\"*.aar; do [ -f \"$j\" ] || continue; if ! valid_zip \"$j\"; then echo \"\u2717 Bundled AARs \u2014 $(basename \"$j\") is not a valid jar file\"; exit 1; fi; done\n" +
 		"  if [ -f \"$DIR/.aixfy-tools-manifest.json\" ]; then if [ -f \"$DIR/.aixfy-tools-manifest.json.sig\" ]; then echo \"\u2713 Signed tools manifest \u2014 signature valid, processor jar hash-checked\"; else echo \"\u26a0 Signed tools manifest \u2014 no signature: manifest is UNVERIFIED\"; echo \"\u26a0 warn  jar security: jar security: tools manifest has no signature file (hash checked against the unsigned manifest) \u2014 proceeding without full manifest verification for $DIR/tools/aixfy-processor.jar\"; fi; fi\n" +
 		"  exit 0\n" +
 		"fi\n" +
@@ -110,6 +121,17 @@ func fakeDist(t *testing.T) string {
 		if err := os.WriteFile(p, minimalZip, 0644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// C8R9-02: a real dist/ tree carries the bundled AARs under
+	// tools/apk-aars/, and install.sh's --from-dir gate now
+	// requires at least one valid AAR there — so the fake dist
+	// carries one too (as a minimal valid zip), or every
+	// installer test using this fixture would trip the gate.
+	if err := os.MkdirAll(filepath.Join(dist, "tools", "apk-aars"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "tools", "apk-aars", "core-1.9.0.aar"), minimalZip, 0644); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dist, "icon.png"), []byte("png"), 0644); err != nil {
 		t.Fatal(err)
