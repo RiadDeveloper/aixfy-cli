@@ -73,10 +73,37 @@ jarsec_check_keys() {
 # check refuses a step that would have succeeded. Keep the full
 # check where jars are actually signed (jarsec_sign_jar,
 # jarsec_generate_token_secret, jarsec_mint_token, and the
-# rebuild-*.sh / release.sh callers).
+# rebuild-*.sh callers).
 jarsec_check_manifest_keys() {
   local missing=0
   for f in ed25519-private.pem ed25519-public.pem; do
+    if [ ! -f "$KEY_DIR/$f" ]; then
+      echo "jar-security: missing key file: $KEY_DIR/$f" >&2
+      missing=1
+    fi
+  done
+  if [ "$missing" -eq 1 ]; then
+    echo "jar-security: refusing to build without the signing keys (see docs/jar-security.md)" >&2
+    return 1
+  fi
+}
+
+# Release-manifest key check (C8R3-01): the release flow writes
+# and signs the tools manifest (and the Android bundle manifest)
+# but never signs a jar, so it needs the Ed25519 keypair plus the
+# hmac-kid the manifest writer stamps as key_id — and nothing
+# else. The plain manifest-only check above is NOT enough here:
+# it omits hmac-kid, so jarsec_kid would fail at the writer
+# instead. The full jarsec_check_keys is wrong here too: it also
+# demands hmac-secret.b64 and the jarsigner keystore + passfile,
+# three files the release flow never touches, so a machine with
+# the Ed25519 keys + hmac-kid but no keystore could not release
+# at all. scripts/release.sh gates on THIS check. Keep the full
+# check where jars are actually signed (rebuild-*.sh,
+# gen-jarsecurity-embed.sh).
+jarsec_check_release_manifest_keys() {
+  local missing=0
+  for f in ed25519-private.pem ed25519-public.pem hmac-kid; do
     if [ ! -f "$KEY_DIR/$f" ]; then
       echo "jar-security: missing key file: $KEY_DIR/$f" >&2
       missing=1

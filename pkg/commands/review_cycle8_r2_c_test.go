@@ -374,8 +374,10 @@ func TestPackageShC8R2ManifestOnlyGate(t *testing.T) {
 	}
 
 	// The full check stays where jars are actually signed.
+	// C8R3-01: release.sh is NOT in this list — it signs no jar
+	// (its only key uses are jarsec_kid + manifest sign/verify),
+	// so it gates on jarsec_check_release_manifest_keys instead.
 	for _, path := range []string{
-		filepath.Join(repoRoot, "scripts", "release.sh"),
 		filepath.Join(repoRoot, "scripts", "rebuild-processor-jar.sh"),
 	} {
 		data, err := os.ReadFile(path)
@@ -385,6 +387,21 @@ func TestPackageShC8R2ManifestOnlyGate(t *testing.T) {
 		if !strings.Contains(string(data), "jarsec_check_keys") {
 			t.Errorf("%s no longer uses the full jarsec_check_keys where jars are signed (C8R2-02 over-narrowed)", path)
 		}
+	}
+
+	// C8R3-01: release.sh gates its manifest step on the
+	// release-manifest check (Ed25519 pair + hmac-kid), not the
+	// full check — it never signs a jar.
+	release, err := os.ReadFile(filepath.Join(repoRoot, "scripts", "release.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseText := string(release)
+	if !strings.Contains(releaseText, "jarsec_check_release_manifest_keys") {
+		t.Error("release.sh manifest gate (C8R3-01) does not use jarsec_check_release_manifest_keys")
+	}
+	if strings.Contains(releaseText, "jarsec_check_keys") {
+		t.Error("release.sh still gates the manifest step on the full jarsec_check_keys (C8R3-01)")
 	}
 
 	// package.bat: the batch check must cover only the two

@@ -293,8 +293,13 @@ echo "$(sha256_file "$OUT_DIR/$TOOLS_ARCHIVE")  $TOOLS_ARCHIVE" > "$OUT_DIR/$TOO
 # the Go tool selects the verification key from it. Source the keys
 # helper here so jarsec_kid is available to the writer; the check
 # fails loudly when the keys are missing, before anything ships.
+# C8R3-01: the release flow signs manifests only — it never signs
+# a jar and never reads the HMAC secret — so gate on the
+# release-manifest check (Ed25519 pair + hmac-kid), not the full
+# check: a machine with those files but no jarsigner keystore can
+# still release.
 source scripts/jar-security-keys.sh
-jarsec_check_keys
+jarsec_check_release_manifest_keys
 # Manifest: {"version": "...", "key_id": "...", "files": {"tools/x.jar": "<sha256>", ...}},
 # paths slash-separated and sorted, so two builds of the same tree
 # produce the same file.
