@@ -320,14 +320,37 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	// ProvidedDependencies() never returns it, so a sync would drop
 	// it from the IntelliJ/Eclipse lists anyway).
 
+	// B8R5-02: the scaffolded source must only declare iconName
+	// when the default icon actually lands in assets/ — the same
+	// rule migrate follows (M8R4-02). Check up front, before the
+	// templates are rendered: when AIXFY_HOME/icon.png is missing
+	// the copy below fails and a source that still declares
+	// iconName = "icon.png" fails its first build naming the
+	// missing icon, even though create just reported success.
+	srcIcon := filepath.Join(c.fs.AIXFYHomeDir, "icon.png")
+	_, iconStatErr := os.Stat(srcIcon)
+	hasIcon := iconStatErr == nil
+
 	filesToCreate := make(map[string]string)
 
 	if lang == "java" {
-		filesToCreate[filepath.Join(extPath, pascalCasedName+".java")] = getExtensionTempJava(pascalCasedName, orgName)
+		src := getExtensionTempJava(pascalCasedName, orgName)
+		if !hasIcon {
+			src = stripScaffoldIconName(src)
+		}
+		filesToCreate[filepath.Join(extPath, pascalCasedName+".java")] = src
 	} else if lang == "kotlin" {
-		filesToCreate[filepath.Join(extPath, pascalCasedName+".kt")] = getExtensionTempKt(pascalCasedName, orgName)
+		src := getExtensionTempKt(pascalCasedName, orgName)
+		if !hasIcon {
+			src = stripScaffoldIconName(src)
+		}
+		filesToCreate[filepath.Join(extPath, pascalCasedName+".kt")] = src
 	} else {
-		filesToCreate[filepath.Join(extPath, pascalCasedName+".xtend")] = getExtensionTempXtend(pascalCasedName, orgName)
+		src := getExtensionTempXtend(pascalCasedName, orgName)
+		if !hasIcon {
+			src = stripScaffoldIconName(src)
+		}
+		filesToCreate[filepath.Join(extPath, pascalCasedName+".xtend")] = src
 	}
 
 	filesToCreate[filepath.Join(projectDir, "src", "AndroidManifest.xml")] = androidManifestXml(orgName)
@@ -489,9 +512,9 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 		}
 	}
 
-	// Copy icon.png
+	// Copy icon.png (srcIcon was resolved up front for the
+	// B8R5-02 template decision above).
 	os.MkdirAll(filepath.Join(projectDir, "assets"), 0755)
-	srcIcon := filepath.Join(c.fs.AIXFYHomeDir, "icon.png")
 	destIcon := filepath.Join(projectDir, "assets", "icon.png")
 	if err := copyFile(srcIcon, destIcon); err != nil {
 		iconFailed = true
@@ -646,6 +669,20 @@ func gitUserName() string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// stripScaffoldIconName removes the iconName member from a
+// scaffolded @DesignerComponent annotation (B8R5-02). All three
+// language templates emit the member on its own line as
+// `,\n        iconName = "icon.png"`, so removing that exact
+// segment leaves the description as the last member with no
+// trailing comma — valid in Java, Kotlin and Xtend alike. The
+// caller keeps the member only when the default icon was found
+// (hasIcon); without an icon file the fresh project must build
+// out of the box, and the user re-adds the member when they add
+// their own assets/icon.png.
+func stripScaffoldIconName(src string) string {
+	return strings.Replace(src, ",\n        iconName = \"icon.png\"", "", 1)
 }
 
 // Templates

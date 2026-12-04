@@ -248,7 +248,14 @@ func classpathSourcesWithDeps(lib *services.LibService, cfg *config.Config, deps
 		if art.SourcesJar == "" {
 			continue
 		}
-		if _, err := os.Stat(art.SourcesJar); err != nil {
+		// B8R5-01: route the VS Code writer through the same
+		// guard the IntelliJ/Eclipse writers use
+		// (checkEditorSourcesJar): a dead sources jar is
+		// skipped with a warning in create's wording, not
+		// silently — a --ide vscode-only run used to drop it
+		// with no signal at all, while the other two editors
+		// warned once.
+		if !checkEditorSourcesJar(art.Coordinate, art.SourcesJar, art.Scope == resolver.ScopeProvided, warn) {
 			continue
 		}
 		jars, err := art.ClasspathJars(idx)
