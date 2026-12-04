@@ -133,7 +133,7 @@ The engine logs noisy `MissingResourceException:
 '_UI_DiagnosticRoot_diagnostic'` ERROR lines during validate() —
 pre-existing engine noise, appears in both paths, rc=0, output
 identical; not a defect. Verification pins: XtendTest `--maven`
-9,077 B / SHA `2405a2fb7c785a03…` (driver, fallback, and baseline
+9,064 B / SHA `568cd1b32fc6e4398…` (driver, fallback, and baseline
 all byte-identical); YamlTools 206,729 B / `91059a93…`, HtmlReport
 23,071 B / `dfda126e…` (byte-identical to the shipped .aix files).
 
@@ -236,8 +236,8 @@ class itself, same as D8 does; the Cap fixture runs on JVM 17/21/25.)
   the `.aix` and retraced with `aixfy retrace` (feature 7,
   2026-11-29).
   The fixture `~/workspace/aixfy-test-projects/NativeTest/` (real
-  ELF .so per ABI, built with NDK r28c `-g -Oz`) builds to 14,252 B
-  stripped vs 70,020 B with `strip: false`.
+  ELF .so per ABI, built with NDK r28c `-g -Oz`) builds to 14,247 B
+  stripped vs 70,175 B with `strip: false`.
 - Unlisted staged .so (Phase 4 fix, 2026-11-23): a .so file sitting
   in a staging ABI directory (`jni/<abi>/`) but missing from
   `native.jni_libs` used to be silently ignored — never validated,
@@ -318,7 +318,7 @@ class itself, same as D8 does; the Cap fixture runs on JVM 17/21/25.)
   clang, no page-size flags) — all three fixture .so files were
   rebuilt with the flags and the commands in
   NativeTest/cpp/nativetest.c updated; the phase-1 .aix is still
-  14,252 B stripped.
+  14,247 B stripped.
 - Discovery order (findNDKWithPath): ndk_path → ANDROID_NDK_HOME
   → ANDROID_HOME/ANDROID_SDK_ROOT + ndk/<highest> → ~/workspace/
   tools/android-sdk/ndk/* (aixfy's bundled-SDK location) →
@@ -341,10 +341,10 @@ class itself, same as D8 does; the Cap fixture runs on JVM 17/21/25.)
   CMakeLists invalidates the incremental-build skip. The
   project's own cpp/ tree is never written to.
 - Fixture `~/workspace/aixfy-test-projects/NativeCppTest/` (real
-  JNI: computeValue(a, b) = a*1000+b): builds to 14,374 B
-  (SHA-256 216eb7f7…b8cd9931a); .so 5,304/7,064/6,464 B
+  JNI: computeValue(a, b) = a*1000+b): builds to 14,372 B
+  (SHA-256 910b6cb0…b1ba09dc82b75); .so 5,304/7,064/6,464 B
   unstripped → 2,452/3,640/3,656 B stripped; strip:false build
-  is 22,870 B. `"native"` in component_build_infos.json is
+  is 23,456 B. `"native"` in component_build_infos.json is
   ["libnativecpp.so-v7a", "libnativecpp.so-v8a",
   "libnativecpp.so-x8a"] (x86_64 is -x8a, never -x86_64).
 - Loud failures (all verified live): compile:true with no

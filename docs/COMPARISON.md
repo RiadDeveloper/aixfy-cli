@@ -8,7 +8,7 @@ anyone's word for it.
 
 ## At a glance
 
-| | Aixfy | Rush 2.1.2 (main, unreleased) | Fast 8.3.0 |
+| | Aixfy | Rush 2.1.2 | Fast 8.3.0 |
 |---|---|---|---|
 | CLI written in | Go | Dart | Java (closed source) |
 | License | MIT, free, no license key | GPLv3 | Custom, restrictive; per-device license token for premium |
@@ -35,10 +35,10 @@ anyone's word for it.
 | CI | GitHub Actions (Linux / Windows; macOS on release tags) | GitHub Actions | — |
 | Migration | `aixfy migrate` reads Rush, Fast, template and AI2-source projects | `rush migrate` (Rush 1.x → 2.x) | `fast migrate` reads Rush, template and AI2-source projects |
 
-Versions checked 2026-11-17, Fast re-checked 2026-12-04: Rush from
+Versions checked 2026-11-17, Rush and Fast re-checked 2026-12-04: Rush from
 [github.com/shreyashsaitwal/rush-cli](https://github.com/shreyashsaitwal/rush-cli)
-— 2.1.2 is the version in Rush's main branch, which is unreleased;
-the latest released Rush is 1.2.5 (Dec 2021). Fast from its wiki and
+— 2.1.2 is the version in Rush's main branch, released 2026-10-21
+(the latest release; 1.2.5 was the latest of the 1.x line, Dec 2021). Fast from its wiki and
 release notes
 ([github.com/jewelshkjony/fast-cli](https://github.com/jewelshkjony/fast-cli)).
 Fast 8.1.1 (12 Nov 2026) updated the Gradle resolver to 8.14.7

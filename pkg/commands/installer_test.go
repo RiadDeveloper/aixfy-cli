@@ -493,6 +493,9 @@ func currentTestUser(t *testing.T) (username, homedir string) {
 // must expand to that user's home, like the Go side's ExpandHome
 // — not create a directory literally named ~user under the
 // working directory. An unresolvable user must fail loudly.
+// The target is PID-suffixed: the installer locks the target dir,
+// so a fixed name under the real home would make two concurrent
+// suite runs collide on the lock (D8R4-04).
 func TestInstallShTildeUserInstallDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
@@ -501,14 +504,16 @@ func TestInstallShTildeUserInstallDir(t *testing.T) {
 	home := t.TempDir()
 	dist := fakeDist(t)
 
-	target := filepath.Join(userHome, ".aixfy-c2-l3-test")
+	// PID-suffixed so two concurrent runs never share one lock (see above).
+	suffix := strconv.Itoa(os.Getpid())
+	target := filepath.Join(userHome, ".aixfy-c2-l3-test-"+suffix)
 	t.Cleanup(func() { os.RemoveAll(target) })
 	// runInstallShDir runs the installer in the scratch home, so a
 	// literal ~user dir would appear here.
 	literal := filepath.Join(home, "~"+username)
 	t.Cleanup(func() { os.RemoveAll(literal) })
 
-	out, err := runInstallShDir(t, home, dist, "~"+username+"/.aixfy-c2-l3-test", "--no-modify-path")
+	out, err := runInstallShDir(t, home, dist, "~"+username+"/.aixfy-c2-l3-test-"+suffix, "--no-modify-path")
 	if err != nil {
 		t.Fatalf("~user install failed: %v\n%s", err, out)
 	}
