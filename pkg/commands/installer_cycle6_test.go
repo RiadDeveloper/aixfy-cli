@@ -292,7 +292,16 @@ func TestGitattributesC6L7ScriptsLF(t *testing.T) {
 	}
 	out, err = exec.Command("bash", crlf).CombinedOutput()
 	if err == nil {
-		t.Errorf("CRLF script succeeded, want failure:\n%s", out)
+		// Git Bash ignores carriage returns in scripts, so a
+		// CRLF script runs fine there — the hazard this live
+		// check demonstrates only exists on a bash that honours
+		// \r (Linux bash, WSL bash). The .gitattributes entries
+		// asserted above still protect that case, so on a
+		// \r-tolerant bash the live failure assertions are
+		// skipped instead of failing the test. (Proven the hard
+		// way: this test failed on the Windows CI runner, whose
+		// Git Bash ran the CRLF script successfully.)
+		t.Skip("bash on this machine ignores \\r in scripts (Git Bash) — the CRLF hazard does not apply here")
 	}
 	if !strings.Contains(string(out), "invalid option name") {
 		t.Errorf("CRLF script failure does not name the \\r option (want 'set: pipefail\\r: invalid option name'):\n%s", out)
