@@ -1278,7 +1278,7 @@ if ($failedManifest) {
 # never matches, so a corrupt jar installed as a complete success
 # on the manifest-less -FromDir path. The -FromDir gate above now
 # validity-checks the smoke-test jars, but doctor also checks jars
-# the gate does not list (e.g. the category-check jar), so this
+# the gate does not validity-check (e.g. the category-check jar), so this
 # filter is the backstop for those. Scoped to that phrase only: a
 # blanket refuse-on-any-fail would break the by-design no-JDK-yet
 # install (doctor reports a fail-mark JDK line and the install
@@ -1294,7 +1294,7 @@ if ($failedInvalidJar) {
 # first, before the zip check), which neither the "jar security:"
 # filter nor the "is not a valid jar" filter matches, so a pointer
 # category-check / desugar-libs jar -- the jars the -FromDir gate
-# does not list -- installed with exit 0. Refuse on that phrase
+# lists for presence only, not validity -- installed with exit 0. Refuse on that phrase
 # too, the same way.
 $failedLfsPointer = ($doctorOut -split "`n") | Where-Object { ($_ -match $failMark) -and ($_ -match "is a Git LFS pointer") }
 if ($failedLfsPointer) {

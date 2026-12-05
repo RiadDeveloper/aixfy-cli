@@ -1586,7 +1586,7 @@ fi
 # corrupt jar installed as a complete success on the manifest-less
 # --from-dir path. The --from-dir gate above now validity-checks
 # the smoke-test jars, but doctor also checks jars the gate does
-# not list (e.g. the category-check jar), so this filter is the
+# not validity-check (e.g. the category-check jar), so this filter is the
 # backstop for those. Scoped to that phrase only: a blanket
 # refuse-on-any-✗ would break the by-design no-JDK-yet install
 # (doctor reports "✗ JDK (javac) — not found on PATH" and the
@@ -1603,8 +1603,8 @@ fi
 # real jar" (checkJarFile checks the pointer first, before the zip
 # check), which neither the "jar security:" filter nor the
 # "is not a valid jar" filter matches, so a pointer category-check
-# / desugar-libs jar — the jars the --from-dir gate does not list —
-# installed with exit 0. Refuse on that phrase too, the same way.
+# / desugar-libs jar — the jars the --from-dir gate lists for
+# presence only, not validity — installed with exit 0. Refuse on that phrase too, the same way.
 if printf '%s\n' "$doctor_out" | grep '✗' | grep -q 'is a Git LFS pointer'; then
   echo "Error: the installed tool tree contains a jar that is a Git LFS pointer, not the real jar:"
   printf '%s\n' "$doctor_out" | grep '✗' | grep 'is a Git LFS pointer'
