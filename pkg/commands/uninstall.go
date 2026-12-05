@@ -813,10 +813,12 @@ func isSafeToRemove(dir string) bool {
 
 // isSystemRoot reports whether dir IS a well-known system
 // directory itself (C5-L2): /usr, /usr/local, /opt, /var, /etc,
-// /bin, /sbin, /lib, /lib64 on Unix, /System, /Library, /private
-// and /private/var on macOS (C6-L1: /var is a symlink to
-// /private/var there, so the resolved spelling must be listed
-// too, and /private itself was in neither list), C:\Windows,
+// /bin, /sbin, /lib, /lib64 on Unix, /System, /Library, /private,
+// /private/var and /private/etc on macOS (C6-L1: /var is a
+// symlink to /private/var there, so the resolved spelling must
+// be listed too — same for /etc → /private/etc, which install.sh
+// gained in the CI-final fix and this list mirrors — and
+// /private itself was in neither list), C:\Windows,
 // C:\ProgramData on Windows. A subdirectory of one (e.g.
 // /usr/local/aixfy, the deliberate system-wide install) is NOT
 // a system root and stays allowed — only the exact dir is the
@@ -827,6 +829,7 @@ func isSafeToRemove(dir string) bool {
 var systemRootDenyList = []string{
 	"/usr", "/usr/local", "/opt", "/var", "/etc", "/bin", "/sbin",
 	"/lib", "/lib64", "/system", "/library", "/private", "/private/var",
+	"/private/etc",
 	"c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata",
 }
 
@@ -841,19 +844,20 @@ func isSystemRoot(dir string) bool {
 }
 
 // sharedTempDenyList is the shared-temp half of the uninstall
-// guard (C7-L1): the same four literals install.sh refuses, in
+// guard (C7-L1): the same five literals install.sh refuses, in
 // their literal spellings and — in resolved form — /private/tmp
-// (/tmp is a symlink to it on macOS). Only the exact dir is
+// and /private/var/tmp (/tmp is a symlink to the first on macOS,
+// /var/tmp to the second). Only the exact dir is
 // refused: a subdirectory (e.g. /tmp/aixfy) is a normal install
 // root and stays allowed, exactly like the system-root list
 // above. Compared on the cleaned, case-folded form, so a
 // Windows spelling is refused on any OS and vice versa.
 var sharedTempDenyList = []string{
-	"/tmp", "/var/tmp", "/private/tmp", "/dev/shm",
+	"/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/dev/shm",
 }
 
 // isSharedTempDir reports whether dir IS a shared temp directory
-// itself (C7-L1) — one of the four literals above, or the live
+// itself (C7-L1) — one of the five literals above, or the live
 // temp dir (os.TempDir(), i.e. $TMPDIR), which install.sh refuses
 // as well. The live value matters where $TMPDIR points elsewhere:
 // a per-user dir under /var/folders on macOS, an override on
