@@ -54,6 +54,14 @@ func TestAidlToolVersion(t *testing.T) {
 	t.Setenv("ANDROID_HOME", t.TempDir())
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	t.Setenv("AIXFY_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // a PATH with no aidl in it
+	// Point HOME at an empty dir too: findAidlTool also probes
+	// the Android Studio default SDK roots under the home dir
+	// (~/Android/Sdk, and ~/Library/Android/sdk on macOS), so a
+	// real SDK installed on the machine (a macOS runner's
+	// ~/Library/Android/sdk with aidl 37.0.0, say) would
+	// otherwise leak in and report its version here.
+	setTestHome(t, t.TempDir())
 	if got := aidlToolVersion(newFS(t)); got != "" {
 		t.Fatalf("aidlToolVersion with no aidl = %q, want empty", got)
 	}

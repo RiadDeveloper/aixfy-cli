@@ -240,15 +240,19 @@ func TestP2C_CopyComponentAcceptsFullyQualifiedType(t *testing.T) {
 // hiding the real error. It now distinguishes the two.
 func TestP2C_CopyToClipboardReportsToolFailure(t *testing.T) {
 	dir := t.TempDir()
-	// A fake clipboard tool that exists but fails: xclip on Unix,
-	// powershell on Windows (the first candidate there — a shell
-	// script cannot be executed on Windows, so the fake is the
-	// shared test binary). On Windows cmd.exe is off PATH too, so
-	// the clip fallback is unavailable and the powershell failure
-	// is the error reported.
+	// A fake clipboard tool that exists but fails: xclip on Linux,
+	// pbcopy on macOS (the only darwin candidate), powershell on
+	// Windows (the first candidate there — a shell script cannot
+	// be executed on Windows, so the fake is the shared test
+	// binary). On Windows cmd.exe is off PATH too, so the clip
+	// fallback is unavailable and the powershell failure is the
+	// error reported.
 	toolName := "xclip"
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		toolName = "powershell"
+	case "darwin":
+		toolName = "pbcopy"
 	}
 	writeFakeExe(t, dir, toolName, fakeExeBehavior{ExitCode: 1})
 	t.Setenv("PATH", dir)
@@ -277,11 +281,15 @@ func TestP2C_CopyToClipboardReportsToolFailure(t *testing.T) {
 func TestP2C_CopyToClipboardTimesOut(t *testing.T) {
 	dir := t.TempDir()
 	// A fake clipboard tool that never finishes (absolute sleep:
-	// the test replaces PATH with just this dir). xclip on Unix,
-	// powershell on Windows — the first candidate there.
+	// the test replaces PATH with just this dir). xclip on Linux,
+	// pbcopy on macOS (the only darwin candidate), powershell on
+	// Windows — the first candidate there.
 	toolName := "xclip"
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		toolName = "powershell"
+	case "darwin":
+		toolName = "pbcopy"
 	}
 	writeFakeExe(t, dir, toolName, fakeExeBehavior{Sleep: 60 * time.Second})
 	t.Setenv("PATH", dir)

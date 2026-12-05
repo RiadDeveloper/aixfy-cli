@@ -9,8 +9,9 @@ package resolver
 // activate. NewJavaSystemProperties had the same gaps (OSName was
 // the GOOS string, OSVersion "", JavaVersion only from JAVA_VERSION).
 // These tests run on the machine they execute on: the version
-// expectations are computed from the live kernel release here,
-// not hardcoded.
+// expectations are computed from the live OS version Maven
+// reports (sw_vers on macOS, uname -r on Linux) here, not
+// hardcoded.
 
 import (
 	"os/exec"
@@ -19,10 +20,24 @@ import (
 	"testing"
 )
 
-// testKernelRelease reads uname -r in the test itself, so the
-// expectation does not depend on the code under test.
-func testKernelRelease(t *testing.T) string {
+// testLiveOSVersion reads the OS version Maven reports, in the test
+// itself, so the expectation does not depend on the code under
+// test. That is the kernel release (uname -r) on Linux — but on
+// macOS it is the product version from sw_vers (e.g. "26.2" for
+// macOS Tahoe), NOT the Darwin kernel release from uname -r
+// ("25.6.0" on the same machine): Maven's os.version is the
+// product version there, and a profile asking for the kernel
+// release must not match. Falls back to uname -r when sw_vers
+// fails, mirroring mavenOSVersionFor.
+func testLiveOSVersion(t *testing.T) string {
 	t.Helper()
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("sw_vers", "-productVersion").Output(); err == nil {
+			if v := strings.TrimSpace(string(out)); v != "" {
+				return v
+			}
+		}
+	}
 	out, err := exec.Command("uname", "-r").Output()
 	if err != nil {
 		t.Skipf("uname unavailable: %v", err)
@@ -34,7 +49,7 @@ func TestFixF_OsMatchesVersion(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skipf("version detection under test runs on linux/darwin, not %s", runtime.GOOS)
 	}
-	rel := testKernelRelease(t)
+	rel := testLiveOSVersion(t)
 	if rel == "" {
 		t.Skip("empty kernel release")
 	}

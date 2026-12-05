@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1623,8 +1624,10 @@ func TestFindSDKCmakeInFollowsSymlinkedVersionDirs(t *testing.T) {
 func TestDoctorCheckNDKAcceptsPathStrip(t *testing.T) {
 	// A fake NDK with no toolchains dir at all (the Android /
 	// arm64-Linux shape: no host prebuilt dir to look in), a
-	// fake `strip` alone on PATH, and a fake cmake next to the
-	// NDK — the check must be ok, not warn about llvm-strip.
+	// fake strip tool alone on PATH (llvm-strip on macOS — plain
+	// `strip` there is Apple's Mach-O-only tool and is never a
+	// candidate), and a fake cmake next to the NDK — the check
+	// must be ok, not warn about llvm-strip.
 	base := t.TempDir()
 	sdk := filepath.Join(base, "sdk")
 	ndk := filepath.Join(sdk, "ndk", "28.2.13676358")
@@ -1638,9 +1641,18 @@ func TestDoctorCheckNDKAcceptsPathStrip(t *testing.T) {
 	if err := os.MkdirAll(bin, 0755); err != nil {
 		t.Fatal(err)
 	}
-	// A fake `strip` alone on PATH — named the way the code looks
-	// it up (strip.exe on Windows), so LookPath finds it there.
-	if err := os.WriteFile(filepath.Join(bin, exeNameFor("strip")), []byte("fake"), 0755); err != nil {
+	// A fake strip tool alone on PATH — named the way the code
+	// looks it up (strip.exe on Windows), so LookPath finds it
+	// there. On macOS the PATH tool is llvm-strip, not plain
+	// `strip`: stripPathCandidatesFor deliberately excludes
+	// Apple's Mach-O-only strip there (it can never strip an ELF
+	// .so), so faking `strip` on darwin would test a tool the
+	// doctor never accepts.
+	stripName := "strip"
+	if runtime.GOOS == "darwin" {
+		stripName = "llvm-strip"
+	}
+	if err := os.WriteFile(filepath.Join(bin, exeNameFor(stripName)), []byte("fake"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	// Fake cmake in <sdk>/cmake, so the cmake half of the

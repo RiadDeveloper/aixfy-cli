@@ -101,6 +101,12 @@ func TestFindAidlToolSdkRootFallbackAndMissing(t *testing.T) {
 	t.Setenv("ANDROID_HOME", t.TempDir())
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	t.Setenv("PATH", t.TempDir()) // a PATH with no aidl in it
+	// Point HOME at an empty dir too: findAidlTool also probes
+	// the Android Studio default SDK roots under the home dir
+	// (~/Android/Sdk, and ~/Library/Android/sdk on macOS), so a
+	// real SDK installed on the machine would otherwise leak in
+	// and the "no aidl anywhere" case would find it.
+	setTestHome(t, t.TempDir())
 	if _, err := findAidlTool(fs); err == nil {
 		t.Fatal("expected an error with no aidl anywhere, got nil")
 	} else if !strings.Contains(err.Error(), "sdkmanager") {
