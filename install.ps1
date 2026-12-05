@@ -1186,7 +1186,7 @@ $installedExeCheck = Join-Path $InstallDir "aixfy.exe"
 if (-not (Test-Path $installedExeCheck) -or (Get-Item $installedExeCheck).Length -eq 0) { $missingInstalled += "aixfy.exe" }
 if ($missingInstalled) {
     Restore-Install
-    throw "Install incomplete -- missing under $InstallDir: $($missingInstalled -join ', ')."
+    throw "Install incomplete -- missing under ${InstallDir}: $($missingInstalled -join ', ')."
 }
 Remove-Item $Stage -Recurse -Force
 
