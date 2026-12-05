@@ -253,6 +253,11 @@ func m8r4HomeSDK(t *testing.T, versions map[string][]string) string {
 		}
 	}
 	t.Setenv("HOME", home)
+	// os.UserHomeDir reads USERPROFILE, not HOME, on Windows —
+	// without this the finders below consult the real profile
+	// there and never see the fake SDK (same pattern as
+	// native_cpp_test.go / test_fake_exe_test.go).
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	t.Setenv("PATH", t.TempDir())
@@ -334,6 +339,10 @@ func TestFindBuildToolsBundledSDKRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	// os.UserHomeDir reads USERPROFILE, not HOME, on Windows —
+	// without this the finder consults the real profile there
+	// and never sees the fake SDK (see m8r4HomeSDK).
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	t.Setenv("PATH", t.TempDir())
@@ -402,8 +411,12 @@ func TestCheckBuildTools(t *testing.T) {
 		t.Fatalf("checkBuildTools ok detail %q does not name the build-tools version (M8R4-01)", check.detail)
 	}
 
-	// Nothing anywhere: warn, naming `aixfy apk`.
+	// Nothing anywhere: warn, naming `aixfy apk`. USERPROFILE
+	// must move too — m8r4HomeSDK pointed it at the fake home
+	// above, and on Windows os.UserHomeDir reads it, not HOME,
+	// so leaving it would still find that aapt2.
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
 	check = testDoctorCommand(t, dir).checkBuildTools()
 	if check.status != "warn" {
 		t.Fatalf("checkBuildTools with no build-tools anywhere: status = %q, want warn: %+v (M8R4-01)", check.status, check)
