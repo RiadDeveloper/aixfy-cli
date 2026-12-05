@@ -771,7 +771,7 @@ function Get-InstallLockAge {
     if (-not $dir) { return [TimeSpan]::Zero }
     return (Get-Date) - $dir.LastWriteTime
 }
-function Release-InstallLock {
+function Unlock-InstallLock {
     if ($InstallLockOwned) {
         if ((Get-InstallLockPid) -eq "$PID") {
             Remove-Item $InstallLockDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -912,7 +912,7 @@ trap {
     # on an unknown command.
     if (Get-Command Restore-Install -ErrorAction SilentlyContinue) { Restore-Install }
     if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue }
-    Release-InstallLock
+    Unlock-InstallLock
     break
 }
 
@@ -1938,4 +1938,4 @@ Write-Host "  aixfy doctor"
 Write-Host "  aixfy --help"
 # C4-L6: the install is done -- release the lock (the trap above
 # releases it on any terminating error).
-Release-InstallLock
+Unlock-InstallLock
