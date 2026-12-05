@@ -600,7 +600,7 @@ if ($FromDir) {
     }
     $missingDirs = @("platform", "runtime", "compilers", "optimizers", "tools") | Where-Object { -not (Test-Path (Join-Path $FromDir $_)) }
     if ($missingDirs) {
-        throw "Missing tool dirs under $FromDir: $($missingDirs -join ', ') -- -FromDir needs a dist\ tree with the full tool tree."
+        throw "Missing tool dirs under ${FromDir}: $($missingDirs -join ', ') -- -FromDir needs a dist\ tree with the full tool tree."
     }
     # C8R6-01: the gate used to require only the five tool dirs
     # to exist, so a dist\ whose dirs exist but hold no jars
@@ -693,7 +693,7 @@ if ($FromDir) {
         elseif (-not (Test-DeepValidJarFile $j.FullName)) { $invalidJars += "tools/apk-aars/$($j.Name) (not a valid jar file)" }
     }
     if ($missingJars) {
-        throw "Missing tool jars under $FromDir: $($missingJars -join ', ') -- -FromDir needs a dist\ tree with the full tool tree (run package.bat first, or point at a complete dist\)."
+        throw "Missing tool jars under ${FromDir}: $($missingJars -join ', ') -- -FromDir needs a dist\ tree with the full tool tree (run package.bat first, or point at a complete dist\)."
     }
     if ($invalidJars) {
         throw "Tool jars under $FromDir are not valid jar files: $($invalidJars -join ', ') -- a jar must be a non-empty zip archive (a zero-byte or garbage-content jar means an interrupted copy or a hand-assembled dist\; run package.bat first, or point at a complete dist\)."
