@@ -142,7 +142,7 @@ func MigrateFast(fastYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		srcDeps = filepath.Join(backupDir, "deps")
 		srcOut = filepath.Join(backupDir, "out")
 	} else {
-		destProjectDir = filepath.Join(cwd, projectName)
+		destProjectDir = outOfPlaceDest(cwd, projectName, sourceDir)
 		if _, err := os.Stat(destProjectDir); err == nil {
 			if entries, err := os.ReadDir(destProjectDir); err == nil && len(entries) > 0 {
 				return "", fmt.Errorf("destination directory %s already exists and is not empty", destProjectDir)

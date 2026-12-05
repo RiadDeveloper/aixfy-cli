@@ -332,7 +332,7 @@ func MigrateRush(rushYmlPath string, inPlace bool, minSdkOverride int, cwd strin
 		srcDeps = filepath.Join(backupDir, "deps")
 		srcOut = filepath.Join(backupDir, "out")
 	} else {
-		destProjectDir = filepath.Join(cwd, rushCfg.Name)
+		destProjectDir = outOfPlaceDest(cwd, rushCfg.Name, rushDir)
 		if _, err := os.Stat(destProjectDir); err == nil {
 			// Check if not empty
 			if entries, err := os.ReadDir(destProjectDir); err == nil && len(entries) > 0 {

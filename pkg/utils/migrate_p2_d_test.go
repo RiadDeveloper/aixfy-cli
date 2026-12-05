@@ -1414,3 +1414,66 @@ func TestP2_D_ReadAixMetadataStringNumbers(t *testing.T) {
 		t.Errorf("AndroidMinSdk = %d, want 21", comps[0].AndroidMinSdk)
 	}
 }
+
+// FV2-01: out-of-place migration run from the source's parent
+// directory used to fail for both Rush and Fast: the destination
+// is named after the project, and from the parent that name
+// points at the source directory itself — which always exists
+// and is never empty — so the run died with "destination
+// directory ... already exists and is not empty" before doing
+// anything. The destination now gets an "-aixfy" suffix in
+// that case and the migration succeeds, leaving the source
+// untouched.
+func TestFV2_01_MigrateRushOutOfPlaceFromParent(t *testing.T) {
+	tmpDir, projectDir, rushYmlPath := rushFixture(t)
+	// rushFixture names both the directory and the rush.yml
+	// project "MyRushExt", so cwd=tmpDir collides exactly.
+	dest, err := MigrateRush(rushYmlPath, false, 0, tmpDir, nil, nil)
+	if err != nil {
+		t.Fatalf("MigrateRush out of place from the parent: %v", err)
+	}
+	want := filepath.Join(tmpDir, "MyRushExt-aixfy")
+	if dest != want {
+		t.Errorf("dest = %s, want %s", dest, want)
+	}
+	if _, err := os.Stat(filepath.Join(want, "aixfy.yml")); err != nil {
+		t.Errorf("migrated aixfy.yml missing in %s: %v", want, err)
+	}
+	if _, err := os.Stat(rushYmlPath); err != nil {
+		t.Errorf("source rush.yml is gone after out-of-place migration: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(projectDir, "src", "com", "example", "myrush", "MyRushExt.java")); err != nil {
+		t.Errorf("source tree was modified by out-of-place migration: %v", err)
+	}
+}
+
+func TestFV2_01_MigrateFastOutOfPlaceFromParent(t *testing.T) {
+	tmpDir := t.TempDir()
+	projectDir := filepath.Join(tmpDir, "MyFastExtension")
+	if err := os.MkdirAll(filepath.Join(projectDir, "src"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "src", "Main.java"), []byte("package com.example;\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fastYmlPath := filepath.Join(projectDir, "fast.yml")
+	if err := os.WriteFile(fastYmlPath, []byte("author: Test\nmin_sdk: 7\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The destination is named after the source directory, so
+	// cwd=tmpDir collides exactly.
+	dest, err := MigrateFast(fastYmlPath, false, 0, tmpDir, nil, nil)
+	if err != nil {
+		t.Fatalf("MigrateFast out of place from the parent: %v", err)
+	}
+	want := filepath.Join(tmpDir, "MyFastExtension-aixfy")
+	if dest != want {
+		t.Errorf("dest = %s, want %s", dest, want)
+	}
+	if _, err := os.Stat(filepath.Join(want, "aixfy.yml")); err != nil {
+		t.Errorf("migrated aixfy.yml missing in %s: %v", want, err)
+	}
+	if _, err := os.Stat(fastYmlPath); err != nil {
+		t.Errorf("source fast.yml is gone after out-of-place migration: %v", err)
+	}
+}

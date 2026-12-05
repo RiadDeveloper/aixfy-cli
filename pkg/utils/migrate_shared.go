@@ -14,6 +14,37 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// outOfPlaceDest picks the destination directory for an
+// out-of-place migration (FV2-01). The destination is named
+// after the project, so when the user runs the migration from
+// the source's parent directory — the natural invocation — the
+// plain name points at the source directory itself, which
+// always exists and is never empty, and the migration fails
+// with "destination directory ... already exists and is not
+// empty" before doing anything. In that case the destination
+// gets an "-aixfy" suffix instead; the usual non-empty
+// destination check still applies to the suffixed path.
+func outOfPlaceDest(cwd, name, sourceDir string) string {
+	dest := filepath.Join(cwd, name)
+	if sameAbsPath(dest, sourceDir) {
+		dest = filepath.Join(cwd, name+"-aixfy")
+	}
+	return dest
+}
+
+// sameAbsPath reports whether two paths name the same
+// directory, comparing absolute, cleaned spellings so a
+// relative source path and an absolute destination built from
+// the working directory still match.
+func sameAbsPath(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return absA == absB
+}
+
 // CopyFile copies a file from src to dst.
 //
 // Only regular files are copied: src is stat'ed first and a FIFO,
