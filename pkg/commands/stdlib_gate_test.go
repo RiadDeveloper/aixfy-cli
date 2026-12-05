@@ -499,8 +499,17 @@ func buildKtDepsCopyFlags(t *testing.T, bin, fixture, tmp, name string, rewriteY
 	return matches[0]
 }
 
-// assertStdlibBundled checks Intrinsics is in AndroidRuntime.jar and
-// in classes.dex of the built .aix, and that the .aix is under 4 MB.
+// assertStdlibBundled checks the Kotlin stdlib shipped in the built
+// .aix, and that the .aix is under 4 MB. Two shapes: an unshrunk
+// build carries kotlin/jvm/internal/Intrinsics.class in
+// AndroidRuntime.jar and Lkotlin/jvm/internal/Intrinsics; in
+// classes.dex; a shrunk build (plain Kotlin builds shrink with R8
+// by default, like Xtend) inlines Intrinsics away and repacks the
+// rest, so the literal names are gone — then the mapping file next
+// to the .aix must show Kotlin stdlib code shipped (a kept kotlin
+// class or a stdlib method inlined into the extension's methods).
+// Either shape proves the stdlib reached the .aix; neither the jar
+// nor the mapping showing any kotlin code means it did not.
 func assertStdlibBundled(t *testing.T, aixPath string) {
 	t.Helper()
 	info, err := os.Stat(aixPath)
@@ -557,38 +566,56 @@ func assertStdlibBundled(t *testing.T, aixPath string) {
 			break
 		}
 	}
-	if !found {
-		t.Fatalf("kotlin/jvm/internal/Intrinsics.class missing from AndroidRuntime.jar in %s", aixPath)
+	if found {
+		// Unshrunk shape: Intrinsics must be in the dex too.
+		clsBytes := readEntry(clsName)
+		cz, err := zip.NewReader(bytes.NewReader(clsBytes), int64(len(clsBytes)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dex []byte
+		for _, f := range cz.File {
+			if f.Name == "classes.dex" {
+				rc, err := f.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var buf bytes.Buffer
+				if _, err := buf.ReadFrom(rc); err != nil {
+					t.Fatal(err)
+				}
+				rc.Close()
+				dex = buf.Bytes()
+				break
+			}
+		}
+		if dex == nil {
+			t.Fatalf("classes.dex missing from classes.jar in %s", aixPath)
+		}
+		defs := dexClassDefs(t, dex)
+		if !defs["Lkotlin/jvm/internal/Intrinsics;"] {
+			t.Fatalf("Lkotlin/jvm/internal/Intrinsics; not defined in classes.dex of %s (kotlin defs: %d)", aixPath, countKotlinDefs(defs))
+		}
+		t.Logf("%s: %d bytes, Intrinsics in jar + dex", aixPath, info.Size())
+		return
 	}
-	clsBytes := readEntry(clsName)
-	cz, err := zip.NewReader(bytes.NewReader(clsBytes), int64(len(clsBytes)))
+	// Shrunk shape: the mapping file next to the .aix must show
+	// Kotlin stdlib code shipped — a kept kotlin class or a stdlib
+	// method inlined into the extension's methods. A mapping with
+	// no kotlin reference at all means the stdlib never reached
+	// the build.
+	mappingPath := strings.TrimSuffix(aixPath, ".aix") + ".mapping.txt"
+	mapping, err := os.ReadFile(mappingPath)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("kotlin/jvm/internal/Intrinsics.class missing from AndroidRuntime.jar in %s and no mapping file at %s to show a shrunk stdlib: %v", aixPath, mappingPath, err)
 	}
-	var dex []byte
-	for _, f := range cz.File {
-		if f.Name == "classes.dex" {
-			rc, err := f.Open()
-			if err != nil {
-				t.Fatal(err)
-			}
-			var buf bytes.Buffer
-			if _, err := buf.ReadFrom(rc); err != nil {
-				t.Fatal(err)
-			}
-			rc.Close()
-			dex = buf.Bytes()
-			break
+	for _, line := range strings.Split(string(mapping), "\n") {
+		if strings.Contains(line, "kotlin.") {
+			t.Logf("%s: %d bytes, stdlib shipped shrunk (mapping shows %q)", aixPath, info.Size(), strings.TrimSpace(line))
+			return
 		}
 	}
-	if dex == nil {
-		t.Fatalf("classes.dex missing from classes.jar in %s", aixPath)
-	}
-	defs := dexClassDefs(t, dex)
-	if !defs["Lkotlin/jvm/internal/Intrinsics;"] {
-		t.Fatalf("Lkotlin/jvm/internal/Intrinsics; not defined in classes.dex of %s (kotlin defs: %d)", aixPath, countKotlinDefs(defs))
-	}
-	t.Logf("%s: %d bytes, Intrinsics in jar + dex", aixPath, info.Size())
+	t.Fatalf("kotlin/jvm/internal/Intrinsics.class missing from AndroidRuntime.jar in %s and the mapping file at %s shows no Kotlin stdlib code shipped", aixPath, mappingPath)
 }
 
 func countKotlinDefs(defs map[string]bool) int {
@@ -982,6 +1009,9 @@ func assertKotlinMetadata(t *testing.T, aixPath string) {
 }
 
 func TestKtDepsBundlesStdlib(t *testing.T) {
+	// A plain build: Kotlin projects shrink with R8 by default, so
+	// assertStdlibBundled accepts the shrunk shape (mapping-file
+	// evidence) as well as the literal Intrinsics shape.
 	root := repoRoot(t)
 	fixture := filepath.Join(testProjectsDir(t), "KtDeps")
 	if _, err := os.Stat(filepath.Join(fixture, "aixfy.yml")); err != nil {
@@ -991,7 +1021,17 @@ func TestKtDepsBundlesStdlib(t *testing.T) {
 	bin := buildAixfyBinary(t, root, tmp)
 	aixPath := buildKtDepsCopy(t, bin, fixture, tmp, "KtDeps", nil)
 	assertStdlibBundled(t, aixPath)
-	assertKotlinMetadata(t, aixPath)
+	// The plain build shrinks (Kotlin forces R8), so the metadata
+	// shape is the stripped one: the pre-shrink strip drops
+	// @Metadata from the plain component class, while the module
+	// and the Metadata type still ship. An unshrunk build would
+	// keep the annotation (assertKotlinMetadata); pick by whether
+	// the build wrote a mapping file.
+	if _, err := os.Stat(strings.TrimSuffix(aixPath, ".aix") + ".mapping.txt"); err == nil {
+		assertKotlinMetadataStripped(t, aixPath)
+	} else {
+		assertKotlinMetadata(t, aixPath)
+	}
 }
 
 // assertKotlinMetadataStripped is the NEW-13 counterpart of
@@ -1222,9 +1262,10 @@ func TestKtBasicNoKotlinKeyOldShapeBundlesStdlib(t *testing.T) {
 // instead of failing at the gate. Before the fix the fallback
 // warned "Could not resolve the Kotlin runtime libraries" and the
 // gate failed the build; the fix fetches the stdlib on demand
-// into the build-libs box. A plain (unshrunk) build, so
-// Intrinsics survives under its real name for the assertion —
-// the gate runs before shrinking either way. Gated on
+// into the build-libs box. The build shrinks (Kotlin in the
+// merged dependencies forces R8, like a Kotlin project), so
+// Intrinsics may be inlined away — assertStdlibBundled accepts
+// the mapping-file evidence for a shrunk build. Gated on
 // AIXFY_TEST_FULL=1 like the old-shape test above: a full build
 // is minutes, and the default suite covers the fallback through
 // the unit tests.

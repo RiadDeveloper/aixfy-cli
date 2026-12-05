@@ -213,6 +213,42 @@ func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *servic
 	return bc
 }
 
+// resolveShrinkers decides which shrinker a build runs: CLI flags
+// win, then the aixfy.yml settings (R8: / proguard:). When neither
+// shrinker is chosen, Xtend and Kotlin force R8 on: their runtime
+// libraries are too large to ship unshrunk — Xtend pulls in Guava
+// (measured 4.17 MB unshrunk for a two-method probe, ~5 KB shrunk)
+// and Kotlin bundles the whole stdlib (measured 2.42 MB unshrunk
+// for an empty one-method project, ~52 KB shrunk). A user who set
+// R8: false explicitly gets the same treatment: with Xtend or
+// Kotlin on, no-shrinking is not a working build. keepKotlin must
+// be final when this runs (Kotlin project, --kt, or Kotlin found in
+// the merged dependencies). info reports the forced choice so the
+// build log says why R8 is running.
+func resolveShrinkers(cfg *config.Config, pgBuild, r8Build, keepKotlin bool, info func(string)) (runR8, runProguard bool) {
+	runR8 = r8Build
+	if !pgBuild && !r8Build {
+		runR8 = cfg.R8
+	}
+
+	runProguard = pgBuild
+	if !pgBuild && !r8Build && cfg.Proguard != nil {
+		runProguard = *cfg.Proguard
+	}
+
+	if cfg.Xtend && !runR8 && !runProguard {
+		runR8 = true
+		info("Xtend enabled: shrinking with R8 (required — the Xtend runtime libraries are too large to ship unshrunk)")
+	}
+
+	if keepKotlin && !runR8 && !runProguard {
+		runR8 = true
+		info("Kotlin enabled: shrinking with R8 (required — the Kotlin standard library is too large to ship unshrunk)")
+	}
+
+	return runR8, runProguard
+}
+
 func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, blocks, keepManifest, useGradle, useMaven bool, minSdk int, kt bool, versionedAix bool, alphabetical bool) int {
 	bc.keepKotlin = kt
 	// --keep-manifest is a deprecated compatibility-only alias:
@@ -1084,28 +1120,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// --r8-dex was folded into r8Build above, so r8Dex is always
 	// false here; the config fallback below is the only other source
 	// of an R8 build.
-	runR8 := r8Build
-	if !pgBuild && !r8Build {
-		runR8 = cfg.R8
-	}
-
-	runProguard := pgBuild
-	if !pgBuild && !r8Build && cfg.Proguard != nil {
-		runProguard = *cfg.Proguard
-	}
-
-	// Xtend needs shrinking: the Xtend runtime libraries pull in
-	// Guava (several MB), so an unshrunk .aix blows past the 4 MB
-	// Designer limit — measured 4.17 MB for a two-method probe.
-	// R8 strips the uncalled library classes and the same probe
-	// ships at ~5 KB. Force it on unless the user already shrinks
-	// with ProGuard, and say so. (A user who set R8: false
-	// explicitly gets the same treatment: with Xtend on,
-	// no-shrinking is not a working build.)
-	if cfg.Xtend && !runR8 && !runProguard {
-		runR8 = true
-		bc.lgr.Info("Xtend enabled: shrinking with R8 (required — the Xtend runtime libraries are too large to ship unshrunk)")
-	}
+	runR8, runProguard := resolveShrinkers(cfg, pgBuild, r8Build, bc.keepKotlin, bc.lgr.Info)
 
 	// desugar_jdk_libs below API 26 cannot be honoured: D8 with
 	// --desugared-lib rewrites java.time/stream references to j$.*
