@@ -242,6 +242,15 @@ func TestHelpFlagJunkExitsOne(t *testing.T) {
 		{"migrate", "rush", "extra", "--help"},
 		{"check", "a.aix", "--help"},
 		{"diff", "a.aix", "b.aix", "--help"},
+		// B8R13-01: a single empty-string positional the command
+		// accepts stays exit 0 — these validators take one
+		// positional, so "" is valid help-path input for them.
+		{"create", "", "--help"},
+		{"check", "", "--help"},
+		{"size", "", "--help"},
+		{"retrace", "", "--help"},
+		{"classes", "", "--help"},
+		{"add", "", "--help"},
 	} {
 		root := newRootCmd()
 		root.SetOut(io.Discard)
@@ -303,6 +312,40 @@ func TestHelpFlagJunkExitsOne(t *testing.T) {
 		}
 	}
 
+	// B8R13-01 (review cycle 8 round 13): a single empty-string
+	// positional ("") used to be invisible to the junk check — it
+	// joins to "", which the old string sentinel read as "no
+	// junk" — so every one of these printed help and exited 0.
+	// They now exit 1 with the same unknown-help-topic error
+	// (the topic itself prints as ""), on both spellings and at
+	// the root.
+	for _, args := range [][]string{
+		{"build", "--help", ""},
+		{"build", "", "--help"},
+		{"version", "", "--help"},
+		{"version", "--help", ""},
+		{"--help", ""},
+		{"", "--help"},
+		{"deps", "", "--help"},
+		{"deps", "--help", ""},
+	} {
+		root := newRootCmd()
+		var outBuf, errBuf bytes.Buffer
+		root.SetOut(&outBuf)
+		root.SetErr(&errBuf)
+		root.SetArgs(args)
+		if code := runRootCmd(root); code != 1 {
+			t.Fatalf("aixfy %v: exit code %d, want 1", args, code)
+		}
+		combined := outBuf.String() + errBuf.String()
+		if !strings.Contains(combined, `unknown help topic ""`) {
+			t.Fatalf("aixfy %v: output does not name the empty topic:\n%s", args, combined)
+		}
+		if strings.Contains(outBuf.String(), "Usage:") {
+			t.Fatalf("aixfy %v: help was printed despite the junk:\n%s", args, combined)
+		}
+	}
+
 	// --help=false is not help at all: the positional is still a
 	// loud Args error, not a silent help.
 	{
@@ -312,6 +355,51 @@ func TestHelpFlagJunkExitsOne(t *testing.T) {
 		root.SetArgs([]string{"build", "--help=false", "bogus"})
 		if code := runRootCmd(root); code != 1 {
 			t.Fatalf("aixfy build --help=false bogus: exit code %d, want 1", code)
+		}
+	}
+}
+
+// B8R13-02 (review cycle 8 round 13): `aixfy -help` used to fail
+// with `unknown shorthand flag: 'e' in -elp` — "help" was the one
+// long flag missing from knownLongFlags, so normalizeArgs never
+// rewrote it to --help and pflag read it as the short cluster
+// h-e-l-p. It now exits 0 and prints help, like -h; a genuine
+// short cluster starting with h (-rh on build, where -r is
+// --proguard) is untouched and still exits 0.
+func TestSingleDashHelpFlag(t *testing.T) {
+	// normalizeArgs is applied to os.Args in Execute, not to
+	// SetArgs, so the cases below go through it explicitly.
+	for _, tc := range []struct {
+		in, want []string
+	}{
+		{[]string{"aixfy", "-help"}, []string{"aixfy", "--help"}},
+		{[]string{"aixfy", "-help=false"}, []string{"aixfy", "--help=false"}},
+		{[]string{"aixfy", "build", "-help"}, []string{"aixfy", "build", "--help"}},
+		{[]string{"aixfy", "-rh"}, []string{"aixfy", "-rh"}},
+		{[]string{"aixfy", "build", "-rh"}, []string{"aixfy", "build", "-rh"}},
+	} {
+		got := normalizeArgs(tc.in)
+		if strings.Join(got, "\x00") != strings.Join(tc.want, "\x00") {
+			t.Fatalf("normalizeArgs(%v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"-help"},
+		{"build", "-help"},
+		{"build", "-rh"},
+		{"build", "-hr"},
+	} {
+		root := newRootCmd()
+		var outBuf bytes.Buffer
+		root.SetOut(&outBuf)
+		root.SetErr(io.Discard)
+		root.SetArgs(normalizeArgs(append([]string{"aixfy"}, args...))[1:])
+		if code := runRootCmd(root); code != 0 {
+			t.Fatalf("aixfy %v: exit code %d, want 0", args, code)
+		}
+		if !strings.Contains(outBuf.String(), "Usage:") {
+			t.Fatalf("aixfy %v: help was not printed:\n%s", args, outBuf.String())
 		}
 	}
 }

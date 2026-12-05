@@ -93,19 +93,22 @@ func noPositionalArgs(cmd *cobra.Command, args []string) error {
 // --help", "migrate rush <path> --help") still exits 0.
 
 // helpFlagJunk scans args for a --help/-h flag and returns the
-// positional junk on the help path, space-joined like the
-// B8R10-02 message: the junk after the flag, plus any positional
-// before it that the resolved command would reject. Tokens
-// before the help flag are walked to skip flag values (a value
-// may itself look like a flag: "build --against --help" must not
-// mistake "--help" for the help flag, and "build --help --against
-// foo" must not mistake "foo" for junk); command-path words are
+// positional junk on the help path: the junk after the flag, plus
+// any positional before it that the resolved command would
+// reject. It returns the junk as a slice — never a joined
+// string — because a single empty-string positional ("") joins
+// to "", which a caller would misread as "no junk" (B8R13-01);
+// callers join only for the message. Tokens before the help
+// flag are walked to skip flag values (a value may itself look
+// like a flag: "build --against --help" must not mistake
+// "--help" for the help flag, and "build --help --against foo"
+// must not mistake "foo" for junk); command-path words are
 // consumed in order and are not positionals ("deps tree --help"
 // carries "deps" and "tree" as path words, not as the tree
 // command's arguments).
-func helpFlagJunk(cmd *cobra.Command, args []string) string {
+func helpFlagJunk(cmd *cobra.Command, args []string) []string {
 	if cmd.Name() == "help" {
-		return ""
+		return nil
 	}
 	helpSeen := false
 	afterDashDash := false
@@ -160,45 +163,49 @@ func helpFlagJunk(cmd *cobra.Command, args []string) string {
 		pre = append(pre, arg)
 	}
 	if !helpSeen {
-		return ""
+		return nil
 	}
-	if bad := rejectedPreHelpPositionals(cmd, pre); bad != "" {
-		junk = append([]string{bad}, junk...)
+	if bad := rejectedPreHelpPositionals(cmd, pre); len(bad) > 0 {
+		junk = append(bad, junk...)
 	}
-	return strings.Join(junk, " ")
+	return junk
 }
 
 // rejectedPreHelpPositionals reports the pre-help positionals the
-// resolved command would reject on the non-help path,
-// space-joined ("" when it would accept them all). With an Args
-// validator that is the validator itself — every Args validator
-// in this tree is a pure length check, so calling it here has no
-// side effects. Two parent commands carry no Args validator
-// because their arguments go through Run instead: deps rejects
-// any argument in its RunE, so any pre-help positional is junk
-// there; migrate accepts 0–2 path arguments, so a positional is
-// junk only when it names no migration target, exactly as the
-// non-help path would fail it (pickMigrateTarget, which only
-// stats the filesystem). The root never reaches here with a
-// pre-help positional — Cobra's Find rejects it first via
-// legacyArgs — so the fallthrough only ever fires for deps.
-func rejectedPreHelpPositionals(cmd *cobra.Command, pre []string) string {
+// resolved command would reject on the non-help path, as a slice
+// (nil when it would accept them all) — a joined string cannot
+// represent a single empty-string positional (B8R13-01). With an
+// Args validator that is the validator itself — every Args
+// validator in this tree is a pure length check, so calling it
+// here has no side effects. Two parent commands carry no Args
+// validator because their arguments go through Run instead: deps
+// rejects any argument in its RunE, so any pre-help positional
+// is junk there; migrate accepts 0–2 path arguments, so a
+// positional is junk only when it names no migration target,
+// exactly as the non-help path would fail it
+// (pickMigrateTarget, which only stats the filesystem). The
+// root never reaches here with a non-empty pre-help positional
+// — Cobra's Find rejects it first via legacyArgs — but a single
+// empty string does reach here (legacyArgs lets "" through), so
+// the fallthrough returns the slice itself, which is what makes
+// root `"" --help` exit 1.
+func rejectedPreHelpPositionals(cmd *cobra.Command, pre []string) []string {
 	if len(pre) == 0 {
-		return ""
+		return nil
 	}
 	if cmd.Args != nil {
 		if err := cmd.Args(cmd, pre); err != nil {
-			return strings.Join(pre, " ")
+			return pre
 		}
-		return ""
+		return nil
 	}
 	if cmd.Name() == "migrate" {
 		if pickMigrateTarget(getCwd(), pre).kind == "" {
-			return strings.Join(pre, " ")
+			return pre
 		}
-		return ""
+		return nil
 	}
-	return strings.Join(pre, " ")
+	return pre
 }
 
 // helpBoolValue parses a --help=<value> / -h=<value> the way
@@ -374,6 +381,12 @@ var knownLongFlags = map[string]bool{
 	// and the knownLongFlags backstop test requires every defined
 	// long flag to be listed here.
 	"no-descriptions": true,
+	// Cobra's --help flag: it is registered lazily, so the
+	// backstop test's walk never sees it — but -help must still
+	// rewrite to --help like every other long flag (B8R13-02),
+	// or pflag reads it as the short cluster h-e-l-p and fails
+	// with a cryptic "unknown shorthand flag: 'e' in -elp".
+	"help": true,
 }
 
 func normalizeArgs(args []string) []string {
@@ -630,13 +643,14 @@ Simply type aixfy help [path to command] for full details.`,
 	// unchanged.
 	defaultHelpFunc := rootCmd.HelpFunc()
 	rootCmd.SetHelpFunc(func(cmd *cobra.Command, args []string) {
-		if junk := helpFlagJunk(cmd, args); junk != "" {
+		if junk := helpFlagJunk(cmd, args); len(junk) > 0 {
+			junkJoined := strings.Join(junk, " ")
 			var msg string
 			if cmd.Root() == cmd {
-				msg = fmt.Sprintf("unknown help topic %q for %q — run `aixfy help` for the command list", junk, cmd.CommandPath())
+				msg = fmt.Sprintf("unknown help topic %q for %q — run `aixfy help` for the command list", junkJoined, cmd.CommandPath())
 			} else {
 				parent := strings.TrimPrefix(cmd.CommandPath(), "aixfy ")
-				msg = fmt.Sprintf("unknown help topic %q for %q — run `aixfy help %s` for its subcommands", junk, cmd.CommandPath(), parent)
+				msg = fmt.Sprintf("unknown help topic %q for %q — run `aixfy help %s` for its subcommands", junkJoined, cmd.CommandPath(), parent)
 			}
 			fmt.Fprintln(cmd.ErrOrStderr(), "Error: "+msg)
 			root := cmd.Root()

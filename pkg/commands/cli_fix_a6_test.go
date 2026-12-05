@@ -55,6 +55,13 @@ func TestKnownLongFlagsCoversEveryDefinedFlag(t *testing.T) {
 	if len(missing) > 0 {
 		t.Fatalf("long flags missing from knownLongFlags (single-dash forms of these will mis-parse):\n%s", strings.Join(missing, "\n"))
 	}
+
+	// Cobra registers --help lazily, so the walk above never sees
+	// it — assert it directly (B8R13-02): -help must rewrite to
+	// --help, not mis-parse as the short cluster h-e-l-p.
+	if !knownLongFlags["help"] {
+		t.Fatal(`knownLongFlags is missing "help" (Cobra's lazily-registered flag): -help will mis-parse as the short cluster h-e-l-p`)
+	}
 }
 
 // TestNormalizeArgsSingleDashNewFlags pins the eight flags P2-01
