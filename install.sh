@@ -1540,9 +1540,14 @@ fi
 # install here. A missing/unsigned manifest only warns (old
 # releases ship neither — same policy as doctor itself), and any
 # other doctor failure (no JDK yet, no network, a merely missing
-# jar) never refuses the install — except a doctor failure naming
-# a jar that is not a valid jar file, and a jar-security failure
-# (hash mismatch), which the filters below refuse on. Doctor's
+# jar the --from-dir gate does not list) never refuses the install
+# — except a doctor failure naming a jar that is not a valid jar
+# file, a jar-security failure (hash mismatch), and a jar that is
+# a Git LFS pointer, not the real jar, which the filters below
+# refuse on. A missing gate-listed jar refuses earlier, at the
+# --from-dir gate, which lists the smoke-test jars plus the
+# category-check and desugar-libs jars for presence; a
+# present-but-pointer one of those still refuses here. Doctor's
 # exit code is ignored on purpose — it is 1 whenever any check
 # fails.
 # C8R6-02: run doctor from the install dir, not the caller's
