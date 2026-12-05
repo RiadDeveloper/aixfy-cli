@@ -250,6 +250,21 @@ func m8r4HomeSDK(t *testing.T, versions map[string][]string) string {
 			if err := os.WriteFile(filepath.Join(dir, tool), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 				t.Fatal(err)
 			}
+			// On Windows the build-tools lookup wants tool.exe
+			// (buildToolsExeName), and checkBuildTools runs on
+			// the host GOOS — so the fake SDK must hold the
+			// .exe spelling too, or the doctor check never sees
+			// the fake aapt2 on windows-latest (CI re-run
+			// 47479272945). The bare name stays for the
+			// goos="linux" callers; findInBuildTools matches
+			// the exact name, so the extra file is inert there.
+			// aidlExeName() already carries its own .exe, so
+			// the suffix guard keeps it from doubling.
+			if runtime.GOOS == "windows" && !strings.HasSuffix(tool, ".exe") {
+				if err := os.WriteFile(filepath.Join(dir, tool+".exe"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 	}
 	t.Setenv("HOME", home)
