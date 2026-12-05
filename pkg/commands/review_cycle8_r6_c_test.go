@@ -237,7 +237,10 @@ func TestInstallPs1C8R6FromDirGateAndDoctorCwd(t *testing.T) {
 		"compilers/xtend-compiler/*.jar",
 		"runtime/*.jar",
 		"$missingJars",
-		`throw "Missing tool jars under $FromDir:`,
+		// Braced ${FromDir}: PowerShell 5.1 rejects bare $FromDir:
+		// inside a double-quoted string (CI-final fix, run
+		// 47472736580 Windows installer parse error).
+		`throw "Missing tool jars under ${FromDir}:`,
 	} {
 		if !strings.Contains(fromDir, want) {
 			t.Errorf("install.ps1 --from-dir gate (C8R6-01) is missing %q", want)
