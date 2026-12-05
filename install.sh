@@ -594,10 +594,28 @@ github_fetch_error() {
 # a streaming cap.)
 github_asset() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$2" "$1"
+    curl -fL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$2" "$1"
   else
-    curl -fsSL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Accept: application/octet-stream" -o "$2" "$1"
+    curl -fL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Accept: application/octet-stream" -o "$2" "$1"
   fi
+}
+
+# latest_tag_from_web <repo>: resolve the latest release tag via GitHub's
+# web redirect (avoids the 60 req/hr unauthenticated GitHub API rate limit).
+latest_tag_from_web() {
+  local _repo="$1" _final_url _tag
+  _final_url=$(curl -fsSL --connect-timeout 30 --max-time 30 -o /dev/null -w '%{url_effective}' -H "User-Agent: aixfy-installer" "https://github.com/$_repo/releases/latest" 2>/dev/null) || return 1
+  case "$_final_url" in
+    */releases/tag/*)
+      _tag="${_final_url##*/releases/tag/}"
+      _tag="${_tag%%[?#]*}"
+      if [ -n "$_tag" ]; then
+        printf '%s' "$_tag"
+        return 0
+      fi
+      ;;
+  esac
+  return 1
 }
 
 # github_small <api-asset-url> <dest>: the small downloads — the
@@ -1135,63 +1153,104 @@ if [ -n "$FROM_DIR" ]; then
   check_stage_symlinks
   VERSION="local"
 else
+  ACTIVE_REPO="$REPO"
+  USE_API=false
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    USE_API=true
+  fi
+  RELEASE_JSON="$STAGE/release.json"
   if [ -z "$VERSION" ]; then
     echo "Finding the latest release ..."
-    RELEASE_JSON="$STAGE/release.json"
-    if ! github_api "/repos/$REPO/releases/latest" > "$RELEASE_JSON"; then
-      _api_primary="$GITHUB_API_STATUS"
-      echo "Warning: could not fetch the latest release from $REPO — trying the aixfy-cli mirror ..."
-      if ! github_api "/repos/$MIRROR_REPO/releases/latest" > "$RELEASE_JSON"; then
-        github_fetch_error "$_api_primary" "$GITHUB_API_STATUS" "neither $REPO nor $MIRROR_REPO has any release yet — there is no latest release to install." "could not reach the GitHub release API (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
+    if ! $USE_API; then
+      if VERSION=$(latest_tag_from_web "$REPO"); then
+        ACTIVE_REPO="$REPO"
+      elif VERSION=$(latest_tag_from_web "$MIRROR_REPO"); then
+        ACTIVE_REPO="$MIRROR_REPO"
+      fi
+    fi
+    if [ -z "$VERSION" ]; then
+      USE_API=true
+      ACTIVE_REPO="$REPO"
+      if ! github_api "/repos/$REPO/releases/latest" > "$RELEASE_JSON"; then
+        _api_primary="$GITHUB_API_STATUS"
+        echo "Warning: could not fetch the latest release from $REPO — trying the aixfy-cli mirror ..."
+        ACTIVE_REPO="$MIRROR_REPO"
+        if ! github_api "/repos/$MIRROR_REPO/releases/latest" > "$RELEASE_JSON"; then
+          github_fetch_error "$_api_primary" "$GITHUB_API_STATUS" "neither $REPO nor $MIRROR_REPO has any release yet — there is no latest release to install." "could not reach the GitHub release API (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
+          exit 1
+        fi
+      fi
+      # Same argv rule as asset_url: the path is data, not code.
+      VERSION=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['tag_name'])" "$RELEASE_JSON" 2>/dev/null \
+        || grep -o '"tag_name": *"[^"]*"' "$RELEASE_JSON" | head -n 1 | sed -E 's/.*"([^"]*)"$/\1/')
+      if [ -z "$VERSION" ]; then
+        echo "Error: could not determine the latest release (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
         exit 1
       fi
     fi
-    # Same argv rule as asset_url: the path is data, not code.
-    VERSION=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['tag_name'])" "$RELEASE_JSON" 2>/dev/null \
-      || grep -o '"tag_name": *"[^"]*"' "$RELEASE_JSON" | head -n 1 | sed -E 's/.*"([^"]*)"$/\1/')
-    if [ -z "$VERSION" ]; then
-      echo "Error: could not determine the latest release (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
-      exit 1
-    fi
   else
     echo "Installing $VERSION ..."
-    RELEASE_JSON="$STAGE/release.json"
-    if ! github_api "/repos/$REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
-      _api_primary="$GITHUB_API_STATUS"
-      echo "Warning: could not fetch release $VERSION from $REPO — trying the aixfy-cli mirror ..."
-      if ! github_api "/repos/$MIRROR_REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
-        github_fetch_error "$_api_primary" "$GITHUB_API_STATUS" "could not fetch release $VERSION from GitHub — no release $VERSION exists on either repo ($REPO or $MIRROR_REPO). Check the version number; a token cannot help, the tag does not exist." "could not fetch release $VERSION from GitHub (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
-        exit 1
+    if $USE_API; then
+      if ! github_api "/repos/$REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
+        _api_primary="$GITHUB_API_STATUS"
+        echo "Warning: could not fetch release $VERSION from $REPO — trying the aixfy-cli mirror ..."
+        ACTIVE_REPO="$MIRROR_REPO"
+        if ! github_api "/repos/$MIRROR_REPO/releases/tags/$VERSION" > "$RELEASE_JSON"; then
+          github_fetch_error "$_api_primary" "$GITHUB_API_STATUS" "could not fetch release $VERSION from GitHub — no release $VERSION exists on either repo ($REPO or $MIRROR_REPO). Check the version number; a token cannot help, the tag does not exist." "could not fetch release $VERSION from GitHub (is the repo private? set GH_TOKEN or GITHUB_TOKEN)."
+          exit 1
+        fi
+      fi
+    else
+      if curl -fsSL --connect-timeout 15 --max-time 15 -o /dev/null -I "https://github.com/$REPO/releases/tag/$VERSION" 2>/dev/null; then
+        ACTIVE_REPO="$REPO"
+      else
+        ACTIVE_REPO="$MIRROR_REPO"
       fi
     fi
   fi
   TOOLS_ARCHIVE="AIXFY-tools-$VERSION.zip"
   echo "Downloading $ARCHIVE ($VERSION) ..."
-  BIN_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE")
-  BIN_SUM_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE.sha256")
-  TOOLS_URL=$(asset_url "$RELEASE_JSON" "$TOOLS_ARCHIVE")
-  TOOLS_SUM_URL=$(asset_url "$RELEASE_JSON" "$TOOLS_ARCHIVE.sha256")
-  if [ -z "$BIN_URL" ]; then
-    echo "Error: release $VERSION has no $ARCHIVE asset."
-    exit 1
-  fi
-  if [ -z "$TOOLS_URL" ]; then
-    echo "Error: release $VERSION has no $TOOLS_ARCHIVE asset — a fresh install needs the full tool tree, not just the binary."
-    exit 1
+  if $USE_API; then
+    BIN_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE")
+    BIN_SUM_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE.sha256")
+    TOOLS_URL=$(asset_url "$RELEASE_JSON" "$TOOLS_ARCHIVE")
+    TOOLS_SUM_URL=$(asset_url "$RELEASE_JSON" "$TOOLS_ARCHIVE.sha256")
+    if [ -z "$BIN_URL" ]; then
+      echo "Error: release $VERSION has no $ARCHIVE asset."
+      exit 1
+    fi
+    if [ -z "$TOOLS_URL" ]; then
+      echo "Error: release $VERSION has no $TOOLS_ARCHIVE asset — a fresh install needs the full tool tree, not just the binary."
+      exit 1
+    fi
+  else
+    BASE_URL="https://github.com/$ACTIVE_REPO/releases/download/$VERSION"
+    BIN_URL="$BASE_URL/$ARCHIVE"
+    BIN_SUM_URL="$BASE_URL/$ARCHIVE.sha256"
+    TOOLS_URL="$BASE_URL/$TOOLS_ARCHIVE"
+    TOOLS_SUM_URL="$BASE_URL/$TOOLS_ARCHIVE.sha256"
   fi
   github_asset "$BIN_URL" "$STAGE/$ARCHIVE"
   BIN_SUM=""
   if [ -n "$BIN_SUM_URL" ]; then
-    github_small "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256"
-    BIN_SUM=$(read_sha256_sum "$STAGE/$ARCHIVE.sha256")
+    if $USE_API; then
+      github_small "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256"
+      BIN_SUM=$(read_sha256_sum "$STAGE/$ARCHIVE.sha256")
+    elif github_small "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256" 2>/dev/null; then
+      BIN_SUM=$(read_sha256_sum "$STAGE/$ARCHIVE.sha256")
+    fi
   fi
   verify_checksum "$STAGE/$ARCHIVE" "$BIN_SUM" "$ARCHIVE"
   echo "Downloading $TOOLS_ARCHIVE (~300 MB; the full tool tree) ..."
   github_asset "$TOOLS_URL" "$STAGE/$TOOLS_ARCHIVE"
   TOOLS_SUM=""
   if [ -n "$TOOLS_SUM_URL" ]; then
-    github_small "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256"
-    TOOLS_SUM=$(read_sha256_sum "$STAGE/$TOOLS_ARCHIVE.sha256")
+    if $USE_API; then
+      github_small "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256"
+      TOOLS_SUM=$(read_sha256_sum "$STAGE/$TOOLS_ARCHIVE.sha256")
+    elif github_small "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256" 2>/dev/null; then
+      TOOLS_SUM=$(read_sha256_sum "$STAGE/$TOOLS_ARCHIVE.sha256")
+    fi
   fi
   verify_checksum "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_SUM" "$TOOLS_ARCHIVE"
   # FP1-3: the signed tools manifest (+sig) are release assets
@@ -1203,14 +1262,39 @@ else
   # don't fail: the manifest is a security upgrade, not a
   # requirement for the install to work.
   MANIFEST_NAME="AIXFY-tools-$VERSION.manifest.json"
-  MANIFEST_URL=$(asset_url "$RELEASE_JSON" "$MANIFEST_NAME")
-  MANIFEST_SIG_URL=$(asset_url "$RELEASE_JSON" "$MANIFEST_NAME.sig")
+  if $USE_API; then
+    MANIFEST_URL=$(asset_url "$RELEASE_JSON" "$MANIFEST_NAME")
+    MANIFEST_SIG_URL=$(asset_url "$RELEASE_JSON" "$MANIFEST_NAME.sig")
+  else
+    MANIFEST_URL="https://github.com/$ACTIVE_REPO/releases/download/$VERSION/$MANIFEST_NAME"
+    MANIFEST_SIG_URL="https://github.com/$ACTIVE_REPO/releases/download/$VERSION/$MANIFEST_NAME.sig"
+  fi
+  GOT_MANIFEST=false
   if [ -n "$MANIFEST_URL" ]; then
-    echo "Downloading $MANIFEST_NAME ..."
-    github_small "$MANIFEST_URL" "$STAGE/.aixfy-tools-manifest.json"
-    if [ -n "$MANIFEST_SIG_URL" ]; then
-      github_small "$MANIFEST_SIG_URL" "$STAGE/.aixfy-tools-manifest.json.sig"
+    if $USE_API; then
+      echo "Downloading $MANIFEST_NAME ..."
+      github_small "$MANIFEST_URL" "$STAGE/.aixfy-tools-manifest.json"
+      GOT_MANIFEST=true
+    elif github_small "$MANIFEST_URL" "$STAGE/.aixfy-tools-manifest.json" 2>/dev/null; then
+      echo "Downloading $MANIFEST_NAME ..."
+      GOT_MANIFEST=true
     else
+      rm -f "$STAGE/.aixfy-tools-manifest.json"
+    fi
+  fi
+  if $GOT_MANIFEST; then
+    GOT_SIG=false
+    if [ -n "$MANIFEST_SIG_URL" ]; then
+      if $USE_API; then
+        github_small "$MANIFEST_SIG_URL" "$STAGE/.aixfy-tools-manifest.json.sig"
+        GOT_SIG=true
+      elif github_small "$MANIFEST_SIG_URL" "$STAGE/.aixfy-tools-manifest.json.sig" 2>/dev/null; then
+        GOT_SIG=true
+      else
+        rm -f "$STAGE/.aixfy-tools-manifest.json.sig"
+      fi
+    fi
+    if ! $GOT_SIG; then
       echo "Warning: release $VERSION ships no $MANIFEST_NAME.sig — the manifest is UNVERIFIED (jars are still hash-checked against it)."
     fi
   else

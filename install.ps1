@@ -730,6 +730,39 @@ if ($FromDir) {
     # Get-Release, which records the last HTTP status in
     # $script:GetReleaseStatus (0 when the request never reached
     # GitHub).
+    function Get-LatestTagFromWeb {
+        param([string]$RepoName)
+        try {
+            $req = [System.Net.HttpWebRequest]::Create("https://github.com/$RepoName/releases/latest")
+            $req.Method = "HEAD"
+            $req.AllowAutoRedirect = $false
+            $req.Timeout = 30000
+            $req.UserAgent = "aixfy-installer"
+            $resp = $req.GetResponse()
+            $loc = $resp.Headers["Location"]
+            $resp.Close()
+            if ($loc -and ($loc -match '/releases/tag/([^/?#]+)$')) {
+                return $Matches[1]
+            }
+        } catch {
+            try {
+                $req = [System.Net.HttpWebRequest]::Create("https://github.com/$RepoName/releases/latest")
+                $req.Method = "GET"
+                $req.AllowAutoRedirect = $true
+                $req.Timeout = 30000
+                $req.UserAgent = "aixfy-installer"
+                $resp = $req.GetResponse()
+                $finalUri = $resp.ResponseUri.AbsoluteUri
+                $resp.Close()
+                if ($finalUri -and ($finalUri -match '/releases/tag/([^/?#]+)$')) {
+                    return $Matches[1]
+                }
+            } catch {
+                return $null
+            }
+        }
+        return $null
+    }
     function Get-ReleaseFetchError {
         param([int]$PrimaryStatus, [int]$MirrorStatus, [string]$NotFound, [string]$Auth)
         if (($PrimaryStatus -eq 404) -and ($MirrorStatus -eq 404)) { return $NotFound }
@@ -765,20 +798,52 @@ if ($FromDir) {
             if (Test-Path $releaseFile) { Remove-Item $releaseFile -Force -ErrorAction SilentlyContinue }
         }
     }
+    $activeRepo = $Repo
+    $useApi = [bool](Get-GitHubToken)
+    $release = $null
     if (-not $Version) {
         Write-Host "Finding the latest release ..."
-        $release = Get-Release $Repo ""
-        $primaryStatus = $script:GetReleaseStatus
-        if (-not $release) { $release = Get-Release $MirrorRepo "" }
-        if (-not $release) { throw (Get-ReleaseFetchError $primaryStatus $script:GetReleaseStatus "Neither $Repo nor $MirrorRepo has any release yet -- there is no latest release to install." "Could not determine the latest release (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN).") }
-        $Version = $release.tag_name
-        if (-not $Version) { throw "Could not determine the latest release (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN)." }
+        if (-not $useApi) {
+            # Public repo: resolve via web redirect (avoids GitHub's 60 req/hr unauthenticated API rate limit).
+            $Version = Get-LatestTagFromWeb $Repo
+            if (-not $Version) {
+                $activeRepo = $MirrorRepo
+                $Version = Get-LatestTagFromWeb $MirrorRepo
+            }
+        }
+        if (-not $Version) {
+            $activeRepo = $Repo
+            $release = Get-Release $Repo ""
+            $primaryStatus = $script:GetReleaseStatus
+            if (-not $release) {
+                $activeRepo = $MirrorRepo
+                $release = Get-Release $MirrorRepo ""
+            }
+            if (-not $release) { throw (Get-ReleaseFetchError $primaryStatus $script:GetReleaseStatus "Neither $Repo nor $MirrorRepo has any release yet -- there is no latest release to install." "Could not determine the latest release (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN).") }
+            $Version = $release.tag_name
+            if (-not $Version) { throw "Could not determine the latest release (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN)." }
+        }
     } else {
         Write-Host "Installing $Version ..."
-        $release = Get-Release $Repo $Version
-        $primaryStatus = $script:GetReleaseStatus
-        if (-not $release) { $release = Get-Release $MirrorRepo $Version }
-        if (-not $release) { throw (Get-ReleaseFetchError $primaryStatus $script:GetReleaseStatus "Could not fetch release $Version from GitHub -- no release $Version exists on either repo ($Repo or $MirrorRepo). Check the version number; a token cannot help, the tag does not exist." "Could not fetch release $Version (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN).") }
+        if ($useApi) {
+            $release = Get-Release $Repo $Version
+            $primaryStatus = $script:GetReleaseStatus
+            if (-not $release) {
+                $activeRepo = $MirrorRepo
+                $release = Get-Release $MirrorRepo $Version
+            }
+            if (-not $release) { throw (Get-ReleaseFetchError $primaryStatus $script:GetReleaseStatus "Could not fetch release $Version from GitHub -- no release $Version exists on either repo ($Repo or $MirrorRepo). Check the version number; a token cannot help, the tag does not exist." "Could not fetch release $Version (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN).") }
+        } else {
+            # Without a token, prefer the public mirror if primary isn't reachable directly.
+            try {
+                $probe = [System.Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/tag/$Version")
+                $probe.Method = "HEAD"; $probe.Timeout = 15000; $probe.UserAgent = "aixfy-installer"
+                $pResp = $probe.GetResponse(); $pResp.Close()
+                $activeRepo = $Repo
+            } catch {
+                $activeRepo = $MirrorRepo
+            }
+        }
     }
     $os = "windows"
     # Under 32-bit (WOW64) PowerShell on ARM64 Windows,
@@ -792,41 +857,63 @@ if ($FromDir) {
     } else { throw "32-bit Windows is not supported -- no AIXFY release for it." }
     $archive = "AIXFY-$arch-$os.zip"
     $toolsArchive = "AIXFY-tools-$Version.zip"
-    $binAsset = $release.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
-    $binSumAsset = $release.assets | Where-Object { $_.name -eq "$archive.sha256" } | Select-Object -First 1
-    $toolsAsset = $release.assets | Where-Object { $_.name -eq $toolsArchive } | Select-Object -First 1
-    $toolsSumAsset = $release.assets | Where-Object { $_.name -eq "$toolsArchive.sha256" } | Select-Object -First 1
-    if (-not $binAsset) { throw "Release $Version has no $archive asset." }
-    if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset -- a fresh install needs the full tool tree, not just the binary." }
+    if ($release) {
+        $binAsset = $release.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
+        $binSumAsset = $release.assets | Where-Object { $_.name -eq "$archive.sha256" } | Select-Object -First 1
+        $toolsAsset = $release.assets | Where-Object { $_.name -eq $toolsArchive } | Select-Object -First 1
+        $toolsSumAsset = $release.assets | Where-Object { $_.name -eq "$toolsArchive.sha256" } | Select-Object -First 1
+        if (-not $binAsset) { throw "Release $Version has no $archive asset." }
+        if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset -- a fresh install needs the full tool tree, not just the binary." }
+        $binUrl = $binAsset.url
+        $binSumUrl = if ($binSumAsset) { $binSumAsset.url } else { "" }
+        $toolsUrl = $toolsAsset.url
+        $toolsSumUrl = if ($toolsSumAsset) { $toolsSumAsset.url } else { "" }
+    } else {
+        $baseUrl = "https://github.com/$activeRepo/releases/download/$Version"
+        $binUrl = "$baseUrl/$archive"
+        $binSumUrl = "$baseUrl/$archive.sha256"
+        $toolsUrl = "$baseUrl/$toolsArchive"
+        $toolsSumUrl = "$baseUrl/$toolsArchive.sha256"
+    }
     Write-Host "Downloading $archive ($Version) ..."
     # C4-L5: cap the archive downloads at 2 GiB, matching upgrade's
     # maxArchiveDownloadBytes -- a compromised release or a hostile
     # mirror serving an unbounded body used to fill the disk before
     # the checksum was ever checked. Invoke-WebRequest has no
     # --max-filesize, so the cap is checked on the landed file.
-    Invoke-WebRequest -Uri $binAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage $archive)
+    Invoke-WebRequest -Uri $binUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage $archive)
     Test-DownloadSize -File (Join-Path $Stage $archive) -MaxBytes 2147483648 -Label $archive
     $binSum = ""
-    if ($binSumAsset) {
+    if ($binSumUrl) {
         # C4-L4: the small downloads (.sha256, manifest, .sig) get
         # the 30 s bound `aixfy upgrade` uses for the same small
         # requests, not the archives' 1800 s -- a hung connection
         # on a few-KB file used to stall the install for up to 30
         # minutes. Capped at 10 MiB (C4-L5), like upgrade's
         # release-JSON cap: a checksum or a manifest is kilobytes.
-        Invoke-WebRequest -Uri $binSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage "$archive.sha256")
-        Test-DownloadSize -File (Join-Path $Stage "$archive.sha256") -MaxBytes 10485760 -Label "$archive.sha256"
-        $binSum = ((Get-Content (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
+        try {
+            Invoke-WebRequest -Uri $binSumUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage "$archive.sha256")
+            Test-DownloadSize -File (Join-Path $Stage "$archive.sha256") -MaxBytes 10485760 -Label "$archive.sha256"
+            $binSum = ((Get-Content (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
+        } catch {
+            if ($release) { throw }
+            $binSum = ""
+        }
     }
     Test-Checksum -File (Join-Path $Stage $archive) -Expected $binSum -Label $archive
     Write-Host "Downloading $toolsArchive (~300 MB; the full tool tree) ..."
-    Invoke-WebRequest -Uri $toolsAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage $toolsArchive)
+    Invoke-WebRequest -Uri $toolsUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage $toolsArchive)
     Test-DownloadSize -File (Join-Path $Stage $toolsArchive) -MaxBytes 2147483648 -Label $toolsArchive
     $toolsSum = ""
-    if ($toolsSumAsset) {
-        Invoke-WebRequest -Uri $toolsSumAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage "$toolsArchive.sha256")
-        Test-DownloadSize -File (Join-Path $Stage "$toolsArchive.sha256") -MaxBytes 10485760 -Label "$toolsArchive.sha256"
-        $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
+    if ($toolsSumUrl) {
+        try {
+            Invoke-WebRequest -Uri $toolsSumUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage "$toolsArchive.sha256")
+            Test-DownloadSize -File (Join-Path $Stage "$toolsArchive.sha256") -MaxBytes 10485760 -Label "$toolsArchive.sha256"
+            $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
+        } catch {
+            if ($release) { throw }
+            $toolsSum = ""
+        }
     }
     Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
     # FP1-3: the signed tools manifest (+sig) are release assets
@@ -834,16 +921,40 @@ if ($FromDir) {
     # install without them never activates layer-1 jar enforcement.
     # Old releases ship neither -- warn, don't fail.
     $manifestName = "AIXFY-tools-$Version.manifest.json"
-    $manifestAsset = $release.assets | Where-Object { $_.name -eq $manifestName } | Select-Object -First 1
-    $manifestSigAsset = $release.assets | Where-Object { $_.name -eq "$manifestName.sig" } | Select-Object -First 1
-    if ($manifestAsset) {
-        Write-Host "Downloading $manifestName ..."
-        Invoke-WebRequest -Uri $manifestAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json")
-        Test-DownloadSize -File (Join-Path $Stage ".aixfy-tools-manifest.json") -MaxBytes 10485760 -Label $manifestName
-        if ($manifestSigAsset) {
-            Invoke-WebRequest -Uri $manifestSigAsset.url -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json.sig")
-            Test-DownloadSize -File (Join-Path $Stage ".aixfy-tools-manifest.json.sig") -MaxBytes 10485760 -Label "$manifestName.sig"
-        } else {
+    if ($release) {
+        $manifestAsset = $release.assets | Where-Object { $_.name -eq $manifestName } | Select-Object -First 1
+        $manifestSigAsset = $release.assets | Where-Object { $_.name -eq "$manifestName.sig" } | Select-Object -First 1
+        $manifestUrl = if ($manifestAsset) { $manifestAsset.url } else { "" }
+        $manifestSigUrl = if ($manifestSigAsset) { $manifestSigAsset.url } else { "" }
+    } else {
+        $manifestUrl = "https://github.com/$activeRepo/releases/download/$Version/$manifestName"
+        $manifestSigUrl = "https://github.com/$activeRepo/releases/download/$Version/$manifestName.sig"
+    }
+    $gotManifest = $false
+    if ($manifestUrl) {
+        try {
+            Write-Host "Downloading $manifestName ..."
+            Invoke-WebRequest -Uri $manifestUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json")
+            Test-DownloadSize -File (Join-Path $Stage ".aixfy-tools-manifest.json") -MaxBytes 10485760 -Label $manifestName
+            $gotManifest = $true
+        } catch {
+            if ($release) { throw }
+            Remove-Item (Join-Path $Stage ".aixfy-tools-manifest.json") -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($gotManifest) {
+        $gotSig = $false
+        if ($manifestSigUrl) {
+            try {
+                Invoke-WebRequest -Uri $manifestSigUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json.sig")
+                Test-DownloadSize -File (Join-Path $Stage ".aixfy-tools-manifest.json.sig") -MaxBytes 10485760 -Label "$manifestName.sig"
+                $gotSig = $true
+            } catch {
+                if ($release) { throw }
+                Remove-Item (Join-Path $Stage ".aixfy-tools-manifest.json.sig") -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if (-not $gotSig) {
             Write-Host "Warning: release $Version ships no $manifestName.sig -- the manifest is UNVERIFIED (jars are still hash-checked against it)."
         }
     } else {
