@@ -317,6 +317,55 @@ func TestFindBuildToolsHomeSDKRoot(t *testing.T) {
 	}
 }
 
+// TestFindBuildToolsBundledSDKRoot (final verification 2026-12-05):
+// the build-tools lookup must probe aixfy's bundled-SDK location
+// (~/workspace/tools/android-sdk) — the same root NDK discovery
+// already probes — so doctor stops warning "aapt2 not found" while
+// a working aapt2 sits in the same SDK root the NDK came from.
+// An ANDROID_HOME SDK still wins over it, and the highest version
+// holding the tool wins.
+func TestFindBuildToolsBundledSDKRoot(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "workspace", "tools", "android-sdk", "build-tools", "36.0.0")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "aapt2"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("PATH", t.TempDir())
+	fs := m8r4FileService(t)
+
+	got, err := findBuildToolsBinary(fs, "aapt2", "linux")
+	if err != nil {
+		t.Fatalf("findBuildToolsBinary(aapt2) with build-tools only under ~/workspace/tools/android-sdk: %v", err)
+	}
+	if !strings.Contains(got, filepath.Join("workspace", "tools", "android-sdk", "build-tools", "36.0.0", "aapt2")) {
+		t.Errorf("aapt2 resolved to %q, want the 36.0.0 one under ~/workspace/tools/android-sdk", got)
+	}
+
+	// An ANDROID_HOME SDK still wins over the bundled-SDK root.
+	envSdk := t.TempDir()
+	envDir := filepath.Join(envSdk, "build-tools", "36.0.0")
+	if err := os.MkdirAll(envDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(envDir, "aapt2"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANDROID_HOME", envSdk)
+	got, err = findBuildToolsBinary(fs, "aapt2", "linux")
+	if err != nil {
+		t.Fatalf("findBuildToolsBinary(aapt2) with ANDROID_HOME set: %v", err)
+	}
+	if !strings.HasPrefix(got, envSdk) {
+		t.Errorf("aapt2 resolved to %q, want the ANDROID_HOME one under %s", got, envSdk)
+	}
+}
+
 // TestFindAidlToolHomeSDKRoot (M8R4-01): the same probe-order gap
 // in findAidlTool — a stock Studio install's aidl under
 // ~/Android/Sdk/build-tools must be found with no ANDROID_HOME

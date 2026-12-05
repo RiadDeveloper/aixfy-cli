@@ -1329,12 +1329,14 @@ func defaultHomeSDKRoot() string {
 
 // findBuildToolsBinary locates a binary from the Android SDK
 // build-tools — the same probe order as findAidlTool: the SDK
-// from ANDROID_HOME/ANDROID_SDK_ROOT, then the Android Studio
-// default SDK root (~/Android/Sdk on Linux,
-// %LOCALAPPDATA%\Android\Sdk on Windows, ~/Library/Android/sdk
-// on macOS), then PATH, then a bundled build-tools/ in the tool
-// tree. The highest build-tools version wins. A missing tool
-// fails loudly naming every place checked and how to install it.
+// from ANDROID_HOME/ANDROID_SDK_ROOT, then aixfy's bundled-SDK
+// location (~/workspace/tools/android-sdk, the same root NDK
+// discovery probes), then the Android Studio default SDK root
+// (~/Android/Sdk on Linux, %LOCALAPPDATA%\Android\Sdk on
+// Windows, ~/Library/Android/sdk on macOS), then PATH, then a
+// bundled build-tools/ in the tool tree. The highest build-tools
+// version wins. A missing tool fails loudly naming every place
+// checked and how to install it.
 func findBuildToolsBinary(fs *services.FileService, tool, goos string) (string, error) {
 	return findBuildToolsPathForGOOS(fs, tool, goos, false)
 }
@@ -1383,6 +1385,21 @@ func findBuildToolsPathForGOOS(fs *services.FileService, name, goos string, isJa
 				if tool := findInBuildTools(filepath.Join(sdkRoot, "build-tools"), exeName, isJar); tool != "" {
 					return tool, nil
 				}
+			}
+		}
+		// Aixfy's bundled-SDK location (~/workspace/tools/
+		// android-sdk) — the same root NDK discovery probes
+		// (findNDKWithPathForGOOS) and doctor's knownSDKRoots
+		// lists. Without this step the build-tools in that SDK
+		// were invisible while its NDK was found, so doctor
+		// warned "aapt2 not found" with a working aapt2 sitting
+		// in the same SDK root. Probed on every desktop OS,
+		// like the NDK does.
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			sdkRoot := filepath.Join(home, "workspace", "tools", "android-sdk")
+			checked = append(checked, "bundled-SDK="+sdkRoot)
+			if tool := findInBuildTools(filepath.Join(sdkRoot, "build-tools"), exeName, isJar); tool != "" {
+				return tool, nil
 			}
 		}
 		// M8R4-01: the Android Studio default SDK root

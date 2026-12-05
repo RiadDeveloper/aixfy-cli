@@ -1043,9 +1043,10 @@ func (d *DoctorCommand) ndkCheckResult(dir, version, source string) doctorCheck 
 // build-tools lookup never probed the default SDK roots, so a
 // stock Studio install's tools were invisible. The lookup is the
 // same one `apk` uses (findBuildToolsBinary: ANDROID_HOME /
-// ANDROID_SDK_ROOT, then ~/Android/Sdk, then the Windows/macOS
-// default SDK roots, then PATH, then a bundled build-tools/), so
-// doctor can never pass this check while `apk` cannot find aapt2.
+// ANDROID_SDK_ROOT, then aixfy's bundled-SDK location, then
+// ~/Android/Sdk, then the Windows/macOS default SDK roots, then
+// PATH, then a bundled build-tools/), so doctor can never pass
+// this check while `apk` cannot find aapt2.
 // Build-tools are optional — only `apk` (and .aidl builds, via
 // the same roots) need them — so a missing toolset warns, like a
 // missing NDK, instead of failing. On Android the lookup checks
@@ -1055,7 +1056,7 @@ func (d *DoctorCommand) checkBuildTools() doctorCheck {
 	name := "Android build-tools (aapt2, for aixfy apk)"
 	aapt2, err := findBuildToolsBinary(d.fs, "aapt2", runtime.GOOS)
 	if err != nil {
-		return doctorCheck{name, "warn", "not found — `aixfy apk` cannot run without the Android SDK build-tools (aapt2 was not found in ANDROID_HOME/ANDROID_SDK_ROOT, ~/Android/Sdk, the Windows/macOS default SDK root, PATH, or a bundled build-tools/)", "Install them with `sdkmanager \"build-tools;36.0.0\"` (or Android Studio's SDK Manager) and set ANDROID_HOME to the SDK root, or put `aapt2` on PATH."}
+		return doctorCheck{name, "warn", "not found — `aixfy apk` cannot run without the Android SDK build-tools (aapt2 was not found in ANDROID_HOME/ANDROID_SDK_ROOT, aixfy's bundled-SDK location (~/workspace/tools/android-sdk), ~/Android/Sdk, the Windows/macOS default SDK root, PATH, or a bundled build-tools/)", "Install them with `sdkmanager \"build-tools;36.0.0\"` (or Android Studio's SDK Manager) and set ANDROID_HOME to the SDK root, or put `aapt2` on PATH."}
 	}
 	detail := aapt2
 	if v := buildToolsVersionOf(aapt2); v != "" {

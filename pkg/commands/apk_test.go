@@ -263,6 +263,11 @@ func TestApkFeatureNameAndRequired(t *testing.T) {
 
 func TestFindBuildToolsBinary(t *testing.T) {
 	dir := t.TempDir()
+	// Isolate HOME: the build-tools lookup also probes aixfy's
+	// bundled-SDK location under the real home
+	// (~/workspace/tools/android-sdk), so without this the
+	// "missing apksigner" case below would find the real one.
+	t.Setenv("HOME", dir)
 	sdk := filepath.Join(dir, "sdk")
 	for _, v := range []string{"35.0.0", "36.0.0"} {
 		if err := os.MkdirAll(filepath.Join(sdk, "build-tools", v), 0755); err != nil {
@@ -563,6 +568,11 @@ func writeTestZip(t *testing.T, path string, entries map[string]string) {
 // fake success.
 func TestLocateApkToolsMissingSDK(t *testing.T) {
 	dir := t.TempDir()
+	// Isolate HOME: the build-tools lookup also probes aixfy's
+	// bundled-SDK location under the real home
+	// (~/workspace/tools/android-sdk), so without this the
+	// locator would find the real aapt2 and succeed.
+	t.Setenv("HOME", dir)
 	emptySDK := filepath.Join(dir, "sdk")
 	if err := os.MkdirAll(emptySDK, 0755); err != nil {
 		t.Fatal(err)

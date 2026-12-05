@@ -98,7 +98,7 @@ func fakeDist(t *testing.T) string {
 		// filter refuses on — and nothing else: no exit 1, since
 		// doctor returns 0 for a warn-only run.
 		"  if grep -q tampered \"$DIR/tools/aixfy-gradle-9.9.3.jar\" 2>/dev/null; then echo \"\u26a0 Gradle launcher jar \u2014 failed the signed-manifest hash check: jar security: tools/aixfy-gradle-9.9.3.jar failed manifest hash check \u2014 the jar was tampered with or replaced\"; fi\n" +
-		"  if [ -f \"$DIR/.aixfy-tools-manifest.json\" ]; then if [ -f \"$DIR/.aixfy-tools-manifest.json.sig\" ]; then echo \"\u2713 Signed tools manifest \u2014 signature valid, processor jar hash-checked\"; else echo \"\u26a0 Signed tools manifest \u2014 no signature: manifest is UNVERIFIED\"; echo \"\u26a0 warn  jar security: jar security: tools manifest has no signature file (hash checked against the unsigned manifest) \u2014 proceeding without full manifest verification for $DIR/tools/aixfy-processor.jar\"; fi; fi\n" +
+		"  if [ -f \"$DIR/.aixfy-tools-manifest.json\" ]; then if [ -f \"$DIR/.aixfy-tools-manifest.json.sig\" ]; then echo \"\u2713 Signed tools manifest \u2014 signature valid, processor jar hash-checked\"; else echo \"\u26a0 Signed tools manifest \u2014 no signature: manifest is UNVERIFIED\"; echo \"\u26a0 warn  jar security: tools manifest has no signature file (hash checked against the unsigned manifest) \u2014 proceeding without full manifest verification for $DIR/tools/aixfy-processor.jar\"; fi; fi\n" +
 		"  exit 0\n" +
 		"fi\n" +
 		"echo \"aixfy test binary\"\n"

@@ -591,6 +591,14 @@ Simply type aixfy help [path to command] for full details.`,
 				}
 			}
 			if len(unknown) > 0 {
+				// At the root there is no parent command to point
+				// at: "aixfy help aixfy" is not a valid topic (it
+				// errors the same way), so suggest the command
+				// list instead — the same wording the Find-error
+				// branch above and the help-func root branch use.
+				if cmd.Root() == cmd {
+					return fmt.Errorf("unknown help topic %q for %q — run `aixfy help` for the command list", strings.Join(unknown, " "), cmd.CommandPath())
+				}
 				parent := strings.TrimPrefix(cmd.CommandPath(), "aixfy ")
 				return fmt.Errorf("unknown help topic %q for %q — run `aixfy help %s` for its subcommands", strings.Join(unknown, " "), cmd.CommandPath(), parent)
 			}

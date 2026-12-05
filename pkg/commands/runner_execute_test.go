@@ -103,6 +103,46 @@ func TestHelpBogusTopicExitsOne(t *testing.T) {
 	}
 }
 
+// Final verification 2026-12-05: an empty-string topic at the
+// root ("help \"\"") used to suggest `aixfy help aixfy` — a
+// command that itself fails with "unknown help topic \"aixfy\"".
+// The root has no parent to point at, so it suggests the command
+// list like every other root-level unknown topic. A bogus
+// subtopic under a real parent still points at that parent.
+func TestHelpEmptyTopicSuggestsCommandList(t *testing.T) {
+	root := newRootCmd()
+	var outBuf, errBuf bytes.Buffer
+	root.SetOut(&outBuf)
+	root.SetErr(&errBuf)
+	root.SetArgs([]string{"help", ""})
+	if code := runRootCmd(root); code != 1 {
+		t.Fatalf("aixfy help \"\": exit code %d, want 1", code)
+	}
+	combined := outBuf.String() + errBuf.String()
+	if !strings.Contains(combined, `unknown help topic ""`) {
+		t.Fatalf("aixfy help \"\": output does not name the empty topic:\n%s", combined)
+	}
+	if !strings.Contains(combined, "run `aixfy help` for the command list") {
+		t.Fatalf("aixfy help \"\": output does not suggest the command list:\n%s", combined)
+	}
+	if strings.Contains(combined, "aixfy help aixfy") {
+		t.Fatalf("aixfy help \"\": output suggests the self-failing `aixfy help aixfy`:\n%s", combined)
+	}
+
+	root = newRootCmd()
+	outBuf.Reset()
+	errBuf.Reset()
+	root.SetOut(&outBuf)
+	root.SetErr(&errBuf)
+	root.SetArgs([]string{"help", "deps", ""})
+	if code := runRootCmd(root); code != 1 {
+		t.Fatalf("aixfy help deps \"\": exit code %d, want 1", code)
+	}
+	if combined := outBuf.String() + errBuf.String(); !strings.Contains(combined, "run `aixfy help deps` for its subcommands") {
+		t.Fatalf("aixfy help deps \"\": output does not suggest `aixfy help deps`:\n%s", combined)
+	}
+}
+
 // B8R10-02 (review cycle 8 round 10): a bogus subtopic after a
 // valid parent ("help deps bogus", "help deps tre" for "tree")
 // used to print the parent's help and exit 0 — Cobra's Find

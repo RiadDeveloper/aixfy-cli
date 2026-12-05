@@ -1525,7 +1525,7 @@ func (ls *LibService) verifyOwnJarStrict(path string) error {
 		return nil
 	}
 	if errors.Is(err, jarsecurity.ErrNoManifest) || errors.Is(err, jarsecurity.ErrNoManifestSignature) {
-		ls.warnJarVerificationOnce(errKind(err), fmt.Sprintf("jar security: %v — proceeding without full manifest verification for %s", err, path))
+		ls.warnJarVerificationOnce(errKind(err), fmt.Sprintf("%v — proceeding without full manifest verification for %s", err, path))
 		return nil
 	}
 	return err
@@ -1542,7 +1542,7 @@ func (ls *LibService) verifyOwnJar(path string) error {
 		return nil
 	}
 	if errors.Is(err, jarsecurity.ErrNoManifest) || errors.Is(err, jarsecurity.ErrNoManifestSignature) || errors.Is(err, jarsecurity.ErrNoManifestEntry) {
-		ls.warnJarVerificationOnce(errKind(err), fmt.Sprintf("jar security: %v — proceeding without full manifest verification for %s", err, path))
+		ls.warnJarVerificationOnce(errKind(err), fmt.Sprintf("%v — proceeding without full manifest verification for %s", err, path))
 		return nil
 	}
 	return err

@@ -26,7 +26,7 @@ func verifyOwnJarFile(fs *services.FileService, lgr *services.Logger, path strin
 		return nil
 	}
 	if errors.Is(err, jarsecurity.ErrNoManifest) || errors.Is(err, jarsecurity.ErrNoManifestSignature) || errors.Is(err, jarsecurity.ErrNoManifestEntry) {
-		warnJarVerificationOnce(lgr, cmdErrKind(err), fmt.Sprintf("jar security: %v — proceeding without full manifest verification for %s", err, path))
+		warnJarVerificationOnce(lgr, cmdErrKind(err), fmt.Sprintf("%v — proceeding without full manifest verification for %s", err, path))
 		return nil
 	}
 	return err
