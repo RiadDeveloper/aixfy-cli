@@ -1235,6 +1235,7 @@ if ($FromDir) {
     }
 
     Write-Step 3 $TotalSteps "Downloading release archives & manifests in parallel ($Version)"
+    Initialize-AixfyDownloader
     $jobs = @()
     $binJob = New-Object AixfyDownloadJob
     $binJob.Name = $archive; $binJob.Url = $binUrl; $binJob.DestPath = (Join-Path $Stage $archive)
