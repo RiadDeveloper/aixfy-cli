@@ -159,6 +159,38 @@ type BuildCommand struct {
 	// classpath, the shrinker and D8 — so the same warning would
 	// otherwise print several times with identical text.
 	warnedMessages map[string]bool
+	// heldLogLine holds one subprocess output line that may be the
+	// header of a multi-line R8 diagnostic (see logLine): it is
+	// printed unless the next line turns out to be known R8 noise,
+	// in which case header and body are folded into one summary
+	// line after the shrinker step.
+	heldLogLine    string
+	heldLogLineSet bool
+	// swallowR8Rule is set while logLine is inside a multi-line
+	// "Proguard configuration rule does not match anything" dump
+	// from R8; the dump ends at the line holding the closing "}`".
+	swallowR8Rule bool
+	// swallowMalformedInner counts the detail lines left to swallow
+	// after an R8 "Malformed inner-class attribute:" line (three:
+	// outerTypeInternal, innerTypeInternal, innerName).
+	swallowMalformedInner int
+	// r8UnmatchedRules / r8MalformedInner count the R8 diagnostics
+	// logLine folded away, for the summary printed after the
+	// shrinker step.
+	r8UnmatchedRules int
+	r8MalformedInner int
+	// swallowJavacWarningCount is set after logLine replaces the
+	// javac "bootstrap class path not set" warning with a plain
+	// note: the next line is javac's "N warning(s)" count for that
+	// warning and is swallowed with it.
+	swallowJavacWarningCount bool
+	// xtendMissingResource records whether logLine already explained
+	// the Xtend validator's MissingResourceException noise (see
+	// logLine): the note prints once per build.
+	xtendMissingResource bool
+	// swallowXtendTrace counts the stack-frame lines left to swallow
+	// after an Xtend MissingResourceException line (see logLine).
+	swallowXtendTrace int
 }
 
 // warnOnce logs a warning at most once per build, keyed by its exact
@@ -184,12 +216,247 @@ func (bc *BuildCommand) warnOnce(msg string) {
 }
 
 // logLine forwards one subprocess output line to the logger and, when a
-// build is running, feeds it to the diagnostics collector.
+// build is running, feeds it to the diagnostics collector. Known
+// noisy tool output is folded, not dumped raw:
+//
+//   - javac's "[options] bootstrap class path not set in conjunction
+//     with -source 8" (plus its "N warning(s)" count line) becomes
+//     one plain-language note: the build compiles against the
+//     Android SDK instead; safe to ignore.
+//   - R8's "Proguard configuration rule does not match anything"
+//     dumps — one per keep rule the extension does not use, each
+//     several lines with the full rule text — are counted and
+//     replaced by one summary line after the shrinker step.
+//   - R8's "Malformed inner-class attribute" dumps about the
+//     bundled runtime jars (kawa) are counted the same way.
+//   - The StripDebug tool's "Stripped SourceFile/LineNumberTable
+//     attributes: ..." line is dropped; the shrink summary after
+//     the shrinker step says what was shrunk.
+//
+// R8 diagnostics arrive as a header line ("Info in <file> at line N,
+// column 1:" / "Info in <jar>:<class>:") followed by the body, so the
+// header is held one line: when the body is known noise the header
+// goes with it, and any other body flushes the header first. A held
+// header is flushed by logShrinkerSummary after the shrinker step —
+// the only steps that emit these headers — and a header is always
+// followed by a body, so one is never stranded at the end of a step.
 func (bc *BuildCommand) logLine(line string) {
+	// Inside an unmatched-rule dump: swallow until the line holding
+	// the closing "}`" of the rule text (the rule opens with a
+	// backtick before "-keep" and closes with a backtick after "}").
+	if bc.swallowR8Rule {
+		if strings.Contains(line, "}`") {
+			bc.swallowR8Rule = false
+		}
+		return
+	}
+	// Inside a malformed-inner-class dump: swallow the three detail
+	// lines (outerTypeInternal, innerTypeInternal, innerName).
+	if bc.swallowMalformedInner > 0 {
+		bc.swallowMalformedInner--
+		return
+	}
+	// The Xtend validator logs a MissingResourceException for its
+	// own diagnostic text on every Xtend build: the Xtend compiler
+	// jar is missing the org/eclipse/emf/ecore/plugin.properties
+	// file the EMF Diagnostician needs for the
+	// "_UI_DiagnosticRoot_diagnostic" string, so every Xtext
+	// validation logs the exception (plus a stack trace) while the
+	// build itself succeeds — and real Xtend errors still fail the
+	// build through the validator's own issue reporting, not these
+	// lines. Fold the noise into one plain note (once per build)
+	// and swallow the stack frames that follow it.
+	if strings.Contains(line, "_UI_DiagnosticRoot_diagnostic") {
+		if !bc.xtendMissingResource {
+			bc.xtendMissingResource = true
+			bc.lgr.Info("Xtend note: the Xtend validator could not find its own diagnostic text (a properties file is missing from the Xtend compiler jar) — harmless; real Xtend errors still fail the build")
+		}
+		bc.swallowXtendTrace = 20
+		return
+	}
+	if bc.swallowXtendTrace > 0 {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "at ") && strings.Contains(trimmed, "(") {
+			bc.swallowXtendTrace--
+			return
+		}
+		bc.swallowXtendTrace = 0
+		// Not a stack frame — fall through and print it.
+	}
+	// A stack frame from the Xtend validator's own trace can arrive
+	// before its MissingResourceException line: the Xtend driver
+	// runs with separate stdout/stderr drains, so the two streams
+	// interleave and logLine cannot rely on seeing the exception
+	// first. A frame naming the Eclipse/Xtext/EMF validator
+	// packages or the Aixfy Xtend driver is part of that same
+	// known-harmless trace, so fold it even without a preceding
+	// resource line. Real Xtend errors still fail the build through
+	// the validator's own issue reporting, not these lines.
+	if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "at ") && strings.Contains(trimmed, "(") && isXtendTraceFrame(trimmed) {
+		return
+	}
+	// After the bootstrap-classpath note: swallow javac's count line
+	// for that warning. The flag is consumed by exactly one line, so
+	// a later real warning's count line is never eaten by a stale flag.
+	if bc.swallowJavacWarningCount {
+		bc.swallowJavacWarningCount = false
+		if fields := strings.Fields(line); len(fields) == 2 && (fields[1] == "warning" || fields[1] == "warnings") && isAllDigits(fields[0]) {
+			return
+		}
+		// Not the count line after all — fall through and print it.
+	}
+	// A held R8 header is decided by this line: known noise swallows
+	// header and body together, anything else flushes the header first.
+	if bc.heldLogLineSet {
+		held := bc.heldLogLine
+		bc.heldLogLineSet = false
+		bc.heldLogLine = ""
+		if strings.Contains(line, "Proguard configuration rule does not match anything:") {
+			bc.r8UnmatchedRules++
+			bc.swallowR8Rule = true
+			return
+		}
+		if strings.Contains(line, "Malformed inner-class attribute:") {
+			bc.r8MalformedInner++
+			bc.swallowMalformedInner = 3
+			return
+		}
+		bc.emitLogLine(held)
+	}
+	// Hold a possible R8 diagnostic header for one line. The header
+	// arrives with R8's level prefix ("Info in <file> ...:", no
+	// colon after Info), so strip that prefix for the shape check
+	// only — the held line keeps its original text, so a flush
+	// prints it verbatim.
+	if header := stripLogLevelPrefix(line); strings.HasPrefix(header, "in ") && strings.HasSuffix(header, ":") {
+		bc.heldLogLine = line
+		bc.heldLogLineSet = true
+		return
+	}
+	if strings.Contains(line, "bootstrap class path not set in conjunction with -source 8") {
+		bc.lgr.Info("javac note: compiling for Java 8 without a separate bootstrap classpath — the build compiles against the Android SDK instead; safe to ignore")
+		bc.swallowJavacWarningCount = true
+		return
+	}
+	if strings.Contains(line, "Stripped SourceFile/LineNumberTable attributes:") {
+		return
+	}
+	bc.emitLogLine(line)
+}
+
+// emitLogLine is the single funnel logLine prints through: the logger
+// plus the diagnostics collector.
+func (bc *BuildCommand) emitLogLine(line string) {
 	bc.lgr.ParseAndLog(line)
 	if bc.diag != nil {
 		bc.diag.Feed(line)
 	}
+}
+
+// flushHeldLogLine prints a held R8 diagnostic header (see logLine)
+// that never got its body line — a diagnostic header is always
+// followed by a body, so this only fires at the end of a tool's
+// output.
+func (bc *BuildCommand) flushHeldLogLine() {
+	if !bc.heldLogLineSet {
+		return
+	}
+	held := bc.heldLogLine
+	bc.heldLogLineSet = false
+	bc.heldLogLine = ""
+	bc.emitLogLine(held)
+}
+
+// logShrinkerSummary prints what a shrinker step did, in plain
+// words: how many classes and bytes the merged code shrank by, and
+// one line each for the R8 diagnostics logLine folded away (see
+// logLine). beforeClasses/beforeSize describe the merged jar before
+// the shrinker ran; the after values are read from the same path.
+func (bc *BuildCommand) logShrinkerSummary(name, artJarPath string, beforeClasses int, beforeSize int64) {
+	bc.flushHeldLogLine()
+	afterClasses := -1
+	if set, err := jarClassNameSet(artJarPath); err == nil {
+		afterClasses = len(set)
+	}
+	afterSize := int64(-1)
+	if st, err := os.Stat(artJarPath); err == nil {
+		afterSize = st.Size()
+	}
+	if afterClasses >= 0 && afterSize >= 0 {
+		bc.lgr.Info(fmt.Sprintf("%s shrunk the merged code from %d %s (%s) to %d %s (%s) — your extension's components and the runtime classes they use were kept", name, beforeClasses, pluralClass(beforeClasses), formatBytes(beforeSize), afterClasses, pluralClass(afterClasses), formatBytes(afterSize)))
+	}
+	if bc.r8UnmatchedRules > 0 {
+		bc.lgr.Info(fmt.Sprintf("%s note: %d keep rules matched nothing in this extension — expected for a small extension (the same rules cover bigger ones); safe to ignore", name, bc.r8UnmatchedRules))
+	}
+	if bc.r8MalformedInner > 0 {
+		bc.lgr.Info(fmt.Sprintf("%s note: %d classes in the bundled runtime jars have malformed inner-class attributes (a known quirk of those jars); safe to ignore", name, bc.r8MalformedInner))
+	}
+}
+
+// jarClassCount returns the number of .class entries in a jar.
+func jarClassCount(jarPath string) (int, error) {
+	set, err := jarClassNameSet(jarPath)
+	if err != nil {
+		return 0, err
+	}
+	return len(set), nil
+}
+
+// stripLogLevelPrefix removes one leading level prefix — "Info: ",
+// "Warning: ", "Error: ", "Note: ", "Debug: " (either case), with or
+// without the colon ("Info in ..." is how R8 prints its diagnostics)
+// — from a tool output line, for shape checks only.
+// isXtendTraceFrame reports whether a stack-frame line belongs to
+// the Xtend validator's own trace: the Eclipse/Xtext/EMF validator
+// packages and the Aixfy Xtend driver. Used by logLine to fold the
+// validator's MissingResourceException noise even when the frame
+// arrives before its exception line (separate stdout/stderr drains).
+func isXtendTraceFrame(line string) bool {
+	for _, p := range []string{
+		"at org.eclipse.emf.",
+		"at org.eclipse.ecore.",
+		"at org.eclipse.xtext.",
+		"at org.eclipse.xtend.",
+		"at com.riaddeveloper.aixfy.xtendcompiler.",
+	} {
+		if strings.HasPrefix(line, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func stripLogLevelPrefix(line string) string {
+	for _, word := range []string{"Info", "info", "Warning", "warning", "Error", "error", "Note", "note", "Debug", "debug"} {
+		if strings.HasPrefix(line, word+": ") {
+			return line[len(word)+2:]
+		}
+		if strings.HasPrefix(line, word+" ") {
+			return line[len(word)+1:]
+		}
+	}
+	return line
+}
+
+// pluralClass renders "class"/"classes" for a class count.
+func pluralClass(n int) string {
+	if n == 1 {
+		return "class"
+	}
+	return "classes"
+}
+
+// isAllDigits reports whether s is a non-empty run of decimal digits.
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func NewBuildCommand(fs *services.FileService, lgr *services.Logger, lib *services.LibService) *BuildCommand {
@@ -548,7 +815,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		bc.logFinalLine(false)
 		return 1
 	}
-	bc.lgr.Log(fmt.Sprintf("compile_sdk: %d (%s)", compileSDK, androidJar))
+	bc.lgr.Log(fmt.Sprintf("Compiling against Android API %d (%s)", compileSDK, androidJar))
 
 	// Check if dependencies need sync
 	needDevSync := bc.devDepsNeedSync(cfg)
@@ -1162,12 +1429,22 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 
 	if runR8 {
+		beforeClasses, beforeErr := jarClassCount(artJarPath)
+		var beforeSize int64
+		if st, err := os.Stat(artJarPath); err == nil {
+			beforeSize = st.Size()
+		}
 		bc.lgr.StartTask("Optimizing and obfuscating the bytecode using R8")
 		if err := bc.execR8(cfg, artJarPath); err != nil {
 			bc.catchAndStop(err)
 			return 1
 		}
 		bc.lgr.StopTask(true)
+		if beforeErr == nil {
+			bc.logShrinkerSummary("R8", artJarPath, beforeClasses, beforeSize)
+		} else {
+			bc.flushHeldLogLine()
+		}
 
 		bc.lgr.StartTask("Generating DEX bytecode")
 		if err := bc.execD8(cfg, artJarPath); err != nil {
@@ -1176,12 +1453,22 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		}
 		bc.lgr.StopTask(true)
 	} else if runProguard {
+		beforeClasses, beforeErr := jarClassCount(artJarPath)
+		var beforeSize int64
+		if st, err := os.Stat(artJarPath); err == nil {
+			beforeSize = st.Size()
+		}
 		bc.lgr.StartTask("Optimizing and obfuscating the bytecode using ProGuard")
 		if err := bc.execProGuard(cfg, artJarPath); err != nil {
 			bc.catchAndStop(err)
 			return 1
 		}
 		bc.lgr.StopTask(true)
+		if beforeErr == nil {
+			bc.logShrinkerSummary("ProGuard", artJarPath, beforeClasses, beforeSize)
+		} else {
+			bc.flushHeldLogLine()
+		}
 
 		bc.lgr.StartTask("Generating DEX bytecode")
 		if err := bc.execD8(cfg, artJarPath); err != nil {
@@ -6534,7 +6821,7 @@ func (bc *BuildCommand) warnDifferingClass(class, keptJar, otherJar, resolution 
 		bc.lgr.Dbg(fmt.Sprintf("Duplicate class %s shipped by both %s and %s with different content — keeping the copy from %s by design (aixfy's annotations.jar vs MIT's AndroidRuntime.jar)", class, filepath.Base(keptJar), filepath.Base(otherJar), filepath.Base(keptJar)))
 		return
 	}
-	bc.lgr.Warn(fmt.Sprintf("Duplicate class %s shipped by both %s and %s with different content — %s; if the other copy is the newer implementation, the extension may fail at runtime (NoSuchMethodError/NoSuchFieldError)", class, filepath.Base(keptJar), filepath.Base(otherJar), resolution))
+	bc.warnOnce(fmt.Sprintf("Duplicate class %s shipped by both %s and %s with different content — %s; if the other copy is the newer implementation, the extension may fail at runtime (NoSuchMethodError/NoSuchFieldError)", class, filepath.Base(keptJar), filepath.Base(otherJar), resolution))
 }
 
 // deduplicateClasspathJars drops jars that add nothing new — and ONLY
@@ -6615,7 +6902,7 @@ func (bc *BuildCommand) deduplicateClasspathJars(jarPaths []string) []string {
 			for i, cls := range differingNames {
 				bc.warnDifferingClass(cls, differing[i].jar, jar.path, fmt.Sprintf("keeping the copy from %s and dropping the one from %s", filepath.Base(differing[i].jar), filepath.Base(jar.path)))
 			}
-			bc.lgr.Warn(fmt.Sprintf("Filtering out duplicate classpath jar: %s (all %d classes already on the classpath)", filepath.Base(jar.path), len(jar.classes)))
+			bc.warnOnce(fmt.Sprintf("Filtering out duplicate classpath jar: %s (all %d classes already on the classpath; safe to ignore)", filepath.Base(jar.path), len(jar.classes)))
 			continue
 		}
 
@@ -6693,7 +6980,7 @@ func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir s
 			continue
 		}
 		if dupCount == len(classes) {
-			bc.lgr.Warn(fmt.Sprintf("Trimming classpath jars: dropping %s (all %d classes already on the classpath)", filepath.Base(path), len(classes)))
+			bc.warnOnce(fmt.Sprintf("Trimming classpath jars: dropping %s (all %d classes already on the classpath; safe to ignore)", filepath.Base(path), len(classes)))
 			r.Close()
 			continue
 		}
@@ -6716,7 +7003,7 @@ func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir s
 				seenClasses[cls] = mergedClassOrigin{jar: path, sha: hashes[cls]}
 			}
 		}
-		bc.lgr.Warn(fmt.Sprintf("Trimming classpath jar %s: kept %d of %d classes (the rest already on the classpath)", filepath.Base(path), len(classes)-dupCount, len(classes)))
+		bc.warnOnce(fmt.Sprintf("Trimming classpath jar %s: kept %d of %d classes (the rest already on the classpath; safe to ignore)", filepath.Base(path), len(classes)-dupCount, len(classes)))
 		result = append(result, trimmedPath)
 	}
 	return result, nil
@@ -6828,7 +7115,7 @@ func (bc *BuildCommand) filterJarsAgainstLibJar(jarPaths []string, libJar string
 					bc.warnDifferingClass(cls, libJar, path, fmt.Sprintf("keeping the copy from %s and dropping the one from %s", filepath.Base(libJar), filepath.Base(path)))
 				}
 			}
-			bc.lgr.Warn(fmt.Sprintf("Removing classpath jar shadowed by lib jar: %s (all %d classes overlap with %s)", filepath.Base(path), total, filepath.Base(libJar)))
+			bc.warnOnce(fmt.Sprintf("Removing classpath jar shadowed by lib jar: %s (all %d classes overlap with %s; safe to ignore)", filepath.Base(path), total, filepath.Base(libJar)))
 			continue
 		}
 		result = append(result, path)
