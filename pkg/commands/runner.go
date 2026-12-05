@@ -824,11 +824,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var caseSensitiveOpt bool
 	var allOpt bool
 	var createCmd = &cobra.Command{
-		Use:   "create <name>",
+		Use:   "create [name]",
 		Short: "Scaffolds a new extension project in the current working directory.",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
-			name := args[0]
 
 			// --ide maps to the editor value CreateCommand.Run expects:
 			// 0=intellij, 1=eclipse, 3=vscode, 4=all three — the same
@@ -855,82 +854,21 @@ func registerSubcommands(rootCmd *cobra.Command) {
 				os.Exit(1)
 			}
 
-			// B8-02: derive BEFORE the non-TTY guard. The
-			// package (com.example.<name>) and the author (git
-			// user.name) are zero-question defaults, not
-			// prompts — the guard used to run first and demand
-			// both flags in scripts even when the values were
-			// derivable, and its message named flags that were
-			// already given. Only a value still missing after
-			// derivation can fail a scripted create, and the
-			// error names exactly the missing flag(s).
-			if packageOpt == "" {
-				// The package is derivable from the project name
-				// (com.example.<name>): use it and say so, instead
-				// of asking. Only a name that cannot become a valid
-				// package segment (a digit start, a Java keyword)
-				// still prompts.
-				if def, ok := defaultPackageFor(name); ok {
-					packageOpt = def
-					fmt.Printf("Using package %s (pass --package to choose another).\n", def)
-				}
-			}
-
-			if authorOpt == "" {
-				// The author is usually already in git config: use
-				// it and say so. Only when nothing is configured
-				// does create still ask.
-				if gitName := gitUserName(); gitName != "" {
-					authorOpt = gitName
-					fmt.Printf("Using author %q from git config (pass --author to choose another).\n", gitName)
-				}
-			}
-
-			// P1-12: prompting only makes sense on a TTY. Piped
-			// stdin (scripts, CI) used to hit EOF on the first
-			// prompt and exit 0 — success, having done nothing.
-			// Without a TTY and with flags missing, fail loudly
-			// and say which flags to pass instead. Only package
-			// and author can prompt: the language never prompts
-			// (it defaults to Java below), so a missing
-			// --language must not fail a scripted create.
-			if packageOpt == "" || authorOpt == "" {
-				// A ModeCharDevice check is not enough here: /dev/null
-				// is a character device too, so `create ... </dev/null`
-				// slipped past the guard and died on the first prompt
-				// instead (P2-15). stdinIsTerminal asks the OS.
-				if !stdinIsTerminal() {
-					fmt.Fprintln(os.Stderr, createNonTTYError(packageOpt, authorOpt))
-					os.Exit(1)
-				}
-			}
-			reader := bufio.NewReader(os.Stdin)
-			prompt := func(label string) string {
-				fmt.Print(label)
-				input, err := reader.ReadString('\n')
-				if err != nil {
-					fmt.Fprintln(os.Stderr, "create was interrupted (EOF on stdin) — pass --package/--author in scripts.")
-					os.Exit(1)
-				}
-				return strings.TrimSpace(input)
-			}
-			if packageOpt == "" {
-				packageOpt = prompt("Package name (e.g. com.example): ")
-			}
-
-			if authorOpt == "" {
-				authorOpt = prompt("Author name: ")
-			}
-
-			// The language defaults to Java: an extension developer
-			// who wants Kotlin or Xtend passes -l. Asking on every
-			// create cost a question for the common case.
-			if languageOpt == "" {
-				languageOpt = "java"
+			// Resolve the name, package, author and language:
+			// flags win and never prompt; on a terminal the rest
+			// are asked with the derived values as defaults; in
+			// scripts the derivable values are derived and
+			// anything still missing fails naming the flag.
+			// This reverses the zero-questions change of 8421bf7
+			// — the user ordered the questions back.
+			inputs, err := resolveCreateInputs(args, packageOpt, authorOpt, languageOpt, os.Stdin, stdinIsTerminal(), caseSensitiveOpt)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err.Error())
+				os.Exit(1)
 			}
 
 			scaffolder := NewCreateCommand(fs, lgr, lib)
-			os.Exit(scaffolder.Run(name, packageOpt, authorOpt, languageOpt, editor, caseSensitiveOpt, allOpt))
+			os.Exit(scaffolder.Run(inputs.name, inputs.packageName, inputs.author, inputs.language, editor, caseSensitiveOpt, allOpt))
 		},
 	}
 	createCmd.Flags().StringVarP(&packageOpt, "package", "p", "", "The organization name in reverse domain name notation.")
@@ -2360,35 +2298,26 @@ func runInteractiveMenu(fs *services.FileService, lgr *services.Logger, lib *ser
 			}
 			name := strings.TrimSpace(nameInput)
 
-			// The package and author are derivable the same way the
-			// `create` flags derive them — only ask when there is
-			// nothing to derive from. An empty package used to be
-			// a hard error after four prompts, and an empty author
-			// silently became "AIXFY" instead of the git name.
+			// The package and author are asked the same way the
+			// `create` command asks them — with the derived value
+			// shown as the default, so Enter accepts it and typing
+			// replaces it. An empty package used to be a hard error
+			// after four prompts, and an empty author silently
+			// became "AIXFY" instead of the git name.
 			var pkg string
 			if def, ok := defaultPackageFor(name); ok {
-				pkg = def
-				fmt.Printf("Using package %s (pass --package to choose another).\n", def)
+				pkg, err = promptWithDefault(reader, "Package name", def)
 			} else {
-				fmt.Print("Package name (e.g. com.example): ")
-				pkgInput, err := reader.ReadString('\n')
-				if err != nil {
-					menuInputError()
-				}
-				pkg = strings.TrimSpace(pkgInput)
+				pkg, err = promptWithDefault(reader, "Package name (e.g. com.example)", "")
+			}
+			if err != nil {
+				menuInputError()
 			}
 
 			var authorName string
-			if gitName := gitUserName(); gitName != "" {
-				authorName = gitName
-				fmt.Printf("Using author %q from git config (pass --author to choose another).\n", gitName)
-			} else {
-				fmt.Print("Author name: ")
-				authorInput, err := reader.ReadString('\n')
-				if err != nil {
-					menuInputError()
-				}
-				authorName = strings.TrimSpace(authorInput)
+			authorName, err = promptWithDefault(reader, "Author name", gitUserName())
+			if err != nil {
+				menuInputError()
 			}
 
 			fmt.Println("\nLanguage:")

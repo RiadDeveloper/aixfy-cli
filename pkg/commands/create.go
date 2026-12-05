@@ -1,7 +1,9 @@
 package commands
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -685,14 +687,146 @@ func createNonTTYError(packageOpt, authorOpt string) string {
 
 // gitUserName returns the git user.name when one is configured
 // (repo, else global), or "" when git is absent or nothing is set.
-// A fresh `create` uses it as the author default so the user is not
-// asked for a name they have already told git.
-func gitUserName() string {
+// A fresh `create` offers it as the author default so the user is not
+// asked for a name they have already told git. It is a variable so
+// tests can stub the ambient git config.
+var gitUserName = func() string {
 	out, err := exec.Command("git", "config", "user.name").Output()
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// errCreateInterrupted words a closed stdin during a create prompt:
+// the user closed the input instead of answering, so create cannot
+// continue — scripts must pass the values instead.
+var errCreateInterrupted = fmt.Errorf("create was interrupted (EOF on stdin) — run it with a terminal, or pass the project name and --package/--author flags in scripts")
+
+// promptWithDefault asks one question on reader, showing def as the
+// default the user accepts by pressing Enter: `label [def]: `.
+// With no default it prints the plain `label: ` form and an empty
+// answer returns "". The answer is trimmed. A read error (EOF) is
+// returned as-is; the caller words it for the user. All prompts of
+// one invocation must share a single reader (a fresh reader per
+// prompt swallows buffered lines).
+func promptWithDefault(reader *bufio.Reader, label, def string) (string, error) {
+	if def != "" {
+		fmt.Printf("%s [%s]: ", label, def)
+	} else {
+		fmt.Printf("%s: ", label)
+	}
+	input, err := reader.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return def, nil
+	}
+	return input, nil
+}
+
+// createInputs is the resolved set of values `aixfy create` scaffolds with.
+type createInputs struct {
+	name        string
+	packageName string
+	author      string
+	language    string
+}
+
+// resolveCreateInputs resolves the values `aixfy create` scaffolds
+// with. Flags win and never prompt. On a terminal the rest are
+// asked, in order: the project name (only when no argument was
+// given), the package name (the derived com.example.<name> shown as
+// the default — the user types their own package to use it instead),
+// and the author name (the git user.name shown as the default). An
+// invalid answer prints why and asks again; closing stdin fails
+// loudly. Without a terminal nothing is asked: derivable values are
+// derived and anything still missing fails naming exactly the flag
+// (createNonTTYError). The language never prompts and defaults to
+// Java. This reverses the zero-questions change of 8421bf7
+// (2026-12-02): the user ordered the questions back.
+func resolveCreateInputs(args []string, packageOpt, authorOpt, languageOpt string, stdin io.Reader, isTTY bool, caseSensitive bool) (createInputs, error) {
+	reader := bufio.NewReader(stdin)
+	name := ""
+	if len(args) > 0 {
+		name = args[0]
+	}
+	if name == "" {
+		if !isTTY {
+			return createInputs{}, fmt.Errorf("create needs a project name in scripts (no terminal to prompt on) — pass `aixfy create <name>`")
+		}
+		for {
+			v, err := promptWithDefault(reader, "Project name", "")
+			if err != nil {
+				return createInputs{}, errCreateInterrupted
+			}
+			if err := validateCreateArgs(v, "com.example", "java", caseSensitive); err != nil {
+				fmt.Println(err.Error() + " — try again.")
+				continue
+			}
+			name = v
+			break
+		}
+	}
+	if !isTTY {
+		// Scripts: derive silently (no "Using …" prints — scripts
+		// must not get chatty stdout) and fail loudly naming
+		// exactly what is still missing.
+		if packageOpt == "" {
+			if def, ok := defaultPackageFor(name); ok {
+				packageOpt = def
+			}
+		}
+		if authorOpt == "" {
+			if gitName := gitUserName(); gitName != "" {
+				authorOpt = gitName
+			}
+		}
+		if packageOpt == "" || authorOpt == "" {
+			return createInputs{}, fmt.Errorf("%s", createNonTTYError(packageOpt, authorOpt))
+		}
+	} else {
+		if packageOpt == "" {
+			for {
+				var v string
+				var err error
+				if def, ok := defaultPackageFor(name); ok {
+					v, err = promptWithDefault(reader, "Package name", def)
+				} else {
+					v, err = promptWithDefault(reader, "Package name (e.g. com.example)", "")
+				}
+				if err != nil {
+					return createInputs{}, errCreateInterrupted
+				}
+				if err := validateCreateArgs(name, v, "java", caseSensitive); err != nil {
+					fmt.Println(err.Error() + " — try again.")
+					continue
+				}
+				packageOpt = v
+				break
+			}
+		}
+		if authorOpt == "" {
+			for {
+				v, err := promptWithDefault(reader, "Author name", gitUserName())
+				if err != nil {
+					return createInputs{}, errCreateInterrupted
+				}
+				if v == "" {
+					fmt.Println("Author name is empty — try again.")
+					continue
+				}
+				authorOpt = v
+				break
+			}
+		}
+	}
+	if languageOpt == "" {
+		languageOpt = "java"
+	}
+	return createInputs{name: name, packageName: packageOpt, author: authorOpt, language: languageOpt}, nil
 }
 
 // stripScaffoldIconName removes the iconName member from a
