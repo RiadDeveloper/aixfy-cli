@@ -59,6 +59,35 @@
 # your own JDK to build. Run `aixfy doctor` after installing a JDK.
 set -euo pipefail
 
+TOTAL_STEPS=6
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  C_RESET=$'\033[0m'
+  C_CYAN=$'\033[36m'
+  C_GREEN=$'\033[32m'
+  C_YELLOW=$'\033[33m'
+  C_RED=$'\033[31m'
+  C_GRAY=$'\033[90m'
+  C_BOLD=$'\033[1m'
+else
+  C_RESET="" C_CYAN="" C_GREEN="" C_YELLOW="" C_RED="" C_GRAY="" C_BOLD=""
+fi
+
+step() {
+  printf "\n%s[%d/%d] %s%s\n" "$C_CYAN$C_BOLD" "$1" "$TOTAL_STEPS" "$2" "$C_RESET"
+}
+
+info() {
+  printf "  %s%s%s\n" "$C_GRAY" "$1" "$C_RESET"
+}
+
+ok() {
+  printf "  %s[OK]%s %s\n" "$C_GREEN" "$C_RESET" "$1"
+}
+
+warn() {
+  printf "  %s[!]%s %s\n" "$C_YELLOW" "$C_RESET" "$1"
+}
+
 REPO="RiadDeveloper/aixfy-cli-go"
 # Mirror repo: holds the same releases with identical assets. If the
 # primary has no release (it vanished twice before), the installer
@@ -600,6 +629,138 @@ github_asset() {
   fi
 }
 
+# file_size_bytes <path>: portable byte count on macOS and Linux.
+file_size_bytes() {
+  if [ -f "$1" ]; then
+    wc -c < "$1" | tr -d '[:space:]'
+  else
+    echo 0
+  fi
+}
+
+# probe_content_length <url>: best-effort Content-Length (bytes) via HEAD.
+probe_content_length() {
+  local _url="$1" _len=""
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    _len=$(curl -fsSIL --connect-timeout 15 --max-time 15 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -w '%{size_download}' -o /dev/null "$_url" 2>/dev/null || true)
+    _len=$(curl -fsSIL --connect-timeout 15 --max-time 15 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" "$_url" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="content-length:"{v=$2} END{print v+0}')
+  else
+    _len=$(curl -fsSIL --connect-timeout 15 --max-time 15 -H "Accept: application/octet-stream" "$_url" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="content-length:"{v=$2} END{print v+0}')
+  fi
+  echo "${_len:-0}"
+}
+
+# download_parallel_ui <bin_name> <bin_url> <bin_dest> <tools_name> <tools_url> <tools_dest>
+# Downloads both release archives simultaneously while displaying a polished
+# live progress table (file name, bar + %, downloaded/total MB, speed MB/s).
+download_parallel_ui() {
+  local b_name="$1" b_url="$2" b_dest="$3"
+  local t_name="$4" t_url="$5" t_dest="$6"
+  local b_tot t_tot b_pid t_pid b_rc=0 t_rc=0
+  b_tot=$(probe_content_length "$b_url")
+  t_tot=$(probe_content_length "$t_url")
+
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    curl -fsSL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$b_dest" "$b_url" &
+    b_pid=$!
+    curl -fsSL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Authorization: token $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o "$t_dest" "$t_url" &
+    t_pid=$!
+  else
+    curl -fsSL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Accept: application/octet-stream" -o "$b_dest" "$b_url" &
+    b_pid=$!
+    curl -fsSL --connect-timeout 30 --max-time 1800 --max-filesize 2147483648 -H "Accept: application/octet-stream" -o "$t_dest" "$t_url" &
+    t_pid=$!
+  fi
+
+  local start_ts prev_ts now_ts b_prev=0 t_prev=0 b_cur=0 t_cur=0 b_spd=0 t_spd=0
+  start_ts=$(date +%s)
+  prev_ts=$start_ts
+
+  if [ -t 1 ]; then
+    printf "  %s%-28s %-29s %19s %11s%s\n" "$C_CYAN" "File" "Progress" "Size" "Speed" "$C_RESET"
+    printf "  %s------------------------------------------------------------------------------------------%s\n" "$C_GRAY" "$C_RESET"
+    printf "\n\n"
+  else
+    info "Downloading $b_name and $t_name in parallel ..."
+  fi
+
+  render_row() {
+    local name="$1" cur="$2" tot="$3" spd="$4" alive="$5"
+    awk -v n="$name" -v c="$cur" -v t="$tot" -v s="$spd" -v a="$alive" -v cg="$C_GREEN" -v cc="$C_CYAN" -v cr="$C_RESET" 'BEGIN {
+      w = 22
+      cm = c / 1048576.0
+      sm = s / 1048576.0
+      if (t > 0) {
+        tm = t / 1048576.0
+        pct = (c * 100.0) / t
+        if (pct > 100.0) pct = 100.0
+        if (a == 0) pct = 100.0
+        f = int((pct / 100.0) * w)
+        sz = sprintf("%6.2f / %6.2f MB", cm, tm)
+      } else {
+        pct = (a == 0) ? 100.0 : 0.0
+        f = (a == 0) ? w : 0
+        sz = sprintf("%6.2f /    -- MB", cm)
+      }
+      bar = ""
+      for (i = 0; i < f; i++) bar = bar "#"
+      for (i = f; i < w; i++) bar = bar "-"
+      col = (a == 0) ? cg : cc
+      if (length(n) > 28) n = substr(n, 1, 25) "..."
+      printf "  %s%-28s [%s] %5.1f%%  %19s %6.2f MB/s%s\n", col, n, bar, pct, sz, sm, cr
+    }'
+  }
+
+  while kill -0 "$b_pid" 2>/dev/null || kill -0 "$t_pid" 2>/dev/null; do
+    sleep 0.25
+    now_ts=$(date +%s)
+    dt=$((now_ts - prev_ts))
+    b_cur=$(file_size_bytes "$b_dest")
+    t_cur=$(file_size_bytes "$t_dest")
+    if [ "$dt" -ge 1 ]; then
+      b_spd=$(( (b_cur - b_prev) / dt ))
+      t_spd=$(( (t_cur - t_prev) / dt ))
+      [ "$b_spd" -lt 0 ] && b_spd=0
+      [ "$t_spd" -lt 0 ] && t_spd=0
+      b_prev=$b_cur
+      t_prev=$t_cur
+      prev_ts=$now_ts
+    fi
+    if [ -t 1 ]; then
+      printf "\033[2A"
+      b_alive=0; kill -0 "$b_pid" 2>/dev/null && b_alive=1
+      t_alive=0; kill -0 "$t_pid" 2>/dev/null && t_alive=1
+      render_row "$b_name" "$b_cur" "$b_tot" "$b_spd" "$b_alive"
+      render_row "$t_name" "$t_cur" "$t_tot" "$t_spd" "$t_alive"
+    fi
+  done
+
+  wait "$b_pid" || b_rc=$?
+  wait "$t_pid" || t_rc=$?
+  end_ts=$(date +%s)
+  total_dt=$((end_ts - start_ts))
+  [ "$total_dt" -lt 1 ] && total_dt=1
+  b_cur=$(file_size_bytes "$b_dest")
+  t_cur=$(file_size_bytes "$t_dest")
+  b_spd=$((b_cur / total_dt))
+  t_spd=$((t_cur / total_dt))
+
+  if [ -t 1 ]; then
+    printf "\033[2A"
+  fi
+  render_row "$b_name" "$b_cur" "${b_tot:-$b_cur}" "$b_spd" 0
+  render_row "$t_name" "$t_cur" "${t_tot:-$t_cur}" "$t_spd" 0
+
+  if [ "$b_rc" -ne 0 ]; then
+    echo "Error: failed to download $b_name (curl exit $b_rc)."
+    exit 1
+  fi
+  if [ "$t_rc" -ne 0 ]; then
+    echo "Error: failed to download $t_name (curl exit $t_rc)."
+    exit 1
+  fi
+}
+
 # latest_tag_from_web <repo>: resolve the latest release tag via GitHub's
 # web redirect (avoids the 60 req/hr unauthenticated GitHub API rate limit).
 latest_tag_from_web() {
@@ -976,7 +1137,15 @@ mkdir -p "$STAGE"
 # missing dir). The install lock goes with it (C4-L6).
 trap 'rm -rf "$STAGE"; release_install_lock' EXIT
 
+printf "\n%s======================================================================%s\n" "$C_CYAN" "$C_RESET"
+printf "  %sAIXFY CLI Installer (Linux / macOS)%s\n" "$C_BOLD" "$C_RESET"
+printf "%s======================================================================%s\n" "$C_CYAN" "$C_RESET"
+info "Install directory : $INSTALL_DIR"
+step 1 "Preparing environment & staging directory"
+ok "Detected OS: $OS_NAME ($ARCH_NAME)"
+
 if [ -n "$FROM_DIR" ]; then
+  step 2 "Validating local distribution ($FROM_DIR)"
   # Local install: the dist/ tree package.sh builds (binary + tool
   # dirs + icon.png). No download, no version to resolve.
   if [ ! -f "$FROM_DIR/aixfy" ]; then
@@ -1159,8 +1328,9 @@ else
     USE_API=true
   fi
   RELEASE_JSON="$STAGE/release.json"
+  step 2 "Resolving release from GitHub"
   if [ -z "$VERSION" ]; then
-    echo "Finding the latest release ..."
+    info "Finding the latest available release ..."
     if ! $USE_API; then
       if VERSION=$(latest_tag_from_web "$REPO"); then
         ACTIVE_REPO="$REPO"
@@ -1209,7 +1379,7 @@ else
     fi
   fi
   TOOLS_ARCHIVE="AIXFY-tools-$VERSION.zip"
-  echo "Downloading $ARCHIVE ($VERSION) ..."
+  step 3 "Downloading release archives & manifests in parallel ($VERSION)"
   if $USE_API; then
     BIN_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE")
     BIN_SUM_URL=$(asset_url "$RELEASE_JSON" "$ARCHIVE.sha256")
@@ -1230,37 +1400,7 @@ else
     TOOLS_URL="$BASE_URL/$TOOLS_ARCHIVE"
     TOOLS_SUM_URL="$BASE_URL/$TOOLS_ARCHIVE.sha256"
   fi
-  github_asset "$BIN_URL" "$STAGE/$ARCHIVE"
-  BIN_SUM=""
-  if [ -n "$BIN_SUM_URL" ]; then
-    if $USE_API; then
-      github_small "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256"
-      BIN_SUM=$(read_sha256_sum "$STAGE/$ARCHIVE.sha256")
-    elif github_small "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256" 2>/dev/null; then
-      BIN_SUM=$(read_sha256_sum "$STAGE/$ARCHIVE.sha256")
-    fi
-  fi
-  verify_checksum "$STAGE/$ARCHIVE" "$BIN_SUM" "$ARCHIVE"
-  echo "Downloading $TOOLS_ARCHIVE (~300 MB; the full tool tree) ..."
-  github_asset "$TOOLS_URL" "$STAGE/$TOOLS_ARCHIVE"
-  TOOLS_SUM=""
-  if [ -n "$TOOLS_SUM_URL" ]; then
-    if $USE_API; then
-      github_small "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256"
-      TOOLS_SUM=$(read_sha256_sum "$STAGE/$TOOLS_ARCHIVE.sha256")
-    elif github_small "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256" 2>/dev/null; then
-      TOOLS_SUM=$(read_sha256_sum "$STAGE/$TOOLS_ARCHIVE.sha256")
-    fi
-  fi
-  verify_checksum "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_SUM" "$TOOLS_ARCHIVE"
-  # FP1-3: the signed tools manifest (+sig) are release assets
-  # next to the tools archive (see scripts/release.sh). A fresh
-  # install without them never activates layer-1 jar enforcement.
-  # They need no .sha256 of their own: the .sig verifies the
-  # manifest (the runtime checks the installed pair at
-  # jar-verification time). Old releases ship neither — warn,
-  # don't fail: the manifest is a security upgrade, not a
-  # requirement for the install to work.
+
   MANIFEST_NAME="AIXFY-tools-$VERSION.manifest.json"
   if $USE_API; then
     MANIFEST_URL=$(asset_url "$RELEASE_JSON" "$MANIFEST_NAME")
@@ -1269,37 +1409,84 @@ else
     MANIFEST_URL="https://github.com/$ACTIVE_REPO/releases/download/$VERSION/$MANIFEST_NAME"
     MANIFEST_SIG_URL="https://github.com/$ACTIVE_REPO/releases/download/$VERSION/$MANIFEST_NAME.sig"
   fi
-  GOT_MANIFEST=false
+
+  # Launch small metadata downloads in background while archives stream in parallel.
+  _p_binsum=""; _p_toolssum=""; _p_man=""; _p_sig=""
+  if [ -n "$BIN_SUM_URL" ]; then
+    github_small "$BIN_SUM_URL" "$STAGE/$ARCHIVE.sha256" 2>/dev/null & _p_binsum=$!
+  fi
+  if [ -n "$TOOLS_SUM_URL" ]; then
+    github_small "$TOOLS_SUM_URL" "$STAGE/$TOOLS_ARCHIVE.sha256" 2>/dev/null & _p_toolssum=$!
+  fi
   if [ -n "$MANIFEST_URL" ]; then
-    if $USE_API; then
-      echo "Downloading $MANIFEST_NAME ..."
-      github_small "$MANIFEST_URL" "$STAGE/.aixfy-tools-manifest.json"
-      GOT_MANIFEST=true
-    elif github_small "$MANIFEST_URL" "$STAGE/.aixfy-tools-manifest.json" 2>/dev/null; then
-      echo "Downloading $MANIFEST_NAME ..."
+    github_small "$MANIFEST_URL" "$STAGE/.aixfy-tools-manifest.json" 2>/dev/null & _p_man=$!
+  fi
+  if [ -n "$MANIFEST_SIG_URL" ]; then
+    github_small "$MANIFEST_SIG_URL" "$STAGE/.aixfy-tools-manifest.json.sig" 2>/dev/null & _p_sig=$!
+  fi
+
+  download_parallel_ui "$ARCHIVE" "$BIN_URL" "$STAGE/$ARCHIVE" "$TOOLS_ARCHIVE" "$TOOLS_URL" "$STAGE/$TOOLS_ARCHIVE"
+
+  BIN_SUM=""
+  if [ -n "$_p_binsum" ]; then
+    if wait "$_p_binsum"; then
+      BIN_SUM=$(read_sha256_sum "$STAGE/$ARCHIVE.sha256")
+    elif $USE_API; then
+      echo "Error: failed to download $ARCHIVE.sha256."
+      exit 1
+    fi
+  fi
+  verify_checksum "$STAGE/$ARCHIVE" "$BIN_SUM" "$ARCHIVE"
+  ok "Verified SHA-256 checksum for $ARCHIVE"
+
+  TOOLS_SUM=""
+  if [ -n "$_p_toolssum" ]; then
+    if wait "$_p_toolssum"; then
+      TOOLS_SUM=$(read_sha256_sum "$STAGE/$TOOLS_ARCHIVE.sha256")
+    elif $USE_API; then
+      echo "Error: failed to download $TOOLS_ARCHIVE.sha256."
+      exit 1
+    fi
+  fi
+  verify_checksum "$STAGE/$TOOLS_ARCHIVE" "$TOOLS_SUM" "$TOOLS_ARCHIVE"
+  ok "Verified SHA-256 checksum for $TOOLS_ARCHIVE"
+
+  GOT_MANIFEST=false
+  if [ -n "$_p_man" ]; then
+    if wait "$_p_man"; then
       GOT_MANIFEST=true
     else
       rm -f "$STAGE/.aixfy-tools-manifest.json"
+      if $USE_API; then
+        echo "Error: failed to download $MANIFEST_NAME."
+        exit 1
+      fi
     fi
   fi
   if $GOT_MANIFEST; then
     GOT_SIG=false
-    if [ -n "$MANIFEST_SIG_URL" ]; then
-      if $USE_API; then
-        github_small "$MANIFEST_SIG_URL" "$STAGE/.aixfy-tools-manifest.json.sig"
-        GOT_SIG=true
-      elif github_small "$MANIFEST_SIG_URL" "$STAGE/.aixfy-tools-manifest.json.sig" 2>/dev/null; then
+    if [ -n "$_p_sig" ]; then
+      if wait "$_p_sig"; then
         GOT_SIG=true
       else
         rm -f "$STAGE/.aixfy-tools-manifest.json.sig"
+        if $USE_API; then
+          echo "Error: failed to download $MANIFEST_NAME.sig."
+          exit 1
+        fi
       fi
     fi
-    if ! $GOT_SIG; then
-      echo "Warning: release $VERSION ships no $MANIFEST_NAME.sig — the manifest is UNVERIFIED (jars are still hash-checked against it)."
+    if $GOT_SIG; then
+      ok "Downloaded signed tools manifest & signature"
+    else
+      warn "Release $VERSION ships no $MANIFEST_NAME.sig -- the manifest is UNVERIFIED (jars are still hash-checked against it)."
     fi
   else
-    echo "Warning: release $VERSION ships no $MANIFEST_NAME — jar-security manifest will not be installed (aixfy upgrade --force installs it when a signed release is available)."
+    [ -n "$_p_sig" ] && wait "$_p_sig" 2>/dev/null || true
+    rm -f "$STAGE/.aixfy-tools-manifest.json.sig"
+    warn "Release $VERSION ships no $MANIFEST_NAME -- jar-security manifest will not be installed (aixfy upgrade --force installs it when a signed release is available)."
   fi
+  step 4 "Extracting & verifying archives"
   check_zip_size "$STAGE/$ARCHIVE" "$ARCHIVE"
   unzip -q -o "$STAGE/$ARCHIVE" -d "$STAGE/bin-extract"
   # The tools archive holds the tool dirs at its top level
@@ -1798,8 +1985,9 @@ fi
 # backups are deleted only after that check passes (C8R8-01), not
 # here, so a final-check refusal can still restore the previous tree.
 
-echo "Installed AIXFY $VERSION to $INSTALL_DIR"
+ok "Installed AIXFY $VERSION to $INSTALL_DIR"
 
+step 5 "Configuring environment (PATH & JDK)"
 # --- PATH ---
 # Detect the shell the user actually uses, then the rc file that
 # shell reads. fish gets fish syntax; everything else gets sh.
@@ -1921,6 +2109,7 @@ fi
 # --- Verify: the installed binary, from a fresh shell, in an
 # unrelated directory — so a broken PATH or install shows up now,
 # not at the first build. ---
+step 6 "Verifying installation"
 echo ""
 if [ -x "$INSTALL_DIR/aixfy" ]; then
   # C8R7-01: --help's exit code alone proves nothing — bash runs an

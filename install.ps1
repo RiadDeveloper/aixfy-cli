@@ -68,7 +68,36 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 $Repo = "RiadDeveloper/aixfy-cli-go"
+
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    [Net.ServicePointManager]::DefaultConnectionLimit = 16
+    [Net.ServicePointManager]::Expect100Continue = $false
+} catch {
+}
+
+function Write-Step {
+    param([int]$Number, [int]$Total, [string]$Title)
+    Write-Host ""
+    Write-Host ("[{0}/{1}] {2}" -f $Number, $Total, $Title) -ForegroundColor Cyan
+}
+
+function Write-Info {
+    param([string]$Message)
+    Write-Host "  $Message" -ForegroundColor Gray
+}
+
+function Write-Ok {
+    param([string]$Message)
+    Write-Host "  [OK] $Message" -ForegroundColor Green
+}
+
+function Write-Warn {
+    param([string]$Message)
+    Write-Host "  [!] $Message" -ForegroundColor Yellow
+}
 
 if (-not $InstallDir) {
     if ($env:AIXFY_INSTALL) { $InstallDir = $env:AIXFY_INSTALL }
@@ -247,6 +276,315 @@ function Get-AssetHeaders {
     $token = Get-GitHubToken
     if ($token) { $h["Authorization"] = "token $token" }
     return $h
+}
+
+function Initialize-AixfyDownloader {
+    if ("AixfyDownloader" -as [type]) { return }
+    $code = @"
+using System;
+using System.IO;
+using System.Net;
+using System.Threading;
+
+public class AixfyDownloadJob {
+    public string Name;
+    public string Url;
+    public string DestPath;
+    public long MaxBytes;
+    public bool Optional;
+    public bool MultiPart;
+    public string Token;
+    public long TotalBytes;
+    public long BytesDownloaded;
+    public bool Completed;
+    public bool Succeeded;
+    public bool NotFound;
+    public string ErrorMessage;
+    public DateTime StartTime;
+    public DateTime EndTime;
+    private long _lastSampleBytes;
+    private DateTime _lastSampleTime;
+    public double CurrentSpeedBps;
+
+    public AixfyDownloadJob() {
+        TotalBytes = -1;
+        BytesDownloaded = 0;
+        Completed = false;
+        Succeeded = false;
+        NotFound = false;
+        MultiPart = true;
+    }
+
+    public void UpdateSpeed() {
+        DateTime now = DateTime.UtcNow;
+        if (_lastSampleTime == DateTime.MinValue) {
+            _lastSampleTime = now;
+            _lastSampleBytes = Interlocked.Read(ref BytesDownloaded);
+            return;
+        }
+        double dt = (now - _lastSampleTime).TotalSeconds;
+        if (dt >= 0.25) {
+            long cur = Interlocked.Read(ref BytesDownloaded);
+            long delta = cur - _lastSampleBytes;
+            if (delta < 0) delta = 0;
+            double inst = delta / dt;
+            CurrentSpeedBps = (CurrentSpeedBps <= 0) ? inst : (CurrentSpeedBps * 0.6 + inst * 0.4);
+            _lastSampleBytes = cur;
+            _lastSampleTime = now;
+        }
+    }
+}
+
+public static class AixfyDownloader {
+    public static void RunAll(AixfyDownloadJob[] jobs) {
+        Thread[] threads = new Thread[jobs.Length];
+        for (int i = 0; i < jobs.Length; i++) {
+            finalJobStart(jobs, i, threads);
+        }
+        for (int i = 0; i < threads.Length; i++) {
+            if (threads[i] != null) threads[i].Join();
+        }
+    }
+
+    public static Thread[] StartAll(AixfyDownloadJob[] jobs) {
+        Thread[] threads = new Thread[jobs.Length];
+        for (int i = 0; i < jobs.Length; i++) {
+            finalJobStart(jobs, i, threads);
+        }
+        return threads;
+    }
+
+    private static void finalJobStart(AixfyDownloadJob[] jobs, int idx, Thread[] threads) {
+        AixfyDownloadJob job = jobs[idx];
+        Thread t = new Thread(new ThreadStart(delegate {
+            ExecuteJob(job);
+        }));
+        t.IsBackground = true;
+        threads[idx] = t;
+        t.Start();
+    }
+
+    private static HttpWebRequest CreateReq(string url, string method, string token, int timeoutMs) {
+        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+        req.Method = method;
+        req.AllowAutoRedirect = true;
+        req.Timeout = timeoutMs;
+        req.ReadWriteTimeout = timeoutMs;
+        req.UserAgent = "aixfy-installer";
+        req.Accept = "application/octet-stream";
+        if (!string.IsNullOrEmpty(token)) {
+            req.Headers["Authorization"] = "token " + token;
+        }
+        return req;
+    }
+
+    private static void ExecuteJob(AixfyDownloadJob job) {
+        job.StartTime = DateTime.UtcNow;
+        try {
+            long totalLen = -1;
+            bool acceptRanges = false;
+            string finalUrl = job.Url;
+            int timeoutMs = (job.MaxBytes > 20971520) ? 1800000 : 30000;
+
+            if (job.MultiPart && job.MaxBytes > 20971520) {
+                try {
+                    HttpWebRequest head = CreateReq(job.Url, "HEAD", job.Token, 30000);
+                    using (HttpWebResponse resp = (HttpWebResponse)head.GetResponse()) {
+                        totalLen = resp.ContentLength;
+                        string ar = resp.Headers["Accept-Ranges"];
+                        if (!string.IsNullOrEmpty(ar) && ar.IndexOf("bytes", StringComparison.OrdinalIgnoreCase) >= 0) {
+                            acceptRanges = true;
+                        }
+                        if (resp.ResponseUri != null) {
+                            finalUrl = resp.ResponseUri.AbsoluteUri;
+                        }
+                    }
+                } catch {
+                    totalLen = -1;
+                    acceptRanges = false;
+                }
+            }
+
+            if (totalLen > job.MaxBytes) {
+                throw new InvalidOperationException(string.Format("Downloaded {0} is {1} bytes, over the {2}-byte limit.", job.Name, totalLen, job.MaxBytes));
+            }
+
+            if (acceptRanges && totalLen > 4194304) {
+                job.TotalBytes = totalLen;
+                DownloadMultiPart(job, finalUrl, totalLen, 4, timeoutMs);
+            } else {
+                DownloadSingle(job, timeoutMs);
+            }
+
+            job.Succeeded = true;
+        } catch (WebException wex) {
+            HttpWebResponse hresp = wex.Response as HttpWebResponse;
+            if (hresp != null && hresp.StatusCode == HttpStatusCode.NotFound && job.Optional) {
+                job.NotFound = true;
+                job.Succeeded = true;
+            } else {
+                job.ErrorMessage = wex.Message;
+            }
+            try { if (File.Exists(job.DestPath)) File.Delete(job.DestPath); } catch { }
+        } catch (Exception ex) {
+            job.ErrorMessage = ex.Message;
+            try { if (File.Exists(job.DestPath)) File.Delete(job.DestPath); } catch { }
+        } finally {
+            job.EndTime = DateTime.UtcNow;
+            job.Completed = true;
+        }
+    }
+
+    private static void DownloadMultiPart(AixfyDownloadJob job, string finalUrl, long totalLen, int parts, int timeoutMs) {
+        using (FileStream fs = new FileStream(job.DestPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) {
+            fs.SetLength(totalLen);
+        }
+        long chunkSize = totalLen / parts;
+        Exception partError = null;
+        object errLock = new object();
+        Thread[] workers = new Thread[parts];
+
+        for (int p = 0; p < parts; p++) {
+            long start = p * chunkSize;
+            long end = (p == parts - 1) ? (totalLen - 1) : ((p + 1) * chunkSize - 1);
+            int partIdx = p;
+            workers[partIdx] = new Thread(new ThreadStart(delegate {
+                try {
+                    HttpWebRequest req = CreateReq(finalUrl, "GET", null, timeoutMs);
+                    req.AddRange(start, end);
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (Stream stream = resp.GetResponseStream())
+                    using (FileStream fs = new FileStream(job.DestPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {
+                        fs.Seek(start, SeekOrigin.Begin);
+                        byte[] buf = new byte[65536];
+                        int read;
+                        while ((read = stream.Read(buf, 0, buf.Length)) > 0) {
+                            fs.Write(buf, 0, read);
+                            long totalNow = Interlocked.Add(ref job.BytesDownloaded, read);
+                            if (totalNow > job.MaxBytes) {
+                                throw new InvalidOperationException(string.Format("Downloaded {0} exceeded {1}-byte limit.", job.Name, job.MaxBytes));
+                            }
+                        }
+                    }
+                } catch (Exception ex) {
+                    lock (errLock) {
+                        if (partError == null) partError = ex;
+                    }
+                }
+            }));
+            workers[partIdx].IsBackground = true;
+            workers[partIdx].Start();
+        }
+        for (int p = 0; p < parts; p++) {
+            workers[p].Join();
+        }
+        if (partError != null) throw partError;
+    }
+
+    private static void DownloadSingle(AixfyDownloadJob job, int timeoutMs) {
+        HttpWebRequest req = CreateReq(job.Url, "GET", job.Token, timeoutMs);
+        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse()) {
+            if (resp.ContentLength > 0) {
+                job.TotalBytes = resp.ContentLength;
+                if (job.TotalBytes > job.MaxBytes) {
+                    throw new InvalidOperationException(string.Format("Downloaded {0} is {1} bytes, over the {2}-byte limit.", job.Name, job.TotalBytes, job.MaxBytes));
+                }
+            }
+            using (Stream stream = resp.GetResponseStream())
+            using (FileStream fs = new FileStream(job.DestPath, FileMode.Create, FileAccess.Write, FileShare.None)) {
+                byte[] buf = new byte[65536];
+                int read;
+                while ((read = stream.Read(buf, 0, buf.Length)) > 0) {
+                    fs.Write(buf, 0, read);
+                    long totalNow = Interlocked.Add(ref job.BytesDownloaded, read);
+                    if (totalNow > job.MaxBytes) {
+                        throw new InvalidOperationException(string.Format("Downloaded {0} exceeded {1}-byte limit.", job.Name, job.MaxBytes));
+                    }
+                }
+            }
+        }
+        if (job.TotalBytes <= 0) {
+            job.TotalBytes = Interlocked.Read(ref job.BytesDownloaded);
+        }
+    }
+}
+"@
+    Add-Type -TypeDefinition $code -Language CSharp
+}
+
+function Invoke-ParallelDownload {
+    param([AixfyDownloadJob[]]$Jobs)
+    Initialize-AixfyDownloader
+    $threads = [AixfyDownloader]::StartAll($Jobs)
+    $displayJobs = @($Jobs | Where-Object { $_.MaxBytes -gt 20971520 })
+    if (-not $displayJobs) { $displayJobs = $Jobs }
+    $isInteractive = [Environment]::UserInteractive -and (-not [Console]::IsOutputRedirected)
+    $barWidth = 22
+    $startTop = 0
+
+    if ($isInteractive) {
+        Write-Host ("  {0,-28} {1,-29} {2,19} {3,11}" -f "File", "Progress", "Size", "Speed") -ForegroundColor DarkCyan
+        Write-Host ("  " + ("-" * 90)) -ForegroundColor DarkGray
+        $startTop = [Console]::CursorTop
+        foreach ($j in $displayJobs) { Write-Host "" }
+    } else {
+        Write-Info "Downloading $($Jobs.Count) files in parallel ..."
+    }
+
+    while ($true) {
+        $allDone = $true
+        foreach ($j in $Jobs) {
+            $j.UpdateSpeed()
+            if (-not $j.Completed) { $allDone = $false }
+        }
+
+        if ($isInteractive) {
+            try { [Console]::SetCursorPosition(0, $startTop) } catch { }
+            foreach ($j in $displayJobs) {
+                $doneMB = $j.BytesDownloaded / 1MB
+                $speedMB = $j.CurrentSpeedBps / 1MB
+                if ($j.Completed -and $j.Succeeded -and ($j.EndTime -gt $j.StartTime)) {
+                    $dur = [Math]::Max(($j.EndTime - $j.StartTime).TotalSeconds, 0.001)
+                    $speedMB = $doneMB / $dur
+                }
+                if ($j.TotalBytes -gt 0) {
+                    $totMB = $j.TotalBytes / 1MB
+                    $pct = [Math]::Min(100.0, ($j.BytesDownloaded * 100.0) / $j.TotalBytes)
+                    $filled = [int][Math]::Floor(($pct / 100.0) * $barWidth)
+                    $bar = ("#" * $filled) + ("-" * ($barWidth - $filled))
+                    $sizeStr = ("{0,6:N2} / {1,6:N2} MB" -f $doneMB, $totMB)
+                } else {
+                    $pct = 0.0
+                    $bar = "-" * $barWidth
+                    $sizeStr = ("{0,6:N2} /    -- MB" -f $doneMB)
+                }
+                $spdStr = ("{0,5:N2} MB/s" -f $speedMB)
+                $nameCol = if ($j.Name.Length -gt 28) { $j.Name.Substring(0, 25) + "..." } else { $j.Name }
+                $line = ("  {0,-28} [{1}] {2,5:N1}%  {3,19} {4,11}" -f $nameCol, $bar, $pct, $sizeStr, $spdStr)
+                $color = if ($j.Completed -and $j.Succeeded) { "Green" } elseif ($j.Completed) { "Red" } elseif ($j.BytesDownloaded -gt 0) { "Cyan" } else { "Yellow" }
+                Write-Host ("{0,-94}" -f $line) -ForegroundColor $color
+            }
+        }
+
+        if ($allDone) { break }
+        Start-Sleep -Milliseconds 150
+    }
+
+    foreach ($t in $threads) { if ($t) { $t.Join() } }
+    if (-not $isInteractive) {
+        foreach ($j in $displayJobs) {
+            $doneMB = $j.BytesDownloaded / 1MB
+            $dur = [Math]::Max(($j.EndTime - $j.StartTime).TotalSeconds, 0.001)
+            $spd = $doneMB / $dur
+            Write-Ok ("{0}: {1:N2} MB ({2:N2} MB/s)" -f $j.Name, $doneMB, $spd)
+        }
+    }
+
+    foreach ($j in $Jobs) {
+        if (-not $j.Succeeded) {
+            throw "Failed to download $($j.Name): $($j.ErrorMessage)"
+        }
+    }
 }
 
 function Test-Checksum {
@@ -578,7 +916,17 @@ trap {
     break
 }
 
+$TotalSteps = 6
+Write-Host ""
+Write-Host "======================================================================" -ForegroundColor DarkCyan
+Write-Host "  AIXFY CLI Installer (Windows)" -ForegroundColor White
+Write-Host "======================================================================" -ForegroundColor DarkCyan
+Write-Info "Install directory : $InstallDir"
+Write-Step 1 $TotalSteps "Preparing environment & staging directory"
+Write-Ok "Staging ready: $Stage"
+
 if ($FromDir) {
+    Write-Step 2 $TotalSteps "Validating local distribution ($FromDir)"
     # Local install: the dist\ tree package.bat builds (aixfy.exe +
     # tool dirs + icon.png). No download, no version to resolve.
     $exe = Join-Path $FromDir "aixfy.exe"
@@ -798,11 +1146,13 @@ if ($FromDir) {
             if (Test-Path $releaseFile) { Remove-Item $releaseFile -Force -ErrorAction SilentlyContinue }
         }
     }
+    $token = Get-GitHubToken
     $activeRepo = $Repo
-    $useApi = [bool](Get-GitHubToken)
+    $useApi = [bool]$token
     $release = $null
+    Write-Step 2 $TotalSteps "Resolving release from GitHub"
     if (-not $Version) {
-        Write-Host "Finding the latest release ..."
+        Write-Info "Finding the latest available release ..."
         if (-not $useApi) {
             # Public repo: resolve via web redirect (avoids GitHub's 60 req/hr unauthenticated API rate limit).
             $Version = Get-LatestTagFromWeb $Repo
@@ -823,8 +1173,9 @@ if ($FromDir) {
             $Version = $release.tag_name
             if (-not $Version) { throw "Could not determine the latest release (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN)." }
         }
+        Write-Ok "Latest release resolved: $Version (from $activeRepo)"
     } else {
-        Write-Host "Installing $Version ..."
+        Write-Info "Resolving release $Version ..."
         if ($useApi) {
             $release = Get-Release $Repo $Version
             $primaryStatus = $script:GetReleaseStatus
@@ -834,7 +1185,6 @@ if ($FromDir) {
             }
             if (-not $release) { throw (Get-ReleaseFetchError $primaryStatus $script:GetReleaseStatus "Could not fetch release $Version from GitHub -- no release $Version exists on either repo ($Repo or $MirrorRepo). Check the version number; a token cannot help, the tag does not exist." "Could not fetch release $Version (is the repo private? set `$env:GH_TOKEN or `$env:GITHUB_TOKEN).") }
         } else {
-            # Without a token, prefer the public mirror if primary isn't reachable directly.
             try {
                 $probe = [System.Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/tag/$Version")
                 $probe.Method = "HEAD"; $probe.Timeout = 15000; $probe.UserAgent = "aixfy-installer"
@@ -844,6 +1194,7 @@ if ($FromDir) {
                 $activeRepo = $MirrorRepo
             }
         }
+        Write-Ok "Release resolved: $Version (from $activeRepo)"
     }
     $os = "windows"
     # Under 32-bit (WOW64) PowerShell on ARM64 Windows,
@@ -857,109 +1208,109 @@ if ($FromDir) {
     } else { throw "32-bit Windows is not supported -- no AIXFY release for it." }
     $archive = "AIXFY-$arch-$os.zip"
     $toolsArchive = "AIXFY-tools-$Version.zip"
+    $manifestName = "AIXFY-tools-$Version.manifest.json"
     if ($release) {
         $binAsset = $release.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
         $binSumAsset = $release.assets | Where-Object { $_.name -eq "$archive.sha256" } | Select-Object -First 1
         $toolsAsset = $release.assets | Where-Object { $_.name -eq $toolsArchive } | Select-Object -First 1
         $toolsSumAsset = $release.assets | Where-Object { $_.name -eq "$toolsArchive.sha256" } | Select-Object -First 1
+        $manifestAsset = $release.assets | Where-Object { $_.name -eq $manifestName } | Select-Object -First 1
+        $manifestSigAsset = $release.assets | Where-Object { $_.name -eq "$manifestName.sig" } | Select-Object -First 1
         if (-not $binAsset) { throw "Release $Version has no $archive asset." }
         if (-not $toolsAsset) { throw "Release $Version has no $toolsArchive asset -- a fresh install needs the full tool tree, not just the binary." }
         $binUrl = $binAsset.url
         $binSumUrl = if ($binSumAsset) { $binSumAsset.url } else { "" }
         $toolsUrl = $toolsAsset.url
         $toolsSumUrl = if ($toolsSumAsset) { $toolsSumAsset.url } else { "" }
+        $manifestUrl = if ($manifestAsset) { $manifestAsset.url } else { "" }
+        $manifestSigUrl = if ($manifestSigAsset) { $manifestSigAsset.url } else { "" }
     } else {
         $baseUrl = "https://github.com/$activeRepo/releases/download/$Version"
         $binUrl = "$baseUrl/$archive"
         $binSumUrl = "$baseUrl/$archive.sha256"
         $toolsUrl = "$baseUrl/$toolsArchive"
         $toolsSumUrl = "$baseUrl/$toolsArchive.sha256"
+        $manifestUrl = "$baseUrl/$manifestName"
+        $manifestSigUrl = "$baseUrl/$manifestName.sig"
     }
-    Write-Host "Downloading $archive ($Version) ..."
-    # C4-L5: cap the archive downloads at 2 GiB, matching upgrade's
-    # maxArchiveDownloadBytes -- a compromised release or a hostile
-    # mirror serving an unbounded body used to fill the disk before
-    # the checksum was ever checked. Invoke-WebRequest has no
-    # --max-filesize, so the cap is checked on the landed file.
-    Invoke-WebRequest -Uri $binUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage $archive)
+
+    Write-Step 3 $TotalSteps "Downloading release archives & manifests in parallel ($Version)"
+    $jobs = @()
+    $binJob = New-Object AixfyDownloadJob
+    $binJob.Name = $archive; $binJob.Url = $binUrl; $binJob.DestPath = (Join-Path $Stage $archive)
+    $binJob.MaxBytes = 2147483648; $binJob.Optional = $false; $binJob.MultiPart = $true; $binJob.Token = $token
+    $jobs += $binJob
+
+    $toolsJob = New-Object AixfyDownloadJob
+    $toolsJob.Name = $toolsArchive; $toolsJob.Url = $toolsUrl; $toolsJob.DestPath = (Join-Path $Stage $toolsArchive)
+    $toolsJob.MaxBytes = 2147483648; $toolsJob.Optional = $false; $toolsJob.MultiPart = $true; $toolsJob.Token = $token
+    $jobs += $toolsJob
+
+    $binSumJob = $null
+    if ($binSumUrl) {
+        $binSumJob = New-Object AixfyDownloadJob
+        $binSumJob.Name = "$archive.sha256"; $binSumJob.Url = $binSumUrl; $binSumJob.DestPath = (Join-Path $Stage "$archive.sha256")
+        $binSumJob.MaxBytes = 10485760; $binSumJob.Optional = (-not [bool]$release); $binSumJob.MultiPart = $false; $binSumJob.Token = $token
+        $jobs += $binSumJob
+    }
+
+    $toolsSumJob = $null
+    if ($toolsSumUrl) {
+        $toolsSumJob = New-Object AixfyDownloadJob
+        $toolsSumJob.Name = "$toolsArchive.sha256"; $toolsSumJob.Url = $toolsSumUrl; $toolsSumJob.DestPath = (Join-Path $Stage "$toolsArchive.sha256")
+        $toolsSumJob.MaxBytes = 10485760; $toolsSumJob.Optional = (-not [bool]$release); $toolsSumJob.MultiPart = $false; $toolsSumJob.Token = $token
+        $jobs += $toolsSumJob
+    }
+
+    $manifestJob = $null
+    if ($manifestUrl) {
+        $manifestJob = New-Object AixfyDownloadJob
+        $manifestJob.Name = $manifestName; $manifestJob.Url = $manifestUrl; $manifestJob.DestPath = (Join-Path $Stage ".aixfy-tools-manifest.json")
+        $manifestJob.MaxBytes = 10485760; $manifestJob.Optional = (-not [bool]$release); $manifestJob.MultiPart = $false; $manifestJob.Token = $token
+        $jobs += $manifestJob
+    }
+
+    $manifestSigJob = $null
+    if ($manifestSigUrl) {
+        $manifestSigJob = New-Object AixfyDownloadJob
+        $manifestSigJob.Name = "$manifestName.sig"; $manifestSigJob.Url = $manifestSigUrl; $manifestSigJob.DestPath = (Join-Path $Stage ".aixfy-tools-manifest.json.sig")
+        $manifestSigJob.MaxBytes = 10485760; $manifestSigJob.Optional = (-not [bool]$release); $manifestSigJob.MultiPart = $false; $manifestSigJob.Token = $token
+        $jobs += $manifestSigJob
+    }
+
+    Invoke-ParallelDownload -Jobs $jobs
+
     Test-DownloadSize -File (Join-Path $Stage $archive) -MaxBytes 2147483648 -Label $archive
     $binSum = ""
-    if ($binSumUrl) {
-        # C4-L4: the small downloads (.sha256, manifest, .sig) get
-        # the 30 s bound `aixfy upgrade` uses for the same small
-        # requests, not the archives' 1800 s -- a hung connection
-        # on a few-KB file used to stall the install for up to 30
-        # minutes. Capped at 10 MiB (C4-L5), like upgrade's
-        # release-JSON cap: a checksum or a manifest is kilobytes.
-        try {
-            Invoke-WebRequest -Uri $binSumUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage "$archive.sha256")
-            Test-DownloadSize -File (Join-Path $Stage "$archive.sha256") -MaxBytes 10485760 -Label "$archive.sha256"
-            $binSum = ((Get-Content (Join-Path $Stage "$archive.sha256") -TotalCount 1) -split '\s+')[0]
-        } catch {
-            if ($release) { throw }
-            $binSum = ""
-        }
+    if ($binSumJob -and (-not $binSumJob.NotFound) -and (Test-Path $binSumJob.DestPath)) {
+        Test-DownloadSize -File $binSumJob.DestPath -MaxBytes 10485760 -Label "$archive.sha256"
+        $binSum = ((Get-Content $binSumJob.DestPath -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $archive) -Expected $binSum -Label $archive
-    Write-Host "Downloading $toolsArchive (~300 MB; the full tool tree) ..."
-    Invoke-WebRequest -Uri $toolsUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 1800 -OutFile (Join-Path $Stage $toolsArchive)
+    Write-Ok "Verified SHA-256 checksum for $archive"
+
     Test-DownloadSize -File (Join-Path $Stage $toolsArchive) -MaxBytes 2147483648 -Label $toolsArchive
     $toolsSum = ""
-    if ($toolsSumUrl) {
-        try {
-            Invoke-WebRequest -Uri $toolsSumUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage "$toolsArchive.sha256")
-            Test-DownloadSize -File (Join-Path $Stage "$toolsArchive.sha256") -MaxBytes 10485760 -Label "$toolsArchive.sha256"
-            $toolsSum = ((Get-Content (Join-Path $Stage "$toolsArchive.sha256") -TotalCount 1) -split '\s+')[0]
-        } catch {
-            if ($release) { throw }
-            $toolsSum = ""
-        }
+    if ($toolsSumJob -and (-not $toolsSumJob.NotFound) -and (Test-Path $toolsSumJob.DestPath)) {
+        Test-DownloadSize -File $toolsSumJob.DestPath -MaxBytes 10485760 -Label "$toolsArchive.sha256"
+        $toolsSum = ((Get-Content $toolsSumJob.DestPath -TotalCount 1) -split '\s+')[0]
     }
     Test-Checksum -File (Join-Path $Stage $toolsArchive) -Expected $toolsSum -Label $toolsArchive
-    # FP1-3: the signed tools manifest (+sig) are release assets
-    # next to the tools archive (see scripts/release.sh). A fresh
-    # install without them never activates layer-1 jar enforcement.
-    # Old releases ship neither -- warn, don't fail.
-    $manifestName = "AIXFY-tools-$Version.manifest.json"
-    if ($release) {
-        $manifestAsset = $release.assets | Where-Object { $_.name -eq $manifestName } | Select-Object -First 1
-        $manifestSigAsset = $release.assets | Where-Object { $_.name -eq "$manifestName.sig" } | Select-Object -First 1
-        $manifestUrl = if ($manifestAsset) { $manifestAsset.url } else { "" }
-        $manifestSigUrl = if ($manifestSigAsset) { $manifestSigAsset.url } else { "" }
-    } else {
-        $manifestUrl = "https://github.com/$activeRepo/releases/download/$Version/$manifestName"
-        $manifestSigUrl = "https://github.com/$activeRepo/releases/download/$Version/$manifestName.sig"
-    }
-    $gotManifest = $false
-    if ($manifestUrl) {
-        try {
-            Write-Host "Downloading $manifestName ..."
-            Invoke-WebRequest -Uri $manifestUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json")
-            Test-DownloadSize -File (Join-Path $Stage ".aixfy-tools-manifest.json") -MaxBytes 10485760 -Label $manifestName
-            $gotManifest = $true
-        } catch {
-            if ($release) { throw }
-            Remove-Item (Join-Path $Stage ".aixfy-tools-manifest.json") -Force -ErrorAction SilentlyContinue
-        }
-    }
-    if ($gotManifest) {
-        $gotSig = $false
-        if ($manifestSigUrl) {
-            try {
-                Invoke-WebRequest -Uri $manifestSigUrl -Headers (Get-AssetHeaders) -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $Stage ".aixfy-tools-manifest.json.sig")
-                Test-DownloadSize -File (Join-Path $Stage ".aixfy-tools-manifest.json.sig") -MaxBytes 10485760 -Label "$manifestName.sig"
-                $gotSig = $true
-            } catch {
-                if ($release) { throw }
-                Remove-Item (Join-Path $Stage ".aixfy-tools-manifest.json.sig") -Force -ErrorAction SilentlyContinue
-            }
-        }
-        if (-not $gotSig) {
-            Write-Host "Warning: release $Version ships no $manifestName.sig -- the manifest is UNVERIFIED (jars are still hash-checked against it)."
+    Write-Ok "Verified SHA-256 checksum for $toolsArchive"
+
+    if ($manifestJob -and (-not $manifestJob.NotFound) -and (Test-Path $manifestJob.DestPath)) {
+        Test-DownloadSize -File $manifestJob.DestPath -MaxBytes 10485760 -Label $manifestName
+        if ($manifestSigJob -and (-not $manifestSigJob.NotFound) -and (Test-Path $manifestSigJob.DestPath)) {
+            Test-DownloadSize -File $manifestSigJob.DestPath -MaxBytes 10485760 -Label "$manifestName.sig"
+            Write-Ok "Downloaded signed tools manifest & signature"
+        } else {
+            Write-Warn "Release $Version ships no $manifestName.sig -- the manifest is UNVERIFIED (jars are still hash-checked against it)."
         }
     } else {
-        Write-Host "Warning: release $Version ships no $manifestName -- jar-security manifest will not be installed (aixfy upgrade --force installs it when a signed release is available)."
+        Write-Warn "Release $Version ships no $manifestName -- jar-security manifest will not be installed."
     }
+
+    Write-Step 4 $TotalSteps "Extracting & verifying archives"
     # C4-L5: refuse a zip bomb before extracting it (Test-ZipSize
     # sums the entries' uncompressed lengths, like utils.Unzip's
     # 1 GiB cap on the upgrade path).
@@ -1483,34 +1834,23 @@ if ($manifestLine) {
 # backups are deleted only after that check passes (C8R8-01), not
 # here, so a final-check refusal can still restore the previous tree.
 
-Write-Host "Installed AIXFY $Version to $InstallDir"
+Write-Ok "Installed AIXFY $Version to $InstallDir"
 
+Write-Step 5 $TotalSteps "Configuring environment (PATH & JDK)"
 # --- PATH (user level, no admin) ---
 $exePath = Join-Path $InstallDir "aixfy.exe"
 if (-not $NoPathUpdate) {
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if (-not $userPath) { $userPath = "" }
     $entries = $userPath -split ';' | Where-Object { $_ }
-    # -contains is case-insensitive, but a trailing '\' still differs:
-    # an existing entry like C:\tools\aixfy\ would not match
-    # C:\tools\aixfy and the dir would be appended a second time.
-    # ($InstallDir itself is already TrimEnd'd at the top of the file.)
     $normEntries = $entries | ForEach-Object { $_.TrimEnd('\', '/') }
     if ($normEntries -contains $InstallDir) {
-        Write-Host "aixfy is already on PATH."
+        Write-Ok "aixfy is already on PATH"
     } else {
         $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
         [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-        # Current session too, so `aixfy` works right away in this shell.
-        # FIMP-24: the old substring check ($env:Path -notlike
-        # "*$InstallDir*") matched any entry merely CONTAINING the
-        # dir (e.g. C:\tools\aixfy2), so the real dir was never
-        # added to the session PATH. Split on ';' and compare
-        # entries exactly, like the registry check above (same
-        # trailing-slash normalisation).
         $sessionEntries = ($env:Path -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') })
         if ($sessionEntries -notcontains $InstallDir) { $env:Path = "$env:Path;$InstallDir" }
-        # Tell other programs the environment changed.
         $sig = @"
 using System;
 using System.Runtime.InteropServices;
@@ -1524,23 +1864,24 @@ public static class EnvBroadcast {
         $WM_SETTINGCHANGE = 0x001A
         $result = [UIntPtr]::Zero
         [void][EnvBroadcast]::SendMessageTimeout($HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$result)
-        Write-Host "Added $InstallDir to the user PATH (new terminals will pick it up)."
+        Write-Ok "Added $InstallDir to the user PATH (new terminals will pick it up)"
     }
 } else {
-    Write-Host "Skipped PATH setup. To add aixfy to PATH yourself: Win+R, type sysdm.cpl, Advanced > Environment Variables, edit the User PATH and add:"
-    Write-Host "  $InstallDir"
+    Write-Warn "Skipped PATH setup (-NoPathUpdate). Add this directory to User PATH manually:"
+    Write-Info $InstallDir
 }
 
 # --- JDK ---
 $javac = Get-Command javac -ErrorAction SilentlyContinue
 if ($javac) {
-    Write-Host "JDK found: $(javac -version 2>&1)"
+    Write-Ok "JDK found: $(javac -version 2>&1)"
 } else {
-    Write-Host ""
-    Write-Host "WARNING: no JDK found (javac is not on PATH). aixfy needs a JDK to build extensions."
-    Write-Host "  Install one, e.g. Adoptium Temurin 17+: https://adoptium.net/temurin/releases"
-    Write-Host "  Then run: aixfy doctor"
+    Write-Warn "No JDK found (javac is not on PATH). aixfy needs a JDK to build extensions."
+    Write-Info "Install Adoptium Temurin 17+: https://adoptium.net/temurin/releases"
+    Write-Info "Then run: aixfy doctor"
 }
+
+Write-Step 6 $TotalSteps "Verifying installation"
 
 # --- Verify: the installed binary runs. ---
 # C8R7-01: the exit code alone proves nothing -- any program that
