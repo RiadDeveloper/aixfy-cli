@@ -1477,3 +1477,39 @@ func TestFV2_01_MigrateFastOutOfPlaceFromParent(t *testing.T) {
 		t.Errorf("source fast.yml is gone after out-of-place migration: %v", err)
 	}
 }
+
+// FV2-01 follow-up: the template migrators had the same
+// dest-collision shape as migrate rush/fast — the destination
+// is named after the first component, so running an out-of-place
+// template migration from the template dir's parent pointed the
+// destination at the source dir itself and failed with
+// "destination directory ... already exists and is not empty".
+// The destination now gets an "-aixfy" suffix in that case.
+func TestFV2_01_MigrateTemplateOutOfPlaceFromParent(t *testing.T) {
+	tmpDir := t.TempDir()
+	// The fixture .aix names its component "TestExt", so the
+	// template dir must carry that name for the collision.
+	tmpl := filepath.Join(tmpDir, "TestExt")
+	writeAuditTemplateSources(t, filepath.Join(tmpl, "src"))
+	if err := os.WriteFile(filepath.Join(tmpl, "build.xml"), []byte(`<project name="TestExt"/>`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	aixPath := filepath.Join(tmpDir, "TestExt.aix")
+	writeAuditAix(t, aixPath, nil)
+	// cwd is the template dir's parent: the plain destination
+	// name collides with the source dir.
+	dest, err := MigrateTemplateLegacy(filepath.Join(tmpl, "build.xml"), aixPath, false, 0, tmpDir, nil, nil)
+	if err != nil {
+		t.Fatalf("MigrateTemplateLegacy out of place from the parent: %v", err)
+	}
+	want := filepath.Join(tmpDir, "TestExt-aixfy")
+	if dest != want {
+		t.Errorf("dest = %s, want %s", dest, want)
+	}
+	if _, err := os.Stat(filepath.Join(want, "aixfy.yml")); err != nil {
+		t.Errorf("migrated aixfy.yml missing in %s: %v", want, err)
+	}
+	if _, err := os.Stat(filepath.Join(tmpl, "build.xml")); err != nil {
+		t.Errorf("source build.xml is gone after out-of-place migration: %v", err)
+	}
+}

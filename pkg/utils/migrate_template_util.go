@@ -1291,7 +1291,11 @@ func MigrateTemplateLegacy(buildXmlPath, extensionAixPath string, inPlace bool, 
 			extensionAixPath = filepath.Join(backupDir, filepath.Base(absAix))
 		}
 	} else {
-		destProjectDir = filepath.Join(cwd, projectName)
+		// FV2-01 follow-up: same dest-collision shape as
+		// migrate rush/fast — the destination is named after
+		// the component, so running from the template dir's
+		// parent points it at the source dir itself.
+		destProjectDir = outOfPlaceDest(cwd, projectName, templateDir)
 
 		if _, err := os.Stat(destProjectDir); err == nil {
 			if entries, err := os.ReadDir(destProjectDir); err == nil && len(entries) > 0 {
@@ -1524,7 +1528,11 @@ func MigrateTemplateAI2(buildXmlPath, extensionAixPath string, inPlace bool, min
 			extensionAixPath = filepath.Join(backupDir, filepath.Base(absAix))
 		}
 	} else {
-		destProjectDir = filepath.Join(cwd, projectName)
+		// FV2-01 follow-up: same dest-collision shape as
+		// migrate rush/fast — the destination is named after
+		// the component, so running from the template dir's
+		// parent points it at the source dir itself.
+		destProjectDir = outOfPlaceDest(cwd, projectName, templateDir)
 
 		if _, err := os.Stat(destProjectDir); err == nil {
 			if entries, err := os.ReadDir(destProjectDir); err == nil && len(entries) > 0 {
