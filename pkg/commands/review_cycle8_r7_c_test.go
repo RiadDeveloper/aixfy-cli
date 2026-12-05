@@ -52,10 +52,10 @@ func TestInstallShC8R7ZeroByteBinaryRefused(t *testing.T) {
 }
 
 // TestInstallShC8R7SymlinkedBinaryRefused (C8R7-01, live sh): a
-// dist whose aixfy is a symlink to /bin/true must be refused by
+// dist whose aixfy is a symlink to /usr/bin/true must be refused by
 // the --from-dir gate — cp dereferences the link when staging,
 // so check_stage_symlinks never sees it and the installed CLI
-// would otherwise be /bin/true. Nothing must be installed.
+// would otherwise be /usr/bin/true. Nothing must be installed.
 func TestInstallShC8R7SymlinkedBinaryRefused(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
@@ -68,7 +68,7 @@ func TestInstallShC8R7SymlinkedBinaryRefused(t *testing.T) {
 	if err := os.Remove(bin); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("/bin/true", bin); err != nil {
+	if err := os.Symlink("/usr/bin/true", bin); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runInstallSh(t, home, dist, "--no-modify-path")
@@ -88,13 +88,15 @@ func TestInstallShC8R7SymlinkedBinaryRefused(t *testing.T) {
 
 // TestInstallShC8R7ForeignBinaryRefusedByFinalCheck (C8R7-01,
 // live sh): a dist whose aixfy is a regular non-empty file that
-// is NOT the CLI — a copy of /bin/true — passes the gate (it is
+// is NOT the CLI — a copy of /usr/bin/true — passes the gate (it is
 // a real, non-empty file), so the final verification must catch
-// it: /bin/true --help exits 0, and its usage line even contains
-// "aixfy" (it echoes argv[0], $INSTALL_DIR/aixfy) — so the check
-// must anchor the name to the START of a line, where only the
-// real CLI prints it. The install must fail at the final check,
-// not report "Verified: runs".
+// it: /usr/bin/true --help exits 0, and on Linux its usage line
+// even contains "aixfy" (it echoes argv[0], $INSTALL_DIR/aixfy)
+// — so the check must anchor the name to the START of a line,
+// where only the real CLI prints it. (On macOS the BSD true
+// prints nothing at all, which fails the check the same way.)
+// The install must fail at the final check, not report
+// "Verified: runs".
 func TestInstallShC8R7ForeignBinaryRefusedByFinalCheck(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("install.sh installs on Linux and macOS only; Windows coverage is install.ps1 (CI installer job)")
@@ -102,7 +104,7 @@ func TestInstallShC8R7ForeignBinaryRefusedByFinalCheck(t *testing.T) {
 	home := t.TempDir()
 
 	dist := fakeDist(t)
-	trueBin, err := os.ReadFile("/bin/true")
+	trueBin, err := os.ReadFile("/usr/bin/true")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +113,7 @@ func TestInstallShC8R7ForeignBinaryRefusedByFinalCheck(t *testing.T) {
 	}
 	out, err := runInstallSh(t, home, dist, "--no-modify-path")
 	if err == nil {
-		t.Fatalf("install from a /bin/true-binary dist succeeded, want refusal at the final check:\n%s", out)
+		t.Fatalf("install from a /usr/bin/true-binary dist succeeded, want refusal at the final check:\n%s", out)
 	}
 	if strings.Contains(out, "is a symlink") || strings.Contains(out, "is empty (zero bytes)") {
 		t.Errorf("foreign-binary install was refused by the gate, want the final verification to catch it:\n%s (C8R7-01)", out)

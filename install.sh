@@ -217,9 +217,10 @@ done
 # and $HOME/x/../.. used to pass the literal comparisons and
 # scatter the tool tree into an ancestor of home, home itself,
 # and the filesystem root. Pure shell, so it also works where
-# realpath is absent (stock macOS has none); a realpath -m pass
-# afterwards additionally resolves symlinks where it exists
-# (e.g. /tmp -> /private/tmp on macOS).
+# realpath -m is unavailable (macOS ships a BSD realpath with
+# no -m — see resolve_install_path); a realpath -m pass
+# afterwards additionally resolves symlinks where GNU realpath
+# exists (e.g. /tmp -> /private/tmp on macOS).
 canonical_install_dir() {
   local _p="$1" _seg _old_ifs="$IFS" _joined _i _n
   local _parts=() _clean=()
@@ -265,8 +266,9 @@ if [ "${INSTALL_DIR#/}" = "$INSTALL_DIR" ]; then
 fi
 
 # C5-M2: resolve_path_symlinks <abs-path>: resolve every symlink
-# component of an absolute path, without realpath (stock macOS
-# has none). canonical_install_dir is purely lexical, so it
+# component of an absolute path, without realpath (macOS ships a
+# BSD realpath with no -m, so the shell resolver is the portable
+# path there). canonical_install_dir is purely lexical, so it
 # cannot do this: $HOME/link (→ a shared temp dir) canonicalises
 # to $HOME/link and passes the guard, and $HOME/link/../evil
 # canonicalises to $HOME/evil while the filesystem resolves it
@@ -344,8 +346,17 @@ resolve_path_symlinks() {
 # itself, while the no-realpath branch must feed the RAW path to
 # the resolver (a lexical pass first would collapse link/../evil
 # to /evil's sibling before the link was ever seen).
+# realpath -m is GNU-only, so its presence must be PROBED, not
+# assumed from `command -v realpath`: the realpath macOS has
+# shipped since Ventura (BSD, /bin/realpath) takes only -q, so
+# `realpath -m` fails with "illegal option -- m" — and the old
+# `|| printf` fallback then silently returned the LEXICAL path,
+# so on macOS every guard compared unresolved spellings and a
+# symlinked install dir into $TMPDIR passed the shared-temp
+# check (CI run 47472736580). `realpath -m /` succeeds only for
+# a GNU realpath; anything else takes the shell resolver.
 resolve_install_path() {
-  if command -v realpath >/dev/null 2>&1; then
+  if command -v realpath >/dev/null 2>&1 && realpath -m / >/dev/null 2>&1; then
     local _lex
     _lex="$(canonical_install_dir "$1")"
     realpath -m "$_lex" 2>/dev/null || printf '%s' "$_lex"
@@ -359,15 +370,44 @@ while [ "${#_home_no_slash}" -gt 1 ] && [ "${_home_no_slash%/}" != "$_home_no_sl
 # The guard compares canonical forms on both sides: the install
 # dir (above) and home (here), each resolved through realpath -m
 # where available so a symlinked spelling is caught too — and
-# through resolve_path_symlinks where realpath is absent (C5-M2:
-# stock macOS has no realpath, and the lexical canonicaliser
-# cannot see through a link).
+# through resolve_path_symlinks where realpath -m is unavailable
+# (C5-M2: macOS ships a BSD realpath with no -m, and the lexical
+# canonicaliser cannot see through a link).
 _resolved_install_dir="$(resolve_install_path "$INSTALL_DIR")" || { echo "Error: cannot verify the install dir '$INSTALL_DIR' — refusing to install into a path whose symlinks cannot be resolved."; exit 1; }
 _resolved_home="$(resolve_install_path "$_home_no_slash")" || { echo "Error: cannot verify your home directory '$_home_no_slash' — refusing to install into a path whose symlinks cannot be resolved."; exit 1; }
 if [ "$_resolved_install_dir" = "/" ] || [ "$_resolved_install_dir" = "$_resolved_home" ]; then
   echo "Error: refusing to install into '$INSTALL_DIR' — aixfy uninstall can never remove \$HOME, the filesystem root, or an ancestor of home; pick a directory under your home (the default is \$HOME/.aixfy)."
   exit 1
 fi
+# C5-L2: system directories themselves are refused too — the
+# installer is per-user, no sudo, yet --install-dir /usr/local
+# used to scatter the tool tree into /usr/local, and a later
+# `aixfy uninstall` would RemoveAll the whole system tree. Only
+# the system dir ITSELF is refused (exact equality, never a
+# prefix match): a deliberate system-wide install into a
+# subdirectory such as /usr/local/aixfy stays allowed, and
+# uninstall refuses the bare system dirs the same way
+# (isSafeToRemove in pkg/commands/uninstall.go).
+# This runs BEFORE the ancestor-of-home check below: a system
+# dir that is also an ancestor of home — /var, /private/var and
+# /private on macOS, where the temp home lives under /var — is
+# refused with the more specific system-dir reason, which is
+# what the C5-L2/C6-L1 tests assert on every OS.
+# C6-L1: /private and /private/var too — on macOS /var is a
+# symlink to /private/var, so the guard compares the RESOLVED
+# dir (/private/var) and the /var entry never matched it, while
+# the Go side (isSystemRoot) already refused /private/var: an
+# install there succeeded and a later uninstall refused it
+# outright. /private itself was in neither list, so both sides
+# allowed an install directly into it. /private/etc is the same
+# defect for /etc (a symlink to private/etc on macOS): the
+# resolved dir never matched the /etc entry.
+for _sys in /usr /usr/local /opt /var /etc /bin /sbin /lib /lib64 /System /Library /private /private/var /private/etc; do
+  if [ "$_resolved_install_dir" = "$_sys" ]; then
+    echo "Error: refusing to install into '$INSTALL_DIR' — it is a system directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy), or a subdirectory of the system dir (e.g. /usr/local/aixfy)."
+    exit 1
+  fi
+done
 # An ancestor of home: home starts with the install dir + "/".
 # (Quoted prefix removal, not a case pattern, so a dir name
 # carrying glob characters still compares literally.)
@@ -379,7 +419,8 @@ fi
 # Shared temp dirs pass the uninstall guard (they are not home or
 # an ancestor of it), so an uninstall there would delete the whole
 # shared directory. Refuse them, in their literal spellings and —
-# in resolved form (/tmp is a symlink to /private/tmp on macOS).
+# in resolved form (/tmp is a symlink to /private/tmp on macOS,
+# and /var/tmp resolves to /private/var/tmp the same way).
 # C4-L3: the list used to be only the three literals — $TMPDIR
 # (a per-user temp dir on macOS, an override on Linux) and
 # /dev/shm (a shared tmpfs) were accepted, while install.ps1
@@ -388,7 +429,7 @@ _shared_tmpdir=""
 if [ -n "${TMPDIR:-}" ]; then
   _shared_tmpdir="$(resolve_install_path "$TMPDIR")" || { echo "Error: cannot verify \$TMPDIR '$TMPDIR' — refusing to install into a path whose symlinks cannot be resolved."; exit 1; }
 fi
-for _shared in /tmp /var/tmp /private/tmp /dev/shm; do
+for _shared in /tmp /var/tmp /private/tmp /private/var/tmp /dev/shm; do
   if [ "$_resolved_install_dir" = "$_shared" ]; then
     echo "Error: refusing to install into '$INSTALL_DIR' — it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy)."
     exit 1
@@ -402,28 +443,6 @@ if [ -n "$_shared_tmpdir" ] && [ "$_resolved_install_dir" = "$_shared_tmpdir" ];
   echo "Error: refusing to install into '$INSTALL_DIR' — it is a shared temp directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy)."
   exit 1
 fi
-# C5-L2: system directories themselves are refused too — the
-# installer is per-user, no sudo, yet --install-dir /usr/local
-# used to scatter the tool tree into /usr/local, and a later
-# `aixfy uninstall` would RemoveAll the whole system tree. Only
-# the system dir ITSELF is refused (exact equality, never a
-# prefix match): a deliberate system-wide install into a
-# subdirectory such as /usr/local/aixfy stays allowed, and
-# uninstall refuses the bare system dirs the same way
-# (isSafeToRemove in pkg/commands/uninstall.go).
-# C6-L1: /private and /private/var too — on macOS /var is a
-# symlink to /private/var, so the guard compares the RESOLVED
-# dir (/private/var) and the /var entry never matched it, while
-# the Go side (isSystemRoot) already refused /private/var: an
-# install there succeeded and a later uninstall refused it
-# outright. /private itself was in neither list, so both sides
-# allowed an install directly into it.
-for _sys in /usr /usr/local /opt /var /etc /bin /sbin /lib /lib64 /System /Library /private /private/var; do
-  if [ "$_resolved_install_dir" = "$_sys" ]; then
-    echo "Error: refusing to install into '$INSTALL_DIR' — it is a system directory, and aixfy uninstall would delete everything in it; pick a directory under your home (the default is \$HOME/.aixfy), or a subdirectory of the system dir (e.g. /usr/local/aixfy)."
-    exit 1
-  fi
-done
 
 # C2-L1: token order matches `aixfy upgrade` (and the gh CLI):
 # GH_TOKEN wins over GITHUB_TOKEN. Fold them into one variable

@@ -308,8 +308,17 @@ func TestRunOutputRespectsDir(t *testing.T) {
 		}
 		return
 	}
-	if got != dir {
-		t.Fatalf("RunOutput pwd = %q, want %q", got, dir)
+	// On macOS the temp dir lives under /var/folders/..., and
+	// /var is a symlink to /private/var — the child shell
+	// reports the resolved (physical) working directory, so
+	// compare against the resolved dir. (On Linux the resolved
+	// dir is the same path, so this is a no-op there.)
+	want, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("RunOutput pwd = %q, want %q", got, want)
 	}
 }
 
@@ -332,7 +341,7 @@ func TestAndroidTranslateArgsNoopOffAndroid(t *testing.T) {
 // not error when the jar id is known.
 func TestRunExecutableWithTokenOutputUnknownJarIDFails(t *testing.T) {
 	pr := &ProcessRunner{}
-	if _, err := pr.RunExecutableWithTokenOutput("/bin/true", nil, nil, "no-such-jar"); err == nil {
+	if _, err := pr.RunExecutableWithTokenOutput("/usr/bin/true", nil, nil, "no-such-jar"); err == nil {
 		t.Fatal("RunExecutableWithTokenOutput with an unknown jar id returned nil error")
 	}
 }

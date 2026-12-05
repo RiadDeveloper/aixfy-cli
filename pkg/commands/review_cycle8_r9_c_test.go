@@ -263,7 +263,7 @@ func TestInstallShC8R9PkgGarbageBundledAarRefusedByR22Gate(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestInstallShC8R9ForeignBinaryFreshInstallRemovesTree
-// (M8R9-07, live sh): a foreign-binary (/bin/true) install into
+// (M8R9-07, live sh): a foreign-binary (/usr/bin/true) install into
 // a fresh dir must refuse at the final check AND remove the
 // just-installed tree — and its message must not claim a
 // previous install was restored, because there was none.
@@ -275,7 +275,7 @@ func TestInstallShC8R9ForeignBinaryFreshInstallRemovesTree(t *testing.T) {
 	installDir := filepath.Join(home, ".aixfy")
 
 	foreign := fakeDist(t)
-	trueBin, err := os.ReadFile("/bin/true")
+	trueBin, err := os.ReadFile("/usr/bin/true")
 	if err != nil {
 		t.Fatal(err)
 	}

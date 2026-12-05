@@ -209,7 +209,7 @@ func TestInstallShC8R10MixedToolDirsOnlyRefusalRemovesBinary(t *testing.T) {
 		}
 	}
 	foreign := fakeDist(t)
-	trueBin, err := os.ReadFile("/bin/true")
+	trueBin, err := os.ReadFile("/usr/bin/true")
 	if err != nil {
 		t.Fatal(err)
 	}

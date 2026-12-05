@@ -261,8 +261,8 @@ func TestInstallShC5L2SystemDirs(t *testing.T) {
 	// The denylist must compare the resolved dir for exact
 	// equality with each system root — a prefix match would
 	// refuse the legitimate /usr/local/aixfy subdir install too.
-	if !strings.Contains(text, `for _sys in /usr /usr/local /opt /var /etc /bin /sbin /lib /lib64 /System /Library /private /private/var; do`) {
-		t.Error("install.sh must refuse an exact system-root denylist (/usr, /usr/local, /opt, /var, /etc, /bin, /sbin, /lib, /lib64, /System, /Library, /private, /private/var)")
+	if !strings.Contains(text, `for _sys in /usr /usr/local /opt /var /etc /bin /sbin /lib /lib64 /System /Library /private /private/var /private/etc; do`) {
+		t.Error("install.sh must refuse an exact system-root denylist (/usr, /usr/local, /opt, /var, /etc, /bin, /sbin, /lib, /lib64, /System, /Library, /private, /private/var, /private/etc)")
 	}
 	if !strings.Contains(text, `[ "$_resolved_install_dir" = "$_sys" ]`) {
 		t.Error("install.sh system-dir denylist must compare for exact equality (a subdirectory of a system dir stays allowed)")
@@ -572,6 +572,17 @@ func TestInstallShC5M2ResolverUnit(t *testing.T) {
 	}
 	fn := installShGuardFunc(t, "resolve_path_symlinks")
 	base := t.TempDir()
+	// On macOS the temp dir lives under /var/folders/..., and
+	// /var is a symlink to /private/var — the resolver resolves
+	// every symlink component, so the expectations must be built
+	// from the resolved base, not the lexical one. (On Linux the
+	// resolved base is the same path, so this is a no-op there.)
+	resolvedBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReal := filepath.Join(resolvedBase, "real")
+	wantEvil := filepath.Join(resolvedBase, "evil")
 	real := filepath.Join(base, "real")
 	if err := os.MkdirAll(real, 0o755); err != nil {
 		t.Fatal(err)
@@ -598,17 +609,17 @@ func TestInstallShC5M2ResolverUnit(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		return strings.TrimSpace(string(out)), err
 	}
-	if got, err := run(link); err != nil || got != real {
-		t.Errorf("resolve_path_symlinks(%q) = %q, err %v; want %q", link, got, err, real)
+	if got, err := run(link); err != nil || got != wantReal {
+		t.Errorf("resolve_path_symlinks(%q) = %q, err %v; want %q", link, got, err, wantReal)
 	}
-	if got, err := run(link + "/../evil"); err != nil || got != filepath.Join(base, "evil") {
-		t.Errorf("resolve_path_symlinks(%q) = %q, err %v; want %q (the .. must resolve through the link)", link+"/../evil", got, err, filepath.Join(base, "evil"))
+	if got, err := run(link + "/../evil"); err != nil || got != wantEvil {
+		t.Errorf("resolve_path_symlinks(%q) = %q, err %v; want %q (the .. must resolve through the link)", link+"/../evil", got, err, wantEvil)
 	}
-	if got, err := run(relLink); err != nil || got != real {
-		t.Errorf("resolve_path_symlinks(%q) = %q, err %v; want %q", relLink, got, err, real)
+	if got, err := run(relLink); err != nil || got != wantReal {
+		t.Errorf("resolve_path_symlinks(%q) = %q, err %v; want %q", relLink, got, err, wantReal)
 	}
-	if got, err := run(real); err != nil || got != real {
-		t.Errorf("resolve_path_symlinks(%q) = %q, err %v; want it unchanged", real, got, err)
+	if got, err := run(real); err != nil || got != wantReal {
+		t.Errorf("resolve_path_symlinks(%q) = %q, err %v; want %q (a plain path resolves only through its own parents)", real, got, err, wantReal)
 	}
 	if _, err := run(loopA); err == nil {
 		t.Errorf("resolve_path_symlinks(%q) succeeded on a symlink loop, want failure", loopA)

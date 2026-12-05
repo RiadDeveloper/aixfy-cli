@@ -210,7 +210,7 @@ func TestInstallShC8R8CompleteDistStillInstalls(t *testing.T) {
 
 // TestInstallShC8R8ForeignBinaryOverGoodInstallRestores
 // (C8R8-01, live sh): a good install, then a foreign-binary
-// (/bin/true) install over the same dir, must refuse at the final
+// (/usr/bin/true) install over the same dir, must refuse at the final
 // check AND restore the previous working install — the old
 // binary and tool tree come back from the .old backups, and no
 // .old backup is left behind.
@@ -235,7 +235,7 @@ func TestInstallShC8R8ForeignBinaryOverGoodInstallRestores(t *testing.T) {
 	}
 
 	foreign := fakeDist(t)
-	trueBin, err := os.ReadFile("/bin/true")
+	trueBin, err := os.ReadFile("/usr/bin/true")
 	if err != nil {
 		t.Fatal(err)
 	}
