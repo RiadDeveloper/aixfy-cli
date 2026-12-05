@@ -125,6 +125,17 @@ func fakeDist(t *testing.T) string {
 	for _, jar := range []string{
 		"tools/aixfy-processor.jar",
 		"tools/aixfy-desugar.jar",
+		// C8R13-01: a real dist/ tree carries the category-check
+		// jar and the two desugar JDK-libs jars too (package.sh
+		// step 5 requires them now), and install.sh's --from-dir
+		// gate presence-checks them — so the fake dist carries
+		// them as minimal valid zips, or every installer test
+		// using this fixture would trip the gate. They are
+		// presence-checked only: the fake doctor still checks
+		// their content (pointer / validity) for the R-22 pins.
+		"tools/aixfy-category-check.jar",
+		"tools/desugar_jdk_libs-2.1.5.jar",
+		"tools/desugar_jdk_libs_configuration-2.1.5.jar",
 		"tools/aixfy-relocator.jar",
 		"tools/aixfy-gradle-9.9.3.jar",
 		"optimizers/r8/d8.jar",

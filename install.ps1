@@ -632,6 +632,25 @@ if ($FromDir) {
         elseif (-not (Test-ValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }
         elseif (-not (Test-DeepValidJarFile $full)) { $invalidJars += "$jar (not a valid jar file)" }
     }
+    # C8R13-01: the category-check jar and the two desugar JDK-libs
+    # jars are presence-checked ONLY here -- never validity-checked
+    # by this gate. They are the three jars doctor deep-checks but
+    # this gate never listed, so a dist missing one installed with
+    # exit 0 and doctor failed it afterwards ("missing:", which no
+    # R-22 filter matches). Presence is a different check from
+    # validity: a present-but-pointer jar, a CRC-corrupt jar, or a
+    # garbage jar must still reach the R-22 gate, where doctor's
+    # deep check and the R-22 filters catch them -- that is pinned
+    # by TestInstallPs1C8R12LfsPointerFilterAndSwapRollbackPhrase
+    # and the live sh pins TestInstallShC8R8InvalidCategoryCheck-
+    # JarRefusedByR22Gate, TestInstallShC8R11CrcCorruptCategory-
+    # CheckRefusedByR22Gate and TestInstallShC8R12LfsPointer*,
+    # which all require the gate NOT to refuse these jars on
+    # content. Only absence is the gate's business here.
+    foreach ($jar in @("tools/aixfy-category-check.jar", "tools/desugar_jdk_libs-2.1.5.jar", "tools/desugar_jdk_libs_configuration-2.1.5.jar")) {
+        $full = Join-Path $FromDir $jar
+        if (-not (Test-Path $full)) { $missingJars += $jar }
+    }
     # The kotlin-compiler jar is checked by glob, not by versioned
     # name, and the Xtend driver jar by glob too -- same as
     # package.bat step 6. runtime\ is a whole tree: require at

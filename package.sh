@@ -172,6 +172,9 @@ for jar in \
     "aixfy" \
     "tools/aixfy-processor.jar" \
     "tools/aixfy-desugar.jar" \
+    "tools/aixfy-category-check.jar" \
+    "tools/desugar_jdk_libs-2.1.5.jar" \
+    "tools/desugar_jdk_libs_configuration-2.1.5.jar" \
     "tools/aixfy-relocator.jar" \
     "tools/aixfy-gradle-9.9.3.jar" \
     "optimizers/r8/d8.jar" \
