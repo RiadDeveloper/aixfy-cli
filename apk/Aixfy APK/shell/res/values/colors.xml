@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Aixfy palette — Material 3 style, built from the official logo's
+  lavender (#D6C9FB). Deep violet primary on near-white surfaces,
+  lavender containers, one warm accent for the Build action.
+  Dark theme overrides live in values-night/colors.xml (worker A owns
+  that file too — see DESIGN.md).
+-->
+<resources>
+    <!-- Brand -->
+    <color name="aixfy_primary">#5B3DF5</color>
+    <color name="aixfy_primary_dark">#4527D6</color>
+    <color name="aixfy_primary_container">#E4DBFF</color>
+    <color name="aixfy_on_primary">#FFFFFF</color>
+    <color name="aixfy_on_primary_container">#22005D</color>
+
+    <!-- Secondary / accent -->
+    <color name="aixfy_secondary">#7C6CF0</color>
+    <color name="aixfy_tertiary">#00B8A9</color>
+    <color name="aixfy_on_tertiary">#FFFFFF</color>
+
+    <!-- Surfaces -->
+    <color name="aixfy_surface">#FDFBFF</color>
+    <color name="aixfy_surface_container">#F2EEFB</color>
+    <color name="aixfy_surface_container_high">#EAE4F7</color>
+    <color name="aixfy_surface_variant">#E7E0F4</color>
+    <color name="aixfy_on_surface">#1D1B20</color>
+    <color name="aixfy_on_surface_variant">#49454F</color>
+    <color name="aixfy_outline">#79747E</color>
+    <color name="aixfy_outline_variant">#CAC4D0</color>
+
+    <!-- States -->
+    <color name="aixfy_error">#B3261E</color>
+    <color name="aixfy_error_container">#F9DEDC</color>
+    <color name="aixfy_success">#1B7A3D</color>
+    <color name="aixfy_scrim">#66000000</color>
+
+    <!-- Editor -->
+    <color name="aixfy_editor_bg">#FFFFFF</color>
+    <color name="aixfy_editor_gutter">#F2EEFB</color>
+    <color name="aixfy_editor_gutter_text">#79747E</color>
+    <color name="aixfy_editor_text">#1D1B20</color>
+    <color name="aixfy_editor_selection">#E4DBFF</color>
+</resources>

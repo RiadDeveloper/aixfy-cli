@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Aixfy theme — platform Material only (no androidx / Material
+  Components library, so the shell compiles with plain javac +
+  android.jar). The Material 3 look comes from the palette in
+  colors.xml + shape drawables, not from the M3 library.
+-->
+<resources>
+    <style name="Theme.Aixfy" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">@color/aixfy_primary</item>
+        <item name="android:colorPrimaryDark">@color/aixfy_primary_dark</item>
+        <item name="android:colorAccent">@color/aixfy_secondary</item>
+        <item name="android:windowBackground">@color/aixfy_surface</item>
+        <item name="android:textColorPrimary">@color/aixfy_on_surface</item>
+        <item name="android:textColorSecondary">@color/aixfy_on_surface_variant</item>
+        <item name="android:statusBarColor">@color/aixfy_surface</item>
+        <item name="android:navigationBarColor">@color/aixfy_surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowContentTransitions">true</item>
+        <item name="android:windowEnterTransition">@transition/fade_slide</item>
+        <item name="android:windowExitTransition">@transition/fade_slide</item>
+    </style>
+
+    <!-- Headline / title / body type scale (sp). -->
+    <style name="Text.Aixfy.Headline" parent="android:Widget.TextView">
+        <item name="android:textSize">28sp</item>
+        <item name="android:textColor">@color/aixfy_on_surface</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:letterSpacing">0</item>
+    </style>
+    <style name="Text.Aixfy.Title" parent="android:Widget.TextView">
+        <item name="android:textSize">20sp</item>
+        <item name="android:textColor">@color/aixfy_on_surface</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+    <style name="Text.Aixfy.Body" parent="android:Widget.TextView">
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">@color/aixfy_on_surface_variant</item>
+        <item name="android:lineSpacingMultiplier">1.35</item>
+    </style>
+    <style name="Text.Aixfy.Label" parent="android:Widget.TextView">
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">@color/aixfy_on_surface_variant</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <!-- Filled primary button (rounded 20dp, violet). -->
+    <style name="Widget.Aixfy.Button.Primary" parent="android:Widget.Material.Button">
+        <item name="android:background">@drawable/bg_button_primary</item>
+        <item name="android:textColor">@color/aixfy_on_primary</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:paddingStart">24dp</item>
+        <item name="android:paddingEnd">24dp</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+
+    <!-- Tonal button (lavender container, dark text). -->
+    <style name="Widget.Aixfy.Button.Tonal" parent="android:Widget.Material.Button">
+        <item name="android:background">@drawable/bg_button_tonal</item>
+        <item name="android:textColor">@color/aixfy_on_primary_container</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:paddingStart">24dp</item>
+        <item name="android:paddingEnd">24dp</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+
+    <!-- Outlined text button. -->
+    <style name="Widget.Aixfy.Button.Outlined" parent="android:Widget.Material.Button">
+        <item name="android:background">@drawable/bg_button_outlined</item>
+        <item name="android:textColor">@color/aixfy_primary</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+
+    <!-- Rounded text field on a lavender container. -->
+    <style name="Widget.Aixfy.EditText" parent="android:Widget.Material.EditText">
+        <item name="android:background">@drawable/bg_text_field</item>
+        <item name="android:textColor">@color/aixfy_on_surface</item>
+        <item name="android:textColorHint">@color/aixfy_outline</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:paddingTop">14dp</item>
+        <item name="android:paddingBottom">14dp</item>
+    </style>
+</resources>

@@ -1,0 +1,562 @@
+package com.riaddeveloper.aixfy;
+
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Bridge between the in-app terminal and the Aixfy CLI binary.
+ *
+ * <p>The CLI ships inside the APK as a native library ({@code libaixfy.so} in
+ * the app's native library directory). Every command the user types is
+ * executed against that binary — never against a copy on external storage.
+ *
+ * <p>Command names are NEVER hardcoded here. They are discovered at runtime
+ * from the binary itself (see {@link #getCommandNames}), so a new CLI
+ * command shows up in suggestions automatically on the next app build,
+ * with no app-side change.
+ */
+public final class CliBridge {
+
+    private static final String TAG = "CliBridge";
+
+    /** Name of the CLI binary inside the native library directory. */
+    private static final String CLI_LIB_NAME = "libaixfy.so";
+
+    /**
+     * Commands that exist in the CLI but must never run inside the app.
+     * Exact match against the first word of the typed line.
+     */
+    public static final String[] DISABLED_COMMANDS = {"upgrade", "uninstall", "ide"};
+
+    private static final Set<String> DISABLED_SET =
+            new HashSet<>(Arrays.asList(DISABLED_COMMANDS));
+
+    /** Cached command names, discovered once per process from the binary. */
+    private static volatile List<String> cachedCommandNames;
+
+    /**
+     * Path of the fallback file written by the last {@link #copyToClipboard}
+     * call whose clipboard write failed, or null if the last copy succeeded
+     * (or no copy has been attempted yet). TerminalActivity reads this to
+     * tell the user where the output went instead.
+     */
+    public static volatile String lastCopyFallbackPath;
+
+    private CliBridge() {
+    }
+
+    // ------------------------------------------------------------------
+    // Disabled commands
+    // ------------------------------------------------------------------
+
+    /**
+     * Returns true when the first word of the typed line is a command that
+     * is disabled inside the app. Matching is exact and case-sensitive.
+     * Blank or null input is never disabled.
+     */
+    public static boolean isDisabledInApp(String cmd) {
+        String first = firstWord(cmd);
+        return first != null && DISABLED_SET.contains(first);
+    }
+
+    /**
+     * One plain-English line explaining why a command cannot run in the app.
+     * Exact texts (do not change without updating the terminal help text):
+     * <ul>
+     *   <li>upgrade — "upgrade is not available in the app — use the app updater instead"</li>
+     *   <li>uninstall — "uninstall is not available in the app — remove the app from your device settings instead"</li>
+     *   <li>ide — "ide is not available in the app — use the in-app editor instead"</li>
+     *   <li>anything else — "&lt;cmd&gt; is not available in the app"</li>
+     * </ul>
+     */
+    public static String disabledMessage(String cmd) {
+        String first = firstWord(cmd);
+        if (first == null) {
+            return "That command is not available in the app";
+        }
+        switch (first) {
+            case "upgrade":
+                return "upgrade is not available in the app — use the app updater instead";
+            case "uninstall":
+                return "uninstall is not available in the app — remove the app from your device settings instead";
+            case "ide":
+                return "ide is not available in the app — use the in-app editor instead";
+            default:
+                return first + " is not available in the app";
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Command discovery (runtime, never hardcoded)
+    // ------------------------------------------------------------------
+
+    /**
+     * All command names the bundled CLI offers, discovered at runtime.
+     *
+     * <p>Primary source: {@code libaixfy.so __complete ""} — Cobra's hidden
+     * completion command. Each output line is
+     * {@code <name>\t<description>}, followed by a {@code :<n>} directive
+     * line that is skipped. Fallback: parse the "Available Commands:"
+     * section of {@code libaixfy.so --help}. Result is cached for the
+     * lifetime of the process; the binary cannot change while the app runs.
+     *
+     * @return command names in the order the CLI reports them, never null.
+     *         Empty when the binary is missing or both probes fail.
+     */
+    public static List<String> getCommandNames(Context ctx) {
+        List<String> cached = cachedCommandNames;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (CliBridge.class) {
+            if (cachedCommandNames != null) {
+                return cachedCommandNames;
+            }
+            List<String> names = new ArrayList<>();
+            File binary = cliBinary(ctx);
+            if (binary != null && binary.canExecute()) {
+                names.addAll(completeNames(binary));
+                if (names.isEmpty()) {
+                    names.addAll(helpNames(binary));
+                }
+            } else {
+                Log.w(TAG, "CLI binary not found, no command names available");
+            }
+            cachedCommandNames = Collections.unmodifiableList(names);
+            return cachedCommandNames;
+        }
+    }
+
+    /** Runs {@code __complete ""} and parses Cobra's completion output. */
+    private static List<String> completeNames(File binary) {
+        List<String> names = new ArrayList<>();
+        Process proc = null;
+        try {
+            proc = new ProcessBuilder(binary.getAbsolutePath(), "__complete", "")
+                    .redirectErrorStream(false)
+                    .start();
+            try (BufferedReader in = new BufferedReader(
+                    new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = in.readLine()) != null) {
+                    line = line.trim();
+                    if (line.isEmpty() || line.startsWith(":")) {
+                        continue; // directive line, e.g. ":4"
+                    }
+                    int tab = line.indexOf('\t');
+                    String name = (tab >= 0 ? line.substring(0, tab) : line).trim();
+                    if (!name.isEmpty() && !name.startsWith("Completion")) {
+                        names.add(name);
+                    }
+                }
+            }
+            proc.waitFor();
+        } catch (IOException | InterruptedException e) {
+            Log.w(TAG, "__complete probe failed", e);
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+        } finally {
+            if (proc != null) {
+                proc.destroy();
+            }
+        }
+        return names;
+    }
+
+    /**
+     * Parses command names out of {@code --help} output. The CLI groups its
+     * help under headers ("Project:", "Build &amp; verify:", "System:", ...)
+     * with each command on its own indented line
+     * ({@code "  build       Builds ..."}); stock Cobra prints the same
+     * shape under an "Available Commands:" header. Either way, collection
+     * starts after the "Usage:" block (so the {@code aixfy [command]} lines
+     * are not mistaken for commands) and stops at the "Flags:" section.
+     */
+    private static List<String> helpNames(File binary) {
+        Set<String> names = new LinkedHashSet<>();
+        Process proc = null;
+        try {
+            proc = new ProcessBuilder(binary.getAbsolutePath(), "--help")
+                    .redirectErrorStream(false)
+                    .start();
+            try (BufferedReader in = new BufferedReader(
+                    new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                boolean seenUsage = false;
+                boolean pastUsageBlock = false;
+                while ((line = in.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (!seenUsage) {
+                        if (trimmed.equals("Usage:")) {
+                            seenUsage = true;
+                        }
+                        continue;
+                    }
+                    if (!pastUsageBlock) {
+                        if (trimmed.isEmpty()) {
+                            pastUsageBlock = true;
+                        }
+                        continue;
+                    }
+                    if (trimmed.equals("Flags:")) {
+                        break;
+                    }
+                    if (trimmed.isEmpty() || !line.startsWith(" ")) {
+                        continue; // group header ("Project:") or blank line
+                    }
+                    String[] parts = trimmed.split("\\s+", 2);
+                    if (parts.length == 2 && parts[0].matches("[a-z][a-z0-9_-]*")) {
+                        names.add(parts[0]);
+                    }
+                }
+            }
+            proc.waitFor();
+        } catch (IOException | InterruptedException e) {
+            Log.w(TAG, "--help probe failed", e);
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+        } finally {
+            if (proc != null) {
+                proc.destroy();
+            }
+        }
+        return new ArrayList<>(names);
+    }
+
+    /**
+     * Command-name suggestions for what the user is typing: every known
+     * command whose name starts with {@code partial}, minus the disabled
+     * ones. If {@code partial} contains spaces, only its last word is
+     * completed. Empty partial returns all enabled commands.
+     */
+    public static List<String> suggest(Context ctx, String partial) {
+        String word = lastWord(partial);
+        List<String> out = new ArrayList<>();
+        for (String name : getCommandNames(ctx)) {
+            if (DISABLED_SET.contains(name)) {
+                continue;
+            }
+            if (name.startsWith(word)) {
+                out.add(name);
+            }
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------
+    // Running the CLI
+    // ------------------------------------------------------------------
+
+    /**
+     * The CLI binary shipped in the APK, or null when it is not present.
+     * Public so the terminal can check up front and report a clear error
+     * instead of failing mid-command.
+     */
+    public static File cliBinary(Context ctx) {
+        String nativeDir = ctx.getApplicationInfo().nativeLibraryDir;
+        if (nativeDir == null) {
+            return null;
+        }
+        return new File(nativeDir, CLI_LIB_NAME);
+    }
+
+    /**
+     * Starts the CLI with the given arguments in {@code workDir}.
+     *
+     * <p>Environment handed to the CLI:
+     * <ul>
+     *   <li>{@code AIXFY_HOME} — the extracted tool tree under the app files
+     *       dir, taken from {@link TermuxSetup#env(Context)} (which sets it
+     *       to the app files dir itself — the tree root; first-run.sh looks
+     *       for the bundle java at {@code $AIXFY_HOME/bin/java}). No
+     *       {@code filesDir/aixfy} subdirectory is created by any worker,
+     *       so this bridge does not invent one.</li>
+     *   <li>{@code HOME} — the app files dir</li>
+     *   <li>{@code PREFIX}, {@code PATH} (Termux bin first), {@code TERMUX_VERSION},
+     *       {@code HTTP_PROXY} / {@code HTTPS_PROXY} (loopback proxy) — from
+     *       {@link TermuxSetup#env(Context)}</li>
+     *   <li>{@code AIXFY_TERMUX_ENV=1} — marks the in-app Termux environment</li>
+     *   <li>{@code extraEnv} entries, if any, on top of the Termux values</li>
+     * </ul>
+     * The caller's thread reads the returned process' stdout/stderr.
+     * Stdout and stderr are kept separate so the terminal can stream both.
+     *
+     * @throws IOException when the binary is missing or cannot be started.
+     */
+    public static Process runCli(Context ctx, String[] args, File workDir,
+                                 Map<String, String> extraEnv) throws IOException {
+        File binary = cliBinary(ctx);
+        if (binary == null || !binary.canExecute()) {
+            throw new IOException("Aixfy CLI binary not found in the app "
+                    + "(expected libaixfy.so in the native library directory)");
+        }
+
+        List<String> command = new ArrayList<>();
+        command.add(binary.getAbsolutePath());
+        if (args != null) {
+            command.addAll(Arrays.asList(args));
+        }
+
+        ProcessBuilder pb = new ProcessBuilder(command);
+        if (workDir != null) {
+            pb.directory(workDir);
+        }
+        pb.redirectErrorStream(false);
+
+        Map<String, String> env = pb.environment();
+        // Termux environment first (PREFIX, PATH, proxies, TERMUX_VERSION,
+        // and AIXFY_HOME pointing at the extracted tool tree).
+        Map<String, String> termuxEnv = TermuxSetup.env(ctx);
+        if (termuxEnv != null) {
+            env.putAll(termuxEnv);
+        }
+        // Caller extras override the Termux defaults.
+        if (extraEnv != null) {
+            env.putAll(extraEnv);
+        }
+        // Core paths, always ours — never overridable by extras. HOME is the
+        // app files dir (not the Termux prefix home); AIXFY_HOME stays
+        // whatever TermuxSetup.env() set (the tool-tree root), defaulting
+        // to the files dir when env() did not provide one.
+        File filesDir = ctx.getFilesDir();
+        env.put("HOME", filesDir.getAbsolutePath());
+        if (!env.containsKey("AIXFY_HOME") || env.get("AIXFY_HOME") == null
+                || env.get("AIXFY_HOME").isEmpty()) {
+            env.put("AIXFY_HOME", filesDir.getAbsolutePath());
+        }
+        env.put("AIXFY_TERMUX_ENV", "1");
+
+        return pb.start();
+    }
+
+    /**
+     * Listener for the fire-and-forget form of {@link #runCli} below.
+     * Callbacks arrive on a background thread; post to the main thread
+     * before touching the UI.
+     */
+    public interface CliListener {
+        /** One line of stdout/stderr, without the trailing newline. */
+        void onOutput(String line);
+
+        /** Process exit code; 0 means success. */
+        void onExit(int code);
+    }
+
+    /**
+     * Convenience form of {@link #runCli(Context, String[], File, Map)}
+     * for callers that just want the output streamed to a listener
+     * (e.g. MainActivity's create flow). Runs on its own background
+     * thread and returns immediately; both stdout and stderr are
+     * forwarded to {@link CliListener#onOutput} line by line, then
+     * {@link CliListener#onExit} fires once with the exit code (1 when
+     * the CLI could not even be started, after one error line).
+     */
+    public static void runCli(final Context ctx, final String[] args,
+                              final File workDir, final CliListener listener) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                Process proc;
+                try {
+                    proc = runCli(ctx, args, workDir, (Map<String, String>) null);
+                } catch (IOException e) {
+                    if (listener != null) {
+                        listener.onOutput("Error: could not start the Aixfy CLI — "
+                                + e.getMessage());
+                        listener.onExit(1);
+                    }
+                    return;
+                }
+                // Both streams are pumped on their own threads: reading
+                // one to EOF before touching the other can deadlock when
+                // the CLI fills the unread pipe.
+                Thread outThread = pumpThread(proc.getInputStream(), listener);
+                Thread errThread = pumpThread(proc.getErrorStream(), listener);
+                outThread.start();
+                errThread.start();
+                int code;
+                try {
+                    code = proc.waitFor();
+                    outThread.join();
+                    errThread.join();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    proc.destroy();
+                    code = 1;
+                }
+                if (listener != null) {
+                    listener.onExit(code);
+                }
+            }
+        }).start();
+    }
+
+    /** A thread forwarding one process stream to a listener, line by line. */
+    private static Thread pumpThread(final InputStream stream, final CliListener listener) {
+        return new Thread(new Runnable() {
+            @Override
+            public void run() {
+                pumpToListener(stream, listener);
+            }
+        });
+    }
+
+    /** Forwards one process stream to a listener, line by line. */
+    private static void pumpToListener(InputStream stream, final CliListener listener) {
+        if (listener == null) {
+            return;
+        }
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                listener.onOutput(line);
+            }
+        } catch (IOException e) {
+            listener.onOutput("Error reading CLI output: " + e.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Clipboard (the `copy` command)
+    // ------------------------------------------------------------------
+
+    /**
+     * Puts {@code text} (the CLI's stdout/XML from the {@code copy} command)
+     * on the system clipboard. When the clipboard write fails, the text is
+     * written to {@code aixfy-copy-<timestamp>.xml} in the app files dir
+     * instead and the path is recorded in {@link #lastCopyFallbackPath}, so
+     * the terminal can tell the user where the file went. Use
+     * {@link #copyWithMessage} when the caller needs that message directly.
+     */
+    public static void copyToClipboard(Context ctx, String text) {
+        lastCopyFallbackPath = null;
+        if (text == null) {
+            text = "";
+        }
+        try {
+            ClipboardManager cm =
+                    (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) {
+                throw new IllegalStateException("no ClipboardManager");
+            }
+            cm.setPrimaryClip(ClipData.newPlainText("Aixfy output", text));
+        } catch (Exception e) {
+            Log.w(TAG, "Clipboard write failed, saving to file instead", e);
+            lastCopyFallbackPath = writeCopyFallback(ctx, null, text);
+        }
+    }
+
+    /**
+     * Like {@link #copyToClipboard}, but returns the one line the terminal
+     * should print afterwards. When a project directory is given, a failed
+     * clipboard write saves the XML there instead of the app files dir.
+     *
+     * @return "Copied to clipboard" on success, otherwise
+     *         "Clipboard failed — saved to &lt;file name&gt; in the project".
+     */
+    public static String copyWithMessage(Context ctx, String text, File projectDir) {
+        lastCopyFallbackPath = null;
+        if (text == null) {
+            text = "";
+        }
+        try {
+            ClipboardManager cm =
+                    (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) {
+                throw new IllegalStateException("no ClipboardManager");
+            }
+            cm.setPrimaryClip(ClipData.newPlainText("Aixfy output", text));
+            return "Copied to clipboard";
+        } catch (Exception e) {
+            Log.w(TAG, "Clipboard write failed, saving to file instead", e);
+            String path = writeCopyFallback(ctx, projectDir, text);
+            lastCopyFallbackPath = path;
+            String name = path != null ? new File(path).getName() : "aixfy-copy.xml";
+            return "Clipboard failed — saved to " + name + " in the project";
+        }
+    }
+
+    /** Writes the copy fallback file; returns its path, or null on failure. */
+    private static String writeCopyFallback(Context ctx, File projectDir, String text) {
+        File dir = projectDir != null ? projectDir : ctx.getFilesDir();
+        File out = new File(dir, "aixfy-copy-" + System.currentTimeMillis() + ".xml");
+        try (FileOutputStream fos = new FileOutputStream(out)) {
+            fos.write(text.getBytes(StandardCharsets.UTF_8));
+            return out.getAbsolutePath();
+        } catch (IOException e) {
+            Log.e(TAG, "Could not write copy fallback file", e);
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Small helpers
+    // ------------------------------------------------------------------
+
+    /** First whitespace-separated word, or null for blank input. */
+    private static String firstWord(String line) {
+        if (line == null) {
+            return null;
+        }
+        String trimmed = line.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        int space = trimmed.indexOf(' ');
+        return space < 0 ? trimmed : trimmed.substring(0, space);
+    }
+
+    /** Last whitespace-separated word, or "" for blank input. */
+    private static String lastWord(String partial) {
+        if (partial == null) {
+            return "";
+        }
+        String trimmed = partial.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        int space = trimmed.lastIndexOf(' ');
+        return space < 0 ? trimmed : trimmed.substring(space + 1);
+    }
+
+    /** Splits a typed line on whitespace (no quote handling — the CLI has none either). */
+    static String[] splitArgs(String line) {
+        String trimmed = line == null ? "" : line.trim();
+        if (trimmed.isEmpty()) {
+            return new String[0];
+        }
+        return trimmed.split("\\s+");
+    }
+
+    /** All known command names, minus the disabled ones, in CLI order. */
+    static List<String> enabledCommandNames(Context ctx) {
+        List<String> out = new ArrayList<>();
+        for (String name : getCommandNames(ctx)) {
+            if (!DISABLED_SET.contains(name)) {
+                out.add(name);
+            }
+        }
+        return out;
+    }
+}

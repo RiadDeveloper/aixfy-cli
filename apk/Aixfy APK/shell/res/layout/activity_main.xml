@@ -1,0 +1,253 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MainActivity: two states in one activity.
+  - onboarding_view: first-run permission + folder setup (3 steps).
+  - home_view: project list + create FAB.
+  The activity toggles visibility; no fragment, no navigation library.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/aixfy_surface">
+
+    <!-- ============ Onboarding ============ -->
+    <ScrollView
+        android:id="@+id/onboarding_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone"
+        android:padding="@dimen/space_6"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <ImageView
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:layout_marginTop="@dimen/space_8"
+                android:src="@drawable/ic_launcher"
+                android:contentDescription="@string/app_name" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_5"
+                android:text="@string/onboarding_title"
+                style="@style/Text.Aixfy.Headline" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:text="@string/onboarding_subtitle"
+                style="@style/Text.Aixfy.Body" />
+
+            <!-- Step 1: storage -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_6"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="@dimen/space_4">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/step_storage_title"
+                    style="@style/Text.Aixfy.Title" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:text="@string/step_storage_body"
+                    style="@style/Text.Aixfy.Body" />
+                <Button
+                    android:id="@+id/btn_storage"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_3"
+                    android:text="@string/step_storage_button"
+                    style="@style/Widget.Aixfy.Button.Primary" />
+                <TextView
+                    android:id="@+id/txt_storage_done"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:text="@string/step_storage_granted"
+                    android:textColor="@color/aixfy_success"
+                    android:visibility="gone"
+                    style="@style/Text.Aixfy.Label" />
+            </LinearLayout>
+
+            <!-- Step 2: notifications -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="@dimen/space_4">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/step_notif_title"
+                    style="@style/Text.Aixfy.Title" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:text="@string/step_notif_body"
+                    style="@style/Text.Aixfy.Body" />
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_3"
+                    android:orientation="horizontal">
+                    <Button
+                        android:id="@+id/btn_notif"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/step_notif_button"
+                        style="@style/Widget.Aixfy.Button.Tonal" />
+                    <Button
+                        android:id="@+id/btn_notif_skip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="@dimen/space_2"
+                        android:text="@string/step_notif_skip"
+                        style="@style/Widget.Aixfy.Button.Outlined" />
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/txt_notif_done"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:text="@string/step_notif_granted"
+                    android:textColor="@color/aixfy_success"
+                    android:visibility="gone"
+                    style="@style/Text.Aixfy.Label" />
+            </LinearLayout>
+
+            <!-- Step 3: projects folder -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:layout_marginBottom="@dimen/space_8"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="@dimen/space_4">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/step_folder_title"
+                    style="@style/Text.Aixfy.Title" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:text="@string/step_folder_body"
+                    style="@style/Text.Aixfy.Body" />
+                <Button
+                    android:id="@+id/btn_folder"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_3"
+                    android:text="@string/step_folder_button"
+                    style="@style/Widget.Aixfy.Button.Primary" />
+                <Button
+                    android:id="@+id/btn_folder_manual"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:text="@string/step_folder_manual"
+                    style="@style/Widget.Aixfy.Button.Outlined" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- ============ Home ============ -->
+    <LinearLayout
+        android:id="@+id/home_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/toolbar_height"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/space_4"
+            android:paddingEnd="@dimen/space_2">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/home_title"
+                style="@style/Text.Aixfy.Title" />
+
+            <ImageButton
+                android:id="@+id/btn_menu"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/home_about"
+                android:src="@android:drawable/ic_menu_more"
+                android:tint="@color/aixfy_on_surface" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/txt_folder_path"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="@dimen/space_4"
+            android:paddingEnd="@dimen/space_4"
+            android:paddingBottom="@dimen/space_2"
+            android:ellipsize="middle"
+            android:singleLine="true"
+            style="@style/Text.Aixfy.Label" />
+
+        <ListView
+            android:id="@+id/list_projects"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:paddingStart="@dimen/space_4"
+            android:paddingEnd="@dimen/space_4" />
+
+        <TextView
+            android:id="@+id/txt_empty"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="@string/home_empty"
+            android:visibility="gone"
+            style="@style/Text.Aixfy.Body" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/fab_create"
+        android:layout_width="@dimen/fab_size"
+        android:layout_height="@dimen/fab_size"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="@dimen/space_4"
+        android:background="@drawable/bg_fab"
+        android:contentDescription="@string/home_create"
+        android:text="+"
+        android:textColor="@color/aixfy_on_primary"
+        android:textSize="28sp"
+        android:visibility="gone" />
+
+</FrameLayout>

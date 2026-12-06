@@ -1,0 +1,6 @@
+# Aixfy APK version. Read by `aixfy package-apk` (a --version-code
+# flag overrides versionCode for one build).
+# Bump rule: increment versionCode by 1 on every release; set
+# versionName to the release's version (1.0.0, 1.0.1, ...).
+versionCode=1
+versionName=1.0.0

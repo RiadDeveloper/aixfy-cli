@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gentle 220ms fade + slight rise used for activity transitions. -->
+<transitionSet xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="220">
+    <fade android:fadingMode="fade_in_out" />
+    <slide android:slideEdge="bottom" />
+</transitionSet>

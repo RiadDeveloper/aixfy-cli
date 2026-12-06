@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Aixfy" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">@color/aixfy_primary</item>
+        <item name="android:colorPrimaryDark">@color/aixfy_primary_dark</item>
+        <item name="android:colorAccent">@color/aixfy_secondary</item>
+        <item name="android:windowBackground">@color/aixfy_surface</item>
+        <item name="android:textColorPrimary">@color/aixfy_on_surface</item>
+        <item name="android:textColorSecondary">@color/aixfy_on_surface_variant</item>
+        <item name="android:statusBarColor">@color/aixfy_surface</item>
+        <item name="android:navigationBarColor">@color/aixfy_surface</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowContentTransitions">true</item>
+        <item name="android:windowEnterTransition">@transition/fade_slide</item>
+        <item name="android:windowExitTransition">@transition/fade_slide</item>
+    </style>
+</resources>

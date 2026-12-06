@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aixfy</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_title">Welcome to Aixfy</string>
+    <string name="onboarding_subtitle">Build App Inventor extensions right on your phone.</string>
+    <string name="step_storage_title">1 · Full file access</string>
+    <string name="step_storage_body">Aixfy runs the real CLI — git, javac, jar tools — so it needs real files on disk, not the storage picker\'s virtual URIs. Grant “Allow access to manage all files” in Settings.</string>
+    <string name="step_storage_button">Open Settings</string>
+    <string name="step_storage_granted">File access granted ✓</string>
+    <string name="step_notif_title">2 · Notifications</string>
+    <string name="step_notif_body">Long builds keep running in the background. Notifications let Aixfy tell you when a build finishes.</string>
+    <string name="step_notif_button">Allow notifications</string>
+    <string name="step_notif_granted">Notifications allowed ✓</string>
+    <string name="step_notif_skip">Skip</string>
+    <string name="step_folder_title">3 · Pick your projects folder</string>
+    <string name="step_folder_body">Every project lives under one folder you choose. Pick it once — you can change it later from the menu.</string>
+    <string name="step_folder_button">Choose folder</string>
+    <string name="step_folder_manual">Or type the path manually</string>
+    <string name="folder_manual_title">Projects folder path</string>
+    <string name="folder_manual_hint">/storage/emulated/0/AixfyProjects</string>
+    <string name="folder_invalid">That folder doesn\'t exist or isn\'t readable.</string>
+    <string name="folder_picked">Projects folder: %1$s</string>
+
+    <!-- Home -->
+    <string name="home_title">Projects</string>
+    <string name="home_empty">No projects yet.\nTap + to create your first extension.</string>
+    <string name="home_create">New project</string>
+    <string name="home_change_folder">Change projects folder</string>
+    <string name="home_about">About Aixfy</string>
+    <string name="project_language_unknown">Unknown language</string>
+    <string name="project_modified">Modified %1$s</string>
+    <string name="create_title">New extension project</string>
+    <string name="create_name">Project name</string>
+    <string name="create_name_hint">MyExtension</string>
+    <string name="create_package">Package name</string>
+    <string name="create_package_hint">com.example.myextension</string>
+    <string name="create_author">Author name</string>
+    <string name="create_author_hint">Your name</string>
+    <string name="create_language">Language</string>
+    <string name="create_button">Create project</string>
+    <string name="create_cancel">Cancel</string>
+    <string name="create_running">Creating project…</string>
+    <string name="create_failed">Create failed (exit %1$d)</string>
+    <string name="create_done">Project created</string>
+    <string name="field_required">This field is required.</string>
+    <string name="name_invalid">Letters, digits and underscore only, starting with a letter.</string>
+    <string name="package_invalid">Reverse-domain form, e.g. com.example.myextension</string>
+
+    <!-- Editor -->
+    <string name="editor_files">Files</string>
+    <string name="editor_empty_file">Select a file to view or edit it.</string>
+    <string name="editor_save">Save</string>
+    <string name="editor_saved">Saved</string>
+    <string name="editor_save_failed">Could not save the file.</string>
+    <string name="editor_build">Build</string>
+    <string name="editor_add_file">New file</string>
+    <string name="editor_add_folder">New folder</string>
+    <string name="editor_delete">Delete</string>
+    <string name="editor_delete_title">Delete %1$s?</string>
+    <string name="editor_delete_body">This cannot be undone.</string>
+    <string name="editor_delete_confirm">Delete</string>
+    <string name="editor_discard_title">Discard changes?</string>
+    <string name="editor_discard_body">You have unsaved edits in %1$s.</string>
+    <string name="editor_discard_confirm">Discard</string>
+    <string name="editor_new_name_hint">Name (e.g. Helper.java or util/)</string>
+    <string name="editor_new_title">Add to %1$s</string>
+    <string name="cancel">Cancel</string>
+    <string name="editor_open_failed">Could not open that file.</string>
+    <string name="editor_binary_file">Binary file — open it in another app.</string>
+
+    <!-- Build service -->
+    <string name="build_channel_name">Aixfy builds</string>
+    <string name="build_channel_desc">Shows progress while an extension build runs.</string>
+    <string name="build_notification_title">Building %1$s…</string>
+    <string name="build_notification_text">The build keeps running in the background.</string>
+</resources>
