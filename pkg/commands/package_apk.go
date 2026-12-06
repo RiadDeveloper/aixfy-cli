@@ -1,0 +1,1133 @@
+package commands
+
+import (
+	"archive/zip"
+	"context"
+	"encoding/xml"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"aixfy/pkg/services"
+
+	"github.com/spf13/cobra"
+)
+
+// `aixfy package-apk` — the hidden command that builds the Aixfy
+// Android app itself as a signed APK.
+//
+// Hidden on purpose (Hidden: true, and NOT in README): only the
+// owner builds this APK — the command name is not advertised,
+// and a release build additionally needs his signing keystore
+// (see the signing rules below). The app shell and the Termux
+// files it packages live under apk/ in the install tree; the
+// CLI binary it ships is the same binary this command runs
+// from, built for Android (GOOS=android GOARCH=arm64), so new
+// CLI commands appear in the app automatically — there is no
+// separate app-side command list to update.
+//
+// Pipeline (mirrors the proven `aixfy apk` pipeline in apk.go,
+// reusing its helpers wherever they fit — findBuildToolsPathForGOOS,
+// ensureApkKeystore, apkDexClasses, apkDirHasFiles, runTool,
+// apkJavaEnv, apkJavaArgs, tailLines, checkELFMatchesABI):
+//  1. template (shell manifest + Java + res, Termux files),
+//     CLI bundle zip, Gradle launcher jar
+//  2. Go Android binary -> lib/arm64-v8a/libaixfy.so
+//     (16 KB ELF alignment checked, like every shipped .so)
+//  3. aapt2 compile + link (writes R.java), javac shell + R.java,
+//     D8 dex
+//  4. assemble (linked package + dex + .so + assets), zipalign
+//     with the pure-Go implementation in zipalign.go, sign,
+//     verify (apksigner, zipalign -c, aapt2 badging, dex classes)
+//
+// Signing — there is NO unsigned build, ever:
+//   - --keystore <release keystore>: release-signed. Password
+//     from --keystore-pass or AIXFY_APK_KEYSTORE_PASS (flag
+//     wins); --key-pass defaults to the keystore password.
+//     The keystore itself is never committed (see
+//     apk/Aixfy APK/packaging/signing.md).
+//   - --debug: a debug keystore generated on first use at
+//     ~/.aixfy/apk-debug.keystore (outside the repo, same shape
+//     as the test APK's debug keystore) and reused after.
+//   - neither: the command refuses loudly, before building
+//     anything — a silent unsigned APK must never exist.
+//
+// Seam: this file (plus its test), the one registration line in
+// runner.go, the release.sh step, and docs under apk/ are the
+// only places that may mention this command — see
+// TestPackageApkSeam. Removing the APK means deleting apk/,
+// this file, the runner line and the release.sh step.
+
+// apkTemplateDirName is the folder under apk/ that holds the app
+// shell, the Termux files and the packaging notes.
+const apkTemplateDirName = "Aixfy APK"
+
+// packageApkTemplateEnv is how the app points the on-device CLI at
+// the template it extracted from the APK assets (TermuxSetup sets
+// it); the desktop path is the install-tree lookup below.
+const packageApkTemplateEnv = "AIXFY_APK_TEMPLATE"
+
+// packageApkGradleJar is the Gradle launcher jar shipped as an
+// asset so Gradle works on-device.
+const packageApkGradleJar = "aixfy-gradle-9.9.3.jar"
+
+// packageApkBundleName is the release bundle zip shipped as an
+// asset (the CLI input the app extracts).
+const packageApkBundleName = "aixfy-android-bundle.zip"
+
+var (
+	packageApkOutputFlag       string
+	packageApkKeystoreFlag     string
+	packageApkKeystorePassFlag string
+	packageApkKeyPassFlag      string
+	packageApkKeyAliasFlag     string
+	packageApkDebugFlag        bool
+	packageApkTemplateFlag     string
+	packageApkBundleFlag       string
+	packageApkVersionCodeFlag  int
+)
+
+// newPackageApkCmd builds the hidden `aixfy package-apk` command.
+// A fresh command is built per root command (like every other
+// subcommand in runner.go), so flag state never leaks between runs.
+func newPackageApkCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:    "package-apk",
+		Short:  "Builds the signed Aixfy Android app APK (hidden: only the owner builds this APK).",
+		Long:   "Builds the Aixfy Android app as a signed APK from the shell template under apk/ in the install tree, embedding the CLI itself (built for Android arm64) plus the CLI bundle zip, the Termux bootstrap and the Gradle launcher jar.\n\nSigning (one is required — there is no unsigned build):\n  --keystore <file>  release-sign with that keystore (password from --keystore-pass or AIXFY_APK_KEYSTORE_PASS)\n  --debug             debug-sign with a generated keystore at ~/.aixfy/apk-debug.keystore",
+		Hidden: true,
+		Args:   noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
+			cwd := getCwd()
+			fs, err := services.NewFileService(cwd, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lib, err := services.NewLibService(fs, lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			os.Exit(runPackageApkCommand(fs, lgr, lib, packageApkOptions{
+				output:       packageApkOutputFlag,
+				keystore:     packageApkKeystoreFlag,
+				keystorePass: packageApkKeystorePassFlag,
+				keyPass:      packageApkKeyPassFlag,
+				keyAlias:     packageApkKeyAliasFlag,
+				debug:        packageApkDebugFlag,
+				template:     packageApkTemplateFlag,
+				bundle:       packageApkBundleFlag,
+				versionCode:  packageApkVersionCodeFlag,
+			}))
+		},
+	}
+	cmd.Flags().StringVar(&packageApkOutputFlag, "output", "", "Write the APK to this path instead of out/aixfy.apk.")
+	cmd.Flags().StringVar(&packageApkKeystoreFlag, "keystore", "", "Release keystore to sign with (never committed; see apk/Aixfy APK/packaging/signing.md).")
+	cmd.Flags().StringVar(&packageApkKeystorePassFlag, "keystore-pass", "", "Release keystore password (or set AIXFY_APK_KEYSTORE_PASS).")
+	cmd.Flags().StringVar(&packageApkKeyPassFlag, "key-pass", "", "Key password (defaults to the keystore password).")
+	cmd.Flags().StringVar(&packageApkKeyAliasFlag, "key-alias", "AndroidKey", "Alias of the signing key in the keystore.")
+	cmd.Flags().BoolVar(&packageApkDebugFlag, "debug", false, "Sign with a generated debug keystore at ~/.aixfy/apk-debug.keystore instead of a release keystore.")
+	cmd.Flags().StringVar(&packageApkTemplateFlag, "template", "", "Shell template dir (default: apk/\"Aixfy APK\" under the install root).")
+	cmd.Flags().StringVar(&packageApkBundleFlag, "bundle", "", "CLI bundle zip to embed (default: the release bundle, dist-release/aixfy-android-bundle.zip).")
+	cmd.Flags().IntVar(&packageApkVersionCodeFlag, "version-code", 0, "versionCode for the APK (default: the one in apk/Aixfy APK/packaging/version.txt).")
+	return cmd
+}
+
+// packageApkOptions carries the parsed flags for the pipeline.
+type packageApkOptions struct {
+	output       string
+	keystore     string
+	keystorePass string
+	keyPass      string
+	keyAlias     string
+	debug        bool
+	template     string
+	bundle       string
+	versionCode  int
+}
+
+// runPackageApkCommand runs the pipeline and reports like
+// runApkCommand does: errors on stderr with the command name,
+// exit 0 only when a verified APK is on disk.
+func runPackageApkCommand(fs *services.FileService, lgr *services.Logger, lib *services.LibService, opts packageApkOptions) int {
+	outPath, err := buildPackageApk(fs, lib, opts)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "aixfy package-apk: %v\n", err)
+		return 1
+	}
+	_ = outPath
+	return 0
+}
+
+// packageApkManifest is the shell manifest reduced to what the
+// build and the verify step need: the package, the SDK range,
+// and every component class the dex must define.
+type packageApkManifest struct {
+	pkg        string
+	minSdk     int
+	targetSdk  int
+	classes    []string // fully-qualified activity/service/receiver/provider classes
+	launchable string   // MAIN/LAUNCHER activity, "" when the manifest declares none
+}
+
+// parsePackageApkManifest reads a shell AndroidManifest.xml.
+// Relative android:name values (".MainActivity", "MainActivity")
+// resolve against the manifest package, like aapt2 does.
+func parsePackageApkManifest(data []byte, source string) (*packageApkManifest, error) {
+	m := &packageApkManifest{minSdk: 1}
+	dec := xml.NewDecoder(strings.NewReader(string(data)))
+	var curActivity string
+	var curMain, curLauncher bool
+	inIntentFilter := false
+	seen := map[string]bool{}
+	addClass := func(name string) {
+		if name == "" {
+			return
+		}
+		fqcn := name
+		if strings.HasPrefix(name, ".") {
+			fqcn = m.pkg + name
+		} else if !strings.Contains(name, ".") {
+			fqcn = m.pkg + "." + name
+		}
+		if !seen[fqcn] {
+			seen[fqcn] = true
+			m.classes = append(m.classes, fqcn)
+		}
+	}
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot parse %s: %v", source, err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			attr := func(local string) string {
+				for _, a := range t.Attr {
+					if a.Name.Local == local {
+						return a.Value
+					}
+				}
+				return ""
+			}
+			switch t.Name.Local {
+			case "manifest":
+				m.pkg = attr("package")
+			case "uses-sdk":
+				if v := attr("minSdkVersion"); v != "" {
+					n, err := strconv.Atoi(v)
+					if err != nil {
+						return nil, fmt.Errorf("%s: minSdkVersion %q is not a number", source, v)
+					}
+					m.minSdk = n
+				}
+				if v := attr("targetSdkVersion"); v != "" {
+					n, err := strconv.Atoi(v)
+					if err != nil {
+						return nil, fmt.Errorf("%s: targetSdkVersion %q is not a number", source, v)
+					}
+					m.targetSdk = n
+				}
+			case "activity", "service", "receiver", "provider":
+				name := attr("name")
+				addClass(name)
+				if t.Name.Local == "activity" {
+					curActivity = name
+					if strings.HasPrefix(name, ".") {
+						curActivity = m.pkg + name
+					} else if !strings.Contains(name, ".") {
+						curActivity = m.pkg + "." + name
+					}
+					curMain, curLauncher = false, false
+				}
+			case "intent-filter":
+				inIntentFilter = true
+			case "action":
+				if inIntentFilter && attr("name") == "android.intent.action.MAIN" {
+					curMain = true
+				}
+			case "category":
+				if inIntentFilter && attr("name") == "android.intent.category.LAUNCHER" {
+					curLauncher = true
+				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "intent-filter":
+				inIntentFilter = false
+			case "activity":
+				if curMain && curLauncher && curActivity != "" {
+					m.launchable = curActivity
+				}
+				curActivity = ""
+			}
+		}
+	}
+	if m.pkg == "" {
+		return nil, fmt.Errorf("%s: no package attribute on <manifest> — the shell manifest must declare the app's package", source)
+	}
+	return m, nil
+}
+
+// parsePackageApkVersion reads packaging/version.txt
+// (versionCode=<int>, versionName=<string>, one per line).
+func parsePackageApkVersion(data []byte, source string) (int, string, error) {
+	code := 0
+	name := ""
+	seenCode, seenName := false, false
+	for i, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			return 0, "", fmt.Errorf("%s line %d: cannot parse %q — want key=value", source, i+1, line)
+		}
+		switch strings.TrimSpace(key) {
+		case "versionCode":
+			n, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil || n < 1 {
+				return 0, "", fmt.Errorf("%s line %d: versionCode %q is not a positive integer", source, i+1, value)
+			}
+			code, seenCode = n, true
+		case "versionName":
+			name = strings.TrimSpace(value)
+			if name == "" {
+				return 0, "", fmt.Errorf("%s line %d: versionName is empty", source, i+1)
+			}
+			seenName = true
+		default:
+			return 0, "", fmt.Errorf("%s line %d: unknown key %q (want versionCode or versionName)", source, i+1, strings.TrimSpace(key))
+		}
+	}
+	if !seenCode {
+		return 0, "", fmt.Errorf("%s: no versionCode — add `versionCode=<n>` (increment it per release)", source)
+	}
+	if !seenName {
+		return 0, "", fmt.Errorf("%s: no versionName — add `versionName=<name>`", source)
+	}
+	return code, name, nil
+}
+
+// packageApkTemplate is a resolved, validated shell template.
+type packageApkTemplate struct {
+	dir          string
+	manifest     *packageApkManifest
+	manifestPath string
+	javaFiles    []string
+	resDir       string // "" when the shell ships no res/
+	bootstrapZip string
+	firstRunSh   string
+	packagesTxt  string
+	versionCode  int
+	versionName  string
+}
+
+// resolvePackageApkTemplate resolves the template dir (--template
+// flag, else the AIXFY_APK_TEMPLATE env var the app sets on-device,
+// else apk/ in the install tree via the FileService lookup) and
+// validates every file the pipeline needs, failing loudly on the
+// first missing one — a build around a half-present template
+// must never produce an APK that looks complete.
+func resolvePackageApkTemplate(fs *services.FileService, templateFlag string, versionCodeFlag int) (*packageApkTemplate, error) {
+	dir := templateFlag
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv(packageApkTemplateEnv))
+	}
+	if dir == "" {
+		p, err := fs.ResolveFilePath("apk", apkTemplateDirName)
+		if err != nil {
+			return nil, fmt.Errorf("cannot find the app template (%q under the install root: %v) — pass --template, or restore apk/ from git", filepath.Join("apk", apkTemplateDirName), err)
+		}
+		dir = p
+	}
+	t := &packageApkTemplate{dir: dir}
+	manifestPath := filepath.Join(dir, "shell", "AndroidManifest.xml")
+	manifestData, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the shell manifest %s: %v — the template needs shell/AndroidManifest.xml", manifestPath, err)
+	}
+	t.manifestPath = manifestPath
+	m, err := parsePackageApkManifest(manifestData, manifestPath)
+	if err != nil {
+		return nil, err
+	}
+	t.manifest = m
+	// The shell Java: every *.java under shell/ and termux/
+	// (TermuxSetup.java lives under termux/ but is a shell
+	// class). Sorted, so the javac invocation is deterministic.
+	for _, sub := range []string{"shell", "termux"} {
+		root := filepath.Join(dir, sub)
+		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() && strings.HasSuffix(path, ".java") {
+				t.javaFiles = append(t.javaFiles, path)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("cannot list the shell Java under %s: %v", root, err)
+		}
+	}
+	sort.Strings(t.javaFiles)
+	if len(t.javaFiles) == 0 {
+		return nil, fmt.Errorf("the template at %s holds no shell Java (*.java under shell/ or termux/) — nothing to compile", dir)
+	}
+	if resDir := filepath.Join(dir, "shell", "res"); apkDirHasFiles(resDir) {
+		t.resDir = resDir
+	}
+	// The Termux files the shell reads out of assets at runtime
+	// (TermuxSetup.BOOTSTRAP_ASSET / FIRST_RUN_ASSET /
+	// PACKAGES_ASSET): all three must be present.
+	t.bootstrapZip = filepath.Join(dir, "termux", "bootstrap", "bootstrap-aarch64.zip")
+	if _, err := os.Stat(t.bootstrapZip); err != nil {
+		return nil, fmt.Errorf("cannot find the Termux bootstrap %s: %v — the template needs termux/bootstrap/bootstrap-aarch64.zip", t.bootstrapZip, err)
+	}
+	t.firstRunSh = filepath.Join(dir, "termux", "first-run.sh")
+	if _, err := os.Stat(t.firstRunSh); err != nil {
+		return nil, fmt.Errorf("cannot find %s: %v — the template needs termux/first-run.sh", t.firstRunSh, err)
+	}
+	t.packagesTxt = filepath.Join(dir, "termux", "packages.txt")
+	if _, err := os.Stat(t.packagesTxt); err != nil {
+		return nil, fmt.Errorf("cannot find %s: %v — the template needs termux/packages.txt", t.packagesTxt, err)
+	}
+	versionPath := filepath.Join(dir, "packaging", "version.txt")
+	versionData, err := os.ReadFile(versionPath)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read %s: %v — the template needs packaging/version.txt (versionCode + versionName)", versionPath, err)
+	}
+	code, name, err := parsePackageApkVersion(versionData, versionPath)
+	if err != nil {
+		return nil, err
+	}
+	if versionCodeFlag != 0 {
+		if versionCodeFlag < 1 {
+			return nil, fmt.Errorf("--version-code %d is not a positive integer", versionCodeFlag)
+		}
+		code = versionCodeFlag
+	}
+	t.versionCode, t.versionName = code, name
+	return t, nil
+}
+
+// resolvePackageApkBundle resolves the CLI bundle zip to embed:
+// an explicit --bundle, else the release bundle next to the
+// checkout (dist-release/) or at the install root.
+func resolvePackageApkBundle(fs *services.FileService, bundleFlag string) (string, error) {
+	if bundleFlag != "" {
+		if _, err := os.Stat(bundleFlag); err != nil {
+			return "", fmt.Errorf("cannot find the CLI bundle %s: %v", bundleFlag, err)
+		}
+		return bundleFlag, nil
+	}
+	tried := []string{}
+	for _, candidate := range []string{
+		filepath.Join(fs.Cwd, "dist-release", packageApkBundleName),
+	} {
+		tried = append(tried, candidate)
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate, nil
+		}
+	}
+	for _, sub := range [][]string{{packageApkBundleName}, {"dist-release", packageApkBundleName}} {
+		if p, err := fs.ResolveFilePath(sub...); err == nil {
+			return p, nil
+		} else {
+			tried = append(tried, filepath.Join(sub...))
+		}
+	}
+	return "", fmt.Errorf("cannot find the CLI bundle %s (checked: %s) — build it with ./scripts/release.sh --android-bundle, or pass --bundle", packageApkBundleName, strings.Join(tried, ", "))
+}
+
+// resolvePackageApkGradleJar resolves the Gradle launcher jar to
+// embed. A 1 KB-or-smaller file is a Git LFS pointer, not the
+// jar — fail fast naming `git lfs pull`, like release.sh does,
+// instead of shipping the pointer as an asset.
+func resolvePackageApkGradleJar(fs *services.FileService) (string, error) {
+	p, err := fs.ResolveFilePath("tools", packageApkGradleJar)
+	if err != nil {
+		return "", fmt.Errorf("cannot find the Gradle launcher jar tools/%s (%v) — restore it from git", packageApkGradleJar, err)
+	}
+	if fi, err := os.Stat(p); err != nil {
+		return "", fmt.Errorf("cannot stat the Gradle launcher jar %s: %v", p, err)
+	} else if fi.Size() <= 1000 {
+		return "", fmt.Errorf("the Gradle launcher jar %s is %d bytes — that is a Git LFS pointer, not the jar; run `git lfs pull` first", p, fi.Size())
+	}
+	return p, nil
+}
+
+// packageApkBundleHasEntry reports whether the bundle zip holds the
+// named entry. Bundles built after the release.sh change already
+// carry the Gradle launcher jar under tools/, so the standalone
+// asset is only needed for older bundles.
+func packageApkBundleHasEntry(bundlePath, name string) (bool, error) {
+	r, err := zip.OpenReader(bundlePath)
+	if err != nil {
+		return false, err
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		if f.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// collectPackageApkTemplateAssets walks the template tree for the
+// files the app needs on-device to rebuild itself (shell sources +
+// res, Termux files, packaging notes). They land in the APK under
+// assets/apk-template/; the app extracts them on first run
+// (TermuxSetup) and points AIXFY_APK_TEMPLATE at them, so
+// `aixfy package-apk` works on the phone too. The bootstrap zip is
+// skipped — it already ships as its own asset.
+func collectPackageApkTemplateAssets(templateDir string) ([]packageApkAsset, error) {
+	var assets []packageApkAsset
+	for _, sub := range []string{"shell", "termux", "packaging"} {
+		root := filepath.Join(templateDir, sub)
+		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(templateDir, path)
+			if err != nil {
+				return err
+			}
+			if sub == "termux" && strings.HasPrefix(rel, filepath.Join("termux", "bootstrap")) {
+				return nil
+			}
+			assets = append(assets, packageApkAsset{
+				name: filepath.ToSlash(filepath.Join("apk-template", rel)),
+				path: path,
+			})
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("cannot list the template files under %s: %v", root, err)
+		}
+	}
+	sort.Slice(assets, func(i, j int) bool { return assets[i].name < assets[j].name })
+	return assets, nil
+}
+
+// locatePackageApkTools resolves every tool the pipeline needs,
+// failing loudly on the first missing one. It is locateApkTools
+// minus the extension runtime jars (AndroidRuntime, kawa, the
+// support jars): the app shell compiles against android.jar
+// only, so a missing runtime jar must not fail this build.
+func locatePackageApkTools(fs *services.FileService, lib *services.LibService) (*apkTools, error) {
+	t := &apkTools{}
+	javaHome, err := fs.JavaHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("no JDK found (%v) — package-apk needs javac, java and keytool: install a JDK 17+ and set JAVA_HOME to it, or put java on PATH", err)
+	}
+	t.javaHome = javaHome
+	exeSuffix := ""
+	if runtime.GOOS == "windows" {
+		exeSuffix = ".exe"
+	}
+	t.javac = filepath.Join(javaHome, "bin", "javac"+exeSuffix)
+	if _, err := os.Stat(t.javac); err != nil {
+		return nil, fmt.Errorf("no javac in the JDK at %q — package-apk compiles the shell with javac: install a full JDK (not a JRE)", javaHome)
+	}
+	t.java = fs.JavaExe()
+	if t.java == "" {
+		return nil, fmt.Errorf("no java executable found for the JDK at %q — package-apk runs D8 and apksigner with java", javaHome)
+	}
+	t.keytool = filepath.Join(javaHome, "bin", "keytool"+exeSuffix)
+	if _, err := os.Stat(t.keytool); err != nil {
+		return nil, fmt.Errorf("no keytool in the JDK at %q — package-apk signs with keytool/apksigner: install a full JDK (not a JRE)", javaHome)
+	}
+	androidJar, err := lib.AndroidJarPath()
+	if err != nil {
+		return nil, fmt.Errorf("no android.jar found (%v) — package-apk compiles against the bundled Android SDK: restore platform/android-36/android.jar from git", err)
+	}
+	t.androidJar = androidJar
+	d8Jar, err := lib.R8Jar()
+	if err != nil {
+		return nil, fmt.Errorf("no D8 jar found (%v) — package-apk dexes with the bundled D8: restore optimizers/r8/d8.jar from git", err)
+	}
+	t.d8Jar = d8Jar
+	if aapt2, err := findBuildToolsBinary(fs, "aapt2", runtime.GOOS); err != nil {
+		return nil, err
+	} else {
+		t.aapt2 = aapt2
+	}
+	if zipalign, err := findBuildToolsBinary(fs, "zipalign", runtime.GOOS); err != nil {
+		return nil, err
+	} else {
+		t.zipalign = zipalign
+	}
+	// apksigner: the jar first (java -jar needs no java on
+	// PATH), the wrapper script as fallback.
+	if jar, err := findBuildToolsJar(fs, "apksigner.jar", runtime.GOOS); err == nil {
+		t.apksignerJar = jar
+	} else if script, err2 := findBuildToolsBinary(fs, "apksigner", runtime.GOOS); err2 == nil {
+		t.apksignerScript = script
+	} else {
+		return nil, err
+	}
+	return t, nil
+}
+
+// signPackageApk signs the zipaligned APK with the given
+// keystore and credentials — via `java -jar apksigner.jar` when
+// the jar is present, else the apksigner wrapper script. Unlike
+// signApk (debug keystore, fixed alias/password), the alias and
+// passwords are parameters: a release keystore has its own.
+func signPackageApk(tools *apkTools, keystorePath, alias, storePass, keyPass, inApk, outApk, workDir string, javaEnv []string) error {
+	common := []string{
+		"sign",
+		"--ks", keystorePath,
+		"--ks-key-alias", alias,
+		"--ks-pass", "pass:" + storePass,
+		"--key-pass", "pass:" + keyPass,
+		"--out", outApk,
+		inApk,
+	}
+	if tools.apksignerJar != "" {
+		args := apkJavaArgs(tools, workDir, "-jar", tools.apksignerJar)
+		args = append(args, common...)
+		if err := runTool(tools.java, args, javaEnv); err != nil {
+			return fmt.Errorf("apksigner failed to sign the APK: %v", err)
+		}
+		return nil
+	}
+	exe, args := apksignerScriptCmd(tools.apksignerScript, common)
+	if err := runTool(exe, args, javaEnv); err != nil {
+		return fmt.Errorf("apksigner failed to sign the APK: %v", err)
+	}
+	return nil
+}
+
+// verifyPackageApk checks the finished APK four ways, and fails
+// loudly on the first failure — an APK that fails any of these
+// is not reported as a success:
+//   - apksigner verify (the signature is valid),
+//   - zipalign -c -P 16 (the alignment survived signing: 4-byte
+//     for all entries, 16 KB for stored .so files),
+//   - aapt2 dump badging (package, versionCode and SDK versions
+//     are what the manifest + version.txt said, and the
+//     launchable activity is present),
+//   - the dex defines every component class the manifest declares.
+func verifyPackageApk(tools *apkTools, manifest *packageApkManifest, versionCode int, apkPath, workDir string, javaEnv []string) error {
+	if tools.apksignerJar != "" {
+		args := apkJavaArgs(tools, workDir, "-jar", tools.apksignerJar, "verify", "--verbose", apkPath)
+		out, err := runToolOutput(tools.java, args, javaEnv)
+		if err != nil {
+			return fmt.Errorf("apksigner verify failed on %s: %v", apkPath, err)
+		}
+		if !strings.Contains(out, "Verifies") {
+			return fmt.Errorf("apksigner verify did not confirm the signature on %s:\n%s", apkPath, out)
+		}
+	} else {
+		exe, args := apksignerScriptCmd(tools.apksignerScript, []string{"verify", "--verbose", apkPath})
+		if _, err := runToolOutput(exe, args, javaEnv); err != nil {
+			return fmt.Errorf("apksigner verify failed on %s: %v", apkPath, err)
+		}
+	}
+	if _, err := runToolOutput(tools.zipalign, []string{"-c", "-P", "16", "-v", "4", apkPath}, javaEnv); err != nil {
+		return fmt.Errorf("zipalign check failed on %s (the APK is not 4-byte aligned, or a .so is not 16 KB aligned): %v", apkPath, err)
+	}
+	badging, err := runToolOutput(tools.aapt2, []string{"dump", "badging", apkPath}, javaEnv)
+	if err != nil {
+		return fmt.Errorf("aapt2 dump badging failed on %s: %v", apkPath, err)
+	}
+	if !strings.Contains(badging, "package: name='"+manifest.pkg+"'") {
+		return fmt.Errorf("aapt2 dump badging says the APK package is not %s:\n%s", manifest.pkg, tailLines(badging, 10))
+	}
+	if !strings.Contains(badging, "versionCode='"+strconv.Itoa(versionCode)+"'") {
+		return fmt.Errorf("aapt2 dump badging says the APK versionCode is not %d:\n%s", versionCode, tailLines(badging, 10))
+	}
+	if !strings.Contains(badging, "minSdkVersion:'"+strconv.Itoa(manifest.minSdk)+"'") {
+		return fmt.Errorf("aapt2 dump badging says the APK minSdk is not %d:\n%s", manifest.minSdk, tailLines(badging, 10))
+	}
+	if manifest.targetSdk != 0 && !strings.Contains(badging, "targetSdkVersion:'"+strconv.Itoa(manifest.targetSdk)+"'") {
+		return fmt.Errorf("aapt2 dump badging says the APK targetSdk is not %d:\n%s", manifest.targetSdk, tailLines(badging, 10))
+	}
+	if manifest.launchable != "" && !strings.Contains(badging, "launchable-activity: name='"+manifest.launchable+"'") {
+		return fmt.Errorf("aapt2 dump badging finds no launchable %s activity in %s:\n%s", manifest.launchable, apkPath, tailLines(badging, 10))
+	}
+	classes, err := apkDexClasses(apkPath)
+	if err != nil {
+		return fmt.Errorf("cannot read the dex in %s: %v", apkPath, err)
+	}
+	for _, class := range manifest.classes {
+		if !classes[class] {
+			return fmt.Errorf("the dex in %s holds no %s class — the shell class did not make it into the APK", apkPath, class)
+		}
+	}
+	return nil
+}
+
+// findPackageApkModuleRoot finds the CLI module root (the dir
+// holding go.mod) by walking up from the working directory,
+// then from the running binary's directory. The Android binary
+// is built from that root: release.sh runs from the checkout,
+// so the first probe hits; a release binary run from its
+// install dir finds the checkout the same way.
+func findPackageApkModuleRoot() (string, error) {
+	starts := []string{}
+	if cwd, err := os.Getwd(); err == nil {
+		starts = append(starts, cwd)
+	}
+	if exe, err := os.Executable(); err == nil {
+		starts = append(starts, filepath.Dir(exe))
+	}
+	for _, start := range starts {
+		for dir := start; ; dir = filepath.Dir(dir) {
+			if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+				return dir, nil
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+		}
+	}
+	return "", fmt.Errorf("cannot find the CLI module root (no go.mod above the working directory or the running binary) — run package-apk from a checkout of the CLI source")
+}
+
+// runPackageApkToolDir is runTool with a working directory: the
+// Go build runs in the module root, not the caller's cwd.
+func runPackageApkToolDir(exe string, args []string, dir string, extraEnv []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), apkToolTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), extraEnv...)
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("%s timed out after %s — the tool produced no result in that time and was killed; it may be hung (a healthy run finishes well inside this limit)", filepath.Base(exe), apkToolTimeout)
+	}
+	if err != nil {
+		return fmt.Errorf("%s failed: %v\n%s", filepath.Base(exe), err, tailLines(string(out), 30))
+	}
+	return nil
+}
+
+// buildPackageApkGoBinary builds the CLI itself for Android
+// (GOOS=android GOARCH=arm64, CGO off) as libaixfy.so — the
+// native library the shell runs from its native library dir —
+// and applies the same 16 KB ELF alignment check every shipped
+// .so gets (checkELFMatchesABI).
+func buildPackageApkGoBinary(soPath string) error {
+	goExe, err := exec.LookPath("go")
+	if err != nil {
+		return fmt.Errorf("no `go` on PATH — package-apk builds the CLI for Android itself: install Go and put it on PATH")
+	}
+	moduleRoot, err := findPackageApkModuleRoot()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(soPath), 0755); err != nil {
+		return fmt.Errorf("cannot create the native-lib dir %s: %v", filepath.Dir(soPath), err)
+	}
+	env := []string{"GOOS=android", "GOARCH=arm64", "CGO_ENABLED=0"}
+	if err := runPackageApkToolDir(goExe, []string{"build", "-trimpath", "-ldflags", "-s -w", "-o", soPath, "."}, moduleRoot, env); err != nil {
+		return fmt.Errorf("go build of the Android CLI binary failed (module root %s): %v", moduleRoot, err)
+	}
+	if err := checkELFMatchesABI(soPath, "arm64-v8a"); err != nil {
+		return fmt.Errorf("the Android CLI binary %s failed the 16 KB ELF alignment check: %v", soPath, err)
+	}
+	return nil
+}
+
+// packageApkAsset is one file shipped as an APK asset: name is
+// the path inside the APK (under assets/), path is the file on disk.
+type packageApkAsset struct {
+	name string
+	path string
+}
+
+// assemblePackageApk writes the unsigned APK: every entry of the
+// linked .ap_ (manifest, resources.arsc, res/), then the dex
+// files, then the CLI native library STORED under
+// lib/arm64-v8a/, then the assets STORED (they are already
+// compressed zips/jar, and stored entries are what zipalign
+// aligns and the app mmaps). Entry timestamps are fixed
+// (1980-01-01) so two builds of the same inputs produce the same
+// bytes — like assembleApk.
+func assemblePackageApk(linkedApk, dexDir, soPath string, assets []packageApkAsset, outPath string) error {
+	fixedTime := time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
+	f, err := os.Create(outPath)
+	if err != nil {
+		return fmt.Errorf("cannot create %s: %v", outPath, err)
+	}
+	zw := zip.NewWriter(f)
+	fail := func(err error) error {
+		zw.Close()
+		f.Close()
+		return err
+	}
+	linked, err := zip.OpenReader(linkedApk)
+	if err != nil {
+		return fail(fmt.Errorf("cannot open the linked package %s: %v", linkedApk, err))
+	}
+	for _, entry := range linked.File {
+		if entry.FileInfo().IsDir() {
+			continue
+		}
+		rc, err := entry.Open()
+		if err != nil {
+			linked.Close()
+			return fail(fmt.Errorf("cannot read %q from the linked package: %v", entry.Name, err))
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			linked.Close()
+			return fail(fmt.Errorf("cannot read %q from the linked package: %v", entry.Name, err))
+		}
+		hdr := &zip.FileHeader{Name: entry.Name, Method: entry.Method, Modified: fixedTime}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			linked.Close()
+			return fail(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			linked.Close()
+			return fail(err)
+		}
+	}
+	linked.Close()
+	dexes, err := filepath.Glob(filepath.Join(dexDir, "*.dex"))
+	if err != nil {
+		return fail(err)
+	}
+	sort.Strings(dexes)
+	if len(dexes) == 0 {
+		return fail(fmt.Errorf("no dex file in %s — the shell has no code", dexDir))
+	}
+	for _, dex := range dexes {
+		data, err := os.ReadFile(dex)
+		if err != nil {
+			return fail(fmt.Errorf("cannot read dex %s: %v", dex, err))
+		}
+		hdr := &zip.FileHeader{Name: filepath.Base(dex), Method: zip.Deflate, Modified: fixedTime}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return fail(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			return fail(err)
+		}
+	}
+	writeStored := func(name, srcPath string) error {
+		data, err := os.ReadFile(srcPath)
+		if err != nil {
+			return fmt.Errorf("cannot read %s: %v", srcPath, err)
+		}
+		hdr := &zip.FileHeader{
+			Name:               name,
+			Method:             zip.Store,
+			CRC32:              crc32.ChecksumIEEE(data),
+			CompressedSize64:   uint64(len(data)),
+			UncompressedSize64: uint64(len(data)),
+			Modified:           fixedTime,
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(data)
+		return err
+	}
+	if err := writeStored("lib/arm64-v8a/libaixfy.so", soPath); err != nil {
+		return fail(fmt.Errorf("cannot add the CLI native library: %v", err))
+	}
+	for _, asset := range assets {
+		if err := writeStored("assets/"+asset.name, asset.path); err != nil {
+			return fail(fmt.Errorf("cannot add asset %s: %v", asset.name, err))
+		}
+	}
+	if err := zw.Close(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// buildPackageApk runs the whole pipeline inside a fresh temp
+// dir and writes the verified APK to opts.output (default
+// out/aixfy.apk). It returns the output path.
+func buildPackageApk(fs *services.FileService, lib *services.LibService, opts packageApkOptions) (string, error) {
+	// Signing is decided FIRST, before minutes of building:
+	// a refused signing mode must fail in seconds, and a build
+	// that ends unsigned must never exist.
+	storePass := strings.TrimSpace(opts.keystorePass)
+	if storePass == "" {
+		storePass = strings.TrimSpace(os.Getenv("AIXFY_APK_KEYSTORE_PASS"))
+	}
+	keyPass := strings.TrimSpace(opts.keyPass)
+	if keyPass == "" {
+		keyPass = storePass
+	}
+	keyAlias := opts.keyAlias
+	if keyAlias == "" {
+		keyAlias = "AndroidKey"
+	}
+	if opts.keystore != "" && opts.debug {
+		return "", fmt.Errorf("refusing to build: --keystore and --debug contradict each other — pass one signing mode, not both")
+	}
+	if opts.keystore == "" && !opts.debug {
+		return "", fmt.Errorf("refusing to build an unsigned APK: pass --keystore <release keystore> (with --keystore-pass or AIXFY_APK_KEYSTORE_PASS) or --debug for a debug-signed APK — there is no unsigned build")
+	}
+	if opts.keystore != "" {
+		if _, err := os.Stat(opts.keystore); err != nil {
+			return "", fmt.Errorf("cannot find the release keystore %s: %v", opts.keystore, err)
+		}
+		if storePass == "" {
+			return "", fmt.Errorf("refusing to build: --keystore needs its password — pass --keystore-pass or set AIXFY_APK_KEYSTORE_PASS (the password is never printed or stored)")
+		}
+	}
+	template, err := resolvePackageApkTemplate(fs, opts.template, opts.versionCode)
+	if err != nil {
+		return "", err
+	}
+	bundlePath, err := resolvePackageApkBundle(fs, opts.bundle)
+	if err != nil {
+		return "", err
+	}
+	// The Gradle launcher jar ships as its own asset only when the
+	// bundle does not already carry it (bundles built before the
+	// release.sh change that keeps tools/ in the bundle have no
+	// copy — the released v1.0.0 bundle is one of those).
+	bundleHasGradle, err := packageApkBundleHasEntry(bundlePath, "tools/"+packageApkGradleJar)
+	if err != nil {
+		return "", fmt.Errorf("cannot read the CLI bundle %s: %v", bundlePath, err)
+	}
+	var gradleJar string
+	if !bundleHasGradle {
+		gradleJar, err = resolvePackageApkGradleJar(fs)
+		if err != nil {
+			return "", err
+		}
+	}
+	tools, err := locatePackageApkTools(fs, lib)
+	if err != nil {
+		return "", err
+	}
+	outPath := opts.output
+	if outPath == "" {
+		outPath = filepath.Join(fs.Cwd, "out", "aixfy.apk")
+	}
+	workDir, err := os.MkdirTemp("", "aixfy-package-apk-*")
+	if err != nil {
+		return "", fmt.Errorf("cannot create the build work dir: %v", err)
+	}
+	defer os.RemoveAll(workDir)
+	javaEnv := apkJavaEnv(tools, workDir)
+	fmt.Printf("Building Aixfy APK for %s (versionCode %d, versionName %s)\n", template.manifest.pkg, template.versionCode, template.versionName)
+
+	// 1. The CLI itself, built for Android arm64.
+	soPath := filepath.Join(workDir, "jni", "arm64-v8a", "libaixfy.so")
+	if err := buildPackageApkGoBinary(soPath); err != nil {
+		return "", err
+	}
+
+	// 2. Resources: aapt2 compile (when the shell has res/),
+	// then aapt2 link, which writes the app's R.java and the
+	// linked package.
+	var resZips []string
+	if template.resDir != "" {
+		resZip := filepath.Join(workDir, "res.zip")
+		if err := runTool(tools.aapt2, []string{"compile", "--dir", template.resDir, "-o", resZip, "--no-crunch"}, javaEnv); err != nil {
+			return "", fmt.Errorf("aapt2 compile failed on the shell resources in %s: %v", template.resDir, err)
+		}
+		resZips = append(resZips, resZip)
+	}
+	genDir := filepath.Join(workDir, "gen")
+	if err := os.MkdirAll(genDir, 0755); err != nil {
+		return "", fmt.Errorf("cannot create R.java dir %s: %v", genDir, err)
+	}
+	symbolsFile := filepath.Join(workDir, "R.txt")
+	linkedApk := filepath.Join(workDir, "app.ap_")
+	linkArgs := []string{
+		"link",
+		"-o", linkedApk,
+		"-I", tools.androidJar,
+		"--java", genDir,
+		"--output-text-symbols", symbolsFile,
+		"--version-code", strconv.Itoa(template.versionCode),
+		"--version-name", template.versionName,
+	}
+	for _, z := range resZips {
+		linkArgs = append(linkArgs, "-R", z)
+	}
+	linkArgs = append(linkArgs,
+		"--manifest", template.manifestPath,
+		"--auto-add-overlay",
+		"--no-version-vectors",
+		"--no-auto-version",
+		"--no-version-transitions",
+		"--no-resource-deduping",
+	)
+	if err := runTool(tools.aapt2, linkArgs, javaEnv); err != nil {
+		return "", fmt.Errorf("aapt2 link failed on the shell app: %v", err)
+	}
+
+	// 3. Compile the shell Java plus the generated R.java.
+	classesDir := filepath.Join(workDir, "classes")
+	if err := os.MkdirAll(classesDir, 0755); err != nil {
+		return "", fmt.Errorf("cannot create classes dir %s: %v", classesDir, err)
+	}
+	var rJava []string
+	err = filepath.WalkDir(genDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".java") {
+			rJava = append(rJava, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("cannot list the generated R.java files in %s: %v", genDir, err)
+	}
+	if len(rJava) == 0 {
+		return "", fmt.Errorf("aapt2 link wrote no R.java under %s — the shell Java references R, so the build cannot continue", genDir)
+	}
+	javacArgs := []string{"-encoding", "UTF-8", "-cp", tools.androidJar, "-d", classesDir}
+	javacArgs = append(javacArgs, template.javaFiles...)
+	javacArgs = append(javacArgs, rJava...)
+	if err := runTool(tools.javac, javacArgs, javaEnv); err != nil {
+		return "", fmt.Errorf("javac failed on the shell Java: %v", err)
+	}
+
+	// 4. D8 dex.
+	dexDir := filepath.Join(workDir, "dex")
+	if err := os.MkdirAll(dexDir, 0755); err != nil {
+		return "", fmt.Errorf("cannot create dex dir %s: %v", dexDir, err)
+	}
+	var classFiles []string
+	err = filepath.WalkDir(classesDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".class") {
+			classFiles = append(classFiles, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("cannot list the shell classes in %s: %v", classesDir, err)
+	}
+	if len(classFiles) == 0 {
+		return "", fmt.Errorf("javac produced no classes in %s — the shell has no code", classesDir)
+	}
+	d8Args := apkJavaArgs(tools, workDir,
+		"-Xmx2048M", "-Xss8m",
+		"-cp", tools.d8Jar,
+		"com.android.tools.r8.D8",
+		"--lib", tools.androidJar,
+		"--output", dexDir,
+		"--min-api", strconv.Itoa(template.manifest.minSdk),
+	)
+	d8Args = append(d8Args, classFiles...)
+	if err := runTool(tools.java, d8Args, javaEnv); err != nil {
+		return "", fmt.Errorf("D8 failed while dexing the shell app: %v", err)
+	}
+
+	// 5. Assemble, zipalign (pure Go), sign.
+	unsignedApk := filepath.Join(workDir, "unsigned.apk")
+	assets := []packageApkAsset{
+		{name: "cli/" + packageApkBundleName, path: bundlePath},
+		{name: "termux/bootstrap-aarch64.zip", path: template.bootstrapZip},
+		{name: "termux/first-run.sh", path: template.firstRunSh},
+		{name: "termux/packages.txt", path: template.packagesTxt},
+	}
+	if gradleJar != "" {
+		assets = append(assets, packageApkAsset{name: "tools/" + packageApkGradleJar, path: gradleJar})
+	}
+	// The template itself, so the app can rebuild itself
+	// on-device (see collectPackageApkTemplateAssets).
+	templateAssets, err := collectPackageApkTemplateAssets(template.dir)
+	if err != nil {
+		return "", err
+	}
+	assets = append(assets, templateAssets...)
+	if err := assemblePackageApk(linkedApk, dexDir, soPath, assets, unsignedApk); err != nil {
+		return "", err
+	}
+	alignedApk := filepath.Join(workDir, "aligned.apk")
+	if err := zipAlignFile(unsignedApk, alignedApk); err != nil {
+		return "", fmt.Errorf("zipalign failed on the Aixfy APK: %v", err)
+	}
+	signedApk := filepath.Join(workDir, "signed.apk")
+	if opts.debug {
+		// The debug keystore lives OUTSIDE the repo on
+		// purpose (never committed, never a release key):
+		// one shared keystore under ~/.aixfy keeps the
+		// same signature across rebuilds.
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("cannot find the home directory for the debug keystore: %v", err)
+		}
+		keystorePath := filepath.Join(home, ".aixfy", "apk-debug.keystore")
+		if err := os.MkdirAll(filepath.Dir(keystorePath), 0755); err != nil {
+			return "", fmt.Errorf("cannot create the debug keystore dir %s: %v", filepath.Dir(keystorePath), err)
+		}
+		if err := ensureApkKeystore(tools, keystorePath, workDir, javaEnv); err != nil {
+			// A concurrent first run may have created it
+			// between the stat and the keytool call: the
+			// file existing now means the keystore is
+			// usable, whatever the error said.
+			if _, statErr := os.Stat(keystorePath); statErr != nil {
+				return "", err
+			}
+		}
+		if err := signPackageApk(tools, keystorePath, "AndroidKey", "android", "android", alignedApk, signedApk, workDir, javaEnv); err != nil {
+			return "", err
+		}
+		fmt.Printf("Signed with the DEBUG keystore at %s — do not distribute this APK as a release.\n", keystorePath)
+	} else {
+		if err := signPackageApk(tools, opts.keystore, keyAlias, storePass, keyPass, alignedApk, signedApk, workDir, javaEnv); err != nil {
+			return "", err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
+		return "", fmt.Errorf("cannot create output dir %s: %v", filepath.Dir(outPath), err)
+	}
+	if err := copyFileBytes(signedApk, outPath); err != nil {
+		return "", fmt.Errorf("cannot write the Aixfy APK to %s: %v", outPath, err)
+	}
+
+	// 6. Verify the finished APK — and only then report
+	// success. A verification failure here means the file in
+	// out/ is not shippable, so it is removed again.
+	if err := verifyPackageApk(tools, template.manifest, template.versionCode, outPath, workDir, javaEnv); err != nil {
+		_ = os.Remove(outPath)
+		return "", err
+	}
+	fi, _ := os.Stat(outPath)
+	fmt.Printf("Aixfy APK: %s (%d bytes)\n", outPath, fi.Size())
+	signed := "release-signed"
+	if opts.debug {
+		signed = "debug-signed"
+	}
+	fmt.Printf("  package %s, versionCode %d, versionName %s, %s, zipaligned\n", template.manifest.pkg, template.versionCode, template.versionName, signed)
+	fmt.Println("Verified: apksigner signature OK, zipalign OK, badging OK, every manifest class is in the dex.")
+	fmt.Println("Not verified: installing and launching on a phone — install it and check the app opens and the CLI runs.")
+	return outPath, nil
+}

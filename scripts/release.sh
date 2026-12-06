@@ -337,9 +337,10 @@ jarsec_verify_manifest "$OUT_DIR/$TOOLS_MANIFEST"
 #                          (libandroid-shmem/spawn, libiconv — the
 #                          Termux libs libjvm.so links against)
 #   platform/ runtime/ compilers/ optimizers/ tools/
-#                          the tool tree, MINUS the 140 MB Gradle
-#                          launcher jar (Maven-only in Phase 1;
-#                          Gradle-on-device is a later phase)
+#                          the tool tree, INCLUDING the 140 MB
+#                          Gradle launcher jar (Gradle works
+#                          on-device in the Termux-like shell now,
+#                          so the bundle grows ~134 MB)
 #   tools/aixfy-jvm-runner the native JVM bridge (NDK clang, arm64)
 #   tools/deannotate/      the precompiled Deannotate class
 #   tools/strip-debug/     the precompiled StripDebug class
@@ -385,7 +386,6 @@ if $ANDROID_BUNDLE; then
   for sub in platform runtime compilers optimizers tools; do
     cp -R "$sub" "$BUNDLE_STAGE/"
   done
-  rm -f "$BUNDLE_STAGE/tools/aixfy-gradle-9.9.3.jar"
   # The android binary, from the archive built above. OUT_DIR is
   # relative to the repo root, so resolve it to an absolute path
   # before changing directory (a relative path breaks after cd).
@@ -606,6 +606,44 @@ else
   echo "Warning: unzip not found — skipping the archive smoke test."
 fi
 
+# Aixfy Android app APK: built from the freshly smoke-tested Linux
+# binary (the release binary, extracted above) with the hidden
+# `aixfy package-apk` command — the APK embeds that same binary
+# built for Android arm64, the bundle above, the Termux bootstrap
+# and the Gradle launcher jar. It is built only with the bundle
+# (--android-bundle): without the bundle there is nothing to
+# embed, so a plain release has no APK step. The finished APK
+# joins the release assets below (with its .sha256), next to the
+# OS archives.
+# Signing: the release keystore (signing/apk-release.keystore,
+# never committed — see apk/Aixfy APK/packaging/signing.md) signs
+# the release; its password comes from AIXFY_APK_KEYSTORE_PASS.
+# Without the keystore the APK is debug-signed and MUST NOT be
+# distributed as a release — the warning below says so loudly,
+# and the file still ships so the owner can install and test it
+# now and release-sign it later. --dry-run prints the step and
+# builds nothing, like the publish below.
+APK_ASSET=""
+if $ANDROID_BUNDLE; then
+  APK_OUT="$OUT_DIR/aixfy-android-$VERSION.apk"
+  if $DRY_RUN; then
+    echo "Dry run — would build the Aixfy APK at $APK_OUT (package-apk not run)."
+  elif [ -z "${SMOKE_DIR:-}" ] || [ ! -x "$SMOKE_DIR/extract/aixfy" ]; then
+    echo "Warning: no smoke-tested Linux binary to build the Aixfy APK from (unzip was not found, so the smoke test never extracted one) — skipping the APK step; the release itself is unaffected." >&2
+  else
+    echo "Building the Aixfy APK ..."
+    if [ -f signing/apk-release.keystore ]; then
+      "$SMOKE_DIR/extract/aixfy" package-apk --output "$APK_OUT" --bundle "$OUT_DIR/$BUNDLE_ARCHIVE" --keystore signing/apk-release.keystore
+    else
+      echo "WARNING: no release keystore at signing/apk-release.keystore — building a DEBUG-signed Aixfy APK. Do NOT distribute this APK as a release; re-run package-apk with the release keystore (see apk/Aixfy APK/packaging/signing.md) before shipping it." >&2
+      "$SMOKE_DIR/extract/aixfy" package-apk --output "$APK_OUT" --bundle "$OUT_DIR/$BUNDLE_ARCHIVE" --debug
+    fi
+    echo "$(sha256_file "$APK_OUT")  aixfy-android-$VERSION.apk" > "$APK_OUT.sha256"
+    APK_ASSET="$APK_OUT"
+    echo "  aixfy apk: $(wc -c < "$APK_OUT" | tr -d ' ') bytes"
+  fi
+fi
+
 ls -la "$OUT_DIR"
 
 if $DRY_RUN; then
@@ -799,6 +837,9 @@ RELEASE_ASSETS+=(
 )
 if [ "${#BUNDLE_ASSETS[@]}" -gt 0 ]; then
   RELEASE_ASSETS+=("${BUNDLE_ASSETS[@]}")
+fi
+if [ -n "$APK_ASSET" ]; then
+  RELEASE_ASSETS+=("$APK_ASSET" "$APK_ASSET.sha256")
 fi
 gh release create "$VERSION" \
   "${RELEASE_ASSETS[@]}" \

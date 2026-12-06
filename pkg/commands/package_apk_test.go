@@ -1,0 +1,552 @@
+package commands
+
+import (
+	"archive/zip"
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"aixfy/pkg/services"
+)
+
+// Fixture shell template: a minimal but complete template dir
+// (manifest + one shell activity + res + Termux files +
+// version.txt) in a temp dir, so template resolution and the
+// signing refusals can be tested without the real apk/ tree.
+func writePackageApkFixtureTemplate(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	manifest := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.shelltest">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
+    <application android:label="Shell">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name="com.example.shelltest.SecondActivity" android:exported="false" />
+        <service android:name=".ShellService" android:exported="false" />
+    </application>
+</manifest>
+`
+	writePackageApkFixtureFile(t, dir, "shell/AndroidManifest.xml", manifest)
+	writePackageApkFixtureFile(t, dir, "shell/MainActivity.java", "package com.example.shelltest;\npublic class MainActivity {}\n")
+	writePackageApkFixtureFile(t, dir, "shell/res/values/strings.xml", "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources><string name=\"app_name\">Shell</string></resources>\n")
+	writePackageApkFixtureFile(t, dir, "termux/TermuxSetup.java", "package com.example.shelltest;\npublic class TermuxSetup {}\n")
+	writePackageApkFixtureFile(t, dir, "termux/bootstrap/bootstrap-aarch64.zip", "PK\x03\x04fake bootstrap")
+	writePackageApkFixtureFile(t, dir, "termux/first-run.sh", "#!/bin/bash\necho hi\n")
+	writePackageApkFixtureFile(t, dir, "termux/packages.txt", "clang\ncmake\n")
+	writePackageApkFixtureFile(t, dir, "packaging/version.txt", "versionCode=1\nversionName=1.0.0\n")
+	return dir
+}
+
+func writePackageApkFixtureFile(t *testing.T, dir, rel, content string) {
+	t.Helper()
+	p := filepath.Join(dir, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testPackageApkFileService(t *testing.T) *services.FileService {
+	t.Helper()
+	fs, err := services.NewFileService(t.TempDir(), services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	return fs
+}
+
+func TestPackageApkManifestParse(t *testing.T) {
+	dir := writePackageApkFixtureTemplate(t)
+	data, err := os.ReadFile(filepath.Join(dir, "shell", "AndroidManifest.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := parsePackageApkManifest(data, "AndroidManifest.xml")
+	if err != nil {
+		t.Fatalf("parsePackageApkManifest: %v", err)
+	}
+	if m.pkg != "com.example.shelltest" {
+		t.Errorf("package = %q, want com.example.shelltest", m.pkg)
+	}
+	if m.minSdk != 24 || m.targetSdk != 36 {
+		t.Errorf("SDKs = %d/%d, want 24/36", m.minSdk, m.targetSdk)
+	}
+	if m.launchable != "com.example.shelltest.MainActivity" {
+		t.Errorf("launchable = %q, want com.example.shelltest.MainActivity", m.launchable)
+	}
+	want := []string{
+		"com.example.shelltest.MainActivity",
+		"com.example.shelltest.SecondActivity",
+		"com.example.shelltest.ShellService",
+	}
+	if len(m.classes) != len(want) {
+		t.Fatalf("classes = %v, want %v", m.classes, want)
+	}
+	for i, c := range want {
+		if m.classes[i] != c {
+			t.Errorf("classes[%d] = %q, want %q", i, m.classes[i], c)
+		}
+	}
+	// No package: loud, not a silent empty package.
+	if _, err := parsePackageApkManifest([]byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android"></manifest>`), "bad.xml"); err == nil {
+		t.Error("a manifest with no package must fail")
+	}
+	// Bad SDK number: loud.
+	if _, err := parsePackageApkManifest([]byte(`<manifest package="com.x"><uses-sdk android:minSdkVersion="xx" /></manifest>`), "bad.xml"); err == nil {
+		t.Error("a manifest with a non-numeric minSdk must fail")
+	}
+}
+
+func TestPackageApkVersionParse(t *testing.T) {
+	code, name, err := parsePackageApkVersion([]byte("# comment\nversionCode=3\nversionName=1.0.1\n"), "version.txt")
+	if err != nil {
+		t.Fatalf("parsePackageApkVersion: %v", err)
+	}
+	if code != 3 || name != "1.0.1" {
+		t.Errorf("got (%d, %q), want (3, \"1.0.1\")", code, name)
+	}
+	for _, bad := range []string{
+		"versionName=1.0.0\n",            // no versionCode
+		"versionCode=1\n",                // no versionName
+		"versionCode=0\nversionName=x\n", // not positive
+		"versionCode=abc\nversionName=x\n",
+		"versionCode=1\nversionName=\n",
+		"versionCode=1\nversionName=x\nbogus=1\n", // unknown key
+		"not-key-value\n",
+	} {
+		if _, _, err := parsePackageApkVersion([]byte(bad), "version.txt"); err == nil {
+			t.Errorf("version file %q must fail", bad)
+		}
+	}
+}
+
+func TestPackageApkTemplateResolve(t *testing.T) {
+	dir := writePackageApkFixtureTemplate(t)
+	fs := testPackageApkFileService(t)
+	tpl, err := resolvePackageApkTemplate(fs, dir, 0)
+	if err != nil {
+		t.Fatalf("resolvePackageApkTemplate: %v", err)
+	}
+	if tpl.manifest.pkg != "com.example.shelltest" {
+		t.Errorf("package = %q", tpl.manifest.pkg)
+	}
+	if tpl.versionCode != 1 || tpl.versionName != "1.0.0" {
+		t.Errorf("version = (%d, %q), want (1, \"1.0.0\")", tpl.versionCode, tpl.versionName)
+	}
+	if len(tpl.javaFiles) != 2 {
+		t.Errorf("java files = %d, want 2 (shell + termux)", len(tpl.javaFiles))
+	}
+	if tpl.resDir == "" {
+		t.Error("fixture res/ must be detected")
+	}
+	// --version-code overrides the file.
+	tpl, err = resolvePackageApkTemplate(fs, dir, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tpl.versionCode != 7 {
+		t.Errorf("--version-code override = %d, want 7", tpl.versionCode)
+	}
+	if _, err := resolvePackageApkTemplate(fs, dir, -1); err == nil {
+		t.Error("a negative --version-code must fail")
+	}
+	// Missing manifest: loud, naming the file.
+	noManifest := t.TempDir()
+	if _, err := resolvePackageApkTemplate(fs, noManifest, 0); err == nil || !strings.Contains(err.Error(), "AndroidManifest.xml") {
+		t.Errorf("missing manifest must fail naming AndroidManifest.xml, got: %v", err)
+	}
+	// Missing bootstrap: loud, naming the file.
+	noBootstrap := writePackageApkFixtureTemplate(t)
+	if err := os.Remove(filepath.Join(noBootstrap, "termux", "bootstrap", "bootstrap-aarch64.zip")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolvePackageApkTemplate(fs, noBootstrap, 0); err == nil || !strings.Contains(err.Error(), "bootstrap-aarch64.zip") {
+		t.Errorf("missing bootstrap must fail naming bootstrap-aarch64.zip, got: %v", err)
+	}
+}
+
+// The command is hidden: `./aixfy --help` must not list it, but
+// `./aixfy package-apk --help` must work.
+func TestPackageApkHidden(t *testing.T) {
+	root := newRootCmd()
+	cmd, _, err := root.Find([]string{"package-apk"})
+	if err != nil {
+		t.Fatalf("root.Find(package-apk): %v", err)
+	}
+	if cmd == nil || cmd.Name() != "package-apk" {
+		t.Fatalf("package-apk not in the command tree (found %v)", cmd)
+	}
+	if !cmd.Hidden {
+		t.Error("package-apk must be Hidden")
+	}
+	var help bytes.Buffer
+	root.SetOut(&help)
+	root.SetArgs([]string{"--help"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("aixfy --help: %v", err)
+	}
+	if strings.Contains(help.String(), "package-apk") {
+		t.Errorf("aixfy --help lists package-apk:\n%s", help.String())
+	}
+	sub := newRootCmd()
+	var subHelp bytes.Buffer
+	sub.SetOut(&subHelp)
+	sub.SetErr(&subHelp)
+	sub.SetArgs([]string{"package-apk", "--help"})
+	if err := sub.Execute(); err != nil {
+		t.Fatalf("aixfy package-apk --help: %v", err)
+	}
+	if !strings.Contains(subHelp.String(), "package-apk") {
+		t.Errorf("package-apk --help does not describe the command:\n%s", subHelp.String())
+	}
+}
+
+// Signing is decided before anything builds: no keystore and no
+// --debug refuses in seconds, naming the two options — it must
+// never start a build that ends unsigned.
+func TestPackageApkSignRefusal(t *testing.T) {
+	t.Setenv("AIXFY_APK_KEYSTORE_PASS", "")
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := writePackageApkFixtureTemplate(t)
+	_, err = buildPackageApk(fs, lib, packageApkOptions{template: fixture})
+	if err == nil || !strings.Contains(err.Error(), "unsigned") {
+		t.Errorf("no signing mode must refuse as unsigned, got: %v", err)
+	}
+	_, err = buildPackageApk(fs, lib, packageApkOptions{template: fixture, keystore: "x.keystore", debug: true})
+	if err == nil || !strings.Contains(err.Error(), "contradict") {
+		t.Errorf("--keystore + --debug must refuse as contradictory, got: %v", err)
+	}
+	ks := filepath.Join(dir, "release.keystore")
+	if err := os.WriteFile(ks, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = buildPackageApk(fs, lib, packageApkOptions{template: fixture, keystore: ks})
+	if err == nil || !strings.Contains(err.Error(), "password") {
+		t.Errorf("--keystore without a password must refuse, got: %v", err)
+	}
+	_, err = buildPackageApk(fs, lib, packageApkOptions{template: fixture, keystore: filepath.Join(dir, "missing.keystore"), keystorePass: "secret"})
+	if err == nil || !strings.Contains(err.Error(), "missing.keystore") {
+		t.Errorf("a missing --keystore file must fail naming it, got: %v", err)
+	}
+}
+
+// termuxLikeEnv: the marker alone is enough; otherwise Termux
+// itself counts only with a real java on PATH.
+func TestTermuxLikeEnv(t *testing.T) {
+	binDir := t.TempDir()
+	writeFakeExe(t, binDir, "java", fakeExeBehavior{})
+	t.Setenv("AIXFY_TERMUX_ENV", "")
+	t.Setenv("TERMUX_VERSION", "")
+	t.Setenv("PREFIX", "/usr")
+	if termuxLikeEnv() {
+		t.Error("a plain desktop machine must not be Termux-like")
+	}
+	t.Setenv("AIXFY_TERMUX_ENV", "1")
+	if !termuxLikeEnv() {
+		t.Error("AIXFY_TERMUX_ENV=1 must be Termux-like")
+	}
+	t.Setenv("AIXFY_TERMUX_ENV", "")
+	t.Setenv("TERMUX_VERSION", "0.118.0")
+	t.Setenv("PATH", binDir)
+	if !termuxLikeEnv() {
+		t.Error("Termux with a real java on PATH must be Termux-like")
+	}
+	t.Setenv("PATH", t.TempDir())
+	if termuxLikeEnv() {
+		t.Error("Termux with no java on PATH must not be Termux-like")
+	}
+}
+
+func TestFindTermuxToolchainFile(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("AIXFY_HOME", "")
+	if got := findTermuxToolchainFile(); got != "" {
+		t.Errorf("no apk/ tree, got %q", got)
+	}
+	// Found by file name alone, however deep under apk/ it sits.
+	want := filepath.Join(root, "apk", "Aixfy APK", "termux", "cmake", "aarch64-termux.cmake")
+	if err := os.MkdirAll(filepath.Dir(want), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, []byte("# toolchain"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := findTermuxToolchainFile(); got != want {
+		t.Errorf("findTermuxToolchainFile = %q, want %q", got, want)
+	}
+}
+
+func TestTermuxPrefix(t *testing.T) {
+	t.Setenv("TERMUX_PREFIX", "")
+	t.Setenv("PREFIX", "")
+	if got := termuxPrefix(); got != "" {
+		t.Errorf("no prefix set, got %q", got)
+	}
+	t.Setenv("PREFIX", "/data/data/com.termux/files/usr")
+	if got := termuxPrefix(); got != "/data/data/com.termux/files/usr" {
+		t.Errorf("PREFIX fallback = %q", got)
+	}
+	t.Setenv("TERMUX_PREFIX", "/other/prefix")
+	if got := termuxPrefix(); got != "/other/prefix" {
+		t.Errorf("TERMUX_PREFIX must win over PREFIX, got %q", got)
+	}
+}
+
+// checkTermuxEnv: no java fails, java without native tools warns,
+// java + clang + cmake passes.
+func TestCheckTermuxEnv(t *testing.T) {
+	d := testDoctorCommand(t, t.TempDir())
+	// Build every fake FIRST, while `go` is still on PATH.
+	fullDir := t.TempDir()
+	writeFakeExe(t, fullDir, "java", fakeExeBehavior{Stderr: "openjdk version \"17.0.9\" 2023-10-17"})
+	writeFakeExe(t, fullDir, "clang", fakeExeBehavior{})
+	writeFakeExe(t, fullDir, "cmake", fakeExeBehavior{})
+	javaOnlyDir := t.TempDir()
+	writeFakeExe(t, javaOnlyDir, "java", fakeExeBehavior{Stderr: "openjdk version \"17.0.9\" 2023-10-17"})
+
+	t.Setenv("PATH", t.TempDir())
+	check := d.checkTermuxEnv()
+	if check.status != "fail" {
+		t.Fatalf("no java: expected fail, got %+v", check)
+	}
+	if !strings.Contains(check.fix, "pkg install openjdk-17") {
+		t.Fatalf("no-java fix must name the Termux install, got: %q", check.fix)
+	}
+
+	t.Setenv("PATH", javaOnlyDir)
+	check = d.checkTermuxEnv()
+	if check.status != "warn" {
+		t.Fatalf("java without native tools: expected warn, got %+v", check)
+	}
+	if !strings.Contains(check.detail, "clang") || !strings.Contains(check.detail, "cmake") {
+		t.Fatalf("warn detail must name the missing tools, got: %q", check.detail)
+	}
+
+	t.Setenv("PATH", fullDir)
+	check = d.checkTermuxEnv()
+	if check.status != "ok" {
+		t.Fatalf("java + clang + cmake: expected ok, got %+v", check)
+	}
+	if !strings.Contains(check.detail, "17") {
+		t.Fatalf("ok detail must name the java version, got: %q", check.detail)
+	}
+}
+
+// assemblePackageApk: dex deflated, .so and assets stored, all
+// entries present with their contents.
+func TestPackageApkAssemble(t *testing.T) {
+	dir := t.TempDir()
+	linked := filepath.Join(dir, "app.ap_")
+	func() {
+		f, err := os.Create(linked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(f)
+		for _, e := range []struct {
+			name, body string
+		}{
+			{"AndroidManifest.xml", "<manifest/>"},
+			{"resources.arsc", "arsc"},
+		} {
+			w, err := zw.Create(e.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprint(w, e.body)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}()
+	dexDir := filepath.Join(dir, "dex")
+	if err := os.MkdirAll(dexDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dexDir, "classes.dex"), []byte("dex\n035\x00fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	soPath := filepath.Join(dir, "libaixfy.so")
+	if err := os.WriteFile(soPath, []byte("\x7fELF fake so"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bundlePath := filepath.Join(dir, "bundle.zip")
+	if err := os.WriteFile(bundlePath, []byte("PK\x03\x04fake bundle"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gradlePath := filepath.Join(dir, "gradle.jar")
+	if err := os.WriteFile(gradlePath, []byte("PK\x03\x04fake gradle"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	assets := []packageApkAsset{
+		{name: "cli/aixfy-android-bundle.zip", path: bundlePath},
+		{name: "tools/aixfy-gradle-9.9.3.jar", path: gradlePath},
+	}
+	out := filepath.Join(dir, "out.apk")
+	if err := assemblePackageApk(linked, dexDir, soPath, assets, out); err != nil {
+		t.Fatalf("assemblePackageApk: %v", err)
+	}
+	zr, err := zip.OpenReader(out)
+	if err != nil {
+		t.Fatalf("cannot read the assembled APK: %v", err)
+	}
+	defer zr.Close()
+	methods := map[string]uint16{}
+	contents := map[string]string{}
+	for _, f := range zr.File {
+		methods[f.Name] = f.Method
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if _, err := buf.ReadFrom(rc); err != nil {
+			t.Fatal(err)
+		}
+		rc.Close()
+		contents[f.Name] = buf.String()
+	}
+	want := map[string]uint16{
+		"AndroidManifest.xml":                 zip.Deflate,
+		"resources.arsc":                      zip.Deflate,
+		"classes.dex":                         zip.Deflate,
+		"lib/arm64-v8a/libaixfy.so":           zip.Store,
+		"assets/cli/aixfy-android-bundle.zip": zip.Store,
+		"assets/tools/aixfy-gradle-9.9.3.jar": zip.Store,
+	}
+	if len(methods) != len(want) {
+		t.Fatalf("assembled entries = %v, want %v", methods, want)
+	}
+	for name, method := range want {
+		if methods[name] != method {
+			t.Errorf("entry %q method = %d, want %d", name, methods[name], method)
+		}
+	}
+	if contents["lib/arm64-v8a/libaixfy.so"] != "\x7fELF fake so" {
+		t.Error("the .so content did not survive assembly")
+	}
+	if contents["assets/cli/aixfy-android-bundle.zip"] != "PK\x03\x04fake bundle" {
+		t.Error("the bundle asset content did not survive assembly")
+	}
+}
+
+// TestPackageApkSeam is the removability seam: the APK's
+// identifiers may appear ONLY in (a) package_apk.go + this
+// test, (b) the runner.go registration line, (c) the release.sh
+// step, (d) files under apk/. Anything elsewhere means APK
+// code leaked into the core CLI, and deleting the APK folder +
+// the seam files would no longer remove it cleanly.
+func TestPackageApkSeam(t *testing.T) {
+	root := packageApkRepoRoot(t)
+	needles := []string{"packageApk", "package-apk", "Aixfy APK"}
+	// Fetched/generated trees, not source: the Maven store, the
+	// caches, and the release outputs. The seam constrains
+	// source; these trees hold built artifacts, never references
+	// written by hand.
+	skipDirs := map[string]bool{
+		".git": true, "dependencies": true, "cache": true,
+		"dist": true, "dist-release": true, "temp": true, ".AIXFY": true,
+	}
+	textExts := map[string]bool{
+		".go": true, ".sh": true, ".md": true, ".txt": true,
+		".yml": true, ".yaml": true, ".json": true, ".xml": true,
+		".java": true, ".cmake": true, ".gradle": true,
+		".properties": true, ".bat": true, ".ps1": true,
+	}
+	allowed := func(rel, line string) bool {
+		if rel == "pkg/commands/package_apk.go" || rel == "pkg/commands/package_apk_test.go" {
+			return true
+		}
+		if rel == "scripts/release.sh" {
+			return true
+		}
+		if strings.HasPrefix(rel, "apk/") {
+			return true
+		}
+		if rel == "pkg/commands/runner.go" && strings.Contains(line, "AddCommand") {
+			return true
+		}
+		return false
+	}
+	registered := false
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !textExts[filepath.Ext(path)] {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		for i, line := range strings.Split(string(data), "\n") {
+			if rel == "pkg/commands/runner.go" && strings.Contains(line, "AddCommand") && strings.Contains(line, "newPackageApkCmd") {
+				registered = true
+			}
+			for _, needle := range needles {
+				if strings.Contains(line, needle) && !allowed(rel, line) {
+					t.Errorf("%s:%d: %q outside the APK seam", rel, i+1, needle)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seam walk: %v", err)
+	}
+	if !registered {
+		t.Error("runner.go has no AddCommand line registering newPackageApkCmd()")
+	}
+}
+
+// packageApkRepoRoot finds the repo root (the dir holding go.mod)
+// by walking up from the test's working directory.
+func packageApkRepoRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("cannot find the repo root (no go.mod above the test directory)")
+		}
+		dir = parent
+	}
+}

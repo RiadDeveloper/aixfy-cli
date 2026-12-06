@@ -372,6 +372,10 @@ var knownLongFlags = map[string]bool{
 	"dry-run": true, "update": true,
 	// `aixfy apk` flags.
 	"build": true, "output": true,
+	// Hidden APK-packaging command flags.
+	"keystore": true, "keystore-pass": true, "key-pass": true,
+	"key-alias": true, "template": true, "bundle": true,
+	"version-code": true,
 	// `aixfy retrace` flags.
 	"mapping": true,
 	// Cobra's shell-completion subcommands (bash/zsh/fish/
@@ -1850,7 +1854,7 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	upgradeCmd.GroupID = "system"
 	uninstallCmd.GroupID = "system"
 	versionCmd.GroupID = "system"
-	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd)
+	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can
