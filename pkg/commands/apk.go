@@ -100,7 +100,7 @@ import (
 // is validated with `aixfy check` first — an .aix the Designer
 // would refuse is refused here too, with the same defects named.
 //
-// Output: out/<slug>-test.apk (or --output), signed and
+// Output: out/<name>-test.apk (or --output), signed and
 // zipaligned, verified with apksigner verify, zipalign -c,
 // aapt2 dump badging, and a dex read proving the screen, every
 // component class, and every R class the dex code reads are in
@@ -325,7 +325,7 @@ type apkOptions struct {
 	aixPath string
 	// buildFirst rebuilds the extension before packaging it.
 	buildFirst bool
-	// output overrides the APK path (default out/<slug>-test.apk).
+	// output overrides the APK path (default out/<name>-test.apk).
 	output string
 }
 
@@ -478,9 +478,12 @@ func runExtensionBuild(fs *services.FileService, lgr *services.Logger, lib *serv
 // the components, and the union of every build-info key across
 // them, already deduped and with %packageName% substituted.
 type apkExt struct {
-	aixPath           string
-	pkgDir            string
-	slug              string
+	aixPath string
+	pkgDir  string
+	slug    string
+	// outBase is the .aix file's base name without ".aix" — the
+	// test APK's file name is out/<outBase>-test.apk.
+	outBase           string
 	appPackage        string
 	label             string
 	components        []checkComponent
@@ -653,7 +656,8 @@ func readApkExt(aixPath string) (*apkExt, error) {
 	defer zr.Close()
 	ext := &apkExt{aixPath: aixPath, minSdk: apkMinSdkFloor}
 	ext.slug = apkSlugFromAixName(filepath.Base(aixPath))
-	ext.appPackage = "aixfy.test." + ext.slug
+	ext.outBase = strings.TrimSuffix(filepath.Base(aixPath), ".aix")
+	ext.appPackage = "aixfy.test." + apkPackageFromAixName(filepath.Base(aixPath))
 
 	descFile := apkDescriptorEntry(zr)
 	if descFile == nil {
@@ -1185,6 +1189,60 @@ func apkSlugFromAixName(base string) string {
 	return slug
 }
 
+// apkPackageFromAixName derives the test app's Android package
+// suffix from the .aix file name: the dotted extension package
+// stays dotted — "com.riaddeveloper.devicetools.aix" becomes
+// com.riaddeveloper.devicetools, so the app package reads
+// aixfy.test.com.riaddeveloper.devicetools — because dots are
+// legal package separators and the encoded slug
+// (com_driaddeveloper_ddevicetools) only ever looked mangled.
+// Every other character uses the slug's encoding, so the mapping
+// stays injective: a hyphen is "_h", an underscore "__", anything
+// else outside [a-z0-9] is "_x" plus six hex digits. One
+// exception: a dot is encoded as "_d" when the segment after it
+// does not start with a letter — a dot before a digit ("-v1.0")
+// would otherwise leave a digit-leading segment, which Android
+// forbids. A leading digit is prefixed with "ext", like the slug.
+// If any segment still would not start with a letter (a name
+// starting with "_" or "-", say), the whole name falls back to
+// the encoded slug — today's exact shape for such names.
+func apkPackageFromAixName(base string) string {
+	base = strings.TrimSuffix(base, ".aix")
+	runes := []rune(strings.ToLower(base))
+	var b strings.Builder
+	for i, r := range runes {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+		case r == '.':
+			if i+1 < len(runes) && runes[i+1] >= 'a' && runes[i+1] <= 'z' {
+				b.WriteRune('.')
+			} else {
+				b.WriteString("_d")
+			}
+		case r == '-':
+			b.WriteString("_h")
+		case r == '_':
+			b.WriteString("__")
+		default:
+			fmt.Fprintf(&b, "_x%06x", r)
+		}
+	}
+	pkg := b.String()
+	if pkg == "" {
+		return "ext"
+	}
+	if pkg[0] >= '0' && pkg[0] <= '9' {
+		pkg = "ext" + pkg
+	}
+	for _, seg := range strings.Split(pkg, ".") {
+		if seg == "" || seg[0] < 'a' || seg[0] > 'z' {
+			return apkSlugFromAixName(base)
+		}
+	}
+	return pkg
+}
+
 // apkToolTimeout caps a single external-tool invocation in the
 // APK pipeline (D-R8): javac, D8, aapt2, zipalign, apksigner,
 // keytool. The pipeline already knows this failure class — the
@@ -1553,7 +1611,7 @@ func apkJavaArgs(tools *apkTools, workDir string, args ...string) []string {
 }
 
 // buildApk runs the whole pipeline inside workDir and writes
-// the finished APK (default out/<slug>-test.apk, or --output).
+// the finished APK (default out/<name>-test.apk, or --output).
 // Every step fails loudly with the step and the tool named;
 // nothing here ever claims an APK exists when one was not
 // produced.
@@ -1661,7 +1719,7 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 	}
 	outPath := opts.output
 	if outPath == "" {
-		outPath = filepath.Join(fs.Cwd, "out", ext.slug+"-test.apk")
+		outPath = filepath.Join(fs.Cwd, "out", ext.outBase+"-test.apk")
 	}
 	if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
 		return fmt.Errorf("cannot create output dir %s: %v", filepath.Dir(outPath), err)

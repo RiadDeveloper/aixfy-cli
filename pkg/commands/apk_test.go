@@ -56,6 +56,52 @@ func TestApkSlugCollidingPairsStayDistinct(t *testing.T) {
 	}
 }
 
+// The test app's package keeps the extension's dots:
+// com.riaddeveloper.devicetools.aix must NOT become the
+// mangled com_driaddeveloper_ddevicetools of the old slug
+// derivation — dots are legal package separators. Only a dot
+// before a digit is encoded ("-v1.0" → "_hv1_d0"), and a name
+// whose segment would not start with a letter falls back to
+// the encoded slug.
+func TestApkPackage(t *testing.T) {
+	cases := map[string]string{
+		"com.riaddeveloper.devicetools.aix":   "com.riaddeveloper.devicetools",
+		"com.example.props.proptest-v1.0.aix": "com.example.props.proptest_hv1_d0",
+		"com.riaddeveloper.admob-v1.0.0.aix":  "com.riaddeveloper.admob_hv1_d0_d0",
+		"com.example.myext.aix":               "com.example.myext",
+		"MyExt-v2.3.aix":                      "myext_hv2_d3",
+		"com.example.9lives-v1.0.aix":         "com.example_d9lives_hv1_d0",
+		"a.aix":                               "a",
+		"9lives.aix":                          "ext9lives",
+		".aix":                                "ext",
+		"_foo.aix":                            "__foo",
+	}
+	for in, want := range cases {
+		if got := apkPackageFromAixName(in); got != want {
+			t.Errorf("apkPackageFromAixName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The same colliding pairs as the slug test must stay distinct
+// as packages too.
+func TestApkPackageCollidingPairsStayDistinct(t *testing.T) {
+	pairs := [][2]string{
+		{"com.example.x", "comexample.x"},
+		{"foo-v2.aix", "foo.aix"},
+		{"foo-v2.aix", "foo_v2.aix"},
+		{"a.b", "a_d_b"},
+		{"a-b", "a_h_b"},
+		{"com.example.props.proptest-v1.0.aix", "com.other.proptest-v2.0.aix"},
+	}
+	for _, p := range pairs {
+		a, b := apkPackageFromAixName(p[0]), apkPackageFromAixName(p[1])
+		if a == b {
+			t.Errorf("apkPackageFromAixName(%q) == apkPackageFromAixName(%q) == %q, want distinct packages", p[0], p[1], a)
+		}
+	}
+}
+
 // testApkExt builds a synthetic apkExt shaped like AdMob's:
 // every fragment repeated per component, a custom permission,
 // a feature declared both ways, queries, and a low minSdk.
