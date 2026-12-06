@@ -596,6 +596,56 @@ func ndkInstallInstructions() string {
 		"  Or set ndk_path: in aixfy.yml to an NDK you already have installed."
 }
 
+// termuxToolchainFileName is the CMake toolchain file for
+// Termux-clang native builds. The search walks the apk/ trees
+// for this file name instead of hardcoding its directory: the
+// file name alone identifies it, and the directory is the app's
+// layout, not the CLI's.
+const termuxToolchainFileName = "aarch64-termux.cmake"
+
+// findTermuxToolchainFile locates the Termux toolchain file
+// under an apk/ tree at the install root: next to the running
+// binary, the working directory, or $AIXFY_HOME. "" when no
+// apk/ tree holds it.
+func findTermuxToolchainFile() string {
+	roots := []string{}
+	if exe, err := os.Executable(); err == nil {
+		roots = append(roots, filepath.Dir(exe))
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		roots = append(roots, cwd)
+	}
+	if home := strings.TrimSpace(os.Getenv("AIXFY_HOME")); home != "" {
+		roots = append(roots, home)
+	}
+	for _, root := range roots {
+		found := ""
+		_ = filepath.WalkDir(filepath.Join(root, "apk"), func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if found == "" && !d.IsDir() && d.Name() == termuxToolchainFileName {
+				found = path
+			}
+			return nil
+		})
+		if found != "" {
+			return found
+		}
+	}
+	return ""
+}
+
+// termuxPrefix returns the Termux prefix directory from the
+// environment ($TERMUX_PREFIX, else $PREFIX) — the directory
+// the Termux toolchain file needs. "" when neither is set.
+func termuxPrefix() string {
+	if p := strings.TrimSpace(os.Getenv("TERMUX_PREFIX")); p != "" {
+		return p
+	}
+	return strings.TrimSpace(os.Getenv("PREFIX"))
+}
+
 // compileCppNative compiles a project's C/C++ sources with CMake
 // and returns the built .so files as NativeLib entries, ready to
 // feed the phase-1 staging path (stageNativeLibs). It returns
@@ -626,7 +676,15 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 	// that asks for compilation on the phone fails loudly here,
 	// naming the prebuilt alternative, instead of dying later
 	// inside cmake with a missing-toolchain error.
-	if runtime.GOOS == "android" {
+	//
+	// Exception: a Termux-like environment (termuxLikeEnv)
+	// compiles with Termux clang instead — no NDK, no
+	// android.toolchain.cmake, just the Termux toolchain file
+	// shipped under apk/ (see findTermuxToolchainFile). The
+	// 16 KB ELF alignment check still applies to everything it
+	// builds, and desktop behavior is unchanged.
+	termuxMode := runtime.GOOS == "android" && termuxLikeEnv()
+	if runtime.GOOS == "android" && !termuxMode {
 		return nil, fmt.Errorf("native C/C++ compilation (CMake/NDK) is not available on Android: no NDK ships in the app — ship prebuilt .so files instead, via `native.jni_libs` in aixfy.yml (see the NativeTest fixture), or build this project on desktop")
 	}
 	cppDir := filepath.Join(projectDir, "cpp")
@@ -679,13 +737,28 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 			return nil, fmt.Errorf("native.ndk_path %q is not a valid NDK directory (no source.properties found there) — fix the path or remove the key so aixfy discovers the NDK itself; %s", cfg.Native.NdkPath, ndkInstallInstructions())
 		}
 	}
-	ndkDir, version := findNDKWithPath(ndkPath)
-	if ndkDir == "" {
-		return nil, fmt.Errorf("no Android NDK found — C/C++ compilation needs one, and aixfy does not bundle an NDK; %s", ndkInstallInstructions())
-	}
-	toolchain := filepath.Join(ndkDir, "build", "cmake", "android.toolchain.cmake")
-	if _, err := os.Stat(toolchain); err != nil {
-		return nil, fmt.Errorf("NDK at %s has no build/cmake/android.toolchain.cmake — it looks like a pruned copy, not a full NDK; reinstall it; %s", ndkDir, ndkInstallInstructions())
+	var ndkDir, version, toolchain string
+	if termuxMode {
+		// No NDK in Termux mode: the toolchain file IS the
+		// toolchain (Termux clang, aarch64). findCMake("") below
+		// falls through to cmake on PATH, where Termux installs
+		// it. An explicit ndk_path is ignored here — there is
+		// no NDK to point at — but the validation above still
+		// fails a bogus one loudly, like everywhere else.
+		toolchain = findTermuxToolchainFile()
+		if toolchain == "" {
+			return nil, fmt.Errorf("Termux C/C++ mode needs the Termux toolchain file (%s, shipped under apk/ in the install tree) — reinstall the app or restore apk/ from git; without it there is no compiler to drive", termuxToolchainFileName)
+		}
+		version = "termux-clang"
+	} else {
+		ndkDir, version = findNDKWithPath(ndkPath)
+		if ndkDir == "" {
+			return nil, fmt.Errorf("no Android NDK found — C/C++ compilation needs one, and aixfy does not bundle an NDK; %s", ndkInstallInstructions())
+		}
+		toolchain = filepath.Join(ndkDir, "build", "cmake", "android.toolchain.cmake")
+		if _, err := os.Stat(toolchain); err != nil {
+			return nil, fmt.Errorf("NDK at %s has no build/cmake/android.toolchain.cmake — it looks like a pruned copy, not a full NDK; reinstall it; %s", ndkDir, ndkInstallInstructions())
+		}
 	}
 	cmakePath := findCMake(ndkDir)
 	if cmakePath == "" {
@@ -714,7 +787,21 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 	// NativeCompileABIs): armeabi is excluded — the NDK cannot
 	// build it — and an armeabi .so can only arrive prebuilt via
 	// jni_libs (the build warns about that in build.go).
+	// Termux mode builds arm64-v8a only: the Termux toolchain
+	// file is aarch64, and the phone it runs on is arm64.
 	targetABIs := cfg.NativeCompileABIs()
+	if termuxMode {
+		arm64 := false
+		for _, abi := range targetABIs {
+			if abi == "arm64-v8a" {
+				arm64 = true
+			}
+		}
+		if !arm64 {
+			return nil, fmt.Errorf("native.target_abis excludes arm64-v8a, but Termux C/C++ mode builds arm64-v8a only (the Termux toolchain is aarch64) — add arm64-v8a to target_abis, or ship the other ABIs prebuilt via native.jni_libs")
+		}
+		targetABIs = []string{"arm64-v8a"}
+	}
 	var out []NativeLib
 	for _, abi := range targetABIs {
 		buildDir := filepath.Join(projectDir, ".AIXFY", "build", "native", abi)
@@ -746,13 +833,27 @@ func compileCppNative(projectDir string, cfg *config.Config) ([]NativeLib, error
 			"-B", buildDir,
 			"-G", generator,
 			"-DCMAKE_TOOLCHAIN_FILE=" + toolchain,
-			"-DANDROID_ABI=" + abi,
-			fmt.Sprintf("-DANDROID_PLATFORM=android-%d", platform),
-			"-DANDROID_STL=c++_static",
 			"-DCMAKE_BUILD_TYPE=Release",
 			"-DCMAKE_C_FLAGS_RELEASE=-Oz -flto -ffunction-sections -fdata-sections -fvisibility=hidden -DNDEBUG",
 			"-DCMAKE_CXX_FLAGS_RELEASE=-Oz -flto -ffunction-sections -fdata-sections -fvisibility=hidden -DNDEBUG",
 			"-DCMAKE_SHARED_LINKER_FLAGS=-flto -Wl,--gc-sections -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384",
+		}
+		if termuxMode {
+			// ANDROID_ABI / ANDROID_PLATFORM / ANDROID_STL are
+			// NDK-toolchain variables — the Termux toolchain
+			// file does not read them. It needs the prefix
+			// instead (from $PREFIX in Termux, or
+			// $TERMUX_PREFIX): pass it when known, else the
+			// toolchain file fails loudly naming it.
+			if prefix := termuxPrefix(); prefix != "" {
+				configureArgs = append(configureArgs, "-DTERMUX_PREFIX="+prefix)
+			}
+		} else {
+			configureArgs = append(configureArgs,
+				"-DANDROID_ABI="+abi,
+				fmt.Sprintf("-DANDROID_PLATFORM=android-%d", platform),
+				"-DANDROID_STL=c++_static",
+			)
 		}
 		if ninjaPath != "" {
 			configureArgs = append(configureArgs, "-DCMAKE_MAKE_PROGRAM="+ninjaPath)
@@ -844,8 +945,9 @@ var runCMakeTimeout = 30 * time.Minute
 // the drain). It goes through ProcessRunner's capture form now,
 // whose drain is bounded by the same budget and which closes the
 // pipe on expiry. The JVM-only argv/env tweaks in ProcessRunner
-// are no-ops for cmake (non-JVM exe), and on Android this path is
-// never reached (compileCppNative rejects it first).
+// are no-ops for cmake (non-JVM exe), and on Android this path
+// runs only in Termux mode (compileCppNative rejects every other
+// Android build first).
 func runCMake(cmakePath string, args []string, projectDir string) (string, error) {
 	pr := &utils.ProcessRunner{Timeout: runCMakeTimeout, Dir: projectDir}
 	return pr.RunOutput(cmakePath, args, nil)

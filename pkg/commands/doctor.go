@@ -70,6 +70,15 @@ func (d *DoctorCommand) Run() int {
 		// the Termux-specific diagnosis and fix.
 		checks = append(checks, d.checkTermux())
 	}
+	if termuxLikeEnv() {
+		// The app's Termux-like shell (AIXFY_TERMUX_ENV=1) or
+		// Termux itself with a real java: Gradle and native
+		// builds can run in this environment, so doctor checks
+		// the tools they need — a third branch alongside
+		// checkAndroid (bundled JDK + bridge) and checkTermux
+		// (the Termux JDK).
+		checks = append(checks, d.checkTermuxEnv())
+	}
 	checks = append(checks, d.checkToolJars()...)
 	if mc := d.checkToolsManifest(); mc != nil {
 		checks = append(checks, *mc)
@@ -335,6 +344,65 @@ func isTermux() bool {
 		return true
 	}
 	return strings.Contains(os.Getenv("PREFIX"), "com.termux")
+}
+
+// termuxLikeEnv reports whether Aixfy runs in a Termux-like
+// environment on Android: the app's own shell sets
+// AIXFY_TERMUX_ENV=1, and plain Termux counts when it has a real
+// `java` on PATH (the JDK the Gradle daemon and the JVM bridge
+// need). The Gradle gate (deps.go), the native Termux-clang mode
+// (native_cpp.go) and the doctor branch below all share this one
+// test, so "Termux-like" never drifts between them. On desktop
+// it is false unless the marker is set explicitly — a plain
+// desktop machine has neither Termux signal.
+func termuxLikeEnv() bool {
+	if strings.TrimSpace(os.Getenv("AIXFY_TERMUX_ENV")) == "1" {
+		return true
+	}
+	if !isTermux() {
+		return false
+	}
+	_, err := exec.LookPath("java")
+	return err == nil
+}
+
+// checkTermuxEnv runs only in a Termux-like environment (see
+// Run): alongside checkAndroid (the bundled JDK + bridge) and
+// checkTermux (the Termux JDK), it verifies the two things
+// Gradle and native builds need that neither of those checks
+// covers — a real `java` that actually runs, and the native
+// tools (clang, cmake) on PATH. A missing java fails (Gradle
+// cannot run without it); missing native tools only warn
+// (Java-only builds still work).
+func (d *DoctorCommand) checkTermuxEnv() doctorCheck {
+	name := "Termux environment (Gradle + native tools)"
+	javaPath, err := exec.LookPath("java")
+	if err != nil {
+		return doctorCheck{name, "fail", "no `java` on PATH — Gradle and the JVM bridge cannot run in this environment", "Install OpenJDK 17 in Termux: `pkg install openjdk-17`, then run `aixfy doctor` again."}
+	}
+	// Bounded, like checkTermux's javac probe: a hung java must
+	// not hang doctor. The version is informational here — the
+	// check is that java runs at all.
+	ctx, cancel := context.WithTimeout(context.Background(), javaVersionProbeTimeout)
+	out, err := exec.CommandContext(ctx, javaPath, "-version").CombinedOutput()
+	cancel()
+	if err != nil {
+		return doctorCheck{name, "fail", "could not run `java -version`", "Reinstall the JDK in Termux: `pkg install openjdk-17`."}
+	}
+	detail := "java runs"
+	if major, ok := javaMajorFromVersionOutput(string(out)); ok {
+		detail = "java " + strconv.Itoa(major)
+	}
+	var missing []string
+	for _, tool := range []string{"clang", "cmake"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			missing = append(missing, tool)
+		}
+	}
+	if len(missing) > 0 {
+		return doctorCheck{name, "warn", detail + " but native tool(s) missing from PATH: " + strings.Join(missing, ", "), "Install them in Termux: `pkg install clang cmake` — native C/C++ builds need them (Java-only builds work without them)."}
+	}
+	return doctorCheck{name, "ok", detail + ", clang + cmake on PATH", ""}
 }
 
 // checkTermux runs only under Termux (see Run): a phone has no JDK

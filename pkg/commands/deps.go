@@ -489,6 +489,16 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// in aixfy.yml falls back to Maven with a warning, so a
 	// project written on desktop still syncs on the phone.
 	//
+	// Exception: a Termux-like environment (termuxLikeEnv —
+	// the app's shell, or Termux itself with a real java on
+	// PATH) HAS a real JDK and a real Gradle daemon, so the
+	// gate does not apply there and Gradle is allowed. The
+	// bundle now ships the launcher jar (see scripts/release.sh),
+	// so the Phase-1 reason is gone on that path too. Any other
+	// Android (the app without the Termux shell) keeps the
+	// refusal above. Desktop is untouched: the GOOS check
+	// short-circuits first, so this block never runs there.
+	//
 	// This gate runs BEFORE the cache-clearing flags below:
 	// --del-remote/--del-local are destructive, and the old
 	// order deleted the remote deps first and only then
@@ -501,7 +511,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// saw a resolver mismatch vs the yml and re-synced for no
 	// reason.
 	androidMavenFallback := false
-	if runtime.GOOS == "android" {
+	if runtime.GOOS == "android" && !termuxLikeEnv() {
 		if useGradle {
 			dc.lgr.StopTask(false)
 			dc.lgr.Err("The Gradle resolver is not available on Android yet (Phase 1 ships Maven-only: the Gradle launcher jar is not in the Android bundle and the Gradle daemon cannot run under the JVM bridge). Use --maven, or remove `resolver: gradle` from aixfy.yml.")
