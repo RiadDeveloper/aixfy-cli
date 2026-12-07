@@ -736,6 +736,36 @@ func runPackageApkToolDir(exe string, args []string, dir string, extraEnv []stri
 	return nil
 }
 
+// packageApkJvmRunnerLib is the name the JVM runner ships under
+// in the APK's native-library dir: lib/<abi>/libaixfy_jvm_runner.so.
+// The app points AIXFY_JVM_RUNNER at it (see TermuxSetup.env) —
+// Android 10+ only lets an app exec from nativeLibraryDir, so the
+// files-dir copy under the tool tree dies with EACCES.
+const packageApkJvmRunnerLib = "libaixfy_jvm_runner.so"
+
+// resolvePackageApkJvmRunner resolves the arm64 JVM runner binary
+// to ship as a native library: tools/aixfy-jvm-runner in the module
+// root, built by scripts/build-jvm-runner.sh (NDK clang, the same
+// build step as the bundle's copy — the bundle keeps its own copy
+// for Termux-style installs, where exec from the home dir works).
+// A missing runner fails loudly naming the script; a wrong-arch or
+// misaligned runner fails the same 16 KB ELF alignment check the
+// CLI binary gets.
+func resolvePackageApkJvmRunner() (string, error) {
+	moduleRoot, err := findPackageApkModuleRoot()
+	if err != nil {
+		return "", err
+	}
+	runnerPath := filepath.Join(moduleRoot, "tools", "aixfy-jvm-runner")
+	if _, err := os.Stat(runnerPath); err != nil {
+		return "", fmt.Errorf("cannot find the JVM runner %s — build it with ./scripts/build-jvm-runner.sh (it ships as lib/arm64-v8a/%s in the APK)", runnerPath, packageApkJvmRunnerLib)
+	}
+	if err := checkELFMatchesABI(runnerPath, "arm64-v8a"); err != nil {
+		return "", fmt.Errorf("the JVM runner %s failed the ELF check for arm64-v8a: %v", runnerPath, err)
+	}
+	return runnerPath, nil
+}
+
 // buildPackageApkGoBinary builds the CLI itself for Android
 // (GOOS=android GOARCH=arm64, CGO off) as libaixfy.so — the
 // native library the shell runs from its native library dir —
@@ -773,12 +803,14 @@ type packageApkAsset struct {
 // assemblePackageApk writes the unsigned APK: every entry of the
 // linked .ap_ (manifest, resources.arsc, res/), then the dex
 // files, then the CLI native library STORED under
-// lib/arm64-v8a/, then the assets STORED (they are already
-// compressed zips/jar, and stored entries are what zipalign
-// aligns and the app mmaps). Entry timestamps are fixed
-// (1980-01-01) so two builds of the same inputs produce the same
-// bytes — like assembleApk.
-func assemblePackageApk(linkedApk, dexDir, soPath string, assets []packageApkAsset, outPath string) error {
+// lib/arm64-v8a/, then the JVM runner STORED under the same dir
+// (libaixfy_jvm_runner.so — the app execs it from
+// nativeLibraryDir; see resolvePackageApkJvmRunner), then the
+// assets STORED (they are already compressed zips/jar, and stored
+// entries are what zipalign aligns and the app mmaps). Entry
+// timestamps are fixed (1980-01-01) so two builds of the same
+// inputs produce the same bytes — like assembleApk.
+func assemblePackageApk(linkedApk, dexDir, soPath, runnerPath string, assets []packageApkAsset, outPath string) error {
 	fixedTime := time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
 	f, err := os.Create(outPath)
 	if err != nil {
@@ -865,6 +897,9 @@ func assemblePackageApk(linkedApk, dexDir, soPath string, assets []packageApkAss
 	}
 	if err := writeStored("lib/arm64-v8a/libaixfy.so", soPath); err != nil {
 		return fail(fmt.Errorf("cannot add the CLI native library: %v", err))
+	}
+	if err := writeStored("lib/arm64-v8a/"+packageApkJvmRunnerLib, runnerPath); err != nil {
+		return fail(fmt.Errorf("cannot add the JVM runner native library: %v", err))
 	}
 	for _, asset := range assets {
 		if err := writeStored("assets/"+asset.name, asset.path); err != nil {
@@ -953,6 +988,14 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	// 1. The CLI itself, built for Android arm64.
 	soPath := filepath.Join(workDir, "jni", "arm64-v8a", "libaixfy.so")
 	if err := buildPackageApkGoBinary(soPath); err != nil {
+		return "", err
+	}
+
+	// 1b. The JVM runner, shipped as a second native library so
+	// the app can exec it from nativeLibraryDir (see
+	// resolvePackageApkJvmRunner).
+	runnerPath, err := resolvePackageApkJvmRunner()
+	if err != nil {
 		return "", err
 	}
 
@@ -1077,7 +1120,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		return "", err
 	}
 	assets = append(assets, templateAssets...)
-	if err := assemblePackageApk(linkedApk, dexDir, soPath, assets, unsignedApk); err != nil {
+	if err := assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, assets, unsignedApk); err != nil {
 		return "", err
 	}
 	alignedApk := filepath.Join(workDir, "aligned.apk")

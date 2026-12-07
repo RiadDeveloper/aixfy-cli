@@ -105,3 +105,20 @@ func TestVerifyJvmRunnerEnvOverrideSkips(t *testing.T) {
 		t.Fatalf("VerifyJvmRunner with an env override failed: %v", err)
 	}
 }
+
+// AIXFY_JVM_RUNNER points the CLI at the runner in
+// nativeLibraryDir (the app sets it — Android 10+ only lets an
+// app exec from there); unset, the files-dir runner is the
+// fallback (Termux-style installs, where exec from the home dir
+// works, depend on it).
+func TestJvmRunnerExeEnvOverride(t *testing.T) {
+	fs, runnerPath := jvmRunnerFixture(t, []byte("runner-bytes"))
+	t.Setenv("AIXFY_JVM_RUNNER", "/data/app/lib/arm64/libaixfy_jvm_runner.so")
+	if got := fs.jvmRunnerExe(); got != "/data/app/lib/arm64/libaixfy_jvm_runner.so" {
+		t.Fatalf("jvmRunnerExe with AIXFY_JVM_RUNNER set = %q, want the override path", got)
+	}
+	t.Setenv("AIXFY_JVM_RUNNER", "")
+	if got := fs.jvmRunnerExe(); got != runnerPath {
+		t.Fatalf("jvmRunnerExe with AIXFY_JVM_RUNNER unset = %q, want the bundled runner %q", got, runnerPath)
+	}
+}

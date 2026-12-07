@@ -40,6 +40,12 @@ import java.util.zip.ZipInputStream;
  *       Termux files + packaging), packed by {@code aixfy
  *       package-apk} and extracted by {@link #installTemplate} so
  *       the app can rebuild itself on the phone.</li>
+ *   <li>{@code lib/arm64-v8a/libaixfy_jvm_runner.so} -- the JVM
+ *       runner (aixfy-jvm-runner/jvm_runner.c, built by
+ *       scripts/build-jvm-runner.sh), packed by {@code aixfy
+ *       package-apk} as a native library so the app can exec it
+ *       from nativeLibraryDir; {@link #env} points
+ *       {@code AIXFY_JVM_RUNNER} at it.</li>
  *   <li>{@code cli/aixfy-android-bundle.zip} -- the CLI bundle
  *       (tool tree, bundled JDK, {@code aixfy} binary), packed by
  *       {@code aixfy package-apk} and extracted by
@@ -78,6 +84,9 @@ public final class TermuxSetup {
     private static final String TEMPLATE_ASSET_PREFIX = "apk-template";
     private static final String TEMPLATE_VERSION_FILE = ".template-version";
     private static final String BUNDLE_ASSET = "cli/aixfy-android-bundle.zip";
+
+    /** Native-library name of the JVM runner shipped in the APK. */
+    private static final String JVM_RUNNER_LIB_NAME = "libaixfy_jvm_runner.so";
     private static final String BUNDLE_VERSION_FILE = ".bundle-version";
 
     /**
@@ -399,6 +408,9 @@ public final class TermuxSetup {
      * Termux bin comes first on PATH; HOME is the prefix home; the
      * loopback proxy vars are included only when a proxy URL has been
      * published (see the class doc) -- without them pure-Go DNS fails.
+     * AIXFY_JVM_RUNNER points at the runner in nativeLibraryDir --
+     * Android 10+ only lets an app exec from there, so the files-dir
+     * copy under the tool tree would die with EACCES.
      */
     public static Map<String, String> env(Context ctx) {
         File prefix = prefixDir(ctx);
@@ -417,6 +429,18 @@ public final class TermuxSetup {
         // (extracted by installTemplate); missing dir fails loudly
         // in the command, which is the right behaviour mid-setup.
         env.put("AIXFY_APK_TEMPLATE", templateDir(ctx).getAbsolutePath());
+        // The JVM runner, as a native library: Android 10+ only
+        // lets an app exec files from nativeLibraryDir, so the
+        // CLI's JVM spawns must use the runner shipped there as
+        // libaixfy_jvm_runner.so — the files-dir copy under the
+        // tool tree (tools/aixfy-jvm-runner) dies with EACCES.
+        // Termux-style installs, where exec from the home dir
+        // works, never set this and keep the files-dir fallback.
+        String nativeDir = ctx.getApplicationInfo().nativeLibraryDir;
+        if (nativeDir != null) {
+            env.put("AIXFY_JVM_RUNNER",
+                    new File(nativeDir, JVM_RUNNER_LIB_NAME).getAbsolutePath());
+        }
 
         String proxyUrl = readProxyUrl(ctx);
         if (proxyUrl != null && !proxyUrl.isEmpty()) {

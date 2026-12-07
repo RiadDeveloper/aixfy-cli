@@ -390,6 +390,10 @@ func TestPackageApkAssemble(t *testing.T) {
 	if err := os.WriteFile(soPath, []byte("\x7fELF fake so"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	runnerPath := filepath.Join(dir, "aixfy-jvm-runner")
+	if err := os.WriteFile(runnerPath, []byte("\x7fELF fake runner"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	bundlePath := filepath.Join(dir, "bundle.zip")
 	if err := os.WriteFile(bundlePath, []byte("PK\x03\x04fake bundle"), 0644); err != nil {
 		t.Fatal(err)
@@ -403,7 +407,7 @@ func TestPackageApkAssemble(t *testing.T) {
 		{name: "tools/aixfy-gradle-9.9.3.jar", path: gradlePath},
 	}
 	out := filepath.Join(dir, "out.apk")
-	if err := assemblePackageApk(linked, dexDir, soPath, assets, out); err != nil {
+	if err := assemblePackageApk(linked, dexDir, soPath, runnerPath, assets, out); err != nil {
 		t.Fatalf("assemblePackageApk: %v", err)
 	}
 	zr, err := zip.OpenReader(out)
@@ -427,12 +431,13 @@ func TestPackageApkAssemble(t *testing.T) {
 		contents[f.Name] = buf.String()
 	}
 	want := map[string]uint16{
-		"AndroidManifest.xml":                 zip.Deflate,
-		"resources.arsc":                      zip.Deflate,
-		"classes.dex":                         zip.Deflate,
-		"lib/arm64-v8a/libaixfy.so":           zip.Store,
-		"assets/cli/aixfy-android-bundle.zip": zip.Store,
-		"assets/tools/aixfy-gradle-9.9.3.jar": zip.Store,
+		"AndroidManifest.xml":                  zip.Deflate,
+		"resources.arsc":                       zip.Deflate,
+		"classes.dex":                          zip.Deflate,
+		"lib/arm64-v8a/libaixfy.so":            zip.Store,
+		"lib/arm64-v8a/libaixfy_jvm_runner.so": zip.Store,
+		"assets/cli/aixfy-android-bundle.zip":  zip.Store,
+		"assets/tools/aixfy-gradle-9.9.3.jar":  zip.Store,
 	}
 	if len(methods) != len(want) {
 		t.Fatalf("assembled entries = %v, want %v", methods, want)
@@ -444,6 +449,9 @@ func TestPackageApkAssemble(t *testing.T) {
 	}
 	if contents["lib/arm64-v8a/libaixfy.so"] != "\x7fELF fake so" {
 		t.Error("the .so content did not survive assembly")
+	}
+	if contents["lib/arm64-v8a/libaixfy_jvm_runner.so"] != "\x7fELF fake runner" {
+		t.Error("the JVM runner .so content did not survive assembly")
 	}
 	if contents["assets/cli/aixfy-android-bundle.zip"] != "PK\x03\x04fake bundle" {
 		t.Error("the bundle asset content did not survive assembly")

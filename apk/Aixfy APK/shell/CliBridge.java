@@ -291,6 +291,9 @@ public final class CliBridge {
      *       for the bundle java at {@code $AIXFY_HOME/bin/java}). No
      *       {@code filesDir/aixfy} subdirectory is created by any worker,
      *       so this bridge does not invent one.</li>
+     *   <li>{@code AIXFY_JVM_RUNNER} — the runner in the native
+     *       library dir, from {@link TermuxSetup#env(Context)}
+     *       (Android 10+ only lets an app exec from there)</li>
      *   <li>{@code HOME} — the app files dir</li>
      *   <li>{@code PREFIX}, {@code PATH} (Termux bin first), {@code TERMUX_VERSION},
      *       {@code HTTP_PROXY} / {@code HTTPS_PROXY} (loopback proxy) — from
