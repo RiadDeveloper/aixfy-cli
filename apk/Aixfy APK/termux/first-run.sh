@@ -66,7 +66,7 @@ fi
 # already there is nothing to do; otherwise link the bundle java into the
 # prefix so every later step sees the same binary.
 if ! command -v java >/dev/null 2>&1; then
-    for cand in "$AIXFY_HOME/bin/java" "$PREFIX/opt/java/bin/java" "$PREFIX/lib/jvm/bin/java"; do
+    for cand in "$AIXFY_HOME/jdk/bin/java" "$AIXFY_HOME/bin/java" "$PREFIX/opt/java/bin/java" "$PREFIX/lib/jvm/bin/java"; do
         if [ -x "$cand" ]; then
             ln -sfn "$cand" "$PREFIX/bin/java"
             echo "symlink: bin/java -> $cand (from CLI bundle)"

@@ -18,7 +18,10 @@ files below.
   `packages.txt`, `first-run.sh`, `TermuxSetup.java`, and
   `cmake/aarch64-termux.cmake` (the toolchain file the CLI's
   Termux-clang native mode uses). `TermuxSetup` also extracts
-  the app template (below) and exports `AIXFY_APK_TEMPLATE`.
+  the CLI bundle (tool tree + bundled JDK + `aixfy` binary, from
+  the `cli/aixfy-android-bundle.zip` asset) into the files
+  directory (`AIXFY_HOME`) and the app template (below), and
+  exports `AIXFY_APK_TEMPLATE`.
 - `Aixfy APK/packaging/` — `version.txt` (versionCode /
   versionName, bumped per release) and `signing.md` (where the
   release keystore plugs in).

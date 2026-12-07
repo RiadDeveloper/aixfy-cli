@@ -40,6 +40,11 @@ import java.util.zip.ZipInputStream;
  *       Termux files + packaging), packed by {@code aixfy
  *       package-apk} and extracted by {@link #installTemplate} so
  *       the app can rebuild itself on the phone.</li>
+ *   <li>{@code cli/aixfy-android-bundle.zip} -- the CLI bundle
+ *       (tool tree, bundled JDK, {@code aixfy} binary), packed by
+ *       {@code aixfy package-apk} and extracted by
+ *       {@link #installCliBundle} into the files directory
+ *       ({@code AIXFY_HOME}) so the CLI finds its tools and JDK.</li>
  * </ul>
  *
  * <p>Proxy contract: the app runs a loopback CONNECT proxy
@@ -72,6 +77,22 @@ public final class TermuxSetup {
     private static final String PROXY_URL_FILE = "termux-proxy.url";
     private static final String TEMPLATE_ASSET_PREFIX = "apk-template";
     private static final String TEMPLATE_VERSION_FILE = ".template-version";
+    private static final String BUNDLE_ASSET = "cli/aixfy-android-bundle.zip";
+    private static final String BUNDLE_VERSION_FILE = ".bundle-version";
+
+    /**
+     * Top-level entries of the CLI bundle that belong to the tool
+     * itself. Deleted before a re-extraction so stale files from an
+     * older bundle cannot survive; {@code dependencies/},
+     * {@code cache/} and {@code temp/} are deliberately NOT listed --
+     * they hold the user's synced dependencies and caches after
+     * first use.
+     */
+    private static final String[] BUNDLE_TOOL_ENTRIES = {
+        "platform", "runtime", "compilers", "optimizers", "tools", "jdk",
+        "aixfy", ".aixfy-tools-manifest.json", ".aixfy-tools-manifest.json.sig",
+        "aixfy-android-bundle.manifest.json", "aixfy-android-bundle.manifest.json.sig",
+    };
 
     private TermuxSetup() {
     }
@@ -143,6 +164,71 @@ public final class TermuxSetup {
         }
         deleteRecursively(dir);
         extractAssetTree(ctx, TEMPLATE_ASSET_PREFIX, dir);
+        if (version > 0) {
+            FileOutputStream os = new FileOutputStream(marker);
+            try {
+                os.write(String.valueOf(version).getBytes(StandardCharsets.UTF_8));
+            } finally {
+                os.close();
+            }
+        }
+    }
+
+    /**
+     * Extracts the CLI bundle from the APK assets
+     * ({@code cli/aixfy-android-bundle.zip}, packed by {@code aixfy
+     * package-apk}) into the app's files directory -- which is also
+     * {@code AIXFY_HOME} (see {@link #env}) -- so the CLI finds its
+     * tool tree and its bundled JDK there: {@code ResolveLibPath("jdk")}
+     * resolves to {@code <filesDir>/jdk} and {@code BundledJDKHome()}
+     * stops returning "". Without this step the files directory holds
+     * only the Termux prefix and the template, and {@code aixfy build}
+     * fails with "no bundled OpenJDK found".
+     *
+     * <p>Skipped when the marker file already holds this APK's
+     * versionCode. On an app update the pure tool entries are deleted
+     * first and the bundle is re-extracted; {@code dependencies/},
+     * {@code cache/} and {@code temp/} are user data after first use
+     * and are NEVER deleted here. The marker is written LAST, so a
+     * half-finished extraction leaves no marker and the next start
+     * retries it.
+     */
+    public static void installCliBundle(Context ctx, ProgressListener listener)
+            throws IOException {
+        File filesDir = ctx.getFilesDir();
+        int version = appVersionCode(ctx);
+        File marker = new File(filesDir, BUNDLE_VERSION_FILE);
+        if (version > 0 && marker.isFile()) {
+            String saved = readSmallFile(marker);
+            if (saved != null && saved.trim().equals(String.valueOf(version))) {
+                return; // already the current bundle
+            }
+        }
+        if (listener != null) {
+            listener.onProgress("Extracting CLI bundle...");
+        }
+        // Re-extracting over an old tree would leave stale files behind
+        // (entries removed from a newer bundle), so the pure tool
+        // entries go first. User data -- dependencies/, cache/, temp/
+        // -- is never touched; on a first install these deletes are
+        // no-ops because the entries do not exist yet.
+        for (String entry : BUNDLE_TOOL_ENTRIES) {
+            deleteRecursively(new File(filesDir, entry));
+        }
+        // The asset stream can only be read once, but the Unix modes
+        // live in the zip central directory, which is read separately
+        // from the entries -- so stage the zip as a file first (same
+        // pattern as the bootstrap path in setupIfNeeded).
+        File bundleZip = new File(filesDir, "aixfy-android-bundle.zip");
+        copyAsset(ctx, BUNDLE_ASSET, bundleZip);
+        Map<String, Integer> modes = readZipModes(bundleZip);
+        InputStream in = new FileInputStream(bundleZip);
+        try {
+            extractZip(in, filesDir, modes);
+        } finally {
+            in.close();
+        }
+        bundleZip.delete();
         if (version > 0) {
             FileOutputStream os = new FileOutputStream(marker);
             try {
@@ -236,6 +322,9 @@ public final class TermuxSetup {
         // The template is version-marked, so this is a no-op after
         // the first extraction for each app version.
         installTemplate(ctx, listener);
+        // The CLI bundle must be in place before first-run.sh runs:
+        // its java-symlink step links $AIXFY_HOME/jdk/bin/java.
+        installCliBundle(ctx, listener);
         if (isInstalled(ctx)) {
             if (listener != null) {
                 listener.onProgress("Termux prefix already installed.");
