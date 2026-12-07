@@ -272,3 +272,124 @@ func TestCheckTermuxEnvForAndroid(t *testing.T) {
 		t.Fatalf("android check must never prescribe a Termux JDK install, got fix: %q", check.fix)
 	}
 }
+
+// AIXFY_AAPT2 (2026-12-08): on Android, aapt2 checks the app-set env
+// var first — <nativeLibraryDir>/libaapt2.so (TermuxSetup.env()), the
+// native-lib seam — before the bundled build-tools / PATH probes.
+// The file must exist and be executable; anything else falls through
+// to the probes below, and the var is ignored for other tools and
+// off Android entirely.
+func TestFindBuildToolsBinaryAndroidAapt2Env(t *testing.T) {
+	dir := t.TempDir()
+	setTestHome(t, dir)
+	t.Setenv("PATH", filepath.Join(dir, "nopath"))
+	t.Setenv("AIXFY_AAPT2", "")
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unset (empty) falls through and fails, naming AIXFY_AAPT2.
+	if _, err := findBuildToolsBinary(fs, "aapt2", "android"); err == nil {
+		t.Errorf("aapt2 with no AIXFY_AAPT2 anywhere must fail on Android")
+	} else if !strings.Contains(err.Error(), "AIXFY_AAPT2") {
+		t.Errorf("aapt2 failure must name AIXFY_AAPT2: %v", err)
+	}
+	// An existing executable file wins.
+	aapt2 := filepath.Join(dir, "libaapt2.so")
+	if err := os.WriteFile(aapt2, []byte("x"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIXFY_AAPT2", aapt2)
+	got, err := findBuildToolsBinary(fs, "aapt2", "android")
+	if err != nil {
+		t.Fatalf("AIXFY_AAPT2 pointing at an executable aapt2 must resolve: %v", err)
+	}
+	if got != aapt2 {
+		t.Errorf("aapt2 resolved to %q, want %q", got, aapt2)
+	}
+	// A missing target falls through and fails.
+	t.Setenv("AIXFY_AAPT2", filepath.Join(dir, "nope.so"))
+	if _, err := findBuildToolsBinary(fs, "aapt2", "android"); err == nil {
+		t.Errorf("AIXFY_AAPT2 pointing at a missing file must fall through and fail")
+	}
+	// A non-executable file falls through too.
+	plain := filepath.Join(dir, "plain.so")
+	if err := os.WriteFile(plain, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIXFY_AAPT2", plain)
+	if _, err := findBuildToolsBinary(fs, "aapt2", "android"); err == nil {
+		t.Errorf("AIXFY_AAPT2 pointing at a non-executable file must fall through and fail")
+	}
+	// Other tools never consult the var.
+	t.Setenv("AIXFY_AAPT2", aapt2)
+	if got, err := findBuildToolsBinary(fs, "zipalign", "android"); err == nil {
+		t.Errorf("AIXFY_AAPT2 must be ignored for zipalign, got %q", got)
+	}
+	// Off Android the var is ignored as well.
+	if got, err := findBuildToolsBinary(fs, "aapt2", "linux"); err == nil {
+		t.Errorf("AIXFY_AAPT2 must be ignored off Android, got %q", got)
+	}
+}
+
+// Bundled build-tools (2026-12-08): a build-tools/<ver>/lib/
+// apksigner.jar in the tool tree resolves on Android — and wins over
+// $PREFIX/share/java — so `aixfy apk` signs with the jar release.sh
+// bundles into the app instead of depending on apt having installed
+// the apksigner package.
+func TestFindBuildToolsJarAndroidBundledBuildTools(t *testing.T) {
+	dir := t.TempDir()
+	setTestHome(t, dir)
+	// The dir must count as a tool tree for ResolveLibPath.
+	if err := os.MkdirAll(filepath.Join(dir, "platform"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	bundled := filepath.Join(dir, "build-tools", "36.0.0", "lib", "apksigner.jar")
+	if err := os.MkdirAll(filepath.Dir(bundled), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundled, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	prefix := filepath.Join(dir, "usr")
+	prefixJar := filepath.Join(prefix, "share", "java", "apksigner.jar")
+	if err := os.MkdirAll(filepath.Dir(prefixJar), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prefixJar, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PREFIX", prefix)
+	t.Setenv("PATH", filepath.Join(dir, "nopath"))
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := findBuildToolsJar(fs, "apksigner.jar", "android")
+	if err != nil {
+		t.Fatalf("bundled build-tools apksigner.jar must resolve on Android: %v", err)
+	}
+	if got != bundled {
+		t.Errorf("apksigner.jar resolved to %q, want the bundled %q", got, bundled)
+	}
+	// Without the bundled jar the $PREFIX one is still found.
+	if err := os.Remove(bundled); err != nil {
+		t.Fatal(err)
+	}
+	got, err = findBuildToolsJar(fs, "apksigner.jar", "android")
+	if err != nil {
+		t.Fatalf("apksigner.jar under $PREFIX/share/java must resolve once the bundled jar is gone: %v", err)
+	}
+	if got != prefixJar {
+		t.Errorf("apksigner.jar resolved to %q, want %q", got, prefixJar)
+	}
+	// With neither, the failure names the jar.
+	if err := os.Remove(prefixJar); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := findBuildToolsJar(fs, "apksigner.jar", "android"); err == nil {
+		t.Errorf("missing apksigner.jar must fail on Android")
+	} else if !strings.Contains(err.Error(), "apksigner.jar") {
+		t.Errorf("missing-jar error must name apksigner.jar: %v", err)
+	}
+}

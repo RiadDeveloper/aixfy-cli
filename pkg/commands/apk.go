@@ -1435,6 +1435,22 @@ func findBuildToolsPathForGOOS(fs *services.FileService, name, goos string, isJa
 	// failure says so honestly instead of misdirecting the user
 	// to desktop tooling.
 	if goos == "android" {
+		// AIXFY_AAPT2 first, aapt2 only: the app sets it to
+		// <nativeLibraryDir>/libaapt2.so (TermuxSetup.env()),
+		// the native-lib seam aapt2 ships through — Android 10+
+		// only lets an app exec from nativeLibraryDir, so the
+		// files-dir / PATH copies are unusable there. The file
+		// must exist and be executable; anything else (unset,
+		// missing, non-executable — e.g. a build that did not
+		// ship libaapt2.so) falls through to the probes below
+		// instead of failing here.
+		if name == "aapt2" && !isJar {
+			if p := strings.TrimSpace(os.Getenv("AIXFY_AAPT2")); p != "" {
+				if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode().Perm()&0111 != 0 {
+					return p, nil
+				}
+			}
+		}
 		if bundled, ok := fs.ResolveLibPath("build-tools"); ok {
 			if tool := findInBuildTools(bundled, exeName, isJar); tool != "" {
 				return tool, nil
@@ -1462,7 +1478,11 @@ func findBuildToolsPathForGOOS(fs *services.FileService, name, goos string, isJa
 		if tool, err := exec.LookPath(exeName); err == nil {
 			return tool, nil
 		}
-		return "", fmt.Errorf("%s was not found on this phone (checked the app's bundled build-tools, $PREFIX/share/java for jars, and PATH) — on Android there is no sdkmanager and ANDROID_HOME is ignored, so the test APK needs build-tools bundled with the app or on PATH: build the test APK on desktop, or wait for a later phase that ships native build-tools with the app", what)
+		checked := "the app's bundled build-tools, $PREFIX/share/java for jars, and PATH"
+		if name == "aapt2" && !isJar {
+			checked = "AIXFY_AAPT2, the app's bundled build-tools, and PATH"
+		}
+		return "", fmt.Errorf("%s was not found on this phone (checked %s) — on Android there is no sdkmanager and ANDROID_HOME is ignored, so the test APK needs build-tools bundled with the app or on PATH: build the test APK on desktop, or wait for a later phase that ships native build-tools with the app", what, checked)
 	}
 	checked := []string{}
 	if goos != "android" {

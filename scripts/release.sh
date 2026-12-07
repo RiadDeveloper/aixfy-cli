@@ -342,6 +342,13 @@ jarsec_verify_manifest "$OUT_DIR/$TOOLS_MANIFEST"
 #                          on-device in the Termux-like shell now,
 #                          so the bundle grows ~134 MB)
 #   tools/aixfy-jvm-runner the native JVM bridge (NDK clang, arm64)
+#   build-tools/36.0.0/lib/apksigner.jar
+#                          the bundled apksigner jar (pure Java, runs
+#                          via java -jar through the runner) — the
+#                          phone's only apksigner source when apt
+#                          never installed the apksigner package.
+#                          NOT in the desktop tools archive (that
+#                          archive is exactly the five managed dirs).
 #   tools/deannotate/      the precompiled Deannotate class
 #   tools/strip-debug/     the precompiled StripDebug class
 #   tools/obfuscate-strings/ the precompiled ObfuscateStrings class
@@ -383,7 +390,7 @@ if $ANDROID_BUNDLE; then
   BUNDLE_STAGE="$OUT_DIR/stage-android-bundle"
   rm -rf "$BUNDLE_STAGE"
   mkdir -p "$BUNDLE_STAGE"
-  for sub in platform runtime compilers optimizers tools; do
+  for sub in platform runtime compilers optimizers tools build-tools; do
     cp -R "$sub" "$BUNDLE_STAGE/"
   done
   # The android binary, from the archive built above. OUT_DIR is
