@@ -428,6 +428,51 @@ if $ANDROID_BUNDLE; then
   mkdir -p "$BUNDLE_STAGE/dependencies" "$BUNDLE_STAGE/cache"
   cp "$OUT_DIR/$TOOLS_MANIFEST" "$BUNDLE_STAGE/.aixfy-tools-manifest.json"
   cp "$OUT_DIR/$TOOLS_MANIFEST.sig" "$BUNDLE_STAGE/.aixfy-tools-manifest.json.sig"
+  # Bundle-only prune (2026-12-07, APK slimming): files the
+  # on-device CLI never reads, removed from the stage BEFORE the
+  # bundle manifest is written below — the manifest is generated
+  # from the stage, so the smoke test stays consistent, and the
+  # repo tree is untouched (the desktop tools zip keeps them).
+  # Evidence (bundle audit 2026-12-07, read the code, not guessed):
+  #   - runtime/android-33.jar: AndroidJarPath's step-4 fallback
+  #     looks for runtime/android-<highest>.jar (level 36);
+  #     platform/android-36/android.jar always wins first.
+  #   - runtime/kawa.jar, webrtc.jar, mpandroidchart.jar,
+  #     osmdroid.jar, physicaloid.jar: byte-identical twins of
+  #     the versioned names (same SHA-256); only the versioned
+  #     names are ever referenced (apk.go resolves
+  #     kawa-1.11-modified.jar); the classpath glob takes either.
+  #   - tools/desugar_jdk_libs*.jar: zero production callers
+  #     (the build runs D8 with no --desugared-lib; only doctor
+  #     checks them — doctor skips them on Android now).
+  #   - jdk/include, jdk/bin stubs (except java/javac/keytool),
+  #     jdk/lib/jfr/*.jfc, jdk/lib/libjsig.so,
+  #     jdk/etc/profile.d/java.sh: nothing on the phone execs or
+  #     reads them (javac/keytool stay: `aixfy apk` execs them).
+  #   - KEPT deliberately: jdk/legal (licence notices), the
+  #     bundle-root `aixfy` binary, tools/aixfy-gradle-9.9.3.jar
+  #     (Gradle on-device), jdk/lib/modules + libjvm.so (the JVM),
+  #     compilers/*, tools/rt.jar (desugar bootclasspath).
+  # Saves ~30.8 MB compressed off the bundle (~464 MB APK -> ~433 MB).
+  rm -f "$BUNDLE_STAGE/runtime/android-33.jar" \
+    "$BUNDLE_STAGE/runtime/kawa.jar" \
+    "$BUNDLE_STAGE/runtime/webrtc.jar" \
+    "$BUNDLE_STAGE/runtime/mpandroidchart.jar" \
+    "$BUNDLE_STAGE/runtime/osmdroid.jar" \
+    "$BUNDLE_STAGE/runtime/physicaloid.jar" \
+    "$BUNDLE_STAGE/tools/desugar_jdk_libs-2.1.5.jar" \
+    "$BUNDLE_STAGE/tools/desugar_jdk_libs_configuration-2.1.5.jar" \
+    "$BUNDLE_STAGE/jdk/lib/jfr/default.jfc" \
+    "$BUNDLE_STAGE/jdk/lib/jfr/profile.jfc" \
+    "$BUNDLE_STAGE/jdk/lib/libjsig.so" \
+    "$BUNDLE_STAGE/jdk/etc/profile.d/java.sh"
+  rm -rf "$BUNDLE_STAGE/jdk/include"
+  for stub in "$BUNDLE_STAGE/jdk/bin/"*; do
+    case "$(basename "$stub")" in
+      java|javac|keytool) ;;
+      *) rm -f "$stub" ;;
+    esac
+  done
   # Bundle manifest: every file in the stage, sorted, same shape
   # as the tools manifest (the writer above, reused by hand).
   # It cannot list itself or its own .sig: neither exists yet

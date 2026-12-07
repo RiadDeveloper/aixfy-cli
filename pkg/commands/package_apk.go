@@ -595,9 +595,19 @@ func locatePackageApkTools(fs *services.FileService, lib *services.LibService) (
 // the jar is present, else the apksigner wrapper script. Unlike
 // signApk (debug keystore, fixed alias/password), the alias and
 // passwords are parameters: a release keystore has its own.
+//
+// The three scheme flags are spelled out on purpose, not left to
+// apksigner's defaults: the APK carries a v1 (JAR) signature as
+// well as v2+v3, so the widest range of installers verifies it.
+// (apksigner's `verify --verbose` reports "v1: false" for
+// minSdk >= 24 even when the v1 signature is present and valid —
+// it skips v1 verification then; jarsigner -verify confirms it.)
 func signPackageApk(tools *apkTools, keystorePath, alias, storePass, keyPass, inApk, outApk, workDir string, javaEnv []string) error {
 	common := []string{
 		"sign",
+		"--v1-signing-enabled", "true",
+		"--v2-signing-enabled", "true",
+		"--v3-signing-enabled", "true",
 		"--ks", keystorePath,
 		"--ks-key-alias", alias,
 		"--ks-pass", "pass:" + storePass,

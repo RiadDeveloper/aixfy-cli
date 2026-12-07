@@ -882,6 +882,15 @@ func (d *DoctorCommand) checkR8Version() *doctorCheck {
 	return &doctorCheck{"R8 version", "ok", "R8 " + version, ""}
 }
 
+// desugarLibsRequiredForGOOS reports whether the desugar JDK-libs
+// jars are part of the install for the given GOOS: the Android
+// bundle deliberately omits them (the build runs D8 with no
+// --desugared-lib and nothing on the phone reads them), every
+// other install ships them.
+func desugarLibsRequiredForGOOS(goos string) bool {
+	return goos != "android"
+}
+
 // checkDesugarLibs verifies the two files a desugar build needs: the
 // desugared JDK library implementations jar and its configuration
 // jar. Both ship bundled in tools/ like d8.jar; the jar also has
@@ -890,6 +899,12 @@ func (d *DoctorCommand) checkR8Version() *doctorCheck {
 // so doctor stays read-only. A missing pair is a failure: the jars
 // are part of the install, not something sync downloads per project.
 func (d *DoctorCommand) checkDesugarLibs() []doctorCheck {
+	if !desugarLibsRequiredForGOOS(runtime.GOOS) {
+		// The Android bundle omits these jars on purpose
+		// (bundle prune, 2026-12-07): nothing on the phone
+		// reads them, so their absence is not a failure there.
+		return []doctorCheck{{"Desugar JDK-libs jar", "ok", "not shipped in the Android bundle — desugar runs without it on-device", ""}}
+	}
 	name := "Desugar JDK-libs jar"
 	jar, err := d.lib.DesugarJdkLibsJar()
 	if err != nil {

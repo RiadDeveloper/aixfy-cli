@@ -807,3 +807,18 @@ func TestDoctorDesugarConfigJarVerifiedOk(t *testing.T) {
 		}
 	}
 }
+
+// The Android bundle deliberately omits the desugar JDK-libs jars
+// (bundle prune, 2026-12-07): nothing on the phone reads them, so
+// doctor must not fail for their absence there. Every other
+// install ships them, so the check still applies.
+func TestDesugarLibsRequiredForGOOS(t *testing.T) {
+	if desugarLibsRequiredForGOOS("android") {
+		t.Fatal("desugar libs must not be required on android (the Android bundle omits them)")
+	}
+	for _, goos := range []string{"linux", "windows", "darwin"} {
+		if !desugarLibsRequiredForGOOS(goos) {
+			t.Fatalf("desugar libs must be required on %s", goos)
+		}
+	}
+}
