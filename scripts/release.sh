@@ -415,7 +415,14 @@ if $ANDROID_BUNDLE; then
   # Termux support libs libjvm.so links against (not in the JDK):
   # libandroid-shmem.so, libandroid-spawn.so, libiconv.so (+
   # libcharset.so). The runner prepends jdk/lib/termux to
-  # LD_LIBRARY_PATH before dlopen.
+  # LD_LIBRARY_PATH before dlopen. Two more JDK deps live
+  # ONLY in the Termux prefix lib dir, not here: libc++_shared.so
+  # (needed by libandroid-spawn.so) and libz.so.1 (needed by
+  # libzip.so/libjli.so) — those resolve on the phone because the
+  # app sets LD_LIBRARY_PATH=<prefix>/lib in TermuxSetup.env()
+  # and the runner preserves it after the JDK dirs; do NOT
+  # "fix" a libc++_shared dlopen failure by copying the file
+  # here, the env value is the real fix (it covers libz too).
   TERMUX_DEPS="${AIXFY_TERMUX_DEPS_DIR:-$HOME/workspace/tools/openjdk-android/deps/data/data/com.termux/files/usr/lib}"
   mkdir -p "$BUNDLE_STAGE/jdk/lib/termux"
   for lib in libandroid-shmem.so libandroid-spawn.so libiconv.so libcharset.so; do

@@ -40,6 +40,14 @@
 # (jdk/lib/termux, holding libandroid-shmem.so etc.) to
 # LD_LIBRARY_PATH and re-execs itself once when they were
 # missing — dlopen needs them resolvable before libjvm.so loads.
+# The runner preserves whatever LD_LIBRARY_PATH it inherited
+# after those dirs: the app sets it to the Termux prefix lib
+# dir ($PREFIX/lib, see TermuxSetup.env), which is where the
+# JDK's remaining non-JDK-tree deps live — libc++_shared.so
+# (needed by libandroid-spawn.so, hence by libjava.so) and
+# libz.so.1 (needed by libzip.so / libjli.so). Without that
+# inherited value the JVM dies at init with `dlopen failed:
+# library "libc++_shared.so" not found`.
 #
 # HONEST LIMIT (read before claiming anything on-device): this
 # is compiled and exercised against a desktop JDK in the sandbox

@@ -291,6 +291,17 @@ public final class CliBridge {
      *       under it is reached only through the jvm-runner, never via a
      *       PATH symlink). No {@code filesDir/aixfy} subdirectory is created by any worker,
      *       so this bridge does not invent one.</li>
+     *   <li>{@code LD_LIBRARY_PATH} — the Termux prefix lib dir
+     *       ({@code <filesDir>/usr/lib}), from {@link TermuxSetup#env(Context)}.
+     *       The bundled JDK's {@code libandroid-spawn.so} (needed by
+     *       {@code libjava.so}) links against {@code libc++_shared.so}, and
+     *       {@code libzip.so}/{@code libjli.so} link against
+     *       {@code libz.so.1} — neither lives in the JDK tree, only in the
+     *       prefix lib dir. The JVM runner prepends the JDK lib dirs and
+     *       keeps this value after them, so the JDK's own copies
+     *       ({@code libiconv.so}, {@code libcharset.so} under
+     *       {@code jdk/lib/termux}) still win. This bridge never overrides
+     *       or removes it afterwards.</li>
      *   <li>{@code AIXFY_JVM_RUNNER} — the runner in the native
      *       library dir, from {@link TermuxSetup#env(Context)}
      *       (Android 10+ only lets an app exec from there)</li>

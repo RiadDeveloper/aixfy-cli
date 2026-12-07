@@ -411,6 +411,22 @@ public final class TermuxSetup {
      * AIXFY_JVM_RUNNER points at the runner in nativeLibraryDir --
      * Android 10+ only lets an app exec from there, so the files-dir
      * copy under the tool tree would die with EACCES.
+     * LD_LIBRARY_PATH points at the Termux prefix lib dir
+     * ({@code <filesDir>/usr/lib}): the bundled JDK's
+     * {@code libandroid-spawn.so} (needed by {@code libjava.so}) links
+     * against {@code libc++_shared.so}, and {@code libzip.so} /
+     * {@code libjli.so} link against {@code libz.so.1} — neither lives
+     * in the JDK tree, only in the prefix lib dir (the bootstrap zip
+     * ships {@code lib/libc++_shared.so} and {@code lib/libz.so.1.3.1},
+     * with {@code libz.so.1} as a SYMLINKS.txt symlink). Without this
+     * the JVM dies at init with {@code dlopen failed: library
+     * "libc++_shared.so" not found}. The JVM runner prepends the JDK
+     * lib dirs ({@code lib/server}, {@code lib}, {@code lib/termux})
+     * and keeps this value after them, so the JDK's own copies of
+     * {@code libiconv.so} / {@code libcharset.so} (under
+     * {@code jdk/lib/termux}) still win over the prefix copies. This
+     * is also what real Termux does — its processes run with
+     * {@code LD_LIBRARY_PATH=$PREFIX/lib}.
      */
     public static Map<String, String> env(Context ctx) {
         File prefix = prefixDir(ctx);
@@ -441,6 +457,15 @@ public final class TermuxSetup {
             env.put("AIXFY_JVM_RUNNER",
                     new File(nativeDir, JVM_RUNNER_LIB_NAME).getAbsolutePath());
         }
+        // The prefix lib dir, for the JDK libs that link against
+        // Termux libraries outside the JDK tree (see the env()
+        // doc above). Set exactly — nothing the CLI spawns needs
+        // the app process's own ambient LD_LIBRARY_PATH: the CLI
+        // binary is static, the runner needs only system libs,
+        // and every JVM child gets its path from the runner, which
+        // prepends the JDK dirs and keeps this value after them.
+        env.put("LD_LIBRARY_PATH",
+                new File(prefix, "lib").getAbsolutePath());
 
         String proxyUrl = readProxyUrl(ctx);
         if (proxyUrl != null && !proxyUrl.isEmpty()) {

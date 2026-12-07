@@ -485,6 +485,13 @@ func TestPackageApkSeam(t *testing.T) {
 		if rel == "pkg/commands/package_apk.go" || rel == "pkg/commands/package_apk_test.go" {
 			return true
 		}
+		// The LD_LIBRARY_PATH contract test lives in the same APK
+		// seam as package_apk_test.go: it reads the shell Java
+		// and the bootstrap zip, so it names the "Aixfy APK"
+		// template dir like the seam files do.
+		if rel == "pkg/commands/apk_ld_library_path_test.go" {
+			return true
+		}
 		if rel == "scripts/release.sh" {
 			return true
 		}
