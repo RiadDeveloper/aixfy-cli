@@ -104,10 +104,11 @@ public class MainActivity extends Activity {
         // proxy the CLI needs for DNS (published before any CLI run),
         // then the Termux prefix. Both are idempotent -- the proxy
         // starts once per process, setupIfNeeded returns fast when
-        // the prefix is already installed -- so this is safe to run
-        // on every launch. A failed setup only logs here; the
-        // terminal surfaces it loudly when a command needs the
-        // prefix (build/sync) or the proxy (network).
+        // first-run already completed for this version -- so this is
+        // safe to run on every launch. A failed setup is shown to the
+        // user as a Toast (never logcat alone again) and retried on
+        // the next launch: setupIfNeeded re-runs first-run whenever
+        // its completion marker is absent or stale.
         new Thread(() -> {
             LoopbackProxy.startAndPublish(MainActivity.this);
             try {
@@ -115,6 +116,14 @@ public class MainActivity extends Activity {
                         line -> Log.i("MainActivity", "termux: " + line));
             } catch (IOException e) {
                 Log.w("MainActivity", "Termux setup failed", e);
+                String reason = TermuxSetup.firstRunFailureReason(MainActivity.this);
+                if (reason == null || reason.isEmpty()) {
+                    reason = e.getMessage();
+                }
+                final String message = "Aixfy setup failed: " + reason
+                        + " It will retry when you reopen the app.";
+                runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                        message, Toast.LENGTH_LONG).show());
             }
         }, "aixfy-first-run").start();
 

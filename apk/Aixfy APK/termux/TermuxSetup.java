@@ -46,6 +46,10 @@ import java.util.zip.ZipInputStream;
  *       package-apk} as a native library so the app can exec it
  *       from nativeLibraryDir; {@link #env} points
  *       {@code AIXFY_JVM_RUNNER} at it.</li>
+ *   <li>{@code lib/arm64-v8a/libaapt2.so} -- aapt2, shipped the
+ *       same way by {@code aixfy package-apk}; {@link #env}
+ *       points {@code AIXFY_AAPT2} at it so {@code aixfy apk}
+ *       never depends on the apt-installed aapt2.</li>
  *   <li>{@code cli/aixfy-android-bundle.zip} -- the CLI bundle
  *       (tool tree, bundled JDK, {@code aixfy} binary), packed by
  *       {@code aixfy package-apk} and extracted by
@@ -87,7 +91,26 @@ public final class TermuxSetup {
 
     /** Native-library name of the JVM runner shipped in the APK. */
     private static final String JVM_RUNNER_LIB_NAME = "libaixfy_jvm_runner.so";
+    /** Native-library name of the aapt2 binary shipped in the APK. */
+    private static final String AAPT2_LIB_NAME = "libaapt2.so";
     private static final String BUNDLE_VERSION_FILE = ".bundle-version";
+
+    /**
+     * First-run completion marker, under {@code <filesDir>/termux-setup/}:
+     * holds this APK's versionCode and is written ONLY when
+     * first-run.sh exits 0. Same scheme as {@code .template-version} /
+     * {@code .bundle-version}. A failed first run used to be sticky and
+     * invisible -- {@link #setupIfNeeded} returned early once the prefix
+     * existed and nothing ever retried it -- so the marker is checked on
+     * EVERY launch and a missing or stale marker re-runs first-run.
+     */
+    private static final String FIRST_RUN_MARKER_FILE = ".first-run-ok";
+    /**
+     * First-run failure cause, next to the marker: one line naming why
+     * the last first-run attempt failed, so the next diagnosis does not
+     * have to guess. Deleted when a run succeeds.
+     */
+    private static final String FIRST_RUN_STATUS_FILE = ".first-run-status";
 
     /**
      * Top-level entries of the CLI bundle that belong to the tool
@@ -290,15 +313,93 @@ public final class TermuxSetup {
         try {
             FileInputStream in = new FileInputStream(f);
             try {
-                byte[] buf = new byte[64];
-                int n = in.read(buf);
-                return n < 0 ? "" : new String(buf, 0, n, StandardCharsets.UTF_8);
+                // Read the whole file (markers are a few bytes; the
+                // first-run status line is longer -- a fixed 64-byte
+                // buffer used to truncate it mid-sentence).
+                byte[] buf = new byte[2048];
+                int total = 0;
+                int n;
+                while (total < buf.length
+                        && (n = in.read(buf, total, buf.length - total)) != -1) {
+                    total += n;
+                }
+                return total == 0 ? "" : new String(buf, 0, total, StandardCharsets.UTF_8);
             } finally {
                 in.close();
             }
         } catch (IOException ignored) {
             return null;
         }
+    }
+
+    /**
+     * True when first-run.sh has completed successfully for this APK
+     * version: the marker file holds the current versionCode. A missing
+     * marker means first-run never ran or never finished; a marker
+     * holding an older versionCode means the app was updated since the
+     * last successful run. Mirrors the {@code .template-version} /
+     * {@code .bundle-version} checks; unknown version (0) always
+     * re-runs, same as those markers.
+     */
+    public static boolean isFirstRunComplete(Context ctx) {
+        int version = appVersionCode(ctx);
+        if (version <= 0) {
+            return false;
+        }
+        File marker = new File(setupDir(ctx), FIRST_RUN_MARKER_FILE);
+        if (!marker.isFile()) {
+            return false;
+        }
+        String saved = readSmallFile(marker);
+        return saved != null && saved.trim().equals(String.valueOf(version));
+    }
+
+    /**
+     * Plain-language reason the last first-run attempt failed, from the
+     * status file -- or null when there is no recorded failure (never
+     * attempted yet, or the last run succeeded). Two causes are
+     * distinguished: the prefix bash could not even be started
+     * ({@code FAILED_TO_START}) versus first-run.sh itself exiting
+     * non-zero ({@code FAILED}, with the exit code).
+     */
+    public static String firstRunFailureReason(Context ctx) {
+        File status = new File(setupDir(ctx), FIRST_RUN_STATUS_FILE);
+        if (!status.isFile()) {
+            return null;
+        }
+        String saved = readSmallFile(status);
+        if (saved == null) {
+            return null;
+        }
+        saved = saved.trim();
+        return saved.isEmpty() || saved.equals("OK") ? null : saved;
+    }
+
+    /** The {@code <filesDir>/termux-setup} directory (marker + status live here). */
+    private static File setupDir(Context ctx) {
+        return new File(ctx.getFilesDir(), "termux-setup");
+    }
+
+    /** Best-effort write of the failure-cause line; never breaks setup. */
+    private static void recordFirstRunFailure(Context ctx, String reason) {
+        try {
+            File dir = setupDir(ctx);
+            dir.mkdirs();
+            FileOutputStream os = new FileOutputStream(
+                    new File(dir, FIRST_RUN_STATUS_FILE));
+            try {
+                os.write(reason.getBytes(StandardCharsets.UTF_8));
+            } finally {
+                os.close();
+            }
+        } catch (IOException ignored) {
+            // Diagnostic only; the thrown IOException carries the cause.
+        }
+    }
+
+    /** Best-effort clear of the failure record after a successful run. */
+    private static void clearFirstRunFailure(Context ctx) {
+        new File(setupDir(ctx), FIRST_RUN_STATUS_FILE).delete();
     }
 
     /**
@@ -315,8 +416,12 @@ public final class TermuxSetup {
 
     /**
      * Installs the prefix if {@link #isInstalled} is false, then runs
-     * first-run.sh inside it. Safe to call on every app start: an existing
-     * install returns immediately.
+     * first-run.sh inside it. Safe to call on every app start: when the
+     * first-run marker already holds this APK's versionCode it returns
+     * immediately. A missing or stale marker re-runs first-run even
+     * when the prefix is already installed -- a failed first run used
+     * to be sticky (setup returned early on every later launch and the
+     * failure was never retried or shown), and it must not be again.
      *
      * <p>Install steps: extract the bootstrap zip to a staging directory
      * next to the prefix, restore the Unix modes from the zip entries,
@@ -325,6 +430,8 @@ public final class TermuxSetup {
      * move succeeds). first-run.sh is then run with the bootstrap bash
      * and the environment from {@link #env}; its output is forwarded to
      * {@code listener} and a non-zero exit becomes an IOException.
+     * first-run.sh only ever runs after the template and CLI bundle
+     * are in place, and only once the prefix exists.
      */
     public static void setupIfNeeded(Context ctx, ProgressListener listener)
             throws IOException {
@@ -334,69 +441,77 @@ public final class TermuxSetup {
         // The CLI bundle must be in place before first-run.sh runs
         // (it carries the bundled JDK the jvm-runner loads).
         installCliBundle(ctx, listener);
-        if (isInstalled(ctx)) {
+        if (isFirstRunComplete(ctx)) {
             if (listener != null) {
-                listener.onProgress("Termux prefix already installed.");
+                listener.onProgress("Termux setup complete.");
             }
             return;
         }
 
         File filesDir = ctx.getFilesDir();
         File prefix = prefixDir(ctx);
-        File staging = new File(filesDir, "usr-staging");
-        File oldPrefix = new File(filesDir, "usr-old");
-        deleteRecursively(staging);
-        deleteRecursively(oldPrefix);
+        if (!isInstalled(ctx)) {
+            File staging = new File(filesDir, "usr-staging");
+            File oldPrefix = new File(filesDir, "usr-old");
+            deleteRecursively(staging);
+            deleteRecursively(oldPrefix);
 
-        if (listener != null) {
-            listener.onProgress("Extracting Termux bootstrap " + BOOTSTRAP_VERSION + "...");
-        }
-        // The asset stream can only be read once, but the Unix modes live
-        // in the zip central directory, which is read separately from the
-        // entries — so stage the zip as a file first.
-        File bootstrapZip = new File(filesDir, "bootstrap-aarch64.zip");
-        copyAsset(ctx, BOOTSTRAP_ASSET, bootstrapZip);
-        Map<String, Integer> modes = readZipModes(bootstrapZip);
-        InputStream in = new FileInputStream(bootstrapZip);
-        try {
-            extractZip(in, staging, modes);
-        } finally {
-            in.close();
-        }
-        bootstrapZip.delete();
-        applySymlinks(staging, listener);
-
-        // NOTE: the bootstrap's own etc/termux/bootstrap/
-        // termux-bootstrap-second-stage.sh is deliberately NOT run: it
-        // hardcodes TERMUX_PREFIX=/data/data/com.termux/files/usr and
-        // runs postinst scripts against that path. first-run.sh plus
-        // apt (which runs maintainer scripts properly via dpkg) is the
-        // configuration path for this prefix instead.
-
-        // Atomic-ish move: staging and prefix are siblings on the same
-        // filesystem, so rename is atomic; a half-installed old prefix
-        // is moved aside first and only deleted once the new one is in.
-        if (prefix.exists()) {
-            if (!prefix.renameTo(oldPrefix)) {
-                throw new IOException("Could not move aside old prefix: " + prefix);
+            if (listener != null) {
+                listener.onProgress("Extracting Termux bootstrap " + BOOTSTRAP_VERSION + "...");
             }
-        }
-        if (!staging.renameTo(prefix)) {
-            // Best effort: put the old prefix back.
-            oldPrefix.renameTo(prefix);
-            throw new IOException("Could not move staged prefix into place: " + prefix);
-        }
-        deleteRecursively(oldPrefix);
-
-        // Make sure the tools first-run.sh itself needs are executable.
-        // (Modes already came from the zip entries; this is a belt-and-
-        // braces pass for the handful of paths the script invokes first.)
-        for (String tool : new String[]{"bin/bash", "bin/apt", "bin/apt-get",
-                "bin/dpkg", "bin/sh"}) {
-            File f = new File(prefix, tool);
-            if (f.isFile() && !f.canExecute()) {
-                f.setExecutable(true, false);
+            // The asset stream can only be read once, but the Unix modes live
+            // in the zip central directory, which is read separately from the
+            // entries — so stage the zip as a file first.
+            File bootstrapZip = new File(filesDir, "bootstrap-aarch64.zip");
+            copyAsset(ctx, BOOTSTRAP_ASSET, bootstrapZip);
+            Map<String, Integer> modes = readZipModes(bootstrapZip);
+            InputStream in = new FileInputStream(bootstrapZip);
+            try {
+                extractZip(in, staging, modes);
+            } finally {
+                in.close();
             }
+            bootstrapZip.delete();
+            applySymlinks(staging, listener);
+
+            // NOTE: the bootstrap's own etc/termux/bootstrap/
+            // termux-bootstrap-second-stage.sh is deliberately NOT run: it
+            // hardcodes TERMUX_PREFIX=/data/data/com.termux/files/usr and
+            // runs postinst scripts against that path. first-run.sh plus
+            // apt (which runs maintainer scripts properly via dpkg) is the
+            // configuration path for this prefix instead.
+
+            // Atomic-ish move: staging and prefix are siblings on the same
+            // filesystem, so rename is atomic; a half-installed old prefix
+            // is moved aside first and only deleted once the new one is in.
+            if (prefix.exists()) {
+                if (!prefix.renameTo(oldPrefix)) {
+                    throw new IOException("Could not move aside old prefix: " + prefix);
+                }
+            }
+            if (!staging.renameTo(prefix)) {
+                // Best effort: put the old prefix back.
+                oldPrefix.renameTo(prefix);
+                throw new IOException("Could not move staged prefix into place: " + prefix);
+            }
+            deleteRecursively(oldPrefix);
+
+            // Make sure the tools first-run.sh itself needs are executable.
+            // (Modes already came from the zip entries; this is a belt-and-
+            // braces pass for the handful of paths the script invokes first.)
+            for (String tool : new String[]{"bin/bash", "bin/apt", "bin/apt-get",
+                    "bin/dpkg", "bin/sh"}) {
+                File f = new File(prefix, tool);
+                if (f.isFile() && !f.canExecute()) {
+                    f.setExecutable(true, false);
+                }
+            }
+        } else if (listener != null) {
+            // Prefix is there but first-run never finished (or the app
+            // was updated since it did): retry it instead of
+            // silently assuming the tools are installed.
+            listener.onProgress("Termux prefix installed but first-run setup "
+                    + "never finished — retrying it...");
         }
 
         runFirstRun(ctx, listener);
@@ -411,6 +526,10 @@ public final class TermuxSetup {
      * AIXFY_JVM_RUNNER points at the runner in nativeLibraryDir --
      * Android 10+ only lets an app exec from there, so the files-dir
      * copy under the tool tree would die with EACCES.
+     * AIXFY_AAPT2 points at aapt2 the same way (libaapt2.so in
+     * nativeLibraryDir, shipped by {@code aixfy package-apk}) so
+     * {@code aixfy apk} never depends on the apt-installed aapt2,
+     * which only exists once first-run.sh has completed.
      * LD_LIBRARY_PATH points at the Termux prefix lib dir
      * ({@code <filesDir>/usr/lib}): the bundled JDK's
      * {@code libandroid-spawn.so} (needed by {@code libjava.so}) links
@@ -456,6 +575,14 @@ public final class TermuxSetup {
         if (nativeDir != null) {
             env.put("AIXFY_JVM_RUNNER",
                     new File(nativeDir, JVM_RUNNER_LIB_NAME).getAbsolutePath());
+            // aapt2 as a native library, same seam as the JVM runner:
+            // Android 10+ only lets an app exec from nativeLibraryDir,
+            // so `aixfy apk` reads this path instead of relying on the
+            // apt-installed aapt2 from first-run.sh. The .so itself is
+            // shipped by `aixfy package-apk`; when it is absent the CLI
+            // falls back to resolving aapt2 the old way.
+            env.put("AIXFY_AAPT2",
+                    new File(nativeDir, AAPT2_LIB_NAME).getAbsolutePath());
         }
         // The prefix lib dir, for the JDK libs that link against
         // Termux libraries outside the JDK tree (see the env()
@@ -679,12 +806,24 @@ public final class TermuxSetup {
         }
     }
 
-    /** Copies first-run.sh + packages.txt out of assets and runs them. */
+    /**
+     * Copies first-run.sh + packages.txt out of assets and runs them.
+     * The completion marker is written ONLY when the script exits 0
+     * (and any stale marker is deleted first, so a marker can never
+     * survive a failed run); a failure records its cause in the status
+     * file -- "could not start the prefix bash" when the process
+     * itself cannot be spawned, "exited with code N" when the script
+     * ran and failed -- and throws, so the caller can show it and the
+     * next launch retries.
+     */
     private static void runFirstRun(Context ctx, ProgressListener listener)
             throws IOException {
         File prefix = prefixDir(ctx);
-        File setupDir = new File(ctx.getFilesDir(), "termux-setup");
+        File setupDir = setupDir(ctx);
         setupDir.mkdirs();
+        // A marker from an older version (or a half-finished run) must
+        // not survive this attempt: only a clean exit below rewrites it.
+        new File(setupDir, FIRST_RUN_MARKER_FILE).delete();
         File script = new File(setupDir, "first-run.sh");
         File packages = new File(setupDir, "packages.txt");
         copyAsset(ctx, FIRST_RUN_ASSET, script);
@@ -698,7 +837,15 @@ public final class TermuxSetup {
         pb.directory(setupDir);
         pb.environment().putAll(env(ctx));
         pb.redirectErrorStream(true);
-        Process p = pb.start();
+        Process p;
+        try {
+            p = pb.start();
+        } catch (IOException e) {
+            String reason = "FAILED_TO_START: could not start the Termux shell "
+                    + "(prefix bash) to run first-run setup: " + e.getMessage();
+            recordFirstRunFailure(ctx, reason);
+            throw new IOException(reason, e);
+        }
 
         BufferedReader out = new BufferedReader(new InputStreamReader(
                 p.getInputStream(), StandardCharsets.UTF_8));
@@ -711,16 +858,36 @@ public final class TermuxSetup {
             }
             int rc = p.waitFor();
             if (rc != 0) {
+                String reason = "FAILED: first-run.sh exited with code " + rc
+                        + " — some tools (cmake, git, apksigner, aapt2...) "
+                        + "may be missing; re-run setup to retry.";
+                recordFirstRunFailure(ctx, reason);
                 throw new IOException(
                         "first-run.sh failed with exit code " + rc
                         + " -- see the setup log; re-run setup to retry.");
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            recordFirstRunFailure(ctx,
+                    "FAILED: interrupted while running first-run.sh.");
             throw new IOException("Interrupted while running first-run.sh", e);
         } finally {
             out.close();
         }
+        // Success: only now write the marker (versionCode, same scheme
+        // as .template-version / .bundle-version) and clear any old
+        // failure record, so the next launch skips first-run.
+        int version = appVersionCode(ctx);
+        if (version > 0) {
+            FileOutputStream os = new FileOutputStream(
+                    new File(setupDir, FIRST_RUN_MARKER_FILE));
+            try {
+                os.write(String.valueOf(version).getBytes(StandardCharsets.UTF_8));
+            } finally {
+                os.close();
+            }
+        }
+        clearFirstRunFailure(ctx);
         if (listener != null) {
             listener.onProgress("Termux setup complete.");
         }

@@ -21,7 +21,31 @@ files below.
   the CLI bundle (tool tree + bundled JDK + `aixfy` binary, from
   the `cli/aixfy-android-bundle.zip` asset) into the files
   directory (`AIXFY_HOME`) and the app template (below), and
-  exports `AIXFY_APK_TEMPLATE`.
+  exports `AIXFY_APK_TEMPLATE` and `AIXFY_AAPT2` (aapt2 as
+  `libaapt2.so` in the native-library dir, shipped by
+  `package-apk`, so `aixfy apk` never depends on the
+  apt-installed aapt2).
+
+## First-run setup contract
+
+On every launch `MainActivity` runs `TermuxSetup.setupIfNeeded`
+on a background thread: template, then CLI bundle, then — only
+once the prefix exists — `first-run.sh` (apt install of
+`packages.txt`). Completion is marked by
+`<filesDir>/termux-setup/.first-run-ok`, holding the APK's
+versionCode and written ONLY when first-run.sh exits 0 (same
+scheme as `.template-version` / `.bundle-version`). The marker
+is checked on every launch: absent or stale means first-run
+re-runs, even when the prefix is already installed — a failed
+first run is never sticky again. The cause of the last failure
+is persisted next to it in
+`<filesDir>/termux-setup/.first-run-status` (one line,
+`FAILED_TO_START` when the prefix bash could not be spawned,
+`FAILED` with the exit code when the script itself failed) and
+cleared on success; a failure is also shown as a Toast naming
+the cause and that it will retry on next launch, and the
+terminal prints one setup-status line while the marker is
+absent.
 - `Aixfy APK/packaging/` — `version.txt` (versionCode /
   versionName, bumped per release) and `signing.md` (where the
   release keystore plugs in).
