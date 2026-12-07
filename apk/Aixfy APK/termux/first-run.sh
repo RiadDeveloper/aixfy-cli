@@ -62,18 +62,15 @@ if [ ! -e "$PREFIX/bin/sh" ]; then
     ln -sfn bash "$PREFIX/bin/sh"
     echo "symlink: bin/sh -> bash"
 fi
-# java comes from the CLI bundle (AIXFY_HOME), not apt. If it is on PATH
-# already there is nothing to do; otherwise link the bundle java into the
-# prefix so every later step sees the same binary.
-if ! command -v java >/dev/null 2>&1; then
-    for cand in "$AIXFY_HOME/jdk/bin/java" "$AIXFY_HOME/bin/java" "$PREFIX/opt/java/bin/java" "$PREFIX/lib/jvm/bin/java"; do
-        if [ -x "$cand" ]; then
-            ln -sfn "$cand" "$PREFIX/bin/java"
-            echo "symlink: bin/java -> $cand (from CLI bundle)"
-            break
-        fi
-    done
-fi
+# No java symlink: the bundle java ($AIXFY_HOME/jdk/bin/java) is a
+# files-dir binary Android refuses to exec, so linking it onto PATH
+# only hands every tool that resolves `java` (the Gradle daemon,
+# the apksigner wrapper script, the Maven POM probe) a binary that
+# dies with EACCES. Nothing in the CLI needs PATH java — every JVM
+# spawn goes through the jvm-runner — and the verification report
+# below already treats a missing java as a warning, not a failure.
+# (Removed 2026-12-07: the old block linked the first executable
+# candidate under $AIXFY_HOME/jdk/bin/java et al. to $PREFIX/bin/java.)
 
 # --- Toolchain install -------------------------------------------------------
 echo "apt: updating package lists..."

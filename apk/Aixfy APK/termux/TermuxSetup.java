@@ -331,8 +331,8 @@ public final class TermuxSetup {
         // The template is version-marked, so this is a no-op after
         // the first extraction for each app version.
         installTemplate(ctx, listener);
-        // The CLI bundle must be in place before first-run.sh runs:
-        // its java-symlink step links $AIXFY_HOME/jdk/bin/java.
+        // The CLI bundle must be in place before first-run.sh runs
+        // (it carries the bundled JDK the jvm-runner loads).
         installCliBundle(ctx, listener);
         if (isInstalled(ctx)) {
             if (listener != null) {

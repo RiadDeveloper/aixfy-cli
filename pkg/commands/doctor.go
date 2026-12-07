@@ -366,18 +366,47 @@ func termuxLikeEnv() bool {
 	return err == nil
 }
 
+// termuxEnvJavaPath resolves the java binary checkTermuxEnv
+// probes: on Android the JVM bridge (the runner path passed in —
+// PATH java does not exist in the app since first-run.sh stopped
+// symlinking the bundle java, and probing it always failed in the
+// app with a fix — `pkg install openjdk-17` — the phone must never
+// follow), elsewhere the java on PATH. goos is a parameter, and the
+// bridge path is passed in, so the Android branch is unit-testable
+// on desktop: FileService.JavaExe is itself GOOS-gated and returns
+// the desktop java in tests, never the runner.
+func termuxEnvJavaPath(goos, bridge string) (string, error) {
+	if goos == "android" {
+		if bridge == "" {
+			return "", fmt.Errorf("no JVM bridge (jvm-runner) found — the bundled OpenJDK cannot run")
+		}
+		return bridge, nil
+	}
+	return exec.LookPath("java")
+}
+
 // checkTermuxEnv runs only in a Termux-like environment (see
 // Run): alongside checkAndroid (the bundled JDK + bridge) and
 // checkTermux (the Termux JDK), it verifies the two things
 // Gradle and native builds need that neither of those checks
-// covers — a real `java` that actually runs, and the native
-// tools (clang, cmake) on PATH. A missing java fails (Gradle
-// cannot run without it); missing native tools only warn
-// (Java-only builds still work).
+// covers — a `java` that actually runs, and the native tools
+// (clang, cmake) on PATH. A missing java fails (Gradle cannot run
+// without it); missing native tools only warn (Java-only builds
+// still work). On Android the java probed is the JVM bridge, not
+// PATH java (see termuxEnvJavaPath): the app has no java on PATH,
+// and Gradle is refused on Android anyway — the probe only
+// confirms the bridge runs.
 func (d *DoctorCommand) checkTermuxEnv() doctorCheck {
+	return d.checkTermuxEnvFor(runtime.GOOS)
+}
+
+func (d *DoctorCommand) checkTermuxEnvFor(goos string) doctorCheck {
 	name := "Termux environment (Gradle + native tools)"
-	javaPath, err := exec.LookPath("java")
+	javaPath, err := termuxEnvJavaPath(goos, d.fs.JavaExe())
 	if err != nil {
+		if goos == "android" {
+			return doctorCheck{name, "fail", err.Error(), "Reinstall the app — the Android bundle must contain the jvm-runner (AIXFY_JVM_RUNNER, or tools/aixfy-jvm-runner in the tool tree)."}
+		}
 		return doctorCheck{name, "fail", "no `java` on PATH — Gradle and the JVM bridge cannot run in this environment", "Install OpenJDK 17 in Termux: `pkg install openjdk-17`, then run `aixfy doctor` again."}
 	}
 	// Bounded, like checkTermux's javac probe: a hung java must
@@ -387,6 +416,9 @@ func (d *DoctorCommand) checkTermuxEnv() doctorCheck {
 	out, err := exec.CommandContext(ctx, javaPath, "-version").CombinedOutput()
 	cancel()
 	if err != nil {
+		if goos == "android" {
+			return doctorCheck{name, "fail", "could not run the JVM bridge (`jvm-runner -version`)", "The bridge is present but would not start — builds may fail; reinstall the app if they do."}
+		}
 		return doctorCheck{name, "fail", "could not run `java -version`", "Reinstall the JDK in Termux: `pkg install openjdk-17`."}
 	}
 	detail := "java runs"

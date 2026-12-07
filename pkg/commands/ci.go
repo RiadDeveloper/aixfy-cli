@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -295,7 +296,15 @@ func ciJavaVersion(fs *services.FileService, cfg *config.Config) (version, confi
 			// Bounded (B-P2-25): a hung java used to hang `aixfy ci`
 			// with no timeout, same as jdkMajorVersion.
 			ctx, cancel := context.WithTimeout(context.Background(), javaVersionProbeTimeout)
-			out, err := exec.CommandContext(ctx, filepath.Join(home, "bin", "java"), "-version").CombinedOutput()
+			// On Android the java_home JDK's java is a files-dir
+			// binary the app cannot exec — probe the JVM bridge
+			// instead (fs.JavaExe is the runner there): it runs
+			// the same bundled JDK and prints its version.
+			javaExe := filepath.Join(home, "bin", "java")
+			if runtime.GOOS == "android" {
+				javaExe = fs.JavaExe()
+			}
+			out, err := exec.CommandContext(ctx, javaExe, "-version").CombinedOutput()
 			cancel()
 			if err == nil {
 				if pv, ok := javaMajorFromVersionOutput(string(out)); ok {

@@ -539,24 +539,27 @@ func locatePackageApkTools(fs *services.FileService, lib *services.LibService) (
 	t := &apkTools{}
 	javaHome, err := fs.JavaHomeDir()
 	if err != nil {
-		return nil, fmt.Errorf("no JDK found (%v) — package-apk needs javac, java and keytool: install a JDK 17+ and set JAVA_HOME to it, or put java on PATH", err)
+		return nil, fmt.Errorf("no JDK found (%v) — package-apk needs javac and java: install a JDK 17+ and set JAVA_HOME to it, or put java on PATH", err)
 	}
 	t.javaHome = javaHome
 	exeSuffix := ""
 	if runtime.GOOS == "windows" {
 		exeSuffix = ".exe"
 	}
-	t.javac = filepath.Join(javaHome, "bin", "javac"+exeSuffix)
-	if _, err := os.Stat(t.javac); err != nil {
+	// Same shape as locateApkTools (apk.go): javac runs through
+	// the JVM bridge on Android (fs.JavacExe — the runner), and
+	// the existence check still stats the bundled javac, which is
+	// never executed.
+	if _, err := os.Stat(filepath.Join(javaHome, "bin", "javac"+exeSuffix)); err != nil {
 		return nil, fmt.Errorf("no javac in the JDK at %q — package-apk compiles the shell with javac: install a full JDK (not a JRE)", javaHome)
+	}
+	t.javac = fs.JavacExe()
+	if t.javac == "" {
+		return nil, fmt.Errorf("no JVM bridge (jvm-runner) found — package-apk compiles the shell with javac through the runner: reinstall the app so the bundle contains the runner")
 	}
 	t.java = fs.JavaExe()
 	if t.java == "" {
 		return nil, fmt.Errorf("no java executable found for the JDK at %q — package-apk runs D8 and apksigner with java", javaHome)
-	}
-	t.keytool = filepath.Join(javaHome, "bin", "keytool"+exeSuffix)
-	if _, err := os.Stat(t.keytool); err != nil {
-		return nil, fmt.Errorf("no keytool in the JDK at %q — package-apk signs with keytool/apksigner: install a full JDK (not a JRE)", javaHome)
 	}
 	androidJar, err := lib.AndroidJarPath()
 	if err != nil {
@@ -579,11 +582,18 @@ func locatePackageApkTools(fs *services.FileService, lib *services.LibService) (
 		t.zipalign = zipalign
 	}
 	// apksigner: the jar first (java -jar needs no java on
-	// PATH), the wrapper script as fallback.
+	// PATH), the wrapper script as fallback on desktop only. On
+	// Android the script is unusable — the Termux one execs PATH
+	// java, which does not exist in the app — so a missing jar
+	// fails loudly here instead of dying at sign time.
 	if jar, err := findBuildToolsJar(fs, "apksigner.jar", runtime.GOOS); err == nil {
 		t.apksignerJar = jar
-	} else if script, err2 := findBuildToolsBinary(fs, "apksigner", runtime.GOOS); err2 == nil {
-		t.apksignerScript = script
+	} else if runtime.GOOS != "android" {
+		if script, err2 := findBuildToolsBinary(fs, "apksigner", runtime.GOOS); err2 == nil {
+			t.apksignerScript = script
+		} else {
+			return nil, err
+		}
 	} else {
 		return nil, err
 	}
@@ -1064,7 +1074,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	javacArgs := []string{"-encoding", "UTF-8", "-cp", tools.androidJar, "-d", classesDir}
 	javacArgs = append(javacArgs, template.javaFiles...)
 	javacArgs = append(javacArgs, rJava...)
-	if err := runTool(tools.javac, javacArgs, javaEnv); err != nil {
+	if err := runTool(tools.javac, apkJavacArgs(runtime.GOOS, javacArgs), javaEnv); err != nil {
 		return "", fmt.Errorf("javac failed on the shell Java: %v", err)
 	}
 

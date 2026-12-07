@@ -1245,7 +1245,7 @@ func apkPackageFromAixName(base string) string {
 
 // apkToolTimeout caps a single external-tool invocation in the
 // APK pipeline (D-R8): javac, D8, aapt2, zipalign, apksigner,
-// keytool. The pipeline already knows this failure class — the
+// keytool (via its main class — see ensureApkKeystore). The pipeline already knows this failure class — the
 // CMake runner got the same 30-minute cap (runCMakeTimeout) —
 // but runTool ran with no deadline at all, so a hung D8 or
 // aapt2 hung `aixfy apk` forever with no output and no recovery.
@@ -1260,7 +1260,6 @@ type apkTools struct {
 	javaHome   string
 	javac      string
 	java       string
-	keytool    string
 	androidJar string
 	d8Jar      string
 	aapt2      string
@@ -1284,24 +1283,28 @@ func locateApkTools(fs *services.FileService, lib *services.LibService) (*apkToo
 	t := &apkTools{}
 	javaHome, err := fs.JavaHomeDir()
 	if err != nil {
-		return nil, fmt.Errorf("no JDK found (%v) — the test APK needs javac, java and keytool: install a JDK 17+ and set JAVA_HOME to it, or put java on PATH", err)
+		return nil, fmt.Errorf("no JDK found (%v) — the test APK needs javac and java: install a JDK 17+ and set JAVA_HOME to it, or put java on PATH", err)
 	}
 	t.javaHome = javaHome
 	exeSuffix := ""
 	if runtime.GOOS == "windows" {
 		exeSuffix = ".exe"
 	}
-	t.javac = filepath.Join(javaHome, "bin", "javac"+exeSuffix)
-	if _, err := os.Stat(t.javac); err != nil {
+	// javac runs through the JVM bridge on Android (fs.JavacExe —
+	// the runner; the bundled <jdk>/bin/javac is a files-dir binary
+	// the app cannot exec) and is the real javac elsewhere. The
+	// existence check still stats the bundled javac: it proves a
+	// full JDK is present, but that path is never executed.
+	if _, err := os.Stat(filepath.Join(javaHome, "bin", "javac"+exeSuffix)); err != nil {
 		return nil, fmt.Errorf("no javac in the JDK at %q — the test APK compiles its test screen with javac: install a full JDK (not a JRE)", javaHome)
+	}
+	t.javac = fs.JavacExe()
+	if t.javac == "" {
+		return nil, fmt.Errorf("no JVM bridge (jvm-runner) found — the test APK compiles its test screen with javac through the runner: reinstall the app so the bundle contains the runner")
 	}
 	t.java = fs.JavaExe()
 	if t.java == "" {
 		return nil, fmt.Errorf("no java executable found for the JDK at %q — the test APK runs D8 and apksigner with java", javaHome)
-	}
-	t.keytool = filepath.Join(javaHome, "bin", "keytool"+exeSuffix)
-	if _, err := os.Stat(t.keytool); err != nil {
-		return nil, fmt.Errorf("no keytool in the JDK at %q — the test APK signs with a generated debug keystore: install a full JDK (not a JRE)", javaHome)
 	}
 	androidJar, err := lib.AndroidJarPath()
 	if err != nil {
@@ -1341,11 +1344,18 @@ func locateApkTools(fs *services.FileService, lib *services.LibService) (*apkToo
 		t.zipalign = zipalign
 	}
 	// apksigner: the jar first (java -jar needs no java on
-	// PATH), the wrapper script as fallback.
+	// PATH), the wrapper script as fallback on desktop only. On
+	// Android the script is unusable — the Termux one execs PATH
+	// java, which does not exist in the app — so a missing jar
+	// fails loudly here instead of dying at sign time.
 	if jar, err := findBuildToolsJar(fs, "apksigner.jar", runtime.GOOS); err == nil {
 		t.apksignerJar = jar
-	} else if script, err2 := findBuildToolsBinary(fs, "apksigner", runtime.GOOS); err2 == nil {
-		t.apksignerScript = script
+	} else if runtime.GOOS != "android" {
+		if script, err2 := findBuildToolsBinary(fs, "apksigner", runtime.GOOS); err2 == nil {
+			t.apksignerScript = script
+		} else {
+			return nil, err
+		}
 	} else {
 		return nil, err
 	}
@@ -1430,10 +1440,29 @@ func findBuildToolsPathForGOOS(fs *services.FileService, name, goos string, isJa
 				return tool, nil
 			}
 		}
+		// Termux installs some build-tools jars outside
+		// build-tools/<ver>/lib/: the apksigner package puts its
+		// jar at $PREFIX/share/java/apksigner.jar (its build.sh
+		// installs the SDK's lib/apksigner.jar there) and only a
+		// `java -jar` wrapper script at $PREFIX/bin/apksigner.
+		// LookPath("apksigner.jar") never matches that location,
+		// so probe it directly — the jar is the only usable form
+		// on the phone (the script execs PATH java, which does
+		// not exist in the app), and it runs through the runner
+		// like every other jar. PREFIX is set by TermuxSetup.env()
+		// in the app and by Termux itself.
+		if isJar {
+			if prefix := strings.TrimSpace(os.Getenv("PREFIX")); prefix != "" {
+				jar := filepath.Join(prefix, "share", "java", name)
+				if _, err := os.Stat(jar); err == nil {
+					return jar, nil
+				}
+			}
+		}
 		if tool, err := exec.LookPath(exeName); err == nil {
 			return tool, nil
 		}
-		return "", fmt.Errorf("%s was not found on this phone (checked the app's bundled build-tools and PATH) — on Android there is no sdkmanager and ANDROID_HOME is ignored, so the test APK needs build-tools bundled with the app or on PATH: build the test APK on desktop, or wait for a later phase that ships native build-tools with the app", what)
+		return "", fmt.Errorf("%s was not found on this phone (checked the app's bundled build-tools, $PREFIX/share/java for jars, and PATH) — on Android there is no sdkmanager and ANDROID_HOME is ignored, so the test APK needs build-tools bundled with the app or on PATH: build the test APK on desktop, or wait for a later phase that ships native build-tools with the app", what)
 	}
 	checked := []string{}
 	if goos != "android" {
@@ -2827,6 +2856,23 @@ func apkJavacClasspath(ext *apkExt, tools *apkTools, extDir string, aars []apkAa
 	return strings.Join(parts, sep)
 }
 
+// apkJavacArgs marks a javac invocation for the JVM bridge: on
+// Android javac IS the runner, which needs the explicit --javac
+// marker — these args start with -encoding, not @file, so the
+// runner cannot infer javac from the argv shape (see
+// pkg/utils/process_runner_android.go, which only marks @file
+// args). Elsewhere javac is the real binary and takes the args
+// as-is. goos is a parameter so the marker is unit-testable on
+// desktop.
+func apkJavacArgs(goos string, args []string) []string {
+	if goos != "android" {
+		return args
+	}
+	out := make([]string, 0, len(args)+1)
+	out = append(out, "--javac")
+	return append(out, args...)
+}
+
 // compileApkScreen compiles the generated Screen1.java with
 // javac. A failure names the screen file and carries javac's
 // own output — a broken generated screen is a bug in this
@@ -2841,7 +2887,7 @@ func compileApkScreen(ext *apkExt, tools *apkTools, screenJava, classesDir strin
 		"-d", classesDir,
 		screenJava,
 	}
-	if err := runTool(tools.javac, args, javaEnv); err != nil {
+	if err := runTool(tools.javac, apkJavacArgs(runtime.GOOS, args), javaEnv); err != nil {
 		return fmt.Errorf("javac failed on the generated test screen %s: %v", screenJava, err)
 	}
 	return nil
@@ -3136,7 +3182,7 @@ func compileApkRClasses(tools *apkTools, genDir, classesDir string, javaEnv []st
 	}
 	args := []string{"-encoding", "UTF-8", "-d", classesDir}
 	args = append(args, files...)
-	if err := runTool(tools.javac, args, javaEnv); err != nil {
+	if err := runTool(tools.javac, apkJavacArgs(runtime.GOOS, args), javaEnv); err != nil {
 		return fmt.Errorf("javac failed on the generated R classes in %s: %v", genDir, err)
 	}
 	return nil
@@ -3425,11 +3471,24 @@ func assembleApk(linkedApk, dexDir string, ext *apkExt, aars []apkAar, outPath s
 // shape) and reuses it afterwards, so reinstalls keep the same
 // signature. It is a DEBUG keystore for a test APK: it lives
 // under .AIXFY/apk/ (never in the repo, never a release key).
+//
+// keytool runs as its main class through tools.java, NOT as the
+// keytool binary: <jdk>/bin/keytool is a files-dir binary the app
+// cannot exec, and the runner has no --keytool mode — but it does
+// not need one. keytool's main class lives in java.base
+// (sun.security.tools.keytool.Main, verified against the JDK 17
+// modules image: no --add-modules needed), so the runner's plain
+// java mode invokes it in-process, exactly like every other jar /
+// main-class spawn in the build. tools.java is the runner on
+// Android and the real java elsewhere, and the keystore it
+// generates is identical either way (the keytool launcher only
+// execs this class).
 func ensureApkKeystore(tools *apkTools, keystorePath, workDir string, javaEnv []string) error {
 	if _, err := os.Stat(keystorePath); err == nil {
 		return nil
 	}
 	args := []string{
+		"sun.security.tools.keytool.Main",
 		"-genkeypair",
 		"-keystore", keystorePath,
 		"-alias", "AndroidKey",
@@ -3440,7 +3499,7 @@ func ensureApkKeystore(tools *apkTools, keystorePath, workDir string, javaEnv []
 		"-validity", "10000",
 		"-dname", "CN=Android Debug, O=Android, C=US",
 	}
-	if err := runTool(tools.keytool, args, javaEnv); err != nil {
+	if err := runTool(tools.java, args, javaEnv); err != nil {
 		return fmt.Errorf("keytool failed to generate the debug keystore %s: %v", keystorePath, err)
 	}
 	return nil

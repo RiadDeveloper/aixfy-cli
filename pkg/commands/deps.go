@@ -368,6 +368,18 @@ type SyncOptions struct {
 	LockHeld bool
 }
 
+// androidRefusesGradle reports whether the Gradle resolver must be
+// refused on this OS: on Android the Gradle daemon spawns
+// <java.home>/bin/java, a files-dir binary Android refuses to exec,
+// and no exec-able JDK home exists for it on the phone — so Gradle
+// is refused even in Termux mode (the old gate exempted Termux-like
+// envs, which assumed a real JDK on PATH that the app never has).
+// goos is a parameter so the decision is unit-testable on desktop;
+// the only OS that refuses is android.
+func androidRefusesGradle(goos string) bool {
+	return goos == "android"
+}
+
 func (dc *DepsCommand) RunSync(onlyDev, onlyProject, force, useGradle, useMaven bool) int {
 	return dc.RunSyncWithOptions(onlyDev, onlyProject, force, useGradle, useMaven, SyncOptions{})
 }
@@ -481,22 +493,28 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		defer unlock()
 	}
 
-	// Android (Phase 1): Gradle-on-device is not ready — its
-	// launcher jar is not in the Android bundle and its daemon
-	// cannot run under the JVM bridge yet — so Maven is the only
-	// resolver. An explicit --gradle is a loud refusal (the user
+	// Android: Gradle-on-device is not available — the Gradle
+	// daemon spawns <java.home>/bin/java, and on the phone that is
+	// the bundled JDK's files-dir binary, which Android refuses to
+	// exec (the same EACCES the JVM runner exists to avoid). There
+	// is no exec-able JDK home to point the daemon at instead:
+	// installing a second (Termux) JDK would cost ~300 MB and
+	// contradicts the deliberate exclusion in packages.txt, and
+	// pointing the daemon at the runner is unproven (Gradle reads
+	// the JDK layout from the home). So Maven is the only resolver
+	// on Android. An explicit --gradle is a loud refusal (the user
 	// asked for something that cannot work); a `resolver: gradle`
 	// in aixfy.yml falls back to Maven with a warning, so a
 	// project written on desktop still syncs on the phone.
 	//
-	// Exception: a Termux-like environment (termuxLikeEnv —
-	// the app's shell, or Termux itself with a real java on
-	// PATH) HAS a real JDK and a real Gradle daemon, so the
-	// gate does not apply there and Gradle is allowed. The
-	// bundle now ships the launcher jar (see scripts/release.sh),
-	// so the Phase-1 reason is gone on that path too. Any other
-	// Android (the app without the Termux shell) keeps the
-	// refusal above. Desktop is untouched: the GOOS check
+	// No Termux-mode exception: the old gate let Gradle through
+	// when termuxLikeEnv() was true, on the assumption that a
+	// Termux-like environment HAS a real JDK and a real Gradle
+	// daemon. The app never has one — first-run.sh no longer
+	// symlinks the bundle java onto PATH (it cannot be exec'd
+	// there), openjdk is deliberately not apt-installed, and the
+	// bundled JDK is reachable only through the JVM runner, which
+	// the daemon cannot use. Desktop is untouched: the GOOS check
 	// short-circuits first, so this block never runs there.
 	//
 	// This gate runs BEFORE the cache-clearing flags below:
@@ -511,14 +529,14 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// saw a resolver mismatch vs the yml and re-synced for no
 	// reason.
 	androidMavenFallback := false
-	if runtime.GOOS == "android" && !termuxLikeEnv() {
+	if androidRefusesGradle(runtime.GOOS) {
 		if useGradle {
 			dc.lgr.StopTask(false)
-			dc.lgr.Err("The Gradle resolver is not available on Android yet (Phase 1 ships Maven-only: the Gradle launcher jar is not in the Android bundle and the Gradle daemon cannot run under the JVM bridge). Use --maven, or remove `resolver: gradle` from aixfy.yml.")
+			dc.lgr.Err("The Gradle resolver is not available on Android: the Gradle daemon spawns <java.home>/bin/java, which is a files-dir binary Android refuses to exec, and there is no exec-able JDK home for it on the phone. Use --maven, or remove `resolver: gradle` from aixfy.yml.")
 			return 1
 		}
 		if cfg != nil && cfg.Resolver == "gradle" {
-			dc.lgr.Warn("`resolver: gradle` in aixfy.yml is not available on Android yet — syncing with Maven instead (Gradle-on-device is a later phase).")
+			dc.lgr.Warn("`resolver: gradle` in aixfy.yml is not available on Android — the Gradle daemon cannot run on the phone (it spawns the bundled JDK's java, which Android refuses to exec) — syncing with Maven instead.")
 			androidMavenFallback = true
 		}
 	}

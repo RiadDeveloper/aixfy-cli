@@ -287,9 +287,9 @@ public final class CliBridge {
      * <ul>
      *   <li>{@code AIXFY_HOME} — the extracted tool tree under the app files
      *       dir, taken from {@link TermuxSetup#env(Context)} (which sets it
-     *       to the app files dir itself — the tree root; first-run.sh looks
-     *       for the bundle java at {@code $AIXFY_HOME/bin/java}). No
-     *       {@code filesDir/aixfy} subdirectory is created by any worker,
+     *       to the app files dir itself — the tree root; the bundle java
+     *       under it is reached only through the jvm-runner, never via a
+     *       PATH symlink). No {@code filesDir/aixfy} subdirectory is created by any worker,
      *       so this bridge does not invent one.</li>
      *   <li>{@code AIXFY_JVM_RUNNER} — the runner in the native
      *       library dir, from {@link TermuxSetup#env(Context)}
