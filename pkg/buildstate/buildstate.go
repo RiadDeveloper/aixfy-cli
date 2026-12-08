@@ -87,6 +87,92 @@ func HashFile(path string) (int64, string, error) {
 	return size, hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// fingerprintCache remembers the content hash of files hashed for
+// the build fingerprint, keyed by absolute path with the file's
+// size + mtime. A build hashes ~300 MB of tool jars and runtime
+// trees on every invocation (1.4-2.8s on the sandbox); the
+// tool-tree files almost never change, so a metadata match reuses
+// the stored hash and only changed files are re-hashed. The
+// residual hole is the usual one for metadata gating: a content
+// change that preserves both size and mtime is missed (the
+// fingerprint then stays unchanged and the build is skipped as up
+// to date). The cache lives per project in
+// .AIXFY/build/fingerprint-cache.json (wiped by `aixfy clean`)
+// and is best-effort: any load/save failure falls back to
+// hashing. It is deliberately NOT used for hashStagingDir — the
+// staging hash verifies the last build's output, so it must
+// always re-read the bytes.
+type fingerprintCache struct {
+	path  string
+	files map[string]cacheEntry
+}
+
+type cacheEntry struct {
+	SHA   string `json:"sha"`
+	Size  int64  `json:"size"`
+	Mtime int64  `json:"mtime"`
+}
+
+func loadFingerprintCache(fs *services.FileService) *fingerprintCache {
+	fc := &fingerprintCache{
+		path:  filepath.Join(fs.BuildDir(), "fingerprint-cache.json"),
+		files: make(map[string]cacheEntry),
+	}
+	if data, err := os.ReadFile(fc.path); err == nil {
+		var stored struct {
+			Files map[string]cacheEntry `json:"files"`
+		}
+		if json.Unmarshal(data, &stored) == nil && stored.Files != nil {
+			fc.files = stored.Files
+		}
+	}
+	return fc
+}
+
+// save writes the cache back, best-effort: a failure is ignored
+// (the next build simply re-hashes). The build dir already exists
+// (BuildDir creates it), so no MkdirAll is needed here.
+func (fc *fingerprintCache) save() {
+	if fc == nil {
+		return
+	}
+	data, err := json.Marshal(struct {
+		Files map[string]cacheEntry `json:"files"`
+	}{Files: fc.files})
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(fc.path, data, 0644)
+}
+
+// hashFile is HashFile with the cache in front: a size+mtime match
+// reuses the stored hash; anything else (new file, changed file,
+// unreadable metadata) hashes the bytes and stores the result. A
+// nil cache hashes unconditionally.
+func (fc *fingerprintCache) hashFile(path string) (int64, string, error) {
+	if fc == nil {
+		return HashFile(path)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	info, statErr := os.Stat(abs)
+	if statErr == nil {
+		if e, ok := fc.files[abs]; ok && e.Size == info.Size() && e.Mtime == info.ModTime().UnixNano() {
+			return e.Size, e.SHA, nil
+		}
+	}
+	size, sha, err := HashFile(path)
+	if err != nil {
+		return size, sha, err
+	}
+	if statErr == nil {
+		fc.files[abs] = cacheEntry{SHA: sha, Size: info.Size(), Mtime: info.ModTime().UnixNano()}
+	}
+	return size, sha, nil
+}
+
 // VerifyLastBuildAix checks that the .aix recorded in st is still on
 // disk and still the file that build produced. It returns false with a
 // reason when the file is missing, the wrong size, or the wrong hash —
@@ -323,6 +409,14 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 		fmt.Fprintf(h, "%s:%x\n", label, sha256.Sum256(data))
 	}
 
+	// Per-file content-hash cache (see fingerprintCache): the
+	// tool-tree and runtime-tree hashing below is the slowest
+	// part of the fingerprint (1.4-2.8s), and those files
+	// almost never change. Saved at the end even on an early
+	// error return — the entries hashed so far are still valid.
+	fc := loadFingerprintCache(fs)
+	defer fc.save()
+
 	// Config file.
 	cfgBytes, err := os.ReadFile(fs.ConfigFile())
 	if err != nil {
@@ -332,7 +426,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 
 	// Source tree, assets, local dependencies: relative path + content hash.
 	for _, dir := range []string{fs.SrcDir(), filepath.Join(fs.Cwd, "assets"), fs.LocalDepsDir()} {
-		if err := hashDir(h, dir); err != nil {
+		if err := hashDirCached(h, dir, fc); err != nil {
 			return "", err
 		}
 	}
@@ -361,7 +455,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// trees.
 	for _, dir := range []string{"platform/android-36", "runtime", "android", "appinventor"} {
 		if path, err := fs.ResolveFilePath(dir); err == nil {
-			if err := hashDir(h, path); err != nil {
+			if err := hashDirCached(h, path, fc); err != nil {
 				return "", err
 			}
 		}
@@ -377,7 +471,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// provided dependencies live). A missing box, an unreadable
 	// entry or a missing file is skipped: the build re-syncs or
 	// fails loudly before a stale fingerprint could be reused.
-	hashCachedArtifacts(h, fs)
+	hashCachedArtifacts(h, fs, fc)
 
 	// The license file: editing it changes the .aix (it is copied
 	// into aiwebres/LICENSE), so it must invalidate the cache. A
@@ -425,7 +519,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// every file is staged into the .aix — so the whole directory
 	// must invalidate the cache, not just the aixfy.yml bytes. A
 	// missing res/ dir is skipped, not an error.
-	if err := hashDir(h, filepath.Join(fs.Cwd, "res")); err != nil {
+	if err := hashDirCached(h, filepath.Join(fs.Cwd, "res"), fc); err != nil {
 		return "", err
 	}
 
@@ -434,7 +528,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// the .aix — so the whole directory must invalidate the
 	// cache, not just the aixfy.yml bytes. A missing cpp/ dir is
 	// skipped, not an error (most projects have no native code).
-	if err := hashDir(h, filepath.Join(fs.Cwd, "cpp")); err != nil {
+	if err := hashDirCached(h, filepath.Join(fs.Cwd, "cpp"), fc); err != nil {
 		return "", err
 	}
 
@@ -492,7 +586,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// separately below.
 	for _, jar := range []string{"aixfy-processor.jar", "aixfy-desugar.jar", "aixfy-relocator.jar", "jetifier.jar", "asm-9.11.1.jar", "rt.jar", services.GradleLauncherJar} {
 		if path, err := fs.ResolveFilePath("tools", jar); err == nil {
-			if _, sha, err := HashFile(path); err == nil {
+			if _, sha, err := fc.hashFile(path); err == nil {
 				fmt.Fprintf(h, "tool:%s:%s\n", jar, sha)
 			}
 		}
@@ -523,7 +617,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 					if e.IsDir() || !strings.HasSuffix(e.Name(), ".class") {
 						continue
 					}
-					if _, sha, err := HashFile(filepath.Join(dirPath, e.Name())); err == nil {
+					if _, sha, err := fc.hashFile(filepath.Join(dirPath, e.Name())); err == nil {
 						fmt.Fprintf(h, "tool:%s/%s:%s\n", dir, e.Name(), sha)
 					}
 				}
@@ -537,11 +631,11 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// translation misses. A tools/d8.jar lookup alone used to be
 	// here, which resolved to nothing on a new-layout install.
 	if path, err := fs.ResolveFilePath("optimizers", "r8", "d8.jar"); err == nil {
-		if _, sha, err := HashFile(path); err == nil {
+		if _, sha, err := fc.hashFile(path); err == nil {
 			fmt.Fprintf(h, "tool:d8.jar:%s\n", sha)
 		}
 	} else if path, err := fs.ResolveFilePath("tools", "d8.jar"); err == nil {
-		if _, sha, err := HashFile(path); err == nil {
+		if _, sha, err := fc.hashFile(path); err == nil {
 			fmt.Fprintf(h, "tool:d8.jar:%s\n", sha)
 		}
 	}
@@ -554,7 +648,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// resolved to nothing on a new-layout install.
 	for _, name := range []string{"kotlin-compiler-" + services.KotlinEngineVersion + ".jar", "kotlin-compiler.jar"} {
 		if path, err := fs.ResolveFilePath("compilers", "kotlin-compiler", name); err == nil {
-			if _, sha, err := HashFile(path); err == nil {
+			if _, sha, err := fc.hashFile(path); err == nil {
 				fmt.Fprintf(h, "tool:%s:%s\n", name, sha)
 			}
 			break
@@ -565,7 +659,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// versioned-then-unversioned lookup as AixfyXtendJar.
 	for _, name := range []string{"aixfy-xtend-compiler-" + services.XtendVersion + ".jar", "aixfy-xtend-compiler.jar"} {
 		if path, err := fs.ResolveFilePath("compilers", "xtend-compiler", name); err == nil {
-			if _, sha, err := HashFile(path); err == nil {
+			if _, sha, err := fc.hashFile(path); err == nil {
 				fmt.Fprintf(h, "tool:%s:%s\n", name, sha)
 			}
 			break
@@ -576,9 +670,9 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	// output while the fingerprint stayed put, so a --proguard
 	// build skipped as "up to date" on the old shrinker's output.
 	// Fallback is the legacy tools/proguard.jar, mirroring PgJars.
-	if !hashToolJarDir(h, fs, "proguard", "optimizers", "proguard") {
+	if !hashToolJarDir(h, fs, fc, "proguard", "optimizers", "proguard") {
 		if path, err := fs.ResolveFilePath("tools", "proguard.jar"); err == nil {
-			if _, sha, err := HashFile(path); err == nil {
+			if _, sha, err := fc.hashFile(path); err == nil {
 				fmt.Fprintf(h, "tool:proguard.jar:%s\n", sha)
 			}
 		}
@@ -594,7 +688,7 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	if cfg != nil && cfg.Kotlin.CompilerVersion != "" {
 		ktVer = cfg.Kotlin.CompilerVersion
 	}
-	hashToolJarDir(h, fs, "kotlinc", "compilers", "kotlinc", ktVer, "lib")
+	hashToolJarDir(h, fs, fc, "kotlinc", "compilers", "kotlinc", ktVer, "lib")
 
 	// The JDK: same sources, different javac, different classes.
 	// Hash the `java -version` output (cheap, and it names the exact
@@ -664,13 +758,12 @@ func ComputeFingerprint(fs *services.FileService, cfg *config.Config, opts Finge
 	}
 
 	// The tool itself: a new aixfy binary means a new build pipeline.
+	// Hashed through the fingerprint cache like every other tool
+	// file: the binary is 20 MB and never changes between builds
+	// of the same install.
 	if exe, err := os.Executable(); err == nil {
-		if f, err := os.Open(exe); err == nil {
-			eh := sha256.New()
-			if _, err := io.Copy(eh, f); err == nil {
-				fmt.Fprintf(h, "aixfy:%x\n", eh.Sum(nil))
-			}
-			f.Close()
+		if _, sha, err := fc.hashFile(exe); err == nil {
+			fmt.Fprintf(h, "aixfy:%s\n", sha)
 		}
 	}
 
@@ -766,12 +859,12 @@ func cacheDir(fs *services.FileService) string {
 // project dependencies only). A re-downloaded engine jar used to
 // leave the fingerprint untouched (FIMP-3). Missing files are
 // skipped, not errors.
-func hashCachedArtifacts(h io.Writer, fs *services.FileService) {
+func hashCachedArtifacts(h io.Writer, fs *services.FileService, fc *fingerprintCache) {
 	hashOne := func(label, path string) {
 		if path == "" {
 			return
 		}
-		if _, sha, err := HashFile(path); err == nil {
+		if _, sha, err := fc.hashFile(path); err == nil {
 			fmt.Fprintf(h, "cache:%s:%s\n", label, sha)
 		}
 	}
@@ -886,7 +979,16 @@ func hashStagingDir(h io.Writer, dir string) error {
 // hashDir feeds every regular file under dir (sorted, relative paths)
 // into h. A missing directory is not an error. An unreadable entry or
 // file IS an error: silently skipping it would certify a stale .aix as
-// up to date.
+// up to date. File contents hash through the fingerprint cache (nil
+// cache = hash unconditionally, as the tests use).
+func hashDir(h io.Writer, dir string) error {
+	return hashDirCached(h, dir, nil)
+}
+
+// hashDirCached is hashDir with a per-file content-hash cache in
+// front (see fingerprintCache): the runtime/platform trees hold
+// thousands of files, and re-hashing them all on every build is
+// the slowest part of the fingerprint.
 //
 // Symlinked directories are followed (D-P2-4): a symlinked src/
 // subdirectory used to be handed to HashFile as a file, which failed
@@ -898,7 +1000,7 @@ func hashStagingDir(h io.Writer, dir string) error {
 // of the directories on the current stack, so the same directory
 // reached through two different non-ancestor links is still hashed
 // under both paths, only a true back-edge is rejected.
-func hashDir(h io.Writer, dir string) error {
+func hashDirCached(h io.Writer, dir string, fc *fingerprintCache) error {
 	if info, err := os.Stat(dir); err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -925,7 +1027,7 @@ func hashDir(h io.Writer, dir string) error {
 		// Stream the file through the hasher (HashFile) instead of
 		// slurping it with os.ReadFile: a large deps/ tree used to
 		// spike memory with one whole file per entry.
-		if _, sha, err := HashFile(path); err != nil {
+		if _, sha, err := fc.hashFile(path); err != nil {
 			return fmt.Errorf("failed to read %s for fingerprint: %w", path, err)
 		} else {
 			fmt.Fprintf(h, "file:%s:%s\n", filepath.ToSlash(rel), sha)
@@ -1036,7 +1138,7 @@ func collectHashDirFiles(dir string, ancestors map[string]bool, files *[]string)
 // and reports false, so the caller can fall back to another
 // location — the same skip-not-error rule as the single-jar tool
 // loop in ComputeFingerprint.
-func hashToolJarDir(h io.Writer, fs *services.FileService, label string, subPaths ...string) bool {
+func hashToolJarDir(h io.Writer, fs *services.FileService, fc *fingerprintCache, label string, subPaths ...string) bool {
 	dir, err := fs.ResolveFilePath(subPaths...)
 	if err != nil {
 		return false
@@ -1057,7 +1159,7 @@ func hashToolJarDir(h io.Writer, fs *services.FileService, label string, subPath
 	sort.Strings(names)
 	hashed := false
 	for _, name := range names {
-		if _, sha, err := HashFile(filepath.Join(dir, name)); err == nil {
+		if _, sha, err := fc.hashFile(filepath.Join(dir, name)); err == nil {
 			fmt.Fprintf(h, "tool:%s/%s:%s\n", label, name, sha)
 			hashed = true
 		}

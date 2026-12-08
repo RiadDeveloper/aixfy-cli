@@ -58,6 +58,67 @@ type SourceContext struct {
 	DepClasspath []string
 	Files        []SourceFile
 	Decls        []blockDecl
+	// depEnums / depIfaces cache the dependency-jar OptionList
+	// scan (see DepOptionEnums): the scan parses every class
+	// header in every classpath jar (~1.2s), and two rules used
+	// to run it independently, so one build paid for it twice.
+	depEnums         map[string]bool
+	depIfaces        map[string]bool
+	depEnumsComputed bool
+}
+
+// DepOptionEnums returns the OptionList enums and interfaces found
+// in dependency jars, computed at most once per analysis: the scan
+// parses every class header in every classpath jar (~1.2s), and
+// the block-return-type rule and the naming rule both need it, so
+// the second caller reuses the first caller's result. When no
+// block type in the project could be a dependency enum and no
+// source enum/interface chain references an interface outside the
+// sources, the scan is skipped entirely and empty sets are
+// returned (see needsDepOptionEnums): the dep sets only ever add
+// valid types, so a verdict computed without them cannot change.
+func (ctx *SourceContext) DepOptionEnums() (map[string]bool, map[string]bool) {
+	if ctx.depEnumsComputed {
+		return ctx.depEnums, ctx.depIfaces
+	}
+	ctx.depEnumsComputed = true
+	if !ctx.needsDepOptionEnums() {
+		ctx.depEnums = map[string]bool{}
+		ctx.depIfaces = map[string]bool{}
+		return ctx.depEnums, ctx.depIfaces
+	}
+	ctx.depEnums, ctx.depIfaces = collectDepJarOptionEnums(ctx.FS, ctx.DepClasspath)
+	return ctx.depEnums, ctx.depIfaces
+}
+
+// needsDepOptionEnums reports whether the dependency-jar scan could
+// change any verdict. Two ways it could: (1) a declared block type
+// (return or parameter) that does not pass yailTypeOK with only the
+// source-declared OptionList enums — such a type might be a dep-jar
+// enum; (2) a source enum/interface chain referencing an interface
+// that is neither MIT's OptionList nor declared in the sources —
+// such a reference might name a dep-jar OptionList interface. Both
+// checks are source-only and cheap; the scan itself is not run.
+func (ctx *SourceContext) needsDepOptionEnums() bool {
+	projectComponents := collectProjectComponentTypes(ctx.Files)
+	importsByFile := make(map[string][]string, len(ctx.Files))
+	langByFile := make(map[string]string, len(ctx.Files))
+	for _, f := range ctx.Files {
+		importsByFile[f.Path] = f.Imports
+		langByFile[f.Path] = f.Lang
+	}
+	sourceEnums, unresolved := collectOptionListEnums(ctx.Files, map[string]bool{})
+	for _, d := range ctx.Decls {
+		if ok, _ := yailTypeOK(d.ReturnType, langByFile[d.File], importsByFile[d.File], sourceEnums, projectComponents); !ok {
+			return true
+		}
+		for _, pt := range d.Params {
+			if ok, _ := yailTypeOK(pt, langByFile[d.File], importsByFile[d.File], sourceEnums, projectComponents); !ok {
+				return true
+			}
+		}
+	}
+	return unresolved
 }
 
 // SourceFile is one extension source file.
@@ -1196,8 +1257,14 @@ func cleanedSourceText(lines []string) string {
 // collectDepJarOptionEnums), so an enum implementing a dep-jar
 // intermediate interface is recognised too. It returns both the simple
 // name and the fully-qualified name, so a block type written either way
-// is recognised.
-func collectOptionListEnums(files []SourceFile, depOptionIfaces map[string]bool) map[string]bool {
+// is recognised. The second return reports whether any
+// implemented/extended interface reference could not be resolved to
+// MIT's OptionList or to an interface declared in the project's own
+// sources: with empty depOptionIfaces such a reference might still
+// name a dep-jar OptionList interface, so the caller cannot conclude
+// the result is complete without scanning the jars (see
+// SourceContext.DepOptionEnums).
+func collectOptionListEnums(files []SourceFile, depOptionIfaces map[string]bool) (map[string]bool, bool) {
 	found := make(map[string]bool)
 	infos := make([]*sourceFileInfo, len(files))
 	ifacesByFQ := make(map[string]*sourceIface)
@@ -1257,17 +1324,30 @@ func collectOptionListEnums(files []SourceFile, depOptionIfaces map[string]bool)
 	// MIT's OptionList, or extends another OptionList interface, or is
 	// one from a dependency jar.
 	isOptionListIface := map[string]bool{}
+	// unresolved is set when a reference names neither MIT's
+	// OptionList, nor an interface declared in the project's own
+	// sources, nor (when given) a dep-jar OptionList interface —
+	// with empty depOptionIfaces such a reference might still be
+	// one, so the caller must not treat the result as complete.
+	// A reference that resolves to a source interface is never
+	// unresolved, even while the fixpoint below is still
+	// deciding whether that interface is an OptionList one.
+	unresolved := false
 	resolvesToOptionList := func(ref string, file *sourceFileInfo) bool {
 		if isMITOptionListRef(ref, file) {
 			return true
 		}
-		for _, cand := range resolveIfaceRef(ref, file, ifacesByFQ, ifacesBySimple) {
+		cands := resolveIfaceRef(ref, file, ifacesByFQ, ifacesBySimple)
+		for _, cand := range cands {
 			if isOptionListIface[cand.fq] {
 				return true
 			}
 		}
 		if depOptionIfaces[ref] {
 			return true
+		}
+		if len(cands) == 0 {
+			unresolved = true
 		}
 		return false
 	}
@@ -1302,7 +1382,7 @@ func collectOptionListEnums(files []SourceFile, depOptionIfaces map[string]bool)
 			found[e.pkg+"."+e.name] = true
 		}
 	}
-	return found
+	return found, unresolved
 }
 
 // isMITOptionListRef reports whether a type reference as written in
@@ -2410,8 +2490,8 @@ func isVoidReturn(t string) bool { return t == "void" || t == "Unit" || t == "" 
 
 func (r *BlockReturnTypeRule) Check(ctx *SourceContext) []Diagnostic {
 	var diags []Diagnostic
-	depEnums, depOptionIfaces := collectDepJarOptionEnums(ctx.FS, ctx.DepClasspath)
-	optionEnums := collectOptionListEnums(ctx.Files, depOptionIfaces)
+	depEnums, depOptionIfaces := ctx.DepOptionEnums()
+	optionEnums, _ := collectOptionListEnums(ctx.Files, depOptionIfaces)
 	for name := range depEnums {
 		optionEnums[name] = true
 	}

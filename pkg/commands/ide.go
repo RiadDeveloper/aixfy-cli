@@ -144,6 +144,37 @@ func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps
 		} else if warn != nil {
 			warn(fmt.Sprintf("Failed to resolve Kotlin runtime JARs for compilation: %v", err))
 		}
+	} else {
+		// Java-only projects: the annotation processor reads
+		// kotlin.annotation.* (and the analyzer resolves
+		// Kotlin-compiled dependency classes), so a classpath
+		// with no stdlib at all makes javac warn "unknown enum
+		// constant AnnotationRetention.RUNTIME" / "class file
+		// for kotlin.annotation.AnnotationRetention not found"
+		// on the processor pass. Append the runtime jars only
+		// when the resolved closure ships no stdlib (any
+		// version already on the classpath resolves the
+		// classes). A resolution failure is silent here — the
+		// closure may still provide it another way, and a Java
+		// project must not gain new noise for a Kotlin
+		// toolchain it never asked for.
+		hasStdlib := false
+		for _, art := range deps {
+			if strings.HasPrefix(art.Coordinate, "org.jetbrains.kotlin:kotlin-stdlib:") {
+				hasStdlib = true
+				break
+			}
+		}
+		if !hasStdlib {
+			if ktRuntimeJars, err := lib.KotlinRuntimeJars(cfg.Kotlin.CompilerVersion); err == nil {
+				for _, jar := range ktRuntimeJars {
+					if !seen[jar] && jar != "" {
+						seen[jar] = true
+						compileClasspath = append(compileClasspath, jar)
+					}
+				}
+			}
+		}
 	}
 
 	// Dedupe once, AFTER the stdlib is appended — not before. The

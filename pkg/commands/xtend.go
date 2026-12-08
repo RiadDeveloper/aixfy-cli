@@ -91,7 +91,7 @@ const xtendBatchMain = "org.eclipse.xtend.core.compiler.batch.Main"
 // attached — a half-generated tree must never reach javac, where
 // it would die as a confusing "cannot find symbol".
 func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir string, javaExe string, logFn func(string)) ([]string, error) {
-	args := []string{
+	args := append(fastJVMArgs(),
 		"-cp", strings.Join(compilerJars, getCpSeparator()),
 		xtendBatchMain,
 		"-cp", strings.Join(projectCp, getCpSeparator()),
@@ -101,7 +101,7 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir
 		// string with the interpolation silently lost.
 		"-encoding", "UTF-8",
 		"-d", getShortPath(genDir),
-	}
+	)
 	for _, srcDir := range srcDirs {
 		args = append(args, getShortPath(srcDir))
 	}
@@ -147,11 +147,11 @@ func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []strin
 	if err := writeArgsFile(argsFile, driverArgs); err != nil {
 		return nil, fmt.Errorf("failed to write Xtend driver args file %s: %w", argsFile, err)
 	}
-	args := []string{
+	args := append(fastJVMArgs(),
 		"-cp", getShortPath(driverJar),
 		services.AixfyXtendMainClass,
-		"@" + getShortPath(argsFile),
-	}
+		"@"+getShortPath(argsFile),
+	)
 	var output []string
 	collecting := func(line string) {
 		output = append(output, line)

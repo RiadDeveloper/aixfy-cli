@@ -254,8 +254,8 @@ func (r *NamingConventionRule) Check(ctx *SourceContext) []Diagnostic {
 	// Their type names are block-visible, so they follow the same
 	// UpperCamelCase rule; their constants are the choice arguments
 	// shown in the dropdown, checked for enum-constant style.
-	_, depIfaces := collectDepJarOptionEnums(ctx.FS, ctx.DepClasspath)
-	optionEnums := collectOptionListEnums(ctx.Files, depIfaces)
+	_, depIfaces := ctx.DepOptionEnums()
+	optionEnums, _ := collectOptionListEnums(ctx.Files, depIfaces)
 	for _, f := range ctx.Files {
 		for _, e := range scanOptionEnums(f) {
 			if !optionEnums[e.name] && !optionEnums[e.fqName] {

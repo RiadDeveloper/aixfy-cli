@@ -70,6 +70,52 @@ func TestFingerprintCoversLicenseAndEpoch(t *testing.T) {
 	}
 }
 
+// TestFingerprintCacheReusesHashes: the per-file content-hash
+// cache (speed round) must return the same fingerprint as hashing
+// from scratch, and a changed source file must still change the
+// fingerprint — the cache is keyed by size+mtime, so a normal edit
+// (new mtime) re-hashes. The cache file itself must exist after a
+// compute.
+func TestFingerprintCacheReusesHashes(t *testing.T) {
+	fs, cfg := fingerprintTestFS(t)
+	base, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint: %v", err)
+	}
+	cachePath := filepath.Join(fs.BuildDir(), "fingerprint-cache.json")
+	if st, err := os.Stat(cachePath); err != nil || st.Size() == 0 {
+		t.Fatalf("fingerprint cache file missing or empty after compute: %v", err)
+	}
+	again, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint again: %v", err)
+	}
+	if again != base {
+		t.Fatal("second fingerprint differs from the first with no changes — the cache corrupted the value")
+	}
+	srcPath := filepath.Join(fs.SrcDir(), "Foo.java")
+	if err := os.WriteFile(srcPath, []byte("class Foo { int x; }"), 0644); err != nil {
+		t.Fatalf("rewrite source: %v", err)
+	}
+	edited, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after source edit: %v", err)
+	}
+	if edited == base {
+		t.Fatal("source edit did not change the fingerprint — the cache served a stale hash")
+	}
+	if err := os.WriteFile(srcPath, []byte("class Foo {}"), 0644); err != nil {
+		t.Fatalf("restore source: %v", err)
+	}
+	restored, err := ComputeFingerprint(fs, cfg, FingerprintOptions{MinSdk: 7})
+	if err != nil {
+		t.Fatalf("ComputeFingerprint after restore: %v", err)
+	}
+	if restored != base {
+		t.Fatal("restoring the source did not restore the fingerprint")
+	}
+}
+
 // TestFingerprintCoversXmls: editing an `xmls:` file's contents
 // (without touching aixfy.yml) must change the fingerprint, or the
 // incremental build would keep reporting the old .aix as up to date.

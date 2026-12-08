@@ -12,12 +12,15 @@ import (
 )
 
 // java_version wires javac --release + Kotlin --jvm-target; the 1.8
-// default keeps the historical -source/-target pair byte-identical.
+// default is -source/-target 1.8 with -Xlint:-options (silences the
+// obsolete-options warnings). --release 8 is NOT used: it hides the
+// Java 9+ APIs (List.of, java.time) that extensions use and D8/R8
+// desugar — see TestDesugarFixtureNoJRefs.
 func TestJavaLangArgs(t *testing.T) {
 	bc := newTestBuildCommand()
 	def := config.NewDefaultConfig()
-	if got := bc.javaLangArgs(def); !reflect.DeepEqual(got, []string{"-source", "1.8", "-target", "1.8"}) {
-		t.Errorf("default javaLangArgs = %v, want [-source 1.8 -target 1.8]", got)
+	if got := bc.javaLangArgs(def); !reflect.DeepEqual(got, []string{"-source", "1.8", "-target", "1.8", "-Xlint:-options"}) {
+		t.Errorf("default javaLangArgs = %v, want [-source 1.8 -target 1.8 -Xlint:-options]", got)
 	}
 	for _, v := range []int{11, 17, 21} {
 		dir := t.TempDir()

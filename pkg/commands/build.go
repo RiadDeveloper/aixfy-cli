@@ -159,6 +159,11 @@ type BuildCommand struct {
 	// classpath, the shrinker and D8 — so the same warning would
 	// otherwise print several times with identical text.
 	warnedMessages map[string]bool
+	// jarClassCache is the per-build jar class-listing cache (see
+	// jarClasses): the dedup trio lists every classpath jar three
+	// times per D8/shrinker step, and the listing alone dominates
+	// the scan once hashing goes lazy.
+	jarClassCache map[string]jarClassScan
 	// heldLogLine holds one subprocess output line that may be the
 	// header of a multi-line R8 diagnostic (see logLine): it is
 	// printed unless the next line turns out to be known R8 noise,
@@ -191,6 +196,16 @@ type BuildCommand struct {
 	// swallowXtendTrace counts the stack-frame lines left to swallow
 	// after an Xtend MissingResourceException line (see logLine).
 	swallowXtendTrace int
+}
+
+// profile logs how long a build step took, at debug level only:
+// visible with -v, silent in a normal build. The build's untimed
+// gaps (sync check, fingerprint, merge, ...) are where the wall
+// clock goes on a small project, and these lines are how that
+// time is found. Keep the step names stable: tests and the
+// speed round read them back.
+func (bc *BuildCommand) profile(step string, since time.Time) {
+	bc.lgr.Dbg(fmt.Sprintf("profile: %s took %s", step, time.Since(since).Round(time.Millisecond)))
 }
 
 // warnOnce logs a warning at most once per build, keyed by its exact
@@ -818,6 +833,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	bc.lgr.Log(fmt.Sprintf("Compiling against Android API %d (%s)", compileSDK, androidJar))
 
 	// Check if dependencies need sync
+	syncCheckT0 := time.Now()
 	needDevSync := bc.devDepsNeedSync(cfg)
 	var extDeps []resolver.Artifact
 	var needProjectSync bool
@@ -871,6 +887,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 			return code
 		}
 	}
+	bc.profile("sync check", syncCheckT0)
 
 	// java_version 21 needs an R8 that can read Java 21 class files.
 	// This check runs AFTER the auto-sync above, not before it: on a
@@ -952,7 +969,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		StripVersion: toolVersion(findStripTool(ndkPath)),
 		AidlVersion:  aidlToolVersion(bc.fs),
 	}
+	fpT0 := time.Now()
 	fp, fpErr := buildstate.ComputeFingerprint(bc.fs, cfg, fpOpts)
+	bc.profile("fingerprint", fpT0)
 	// auto_version defeats the skip on purpose: the feature's whole
 	// point is that every build ships a NEW version, so "nothing
 	// changed" can never be true for it — skipping would freeze the
@@ -1205,7 +1224,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 
 	// Run static checks
+	analyzerT0 := time.Now()
 	diagnostics := analyzer.Analyze(bc.fs, cfg, comps, buildInfos)
+	bc.profile("analyzer", analyzerT0)
 	if bc.printDiagnostics(diagnostics) {
 		bc.lgr.StopTask(false)
 		bc.logFinalLine(false)
@@ -1275,7 +1296,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		}
 	}
 
+	sourcesJarT0 := time.Now()
 	sourcesJarPath, err := bc.packageSourcesJar()
+	bc.profile("sources jar", sourcesJarT0)
 	if err != nil {
 		bc.catchAndStop(err)
 		return 1
@@ -1345,7 +1368,9 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 
 	bc.lgr.StartTask("Merging dependencies and compiled sources")
+	mergeT0 := time.Now()
 	artJarPath, err := bc.mergeToAndroidRuntimeJar(sourcesJarPath, cfg, zipOptimize)
+	bc.profile("merge", mergeT0)
 	if err != nil {
 		bc.catchAndStop(err)
 		return 1
@@ -1370,10 +1395,12 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// suggestions — unless it is declared only by a dependency
 	// AAR's manifest, which warns loudly instead (see the
 	// AAR phantom exemption in manifest_classes.go).
+	manifestT0 := time.Now()
 	if err := bc.validateManifestClasses(cfg, artJarPath); err != nil {
 		bc.catchAndStop(err)
 		return 1
 	}
+	bc.profile("manifest classes", manifestT0)
 
 	if len(cfg.Relocate) > 0 {
 		bc.lgr.StartTask("Relocating private libraries")
@@ -1505,10 +1532,12 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	}
 
 	bc.lgr.StartTask("Packaging the extension")
+	assembleT0 := time.Now()
 	if err := bc.assemble(cfg); err != nil {
 		bc.catchAndStop(err)
 		return 1
 	}
+	bc.profile("assemble", assembleT0)
 	bc.lgr.StopTask(true)
 
 	// Size control: print the native size breakdown (what each .so
@@ -1678,6 +1707,8 @@ func validComponentType(t string) bool {
 // the source tree). The fingerprint failure is warned about once
 // instead of hidden.
 func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr error) bool {
+	preCheckT0 := time.Now()
+	defer bc.profile("pre-compile checks", preCheckT0)
 	if fpErr != nil {
 		bc.lgr.Warn(fmt.Sprintf("Could not compute the build fingerprint (%v); running the pre-compile source checks without it.", fpErr))
 	}
@@ -1695,11 +1726,15 @@ func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr
 	// stays silent (Dbg): compile() reports the same Kotlin
 	// runtime problem again through buildCompileClasspath.
 	depClasspath, cpErr := compileClasspath(bc.lib, cfg, func(msg string) { bc.lgr.Dbg(msg) })
+	bc.profile("pre-compile classpath", preCheckT0)
 	if cpErr != nil {
 		bc.lgr.Dbg(fmt.Sprintf("Could not compute the dependency classpath for the source checks (%v); checking deps/ only.", cpErr))
 		depClasspath = nil
 	}
-	return bc.printDiagnostics(analyzer.AnalyzeSources(bc.fs, cfg, fp, depClasspath))
+	analyzeT0 := time.Now()
+	diags := analyzer.AnalyzeSources(bc.fs, cfg, fp, depClasspath)
+	bc.profile("pre-compile analyze", analyzeT0)
+	return bc.printDiagnostics(diags)
 }
 
 func (bc *BuildCommand) printDiagnostics(diagnostics []analyzer.Diagnostic) bool {
@@ -2046,9 +2081,52 @@ func (bc *BuildCommand) checkJavaVersionR8(cfg *config.Config) error {
 // does not have).
 func (bc *BuildCommand) javaLangArgs(cfg *config.Config) []string {
 	if cfg.JavaRelease() == 8 {
-		return []string{"-source", "1.8", "-target", "1.8"}
+		// Java 8 (the default): -source 1.8 -target 1.8 -Xlint:-options.
+		// --release 8 was tried first and REVERTED: it compiles against
+		// the Java 8 platform (ct.sym), which hides Java 9+ APIs such as
+		// List.of and java.time — but extensions legitimately use those
+		// (the DesugarTest fixture does) and rely on D8/R8 desugaring
+		// them for older devices. With --release 8 that fixture fails
+		// with "cannot find symbol". The old flags compile against the
+		// host JDK's classes instead, which is what desugar needs.
+		// -Xlint:-options silences all four [options] warnings the old
+		// flags emit on every build (bootstrap class path not set;
+		// source/target 8 obsolete; the -Xlint:-options hint itself).
+		// No -bootclasspath is set: modern JDKs have no rt.jar to
+		// point it at, and pointing it at android.jar would change
+		// which APIs resolve. The produced classes are still Java 8
+		// bytecode (major 52). (The logLine bootstrap-warning folding
+		// below stays as a backstop for any javac that still gets
+		// -source 8.)
+		return []string{"-source", "1.8", "-target", "1.8", "-Xlint:-options"}
 	}
 	return []string{"--release", strconv.Itoa(cfg.JavaRelease())}
+}
+
+// fastJVMArgs are the JVM flags for short-lived compiler JVMs
+// (javac, D8, kotlinc, Xtend, desugarer): -XX:TieredStopAtLevel=1
+// stops the JIT at C1. A compiler JVM never runs long enough for
+// C2 to pay back, and the flag roughly halves a cold javac
+// (measured on the sandbox: the pre-pass went 1.66s -> 0.80s).
+// R8/ProGuard are long-lived and keep the default tiers. Desktop
+// only: on Android the jvm-runner translates javac calls into
+// com.sun.tools.javac.Main, which would reject the -J form of the
+// flag, so no flag is added there at all.
+func fastJVMArgs() []string {
+	if runtime.GOOS == "android" {
+		return nil
+	}
+	return []string{"-XX:TieredStopAtLevel=1"}
+}
+
+// fastJavacArgs is fastJVMArgs in the -J form javac takes.
+func fastJavacArgs() []string {
+	args := fastJVMArgs()
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		out = append(out, "-J"+a)
+	}
+	return out
 }
 
 // buildCompileClasspath returns the jars the extension compiles against:
@@ -2075,6 +2153,8 @@ func (bc *BuildCommand) processorEnv() []string {
 }
 
 func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string, files []string) error {
+	javacT0 := time.Now()
+	defer bc.profile("javac pre-pass", javacT0)
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {
 		return err
@@ -2135,7 +2215,7 @@ func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string,
 	// classpath (the -proc:none pre-pass never runs it, but the
 	// same JVM shape carries it — one token per spawn, bound to
 	// the jar on the classpath).
-	return prPre.RunExecutableWithToken(bc.javacExe(), []string{"@" + getShortPath(preArgsFile)}, env, jarsecurity.JarIDProcessor)
+	return prPre.RunExecutableWithToken(bc.javacExe(), append(fastJavacArgs(), "@"+getShortPath(preArgsFile)), env, jarsecurity.JarIDProcessor)
 }
 
 // collectKaptStubs returns every .java stub kapt generated under
@@ -2210,6 +2290,8 @@ func (bc *BuildCommand) collectKaptStubs() ([]string, error) {
 // (a setter, or returning the enum type directly) still work, but are
 // no longer needed.
 func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string, javaFiles []string) error {
+	procT0 := time.Now()
+	defer bc.profile("javac processor pass", procT0)
 	procClasspath, err := bc.lib.ProcessorJar()
 	if err != nil {
 		return err
@@ -2254,7 +2336,7 @@ func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string,
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Running the annotation processor"}
 	// Token "processor": this is the single javac -proc:only pass
 	// that runs the annotation processor.
-	return pr.RunExecutableWithToken(bc.javacExe(), []string{"@" + getShortPath(argsFile)}, env, jarsecurity.JarIDProcessor)
+	return pr.RunExecutableWithToken(bc.javacExe(), append(fastJavacArgs(), "@"+getShortPath(argsFile)), env, jarsecurity.JarIDProcessor)
 }
 
 func (bc *BuildCommand) compileKtFiles(cfg *config.Config, classpath []string, ktVer string, files []string) error {
@@ -2310,7 +2392,7 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar s
 		return err
 	}
 
-	javaArgs := []string{}
+	javaArgs := fastJVMArgs()
 	javaMajor, err := bc.getJavaMajorVersionE()
 	if err != nil {
 		return fmt.Errorf("could not determine Java version (needed for --add-opens): %w", err)
@@ -2467,7 +2549,7 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 		return err
 	}
 
-	javaArgs := []string{}
+	javaArgs := fastJVMArgs()
 	javaMajor, err := bc.getJavaMajorVersionE()
 	if err != nil {
 		return fmt.Errorf("could not determine Java version (needed for --add-opens): %w", err)
@@ -3627,7 +3709,7 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 		return err
 	}
 
-	args := []string{}
+	args := fastJVMArgs()
 	javaMajor, err := bc.getJavaMajorVersionE()
 	if err != nil {
 		return fmt.Errorf("could not determine Java version (needed for --add-opens): %w", err)
@@ -3863,27 +3945,31 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		return err
 	}
 
-	args := []string{
+	args := append(fastJVMArgs(),
 		"-cp", r8Jar,
 		"com.android.tools.r8.D8",
 		"--min-api", fmt.Sprintf("%d", cfg.MinSDK),
 		"--lib", getShortPath(androidJar),
-	}
+	)
 
 	// --lib takes jars, not raw .aar files: resolve the provided
 	// dependencies to their classpath jars, exactly like R8/ProGuard
 	// do (same dedup, same android.jar overlap filter). A raw .aar
 	// passed as --lib made D8 resolve the wrong classes — or fail.
+	dedupT0 := time.Now()
 	libraryJars, err := bc.providedLibraryJars(cfg, "D8")
 	if err != nil {
 		return err
 	}
+	bc.profile("dex provided libs", dedupT0)
+	dedupT0 = time.Now()
 	libraryJars = bc.deduplicateClasspathJars(libraryJars)
 	libraryJars = bc.filterJarsAgainstLibJar(libraryJars, androidJar)
 	libraryJars, err = bc.trimOverlappingClasspathJars(libraryJars, bc.fs.BuildFilesDir())
 	if err != nil {
 		return err
 	}
+	bc.profile("dex dedup scan", dedupT0)
 	for _, lib := range libraryJars {
 		args = append(args, "--lib", getShortPath(lib))
 	}
@@ -3940,7 +4026,10 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 	)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Generating DEX bytecode with D8"}
-	return pr.RunExecutable(bc.javaExe(), args, nil)
+	d8T0 := time.Now()
+	err = pr.RunExecutable(bc.javaExe(), args, nil)
+	bc.profile("dex d8 run", d8T0)
+	return err
 }
 
 func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
@@ -6731,24 +6820,21 @@ func (bc *BuildCommand) getJavaMajorVersion() int {
 	return 8
 }
 
-// hashZipClassEntry returns the SHA-256 of one .class entry's
-// bytes, for the classpath helpers below: two jars shipping the
-// same class name with different bytes is a real hazard, and the
-// only way to tell is to compare the bytes, not the names.
-// A read failure returns an error and the caller skips the
-// comparison for that class (the jar fails loudly downstream at
-// the shrinker if it is really unreadable).
-func hashZipClassEntry(f *zip.File) ([32]byte, error) {
-	rc, err := f.Open()
-	if err != nil {
-		return [32]byte{}, err
-	}
-	defer rc.Close()
-	data, err := io.ReadAll(rc)
-	if err != nil {
-		return [32]byte{}, err
-	}
-	return sha256.Sum256(data), nil
+// classSig identifies one .class entry's bytes WITHOUT reading
+// them: the CRC32 + uncompressed size from the zip central
+// directory. Two entries with equal CRC32 and size have (with
+// overwhelming probability) equal bytes, so the dedup passes
+// compare sigs instead of decompressing + SHA-256ing every
+// duplicated class — the old code hashed ~8,000 duplicated
+// classes per pass (~1.5s even after hashing went lazy, because
+// each hash re-opened its jar). A CRC32 collision between two
+// genuinely different class files would only ever suppress a
+// differing-bytes warning, never change a drop decision (drops
+// are by name); the shrinker/D8 still fail loudly on real
+// duplicates.
+type classSig struct {
+	crc  uint32
+	size uint64
 }
 
 // knownDifferingClassPair reports whether two jars are the known
@@ -6833,49 +6919,123 @@ func (bc *BuildCommand) warnDifferingClass(class, keptJar, otherJar, resolution 
 // jar. The old rule dropped a jar at >90% overlap, silently losing the
 // unique classes in its remaining <10% (and the android.jar filter
 // below did the same at >10% overlap). A dropped jar is logged at
-// warning level with its class count, so the loss is visible — with
-// this rule a dropped jar loses no unique class by construction.
+// debug level (-v only) with its class count — the drop is routine
+// on every build (same jars every time), so it must not look like a
+// warning; a dropped class whose bytes DIFFER from the kept copy
+// still warns loudly (see warnDifferingClass below).
+// jarClassScan is one cached jar listing (see jarScan).
+type jarClassScan struct {
+	size    int64
+	mtime   int64 // UnixNano
+	classes []string
+	sigs    map[string]classSig
+}
+
+// jarScan returns the cached listing of one jar: the .class entry
+// names (in zip order) plus one signature per entry (see
+// classSig), validated by file size + mtime. The dedup trio lists
+// every classpath jar three times per D8/shrinker step, and the
+// listing + signature read is one central-directory pass per jar
+// per build.
+func (bc *BuildCommand) jarScan(path string) (jarClassScan, error) {
+	if info, err := os.Stat(path); err == nil {
+		if e, ok := bc.jarClassCache[path]; ok && e.size == info.Size() && e.mtime == info.ModTime().UnixNano() {
+			return e, nil
+		}
+	}
+	r, err := zip.OpenReader(path)
+	if err != nil {
+		return jarClassScan{}, err
+	}
+	defer r.Close()
+	scan := jarClassScan{sigs: make(map[string]classSig)}
+	for _, f := range r.File {
+		if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
+			scan.classes = append(scan.classes, f.Name)
+			scan.sigs[f.Name] = classSig{crc: f.CRC32, size: f.UncompressedSize64}
+		}
+	}
+	if info, err := os.Stat(path); err == nil {
+		if bc.jarClassCache == nil {
+			bc.jarClassCache = make(map[string]jarClassScan)
+		}
+		scan.size = info.Size()
+		scan.mtime = info.ModTime().UnixNano()
+		bc.jarClassCache[path] = scan
+	}
+	return scan, nil
+}
+
+// jarClasses returns the .class entry names of one jar, cached per
+// build (validated by file size + mtime): the dedup trio opens
+// every classpath jar three times per D8/shrinker step, and once
+// hashing went lazy the central-directory listing alone is most of
+// the remaining scan cost (~1.5s on a starter build). A jar whose
+// content changes with preserved size+mtime is missed — the same
+// documented residual hole as the fingerprint cache (see
+// fingerprintCache) — and a wrongly-cached listing only ever
+// changes which duplicate classes the shrinker/D8 sees, which it
+// still fails loudly on if they are real duplicates.
+func (bc *BuildCommand) jarClasses(path string) ([]string, error) {
+	scan, err := bc.jarScan(path)
+	if err != nil {
+		return nil, err
+	}
+	return scan.classes, nil
+}
+
+// classSigDiffer reports whether cls has different bytes in jars
+// a and b, by central-directory signature (see classSig). A
+// same-path pair never differs; an unreadable side is treated as
+// "unknown", not differing.
+func (bc *BuildCommand) classSigDiffer(a, b, cls string) bool {
+	if a == b {
+		return false
+	}
+	sa, errA := bc.jarScan(a)
+	if errA != nil {
+		return false
+	}
+	sb, errB := bc.jarScan(b)
+	if errB != nil {
+		return false
+	}
+	sigA, okA := sa.sigs[cls]
+	sigB, okB := sb.sigs[cls]
+	return okA && okB && sigA != sigB
+}
+
 func (bc *BuildCommand) deduplicateClasspathJars(jarPaths []string) []string {
 	type JarInfo struct {
 		path    string
 		classes []string
-		hashes  map[string][32]byte
 	}
 
 	var jars []JarInfo
 	for _, path := range jarPaths {
-		r, err := zip.OpenReader(path)
+		classes, err := bc.jarClasses(path)
 		if err != nil {
 			jars = append(jars, JarInfo{path: path, classes: nil})
 			continue
 		}
-		var classes []string
-		hashes := make(map[string][32]byte)
-		for _, f := range r.File {
-			if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
-				classes = append(classes, f.Name)
-				if sha, err := hashZipClassEntry(f); err == nil {
-					hashes[f.Name] = sha
-				}
-			}
-		}
-		r.Close()
-		jars = append(jars, JarInfo{path: path, classes: classes, hashes: hashes})
+		jars = append(jars, JarInfo{path: path, classes: classes})
 	}
 
-	// seenClasses records, per class, the jar whose copy wins and
-	// its bytes — first jar wins, like the trim below. A jar
-	// dropped whole here loses every one of its classes, so when
-	// a dropped class's bytes differ from the kept copy, warn
-	// naming the class and both jars instead of dropping the
-	// duplicate silently, the way mergeJarEntries does for merged
-	// deps (A2-L3). Identical bytes stay silent: the common
-	// overlap (annotations.jar vs AndroidRuntime.jar) is
-	// byte-identical by construction. A partially-overlapping jar
-	// is KEPT whole here — its duplicate classes are dropped
-	// downstream by trimOverlappingClasspathJars, which warns for
-	// them there — so this pass warns only for the jars it
-	// actually drops, and no class is warned about twice.
+	// seenClasses records, per class, the jar whose copy wins —
+	// first jar wins, like the trim below. A jar dropped whole
+	// here loses every one of its classes, so when a dropped
+	// class's bytes differ from the kept copy, warn naming the
+	// class and both jars instead of dropping the duplicate
+	// silently, the way mergeJarEntries does for merged deps
+	// (A2-L3). Identical bytes stay silent: the common overlap
+	// (annotations.jar vs AndroidRuntime.jar) is byte-identical
+	// by construction. A partially-overlapping jar is KEPT whole
+	// here — its duplicate classes are dropped downstream by
+	// trimOverlappingClasspathJars, which warns for them there —
+	// so this pass warns only for the jars it actually drops, and
+	// no class is warned about twice. Bytes are compared by
+	// central-directory signature (see classSig), never by
+	// decompressing the entries.
 	seenClasses := make(map[string]mergedClassOrigin)
 	var finalJars []string
 
@@ -6891,7 +7051,7 @@ func (bc *BuildCommand) deduplicateClasspathJars(jarPaths []string) []string {
 		for _, cls := range jar.classes {
 			if origin, exists := seenClasses[cls]; exists {
 				dupCount++
-				if sha, ok := jar.hashes[cls]; ok && sha != origin.sha {
+				if bc.classSigDiffer(origin.jar, jar.path, cls) {
 					differing = append(differing, origin)
 					differingNames = append(differingNames, cls)
 				}
@@ -6902,13 +7062,13 @@ func (bc *BuildCommand) deduplicateClasspathJars(jarPaths []string) []string {
 			for i, cls := range differingNames {
 				bc.warnDifferingClass(cls, differing[i].jar, jar.path, fmt.Sprintf("keeping the copy from %s and dropping the one from %s", filepath.Base(differing[i].jar), filepath.Base(jar.path)))
 			}
-			bc.warnOnce(fmt.Sprintf("Filtering out duplicate classpath jar: %s (all %d classes already on the classpath; safe to ignore)", filepath.Base(jar.path), len(jar.classes)))
+			bc.lgr.Dbg(fmt.Sprintf("Filtering out duplicate classpath jar: %s (all %d classes already on the classpath; safe to ignore)", filepath.Base(jar.path), len(jar.classes)))
 			continue
 		}
 
 		for _, cls := range jar.classes {
 			if _, exists := seenClasses[cls]; !exists {
-				seenClasses[cls] = mergedClassOrigin{jar: jar.path, sha: jar.hashes[cls]}
+				seenClasses[cls] = mergedClassOrigin{jar: jar.path}
 			}
 		}
 		finalJars = append(finalJars, jar.path)
@@ -6934,31 +7094,21 @@ func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir s
 	if err := os.MkdirAll(tmpDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create scratch dir for trimmed classpath jars: %w", err)
 	}
-	// seenClasses records, per class, the jar whose copy wins and
-	// its bytes — first jar wins. A later jar shipping the same
-	// class with different bytes is dropped below, so warn naming
-	// the class and both jars (A2-L3), the way mergeJarEntries
-	// does for merged deps; identical bytes stay silent.
+	// seenClasses records, per class, the jar whose copy wins —
+	// first jar wins. A later jar shipping the same class with
+	// different bytes is dropped below, so warn naming the class
+	// and both jars (A2-L3), the way mergeJarEntries does for
+	// merged deps; identical bytes stay silent. Bytes are
+	// compared by central-directory signature (see classSig).
 	seenClasses := make(map[string]mergedClassOrigin)
 	result := make([]string, 0, len(jarPaths))
 	for idx, path := range jarPaths {
-		r, err := zip.OpenReader(path)
+		classes, err := bc.jarClasses(path)
 		if err != nil {
 			result = append(result, path)
 			continue
 		}
-		var classes []string
-		hashes := make(map[string][32]byte)
-		for _, f := range r.File {
-			if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
-				classes = append(classes, f.Name)
-				if sha, err := hashZipClassEntry(f); err == nil {
-					hashes[f.Name] = sha
-				}
-			}
-		}
 		if len(classes) == 0 {
-			r.Close()
 			result = append(result, path)
 			continue
 		}
@@ -6966,22 +7116,20 @@ func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir s
 		for _, cls := range classes {
 			if origin, exists := seenClasses[cls]; exists {
 				dupCount++
-				if sha, ok := hashes[cls]; ok && sha != origin.sha {
+				if bc.classSigDiffer(origin.jar, path, cls) {
 					bc.warnDifferingClass(cls, origin.jar, path, fmt.Sprintf("keeping the copy from %s and dropping the one from %s", filepath.Base(origin.jar), filepath.Base(path)))
 				}
 			}
 		}
 		if dupCount == 0 {
 			for _, cls := range classes {
-				seenClasses[cls] = mergedClassOrigin{jar: path, sha: hashes[cls]}
+				seenClasses[cls] = mergedClassOrigin{jar: path}
 			}
-			r.Close()
 			result = append(result, path)
 			continue
 		}
 		if dupCount == len(classes) {
-			bc.warnOnce(fmt.Sprintf("Trimming classpath jars: dropping %s (all %d classes already on the classpath; safe to ignore)", filepath.Base(path), len(classes)))
-			r.Close()
+			bc.lgr.Dbg(fmt.Sprintf("Trimming classpath jars: dropping %s (all %d classes already on the classpath; safe to ignore)", filepath.Base(path), len(classes)))
 			continue
 		}
 		// Partial overlap: keep only the classes no earlier jar
@@ -6990,7 +7138,15 @@ func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir s
 		// only jar carrying the short annotations
 		// Component/Designer/Event/Function/Property — dropping it
 		// whole made R8 fail with "Missing class
-		// ...annotations.Component" (J04, 2026-11-22).
+		// ...annotations.Component" (J04, 2026-11-22). The jar is
+		// opened only here, on the trim path: the listing above
+		// came from the shared cache, and a jar that is kept whole
+		// or dropped whole never needs its bytes.
+		r, err := zip.OpenReader(path)
+		if err != nil {
+			result = append(result, path)
+			continue
+		}
 		trimmedName := fmt.Sprintf("trimmed-%02d-%s", idx, filepath.Base(path))
 		trimmedPath := filepath.Join(tmpDir, trimmedName)
 		if err := writeTrimmedJar(r, trimmedPath, seenClasses); err != nil {
@@ -7000,10 +7156,10 @@ func (bc *BuildCommand) trimOverlappingClasspathJars(jarPaths []string, tmpDir s
 		r.Close()
 		for _, cls := range classes {
 			if _, exists := seenClasses[cls]; !exists {
-				seenClasses[cls] = mergedClassOrigin{jar: path, sha: hashes[cls]}
+				seenClasses[cls] = mergedClassOrigin{jar: path}
 			}
 		}
-		bc.warnOnce(fmt.Sprintf("Trimming classpath jar %s: kept %d of %d classes (the rest already on the classpath; safe to ignore)", filepath.Base(path), len(classes)-dupCount, len(classes)))
+		bc.lgr.Dbg(fmt.Sprintf("Trimming classpath jar %s: kept %d of %d classes (the rest already on the classpath; safe to ignore)", filepath.Base(path), len(classes)-dupCount, len(classes)))
 		result = append(result, trimmedPath)
 	}
 	return result, nil
@@ -7057,27 +7213,23 @@ func writeTrimmedJar(src *zip.ReadCloser, dst string, seen map[string]mergedClas
 // definitions across --lib and --classpath entries, but a jar with
 // even one unique class must stay, or that class is lost.
 func (bc *BuildCommand) filterJarsAgainstLibJar(jarPaths []string, libJar string) []string {
-	// Build the set of all class names in the lib jar, with the
-	// bytes of each: a jar fully shadowed by the lib jar is
-	// dropped below, and a dropped class whose bytes differ from
-	// the lib copy is a real hazard, so warn naming the class and
-	// both jars (A2-L3), the way mergeJarEntries does for merged
-	// deps; byte-identical overlap stays silent. Presence and
-	// bytes are separate maps: a class whose bytes cannot be read
-	// still counts as shadowed (the drop decision is by name),
-	// it just skips the byte comparison.
+	// Build the set of all class names in the lib jar: a jar fully
+	// shadowed by the lib jar is dropped below, and a dropped
+	// class whose bytes differ from the lib copy is a real hazard,
+	// so warn naming the class and both jars (A2-L3), the way
+	// mergeJarEntries does for merged deps; byte-identical overlap
+	// stays silent. The drop decision is by name; bytes are
+	// compared by central-directory signature (see classSig) and
+	// only for the classes of a jar that is actually dropped —
+	// never for the whole lib jar (android.jar is 6,227 classes,
+	// and it is also usually a candidate itself, so the old code
+	// hashed it twice per pass). A candidate that IS the lib jar
+	// (same path) never compares: identical bytes by definition.
 	libClasses := make(map[string]bool)
-	libHashes := make(map[string][32]byte)
-	if r, err := zip.OpenReader(libJar); err == nil {
-		for _, f := range r.File {
-			if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
-				libClasses[f.Name] = true
-				if sha, err := hashZipClassEntry(f); err == nil {
-					libHashes[f.Name] = sha
-				}
-			}
+	if classes, err := bc.jarClasses(libJar); err == nil {
+		for _, cls := range classes {
+			libClasses[cls] = true
 		}
-		r.Close()
 	}
 
 	if len(libClasses) == 0 {
@@ -7086,36 +7238,31 @@ func (bc *BuildCommand) filterJarsAgainstLibJar(jarPaths []string, libJar string
 
 	var result []string
 	for _, path := range jarPaths {
-		r, err := zip.OpenReader(path)
+		classes, err := bc.jarClasses(path)
 		if err != nil {
 			result = append(result, path)
 			continue
 		}
 		dupCount := 0
 		total := 0
-		hashes := make(map[string][32]byte)
-		for _, f := range r.File {
-			if !f.FileInfo().IsDir() && strings.HasSuffix(f.Name, ".class") {
-				total++
-				if libClasses[f.Name] {
-					dupCount++
-					if sha, err := hashZipClassEntry(f); err == nil {
-						hashes[f.Name] = sha
-					}
-				}
+		var shadowed []string
+		for _, cls := range classes {
+			total++
+			if libClasses[cls] {
+				dupCount++
+				shadowed = append(shadowed, cls)
 			}
 		}
-		r.Close()
 		// Drop only jars fully shadowed by the lib jar: the old rule
 		// dropped anything with >10% overlap, silently losing the
 		// jar's unique classes (see deduplicateClasspathJars).
 		if total > 0 && dupCount == total {
-			for cls, sha := range hashes {
-				if libSha, ok := libHashes[cls]; ok && sha != libSha {
+			for _, cls := range shadowed {
+				if bc.classSigDiffer(libJar, path, cls) {
 					bc.warnDifferingClass(cls, libJar, path, fmt.Sprintf("keeping the copy from %s and dropping the one from %s", filepath.Base(libJar), filepath.Base(path)))
 				}
 			}
-			bc.warnOnce(fmt.Sprintf("Removing classpath jar shadowed by lib jar: %s (all %d classes overlap with %s; safe to ignore)", filepath.Base(path), total, filepath.Base(libJar)))
+			bc.lgr.Dbg(fmt.Sprintf("Removing classpath jar shadowed by lib jar: %s (all %d classes overlap with %s; safe to ignore)", filepath.Base(path), total, filepath.Base(libJar)))
 			continue
 		}
 		result = append(result, path)

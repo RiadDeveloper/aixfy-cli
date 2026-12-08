@@ -2001,7 +2001,7 @@ func (tc *TestCommand) compileJavaTests(bc *BuildCommand, cfg *config.Config, te
 		return err
 	}
 	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
-	return pr.RunExecutable(bc.javacExe(), []string{"@" + getShortPath(argsFile)}, nil)
+	return pr.RunExecutable(bc.javacExe(), append(fastJavacArgs(), "@"+getShortPath(argsFile)), nil)
 }
 
 // compileKotlinTests compiles Kotlin test sources with AixfyC — the same

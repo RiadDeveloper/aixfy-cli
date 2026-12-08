@@ -202,7 +202,7 @@ func TestFix_NestedEnumFromSourcesAccepted(t *testing.T) {
 				"    }\n"+
 				"}\n", "\n"),
 	}}
-	found := collectOptionListEnums(files, nil)
+	found, _ := collectOptionListEnums(files, nil)
 	if !found["Shape"] {
 		t.Fatalf("nested enum not collected under its simple name: %v", found)
 	}
@@ -441,6 +441,103 @@ func TestFix_DepClasspathJarEnumAccepted(t *testing.T) {
 	}
 }
 
+// DepOptionEnums gate (speed round): the dependency-jar scan runs
+// only when it could change a verdict. A project whose block types
+// are all known-good (String, int, ...) and whose source enums
+// reference no outside interface must NOT scan — even with a dep-jar
+// enum on the classpath — and a second call must reuse the first
+// result. A project using the dep-jar enum as a block type MUST
+// scan and find it, and a source enum implementing an unknown
+// (possibly dep-jar) interface MUST scan too.
+func TestFix_DepOptionEnumsGate(t *testing.T) {
+	t.Setenv("AIXFY_DEPENDENCY_CLASSPATH", "")
+	raw, err := base64.StdEncoding.DecodeString(depenumClassB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jarDir := t.TempDir()
+	jarPath := filepath.Join(jarDir, "depenum-1.0.jar")
+	zw, err := os.Create(jarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(zw)
+	fw, err := w.Create("com/dep/lib/DepEnum.class")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zw.Close()
+
+	fs := &services.FileService{Cwd: t.TempDir()}
+
+	// Known-good types only: the scan must be skipped, so the dep
+	// enum stays invisible even though it is on the classpath.
+	plain := &SourceContext{
+		FS:           fs,
+		DepClasspath: []string{jarPath},
+		Files:        []SourceFile{{Path: "Plain.java", Lang: "java"}},
+		Decls: []blockDecl{
+			{Class: "Plain", Kind: "method", Name: "Say", ReturnType: "String", Params: []string{"int"}, File: "Plain.java", Line: 1},
+		},
+	}
+	if plain.needsDepOptionEnums() {
+		t.Fatal("gate must not trigger the scan for known-good block types")
+	}
+	enums, ifaces := plain.DepOptionEnums()
+	if len(enums) != 0 || len(ifaces) != 0 {
+		t.Fatalf("gate skipped the scan but returned non-empty sets: %v %v", enums, ifaces)
+	}
+	enums2, ifaces2 := plain.DepOptionEnums()
+	if len(enums2) != 0 || len(ifaces2) != 0 {
+		t.Fatal("second DepOptionEnums call must reuse the cached empty sets")
+	}
+
+	// A block type that IS the dep-jar enum: the scan must run.
+	usesDep := &SourceContext{
+		FS:           fs,
+		DepClasspath: []string{jarPath},
+		Files:        []SourceFile{{Path: "UsesDep.java", Lang: "java"}},
+		Decls: []blockDecl{
+			{Class: "UsesDep", Kind: "method", Name: "Pick", ReturnType: "String", Params: []string{"DepEnum"}, File: "UsesDep.java", Line: 1},
+		},
+	}
+	if !usesDep.needsDepOptionEnums() {
+		t.Fatal("gate must trigger the scan when a block type could be a dep-jar enum")
+	}
+	enums, _ = usesDep.DepOptionEnums()
+	if !enums["DepEnum"] || !enums["com.dep.lib.DepEnum"] {
+		t.Fatalf("scan did not find the dep-jar enum: %v", enums)
+	}
+
+	// A source enum implementing an interface from nowhere (neither
+	// MIT's OptionList nor a source interface): the scan must run —
+	// the interface might be a dep-jar OptionList interface.
+	viaDepIface := &SourceContext{
+		FS:           fs,
+		DepClasspath: []string{jarPath},
+		Files: []SourceFile{{
+			Path: "ViaDep.java",
+			Lang: "java",
+			Lines: strings.Split(
+				"package com.test.gate;\n"+
+					"public enum ViaDep implements com.dep.lib.DepOptions {\n"+
+					"    ALPHA(\"alpha\");\n"+
+					"    public String toUnderlyingValue() { return \"\"; }\n"+
+					"}\n", "\n"),
+			Imports: []string{},
+		}},
+	}
+	if !viaDepIface.needsDepOptionEnums() {
+		t.Fatal("gate must trigger the scan when a source enum implements an unknown interface")
+	}
+}
+
 // D18: an enum that implements OptionList through an intermediate
 // interface must be recognised — in the project's own sources (Java
 // and Kotlin), in a dependency jar, and across the two (a source enum
@@ -469,7 +566,7 @@ func TestFix_IntermediateInterfaceFromSources(t *testing.T) {
 					"}\n", "\n"),
 		},
 	}
-	found := collectOptionListEnums(files, nil)
+	found, _ := collectOptionListEnums(files, nil)
 	if !found["Foo"] || !found["com.test.d18.Foo"] {
 		t.Fatalf("enum via intermediate interface not collected: %v", found)
 	}
@@ -505,7 +602,7 @@ func TestFix_IntermediateInterfaceFromSourcesKotlin(t *testing.T) {
 					"}\n", "\n"),
 		},
 	}
-	found := collectOptionListEnums(files, nil)
+	found, _ := collectOptionListEnums(files, nil)
 	if !found["Foo"] || !found["com.test.d18.Foo"] {
 		t.Fatalf("Kotlin enum via intermediate interface not collected: %v", found)
 	}
@@ -538,7 +635,7 @@ func TestFix_ForeignOptionListRejected(t *testing.T) {
 			Imports: []string{"com.other.OptionList"},
 		},
 	}
-	if found := collectOptionListEnums(files, nil); found["Bar"] || found["Baz"] {
+	if found, _ := collectOptionListEnums(files, nil); found["Bar"] || found["Baz"] {
 		t.Fatalf("enum implementing a foreign OptionList must not be collected: %v", found)
 	}
 	ctx := &SourceContext{
@@ -658,7 +755,7 @@ func TestFix_IndirectEnumFromDepJar(t *testing.T) {
 				"    public String toUnderlyingValue() { return \"\"; }\n"+
 				"}\n", "\n"),
 	}}
-	if found := collectOptionListEnums(files, ifaces); !found["Mix"] {
+	if found, _ := collectOptionListEnums(files, ifaces); !found["Mix"] {
 		t.Fatalf("source enum implementing a dep-jar intermediate interface not collected: %v", found)
 	}
 	ctx := &SourceContext{
