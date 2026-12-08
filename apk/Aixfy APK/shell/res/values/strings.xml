@@ -213,6 +213,15 @@
     <string name="settings_projects_folder">Projects folder</string>
     <string name="settings_projects_folder_unset">Not set yet</string>
     <string name="settings_projects_folder_hint">Change it from the home screen menu.</string>
+    <string name="settings_diagnostics">Diagnostics</string>
+    <string name="settings_crash_log">Crash log</string>
+    <string name="settings_crash_log_summary">Crashes the app recorded, with details for debugging.</string>
+    <string name="settings_crash_log_view">View</string>
+    <string name="settings_crash_log_title">Crash log</string>
+    <string name="settings_crash_log_empty">No crashes recorded.</string>
+    <string name="settings_crash_log_share">Share</string>
+    <string name="settings_crash_log_clear">Clear</string>
+    <string name="settings_crash_log_cleared">Crash log cleared.</string>
     <string name="settings_about">About</string>
     <string name="settings_app_version">App version</string>
     <string name="settings_cli_version">Bundled CLI version</string>

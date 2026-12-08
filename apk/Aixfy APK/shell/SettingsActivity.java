@@ -1,6 +1,7 @@
 package com.riaddeveloper.aixfy;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
@@ -9,11 +10,14 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
 import java.util.Locale;
@@ -143,6 +147,11 @@ public class SettingsActivity extends Activity {
                 projectsDir != null ? projectsDir.getAbsolutePath()
                         : getString(R.string.settings_projects_folder_unset),
                 R.string.settings_projects_folder_hint);
+
+        // --- Diagnostics ------------------------------------------------
+        addSection(R.string.settings_diagnostics, false);
+        addButtonRow(R.string.settings_crash_log, R.string.settings_crash_log_summary,
+                R.string.settings_crash_log_view, v -> showCrashLog());
 
         // --- About ------------------------------------------------------
         addSection(R.string.settings_about, false);
@@ -312,6 +321,60 @@ public class SettingsActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
         });
         row.addView(seek);
+    }
+
+    private void addButtonRow(int titleRes, int subtitleRes, int buttonRes,
+                              View.OnClickListener onClick) {
+        LinearLayout row = newRow();
+        addTextSide(row, titleRes, subtitleRes);
+        Button button = new Button(this);
+        button.setText(buttonRes);
+        button.setOnClickListener(onClick);
+        row.addView(button);
+    }
+
+    /**
+     * Crash log viewer: the recorded log in a scrollable dialog, with
+     * Share (whole log as plain text, nothing uploaded) and Clear.
+     * When nothing was ever recorded, a short empty state instead.
+     */
+    private void showCrashLog() {
+        String tail = CrashLog.readTail(this, 32768);
+        if (tail.isEmpty()) {
+            Toast.makeText(this, R.string.settings_crash_log_empty,
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        TextView text = new TextView(this);
+        text.setText(tail);
+        text.setTypeface(android.graphics.Typeface.MONOSPACE);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        int pad = dp(16);
+        text.setPadding(pad, pad, pad, pad);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(text);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.settings_crash_log_title)
+                .setView(scroll)
+                .setPositiveButton(R.string.settings_crash_log_share,
+                        (dialog, which) -> shareCrashLog())
+                .setNeutralButton(R.string.settings_crash_log_clear,
+                        (dialog, which) -> {
+                            CrashLog.clear(this);
+                            Toast.makeText(this, R.string.settings_crash_log_cleared,
+                                    Toast.LENGTH_SHORT).show();
+                        })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void shareCrashLog() {
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_SUBJECT, getString(R.string.settings_crash_log_title));
+        share.putExtra(Intent.EXTRA_TEXT, CrashLog.readTail(this, Integer.MAX_VALUE));
+        startActivity(Intent.createChooser(share,
+                getString(R.string.settings_crash_log_share)));
     }
 
     private void addInfoRow(int titleRes, String value, int hintRes) {

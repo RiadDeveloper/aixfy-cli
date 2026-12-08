@@ -31,9 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.zip.ZipEntry;
@@ -81,6 +79,8 @@ public class EditorActivity extends Activity {
 
     private static final String PREF_TABS = "editor_open_tabs|";
     private static final String PREF_ACTIVE_TAB = "editor_active_tab|";
+    /** Most tabs restored from the last session (a stale list never floods the strip). */
+    private static final int MAX_RESTORED_TABS = 20;
 
     private File projectDir;
     private File selectedDir;
@@ -96,6 +96,7 @@ public class EditorActivity extends Activity {
     private final List<OpenTab> tabs = new ArrayList<>();
     private OpenTab activeTab;
     private LinearLayout tabStrip;
+    private View tabScroll;
     private List<CompletionHelper.Snippet> snippets;
 
     private View editorPane;
@@ -171,13 +172,70 @@ public class EditorActivity extends Activity {
         themeAtCreate = AppSettings.getTheme(this);
         setContentView(R.layout.activity_editor);
 
-        projectDir = new File(getIntent().getStringExtra(EXTRA_PROJECT_DIR));
+        // A null or empty project-dir extra used to NPE the File
+        // constructor below — refuse to open instead of crashing.
+        Intent intent = getIntent();
+        String dirPath = intent == null ? null : intent.getStringExtra(EXTRA_PROJECT_DIR);
+        if (dirPath == null || dirPath.isEmpty()) {
+            Toast.makeText(this, R.string.editor_open_failed, Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        projectDir = new File(dirPath);
+        if (!projectDir.isDirectory()) {
+            Toast.makeText(this, R.string.editor_open_failed, Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         selectedDir = projectDir;
+
+        // Safety net: anything the open path still throws lands the
+        // user back on the home list with the cause logged, instead
+        // of a crash. finish() during onCreate never shows the editor.
+        try {
+            onCreateBody();
+        } catch (Throwable t) {
+            CrashLog.log(this, t);
+            if (!(t instanceof MissingViewException)) {
+                // requireView already toasted for a missing view.
+                Toast.makeText(this, getString(R.string.editor_open_failed)
+                        + " (" + t.getClass().getSimpleName() + ")", Toast.LENGTH_LONG).show();
+            }
+            finish();
+        }
+    }
+
+    /**
+     * findViewById for a view onCreate cannot run without. A missing
+     * view (layout/code drift) toasts, finishes the activity and
+     * throws, so no later line can dereference the null — the
+     * onCreate catch above logs it and finishes.
+     */
+    private <T extends View> T requireView(int id) {
+        T view = findViewById(id);
+        if (view == null) {
+            Toast.makeText(this, R.string.editor_open_failed, Toast.LENGTH_LONG).show();
+            finish();
+            throw new MissingViewException(id);
+        }
+        return view;
+    }
+
+    /** Thrown by {@link #requireView} — never escapes onCreate. */
+    private static final class MissingViewException extends RuntimeException {
+        MissingViewException(int id) {
+            super("required view missing from layout: " + id);
+        }
+    }
+
+    /** The old onCreate body, so the safety net above can wrap it. */
+    private void onCreateBody() {
         snippets = CompletionHelper.loadSnippets(projectDir);
 
-        ((TextView) findViewById(R.id.txt_project_title)).setText(projectDir.getName());
+        TextView titleView = requireView(R.id.txt_project_title);
+        titleView.setText(projectDir.getName());
 
-        fileList = findViewById(R.id.list_files);
+        fileList = requireView(R.id.list_files);
         adapter = new FileAdapter(this, entries);
         fileList.setAdapter(adapter);
         fileList.setOnItemClickListener((parent, view, position, id) -> {
@@ -201,16 +259,17 @@ public class EditorActivity extends Activity {
             return true;
         });
 
-        tabStrip = findViewById(R.id.layout_tabs);
-        editorPane = findViewById(R.id.editor_pane);
-        editorEmpty = findViewById(R.id.txt_editor_empty);
-        gutter = findViewById(R.id.txt_gutter);
-        codeEdit = findViewById(R.id.edit_code);
-        saveButton = findViewById(R.id.btn_save);
-        deleteButton = findViewById(R.id.btn_delete);
-        undoButton = findViewById(R.id.btn_undo);
-        redoButton = findViewById(R.id.btn_redo);
-        problemsButton = findViewById(R.id.btn_problems);
+        tabStrip = requireView(R.id.layout_tabs);
+        editorPane = requireView(R.id.editor_pane);
+        editorEmpty = requireView(R.id.txt_editor_empty);
+        gutter = requireView(R.id.txt_gutter);
+        codeEdit = requireView(R.id.edit_code);
+        saveButton = requireView(R.id.btn_save);
+        deleteButton = requireView(R.id.btn_delete);
+        undoButton = requireView(R.id.btn_undo);
+        redoButton = requireView(R.id.btn_redo);
+        problemsButton = requireView(R.id.btn_problems);
+        tabScroll = requireView(R.id.scroll_tabs);
 
         codeEdit.addTextChangedListener(editorWatcher);
         codeEdit.setOnSelectionChangedListener((start, end) -> refreshCursorSpans());
@@ -222,25 +281,25 @@ public class EditorActivity extends Activity {
         // The saver writes the active tab; markSaved() is called by
         // saveOpenFile() after a manual save.
         autosave = new AutosaveHelper(this, codeEdit,
-                findViewById(R.id.txt_save_status),
+                requireView(R.id.txt_save_status),
                 () -> saveOpenFile());
         autosave.attach();
 
-        findViewById(R.id.btn_back).setOnClickListener(v -> onBackPressed());
+        requireView(R.id.btn_back).setOnClickListener(v -> onBackPressed());
         saveButton.setOnClickListener(v -> saveOpenFile());
-        findViewById(R.id.btn_build).setOnClickListener(v -> startBuild());
-        findViewById(R.id.btn_add_file).setOnClickListener(v -> showAddDialog(false));
-        findViewById(R.id.btn_add_folder).setOnClickListener(v -> showAddDialog(true));
+        requireView(R.id.btn_build).setOnClickListener(v -> startBuild());
+        requireView(R.id.btn_add_file).setOnClickListener(v -> showAddDialog(false));
+        requireView(R.id.btn_add_folder).setOnClickListener(v -> showAddDialog(true));
         deleteButton.setOnClickListener(v -> confirmDeleteSelected());
-        findViewById(R.id.btn_find).setOnClickListener(v -> toggleFindBar(true));
-        findViewById(R.id.btn_check).setOnClickListener(v -> runCheck());
+        requireView(R.id.btn_find).setOnClickListener(v -> toggleFindBar(true));
+        requireView(R.id.btn_check).setOnClickListener(v -> runCheck());
         problemsButton.setOnClickListener(v -> toggleProblemsPanel());
-        findViewById(R.id.btn_goto).setOnClickListener(v -> showGoToLineDialog());
-        findViewById(R.id.btn_quick_open).setOnClickListener(v -> showQuickOpenDialog());
-        findViewById(R.id.btn_search_project).setOnClickListener(v -> showProjectSearchDialog());
+        requireView(R.id.btn_goto).setOnClickListener(v -> showGoToLineDialog());
+        requireView(R.id.btn_quick_open).setOnClickListener(v -> showQuickOpenDialog());
+        requireView(R.id.btn_search_project).setOnClickListener(v -> showProjectSearchDialog());
         undoButton.setOnClickListener(v -> doUndo());
         redoButton.setOnClickListener(v -> doRedo());
-        findViewById(R.id.btn_export_zip).setOnClickListener(v -> exportProjectZip());
+        requireView(R.id.btn_export_zip).setOnClickListener(v -> exportProjectZip());
 
         setupFindBar();
         setupProblemsPanel();
@@ -337,49 +396,22 @@ public class EditorActivity extends Activity {
         adapter.notifyDataSetChanged();
     }
 
+    /** Depth-first tree walk, via {@link FileTree} (cycle/depth-safe). */
     private void collectEntries(File dir, int depth, List<FileEntry> out) {
-        File[] children = dir.listFiles();
-        if (children == null) {
-            return;
-        }
-        Arrays.sort(children, (a, b) -> {
-            if (a.isDirectory() != b.isDirectory()) {
-                return a.isDirectory() ? -1 : 1; // directories first
-            }
-            return a.getName().compareToIgnoreCase(b.getName());
-        });
-        for (File child : children) {
-            String name = child.getName();
-            if (HIDDEN_DIRS.contains(name)) {
-                continue;
-            }
-            out.add(new FileEntry(child, depth));
-            if (child.isDirectory() && !collapsedDirs.contains(child.getAbsolutePath())) {
-                collectEntries(child, depth + 1, out);
-            }
+        List<FileTree.Entry> walked = new ArrayList<>();
+        FileTree.walk(dir, new HashSet<>(HIDDEN_DIRS),
+                Math.max(0, FileTree.DEFAULT_MAX_DEPTH - depth),
+                child -> !collapsedDirs.contains(child.getAbsolutePath()),
+                walked);
+        for (FileTree.Entry entry : walked) {
+            out.add(new FileEntry(entry.file, entry.depth + depth));
         }
     }
 
     /** Flat list of every file under the project (for quick open / search). */
     private void collectFiles(File dir, List<File> out, int cap) {
-        File[] children = dir.listFiles();
-        if (children == null || out.size() >= cap) {
-            return;
-        }
-        Arrays.sort(children, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
-        for (File child : children) {
-            if (out.size() >= cap) {
-                return;
-            }
-            if (HIDDEN_DIRS.contains(child.getName())) {
-                continue;
-            }
-            if (child.isDirectory()) {
-                collectFiles(child, out, cap);
-            } else {
-                out.add(child);
-            }
-        }
+        FileTree.walkFiles(dir, new HashSet<>(HIDDEN_DIRS),
+                FileTree.DEFAULT_MAX_DEPTH, cap, out);
     }
 
     private String relativePath(File file) {
@@ -561,7 +593,11 @@ public class EditorActivity extends Activity {
             return;
         }
         OpenTab active = null;
+        int restored = 0;
         for (String path : saved.split("\n")) {
+            if (restored >= MAX_RESTORED_TABS) {
+                break;
+            }
             File file = new File(path);
             if (!file.isFile() || file.length() > MAX_EDITABLE_BYTES
                     || isProbablyBinary(file)) {
@@ -574,16 +610,27 @@ public class EditorActivity extends Activity {
             try {
                 tab.text = new String(Files.readAllBytes(file.toPath()),
                         StandardCharsets.UTF_8);
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
+                // One unreadable tab must never abort the whole restore.
                 continue;
             }
             tabs.add(tab);
+            restored++;
             if (file.getAbsolutePath().equals(activePath)) {
                 active = tab;
             }
         }
         if (!tabs.isEmpty()) {
-            switchTab(active != null ? active : tabs.get(0));
+            try {
+                switchTab(active != null ? active : tabs.get(0));
+            } catch (RuntimeException e) {
+                // A bad restored tab leaves the editor with no active
+                // tab instead of crashing the open.
+                CrashLog.log(this, e);
+                activeTab = null;
+                editorPane.setVisibility(View.GONE);
+                editorEmpty.setVisibility(View.VISIBLE);
+            }
         }
     }
 
@@ -601,7 +648,7 @@ public class EditorActivity extends Activity {
             view.findViewById(R.id.btn_tab_close).setOnClickListener(v -> closeTab(tab));
             tabStrip.addView(view);
         }
-        findViewById(R.id.scroll_tabs).setVisibility(
+        tabScroll.setVisibility(
                 tabs.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
@@ -765,12 +812,16 @@ public class EditorActivity extends Activity {
                 this, text, codeEdit.getSelectionStart());
     }
 
-    /** Sniffs the first bytes for NUL — good enough to keep jars/pngs out. */
+    /** Sniffs the first bytes for NUL — good enough to keep jars/pngs out.
+     * Reads at most the first 4096 bytes, never the whole file. */
     private boolean isProbablyBinary(File file) {
-        try {
-            byte[] head = Files.readAllBytes(file.toPath());
-            int probe = Math.min(head.length, 4096);
-            for (int i = 0; i < probe; i++) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] head = new byte[4096];
+            int read = in.read(head);
+            if (read < 0) {
+                return false;
+            }
+            for (int i = 0; i < read; i++) {
                 if (head[i] == 0) {
                     return true;
                 }
@@ -842,10 +893,10 @@ public class EditorActivity extends Activity {
     // ------------------------------------------------------------------
 
     private void setupFindBar() {
-        findBar = findViewById(R.id.find_bar);
-        findInput = findViewById(R.id.edt_find);
-        replaceInput = findViewById(R.id.edt_replace);
-        caseButton = findViewById(R.id.btn_find_case);
+        findBar = requireView(R.id.find_bar);
+        findInput = requireView(R.id.edt_find);
+        replaceInput = requireView(R.id.edt_replace);
+        caseButton = requireView(R.id.btn_find_case);
         findInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -853,17 +904,17 @@ public class EditorActivity extends Activity {
                 updateFindMatches();
             }
         });
-        findViewById(R.id.btn_find_next).setOnClickListener(v -> stepFind(1));
-        findViewById(R.id.btn_find_prev).setOnClickListener(v -> stepFind(-1));
+        requireView(R.id.btn_find_next).setOnClickListener(v -> stepFind(1));
+        requireView(R.id.btn_find_prev).setOnClickListener(v -> stepFind(-1));
         caseButton.setOnClickListener(v -> {
             findCaseSensitive = !findCaseSensitive;
             caseButton.setAlpha(findCaseSensitive ? 1.0f : 0.45f);
             updateFindMatches();
         });
         caseButton.setAlpha(0.45f);
-        findViewById(R.id.btn_replace).setOnClickListener(v -> replaceCurrent());
-        findViewById(R.id.btn_replace_all).setOnClickListener(v -> replaceAll());
-        findViewById(R.id.btn_find_close).setOnClickListener(v -> toggleFindBar(false));
+        requireView(R.id.btn_replace).setOnClickListener(v -> replaceCurrent());
+        requireView(R.id.btn_replace_all).setOnClickListener(v -> replaceAll());
+        requireView(R.id.btn_find_close).setOnClickListener(v -> toggleFindBar(false));
     }
 
     private void toggleFindBar(boolean show) {
@@ -1023,7 +1074,7 @@ public class EditorActivity extends Activity {
     };
 
     private void buildExtraKeysRow() {
-        LinearLayout row = findViewById(R.id.keys_row);
+        LinearLayout row = requireView(R.id.keys_row);
         for (String key : EXTRA_KEYS) {
             Button button = new Button(this);
             button.setText(key);
@@ -1345,9 +1396,9 @@ public class EditorActivity extends Activity {
     // ------------------------------------------------------------------
 
     private void setupProblemsPanel() {
-        problemsPanel = findViewById(R.id.panel_problems);
-        problemsTitle = findViewById(R.id.txt_problems_title);
-        ListView list = findViewById(R.id.list_problems);
+        problemsPanel = requireView(R.id.panel_problems);
+        problemsTitle = requireView(R.id.txt_problems_title);
+        ListView list = requireView(R.id.list_problems);
         problemAdapter = new ProblemAdapter(this, problems, projectDir);
         list.setAdapter(problemAdapter);
         list.setOnItemClickListener((parent, view, position, id) -> {
@@ -1361,7 +1412,7 @@ public class EditorActivity extends Activity {
                 Toast.makeText(this, problem.message, Toast.LENGTH_LONG).show();
             }
         });
-        findViewById(R.id.btn_problems_close).setOnClickListener(v ->
+        requireView(R.id.btn_problems_close).setOnClickListener(v ->
                 problemsPanel.setVisibility(View.GONE));
     }
 
@@ -1646,17 +1697,8 @@ public class EditorActivity extends Activity {
     }
 
     private void collectDirs(File dir, List<File> out) {
-        out.add(dir);
-        File[] children = dir.listFiles();
-        if (children == null) {
-            return;
-        }
-        Arrays.sort(children, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
-        for (File child : children) {
-            if (child.isDirectory() && !HIDDEN_DIRS.contains(child.getName())) {
-                collectDirs(child, out);
-            }
-        }
+        FileTree.walkDirs(dir, new HashSet<>(HIDDEN_DIRS),
+                FileTree.DEFAULT_MAX_DEPTH, out);
     }
 
     private void confirmDeleteSelected() {

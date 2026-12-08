@@ -84,6 +84,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        CrashLog.install(this);
         themeAtCreate = AppSettings.getTheme(this);
         setContentView(R.layout.activity_main);
 
@@ -98,7 +99,14 @@ public class MainActivity extends Activity {
         projectList.setAdapter(adapter);
         projectList.setOnItemClickListener((parent, view, position, id) -> {
             ProjectInfo info = projects.get(position);
-            EditorActivity.start(MainActivity.this, info.dir);
+            try {
+                EditorActivity.start(MainActivity.this, info.dir);
+            } catch (RuntimeException e) {
+                // A failed open stays on the home list, with the cause logged.
+                CrashLog.log(MainActivity.this, e);
+                Toast.makeText(MainActivity.this,
+                        R.string.editor_open_failed, Toast.LENGTH_LONG).show();
+            }
         });
         // Long-press: Git view and terminal for this project (the tap
         // itself opens the editor, as before).
