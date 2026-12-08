@@ -14,12 +14,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Basic git integration, driven by the {@code git} binary already in
- * the Termux environment (installed by first-run setup — see
- * {@code termux/packages.txt}). Same shape as {@link CliBridge}:
- * the binary is exec'd with the Termux env, stdin is closed at once
- * (there is no PTY, so nothing can answer a prompt), and output is
- * streamed line by line.
+ * Basic git integration, driven by the {@code git} binary in the
+ * Termux prefix ({@code <filesDir>/usr/bin/git}) -- which the phone
+ * can never install: prefix exec is blocked on Android 10+, so
+ * there is no apt and no git on the phone until a native-lib seam
+ * ships one the way aapt2 got one (see TermuxSetup). Until then
+ * {@link #gitBinary} returns null and the Git view says so. Same
+ * shape as {@link CliBridge} when git IS there: the binary is
+ * exec'd with the Termux env, stdin is closed at once (there is
+ * no PTY, so nothing can answer a prompt), and output is streamed
+ * line by line.
  *
  * <p>Credentials: the app NEVER stores any. Push/pull run with
  * {@code GIT_TERMINAL_PROMPT=0}, so git fails fast instead of
@@ -189,10 +193,11 @@ public final class GitBridge {
 
     /**
      * The git binary in the Termux prefix ({@code <filesDir>/usr/bin/git}),
-     * or null when it is not there / not executable (first-run setup
-     * has not finished yet). Never falls back to a system git: the
-     * app's PATH has no usable one, and a stray binary would run
-     * outside the Termux env.
+     * or null when it is not there / not executable. There is no apt
+     * on the phone (prefix exec is blocked), so git is never
+     * installed -- this returns null until a native-lib seam ships
+     * one. Never falls back to a system git: the app's PATH has no
+     * usable one, and a stray binary would run outside the Termux env.
      */
     public static File gitBinary(Context ctx) {
         File git = new File(TermuxSetup.prefixDir(ctx), "bin/git");
@@ -329,8 +334,9 @@ public final class GitBridge {
             throws IOException {
         File git = gitBinary(ctx);
         if (git == null) {
-            throw new IOException("git is not installed yet — first-run setup "
-                    + "has not finished (expected <filesDir>/usr/bin/git)");
+            throw new IOException("git is not installed — the phone cannot "
+                    + "install it (no apt: prefix exec is blocked), so the "
+                    + "Git view is unavailable until a later release ships it");
         }
         List<String> command = new ArrayList<>();
         command.add(git.getAbsolutePath());

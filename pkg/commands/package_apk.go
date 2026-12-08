@@ -332,8 +332,10 @@ type packageApkTemplate struct {
 	javaFiles    []string
 	resDir       string // "" when the shell ships no res/
 	bootstrapZip string
-	firstRunSh   string
-	packagesTxt  string
+	// No first-run.sh / packages.txt: Android 10+ refuses to exec
+	// prefix binaries, so first-run apt can never run (see
+	// TermuxSetup); aapt2 ships as a native library instead.
+	aapt2LibsDir string // dir holding aapt2's .so closure, or "" when absent
 	versionCode  int
 	versionName  string
 }
@@ -394,19 +396,24 @@ func resolvePackageApkTemplate(fs *services.FileService, templateFlag string, ve
 		t.resDir = resDir
 	}
 	// The Termux files the shell reads out of assets at runtime
-	// (TermuxSetup.BOOTSTRAP_ASSET / FIRST_RUN_ASSET /
-	// PACKAGES_ASSET): all three must be present.
+	// (TermuxSetup.BOOTSTRAP_ASSET): the bootstrap zip must be
+	// present. first-run.sh / packages.txt used to be required
+	// here too, until 2026-12-08 proved prefix exec is blocked
+	// on Android 10+ and the whole first-run apt path was
+	// deleted; aapt2 now ships as a native library instead.
 	t.bootstrapZip = filepath.Join(dir, "termux", "bootstrap", "bootstrap-aarch64.zip")
 	if _, err := os.Stat(t.bootstrapZip); err != nil {
 		return nil, fmt.Errorf("cannot find the Termux bootstrap %s: %v — the template needs termux/bootstrap/bootstrap-aarch64.zip", t.bootstrapZip, err)
 	}
-	t.firstRunSh = filepath.Join(dir, "termux", "first-run.sh")
-	if _, err := os.Stat(t.firstRunSh); err != nil {
-		return nil, fmt.Errorf("cannot find %s: %v — the template needs termux/first-run.sh", t.firstRunSh, err)
-	}
-	t.packagesTxt = filepath.Join(dir, "termux", "packages.txt")
-	if _, err := os.Stat(t.packagesTxt); err != nil {
-		return nil, fmt.Errorf("cannot find %s: %v — the template needs termux/packages.txt", t.packagesTxt, err)
+	// aapt2's shared-library closure (apk/Aixfy APK/aapt2-libs/):
+	// required, like the bootstrap — the app copies it into
+	// <filesDir>/usr/lib/aapt2 at setup, and `aixfy apk` prepends
+	// that dir to LD_LIBRARY_PATH for the aapt2 child. Missing
+	// files fail here, naming the fetch script, instead of
+	// shipping an APK whose aapt2 dies at dlopen on the phone.
+	t.aapt2LibsDir = filepath.Join(dir, "aapt2-libs")
+	if fi, err := os.Stat(t.aapt2LibsDir); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("cannot find the aapt2 library closure %s — fetch it with scripts/fetch-aapt2-libs.sh (see apk/Aixfy APK/aapt2-libs/README.md)", t.aapt2LibsDir)
 	}
 	versionPath := filepath.Join(dir, "packaging", "version.txt")
 	versionData, err := os.ReadFile(versionPath)
@@ -669,7 +676,7 @@ func verifyPackageApk(tools *apkTools, manifest *packageApkManifest, versionCode
 	if _, err := runToolOutput(tools.zipalign, []string{"-c", "-P", "16", "-v", "4", apkPath}, javaEnv); err != nil {
 		return fmt.Errorf("zipalign check failed on %s (the APK is not 4-byte aligned, or a .so is not 16 KB aligned): %v", apkPath, err)
 	}
-	badging, err := runToolOutput(tools.aapt2, []string{"dump", "badging", apkPath}, javaEnv)
+	badging, err := runAapt2Output(tools.aapt2, []string{"dump", "badging", apkPath}, javaEnv)
 	if err != nil {
 		return fmt.Errorf("aapt2 dump badging failed on %s: %v", apkPath, err)
 	}
@@ -776,6 +783,68 @@ func resolvePackageApkJvmRunner() (string, error) {
 	return runnerPath, nil
 }
 
+// packageApkAapt2Lib is the name aapt2 ships under in the APK's
+// native-library dir: lib/<abi>/libaapt2.so. The app points
+// AIXFY_AAPT2 at it (see TermuxSetup.env) — Android 10+ only lets
+// an app exec from nativeLibraryDir, so the apt-installed aapt2
+// (which first-run.sh could never install anyway) is gone.
+const packageApkAapt2Lib = "libaapt2.so"
+
+// resolvePackageApkAapt2 resolves the arm64 aapt2 binary to ship
+// as a native library: tools/aapt2 in the module root, fetched
+// by scripts/fetch-aapt2-libs.sh from the Termux repo (it cannot
+// be built from source). A missing binary fails loudly naming
+// the script; a wrong-arch or misaligned binary fails the same
+// 16 KB ELF alignment check the CLI binary gets.
+func resolvePackageApkAapt2() (string, error) {
+	moduleRoot, err := findPackageApkModuleRoot()
+	if err != nil {
+		return "", err
+	}
+	aapt2Path := filepath.Join(moduleRoot, "tools", "aapt2")
+	if _, err := os.Stat(aapt2Path); err != nil {
+		return "", fmt.Errorf("cannot find aapt2 %s — fetch it with ./scripts/fetch-aapt2-libs.sh (it ships as lib/arm64-v8a/%s in the APK)", aapt2Path, packageApkAapt2Lib)
+	}
+	if err := checkELFMatchesABI(aapt2Path, "arm64-v8a"); err != nil {
+		return "", fmt.Errorf("aapt2 %s failed the ELF check for arm64-v8a: %v", aapt2Path, err)
+	}
+	return aapt2Path, nil
+}
+
+// collectPackageApkAapt2Libs turns the template's aapt2-libs dir
+// into APK assets under termux/aapt2-libs/, one per SONAME —
+// the app copies them into <filesDir>/usr/lib/aapt2 at setup so
+// the native-lib aapt2 can load. Every file must be a 16 KB
+// aligned ELF .so (checked here, like the binary above): a
+// misaligned or non-ELF file fails the build instead of shipping
+// an APK whose aapt2 dies at dlopen. An empty dir fails too —
+// a closure with zero libs means the fetch never ran.
+func collectPackageApkAapt2Libs(libsDir string) ([]packageApkAsset, error) {
+	entries, err := os.ReadDir(libsDir)
+	if err != nil {
+		return nil, fmt.Errorf("cannot list the aapt2 library closure %s: %v", libsDir, err)
+	}
+	var assets []packageApkAsset
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".so") && !strings.Contains(e.Name(), ".so.") {
+			continue
+		}
+		p := filepath.Join(libsDir, e.Name())
+		if err := checkELFMatchesABI(p, "arm64-v8a"); err != nil {
+			return nil, fmt.Errorf("aapt2 library %s failed the ELF check for arm64-v8a: %v", p, err)
+		}
+		assets = append(assets, packageApkAsset{
+			name: "termux/aapt2-libs/" + e.Name(),
+			path: p,
+		})
+	}
+	if len(assets) == 0 {
+		return nil, fmt.Errorf("the aapt2 library closure %s holds no .so files — fetch it with scripts/fetch-aapt2-libs.sh", libsDir)
+	}
+	sort.Slice(assets, func(i, j int) bool { return assets[i].name < assets[j].name })
+	return assets, nil
+}
+
 // buildPackageApkGoBinary builds the CLI itself for Android
 // (GOOS=android GOARCH=arm64, CGO off) as libaixfy.so — the
 // native library the shell runs from its native library dir —
@@ -815,12 +884,14 @@ type packageApkAsset struct {
 // files, then the CLI native library STORED under
 // lib/arm64-v8a/, then the JVM runner STORED under the same dir
 // (libaixfy_jvm_runner.so — the app execs it from
-// nativeLibraryDir; see resolvePackageApkJvmRunner), then the
-// assets STORED (they are already compressed zips/jar, and stored
-// entries are what zipalign aligns and the app mmaps). Entry
-// timestamps are fixed (1980-01-01) so two builds of the same
-// inputs produce the same bytes — like assembleApk.
-func assemblePackageApk(linkedApk, dexDir, soPath, runnerPath string, assets []packageApkAsset, outPath string) error {
+// nativeLibraryDir; see resolvePackageApkJvmRunner), then aapt2
+// STORED under the same dir (libaapt2.so — the app execs it from
+// nativeLibraryDir the same way; see resolvePackageApkAapt2),
+// then the assets STORED (they are already compressed zips/jar,
+// and stored entries are what zipalign aligns and the app mmaps).
+// Entry timestamps are fixed (1980-01-01) so two builds of the
+// same inputs produce the same bytes — like assembleApk.
+func assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path string, assets []packageApkAsset, outPath string) error {
 	fixedTime := time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
 	f, err := os.Create(outPath)
 	if err != nil {
@@ -910,6 +981,9 @@ func assemblePackageApk(linkedApk, dexDir, soPath, runnerPath string, assets []p
 	}
 	if err := writeStored("lib/arm64-v8a/"+packageApkJvmRunnerLib, runnerPath); err != nil {
 		return fail(fmt.Errorf("cannot add the JVM runner native library: %v", err))
+	}
+	if err := writeStored("lib/arm64-v8a/"+packageApkAapt2Lib, aapt2Path); err != nil {
+		return fail(fmt.Errorf("cannot add the aapt2 native library: %v", err))
 	}
 	for _, asset := range assets {
 		if err := writeStored("assets/"+asset.name, asset.path); err != nil {
@@ -1009,13 +1083,27 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		return "", err
 	}
 
+	// 1c. aapt2, shipped as a third native library so the app can
+	// exec it from nativeLibraryDir (see resolvePackageApkAapt2),
+	// plus its shared-library closure as assets (see
+	// collectPackageApkAapt2Libs). Both are required: the binary
+	// without its closure dies at dlopen on the phone.
+	aapt2Path, err := resolvePackageApkAapt2()
+	if err != nil {
+		return "", err
+	}
+	aapt2LibAssets, err := collectPackageApkAapt2Libs(template.aapt2LibsDir)
+	if err != nil {
+		return "", err
+	}
+
 	// 2. Resources: aapt2 compile (when the shell has res/),
 	// then aapt2 link, which writes the app's R.java and the
 	// linked package.
 	var resZips []string
 	if template.resDir != "" {
 		resZip := filepath.Join(workDir, "res.zip")
-		if err := runTool(tools.aapt2, []string{"compile", "--dir", template.resDir, "-o", resZip, "--no-crunch"}, javaEnv); err != nil {
+		if err := runAapt2(tools.aapt2, []string{"compile", "--dir", template.resDir, "-o", resZip, "--no-crunch"}, javaEnv); err != nil {
 			return "", fmt.Errorf("aapt2 compile failed on the shell resources in %s: %v", template.resDir, err)
 		}
 		resZips = append(resZips, resZip)
@@ -1046,7 +1134,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		"--no-version-transitions",
 		"--no-resource-deduping",
 	)
-	if err := runTool(tools.aapt2, linkArgs, javaEnv); err != nil {
+	if err := runAapt2(tools.aapt2, linkArgs, javaEnv); err != nil {
 		return "", fmt.Errorf("aapt2 link failed on the shell app: %v", err)
 	}
 
@@ -1117,9 +1205,8 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	assets := []packageApkAsset{
 		{name: "cli/" + packageApkBundleName, path: bundlePath},
 		{name: "termux/bootstrap-aarch64.zip", path: template.bootstrapZip},
-		{name: "termux/first-run.sh", path: template.firstRunSh},
-		{name: "termux/packages.txt", path: template.packagesTxt},
 	}
+	assets = append(assets, aapt2LibAssets...)
 	if gradleJar != "" {
 		assets = append(assets, packageApkAsset{name: "tools/" + packageApkGradleJar, path: gradleJar})
 	}
@@ -1130,7 +1217,7 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 		return "", err
 	}
 	assets = append(assets, templateAssets...)
-	if err := assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, assets, unsignedApk); err != nil {
+	if err := assemblePackageApk(linkedApk, dexDir, soPath, runnerPath, aapt2Path, assets, unsignedApk); err != nil {
 		return "", err
 	}
 	alignedApk := filepath.Join(workDir, "aligned.apk")

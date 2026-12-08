@@ -39,8 +39,13 @@ func writePackageApkFixtureTemplate(t *testing.T) string {
 	writePackageApkFixtureFile(t, dir, "shell/res/values/strings.xml", "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources><string name=\"app_name\">Shell</string></resources>\n")
 	writePackageApkFixtureFile(t, dir, "termux/TermuxSetup.java", "package com.example.shelltest;\npublic class TermuxSetup {}\n")
 	writePackageApkFixtureFile(t, dir, "termux/bootstrap/bootstrap-aarch64.zip", "PK\x03\x04fake bootstrap")
-	writePackageApkFixtureFile(t, dir, "termux/first-run.sh", "#!/bin/bash\necho hi\n")
-	writePackageApkFixtureFile(t, dir, "termux/packages.txt", "clang\ncmake\n")
+	// first-run.sh / packages.txt are gone (prefix exec is blocked,
+	// so first-run apt can never run); the template now requires
+	// the aapt2-libs dir instead (an empty one satisfies the
+	// resolver; the collector test uses the real one).
+	if err := os.MkdirAll(filepath.Join(dir, "aapt2-libs"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	writePackageApkFixtureFile(t, dir, "packaging/version.txt", "versionCode=1\nversionName=1.0.0\n")
 	return dir
 }
@@ -394,6 +399,10 @@ func TestPackageApkAssemble(t *testing.T) {
 	if err := os.WriteFile(runnerPath, []byte("\x7fELF fake runner"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	aapt2Path := filepath.Join(dir, "aapt2")
+	if err := os.WriteFile(aapt2Path, []byte("\x7fELF fake aapt2"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	bundlePath := filepath.Join(dir, "bundle.zip")
 	if err := os.WriteFile(bundlePath, []byte("PK\x03\x04fake bundle"), 0644); err != nil {
 		t.Fatal(err)
@@ -407,7 +416,7 @@ func TestPackageApkAssemble(t *testing.T) {
 		{name: "tools/aixfy-gradle-9.9.3.jar", path: gradlePath},
 	}
 	out := filepath.Join(dir, "out.apk")
-	if err := assemblePackageApk(linked, dexDir, soPath, runnerPath, assets, out); err != nil {
+	if err := assemblePackageApk(linked, dexDir, soPath, runnerPath, aapt2Path, assets, out); err != nil {
 		t.Fatalf("assemblePackageApk: %v", err)
 	}
 	zr, err := zip.OpenReader(out)
@@ -436,6 +445,7 @@ func TestPackageApkAssemble(t *testing.T) {
 		"classes.dex":                          zip.Deflate,
 		"lib/arm64-v8a/libaixfy.so":            zip.Store,
 		"lib/arm64-v8a/libaixfy_jvm_runner.so": zip.Store,
+		"lib/arm64-v8a/libaapt2.so":            zip.Store,
 		"assets/cli/aixfy-android-bundle.zip":  zip.Store,
 		"assets/tools/aixfy-gradle-9.9.3.jar":  zip.Store,
 	}
@@ -453,8 +463,66 @@ func TestPackageApkAssemble(t *testing.T) {
 	if contents["lib/arm64-v8a/libaixfy_jvm_runner.so"] != "\x7fELF fake runner" {
 		t.Error("the JVM runner .so content did not survive assembly")
 	}
+	if contents["lib/arm64-v8a/libaapt2.so"] != "\x7fELF fake aapt2" {
+		t.Error("the aapt2 .so content did not survive assembly")
+	}
 	if contents["assets/cli/aixfy-android-bundle.zip"] != "PK\x03\x04fake bundle" {
 		t.Error("the bundle asset content did not survive assembly")
+	}
+}
+
+// TestPackageApkAapt2Libs: the real aapt2-libs closure in the
+// repo collects into termux/aapt2-libs/ assets, every file a
+// 16 KB aligned arm64 ELF. An empty dir and a non-ELF file both
+// fail loudly instead of shipping a broken closure.
+func TestPackageApkAapt2Libs(t *testing.T) {
+	root := packageApkRepoRoot(t)
+	libsDir := filepath.Join(root, "apk", "Aixfy APK", "aapt2-libs")
+	assets, err := collectPackageApkAapt2Libs(libsDir)
+	if err != nil {
+		t.Fatalf("collectPackageApkAapt2Libs(real closure): %v", err)
+	}
+	if len(assets) == 0 {
+		t.Fatal("the real aapt2-libs closure collected zero assets")
+	}
+	seen := map[string]bool{}
+	for _, a := range assets {
+		if !strings.HasPrefix(a.name, "termux/aapt2-libs/") {
+			t.Errorf("asset name %q lacks the termux/aapt2-libs/ prefix", a.name)
+		}
+		if seen[a.name] {
+			t.Errorf("duplicate asset %q", a.name)
+		}
+		seen[a.name] = true
+		if fi, err := os.Stat(a.path); err != nil || fi.Size() == 0 {
+			t.Errorf("asset %q unreadable or empty: %v", a.name, err)
+		}
+	}
+	// The closure must hold the libraries aapt2 actually loads:
+	// its biggest ones (protobuf, libc++) and the versioned
+	// SONAMEs, which ship under their SONAME, never as symlinks.
+	for _, want := range []string{
+		"termux/aapt2-libs/libprotobuf.so",
+		"termux/aapt2-libs/libc++_shared.so",
+		"termux/aapt2-libs/libz.so.1",
+		"termux/aapt2-libs/libexpat.so.1",
+		"termux/aapt2-libs/libpng16.so",
+	} {
+		if !seen[want] {
+			t.Errorf("closure is missing %q", want)
+		}
+	}
+
+	empty := t.TempDir()
+	if _, err := collectPackageApkAapt2Libs(empty); err == nil {
+		t.Error("empty aapt2-libs dir must fail, got no error")
+	}
+	bad := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bad, "libbogus.so"), []byte("not an ELF"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collectPackageApkAapt2Libs(bad); err == nil {
+		t.Error("non-ELF file in the closure must fail, got no error")
 	}
 }
 

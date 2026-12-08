@@ -299,13 +299,13 @@ public class TerminalActivity extends Activity {
 
         terminalView.appendLine(terminalView.getPromptText() + "cd "
                 + workDir.getAbsolutePath());
-        // One setup-status line when first-run never completed: the
+        // One setup-status line when setup never completed: the
         // user otherwise only learns about it when a build fails.
         // (No line when setup finished -- or while MainActivity's
         // background setup is still running, when there is no failure
         // recorded yet and the marker is simply not there yet.)
-        if (!TermuxSetup.isFirstRunComplete(this)) {
-            String reason = TermuxSetup.firstRunFailureReason(this);
+        if (!TermuxSetup.isSetupComplete(this)) {
+            String reason = TermuxSetup.setupFailureReason(this);
             if (reason != null) {
                 terminalView.appendLine("Setup not finished: " + reason
                         + " Reopen the app to retry; builds may fail until setup finishes.");

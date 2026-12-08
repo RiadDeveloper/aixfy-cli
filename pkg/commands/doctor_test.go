@@ -570,8 +570,10 @@ func TestRunTermuxJDKCheckSkipsInApp(t *testing.T) {
 }
 
 // Item 3 audit: the no-NDK warn on Android must never carry the
-// desktop sdkmanager advice, and must say C/C++ can still compile
-// via the app's Termux toolchain.
+// desktop sdkmanager advice, and must say honestly that no
+// toolchain can be installed on the phone (prefix exec is blocked,
+// so the old "Termux toolchain covers it" claim is gone) while
+// prebuilt .so files still pack.
 func TestNDKNotInstalledCheckAndroid(t *testing.T) {
 	check := ndkNotInstalledCheck("android")
 	if check.status != "warn" {
@@ -580,8 +582,11 @@ func TestNDKNotInstalledCheckAndroid(t *testing.T) {
 	if strings.Contains(check.fix, "sdkmanager") || strings.Contains(check.detail, "sdkmanager") {
 		t.Fatalf("android: text must not mention sdkmanager: %+v", check)
 	}
-	if !strings.Contains(check.detail, "Termux toolchain") {
-		t.Fatalf("android: detail %q must name the Termux toolchain", check.detail)
+	if !strings.Contains(check.detail, "no toolchain can be installed on the phone") {
+		t.Fatalf("android: detail %q must say no toolchain can be installed on the phone", check.detail)
+	}
+	if !strings.Contains(check.detail, "prebuilt .so files still pack") {
+		t.Fatalf("android: detail %q must say prebuilt .so files still pack", check.detail)
 	}
 
 	desktop := ndkNotInstalledCheck("linux")
@@ -604,8 +609,8 @@ func TestBuildToolsMissingCheckAndroid(t *testing.T) {
 	if strings.Contains(check.fix, "sdkmanager") {
 		t.Fatalf("android: fix %q must not mention sdkmanager", check.fix)
 	}
-	if !strings.Contains(check.fix, "first-run setup") {
-		t.Fatalf("android: fix %q must point at first-run setup", check.fix)
+	if !strings.Contains(check.fix, "Reinstall the app") {
+		t.Fatalf("android: fix %q must point at reinstalling the app (aapt2 ships inside the APK now)", check.fix)
 	}
 
 	desktop := buildToolsMissingCheck("linux", findErr)

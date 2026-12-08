@@ -32,7 +32,8 @@ import java.nio.charset.StandardCharsets;
  * published through {@link TermuxSetup#publishProxyUrl} so
  * {@link TermuxSetup#env} can export it. Best effort: if the socket
  * cannot bind, this logs and returns null and the CLI falls back to
- * the {@code resolv.conf} fallback in first-run.sh.
+ * direct DNS (which fails on Android -- there is no resolv.conf
+ * fallback any more; first-run.sh, which wrote one, is deleted).
  */
 public final class LoopbackProxy {
 

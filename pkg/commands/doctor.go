@@ -348,12 +348,13 @@ func isTermux() bool {
 
 // runTermuxJDKCheck reports whether the Termux JDK check applies
 // in this environment: plain Termux yes; the app no. The app never
-// has a PATH JDK by design — first-run.sh does not symlink the
-// bundle java, and openjdk-17 is deliberately not apt-installed
-// (the bundle already ships OpenJDK 17). Running the check there
-// false-fails every time with `pkg install openjdk-17` advice the
-// phone must never follow; the bundled JDK is already covered by
-// checkAndroid. Plain Termux (no marker) keeps the check: there
+// has a PATH JDK by design — the bundle java is never symlinked
+// onto PATH, and openjdk-17 is deliberately not apt-installed
+// (the bundle already ships OpenJDK 17, and there is no apt on
+// the phone at all: prefix exec is blocked). Running the check
+// there false-fails every time with `pkg install openjdk-17` advice
+// the phone must never follow; the bundled JDK is already covered
+// by checkAndroid. Plain Termux (no marker) keeps the check: there
 // the install advice is correct.
 func runTermuxJDKCheck() bool {
 	return isTermux() && !isAppTermuxEnv()
@@ -389,8 +390,8 @@ func termuxLikeEnv() bool {
 
 // termuxEnvJavaPath resolves the java binary checkTermuxEnv
 // probes: on Android the JVM bridge (the runner path passed in —
-// PATH java does not exist in the app since first-run.sh stopped
-// symlinking the bundle java, and probing it always failed in the
+// PATH java does not exist in the app since the bundle java is
+// never symlinked onto PATH, and probing it always failed in the
 // app with a fix — `pkg install openjdk-17` — the phone must never
 // follow), elsewhere the java on PATH. goos is a parameter, and the
 // bridge path is passed in, so the Android branch is unit-testable
@@ -1082,16 +1083,16 @@ func (d *DoctorCommand) checkCompileSDK() doctorCheck {
 // ndkNotInstalledCheck is the warn for a machine with no NDK.
 // goos is a parameter (same pattern as ndkDiscoverySourceForGOOS)
 // so the Android wording is unit-testable on desktop: on Android
-// no NDK ships in the app and none can be installed there — but
-// that does not mean C/C++ cannot compile, since the app's Termux
-// toolchain (clang + cmake) covers it when first-run setup
-// finished, and prebuilt .so files always pack. The desktop
-// sdkmanager advice cannot work on the phone, so it must never
-// appear in the Android text.
+// no NDK ships in the app and none can be installed there --
+// prefix exec is blocked, so no Termux toolchain exists either --
+// but that does not mean native libraries cannot ship, since
+// prebuilt .so files always pack. The desktop sdkmanager advice
+// cannot work on the phone, so it must never appear in the
+// Android text.
 func ndkNotInstalledCheck(goos string) doctorCheck {
 	name := "NDK (native libraries)"
 	if goos == "android" {
-		return doctorCheck{name, "warn", "not installed — no NDK ships in the app; prebuilt .so files still pack, and C/C++ compiles with the app's Termux toolchain when it is present", "Ship prebuilt .so files via `native.jni_libs`, or build C/C++ on desktop — do not install an NDK on the phone."}
+		return doctorCheck{name, "warn", "not installed — no NDK ships in the app and no toolchain can be installed on the phone; prebuilt .so files still pack", "Ship prebuilt .so files via `native.jni_libs`, or build C/C++ on desktop — do not install an NDK on the phone."}
 	}
 	return doctorCheck{name, "warn", "not installed — native libraries still pack, but .so files ship unstripped and C/C++ cannot compile", "Install the NDK with `sdkmanager \"ndk;30.0.16248370\"` (or Android Studio's SDK Manager) and set ANDROID_NDK_HOME to the NDK directory."}
 }
@@ -1105,7 +1106,7 @@ func ndkNotInstalledCheck(goos string) doctorCheck {
 func buildToolsMissingCheck(goos string, err error) doctorCheck {
 	name := "Android build-tools (aapt2, for aixfy apk)"
 	if goos == "android" {
-		return doctorCheck{name, "warn", err.Error(), "Reopen the app so first-run setup finishes (it installs aapt2), or reinstall the app."}
+		return doctorCheck{name, "warn", err.Error(), "Reinstall the app — aapt2 ships inside the APK (native library + closure), so a missing one means the install is corrupt or the app is an older build."}
 	}
 	return doctorCheck{name, "warn", "not found — `aixfy apk` cannot run without the Android SDK build-tools (aapt2 was not found in ANDROID_HOME/ANDROID_SDK_ROOT, aixfy's bundled-SDK location (~/workspace/tools/android-sdk), ~/Android/Sdk, the Windows/macOS default SDK root, PATH, or a bundled build-tools/)", "Install them with `sdkmanager \"build-tools;36.0.0\"` (or Android Studio's SDK Manager) and set ANDROID_HOME to the SDK root, or put `aapt2` on PATH."}
 }

@@ -16,6 +16,11 @@
 *.dll
 *.so
 *.dylib
+# aapt2 native-lib closure (apk/Aixfy APK/aapt2-libs/): checked in
+# on purpose — the app cannot fetch these (no apt on the phone),
+# see scripts/fetch-aapt2-libs.sh. The *.so rule above would
+# ignore them, so this negation re-includes exactly that dir.
+!apk/Aixfy APK/aapt2-libs/*.so
 
 # Directories (root-level only — leading / prevents matching nested dirs)
 /dist/

@@ -498,23 +498,24 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 	// the bundled JDK's files-dir binary, which Android refuses to
 	// exec (the same EACCES the JVM runner exists to avoid). There
 	// is no exec-able JDK home to point the daemon at instead:
-	// installing a second (Termux) JDK would cost ~300 MB and
-	// contradicts the deliberate exclusion in packages.txt, and
-	// pointing the daemon at the runner is unproven (Gradle reads
-	// the JDK layout from the home). So Maven is the only resolver
-	// on Android. An explicit --gradle is a loud refusal (the user
-	// asked for something that cannot work); a `resolver: gradle`
-	// in aixfy.yml falls back to Maven with a warning, so a
-	// project written on desktop still syncs on the phone.
+	// installing a second (Termux) JDK would cost ~300 MB and is
+	// impossible anyway (no apt on the phone: prefix exec is
+	// blocked), and pointing the daemon at the runner is unproven
+	// (Gradle reads the JDK layout from the home). So Maven is the
+	// only resolver on Android. An explicit --gradle is a loud
+	// refusal (the user asked for something that cannot work); a
+	// `resolver: gradle` in aixfy.yml falls back to Maven with a
+	// warning, so a project written on desktop still syncs on the
+	// phone.
 	//
 	// No Termux-mode exception: the old gate let Gradle through
 	// when termuxLikeEnv() was true, on the assumption that a
 	// Termux-like environment HAS a real JDK and a real Gradle
-	// daemon. The app never has one — first-run.sh no longer
-	// symlinks the bundle java onto PATH (it cannot be exec'd
-	// there), openjdk is deliberately not apt-installed, and the
-	// bundled JDK is reachable only through the JVM runner, which
-	// the daemon cannot use. Desktop is untouched: the GOOS check
+	// daemon. The app never has one — the bundle java is never
+	// symlinked onto PATH (it cannot be exec'd there), openjdk is
+	// deliberately not apt-installed, and the bundled JDK is
+	// reachable only through the JVM runner, which the daemon
+	// cannot use. Desktop is untouched: the GOOS check
 	// short-circuits first, so this block never runs there.
 	//
 	// This gate runs BEFORE the cache-clearing flags below:
@@ -3613,8 +3614,8 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	// the call reaches the JVM bridge like all the rest.
 	//
 	// The output is streamed live through LogCallback (see
-	// captureOutput) instead of surfacing only on failure: a
-	// first-run Gradle sync used to sit silent for minutes while
+	// captureOutput) instead of surfacing only on failure: an
+	// early Gradle sync used to sit silent for minutes while
 	// the daemon started and artifacts downloaded, indistinguishable
 	// from a hang. On failure the whole captured output is still
 	// returned below, so the error keeps everything the user needs.

@@ -63,7 +63,7 @@ the no-external-libraries rule):
 
 ## Structure
 
-- `MainActivity` — first-run setup, then home. Setup is three steps
+- `MainActivity` — setup, then home. Setup is three steps
   in one scroll: (1) all-files access, (2) notifications,
   (3) projects folder. Home is a project list (name, language chip
   read from `aixfy.yml`, relative modified time) + a `+` FAB that
@@ -628,10 +628,12 @@ name from it, and clones next to the project (into the projects
 folder); an existing folder name is refused, and a successful
 clone closes the view (home refreshes on resume).
 
-`GitBridge` runs the `git` binary already in the Termux
-environment (`<filesDir>/usr/bin/git`, installed by first-run
-setup — `termux/packages.txt` has `git=2.56.1-1`); it never falls
-back to a system git. Same shape as `CliBridge`: Termux env,
+`GitBridge` runs the `git` binary in the Termux prefix
+(`<filesDir>/usr/bin/git`) -- which the phone can never install:
+prefix exec is blocked on Android 10+, so there is no apt and no
+git on the phone until a native-lib seam ships one the way aapt2
+got one. Until then the Git view says git is unavailable. Same
+shape as `CliBridge` when git IS there: Termux env,
 stdin closed at once (no PTY, nothing can answer a prompt), both
 streams pumped on their own threads, listener form + a blocking
 `runGitSync` (waits on a lock for onExit, like

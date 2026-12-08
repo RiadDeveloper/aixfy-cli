@@ -34,8 +34,14 @@ import java.util.zip.ZipInputStream;
  * <ul>
  *   <li>{@code termux/bootstrap-aarch64.zip} -- the bootstrap zip from
  *       {@code apk/Aixfy APK/termux/bootstrap/} in this repo.</li>
- *   <li>{@code termux/first-run.sh} and {@code termux/packages.txt} --
- *       from {@code apk/Aixfy APK/termux/} in this repo.</li>
+ *   <li>{@code termux/aapt2-libs/*} -- aapt2's shared-library closure
+ *       (one file per SONAME, from {@code apk/Aixfy APK/aapt2-libs/}
+ *       in this repo), copied by {@link #installAapt2Libs} into
+ *       {@code <filesDir>/usr/lib/aapt2} so the native-lib aapt2
+ *       can load. No first-run.sh / packages.txt any more: Android
+ *       10+ refuses to exec prefix binaries (proven on the user's
+ *       Galaxy A50, 2026-12-08 -- prefix bash died with EACCES),
+ *       so first-run apt can never run and was deleted outright.</li>
  *   <li>{@code apk-template/**} -- the app template itself (shell +
  *       Termux files + packaging), packed by {@code aixfy
  *       package-apk} and extracted by {@link #installTemplate} so
@@ -49,13 +55,24 @@ import java.util.zip.ZipInputStream;
  *   <li>{@code lib/arm64-v8a/libaapt2.so} -- aapt2, shipped the
  *       same way by {@code aixfy package-apk}; {@link #env}
  *       points {@code AIXFY_AAPT2} at it so {@code aixfy apk}
- *       never depends on the apt-installed aapt2.</li>
+ *       never depends on the apt-installed aapt2, and
+ *       {@code AIXFY_AAPT2_LIBS} at its closure dir so the
+ *       loader finds the closure (see {@link #installAapt2Libs}).</li>
  *   <li>{@code cli/aixfy-android-bundle.zip} -- the CLI bundle
  *       (tool tree, bundled JDK, {@code aixfy} binary), packed by
  *       {@code aixfy package-apk} and extracted by
  *       {@link #installCliBundle} into the files directory
  *       ({@code AIXFY_HOME}) so the CLI finds its tools and JDK.</li>
  * </ul>
+ *
+ * <p>What setup does NOT do any more: exec anything from the prefix.
+ * There is no shell, no apt, no dpkg on the phone -- clang, cmake,
+ * gradle, git, apksigner and adb from the old packages.txt cannot be
+ * installed at all, and setup no longer tries. The prefix is now
+ * only a data dir: the bootstrap's libraries (libc++_shared.so,
+ * libz) that the bundled JDK links against, plus the aapt2 closure.
+ * On-device C/C++ compile, git, and adb are known limitations until
+ * a native-lib seam is built for each of them the way aapt2 got one.
  *
  * <p>Proxy contract: the app runs a loopback CONNECT proxy
  * ({@link LoopbackProxy}, the Flutter LocalProxy fix from
@@ -82,12 +99,15 @@ public final class TermuxSetup {
     public static final String PROXY_URL_PREF_KEY = "proxy_url";
 
     private static final String BOOTSTRAP_ASSET = "termux/bootstrap-aarch64.zip";
-    private static final String FIRST_RUN_ASSET = "termux/first-run.sh";
-    private static final String PACKAGES_ASSET = "termux/packages.txt";
     private static final String PROXY_URL_FILE = "termux-proxy.url";
     private static final String TEMPLATE_ASSET_PREFIX = "apk-template";
     private static final String TEMPLATE_VERSION_FILE = ".template-version";
     private static final String BUNDLE_ASSET = "cli/aixfy-android-bundle.zip";
+    /** Asset subtree holding aapt2's shared-library closure. */
+    private static final String AAPT2_LIBS_ASSET_PREFIX = "termux/aapt2-libs";
+    /** Where the aapt2 closure lives on-device, under the prefix. */
+    private static final String AAPT2_LIBS_DIR_NAME = "aapt2";
+    private static final String AAPT2_LIBS_VERSION_FILE = ".aapt2-libs-version";
 
     /** Native-library name of the JVM runner shipped in the APK. */
     private static final String JVM_RUNNER_LIB_NAME = "libaixfy_jvm_runner.so";
@@ -96,21 +116,25 @@ public final class TermuxSetup {
     private static final String BUNDLE_VERSION_FILE = ".bundle-version";
 
     /**
-     * First-run completion marker, under {@code <filesDir>/termux-setup/}:
-     * holds this APK's versionCode and is written ONLY when
-     * first-run.sh exits 0. Same scheme as {@code .template-version} /
-     * {@code .bundle-version}. A failed first run used to be sticky and
-     * invisible -- {@link #setupIfNeeded} returned early once the prefix
-     * existed and nothing ever retried it -- so the marker is checked on
-     * EVERY launch and a missing or stale marker re-runs first-run.
+     * Setup completion marker, under {@code <filesDir>/termux-setup/}:
+     * holds this APK's versionCode and is written ONLY when the
+     * whole no-exec setup (template, bundle, prefix, aapt2 libs)
+     * finishes. Same scheme as {@code .template-version} /
+     * {@code .bundle-version}. A failed setup used to be sticky and
+     * invisible -- setup returned early once the prefix existed and
+     * nothing ever retried it -- so the marker is checked on EVERY
+     * launch and a missing or stale marker re-runs setup. (The old
+     * {@code .first-run-ok} marker died with first-run.sh: prefix
+     * exec is blocked on Android 10+, so that run could never
+     * succeed; the legacy files are deleted on the next success.)
      */
-    private static final String FIRST_RUN_MARKER_FILE = ".first-run-ok";
+    private static final String SETUP_MARKER_FILE = ".setup-ok";
     /**
-     * First-run failure cause, next to the marker: one line naming why
-     * the last first-run attempt failed, so the next diagnosis does not
+     * Setup failure cause, next to the marker: one line naming why
+     * the last setup attempt failed, so the next diagnosis does not
      * have to guess. Deleted when a run succeeds.
      */
-    private static final String FIRST_RUN_STATUS_FILE = ".first-run-status";
+    private static final String SETUP_STATUS_FILE = ".setup-status";
 
     /**
      * Top-level entries of the CLI bundle that belong to the tool
@@ -166,7 +190,7 @@ public final class TermuxSetup {
             }
         } catch (IOException ignored) {
             // The SharedPreferences copy is the live one; the file
-            // is only the fallback first-run.sh also reads.
+            // is only the fallback readProxyUrl reads.
         }
     }
 
@@ -314,7 +338,7 @@ public final class TermuxSetup {
             FileInputStream in = new FileInputStream(f);
             try {
                 // Read the whole file (markers are a few bytes; the
-                // first-run status line is longer -- a fixed 64-byte
+                // setup status line is longer -- a fixed 64-byte
                 // buffer used to truncate it mid-sentence).
                 byte[] buf = new byte[2048];
                 int total = 0;
@@ -333,20 +357,20 @@ public final class TermuxSetup {
     }
 
     /**
-     * True when first-run.sh has completed successfully for this APK
+     * True when setup has completed successfully for this APK
      * version: the marker file holds the current versionCode. A missing
-     * marker means first-run never ran or never finished; a marker
+     * marker means setup never ran or never finished; a marker
      * holding an older versionCode means the app was updated since the
      * last successful run. Mirrors the {@code .template-version} /
      * {@code .bundle-version} checks; unknown version (0) always
      * re-runs, same as those markers.
      */
-    public static boolean isFirstRunComplete(Context ctx) {
+    public static boolean isSetupComplete(Context ctx) {
         int version = appVersionCode(ctx);
         if (version <= 0) {
             return false;
         }
-        File marker = new File(setupDir(ctx), FIRST_RUN_MARKER_FILE);
+        File marker = new File(setupDir(ctx), SETUP_MARKER_FILE);
         if (!marker.isFile()) {
             return false;
         }
@@ -355,15 +379,12 @@ public final class TermuxSetup {
     }
 
     /**
-     * Plain-language reason the last first-run attempt failed, from the
+     * Plain-language reason the last setup attempt failed, from the
      * status file -- or null when there is no recorded failure (never
-     * attempted yet, or the last run succeeded). Two causes are
-     * distinguished: the prefix bash could not even be started
-     * ({@code FAILED_TO_START}) versus first-run.sh itself exiting
-     * non-zero ({@code FAILED}, with the exit code).
+     * attempted yet, or the last run succeeded).
      */
-    public static String firstRunFailureReason(Context ctx) {
-        File status = new File(setupDir(ctx), FIRST_RUN_STATUS_FILE);
+    public static String setupFailureReason(Context ctx) {
+        File status = new File(setupDir(ctx), SETUP_STATUS_FILE);
         if (!status.isFile()) {
             return null;
         }
@@ -381,12 +402,12 @@ public final class TermuxSetup {
     }
 
     /** Best-effort write of the failure-cause line; never breaks setup. */
-    private static void recordFirstRunFailure(Context ctx, String reason) {
+    private static void recordSetupFailure(Context ctx, String reason) {
         try {
             File dir = setupDir(ctx);
             dir.mkdirs();
             FileOutputStream os = new FileOutputStream(
-                    new File(dir, FIRST_RUN_STATUS_FILE));
+                    new File(dir, SETUP_STATUS_FILE));
             try {
                 os.write(reason.getBytes(StandardCharsets.UTF_8));
             } finally {
@@ -398,50 +419,75 @@ public final class TermuxSetup {
     }
 
     /** Best-effort clear of the failure record after a successful run. */
-    private static void clearFirstRunFailure(Context ctx) {
-        new File(setupDir(ctx), FIRST_RUN_STATUS_FILE).delete();
+    private static void clearSetupFailure(Context ctx) {
+        new File(setupDir(ctx), SETUP_STATUS_FILE).delete();
+        // Legacy first-run files from before the no-exec rewrite:
+        // the old marker could never be written (first-run.sh could
+        // never run), but the old status file may hold the
+        // FAILED_TO_START text -- drop both so nothing stale is read.
+        new File(setupDir(ctx), ".first-run-ok").delete();
+        new File(setupDir(ctx), ".first-run-status").delete();
     }
 
     /**
-     * True when a usable prefix is already installed: the bootstrap bash
-     * and apt are present and executable.
+     * True when a usable prefix is already installed: the bootstrap
+     * bash and the JDK's libc++ are present. Presence only -- the
+     * old check also demanded them executable, but nothing in the
+     * prefix is ever exec'd any more (Android 10+ refuses), so the
+     * +x bit is no longer a signal of anything. apt is deliberately
+     * NOT checked: it is dead weight in the prefix now.
      */
     public static boolean isInstalled(Context ctx) {
         File prefix = prefixDir(ctx);
         File bash = new File(prefix, "bin/bash");
-        File apt = new File(prefix, "bin/apt");
-        return bash.isFile() && bash.canExecute()
-                && apt.isFile() && apt.canExecute();
+        File libcxx = new File(prefix, "lib/libc++_shared.so");
+        return bash.isFile() && libcxx.isFile();
+    }
+
+    /** The dir holding aapt2's shared-library closure: {@code <filesDir>/usr/lib/aapt2}. */
+    public static File aapt2LibsDir(Context ctx) {
+        return new File(new File(prefixDir(ctx), "lib"), AAPT2_LIBS_DIR_NAME);
     }
 
     /**
-     * Installs the prefix if {@link #isInstalled} is false, then runs
-     * first-run.sh inside it. Safe to call on every app start: when the
-     * first-run marker already holds this APK's versionCode it returns
-     * immediately. A missing or stale marker re-runs first-run even
-     * when the prefix is already installed -- a failed first run used
-     * to be sticky (setup returned early on every later launch and the
-     * failure was never retried or shown), and it must not be again.
+     * Installs the prefix if {@link #isInstalled} is false, then
+     * finishes setup WITHOUT exec'ing anything from the prefix.
+     * Safe to call on every app start: when the setup marker
+     * already holds this APK's versionCode it returns immediately.
+     * A missing or stale marker re-runs setup even when the prefix
+     * is already installed -- a failed setup used to be sticky
+     * (setup returned early on every later launch and the failure
+     * was never retried or shown), and it must not be again.
      *
      * <p>Install steps: extract the bootstrap zip to a staging directory
      * next to the prefix, restore the Unix modes from the zip entries,
      * apply SYMLINKS.txt, then move the staging directory into place
      * (old prefix, if any, is moved aside first and deleted after the
-     * move succeeds). first-run.sh is then run with the bootstrap bash
-     * and the environment from {@link #env}; its output is forwarded to
-     * {@code listener} and a non-zero exit becomes an IOException.
-     * first-run.sh only ever runs after the template and CLI bundle
-     * are in place, and only once the prefix exists.
+     * move succeeds). Then the no-exec steps, in plain Java: make
+     * the prefix tmp/home dirs, copy aapt2's library closure into
+     * {@code <filesDir>/usr/lib/aapt2}, and write the marker. The
+     * template and CLI bundle are in place first (they carry the
+     * bundled JDK the jvm-runner loads), and only once the prefix
+     * exists.
+     *
+     * <p>What used to happen here -- running first-run.sh with the
+     * prefix bash to apt-install clang/cmake/gradle/git/aapt2/
+     * apksigner/adb -- is gone: Android 10+ refuses to exec prefix
+     * binaries (EACCES, proven on the Galaxy A50 2026-12-08), so
+     * that script could never run and retrying it only failed
+     * forever. aapt2 now ships as a native library + the closure
+     * copied here; the other tools cannot be installed on the phone
+     * at all (known limitation, see the class doc).
      */
     public static void setupIfNeeded(Context ctx, ProgressListener listener)
             throws IOException {
         // The template is version-marked, so this is a no-op after
         // the first extraction for each app version.
         installTemplate(ctx, listener);
-        // The CLI bundle must be in place before first-run.sh runs
+        // The CLI bundle must be in place before setup finishes
         // (it carries the bundled JDK the jvm-runner loads).
         installCliBundle(ctx, listener);
-        if (isFirstRunComplete(ctx)) {
+        if (isSetupComplete(ctx)) {
             if (listener != null) {
                 listener.onProgress("Termux setup complete.");
             }
@@ -477,9 +523,9 @@ public final class TermuxSetup {
             // NOTE: the bootstrap's own etc/termux/bootstrap/
             // termux-bootstrap-second-stage.sh is deliberately NOT run: it
             // hardcodes TERMUX_PREFIX=/data/data/com.termux/files/usr and
-            // runs postinst scripts against that path. first-run.sh plus
-            // apt (which runs maintainer scripts properly via dpkg) is the
-            // configuration path for this prefix instead.
+            // runs postinst scripts against that path. There is no
+            // configuration script to run any more -- setup is plain
+            // Java below, because prefix exec is blocked.
 
             // Atomic-ish move: staging and prefix are siblings on the same
             // filesystem, so rename is atomic; a half-installed old prefix
@@ -495,26 +541,108 @@ public final class TermuxSetup {
                 throw new IOException("Could not move staged prefix into place: " + prefix);
             }
             deleteRecursively(oldPrefix);
-
-            // Make sure the tools first-run.sh itself needs are executable.
-            // (Modes already came from the zip entries; this is a belt-and-
-            // braces pass for the handful of paths the script invokes first.)
-            for (String tool : new String[]{"bin/bash", "bin/apt", "bin/apt-get",
-                    "bin/dpkg", "bin/sh"}) {
-                File f = new File(prefix, tool);
-                if (f.isFile() && !f.canExecute()) {
-                    f.setExecutable(true, false);
-                }
-            }
         } else if (listener != null) {
-            // Prefix is there but first-run never finished (or the app
+            // Prefix is there but setup never finished (or the app
             // was updated since it did): retry it instead of
             // silently assuming the tools are installed.
-            listener.onProgress("Termux prefix installed but first-run setup "
+            listener.onProgress("Termux prefix installed but setup "
                     + "never finished — retrying it...");
         }
 
-        runFirstRun(ctx, listener);
+        runNoExecSetup(ctx, listener);
+    }
+
+    /**
+     * The no-exec half of setup, in plain Java: prefix tmp/home
+     * dirs, then aapt2's library closure. The completion marker is
+     * written ONLY when everything finishes (and any stale marker
+     * is deleted first, so a marker can never survive a failed
+     * run); a failure records its cause in the status file and
+     * throws, so the caller can show it and the next launch
+     * retries.
+     */
+    private static void runNoExecSetup(Context ctx, ProgressListener listener)
+            throws IOException {
+        File setupDir = setupDir(ctx);
+        setupDir.mkdirs();
+        // A marker from an older version (or a half-finished run) must
+        // not survive this attempt: only a clean finish below rewrites it.
+        new File(setupDir, SETUP_MARKER_FILE).delete();
+        try {
+            File prefix = prefixDir(ctx);
+            new File(prefix, "tmp").mkdirs();
+            new File(prefix, "home").mkdirs();
+            installAapt2Libs(ctx, listener);
+        } catch (IOException e) {
+            recordSetupFailure(ctx, e.getMessage());
+            throw e;
+        }
+        // Success: only now write the marker (versionCode, same scheme
+        // as .template-version / .bundle-version) and clear any old
+        // failure record, so the next launch skips setup.
+        int version = appVersionCode(ctx);
+        if (version > 0) {
+            FileOutputStream os = new FileOutputStream(
+                    new File(setupDir, SETUP_MARKER_FILE));
+            try {
+                os.write(String.valueOf(version).getBytes(StandardCharsets.UTF_8));
+            } finally {
+                os.close();
+            }
+        }
+        clearSetupFailure(ctx);
+        if (listener != null) {
+            listener.onProgress("Termux setup complete.");
+        }
+    }
+
+    /**
+     * Copies aapt2's shared-library closure from the APK assets
+     * ({@code termux/aapt2-libs/}) into {@link #aapt2LibsDir}
+     * ({@code <filesDir>/usr/lib/aapt2}), so the native-lib aapt2
+     * can load. Pure file copies -- no exec, no symlinks: each
+     * asset is already named by its SONAME, which is exactly what
+     * the loader looks up. Version-gated like the template and the
+     * bundle: skipped when the marker already holds this APK's
+     * versionCode, and on an app update the old dir is deleted
+     * first so stale libraries from an older closure cannot
+     * survive. An empty asset list fails loudly -- a closure with
+     * zero libs means the build did not pack one.
+     */
+    public static void installAapt2Libs(Context ctx, ProgressListener listener)
+            throws IOException {
+        File dir = aapt2LibsDir(ctx);
+        int version = appVersionCode(ctx);
+        File marker = new File(dir, AAPT2_LIBS_VERSION_FILE);
+        if (version > 0 && marker.isFile()) {
+            String saved = readSmallFile(marker);
+            if (saved != null && saved.trim().equals(String.valueOf(version))) {
+                return; // already the current closure
+            }
+        }
+        if (listener != null) {
+            listener.onProgress("Installing aapt2 libraries...");
+        }
+        String[] names = ctx.getAssets().list(AAPT2_LIBS_ASSET_PREFIX);
+        if (names == null || names.length == 0) {
+            throw new IOException("aapt2 library closure is missing from the APK "
+                    + "(no assets under " + AAPT2_LIBS_ASSET_PREFIX
+                    + ") — reinstall the app.");
+        }
+        deleteRecursively(dir);
+        dir.mkdirs();
+        for (String name : names) {
+            copyAsset(ctx, AAPT2_LIBS_ASSET_PREFIX + "/" + name,
+                    new File(dir, name));
+        }
+        if (version > 0) {
+            FileOutputStream os = new FileOutputStream(marker);
+            try {
+                os.write(String.valueOf(version).getBytes(StandardCharsets.UTF_8));
+            } finally {
+                os.close();
+            }
+        }
     }
 
     /**
@@ -577,13 +705,20 @@ public final class TermuxSetup {
                     new File(nativeDir, JVM_RUNNER_LIB_NAME).getAbsolutePath());
             // aapt2 as a native library, same seam as the JVM runner:
             // Android 10+ only lets an app exec from nativeLibraryDir,
-            // so `aixfy apk` reads this path instead of relying on the
-            // apt-installed aapt2 from first-run.sh. The .so itself is
-            // shipped by `aixfy package-apk`; when it is absent the CLI
-            // falls back to resolving aapt2 the old way.
+            // so `aixfy apk` reads this path instead of relying on an
+            // apt-installed aapt2, which the phone can never install.
+            // The .so itself is shipped by `aixfy package-apk`; when
+            // it is absent the CLI falls back to resolving aapt2 the
+            // old way.
             env.put("AIXFY_AAPT2",
                     new File(nativeDir, AAPT2_LIB_NAME).getAbsolutePath());
         }
+        // Where aapt2's shared-library closure lives (installed by
+        // installAapt2Libs): `aixfy apk` prepends this dir to
+        // LD_LIBRARY_PATH for the aapt2 child only, so the closure
+        // resolves without touching the global value every other
+        // child (notably the JVM runner) relies on.
+        env.put("AIXFY_AAPT2_LIBS", aapt2LibsDir(ctx).getAbsolutePath());
         // The prefix lib dir, for the JDK libs that link against
         // Termux libraries outside the JDK tree (see the env()
         // doc above). Set exactly — nothing the CLI spawns needs
@@ -803,93 +938,6 @@ public final class TermuxSetup {
         }
         if (listener != null) {
             listener.onProgress("Created " + created + " symlinks from SYMLINKS.txt.");
-        }
-    }
-
-    /**
-     * Copies first-run.sh + packages.txt out of assets and runs them.
-     * The completion marker is written ONLY when the script exits 0
-     * (and any stale marker is deleted first, so a marker can never
-     * survive a failed run); a failure records its cause in the status
-     * file -- "could not start the prefix bash" when the process
-     * itself cannot be spawned, "exited with code N" when the script
-     * ran and failed -- and throws, so the caller can show it and the
-     * next launch retries.
-     */
-    private static void runFirstRun(Context ctx, ProgressListener listener)
-            throws IOException {
-        File prefix = prefixDir(ctx);
-        File setupDir = setupDir(ctx);
-        setupDir.mkdirs();
-        // A marker from an older version (or a half-finished run) must
-        // not survive this attempt: only a clean exit below rewrites it.
-        new File(setupDir, FIRST_RUN_MARKER_FILE).delete();
-        File script = new File(setupDir, "first-run.sh");
-        File packages = new File(setupDir, "packages.txt");
-        copyAsset(ctx, FIRST_RUN_ASSET, script);
-        copyAsset(ctx, PACKAGES_ASSET, packages);
-        script.setExecutable(true, false);
-
-        List<String> cmd = new ArrayList<>();
-        cmd.add(new File(prefix, "bin/bash").getAbsolutePath());
-        cmd.add(script.getAbsolutePath());
-        ProcessBuilder pb = new ProcessBuilder(cmd);
-        pb.directory(setupDir);
-        pb.environment().putAll(env(ctx));
-        pb.redirectErrorStream(true);
-        Process p;
-        try {
-            p = pb.start();
-        } catch (IOException e) {
-            String reason = "FAILED_TO_START: could not start the Termux shell "
-                    + "(prefix bash) to run first-run setup: " + e.getMessage();
-            recordFirstRunFailure(ctx, reason);
-            throw new IOException(reason, e);
-        }
-
-        BufferedReader out = new BufferedReader(new InputStreamReader(
-                p.getInputStream(), StandardCharsets.UTF_8));
-        try {
-            String line;
-            while ((line = out.readLine()) != null) {
-                if (listener != null) {
-                    listener.onProgress(line);
-                }
-            }
-            int rc = p.waitFor();
-            if (rc != 0) {
-                String reason = "FAILED: first-run.sh exited with code " + rc
-                        + " — some tools (cmake, git, apksigner, aapt2...) "
-                        + "may be missing; re-run setup to retry.";
-                recordFirstRunFailure(ctx, reason);
-                throw new IOException(
-                        "first-run.sh failed with exit code " + rc
-                        + " -- see the setup log; re-run setup to retry.");
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            recordFirstRunFailure(ctx,
-                    "FAILED: interrupted while running first-run.sh.");
-            throw new IOException("Interrupted while running first-run.sh", e);
-        } finally {
-            out.close();
-        }
-        // Success: only now write the marker (versionCode, same scheme
-        // as .template-version / .bundle-version) and clear any old
-        // failure record, so the next launch skips first-run.
-        int version = appVersionCode(ctx);
-        if (version > 0) {
-            FileOutputStream os = new FileOutputStream(
-                    new File(setupDir, FIRST_RUN_MARKER_FILE));
-            try {
-                os.write(String.valueOf(version).getBytes(StandardCharsets.UTF_8));
-            } finally {
-                os.close();
-            }
-        }
-        clearFirstRunFailure(ctx);
-        if (listener != null) {
-            listener.onProgress("Termux setup complete.");
         }
     }
 

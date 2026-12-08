@@ -512,3 +512,52 @@ func TestFindBuildToolsJarAndroidBundledBuildTools(t *testing.T) {
 		t.Errorf("missing-jar error must name apksigner.jar: %v", err)
 	}
 }
+
+// TestApkAapt2Env: on the phone the aapt2 child gets LD_LIBRARY_PATH
+// with the closure dir first (AIXFY_AAPT2_LIBS) and the ambient value
+// after it -- as ONE entry, not two, because the loader reads the
+// first LD_LIBRARY_PATH it sees. On desktop (unset) the environment
+// is the plain one: no LD_LIBRARY_PATH is invented.
+func TestApkAapt2Env(t *testing.T) {
+	t.Setenv("AIXFY_AAPT2_LIBS", "/files/usr/lib/aapt2")
+	t.Setenv("LD_LIBRARY_PATH", "/files/usr/lib")
+	env := apkAapt2Env([]string{"TMPDIR=/tmp/work"})
+	ld := ""
+	count := 0
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "LD_LIBRARY_PATH=") {
+			ld = strings.TrimPrefix(kv, "LD_LIBRARY_PATH=")
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("aapt2 env holds %d LD_LIBRARY_PATH entries, want exactly 1", count)
+	}
+	if ld != "/files/usr/lib/aapt2:/files/usr/lib" {
+		t.Errorf("LD_LIBRARY_PATH = %q, want the closure dir first, then the ambient value", ld)
+	}
+	found := false
+	for _, kv := range env {
+		if kv == "TMPDIR=/tmp/work" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("javaEnv entries must survive into the aapt2 env")
+	}
+
+	t.Setenv("AIXFY_AAPT2_LIBS", "")
+	t.Setenv("LD_LIBRARY_PATH", "/files/usr/lib")
+	env = apkAapt2Env(nil)
+	ld = ""
+	count = 0
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "LD_LIBRARY_PATH=") {
+			ld = strings.TrimPrefix(kv, "LD_LIBRARY_PATH=")
+			count++
+		}
+	}
+	if count != 1 || ld != "/files/usr/lib" {
+		t.Errorf("unset AIXFY_AAPT2_LIBS must keep the ambient LD_LIBRARY_PATH untouched, got %d entries %q", count, ld)
+	}
+}

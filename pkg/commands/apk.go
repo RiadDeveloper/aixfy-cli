@@ -1630,10 +1630,18 @@ func findInBuildTools(buildToolsDir, exeName string, isJar bool) string {
 // says it timed out, so a stuck D8/aapt2/apksigner is
 // distinguishable from a slow one.
 func runTool(exe string, args []string, extraEnv []string) error {
+	return runToolEnv(exe, args, append(os.Environ(), extraEnv...))
+}
+
+// runToolEnv is runTool with a fully-built environment — the
+// caller owns the merge. Used by runAapt2, where LD_LIBRARY_PATH
+// must be REPLACED (the loader reads the first entry it sees),
+// not appended as a second entry that would silently lose.
+func runToolEnv(exe string, args []string, env []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), apkToolTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("%s timed out after %s — the tool produced no result in that time and was killed; it may be hung (a healthy run finishes well inside this limit)", filepath.Base(exe), apkToolTimeout)
@@ -1647,10 +1655,16 @@ func runTool(exe string, args []string, extraEnv []string) error {
 // runToolOutput is runTool, but returns the combined output on
 // success (for tools whose output is parsed, like aapt2 dump).
 func runToolOutput(exe string, args []string, extraEnv []string) (string, error) {
+	return runToolOutputEnv(exe, args, append(os.Environ(), extraEnv...))
+}
+
+// runToolOutputEnv is runToolOutput with a fully-built
+// environment (see runToolEnv).
+func runToolOutputEnv(exe string, args []string, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), apkToolTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
 		return "", fmt.Errorf("%s timed out after %s — the tool produced no result in that time and was killed; it may be hung (a healthy run finishes well inside this limit)", filepath.Base(exe), apkToolTimeout)
@@ -1659,6 +1673,52 @@ func runToolOutput(exe string, args []string, extraEnv []string) (string, error)
 		return "", fmt.Errorf("%s failed: %v\n%s", filepath.Base(exe), err, tailLines(string(out), 30))
 	}
 	return string(out), nil
+}
+
+// apkAapt2LibsDir returns the dir holding aapt2's shared-library
+// closure on the phone, from AIXFY_AAPT2_LIBS (set by
+// TermuxSetup.env() to <filesDir>/usr/lib/aapt2), or "" when unset
+// (desktop, or an app build from before the seam).
+func apkAapt2LibsDir() string {
+	return strings.TrimSpace(os.Getenv("AIXFY_AAPT2_LIBS"))
+}
+
+// apkAapt2Env returns the environment for an aapt2 child: the
+// ambient environment with LD_LIBRARY_PATH replaced by the aapt2
+// libs dir first and the previous value after it (so the prefix
+// lib dir still resolves libz and friends), plus javaEnv. When
+// the libs dir is unset (desktop) it is the plain environment
+// and nothing changes. Only aapt2 runs get this — every other
+// child keeps the ambient LD_LIBRARY_PATH untouched, so the
+// proven JVM-runner path never sees a new library dir.
+func apkAapt2Env(javaEnv []string) []string {
+	dir := apkAapt2LibsDir()
+	if dir == "" {
+		return append(os.Environ(), javaEnv...)
+	}
+	ld := dir
+	if ambient := os.Getenv("LD_LIBRARY_PATH"); ambient != "" {
+		ld += ":" + ambient
+	}
+	env := []string{}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "LD_LIBRARY_PATH=") {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, "LD_LIBRARY_PATH="+ld)
+	return append(env, javaEnv...)
+}
+
+// runAapt2 runs aapt2 with apkAapt2Env (see above): compile,
+// link, and dump badging all need the closure on the phone.
+// runAapt2Output is runAapt2, but returns the combined output.
+func runAapt2(exe string, args []string, javaEnv []string) error {
+	return runToolEnv(exe, args, apkAapt2Env(javaEnv))
+}
+
+func runAapt2Output(exe string, args []string, javaEnv []string) (string, error) {
+	return runToolOutputEnv(exe, args, apkAapt2Env(javaEnv))
 }
 
 // alignApk aligns the unsigned APK: the platform zipalign when
@@ -2836,7 +2896,7 @@ func prepareApkResources(ext *apkExt, tools *apkTools, extDir string, aars []apk
 		if err := os.MkdirAll(filepath.Dir(out), 0755); err != nil {
 			return err
 		}
-		if err := runTool(tools.aapt2, []string{"compile", "--dir", dir, "-o", out, "--no-crunch"}, javaEnv); err != nil {
+		if err := runAapt2(tools.aapt2, []string{"compile", "--dir", dir, "-o", out, "--no-crunch"}, javaEnv); err != nil {
 			return fmt.Errorf("aapt2 compile failed on the %s resources in %s: %v", tag, dir, err)
 		}
 		resZips = append(resZips, out)
@@ -3285,7 +3345,7 @@ func collectRJavaFiles(dir string) ([]string, error) {
 // and the app dies with NoClassDefFoundError on the first
 // resource read, before any activity starts.
 func linkApk(tools *apkTools, manifestPath string, resZips []string, assetsDir, outPath, workDir, genDir, symbolsFile string, javaEnv []string) error {
-	if err := runTool(tools.aapt2, apkLinkArgs(tools, manifestPath, resZips, assetsDir, outPath, genDir, symbolsFile), javaEnv); err != nil {
+	if err := runAapt2(tools.aapt2, apkLinkArgs(tools, manifestPath, resZips, assetsDir, outPath, genDir, symbolsFile), javaEnv); err != nil {
 		return fmt.Errorf("aapt2 link failed on the test app: %v", err)
 	}
 	return nil
@@ -3649,7 +3709,7 @@ func verifyApk(ext *apkExt, tools *apkTools, aars []apkAar, apkPath, workDir str
 	} else if _, err := runToolOutput(tools.zipalign, []string{"-c", "-v", "4", apkPath}, javaEnv); err != nil {
 		return fmt.Errorf("zipalign check failed on %s (the APK is not 4-byte aligned): %v", apkPath, err)
 	}
-	badging, err := runToolOutput(tools.aapt2, []string{"dump", "badging", apkPath}, javaEnv)
+	badging, err := runAapt2Output(tools.aapt2, []string{"dump", "badging", apkPath}, javaEnv)
 	if err != nil {
 		return fmt.Errorf("aapt2 dump badging failed on %s: %v", apkPath, err)
 	}

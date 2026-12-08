@@ -44,7 +44,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Launcher activity: first-run setup (storage permission, notification
+ * Launcher activity: setup (storage permission, notification
  * permission, projects-folder picker) then the project home screen.
  *
  * <p>No external libraries: plain {@link Activity}, {@link ListView} and
@@ -131,10 +131,10 @@ public class MainActivity extends Activity {
         // proxy the CLI needs for DNS (published before any CLI run),
         // then the Termux prefix. Both are idempotent -- the proxy
         // starts once per process, setupIfNeeded returns fast when
-        // first-run already completed for this version -- so this is
+        // setup already completed for this version -- so this is
         // safe to run on every launch. A failed setup is shown to the
         // user as a Toast (never logcat alone again) and retried on
-        // the next launch: setupIfNeeded re-runs first-run whenever
+        // the next launch: setupIfNeeded re-runs setup whenever
         // its completion marker is absent or stale.
         new Thread(() -> {
             LoopbackProxy.startAndPublish(MainActivity.this);
@@ -143,7 +143,7 @@ public class MainActivity extends Activity {
                         line -> Log.i("MainActivity", "termux: " + line));
             } catch (IOException e) {
                 Log.w("MainActivity", "Termux setup failed", e);
-                String reason = TermuxSetup.firstRunFailureReason(MainActivity.this);
+                String reason = TermuxSetup.setupFailureReason(MainActivity.this);
                 if (reason == null || reason.isEmpty()) {
                     reason = e.getMessage();
                 }
@@ -152,7 +152,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> Toast.makeText(MainActivity.this,
                         message, Toast.LENGTH_LONG).show());
             }
-        }, "aixfy-first-run").start();
+        }, "aixfy-setup").start();
 
         refreshState();
     }
