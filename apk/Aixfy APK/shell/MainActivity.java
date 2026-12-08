@@ -37,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -65,16 +66,25 @@ public class MainActivity extends Activity {
     private View homeView;
     private Button fabCreate;
     private ListView projectList;
-    private TextView emptyView;
+    private View emptyView;
     private TextView folderPathView;
+    private String themeAtCreate;
 
     private File projectsDir;
     private final List<ProjectInfo> projects = new ArrayList<>();
     private ProjectAdapter adapter;
 
     @Override
+    protected void attachBaseContext(Context base) {
+        // Applies the Settings theme choice (system/light/dark) before
+        // anything is inflated — see AppSettings.wrapContext.
+        super.attachBaseContext(AppSettings.wrapContext(base));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        themeAtCreate = AppSettings.getTheme(this);
         setContentView(R.layout.activity_main);
 
         onboardingView = findViewById(R.id.onboarding_view);
@@ -93,6 +103,7 @@ public class MainActivity extends Activity {
 
         fabCreate.setOnClickListener(v -> showCreateDialog());
         findViewById(R.id.btn_menu).setOnClickListener(v -> showOverflowMenu(v));
+        findViewById(R.id.btn_settings).setOnClickListener(v -> SettingsActivity.start(this));
 
         findViewById(R.id.btn_storage).setOnClickListener(v -> openStorageSettings());
         findViewById(R.id.btn_notif).setOnClickListener(v -> requestNotifPermission());
@@ -135,6 +146,9 @@ public class MainActivity extends Activity {
         super.onResume();
         // The user may come back from the Settings screen having granted
         // all-files access; re-evaluate the steps and the project list.
+        // A changed theme choice recreates the activity so the new
+        // palette applies everywhere.
+        AppSettings.recreateIfThemeChanged(this, themeAtCreate);
         refreshState();
     }
 
@@ -294,25 +308,20 @@ public class MainActivity extends Activity {
     }
 
     private void showManualPathDialog() {
-        View view = LayoutInflater.from(this).inflate(R.layout.dialog_text_input, null);
-        EditText input = view.findViewById(R.id.input_text);
-        input.setHint(R.string.folder_manual_hint);
-        if (projectsDir != null) {
-            input.setText(projectsDir.getAbsolutePath());
-        }
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.folder_manual_title)
-                .setView(view)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    File dir = new File(input.getText().toString().trim());
+        // Shared input dialog: the keyboard opens on the field, and an
+        // invalid folder keeps the dialog open with the error on the
+        // field instead of dismissing and toasting after the fact.
+        Dialogs.showTextInput(this, R.string.folder_manual_title,
+                R.string.folder_manual_hint,
+                projectsDir != null ? projectsDir.getAbsolutePath() : null,
+                text -> {
+                    File dir = new File(text);
                     if (dir.isDirectory() && dir.canRead() && dir.canWrite()) {
-                        saveProjectsDir(dir);
-                    } else {
-                        Toast.makeText(this, R.string.folder_invalid, Toast.LENGTH_LONG).show();
+                        return null;
                     }
-                })
-                .setNegativeButton(R.string.cancel, null)
-                .show();
+                    return getString(R.string.folder_invalid);
+                },
+                text -> saveProjectsDir(new File(text)));
     }
 
     private void saveProjectsDir(File dir) {
@@ -365,9 +374,14 @@ public class MainActivity extends Activity {
 
     private void showOverflowMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(R.string.home_settings);
         menu.getMenu().add(R.string.home_change_folder);
         menu.getMenu().add(R.string.home_about);
         menu.setOnMenuItemClickListener((MenuItem item) -> {
+            if (item.getTitle().equals(getString(R.string.home_settings))) {
+                SettingsActivity.start(this);
+                return true;
+            }
             if (item.getTitle().equals(getString(R.string.home_change_folder))) {
                 openFolderPicker();
                 return true;
@@ -407,12 +421,20 @@ public class MainActivity extends Activity {
                 .setPositiveButton(R.string.create_button, null) // set below, to validate first
                 .setNegativeButton(R.string.create_cancel, null)
                 .create();
-        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        dialog.setOnShowListener(d -> {
+            nameInput.requestFocus();
+            Dialogs.showKeyboard(this, nameInput);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                 .setOnClickListener(v -> {
                     String name = nameInput.getText().toString().trim();
                     String pkg = packageInput.getText().toString().trim();
                     String author = authorInput.getText().toString().trim();
                     String lang = (String) languageSpinner.getSelectedItem();
+                    // Clear stale errors first: a field fixed since the
+                    // last attempt must not keep showing its old error.
+                    nameInput.setError(null);
+                    packageInput.setError(null);
+                    authorInput.setError(null);
                     if (!isValidProjectName(name)) {
                         nameInput.setError(getString(R.string.name_invalid));
                         return;
@@ -427,7 +449,8 @@ public class MainActivity extends Activity {
                     }
                     dialog.dismiss();
                     runCreate(name, pkg, author, lang);
-                }));
+                });
+        });
         dialog.show();
     }
 
@@ -521,7 +544,10 @@ public class MainActivity extends Activity {
                 view = LayoutInflater.from(context).inflate(R.layout.item_project, parent, false);
             }
             ProjectInfo info = getItem(position);
-            ((TextView) view.findViewById(R.id.txt_project_name)).setText(info.dir.getName());
+            String name = info.dir.getName();
+            ((TextView) view.findViewById(R.id.txt_project_name)).setText(name);
+            ((TextView) view.findViewById(R.id.txt_project_avatar)).setText(
+                    name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT));
             TextView langView = view.findViewById(R.id.txt_project_lang);
             langView.setText(info.language != null ? info.language
                     : context.getString(R.string.project_language_unknown));

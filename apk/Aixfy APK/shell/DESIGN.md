@@ -156,3 +156,82 @@ flagged here rather than patched into another worker's file.
   storage, notification-permission behaviour on Android 13+, the
   `libaixfy.so` CLI binary actually being present and runnable, and
   the end-to-end create → edit → build flow.
+
+## Design + Settings round (2026-12-08, items 2 / 5 / 9 / 13 of the
+## 18-item redesign list)
+
+The demo look is now the real one: cards carry a hairline outline
+instead of relying on shadow, buttons/FAB deepen while pressed
+(`bg_button_primary` / `bg_button_tonal` / `bg_fab` are selectors
+now), project rows show a lavender avatar with the project's
+initial, the folder path is a pill, the empty state shows the logo
+faded above the hint, and the home title is larger. New colours are
+`aixfy_surface_container_low` and `aixfy_success_container` (both
+themes); new type styles are `Text.Aixfy.HeadlineSmall`,
+`Text.Aixfy.Caption` and `Text.Aixfy.SectionHeader`. Nothing new
+is bundled — still zero libraries, zero images beyond the logo.
+
+### Settings (`AppSettings.java` + `SettingsActivity.java`)
+
+One SharedPreferences file (`aixfy_prefs`, shared with MainActivity's
+projects folder). Settings and defaults:
+
+| Setting | Default |
+|---|---|
+| Theme (system / light / dark) | system |
+| Editor font size | 14sp (10–24) |
+| Terminal font size | 13sp (10–20) |
+| Tab size | 4 (2–8) |
+| Auto-save | on |
+| Auto-save delay | 1000ms (500–3000, 250 steps) |
+| Show line numbers | on |
+| Word wrap | off |
+| Haptics on keys | on |
+| Build output verbosity (quiet / normal / verbose) | normal |
+| Default resolver (Maven / Gradle) | Maven — Gradle falls back to Maven on Android anyway |
+| Projects folder | shown read-only (changed from home) |
+| About | app 1.0.0, bundled CLI 1.0.0 (see `packaging/version.txt`) |
+
+Theme is applied without AppCompat: every activity overrides
+`attachBaseContext` and passes its base through
+`AppSettings.wrapContext()`, which flips the night-mode bit of the
+configuration for an explicit light/dark choice — the `values-night`
+palette then resolves exactly as if the OS were in dark mode.
+MainActivity and SettingsActivity already do this; EditorActivity
+and TerminalActivity need the same one-line override (copy
+MainActivity's) when their workers touch them. Theme changes
+recreate the activity (SettingsActivity recreates at once;
+MainActivity recreates in `onResume` when the stored theme changed).
+Editor/terminal settings are read through the `AppSettings` getters
+by the editor/terminal workers — the getters exist now, the
+call sites belong to those rounds.
+
+### Auto-save (`AutosaveHelper.java`)
+
+Debounce helper, not editor logic: the editor worker creates one in
+`EditorActivity.onCreate` with the code `EditText`, the
+`txt_save_status` pill already in `activity_editor.xml`, and a
+`Saver` that writes the file (see the hook comment at the top of
+`AutosaveHelper.java` — full wiring: `attach()` in onCreate,
+`markSaved()` after a manual save, `saveNow()` in `onPause`,
+`detach()` in `onDestroy`). While typing it re-schedules after the
+Settings delay; on success the pill shows "Saved ✓" for 1.5s, on
+failure it shows the save-failed text. Disabled in Settings it is
+inert — edits only mark the file dirty, exactly like today.
+
+### Dialogs (`Dialogs.java`, item 13)
+
+All text-input prompts go through `Dialogs.showTextInput()`: the
+keyboard opens on the field, the OK button validates first and the
+dialog stays open with the error on the field until the input is
+good — no dismiss-then-Toast. MainActivity's manual-folder dialog
+was the offender and now uses it; the create-project dialog already
+validated without dismissing and now also opens the keyboard,
+clears stale field errors on each attempt, and uses imeOptions
+(actionNext / actionDone). All dialogs use the rounded
+`Theme.Aixfy.Dialog` (`android:alertDialogTheme` in both themes,
+28dp corners on a tonal surface). Known leftover, NOT mine to fix
+here: EditorActivity's add-file/folder prompt still silently
+swallows an invalid name (`if (name.isEmpty() || ...) return;` with
+the dialog already dismissed) — the editor worker should swap it
+for one `Dialogs.showTextInput` call; the helper is ready.

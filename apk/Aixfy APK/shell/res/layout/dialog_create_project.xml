@@ -20,6 +20,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/space_1"
             android:hint="@string/create_name_hint"
+            android:imeOptions="actionNext"
             android:inputType="textCapWords"
             android:singleLine="true"
             style="@style/Widget.Aixfy.EditText" />
@@ -36,6 +37,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/space_1"
             android:hint="@string/create_package_hint"
+            android:imeOptions="actionNext"
             android:inputType="textUri"
             android:singleLine="true"
             style="@style/Widget.Aixfy.EditText" />
@@ -52,6 +54,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/space_1"
             android:hint="@string/create_author_hint"
+            android:imeOptions="actionDone"
             android:inputType="textPersonName"
             android:singleLine="true"
             style="@style/Widget.Aixfy.EditText" />

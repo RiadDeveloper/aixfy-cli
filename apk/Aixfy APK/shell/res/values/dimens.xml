@@ -16,11 +16,15 @@
     <dimen name="corner_small">8dp</dimen>
     <dimen name="corner_medium">16dp</dimen>
     <dimen name="corner_large">24dp</dimen>
+    <dimen name="corner_dialog">28dp</dimen>
     <dimen name="corner_full">999dp</dimen>
 
     <dimen name="card_elevation">2dp</dimen>
     <dimen name="fab_size">56dp</dimen>
+    <dimen name="fab_elevation">6dp</dimen>
     <dimen name="toolbar_height">56dp</dimen>
+    <dimen name="avatar_size">40dp</dimen>
+    <dimen name="settings_row_min_height">56dp</dimen>
     <dimen name="editor_gutter_width">44dp</dimen>
     <dimen name="file_row_height">52dp</dimen>
 </resources>

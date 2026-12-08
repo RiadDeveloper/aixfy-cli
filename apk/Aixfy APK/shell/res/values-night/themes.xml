@@ -14,5 +14,7 @@
         <item name="android:windowContentTransitions">true</item>
         <item name="android:windowEnterTransition">@transition/fade_slide</item>
         <item name="android:windowExitTransition">@transition/fade_slide</item>
+        <item name="android:alertDialogTheme">@style/Theme.Aixfy.Dialog</item>
+        <item name="android:dialogTheme">@style/Theme.Aixfy.Dialog</item>
     </style>
 </resources>

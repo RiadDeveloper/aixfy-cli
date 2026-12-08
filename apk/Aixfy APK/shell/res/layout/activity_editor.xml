@@ -37,6 +37,24 @@
             android:singleLine="true"
             style="@style/Text.Aixfy.Title" />
 
+        <!-- Auto-save indicator (AutosaveHelper drives this; the
+             editor worker wires it up — see DESIGN.md). -->
+        <TextView
+            android:id="@+id/txt_save_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="@dimen/space_2"
+            android:background="@drawable/bg_saved_pill"
+            android:paddingStart="@dimen/space_2"
+            android:paddingEnd="@dimen/space_2"
+            android:paddingTop="@dimen/space_1"
+            android:paddingBottom="@dimen/space_1"
+            android:text="@string/editor_saved"
+            android:textColor="@color/aixfy_success"
+            android:textSize="12sp"
+            android:fontFamily="sans-serif-medium"
+            android:visibility="gone" />
+
         <Button
             android:id="@+id/btn_save"
             android:layout_width="wrap_content"

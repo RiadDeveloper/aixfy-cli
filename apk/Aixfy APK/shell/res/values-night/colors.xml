@@ -14,6 +14,7 @@
     <color name="aixfy_surface">#141218</color>
     <color name="aixfy_surface_container">#211F26</color>
     <color name="aixfy_surface_container_high">#2B2930</color>
+    <color name="aixfy_surface_container_low">#1D1B20</color>
     <color name="aixfy_surface_variant">#49454F</color>
     <color name="aixfy_on_surface">#E6E0E9</color>
     <color name="aixfy_on_surface_variant">#CAC4D0</color>
@@ -23,6 +24,7 @@
     <color name="aixfy_error">#F2B8B5</color>
     <color name="aixfy_error_container">#8C1D18</color>
     <color name="aixfy_success">#7ED491</color>
+    <color name="aixfy_success_container">#0F3D1E</color>
 
     <color name="aixfy_editor_bg">#1A1820</color>
     <color name="aixfy_editor_gutter">#211F26</color>

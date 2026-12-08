@@ -193,7 +193,16 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="@string/home_title"
-                style="@style/Text.Aixfy.Title" />
+                style="@style/Text.Aixfy.HeadlineSmall" />
+
+            <ImageButton
+                android:id="@+id/btn_settings"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/home_settings"
+                android:src="@android:drawable/ic_menu_preferences"
+                android:tint="@color/aixfy_on_surface" />
 
             <ImageButton
                 android:id="@+id/btn_menu"
@@ -209,8 +218,13 @@
             android:id="@+id/txt_folder_path"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingStart="@dimen/space_4"
-            android:paddingEnd="@dimen/space_4"
+            android:layout_marginStart="@dimen/space_4"
+            android:layout_marginEnd="@dimen/space_4"
+            android:layout_marginBottom="@dimen/space_3"
+            android:background="@drawable/bg_chip"
+            android:paddingStart="@dimen/space_3"
+            android:paddingEnd="@dimen/space_3"
+            android:paddingTop="@dimen/space_2"
             android:paddingBottom="@dimen/space_2"
             android:ellipsize="middle"
             android:singleLine="true"
@@ -226,15 +240,30 @@
             android:paddingStart="@dimen/space_4"
             android:paddingEnd="@dimen/space_4" />
 
-        <TextView
+        <LinearLayout
             android:id="@+id/txt_empty"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
             android:gravity="center"
-            android:text="@string/home_empty"
-            android:visibility="gone"
-            style="@style/Text.Aixfy.Body" />
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:alpha="0.4"
+                android:src="@drawable/ic_launcher"
+                android:contentDescription="@string/app_name" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_4"
+                android:gravity="center"
+                android:text="@string/home_empty"
+                style="@style/Text.Aixfy.Body" />
+        </LinearLayout>
     </LinearLayout>
 
     <Button
@@ -244,6 +273,7 @@
         android:layout_gravity="bottom|end"
         android:layout_margin="@dimen/space_4"
         android:background="@drawable/bg_fab"
+        android:elevation="@dimen/fab_elevation"
         android:contentDescription="@string/home_create"
         android:text="+"
         android:textColor="@color/aixfy_on_primary"

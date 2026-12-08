@@ -4,6 +4,12 @@
   Components library, so the shell compiles with plain javac +
   android.jar). The Material 3 look comes from the palette in
   colors.xml + shape drawables, not from the M3 library.
+
+  Theme choice (AppSettings): the night qualifier follows the
+  system by default. An explicit Light/Dark choice is applied in
+  code — AppSettings.wrapContext() overrides uiMode in
+  attachBaseContext — so every @color reference, including these
+  styles, resolves to the right palette with no duplicated theme.
 -->
 <resources>
     <style name="Theme.Aixfy" parent="android:Theme.Material.Light.NoActionBar">
@@ -20,11 +26,27 @@
         <item name="android:windowContentTransitions">true</item>
         <item name="android:windowEnterTransition">@transition/fade_slide</item>
         <item name="android:windowExitTransition">@transition/fade_slide</item>
+        <item name="android:alertDialogTheme">@style/Theme.Aixfy.Dialog</item>
+        <item name="android:dialogTheme">@style/Theme.Aixfy.Dialog</item>
+    </style>
+
+    <!-- Rounded dialog on a tonal surface, brand-coloured buttons. -->
+    <style name="Theme.Aixfy.Dialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:textColorPrimary">@color/aixfy_on_surface</item>
+        <item name="android:textColorSecondary">@color/aixfy_on_surface_variant</item>
+        <item name="android:colorAccent">@color/aixfy_secondary</item>
     </style>
 
     <!-- Headline / title / body type scale (sp). -->
     <style name="Text.Aixfy.Headline" parent="android:Widget.TextView">
         <item name="android:textSize">28sp</item>
+        <item name="android:textColor">@color/aixfy_on_surface</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:letterSpacing">0</item>
+    </style>
+    <style name="Text.Aixfy.HeadlineSmall" parent="android:Widget.TextView">
+        <item name="android:textSize">24sp</item>
         <item name="android:textColor">@color/aixfy_on_surface</item>
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:letterSpacing">0</item>
@@ -43,6 +65,17 @@
         <item name="android:textSize">13sp</item>
         <item name="android:textColor">@color/aixfy_on_surface_variant</item>
         <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+    <style name="Text.Aixfy.Caption" parent="android:Widget.TextView">
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/aixfy_on_surface_variant</item>
+    </style>
+    <!-- Section header inside Settings: small, brand-coloured, spaced. -->
+    <style name="Text.Aixfy.SectionHeader" parent="android:Widget.TextView">
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">@color/aixfy_primary</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:letterSpacing">0.08</item>
     </style>
 
     <!-- Filled primary button (rounded 20dp, violet). -->
