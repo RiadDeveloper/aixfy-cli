@@ -49,9 +49,9 @@ public final class AppSettings {
     static final String PREFS_NAME = "aixfy_prefs";
 
     /** App version — keep in sync with {@code packaging/version.txt}. */
-    public static final String APP_VERSION = "1.0.0";
-    /** Bundled CLI version (frozen at 1.0.0, same as the app). */
-    public static final String CLI_VERSION = "1.0.0";
+    public static final String APP_VERSION = "1.0.1";
+    /** Bundled CLI version (same as the app). */
+    public static final String CLI_VERSION = "1.0.1";
 
     // --- keys -----------------------------------------------------------
     public static final String KEY_THEME = "theme";
