@@ -54,6 +54,13 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/space_1"
             style="@style/Text.Aixfy.Label" />
+
+        <TextView
+            android:id="@+id/txt_project_build"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:visibility="gone"
+            style="@style/Text.Aixfy.Label" />
     </LinearLayout>
 
     <TextView

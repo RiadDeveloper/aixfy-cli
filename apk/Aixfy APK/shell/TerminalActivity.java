@@ -1,20 +1,26 @@
 package com.riaddeveloper.aixfy;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Environment;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.DecimalFormat;
 import java.util.List;
@@ -56,6 +62,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       output is published to the editor's Problems panel via
  *       {@link ProblemStore} (see {@link ProblemStore}'s javadoc for
  *       the hook) — a clean run publishes an empty list, clearing it.</li>
+ *   <li>When a build exits, its result is recorded per project in
+ *       {@link BuildStatus} (success with the .aix name + size, or
+ *       failure — a cancelled build records nothing), so the home
+ *       list can show "Built 12:04 ✓" / "Build failed". The Share
+ *       button copies the newest built .aix to Downloads/Aixfy/ and
+ *       shows the path — there is no FileProvider in the app, so
+ *       there is no share sheet; the Downloads copy is the
+ *       shareable file.</li>
  *   <li>Settings wired: terminal font size, haptics (extra-keys row),
  *       build verbosity (verbose adds {@code -v}; quiet shows only
  *       error/warning lines live — the full output is still kept for
@@ -82,6 +96,10 @@ public class TerminalActivity extends Activity {
     private TerminalView terminalView;
     private Button stopButton;
     private Button buildButton;
+    private Button shareButton;
+    /** The .aix from the last successful build in this session (or a
+     *  previous one, restored from the recorded build status). */
+    private volatile File lastBuiltAix;
 
     private File workDir;
     private String themeAtCreate;
@@ -214,10 +232,17 @@ public class TerminalActivity extends Activity {
         terminalView.setWorkDir(workDir);
         root.addView(terminalView);
 
-        buildButton = new Button(this);
-        buildButton.setLayoutParams(new LinearLayout.LayoutParams(
+        // Bottom row: Build + Share .aix. Share is enabled only once
+        // a built .aix exists — from this session, or from a previous
+        // build recorded in the build status (see BuildStatus).
+        LinearLayout bottomRow = new LinearLayout(this);
+        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+        bottomRow.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+        buildButton = new Button(this);
+        buildButton.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         buildButton.setText(R.string.editor_build);
         buildButton.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -225,7 +250,31 @@ public class TerminalActivity extends Activity {
                 runBuild();
             }
         });
-        root.addView(buildButton);
+        bottomRow.addView(buildButton);
+        shareButton = new Button(this);
+        shareButton.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        shareButton.setText(R.string.terminal_share);
+        shareButton.setEnabled(false);
+        shareButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shareBuiltAix();
+            }
+        });
+        bottomRow.addView(shareButton);
+        root.addView(bottomRow);
+
+        // A previous session's successful build still has a shareable
+        // .aix, as long as the file is still in out/.
+        BuildStatus.Status last = BuildStatus.get(this, workDir);
+        if (last != null && last.ok && last.aixName != null) {
+            File aix = new File(new File(workDir, "out"), last.aixName);
+            if (aix.isFile()) {
+                lastBuiltAix = aix;
+                shareButton.setEnabled(true);
+            }
+        }
 
         setContentView(root);
 
@@ -502,20 +551,55 @@ public class TerminalActivity extends Activity {
             final List<ProblemParser.Problem> problems =
                     ProblemParser.parse(runOutput.toString(), workDir);
             ProblemStore.publish(workDir, problems);
-            if (shownArgs[0].equals("build") && exitCode == 0) {
-                postBuildResult();
+            if (shownArgs[0].equals("build")) {
+                if (exitCode == 0) {
+                    File built = postBuildResult();
+                    if (built != null) {
+                        BuildStatus.recordSuccess(TerminalActivity.this, workDir, built);
+                        lastBuiltAix = built;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                shareButton.setEnabled(true);
+                            }
+                        });
+                    }
+                } else {
+                    // A failed build is recorded too, so the home list
+                    // shows "Build failed" — a cancelled one is not:
+                    // the cancelled path returns before reaching here.
+                    BuildStatus.recordFailure(TerminalActivity.this, workDir);
+                }
             }
         }
         finishRun();
         stopBuildService();
     }
 
-    /** After a successful build: the built .aix and its size (4 MB warning). */
-    private void postBuildResult() {
+    /**
+     * After a successful build: the built .aix and its size (4 MB warning).
+     * Returns the newest .aix, or null when there is none.
+     */
+    private File postBuildResult() {
+        File newest = newestAix();
+        if (newest == null) {
+            return null;
+        }
+        long bytes = newest.length();
+        String line = "Built out/" + newest.getName() + " — " + formatBytes(bytes);
+        if (bytes > 4L * 1024 * 1024) {
+            line += " — over the 4 MB Designer limit";
+        }
+        postLine(line);
+        return newest;
+    }
+
+    /** The newest .aix in out/, or null when there is none. */
+    private File newestAix() {
         File outDir = new File(workDir, "out");
         File[] files = outDir.listFiles();
         if (files == null) {
-            return;
+            return null;
         }
         File newest = null;
         for (File file : files) {
@@ -524,15 +608,77 @@ public class TerminalActivity extends Activity {
                 newest = file;
             }
         }
-        if (newest == null) {
-            return;
+        return newest;
+    }
+
+    /**
+     * Share action for the built .aix. There is no FileProvider in
+     * this app (adding one would mean a new manifest provider), and
+     * a raw file:// URI cannot be handed to another app on Android
+     * 7+, so the share is a copy instead: the .aix goes to
+     * Downloads/Aixfy/ — a public folder the user can open in any
+     * Files app and share from there — and the dialog shows the path
+     * with a copy-to-clipboard button. The project copy in out/ is
+     * never moved or deleted.
+     */
+    private void shareBuiltAix() {
+        File aix = lastBuiltAix;
+        if (aix == null || !aix.isFile()) {
+            // The recorded file is gone (cleaned, renamed) — re-find
+            // the newest .aix rather than failing.
+            aix = newestAix();
+            if (aix == null) {
+                postLine("Nothing to share — build the extension first.");
+                return;
+            }
+            lastBuiltAix = aix;
         }
-        long bytes = newest.length();
-        String line = "Built out/" + newest.getName() + " — " + formatBytes(bytes);
-        if (bytes > 4L * 1024 * 1024) {
-            line += " — over the 4 MB Designer limit";
-        }
-        postLine(line);
+        final File source = aix;
+        new Thread(() -> {
+            File destDir = new File(
+                    Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS), "Aixfy");
+            File dest = new File(destDir, source.getName());
+            String error = null;
+            try {
+                if (!destDir.isDirectory() && !destDir.mkdirs()) {
+                    throw new IOException("Could not create Downloads/Aixfy");
+                }
+                try (InputStream in = new FileInputStream(source);
+                     OutputStream out = new FileOutputStream(dest)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                }
+            } catch (IOException e) {
+                error = e.getMessage();
+            }
+            final File saved = dest;
+            final String failure = error;
+            runOnUiThread(() -> {
+                if (failure != null) {
+                    Toast.makeText(TerminalActivity.this,
+                            R.string.share_failed, Toast.LENGTH_LONG).show();
+                    postLine("Share failed: " + failure);
+                    return;
+                }
+                postLine("Shared copy: " + saved.getAbsolutePath());
+                new AlertDialog.Builder(TerminalActivity.this)
+                        .setTitle(R.string.share_title)
+                        .setMessage(getString(R.string.share_body, source.getName()))
+                        .setPositiveButton(android.R.string.ok, null)
+                        .setNeutralButton(R.string.share_copy_path, (dialog, which) -> {
+                            CliBridge.copyToClipboard(TerminalActivity.this,
+                                    saved.getAbsolutePath());
+                            Toast.makeText(TerminalActivity.this,
+                                    R.string.share_path_copied,
+                                    Toast.LENGTH_SHORT).show();
+                        })
+                        .show();
+            });
+        }, "aixfy-share").start();
     }
 
     private void finishRun() {

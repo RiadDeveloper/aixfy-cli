@@ -33,6 +33,8 @@
     <string name="project_language_unknown">Unknown language</string>
     <string name="project_icon_desc">Project icon</string>
     <string name="project_modified">Modified %1$s</string>
+    <string name="home_git">Git</string>
+    <string name="home_terminal">Terminal</string>
     <string name="home_migrate">Migrate a project</string>
     <string name="migrate_running">Migrating project…</string>
     <string name="migrate_done">Project migrated</string>
@@ -131,6 +133,42 @@
     <string name="terminal_commands">Commands</string>
     <string name="terminal_clear">Clear</string>
     <string name="terminal_stop">Stop</string>
+    <string name="terminal_share">Share .aix</string>
+    <string name="share_title">Share the built .aix</string>
+    <string name="share_body">A copy is saved in Downloads/Aixfy/%1$s — open it in your Files app to share it with anyone. (Android sharing needs a file provider, which this app does not add — the Downloads copy is the shareable file.)</string>
+    <string name="share_copy_path">Copy path</string>
+    <string name="share_path_copied">Path copied to clipboard</string>
+    <string name="share_failed">Could not copy the .aix to Downloads.</string>
+
+    <!-- Git -->
+    <string name="git_title">Git — %1$s</string>
+    <string name="git_status_title">Changed files</string>
+    <string name="git_log_title">Recent commits</string>
+    <string name="git_refresh">Refresh</string>
+    <string name="git_commit">Commit</string>
+    <string name="git_push">Push</string>
+    <string name="git_pull">Pull</string>
+    <string name="git_clone">Clone</string>
+    <string name="git_init">Init</string>
+    <string name="git_loading">Loading…</string>
+    <string name="git_no_git">Git is not installed yet — finish first-run setup and reopen the app.</string>
+    <string name="git_not_repo">This project is not a git repository yet. Init starts one here, or Clone brings in a remote one.</string>
+    <string name="git_clean">Working tree clean — nothing to commit.</string>
+    <string name="git_no_commits">No commits yet.</string>
+    <string name="git_branch">On branch %1$s</string>
+    <string name="git_done">Done</string>
+    <string name="git_failed">Git failed (exit %1$d) — see the output below.</string>
+    <string name="git_running">Git is already running…</string>
+    <string name="git_commit_title">Commit message</string>
+    <string name="git_commit_hint">What changed?</string>
+    <string name="git_commit_empty">Write a commit message first.</string>
+    <string name="git_clone_title">Clone a repository</string>
+    <string name="git_clone_hint">https://github.com/user/repo.git</string>
+    <string name="git_clone_invalid">Enter a repository URL, e.g. https://github.com/user/repo.git</string>
+    <string name="git_clone_exists">A folder with that name already exists here.</string>
+    <string name="git_clone_done">Cloned %1$s</string>
+    <string name="git_auth_title">Sign-in needed</string>
+    <string name="git_auth_help">Git could not sign in — the app never asks for a password and never stores one. In the terminal, run:\n\ngit remote set-url origin https://&lt;token&gt;@github.com/user/repo.git\n\nwith a personal access token in place of &lt;token&gt;, then Push again.</string>
 
     <!-- Commands page -->
     <string name="commands_title">Commands</string>

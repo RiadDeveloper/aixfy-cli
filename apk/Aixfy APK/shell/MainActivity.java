@@ -100,6 +100,13 @@ public class MainActivity extends Activity {
             ProjectInfo info = projects.get(position);
             EditorActivity.start(MainActivity.this, info.dir);
         });
+        // Long-press: Git view and terminal for this project (the tap
+        // itself opens the editor, as before).
+        projectList.setOnItemLongClickListener((parent, view, position, id) -> {
+            ProjectInfo info = projects.get(position);
+            showProjectMenu(view, info);
+            return true;
+        });
 
         fabCreate.setOnClickListener(v -> showCreateDialog());
         findViewById(R.id.btn_migrate).setOnClickListener(v -> openMigratePicker());
@@ -350,8 +357,11 @@ public class MainActivity extends Activity {
                 if (child.isDirectory() && !child.getName().startsWith(".")) {
                     // Language is detected from the real sources, not
                     // from aixfy.yml — see ProjectMeta (item 16).
+                    // Last build status comes from SharedPreferences
+                    // (recorded by the terminal — see BuildStatus).
                     projects.add(new ProjectInfo(child,
-                            ProjectMeta.detectLanguage(child), child.lastModified()));
+                            ProjectMeta.detectLanguage(child), child.lastModified(),
+                            BuildStatus.get(this, child)));
                 }
             }
         }
@@ -585,6 +595,25 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** Long-press menu on a project row: Git view / terminal. */
+    private void showProjectMenu(View anchor, ProjectInfo info) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(R.string.home_git);
+        menu.getMenu().add(R.string.home_terminal);
+        menu.setOnMenuItemClickListener((MenuItem item) -> {
+            if (item.getTitle().equals(getString(R.string.home_git))) {
+                GitActivity.start(this, info.dir);
+                return true;
+            }
+            if (item.getTitle().equals(getString(R.string.home_terminal))) {
+                TerminalActivity.start(this, info.dir, null);
+                return true;
+            }
+            return false;
+        });
+        menu.show();
+    }
+
     private void showOverflowMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(R.string.home_settings);
@@ -729,11 +758,15 @@ public class MainActivity extends Activity {
         final File dir;
         final String language;
         final long lastModified;
+        /** Last build result, or null when the project never built in-app. */
+        final BuildStatus.Status buildStatus;
 
-        ProjectInfo(File dir, String language, long lastModified) {
+        ProjectInfo(File dir, String language, long lastModified,
+                    BuildStatus.Status buildStatus) {
             this.dir = dir;
             this.language = language;
             this.lastModified = lastModified;
+            this.buildStatus = buildStatus;
         }
     }
 
@@ -795,6 +828,21 @@ public class MainActivity extends Activity {
                     context.getString(R.string.project_modified,
                             DateUtils.getRelativeTimeSpanString(info.lastModified,
                                     System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)));
+            // Last build result, when the project built in-app
+            // (recorded by the terminal — see BuildStatus). Green on
+            // success, red on failure; hidden when never built.
+            TextView buildView = view.findViewById(R.id.txt_project_build);
+            String buildLine = BuildStatus.format(info.buildStatus);
+            if (buildLine == null) {
+                buildView.setVisibility(View.GONE);
+            } else {
+                buildView.setVisibility(View.VISIBLE);
+                buildView.setText(buildLine);
+                int colorRes = info.buildStatus.ok
+                        ? R.color.aixfy_success : R.color.aixfy_error;
+                buildView.setTextColor(context.getResources()
+                        .getColor(colorRes, context.getTheme()));
+            }
             return view;
         }
 

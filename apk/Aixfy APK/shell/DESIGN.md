@@ -603,3 +603,89 @@ two real CLI builds of imported projects — all passing.
   a real `aixfy --color doctor` sample captured under a pty,
   the intent table incl. the literal-guard cases, the catalog
   against the CLI's own command list) — all passing.
+
+## Git integration + build result actions (2026-12-08, research
+## second pass, ADD 9 + ADD 14 remainder)
+
+New files (all in `shell/`): `GitBridge.java`, `GitActivity.java`,
+`BuildStatus.java`. `MainActivity` gains a long-press menu on each
+project row (Git / Terminal) and the last-build line;
+`TerminalActivity` gains a Share button and records every build
+result; `AndroidManifest.xml` gains `GitActivity`; 30 new strings
+in `strings.xml` (`git_*`, `share_*`, `home_git`,
+`home_terminal`); `item_project.xml` gains the `txt_project_build`
+line. No new libraries, no new images, no FileProvider.
+
+### Git view (ADD 9)
+
+`GitActivity` (opened from a project's long-press menu) shows the
+current branch, the changed files (`git status --porcelain`), and
+the last 20 commits (`git log --oneline`), with Refresh / Commit /
+Push / Pull buttons, plus Clone and Init. Commit asks for the
+message through `Dialogs.showTextInput`, then runs `git add -A`
+and `git commit -m`. Clone asks for the URL, derives the folder
+name from it, and clones next to the project (into the projects
+folder); an existing folder name is refused, and a successful
+clone closes the view (home refreshes on resume).
+
+`GitBridge` runs the `git` binary already in the Termux
+environment (`<filesDir>/usr/bin/git`, installed by first-run
+setup — `termux/packages.txt` has `git=2.56.1-1`); it never falls
+back to a system git. Same shape as `CliBridge`: Termux env,
+stdin closed at once (no PTY, nothing can answer a prompt), both
+streams pumped on their own threads, listener form + a blocking
+`runGitSync` (waits on a lock for onExit, like
+MainActivity's `runCliMigrate`). When git is missing or the
+project is not a repo, the view says so plainly and keeps Init /
+Clone available — never a crash. No diff viewer, no conflict
+resolution (later round, as specified).
+
+Credentials: the app never stores any. Push/pull run with
+`GIT_TERMINAL_PROMPT=0`, so git fails fast instead of hanging on
+a password prompt it can never answer; an auth failure
+(`Authentication failed`, `terminal prompts disabled`,
+`Permission denied (publickey)`, … — see
+`GitBridge.isAuthFailure`) shows a dialog telling the user to put
+a personal access token in the remote URL from the terminal
+(`git remote set-url origin https://<token>@github.com/user/repo.git`)
+and Push again. No credential helper is configured, no token is
+ever written to disk by the app. The user's own git config
+(name/email/remote) is left alone — only the prompt is disabled.
+
+### Build result actions + last-build status (ADD 14 remainder)
+
+- **Last-build status (`BuildStatus.java`):** one
+  SharedPreferences entry per project in the shared `aixfy_prefs`
+  file, `last_build|<absolute path>` =
+  `ok|<millis>|<aix name>|<bytes>` or `fail|<millis>`. The
+  terminal records it when a build exits (success with the .aix,
+  failure otherwise; a cancelled build records nothing, so the
+  previous result stays). Home reads it in `loadProjects` and
+  shows the line under the project name — `Built 12:04 ✓ · 52.3 KB`
+  in green, `Build failed · 12:04` in red, hidden when the project
+  never built in-app. Parsing/formatting are pure Java.
+- **Share:** the terminal has a Share .aix button next to Build,
+  enabled once a built .aix exists — from this session's build, or
+  from a previous session's record when the file is still in
+  `out/`. There is no FileProvider in the app (adding one would
+  mean a new manifest provider), and a raw `file://` URI cannot be
+  handed to another app on Android 7+, so Share copies the .aix to
+  `Downloads/Aixfy/<name>.aix` and shows a dialog with the path
+  and a Copy-path button; the user shares it from any Files app.
+  The project's `out/` copy is never moved or deleted. When the
+  recorded file is gone (cleaned, renamed), Share re-finds the
+  newest `out/*.aix` instead of failing.
+
+### Not verifiable in the sandbox
+
+Anything on a real phone — the Git view against a real repo, a
+real push/pull (incl. the auth-failure dialog), clone over the
+network, the Share copy landing in Downloads, the build line on
+the home list. What was verified instead: `aapt2 compile` +
+`aapt2 link --auto-add-overlay` (all resources resolve, incl. the
+30 new strings), `javac` over every shell + termux source against
+android-36, `go build ./...`, and a JVM harness (42 checks:
+porcelain/log parsing incl. real `git status`/`git log` output
+from a scratch repo, auth-failure detection, clone-name
+derivation, `isRepo` incl. nested dirs, build-status
+parse/format/byte formatting) — all passing.

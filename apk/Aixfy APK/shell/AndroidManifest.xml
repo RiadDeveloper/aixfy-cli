@@ -67,6 +67,13 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Git view (git round): status/log/commit/push/pull/clone. -->
+        <activity
+            android:name=".GitActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".AixfyBuildService"
             android:exported="false"
