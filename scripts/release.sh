@@ -713,16 +713,6 @@ fi
 echo "Publishing release $VERSION ..."
 # v1.0.0 description is a short intro only: no Added/Updated/Fixed,
 # no commit IDs, no code explanations (mirror rule).
-# From v1.0.1 onward each description lists only what is newly
-# Added / Updated / Fixed in that version.
-if [ "$VERSION" = "v1.0.1" ]; then
-NOTES="# Aixfy CLI $VERSION
-
-**Fixed**
-
-- Builds are much faster now — a small extension builds in about 5 seconds instead of 11.
-- The build output is clean — the noisy warnings are gone."
-else
 NOTES="# Aixfy CLI $VERSION
 
 **Build MIT App Inventor extensions the easy way.**
@@ -734,7 +724,6 @@ Dependencies resolve with Gradle or Maven — your choice.
 And the best part: extensions built with Aixfy come out much smaller than with other tools.
 
 Available for Linux, Windows, macOS, and Android (Termux)."
-fi
 
 # --- Mirror atomicity (C-P2-25) -------------------------------------------
 # Publishing touches two repos in several steps (delete old releases,
