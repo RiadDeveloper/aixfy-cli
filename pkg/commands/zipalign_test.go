@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -212,6 +214,98 @@ func TestZipalignBadInputFails(t *testing.T) {
 	}
 	if err := zipAlignFile(filepath.Join(t.TempDir(), "missing.zip"), filepath.Join(t.TempDir(), "out.zip")); err == nil {
 		t.Error("zipAlignFile of a missing input must fail")
+	}
+}
+
+// Item 3 audit: zipAlignCheckFile is the pure-Go replacement for
+// `zipalign -c -v 4` in verifyApk when no zipalign binary exists
+// (Android). An unaligned zip fails naming the entry; the same
+// zip aligned with zipAlignFile passes; a non-zip and a zip64
+// archive fail instead of verifying wrong.
+func TestZipAlignCheckFile(t *testing.T) {
+	in, _ := zipTestInput(t)
+	dir := t.TempDir()
+	rawPath := filepath.Join(dir, "raw.zip")
+	alignedPath := filepath.Join(dir, "aligned.zip")
+	if err := os.WriteFile(rawPath, in, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := zipAlignCheckFile(rawPath); err == nil {
+		t.Fatal("zipAlignCheckFile of the unaligned test zip must fail")
+	} else if !strings.Contains(err.Error(), "not 4-byte aligned") {
+		t.Fatalf("zipAlignCheckFile error = %q, want it to name the misalignment", err)
+	}
+	if err := zipAlignFile(rawPath, alignedPath); err != nil {
+		t.Fatalf("zipAlignFile: %v", err)
+	}
+	if err := zipAlignCheckFile(alignedPath); err != nil {
+		t.Fatalf("zipAlignCheckFile of the aligned zip must pass: %v", err)
+	}
+	// The aligned file still checks after a second align.
+	if err := zipAlignFile(alignedPath, filepath.Join(dir, "again.zip")); err != nil {
+		t.Fatalf("second zipAlignFile: %v", err)
+	}
+	if err := zipAlignCheckFile(filepath.Join(dir, "again.zip")); err != nil {
+		t.Fatalf("zipAlignCheckFile after a second align must pass: %v", err)
+	}
+	// Non-zip input fails; an empty zip passes.
+	badPath := filepath.Join(dir, "bad.zip")
+	if err := os.WriteFile(badPath, []byte("not a zip"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := zipAlignCheckFile(badPath); err == nil {
+		t.Error("zipAlignCheckFile of a non-zip must fail")
+	}
+	var empty bytes.Buffer
+	zw := zip.NewWriter(&empty)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	emptyPath := filepath.Join(dir, "empty.zip")
+	if err := os.WriteFile(emptyPath, empty.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := zipAlignCheckFile(emptyPath); err != nil {
+		t.Fatalf("zipAlignCheckFile of an empty zip must pass: %v", err)
+	}
+}
+
+// TestZipAlignCheckMatchesPlatform pins the Go check to the
+// platform tool's rule on a zip with both stored and deflated
+// entries: the raw input must fail BOTH checkers, the Go-aligned
+// output must pass BOTH. Skipped where no platform zipalign is
+// on PATH. (A real signed APK was cross-checked the same way
+// during development: the Go check passes it, and the platform
+// tool accepts the Go aligner's output.)
+func TestZipAlignCheckMatchesPlatform(t *testing.T) {
+	zipalign, err := exec.LookPath("zipalign")
+	if err != nil {
+		t.Skip("no platform zipalign on PATH for the cross-check")
+	}
+	in, _ := zipTestInput(t)
+	dir := t.TempDir()
+	rawPath := filepath.Join(dir, "raw.zip")
+	alignedPath := filepath.Join(dir, "aligned.zip")
+	if err := os.WriteFile(rawPath, in, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := zipAlignFile(rawPath, alignedPath); err != nil {
+		t.Fatalf("zipAlignFile: %v", err)
+	}
+	platform := func(path string) error {
+		return exec.Command(zipalign, "-c", "-v", "4", path).Run()
+	}
+	if err := platform(rawPath); err == nil {
+		t.Fatal("platform zipalign -c of the raw test zip must fail")
+	}
+	if err := zipAlignCheckFile(rawPath); err == nil {
+		t.Fatal("zipAlignCheckFile of the raw test zip must fail")
+	}
+	if err := platform(alignedPath); err != nil {
+		t.Fatalf("platform zipalign -c of the Go-aligned zip must pass: %v", err)
+	}
+	if err := zipAlignCheckFile(alignedPath); err != nil {
+		t.Fatalf("zipAlignCheckFile of the Go-aligned zip must pass: %v", err)
 	}
 }
 

@@ -249,6 +249,10 @@ func TestFindBuildToolsDarwinDefaultSDK(t *testing.T) {
 	home := t.TempDir()
 	sdk := makeFakeDarwinSDK(t, home, "28.2.13676358", "36.0.0")
 	setTestHome(t, home)
+	// Isolate PATH: some machines carry aapt2 on PATH (e.g. a
+	// Debian android-sdk install), and the linux lookup below
+	// must fail — it must not find the tool anywhere at all.
+	t.Setenv("PATH", filepath.Join(home, "nopath"))
 	t.Setenv("AIXFY_HOME", t.TempDir())
 	fs, err := services.NewFileService(t.TempDir(), services.NewLogger())
 	if err != nil {

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -538,6 +539,78 @@ func TestFIMP28_CheckTermuxJDKFloor(t *testing.T) {
 	check = testDoctorCommand(t, proj).checkTermux()
 	if check.status != "ok" {
 		t.Fatalf("javac 17: status = %q, want ok: %+v", check.status, check)
+	}
+}
+
+// Item 3 audit: inside the app (AIXFY_TERMUX_ENV=1) the Termux JDK
+// check must not run at all — the app never has a PATH JDK by
+// design, so it false-failed every doctor run with `pkg install
+// openjdk-17` advice the phone must never follow. Plain Termux
+// (marker absent) keeps the check.
+func TestRunTermuxJDKCheckSkipsInApp(t *testing.T) {
+	t.Setenv("TERMUX_VERSION", "0.118.0")
+	t.Setenv("PREFIX", "")
+	t.Setenv("AIXFY_TERMUX_ENV", "1")
+	if runTermuxJDKCheck() {
+		t.Fatal("runTermuxJDKCheck with AIXFY_TERMUX_ENV=1: true, want false (app)")
+	}
+	if !isAppTermuxEnv() {
+		t.Fatal("isAppTermuxEnv with AIXFY_TERMUX_ENV=1: false, want true")
+	}
+
+	t.Setenv("AIXFY_TERMUX_ENV", "")
+	if !runTermuxJDKCheck() {
+		t.Fatal("runTermuxJDKCheck in plain Termux (no marker): false, want true")
+	}
+
+	t.Setenv("TERMUX_VERSION", "")
+	if runTermuxJDKCheck() {
+		t.Fatal("runTermuxJDKCheck with no Termux signal: true, want false")
+	}
+}
+
+// Item 3 audit: the no-NDK warn on Android must never carry the
+// desktop sdkmanager advice, and must say C/C++ can still compile
+// via the app's Termux toolchain.
+func TestNDKNotInstalledCheckAndroid(t *testing.T) {
+	check := ndkNotInstalledCheck("android")
+	if check.status != "warn" {
+		t.Fatalf("android: status = %q, want warn: %+v", check.status, check)
+	}
+	if strings.Contains(check.fix, "sdkmanager") || strings.Contains(check.detail, "sdkmanager") {
+		t.Fatalf("android: text must not mention sdkmanager: %+v", check)
+	}
+	if !strings.Contains(check.detail, "Termux toolchain") {
+		t.Fatalf("android: detail %q must name the Termux toolchain", check.detail)
+	}
+
+	desktop := ndkNotInstalledCheck("linux")
+	if !strings.Contains(desktop.fix, "sdkmanager") {
+		t.Fatalf("linux: fix %q must keep the sdkmanager advice", desktop.fix)
+	}
+}
+
+// Item 3 audit: the missing-aapt2 warn on Android reuses the
+// phone-honest find error instead of desktop sdkmanager advice.
+func TestBuildToolsMissingCheckAndroid(t *testing.T) {
+	findErr := errors.New("`aapt2` was not found on this phone (checked AIXFY_AAPT2, the app's bundled build-tools, and PATH)")
+	check := buildToolsMissingCheck("android", findErr)
+	if check.status != "warn" {
+		t.Fatalf("android: status = %q, want warn: %+v", check.status, check)
+	}
+	if check.detail != findErr.Error() {
+		t.Fatalf("android: detail = %q, want the find error verbatim", check.detail)
+	}
+	if strings.Contains(check.fix, "sdkmanager") {
+		t.Fatalf("android: fix %q must not mention sdkmanager", check.fix)
+	}
+	if !strings.Contains(check.fix, "first-run setup") {
+		t.Fatalf("android: fix %q must point at first-run setup", check.fix)
+	}
+
+	desktop := buildToolsMissingCheck("linux", findErr)
+	if !strings.Contains(desktop.fix, "sdkmanager") {
+		t.Fatalf("linux: fix %q must keep the sdkmanager advice", desktop.fix)
 	}
 }
 

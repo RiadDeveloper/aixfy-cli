@@ -392,6 +392,9 @@ func runApkCommand(fs *services.FileService, lgr *services.Logger, lib *services
 		fmt.Fprintf(os.Stderr, "aixfy apk: %v\n", err)
 		return 1
 	}
+	if tools.goZipalign {
+		fmt.Fprintln(os.Stderr, "NOTE: no zipalign binary on this phone — aligning with the built-in Go zipalign (same 4-byte alignment as the platform tool).")
+	}
 	workDir := filepath.Join(fs.DotAIXFYDir(), "apk", ext.slug)
 	if err := os.RemoveAll(workDir); err != nil {
 		fmt.Fprintf(os.Stderr, "aixfy apk: cannot clean work dir %s: %v\n", workDir, err)
@@ -1264,6 +1267,12 @@ type apkTools struct {
 	d8Jar      string
 	aapt2      string
 	zipalign   string
+	// goZipalign, when set, means no zipalign binary was found
+	// and the pipeline aligns + verifies with the pure-Go
+	// aligner in zipalign.go instead (see locateApkTools):
+	// Android only — on desktop a missing zipalign still fails
+	// loudly, because the SDK build-tools are installable there.
+	goZipalign bool
 	// apksignerJar is build-tools/<ver>/lib/apksigner.jar (run
 	// with java -jar); apksignerScript is the apksigner wrapper
 	// (needs java on PATH) and is only used when the jar is
@@ -1280,6 +1289,14 @@ type apkTools struct {
 // was looked for, and where it comes from — so a machine without
 // the Android SDK build-tools never gets a fake success.
 func locateApkTools(fs *services.FileService, lib *services.LibService) (*apkTools, error) {
+	return locateApkToolsForGOOS(fs, lib, runtime.GOOS)
+}
+
+// locateApkToolsForGOOS is locateApkTools parameterised by GOOS
+// (same pattern as findBuildToolsPathForGOOS): the Android
+// zipalign fallback below is unit-testable on desktop, where
+// runtime.GOOS never says android.
+func locateApkToolsForGOOS(fs *services.FileService, lib *services.LibService, goos string) (*apkTools, error) {
 	t := &apkTools{}
 	javaHome, err := fs.JavaHomeDir()
 	if err != nil {
@@ -1287,7 +1304,7 @@ func locateApkTools(fs *services.FileService, lib *services.LibService) (*apkToo
 	}
 	t.javaHome = javaHome
 	exeSuffix := ""
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		exeSuffix = ".exe"
 	}
 	// javac runs through the JVM bridge on Android (fs.JavacExe —
@@ -1333,13 +1350,28 @@ func locateApkTools(fs *services.FileService, lib *services.LibService) (*apkToo
 		}
 		t.supportJars = append(t.supportJars, p)
 	}
-	if aapt2, err := findBuildToolsBinary(fs, "aapt2", runtime.GOOS); err != nil {
+	if aapt2, err := findBuildToolsBinary(fs, "aapt2", goos); err != nil {
 		return nil, err
 	} else {
 		t.aapt2 = aapt2
 	}
-	if zipalign, err := findBuildToolsBinary(fs, "zipalign", runtime.GOOS); err != nil {
-		return nil, err
+	if zipalign, err := findBuildToolsBinary(fs, "zipalign", goos); err != nil {
+		// Android only: no Termux package ships a zipalign
+		// binary (verified against the termux-main Packages
+		// file: aapt2, android-tools and apksigner carry no
+		// zipalign, and no zipalign package exists), and the
+		// app bundles no build-tools/ — so `aixfy apk` could
+		// never run on the phone while the external tool was
+		// required. Fall back to the pure-Go aligner in
+		// zipalign.go, already proven by package-apk, which
+		// ships the app itself aligned with it. Desktop keeps
+		// the loud failure: a missing zipalign there means
+		// the SDK build-tools are not installed.
+		if goos == "android" {
+			t.goZipalign = true
+		} else {
+			return nil, err
+		}
 	} else {
 		t.zipalign = zipalign
 	}
@@ -1348,10 +1380,10 @@ func locateApkTools(fs *services.FileService, lib *services.LibService) (*apkToo
 	// Android the script is unusable — the Termux one execs PATH
 	// java, which does not exist in the app — so a missing jar
 	// fails loudly here instead of dying at sign time.
-	if jar, err := findBuildToolsJar(fs, "apksigner.jar", runtime.GOOS); err == nil {
+	if jar, err := findBuildToolsJar(fs, "apksigner.jar", goos); err == nil {
 		t.apksignerJar = jar
-	} else if runtime.GOOS != "android" {
-		if script, err2 := findBuildToolsBinary(fs, "apksigner", runtime.GOOS); err2 == nil {
+	} else if goos != "android" {
+		if script, err2 := findBuildToolsBinary(fs, "apksigner", goos); err2 == nil {
 			t.apksignerScript = script
 		} else {
 			return nil, err
@@ -1629,6 +1661,20 @@ func runToolOutput(exe string, args []string, extraEnv []string) (string, error)
 	return string(out), nil
 }
 
+// alignApk aligns the unsigned APK: the platform zipalign when
+// one was resolved, else the pure-Go aligner (zipAlignFile) —
+// see locateApkTools: on Android no zipalign binary exists at
+// all, so the Go aligner is the only way `aixfy apk` runs there.
+// The Go aligner produces the same 4-byte alignment (16 KB for
+// stored .so files) as `zipalign -f 4`, and it is already proven
+// by package-apk, which ships the app itself aligned with it.
+func alignApk(tools *apkTools, unsignedApk, alignedApk string, javaEnv []string) error {
+	if tools.goZipalign {
+		return zipAlignFile(unsignedApk, alignedApk)
+	}
+	return runTool(tools.zipalign, []string{"-f", "4", unsignedApk, alignedApk}, javaEnv)
+}
+
 func tailLines(s string, n int) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	if len(lines) > n {
@@ -1749,7 +1795,7 @@ func buildApk(fs *services.FileService, ext *apkExt, tools *apkTools, workDir st
 		return err
 	}
 	alignedApk := filepath.Join(workDir, "aligned.apk")
-	if err := runTool(tools.zipalign, []string{"-f", "4", unsignedApk, alignedApk}, javaEnv); err != nil {
+	if err := alignApk(tools, unsignedApk, alignedApk, javaEnv); err != nil {
 		return fmt.Errorf("zipalign failed on the test APK: %v", err)
 	}
 	// The debug keystore lives OUTSIDE the per-slug work dir on
@@ -3596,7 +3642,11 @@ func verifyApk(ext *apkExt, tools *apkTools, aars []apkAar, apkPath, workDir str
 			return fmt.Errorf("apksigner verify failed on %s: %v", apkPath, err)
 		}
 	}
-	if _, err := runToolOutput(tools.zipalign, []string{"-c", "-v", "4", apkPath}, javaEnv); err != nil {
+	if tools.goZipalign {
+		if err := zipAlignCheckFile(apkPath); err != nil {
+			return fmt.Errorf("zipalign check failed on %s (the APK is not 4-byte aligned): %v", apkPath, err)
+		}
+	} else if _, err := runToolOutput(tools.zipalign, []string{"-c", "-v", "4", apkPath}, javaEnv); err != nil {
 		return fmt.Errorf("zipalign check failed on %s (the APK is not 4-byte aligned): %v", apkPath, err)
 	}
 	badging, err := runToolOutput(tools.aapt2, []string{"dump", "badging", apkPath}, javaEnv)

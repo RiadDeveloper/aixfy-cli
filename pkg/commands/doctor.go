@@ -62,7 +62,7 @@ func (d *DoctorCommand) Run() int {
 	} else {
 		checks = append(checks, d.checkJava())
 	}
-	if isTermux() {
+	if runTermuxJDKCheck() {
 		// Termux ships no JDK: `aixfy doctor` on a phone must say
 		// so in Termux terms (`pkg install openjdk-17`), not point
 		// at a desktop Temurin download the user cannot use. The
@@ -344,6 +344,27 @@ func isTermux() bool {
 		return true
 	}
 	return strings.Contains(os.Getenv("PREFIX"), "com.termux")
+}
+
+// runTermuxJDKCheck reports whether the Termux JDK check applies
+// in this environment: plain Termux yes; the app no. The app never
+// has a PATH JDK by design — first-run.sh does not symlink the
+// bundle java, and openjdk-17 is deliberately not apt-installed
+// (the bundle already ships OpenJDK 17). Running the check there
+// false-fails every time with `pkg install openjdk-17` advice the
+// phone must never follow; the bundled JDK is already covered by
+// checkAndroid. Plain Termux (no marker) keeps the check: there
+// the install advice is correct.
+func runTermuxJDKCheck() bool {
+	return isTermux() && !isAppTermuxEnv()
+}
+
+// isAppTermuxEnv reports whether Aixfy runs inside the app's
+// Termux-like shell: the app sets AIXFY_TERMUX_ENV=1 (see
+// TermuxSetup.env). Plain Termux never sets it, so this is the
+// one signal that separates "the app" from "a user in Termux".
+func isAppTermuxEnv() bool {
+	return strings.TrimSpace(os.Getenv("AIXFY_TERMUX_ENV")) == "1"
 }
 
 // termuxLikeEnv reports whether Aixfy runs in a Termux-like
@@ -1058,6 +1079,37 @@ func (d *DoctorCommand) checkCompileSDK() doctorCheck {
 	return doctorCheck{name, "ok", detail, ""}
 }
 
+// ndkNotInstalledCheck is the warn for a machine with no NDK.
+// goos is a parameter (same pattern as ndkDiscoverySourceForGOOS)
+// so the Android wording is unit-testable on desktop: on Android
+// no NDK ships in the app and none can be installed there — but
+// that does not mean C/C++ cannot compile, since the app's Termux
+// toolchain (clang + cmake) covers it when first-run setup
+// finished, and prebuilt .so files always pack. The desktop
+// sdkmanager advice cannot work on the phone, so it must never
+// appear in the Android text.
+func ndkNotInstalledCheck(goos string) doctorCheck {
+	name := "NDK (native libraries)"
+	if goos == "android" {
+		return doctorCheck{name, "warn", "not installed — no NDK ships in the app; prebuilt .so files still pack, and C/C++ compiles with the app's Termux toolchain when it is present", "Ship prebuilt .so files via `native.jni_libs`, or build C/C++ on desktop — do not install an NDK on the phone."}
+	}
+	return doctorCheck{name, "warn", "not installed — native libraries still pack, but .so files ship unstripped and C/C++ cannot compile", "Install the NDK with `sdkmanager \"ndk;30.0.16248370\"` (or Android Studio's SDK Manager) and set ANDROID_NDK_HOME to the NDK directory."}
+}
+
+// buildToolsMissingCheck is the warn for a missing aapt2. goos is
+// a parameter for the same reason: on Android the find error
+// already says what was checked on the phone (AIXFY_AAPT2, bundled
+// build-tools, PATH) and names the honest limitation, so it is
+// reused verbatim instead of the desktop sdkmanager advice, which
+// cannot work on Android at all.
+func buildToolsMissingCheck(goos string, err error) doctorCheck {
+	name := "Android build-tools (aapt2, for aixfy apk)"
+	if goos == "android" {
+		return doctorCheck{name, "warn", err.Error(), "Reopen the app so first-run setup finishes (it installs aapt2), or reinstall the app."}
+	}
+	return doctorCheck{name, "warn", "not found — `aixfy apk` cannot run without the Android SDK build-tools (aapt2 was not found in ANDROID_HOME/ANDROID_SDK_ROOT, aixfy's bundled-SDK location (~/workspace/tools/android-sdk), ~/Android/Sdk, the Windows/macOS default SDK root, PATH, or a bundled build-tools/)", "Install them with `sdkmanager \"build-tools;36.0.0\"` (or Android Studio's SDK Manager) and set ANDROID_HOME to the SDK root, or put `aapt2` on PATH."}
+}
+
 // checkNDK reports the Android NDK, if one is found — detection
 // only, never an install. The NDK is optional: only native-library
 // work needs it (stripping staged .so files, and compiling C/C++
@@ -1094,7 +1146,7 @@ func (d *DoctorCommand) checkNDK() doctorCheck {
 	}
 	dir, version := findNDK()
 	if dir == "" {
-		return doctorCheck{name, "warn", "not installed — native libraries still pack, but .so files ship unstripped and C/C++ cannot compile", "Install the NDK with `sdkmanager \"ndk;30.0.16248370\"` (or Android Studio's SDK Manager) and set ANDROID_NDK_HOME to the NDK directory."}
+		return ndkNotInstalledCheck(runtime.GOOS)
 	}
 	return d.ndkCheckResult(dir, version, ndkDiscoverySource(dir))
 }
@@ -1171,7 +1223,7 @@ func (d *DoctorCommand) checkBuildTools() doctorCheck {
 	name := "Android build-tools (aapt2, for aixfy apk)"
 	aapt2, err := findBuildToolsBinary(d.fs, "aapt2", runtime.GOOS)
 	if err != nil {
-		return doctorCheck{name, "warn", "not found — `aixfy apk` cannot run without the Android SDK build-tools (aapt2 was not found in ANDROID_HOME/ANDROID_SDK_ROOT, aixfy's bundled-SDK location (~/workspace/tools/android-sdk), ~/Android/Sdk, the Windows/macOS default SDK root, PATH, or a bundled build-tools/)", "Install them with `sdkmanager \"build-tools;36.0.0\"` (or Android Studio's SDK Manager) and set ANDROID_HOME to the SDK root, or put `aapt2` on PATH."}
+		return buildToolsMissingCheck(runtime.GOOS, err)
 	}
 	detail := aapt2
 	if v := buildToolsVersionOf(aapt2); v != "" {

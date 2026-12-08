@@ -314,6 +314,10 @@ func TestFindBuildToolsBinary(t *testing.T) {
 	// (~/workspace/tools/android-sdk), so without this the
 	// "missing apksigner" case below would find the real one.
 	t.Setenv("HOME", dir)
+	// Isolate PATH the same way: some machines (e.g. a Debian
+	// android-sdk install) carry aapt2/apksigner/zipalign on
+	// PATH, and the "missing tool" case must not find those.
+	t.Setenv("PATH", filepath.Join(dir, "nopath"))
 	sdk := filepath.Join(dir, "sdk")
 	for _, v := range []string{"35.0.0", "36.0.0"} {
 		if err := os.MkdirAll(filepath.Join(sdk, "build-tools", v), 0755); err != nil {

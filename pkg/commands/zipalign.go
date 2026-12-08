@@ -71,6 +71,101 @@ import (
 // padding (the same id the platform zipalign uses).
 const zipAlignPaddingTag = 0xA11E
 
+// zipAlignCheckFile verifies that every STORED (uncompressed)
+// entry's data in the zip at path starts on a 4-byte boundary —
+// the same rule as the platform tool's `zipalign -c -v 4`, which
+// verifyApk runs after signing. Compressed entries are skipped:
+// the platform tool marks them "(OK - compressed)" without
+// checking, because only stored data can be mmap'd directly.
+// It parses the central directory (whose headers carry each
+// entry's local-header offset and compression method) and checks
+// the local header it points at, so data-descriptor entries
+// verify correctly. The first misaligned entry fails loudly with
+// its name and offset. A zip64 archive (saturated EOCD fields)
+// fails loudly instead of verifying wrong: APKs are nowhere near
+// that size, and the aligner rejects >4 GB entries too.
+func zipAlignCheckFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("cannot open %s for zipalign check: %v", path, err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("cannot stat %s for zipalign check: %v", path, err)
+	}
+	if fi.Size() < 22 {
+		return fmt.Errorf("%s is not a zip file (too small for an end-of-central-directory record)", path)
+	}
+	// End of central directory: last 64K + 22 bytes, signature
+	// PK\x05\x06. Fields: entries total at +10 (uint16), central
+	// directory offset at +16 (uint32).
+	tailSize := fi.Size()
+	if tailSize > 65557 {
+		tailSize = 65557
+	}
+	tail := make([]byte, tailSize)
+	if _, err := f.ReadAt(tail, fi.Size()-tailSize); err != nil {
+		return fmt.Errorf("cannot read %s for zipalign check: %v", path, err)
+	}
+	eocd := -1
+	for i := len(tail) - 22; i >= 0; i-- {
+		if tail[i] == 'P' && tail[i+1] == 'K' && tail[i+2] == 5 && tail[i+3] == 6 {
+			eocd = i
+			break
+		}
+	}
+	if eocd < 0 {
+		return fmt.Errorf("%s is not a zip file (no end-of-central-directory record)", path)
+	}
+	count := int(binary.LittleEndian.Uint16(tail[eocd+10:]))
+	cdOffset := int64(binary.LittleEndian.Uint32(tail[eocd+16:]))
+	if binary.LittleEndian.Uint16(tail[eocd+10:]) == 0xFFFF || binary.LittleEndian.Uint32(tail[eocd+16:]) == 0xFFFFFFFF {
+		return fmt.Errorf("cannot zipalign-check %s: zip64 archives are not supported", path)
+	}
+	for i := 0; i < count; i++ {
+		var hdr [46]byte
+		if _, err := f.ReadAt(hdr[:], cdOffset); err != nil {
+			return fmt.Errorf("cannot read the central directory of %s for zipalign check: %v", path, err)
+		}
+		if hdr[0] != 'P' || hdr[1] != 'K' || hdr[2] != 1 || hdr[3] != 2 {
+			return fmt.Errorf("cannot zipalign-check %s: central directory entry %d is corrupt", path, i)
+		}
+		nameLen := int(binary.LittleEndian.Uint16(hdr[28:]))
+		extraLen := int(binary.LittleEndian.Uint16(hdr[30:]))
+		commentLen := int(binary.LittleEndian.Uint16(hdr[32:]))
+		localOffset := int64(binary.LittleEndian.Uint32(hdr[42:]))
+		method := binary.LittleEndian.Uint16(hdr[10:])
+		name := make([]byte, nameLen)
+		if _, err := f.ReadAt(name, cdOffset+46); err != nil {
+			return fmt.Errorf("cannot read the central directory of %s for zipalign check: %v", path, err)
+		}
+		cdOffset += 46 + int64(nameLen) + int64(extraLen) + int64(commentLen)
+		if method != 0 {
+			// Compressed entry: the platform tool does
+			// not check its alignment ("(OK -
+			// compressed)"), so neither do we.
+			continue
+		}
+		// The local header the central entry points at: 30
+		// bytes, name length at +26, extra length at +28.
+		var lh [30]byte
+		if _, err := f.ReadAt(lh[:], localOffset); err != nil {
+			return fmt.Errorf("cannot read the local header of %q in %s for zipalign check: %v", string(name), path, err)
+		}
+		if lh[0] != 'P' || lh[1] != 'K' || lh[2] != 3 || lh[3] != 4 {
+			return fmt.Errorf("cannot zipalign-check %s: local header of %q is corrupt", path, string(name))
+		}
+		localNameLen := int(binary.LittleEndian.Uint16(lh[26:]))
+		localExtraLen := int(binary.LittleEndian.Uint16(lh[28:]))
+		dataStart := localOffset + 30 + int64(localNameLen) + int64(localExtraLen)
+		if dataStart%4 != 0 {
+			return fmt.Errorf("%s: entry %q is not 4-byte aligned (data starts at offset %d)", path, string(name), dataStart)
+		}
+	}
+	return nil
+}
+
 // zipAlignFile rewrites inPath as outPath with every entry's data
 // start 4-byte aligned. The input file is left untouched.
 func zipAlignFile(inPath, outPath string) error {
