@@ -2130,7 +2130,7 @@ func (bc *BuildCommand) compileJavaFiles(cfg *config.Config, classpath []string,
 		return err
 	}
 
-	prPre := &utils.ProcessRunner{LogCallback: bc.logLine}
+	prPre := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Compiling Java sources with javac"}
 	// Token "processor": the processor jar is on this javac's
 	// classpath (the -proc:none pre-pass never runs it, but the
 	// same JVM shape carries it — one token per spawn, bound to
@@ -2251,7 +2251,7 @@ func (bc *BuildCommand) runProcessorPass(cfg *config.Config, classpath []string,
 		return err
 	}
 
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Running the annotation processor"}
 	// Token "processor": this is the single javac -proc:only pass
 	// that runs the annotation processor.
 	return pr.RunExecutableWithToken(bc.javacExe(), []string{"@" + getShortPath(argsFile)}, env, jarsecurity.JarIDProcessor)
@@ -2336,7 +2336,7 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar s
 		"@"+getShortPath(argsFile),
 	)
 
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Compiling Kotlin sources"}
 	// Token "kotlin-driver": AixfyC validates it on startup. The
 	// processor also runs inside this JVM (via kapt), so the two
 	// own jars share one spawn and one token — the Java side must
@@ -2503,7 +2503,7 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 	// kapt plugin — exactly the two stages AixfyC runs
 	// (KotlinCompiler.kt). A single kotlinc run cannot do both in
 	// stubs mode.
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Generating Kotlin stubs (kapt)"}
 	// Token "processor": the processor runs inside this JVM via
 	// kapt (the stock kotlinc engine itself validates no token).
 	if err := pr.RunExecutableWithToken(bc.javaExe(), javaArgs, bc.processorEnv(), jarsecurity.JarIDProcessor); err != nil {
@@ -2529,7 +2529,7 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 		return err
 	}
 	javaArgs2 := append(append([]string(nil), javaArgs[:len(javaArgs)-1]...), "@"+getShortPath(compileArgsFile))
-	pr2 := &utils.ProcessRunner{LogCallback: bc.logLine}
+	pr2 := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Compiling Kotlin sources"}
 	// Token "processor": same JVM shape as stage 1 (see above).
 	return pr2.RunExecutableWithToken(bc.javaExe(), javaArgs2, bc.processorEnv(), jarsecurity.JarIDProcessor)
 }
@@ -3642,7 +3642,7 @@ func (bc *BuildCommand) runDesugarer(inputJar, outputJar string, cfg *config.Con
 		argsFileRef(argsFile),
 	)
 
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Desugaring bytecode"}
 	// Token "desugar": the desugar jar's main runs in this JVM.
 	return pr.RunExecutableWithToken(bc.javaExe(), args, nil, jarsecurity.JarIDDesugar)
 }
@@ -3818,7 +3818,7 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 		return err
 	}
 
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Shrinking bytecode with ProGuard"}
 	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
 		return err
 	}
@@ -3939,7 +3939,7 @@ func (bc *BuildCommand) execD8(cfg *config.Config, artJarPath string) error {
 		getShortPath(artJarPath),
 	)
 
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Generating DEX bytecode with D8"}
 	return pr.RunExecutable(bc.javaExe(), args, nil)
 }
 
@@ -4044,7 +4044,7 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 		argsFileRef(argsFile),
 	}
 
-	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Shrinking bytecode with R8"}
 	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
 		return err
 	}

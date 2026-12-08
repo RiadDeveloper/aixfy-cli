@@ -112,7 +112,7 @@ func runXtendCompiler(compilerJars, projectCp []string, srcDirs []string, genDir
 			logFn(line)
 		}
 	}
-	pr := &utils.ProcessRunner{LogCallback: collecting}
+	pr := &utils.ProcessRunner{LogCallback: collecting, SlowNote: "Compiling Xtend sources"}
 	// No token here: this is the Eclipse-engine fallback, which
 	// runs third-party engine jars from the sync box, not our
 	// AixfyXtend driver.
@@ -159,7 +159,7 @@ func runAixfyXtendCompiler(driverJar string, projectCp []string, srcDirs []strin
 			logFn(line)
 		}
 	}
-	pr := &utils.ProcessRunner{LogCallback: collecting}
+	pr := &utils.ProcessRunner{LogCallback: collecting, SlowNote: "Compiling Xtend sources"}
 	// Token "xtend-driver": the AixfyXtend driver validates it on
 	// startup.
 	if err := pr.RunExecutableWithToken(javaExe, args, nil, jarsecurity.JarIDXtendDriver); err != nil {

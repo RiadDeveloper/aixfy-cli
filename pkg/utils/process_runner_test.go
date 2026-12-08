@@ -120,6 +120,74 @@ func TestTimeoutErrorNilWaitErrHasNoFormatVerb(t *testing.T) {
 	}
 }
 
+// SlowNote heartbeat (Item 14): a command that runs longer than
+// SlowAfter logs a "still working" line through LogCallback,
+// repeating every SlowAfter until it exits; a fast command logs
+// nothing extra, and without SlowNote a slow command logs nothing
+// either — probes and short commands stay byte-identical.
+func TestRunExecutableSlowNoteHeartbeat(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	pr := &ProcessRunner{
+		Timeout:   30 * time.Second,
+		SlowNote:  "Compiling Xtend sources",
+		SlowAfter: 200 * time.Millisecond,
+		LogCallback: func(line string) {
+			mu.Lock()
+			got = append(got, line)
+			mu.Unlock()
+		},
+	}
+	shell, args := sleepCmd(1)
+	if err := pr.RunExecutable(shell, args, nil); err != nil {
+		t.Fatalf("RunExecutable: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) < 2 {
+		t.Fatalf("heartbeat lines = %v, want at least 2 over a 1s run with a 200ms interval", got)
+	}
+	for _, line := range got {
+		if !strings.Contains(line, "Still working: Compiling Xtend sources") || !strings.Contains(line, "elapsed") {
+			t.Fatalf("heartbeat line = %q, want the step name and elapsed time", line)
+		}
+	}
+}
+
+func TestRunExecutableSlowNoteSilentWhenFast(t *testing.T) {
+	var got []string
+	pr := &ProcessRunner{
+		Timeout:     10 * time.Second,
+		SlowNote:    "Compiling Xtend sources",
+		SlowAfter:   200 * time.Millisecond,
+		LogCallback: func(line string) { got = append(got, line) },
+	}
+	shell, args := shellCmd("echo done", "echo done")
+	if err := pr.RunExecutable(shell, args, nil); err != nil {
+		t.Fatalf("RunExecutable: %v", err)
+	}
+	for _, line := range got {
+		if strings.Contains(line, "Still working") {
+			t.Fatalf("fast command logged a heartbeat: %v", got)
+		}
+	}
+}
+
+func TestRunExecutableNoSlowNoteNoHeartbeat(t *testing.T) {
+	var got []string
+	pr := &ProcessRunner{
+		Timeout:     30 * time.Second,
+		LogCallback: func(line string) { got = append(got, line) },
+	}
+	shell, args := sleepCmd(1)
+	if err := pr.RunExecutable(shell, args, nil); err != nil {
+		t.Fatalf("RunExecutable: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("lines without SlowNote = %v, want none", got)
+	}
+}
+
 // The non-nil case still wraps the process error.
 func TestTimeoutErrorWrapsWaitErr(t *testing.T) {
 	cause := errors.New("signal: killed")

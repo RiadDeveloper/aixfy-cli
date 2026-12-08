@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,82 @@ type ProcessRunner struct {
 	// non-empty ExtraFiles outright (C1-L3): the token pipe must
 	// be FD 3, and extra files would shift it.
 	ExtraFiles []*os.File
+	// SlowNote, when set, turns on the "still working" heartbeat
+	// for this command: if it runs longer than SlowAfter (default
+	// 30s) without finishing, a line naming the step and the
+	// elapsed time goes to LogCallback, repeating every SlowAfter
+	// until the command exits. The build's long JVM phases
+	// (Xtend/kotlinc, javac, R8/ProGuard, D8) print nothing while
+	// they work, so on a phone — where each takes minutes — the
+	// terminal sits on a static line and reads as stuck; the
+	// heartbeat only says the step is still running, never a fake
+	// percent-complete. Unset (empty) disables it, so probes and
+	// short commands stay byte-identical, and a nil LogCallback
+	// never gets a line.
+	SlowNote string
+	// SlowAfter is the heartbeat interval for a SlowNote command;
+	// 0 means the 30s default.
+	SlowAfter time.Duration
+}
+
+// defaultSlowAfter is the heartbeat interval when SlowAfter is
+// unset: long enough that no desktop build phase ever fires it
+// (R8 takes ~12-15s here), short enough that a phone build,
+// ~3-4x slower, reports within half a minute of going quiet.
+const defaultSlowAfter = 30 * time.Second
+
+// slowAfter is the heartbeat interval for this runner: 0 when
+// the heartbeat is off (no SlowNote, or a nil LogCallback is
+// checked by the caller).
+func (pr *ProcessRunner) slowAfter() time.Duration {
+	if pr.SlowNote == "" {
+		return 0
+	}
+	if pr.SlowAfter <= 0 {
+		return defaultSlowAfter
+	}
+	return pr.SlowAfter
+}
+
+// slowMessage is one heartbeat line: the step name plus the
+// elapsed time, rounded to whole seconds.
+func (pr *ProcessRunner) slowMessage(exe string, elapsed time.Duration) string {
+	what := pr.SlowNote
+	if what == "" {
+		what = "running " + filepath.Base(exe)
+	}
+	return fmt.Sprintf("Still working: %s (%s elapsed)", what, elapsed.Round(time.Second))
+}
+
+// waitWithHeartbeat waits for the drain goroutines (drained) or
+// the context deadline, logging a "still working" line through
+// LogCallback every slowAfter while a SlowNote command runs long
+// and silent. It reports whether the drain finished (true) or
+// the deadline fired first (false); the caller still owns
+// closing the pipes and reaping the child on the false path,
+// exactly as before.
+func (pr *ProcessRunner) waitWithHeartbeat(drained chan struct{}, ctx context.Context, exe string, start time.Time) bool {
+	after := pr.slowAfter()
+	if after <= 0 || pr.LogCallback == nil {
+		select {
+		case <-drained:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	ticker := time.NewTicker(after)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-drained:
+			return true
+		case <-ctx.Done():
+			return false
+		case tick := <-ticker.C:
+			pr.LogCallback(pr.slowMessage(exe, tick.Sub(start)))
+		}
+	}
 }
 
 // defaultProcessTimeout is the cap applied when Timeout is unset.
@@ -248,6 +325,7 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 	if afterStart != nil {
 		afterStart()
 	}
+	start := time.Now()
 
 	// Read output concurrently, and drain the readers BEFORE
 	// cmd.Wait(). Go's Wait closes the parent's pipe ends when it
@@ -282,9 +360,7 @@ func (pr *ProcessRunner) runExecutable(exe string, args []string, extraEnv []str
 		wg.Wait()
 		close(drained)
 	}()
-	select {
-	case <-drained:
-	case <-ctx.Done():
+	if !pr.waitWithHeartbeat(drained, ctx, exe, start) {
 		_ = stdoutPipe.Close()
 		_ = stderrPipe.Close()
 		<-drained
@@ -405,6 +481,7 @@ func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []strin
 	if afterStart != nil {
 		afterStart()
 	}
+	start := time.Now()
 	// The child holds its own dup of the write end now; close
 	// the parent's copy so the drain sees EOF when the child —
 	// and any grandchild it spawned — has closed the pipe.
@@ -421,9 +498,7 @@ func (pr *ProcessRunner) runCombined(exe string, args []string, extraEnv []strin
 		wg.Wait()
 		close(drained)
 	}()
-	select {
-	case <-drained:
-	case <-ctx.Done():
+	if !pr.waitWithHeartbeat(drained, ctx, exe, start) {
 		_ = pipeR.Close()
 		<-drained
 	}
