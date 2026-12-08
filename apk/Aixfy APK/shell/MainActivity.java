@@ -101,11 +101,19 @@ public class MainActivity extends Activity {
             ProjectInfo info = projects.get(position);
             try {
                 EditorActivity.start(MainActivity.this, info.dir);
-            } catch (RuntimeException e) {
-                // A failed open stays on the home list, with the cause logged.
+            } catch (Throwable e) {
+                // A failed open stays on the home list, with the
+                // cause logged. Throwable, not RuntimeException:
+                // if EditorActivity itself fails to load (an
+                // Error from a failed static initializer), the
+                // start call throws before onCreate ever runs,
+                // and the user still deserves the cause on
+                // screen instead of a crash.
                 CrashLog.log(MainActivity.this, e);
                 Toast.makeText(MainActivity.this,
-                        R.string.editor_open_failed, Toast.LENGTH_LONG).show();
+                        getString(R.string.editor_open_failed)
+                                + " (" + CrashLog.shortCauseChain(e) + ")",
+                        Toast.LENGTH_LONG).show();
             }
         });
         // Long-press: Git view and terminal for this project (the tap

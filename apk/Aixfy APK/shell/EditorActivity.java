@@ -198,8 +198,13 @@ public class EditorActivity extends Activity {
             CrashLog.log(this, t);
             if (!(t instanceof MissingViewException)) {
                 // requireView already toasted for a missing view.
+                // The cause chain is the diagnosis: a bare class
+                // name says nothing when the failure is an
+                // ExceptionInInitializerError (real cause nested)
+                // or a NoClassDefFoundError (missing class is the
+                // message, not the name).
                 Toast.makeText(this, getString(R.string.editor_open_failed)
-                        + " (" + t.getClass().getSimpleName() + ")", Toast.LENGTH_LONG).show();
+                        + " (" + CrashLog.shortCauseChain(t) + ")", Toast.LENGTH_LONG).show();
             }
             finish();
         }

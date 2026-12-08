@@ -532,6 +532,103 @@ func TestPackageApkAapt2Libs(t *testing.T) {
 // step, (d) files under apk/. Anything elsewhere means APK
 // code leaked into the core CLI, and deleting the APK folder +
 // the seam files would no longer remove it cleanly.
+// TestPackageApkDexComplete_AllPresent passes when every
+// javac class has a dex def: the happy path the build must
+// take every time.
+func TestPackageApkDexComplete_AllPresent(t *testing.T) {
+	classesDir := t.TempDir()
+	dexDir := t.TempDir()
+	classFiles := writeTestClassFiles(t, classesDir,
+		"com/riaddeveloper/aixfy/EditorActivity.class",
+		"com/riaddeveloper/aixfy/EditorActivity$1.class",
+		"com/riaddeveloper/aixfy/R$string.class",
+	)
+	dex := buildTestDex(t,
+		[]string{"com.riaddeveloper.aixfy.EditorActivity", "com.riaddeveloper.aixfy.EditorActivity$1", "com.riaddeveloper.aixfy.R$string"},
+		[]string{"java.lang.Object"},
+	)
+	if err := os.WriteFile(filepath.Join(dexDir, "classes.dex"), dex, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyPackageApkDexComplete(classFiles, classesDir, dexDir); err != nil {
+		t.Fatalf("verifyPackageApkDexComplete: %v", err)
+	}
+}
+
+// TestPackageApkDexComplete_MissingClassFails fails loudly
+// naming the class D8 dropped — the exact failure the check
+// exists to catch before the APK ships.
+func TestPackageApkDexComplete_MissingClassFails(t *testing.T) {
+	classesDir := t.TempDir()
+	dexDir := t.TempDir()
+	classFiles := writeTestClassFiles(t, classesDir,
+		"com/riaddeveloper/aixfy/EditorActivity.class",
+		"com/riaddeveloper/aixfy/SyntaxHighlighter.class",
+	)
+	dex := buildTestDex(t,
+		[]string{"com.riaddeveloper.aixfy.EditorActivity"},
+		[]string{"java.lang.Object"},
+	)
+	if err := os.WriteFile(filepath.Join(dexDir, "classes.dex"), dex, 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := verifyPackageApkDexComplete(classFiles, classesDir, dexDir)
+	if err == nil {
+		t.Fatal("verifyPackageApkDexComplete passed with SyntaxHighlighter missing from the dex")
+	}
+	if !strings.Contains(err.Error(), "com.riaddeveloper.aixfy.SyntaxHighlighter") {
+		t.Fatalf("error %q does not name the missing class", err)
+	}
+}
+
+// TestPackageApkDexComplete_NoDexFails: D8 writing nothing
+// is a build failure, not an empty APK.
+func TestPackageApkDexComplete_NoDexFails(t *testing.T) {
+	classesDir := t.TempDir()
+	dexDir := t.TempDir()
+	classFiles := writeTestClassFiles(t, classesDir,
+		"com/riaddeveloper/aixfy/EditorActivity.class",
+	)
+	if err := verifyPackageApkDexComplete(classFiles, classesDir, dexDir); err == nil {
+		t.Fatal("verifyPackageApkDexComplete passed with no dex file at all")
+	}
+}
+
+// TestMissingDexClasses_SortedAndComplete: the missing list
+// is sorted and holds every absent class, so the error names
+// them all deterministically.
+func TestMissingDexClasses_SortedAndComplete(t *testing.T) {
+	missing := missingDexClasses(
+		[]string{"com.example.B", "com.example.A", "com.example.C"},
+		map[string]bool{"com.example.B": true},
+	)
+	if len(missing) != 2 || missing[0] != "com.example.A" || missing[1] != "com.example.C" {
+		t.Fatalf("missing = %v, want [com.example.A com.example.C]", missing)
+	}
+	if got := missingDexClasses([]string{"com.example.A"}, map[string]bool{"com.example.A": true}); len(got) != 0 {
+		t.Fatalf("missing = %v, want none", got)
+	}
+}
+
+// writeTestClassFiles creates empty .class files at the given
+// paths under dir (only the paths matter: the check derives
+// class names from them) and returns their absolute paths.
+func writeTestClassFiles(t *testing.T, dir string, rels ...string) []string {
+	t.Helper()
+	out := make([]string, 0, len(rels))
+	for _, rel := range rels {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte{0xCA, 0xFE, 0xBA, 0xBE}, 0644); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, path)
+	}
+	return out
+}
+
 func TestPackageApkSeam(t *testing.T) {
 	root := packageApkRepoRoot(t)
 	needles := []string{"packageApk", "package-apk", "Aixfy APK"}

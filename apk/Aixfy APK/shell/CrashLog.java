@@ -62,6 +62,46 @@ public final class CrashLog {
         });
     }
 
+    /**
+     * Short, screenshot-readable description of a failure: the
+     * exception's simple name and message, plus the first two
+     * causes the same way ("Caused by: ..."). A
+     * NoClassDefFoundError names the missing class in its
+     * message, and an ExceptionInInitializerError carries its
+     * real failure only as its cause — without the chain the
+     * Toast says nothing actionable. Each message is collapsed
+     * to one line and truncated to ~120 characters so the whole
+     * Toast still fits in a screenshot.
+     */
+    public static String shortCauseChain(Throwable throwable) {
+        if (throwable == null) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        appendCause(out, throwable);
+        Throwable cause = throwable.getCause();
+        int shown = 0;
+        while (cause != null && shown < 2) {
+            out.append(" — Caused by: ");
+            appendCause(out, cause);
+            cause = cause.getCause();
+            shown++;
+        }
+        return out.toString();
+    }
+
+    private static void appendCause(StringBuilder out, Throwable throwable) {
+        out.append(throwable.getClass().getSimpleName());
+        String message = throwable.getMessage();
+        if (message != null && !message.isEmpty()) {
+            message = message.replaceAll("\\s+", " ").trim();
+            if (message.length() > 120) {
+                message = message.substring(0, 120) + "…";
+            }
+            out.append(": ").append(message);
+        }
+    }
+
     /** Appends a throwable (timestamp + full stack trace) to the log. */
     public static void log(Context context, Throwable throwable) {
         if (throwable == null) {

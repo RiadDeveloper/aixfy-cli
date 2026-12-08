@@ -707,6 +707,80 @@ func verifyPackageApk(tools *apkTools, manifest *packageApkManifest, versionCode
 	return nil
 }
 
+// verifyPackageApkDexComplete checks that every .class file
+// javac produced has a matching class def in the dex files D8
+// wrote to dexDir — and fails loudly naming every missing
+// class. D8 does no shrinking in this pipeline, so any class
+// absent from the dex is a build defect, not a size decision;
+// on the phone it would surface only as a
+// NoClassDefFoundError the first time the editor touches that
+// class. The check reuses the pure-Go dex parser in dex.go, so
+// it runs identically in this sandbox and on any release
+// machine — no dexdump or other build-tools binary needed.
+func verifyPackageApkDexComplete(classFiles []string, classesDir, dexDir string) error {
+	expected := make([]string, 0, len(classFiles))
+	for _, path := range classFiles {
+		rel, err := filepath.Rel(classesDir, path)
+		if err != nil {
+			return fmt.Errorf("cannot make class file %s relative to %s: %v", path, classesDir, err)
+		}
+		name, ok := classNameFromZipEntry(filepath.ToSlash(rel))
+		if !ok {
+			continue
+		}
+		expected = append(expected, name)
+	}
+	inDex, err := dexClassesInDir(dexDir)
+	if err != nil {
+		return err
+	}
+	if missing := missingDexClasses(expected, inDex); len(missing) > 0 {
+		return fmt.Errorf("D8 dropped %d of %d javac classes from the dex — the APK would crash with NoClassDefFoundError on first use of: %s", len(missing), len(expected), strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// dexClassesInDir reads every *.dex in dir and returns the
+// union of the classes they define.
+func dexClassesInDir(dexDir string) (map[string]bool, error) {
+	dexes, err := filepath.Glob(filepath.Join(dexDir, "*.dex"))
+	if err != nil {
+		return nil, fmt.Errorf("cannot list dex files in %s: %v", dexDir, err)
+	}
+	if len(dexes) == 0 {
+		return nil, fmt.Errorf("no dex file in %s — D8 wrote nothing", dexDir)
+	}
+	sort.Strings(dexes)
+	out := make(map[string]bool)
+	for _, dex := range dexes {
+		data, err := os.ReadFile(dex)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read dex %s: %v", dex, err)
+		}
+		names, err := dexClassNames(data)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read dex %s: %v", dex, err)
+		}
+		for name := range names {
+			out[name] = true
+		}
+	}
+	return out, nil
+}
+
+// missingDexClasses returns the sorted expected classes that
+// no dex defines.
+func missingDexClasses(expected []string, inDex map[string]bool) []string {
+	var missing []string
+	for _, name := range expected {
+		if !inDex[name] {
+			missing = append(missing, name)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
 // findPackageApkModuleRoot finds the CLI module root (the dir
 // holding go.mod) by walking up from the working directory,
 // then from the running binary's directory. The Android binary
@@ -1198,6 +1272,16 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	d8Args = append(d8Args, classFiles...)
 	if err := runTool(tools.java, d8Args, javaEnv); err != nil {
 		return "", fmt.Errorf("D8 failed while dexing the shell app: %v", err)
+	}
+
+	// 4b. DEX completeness: every .class javac produced must
+	// have a matching class def in the dex D8 just wrote. D8
+	// does no shrinking here, so a class going missing would
+	// be silent — and on the phone it surfaces only as a
+	// NoClassDefFoundError when the editor first touches that
+	// class. Fail the build loudly, naming the missing class.
+	if err := verifyPackageApkDexComplete(classFiles, classesDir, dexDir); err != nil {
+		return "", err
 	}
 
 	// 5. Assemble, zipalign (pure Go), sign.
