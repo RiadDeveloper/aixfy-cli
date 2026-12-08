@@ -1363,7 +1363,7 @@ func locateApkToolsForGOOS(fs *services.FileService, lib *services.LibService, g
 		// app bundles no build-tools/ — so `aixfy apk` could
 		// never run on the phone while the external tool was
 		// required. Fall back to the pure-Go aligner in
-		// zipalign.go, already proven by package-apk, which
+		// zipalign.go, already proven by the command that
 		// ships the app itself aligned with it. Desktop keeps
 		// the loud failure: a missing zipalign there means
 		// the SDK build-tools are not installed.
@@ -1667,7 +1667,7 @@ func runToolOutput(exe string, args []string, extraEnv []string) (string, error)
 // all, so the Go aligner is the only way `aixfy apk` runs there.
 // The Go aligner produces the same 4-byte alignment (16 KB for
 // stored .so files) as `zipalign -f 4`, and it is already proven
-// by package-apk, which ships the app itself aligned with it.
+// by the command that ships the app itself aligned with it.
 func alignApk(tools *apkTools, unsignedApk, alignedApk string, javaEnv []string) error {
 	if tools.goZipalign {
 		return zipAlignFile(unsignedApk, alignedApk)
