@@ -540,12 +540,12 @@ func (fs *FileService) javaHomeDirWithOverride(override string) (string, error) 
 			if _, err := os.Stat(filepath.Join(jdk, "lib", "server", "libjvm.so")); err == nil {
 				return jdk, nil
 			}
-			return "", fmt.Errorf("bundled OpenJDK at %q has no lib/server/libjvm.so — the Android bundle is incomplete", jdk)
+			return "", fmt.Errorf("bundled OpenJDK at %q has no lib/server/libjvm.so — the app bundle is only partly extracted; wait for setup to finish and try again (if it keeps failing, free some storage and reopen the app so setup re-extracts it)", jdk)
 		}
 		if v := strings.TrimSpace(os.Getenv("AIXFY_JDK_HOME")); v != "" {
-			return "", fmt.Errorf("AIXFY_JDK_HOME %q is not a directory — the Android bundle's OpenJDK is missing", v)
+			return "", fmt.Errorf("AIXFY_JDK_HOME %q is not a directory — the app bundle's OpenJDK is missing; wait for setup to finish and try again", v)
 		}
-		return "", fmt.Errorf("no bundled OpenJDK found — the Android bundle is incomplete (set AIXFY_JDK_HOME to the bundled JDK, or ship jdk/ under the tool tree)")
+		return "", fmt.Errorf("no bundled OpenJDK found — the app setup has not finished extracting the CLI bundle yet (or extraction failed); wait for setup to finish and try again; if it keeps failing, free some storage and reopen the app")
 	}
 
 	// A project-level `java_home` wins over everything: it pins the JDK
@@ -595,6 +595,19 @@ func (fs *FileService) javaHomeDirWithOverride(override string) (string, error) 
 	}
 
 	return fs.jdkHomeFromPATH()
+}
+
+// JavaHomeErrorText renders a JavaHomeDir failure the way the user
+// can act on it. On Android java_home is ignored entirely (the
+// bundled JDK is the JDK), so a failure there is never about
+// aixfy.yml -- return the error as-is instead of blaming the
+// config. On desktop the failure is about the configured
+// java_home, so keep the prefix.
+func (fs *FileService) JavaHomeErrorText(err error) string {
+	if runtime.GOOS == "android" {
+		return err.Error()
+	}
+	return "Invalid java_home in aixfy.yml: " + err.Error()
 }
 
 // jdkHomeFromPATH resolves the JDK from the `java` on PATH: the JDK

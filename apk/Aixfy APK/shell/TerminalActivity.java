@@ -304,7 +304,9 @@ public class TerminalActivity extends Activity {
         // (No line when setup finished -- or while MainActivity's
         // background setup is still running, when there is no failure
         // recorded yet and the marker is simply not there yet.)
-        if (!TermuxSetup.isSetupComplete(this)) {
+        // isReady, not isSetupComplete: the marker alone can lie --
+        // a current marker with a missing bundle must warn too.
+        if (!TermuxSetup.isReady(this)) {
             String reason = TermuxSetup.setupFailureReason(this);
             if (reason != null) {
                 terminalView.appendLine("Setup not finished: " + reason
@@ -496,6 +498,12 @@ public class TerminalActivity extends Activity {
     }
 
     private void runCliStreaming(String[] args, boolean isCopy, String[] shownArgs) {
+        // The CLI bridge ensures setup (and waits for it) before
+        // starting; say so, or a first-run build looks stuck in
+        // silence while a ~400 MB bundle extracts.
+        if (!TermuxSetup.isReady(TerminalActivity.this)) {
+            postLine("Aixfy setup is not finished yet — extracting the tools, please wait...");
+        }
         Process proc;
         try {
             proc = CliBridge.runCli(TerminalActivity.this, args, workDir,

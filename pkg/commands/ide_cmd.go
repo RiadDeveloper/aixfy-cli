@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"aixfy/pkg/config"
@@ -312,8 +313,11 @@ func (c *IdeCommand) Run() int {
 	// on instead; the editor files are still generated, just without
 	// a java.home setting.
 	if _, err := c.fs.JavaHomeDir(); err != nil {
-		if strings.TrimSpace(cfg.JavaHome) != "" {
-			c.lgr.Err("Invalid java_home in aixfy.yml: " + err.Error())
+		// On Android java_home is ignored entirely (the bundled JDK
+		// is the JDK), so a set java_home must never hard-fail `ide`
+		// there -- warn and carry on like the unset case.
+		if runtime.GOOS != "android" && strings.TrimSpace(cfg.JavaHome) != "" {
+			c.lgr.Err(c.fs.JavaHomeErrorText(err))
 			return 1
 		}
 		c.lgr.Warn("No JDK found (" + err.Error() + ") — editor files will be generated without a java.home setting.")

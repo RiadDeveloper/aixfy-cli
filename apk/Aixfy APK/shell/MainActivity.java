@@ -61,6 +61,10 @@ public class MainActivity extends Activity {
     private static final int REQ_NOTIF_PERMISSION = 1002;
     private static final int REQ_STORAGE_SETTINGS = 1003;
     private static final int REQ_MIGRATE_PICK = 1004;
+    private static final int REQ_STORAGE_PERMISSION = 1005;
+
+    /** True once the Android 7-10 storage permission has been asked for. */
+    private static final String KEY_STORAGE_PERM_ASKED = "storage_perm_asked";
 
     private View onboardingView;
     private View homeView;
@@ -216,11 +220,16 @@ public class MainActivity extends Activity {
     // Step 1 — storage
     // ------------------------------------------------------------------
 
-    static boolean hasStorageAccess() {
+    private boolean hasStorageAccess() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return Environment.isExternalStorageManager();
         }
-        return Environment.getExternalStorageState().equals(Environment.MEDIA_MOUNTED);
+        // Android 7-10: shared storage needs the runtime storage
+        // permission. MEDIA_MOUNTED alone never granted access, so
+        // the old check passed onboarding and every file write then
+        // failed with EACCES.
+        return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
     }
 
     private void openStorageSettings() {
@@ -232,6 +241,18 @@ public class MainActivity extends Activity {
                 intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
             }
         } else {
+            // Android 7-10: ask for the runtime permission directly.
+            // Once asked and denied, the system stops showing the
+            // prompt, so send the user to the app-details page
+            // where the toggle lives instead of asking into silence.
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            if (!prefs.getBoolean(KEY_STORAGE_PERM_ASKED, false)) {
+                prefs.edit().putBoolean(KEY_STORAGE_PERM_ASKED, true).apply();
+                requestPermissions(
+                        new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                        REQ_STORAGE_PERMISSION);
+                return;
+            }
             intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
             intent.setData(Uri.parse("package:" + getPackageName()));
         }
@@ -269,6 +290,11 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_NOTIF_PERMISSION) {
             refreshNotifStep();
+        } else if (requestCode == REQ_STORAGE_PERMISSION) {
+            // Granted or denied, the storage step re-evaluates: a
+            // grant moves onboarding on, a denial leaves the step
+            // enabled (the next tap opens app-details settings).
+            refreshState();
         }
     }
 

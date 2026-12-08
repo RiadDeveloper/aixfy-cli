@@ -117,3 +117,18 @@ func TestResolveLibPathJDKMissingFails(t *testing.T) {
 		t.Errorf("ResolveLibPath(\"platform/android-36/android.jar\") = %q, %v, want the android-36 jar even without jdk/", got, ok)
 	}
 }
+
+// JavaHomeErrorText must blame aixfy.yml on desktop (where java_home
+// is the JDK) and never on Android (where java_home is ignored and
+// the bundled JDK is the JDK): the phone used to fail builds with
+// "Invalid java_home in aixfy.yml: no bundled OpenJDK found" for a
+// bundle that was never extracted. The Android branch (bare error)
+// cannot run on linux -- the phone test verifies it.
+func TestJavaHomeErrorText(t *testing.T) {
+	fs := newFileServiceWithHome(t, t.TempDir())
+	err := fs.JavaHomeErrorText(os.ErrNotExist)
+	want := "Invalid java_home in aixfy.yml: " + os.ErrNotExist.Error()
+	if err != want {
+		t.Errorf("JavaHomeErrorText = %q, want %q", err, want)
+	}
+}

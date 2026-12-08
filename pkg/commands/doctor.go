@@ -292,10 +292,10 @@ func (d *DoctorCommand) checkAndroid() doctorCheck {
 	name := "Bundled OpenJDK + JVM bridge"
 	jdk := d.fs.BundledJDKHome()
 	if jdk == "" {
-		return doctorCheck{name, "fail", "no bundled OpenJDK found (looked for jdk/ under the tool tree, AIXFY_JDK_HOME)", "Reinstall the app — the Android bundle must contain the bundled OpenJDK under jdk/."}
+		return doctorCheck{name, "fail", "no bundled OpenJDK found (looked for jdk/ under the tool tree, AIXFY_JDK_HOME)", "Reopen the app so setup re-extracts the CLI bundle (it retries on every launch, and every CLI command ensures the bundle first); if it keeps failing, free some storage and reinstall the app."}
 	}
 	if _, err := os.Stat(filepath.Join(jdk, "lib", "server", "libjvm.so")); err != nil {
-		return doctorCheck{name, "fail", "bundled OpenJDK at " + jdk + " has no lib/server/libjvm.so", "Reinstall the app — the Android bundle's OpenJDK is incomplete."}
+		return doctorCheck{name, "fail", "bundled OpenJDK at " + jdk + " has no lib/server/libjvm.so", "Reopen the app so setup re-extracts the CLI bundle; if it keeps failing, free some storage and reinstall the app."}
 	}
 	runner := d.fs.JavaExe()
 	if _, err := os.Stat(runner); err != nil {

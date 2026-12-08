@@ -605,7 +605,7 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	// with the wrong JDK. A bad path must stop the build here, loudly.
 	if _, err := bc.fs.JavaHomeDir(); err != nil {
 		bc.lgr.StopTask(false)
-		bc.lgr.Err("Invalid java_home in aixfy.yml: " + err.Error())
+		bc.lgr.Err(bc.fs.JavaHomeErrorText(err))
 		bc.logFinalLine(false)
 		return 1
 	}

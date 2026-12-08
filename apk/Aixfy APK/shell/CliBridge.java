@@ -325,6 +325,21 @@ public final class CliBridge {
                     + "(expected libaixfy.so in the native library directory)");
         }
 
+        // Self-heal before starting: a missing or half-extracted CLI
+        // bundle used to fail every build with "no bundled OpenJDK
+        // found" until the user reopened the app. Ensure the bundle
+        // is in place first; when MainActivity's background setup is
+        // still extracting, this waits for it (same lock) instead of
+        // racing it. Runs on the caller's background thread -- never
+        // the UI thread: the terminal uses an executor, and the
+        // listener form below spawns its own thread.
+        try {
+            TermuxSetup.ensureBundleReady(ctx, null);
+        } catch (IOException e) {
+            throw new IOException("Aixfy setup has not finished: " + e.getMessage()
+                    + " Wait for setup to finish, or free some storage and reopen the app.", e);
+        }
+
         List<String> command = new ArrayList<>();
         command.add(binary.getAbsolutePath());
         if (args != null) {

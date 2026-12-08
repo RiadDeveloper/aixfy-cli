@@ -466,7 +466,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		// back to the system JDK and building with the wrong one.
 		if _, err := dc.fs.JavaHomeDir(); err != nil {
 			dc.lgr.StopTask(false)
-			dc.lgr.Err("Invalid java_home in aixfy.yml: " + err.Error())
+			dc.lgr.Err(dc.fs.JavaHomeErrorText(err))
 			return 1
 		}
 	}

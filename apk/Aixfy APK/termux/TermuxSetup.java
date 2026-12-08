@@ -150,6 +150,97 @@ public final class TermuxSetup {
         "aixfy-android-bundle.manifest.json", "aixfy-android-bundle.manifest.json.sig",
     };
 
+    /**
+     * Files that must exist for the extracted CLI bundle to be
+     * usable. The versionCode markers (.bundle-version, .setup-ok)
+     * used to be the only proof setup had finished -- but a marker
+     * says nothing about the files: on 2026-12-09 a phone showed
+     * both markers current for versionCode 2 while jdk/ was gone
+     * (a re-extraction after the reinstall had deleted the old
+     * tree and then failed), and every build died with "no bundled
+     * OpenJDK found" while the app insisted setup was done. The
+     * markers are a shortcut, never the truth: these sentinels
+     * are checked on the marker-hit path and after every
+     * extraction, and a missing one re-extracts.
+     */
+    private static final String[] BUNDLE_SENTINELS = {
+        "jdk/lib/server/libjvm.so",
+        "platform/android-36/android.jar",
+        "tools/aixfy-processor.jar",
+        "aixfy",
+    };
+
+    /** True when the extracted CLI bundle has every file a build needs. */
+    public static boolean isBundleComplete(File filesDir) {
+        for (String rel : BUNDLE_SENTINELS) {
+            if (!new File(filesDir, rel).isFile()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * True when setup is done AND the bundle is actually on disk.
+     * This is the check the terminal and the CLI bridge use: the
+     * .setup-ok marker alone can lie (see BUNDLE_SENTINELS).
+     */
+    public static boolean isReady(Context ctx) {
+        return isSetupComplete(ctx) && isBundleComplete(ctx.getFilesDir());
+    }
+
+    /** Free-space headroom kept above the bundle's own footprint. */
+    private static final long SETUP_FREE_SPACE_MARGIN_BYTES = 64L * 1024L * 1024L;
+
+    /** Total uncompressed size of a staged bundle zip's entries. */
+    private static long zipUncompressedBytes(File zipFile) throws IOException {
+        long total = 0;
+        java.util.zip.ZipFile zf = new java.util.zip.ZipFile(zipFile);
+        try {
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries =
+                    zf.entries();
+            while (entries.hasMoreElements()) {
+                long size = entries.nextElement().getSize();
+                if (size > 0) {
+                    total += size;
+                }
+            }
+        } finally {
+            zf.close();
+        }
+        return total;
+    }
+
+    /** Total size of files under the given top-level entries, or 0 when absent. */
+    private static long sizeOfEntries(File filesDir, String[] entries) {
+        long total = 0;
+        for (String entry : entries) {
+            total += sizeOf(new File(filesDir, entry));
+        }
+        return total;
+    }
+
+    private static long sizeOf(File f) {
+        if (f == null || !f.exists()) {
+            return 0;
+        }
+        if (f.isFile()) {
+            return f.length();
+        }
+        long total = 0;
+        File[] children = f.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                total += sizeOf(child);
+            }
+        }
+        return total;
+    }
+
+    private static String mb(long bytes) {
+        return String.valueOf(bytes / (1024L * 1024L));
+    }
+
     private TermuxSetup() {
     }
 
@@ -242,12 +333,25 @@ public final class TermuxSetup {
      * fails with "no bundled OpenJDK found".
      *
      * <p>Skipped when the marker file already holds this APK's
-     * versionCode. On an app update the pure tool entries are deleted
+     * versionCode AND the bundle files are actually on disk
+     * (see {@link #isBundleComplete}): a current marker with
+     * missing files re-extracts instead of trusting the marker.
+     * On an app update the pure tool entries are deleted
      * first and the bundle is re-extracted; {@code dependencies/},
      * {@code cache/} and {@code temp/} are user data after first use
      * and are NEVER deleted here. The marker is written LAST, so a
      * half-finished extraction leaves no marker and the next start
      * retries it.
+     *
+     * <p>A failed extraction used to leave the phone worse than
+     * before: the old tree was deleted first, so a disk-full or
+     * interrupted run destroyed a working JDK and left nothing.
+     * The zip is therefore staged first and the free space is
+     * checked against the staged zip plus the extracted tree
+     * (minus the old tree, which is about to be deleted) BEFORE
+     * anything is deleted -- a doomed extraction now fails with
+     * the old tree still intact and a message naming the
+     * megabytes needed.
      */
     public static void installCliBundle(Context ctx, ProgressListener listener)
             throws IOException {
@@ -257,34 +361,86 @@ public final class TermuxSetup {
         if (version > 0 && marker.isFile()) {
             String saved = readSmallFile(marker);
             if (saved != null && saved.trim().equals(String.valueOf(version))) {
-                return; // already the current bundle
+                if (isBundleComplete(filesDir)) {
+                    return; // already the current bundle, files prove it
+                }
+                if (listener != null) {
+                    listener.onProgress("Bundle marker is current but files "
+                            + "are missing — re-extracting the CLI bundle...");
+                }
             }
         }
         if (listener != null) {
             listener.onProgress("Extracting CLI bundle...");
         }
-        // Re-extracting over an old tree would leave stale files behind
-        // (entries removed from a newer bundle), so the pure tool
-        // entries go first. User data -- dependencies/, cache/, temp/
-        // -- is never touched; on a first install these deletes are
-        // no-ops because the entries do not exist yet.
-        for (String entry : BUNDLE_TOOL_ENTRIES) {
-            deleteRecursively(new File(filesDir, entry));
-        }
         // The asset stream can only be read once, but the Unix modes
         // live in the zip central directory, which is read separately
         // from the entries -- so stage the zip as a file first (same
-        // pattern as the bootstrap path in setupIfNeeded).
+        // pattern as the bootstrap path in setupIfNeeded). Staging
+        // happens BEFORE the old tree is touched, so a failure here
+        // (or in the space check below) leaves a working tree alone.
+        // The bundle zip lives inside the APK, so the APK itself is
+        // an upper bound on its size: refuse early with a clear
+        // message instead of dying mid-copy with a bare I/O error.
+        long apkBytes = 0;
+        try {
+            String apkPath = ctx.getApplicationInfo().sourceDir;
+            if (apkPath != null) {
+                apkBytes = new File(apkPath).length();
+            }
+        } catch (RuntimeException ignored) {
+            // Unknown size: the precise check after staging still applies.
+        }
+        if (apkBytes > 0 && filesDir.getUsableSpace()
+                < apkBytes + SETUP_FREE_SPACE_MARGIN_BYTES) {
+            throw new IOException("Not enough free storage to extract "
+                    + "the CLI bundle: need about " + mb(apkBytes
+                    + SETUP_FREE_SPACE_MARGIN_BYTES)
+                    + " MB free, have about " + mb(filesDir.getUsableSpace())
+                    + " MB. Free some storage and reopen the app to retry.");
+        }
         File bundleZip = new File(filesDir, "aixfy-android-bundle.zip");
         copyAsset(ctx, BUNDLE_ASSET, bundleZip);
-        Map<String, Integer> modes = readZipModes(bundleZip);
-        InputStream in = new FileInputStream(bundleZip);
         try {
-            extractZip(in, filesDir, modes);
+            long extractedBytes = zipUncompressedBytes(bundleZip);
+            // The old tree is deleted below, freeing its size; count
+            // it as space we will have, not space we need.
+            long refundable = sizeOfEntries(filesDir, BUNDLE_TOOL_ENTRIES);
+            long need = bundleZip.length() + extractedBytes
+                    + SETUP_FREE_SPACE_MARGIN_BYTES;
+            long have = filesDir.getUsableSpace() + refundable;
+            if (have < need) {
+                throw new IOException("Not enough free storage to extract "
+                        + "the CLI bundle: need about " + mb(need)
+                        + " MB free, have about " + mb(have)
+                        + " MB. Free some storage and reopen the app to retry.");
+            }
+            // Re-extracting over an old tree would leave stale files behind
+            // (entries removed from a newer bundle), so the pure tool
+            // entries go first. User data -- dependencies/, cache/, temp/
+            // -- is never touched; on a first install these deletes are
+            // no-ops because the entries do not exist yet.
+            for (String entry : BUNDLE_TOOL_ENTRIES) {
+                deleteRecursively(new File(filesDir, entry));
+            }
+            Map<String, Integer> modes = readZipModes(bundleZip);
+            InputStream in = new FileInputStream(bundleZip);
+            try {
+                extractZip(in, filesDir, modes);
+            } finally {
+                in.close();
+            }
         } finally {
-            in.close();
+            bundleZip.delete();
         }
-        bundleZip.delete();
+        // The extraction returned without an exception, but that only
+        // proves the zip was readable -- prove the files landed before
+        // the marker claims success, or the next launch trusts a lie.
+        if (!isBundleComplete(filesDir)) {
+            throw new IOException("CLI bundle extraction finished but files "
+                    + "are missing (jdk/ not found) — the bundle is "
+                    + "incomplete. Reopen the app to retry.");
+        }
         if (version > 0) {
             FileOutputStream os = new FileOutputStream(marker);
             try {
@@ -450,6 +606,28 @@ public final class TermuxSetup {
     }
 
     /**
+     * Ensures the CLI bundle is usable before any CLI command runs.
+     * Returns immediately when setup already completed for this
+     * version AND the bundle files are on disk; otherwise runs the
+     * full setup now, on the caller's (background) thread. This is
+     * the self-heal for a missing JDK: a build used to fail with
+     * "no bundled OpenJDK found" while setup had silently failed
+     * or was still running, and the only cure was reopening the
+     * app. Now the next command fixes the bundle itself instead.
+     * Synchronized with {@link #setupIfNeeded}: when MainActivity's
+     * background setup is still extracting, a CLI call waits for
+     * it instead of racing it (and re-checks the markers after,
+     * so it returns fast when the other thread finished).
+     */
+    public static synchronized void ensureBundleReady(Context ctx,
+            ProgressListener listener) throws IOException {
+        if (isSetupComplete(ctx) && isBundleComplete(ctx.getFilesDir())) {
+            return;
+        }
+        setupIfNeeded(ctx, listener);
+    }
+
+    /**
      * Installs the prefix if {@link #isInstalled} is false, then
      * finishes setup WITHOUT exec'ing anything from the prefix.
      * Safe to call on every app start: when the setup marker
@@ -479,7 +657,7 @@ public final class TermuxSetup {
      * copied here; the other tools cannot be installed on the phone
      * at all (known limitation, see the class doc).
      */
-    public static void setupIfNeeded(Context ctx, ProgressListener listener)
+    public static synchronized void setupIfNeeded(Context ctx, ProgressListener listener)
             throws IOException {
         // The template is version-marked, so this is a no-op after
         // the first extraction for each app version.

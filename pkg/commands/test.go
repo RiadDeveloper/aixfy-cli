@@ -131,7 +131,7 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 	}
 	tc.fs.SetJavaHome(cfg.JavaHome)
 	if _, err := tc.fs.JavaHomeDir(); err != nil {
-		tc.lgr.Err("Invalid java_home in aixfy.yml: " + err.Error())
+		tc.lgr.Err(tc.fs.JavaHomeErrorText(err))
 		return 1
 	}
 
