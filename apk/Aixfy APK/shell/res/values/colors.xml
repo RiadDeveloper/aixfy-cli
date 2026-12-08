@@ -43,4 +43,15 @@
     <color name="aixfy_editor_gutter_text">#79747E</color>
     <color name="aixfy_editor_text">#1D1B20</color>
     <color name="aixfy_editor_selection">#E4DBFF</color>
+    <color name="aixfy_editor_current_line">#F2EEFB</color>
+    <color name="aixfy_editor_bracket_match">#E4DBFF</color>
+    <color name="aixfy_editor_find_match">#E4DBFF</color>
+    <color name="aixfy_editor_find_current">#FFD54F</color>
+
+    <!-- Syntax highlighting -->
+    <color name="aixfy_syntax_keyword">#6D28D9</color>
+    <color name="aixfy_syntax_string">#1B7A3D</color>
+    <color name="aixfy_syntax_comment">#79747E</color>
+    <color name="aixfy_syntax_number">#B45309</color>
+    <color name="aixfy_syntax_annotation">#0E7490</color>
 </resources>

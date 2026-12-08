@@ -4,36 +4,59 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
- * Project editor: a recursive file tree, a small monospace editor with a
- * line-number gutter, and a Build button that hands off to the terminal.
+ * VS Code-style project editor: collapsible file tree, multi-file tabs
+ * with dirty dots + session restore, span-based syntax highlighting,
+ * auto-indent + bracket auto-close + bracket matching, an extra-keys
+ * row, find/replace, quick open, go to line, project-wide search,
+ * word + snippet completion, undo/redo, and a Problems panel fed by
+ * {@code aixfy check} / build output (see {@link ProblemStore}).
  *
  * <p>Plain framework widgets only (no androidx/RecyclerView — see
  * DESIGN.md). Files are read as UTF-8 text; binary files are refused
  * rather than mangled. Generated / VCS trees ({@code .git},
  * {@code .AIXFY}, {@code build}) are hidden from the tree.</p>
+ *
+ * <p>Settings wired in here (all read through {@link AppSettings}):
+ * editor font size, tab size, line numbers, word wrap, auto-save
+ * (via {@link AutosaveHelper}) and theme (via
+ * {@code attachBaseContext} + recreate on change, like MainActivity).
+ * Auto-save is ON by default; the manual Save button stays as well.</p>
  */
 public class EditorActivity extends Activity {
 
@@ -51,30 +74,106 @@ public class EditorActivity extends Activity {
 
     /** Max file size the editor will open (1 MB — editing is for sources). */
     private static final long MAX_EDITABLE_BYTES = 1024 * 1024;
+    /** Max file size project search reads (bigger files are skipped). */
+    private static final long MAX_SEARCH_BYTES = 512 * 1024;
+    /** Highlight debounce after the last keystroke. */
+    private static final long HIGHLIGHT_DELAY_MS = 250;
+
+    private static final String PREF_TABS = "editor_open_tabs|";
+    private static final String PREF_ACTIVE_TAB = "editor_active_tab|";
 
     private File projectDir;
     private File selectedDir;
-    private File openFile;
-    private boolean dirty;
+    private String themeAtCreate;
 
-    private ListView fileList;
+    /** Collapsed folders in the tree, by absolute path. */
+    private final Set<String> collapsedDirs = new HashSet<>();
     private final List<FileEntry> entries = new ArrayList<>();
     private FileAdapter adapter;
+    private ListView fileList;
+
+    /** Open tabs, in strip order; the active one owns the editor text. */
+    private final List<OpenTab> tabs = new ArrayList<>();
+    private OpenTab activeTab;
+    private LinearLayout tabStrip;
+    private List<CompletionHelper.Snippet> snippets;
 
     private View editorPane;
     private View editorEmpty;
     private TextView gutter;
-    private EditText codeEdit;
+    private CodeEditText codeEdit;
     private Button saveButton;
     private Button deleteButton;
+    private Button undoButton;
+    private Button redoButton;
+    private Button problemsButton;
+
+    private AutosaveHelper autosave;
+    private final EditHistory history = new EditHistory();
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+
+    /** True while a file is being loaded into the editor (not a user edit). */
+    private boolean loading;
+    /** True while the editor itself is changing the text (auto-indent, …). */
+    private boolean applyingEdit;
+    /** Text + cursor captured before the current edit (for undo). */
+    private String pendingHistoryText;
+    private int pendingHistorySel;
+
+    private int tabSize = AppSettings.DEFAULT_TAB_SIZE;
+    private boolean checkRunning;
+
+    // Find in file -------------------------------------------------------
+    private View findBar;
+    private EditText findInput;
+    private EditText replaceInput;
+    private Button caseButton;
+    private boolean findCaseSensitive;
+    private final List<int[]> findMatches = new ArrayList<>();
+    private int findCurrent = -1;
+
+    // Problems panel -----------------------------------------------------
+    private View problemsPanel;
+    private TextView problemsTitle;
+    private final List<ProblemParser.Problem> problems = new ArrayList<>();
+    private ProblemAdapter problemAdapter;
+    private final ProblemStore.Listener problemListener =
+            (dir, list) -> {
+                if (dir != null && dir.equals(projectDir)) {
+                    showProblems(list);
+                }
+            };
+
+    private final Runnable highlightRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (activeTab == null || codeEdit == null) {
+                return;
+            }
+            Editable text = codeEdit.getText();
+            if (text == null) {
+                return;
+            }
+            SyntaxHighlighter.highlight(EditorActivity.this, text, activeTab.file.getName());
+            refreshCursorSpans();
+            refreshFindSpans();
+        }
+    };
+
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(AppSettings.wrapContext(base));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        themeAtCreate = AppSettings.getTheme(this);
         setContentView(R.layout.activity_editor);
 
         projectDir = new File(getIntent().getStringExtra(EXTRA_PROJECT_DIR));
         selectedDir = projectDir;
+        snippets = CompletionHelper.loadSnippets(projectDir);
 
         ((TextView) findViewById(R.id.txt_project_title)).setText(projectDir.getName());
 
@@ -84,34 +183,48 @@ public class EditorActivity extends Activity {
         fileList.setOnItemClickListener((parent, view, position, id) -> {
             FileEntry entry = entries.get(position);
             if (entry.file.isDirectory()) {
+                String path = entry.file.getAbsolutePath();
+                if (collapsedDirs.contains(path)) {
+                    collapsedDirs.remove(path);
+                } else {
+                    collapsedDirs.add(path);
+                }
                 selectedDir = entry.file;
                 deleteButton.setVisibility(View.VISIBLE);
+                refreshTree();
             } else {
                 openFile(entry.file);
             }
-            adapter.notifyDataSetChanged();
+        });
+        fileList.setOnItemLongClickListener((parent, view, position, id) -> {
+            showEntryMenu(entries.get(position));
+            return true;
         });
 
+        tabStrip = findViewById(R.id.layout_tabs);
         editorPane = findViewById(R.id.editor_pane);
         editorEmpty = findViewById(R.id.txt_editor_empty);
         gutter = findViewById(R.id.txt_gutter);
         codeEdit = findViewById(R.id.edit_code);
         saveButton = findViewById(R.id.btn_save);
         deleteButton = findViewById(R.id.btn_delete);
+        undoButton = findViewById(R.id.btn_undo);
+        redoButton = findViewById(R.id.btn_redo);
+        problemsButton = findViewById(R.id.btn_problems);
 
-        codeEdit.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) {
-                if (openFile != null && !dirty) {
-                    dirty = true;
-                    saveButton.setVisibility(View.VISIBLE);
-                }
-                updateGutter();
-            }
-        });
+        codeEdit.addTextChangedListener(editorWatcher);
+        codeEdit.setOnSelectionChangedListener((start, end) -> refreshCursorSpans());
         codeEdit.setOnScrollChangeListener((v, scrollX, scrollY, oldX, oldY) ->
                 gutter.setScrollY(scrollY));
+        codeEdit.setOnClickListener(v -> refreshCursorSpans());
+
+        // Auto-save: construct + attach per AutosaveHelper's hook.
+        // The saver writes the active tab; markSaved() is called by
+        // saveOpenFile() after a manual save.
+        autosave = new AutosaveHelper(this, codeEdit,
+                findViewById(R.id.txt_save_status),
+                () -> saveOpenFile());
+        autosave.attach();
 
         findViewById(R.id.btn_back).setOnClickListener(v -> onBackPressed());
         saveButton.setOnClickListener(v -> saveOpenFile());
@@ -119,18 +232,77 @@ public class EditorActivity extends Activity {
         findViewById(R.id.btn_add_file).setOnClickListener(v -> showAddDialog(false));
         findViewById(R.id.btn_add_folder).setOnClickListener(v -> showAddDialog(true));
         deleteButton.setOnClickListener(v -> confirmDeleteSelected());
+        findViewById(R.id.btn_find).setOnClickListener(v -> toggleFindBar(true));
+        findViewById(R.id.btn_check).setOnClickListener(v -> runCheck());
+        problemsButton.setOnClickListener(v -> toggleProblemsPanel());
+        findViewById(R.id.btn_goto).setOnClickListener(v -> showGoToLineDialog());
+        findViewById(R.id.btn_quick_open).setOnClickListener(v -> showQuickOpenDialog());
+        findViewById(R.id.btn_search_project).setOnClickListener(v -> showProjectSearchDialog());
+        undoButton.setOnClickListener(v -> doUndo());
+        redoButton.setOnClickListener(v -> doRedo());
+        findViewById(R.id.btn_export_zip).setOnClickListener(v -> exportProjectZip());
 
+        setupFindBar();
+        setupProblemsPanel();
+        buildExtraKeysRow();
+
+        applyEditorSettings();
         refreshTree();
+        restoreTabs();
+        refreshTabs();
+        updateUndoRedoButtons();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        AppSettings.recreateIfThemeChanged(this, themeAtCreate);
+        applyEditorSettings();
+        if (autosave != null) {
+            autosave.refreshFromSettings();
+        }
+        ProblemStore.addListener(problemListener);
+        List<ProblemParser.Problem> last = ProblemStore.getLast(projectDir);
+        if (!last.isEmpty()) {
+            showProblems(last);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        saveActiveTabState();
+        persistTabs();
+        if (autosave != null) {
+            autosave.saveNow(); // never lose the last keystrokes
+        }
+        ProblemStore.removeListener(problemListener);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (autosave != null) {
+            autosave.detach();
+        }
+        uiHandler.removeCallbacks(highlightRunnable);
+        super.onDestroy();
     }
 
     @Override
     public void onBackPressed() {
-        if (dirty && openFile != null) {
+        boolean anyDirty = false;
+        for (OpenTab tab : tabs) {
+            if (tab.dirty) {
+                anyDirty = true;
+                break;
+            }
+        }
+        if (anyDirty) {
             new AlertDialog.Builder(this)
                     .setTitle(R.string.editor_discard_title)
-                    .setMessage(getString(R.string.editor_discard_body, openFile.getName()))
+                    .setMessage(R.string.editor_discard_body_multi)
                     .setPositiveButton(R.string.editor_discard_confirm,
-                            (dialog, which) -> super.onBackPressed())
+                            (dialog, which) -> EditorActivity.super.onBackPressed())
                     .setNegativeButton(R.string.cancel, null)
                     .show();
         } else {
@@ -139,7 +311,24 @@ public class EditorActivity extends Activity {
     }
 
     // ------------------------------------------------------------------
-    // File tree
+    // Settings
+    // ------------------------------------------------------------------
+
+    private void applyEditorSettings() {
+        float fontSize = AppSettings.getEditorFontSizeSp(this);
+        codeEdit.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize);
+        gutter.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize);
+        tabSize = AppSettings.getTabSize(this);
+        gutter.setVisibility(AppSettings.getShowLineNumbers(this)
+                ? View.VISIBLE : View.GONE);
+        boolean wrap = AppSettings.getWordWrap(this);
+        codeEdit.setHorizontallyScrolling(!wrap);
+        codeEdit.setHorizontalScrollBarEnabled(!wrap);
+        updateGutter();
+    }
+
+    // ------------------------------------------------------------------
+    // File tree (collapsible, nested, rename/delete via long-press)
     // ------------------------------------------------------------------
 
     private void refreshTree() {
@@ -161,80 +350,419 @@ public class EditorActivity extends Activity {
         });
         for (File child : children) {
             String name = child.getName();
-            if (name.startsWith(".") && HIDDEN_DIRS.contains(name)) {
-                continue;
-            }
-            if (child.isDirectory() && HIDDEN_DIRS.contains(name)) {
+            if (HIDDEN_DIRS.contains(name)) {
                 continue;
             }
             out.add(new FileEntry(child, depth));
-            if (child.isDirectory()) {
+            if (child.isDirectory() && !collapsedDirs.contains(child.getAbsolutePath())) {
                 collectEntries(child, depth + 1, out);
             }
         }
     }
 
+    /** Flat list of every file under the project (for quick open / search). */
+    private void collectFiles(File dir, List<File> out, int cap) {
+        File[] children = dir.listFiles();
+        if (children == null || out.size() >= cap) {
+            return;
+        }
+        Arrays.sort(children, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
+        for (File child : children) {
+            if (out.size() >= cap) {
+                return;
+            }
+            if (HIDDEN_DIRS.contains(child.getName())) {
+                continue;
+            }
+            if (child.isDirectory()) {
+                collectFiles(child, out, cap);
+            } else {
+                out.add(child);
+            }
+        }
+    }
+
+    private String relativePath(File file) {
+        String base = projectDir.getAbsolutePath();
+        String path = file.getAbsolutePath();
+        return path.startsWith(base + File.separator)
+                ? path.substring(base.length() + 1) : file.getName();
+    }
+
     // ------------------------------------------------------------------
-    // Editing
+    // Tabs + opening / saving files
     // ------------------------------------------------------------------
 
+    private OpenTab tabFor(File file) {
+        for (OpenTab tab : tabs) {
+            if (tab.file.equals(file)) {
+                return tab;
+            }
+        }
+        return null;
+    }
+
     private void openFile(File file) {
-        if (dirty && openFile != null && !openFile.equals(file)) {
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.editor_discard_title)
-                    .setMessage(getString(R.string.editor_discard_body, openFile.getName()))
-                    .setPositiveButton(R.string.editor_discard_confirm, (dialog, which) -> {
-                        dirty = false;
-                        openFile(file);
-                    })
-                    .setNegativeButton(R.string.cancel, null)
-                    .show();
+        OpenTab existing = tabFor(file);
+        if (existing != null) {
+            switchTab(existing);
             return;
         }
         if (file.length() > MAX_EDITABLE_BYTES || isProbablyBinary(file)) {
             Toast.makeText(this, R.string.editor_binary_file, Toast.LENGTH_LONG).show();
             return;
         }
+        String text;
         try {
-            String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
-            openFile = file;
-            selectedDir = file.getParentFile();
-            dirty = false;
-            codeEdit.setText(text);
-            codeEdit.setSelection(0);
-            saveButton.setVisibility(View.GONE);
-            deleteButton.setVisibility(View.VISIBLE);
-            editorPane.setVisibility(View.VISIBLE);
-            editorEmpty.setVisibility(View.GONE);
-            updateGutter();
+            text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
         } catch (IOException e) {
             Toast.makeText(this, R.string.editor_open_failed, Toast.LENGTH_LONG).show();
+            return;
+        }
+        OpenTab tab = new OpenTab(file);
+        tab.text = text;
+        tabs.add(tab);
+        switchTab(tab);
+        selectedDir = file.getParentFile();
+        deleteButton.setVisibility(View.VISIBLE);
+        persistTabs();
+    }
+
+    private void switchTab(OpenTab tab) {
+        if (activeTab != null && activeTab != tab) {
+            saveActiveTabState();
+        }
+        activeTab = tab;
+        loading = true;
+        try {
+            history.clear();
+            codeEdit.setText(tab.text);
+            codeEdit.setSelection(Math.min(tab.cursor, tab.text.length()));
+            codeEdit.scrollTo(0, tab.scrollY);
+            gutter.setScrollY(tab.scrollY);
+        } finally {
+            loading = false;
+        }
+        // setText() fired the autosave watcher, which marked the file
+        // dirty and scheduled a save of identical content — undo that.
+        if (autosave != null) {
+            autosave.markSaved();
+        }
+        editorPane.setVisibility(View.VISIBLE);
+        editorEmpty.setVisibility(View.GONE);
+        saveButton.setVisibility(tab.dirty ? View.VISIBLE : View.GONE);
+        deleteButton.setVisibility(View.VISIBLE);
+        updateGutter();
+        scheduleHighlight();
+        refreshTabs();
+        updateUndoRedoButtons();
+        persistTabs();
+    }
+
+    private void saveActiveTabState() {
+        if (activeTab == null) {
+            return;
+        }
+        // Keep the tab's text in memory: switching tabs must never
+        // re-read from disk, or dirty edits would be lost.
+        activeTab.text = codeEdit.getText().toString();
+        activeTab.cursor = codeEdit.getSelectionStart();
+        activeTab.scrollY = codeEdit.getScrollY();
+    }
+
+    private void closeTab(OpenTab tab) {
+        if (tab.dirty) {
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.editor_discard_title)
+                    .setMessage(getString(R.string.editor_discard_body, tab.file.getName()))
+                    .setPositiveButton(R.string.editor_discard_confirm,
+                            (dialog, which) -> closeTabNow(tab))
+                    .setNegativeButton(R.string.cancel, null)
+                    .show();
+            return;
+        }
+        closeTabNow(tab);
+    }
+
+    private void closeTabNow(OpenTab tab) {
+        boolean wasActive = tab == activeTab;
+        tabs.remove(tab);
+        if (wasActive) {
+            activeTab = null;
+            if (!tabs.isEmpty()) {
+                switchTab(tabs.get(tabs.size() - 1));
+            } else {
+                loading = true;
+                codeEdit.setText("");
+                loading = false;
+                if (autosave != null) {
+                    autosave.markSaved();
+                }
+                history.clear();
+                editorPane.setVisibility(View.GONE);
+                editorEmpty.setVisibility(View.VISIBLE);
+                saveButton.setVisibility(View.GONE);
+                deleteButton.setVisibility(View.GONE);
+            }
+        }
+        refreshTabs();
+        updateUndoRedoButtons();
+        persistTabs();
+    }
+
+    /** Writes the active tab to disk. Returns true on success. */
+    private boolean saveOpenFile() {
+        if (activeTab == null) {
+            return false;
+        }
+        try {
+            Files.write(activeTab.file.toPath(),
+                    codeEdit.getText().toString().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            Toast.makeText(this, R.string.editor_save_failed, Toast.LENGTH_LONG).show();
+            return false;
+        }
+        activeTab.dirty = false;
+        activeTab.text = codeEdit.getText().toString();
+        saveButton.setVisibility(View.GONE);
+        if (autosave != null) {
+            autosave.markSaved();
+        }
+        Toast.makeText(this, R.string.editor_saved, Toast.LENGTH_SHORT).show();
+        refreshTabs();
+        refreshTree();
+        return true;
+    }
+
+    /** Open tabs survive the editor closing: paths + active tab in prefs. */
+    private void persistTabs() {
+        SharedPreferences prefs = getSharedPreferences(
+                AppSettings.PREFS_NAME, Context.MODE_PRIVATE);
+        StringBuilder joined = new StringBuilder();
+        for (OpenTab tab : tabs) {
+            if (joined.length() > 0) {
+                joined.append('\n');
+            }
+            joined.append(tab.file.getAbsolutePath());
+        }
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putString(PREF_TABS + projectDir.getAbsolutePath(), joined.toString());
+        editor.putString(PREF_ACTIVE_TAB + projectDir.getAbsolutePath(),
+                activeTab != null ? activeTab.file.getAbsolutePath() : "");
+        editor.apply();
+    }
+
+    private void restoreTabs() {
+        SharedPreferences prefs = getSharedPreferences(
+                AppSettings.PREFS_NAME, Context.MODE_PRIVATE);
+        String saved = prefs.getString(PREF_TABS + projectDir.getAbsolutePath(), "");
+        String activePath = prefs.getString(PREF_ACTIVE_TAB + projectDir.getAbsolutePath(), "");
+        if (saved == null || saved.isEmpty()) {
+            return;
+        }
+        OpenTab active = null;
+        for (String path : saved.split("\n")) {
+            File file = new File(path);
+            if (!file.isFile() || file.length() > MAX_EDITABLE_BYTES
+                    || isProbablyBinary(file)) {
+                continue;
+            }
+            if (tabFor(file) != null) {
+                continue;
+            }
+            OpenTab tab = new OpenTab(file);
+            try {
+                tab.text = new String(Files.readAllBytes(file.toPath()),
+                        StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                continue;
+            }
+            tabs.add(tab);
+            if (file.getAbsolutePath().equals(activePath)) {
+                active = tab;
+            }
+        }
+        if (!tabs.isEmpty()) {
+            switchTab(active != null ? active : tabs.get(0));
         }
     }
 
-    private void saveOpenFile() {
-        if (openFile == null) {
+    private void refreshTabs() {
+        tabStrip.removeAllViews();
+        for (OpenTab tab : tabs) {
+            View view = LayoutInflater.from(this).inflate(R.layout.item_tab, tabStrip, false);
+            TextView nameView = view.findViewById(R.id.txt_tab_name);
+            nameView.setText(tab.file.getName());
+            TextView dot = view.findViewById(R.id.txt_tab_dot);
+            dot.setVisibility(tab.dirty ? View.VISIBLE : View.GONE);
+            view.setBackgroundColor(getResources().getColor(tab == activeTab
+                    ? R.color.aixfy_surface_container_high : R.color.aixfy_surface_container));
+            view.setOnClickListener(v -> switchTab(tab));
+            view.findViewById(R.id.btn_tab_close).setOnClickListener(v -> closeTab(tab));
+            tabStrip.addView(view);
+        }
+        findViewById(R.id.scroll_tabs).setVisibility(
+                tabs.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    // ------------------------------------------------------------------
+    // Editor text: watcher (dirty / indent / brackets / history), gutter
+    // ------------------------------------------------------------------
+
+    private final TextWatcher editorWatcher = new TextWatcher() {
+        @Override
+        public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            if (loading || applyingEdit) {
+                return;
+            }
+            pendingHistoryText = s.toString();
+            pendingHistorySel = codeEdit.getSelectionStart();
+        }
+
+        @Override
+        public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+        @Override
+        public void afterTextChanged(Editable s) {
+            if (loading || applyingEdit || activeTab == null) {
+                return;
+            }
+            if (pendingHistoryText != null && !pendingHistoryText.contentEquals(s)) {
+                history.push(pendingHistoryText, pendingHistorySel);
+                pendingHistoryText = null;
+            }
+            handleInsertedChar(s);
+            if (!activeTab.dirty) {
+                activeTab.dirty = true;
+                refreshTabs();
+            }
+            saveButton.setVisibility(View.VISIBLE);
+            updateGutter();
+            updateUndoRedoButtons();
+            scheduleHighlight();
+        }
+    };
+
+    /**
+     * Auto-indent (copy the previous line's indent, + one level after
+     * {@code {}}) and bracket auto-close / skip-over-closer, for the one
+     * character the user just typed. Soft keyboards commit text instead
+     * of sending key events, so this runs in the text watcher, not in a
+     * key listener.
+     */
+    private void handleInsertedChar(Editable s) {
+        // The last edit's position is the cursor minus one; the watcher
+        // gives no position, so derive it from the selection.
+        int cursor = codeEdit.getSelectionStart();
+        if (cursor <= 0 || cursor > s.length()) {
             return;
         }
+        char inserted = s.charAt(cursor - 1);
+        applyingEdit = true;
         try {
-            Files.write(openFile.toPath(),
-                    codeEdit.getText().toString().getBytes(StandardCharsets.UTF_8));
-            dirty = false;
-            saveButton.setVisibility(View.GONE);
-            Toast.makeText(this, R.string.editor_saved, Toast.LENGTH_SHORT).show();
-            refreshTree();
-        } catch (IOException e) {
-            Toast.makeText(this, R.string.editor_save_failed, Toast.LENGTH_LONG).show();
+            if (inserted == '\n') {
+                String indent = indentOfLine(s, cursor - 1);
+                String prevLine = lineText(s, cursor - 1);
+                if (prevLine.trim().endsWith("{")) {
+                    indent += spaces(tabSize);
+                }
+                if (!indent.isEmpty()) {
+                    s.insert(cursor, indent);
+                    codeEdit.setSelection(cursor + indent.length());
+                }
+            } else if (inserted == '{' || inserted == '(' || inserted == '[') {
+                char closer = inserted == '{' ? '}' : inserted == '(' ? ')' : ']';
+                boolean needClose = cursor >= s.length()
+                        || isCloserContext(s.charAt(cursor));
+                if (needClose) {
+                    s.insert(cursor, String.valueOf(closer));
+                    codeEdit.setSelection(cursor);
+                }
+            } else if (inserted == '}' || inserted == ')' || inserted == ']') {
+                // Typed a closer right before the auto-inserted one:
+                // drop the typed char, step over the existing one.
+                if (cursor < s.length() && s.charAt(cursor) == inserted) {
+                    s.delete(cursor - 1, cursor);
+                    codeEdit.setSelection(cursor);
+                }
+            }
+        } finally {
+            applyingEdit = false;
         }
+    }
+
+    private static boolean isCloserContext(char next) {
+        return next == '\n' || next == ' ' || next == '\t' || next == ';'
+                || next == ',' || next == ')' || next == ']' || next == '}';
+    }
+
+    private static String spaces(int count) {
+        StringBuilder out = new StringBuilder(count);
+        for (int i = 0; i < count; i++) {
+            out.append(' ');
+        }
+        return out.toString();
+    }
+
+    /** Leading whitespace of the line containing {@code pos}. */
+    private static String indentOfLine(CharSequence text, int pos) {
+        int start = pos;
+        while (start > 0 && text.charAt(start - 1) != '\n') {
+            start--;
+        }
+        StringBuilder indent = new StringBuilder();
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == ' ' || c == '\t') {
+                indent.append(c);
+            } else {
+                break;
+            }
+        }
+        return indent.toString();
+    }
+
+    /** The full text of the line containing {@code pos} (no newline). */
+    private static String lineText(CharSequence text, int pos) {
+        int start = pos;
+        while (start > 0 && text.charAt(start - 1) != '\n') {
+            start--;
+        }
+        int end = pos;
+        while (end < text.length() && text.charAt(end) != '\n') {
+            end++;
+        }
+        return text.subSequence(start, end).toString();
     }
 
     private void updateGutter() {
-        int lines = codeEdit.getText().toString().split("\n", -1).length;
+        if (gutter.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        Editable text = codeEdit.getText();
+        int lines = text == null ? 1 : text.toString().split("\n", -1).length;
         StringBuilder numbers = new StringBuilder(lines * 3);
         for (int i = 1; i <= lines; i++) {
             numbers.append(i).append('\n');
         }
         gutter.setText(numbers.toString());
+    }
+
+    private void scheduleHighlight() {
+        uiHandler.removeCallbacks(highlightRunnable);
+        uiHandler.postDelayed(highlightRunnable, HIGHLIGHT_DELAY_MS);
+    }
+
+    private void refreshCursorSpans() {
+        if (activeTab == null || codeEdit == null) {
+            return;
+        }
+        Editable text = codeEdit.getText();
+        if (text == null) {
+            return;
+        }
+        SyntaxHighlighter.refreshCursorSpans(
+                this, text, codeEdit.getSelectionStart());
     }
 
     /** Sniffs the first bytes for NUL — good enough to keep jars/pngs out. */
@@ -254,21 +782,671 @@ public class EditorActivity extends Activity {
     }
 
     // ------------------------------------------------------------------
-    // Add / delete
+    // Undo / redo
     // ------------------------------------------------------------------
 
-    private void showAddDialog(boolean folder) {
-        View view = LayoutInflater.from(this).inflate(R.layout.dialog_text_input, null);
-        EditText input = view.findViewById(R.id.input_text);
-        input.setHint(R.string.editor_new_name_hint);
+    private void doUndo() {
+        if (activeTab == null || !history.canUndo()) {
+            return;
+        }
+        EditHistory.State state = history.undo(
+                codeEdit.getText().toString(), codeEdit.getSelectionStart());
+        if (state == null) {
+            return;
+        }
+        applyHistoryState(state);
+    }
+
+    private void doRedo() {
+        if (activeTab == null || !history.canRedo()) {
+            return;
+        }
+        EditHistory.State state = history.redo(
+                codeEdit.getText().toString(), codeEdit.getSelectionStart());
+        if (state == null) {
+            return;
+        }
+        applyHistoryState(state);
+    }
+
+    private void applyHistoryState(EditHistory.State state) {
+        applyingEdit = true;
+        loading = true;
+        try {
+            codeEdit.setText(state.text);
+            codeEdit.setSelection(Math.min(state.selection, state.text.length()));
+        } finally {
+            loading = false;
+            applyingEdit = false;
+        }
+        if (autosave != null) {
+            autosave.markSaved();
+        }
+        if (activeTab != null && !activeTab.dirty) {
+            activeTab.dirty = true;
+            refreshTabs();
+        }
+        saveButton.setVisibility(View.VISIBLE);
+        updateGutter();
+        updateUndoRedoButtons();
+        scheduleHighlight();
+    }
+
+    private void updateUndoRedoButtons() {
+        undoButton.setEnabled(history.canUndo() && activeTab != null);
+        redoButton.setEnabled(history.canRedo() && activeTab != null);
+    }
+
+    // ------------------------------------------------------------------
+    // Find in file + replace
+    // ------------------------------------------------------------------
+
+    private void setupFindBar() {
+        findBar = findViewById(R.id.find_bar);
+        findInput = findViewById(R.id.edt_find);
+        replaceInput = findViewById(R.id.edt_replace);
+        caseButton = findViewById(R.id.btn_find_case);
+        findInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                updateFindMatches();
+            }
+        });
+        findViewById(R.id.btn_find_next).setOnClickListener(v -> stepFind(1));
+        findViewById(R.id.btn_find_prev).setOnClickListener(v -> stepFind(-1));
+        caseButton.setOnClickListener(v -> {
+            findCaseSensitive = !findCaseSensitive;
+            caseButton.setAlpha(findCaseSensitive ? 1.0f : 0.45f);
+            updateFindMatches();
+        });
+        caseButton.setAlpha(0.45f);
+        findViewById(R.id.btn_replace).setOnClickListener(v -> replaceCurrent());
+        findViewById(R.id.btn_replace_all).setOnClickListener(v -> replaceAll());
+        findViewById(R.id.btn_find_close).setOnClickListener(v -> toggleFindBar(false));
+    }
+
+    private void toggleFindBar(boolean show) {
+        findBar.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) {
+            findInput.requestFocus();
+            Dialogs.showKeyboard(this, findInput);
+            updateFindMatches();
+        } else {
+            findMatches.clear();
+            findCurrent = -1;
+            refreshFindSpans();
+        }
+    }
+
+    private void updateFindMatches() {
+        findMatches.clear();
+        findCurrent = -1;
+        Editable text = codeEdit.getText();
+        String query = findInput.getText().toString();
+        if (text == null || query.isEmpty()) {
+            refreshFindSpans();
+            return;
+        }
+        String haystack = findCaseSensitive ? text.toString() : text.toString().toLowerCase();
+        String needle = findCaseSensitive ? query : query.toLowerCase();
+        int from = 0;
+        while (from < haystack.length() && findMatches.size() < 500) {
+            int at = haystack.indexOf(needle, from);
+            if (at < 0) {
+                break;
+            }
+            findMatches.add(new int[]{at, at + needle.length()});
+            from = at + Math.max(1, needle.length());
+        }
+        if (!findMatches.isEmpty()) {
+            findCurrent = 0;
+        }
+        refreshFindSpans();
+    }
+
+    private void refreshFindSpans() {
+        Editable text = codeEdit.getText();
+        if (text == null) {
+            return;
+        }
+        SyntaxHighlighter.clearSpans(text, SyntaxHighlighter.FindSpan.class);
+        SyntaxHighlighter.clearSpans(text, SyntaxHighlighter.FindCurrentSpan.class);
+        if (findMatches.isEmpty() || text.length() > SyntaxHighlighter.MAX_HIGHLIGHT_CHARS) {
+            return;
+        }
+        int matchColor = getResources().getColor(R.color.aixfy_editor_find_match);
+        int currentColor = getResources().getColor(R.color.aixfy_editor_find_current);
+        for (int i = 0; i < findMatches.size(); i++) {
+            int[] m = findMatches.get(i);
+            if (m[1] > text.length()) {
+                continue;
+            }
+            if (i == findCurrent) {
+                text.setSpan(new SyntaxHighlighter.FindCurrentSpan(currentColor),
+                        m[0], m[1], android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else {
+                text.setSpan(new SyntaxHighlighter.FindSpan(matchColor),
+                        m[0], m[1], android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
+    }
+
+    private void stepFind(int direction) {
+        if (findMatches.isEmpty()) {
+            Toast.makeText(this, R.string.editor_find_none, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        findCurrent = (findCurrent + direction + findMatches.size()) % findMatches.size();
+        int[] match = findMatches.get(findCurrent);
+        codeEdit.setSelection(match[0], match[1]);
+        codeEdit.requestFocus();
+        refreshFindSpans();
+    }
+
+    private void replaceCurrent() {
+        if (findMatches.isEmpty() || findCurrent < 0) {
+            return;
+        }
+        int[] match = findMatches.get(findCurrent);
+        String replacement = replaceInput.getText().toString();
+        applyingEdit = true;
+        try {
+            codeEdit.getText().replace(match[0], match[1], replacement);
+        } finally {
+            applyingEdit = false;
+        }
+        markEdited();
+        updateFindMatches();
+    }
+
+    private void replaceAll() {
+        String query = findInput.getText().toString();
+        if (query.isEmpty() || activeTab == null) {
+            return;
+        }
+        String replacement = replaceInput.getText().toString();
+        String text = codeEdit.getText().toString();
+        String replaced = findCaseSensitive ? text.replace(query, replacement)
+                : replaceIgnoreCase(text, query, replacement);
+        if (replaced.equals(text)) {
+            Toast.makeText(this, R.string.editor_find_none, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        applyingEdit = true;
+        loading = true;
+        try {
+            codeEdit.setText(replaced);
+        } finally {
+            loading = false;
+            applyingEdit = false;
+        }
+        markEdited();
+        updateFindMatches();
+    }
+
+    private static String replaceIgnoreCase(String text, String query, String replacement) {
+        StringBuilder out = new StringBuilder();
+        String lower = text.toLowerCase();
+        String needle = query.toLowerCase();
+        int from = 0;
+        while (true) {
+            int at = lower.indexOf(needle, from);
+            if (at < 0) {
+                out.append(text, from, text.length());
+                break;
+            }
+            out.append(text, from, at).append(replacement);
+            from = at + needle.length();
+        }
+        return out.toString();
+    }
+
+    /** Marks the active tab dirty after a programmatic edit (replace, …). */
+    private void markEdited() {
+        if (activeTab != null && !activeTab.dirty) {
+            activeTab.dirty = true;
+            refreshTabs();
+        }
+        saveButton.setVisibility(View.VISIBLE);
+        updateGutter();
+        scheduleHighlight();
+    }
+
+    // ------------------------------------------------------------------
+    // Extra-keys row + word/snippet completion
+    // ------------------------------------------------------------------
+
+    private static final String[] EXTRA_KEYS = {
+            "{", "}", "(", ")", "[", "]", ";", "=", "\"", "'", "/", "\\",
+            "|", "<", ">", ":", ",", ".", "_", "Tab", "←", "↑", "↓", "→", "Word"
+    };
+
+    private void buildExtraKeysRow() {
+        LinearLayout row = findViewById(R.id.keys_row);
+        for (String key : EXTRA_KEYS) {
+            Button button = new Button(this);
+            button.setText(key);
+            button.setAllCaps(false);
+            button.setTypeface(android.graphics.Typeface.MONOSPACE);
+            button.setMinWidth(0);
+            button.setMinimumWidth(0);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            int margin = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2,
+                    getResources().getDisplayMetrics());
+            params.setMargins(margin, margin, margin, margin);
+            button.setLayoutParams(params);
+            button.setOnClickListener(v -> onExtraKey(key));
+            row.addView(button);
+        }
+    }
+
+    private void onExtraKey(String key) {
+        if (activeTab == null) {
+            return;
+        }
+        if (AppSettings.getHaptics(this)) {
+            codeEdit.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+        }
+        codeEdit.requestFocus();
+        int start = codeEdit.getSelectionStart();
+        int end = codeEdit.getSelectionEnd();
+        switch (key) {
+            case "Tab":
+                insertAtCursor(spaces(tabSize));
+                break;
+            case "←":
+                codeEdit.setSelection(Math.max(0, start - 1));
+                break;
+            case "→":
+                codeEdit.setSelection(Math.min(codeEdit.length(), end + 1));
+                break;
+            case "↑": {
+                int lineStart = lineStart(codeEdit.getText(), start);
+                if (lineStart > 0) {
+                    int prevStart = lineStart(codeEdit.getText(), lineStart - 1);
+                    int col = start - lineStart;
+                    codeEdit.setSelection(Math.min(prevStart + col, lineStart - 1));
+                }
+                break;
+            }
+            case "↓": {
+                int nextStart = lineEnd(codeEdit.getText(), start) + 1;
+                if (nextStart < codeEdit.length()) {
+                    int lineStart = lineStart(codeEdit.getText(), start);
+                    int col = start - lineStart;
+                    int nextEnd = lineEnd(codeEdit.getText(), nextStart);
+                    codeEdit.setSelection(Math.min(nextStart + col, nextEnd));
+                }
+                break;
+            }
+            case "Word":
+                showCompletionPopup();
+                break;
+            default:
+                insertAtCursor(key);
+                break;
+        }
+        refreshCursorSpans();
+    }
+
+    private static int lineStart(CharSequence text, int pos) {
+        int i = Math.min(pos, text.length());
+        while (i > 0 && text.charAt(i - 1) != '\n') {
+            i--;
+        }
+        return i;
+    }
+
+    private static int lineEnd(CharSequence text, int pos) {
+        int i = Math.min(pos, text.length());
+        while (i < text.length() && text.charAt(i) != '\n') {
+            i++;
+        }
+        return i;
+    }
+
+    /** Inserts text at the cursor (replacing any selection). */
+    private void insertAtCursor(String text) {
+        Editable editable = codeEdit.getText();
+        if (editable == null) {
+            return;
+        }
+        int start = codeEdit.getSelectionStart();
+        int end = codeEdit.getSelectionEnd();
+        if (start < 0) {
+            start = end = editable.length();
+        }
+        editable.replace(Math.min(start, end), Math.max(start, end), text);
+        codeEdit.setSelection(Math.min(start, end) + text.length());
+    }
+
+    /** Word completion: words from the file + snippet prefixes for the word at the cursor. */
+    private void showCompletionPopup() {
+        if (activeTab == null) {
+            return;
+        }
+        Editable text = codeEdit.getText();
+        if (text == null) {
+            return;
+        }
+        int cursor = codeEdit.getSelectionStart();
+        int wordStart = cursor;
+        while (wordStart > 0) {
+            char c = text.charAt(wordStart - 1);
+            if (Character.isLetterOrDigit(c) || c == '_' || c == '@') {
+                wordStart--;
+            } else {
+                break;
+            }
+        }
+        String partial = text.subSequence(wordStart, cursor).toString();
+        List<String> candidates = CompletionHelper.candidates(
+                text.toString(), partial, snippets);
+        if (candidates.isEmpty()) {
+            Toast.makeText(this, R.string.editor_complete_none, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final int start = wordStart;
+        final int end = cursor;
         new AlertDialog.Builder(this)
-                .setTitle(getString(R.string.editor_new_title, selectedDir.getName()))
-                .setView(view)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    String name = input.getText().toString().trim();
-                    if (name.isEmpty() || name.contains("..")) {
-                        return;
+                .setTitle(R.string.editor_complete_title)
+                .setAdapter(new ArrayAdapter<>(this,
+                        android.R.layout.simple_list_item_1, candidates),
+                        (dialog, which) -> {
+                            String picked = candidates.get(which);
+                            CompletionHelper.Snippet snippet =
+                                    CompletionHelper.findSnippet(snippets, picked);
+                            applyingEdit = true;
+                            try {
+                                Editable editable = codeEdit.getText();
+                                if (snippet != null) {
+                                    String body = CompletionHelper.expandPlaceholders(snippet.body);
+                                    editable.replace(start, end, body);
+                                    codeEdit.setSelection(start + body.length());
+                                } else {
+                                    editable.replace(start, end, picked);
+                                    codeEdit.setSelection(start + picked.length());
+                                }
+                            } finally {
+                                applyingEdit = false;
+                            }
+                            markEdited();
+                        })
+                .show();
+    }
+
+    // ------------------------------------------------------------------
+    // Go to line / quick open / project search
+    // ------------------------------------------------------------------
+
+    private void showGoToLineDialog() {
+        if (activeTab == null) {
+            return;
+        }
+        int lineCount = codeEdit.getText().toString().split("\n", -1).length;
+        Dialogs.showTextInput(this, R.string.editor_goto_line, R.string.editor_goto_hint,
+                null,
+                text -> {
+                    if (text.isEmpty()) {
+                        return getString(R.string.field_required);
                     }
+                    try {
+                        int line = Integer.parseInt(text);
+                        if (line < 1 || line > lineCount) {
+                            return getString(R.string.editor_line_invalid, lineCount);
+                        }
+                    } catch (NumberFormatException e) {
+                        return getString(R.string.editor_line_invalid, lineCount);
+                    }
+                    return null;
+                },
+                text -> goToLine(Integer.parseInt(text)));
+    }
+
+    /** Moves the cursor to the start of a 1-based line. */
+    private void goToLine(int line) {
+        if (activeTab == null) {
+            return;
+        }
+        Editable text = codeEdit.getText();
+        if (text == null) {
+            return;
+        }
+        int offset = 0;
+        int current = 1;
+        while (current < line && offset < text.length()) {
+            if (text.charAt(offset) == '\n') {
+                current++;
+            }
+            offset++;
+        }
+        codeEdit.setSelection(offset);
+        codeEdit.requestFocus();
+        refreshCursorSpans();
+    }
+
+    private void showQuickOpenDialog() {
+        List<File> files = new ArrayList<>();
+        collectFiles(projectDir, files, 500);
+        List<String> names = new ArrayList<>();
+        for (File file : files) {
+            names.add(relativePath(file));
+        }
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 16,
+                getResources().getDisplayMetrics());
+        layout.setPadding(pad, pad, pad, pad);
+        EditText filter = new EditText(this);
+        filter.setHint(R.string.editor_quick_hint);
+        layout.addView(filter);
+        ListView list = new ListView(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_list_item_1, new ArrayList<>(names));
+        list.setAdapter(adapter);
+        layout.addView(list);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.editor_quick_open)
+                .setView(layout)
+                .create();
+        filter.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                String q = s.toString().toLowerCase();
+                adapter.clear();
+                for (String name : names) {
+                    if (name.toLowerCase().contains(q)) {
+                        adapter.add(name);
+                    }
+                }
+                adapter.notifyDataSetChanged();
+            }
+        });
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            String picked = adapter.getItem(position);
+            dialog.dismiss();
+            for (File file : files) {
+                if (relativePath(file).equals(picked)) {
+                    openFile(file);
+                    break;
+                }
+            }
+        });
+        dialog.show();
+        filter.requestFocus();
+        Dialogs.showKeyboard(this, filter);
+    }
+
+    private void showProjectSearchDialog() {
+        Dialogs.showTextInput(this, R.string.editor_search, R.string.editor_search_hint,
+                null,
+                text -> text.isEmpty() ? getString(R.string.field_required) : null,
+                query -> runProjectSearch(query));
+    }
+
+    private void runProjectSearch(final String query) {
+        new Thread(() -> {
+            List<String> matches = new ArrayList<>();
+            List<File> matchFiles = new ArrayList<>();
+            List<Integer> matchLines = new ArrayList<>();
+            List<File> files = new ArrayList<>();
+            collectFiles(projectDir, files, 500);
+            for (File file : files) {
+                if (matches.size() >= 200 || file.length() > MAX_SEARCH_BYTES
+                        || isProbablyBinary(file)) {
+                    continue;
+                }
+                String content;
+                try {
+                    content = new String(Files.readAllBytes(file.toPath()),
+                            StandardCharsets.UTF_8);
+                } catch (IOException e) {
+                    continue;
+                }
+                String[] lines = content.split("\n", -1);
+                for (int i = 0; i < lines.length && matches.size() < 200; i++) {
+                    if (lines[i].contains(query)) {
+                        matches.add(relativePath(file) + ":" + (i + 1) + ": "
+                                + lines[i].trim());
+                        matchFiles.add(file);
+                        matchLines.add(i + 1);
+                    }
+                }
+            }
+            final List<String> found = matches;
+            final List<File> foundFiles = matchFiles;
+            final List<Integer> foundLines = matchLines;
+            runOnUiThread(() -> {
+                if (found.isEmpty()) {
+                    Toast.makeText(EditorActivity.this,
+                            R.string.editor_search_none, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                new AlertDialog.Builder(EditorActivity.this)
+                        .setTitle(getString(R.string.editor_search_results, found.size()))
+                        .setAdapter(new ArrayAdapter<>(EditorActivity.this,
+                                android.R.layout.simple_list_item_1, found),
+                                (dialog, which) -> {
+                                    openFile(foundFiles.get(which));
+                                    goToLine(foundLines.get(which));
+                                })
+                        .show();
+            });
+        }).start();
+    }
+
+    // ------------------------------------------------------------------
+    // Problems panel + Check
+    // ------------------------------------------------------------------
+
+    private void setupProblemsPanel() {
+        problemsPanel = findViewById(R.id.panel_problems);
+        problemsTitle = findViewById(R.id.txt_problems_title);
+        ListView list = findViewById(R.id.list_problems);
+        problemAdapter = new ProblemAdapter(this, problems, projectDir);
+        list.setAdapter(problemAdapter);
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            ProblemParser.Problem problem = problems.get(position);
+            if (problem.file != null && problem.file.isFile()) {
+                openFile(problem.file);
+                if (problem.line > 0) {
+                    goToLine(problem.line);
+                }
+            } else {
+                Toast.makeText(this, problem.message, Toast.LENGTH_LONG).show();
+            }
+        });
+        findViewById(R.id.btn_problems_close).setOnClickListener(v ->
+                problemsPanel.setVisibility(View.GONE));
+    }
+
+    private void toggleProblemsPanel() {
+        if (problemsPanel.getVisibility() == View.VISIBLE) {
+            problemsPanel.setVisibility(View.GONE);
+            return;
+        }
+        problemsPanel.setVisibility(View.VISIBLE);
+        if (problems.isEmpty()) {
+            problemsTitle.setText(R.string.editor_problems_none);
+        }
+    }
+
+    private void showProblems(List<ProblemParser.Problem> list) {
+        problems.clear();
+        if (list != null) {
+            problems.addAll(list);
+        }
+        problemAdapter.notifyDataSetChanged();
+        problemsTitle.setText(problems.isEmpty()
+                ? getString(R.string.editor_problems_none)
+                : getString(R.string.editor_problems_title, problems.size()));
+        problemsButton.setText(problems.isEmpty()
+                ? getString(R.string.editor_problems)
+                : getString(R.string.editor_problems_title, problems.size()));
+        if (!problems.isEmpty()) {
+            problemsPanel.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /**
+     * Runs {@code aixfy check} on the built .aix in {@code out/} and
+     * feeds its output through the Problems panel. There is no
+     * source-check CLI command — live build diagnostics reach the
+     * panel through {@link ProblemStore} instead (the terminal worker
+     * publishes them when a build exits; see its javadoc).
+     */
+    private void runCheck() {
+        if (checkRunning) {
+            Toast.makeText(this, R.string.editor_check_running, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        checkRunning = true;
+        final StringBuilder output = new StringBuilder();
+        CliBridge.runCli(this, new String[]{"check"}, projectDir,
+                new CliBridge.CliListener() {
+                    @Override
+                    public void onOutput(String line) {
+                        output.append(line).append('\n');
+                    }
+
+                    @Override
+                    public void onExit(int code) {
+                        final List<ProblemParser.Problem> found =
+                                ProblemParser.parse(output.toString(), projectDir);
+                        runOnUiThread(() -> {
+                            checkRunning = false;
+                            showProblems(found);
+                            if (found.isEmpty()) {
+                                Toast.makeText(EditorActivity.this,
+                                        code == 0 ? R.string.editor_check_pass
+                                                : R.string.editor_check_fail,
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    }
+                });
+    }
+
+    // ------------------------------------------------------------------
+    // Add / rename / duplicate / move / delete (item 13 leftover fixed)
+    // ------------------------------------------------------------------
+
+    /** The add-file/folder prompt now uses Dialogs.showTextInput: an
+     * invalid name keeps the dialog open with the error on the field
+     * instead of dismissing silently. Nested paths (util/Helper.java)
+     * are still allowed — parent folders are created. */
+    private void showAddDialog(boolean folder) {
+        Dialogs.showTextInput(this,
+                folder ? R.string.editor_new_folder_title : R.string.editor_new_file_title,
+                R.string.editor_new_name_hint,
+                null,
+                text -> validateNewName(text, folder, selectedDir),
+                name -> {
                     File target = new File(selectedDir, name);
                     try {
                         if (folder) {
@@ -280,35 +1458,259 @@ public class EditorActivity extends Activity {
                             Files.createFile(target.toPath());
                         }
                         refreshTree();
+                        if (!folder) {
+                            openFile(target);
+                        }
                     } catch (IOException e) {
-                        Toast.makeText(this, R.string.editor_save_failed, Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, R.string.editor_create_failed,
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+    }
+
+    /** Error message for a new file/folder name, or null when it is valid. */
+    private String validateNewName(String name, boolean folder, File parent) {
+        if (name.isEmpty()) {
+            return getString(R.string.field_required);
+        }
+        String[] parts = name.split("/");
+        for (String part : parts) {
+            if (part.isEmpty() || ".".equals(part) || "..".equals(part)
+                    || part.contains("\\") || part.contains("\0")) {
+                return getString(R.string.editor_name_invalid);
+            }
+        }
+        if (!folder && name.endsWith("/")) {
+            return getString(R.string.editor_name_invalid);
+        }
+        if (new File(parent, name).exists()) {
+            return getString(R.string.editor_name_exists);
+        }
+        return null;
+    }
+
+    private void showEntryMenu(FileEntry entry) {
+        selectedDir = entry.file.isDirectory() ? entry.file : entry.file.getParentFile();
+        List<String> items = new ArrayList<>();
+        items.add(getString(R.string.editor_rename));
+        items.add(getString(R.string.editor_duplicate));
+        items.add(getString(R.string.editor_move));
+        items.add(getString(R.string.editor_new_here_file));
+        items.add(getString(R.string.editor_new_here_folder));
+        items.add(getString(R.string.editor_delete));
+        new AlertDialog.Builder(this)
+                .setTitle(entry.file.getName())
+                .setItems(items.toArray(new String[0]), (dialog, which) -> {
+                    switch (which) {
+                        case 0: showRenameDialog(entry.file); break;
+                        case 1: duplicateEntry(entry.file); break;
+                        case 2: showMoveDialog(entry.file); break;
+                        case 3: showAddDialog(false); break;
+                        case 4: showAddDialog(true); break;
+                        case 5: confirmDelete(entry.file); break;
+                        default: break;
                     }
                 })
-                .setNegativeButton(R.string.cancel, null)
                 .show();
     }
 
+    private void showRenameDialog(final File file) {
+        Dialogs.showTextInput(this, R.string.editor_rename_title, R.string.editor_rename_hint,
+                file.getName(),
+                text -> {
+                    if (text.isEmpty()) {
+                        return getString(R.string.field_required);
+                    }
+                    if (text.contains("/") || text.contains("\\") || text.contains("..")) {
+                        return getString(R.string.editor_name_invalid);
+                    }
+                    File dest = new File(file.getParentFile(), text);
+                    if (!dest.equals(file) && dest.exists()) {
+                        return getString(R.string.editor_name_exists);
+                    }
+                    return null;
+                },
+                name -> {
+                    File dest = new File(file.getParentFile(), name);
+                    if (dest.equals(file)) {
+                        return;
+                    }
+                    if (!file.renameTo(dest)) {
+                        Toast.makeText(this, R.string.editor_save_failed,
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    OpenTab tab = tabFor(file);
+                    if (tab != null) {
+                        tab.file = dest;
+                    }
+                    if (selectedDir.equals(file)) {
+                        selectedDir = dest;
+                    }
+                    refreshTree();
+                    refreshTabs();
+                    persistTabs();
+                });
+    }
+
+    private void duplicateEntry(File file) {
+        File parent = file.getParentFile();
+        String name = file.getName();
+        String base;
+        String ext;
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) {
+            base = name.substring(0, dot);
+            ext = name.substring(dot);
+        } else {
+            base = name;
+            ext = "";
+        }
+        File dest = new File(parent, base + "_copy" + ext);
+        int n = 2;
+        while (dest.exists()) {
+            dest = new File(parent, base + "_copy" + n + ext);
+            n++;
+        }
+        try {
+            copyRecursively(file, dest);
+            refreshTree();
+        } catch (IOException e) {
+            Toast.makeText(this, R.string.editor_save_failed, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void copyRecursively(File src, File dest) throws IOException {
+        if (src.isDirectory()) {
+            Files.createDirectories(dest.toPath());
+            File[] children = src.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    copyRecursively(child, new File(dest, child.getName()));
+                }
+            }
+            return;
+        }
+        try (FileInputStream in = new FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(dest)) {
+            byte[] buf = new byte[8192];
+            int read;
+            while ((read = in.read(buf)) > 0) {
+                out.write(buf, 0, read);
+            }
+        }
+    }
+
+    /** Move a file/folder into another folder of the same project. */
+    private void showMoveDialog(final File file) {
+        List<File> dirs = new ArrayList<>();
+        collectDirs(projectDir, dirs);
+        List<String> names = new ArrayList<>();
+        for (File dir : dirs) {
+            names.add(relativePath(dir));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.editor_move_title)
+                .setItems(names.toArray(new String[0]), (dialog, which) -> {
+                    File destDir = dirs.get(which);
+                    if (destDir.equals(file.getParentFile())) {
+                        return;
+                    }
+                    if (file.isDirectory()
+                            && destDir.getAbsolutePath().startsWith(
+                                    file.getAbsolutePath() + File.separator)) {
+                        Toast.makeText(this, R.string.editor_move_invalid,
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    File dest = new File(destDir, file.getName());
+                    if (dest.exists()) {
+                        Toast.makeText(this, R.string.editor_name_exists,
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (!file.renameTo(dest)) {
+                        Toast.makeText(this, R.string.editor_save_failed,
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    OpenTab tab = tabFor(file);
+                    if (tab != null) {
+                        tab.file = dest;
+                    }
+                    refreshTree();
+                    refreshTabs();
+                    persistTabs();
+                })
+                .show();
+    }
+
+    private void collectDirs(File dir, List<File> out) {
+        out.add(dir);
+        File[] children = dir.listFiles();
+        if (children == null) {
+            return;
+        }
+        Arrays.sort(children, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
+        for (File child : children) {
+            if (child.isDirectory() && !HIDDEN_DIRS.contains(child.getName())) {
+                collectDirs(child, out);
+            }
+        }
+    }
+
     private void confirmDeleteSelected() {
-        File target = openFile != null ? openFile : selectedDir;
+        File target = activeTab != null ? activeTab.file : selectedDir;
         if (target == null || target.equals(projectDir)) {
             return;
         }
+        confirmDelete(target);
+    }
+
+    private void confirmDelete(final File target) {
         new AlertDialog.Builder(this)
                 .setTitle(getString(R.string.editor_delete_title, target.getName()))
                 .setMessage(R.string.editor_delete_body)
                 .setPositiveButton(R.string.editor_delete_confirm, (dialog, which) -> {
+                    // Close every tab on the target, or on a file inside it
+                    // (deleting a folder must not leave a dangling tab).
+                    String targetPath = target.getAbsolutePath();
+                    List<OpenTab> doomed = new ArrayList<>();
+                    for (OpenTab t : tabs) {
+                        String p = t.file.getAbsolutePath();
+                        if (p.equals(targetPath)
+                                || p.startsWith(targetPath + File.separator)) {
+                            doomed.add(t);
+                        }
+                    }
+                    boolean wasActive = doomed.contains(activeTab);
+                    tabs.removeAll(doomed);
+                    if (wasActive) {
+                        activeTab = null;
+                    }
                     deleteRecursively(target);
-                    if (target.equals(openFile)) {
-                        openFile = null;
-                        dirty = false;
-                        codeEdit.setText("");
-                        saveButton.setVisibility(View.GONE);
-                        editorPane.setVisibility(View.GONE);
-                        editorEmpty.setVisibility(View.VISIBLE);
+                    if (wasActive) {
+                        if (!tabs.isEmpty()) {
+                            switchTab(tabs.get(tabs.size() - 1));
+                        } else {
+                            loading = true;
+                            codeEdit.setText("");
+                            loading = false;
+                            if (autosave != null) {
+                                autosave.markSaved();
+                            }
+                            history.clear();
+                            editorPane.setVisibility(View.GONE);
+                            editorEmpty.setVisibility(View.VISIBLE);
+                            saveButton.setVisibility(View.GONE);
+                            deleteButton.setVisibility(View.GONE);
+                        }
                     }
                     selectedDir = projectDir;
                     deleteButton.setVisibility(View.GONE);
                     refreshTree();
+                    refreshTabs();
+                    persistTabs();
                 })
                 .setNegativeButton(R.string.cancel, null)
                 .show();
@@ -328,17 +1730,82 @@ public class EditorActivity extends Activity {
     }
 
     // ------------------------------------------------------------------
+    // Export ZIP (backup / share a project off the phone)
+    // ------------------------------------------------------------------
+
+    private void exportProjectZip() {
+        final File zip = new File(projectDir.getParentFile(),
+                projectDir.getName() + ".zip");
+        new Thread(() -> {
+            try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
+                zipDir(projectDir, projectDir, out);
+            } catch (IOException e) {
+                runOnUiThread(() -> Toast.makeText(EditorActivity.this,
+                        R.string.editor_export_failed, Toast.LENGTH_LONG).show());
+                return;
+            }
+            runOnUiThread(() -> Toast.makeText(EditorActivity.this,
+                    getString(R.string.editor_export_done, zip.getAbsolutePath()),
+                    Toast.LENGTH_LONG).show());
+        }).start();
+    }
+
+    private void zipDir(File root, File dir, ZipOutputStream out) throws IOException {
+        File[] children = dir.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File child : children) {
+            if (dir == root && HIDDEN_DIRS.contains(child.getName())) {
+                continue;
+            }
+            String rel = root.toPath().relativize(child.toPath()).toString();
+            if (child.isDirectory()) {
+                zipDir(root, child, out);
+            } else {
+                out.putNextEntry(new ZipEntry(rel));
+                try (FileInputStream in = new FileInputStream(child)) {
+                    byte[] buf = new byte[8192];
+                    int read;
+                    while ((read = in.read(buf)) > 0) {
+                        out.write(buf, 0, read);
+                    }
+                }
+                out.closeEntry();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Build — hands off to the terminal (worker B)
     // ------------------------------------------------------------------
 
     private void startBuild() {
+        saveActiveTabState();
+        // Build what is on screen, not what was last saved.
+        if (activeTab != null && activeTab.dirty) {
+            saveOpenFile();
+        }
         AixfyBuildService.start(this, projectDir.getName());
         TerminalActivity.start(this, projectDir, new String[]{"build"});
     }
 
     // ------------------------------------------------------------------
-    // Model + adapter
+    // Model + adapters
     // ------------------------------------------------------------------
+
+    /** One open file: its text stays in memory so tab switches never re-read disk. */
+    static final class OpenTab {
+        File file;
+        String text = "";
+        int cursor;
+        int scrollY;
+        boolean dirty;
+
+        OpenTab(File file) {
+            this.file = file;
+        }
+    }
 
     static final class FileEntry {
         final File file;
@@ -350,7 +1817,7 @@ public class EditorActivity extends Activity {
         }
     }
 
-    private static final class FileAdapter extends BaseAdapter {
+    private final class FileAdapter extends BaseAdapter {
         private final Context context;
         private final List<FileEntry> items;
 
@@ -372,11 +1839,52 @@ public class EditorActivity extends Activity {
             FileEntry entry = getItem(position);
             view.setPadding(entry.depth * 28, 0, 0, 0);
             boolean dir = entry.file.isDirectory();
-            ((TextView) view.findViewById(R.id.txt_file_icon)).setText(dir ? "▸" : "•");
+            boolean collapsed = dir && collapsedDirs.contains(entry.file.getAbsolutePath());
+            boolean selected = entry.file.equals(selectedDir)
+                    || (activeTab != null && entry.file.equals(activeTab.file));
+            ((TextView) view.findViewById(R.id.txt_file_icon))
+                    .setText(dir ? (collapsed ? "▸" : "▾") : "•");
             TextView nameView = view.findViewById(R.id.txt_file_name);
             nameView.setText(entry.file.getName());
             nameView.setTypeface(null, dir ? android.graphics.Typeface.BOLD
                     : android.graphics.Typeface.NORMAL);
+            view.setBackgroundColor(getResources().getColor(selected
+                    ? R.color.aixfy_surface_container_high : android.R.color.transparent));
+            return view;
+        }
+    }
+
+    private static final class ProblemAdapter extends BaseAdapter {
+        private final Context context;
+        private final List<ProblemParser.Problem> items;
+        private final File projectDir;
+
+        ProblemAdapter(Context context, List<ProblemParser.Problem> items, File projectDir) {
+            this.context = context;
+            this.items = items;
+            this.projectDir = projectDir;
+        }
+
+        @Override public int getCount() { return items.size(); }
+        @Override public ProblemParser.Problem getItem(int position) { return items.get(position); }
+        @Override public long getItemId(int position) { return position; }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            View view = convertView;
+            if (view == null) {
+                view = LayoutInflater.from(context)
+                        .inflate(R.layout.item_problem, parent, false);
+            }
+            ProblemParser.Problem problem = getItem(position);
+            TextView severity = view.findViewById(R.id.txt_problem_severity);
+            severity.setText("●");
+            severity.setTextColor(context.getResources().getColor(problem.error
+                    ? R.color.aixfy_error : R.color.aixfy_success));
+            ((TextView) view.findViewById(R.id.txt_problem_location))
+                    .setText(problem.locationLabel(projectDir));
+            ((TextView) view.findViewById(R.id.txt_problem_message))
+                    .setText(problem.message);
             return view;
         }
     }

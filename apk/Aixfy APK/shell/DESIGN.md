@@ -69,10 +69,14 @@ the no-external-libraries rule):
   read from `aixfy.yml`, relative modified time) + a `+` FAB that
   opens the create form (name / package / author / language) and
   runs `aixfy create` through `CliBridge`.
-- `EditorActivity` — file tree (recursive, dirs first, `.git` /
-  `.AIXFY` / `build` hidden) above a monospace editor with a
-  line-number gutter kept in sync by scroll position. Save, add
-  file/folder, delete (with confirm), Build button.
+- `EditorActivity` — VS Code-style editor (see the editor round
+  below): collapsible file tree with rename/duplicate/move/delete,
+  multi-file tabs with dirty dots + session restore, syntax
+  highlighting, auto-indent + bracket auto-close/matching, an
+  extra-keys row, find/replace, quick open, go to line, project
+  search, word + snippet completion, undo/redo, and a Problems
+  panel fed by `aixfy check` / build output. Auto-save on by
+  default, manual Save kept, Build button saves first.
 - `AixfyBuildService` — foreground service holding a low-importance
   "Building …" notification so Android 12+ does not kill long
   builds. It does no work itself; the terminal owns the CLI process.
@@ -230,8 +234,106 @@ validated without dismissing and now also opens the keyboard,
 clears stale field errors on each attempt, and uses imeOptions
 (actionNext / actionDone). All dialogs use the rounded
 `Theme.Aixfy.Dialog` (`android:alertDialogTheme` in both themes,
-28dp corners on a tonal surface). Known leftover, NOT mine to fix
-here: EditorActivity's add-file/folder prompt still silently
-swallows an invalid name (`if (name.isEmpty() || ...) return;` with
-the dialog already dismissed) — the editor worker should swap it
-for one `Dialogs.showTextInput` call; the helper is ready.
+28dp corners on a tonal surface). The editor's add-file/folder
+prompt was the same kind of offender and now uses it too (fixed
+in the editor round below — invalid names keep the dialog open
+with the error on the field).
+
+## VS Code-like editor round (2026-12-08, items 3 / 9 / 10 / 11 of
+## the 18-item redesign list)
+
+`EditorActivity` is now a real editor, still Java-only with zero
+libraries. New files (all in `shell/`): `SyntaxHighlighter.java`,
+`CodeEditText.java` (EditText subclass that reports cursor moves),
+`EditHistory.java` (undo/redo snapshots), `ProblemParser.java`
+(`file:line` diagnostics out of CLI output), `ProblemStore.java`
+(the build-output hook, see below), `CompletionHelper.java`
+(word completion + MIT-annotation snippets). Layouts
+`item_tab.xml` / `item_problem.xml` are new; `activity_editor.xml`
+gained the tab strip, action row, find bar, Problems panel and
+extra-keys row. Syntax colours are `aixfy_syntax_*` (+ current-line
+/ bracket / find-match colours) in both `colors.xml` files.
+
+- **File tree:** tap a folder to expand/collapse (▸/▾), tap a file
+  to open it, long-press any entry for Rename / Duplicate / Move
+  to folder / New file here / New folder here / Delete (confirm
+  dialog). Creating inside a folder works through the selected
+  folder, including nested paths (`util/Helper.java`). The
+  add-file/folder prompt now uses `Dialogs.showTextInput()` —
+  the item-13 leftover is fixed: an invalid name keeps the dialog
+  open with the error on the field.
+- **Tabs:** one tab per open file, dirty dot, × per tab, tap to
+  switch (cursor + scroll + text kept in memory per tab, so
+  switching never re-reads disk or loses edits). Open tabs +
+  active tab persist in `aixfy_prefs` (`editor_open_tabs|…` /
+  `editor_active_tab|…`, keyed by project path) and restore when
+  the editor reopens. Closing a dirty tab (or leaving with dirty
+  tabs) asks to discard first.
+- **Highlighting:** pure-Java spans, debounced 250ms after typing,
+  skipped above 150k chars. Java/Kotlin/Xtend share one scanner
+  (keywords, strings, char literals, line/block comments, numbers,
+  `@annotations`); XML gets tags/attributes/strings/comments;
+  YAML gets keys/strings/comments/numbers; `.properties` /
+  `.gradle` stay plain. Current-line background + matching-bracket
+  highlight run on every cursor move (`CodeEditText` reports it).
+- **Typing:** auto-indent copies the previous line's indent (+ one
+  tab-size level after `{`); typing `{`/`(`/`[` auto-closes when
+  the next char allows it; typing a closer right before an
+  auto-inserted one steps over it instead of doubling it. The
+  extra-keys row (`{ } ( ) [ ] ; = " ' / \ | < > : , . _`, Tab,
+  arrows, Word) inserts at the cursor; Tab inserts tab-size
+  spaces; arrows move the cursor a line/char; Word opens word +
+  snippet completion. Completion words come from the open file;
+  snippets are read from the project's generated
+  `.vscode/aixfy.code-snippets` (the CLI's own file — no data
+  re-authored) with `${1:default}` placeholders expanded on
+  insert. Undo/redo buttons keep up to 50 snapshots (off above
+  200k chars).
+- **Find / navigation:** find bar with next/previous, Aa
+  case-toggle, replace + replace-all (literal, case-aware); quick
+  open (filterable file list); go to line; project-wide search
+  (plain-text, 200 matches max, tap jumps to file+line).
+- **Problems panel:** `ProblemParser` understands javac
+  (`file:line[:col]: error:`), kotlinc (`e: file: (line, col):`),
+  plain `file:line:` and project-level (`- …`, `ERROR: …`) lines,
+  ANSI codes stripped. The editor's Check button runs
+  `aixfy check` on the built .aix in `out/` and shows its output
+  there; tapping a file entry opens it at that line. **Hook for
+  the terminal worker:** there is no source-check CLI command,
+  so live build diagnostics reach the panel through
+  `ProblemStore` — `TerminalActivity` should call
+  `ProblemStore.publish(workDir,
+  ProblemParser.parse(collectedOutput, workDir))` when a
+  build/check command exits (see `ProblemStore`'s javadoc); the
+  editor subscribes in `onResume` and shows the panel. Until
+  that call lands, the panel is fed by Check only.
+- **Settings wired:** font size (editor + gutter), tab size (Tab
+  key + auto-indent level), line numbers (gutter visibility),
+  word wrap (horizontal scrolling off = wrap), theme (the same
+  `attachBaseContext` override as MainActivity + recreate on
+  change). Auto-save uses `AutosaveHelper` exactly per its
+  javadoc: constructed in `onCreate`, `attach()` in `onCreate`,
+  `markSaved()` after a manual save (and after every programmatic
+  `setText`, or the helper would re-save just-loaded text),
+  `saveNow()` in `onPause`, `detach()` in `onDestroy`. Default
+  ON; the manual Save button stays. Build saves dirty edits
+  first, so it always builds what is on screen.
+- **Also in this round:** ZIP export writes
+  `<parent>/<project>.zip` (hidden dirs skipped) as the backup
+  path off the phone — no FileProvider, so no share sheet yet.
+- **NOT done, deliberately:** full LSP / debugger / AI / minimap
+  / split-screen / plugins / cloud sync (research report's OUT
+  list); git UI, command palette, real code formatting (all
+  later rounds, none cheap inside the editor); the extra-keys row
+  in the terminal (terminal worker's file); build-result actions
+  (.aix size/share — the terminal owns the build exit).
+- **Not verifiable in the sandbox:** anything on a real phone —
+  typing feel, highlight speed on large files, tab restore across
+  process death, the Check button against a real built .aix, the
+  Problems panel fed by a real build. What was verified instead:
+  `aapt2 compile` + `aapt2 link` (all resources resolve), `javac`
+  over every shell + termux source against android-36, `go build
+  ./...`, and a JVM harness for the pure-Java helpers
+  (`ProblemParser` on javac/kotlinc/check/ANSI samples,
+  `CompletionHelper` against a real generated snippets file,
+  `EditHistory` undo/redo) — all passing.

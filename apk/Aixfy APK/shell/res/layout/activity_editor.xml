@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  EditorActivity: file tree on top, editor below.
-  The tree is a plain ListView (no androidx/RecyclerView — see
-  DESIGN.md); rows are indented by depth in code.
+  EditorActivity: file tree on top, VS Code-style editor below —
+  tab strip, action row, find bar, editor pane, Problems panel,
+  extra-keys row. The tree is a plain ListView (no androidx /
+  RecyclerView — see DESIGN.md); rows are indented by depth in code.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -37,8 +38,7 @@
             android:singleLine="true"
             style="@style/Text.Aixfy.Title" />
 
-        <!-- Auto-save indicator (AutosaveHelper drives this; the
-             editor worker wires it up — see DESIGN.md). -->
+        <!-- Auto-save indicator (AutosaveHelper drives this). -->
         <TextView
             android:id="@+id/txt_save_status"
             android:layout_width="wrap_content"
@@ -133,6 +133,218 @@
         android:layout_height="1dp"
         android:background="@color/aixfy_outline_variant" />
 
+    <!-- Open-file tabs -->
+    <HorizontalScrollView
+        android:id="@+id/scroll_tabs"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/aixfy_surface_container"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/layout_tabs"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/space_2"
+            android:paddingEnd="@dimen/space_2" />
+    </HorizontalScrollView>
+
+    <!-- Editor actions: find, check, problems, navigation, undo/redo -->
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/aixfy_surface_container"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/space_2"
+            android:paddingEnd="@dimen/space_2"
+            android:paddingTop="@dimen/space_1"
+            android:paddingBottom="@dimen/space_1">
+
+            <Button
+                android:id="@+id/btn_find"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:minHeight="36dp"
+                android:text="@string/editor_find"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_check"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="@dimen/space_1"
+                android:minHeight="36dp"
+                android:text="@string/editor_check"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_problems"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="@dimen/space_1"
+                android:minHeight="36dp"
+                android:text="@string/editor_problems"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_goto"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="@dimen/space_1"
+                android:minHeight="36dp"
+                android:text="@string/editor_goto_line"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_quick_open"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="@dimen/space_1"
+                android:minHeight="36dp"
+                android:text="@string/editor_quick_open"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_search_project"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="@dimen/space_1"
+                android:minHeight="36dp"
+                android:text="@string/editor_search"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_undo"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="@dimen/space_1"
+                android:minHeight="36dp"
+                android:text="@string/editor_undo"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_redo"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="@dimen/space_1"
+                android:minHeight="36dp"
+                android:text="@string/editor_redo"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_export_zip"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="@dimen/space_1"
+                android:minHeight="36dp"
+                android:text="@string/editor_export_zip"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <!-- Find in file (+ replace) -->
+    <LinearLayout
+        android:id="@+id/find_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/aixfy_surface_container"
+        android:orientation="vertical"
+        android:paddingStart="@dimen/space_4"
+        android:paddingEnd="@dimen/space_4"
+        android:paddingBottom="@dimen/space_2"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/edt_find"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="@string/editor_find_hint"
+                android:inputType="text"
+                android:singleLine="true" />
+
+            <Button
+                android:id="@+id/btn_find_case"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:minHeight="36dp"
+                android:text="@string/editor_case_sensitive"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_find_prev"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:minHeight="36dp"
+                android:text="@string/editor_find_prev"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_find_next"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="@dimen/space_1"
+                android:minHeight="36dp"
+                android:text="@string/editor_find_next"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_find_close"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="@dimen/space_1"
+                android:minHeight="36dp"
+                android:text="@string/editor_find_close"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/edt_replace"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="@string/editor_replace_hint"
+                android:inputType="text"
+                android:singleLine="true" />
+
+            <Button
+                android:id="@+id/btn_replace"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:minHeight="36dp"
+                android:text="@string/editor_replace"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+
+            <Button
+                android:id="@+id/btn_replace_all"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="@dimen/space_1"
+                android:minHeight="36dp"
+                android:text="@string/editor_replace_all"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+        </LinearLayout>
+    </LinearLayout>
+
     <!-- Editor pane -->
     <LinearLayout
         android:id="@+id/editor_pane"
@@ -154,7 +366,7 @@
             android:textSize="13sp"
             android:typeface="monospace" />
 
-        <EditText
+        <com.riaddeveloper.aixfy.CodeEditText
             android:id="@+id/edit_code"
             android:layout_width="0dp"
             android:layout_height="match_parent"
@@ -179,5 +391,67 @@
         android:text="@string/editor_empty_file"
         android:visibility="gone"
         style="@style/Text.Aixfy.Body" />
+
+    <!-- Problems panel -->
+    <LinearLayout
+        android:id="@+id/panel_problems"
+        android:layout_width="match_parent"
+        android:layout_height="160dp"
+        android:background="@color/aixfy_surface_container"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/space_4"
+            android:paddingEnd="@dimen/space_4"
+            android:paddingTop="@dimen/space_2">
+
+            <TextView
+                android:id="@+id/txt_problems_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/editor_problems_none"
+                style="@style/Text.Aixfy.Label" />
+
+            <Button
+                android:id="@+id/btn_problems_close"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:minHeight="36dp"
+                android:text="@string/editor_find_close"
+                style="@style/Widget.Aixfy.Button.Outlined" />
+        </LinearLayout>
+
+        <ListView
+            android:id="@+id/list_problems"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:paddingStart="@dimen/space_4"
+            android:paddingEnd="@dimen/space_4" />
+    </LinearLayout>
+
+    <!-- Extra-keys row (above the keyboard) -->
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/aixfy_surface_container"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/keys_row"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/space_1"
+            android:paddingEnd="@dimen/space_1" />
+    </HorizontalScrollView>
 
 </LinearLayout>
