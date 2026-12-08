@@ -52,8 +52,8 @@ public final class CompletionHelper {
     }
 
     private static final Pattern WORD = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
-    private static final Pattern PLACEHOLDER_DEFAULT = Pattern.compile("\\$\\{\\d+:([^}]*)}");
-    private static final Pattern PLACEHOLDER_BARE = Pattern.compile("\\$\\{\\d+}|\\$\\d+");
+    private static final Pattern PLACEHOLDER_DEFAULT = Pattern.compile("\\$\\{\\d+:([^}]*)\\}");
+    private static final Pattern PLACEHOLDER_BARE = Pattern.compile("\\$\\{\\d+\\}|\\$\\d+");
     private static final int MAX_CANDIDATES = 20;
 
     /**

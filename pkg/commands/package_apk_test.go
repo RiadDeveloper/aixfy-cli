@@ -610,6 +610,110 @@ func TestMissingDexClasses_SortedAndComplete(t *testing.T) {
 	}
 }
 
+// TestIcuUnsafeBrace pins the ICU/desktop split: a lone '}'
+// and a '{' starting no quantifier are literals on desktop
+// OpenJDK but PatternSyntaxException under Android's ICU
+// engine. The two 2026-12-08 failures are the first two bad
+// cases; the good cases are the fixed patterns plus every
+// brace form the app legitimately uses.
+func TestIcuUnsafeBrace(t *testing.T) {
+	bad := []string{
+		`\$\{\d+:([^}]*)}`, // CompletionHelper PLACEHOLDER_DEFAULT, before the fix
+		`\$\{\d+}|\$\d+`,   // CompletionHelper PLACEHOLDER_BARE, before the fix
+		`foo}`,             // lone closing brace
+		`a{b`,              // '{' starting no quantifier
+		`a{2x}`,            // malformed quantifier
+		`a{,3}`,            // quantifier with no lower bound
+	}
+	for _, s := range bad {
+		if got := icuUnsafeBrace(s); got == "" {
+			t.Errorf("icuUnsafeBrace(%q) = clean, want a violation", s)
+		}
+	}
+	good := []string{
+		`\$\{\d+:([^}]*)\}`, // fixed PLACEHOLDER_DEFAULT
+		`\$\{\d+\}|\$\d+`,   // fixed PLACEHOLDER_BARE
+		`a{2}`,              // exact quantifier
+		`a{2,}`,             // open quantifier
+		`a{1,3}`,            // ranged quantifier
+		`[^}]*`,             // brace inside a character class
+		`\{literal\}`,       // escaped braces
+		`\Q}\E`,             // quoted brace
+		`[A-Za-z_][A-Za-z0-9_]*`,
+		`^(?:ERROR|error):\s*(.+)$`,
+	}
+	for _, s := range good {
+		if got := icuUnsafeBrace(s); got != "" {
+			t.Errorf("icuUnsafeBrace(%q) = %q, want clean", s, got)
+		}
+	}
+}
+
+// TestVerifyAppRegexIcuSafe_BadPatternFails: the exact 2026-12-08
+// failure must fail the check loudly, naming the file and the
+// offending brace.
+func TestVerifyAppRegexIcuSafe_BadPatternFails(t *testing.T) {
+	dir := t.TempDir()
+	src := "package com.riaddeveloper.aixfy;\n" +
+		"import java.util.regex.Pattern;\n" +
+		"public class CompletionHelper {\n" +
+		"    private static final Pattern PLACEHOLDER_DEFAULT = Pattern.compile(\"\\\\$\\\\{\\\\d+:([^}]*)}\");\n" +
+		"}\n"
+	if err := os.WriteFile(filepath.Join(dir, "CompletionHelper.java"), []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := verifyAppRegexIcuSafe(dir)
+	if err == nil {
+		t.Fatal("verifyAppRegexIcuSafe passed with the pre-fix placeholder pattern")
+	}
+	if !strings.Contains(err.Error(), "CompletionHelper.java") || !strings.Contains(err.Error(), "unescaped '}'") {
+		t.Fatalf("error %q does not name the file and the brace", err)
+	}
+}
+
+// TestVerifyAppRegexIcuSafe_GoodPatternsPass: the fixed
+// patterns, a concatenated literal and a dynamically built
+// pattern (variable part, Pattern.quote'd by the caller) all
+// pass, and the check reports how many literals it scanned.
+func TestVerifyAppRegexIcuSafe_GoodPatternsPass(t *testing.T) {
+	dir := t.TempDir()
+	src := "package com.riaddeveloper.aixfy;\n" +
+		"import java.util.regex.Pattern;\n" +
+		"public class CompletionHelper {\n" +
+		"    private static final Pattern A = Pattern.compile(\"\\\\$\\\\{\\\\d+:([^}]*)\\\\}\");\n" +
+		"    private static final Pattern B = Pattern.compile(\"\\\\$\\\\{\\\\d+\\\\}|\\\\$\\\\d+\");\n" +
+		"    private static final Pattern C = Pattern.compile(\n" +
+		"            \"<!--.*?-->|\\\"(?:[^\\\"\\\\\\\\\\\\n]|\\\\\\\\.)*\\\"\",\n" +
+		"            Pattern.DOTALL);\n" +
+		"    static final Pattern D = Pattern.compile(\"\\\\b(\" + kw + \")\\\\b\");\n" +
+		"}\n"
+	if err := os.WriteFile(filepath.Join(dir, "CompletionHelper.java"), []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	n, err := verifyAppRegexIcuSafe(dir)
+	if err != nil {
+		t.Fatalf("verifyAppRegexIcuSafe: %v", err)
+	}
+	if n < 3 {
+		t.Fatalf("checked %d literals, want at least 3 (fixed patterns + concatenated literal)", n)
+	}
+}
+
+// TestVerifyAppRegexIcuSafe_RealShell runs the check over the
+// actual app template: it must pass on the fixed tree and must
+// find real patterns (a zero count means the scanner missed
+// the tree, not that the tree is clean).
+func TestVerifyAppRegexIcuSafe_RealShell(t *testing.T) {
+	root := packageApkRepoRoot(t)
+	n, err := verifyAppRegexIcuSafe(filepath.Join(root, "apk", "Aixfy APK"))
+	if err != nil {
+		t.Fatalf("verifyAppRegexIcuSafe on the real shell: %v", err)
+	}
+	if n < 10 {
+		t.Fatalf("checked %d literals in the real shell, want at least 10", n)
+	}
+}
+
 // writeTestClassFiles creates empty .class files at the given
 // paths under dir (only the paths matter: the check derives
 // class names from them) and returns their absolute paths.

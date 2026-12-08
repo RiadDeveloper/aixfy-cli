@@ -740,6 +740,242 @@ func verifyPackageApkDexComplete(classFiles []string, classesDir, dexDir string)
 	return nil
 }
 
+// verifyAppRegexIcuSafe scans every .java file under appDir for
+// Pattern.compile(...) literals and rejects any regex Android's
+// regex engine (ICU) would refuse to compile. Desktop OpenJDK
+// accepts a lone unescaped '}' — and a '{' that starts no valid
+// quantifier — as a literal, so such a pattern compiles and runs
+// fine in this sandbox; on the phone the class's static
+// initializer throws PatternSyntaxException, surfacing as
+// ExceptionInInitializerError on first open and
+// NoClassDefFoundError on every later tap (seen 2026-12-08 in
+// CompletionHelper's snippet-placeholder patterns, whose
+// trailing '}' ICU rejected at index 16). The scan checks each
+// string-literal segment of a Pattern.compile call; a
+// dynamically built part (a variable, as in SyntaxHighlighter's
+// C_PATTERN) is skipped — such parts must come from
+// Pattern.quote, which escapes everything. It returns the
+// number of literal segments checked, so a caller can tell a
+// clean tree apart from a tree the scanner silently missed.
+func verifyAppRegexIcuSafe(appDir string) (int, error) {
+	checked := 0
+	err := filepath.WalkDir(appDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".java") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("cannot read %s: %v", path, err)
+		}
+		for _, lit := range patternCompileLiterals(string(src)) {
+			checked++
+			if bad := icuUnsafeBrace(lit.value); bad != "" {
+				return fmt.Errorf("ICU-unsafe regex in %s:%d: %s in %q — Android's regex engine (ICU) rejects it, so the class would fail to load on the phone (ExceptionInInitializerError, then NoClassDefFoundError); escape the brace (desktop JDK accepts it, which is why this slipped through)", path, lit.line, bad, lit.value)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return checked, err
+	}
+	return checked, nil
+}
+
+// patternLiteral is one string-literal segment of a
+// Pattern.compile(...) first argument, with its line number.
+type patternLiteral struct {
+	value string
+	line  int
+}
+
+// patternCompileLiterals finds every Pattern.compile( call in
+// src and returns the string-literal segments of its first
+// argument; concatenated literals ('a' + 'b') come back as
+// separate entries. A non-literal part (a variable, a method
+// call, the flags argument) ends the scan of that call.
+func patternCompileLiterals(src string) []patternLiteral {
+	var out []patternLiteral
+	i := 0
+	for i < len(src) {
+		idx := strings.Index(src[i:], "Pattern.compile(")
+		if idx < 0 {
+			break
+		}
+		i += idx + len("Pattern.compile(")
+		for {
+			j := i
+			for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n' || src[j] == '\r') {
+				j++
+			}
+			if j >= len(src) || src[j] != '"' {
+				break
+			}
+			val, end := readJavaStringLiteral(src, j)
+			if end < 0 {
+				break
+			}
+			out = append(out, patternLiteral{value: val, line: 1 + strings.Count(src[:j], "\n")})
+			i = end
+			j = i
+			for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n' || src[j] == '\r') {
+				j++
+			}
+			if j < len(src) && src[j] == '+' {
+				i = j + 1
+				continue
+			}
+			break
+		}
+	}
+	return out
+}
+
+// readJavaStringLiteral reads the string literal starting at
+// src[start] (the opening quote) and returns its unescaped
+// value and the index just past the closing quote, or ("", -1)
+// when the literal is unterminated.
+func readJavaStringLiteral(src string, start int) (string, int) {
+	var b strings.Builder
+	pos := start + 1
+	for pos < len(src) {
+		c := src[pos]
+		if c == '"' {
+			return b.String(), pos + 1
+		}
+		if c != '\\' {
+			b.WriteByte(c)
+			pos++
+			continue
+		}
+		if pos+1 >= len(src) {
+			return "", -1
+		}
+		n := src[pos+1]
+		switch n {
+		case 'u':
+			if pos+6 > len(src) {
+				return "", -1
+			}
+			var r int
+			for _, h := range src[pos+2 : pos+6] {
+				r *= 16
+				switch {
+				case h >= '0' && h <= '9':
+					r += int(h - '0')
+				case h >= 'a' && h <= 'f':
+					r += int(h-'a') + 10
+				case h >= 'A' && h <= 'F':
+					r += int(h-'A') + 10
+				default:
+					return "", -1
+				}
+			}
+			b.WriteRune(rune(r))
+			pos += 6
+		case 'n':
+			b.WriteByte('\n')
+			pos += 2
+		case 't':
+			b.WriteByte('\t')
+			pos += 2
+		case 'r':
+			b.WriteByte('\r')
+			pos += 2
+		case 'b':
+			b.WriteByte('\b')
+			pos += 2
+		case 'f':
+			b.WriteByte('\f')
+			pos += 2
+		default:
+			// \\, \", \' and anything else: the escaped char
+			// itself is the value (so "\\$" unescapes to "\$",
+			// the two characters the regex engine sees).
+			b.WriteByte(n)
+			pos += 2
+		}
+	}
+	return "", -1
+}
+
+// icuUnsafeBrace reports the first brace Android's regex
+// engine (ICU) would reject in the regex string s, or "" when
+// the braces are safe: a '{' must open a valid {n}, {n,} or
+// {n,m} quantifier, and a '}' must be escaped. Braces inside a
+// [...] character class or a \Q...\E quoted run are literals
+// and are skipped, as are escaped braces.
+func icuUnsafeBrace(s string) string {
+	runes := []rune(s)
+	inClass := false
+	classFirst := false
+	inQuote := false
+	for i := 0; i < len(runes); i++ {
+		c := runes[i]
+		if c == '\\' {
+			if i+1 < len(runes) {
+				n := runes[i+1]
+				if !inClass && n == 'Q' && !inQuote {
+					inQuote = true
+					i++
+					continue
+				}
+				if inQuote && n == 'E' {
+					inQuote = false
+					i++
+					continue
+				}
+				i++
+			}
+			continue
+		}
+		if inQuote {
+			continue
+		}
+		if inClass {
+			if c == ']' && !classFirst {
+				inClass = false
+			} else if c == '^' && classFirst {
+				// still the first position; a following ']'
+				// stays a literal
+			} else {
+				classFirst = false
+			}
+			continue
+		}
+		switch c {
+		case '[':
+			inClass = true
+			classFirst = true
+		case '{':
+			j := i + 1
+			digits := 0
+			for j < len(runes) && runes[j] >= '0' && runes[j] <= '9' {
+				j++
+				digits++
+			}
+			if digits == 0 {
+				return fmt.Sprintf("unescaped '{' at index %d (starts no {n,m} quantifier)", i)
+			}
+			if j < len(runes) && runes[j] == ',' {
+				j++
+				for j < len(runes) && runes[j] >= '0' && runes[j] <= '9' {
+					j++
+				}
+			}
+			if j >= len(runes) || runes[j] != '}' {
+				return fmt.Sprintf("unescaped '{' at index %d (malformed {n,m} quantifier)", i)
+			}
+			i = j
+		case '}':
+			return fmt.Sprintf("unescaped '}' at index %d", i)
+		}
+	}
+	return ""
+}
+
 // dexClassesInDir reads every *.dex in dir and returns the
 // union of the classes they define.
 func dexClassesInDir(dexDir string) (map[string]bool, error) {
@@ -1233,6 +1469,22 @@ func buildPackageApk(fs *services.FileService, lib *services.LibService, opts pa
 	if len(rJava) == 0 {
 		return "", fmt.Errorf("aapt2 link wrote no R.java under %s — the shell Java references R, so the build cannot continue", genDir)
 	}
+
+	// 2b. ICU-safe regexes: every Pattern.compile literal in
+	// the shell sources must compile under Android's regex
+	// engine (ICU), not just desktop OpenJDK — a lone '}' or
+	// a '{' starting no quantifier is a literal on the desktop
+	// but a PatternSyntaxException on the phone, thrown from a
+	// static initializer at class load (2026-12-08,
+	// CompletionHelper). Fail the build loudly, naming the
+	// file, line and pattern, instead of shipping an APK whose
+	// editor cannot open.
+	if n, err := verifyAppRegexIcuSafe(template.dir); err != nil {
+		return "", err
+	} else if n == 0 {
+		return "", fmt.Errorf("no Pattern.compile literal found under %s — the ICU regex check scanned nothing", template.dir)
+	}
+
 	javacArgs := []string{"-encoding", "UTF-8", "-cp", tools.androidJar, "-d", classesDir}
 	javacArgs = append(javacArgs, template.javaFiles...)
 	javacArgs = append(javacArgs, rJava...)
