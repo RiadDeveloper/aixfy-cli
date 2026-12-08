@@ -119,6 +119,16 @@
     <string name="editor_open_failed">Could not open that file.</string>
     <string name="editor_binary_file">Binary file — open it in another app.</string>
 
+    <!-- Terminal -->
+    <string name="terminal_commands">Commands</string>
+    <string name="terminal_clear">Clear</string>
+    <string name="terminal_stop">Stop</string>
+
+    <!-- Commands page -->
+    <string name="commands_title">Commands</string>
+    <string name="commands_hint">Tap a command to put it in the terminal. Type in the box to filter the list.</string>
+    <string name="commands_filter_hint">Filter commands…</string>
+
     <!-- Build service -->
     <string name="build_channel_name">Aixfy builds</string>
     <string name="build_channel_desc">Shows progress while an extension build runs.</string>

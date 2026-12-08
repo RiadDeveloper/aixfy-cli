@@ -4,13 +4,11 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
-import android.text.Editable;
-import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -18,6 +16,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.text.DecimalFormat;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -25,14 +24,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * In-app terminal: type Aixfy CLI commands, see the output stream in.
+ * VS Code-like since the 2026-12-08 terminal round: dark surface with
+ * a directory prompt, ANSI colours, history, Tab completion, an
+ * extra-keys row, a Stop button / Ctrl+C that kills the running
+ * command, and a natural-language preview (type what you want in
+ * plain words, see the matched command, run it on confirm).
  *
  * <p>Entry point (called by the project screen):
  * {@link #start(Context, File, String[])} — pass the project directory as
  * {@code workDir} and, optionally, the first command to run as
  * {@code initialArgs} (e.g. {@code new String[]{"build"}}). With no
  * initial args the terminal just opens ready for typing.
+ * {@link #startWithPrefill(Context, File, String)} opens it with the
+ * input line pre-filled (used by the Commands page).</p>
  *
- * <p>Behaviour:
+ * <p>Behaviour:</p>
  * <ul>
  *   <li>Typing a disabled command ({@code upgrade}, {@code uninstall},
  *       {@code ide}) prints {@link CliBridge#disabledMessage(String)} and
@@ -46,6 +52,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       fails, the output is saved as a file in the project instead.</li>
  *   <li>{@code clear} clears the log and {@code exit} closes the terminal.
  *       Both are handled locally and never reach the CLI.</li>
+ *   <li>When a {@code build} or {@code check} command exits, its full
+ *       output is published to the editor's Problems panel via
+ *       {@link ProblemStore} (see {@link ProblemStore}'s javadoc for
+ *       the hook) — a clean run publishes an empty list, clearing it.</li>
+ *   <li>Settings wired: terminal font size, haptics (extra-keys row),
+ *       build verbosity (verbose adds {@code -v}; quiet shows only
+ *       error/warning lines live — the full output is still kept for
+ *       the Problems panel), resolver (gradle adds {@code --gradle}
+ *       to build/sync; maven adds nothing — it is the default),
+ *       theme (the {@code attachBaseContext} override + recreate on
+ *       change, like MainActivity). There is no {@code --quiet} CLI
+ *       flag, so quiet is a display filter, not a CLI mode.</li>
+ *   <li>The old bottom command-suggestion buttons are gone on purpose
+ *       (redesign item 6): commands live on their own page,
+ *       {@link CommandsActivity}, opened from the toolbar.</li>
  * </ul>
  * The keyboard stays usable: the manifest declares
  * {@code android:windowSoftInputMode="adjustResize"} for this activity.
@@ -54,17 +75,24 @@ public class TerminalActivity extends Activity {
 
     public static final String EXTRA_WORK_DIR = "com.riaddeveloper.aixfy.WORK_DIR";
     public static final String EXTRA_INITIAL_ARGS = "com.riaddeveloper.aixfy.INITIAL_ARGS";
+    public static final String EXTRA_PREFILL = "com.riaddeveloper.aixfy.PREFILL";
+
+    private static final int REQUEST_COMMANDS = 1;
 
     private TerminalView terminalView;
-    private HorizontalScrollView suggestionsRow;
-    private LinearLayout suggestionsContainer;
+    private Button stopButton;
     private Button buildButton;
 
     private File workDir;
+    private String themeAtCreate;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
-    private final ExecutorService suggestExecutor = Executors.newSingleThreadExecutor();
     private volatile Process currentProcess;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    /** Set when the user stopped the command (skip the exit-code line). */
+    private volatile boolean cancelled;
+    /** Full output of the running command (for the Problems panel). */
+    private final StringBuffer runOutput = new StringBuffer();
+    private volatile long runStartedAtMs;
 
     /**
      * Opens the terminal for {@code workDir}, optionally running
@@ -85,13 +113,35 @@ public class TerminalActivity extends Activity {
         ctx.startActivity(intent);
     }
 
+    /** Opens the terminal with {@code prefill} already in the input line. */
+    public static void startWithPrefill(Context ctx, File workDir, String prefill) {
+        Intent intent = new Intent(ctx, TerminalActivity.class);
+        if (workDir != null) {
+            intent.putExtra(EXTRA_WORK_DIR, workDir.getAbsolutePath());
+        }
+        if (prefill != null) {
+            intent.putExtra(EXTRA_PREFILL, prefill);
+        }
+        if (!(ctx instanceof Activity)) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        ctx.startActivity(intent);
+    }
+
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(AppSettings.wrapContext(base));
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        themeAtCreate = AppSettings.getTheme(this);
 
         String dir = getIntent().getStringExtra(EXTRA_WORK_DIR);
         workDir = dir != null ? new File(dir) : getFilesDir();
         final String[] initialArgs = getIntent().getStringArrayExtra(EXTRA_INITIAL_ARGS);
+        final String prefill = getIntent().getStringExtra(EXTRA_PREFILL);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -99,26 +149,76 @@ public class TerminalActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // Toolbar: project name + Commands / Clear / Stop.
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setOrientation(LinearLayout.HORIZONTAL);
+        toolbar.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        int pad = dp(8);
+        toolbar.setPadding(pad, pad, pad, pad);
+        TextView title = new TextView(this);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        title.setText(workDir.getName());
+        title.setTextSize(18);
+        toolbar.addView(title);
+        Button commandsButton = new Button(this);
+        commandsButton.setText(R.string.terminal_commands);
+        commandsButton.setAllCaps(false);
+        commandsButton.setMinWidth(0);
+        commandsButton.setMinimumWidth(0);
+        commandsButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent intent = new Intent(TerminalActivity.this,
+                        CommandsActivity.class);
+                intent.putExtra(CommandsActivity.EXTRA_WORK_DIR,
+                        workDir.getAbsolutePath());
+                intent.putExtra(CommandsActivity.EXTRA_RETURN_RESULT, true);
+                startActivityForResult(intent, REQUEST_COMMANDS);
+            }
+        });
+        toolbar.addView(commandsButton);
+        Button clearButton = new Button(this);
+        clearButton.setText(R.string.terminal_clear);
+        clearButton.setAllCaps(false);
+        clearButton.setMinWidth(0);
+        clearButton.setMinimumWidth(0);
+        clearButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                terminalView.clear();
+            }
+        });
+        toolbar.addView(clearButton);
+        stopButton = new Button(this);
+        stopButton.setText(R.string.terminal_stop);
+        stopButton.setAllCaps(false);
+        stopButton.setMinWidth(0);
+        stopButton.setMinimumWidth(0);
+        stopButton.setEnabled(false);
+        stopButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stopCurrentCommand();
+            }
+        });
+        toolbar.addView(stopButton);
+        root.addView(toolbar);
+
         terminalView = new TerminalView(this);
         terminalView.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        terminalView.setTerminalFontSize(AppSettings.getTerminalFontSizeSp(this));
+        terminalView.setWorkDir(workDir);
         root.addView(terminalView);
-
-        suggestionsRow = new HorizontalScrollView(this);
-        suggestionsRow.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        suggestionsRow.setHorizontalScrollBarEnabled(false);
-        suggestionsContainer = new LinearLayout(this);
-        suggestionsContainer.setOrientation(LinearLayout.HORIZONTAL);
-        suggestionsRow.addView(suggestionsContainer);
-        root.addView(suggestionsRow);
 
         buildButton = new Button(this);
         buildButton.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        buildButton.setText("Build");
+        buildButton.setText(R.string.editor_build);
         buildButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -135,23 +235,21 @@ public class TerminalActivity extends Activity {
                 handleTypedLine(line);
             }
         });
-
-        terminalView.getInputField().addTextChangedListener(new TextWatcher() {
+        terminalView.setOnPreviewRunListener(new TerminalView.OnPreviewRunListener() {
             @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            public void onPreviewRun(String[] args) {
+                runArgs(args);
             }
-
+        });
+        terminalView.setOnInterruptListener(new TerminalView.OnInterruptListener() {
             @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-            }
-
-            @Override
-            public void afterTextChanged(Editable s) {
-                updateSuggestions(s.toString());
+            public void onInterrupt() {
+                stopCurrentCommand();
             }
         });
 
-        terminalView.appendLine("$ cd " + workDir.getAbsolutePath());
+        terminalView.appendLine(terminalView.getPromptText() + "cd "
+                + workDir.getAbsolutePath());
         // One setup-status line when first-run never completed: the
         // user otherwise only learns about it when a build fails.
         // (No line when setup finished -- or while MainActivity's
@@ -172,7 +270,32 @@ public class TerminalActivity extends Activity {
         } else {
             terminalView.appendLine("Aixfy terminal — type a command, or tap Build.");
         }
-        updateSuggestions("");
+        if (prefill != null && !prefill.isEmpty()) {
+            terminalView.getInputField().setText(prefill);
+            terminalView.getInputField().setSelection(prefill.length());
+            terminalView.getInputField().requestFocus();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        AppSettings.recreateIfThemeChanged(this, themeAtCreate);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_COMMANDS && resultCode == RESULT_OK
+                && data != null) {
+            String command = data.getStringExtra(CommandsActivity.EXTRA_COMMAND);
+            if (command != null && !command.isEmpty()) {
+                terminalView.hidePreview();
+                terminalView.getInputField().setText(command);
+                terminalView.getInputField().setSelection(command.length());
+                terminalView.getInputField().requestFocus();
+            }
+        }
     }
 
     @Override
@@ -182,7 +305,6 @@ public class TerminalActivity extends Activity {
             proc.destroy();
         }
         executor.shutdownNow();
-        suggestExecutor.shutdownNow();
         // Safety net: never leave the "Building …" notification up when
         // the terminal goes away (see stopBuildService).
         stopBuildService();
@@ -201,7 +323,18 @@ public class TerminalActivity extends Activity {
         if (trimmed.isEmpty()) {
             return;
         }
-        terminalView.appendLine("$ " + trimmed);
+
+        // Natural language: plain prose (not already a command) gets a
+        // preview first — it only runs on confirm (Run / Enter).
+        NaturalLanguage.Match match = NaturalLanguage.match(trimmed,
+                CliBridge.getCommandNames(this));
+        if (match != null) {
+            terminalView.appendLine(terminalView.getPromptText() + trimmed);
+            terminalView.showPreview(match.display, match.args);
+            return;
+        }
+
+        terminalView.appendLine(terminalView.getPromptText() + trimmed);
 
         // Local commands — never reach the CLI.
         if (trimmed.equals("clear")) {
@@ -213,16 +346,38 @@ public class TerminalActivity extends Activity {
             return;
         }
 
-        if (CliBridge.isDisabledInApp(trimmed)) {
-            terminalView.appendLine(CliBridge.disabledMessage(trimmed));
+        String[] args = CliBridge.splitArgs(trimmed);
+        // "aixfy build" typed in full is the same as "build".
+        if (args.length > 0 && args[0].equals("aixfy")) {
+            String[] rest = new String[args.length - 1];
+            System.arraycopy(args, 1, rest, 0, rest.length);
+            args = rest;
+            if (args.length == 0) {
+                terminalView.appendLine("Usage: aixfy <command> — tap Commands for the list.");
+                return;
+            }
+        }
+        if (CliBridge.isDisabledInApp(args[0])) {
+            terminalView.appendLine(CliBridge.disabledMessage(args[0]));
             return;
         }
-        runArgs(CliBridge.splitArgs(trimmed));
+        runArgs(args);
     }
 
     /** The Build button: runs {@code build} in the project directory. */
     private void runBuild() {
         runArgs(new String[]{"build"});
+    }
+
+    /** Stops the running command (Stop button / Ctrl+C extra key). */
+    private void stopCurrentCommand() {
+        Process proc = currentProcess;
+        if (proc == null || !running.get()) {
+            return;
+        }
+        cancelled = true;
+        terminalView.appendLine("^C");
+        proc.destroy();
     }
 
     /** Runs CLI args, streaming output line by line into the terminal. */
@@ -231,27 +386,74 @@ public class TerminalActivity extends Activity {
             return;
         }
         if (!running.compareAndSet(false, true)) {
-            terminalView.appendLine("A command is already running — wait for it to finish.");
+            terminalView.appendLine("A command is already running — tap Stop to cancel it.");
             return;
         }
+        if (CliBridge.isDisabledInApp(args[0])) {
+            terminalView.appendLine(CliBridge.disabledMessage(args[0]));
+            running.set(false);
+            return;
+        }
+        final String[] effectiveArgs = applySettings(args);
         final boolean isCopy = args[0].equals("copy");
-        terminalView.appendLine("$ aixfy " + joinArgs(args));
+        cancelled = false;
+        runOutput.setLength(0);
+        runStartedAtMs = System.currentTimeMillis();
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                stopButton.setEnabled(true);
+                buildButton.setEnabled(false);
+            }
+        });
+        terminalView.appendLine(terminalView.getPromptText() + "aixfy "
+                + joinArgs(args));
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                runCliStreaming(args, isCopy);
+                runCliStreaming(effectiveArgs, isCopy, args);
             }
         });
     }
 
-    private void runCliStreaming(String[] args, boolean isCopy) {
+    /**
+     * Applies Settings to the args actually run: verbose adds
+     * {@code -v}; the Gradle resolver adds {@code --gradle} to the
+     * commands that take it (build, sync, jetify) — Maven adds
+     * nothing, it is the default. Quiet is NOT an arg (no CLI flag):
+     * it only filters what is shown live (see postLine).
+     */
+    private String[] applySettings(String[] args) {
+        boolean verbose = AppSettings.VERBOSITY_VERBOSE.equals(
+                AppSettings.getVerbosity(this));
+        boolean gradle = AppSettings.RESOLVER_GRADLE.equals(
+                AppSettings.getResolver(this));
+        boolean takesResolver = args[0].equals("build") || args[0].equals("sync")
+                || args[0].equals("jetify");
+        int extra = (verbose ? 1 : 0) + (gradle && takesResolver ? 1 : 0);
+        if (extra == 0) {
+            return args;
+        }
+        String[] out = new String[args.length + extra];
+        System.arraycopy(args, 0, out, 0, args.length);
+        int i = args.length;
+        if (verbose) {
+            out[i++] = "-v";
+        }
+        if (gradle && takesResolver) {
+            out[i] = "--gradle";
+        }
+        return out;
+    }
+
+    private void runCliStreaming(String[] args, boolean isCopy, String[] shownArgs) {
         Process proc;
         try {
             proc = CliBridge.runCli(TerminalActivity.this, args, workDir,
                     (java.util.Map<String, String>) null);
         } catch (IOException e) {
             postLine("Error: could not start the Aixfy CLI — " + e.getMessage());
-            running.set(false);
+            finishRun();
             stopBuildService();
             return;
         }
@@ -273,21 +475,75 @@ public class TerminalActivity extends Activity {
             Thread.currentThread().interrupt();
             proc.destroy();
             postLine("Command interrupted.");
-            running.set(false);
+            finishRun();
             stopBuildService();
             return;
         } finally {
             currentProcess = null;
         }
 
+        if (cancelled) {
+            postLine("Command cancelled.");
+            finishRun();
+            stopBuildService();
+            return;
+        }
         if (isCopy && stdoutCapture != null) {
             final String message = CliBridge.copyWithMessage(
                     TerminalActivity.this, stdoutCapture.toString(), workDir);
             postLine(message);
         }
-        postLine("Exit code: " + exitCode);
-        running.set(false);
+        double seconds = (System.currentTimeMillis() - runStartedAtMs) / 1000.0;
+        postLine("Exit code: " + exitCode + " (" + formatSeconds(seconds) + ")");
+        // Build/check results feed the editor's Problems panel (hook
+        // documented in ProblemStore's javadoc): a clean run publishes
+        // an empty list, clearing the panel.
+        if (shownArgs[0].equals("build") || shownArgs[0].equals("check")) {
+            final List<ProblemParser.Problem> problems =
+                    ProblemParser.parse(runOutput.toString(), workDir);
+            ProblemStore.publish(workDir, problems);
+            if (shownArgs[0].equals("build") && exitCode == 0) {
+                postBuildResult();
+            }
+        }
+        finishRun();
         stopBuildService();
+    }
+
+    /** After a successful build: the built .aix and its size (4 MB warning). */
+    private void postBuildResult() {
+        File outDir = new File(workDir, "out");
+        File[] files = outDir.listFiles();
+        if (files == null) {
+            return;
+        }
+        File newest = null;
+        for (File file : files) {
+            if (file.getName().endsWith(".aix") && file.isFile()
+                    && (newest == null || file.lastModified() > newest.lastModified())) {
+                newest = file;
+            }
+        }
+        if (newest == null) {
+            return;
+        }
+        long bytes = newest.length();
+        String line = "Built out/" + newest.getName() + " — " + formatBytes(bytes);
+        if (bytes > 4L * 1024 * 1024) {
+            line += " — over the 4 MB Designer limit";
+        }
+        postLine(line);
+    }
+
+    private void finishRun() {
+        running.set(false);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                stopButton.setEnabled(false);
+                buildButton.setEnabled(true);
+            }
+        });
     }
 
     /**
@@ -317,6 +573,7 @@ public class TerminalActivity extends Activity {
                         new InputStreamReader(stream, StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
+                        runOutput.append(line).append('\n');
                         if (capture != null) {
                             capture.append(line).append('\n');
                         }
@@ -330,90 +587,24 @@ public class TerminalActivity extends Activity {
     }
 
     // ------------------------------------------------------------------
-    // Suggestions
-    // ------------------------------------------------------------------
-
-    /** Refreshes the suggestion chips for the word being typed. */
-    private void updateSuggestions(final String typed) {
-        suggestExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                final List<String> matches = CliBridge.suggest(TerminalActivity.this, typed);
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        showSuggestions(typed, matches);
-                    }
-                });
-            }
-        });
-    }
-
-    private void showSuggestions(String typed, List<String> matches) {
-        suggestionsContainer.removeAllViews();
-        if (matches == null || matches.isEmpty()) {
-            suggestionsRow.setVisibility(View.GONE);
-            return;
-        }
-        suggestionsRow.setVisibility(View.VISIBLE);
-        final String prefix = lastWord(typed);
-        for (final String name : matches) {
-            Button chip = new Button(this);
-            chip.setText(name);
-            chip.setAllCaps(false);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            int margin = dp(4);
-            params.setMargins(margin, margin, margin, margin);
-            chip.setLayoutParams(params);
-            chip.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    completeWord(prefix, name);
-                }
-            });
-            suggestionsContainer.addView(chip);
-        }
-    }
-
-    /** Replaces the word being typed with the tapped suggestion. */
-    private void completeWord(String prefix, String replacement) {
-        Editable text = terminalView.getInputField().getText();
-        if (text == null) {
-            return;
-        }
-        String current = text.toString();
-        String completed;
-        if (prefix == null || prefix.isEmpty()) {
-            completed = current.isEmpty() ? replacement : current + replacement;
-        } else if (current.endsWith(prefix)) {
-            completed = current.substring(0, current.length() - prefix.length()) + replacement;
-        } else {
-            completed = current + replacement;
-        }
-        terminalView.getInputField().setText(completed);
-        terminalView.getInputField().setSelection(completed.length());
-        terminalView.getInputField().requestFocus();
-    }
-
-    private static String lastWord(String typed) {
-        if (typed == null) {
-            return "";
-        }
-        String trimmed = typed.trim();
-        if (trimmed.isEmpty()) {
-            return "";
-        }
-        int space = trimmed.lastIndexOf(' ');
-        return space < 0 ? trimmed : trimmed.substring(space + 1);
-    }
-
-    // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
 
+    /**
+     * Posts one output line to the terminal. With quiet verbosity only
+     * error/warning lines are shown live — the full output is still in
+     * {@link #runOutput} for the Problems panel.
+     */
     private void postLine(final String line) {
+        if (AppSettings.VERBOSITY_QUIET.equals(AppSettings.getVerbosity(this))) {
+            String lower = line.toLowerCase(java.util.Locale.ROOT);
+            boolean keep = lower.contains("error") || lower.contains("failed")
+                    || lower.contains("warning") || lower.contains("exit code")
+                    || line.startsWith(terminalView.getPromptText());
+            if (!keep && running.get()) {
+                return;
+            }
+        }
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -431,6 +622,20 @@ public class TerminalActivity extends Activity {
             out.append(args[i]);
         }
         return out.toString();
+    }
+
+    private static String formatSeconds(double seconds) {
+        return new DecimalFormat("0.0").format(seconds) + "s";
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        if (bytes < 1024 * 1024) {
+            return new DecimalFormat("0.0").format(bytes / 1024.0) + " KB";
+        }
+        return new DecimalFormat("0.00").format(bytes / (1024.0 * 1024.0)) + " MB";
     }
 
     private int dp(int value) {

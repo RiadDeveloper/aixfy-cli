@@ -337,3 +337,96 @@ extra-keys row. Syntax colours are `aixfy_syntax_*` (+ current-line
   (`ProblemParser` on javac/kotlinc/check/ANSI samples,
   `CompletionHelper` against a real generated snippets file,
   `EditHistory` undo/redo) — all passing.
+
+## VS Code-like terminal round (2026-12-08, items 4 / 6 / 7 of the
+## 18-item redesign list)
+
+`TerminalActivity` + `TerminalView` rebuilt; the old bottom
+command-suggestion buttons are GONE on purpose (item 6 — the user
+explicitly did not want them). New files (all in `shell/`):
+`AnsiParser.java`, `NaturalLanguage.java`, `CommandCatalog.java`,
+`CommandsActivity.java`. Manifest gains `CommandsActivity`; six new
+strings in `strings.xml` (`terminal_*`, `commands_*`).
+
+- **Look & feel:** the terminal surface is always dark (VS Code's
+  `#1E1E1E`, input `#252526`) in both app themes. The input row is a
+  prompt + input line: `~/projects/MyExt $` when under the projects
+  folder, otherwise the last two path segments. The EditText cursor
+  blinks natively. Echoed commands print with the prompt, e.g.
+  `~/MyExt $ aixfy build`.
+- **ANSI colours (`AnsiParser.java`, pure Java):** SGR colours
+  (30–37 / 90–97, `38;5;n`, `38;2;r;g;b`), bold, reset; every other
+  escape is stripped. Lines without ANSI keep the old keyword
+  colours (error/warning/success). Progress lines that rewrite
+  themselves via `\r` keep only the text after the last `\r`.
+- **History / completion / keys:** per-project history (50, in
+  `aixfy_prefs` under `terminal_history|<path>`), ↑/↓ recall via
+  hardware keys AND the extra-keys row; Tab completes the word at
+  the cursor (command names for the first word, project files after
+  that — several matches complete the shared prefix and list the
+  candidates). Extra-keys row mirrors the editor's
+  (`Tab ↑ ↓ ← → Ctrl+C | / \ " ' ; = - _ ~ $`), haptics via Settings.
+- **Stop:** toolbar Stop button + `Ctrl+C` key destroy the running
+  process; the exit-code line is skipped and "Command cancelled."
+  prints instead. `running` blocks a second command ("tap Stop to
+  cancel it").
+- **Build results:** exit prints `Exit code: N (12.3s)`. A successful
+  build prints the newest `out/*.aix` with its size (4 MB warning
+  when over). Build/check output is published to the editor's
+  Problems panel on exit — `ProblemStore.publish(workDir,
+  ProblemParser.parse(collectedOutput, workDir))`, exactly the hook
+  `ProblemStore` documents; a clean run publishes an empty list.
+- **Settings wired:** terminal font size (log + prompt + input),
+  haptics, verbosity (verbose adds `-v`; quiet is a DISPLAY filter
+  only — there is no `--quiet` CLI flag, so quiet shows error/warning
+  lines live while the full output still feeds the Problems panel),
+  resolver (gradle adds `--gradle` to build/sync/jetify; maven adds
+  nothing — it is the default), theme (`attachBaseContext` override
+  + recreate on change, like MainActivity).
+- **Commands page (`CommandsActivity` + `CommandCatalog.java`):**
+  all 24 visible commands in CLI help order, grouped (Project /
+  Build & verify / Project tooling / System / Not available in the
+  app), each with its description, most useful flags and a real
+  example; searchable filter at the top. Tapping one inserts it into
+  the terminal input (result back to the terminal, or pre-filled
+  when opened standalone). Disabled commands (`upgrade`,
+  `uninstall`, `ide`) are listed greyed with the reason. Data is
+  curated from the CLI's own help text — verified against
+  `aixfy --help`, `__complete` output and `runner.go`'s AddCommand
+  list; the hidden `package-apk` command is deliberately absent.
+- **Natural language (`NaturalLanguage.java`, pure Java, no AI, no
+  network):** filler-stripped keyword phrases, most specific first.
+  Prose only fires on input that is NOT a plausible CLI invocation
+  (a command word followed by flags / bare args stays literal;
+  "build this extension" and "check my setup" read as prose because
+  of the plain-English word in the rest). Matched commands show as
+  a preview (`→ aixfy build`) and run only on confirm (Run button
+  or Enter on an empty line). Intents: create (+ name after
+  called/named), add (+ name), build, apk, check, size, diff,
+  retrace, clean, sync, doctor, test, version, help, classes, copy,
+  deps tree, ci, jetify, migrate (+ rush/fast/ai2/template),
+  completion, upgrade (disabled message). Bengali: বিল্ড/কম্পাইল,
+  এপিকে, চেক, সাইজ, নতুন প্রজেক্ট/এক্সটেনশন, পরিষ্কার, ভার্সন,
+  সাহায্য/হেল্প, আপডেট; mixed phrasing works when the keyword is
+  present. No match → literal command, never guessed.
+- **NOT a real PTY — the honest gap:** no interactive prompts (a
+  command waiting on stdin hangs until stopped), no true cursor
+  addressing (cursor moves / erase-line are stripped, `\r` is
+  approximated), no job control (Ctrl+C destroys the process
+  instead of SIGINT to a process group), no multi-session tabs, no
+  shell (each line is one `aixfy` invocation, not a shell — `cd`,
+  pipes and `&&` do not work). A real PTY needs the Termux
+  terminal-view/emulator AARs, which need a Gradle build — that is
+  a separate decision for the user, not taken here. Nothing above
+  pretends otherwise.
+- **Not verifiable in the sandbox:** anything on a real phone —
+  typing feel, prompt/haptics, Stop killing a real build, the
+  Problems panel fed by a real build, Commands tap → terminal
+  prefill, theme recreate. What was verified instead:
+  `aapt2 compile` + `aapt2 link --auto-add-overlay` (all resources
+  resolve, incl. the 6 new strings), `javac` over every shell +
+  termux source against android-36, `go build ./...`, and a JVM
+  harness for the pure-Java helpers (115 checks: ANSI parsing incl.
+  a real `aixfy --color doctor` sample captured under a pty,
+  the intent table incl. the literal-guard cases, the catalog
+  against the CLI's own command list) — all passing.

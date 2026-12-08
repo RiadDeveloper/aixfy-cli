@@ -60,6 +60,13 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Commands page (terminal round): lists every aixfy command. -->
+        <activity
+            android:name=".CommandsActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".AixfyBuildService"
             android:exported="false"
