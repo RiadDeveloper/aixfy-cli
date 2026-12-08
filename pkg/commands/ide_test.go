@@ -161,6 +161,86 @@ func TestCompileClasspathWarnsOnKotlinRuntimeFailure(t *testing.T) {
 	}
 }
 
+// TestJavaClasspathAppendsKotlinStdlib pins the e76a851 behaviour
+// on a populated install: a Java-only project's compile classpath
+// carries a kotlin-stdlib jar, so javac never warns about the
+// kotlin.annotation classes. (The fresh-install case — stdlib in
+// no box — is covered by the on-demand fetch in
+// BuildCommand.buildCompileClasspath, verified live, not here:
+// it needs a Maven fetch, not a unit fixture.)
+func TestJavaClasspathAppendsKotlinStdlib(t *testing.T) {
+	projectDir := t.TempDir()
+	root := ideRepoRoot(t)
+	symlinkRepoToolTree(t, root, projectDir)
+	// The shared fixture links only the tool tree, so its boxes
+	// are empty (a fresh install). A populated install also has
+	// cache/ (box indexes) and dependencies/ (the store) — link
+	// those too, or KotlinRuntimeJars finds no stdlib anywhere
+	// and the append silently skips, exactly like a fresh
+	// install.
+	for _, d := range []string{"cache", "dependencies"} {
+		if err := os.Symlink(filepath.Join(root, d), filepath.Join(projectDir, d)); err != nil {
+			t.Skip("cannot create symlinks here: " + err.Error())
+		}
+	}
+	fs, err := services.NewFileService(projectDir, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := services.NewLibService(fs, services.NewLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.NewDefaultConfig() // Java-only, Kotlin disabled
+
+	jars, err := compileClasspath(lib, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !classpathHasKotlinStdlib(jars) {
+		t.Fatalf("Java compile classpath carries no kotlin-stdlib jar (%d jars)", len(jars))
+	}
+}
+
+func TestClasspathHasKotlinStdlib(t *testing.T) {
+	cases := []struct {
+		cp   []string
+		want bool
+	}{
+		{nil, false},
+		{[]string{"/x/android.jar", "/x/AndroidRuntime.jar"}, false},
+		{[]string{"/x/kotlin-stdlib.jar"}, true},
+		{[]string{"/x/kotlin-stdlib-2.4.21.jar"}, true},
+		{[]string{"/x/kotlin-stdlib-jdk8-1.9.24.jar"}, true},
+		{[]string{"/x/kotlin-stdlib-2.4.21-sources.jar"}, true},
+		{[]string{"/x/my-kotlin-stdlib.jar"}, false}, // prefix, not suffix
+	}
+	for _, c := range cases {
+		if got := classpathHasKotlinStdlib(c.cp); got != c.want {
+			t.Errorf("classpathHasKotlinStdlib(%v) = %v, want %v", c.cp, got, c.want)
+		}
+	}
+}
+
+func TestValidStdlibJar(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "kotlin-stdlib-2.4.21.jar")
+	makeTestJar(t, good, "kotlin/jvm/internal/Intrinsics.class")
+	if !validStdlibJar(good) {
+		t.Fatal("validStdlibJar rejected a well-formed jar")
+	}
+	corrupt := filepath.Join(dir, "kotlin-stdlib-corrupt.jar")
+	if err := os.WriteFile(corrupt, []byte("this is not a zip file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if validStdlibJar(corrupt) {
+		t.Fatal("validStdlibJar accepted a corrupt jar")
+	}
+	if validStdlibJar(filepath.Join(dir, "missing.jar")) {
+		t.Fatal("validStdlibJar accepted a missing jar")
+	}
+}
+
 func TestClasspathSourcesSeededCache(t *testing.T) {
 	home := t.TempDir()
 	projectDir := t.TempDir()

@@ -158,6 +158,30 @@ func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps
 		// closure may still provide it another way, and a Java
 		// project must not gain new noise for a Kotlin
 		// toolchain it never asked for.
+		//
+		// Android is excluded from the append entirely
+		// (2026-12-09): the stdlib jar on the phone's javac
+		// -cp is the only phone-reaching javac change since
+		// the last-known-good build (eb22751) — the
+		// -XX:TieredStopAtLevel=1 flag is guarded to desktop
+		// and proven absent from the shipped GOOS=android
+		// binary, -Xlint:-options is a warning switch that
+		// cannot abort a JVM, and the runner is unchanged.
+		// The phone's `aixfy build` aborts inside javac
+		// ("Pointer tag was truncated", signal: aborted)
+		// where the same phone built fine the day before, so
+		// until the exact native mechanism is proven the
+		// phone's javac invocation stays at the eb22751
+		// shape: the 2 kotlin enum warnings return on phone
+		// Java builds (cosmetic), but the build works. The
+		// on-demand fetch in BuildCommand.buildCompileClasspath
+		// is gated the same way, so no stdlib is fetched for
+		// the phone's javac classpath either.
+		//
+		// A jar that does not open as a zip is skipped, not
+		// appended: a corrupt stdlib in the box must never
+		// reach javac (a truncated download is the leading
+		// suspect for how the phone abort happens at all).
 		hasStdlib := false
 		for _, art := range deps {
 			if strings.HasPrefix(art.Coordinate, "org.jetbrains.kotlin:kotlin-stdlib:") {
@@ -165,10 +189,10 @@ func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps
 				break
 			}
 		}
-		if !hasStdlib {
+		if !hasStdlib && runtime.GOOS != "android" {
 			if ktRuntimeJars, err := lib.KotlinRuntimeJars(cfg.Kotlin.CompilerVersion); err == nil {
 				for _, jar := range ktRuntimeJars {
-					if !seen[jar] && jar != "" {
+					if !seen[jar] && jar != "" && validStdlibJar(jar) {
 						seen[jar] = true
 						compileClasspath = append(compileClasspath, jar)
 					}
@@ -187,6 +211,32 @@ func compileClasspathWithDeps(lib *services.LibService, cfg *config.Config, deps
 	compileClasspath = dedupeClasspathJars(compileClasspath)
 
 	return compileClasspath, nil
+}
+
+// classpathHasKotlinStdlib reports whether a compile classpath
+// already carries a kotlin-stdlib jar (any version, any variant:
+// kotlin-stdlib.jar, kotlin-stdlib-2.4.21.jar,
+// kotlin-stdlib-jdk7/8-*.jar). Used by
+// BuildCommand.buildCompileClasspath to decide whether the
+// on-demand stdlib fetch is needed at all.
+func classpathHasKotlinStdlib(cp []string) bool {
+	for _, jar := range cp {
+		if strings.HasPrefix(filepath.Base(jar), "kotlin-stdlib") {
+			return true
+		}
+	}
+	return false
+}
+
+// validStdlibJar reports whether a jar path opens as a zip. A
+// truncated download in the box must never be handed to javac
+// (see the Java-only branch above).
+func validStdlibJar(jar string) bool {
+	r, err := zip.OpenReader(jar)
+	if err != nil {
+		return false
+	}
+	return r.Close() == nil
 }
 
 // dedupeClasspathJars mirrors BuildCommand.deduplicateClasspathJars

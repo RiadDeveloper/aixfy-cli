@@ -2134,7 +2134,42 @@ func fastJavacArgs() []string {
 // when the project uses Kotlin. Shared with `aixfy test`, which compiles
 // test sources against the same classpath.
 func (bc *BuildCommand) buildCompileClasspath(cfg *config.Config) ([]string, error) {
-	return compileClasspath(bc.lib, cfg, bc.warnOnce)
+	cp, err := compileClasspath(bc.lib, cfg, bc.warnOnce)
+	if err != nil {
+		return nil, err
+	}
+	// Fresh-install Java builds (2026-12-09): the Java-only
+	// branch in compileClasspathWithDeps appends the stdlib
+	// only when KotlinRuntimeJars resolves it, and on a fresh
+	// install no box holds it yet — the kotlinc distribution
+	// is never shipped, and the merge-time on-demand fetch
+	// (mergeKotlinRuntime) never runs for pure-Java projects.
+	// So a fresh machine's Java builds warn "unknown enum
+	// constant AnnotationRetention.RUNTIME /
+	// AnnotationTarget.CLASS" on every build. Fetch the
+	// stdlib into the shared build-libs box on demand here,
+	// mirroring the merge-time fetch, and recompute the
+	// classpath once so javac sees it. Populated installs
+	// never reach the fetch (the classpath already carries
+	// a stdlib), so the common case costs nothing. A failed
+	// fetch (offline, unresolvable) keeps the old behaviour:
+	// the warnings return, but the build must NOT fail.
+	// Android is excluded: the phone's javac classpath must
+	// stay at the eb22751 shape (see the Java-only branch).
+	if !cfg.Kotlin.Enabled && runtime.GOOS != "android" && !classpathHasKotlinStdlib(cp) {
+		ktVer := cfg.Kotlin.CompilerVersion
+		if ktVer == "" {
+			ktVer = utils.DefaultKtVersion
+		}
+		if ferr := bc.fetchKotlinStdlib(ktVer, cfg); ferr == nil {
+			if cp2, err2 := compileClasspath(bc.lib, cfg, bc.warnOnce); err2 == nil {
+				cp = cp2
+			}
+		} else {
+			bc.lgr.Dbg(fmt.Sprintf("On-demand Kotlin stdlib fetch failed: %v", ferr))
+		}
+	}
+	return cp, nil
 }
 
 // processorEnv is the environment for a child process that runs the
