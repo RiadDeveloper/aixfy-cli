@@ -230,6 +230,16 @@
             android:singleLine="true"
             style="@style/Text.Aixfy.Label" />
 
+        <Button
+            android:id="@+id/btn_migrate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/space_4"
+            android:layout_marginEnd="@dimen/space_4"
+            android:layout_marginBottom="@dimen/space_3"
+            android:text="@string/home_migrate"
+            style="@style/Widget.Aixfy.Button.Tonal" />
+
         <ListView
             android:id="@+id/list_projects"
             android:layout_width="match_parent"

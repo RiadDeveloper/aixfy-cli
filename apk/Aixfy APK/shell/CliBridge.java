@@ -360,7 +360,28 @@ public final class CliBridge {
         }
         env.put("AIXFY_TERMUX_ENV", "1");
 
-        return pb.start();
+        Process proc = pb.start();
+
+        // The app has no real terminal: nothing ever answers a prompt
+        // the CLI prints (the terminal is a log view, not a PTY — see
+        // DESIGN.md). Close the child's stdin at once, so a command
+        // that reads stdin gets EOF instead of hanging forever:
+        //   - `retrace` with no trace file spools stdin to a temp file;
+        //   - `copy` without --component/--type asks "Choose a number:"
+        //     and reports "Cancelled." on EOF;
+        //   - bare `aixfy` (the interactive menu) prints
+        //     "Input closed — exiting." and stops.
+        // `create` never reads stdin here: off a TTY it fails loudly
+        // asking for --package/--author instead. No in-app command
+        // pipes anything into stdin (the terminal has no shell pipes),
+        // so closing it loses nothing.
+        try {
+            proc.getOutputStream().close();
+        } catch (IOException ignored) {
+            // The process may already have exited; nothing to close.
+        }
+
+        return proc;
     }
 
     /**

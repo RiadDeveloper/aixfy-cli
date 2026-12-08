@@ -419,6 +419,179 @@ strings in `strings.xml` (`terminal_*`, `commands_*`).
   terminal-view/emulator AARs, which need a Gradle build — that is
   a separate decision for the user, not taken here. Nothing above
   pretends otherwise.
+
+## Migrate + language + logo + app-vs-desktop round (2026-12-08,
+## items 3 / 16 / 17 / 12 / 9 / 18 of the 18-item redesign list)
+
+New files (all in `shell/`): `ProjectMeta.java`, `ProjectIcon.java`,
+`ProjectImport.java`. `MainActivity` gains the Migrate button +
+import flow and the logo in the project row; `CliBridge` gains one
+behaviour change (stdin closed, below); `CommandCatalog` gains one
+example fix. `TerminalActivity` / `EditorActivity` untouched.
+
+### Migrate — homepage ZIP import (item 3)
+
+Home has a "Migrate a project" button under the projects-folder
+pill. Tap → `ACTION_OPEN_DOCUMENT` (`application/zip`) → the ZIP is
+copied to the cache, unzipped with zip-slip guards (canonical-path
+check, 5,000 entries / 50 MB per file / 200 MB total caps,
+`__MACOSX/` skipped), unwrapped when everything sits under one
+top-level folder, detected, and imported. A failed import leaves
+no half-written project (the destination is deleted; the ZIP is
+untouched) and says why in a dialog, never a crash.
+
+Formats supported — exactly these (see `ProjectImport`'s javadoc,
+which is the contract):
+- **Aixfy project** (`aixfy.yml` + sources under `src/`): the
+  round-trip of the editor's Export ZIP, or a project zipped on a
+  PC. Copied in as-is, minus `.git`, `.AIXFY`, `out`, `build`,
+  `.gradle`. A project with no sources under `src/` is rejected.
+- **Plain source tree** (`.java` / `.kt` / `.xtend` files, no
+  `aixfy.yml`): one file must declare an extension component
+  (`@DesignerComponent` / `@Component`). The importer scaffolds a
+  minimal aixfy project — sources placed under `src/` by their own
+  `package` declaration, plus a generated `aixfy.yml`
+  (`author: 'Migrated'`, create's effective defaults),
+  `src/AndroidManifest.xml`, `src/proguard-rules.pro`, `README.md`,
+  `.gitignore`, `deps/.placeholder` (same contents `aixfy create`
+  writes, minus the comments). `assets/`, `res/` and
+  `deps/*.jar|*.aar` carry over; a lone `icon.png` at the zip root
+  lands in `assets/`; non-logo assets are listed under `assets:` in
+  the generated yml so the build ships them.
+- **Rush / Fast / AI2 / template** (`rush.yml`, `fast.yml`, or
+  `build.xml` + an `.aix` — the template/AI2 split is the CLI's own
+  `pickMigrateTarget` rule): detected here, converted by the CLI
+  itself — MainActivity stages the tree as the project and runs
+  `aixfy migrate rush|fast|ai2|template` in place through
+  `CliBridge`. No migration logic is re-implemented in Java. On a
+  failed migrate the staged project is deleted and the CLI's last
+  lines are shown. Nothing else is claimed: a ZIP with none of the
+  above is rejected with a message naming what was found.
+- Name: the component class for a source tree, else the folder name
+  the ZIP unwrapped to, sanitised to a valid project name; an
+  existing name gets `-2`, `-3`, …
+
+Verified (JVM harness, 51 checks, real sample projects): aixfy
+round-trip (KtBasic ZIP, wrapped and unwrapped), source-tree
+scaffold, bad-ZIP rejection, zip-slip rejection, all four
+legacy detections — and the real CLI builds both imported projects
+(`com.example.myext-v1.0.aix`, 34.1 KB; `com.riaddeveloper.ktbasic-
+v1.0.aix`, 52.3 KB), the icon ships in the `.aix`, and `aixfy check`
+passes. Not verified without a phone: the picker itself, and a
+Rush/Fast/AI2/template migration end to end (only a marker dir was
+tested for detection — a real Rush/Fast project ZIP still needs a
+phone run).
+
+### "Unknown language" (item 16) — root cause
+
+The old list read a `language:` key out of `aixfy.yml`. That key is
+a legacy compatibility field: the build reads the language from the
+source file extensions and `aixfy create` never writes the key, so
+every real project showed "Unknown language". `ProjectMeta.
+detectLanguage` now reads the actual sources: the language of the
+component source wins (with several components, the one named after
+the project, else the first in path order); with no component, the
+language with the most source files wins (ties break Java, then
+Kotlin, then Xtend); the `language:` key survives only as a last
+resort for hand-written configs with no sources (accepting
+`java` / `kotlin` / `kt` / `xtend`). Verified against PropTest
+(Java), KtBasic (Kotlin), XtendTest (Xtend), MixedKtJava (two
+components — Java), XtendJavaMix (Xtend), a dir named after its
+Kotlin component, a yml-only config, and an empty project. Cost:
+`loadProjects` walks each project's `src/` on the UI thread,
+capped at 2,000 files and 512 KB read per file — fine at project
+sizes, but a pathological tree would want the walk moved off the
+UI thread.
+
+### Project icon = the extension's main logo (item 17)
+
+The logo is the icon the component declares with `iconName` —
+`aixfy create` copies the default to `assets/icon.png` (verified in
+`pkg/commands/create.go` and in KtBasic/PropTest). Lookup order in
+`ProjectMeta.findIconFile`: `assets/icon.png`, then the file the
+component source names in `iconName` (under `assets/`, else at the
+project root), then any other `*.png` in `assets/`. The row shows
+it as a circular bitmap in the avatar slot (`ProjectIcon.
+loadCircular` — header-based downsample to the avatar size, 10 MB
+cap, corrupt/truncated/non-PNG input returns null); the initial
+avatar stays as the fallback, and decoded logos are cached per
+project (path + modified time, 32 entries) so scrolling never
+re-decodes. A corrupt `icon.png` was verified to fall back cleanly
+in the harness; the circular crop itself is Android-only and was
+verified by `javac` + `aapt2 link` only, not on a device.
+
+### App vs desktop (item 12) — the full list
+
+- **Migrate** is homepage UI, not a command (above). The CLI's
+  `migrate` command still works from the terminal for an on-disk
+  legacy project — it is a different entry point to the same
+  conversion, not a duplicate.
+- **Disabled in the app only:** `upgrade`, `uninstall`, `ide`
+  (see `CliBridge.DISABLED_COMMANDS`). The terminal prints the
+  in-app reason instead of running them (both the typed line and
+  the natural-language preview path), and the Commands page lists
+  them greyed with the reason and refuses the tap. `update` is not
+  a CLI command at all — there is nothing to disable; `install`
+  is the same (the tool is installed by the APK, not by a command).
+- **Gradle → Maven:** the Settings summary used to say "Gradle
+  falls back to Maven on Android" — overstated. The CLI falls back
+  only when the Gradle launcher jar is missing/unusable; a failed
+  Gradle sync does NOT silently fall back (see repo `AGENTS.md`).
+  The summary now says exactly that, and the terminal keeps adding
+  `--gradle` to build/sync/jetify when Gradle is chosen, so the
+  CLI's own fallback warning is what the user sees.
+- **No PTY, no stdin (the fix this round):** the terminal cannot
+  answer interactive prompts, and until now a command that reads
+  stdin hung until Stop — `retrace` with no trace file spools stdin
+  to a temp file, `copy` without `--component`/`--type` asks
+  "Choose a number:", and bare `aixfy` opens the interactive menu.
+  `CliBridge.runCli` now closes the child's stdin right after
+  start, so every one of those gets EOF at once: retrace ends with
+  an empty trace instead of hanging, copy prints "Cancelled.",
+  the menu prints "Input closed — exiting." `create` never reads
+  stdin off a TTY (it fails loudly asking for `--package` /
+  `--author`), and no in-app command pipes anything into stdin
+  (there are no shell pipes), so closing it loses nothing. The one
+  in-app consequence to know: `retrace` needs a trace file in the
+  app — the Commands page example already shows
+  `retrace crash.txt`.
+- **Everything else runs the same binary the same way:** `build`,
+  `check`, `apk`, `test`, `size`, `diff`, `classes`, `clean`,
+  `sync`, `deps`, `ci`, `doctor`, `jetify`, `copy`, `version`,
+  `completion`, `help`, `create`, `add`, `migrate` — no app-side
+  differences were found in the audit. `aixfy apk` needs aapt2,
+  which the app resolves via `AIXFY_AAPT2` (earlier round).
+
+### Audit fixes (items 9 + 18, app side)
+
+- The Commands page `create` example was `create MyExtension
+  --package …` with no `--author`: typed in the terminal it failed
+  (off a TTY the CLI errors asking for the author instead of
+  prompting). The example now includes `--author YourName`.
+- The full command list was re-verified against the real binary's
+  `--help` (24 commands + `help`): the catalog matches, no dead
+  entries, no missing ones. `package-apk` stays deliberately
+  absent (hidden internal command).
+- **CLI-side gaps found (for the CLI worker/coordinator — no Go
+  code touched):** none new. The two known ones stay open and
+  unchanged: (1) the Xtend build stuck at Processing and the slow
+  compile (items 14/15) are CLI-side investigations, not app
+  work; (2) `retrace` with no trace file reads stdin to EOF by
+  design on desktop (`resolveRetraceTrace` / `spoolTraceStdin`) —
+  the app now closes stdin so it cannot hang, but a genuinely
+  piped trace (`adb logcat | aixfy retrace`) has no in-app
+  equivalent; that would need a `--trace-file` style UI, not a
+  CLI change.
+
+### Not verifiable in the sandbox
+
+Anything on a real phone — the picker, the Migrate button, the
+logo rendering in the list, the circular crop, theme behaviour.
+What was verified instead: `aapt2 compile` + `aapt2 link
+--auto-add-overlay` (all resources resolve, incl. the 9 new
+strings), `javac` over every shell + termux source against
+android-36, `go build ./...`, and the JVM harness (51 checks) plus
+two real CLI builds of imported projects — all passing.
 - **Not verifiable in the sandbox:** anything on a real phone —
   typing feel, prompt/haptics, Stop killing a real build, the
   Problems panel fed by a real build, Commands tap → terminal

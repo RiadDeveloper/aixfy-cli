@@ -74,7 +74,7 @@ public final class CommandCatalog {
         out.add(new Entry("create", GROUP_PROJECT,
                 "Scaffolds a new extension project in the current working directory.",
                 "--package, --author, --language, --all",
-                "create MyExtension --package com.example.myextension"));
+                "create MyExtension --package com.example.myextension --author YourName"));
         out.add(new Entry("add", GROUP_PROJECT,
                 "Adds a new component to this project, in the same package and language as the existing one.",
                 "",

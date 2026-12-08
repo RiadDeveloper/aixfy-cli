@@ -31,7 +31,15 @@
     <string name="home_change_folder">Change projects folder</string>
     <string name="home_about">About Aixfy</string>
     <string name="project_language_unknown">Unknown language</string>
+    <string name="project_icon_desc">Project icon</string>
     <string name="project_modified">Modified %1$s</string>
+    <string name="home_migrate">Migrate a project</string>
+    <string name="migrate_running">Migrating project…</string>
+    <string name="migrate_done">Project migrated</string>
+    <string name="migrate_failed">Migration failed.</string>
+    <string name="migrate_failed_title">Could not migrate this ZIP</string>
+    <string name="migrate_cli_failed">Migration failed (exit %1$d)</string>
+    <string name="migrate_formats">Migrate accepts: an Aixfy project ZIP, a ZIP of extension sources (.java / .kt / .xtend), or a Rush, Fast, AI2 or template project ZIP.</string>
     <string name="create_title">New extension project</string>
     <string name="create_name">Project name</string>
     <string name="create_name_hint">MyExtension</string>
@@ -158,7 +166,7 @@
     <string name="verbosity_normal">Normal</string>
     <string name="verbosity_verbose">Verbose</string>
     <string name="settings_resolver">Default resolver</string>
-    <string name="settings_resolver_summary">Gradle falls back to Maven on Android.</string>
+    <string name="settings_resolver_summary">If Gradle is unavailable, the build falls back to Maven.</string>
     <string name="resolver_maven">Maven</string>
     <string name="resolver_gradle">Gradle</string>
     <string name="settings_haptics">Vibration on keys</string>

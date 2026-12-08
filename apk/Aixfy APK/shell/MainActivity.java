@@ -23,23 +23,25 @@ import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.ListView;
 import android.widget.PopupMenu;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Map;
 
 /**
  * Launcher activity: first-run setup (storage permission, notification
@@ -58,9 +60,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FOLDER_PICKER = 1001;
     private static final int REQ_NOTIF_PERMISSION = 1002;
     private static final int REQ_STORAGE_SETTINGS = 1003;
-
-    private static final Pattern LANGUAGE_LINE =
-            Pattern.compile("^language\\s*:\\s*\"?([^\"\\s#]+)\"?");
+    private static final int REQ_MIGRATE_PICK = 1004;
 
     private View onboardingView;
     private View homeView;
@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
         });
 
         fabCreate.setOnClickListener(v -> showCreateDialog());
+        findViewById(R.id.btn_migrate).setOnClickListener(v -> openMigratePicker());
         findViewById(R.id.btn_menu).setOnClickListener(v -> showOverflowMenu(v));
         findViewById(R.id.btn_settings).setOnClickListener(v -> SettingsActivity.start(this));
 
@@ -280,6 +281,11 @@ public class MainActivity extends Activity {
                     showManualPathDialog();
                 }
             }
+        } else if (requestCode == REQ_MIGRATE_PICK && resultCode == RESULT_OK && data != null) {
+            Uri zipUri = data.getData();
+            if (zipUri != null) {
+                runMigrate(zipUri);
+            }
         }
     }
 
@@ -342,7 +348,10 @@ public class MainActivity extends Activity {
             Arrays.sort(children, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
             for (File child : children) {
                 if (child.isDirectory() && !child.getName().startsWith(".")) {
-                    projects.add(new ProjectInfo(child, readLanguage(child), child.lastModified()));
+                    // Language is detected from the real sources, not
+                    // from aixfy.yml — see ProjectMeta (item 16).
+                    projects.add(new ProjectInfo(child,
+                            ProjectMeta.detectLanguage(child), child.lastModified()));
                 }
             }
         }
@@ -352,24 +361,228 @@ public class MainActivity extends Activity {
         projectList.setVisibility(empty ? View.GONE : View.VISIBLE);
     }
 
-    /** Reads the `language:` key out of a project's aixfy.yml, if any. */
-    static String readLanguage(File projectDir) {
-        File yml = new File(projectDir, "aixfy.yml");
-        if (!yml.isFile()) {
-            return null;
-        }
-        try (BufferedReader reader = new BufferedReader(new FileReader(yml))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                Matcher m = LANGUAGE_LINE.matcher(line.trim());
-                if (m.find()) {
-                    return m.group(1);
+    // ------------------------------------------------------------------
+    // Migrate — import a project ZIP from the homepage (item 3)
+    // ------------------------------------------------------------------
+
+    private void openMigratePicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        startActivityForResult(intent, REQ_MIGRATE_PICK);
+    }
+
+    /**
+     * Runs a Migrate import on a background thread: copy the picked
+     * ZIP into the cache, unzip + detect the format, then either
+     * import it directly (aixfy project / plain source tree) or hand
+     * it to the CLI's {@code migrate} (Rush / Fast / AI2 / template —
+     * the CLI is the only thing that knows those formats).
+     */
+    private void runMigrate(final Uri zipUri) {
+        AlertDialog progress = new AlertDialog.Builder(this)
+                .setTitle(R.string.migrate_running)
+                .setMessage("")
+                .setCancelable(false)
+                .create();
+        progress.show();
+        final TextView messageView = progress.findViewById(android.R.id.message);
+        final StringBuilder migrateOutput = new StringBuilder();
+
+        new Thread(() -> {
+            String error = null;
+            File tmpZip = null;
+            File stageDir = null;
+            File destDir = null;
+            ProjectImport.Format format = null;
+            try {
+                tmpZip = new File(getCacheDir(),
+                        "aixfy-migrate-" + System.currentTimeMillis() + ".zip");
+                try (InputStream in = getContentResolver().openInputStream(zipUri);
+                     OutputStream out = new FileOutputStream(tmpZip)) {
+                    if (in == null) {
+                        throw new IOException("Could not read the picked file.");
+                    }
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                stageDir = new File(getCacheDir(),
+                        "aixfy-migrate-" + System.currentTimeMillis());
+                ProjectImport.unzip(tmpZip, stageDir);
+                File root = ProjectImport.unwrapSingleTopDir(stageDir);
+                ProjectImport.Detection detection = ProjectImport.detect(root);
+                format = detection.format;
+                if (format == ProjectImport.Format.UNKNOWN) {
+                    error = detection.reason;
+                } else {
+                    String name = ProjectImport.suggestName(root, format);
+                    destDir = ProjectImport.uniqueDir(projectsDir, name);
+                    if (format == ProjectImport.Format.AIXFY) {
+                        error = ProjectImport.importAixfy(root, destDir);
+                        if (error == null) {
+                            destDir = null; // imported — keep it
+                        }
+                    } else if (format == ProjectImport.Format.SOURCE_TREE) {
+                        error = ProjectImport.importSourceTree(root, destDir, name);
+                        if (error == null) {
+                            destDir = null; // imported — keep it
+                        }
+                    } else {
+                        // Rush / Fast / AI2 / template: stage the tree
+                        // as the project, then let the CLI convert it
+                        // in place (runCliMigrate blocks until it exits).
+                        if (!ProjectImport.moveDir(root, destDir)) {
+                            error = getString(R.string.migrate_failed);
+                        } else {
+                            final File projectDir = destDir;
+                            destDir = null; // owned by the migrate run now
+                            String migrateError = runCliMigrate(format, projectDir,
+                                    line -> {
+                                        migrateOutput.append(line).append('\n');
+                                        runOnUiThread(() -> {
+                                            if (messageView != null) {
+                                                messageView.setText(migrateOutput.toString());
+                                            }
+                                        });
+                                    });
+                            if (migrateError != null) {
+                                ProjectImport.deleteTree(projectDir);
+                                error = migrateError;
+                            }
+                        }
+                    }
+                }
+            } catch (IOException e) {
+                error = e.getMessage() != null ? e.getMessage()
+                        : getString(R.string.migrate_failed);
+            } finally {
+                if (tmpZip != null) {
+                    tmpZip.delete();
+                }
+                if (stageDir != null) {
+                    ProjectImport.deleteTree(stageDir);
+                }
+                if (destDir != null) {
+                    // A failed direct import leaves a half-written
+                    // project behind — remove it, the ZIP is untouched.
+                    ProjectImport.deleteTree(destDir);
                 }
             }
-        } catch (IOException ignored) {
-            // Unreadable config: show the project without a language chip.
+            final String failure = error;
+            final ProjectImport.Format doneFormat = format;
+            runOnUiThread(() -> {
+                progress.dismiss();
+                if (failure == null) {
+                    Toast.makeText(MainActivity.this,
+                            R.string.migrate_done, Toast.LENGTH_SHORT).show();
+                    loadProjects();
+                } else {
+                    showMigrateError(failure, doneFormat);
+                }
+            });
+        }, "aixfy-migrate").start();
+    }
+
+    /**
+     * Runs the CLI's {@code migrate} over an already-staged project
+     * dir and blocks until it exits. Returns null on success, else a
+     * human error (the last lines of the CLI's output).
+     */
+    private String runCliMigrate(ProjectImport.Format format, File projectDir,
+                                 MigrateOutput outputListener) {
+        final String[] args;
+        switch (format) {
+            case RUSH:
+                args = new String[]{"migrate", "rush", projectDir.getAbsolutePath()};
+                break;
+            case FAST:
+                args = new String[]{"migrate", "fast", projectDir.getAbsolutePath()};
+                break;
+            case TEMPLATE:
+            case AI2: {
+                String[] pair = ProjectImport.findTemplatePair(projectDir);
+                if (pair == null) {
+                    return getString(R.string.migrate_failed);
+                }
+                args = new String[]{"migrate",
+                        format == ProjectImport.Format.TEMPLATE ? "template" : "ai2",
+                        pair[0], pair[1]};
+                break;
+            }
+            default:
+                return getString(R.string.migrate_failed);
         }
-        return null;
+        final Object lock = new Object();
+        final int[] exitCode = {-1};
+        final StringBuilder output = new StringBuilder();
+        CliBridge.runCli(this, args, projectDir, new CliBridge.CliListener() {
+            @Override
+            public void onOutput(String line) {
+                output.append(line).append('\n');
+                outputListener.onLine(line);
+            }
+
+            @Override
+            public void onExit(int code) {
+                synchronized (lock) {
+                    exitCode[0] = code;
+                    lock.notifyAll();
+                }
+            }
+        });
+        synchronized (lock) {
+            while (exitCode[0] < 0) {
+                try {
+                    lock.wait();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return getString(R.string.migrate_failed);
+                }
+            }
+        }
+        if (exitCode[0] == 0) {
+            return null;
+        }
+        String tail = lastLines(output.toString(), 8);
+        return getString(R.string.migrate_cli_failed, exitCode[0])
+                + (tail.isEmpty() ? "" : "\n\n" + tail);
+    }
+
+    /** One output line from a {@code migrate} run (for the progress dialog). */
+    interface MigrateOutput {
+        void onLine(String line);
+    }
+
+    private static String lastLines(String text, int count) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        String[] lines = text.split("\n");
+        int start = Math.max(0, lines.length - count);
+        StringBuilder out = new StringBuilder();
+        for (int i = start; i < lines.length; i++) {
+            if (out.length() > 0) {
+                out.append('\n');
+            }
+            out.append(lines[i]);
+        }
+        return out.toString();
+    }
+
+    private void showMigrateError(String reason, ProjectImport.Format format) {
+        String title = getString(R.string.migrate_failed_title);
+        String body = reason;
+        if (format == ProjectImport.Format.UNKNOWN) {
+            body = reason + "\n\n" + getString(R.string.migrate_formats);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(body)
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
     }
 
     private void showOverflowMenu(View anchor) {
@@ -527,10 +740,22 @@ public class MainActivity extends Activity {
     private static final class ProjectAdapter extends BaseAdapter {
         private final Context context;
         private final List<ProjectInfo> items;
+        private final int avatarPx;
+        /** Decoded logos, keyed by project path + modified time (max 32). */
+        private final Map<String, android.graphics.Bitmap> iconCache =
+                new LinkedHashMap<String, android.graphics.Bitmap>(32, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(
+                            Map.Entry<String, android.graphics.Bitmap> eldest) {
+                        return size() > 32;
+                    }
+                };
 
         ProjectAdapter(Context context, List<ProjectInfo> items) {
             this.context = context;
             this.items = items;
+            this.avatarPx = context.getResources()
+                    .getDimensionPixelSize(R.dimen.avatar_size);
         }
 
         @Override public int getCount() { return items.size(); }
@@ -546,8 +771,23 @@ public class MainActivity extends Activity {
             ProjectInfo info = getItem(position);
             String name = info.dir.getName();
             ((TextView) view.findViewById(R.id.txt_project_name)).setText(name);
-            ((TextView) view.findViewById(R.id.txt_project_avatar)).setText(
-                    name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT));
+            // The extension's main logo when one exists, else the
+            // initial avatar (item 17). The logo is decoded once per
+            // project and cached — scrolling never re-decodes.
+            TextView avatarView = view.findViewById(R.id.txt_project_avatar);
+            ImageView iconView = view.findViewById(R.id.img_project_icon);
+            android.graphics.Bitmap icon = cachedIcon(info);
+            if (icon != null) {
+                iconView.setImageBitmap(icon);
+                iconView.setVisibility(View.VISIBLE);
+                avatarView.setVisibility(View.GONE);
+            } else {
+                iconView.setVisibility(View.GONE);
+                iconView.setImageBitmap(null);
+                avatarView.setVisibility(View.VISIBLE);
+                avatarView.setText(
+                        name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT));
+            }
             TextView langView = view.findViewById(R.id.txt_project_lang);
             langView.setText(info.language != null ? info.language
                     : context.getString(R.string.project_language_unknown));
@@ -556,6 +796,20 @@ public class MainActivity extends Activity {
                             DateUtils.getRelativeTimeSpanString(info.lastModified,
                                     System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)));
             return view;
+        }
+
+        /** Cached circular logo for a project, or null (initial avatar). */
+        private android.graphics.Bitmap cachedIcon(ProjectInfo info) {
+            String key = info.dir.getAbsolutePath() + "|" + info.lastModified;
+            android.graphics.Bitmap cached = iconCache.get(key);
+            if (cached != null) {
+                return cached;
+            }
+            android.graphics.Bitmap icon = ProjectIcon.loadCircular(info.dir, avatarPx);
+            if (icon != null) {
+                iconCache.put(key, icon);
+            }
+            return icon;
         }
     }
 }
