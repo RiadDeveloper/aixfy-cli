@@ -214,6 +214,9 @@ func TestLogLineFoldsBuildChatter(t *testing.T) {
 
 	out := captureBuildStdout(t, func() {
 		bc.logLine("Picked 1 source file(s)")
+		// AixfyC logs through its own logger, so the real line
+		// carries an "info  " prefix (AixfyLogger.kt).
+		bc.logLine("info  Picked 1 source file(s)")
 		bc.logLine("Starting clean-room desugaring of: /home/u/x/.AIXFY/build/debug/sources.jar")
 		bc.logLine("Desugaring completed successfully. Output written to: /home/u/x/.AIXFY/build/debug/sources.dsgr.jar")
 		bc.logLine("Dropped kotlin.Metadata from 952 classes: 1942090 -> 1555131 bytes")
