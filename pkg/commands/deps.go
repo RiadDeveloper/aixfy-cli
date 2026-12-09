@@ -2105,6 +2105,25 @@ func (dc *DepsCommand) downloadArtifactsParallel(res *resolver.ArtifactResolver,
 						art.SourcesJar = srcPath
 					}
 				}
+				// A SourcesJar that names a file that is not on
+				// disk is a lie the box would keep telling: the
+				// resolver sets it by convention at resolve time
+				// (resolver.go), and a failed — or skipped —
+				// download leaves it pointing at a file that was
+				// never fetched. The editor-file writers then
+				// warn about every such entry on every sync (7
+				// identical lines per AdMob sync) with advice —
+				// "run `aixfy sync`" — that can never fix it,
+				// because sync never produces that file (Google
+				// publishes no -sources.jar for play-services
+				// artifacts). Clear it, so the writers skip the
+				// attachment silently; a sources jar that IS on
+				// disk stays attached.
+				if art.SourcesJar != "" {
+					if _, err := os.Stat(art.SourcesJar); err != nil {
+						art.SourcesJar = ""
+					}
+				}
 				results <- result{coord: art.Coordinate, art: art}
 			}
 		}()

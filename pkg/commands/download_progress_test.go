@@ -114,7 +114,67 @@ func TestDownloadTrackerPipedNoPerFileLines(t *testing.T) {
 	}
 }
 
-// Parallel downloads are actually parallel: four jars that each
+// A sources jar the repository never publishes must not survive
+// in the box: the resolver sets SourcesJar by convention at
+// resolve time, so a failed DownloadSourcesJar used to leave the
+// box pointing at a file that was never fetched — and every later
+// editor-file refresh warned about each such entry (7 identical
+// lines per AdMob sync, advising "run `aixfy sync`", which can
+// never produce the file). downloadArtifactsParallel must clear
+// SourcesJar when the file is not on disk after the download.
+func TestDownloadArtifactsParallelClearsMissingSourcesJar(t *testing.T) {
+	jar := make([]byte, 8*1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "-sources.jar") {
+			// Google publishes no -sources.jar for these
+			// artifacts: the download 404s, like the real repo.
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ".pom") {
+			parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+			art, ver := parts[2], parts[3]
+			fmt.Fprintf(w, `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>%s</artifactId><version>%s</version><packaging>jar</packaging></project>`, art, ver)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ".jar") {
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(jar)))
+			w.Write(jar)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	t.Setenv("AIXFY_HOME", t.TempDir())
+	res := resolver.NewArtifactResolver([]string{srv.URL})
+
+	all := make(map[string]resolver.Artifact)
+	resolved, err := res.ResolveArtifact("com.example:lib0:1.0", resolver.ScopeCompile, nil)
+	if err != nil {
+		t.Fatalf("ResolveArtifact returned error: %v", err)
+	}
+	for _, art := range resolved {
+		all[art.Coordinate] = art
+	}
+	art := all["com.example:lib0:1.0"]
+	if art.SourcesJar == "" {
+		t.Fatalf("precondition: the resolver must set SourcesJar by convention, got empty")
+	}
+
+	dc := &DepsCommand{lgr: services.NewDiscardingLogger()}
+	if err := dc.downloadArtifactsParallel(res, all, false); err != nil {
+		t.Fatalf("downloadArtifactsParallel returned error: %v", err)
+	}
+	art = all["com.example:lib0:1.0"]
+	if _, err := os.Stat(art.ArtifactFile); err != nil {
+		t.Fatalf("binary jar %s missing after the download: %v", art.ArtifactFile, err)
+	}
+	if art.SourcesJar != "" {
+		t.Fatalf("SourcesJar = %q, want empty: the -sources.jar 404d and the file is not on disk", art.SourcesJar)
+	}
+}
+
 // take 400ms on the server must land in well under the 1.6s a
 // sequential sync would need, with every artifact file filled in.
 // AIXFY_HOME points the resolver's local store at a temp dir, so
