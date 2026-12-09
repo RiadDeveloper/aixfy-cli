@@ -950,8 +950,11 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// and never downloads anything; --no-upgrade-check (or
 			// AIXFY_NO_UPGRADE_CHECK=1) skips it. In -v mode the
 			// outcome is logged, so up-to-date and check-failed
-			// stop looking identical.
-			if code == 0 {
+			// stop looking identical. In --format=json mode the
+			// notice stays silent: it is a plain-text line on
+			// stdout, and printing it there would corrupt the
+			// one-JSON-object-per-line contract.
+			if code == 0 && !jsonEnabled() {
 				notifyUpgradeCheck(os.Stdout, verboseFlag, noUpgradeCheckFlag, lgr.Dbg)
 			}
 			os.Exit(code)
@@ -1096,7 +1099,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 					// Same upgrade notice as `aixfy sync`: only
 					// after the sync itself succeeded, never
 					// failing the sync or the build that follows.
-					if code == 0 {
+					// Silent in --format=json mode, like the sync
+					// one: a plain-text stdout line would corrupt
+					// the one-JSON-object-per-line contract.
+					if code == 0 && !jsonEnabled() {
 						notifyUpgradeCheck(os.Stdout, verboseFlag, sbNoUpgradeCheckFlag, lgr.Dbg)
 					}
 					return code
@@ -1521,7 +1527,9 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 			return nil
 		},
 		Run: func(cmd *cobra.Command, args []string) {
-			os.Exit(runCheckCommand(args))
+			lgr := services.NewLogger()
+			lgr.Debug = verboseFlag
+			os.Exit(runCheckCommand(args, lgr))
 		},
 	}
 

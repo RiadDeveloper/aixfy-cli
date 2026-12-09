@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"aixfy/pkg/services"
 )
 
 // `aixfy check` tests: every Designer import check, run against
@@ -178,7 +180,7 @@ func TestCheck_ValidAixPasses(t *testing.T) {
 	if len(result.components) != 1 || result.components[0].typ != "com.example.check.CheckTest" {
 		t.Fatalf("components = %+v, want the one declared CheckTest", result.components)
 	}
-	if got := runCheckCommand([]string{aix}); got != 0 {
+	if got := runCheckCommand([]string{aix}, services.NewDiscardingLogger()); got != 0 {
 		t.Fatalf("runCheckCommand(valid) = %d, want 0", got)
 	}
 }
@@ -606,7 +608,7 @@ func TestCheck_OversizeWarnsButPasses(t *testing.T) {
 	if !strings.Contains(result.warnings[0], "OVER the 4 MB Designer limit") {
 		t.Fatalf("warning = %q, want it to name the 4 MB limit", result.warnings[0])
 	}
-	if got := runCheckCommand([]string{aix}); got != 0 {
+	if got := runCheckCommand([]string{aix}, services.NewDiscardingLogger()); got != 0 {
 		t.Fatalf("runCheckCommand(oversize) = %d, want 0 (warning, not failure)", got)
 	}
 }

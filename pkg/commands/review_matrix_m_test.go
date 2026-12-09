@@ -264,7 +264,7 @@ func TestMatrixM3_CheckWarnsNearSizeLimit(t *testing.T) {
 	if !strings.Contains(result.warnings[0], "under the 4 MB Designer limit") {
 		t.Fatalf("warning = %q, want it to name the headroom to the 4 MB limit", result.warnings[0])
 	}
-	if got := runCheckCommand([]string{aix}); got != 0 {
+	if got := runCheckCommand([]string{aix}, services.NewDiscardingLogger()); got != 0 {
 		t.Fatalf("runCheckCommand(near-limit) = %d, want 0 (warning, not failure)", got)
 	}
 }

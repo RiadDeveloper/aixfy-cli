@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"aixfy/pkg/services"
 )
 
 // `aixfy check` — a Designer import dry-run: validate a built .aix
@@ -119,14 +121,17 @@ type checkResult struct {
 // runCheckCommand resolves the .aix to check, runs every Designer
 // import check on it, and prints the result. It returns the
 // process exit code: 0 when the .aix would import, 1 when a real
-// defect was found.
-func runCheckCommand(args []string) int {
+// defect was found. The human-readable report goes through the
+// Logger (warnings get the "⚠ warn" prefix like every other
+// warning) instead of raw fmt prints; the JSON path below is
+// untouched — it is the --format=json contract.
+func runCheckCommand(args []string, lgr *services.Logger) int {
 	path, err := resolveCheckTarget(args)
 	if err != nil {
 		if jsonEnabled() {
 			printJSONError("check", err.Error())
 		} else {
-			fmt.Fprintf(os.Stderr, "aixfy check: %v\n", err)
+			lgr.Err("aixfy check: " + err.Error())
 		}
 		return 1
 	}
@@ -140,24 +145,24 @@ func runCheckCommand(args []string) int {
 		return 0
 	}
 	for _, w := range result.warnings {
-		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w)
+		lgr.Warn(w)
 	}
 	if len(result.errors) > 0 {
-		fmt.Fprintf(os.Stderr, "aixfy check: FAIL — %s would NOT import into the Designer:\n", result.path)
+		lgr.Err(fmt.Sprintf("aixfy check: FAIL — %s would NOT import into the Designer:", result.path))
 		for _, e := range result.errors {
-			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+			lgr.Log("  - " + e)
 		}
 		return 1
 	}
-	fmt.Printf("PASS: %s (%s, %d component%s)\n", result.path, formatBytes(result.size), len(result.components), pluralS(len(result.components)))
+	lgr.Log(fmt.Sprintf("PASS: %s (%s, %d component%s)", result.path, formatBytes(result.size), len(result.components), pluralS(len(result.components))))
 	for _, c := range result.components {
 		if c.version != "" {
-			fmt.Printf("  %s — %s (v%s)\n", c.name, c.typ, c.version)
+			lgr.Log(fmt.Sprintf("  %s — %s (v%s)", c.name, c.typ, c.version))
 		} else {
-			fmt.Printf("  %s — %s\n", c.name, c.typ)
+			lgr.Log(fmt.Sprintf("  %s — %s", c.name, c.typ))
 		}
 	}
-	fmt.Println("Designer import checks passed: descriptor, build info, classes, libraries, assets all good.")
+	lgr.Log("Designer import checks passed: descriptor, build info, classes, libraries, assets all good.")
 	return 0
 }
 
