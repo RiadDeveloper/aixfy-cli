@@ -2036,6 +2036,13 @@ func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, cfg *confi
 	if err := writeArgsFile(argsFile, aixfycArgs); err != nil {
 		return err
 	}
+	// Warm daemon first, same as the build's Kotlin compile
+	// (see tryKotlinDaemonCompile): a served compile returns
+	// here, an unavailable daemon falls through to the cold
+	// spawn below.
+	if served, err := bc.tryKotlinDaemonCompile(aixfycJar, bc.getJavaMajorVersion(), argsFile); served {
+		return err
+	}
 	javaArgs := tc.addOpensArgs(bc)
 	javaArgs = append(javaArgs,
 		"-cp", aixfycJar,
@@ -2073,24 +2080,9 @@ func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, cfg *conf
 }
 
 // addOpensArgs mirrors the build's --add-opens flags for the Kotlin
-// compiler on JDK 9+.
+// compiler on JDK 9+ (one copy in kotlinCompilerAddOpensArgs now).
 func (tc *TestCommand) addOpensArgs(bc *BuildCommand) []string {
-	if bc.getJavaMajorVersion() < 9 {
-		return nil
-	}
-	return []string{
-		"--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
-		"--add-opens=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED",
-		"--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
-		"--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED",
-		"--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
-		"--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED",
-		"--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
-		"--add-opens=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED",
-		"--add-opens=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED",
-		"--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
-		"--add-opens=jdk.compiler/com.sun.tools.javac.model=ALL-UNNAMED",
-	}
+	return kotlinCompilerAddOpensArgs(bc.getJavaMajorVersion())
 }
 
 // cleanTestReportsDir removes the runner's own test-reports dir and

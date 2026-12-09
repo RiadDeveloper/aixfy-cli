@@ -27,6 +27,7 @@
 /bin/
 /out/
 /cache/
+/temp/
 
 # Local test projects
 Testing/

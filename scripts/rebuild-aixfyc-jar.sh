@@ -242,6 +242,9 @@ echo "=== smoke check ==="
 "$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt >/dev/null \
   || { echo "SMOKE FAIL: AixfyCompilerKt class not found in rebuilt jar"; exit 1; }
 echo "AixfyCompilerKt class OK"
+"$JAVA_HOME/bin/javap" -cp "$OUT_JAR" com.riaddeveloper.aixfy.kotlincompiler.AixfyDaemonKt >/dev/null \
+  || { echo "SMOKE FAIL: AixfyDaemonKt class not found in rebuilt jar (the ProGuard keep rule in aixfy-kotlin-compiler/proguard-driver.pro must keep it)"; exit 1; }
+echo "AixfyDaemonKt class OK"
 # jarsigner provenance: the shipped jar must carry a valid signature.
 jarsec_verify_jar "$OUT_JAR"
 # The kapt plugin services must survive the merge: they live in the

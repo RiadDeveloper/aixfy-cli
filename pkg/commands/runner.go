@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
@@ -695,6 +696,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	var watchFlag bool
 	var versionedAixFlag bool
 	var forceFlag bool
+	var noDaemonFlag bool
 	var alphabeticalFlag bool
 	var againstFlag string
 	var ymlFlag string
@@ -748,9 +750,10 @@ func registerSubcommands(rootCmd *cobra.Command) {
 
 			builder := NewBuildCommand(fs, lgr, lib)
 			builder.forceRebuild = forceFlag
+			builder.noDaemon = noDaemonFlag
 			builder.againstAix = againstFlag
 			if watchFlag {
-				os.Exit(watchAndBuild(fs, lgr, lib, debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, forceFlag, alphabeticalFlag, againstFlag))
+				os.Exit(watchAndBuild(fs, lgr, lib, debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, forceFlag, noDaemonFlag, alphabeticalFlag, againstFlag))
 			}
 			os.Exit(builder.Run(debugFlag, pgFlag, r8Flag, optimizeFlag, r8DexFlag, blocksFlag, keepManifestFlag, gradleFlag, mavenFlag, minSdkFlag, ktFlag, versionedAixFlag, alphabeticalFlag))
 		},
@@ -770,6 +773,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	buildCmd.Flags().BoolVarP(&watchFlag, "watch", "w", false, "Watch src/, cpp/, deps/, assets/, res/, aixfy.yml, xmls:/app_assets: entries, native .so files and the license file for changes and rebuild automatically. Stop with Ctrl+C.")
 	buildCmd.Flags().BoolVar(&versionedAixFlag, "versioned-aix", false, "Name the output <package>-v<version>.aix instead of <package>.aix (also settable with 'versioned_aix: true' in aixfy.yml).")
 	buildCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Ignore the incremental-build cache and rebuild everything from scratch.")
+	buildCmd.Flags().BoolVar(&noDaemonFlag, "no-daemon", false, "Disable the warm Kotlin compiler daemon and always compile Kotlin in a fresh JVM (also settable with AIXFY_NO_DAEMON=1).")
 	buildCmd.Flags().BoolVarP(&alphabeticalFlag, "alphabetical", "a", false, "Order blocks alphabetically (A–Z) within each kind — methods, events and properties — instead of source-code order. Applies to the docs, the block images and the Designer flyout.")
 	buildCmd.Flags().StringVar(&againstFlag, "against", "", "Compare the new build's blocks against this previous .aix for the version-bump guard (default: the last built .aix). Warns loudly when blocks changed without a @DesignerComponent version bump. A missing or unreadable file fails the build.")
 	buildCmd.Flags().StringVar(&ymlFlag, "yml", "", "Load the build config from this file instead of aixfy.yml (e.g. --yml alt.yml). Relative to the project directory, or absolute.")
@@ -819,6 +823,87 @@ func registerSubcommands(rootCmd *cobra.Command) {
 	}
 	uninstallCmd.Flags().BoolVarP(&uninstallForceFlag, "force", "f", false, "Remove everything without asking for confirmation.")
 	uninstallCmd.Flags().BoolVar(&uninstallDryRunFlag, "dry-run", false, "List what would be removed without removing anything.")
+
+	// Kotlin daemon commands — the warm-JVM Kotlin compiler
+	// (see kotlin_daemon.go). The daemon starts itself on the
+	// first Kotlin build, exits by itself after 120s idle, and
+	// never breaks a build when it is unavailable. These two
+	// subcommands are the manual controls: stop it now (the app
+	// calls this when it exits), or check whether it is alive.
+	var kotlinDaemonCmd = &cobra.Command{
+		Use:   "kotlin-daemon",
+		Short: "Manage the warm Kotlin compiler daemon.",
+		Long:  "The Kotlin daemon keeps one JVM hot across builds so Kotlin compiles in ~1-2s instead of ~17s cold. It starts itself on the first Kotlin build, exits by itself after 120s idle, and never breaks a build when it is unavailable (the build falls back to a cold compile).",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			_ = cmd.Help()
+		},
+	}
+	var kotlinDaemonStopCmd = &cobra.Command{
+		Use:   "stop",
+		Short: "Stop the warm Kotlin compiler daemon.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			client := newKotlinDaemonClient(fs, nil, nil, false, "", 0, "")
+			if err := client.stop(); err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			lgr.Info("Kotlin daemon stopped.")
+		},
+	}
+	var kotlinDaemonStatusCmd = &cobra.Command{
+		Use:   "status",
+		Short: "Show whether the warm Kotlin compiler daemon is running.",
+		Args:  noPositionalArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			lgr := services.NewLogger()
+			fs, err := services.NewFileService(getCwd(), lgr)
+			if err != nil {
+				lgr.Err(err.Error())
+				os.Exit(1)
+			}
+			// Best-effort fingerprint inputs: when the compiler
+			// jar or java cannot be resolved, status still
+			// reports the daemon's liveness and says the
+			// fingerprint is unknown instead of failing.
+			client := newKotlinDaemonClient(fs, nil, nil, false, "", 0, "")
+			if lib, err := services.NewLibService(fs, lgr); err == nil {
+				if jar, err := lib.AixfycJar(); err == nil {
+					bc := NewBuildCommand(fs, lgr, lib)
+					if major, err := bc.getJavaMajorVersionE(); err == nil {
+						client = newKotlinDaemonClient(fs, nil, nil, false, bc.javaExe(), major, jar)
+					}
+				}
+			}
+			st, listening, fpKnown, fpMatches, err := client.status()
+			if err != nil {
+				lgr.Info("Kotlin daemon: not running.")
+				os.Exit(0)
+			}
+			started := time.Unix(st.StartedUnix, 0).Format("2006-01-02 15:04:05")
+			if !listening {
+				lgr.Info(fmt.Sprintf("Kotlin daemon: recorded on port %d (pid %d, started %s) but not answering — it is stale; the next Kotlin build restarts it.", st.Port, st.PID, started))
+				os.Exit(0)
+			}
+			fpNote := "unknown (could not check the compiler jar)"
+			if fpKnown {
+				if fpMatches {
+					fpNote = "matches the current compiler jar"
+				} else {
+					fpNote = "does NOT match the current compiler jar — the next Kotlin build restarts the daemon"
+				}
+			}
+			lgr.Info(fmt.Sprintf("Kotlin daemon: listening on 127.0.0.1:%d (pid %d, started %s). Compiler fingerprint: %s.", st.Port, st.PID, started, fpNote))
+		},
+	}
+	kotlinDaemonCmd.AddCommand(kotlinDaemonStopCmd, kotlinDaemonStatusCmd)
 
 	// Create Command
 	var packageOpt string
@@ -1857,12 +1942,13 @@ finds you already on the latest version is a successful no-op (exit 0).`,
 	ciCmd.GroupID = "tooling"
 	doctorCmd.GroupID = "tooling"
 	jetifyCmd.GroupID = "tooling"
+	kotlinDaemonCmd.GroupID = "tooling"
 	migrateCmd.GroupID = "tooling"
 	copyCmd.GroupID = "tooling"
 	upgradeCmd.GroupID = "system"
 	uninstallCmd.GroupID = "system"
 	versionCmd.GroupID = "system"
-	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd)
+	rootCmd.AddCommand(createCmd, addCmd, buildCmd, checkCmd, apkCmd, newPackageApkCmd(), testCmd, sizeCmd, retraceCmd, diffCmd, classesCmd, cleanCmd, syncCmd, depsCmd, ideCmd, ciCmd, doctorCmd, jetifyCmd, migrateCmd, copyCmd, upgradeCmd, uninstallCmd, versionCmd, kotlinDaemonCmd)
 }
 
 // migrateTarget is one migration the `aixfy migrate` dispatcher can

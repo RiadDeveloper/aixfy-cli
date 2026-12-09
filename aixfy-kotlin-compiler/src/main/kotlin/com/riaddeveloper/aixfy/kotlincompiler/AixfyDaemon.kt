@@ -1,0 +1,393 @@
+package com.riaddeveloper.aixfy.kotlincompiler
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.PrintStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import kotlin.concurrent.thread
+import kotlin.system.exitProcess
+
+/**
+ * AixfyDaemon — the warm-JVM Kotlin daemon.
+ *
+ * The cold path pays for a fresh JVM plus Kotlin compiler class
+ * loading on every Kotlin build (~17s of the KtBasic build in the
+ * sandbox, ~19s in the baseline round). This daemon keeps one JVM
+ * hot across builds: it loads AixfyC once, then serves compile
+ * requests over a loopback TCP socket, running each compile
+ * in-process through [KotlinCompiler.compile] — the exact same
+ * code the cold path runs, with the exact same args file, so a
+ * daemon compile and a cold compile produce byte-identical output.
+ *
+ * Protocol (v1, one TCP connection per request, all lines LF,
+ * no line ever contains a newline):
+ *
+ *   Client -> daemon:
+ *     COMPILE
+ *     ARGS <absolute path of the AixfyC args file>
+ *     TOKEN <fresh per-request token, minted by the CLI>
+ *     VERBOSE <0|1>
+ *     END
+ *   or:
+ *     STOP
+ *     TOKEN <fresh per-request token>
+ *     END
+ *
+ *   Daemon -> client:
+ *     EXIT <code> <outputByteCount>\n<raw output bytes>
+ *   where code is the compile exit code (0 = compiled, 1 =
+ *   compiler error — the output holds the compiler's own
+ *   messages, exactly as the cold path prints them), or:
+ *     ERROR <message>\n
+ *   when the daemon itself could not run the request at all
+ *   (bad token, missing args file, unexpected exception). An
+ *   ERROR is a transport failure: the client falls back to a
+ *   cold compile. An EXIT 1 is a real compile failure and must
+ *   NOT be retried cold — it would only print the same errors
+ *   twice and waste a full cold compile.
+ *
+ * Why a fresh token per request: the annotation processor runs
+ * inside kapt and calls TokenGate.requireValidToken() once per
+ * processor init, consuming the token from the `aixfy.token`
+ * system property (and clearing it). A daemon that validated
+ * only at startup would fail its second compile's processor
+ * with a token refusal. So the client mints one token per
+ * compile (JarIDKotlinDriver, like the cold path's one token
+ * per spawn), the daemon validates it with
+ * [TokenGate.isValidToken], sets the property, and the
+ * processor consumes it exactly as on the cold path.
+ *
+ * No per-build environment is needed: the Kotlin compiler
+ * module reads no per-build env var (only the token channels
+ * and java.class.path). The env the processor needs
+ * (AIXFY_DEPENDENCY_CLASSPATH, AIXFY_PROJECT_ROOT) is read by
+ * the annotation processor, which never runs inside this JVM —
+ * kapt runs stubs-only and the processor runs in the separate
+ * `javac -proc:only` pass. Every compile input arrives in the
+ * args file, so one daemon serves any project.
+ *
+ * Lifecycle (the stray-process rules — a daemon is a JVM
+ * holding phone RAM/battery, so it must never outstay its
+ * welcome):
+ * - Idle timeout (default 120s): no compile for that long and
+ *   the daemon exits by itself. This is the main stray guard:
+ *   it needs no help from the app or the CLI.
+ * - Max compiles (default 25) and max lifetime (default 30
+ *   min): bound the memory the compiler leaks across repeated
+ *   in-process runs (K2JVMCompiler is built for reuse — the
+ *   Gradle daemon does the same — but nothing here re-proves
+ *   that per release). After the cap the daemon finishes the
+ *   current compile and exits; the next build restarts it.
+ * - Explicit stop: `aixfy kotlin-daemon stop`, or a STOP
+ *   request. The app should call it when it exits.
+ * - The state file (<daemon-dir>/daemon.json) holds the port,
+ *   pid, fingerprint and start time, plus the random nonce the
+ *   starting client passed: the client waits for a state file
+ *   carrying its own nonce, so a stale file from a crashed
+ *   daemon (same fingerprint, dead port) can never be mistaken
+ *   for this start's readiness. The client restarts the
+ *   daemon when the fingerprint (aixfyc jar hash + java
+ *   version) no longer matches, so a stale daemon can never
+ *   serve a build with mismatched compiler jars.
+ */
+fun main(args: Array<String>) {
+    // Token gate FIRST, exactly like AixfyCompilerKt: this jar
+    // only runs under the aixfy CLI.
+    try {
+        TokenGate.requireValidToken()
+    } catch (e: IllegalStateException) {
+        System.err.println(e.message)
+        exitProcess(1)
+    }
+
+    var stateFile: String? = null
+    var fingerprint = ""
+    var nonce = ""
+    var idleSeconds = 120L
+    var maxCompiles = 25
+    var maxLifetimeSeconds = 1800L
+    var i = 0
+    while (i < args.size) {
+        when (args[i]) {
+            "--state-file" -> { stateFile = args.getOrNull(++i) }
+            "--fingerprint" -> { fingerprint = args.getOrNull(++i) ?: "" }
+            // A random nonce per start, written into the state
+            // file: the client waits for a state file carrying
+            // ITS nonce, so a stale state file from a crashed
+            // daemon (same fingerprint, dead port) can never be
+            // mistaken for this start's readiness.
+            "--nonce" -> { nonce = args.getOrNull(++i) ?: "" }
+            "--idle-seconds" -> { idleSeconds = args.getOrNull(++i)?.toLongOrNull() ?: 120L }
+            "--max-compiles" -> { maxCompiles = args.getOrNull(++i)?.toIntOrNull() ?: 25 }
+            "--max-lifetime-seconds" -> { maxLifetimeSeconds = args.getOrNull(++i)?.toLongOrNull() ?: 1800L }
+            else -> System.err.println("warning: unknown option '${args[i]}' ignored")
+        }
+        i++
+    }
+    if (stateFile.isNullOrBlank()) {
+        System.err.println("error missing required argument: --state-file <path>")
+        exitProcess(1)
+    }
+
+    val daemon = AixfyDaemon(
+        stateFile = File(stateFile),
+        fingerprint = fingerprint,
+        nonce = nonce,
+        idleSeconds = idleSeconds,
+        maxCompiles = maxCompiles,
+        maxLifetimeSeconds = maxLifetimeSeconds,
+    )
+    daemon.serve()
+}
+
+/** The daemon server. Kept in an object-free class so tests can drive it in-process. */
+class AixfyDaemon(
+    private val stateFile: File,
+    private val fingerprint: String,
+    private val nonce: String,
+    private val idleSeconds: Long,
+    private val maxCompiles: Int,
+    private val maxLifetimeSeconds: Long,
+) {
+    @Volatile private var lastActivityMs = System.currentTimeMillis()
+    @Volatile private var compileCount = 0
+    @Volatile private var shuttingDown = false
+    private val startedMs = System.currentTimeMillis()
+
+    fun serve() {
+        val server = try {
+            ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        } catch (e: Exception) {
+            System.err.println("error Aixfy Kotlin daemon could not listen on 127.0.0.1: ${e.message}")
+            exitProcess(1)
+        }
+        val pid = ProcessHandle.current().pid()
+        writeState(server.localPort, pid)
+
+        // Shutdown hook: a daemon killed from outside (or exiting
+        // on its idle timer) must not leave a state file pointing
+        // at a dead port — the client treats a state file whose
+        // port refuses connections as stale and restarts, but a
+        // prompt delete is cheaper than a refused connection.
+        Runtime.getRuntime().addShutdownHook(thread(start = false) {
+            try { stateFile.delete() } catch (_: Exception) { }
+        })
+
+        println("Aixfy Kotlin daemon listening on 127.0.0.1:${server.localPort} (pid $pid)")
+        System.out.flush()
+
+        // Watchdog: idle timeout, compile cap and lifetime cap.
+        // It only ever exits the process; the accept loop below
+        // never touches these counters except through the
+        // volatile fields.
+        thread(name = "aixfy-daemon-watchdog", isDaemon = true) {
+            while (!shuttingDown) {
+                try {
+                    Thread.sleep(5000)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                val now = System.currentTimeMillis()
+                val idleMs = now - lastActivityMs
+                if (idleMs > idleSeconds * 1000) {
+                    println("Aixfy Kotlin daemon stopping: idle ${idleMs / 1000}s (limit ${idleSeconds}s)")
+                    System.out.flush()
+                    exitProcess(0)
+                }
+                if (compileCount >= maxCompiles) {
+                    println("Aixfy Kotlin daemon stopping: reached $maxCompiles compiles")
+                    System.out.flush()
+                    exitProcess(0)
+                }
+                if (now - startedMs > maxLifetimeSeconds * 1000) {
+                    println("Aixfy Kotlin daemon stopping: lifetime ${maxLifetimeSeconds}s reached")
+                    System.out.flush()
+                    exitProcess(0)
+                }
+            }
+        }
+
+        while (!shuttingDown) {
+            val socket = try {
+                server.accept()
+            } catch (_: Exception) {
+                break
+            }
+            try {
+                handle(socket)
+            } catch (_: Exception) {
+                // One bad connection must never kill the daemon:
+                // the client sees the closed socket and falls back
+                // to a cold compile.
+            } finally {
+                try { socket.close() } catch (_: Exception) { }
+            }
+        }
+        try { server.close() } catch (_: Exception) { }
+        exitProcess(0)
+    }
+
+    private fun writeState(port: Int, pid: Long) {
+        val json = """{"version":1,"port":$port,"pid":$pid,"fingerprint":"$fingerprint","nonce":"$nonce","startedUnix":${startedMs / 1000}}"""
+        try {
+            stateFile.parentFile?.mkdirs()
+            // Write-then-rename: a client reading the state file
+            // mid-write must never see a half-written port.
+            val tmp = File(stateFile.parentFile, stateFile.name + ".tmp-${ProcessHandle.current().pid()}")
+            tmp.writeText(json, Charsets.UTF_8)
+            if (!tmp.renameTo(stateFile)) {
+                tmp.copyTo(stateFile, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            System.err.println("error Aixfy Kotlin daemon could not write state file ${stateFile.absolutePath}: ${e.message}")
+            exitProcess(1)
+        }
+    }
+
+    private fun handle(socket: Socket) {
+        socket.soTimeout = 30 * 60 * 1000 // a compile may legitimately take minutes
+        val reader = socket.getInputStream().bufferedReader(StandardCharsets.UTF_8)
+        val out = socket.getOutputStream()
+
+        // One line per field; a line longer than the cap is a
+        // garbage or hostile client, not a request.
+        fun readLine(): String? {
+            val line = reader.readLine() ?: return null
+            if (line.length > 65536) return null
+            return line
+        }
+
+        val command = readLine() ?: return
+        when (command) {
+            "STOP" -> {
+                val token = readToken(readLine())
+                if (token == null || !TokenGate.isValidToken(token)) {
+                    writeError(out, "invalid token")
+                    return
+                }
+                readLine() // END
+                writeExit(out, 0, ByteArray(0))
+                out.flush()
+                println("Aixfy Kotlin daemon stopping: asked to stop")
+                System.out.flush()
+                shuttingDown = true
+            }
+            "COMPILE" -> {
+                var argsFile: String? = null
+                var token: String? = null
+                var verbose = false
+                while (true) {
+                    val line = readLine() ?: return
+                    if (line == "END") break
+                    when {
+                        line.startsWith("ARGS ") -> argsFile = line.removePrefix("ARGS ")
+                        line.startsWith("TOKEN ") -> token = line.removePrefix("TOKEN ")
+                        line.startsWith("VERBOSE ") -> verbose = line.removePrefix("VERBOSE ") == "1"
+                        else -> {
+                            writeError(out, "unknown request line")
+                            return
+                        }
+                    }
+                }
+                if (argsFile.isNullOrBlank()) {
+                    writeError(out, "missing ARGS")
+                    return
+                }
+                if (token.isNullOrBlank() || !TokenGate.isValidToken(token)) {
+                    writeError(out, "invalid token")
+                    return
+                }
+                if (!File(argsFile).isFile) {
+                    writeError(out, "args file not found: $argsFile")
+                    return
+                }
+                lastActivityMs = System.currentTimeMillis()
+                val (code, output) = runCompile(argsFile, token, verbose)
+                compileCount++
+                lastActivityMs = System.currentTimeMillis()
+                if (code == -1) {
+                    // runCompile's -1 is a transport failure
+                    // (unexpected exception inside the compiler),
+                    // not a compile failure: answer ERROR so the
+                    // client falls back to a cold compile instead
+                    // of failing the build on it.
+                    val detail = output.toString(StandardCharsets.UTF_8).lineSequence().firstOrNull()
+                        ?: "unexpected compiler failure"
+                    writeError(out, detail)
+                    return
+                }
+                writeExit(out, code, output)
+                out.flush()
+            }
+            else -> writeError(out, "unknown command")
+        }
+    }
+
+    private fun readToken(line: String?): String? {
+        if (line == null || !line.startsWith("TOKEN ")) return null
+        return line.removePrefix("TOKEN ")
+    }
+
+    private fun writeError(out: java.io.OutputStream, message: String) {
+        // The message goes on one line: strip newlines so a
+        // hostile message cannot forge an EXIT header.
+        val clean = message.replace('\n', ' ').replace('\r', ' ')
+        out.write("ERROR $clean\n".toByteArray(StandardCharsets.UTF_8))
+        out.flush()
+    }
+
+    private fun writeExit(out: java.io.OutputStream, code: Int, output: ByteArray) {
+        val header = "EXIT $code ${output.size}\n".toByteArray(StandardCharsets.UTF_8)
+        out.write(header)
+        out.write(output)
+        out.flush()
+    }
+
+    /**
+     * Runs one compile in-process and captures everything it
+     * prints. The compiler writes through AixfyLogger (println /
+     * System.err) and K2JVMCompiler's own stdout writes, so both
+     * streams are swapped for the duration of the call and
+     * restored in the finally — a single-threaded accept loop
+     * means no other compile can interleave, and nothing else in
+     * this JVM writes to stdout/stderr.
+     *
+     * The token goes into the `aixfy.token` system property
+     * before the compile and is cleared after: the in-process
+     * kapt processor validates from that property and clears it
+     * itself, so each compile consumes exactly its own token.
+     */
+    private fun runCompile(argsFile: String, token: String, verbose: Boolean): Pair<Int, ByteArray> {
+        val savedOut = System.out
+        val savedErr = System.err
+        val captured = ByteArrayOutputStream()
+        val captureStream = PrintStream(captured, true, StandardCharsets.UTF_8)
+        return try {
+            AixfyLogger.verbose = verbose
+            System.setProperty("aixfy.token", token)
+            System.setOut(captureStream)
+            System.setErr(captureStream)
+            val parsed = CompilerArgs.parse(arrayOf("@$argsFile"))
+            val result = try {
+                KotlinCompiler.compile(parsed)
+            } catch (t: Throwable) {
+                // An unexpected exception inside the compiler is a
+                // daemon failure, not a compile failure: report it
+                // as one (the caller falls back to cold) instead
+                // of an EXIT 1, which would fail the build.
+                captureStream.println("error Kotlin daemon: unexpected compiler failure: ${t.message}")
+                return Pair(-1, captured.toByteArray())
+            }
+            Pair(if (result.success) 0 else 1, captured.toByteArray())
+        } finally {
+            System.setOut(savedOut)
+            System.setErr(savedErr)
+            try { System.clearProperty("aixfy.token") } catch (_: Exception) { }
+            try { captureStream.close() } catch (_: Exception) { }
+        }
+    }
+}

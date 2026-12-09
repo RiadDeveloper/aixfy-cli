@@ -1,0 +1,234 @@
+package commands
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"aixfy/pkg/services"
+)
+
+// fakeDaemon serves daemon requests on a loopback listener and
+// records the request lines. It replies EXIT 0 with the given
+// output (or ERROR when errMsg is set). It keeps accepting, so a
+// client that retries after an ERROR talks to the same fake.
+func fakeDaemon(t *testing.T, output string, errMsg string) (net.Listener, *[]string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	lines := &[]string{}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			func() {
+				defer conn.Close()
+				buf := make([]byte, 65536)
+				n, _ := conn.Read(buf)
+				for _, l := range strings.Split(string(buf[:n]), "\n") {
+					if l != "" {
+						*lines = append(*lines, l)
+					}
+				}
+				if errMsg != "" {
+					fmt.Fprintf(conn, "ERROR %s\n", errMsg)
+					return
+				}
+				fmt.Fprintf(conn, "EXIT 0 %d\n%s", len(output), output)
+			}()
+		}
+	}()
+	return ln, lines
+}
+
+func testDaemonClient(t *testing.T) (*kotlinDaemonClient, string) {
+	t.Helper()
+	dir := t.TempDir()
+	jar := filepath.Join(dir, "fake-aixfyc.jar")
+	if err := os.WriteFile(jar, []byte("fake jar bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := services.NewFileService(dir, services.NewDiscardingLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newKotlinDaemonClient(fs, nil, nil, false, "java", 17, jar)
+	c.dirOverride = filepath.Join(dir, "daemon")
+	return c, dir
+}
+
+func TestKotlinDaemonEnabled(t *testing.T) {
+	// Sandbox GOOS is linux: default off (desktop daemon declined).
+	t.Setenv("AIXFY_KOTLIN_DAEMON", "")
+	t.Setenv("AIXFY_NO_DAEMON", "")
+	if kotlinDaemonEnabled(false) {
+		t.Error("daemon should be off by default on desktop Linux")
+	}
+	t.Setenv("AIXFY_KOTLIN_DAEMON", "1")
+	if !kotlinDaemonEnabled(false) {
+		t.Error("AIXFY_KOTLIN_DAEMON=1 should force the daemon on")
+	}
+	t.Setenv("AIXFY_NO_DAEMON", "1")
+	if kotlinDaemonEnabled(false) {
+		t.Error("AIXFY_NO_DAEMON=1 should win over the opt-in")
+	}
+	t.Setenv("AIXFY_KOTLIN_DAEMON", "")
+	t.Setenv("AIXFY_NO_DAEMON", "")
+	if kotlinDaemonEnabled(true) {
+		t.Error("--no-daemon should force the daemon off")
+	}
+}
+
+func TestKotlinDaemonFingerprintChangesWithJar(t *testing.T) {
+	c, dir := testDaemonClient(t)
+	fp1, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar2 := filepath.Join(dir, "fake-aixfyc-2.jar")
+	if err := os.WriteFile(jar2, []byte("different fake jar bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	c.aixfycJar = jar2
+	fp2, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp1 == fp2 {
+		t.Error("fingerprint must change when the jar bytes change")
+	}
+	c.javaMajor = 21
+	fp3, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp2 == fp3 {
+		t.Error("fingerprint must change when the Java major version changes")
+	}
+}
+
+func TestKotlinDaemonCompileViaFakeDaemon(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	c.logLine = func(line string) { got = append(got, line) }
+	ln, lines := fakeDaemon(t, "info  Picked 1 source file(s)\n", "")
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	state := fmt.Sprintf(`{"version":1,"port":%d,"pid":1234,"fingerprint":%q,"startedUnix":1700000000}`, port, fp)
+	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
+		t.Fatal(err)
+	}
+	served, started, err := c.compile("/tmp/fake.args")
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if !served {
+		t.Fatal("fake daemon should have served the compile")
+	}
+	if started {
+		t.Error("compile must not report a start when the daemon was already running")
+	}
+	if len(got) != 1 || got[0] != "info  Picked 1 source file(s)" {
+		t.Errorf("log lines = %v, want the daemon output fed through logLine", got)
+	}
+	if len(*lines) < 5 || (*lines)[0] != "COMPILE" || !strings.HasPrefix((*lines)[1], "ARGS /tmp/fake.args") || !strings.HasPrefix((*lines)[2], "TOKEN v1.") || (*lines)[3] != "VERBOSE 0" || (*lines)[4] != "END" {
+		t.Errorf("request lines = %v, want COMPILE/ARGS/TOKEN/VERBOSE/END", *lines)
+	}
+}
+
+func TestKotlinDaemonCompileErrorFallsBackToCold(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fake daemon answers ERROR to every request. compile()
+	// retries once after a restart check — the fake is still
+	// listening, so no spawn is attempted — and then falls back
+	// to cold (served=false) instead of failing the build.
+	ln, _ := fakeDaemon(t, "", "invalid token")
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	state := fmt.Sprintf(`{"version":1,"port":%d,"pid":1234,"fingerprint":%q,"startedUnix":1700000000}`, port, fp)
+	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
+		t.Fatal(err)
+	}
+	served, _, err := c.compile("/tmp/fake.args")
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if served {
+		t.Error("an ERROR reply must fall back to cold (served=false), not fail the build")
+	}
+}
+
+func TestKotlinDaemonStopAndStatusWhenNotRunning(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	if err := c.stop(); err != nil {
+		t.Errorf("stop with no daemon must be a nil no-op, got %v", err)
+	}
+	if _, _, _, _, err := c.status(); err == nil {
+		t.Error("status with no state file must report an error (not running)")
+	}
+}
+
+func TestKotlinDaemonStatusStaleState(t *testing.T) {
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Port 1 never listens: the state is stale.
+	state := fmt.Sprintf(`{"version":1,"port":1,"pid":9999,"fingerprint":%q,"startedUnix":1700000000}`, fp)
+	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
+		t.Fatal(err)
+	}
+	st, listening, fpKnown, fpMatches, err := c.status()
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if listening {
+		t.Error("port 1 cannot be listening")
+	}
+	if !fpKnown || !fpMatches {
+		t.Errorf("fpKnown=%v fpMatches=%v, want both true (fingerprint matches this jar)", fpKnown, fpMatches)
+	}
+	if st.PID != 9999 {
+		t.Errorf("PID = %d, want 9999", st.PID)
+	}
+}
+
+func TestKotlinDaemonAddOpensArgs(t *testing.T) {
+	if got := kotlinCompilerAddOpensArgs(8); got != nil {
+		t.Errorf("Java 8 must need no --add-opens, got %v", got)
+	}
+	args := kotlinCompilerAddOpensArgs(17)
+	if len(args) != 11 {
+		t.Fatalf("Java 17 must get 11 --add-opens, got %d: %v", len(args), args)
+	}
+	for _, a := range args {
+		if !strings.HasPrefix(a, "--add-opens=jdk.compiler/com.sun.tools.javac.") || !strings.HasSuffix(a, "=ALL-UNNAMED") {
+			t.Errorf("unexpected add-opens arg: %q", a)
+		}
+	}
+}

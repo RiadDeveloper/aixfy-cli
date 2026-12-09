@@ -61,6 +61,12 @@ type BuildCommand struct {
 	// forceRebuild ignores the incremental-build cache (see Run). Set
 	// from the --force flag.
 	forceRebuild bool
+	// noDaemon disables the warm Kotlin compiler daemon for this
+	// build (see --no-daemon / AIXFY_NO_DAEMON in
+	// kotlin_daemon.go). A daemon-less build always compiles
+	// Kotlin in a fresh JVM, exactly like before the daemon.
+	// Set from the --no-daemon flag.
+	noDaemon bool
 	// syncOnlyDev / syncOnlyProject scope the build's own auto-sync
 	// (see Run): set only by `aixfy sync build`, which passes its
 	// --dev-deps/--project-deps through so the build step does not
@@ -2495,6 +2501,32 @@ func (bc *BuildCommand) compileKtFiles(cfg *config.Config, classpath []string, k
 	return bc.compileKtFilesWithKaptCli(cfg, classpath, ktVer, files)
 }
 
+// tryKotlinDaemonCompile attempts one Kotlin compile through the
+// warm daemon (see kotlin_daemon.go). It returns:
+//
+//	(false, nil): the daemon is disabled or unavailable —
+//	  compile cold, exactly like before the daemon.
+//	(true, nil): the daemon compiled cleanly.
+//	(true, err): the daemon answered and the compile failed —
+//	  do NOT retry cold; the compiler's own errors were already
+//	  streamed to the log.
+func (bc *BuildCommand) tryKotlinDaemonCompile(aixfycJar string, javaMajor int, argsFile string) (bool, error) {
+	if !kotlinDaemonEnabled(bc.noDaemon) {
+		return false, nil
+	}
+	t0 := time.Now()
+	client := newKotlinDaemonClient(bc.fs, bc.logLine, bc.lgr.Dbg, bc.lgr.Debug, bc.javaExe(), javaMajor, aixfycJar)
+	served, started, err := client.compile(argsFile)
+	if !served {
+		return false, nil
+	}
+	if started {
+		bc.lgr.Info("Kotlin daemon started — warming up (first compile is slower, later builds reuse it)")
+	}
+	bc.profile("kotlin (daemon)", t0)
+	return true, err
+}
+
 // compileKtFilesWithAixfyC invokes our custom AixfyC compiler driver.
 // AixfyC uses the Kotlin compiler programmatic API with a clean interface we designed.
 func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar string, classpath []string, ktVer string, files []string) error {
@@ -2541,21 +2573,15 @@ func (bc *BuildCommand) compileKtFilesWithAixfyC(cfg *config.Config, aixfycJar s
 	if err != nil {
 		return fmt.Errorf("could not determine Java version (needed for --add-opens): %w", err)
 	}
-	if javaMajor >= 9 {
-		javaArgs = append(javaArgs,
-			"--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.model=ALL-UNNAMED",
-		)
+	// Warm daemon first: a running daemon compiles in-process
+	// in ~1-2s; when it is unavailable this falls through to
+	// the cold spawn below, so a daemon failure never breaks a
+	// build. A daemon compile failure (served=true) returns
+	// here and is never retried cold.
+	if served, err := bc.tryKotlinDaemonCompile(aixfycJar, javaMajor, argsFile); served {
+		return err
 	}
+	javaArgs = append(javaArgs, kotlinCompilerAddOpensArgs(javaMajor)...)
 	javaArgs = append(javaArgs,
 		"-cp", strings.Join(shortPaths(engineClasspath), osSep),
 		"com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt",
@@ -2698,21 +2724,7 @@ func (bc *BuildCommand) compileKtFilesWithKaptCli(cfg *config.Config, classpath 
 	if err != nil {
 		return fmt.Errorf("could not determine Java version (needed for --add-opens): %w", err)
 	}
-	if javaMajor >= 9 {
-		javaArgs = append(javaArgs,
-			"--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED",
-			"--add-opens=jdk.compiler/com.sun.tools.javac.model=ALL-UNNAMED",
-		)
-	}
+	javaArgs = append(javaArgs, kotlinCompilerAddOpensArgs(javaMajor)...)
 	javaArgs = append(javaArgs,
 		"-cp", strings.Join(shortPaths(javaClasspath), getCpSeparator()),
 		"org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",

@@ -70,6 +70,16 @@ object TokenGate {
 
     private enum class Source { FD, ENV, PROP }
 
+    /** Validates a token string without consuming any channel or touching the system property. Used by the Kotlin daemon to check the per-request token its client mints for each compile (one token per compile, like the cold path's one token per spawn) — the daemon sets the system property itself after this check, so the in-process kapt processor can validate from it exactly as it does on the cold path. */
+    fun isValidToken(text: String): Boolean {
+        return try {
+            validate(text)
+            true
+        } catch (_: IllegalStateException) {
+            false
+        }
+    }
+
     /** Validates the per-spawn token, or throws. Call first thing. */
     fun requireValidToken() {
         // Try each channel in order; a candidate that fails
