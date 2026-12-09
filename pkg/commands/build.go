@@ -1063,7 +1063,12 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 					bc.lgr.Warn(w)
 				}
 				bc.outputAix = st.AixFile
-				bc.lgr.Log(fmt.Sprintf("Nothing changed since the last build — %s is up to date.", filepath.Base(st.AixFile)), color.GreenString("up to date "))
+				// One self-contained line: the old form passed
+				// "up to date " as the log prefix AND said "is
+				// up to date" in the message, so it printed as
+				// "up to date Nothing changed since the last
+				// build — … is up to date."
+				bc.lgr.Log(color.GreenString(fmt.Sprintf("✓ Nothing changed since the last build — %s is up to date.", filepath.Base(st.AixFile))))
 				bc.logFinalLine(true)
 				return 0
 			} else if why != "" {
