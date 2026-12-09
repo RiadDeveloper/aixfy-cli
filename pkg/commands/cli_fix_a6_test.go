@@ -79,6 +79,7 @@ func TestNormalizeArgsSingleDashNewFlags(t *testing.T) {
 		{[]string{"aixfy", "ci", "-dry-run"}, []string{"aixfy", "ci", "--dry-run"}},
 		{[]string{"aixfy", "build", "-format", "json"}, []string{"aixfy", "build", "--format", "json"}},
 		{[]string{"aixfy", "deps", "outdated", "-update"}, []string{"aixfy", "deps", "outdated", "--update"}},
+		{[]string{"aixfy", "build", "-no-daemon"}, []string{"aixfy", "build", "--no-daemon"}},
 		// A combined short-flag cluster is not a long flag and must
 		// be left alone for pflag.
 		{[]string{"aixfy", "build", "-vd"}, []string{"aixfy", "build", "-vd"}},
