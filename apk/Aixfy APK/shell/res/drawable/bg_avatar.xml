@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Project avatar: lavender circle holding the project's initial. -->
+<!-- Project icon square: 8dp corners on the primary container. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="oval">
+    android:shape="rectangle">
+    <corners android:radius="8dp" />
     <solid android:color="@color/aixfy_primary_container" />
 </shape>

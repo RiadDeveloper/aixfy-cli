@@ -1,0 +1,295 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Migrate screen (Stitch): archive card, detected-format grid,
+     conversion progress + checklist, success card + Open project. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/aixfy_surface"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/toolbar_height"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/space_1"
+        android:paddingEnd="@dimen/space_2">
+
+        <ImageButton
+            android:id="@+id/btn_back"
+            android:layout_width="@dimen/icon_button_size"
+            android:layout_height="@dimen/icon_button_size"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cancel"
+            android:src="@drawable/ic_arrow_back"
+            android:tint="@color/aixfy_on_surface" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/migrate_title"
+            style="@style/Text.Aixfy.Title" />
+    </LinearLayout>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="@dimen/space_4"
+            android:paddingEnd="@dimen/space_4"
+            android:paddingBottom="@dimen/space_6">
+
+            <!-- Step 1: project archive -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:text="@string/migrate_step_archive"
+                style="@style/Text.Aixfy.SectionHeader" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:background="@drawable/bg_card"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="@dimen/space_4">
+
+                <ImageView
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_icon_tint"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_folder_zip"
+                    android:tint="@color/aixfy_primary"
+                    android:contentDescription="@string/migrate_step_archive" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/space_3"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/txt_archive_name"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="middle"
+                        android:singleLine="true"
+                        android:textColor="@color/aixfy_on_surface"
+                        android:textSize="14sp"
+                        android:typeface="monospace" />
+
+                    <TextView
+                        android:id="@+id/txt_archive_size"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_1"
+                        style="@style/Text.Aixfy.Mono" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btn_change_archive"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:minHeight="40dp"
+                    android:text="@string/migrate_change"
+                    style="@style/Widget.Aixfy.Button.Tonal" />
+            </LinearLayout>
+
+            <!-- Step 2: detected format -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_4"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/migrate_step_format"
+                    style="@style/Text.Aixfy.SectionHeader" />
+
+                <TextView
+                    android:id="@+id/txt_detected_file"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text=""
+                    style="@style/Text.Aixfy.Mono"
+                    android:textColor="@color/aixfy_primary" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btn_format_aixfy"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_lang_unselected"
+                    android:text="aixfy"
+                    android:textColor="@color/aixfy_on_surface"
+                    android:textSize="14sp"
+                    android:typeface="monospace"
+                    android:textAllCaps="false" />
+
+                <Button
+                    android:id="@+id/btn_format_rush"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/space_2"
+                    android:background="@drawable/bg_lang_unselected"
+                    android:text="Rush"
+                    android:textColor="@color/aixfy_on_surface"
+                    android:textSize="14sp"
+                    android:typeface="monospace"
+                    android:textAllCaps="false" />
+
+                <Button
+                    android:id="@+id/btn_format_fast"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="@dimen/space_2"
+                    android:background="@drawable/bg_lang_unselected"
+                    android:text="Fast"
+                    android:textColor="@color/aixfy_on_surface"
+                    android:textSize="14sp"
+                    android:typeface="monospace"
+                    android:textAllCaps="false" />
+            </LinearLayout>
+
+            <!-- Step 3: conversion -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_4"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/migrate_step_conversion"
+                    style="@style/Text.Aixfy.SectionHeader" />
+
+                <TextView
+                    android:id="@+id/txt_convert_percent"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="0%"
+                    style="@style/Text.Aixfy.Mono"
+                    android:textColor="@color/aixfy_primary" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="@dimen/space_4">
+
+                <ProgressBar
+                    android:id="@+id/progress_convert"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="4dp"
+                    android:max="100"
+                    android:progress="0"
+                    android:progressTint="@color/aixfy_primary"
+                    android:progressBackgroundTint="@color/aixfy_outline_variant" />
+
+                <TextView
+                    android:id="@+id/txt_step_1"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_3"
+                    android:text="@string/migrate_extract"
+                    style="@style/Text.Aixfy.Mono" />
+
+                <TextView
+                    android:id="@+id/txt_step_2"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:text="@string/migrate_import"
+                    style="@style/Text.Aixfy.Mono" />
+
+                <TextView
+                    android:id="@+id/txt_step_3"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:text="@string/migrate_cli"
+                    style="@style/Text.Aixfy.Mono" />
+            </LinearLayout>
+
+            <!-- Step 4: success -->
+            <LinearLayout
+                android:id="@+id/card_success"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_4"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="@dimen/space_4"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:src="@drawable/ic_check_circle"
+                        android:tint="@color/aixfy_success"
+                        android:contentDescription="@string/migrate_complete" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="@dimen/space_2"
+                        android:text="@string/migrate_complete"
+                        android:textColor="@color/aixfy_on_surface"
+                        android:textSize="16sp"
+                        android:fontFamily="sans-serif-medium" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/txt_saved_to"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    style="@style/Text.Aixfy.Mono" />
+
+                <Button
+                    android:id="@+id/btn_open_project"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_3"
+                    android:text="@string/migrate_open_project"
+                    style="@style/Widget.Aixfy.Button.Primary" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

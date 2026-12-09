@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material-style vector icon (hand-drawn path, no library). Fill is black; tint in the layout. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M3 17v2h6v-2H3zm0-8v2h18v-2H3zm0-6v2h10V3H3zm12 12v2h6v-2h-6zm0-8v2h6V7h-6z" />
+</vector>

@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Primary button: deepens while pressed so taps feel alive. -->
+<!-- Primary button: teal in dark, violet in light; 8dp corners, deepens while pressed. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <corners android:radius="@dimen/corner_large" />
+            <corners android:radius="8dp" />
             <solid android:color="@color/aixfy_primary_dark" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
-            <corners android:radius="@dimen/corner_large" />
+            <corners android:radius="8dp" />
             <solid android:color="@color/aixfy_primary" />
         </shape>
     </item>

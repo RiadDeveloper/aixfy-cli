@@ -28,7 +28,10 @@ import java.util.List;
 /**
  * VS Code-like terminal view: a dark surface with a prompt showing the
  * current directory, a blinking cursor on the input line, ANSI-coloured
- * output, command history, Tab completion and an extra-keys row.
+ * output, command history and Tab completion. The bottom extra-keys row
+ * is gone (Stitch redesign, spec section 3): history recall and Tab
+ * completion still work from a hardware keyboard, and Stop lives in
+ * the terminal toolbar.
  *
  * <p>What this is NOT — read before "fixing" it: there is still no PTY
  * and no terminal emulator here. The CLI runs as a plain subprocess
@@ -54,16 +57,17 @@ import java.util.List;
  */
 public class TerminalView extends LinearLayout {
 
-    /** VS Code terminal palette — the surface stays dark in both app themes. */
-    private static final int COLOR_BACKGROUND = 0xFF1E1E1E;
-    private static final int COLOR_INPUT_BACKGROUND = 0xFF252526;
-    private static final int COLOR_TEXT = 0xFFCCCCCC;
-    private static final int COLOR_PROMPT = 0xFF4EC9B0;
-    private static final int COLOR_ERROR = 0xFFF48771;
-    private static final int COLOR_WARNING = 0xFFFFB74D;
-    private static final int COLOR_SUCCESS = 0xFF7ED07E;
-    private static final int COLOR_COMMAND = 0xFF6FD3E7;
-    private static final int COLOR_PREVIEW = 0xFFDCDCAA;
+    /** Stitch terminal palette — the surface stays dark in both app themes:
+     * lowest #0C0E12, input #1A1C20, prompt/command teal, success green. */
+    private static final int COLOR_BACKGROUND = 0xFF0C0E12;
+    private static final int COLOR_INPUT_BACKGROUND = 0xFF1A1C20;
+    private static final int COLOR_TEXT = 0xFFE2E2E8;
+    private static final int COLOR_PROMPT = 0xFF48F5E2;
+    private static final int COLOR_ERROR = 0xFFFFB4AB;
+    private static final int COLOR_WARNING = 0xFFFFD6AA;
+    private static final int COLOR_SUCCESS = 0xFF4ADE80;
+    private static final int COLOR_COMMAND = 0xFF5ADACE;
+    private static final int COLOR_PREVIEW = 0xFFFFD6AA;
 
     /** Keep at most this many lines so a huge build log cannot grow forever. */
     private static final int MAX_LINES = 4000;
@@ -75,12 +79,6 @@ public class TerminalView extends LinearLayout {
     private static final int MAX_HISTORY = 50;
     private static final String HISTORY_KEY_PREFIX = "terminal_history|";
     private static final String HISTORY_SEPARATOR = "\u0001";
-
-    /** Extra keys above the keyboard (mirrors the editor's row). */
-    private static final String[] EXTRA_KEYS = {
-            "Tab", "↑", "↓", "←", "→", "Ctrl+C",
-            "|", "/", "\\", "\"", "'", ";", "=", "-", "_", "~", "$"
-    };
 
     private final ScrollView scrollView;
     private final TextView logView;
@@ -105,14 +103,8 @@ public class TerminalView extends LinearLayout {
         void onPreviewRun(String[] args);
     }
 
-    /** Fired when the user taps Ctrl+C in the extra-keys row. */
-    public interface OnInterruptListener {
-        void onInterrupt();
-    }
-
     private OnCommandListener commandListener;
     private OnPreviewRunListener previewRunListener;
-    private OnInterruptListener interruptListener;
 
     private final List<String> history = new ArrayList<>();
     /** -1 = typing a fresh line; otherwise an index into {@link #history}. */
@@ -189,37 +181,6 @@ public class TerminalView extends LinearLayout {
         });
         previewBar.addView(dismissButton);
         addView(previewBar);
-
-        // Extra-keys row (same pattern as the editor's).
-        HorizontalScrollView keysScroll = new HorizontalScrollView(context);
-        keysScroll.setLayoutParams(new LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        keysScroll.setHorizontalScrollBarEnabled(false);
-        keysScroll.setBackgroundColor(COLOR_INPUT_BACKGROUND);
-        LinearLayout keysRow = new LinearLayout(context);
-        keysRow.setOrientation(HORIZONTAL);
-        keysScroll.addView(keysRow);
-        for (String key : EXTRA_KEYS) {
-            Button button = new Button(context);
-            button.setText(key);
-            button.setAllCaps(false);
-            button.setTypeface(Typeface.MONOSPACE);
-            button.setMinWidth(0);
-            button.setMinimumWidth(0);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            int margin = dp(2);
-            params.setMargins(margin, margin, margin, margin);
-            button.setLayoutParams(params);
-            button.setOnClickListener(new OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    onExtraKey(key);
-                }
-            });
-            keysRow.addView(button);
-        }
-        addView(keysScroll);
 
         // Input row: prompt + input line (the cursor blinks natively).
         LinearLayout inputRow = new LinearLayout(context);
@@ -311,10 +272,6 @@ public class TerminalView extends LinearLayout {
 
     public void setOnPreviewRunListener(OnPreviewRunListener listener) {
         this.previewRunListener = listener;
-    }
-
-    public void setOnInterruptListener(OnInterruptListener listener) {
-        this.interruptListener = listener;
     }
 
     /**
@@ -776,56 +733,4 @@ public class TerminalView extends LinearLayout {
         return out.toString();
     }
 
-    private void onExtraKey(String key) {
-        if (AppSettings.getHaptics(getContext())) {
-            inputField.performHapticFeedback(
-                    android.view.HapticFeedbackConstants.KEYBOARD_TAP);
-        }
-        inputField.requestFocus();
-        switch (key) {
-            case "Tab":
-                completeCurrentWord();
-                break;
-            case "↑":
-                recallHistory(-1);
-                break;
-            case "↓":
-                recallHistory(1);
-                break;
-            case "←": {
-                int pos = Math.max(0, inputField.getSelectionStart() - 1);
-                inputField.setSelection(pos);
-                break;
-            }
-            case "→": {
-                int pos = Math.min(inputField.length(),
-                        inputField.getSelectionEnd() + 1);
-                inputField.setSelection(pos);
-                break;
-            }
-            case "Ctrl+C":
-                if (interruptListener != null) {
-                    interruptListener.onInterrupt();
-                }
-                break;
-            default:
-                insertAtCursor(key);
-                break;
-        }
-    }
-
-    /** Inserts text at the cursor (replacing any selection). */
-    private void insertAtCursor(String text) {
-        Editable editable = inputField.getText();
-        if (editable == null) {
-            return;
-        }
-        int start = inputField.getSelectionStart();
-        int end = inputField.getSelectionEnd();
-        if (start < 0) {
-            start = end = editable.length();
-        }
-        editable.replace(Math.min(start, end), Math.max(start, end), text);
-        inputField.setSelection(Math.min(start, end) + text.length());
-    }
 }

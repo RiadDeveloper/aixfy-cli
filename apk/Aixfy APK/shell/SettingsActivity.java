@@ -1,20 +1,22 @@
 package com.riaddeveloper.aixfy;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
-import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
-import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -23,14 +25,17 @@ import java.io.File;
 import java.util.Locale;
 
 /**
- * Settings screen: every customisation the app offers, in one
- * scrollable list. Rows are built in code (one helper per row type)
- * so adding a setting is a few lines, not a new layout file.
+ * Settings screen (Stitch Settings, 2026-12-09): grouped cards —
+ * Editor (Auto Save, Theme, Editor font size), Terminal, System &
+ * Diagnostics (Storage permission with a Granted badge, Diagnostics
+ * with the crash-log count), Projects, About. Rows are built in code
+ * (one helper per row type) so the list of settings stays in one place.
  *
- * <p>Sections: Appearance (theme), Editor (font size, tab size, line
- * numbers, word wrap), Auto-save (on/off, delay), Terminal (font
- * size, build output, resolver, haptics), Projects (folder, read-only),
- * About (app + bundled CLI versions).</p>
+ * <p>Every setting that existed before is still here — nothing was
+ * dropped, only restyled: theme / verbosity / resolver are now
+ * chevron rows that open a picker dialog (Stitch shows a chevron,
+ * not a spinner); the editor font-size slider runs 11–20 with a live
+ * "14px" readout; switches are teal when on.</p>
  *
  * <p>Every row writes straight to {@link AppSettings} — there is no
  * Save button and no staging. The theme row recreates this activity
@@ -44,6 +49,8 @@ public class SettingsActivity extends Activity {
     }
 
     private LinearLayout container;
+    /** The grouped card rows are currently being added to. */
+    private LinearLayout currentCard;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -61,107 +68,100 @@ public class SettingsActivity extends Activity {
     }
 
     private void buildRows() {
-        // --- Appearance -------------------------------------------------
-        addSection(R.string.settings_appearance, true);
-        addSpinnerRow(R.string.settings_theme, R.string.settings_theme_summary,
-                new String[]{
-                        getString(R.string.theme_system),
-                        getString(R.string.theme_light),
-                        getString(R.string.theme_dark)},
-                themeIndex(AppSettings.getTheme(this)),
-                position -> {
-                    String theme = position == 1 ? AppSettings.THEME_LIGHT
-                            : position == 2 ? AppSettings.THEME_DARK
-                            : AppSettings.THEME_SYSTEM;
-                    if (!theme.equals(AppSettings.getTheme(this))) {
-                        AppSettings.setTheme(this, theme);
-                        recreate();
-                    }
-                });
-
-        // --- Editor -----------------------------------------------------
-        addSection(R.string.settings_editor, false);
+        // --- Editor (Stitch group) --------------------------------------
+        addSection(R.string.settings_group_editor);
+        addSwitchRow(R.string.settings_autosave, R.string.settings_autosave_summary,
+                AppSettings.getAutoSave(this),
+                R.drawable.ic_save, R.color.aixfy_primary,
+                checked -> AppSettings.setAutoSave(this, checked));
+        addThemeRow();
         addSliderRow(R.string.settings_editor_font, 0,
-                AppSettings.EDITOR_FONT_MIN_SP, AppSettings.EDITOR_FONT_MAX_SP, 1,
-                Math.round(AppSettings.getEditorFontSizeSp(this)),
-                value -> value + " sp",
-                value -> AppSettings.setEditorFontSizeSp(this, value));
+                11, 20, 1,
+                Math.max(11, Math.min(20, Math.round(AppSettings.getEditorFontSizeSp(this)))),
+                value -> value + "px",
+                value -> AppSettings.setEditorFontSizeSp(this, value),
+                R.drawable.ic_format_size);
         addSliderRow(R.string.settings_tab_size, 0,
                 AppSettings.TAB_SIZE_MIN, AppSettings.TAB_SIZE_MAX, 1,
                 AppSettings.getTabSize(this),
                 value -> value + " spaces",
-                value -> AppSettings.setTabSize(this, value));
+                value -> AppSettings.setTabSize(this, value),
+                R.drawable.ic_tune);
         addSwitchRow(R.string.settings_line_numbers, 0,
                 AppSettings.getShowLineNumbers(this),
+                R.drawable.ic_code, R.color.aixfy_on_surface_variant,
                 checked -> AppSettings.setShowLineNumbers(this, checked));
         addSwitchRow(R.string.settings_word_wrap, 0,
                 AppSettings.getWordWrap(this),
+                R.drawable.ic_description, R.color.aixfy_on_surface_variant,
                 checked -> AppSettings.setWordWrap(this, checked));
-
-        // --- Auto-save --------------------------------------------------
-        addSection(R.string.settings_autosave, false);
-        addSwitchRow(R.string.settings_autosave, R.string.settings_autosave_summary,
-                AppSettings.getAutoSave(this),
-                checked -> AppSettings.setAutoSave(this, checked));
         addSliderRow(R.string.settings_autosave_delay, 0,
                 AppSettings.AUTO_SAVE_DELAY_MIN_MS, AppSettings.AUTO_SAVE_DELAY_MAX_MS,
                 AppSettings.AUTO_SAVE_DELAY_STEP_MS,
                 AppSettings.getAutoSaveDelayMs(this),
                 value -> String.format(Locale.US, "%.1f s", value / 1000f),
-                value -> AppSettings.setAutoSaveDelayMs(this, value));
+                value -> AppSettings.setAutoSaveDelayMs(this, value),
+                R.drawable.ic_save);
 
         // --- Terminal ---------------------------------------------------
-        addSection(R.string.settings_terminal, false);
+        addSection(R.string.settings_group_terminal);
         addSliderRow(R.string.settings_terminal_font, 0,
                 AppSettings.TERMINAL_FONT_MIN_SP, AppSettings.TERMINAL_FONT_MAX_SP, 1,
                 Math.round(AppSettings.getTerminalFontSizeSp(this)),
                 value -> value + " sp",
-                value -> AppSettings.setTerminalFontSizeSp(this, value));
-        addSpinnerRow(R.string.settings_verbosity, 0,
+                value -> AppSettings.setTerminalFontSizeSp(this, value),
+                R.drawable.ic_format_size);
+        addPickerRow(R.string.settings_verbosity, 0,
                 new String[]{
                         getString(R.string.verbosity_quiet),
                         getString(R.string.verbosity_normal),
                         getString(R.string.verbosity_verbose)},
                 verbosityIndex(AppSettings.getVerbosity(this)),
+                R.drawable.ic_terminal,
                 position -> {
                     String verbosity = position == 0 ? AppSettings.VERBOSITY_QUIET
                             : position == 2 ? AppSettings.VERBOSITY_VERBOSE
                             : AppSettings.VERBOSITY_NORMAL;
                     AppSettings.setVerbosity(this, verbosity);
                 });
-        addSpinnerRow(R.string.settings_resolver, R.string.settings_resolver_summary,
+        addPickerRow(R.string.settings_resolver, R.string.settings_resolver_summary,
                 new String[]{
                         getString(R.string.resolver_maven),
                         getString(R.string.resolver_gradle)},
                 AppSettings.RESOLVER_GRADLE.equals(AppSettings.getResolver(this)) ? 1 : 0,
+                R.drawable.ic_inventory,
                 position -> AppSettings.setResolver(this,
                         position == 1 ? AppSettings.RESOLVER_GRADLE : AppSettings.RESOLVER_MAVEN));
         addSwitchRow(R.string.settings_haptics, R.string.settings_haptics_summary,
                 AppSettings.getHaptics(this),
+                R.drawable.ic_tune, R.color.aixfy_on_surface_variant,
                 checked -> AppSettings.setHaptics(this, checked));
 
+        // --- System & Diagnostics (Stitch group) ------------------------
+        addSection(R.string.settings_group_system);
+        addStorageRow();
+        addDiagnosticsRow();
+
         // --- Projects ---------------------------------------------------
-        addSection(R.string.settings_projects, false);
+        addSection(R.string.settings_group_projects);
         File projectsDir = AppSettings.getProjectsDir(this);
         addInfoRow(R.string.settings_projects_folder,
                 projectsDir != null ? projectsDir.getAbsolutePath()
                         : getString(R.string.settings_projects_folder_unset),
-                R.string.settings_projects_folder_hint);
-
-        // --- Diagnostics ------------------------------------------------
-        addSection(R.string.settings_diagnostics, false);
-        addButtonRow(R.string.settings_crash_log, R.string.settings_crash_log_summary,
-                R.string.settings_crash_log_view, v -> showCrashLog());
+                R.string.settings_projects_folder_hint,
+                R.drawable.ic_folder_open);
 
         // --- About ------------------------------------------------------
-        addSection(R.string.settings_about, false);
-        addInfoRow(R.string.settings_app_version, AppSettings.APP_VERSION, 0);
-        addInfoRow(R.string.settings_cli_version, AppSettings.CLI_VERSION, 0);
+        addSection(R.string.settings_group_about);
+        addInfoRow(R.string.settings_app_version, AppSettings.APP_VERSION, 0,
+                R.drawable.ic_description);
+        addInfoRow(R.string.settings_cli_version, AppSettings.CLI_VERSION, 0,
+                R.drawable.ic_description);
         addNoteRow(R.string.settings_about_note);
     }
 
     // ------------------------------------------------------------------
-    // Row builders
+    // Row builders (Stitch: grouped cards, dividers, icons, chevrons)
     // ------------------------------------------------------------------
 
     private int dp(int value) {
@@ -169,27 +169,64 @@ public class SettingsActivity extends Activity {
                 value, getResources().getDisplayMetrics()));
     }
 
-    private void addSection(int titleRes, boolean first) {
-        if (!first) {
-            View divider = new View(this);
-            divider.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
-            divider.setBackgroundColor(getColor(R.color.aixfy_outline_variant));
-            LinearLayout.LayoutParams params =
-                    (LinearLayout.LayoutParams) divider.getLayoutParams();
-            params.topMargin = dp(16);
-            divider.setLayoutParams(params);
-            container.addView(divider);
-        }
+    /** A section header + a fresh rounded card the rows go into. */
+    private void addSection(int titleRes) {
         TextView header = new TextView(this);
         header.setText(titleRes);
         header.setTextAppearance(this, R.style.Text_Aixfy_SectionHeader);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(first ? 8 : 24);
-        params.bottomMargin = dp(4);
+        params.topMargin = dp(container.getChildCount() == 0 ? 8 : 24);
+        params.bottomMargin = dp(8);
         header.setLayoutParams(params);
         container.addView(header);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.bg_card);
+        card.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        container.addView(card);
+        currentCard = card;
+    }
+
+    /** A row inside the current card, with a divider above it when needed. */
+    private LinearLayout newRow() {
+        if (currentCard.getChildCount() > 0) {
+            View divider = new View(this);
+            divider.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+            divider.setBackgroundColor(getColor(R.color.aixfy_outline_variant));
+            LinearLayout.LayoutParams divParams =
+                    (LinearLayout.LayoutParams) divider.getLayoutParams();
+            divParams.leftMargin = dp(16);
+            divParams.rightMargin = dp(16);
+            divider.setLayoutParams(divParams);
+            currentCard.addView(divider);
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.setPadding(dp(16), dp(4), dp(16), dp(4));
+        row.setMinimumHeight(dp(56));
+        currentCard.addView(row);
+        return row;
+    }
+
+    /** Leading icon for a row (20dp, tinted). */
+    private void addIcon(LinearLayout row, int iconRes, int tintRes) {
+        if (iconRes == 0) {
+            return;
+        }
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(iconRes);
+        icon.setColorFilter(getColor(tintRes));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(20), dp(20));
+        params.rightMargin = dp(12);
+        icon.setLayoutParams(params);
+        row.addView(icon);
     }
 
     /** Text side of a row: title + optional subtitle, stacked. */
@@ -214,29 +251,31 @@ public class SettingsActivity extends Activity {
         return texts;
     }
 
-    private LinearLayout newRow() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(4);
-        params.bottomMargin = dp(4);
-        row.setLayoutParams(params);
-        row.setMinimumHeight(dp(56));
-        container.addView(row);
-        return row;
+    private ImageView addChevron(LinearLayout row) {
+        ImageView chevron = new ImageView(this);
+        chevron.setImageResource(R.drawable.ic_chevron_right);
+        chevron.setColorFilter(getColor(R.color.aixfy_outline));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(20), dp(20));
+        params.leftMargin = dp(8);
+        chevron.setLayoutParams(params);
+        row.addView(chevron);
+        return chevron;
     }
 
     private interface OnToggle {
         void onToggle(boolean checked);
     }
 
-    private void addSwitchRow(int titleRes, int subtitleRes, boolean initial, OnToggle onToggle) {
+    private void addSwitchRow(int titleRes, int subtitleRes, boolean initial,
+                              int iconRes, int iconTintRes, OnToggle onToggle) {
         LinearLayout row = newRow();
+        addIcon(row, iconRes, iconTintRes);
         addTextSide(row, titleRes, subtitleRes);
         Switch toggle = new Switch(this);
         toggle.setChecked(initial);
+        int teal = getColor(R.color.aixfy_primary);
+        toggle.setTrackTintList(ColorStateList.valueOf(teal));
+        toggle.setThumbTintList(ColorStateList.valueOf(teal));
         toggle.setOnCheckedChangeListener((button, checked) -> onToggle.onToggle(checked));
         row.addView(toggle);
     }
@@ -245,26 +284,95 @@ public class SettingsActivity extends Activity {
         void onSelected(int position);
     }
 
-    private void addSpinnerRow(int titleRes, int subtitleRes, String[] options,
-                               int selected, OnSelected onSelected) {
+    /** Chevron row that opens a picker dialog; the current value shows on the right. */
+    private void addPickerRow(int titleRes, int subtitleRes, final String[] options,
+                              int selected, int iconRes, final OnSelected onSelected) {
         LinearLayout row = newRow();
+        addIcon(row, iconRes, R.color.aixfy_on_surface_variant);
         addTextSide(row, titleRes, subtitleRes);
-        Spinner spinner = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_item, options);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-        spinner.setSelection(selected);
-        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                onSelected.onSelected(position);
-            }
+        final TextView valueView = new TextView(this);
+        valueView.setText(options[selected]);
+        valueView.setTextAppearance(this, R.style.Text_Aixfy_Body);
+        valueView.setTextColor(getColor(R.color.aixfy_on_surface_variant));
+        row.addView(valueView);
+        addChevron(row);
+        row.setOnClickListener(v -> new AlertDialog.Builder(SettingsActivity.this)
+                .setItems(options, (dialog, which) -> {
+                    valueView.setText(options[which]);
+                    onSelected.onSelected(which);
+                })
+                .show());
+    }
 
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        row.addView(spinner);
+    /** Theme row (Stitch: "Dark (VS Code)" + chevron). */
+    private void addThemeRow() {
+        addPickerRow(R.string.settings_theme, 0,
+                new String[]{
+                        getString(R.string.theme_system),
+                        getString(R.string.settings_theme_light),
+                        getString(R.string.settings_theme_dark_vscode)},
+                themeIndex(AppSettings.getTheme(this)),
+                R.drawable.ic_dark_mode,
+                position -> {
+                    String theme = position == 1 ? AppSettings.THEME_LIGHT
+                            : position == 2 ? AppSettings.THEME_DARK
+                            : AppSettings.THEME_SYSTEM;
+                    if (!theme.equals(AppSettings.getTheme(this))) {
+                        AppSettings.setTheme(this, theme);
+                        recreate();
+                    }
+                });
+    }
+
+    /** Storage permission row with a Granted / Not granted badge. */
+    private void addStorageRow() {
+        LinearLayout row = newRow();
+        addIcon(row, R.drawable.ic_folder_open, R.color.aixfy_on_surface_variant);
+        addTextSide(row, R.string.settings_storage_title,
+                R.string.settings_storage_summary);
+        boolean granted = hasStorageAccess();
+        TextView badge = new TextView(this);
+        badge.setText(granted ? R.string.settings_storage_granted
+                : R.string.settings_storage_not_granted);
+        badge.setBackgroundResource(R.drawable.bg_chip);
+        badge.setTextColor(getColor(granted
+                ? R.color.aixfy_success : R.color.aixfy_error));
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        badge.setTypeface(android.graphics.Typeface.MONOSPACE);
+        badge.setPadding(dp(8), dp(4), dp(8), dp(4));
+        row.addView(badge);
+    }
+
+    private boolean hasStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Diagnostics row: crash-log count + chevron, opens the log viewer. */
+    private void addDiagnosticsRow() {
+        LinearLayout row = newRow();
+        addIcon(row, R.drawable.ic_bug_report, R.color.aixfy_on_surface_variant);
+        int events = CrashLog.countEvents(this);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView title = new TextView(this);
+        title.setText(R.string.settings_diagnostics_title);
+        title.setTextAppearance(this, R.style.Text_Aixfy_Body);
+        title.setTextColor(getColor(R.color.aixfy_on_surface));
+        texts.addView(title);
+        TextView subtitle = new TextView(this);
+        subtitle.setText(getString(R.string.settings_diagnostics_summary, events));
+        subtitle.setTextAppearance(this, R.style.Text_Aixfy_Caption);
+        subtitle.setPadding(0, dp(2), 0, 0);
+        texts.addView(subtitle);
+        row.addView(texts);
+        addChevron(row);
+        row.setOnClickListener(v -> showCrashLog());
     }
 
     private interface ValueLabel {
@@ -277,15 +385,25 @@ public class SettingsActivity extends Activity {
 
     private void addSliderRow(int titleRes, int subtitleRes,
                               int min, int max, int step, int value,
-                              ValueLabel label, OnValue onValue) {
+                              ValueLabel label, OnValue onValue, int iconRes) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(4);
-        params.bottomMargin = dp(4);
-        row.setLayoutParams(params);
-        container.addView(row);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.setPadding(dp(16), dp(12), dp(16), dp(12));
+        if (currentCard.getChildCount() > 0) {
+            View divider = new View(this);
+            divider.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+            divider.setBackgroundColor(getColor(R.color.aixfy_outline_variant));
+            LinearLayout.LayoutParams divParams =
+                    (LinearLayout.LayoutParams) divider.getLayoutParams();
+            divParams.leftMargin = dp(16);
+            divParams.rightMargin = dp(16);
+            divider.setLayoutParams(divParams);
+            currentCard.addView(divider);
+        }
+        currentCard.addView(row);
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -293,17 +411,24 @@ public class SettingsActivity extends Activity {
         top.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         row.addView(top);
+        addIcon(top, iconRes, R.color.aixfy_on_surface_variant);
         addTextSide(top, titleRes, subtitleRes);
-        TextView valueView = new TextView(this);
+        final TextView valueView = new TextView(this);
         valueView.setText(label.label(value));
         valueView.setTextAppearance(this, R.style.Text_Aixfy_Label);
+        valueView.setTypeface(android.graphics.Typeface.MONOSPACE);
         valueView.setTextColor(getColor(R.color.aixfy_primary));
+        valueView.setBackgroundResource(R.drawable.bg_chip);
+        valueView.setPadding(dp(8), dp(4), dp(8), dp(4));
         top.addView(valueView);
 
         SeekBar seek = new SeekBar(this);
         int steps = (max - min) / step;
         seek.setMax(steps);
         seek.setProgress((value - min) / step);
+        int teal = getColor(R.color.aixfy_primary);
+        seek.setProgressTintList(ColorStateList.valueOf(teal));
+        seek.setThumbTintList(ColorStateList.valueOf(teal));
         seek.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -321,16 +446,23 @@ public class SettingsActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
         });
         row.addView(seek);
-    }
 
-    private void addButtonRow(int titleRes, int subtitleRes, int buttonRes,
-                              View.OnClickListener onClick) {
-        LinearLayout row = newRow();
-        addTextSide(row, titleRes, subtitleRes);
-        Button button = new Button(this);
-        button.setText(buttonRes);
-        button.setOnClickListener(onClick);
-        row.addView(button);
+        // Min / max labels under the slider (Stitch shows 11 … 20).
+        LinearLayout minMax = new LinearLayout(this);
+        minMax.setOrientation(LinearLayout.HORIZONTAL);
+        minMax.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView minView = new TextView(this);
+        minView.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        minView.setText(String.valueOf(min));
+        minView.setTextAppearance(this, R.style.Text_Aixfy_Caption);
+        minMax.addView(minView);
+        TextView maxView = new TextView(this);
+        maxView.setText(String.valueOf(max));
+        maxView.setTextAppearance(this, R.style.Text_Aixfy_Caption);
+        minMax.addView(maxView);
+        row.addView(minMax);
     }
 
     /**
@@ -363,6 +495,7 @@ public class SettingsActivity extends Activity {
                             CrashLog.clear(this);
                             Toast.makeText(this, R.string.settings_crash_log_cleared,
                                     Toast.LENGTH_SHORT).show();
+                            recreate();
                         })
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
@@ -377,8 +510,9 @@ public class SettingsActivity extends Activity {
                 getString(R.string.settings_crash_log_share)));
     }
 
-    private void addInfoRow(int titleRes, String value, int hintRes) {
+    private void addInfoRow(int titleRes, String value, int hintRes, int iconRes) {
         LinearLayout row = newRow();
+        addIcon(row, iconRes, R.color.aixfy_on_surface_variant);
         addTextSide(row, titleRes, hintRes);
         TextView valueView = new TextView(this);
         valueView.setText(value);
@@ -405,7 +539,7 @@ public class SettingsActivity extends Activity {
     }
 
     // ------------------------------------------------------------------
-    // Index helpers (spinner position <-> stored value)
+    // Index helpers (picker position <-> stored value)
     // ------------------------------------------------------------------
 
     private static int themeIndex(String theme) {

@@ -4,12 +4,20 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Environment;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -31,10 +39,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * In-app terminal: type Aixfy CLI commands, see the output stream in.
  * VS Code-like since the 2026-12-08 terminal round: dark surface with
- * a directory prompt, ANSI colours, history, Tab completion, an
- * extra-keys row, a Stop button / Ctrl+C that kills the running
- * command, and a natural-language preview (type what you want in
- * plain words, see the matched command, run it on confirm).
+ * a directory prompt, ANSI colours, history, Tab completion, a Stop
+ * button that kills the running command, and a natural-language
+ * preview (type what you want in plain words, see the matched
+ * command, run it on confirm). Since the 2026-12-09 Stitch redesign
+ * the screen is the Stitch Build Terminal: top bar (back + title +
+ * copy log), a thin 2px progress bar, a status line (BUILD
+ * SUCCESSFUL + timing), the terminal card, and an output card with
+ * the built .aix. The bottom Build/Share bar and the extra-keys row
+ * are gone — Build lives in the toolbar menu (and the editor's play
+ * action), Share lives on the output card.
  *
  * <p>Entry point (called by the project screen):
  * {@link #start(Context, File, String[])} — pass the project directory as
@@ -49,7 +63,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>Typing a disabled command ({@code upgrade}, {@code uninstall},
  *       {@code ide}) prints {@link CliBridge#disabledMessage(String)} and
  *       runs nothing.</li>
- *   <li>The Build button runs {@code build} in the project directory.</li>
+ *   <li>The Build menu item runs {@code build} in the project directory.</li>
  *   <li>Both paths stream the CLI's stdout/stderr line by line into the
  *       {@link TerminalView} — the CLI runs on a background thread and
  *       every line is posted to the main thread, so the UI never freezes.</li>
@@ -66,11 +80,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       {@link BuildStatus} (success with the .aix name + size, or
  *       failure — a cancelled build records nothing), so the home
  *       list can show "Built 12:04 ✓" / "Build failed". The Share
- *       button copies the newest built .aix to Downloads/Aixfy/ and
- *       shows the path — there is no FileProvider in the app, so
- *       there is no share sheet; the Downloads copy is the
- *       shareable file.</li>
- *   <li>Settings wired: terminal font size, haptics (extra-keys row),
+ *       action on the output card copies the newest built .aix to
+ *       Downloads/Aixfy/ and shows the path — there is no
+ *       FileProvider in the app, so there is no share sheet; the
+ *       Downloads copy is the shareable file.</li>
+ *   <li>Settings wired: terminal font size, haptics,
  *       build verbosity (verbose adds {@code -v}; quiet shows only
  *       error/warning lines live — the full output is still kept for
  *       the Problems panel), resolver (gradle adds {@code --gradle}
@@ -95,8 +109,15 @@ public class TerminalActivity extends Activity {
 
     private TerminalView terminalView;
     private Button stopButton;
-    private Button buildButton;
-    private Button shareButton;
+    /** Stitch Build Terminal chrome: progress, status line, output card. */
+    private ProgressBar progressBar;
+    private ImageView statusIcon;
+    private TextView statusText;
+    private TextView timingText;
+    private View outputCard;
+    private TextView outputPathText;
+    private TextView outputSizeText;
+    private Button shareCardButton;
     /** The .aix from the last successful build in this session (or a
      *  previous one, restored from the recorded build status). */
     private volatile File lastBuiltAix;
@@ -166,104 +187,181 @@ public class TerminalActivity extends Activity {
         root.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        root.setBackgroundColor(getResources().getColor(R.color.aixfy_surface));
 
-        // Toolbar: project name + Commands / Clear / Stop.
+        // Toolbar (Stitch Build Terminal): back + "<Project> — Build" +
+        // copy-log icon + Stop + overflow menu (Commands / Clear / Build / Share).
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
+        toolbar.setGravity(android.view.Gravity.CENTER_VERTICAL);
         toolbar.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+        toolbar.setBackgroundColor(
+                getResources().getColor(R.color.aixfy_surface_container_low));
         int pad = dp(8);
-        toolbar.setPadding(pad, pad, pad, pad);
+        toolbar.setPadding(dp(4), pad, dp(4), pad);
+        ImageButton backButton = new ImageButton(this);
+        backButton.setImageResource(R.drawable.ic_arrow_back);
+        backButton.setBackgroundColor(Color.TRANSPARENT);
+        backButton.setColorFilter(getResources().getColor(R.color.aixfy_on_surface));
+        backButton.setOnClickListener(v -> finish());
+        toolbar.addView(backButton);
         TextView title = new TextView(this);
         title.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        title.setText(workDir.getName());
+        title.setText(getString(R.string.terminal_title, workDir.getName()));
         title.setTextSize(18);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         toolbar.addView(title);
-        Button commandsButton = new Button(this);
-        commandsButton.setText(R.string.terminal_commands);
-        commandsButton.setAllCaps(false);
-        commandsButton.setMinWidth(0);
-        commandsButton.setMinimumWidth(0);
-        commandsButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Intent intent = new Intent(TerminalActivity.this,
-                        CommandsActivity.class);
-                intent.putExtra(CommandsActivity.EXTRA_WORK_DIR,
-                        workDir.getAbsolutePath());
-                intent.putExtra(CommandsActivity.EXTRA_RETURN_RESULT, true);
-                startActivityForResult(intent, REQUEST_COMMANDS);
-            }
+        ImageButton copyButton = new ImageButton(this);
+        copyButton.setImageResource(R.drawable.ic_copy);
+        copyButton.setBackgroundColor(Color.TRANSPARENT);
+        copyButton.setColorFilter(getResources().getColor(R.color.aixfy_on_surface));
+        copyButton.setContentDescription(getString(R.string.terminal_copy_log));
+        copyButton.setOnClickListener(v -> {
+            CliBridge.copyToClipboard(TerminalActivity.this, terminalView.getLogText());
+            Toast.makeText(TerminalActivity.this,
+                    R.string.terminal_log_copied, Toast.LENGTH_SHORT).show();
         });
-        toolbar.addView(commandsButton);
-        Button clearButton = new Button(this);
-        clearButton.setText(R.string.terminal_clear);
-        clearButton.setAllCaps(false);
-        clearButton.setMinWidth(0);
-        clearButton.setMinimumWidth(0);
-        clearButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                terminalView.clear();
-            }
-        });
-        toolbar.addView(clearButton);
+        toolbar.addView(copyButton);
         stopButton = new Button(this);
         stopButton.setText(R.string.terminal_stop);
         stopButton.setAllCaps(false);
         stopButton.setMinWidth(0);
         stopButton.setMinimumWidth(0);
         stopButton.setEnabled(false);
-        stopButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                stopCurrentCommand();
-            }
-        });
+        stopButton.setOnClickListener(v -> stopCurrentCommand());
         toolbar.addView(stopButton);
+        ImageButton menuButton = new ImageButton(this);
+        menuButton.setImageResource(R.drawable.ic_more_vert);
+        menuButton.setBackgroundColor(Color.TRANSPARENT);
+        menuButton.setColorFilter(getResources().getColor(R.color.aixfy_on_surface));
+        menuButton.setOnClickListener(v -> showTerminalMenu(v));
+        toolbar.addView(menuButton);
         root.addView(toolbar);
 
+        // Thin 2px progress bar (primary, 100% when done).
+        progressBar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        progressBar.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
+        progressBar.setMax(100);
+        progressBar.setProgress(0);
+        int teal = getResources().getColor(R.color.aixfy_primary);
+        progressBar.setProgressTintList(ColorStateList.valueOf(teal));
+        progressBar.setIndeterminateTintList(ColorStateList.valueOf(teal));
+        root.addView(progressBar);
+
+        // Status line: green check + BUILD SUCCESSFUL + mono timing.
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        statusRow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        statusRow.setPadding(dp(16), dp(8), dp(16), dp(8));
+        statusIcon = new ImageView(this);
+        statusIcon.setImageResource(R.drawable.ic_check_circle);
+        statusIcon.setColorFilter(getResources().getColor(R.color.aixfy_success));
+        statusIcon.setVisibility(View.GONE);
+        statusRow.addView(statusIcon);
+        statusText = new TextView(this);
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        statusParams.leftMargin = dp(8);
+        statusText.setLayoutParams(statusParams);
+        statusText.setText(R.string.terminal_status_idle);
+        statusText.setTextSize(14);
+        statusText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        statusText.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
+        statusRow.addView(statusText);
+        timingText = new TextView(this);
+        timingText.setTypeface(Typeface.MONOSPACE);
+        timingText.setTextSize(13);
+        timingText.setTextColor(
+                getResources().getColor(R.color.aixfy_on_surface_variant));
+        statusRow.addView(timingText);
+        root.addView(statusRow);
+
         terminalView = new TerminalView(this);
-        terminalView.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout.LayoutParams termParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        termParams.leftMargin = dp(16);
+        termParams.rightMargin = dp(16);
+        terminalView.setLayoutParams(termParams);
         terminalView.setTerminalFontSize(AppSettings.getTerminalFontSizeSp(this));
         terminalView.setWorkDir(workDir);
         root.addView(terminalView);
 
-        // Bottom row: Build + Share .aix. Share is enabled only once
-        // a built .aix exists — from this session, or from a previous
-        // build recorded in the build status (see BuildStatus).
-        LinearLayout bottomRow = new LinearLayout(this);
-        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
-        bottomRow.setLayoutParams(new LinearLayout.LayoutParams(
+        // Output card (hidden until a build succeeds): "Output .aix" +
+        // inventory icon + teal mono path + size + Share action.
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardParams.leftMargin = dp(16);
+        cardParams.rightMargin = dp(16);
+        cardParams.topMargin = dp(12);
+        cardParams.bottomMargin = dp(16);
+        card.setLayoutParams(cardParams);
+        card.setBackgroundResource(R.drawable.bg_card);
+        card.setPadding(dp(16), dp(12), dp(16), dp(12));
+        card.setVisibility(View.GONE);
+        outputCard = card;
+        LinearLayout cardRow = new LinearLayout(this);
+        cardRow.setOrientation(LinearLayout.HORIZONTAL);
+        cardRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        cardRow.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        buildButton = new Button(this);
-        buildButton.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        buildButton.setText(R.string.editor_build);
-        buildButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                runBuild();
-            }
-        });
-        bottomRow.addView(buildButton);
-        shareButton = new Button(this);
-        shareButton.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        shareButton.setText(R.string.terminal_share);
-        shareButton.setEnabled(false);
-        shareButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                shareBuiltAix();
-            }
-        });
-        bottomRow.addView(shareButton);
-        root.addView(bottomRow);
+        ImageView outIcon = new ImageView(this);
+        outIcon.setImageResource(R.drawable.ic_inventory);
+        outIcon.setColorFilter(getResources().getColor(R.color.aixfy_on_surface_variant));
+        cardRow.addView(outIcon);
+        TextView outLabel = new TextView(this);
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        labelParams.leftMargin = dp(8);
+        outLabel.setLayoutParams(labelParams);
+        outLabel.setText(R.string.terminal_output_label);
+        outLabel.setTextSize(14);
+        outLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        outLabel.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
+        cardRow.addView(outLabel);
+        shareCardButton = new Button(this);
+        shareCardButton.setText(R.string.terminal_share);
+        shareCardButton.setAllCaps(false);
+        shareCardButton.setMinWidth(0);
+        shareCardButton.setMinimumWidth(0);
+        shareCardButton.setBackgroundResource(R.drawable.bg_button_tonal);
+        shareCardButton.setTextColor(getResources().getColor(R.color.aixfy_primary));
+        shareCardButton.setOnClickListener(v -> shareBuiltAix());
+        cardRow.addView(shareCardButton);
+        card.addView(cardRow);
+        outputPathText = new TextView(this);
+        outputPathText.setTypeface(Typeface.MONOSPACE);
+        outputPathText.setTextSize(13);
+        outputPathText.setTextColor(getResources().getColor(R.color.aixfy_primary));
+        outputPathText.setSingleLine(true);
+        outputPathText.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        LinearLayout.LayoutParams pathParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pathParams.topMargin = dp(8);
+        outputPathText.setLayoutParams(pathParams);
+        card.addView(outputPathText);
+        outputSizeText = new TextView(this);
+        outputSizeText.setTypeface(Typeface.MONOSPACE);
+        outputSizeText.setTextSize(12);
+        outputSizeText.setTextColor(
+                getResources().getColor(R.color.aixfy_on_surface_variant));
+        card.addView(outputSizeText);
+        root.addView(card);
 
         // A previous session's successful build still has a shareable
         // .aix, as long as the file is still in out/.
@@ -272,7 +370,7 @@ public class TerminalActivity extends Activity {
             File aix = new File(new File(workDir, "out"), last.aixName);
             if (aix.isFile()) {
                 lastBuiltAix = aix;
-                shareButton.setEnabled(true);
+                showOutputCard(aix);
             }
         }
 
@@ -290,13 +388,6 @@ public class TerminalActivity extends Activity {
                 runArgs(args);
             }
         });
-        terminalView.setOnInterruptListener(new TerminalView.OnInterruptListener() {
-            @Override
-            public void onInterrupt() {
-                stopCurrentCommand();
-            }
-        });
-
         terminalView.appendLine(terminalView.getPromptText() + "cd "
                 + workDir.getAbsolutePath());
         // One setup-status line when setup never completed: the
@@ -319,7 +410,7 @@ public class TerminalActivity extends Activity {
         if (initialArgs != null && initialArgs.length > 0) {
             runArgs(initialArgs);
         } else {
-            terminalView.appendLine("Aixfy terminal — type a command, or tap Build.");
+            terminalView.appendLine("Aixfy terminal — type a command, or pick Build from the menu.");
         }
         if (prefill != null && !prefill.isEmpty()) {
             terminalView.getInputField().setText(prefill);
@@ -454,7 +545,14 @@ public class TerminalActivity extends Activity {
             @Override
             public void run() {
                 stopButton.setEnabled(true);
-                buildButton.setEnabled(false);
+                progressBar.setIndeterminate(true);
+                progressBar.setProgress(0);
+                statusIcon.setVisibility(View.GONE);
+                statusText.setText(R.string.terminal_status_running);
+                statusText.setTextColor(
+                        getResources().getColor(R.color.aixfy_on_surface));
+                timingText.setText("");
+                outputCard.setVisibility(View.GONE);
             }
         });
         terminalView.appendLine(terminalView.getPromptText() + "aixfy "
@@ -541,6 +639,18 @@ public class TerminalActivity extends Activity {
 
         if (cancelled) {
             postLine("Command cancelled.");
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    progressBar.setIndeterminate(false);
+                    progressBar.setProgress(0);
+                    statusIcon.setVisibility(View.GONE);
+                    statusText.setText(R.string.terminal_status_cancelled);
+                    statusText.setTextColor(getResources().getColor(
+                            R.color.aixfy_on_surface_variant));
+                    timingText.setText("");
+                }
+            });
             finishRun();
             stopBuildService();
             return;
@@ -565,10 +675,11 @@ public class TerminalActivity extends Activity {
                     if (built != null) {
                         BuildStatus.recordSuccess(TerminalActivity.this, workDir, built);
                         lastBuiltAix = built;
+                        final File shown = built;
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
-                                shareButton.setEnabled(true);
+                                showOutputCard(shown);
                             }
                         });
                     }
@@ -580,6 +691,15 @@ public class TerminalActivity extends Activity {
                 }
             }
         }
+        final boolean wasBuild = shownArgs[0].equals("build");
+        final int finalExit = exitCode;
+        final double finalSeconds = seconds;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                updateBuildStatus(wasBuild, finalExit, finalSeconds);
+            }
+        });
         finishRun();
         stopBuildService();
     }
@@ -695,9 +815,72 @@ public class TerminalActivity extends Activity {
             @Override
             public void run() {
                 stopButton.setEnabled(false);
-                buildButton.setEnabled(true);
             }
         });
+    }
+
+    /** Toolbar overflow menu: Commands / Clear / Build / Share .aix. */
+    private void showTerminalMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(R.string.terminal_commands);
+        menu.getMenu().add(R.string.terminal_clear);
+        menu.getMenu().add(R.string.terminal_build_menu);
+        menu.getMenu().add(R.string.terminal_share);
+        menu.setOnMenuItemClickListener((MenuItem item) -> {
+            if (item.getTitle().equals(getString(R.string.terminal_commands))) {
+                Intent intent = new Intent(TerminalActivity.this,
+                        CommandsActivity.class);
+                intent.putExtra(CommandsActivity.EXTRA_WORK_DIR,
+                        workDir.getAbsolutePath());
+                intent.putExtra(CommandsActivity.EXTRA_RETURN_RESULT, true);
+                startActivityForResult(intent, REQUEST_COMMANDS);
+                return true;
+            }
+            if (item.getTitle().equals(getString(R.string.terminal_clear))) {
+                terminalView.clear();
+                return true;
+            }
+            if (item.getTitle().equals(getString(R.string.terminal_build_menu))) {
+                runBuild();
+                return true;
+            }
+            if (item.getTitle().equals(getString(R.string.terminal_share))) {
+                shareBuiltAix();
+                return true;
+            }
+            return false;
+        });
+        menu.show();
+    }
+
+    /** Shows the output card for a built .aix (path + size + Share). */
+    private void showOutputCard(File aix) {
+        outputPathText.setText("out/" + aix.getName());
+        outputSizeText.setText(formatBytes(aix.length()));
+        outputCard.setVisibility(View.VISIBLE);
+    }
+
+    /** Status line + progress bar for a finished run. */
+    private void updateBuildStatus(boolean isBuild, int exitCode, double seconds) {
+        progressBar.setIndeterminate(false);
+        progressBar.setProgress(100);
+        timingText.setText(formatSeconds(seconds));
+        if (isBuild) {
+            boolean ok = exitCode == 0;
+            statusIcon.setVisibility(View.VISIBLE);
+            statusIcon.setImageResource(R.drawable.ic_check_circle);
+            statusIcon.setColorFilter(getResources().getColor(
+                    ok ? R.color.aixfy_success : R.color.aixfy_error));
+            statusText.setText(ok ? R.string.terminal_status_success
+                    : R.string.terminal_status_failed);
+            statusText.setTextColor(getResources().getColor(
+                    ok ? R.color.aixfy_success : R.color.aixfy_error));
+        } else {
+            statusIcon.setVisibility(View.GONE);
+            statusText.setText("Exit code: " + exitCode);
+            statusText.setTextColor(
+                    getResources().getColor(R.color.aixfy_on_surface));
+        }
     }
 
     /**
@@ -779,7 +962,7 @@ public class TerminalActivity extends Activity {
     }
 
     private static String formatSeconds(double seconds) {
-        return new DecimalFormat("0.0").format(seconds) + "s";
+        return new DecimalFormat("0.00").format(seconds) + "s";
     }
 
     private static String formatBytes(long bytes) {

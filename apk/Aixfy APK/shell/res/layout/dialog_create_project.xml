@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Create project dialog (Stitch): headline + subtitle + close,
+     three fields, language as a 3-column selectable grid, Cancel/Create. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -9,9 +11,48 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/create_title_short"
+                    android:textColor="@color/aixfy_on_surface"
+                    android:textSize="20sp"
+                    android:fontFamily="sans-serif-medium" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_1"
+                    android:text="@string/create_subtitle"
+                    style="@style/Text.Aixfy.Body" />
+            </LinearLayout>
+
+            <ImageButton
+                android:id="@+id/btn_create_close"
+                android:layout_width="@dimen/icon_button_size"
+                android:layout_height="@dimen/icon_button_size"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cancel"
+                android:src="@drawable/ic_close"
+                android:tint="@color/aixfy_on_surface" />
+        </LinearLayout>
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_4"
             android:text="@string/create_name"
             style="@style/Text.Aixfy.Label" />
         <EditText
@@ -40,6 +81,7 @@
             android:imeOptions="actionNext"
             android:inputType="textUri"
             android:singleLine="true"
+            android:typeface="monospace"
             style="@style/Widget.Aixfy.EditText" />
 
         <TextView
@@ -65,12 +107,49 @@
             android:layout_marginTop="@dimen/space_3"
             android:text="@string/create_language"
             style="@style/Text.Aixfy.Label" />
-        <Spinner
-            android:id="@+id/spinner_language"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/space_1"
-            android:background="@drawable/bg_text_field"
-            android:padding="@dimen/space_3" />
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_lang_java"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_lang_selected"
+                android:text="Java"
+                android:textColor="@color/aixfy_primary"
+                android:textSize="14sp"
+                android:typeface="monospace"
+                android:textAllCaps="false" />
+
+            <Button
+                android:id="@+id/btn_lang_kotlin"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:layout_marginStart="@dimen/space_2"
+                android:background="@drawable/bg_lang_unselected"
+                android:text="Kotlin"
+                android:textColor="@color/aixfy_on_surface"
+                android:textSize="14sp"
+                android:typeface="monospace"
+                android:textAllCaps="false" />
+
+            <Button
+                android:id="@+id/btn_lang_xtend"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:layout_marginStart="@dimen/space_2"
+                android:background="@drawable/bg_lang_unselected"
+                android:text="Xtend"
+                android:textColor="@color/aixfy_on_surface"
+                android:textSize="14sp"
+                android:typeface="monospace"
+                android:textAllCaps="false" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>

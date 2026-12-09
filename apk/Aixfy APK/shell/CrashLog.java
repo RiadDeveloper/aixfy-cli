@@ -134,6 +134,21 @@ public final class CrashLog {
         }
     }
 
+    /** How many crash entries the log holds (lines starting "--- "). */
+    public static int countEvents(Context context) {
+        String tail = readTail(context, Integer.MAX_VALUE);
+        if (tail.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (String line : tail.split("\n")) {
+            if (line.startsWith("--- ")) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     /** The last {@code maxChars} characters of the log, or "" when none. */
     public static String readTail(Context context, int maxChars) {
         if (context == null || maxChars <= 0) {

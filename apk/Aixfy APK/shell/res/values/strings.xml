@@ -227,4 +227,77 @@
     <string name="settings_cli_version">Bundled CLI version</string>
     <string name="settings_about_note">Aixfy builds App Inventor extensions on your phone — no PC, no cloud.</string>
     <string name="editor_saving">Saving…</string>
+
+    <!-- Home (Stitch redesign) -->
+    <string name="home_search_hint">Search projects</string>
+    <string name="home_projects_label">Projects</string>
+    <string name="home_migrate_subtitle">Import extension archive (.zip)</string>
+    <string name="home_no_match">No matching extension projects.</string>
+    <string name="create_subtitle">Configure your MIT App Inventor project</string>
+    <string name="create_title_short">New extension</string>
+
+    <!-- Editor (Stitch redesign) -->
+    <string name="editor_explorer">Explorer</string>
+    <string name="editor_menu">More actions</string>
+    <string name="editor_terminal">Terminal</string>
+    <string name="editor_build_output">Build Output</string>
+    <string name="editor_build_output_ready">Ready. Tap Build to compile %1$s.aix</string>
+    <string name="editor_build_output_problems">Last build: %1$d problem(s) — see the Problems panel.</string>
+    <string name="editor_sidebar_hide">Hide sidebar</string>
+    <string name="editor_sidebar_show">Show sidebar</string>
+    <string name="editor_complete_word">Complete word</string>
+    <string name="editor_image_info">%1$s · %2$s</string>
+    <string name="editor_binary_info">%1$s · %2$s
+Binary file — viewable here, not editable as text.</string>
+    <string name="editor_file_too_big">That file is over 1 MB — too big to open here.</string>
+
+    <!-- Terminal (Stitch redesign) -->
+    <string name="terminal_title">%1$s — Build</string>
+    <string name="terminal_copy_log">Copy log</string>
+    <string name="terminal_log_copied">Build log copied to clipboard</string>
+    <string name="terminal_status_running">Building…</string>
+    <string name="terminal_status_success">BUILD SUCCESSFUL</string>
+    <string name="terminal_status_failed">BUILD FAILED</string>
+    <string name="terminal_status_cancelled">BUILD CANCELLED</string>
+    <string name="terminal_status_idle">Ready</string>
+    <string name="terminal_output_label">Output .aix</string>
+    <string name="terminal_build_menu">Build</string>
+
+    <!-- Commands (Stitch redesign) -->
+    <string name="commands_reference">CLI Reference</string>
+    <string name="commands_empty">No matching CLI commands.</string>
+    <string name="commands_copied">Copied to clipboard</string>
+
+    <!-- Settings (Stitch redesign) -->
+    <string name="settings_theme_dark_vscode">Dark (VS Code)</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_storage_granted">Granted</string>
+    <string name="settings_storage_not_granted">Not granted</string>
+    <string name="settings_storage_summary">All files access for project ZIPs</string>
+    <string name="settings_storage_title">Storage permission</string>
+    <string name="settings_diagnostics_title">Diagnostics</string>
+    <string name="settings_diagnostics_summary">Crash log · %1$d recent events</string>
+    <string name="settings_group_editor">Editor</string>
+    <string name="settings_group_system">System &amp; Diagnostics</string>
+    <string name="settings_group_terminal">Terminal</string>
+    <string name="settings_group_projects">Projects</string>
+    <string name="settings_group_about">About</string>
+
+    <!-- Migrate screen -->
+    <string name="migrate_title">Migrate project</string>
+    <string name="migrate_step_archive">Project Archive</string>
+    <string name="migrate_step_format">Detected Format</string>
+    <string name="migrate_step_conversion">Conversion</string>
+    <string name="migrate_change">Change</string>
+    <string name="migrate_ready">Ready</string>
+    <string name="migrate_extract">Extracted archive entries</string>
+    <string name="migrate_import">Imported project files</string>
+    <string name="migrate_stage">Staged project for conversion</string>
+    <string name="migrate_cli">Converted with aixfy migrate</string>
+    <string name="migrate_complete">Migration complete</string>
+    <string name="migrate_saved_to">Saved to projects/%1$s</string>
+    <string name="migrate_open_project">Open project</string>
+    <string name="migrate_pick">Pick a project ZIP to migrate</string>
+    <string name="migrate_format_source">source files</string>
+    <string name="migrate_format_template">template / AI2</string>
 </resources>

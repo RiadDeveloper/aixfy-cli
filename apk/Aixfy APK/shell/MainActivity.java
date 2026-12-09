@@ -13,28 +13,25 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.text.format.DateUtils;
 import android.view.LayoutInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.ListView;
 import android.widget.PopupMenu;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -60,7 +57,6 @@ public class MainActivity extends Activity {
     private static final int REQ_FOLDER_PICKER = 1001;
     private static final int REQ_NOTIF_PERMISSION = 1002;
     private static final int REQ_STORAGE_SETTINGS = 1003;
-    private static final int REQ_MIGRATE_PICK = 1004;
     private static final int REQ_STORAGE_PERMISSION = 1005;
 
     /** True once the Android 7-10 storage permission has been asked for. */
@@ -68,14 +64,18 @@ public class MainActivity extends Activity {
 
     private View onboardingView;
     private View homeView;
-    private Button fabCreate;
+    private View fabCreate;
     private ListView projectList;
     private View emptyView;
     private TextView folderPathView;
+    private TextView projectCountView;
+    private EditText searchInput;
     private String themeAtCreate;
 
     private File projectsDir;
     private final List<ProjectInfo> projects = new ArrayList<>();
+    /** Projects after the search filter (what the list actually shows). */
+    private final List<ProjectInfo> displayed = new ArrayList<>();
     private ProjectAdapter adapter;
 
     @Override
@@ -99,10 +99,20 @@ public class MainActivity extends Activity {
         emptyView = findViewById(R.id.txt_empty);
         folderPathView = findViewById(R.id.txt_folder_path);
 
-        adapter = new ProjectAdapter(this, projects);
+        projectCountView = findViewById(R.id.txt_project_count);
+        searchInput = findViewById(R.id.edt_search);
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                applyFilter(s.toString());
+            }
+        });
+
+        adapter = new ProjectAdapter(this, displayed);
         projectList.setAdapter(adapter);
         projectList.setOnItemClickListener((parent, view, position, id) -> {
-            ProjectInfo info = projects.get(position);
+            ProjectInfo info = displayed.get(position);
             try {
                 EditorActivity.start(MainActivity.this, info.dir);
             } catch (Throwable e) {
@@ -123,7 +133,7 @@ public class MainActivity extends Activity {
         // Long-press: Git view and terminal for this project (the tap
         // itself opens the editor, as before).
         projectList.setOnItemLongClickListener((parent, view, position, id) -> {
-            ProjectInfo info = projects.get(position);
+            ProjectInfo info = displayed.get(position);
             showProjectMenu(view, info);
             return true;
         });
@@ -330,11 +340,6 @@ public class MainActivity extends Activity {
                     showManualPathDialog();
                 }
             }
-        } else if (requestCode == REQ_MIGRATE_PICK && resultCode == RESULT_OK && data != null) {
-            Uri zipUri = data.getData();
-            if (zipUri != null) {
-                runMigrate(zipUri);
-            }
         }
     }
 
@@ -407,8 +412,21 @@ public class MainActivity extends Activity {
                 }
             }
         }
+        projectCountView.setText(String.valueOf(projects.size()));
+        applyFilter(searchInput == null ? "" : searchInput.getText().toString());
+    }
+
+    /** Applies the home search filter to the project list. */
+    private void applyFilter(String query) {
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        displayed.clear();
+        for (ProjectInfo info : projects) {
+            if (q.isEmpty() || info.dir.getName().toLowerCase(Locale.ROOT).contains(q)) {
+                displayed.add(info);
+            }
+        }
         adapter.notifyDataSetChanged();
-        boolean empty = projects.isEmpty();
+        boolean empty = displayed.isEmpty();
         emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
         projectList.setVisibility(empty ? View.GONE : View.VISIBLE);
     }
@@ -417,224 +435,13 @@ public class MainActivity extends Activity {
     // Migrate — import a project ZIP from the homepage (item 3)
     // ------------------------------------------------------------------
 
+    /** Migrate now has its own screen (Stitch Migrate): the picker,
+     * detection, conversion progress and success card all live there. */
     private void openMigratePicker() {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("application/zip");
-        startActivityForResult(intent, REQ_MIGRATE_PICK);
-    }
-
-    /**
-     * Runs a Migrate import on a background thread: copy the picked
-     * ZIP into the cache, unzip + detect the format, then either
-     * import it directly (aixfy project / plain source tree) or hand
-     * it to the CLI's {@code migrate} (Rush / Fast / AI2 / template —
-     * the CLI is the only thing that knows those formats).
-     */
-    private void runMigrate(final Uri zipUri) {
-        AlertDialog progress = new AlertDialog.Builder(this)
-                .setTitle(R.string.migrate_running)
-                .setMessage("")
-                .setCancelable(false)
-                .create();
-        progress.show();
-        final TextView messageView = progress.findViewById(android.R.id.message);
-        final StringBuilder migrateOutput = new StringBuilder();
-
-        new Thread(() -> {
-            String error = null;
-            File tmpZip = null;
-            File stageDir = null;
-            File destDir = null;
-            ProjectImport.Format format = null;
-            try {
-                tmpZip = new File(getCacheDir(),
-                        "aixfy-migrate-" + System.currentTimeMillis() + ".zip");
-                try (InputStream in = getContentResolver().openInputStream(zipUri);
-                     OutputStream out = new FileOutputStream(tmpZip)) {
-                    if (in == null) {
-                        throw new IOException("Could not read the picked file.");
-                    }
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = in.read(buf)) > 0) {
-                        out.write(buf, 0, n);
-                    }
-                }
-                stageDir = new File(getCacheDir(),
-                        "aixfy-migrate-" + System.currentTimeMillis());
-                ProjectImport.unzip(tmpZip, stageDir);
-                File root = ProjectImport.unwrapSingleTopDir(stageDir);
-                ProjectImport.Detection detection = ProjectImport.detect(root);
-                format = detection.format;
-                if (format == ProjectImport.Format.UNKNOWN) {
-                    error = detection.reason;
-                } else {
-                    String name = ProjectImport.suggestName(root, format);
-                    destDir = ProjectImport.uniqueDir(projectsDir, name);
-                    if (format == ProjectImport.Format.AIXFY) {
-                        error = ProjectImport.importAixfy(root, destDir);
-                        if (error == null) {
-                            destDir = null; // imported — keep it
-                        }
-                    } else if (format == ProjectImport.Format.SOURCE_TREE) {
-                        error = ProjectImport.importSourceTree(root, destDir, name);
-                        if (error == null) {
-                            destDir = null; // imported — keep it
-                        }
-                    } else {
-                        // Rush / Fast / AI2 / template: stage the tree
-                        // as the project, then let the CLI convert it
-                        // in place (runCliMigrate blocks until it exits).
-                        if (!ProjectImport.moveDir(root, destDir)) {
-                            error = getString(R.string.migrate_failed);
-                        } else {
-                            final File projectDir = destDir;
-                            destDir = null; // owned by the migrate run now
-                            String migrateError = runCliMigrate(format, projectDir,
-                                    line -> {
-                                        migrateOutput.append(line).append('\n');
-                                        runOnUiThread(() -> {
-                                            if (messageView != null) {
-                                                messageView.setText(migrateOutput.toString());
-                                            }
-                                        });
-                                    });
-                            if (migrateError != null) {
-                                ProjectImport.deleteTree(projectDir);
-                                error = migrateError;
-                            }
-                        }
-                    }
-                }
-            } catch (IOException e) {
-                error = e.getMessage() != null ? e.getMessage()
-                        : getString(R.string.migrate_failed);
-            } finally {
-                if (tmpZip != null) {
-                    tmpZip.delete();
-                }
-                if (stageDir != null) {
-                    ProjectImport.deleteTree(stageDir);
-                }
-                if (destDir != null) {
-                    // A failed direct import leaves a half-written
-                    // project behind — remove it, the ZIP is untouched.
-                    ProjectImport.deleteTree(destDir);
-                }
-            }
-            final String failure = error;
-            final ProjectImport.Format doneFormat = format;
-            runOnUiThread(() -> {
-                progress.dismiss();
-                if (failure == null) {
-                    Toast.makeText(MainActivity.this,
-                            R.string.migrate_done, Toast.LENGTH_SHORT).show();
-                    loadProjects();
-                } else {
-                    showMigrateError(failure, doneFormat);
-                }
-            });
-        }, "aixfy-migrate").start();
-    }
-
-    /**
-     * Runs the CLI's {@code migrate} over an already-staged project
-     * dir and blocks until it exits. Returns null on success, else a
-     * human error (the last lines of the CLI's output).
-     */
-    private String runCliMigrate(ProjectImport.Format format, File projectDir,
-                                 MigrateOutput outputListener) {
-        final String[] args;
-        switch (format) {
-            case RUSH:
-                args = new String[]{"migrate", "rush", projectDir.getAbsolutePath()};
-                break;
-            case FAST:
-                args = new String[]{"migrate", "fast", projectDir.getAbsolutePath()};
-                break;
-            case TEMPLATE:
-            case AI2: {
-                String[] pair = ProjectImport.findTemplatePair(projectDir);
-                if (pair == null) {
-                    return getString(R.string.migrate_failed);
-                }
-                args = new String[]{"migrate",
-                        format == ProjectImport.Format.TEMPLATE ? "template" : "ai2",
-                        pair[0], pair[1]};
-                break;
-            }
-            default:
-                return getString(R.string.migrate_failed);
+        if (projectsDir == null) {
+            return;
         }
-        final Object lock = new Object();
-        final int[] exitCode = {-1};
-        final StringBuilder output = new StringBuilder();
-        CliBridge.runCli(this, args, projectDir, new CliBridge.CliListener() {
-            @Override
-            public void onOutput(String line) {
-                output.append(line).append('\n');
-                outputListener.onLine(line);
-            }
-
-            @Override
-            public void onExit(int code) {
-                synchronized (lock) {
-                    exitCode[0] = code;
-                    lock.notifyAll();
-                }
-            }
-        });
-        synchronized (lock) {
-            while (exitCode[0] < 0) {
-                try {
-                    lock.wait();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return getString(R.string.migrate_failed);
-                }
-            }
-        }
-        if (exitCode[0] == 0) {
-            return null;
-        }
-        String tail = lastLines(output.toString(), 8);
-        return getString(R.string.migrate_cli_failed, exitCode[0])
-                + (tail.isEmpty() ? "" : "\n\n" + tail);
-    }
-
-    /** One output line from a {@code migrate} run (for the progress dialog). */
-    interface MigrateOutput {
-        void onLine(String line);
-    }
-
-    private static String lastLines(String text, int count) {
-        if (text == null || text.isEmpty()) {
-            return "";
-        }
-        String[] lines = text.split("\n");
-        int start = Math.max(0, lines.length - count);
-        StringBuilder out = new StringBuilder();
-        for (int i = start; i < lines.length; i++) {
-            if (out.length() > 0) {
-                out.append('\n');
-            }
-            out.append(lines[i]);
-        }
-        return out.toString();
-    }
-
-    private void showMigrateError(String reason, ProjectImport.Format format) {
-        String title = getString(R.string.migrate_failed_title);
-        String body = reason;
-        if (format == ProjectImport.Format.UNKNOWN) {
-            body = reason + "\n\n" + getString(R.string.migrate_formats);
-        }
-        new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setMessage(body)
-                .setPositiveButton(android.R.string.ok, null)
-                .show();
+        MigrateActivity.start(this, projectsDir);
     }
 
     /** Long-press menu on a project row: Git view / terminal. */
@@ -692,20 +499,40 @@ public class MainActivity extends Activity {
         EditText nameInput = view.findViewById(R.id.input_name);
         EditText packageInput = view.findViewById(R.id.input_package);
         EditText authorInput = view.findViewById(R.id.input_author);
-        Spinner languageSpinner = view.findViewById(R.id.spinner_language);
-        ArrayAdapter<String> langAdapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_item,
-                new String[]{"Java", "Kotlin", "Xtend"});
-        langAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        languageSpinner.setAdapter(langAdapter);
+        // Language is a 3-column selectable grid (Stitch dialog),
+        // not a Spinner — same validation + creation logic as before.
+        final Button[] langButtons = {
+                view.findViewById(R.id.btn_lang_java),
+                view.findViewById(R.id.btn_lang_kotlin),
+                view.findViewById(R.id.btn_lang_xtend)};
+        final String[] languages = {"Java", "Kotlin", "Xtend"};
+        final String[] selectedLang = {"Java"};
+        Runnable refreshLangButtons = () -> {
+            for (int i = 0; i < langButtons.length; i++) {
+                boolean selected = languages[i].equals(selectedLang[0]);
+                langButtons[i].setBackgroundResource(selected
+                        ? R.drawable.bg_lang_selected : R.drawable.bg_lang_unselected);
+                langButtons[i].setTextColor(getResources().getColor(selected
+                        ? R.color.aixfy_primary : R.color.aixfy_on_surface));
+            }
+        };
+        for (int i = 0; i < langButtons.length; i++) {
+            final int index = i;
+            langButtons[i].setOnClickListener(v -> {
+                selectedLang[0] = languages[index];
+                refreshLangButtons.run();
+            });
+        }
+        refreshLangButtons.run();
 
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(R.string.create_title)
                 .setView(view)
                 .setPositiveButton(R.string.create_button, null) // set below, to validate first
                 .setNegativeButton(R.string.create_cancel, null)
                 .create();
         dialog.setOnShowListener(d -> {
+            view.findViewById(R.id.btn_create_close)
+                    .setOnClickListener(v -> dialog.dismiss());
             nameInput.requestFocus();
             Dialogs.showKeyboard(this, nameInput);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)
@@ -713,7 +540,7 @@ public class MainActivity extends Activity {
                     String name = nameInput.getText().toString().trim();
                     String pkg = packageInput.getText().toString().trim();
                     String author = authorInput.getText().toString().trim();
-                    String lang = (String) languageSpinner.getSelectedItem();
+                    String lang = selectedLang[0];
                     // Clear stale errors first: a field fixed since the
                     // last attempt must not keep showing its old error.
                     nameInput.setError(null);
@@ -864,8 +691,26 @@ public class MainActivity extends Activity {
                         name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT));
             }
             TextView langView = view.findViewById(R.id.txt_project_lang);
-            langView.setText(info.language != null ? info.language
-                    : context.getString(R.string.project_language_unknown));
+            String lang = info.language != null ? info.language
+                    : context.getString(R.string.project_language_unknown);
+            langView.setText(lang);
+            int badgeBg;
+            int badgeColor;
+            if ("Kotlin".equals(lang)) {
+                badgeBg = R.drawable.bg_badge_kotlin;
+                badgeColor = R.color.aixfy_primary;
+            } else if ("Java".equals(lang)) {
+                badgeBg = R.drawable.bg_badge_java;
+                badgeColor = R.color.aixfy_tertiary;
+            } else if ("Xtend".equals(lang)) {
+                badgeBg = R.drawable.bg_badge_xtend;
+                badgeColor = R.color.aixfy_secondary;
+            } else {
+                badgeBg = R.drawable.bg_badge_unknown;
+                badgeColor = R.color.aixfy_on_surface_variant;
+            }
+            langView.setBackgroundResource(badgeBg);
+            langView.setTextColor(context.getResources().getColor(badgeColor));
             ((TextView) view.findViewById(R.id.txt_project_modified)).setText(
                     context.getString(R.string.project_modified,
                             DateUtils.getRelativeTimeSpanString(info.lastModified,

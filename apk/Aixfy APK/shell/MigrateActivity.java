@@ -1,0 +1,445 @@
+package com.riaddeveloper.aixfy;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.Button;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.text.DecimalFormat;
+import java.util.Locale;
+
+/**
+ * Migrate screen (Stitch Migrate Project, 2026-12-09): pick a project
+ * ZIP, show the detected format (aixfy / Rush / Fast), conversion
+ * progress with a step checklist, and a success card with "Open
+ * project". The migration itself is unchanged — it reuses
+ * {@link ProjectImport} (unzip + detect + direct import) and the
+ * CLI's {@code migrate} for Rush / Fast / AI2 / template, exactly as
+ * the old homepage flow did; only the UI around it is new.
+ *
+ * <p>Format grid: the detected format is highlighted; template/AI2
+ * highlight none of the three (they are not aixfy/Rush/Fast) and the
+ * detected marker file ("build.xml") shows on the right instead.</p>
+ */
+public class MigrateActivity extends Activity {
+
+    public static final String EXTRA_PROJECTS_DIR = "com.riaddeveloper.aixfy.PROJECTS_DIR";
+
+    private static final int REQ_MIGRATE_PICK = 2001;
+
+    /** Opens the Migrate screen for the projects folder. */
+    public static void start(Context context, File projectsDir) {
+        Intent intent = new Intent(context, MigrateActivity.class);
+        intent.putExtra(EXTRA_PROJECTS_DIR, projectsDir.getAbsolutePath());
+        context.startActivity(intent);
+    }
+
+    private File projectsDir;
+    private TextView archiveNameView;
+    private TextView archiveSizeView;
+    private TextView detectedFileView;
+    private Button formatAixfyButton;
+    private Button formatRushButton;
+    private Button formatFastButton;
+    private TextView percentView;
+    private ProgressBar progressBar;
+    private TextView step1View;
+    private TextView step2View;
+    private TextView step3View;
+    private View successCard;
+    private TextView savedToView;
+    private File destProjectDir;
+
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(AppSettings.wrapContext(base));
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        String dirPath = getIntent().getStringExtra(EXTRA_PROJECTS_DIR);
+        if (dirPath == null || dirPath.isEmpty()) {
+            Toast.makeText(this, R.string.migrate_failed, Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        projectsDir = new File(dirPath);
+        setContentView(R.layout.activity_migrate);
+        archiveNameView = findViewById(R.id.txt_archive_name);
+        archiveSizeView = findViewById(R.id.txt_archive_size);
+        detectedFileView = findViewById(R.id.txt_detected_file);
+        formatAixfyButton = findViewById(R.id.btn_format_aixfy);
+        formatRushButton = findViewById(R.id.btn_format_rush);
+        formatFastButton = findViewById(R.id.btn_format_fast);
+        percentView = findViewById(R.id.txt_convert_percent);
+        progressBar = findViewById(R.id.progress_convert);
+        step1View = findViewById(R.id.txt_step_1);
+        step2View = findViewById(R.id.txt_step_2);
+        step3View = findViewById(R.id.txt_step_3);
+        successCard = findViewById(R.id.card_success);
+        savedToView = findViewById(R.id.txt_saved_to);
+        findViewById(R.id.btn_back).setOnClickListener(v -> finish());
+        findViewById(R.id.btn_change_archive).setOnClickListener(v -> openPicker());
+        findViewById(R.id.btn_open_project).setOnClickListener(v -> {
+            if (destProjectDir != null) {
+                EditorActivity.start(this, destProjectDir);
+                finish();
+            }
+        });
+        setConvertProgress(0);
+        openPicker();
+    }
+
+    private void openPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        startActivityForResult(intent, REQ_MIGRATE_PICK);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_MIGRATE_PICK) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                runMigrate(data.getData());
+            } else {
+                finish();
+            }
+        }
+    }
+
+    /** Runs the import on a background thread, driving the checklist. */
+    private void runMigrate(final Uri zipUri) {
+        final StringBuilder migrateOutput = new StringBuilder();
+        new Thread(() -> {
+            String error = null;
+            File tmpZip = null;
+            File stageDir = null;
+            File destDir = null;
+            ProjectImport.Format format = null;
+            try {
+                tmpZip = new File(getCacheDir(),
+                        "aixfy-migrate-" + System.currentTimeMillis() + ".zip");
+                try (InputStream in = getContentResolver().openInputStream(zipUri);
+                     OutputStream out = new FileOutputStream(tmpZip)) {
+                    if (in == null) {
+                        throw new IOException("Could not read the picked file.");
+                    }
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                final String zipName = zipUri.getLastPathSegment();
+                final long zipBytes = tmpZip.length();
+                runOnUiThread(() -> {
+                    archiveNameView.setText(zipName != null ? zipName : "project.zip");
+                    archiveSizeView.setText(formatBytes(zipBytes) + " · "
+                            + getString(R.string.migrate_ready));
+                });
+                stageDir = new File(getCacheDir(),
+                        "aixfy-migrate-" + System.currentTimeMillis());
+                ProjectImport.unzip(tmpZip, stageDir);
+                setStepDone(step1View, true);
+                setConvertProgress(33);
+                File root = ProjectImport.unwrapSingleTopDir(stageDir);
+                ProjectImport.Detection detection = ProjectImport.detect(root);
+                format = detection.format;
+                final ProjectImport.Format doneFormat = format;
+                runOnUiThread(() -> showFormat(doneFormat));
+                if (format == ProjectImport.Format.UNKNOWN) {
+                    error = detection.reason;
+                } else {
+                    String name = ProjectImport.suggestName(root, format);
+                    destDir = ProjectImport.uniqueDir(projectsDir, name);
+                    if (format == ProjectImport.Format.AIXFY) {
+                        error = ProjectImport.importAixfy(root, destDir);
+                        if (error == null) {
+                            destDir = null; // imported — keep it
+                            setStepDone(step2View, true);
+                            setStepDone(step3View, true);
+                            setConvertProgress(100);
+                        }
+                    } else if (format == ProjectImport.Format.SOURCE_TREE) {
+                        error = ProjectImport.importSourceTree(root, destDir, name);
+                        if (error == null) {
+                            destDir = null; // imported — keep it
+                            setStepDone(step2View, true);
+                            setStepDone(step3View, true);
+                            setConvertProgress(100);
+                        }
+                    } else {
+                        // Rush / Fast / AI2 / template: stage the tree
+                        // as the project, then let the CLI convert it
+                        // in place (runCliMigrate blocks until it exits).
+                        setStepText(step2View, R.string.migrate_stage);
+                        if (!ProjectImport.moveDir(root, destDir)) {
+                            error = getString(R.string.migrate_failed);
+                        } else {
+                            final File projectDir = destDir;
+                            destDir = null; // owned by the migrate run now
+                            setStepDone(step2View, true);
+                            setConvertProgress(66);
+                            String migrateError = runCliMigrate(format, projectDir,
+                                    line -> migrateOutput.append(line).append('\n'));
+                            if (migrateError != null) {
+                                ProjectImport.deleteTree(projectDir);
+                                error = migrateError;
+                            } else {
+                                setStepDone(step3View, true);
+                                setConvertProgress(100);
+                            }
+                        }
+                    }
+                    if (error == null) {
+                        // uniqueDir may have suffixed the name (-2, -3,
+                        // …) — find the newest matching dir instead of
+                        // guessing which suffix it picked.
+                        destProjectDir = findImportedDir(name);
+                    }
+                }
+            } catch (IOException e) {
+                error = e.getMessage() != null ? e.getMessage()
+                        : getString(R.string.migrate_failed);
+            } finally {
+                if (tmpZip != null) {
+                    tmpZip.delete();
+                }
+                if (stageDir != null) {
+                    ProjectImport.deleteTree(stageDir);
+                }
+                if (destDir != null) {
+                    // A failed direct import leaves a half-written
+                    // project behind — remove it, the ZIP is untouched.
+                    ProjectImport.deleteTree(destDir);
+                }
+            }
+            final String failure = error;
+            final ProjectImport.Format doneFormat = format;
+            runOnUiThread(() -> {
+                if (failure == null && destProjectDir != null) {
+                    savedToView.setText(getString(R.string.migrate_saved_to,
+                            destProjectDir.getName()));
+                    successCard.setVisibility(View.VISIBLE);
+                    Toast.makeText(MigrateActivity.this,
+                            R.string.migrate_done, Toast.LENGTH_SHORT).show();
+                } else {
+                    showMigrateError(failure != null ? failure
+                            : getString(R.string.migrate_failed), doneFormat);
+                }
+            });
+        }, "aixfy-migrate").start();
+    }
+
+    /** The newest project dir whose name starts with the suggested name. */
+    private File findImportedDir(String name) {
+        File[] children = projectsDir.listFiles();
+        File best = null;
+        if (children != null) {
+            for (File child : children) {
+                if (child.isDirectory() && child.getName().startsWith(name)
+                        && (best == null
+                                || child.lastModified() > best.lastModified())) {
+                    best = child;
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Runs the CLI's {@code migrate} over an already-staged project
+     * dir and blocks until it exits. Returns null on success, else a
+     * human error (the last lines of the CLI's output).
+     */
+    private String runCliMigrate(ProjectImport.Format format, File projectDir,
+                                 MigrateOutput outputListener) {
+        final String[] args;
+        switch (format) {
+            case RUSH:
+                args = new String[]{"migrate", "rush", projectDir.getAbsolutePath()};
+                break;
+            case FAST:
+                args = new String[]{"migrate", "fast", projectDir.getAbsolutePath()};
+                break;
+            case TEMPLATE:
+            case AI2: {
+                String[] pair = ProjectImport.findTemplatePair(projectDir);
+                if (pair == null) {
+                    return getString(R.string.migrate_failed);
+                }
+                args = new String[]{"migrate",
+                        format == ProjectImport.Format.TEMPLATE ? "template" : "ai2",
+                        pair[0], pair[1]};
+                break;
+            }
+            default:
+                return getString(R.string.migrate_failed);
+        }
+        final Object lock = new Object();
+        final int[] exitCode = {-1};
+        final StringBuilder output = new StringBuilder();
+        CliBridge.runCli(this, args, projectDir, new CliBridge.CliListener() {
+            @Override
+            public void onOutput(String line) {
+                output.append(line).append('\n');
+                outputListener.onLine(line);
+            }
+
+            @Override
+            public void onExit(int code) {
+                synchronized (lock) {
+                    exitCode[0] = code;
+                    lock.notifyAll();
+                }
+            }
+        });
+        synchronized (lock) {
+            while (exitCode[0] < 0) {
+                try {
+                    lock.wait();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return getString(R.string.migrate_failed);
+                }
+            }
+        }
+        if (exitCode[0] == 0) {
+            return null;
+        }
+        String tail = lastLines(output.toString(), 8);
+        return getString(R.string.migrate_cli_failed, exitCode[0])
+                + (tail.isEmpty() ? "" : "\n\n" + tail);
+    }
+
+    /** One output line from a {@code migrate} run. */
+    interface MigrateOutput {
+        void onLine(String line);
+    }
+
+    private static String lastLines(String text, int count) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        String[] lines = text.split("\n");
+        int start = Math.max(0, lines.length - count);
+        StringBuilder out = new StringBuilder();
+        for (int i = start; i < lines.length; i++) {
+            if (out.length() > 0) {
+                out.append('\n');
+            }
+            out.append(lines[i]);
+        }
+        return out.toString();
+    }
+
+    private void showMigrateError(String reason, ProjectImport.Format format) {
+        String title = getString(R.string.migrate_failed_title);
+        String body = reason;
+        if (format == ProjectImport.Format.UNKNOWN) {
+            body = reason + "\n\n" + getString(R.string.migrate_formats);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(body)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> finish())
+                .setOnCancelListener(dialog -> finish())
+                .show();
+    }
+
+    // ------------------------------------------------------------------
+    // Screen state
+    // ------------------------------------------------------------------
+
+    /** Highlights the detected format in the 3-way grid + marker file. */
+    private void showFormat(ProjectImport.Format format) {
+        String marker;
+        switch (format) {
+            case AIXFY:
+                marker = "aixfy.yml";
+                break;
+            case RUSH:
+                marker = "rush.yml";
+                break;
+            case FAST:
+                marker = "fast.yml";
+                break;
+            case TEMPLATE:
+            case AI2:
+                marker = "build.xml";
+                break;
+            case SOURCE_TREE:
+                marker = getString(R.string.migrate_format_source);
+                break;
+            default:
+                marker = "";
+                break;
+        }
+        detectedFileView.setText(marker);
+        setFormatButton(formatAixfyButton,
+                format == ProjectImport.Format.AIXFY
+                        || format == ProjectImport.Format.SOURCE_TREE);
+        setFormatButton(formatRushButton, format == ProjectImport.Format.RUSH);
+        setFormatButton(formatFastButton, format == ProjectImport.Format.FAST);
+        // Direct imports need no CLI conversion step.
+        if (format == ProjectImport.Format.AIXFY
+                || format == ProjectImport.Format.SOURCE_TREE) {
+            step3View.setText(R.string.migrate_done);
+        }
+    }
+
+    private void setFormatButton(Button button, boolean selected) {
+        button.setBackgroundResource(selected
+                ? R.drawable.bg_lang_selected : R.drawable.bg_lang_unselected);
+        button.setTextColor(getResources().getColor(selected
+                ? R.color.aixfy_primary : R.color.aixfy_on_surface));
+    }
+
+    private void setConvertProgress(final int percent) {
+        runOnUiThread(() -> {
+            progressBar.setProgress(percent);
+            percentView.setText(percent + "%");
+        });
+    }
+
+    private void setStepText(final TextView step, final int textRes) {
+        runOnUiThread(() -> step.setText(textRes));
+    }
+
+    /** Marks a checklist step done (green check prefix). */
+    private void setStepDone(final TextView step, final boolean done) {
+        runOnUiThread(() -> {
+            String text = step.getText().toString();
+            if (done && !text.startsWith("\u2713")) {
+                step.setText("\u2713 " + text);
+            }
+            step.setTextColor(getResources().getColor(done
+                    ? R.color.aixfy_success : R.color.aixfy_on_surface_variant));
+        });
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        if (bytes < 1024 * 1024) {
+            return new DecimalFormat("0.0").format(bytes / 1024.0) + " KB";
+        }
+        return new DecimalFormat("0.00").format(bytes / (1024.0 * 1024.0)) + " MB";
+    }
+}

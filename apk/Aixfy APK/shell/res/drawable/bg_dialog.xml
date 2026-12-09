@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Dialog window: large rounded corners on a tonal surface. -->
+<!-- Dialog window: 16dp corners on a tonal surface. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <corners android:radius="@dimen/corner_dialog" />
-    <solid android:color="@color/aixfy_surface_container_high" />
+    <solid android:color="@color/aixfy_surface_container" />
 </shape>

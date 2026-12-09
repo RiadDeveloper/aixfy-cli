@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Generic chip / pill: surface-container-high, fully round. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <corners android:radius="@dimen/corner_full" />
-    <solid android:color="@color/aixfy_primary_container" />
+    <solid android:color="@color/aixfy_surface_container_high" />
 </shape>

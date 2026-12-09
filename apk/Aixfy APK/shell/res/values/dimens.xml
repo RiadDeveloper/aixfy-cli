@@ -13,10 +13,10 @@
     <dimen name="space_8">32dp</dimen>
     <dimen name="space_12">48dp</dimen>
 
-    <dimen name="corner_small">8dp</dimen>
-    <dimen name="corner_medium">16dp</dimen>
-    <dimen name="corner_large">24dp</dimen>
-    <dimen name="corner_dialog">28dp</dimen>
+    <dimen name="corner_small">6dp</dimen>
+    <dimen name="corner_medium">12dp</dimen>
+    <dimen name="corner_large">16dp</dimen>
+    <dimen name="corner_dialog">16dp</dimen>
     <dimen name="corner_full">999dp</dimen>
 
     <dimen name="card_elevation">2dp</dimen>
@@ -26,5 +26,9 @@
     <dimen name="avatar_size">40dp</dimen>
     <dimen name="settings_row_min_height">56dp</dimen>
     <dimen name="editor_gutter_width">44dp</dimen>
+    <dimen name="sidebar_width">160dp</dimen>
+    <dimen name="icon_size">20dp</dimen>
+    <dimen name="icon_button_size">48dp</dimen>
+    <dimen name="terminal_panel_height">180dp</dimen>
     <dimen name="file_row_height">52dp</dimen>
 </resources>

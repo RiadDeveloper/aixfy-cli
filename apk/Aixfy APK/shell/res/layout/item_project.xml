@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One project row: avatar initial, name + last-modified, language chip. -->
+<!-- One project row (Stitch Home): 40dp icon square, name + mono
+     timestamp (+ last-build line), language badge, chevron. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -45,7 +46,7 @@
             android:ellipsize="end"
             android:singleLine="true"
             android:textColor="@color/aixfy_on_surface"
-            android:textSize="17sp"
+            android:textSize="16sp"
             android:fontFamily="sans-serif-medium" />
 
         <TextView
@@ -53,14 +54,14 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/space_1"
-            style="@style/Text.Aixfy.Label" />
+            style="@style/Text.Aixfy.Mono" />
 
         <TextView
             android:id="@+id/txt_project_build"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:visibility="gone"
-            style="@style/Text.Aixfy.Label" />
+            style="@style/Text.Aixfy.Mono" />
     </LinearLayout>
 
     <TextView
@@ -68,12 +69,20 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginStart="@dimen/space_2"
-        android:background="@drawable/bg_chip"
-        android:paddingStart="@dimen/space_3"
-        android:paddingEnd="@dimen/space_3"
+        android:background="@drawable/bg_badge_unknown"
+        android:paddingStart="@dimen/space_2"
+        android:paddingEnd="@dimen/space_2"
         android:paddingTop="@dimen/space_1"
         android:paddingBottom="@dimen/space_1"
-        android:textColor="@color/aixfy_on_primary_container"
-        android:textSize="12sp"
-        android:fontFamily="sans-serif-medium" />
+        android:textColor="@color/aixfy_on_surface_variant"
+        android:textSize="11sp"
+        android:typeface="monospace" />
+
+    <ImageView
+        android:layout_width="@dimen/icon_size"
+        android:layout_height="@dimen/icon_size"
+        android:layout_marginStart="@dimen/space_2"
+        android:src="@drawable/ic_chevron_right"
+        android:tint="@color/aixfy_outline"
+        android:contentDescription="@string/home_create" />
 </LinearLayout>

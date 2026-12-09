@@ -12,7 +12,8 @@ import java.io.File;
  * ({@code aixfy_prefs} — the same file MainActivity already uses for
  * the projects folder, so nothing new is created on disk).
  *
- * <p>Defaults (what a fresh install sees): theme follows the system,
+ * <p>Defaults (what a fresh install sees): theme is Dark (the Stitch
+ * palette is the dark theme; Light/System stay available in Settings),
  * editor 14sp, terminal 13sp, tab size 4, auto-save ON with a 1s idle
  * delay, line numbers shown, word wrap off, haptics on, normal build
  * output, Maven resolver.</p>
@@ -79,7 +80,7 @@ public final class AppSettings {
     public static final String RESOLVER_GRADLE = "gradle";
 
     // --- defaults -------------------------------------------------------
-    public static final String DEFAULT_THEME = THEME_SYSTEM;
+    public static final String DEFAULT_THEME = THEME_DARK;
     public static final float DEFAULT_EDITOR_FONT_SIZE_SP = 14f;
     public static final float DEFAULT_TERMINAL_FONT_SIZE_SP = 13f;
     public static final int DEFAULT_TAB_SIZE = 4;

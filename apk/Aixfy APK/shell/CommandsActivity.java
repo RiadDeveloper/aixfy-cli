@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
@@ -11,6 +13,8 @@ import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -21,18 +25,20 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The Commands page (redesign item 6): every {@code aixfy} command
- * with what it does, its most useful flags and an example — the
- * replacement for the old bottom suggestion buttons in the terminal,
- * which the user explicitly did not want.
+ * The Commands page (redesign item 6, Stitch Commands screen): a
+ * toolbar (back + "Commands"), a search field, a "CLI REFERENCE"
+ * label with the matching count, and one card per command — mono
+ * teal command name, description, and a copy icon button (which
+ * turns into a green check on copy). All 24 commands from
+ * {@link CommandCatalog} are kept, with the search filter.
  *
  * <p>Data comes from {@link CommandCatalog} (curated from the CLI's
- * own help text — no invented commands). Tapping an enabled command
- * inserts it into the terminal input: when opened from the terminal
- * (with {@link #EXTRA_RETURN_RESULT}) the command is returned as the
- * activity result; otherwise the terminal opens with it pre-filled.
- * Disabled commands ({@code upgrade}, {@code uninstall}, {@code ide})
- * are shown greyed with the reason and cannot be picked.</p>
+ * own help text — no invented commands). Tapping a row still inserts
+ * the command into the terminal (result back to the terminal when
+ * opened from it, otherwise pre-filled); the copy button copies the
+ * example command to the clipboard instead. Disabled commands
+ * ({@code upgrade}, {@code uninstall}, {@code ide}) are shown greyed
+ * with the reason and cannot be picked.</p>
  */
 public class CommandsActivity extends Activity {
 
@@ -44,6 +50,8 @@ public class CommandsActivity extends Activity {
     private boolean returnResult;
     private String themeAtCreate;
     private CommandsAdapter adapter;
+    private TextView countView;
+    private TextView emptyView;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -64,51 +72,113 @@ public class CommandsActivity extends Activity {
         root.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        root.setBackgroundColor(getResources().getColor(R.color.aixfy_surface));
 
+        // Toolbar: back + Commands.
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setOrientation(LinearLayout.HORIZONTAL);
+        toolbar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        toolbar.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        toolbar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        ImageButton backButton = new ImageButton(this);
+        backButton.setImageResource(R.drawable.ic_arrow_back);
+        backButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        backButton.setColorFilter(getResources().getColor(R.color.aixfy_on_surface));
+        backButton.setOnClickListener(v -> finish());
+        toolbar.addView(backButton);
         TextView title = new TextView(this);
-        title.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        int pad = dp(16);
-        title.setPadding(pad, pad, pad, dp(4));
+        title.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         title.setText(R.string.commands_title);
-        title.setTextSize(22);
-        root.addView(title);
+        title.setTextSize(20);
+        title.setTypeface(android.graphics.Typeface.create(
+                "sans-serif-medium", android.graphics.Typeface.NORMAL));
+        title.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
+        toolbar.addView(title);
+        root.addView(toolbar);
 
-        TextView hint = new TextView(this);
-        hint.setLayoutParams(new LinearLayout.LayoutParams(
+        // Search field.
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        hint.setPadding(pad, 0, pad, dp(8));
-        hint.setText(R.string.commands_hint);
-        hint.setTextSize(14);
-        root.addView(hint);
-
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        searchParams.leftMargin = dp(16);
+        searchParams.rightMargin = dp(16);
+        searchRow.setLayoutParams(searchParams);
+        searchRow.setBackgroundResource(R.drawable.bg_text_field);
+        searchRow.setPadding(dp(12), 0, dp(12), 0);
+        ImageView searchIcon = new ImageView(this);
+        searchIcon.setImageResource(R.drawable.ic_search);
+        searchIcon.setColorFilter(
+                getResources().getColor(R.color.aixfy_on_surface_variant));
+        searchRow.addView(searchIcon);
         final EditText filter = new EditText(this);
-        filter.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams filterParams = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        filterParams.leftMargin = dp(8);
+        filter.setLayoutParams(filterParams);
+        filter.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         filter.setHint(R.string.commands_filter_hint);
         filter.setSingleLine(true);
-        filter.addTextChangedListener(new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-            }
+        filter.setTextColor(getResources().getColor(R.color.aixfy_on_surface));
+        filter.setHintTextColor(getResources().getColor(R.color.aixfy_outline));
+        filter.setTextSize(15);
+        searchRow.addView(filter);
+        root.addView(searchRow);
 
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-            }
+        // "CLI REFERENCE" label + mono count.
+        LinearLayout labelRow = new LinearLayout(this);
+        labelRow.setOrientation(LinearLayout.HORIZONTAL);
+        labelRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        labelParams.leftMargin = dp(16);
+        labelParams.rightMargin = dp(16);
+        labelParams.topMargin = dp(16);
+        labelParams.bottomMargin = dp(8);
+        labelRow.setLayoutParams(labelParams);
+        TextView label = new TextView(this);
+        label.setText(R.string.commands_reference);
+        label.setTextAppearance(this, R.style.Text_Aixfy_SectionHeader);
+        labelRow.addView(label);
+        countView = new TextView(this);
+        LinearLayout.LayoutParams countParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        countParams.leftMargin = dp(8);
+        countView.setLayoutParams(countParams);
+        countView.setTypeface(android.graphics.Typeface.MONOSPACE);
+        countView.setTextSize(12);
+        countView.setTextColor(
+                getResources().getColor(R.color.aixfy_on_surface_variant));
+        labelRow.addView(countView);
+        root.addView(labelRow);
 
-            @Override
-            public void afterTextChanged(Editable s) {
-                adapter.setFilter(s.toString());
-            }
-        });
-        root.addView(filter);
+        emptyView = new TextView(this);
+        emptyView.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        emptyView.setPadding(dp(16), dp(16), dp(16), dp(16));
+        emptyView.setText(R.string.commands_empty);
+        emptyView.setTextSize(14);
+        emptyView.setTextColor(
+                getResources().getColor(R.color.aixfy_on_surface_variant));
+        emptyView.setVisibility(View.GONE);
+        root.addView(emptyView);
 
         ListView list = new ListView(this);
-        list.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        list.setLayoutParams(listParams);
+        list.setDivider(null);
+        list.setDividerHeight(0);
+        list.setPadding(dp(16), 0, dp(16), dp(16));
+        list.setClipToPadding(false);
         adapter = new CommandsAdapter(this, CommandCatalog.all());
         list.setAdapter(adapter);
         list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
@@ -129,14 +199,36 @@ public class CommandsActivity extends Activity {
             }
         });
         root.addView(list);
+        filter.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                adapter.setFilter(s.toString());
+                refreshCount();
+            }
+        });
 
         setContentView(root);
+        refreshCount();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         AppSettings.recreateIfThemeChanged(this, themeAtCreate);
+    }
+
+    private void refreshCount() {
+        int count = adapter.commandCount();
+        countView.setText(String.valueOf(count));
+        emptyView.setVisibility(count == 0 ? View.VISIBLE : View.GONE);
     }
 
     /** Hands the picked command back to the terminal (or opens it). */
@@ -156,7 +248,7 @@ public class CommandsActivity extends Activity {
         return Math.round(value * density);
     }
 
-    /** Two row types: a group header, or one command entry. */
+    /** Two row types: a group header, or one command card. */
     private static final class CommandsAdapter extends BaseAdapter {
 
         private static final int TYPE_HEADER = 0;
@@ -167,6 +259,9 @@ public class CommandsActivity extends Activity {
         /** Flattened rows (headers as String, commands as Entry). */
         private final List<Object> rows = new ArrayList<>();
         private String filter = "";
+        /** Position whose copy button currently shows the green check. */
+        private int copiedPosition = -1;
+        private final Handler handler = new Handler(Looper.getMainLooper());
 
         CommandsAdapter(Context context, List<CommandCatalog.Entry> entries) {
             this.context = context;
@@ -178,6 +273,16 @@ public class CommandsActivity extends Activity {
             filter = query == null ? "" : query.trim().toLowerCase(java.util.Locale.ROOT);
             rebuild();
             notifyDataSetChanged();
+        }
+
+        int commandCount() {
+            int count = 0;
+            for (Object row : rows) {
+                if (row instanceof CommandCatalog.Entry) {
+                    count++;
+                }
+            }
+            return count;
         }
 
         private void rebuild() {
@@ -235,7 +340,7 @@ public class CommandsActivity extends Activity {
         }
 
         @Override
-        public View getView(int position, View convertView, ViewGroup parent) {
+        public View getView(final int position, View convertView, ViewGroup parent) {
             Object row = rows.get(position);
             if (row instanceof String) {
                 TextView header;
@@ -243,49 +348,107 @@ public class CommandsActivity extends Activity {
                     header = (TextView) convertView;
                 } else {
                     header = new TextView(context);
-                    header.setPadding(dp(16), dp(16), dp(16), dp(4));
-                    header.setTextSize(13);
-                    header.setAllCaps(true);
+                    header.setPadding(dp(0), dp(16), dp(0), dp(4));
+                    header.setTextSize(12);
                 }
+                header.setTextAppearance(context, R.style.Text_Aixfy_SectionHeader);
                 header.setText((String) row);
                 return header;
             }
-            CommandCatalog.Entry entry = (CommandCatalog.Entry) row;
-            LinearLayout layout;
-            TextView nameView;
-            TextView descView;
-            TextView flagsView;
-            if (convertView instanceof LinearLayout) {
-                layout = (LinearLayout) convertView;
-                nameView = (TextView) layout.getChildAt(0);
-                descView = (TextView) layout.getChildAt(1);
-                flagsView = (TextView) layout.getChildAt(2);
-            } else {
-                layout = new LinearLayout(context);
-                layout.setOrientation(LinearLayout.VERTICAL);
-                layout.setPadding(dp(16), dp(8), dp(16), dp(8));
-                nameView = new TextView(context);
-                nameView.setTypeface(android.graphics.Typeface.MONOSPACE);
-                nameView.setTextSize(16);
-                layout.addView(nameView);
-                descView = new TextView(context);
-                descView.setTextSize(14);
-                layout.addView(descView);
-                flagsView = new TextView(context);
-                flagsView.setTypeface(android.graphics.Typeface.MONOSPACE);
-                flagsView.setTextSize(13);
-                layout.addView(flagsView);
-            }
+            final CommandCatalog.Entry entry = (CommandCatalog.Entry) row;
+            // Cards are rebuilt (no convertView reuse): the copy button
+            // carries per-row state and the list is small (24 rows).
+            LinearLayout layout = new LinearLayout(context);
+            layout.setOrientation(LinearLayout.VERTICAL);
+            layout.setBackgroundResource(R.drawable.bg_card);
+            layout.setPadding(dp(16), dp(12), dp(16), dp(12));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.bottomMargin = dp(8);
+            layout.setLayoutParams(params);
+
+            LinearLayout top = new LinearLayout(context);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            top.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            layout.addView(top);
+            TextView nameView = new TextView(context);
+            nameView.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            nameView.setTypeface(android.graphics.Typeface.MONOSPACE);
+            nameView.setTextSize(15);
             nameView.setText("aixfy " + entry.name);
-            nameView.setAlpha(entry.disabledInApp ? 0.5f : 1f);
+            nameView.setTextColor(context.getResources().getColor(
+                    entry.disabledInApp ? R.color.aixfy_on_surface_variant
+                            : R.color.aixfy_primary));
+            top.addView(nameView);
+            ImageButton copyButton = new ImageButton(context);
+            boolean copied = position == copiedPosition;
+            copyButton.setImageResource(copied
+                    ? R.drawable.ic_check_circle : R.drawable.ic_copy);
+            copyButton.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+            copyButton.setColorFilter(context.getResources().getColor(copied
+                    ? R.color.aixfy_success : R.color.aixfy_on_surface_variant));
+            copyButton.setContentDescription(
+                    context.getString(R.string.commands_copied));
+            copyButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (entry.disabledInApp) {
+                        Toast.makeText(context, entry.disabledReason,
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    CliBridge.copyToClipboard(context, entry.exampleCommand());
+                    copiedPosition = position;
+                    notifyDataSetChanged();
+                    Toast.makeText(context, R.string.commands_copied,
+                            Toast.LENGTH_SHORT).show();
+                    handler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (copiedPosition == position) {
+                                copiedPosition = -1;
+                                notifyDataSetChanged();
+                            }
+                        }
+                    }, 1500);
+                }
+            });
+            top.addView(copyButton);
+
+            TextView descView = new TextView(context);
+            descView.setTextSize(13);
             descView.setText(entry.description);
-            descView.setAlpha(entry.disabledInApp ? 0.5f : 1f);
+            descView.setTextColor(context.getResources().getColor(
+                    R.color.aixfy_on_surface_variant));
+            LinearLayout.LayoutParams descParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            descParams.topMargin = dp(4);
+            descView.setLayoutParams(descParams);
+            layout.addView(descView);
             String detail = entry.disabledInApp
                     ? entry.disabledReason
                     : "e.g. " + entry.exampleCommand()
                     + (entry.flags.isEmpty() ? "" : "\n" + entry.flags);
+            TextView flagsView = new TextView(context);
+            flagsView.setTypeface(android.graphics.Typeface.MONOSPACE);
+            flagsView.setTextSize(12);
             flagsView.setText(detail);
+            flagsView.setTextColor(context.getResources().getColor(
+                    R.color.aixfy_on_surface_variant));
             flagsView.setAlpha(entry.disabledInApp ? 0.5f : 0.8f);
+            LinearLayout.LayoutParams flagsParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            flagsParams.topMargin = dp(4);
+            flagsView.setLayoutParams(flagsParams);
+            layout.addView(flagsView);
+            layout.setAlpha(entry.disabledInApp ? 0.6f : 1f);
             return layout;
         }
 

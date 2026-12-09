@@ -11,9 +11,14 @@ import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.TypedValue;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.view.LayoutInflater;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.PopupMenu;
 import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
 import android.widget.Button;
@@ -40,14 +45,17 @@ import java.util.zip.ZipOutputStream;
 /**
  * VS Code-style project editor: collapsible file tree, multi-file tabs
  * with dirty dots + session restore, span-based syntax highlighting,
- * auto-indent + bracket auto-close + bracket matching, an extra-keys
- * row, find/replace, quick open, go to line, project-wide search,
+ * auto-indent + bracket auto-close + bracket matching,
+ * find/replace, quick open, go to line, project-wide search,
  * word + snippet completion, undo/redo, and a Problems panel fed by
  * {@code aixfy check} / build output (see {@link ProblemStore}).
+ * The bottom extra-keys row is gone (Stitch redesign): word/snippet
+ * completion lives in the toolbar overflow menu instead.
  *
  * <p>Plain framework widgets only (no androidx/RecyclerView — see
- * DESIGN.md). Files are read as UTF-8 text; binary files are refused
- * rather than mangled. Generated / VCS trees ({@code .git},
+ * DESIGN.md). Text files open in the editor; images open in a viewer
+ * and other binary files show an info view instead of garbage.
+ * Generated / VCS trees ({@code .git},
  * {@code .AIXFY}, {@code build}) are hidden from the tree.</p>
  *
  * <p>Settings wired in here (all read through {@link AppSettings}):
@@ -103,11 +111,18 @@ public class EditorActivity extends Activity {
     private View editorEmpty;
     private TextView gutter;
     private CodeEditText codeEdit;
-    private Button saveButton;
-    private Button deleteButton;
-    private Button undoButton;
-    private Button redoButton;
-    private Button problemsButton;
+    private View saveButton;
+    private View deleteButton;
+    /** Left sidebar (160dp) + the button that re-opens it when hidden. */
+    private View sidebarView;
+    private View sidebarShowButton;
+    /** Collapsible terminal panel (hidden by default) + its text. */
+    private View terminalPanel;
+    private TextView buildOutputText;
+    /** Image / binary viewer pane. */
+    private View viewerPane;
+    private ImageView viewerImage;
+    private TextView viewerInfo;
 
     private AutosaveHelper autosave;
     private final EditHistory history = new EditHistory();
@@ -271,10 +286,14 @@ public class EditorActivity extends Activity {
         codeEdit = requireView(R.id.edit_code);
         saveButton = requireView(R.id.btn_save);
         deleteButton = requireView(R.id.btn_delete);
-        undoButton = requireView(R.id.btn_undo);
-        redoButton = requireView(R.id.btn_redo);
-        problemsButton = requireView(R.id.btn_problems);
         tabScroll = requireView(R.id.scroll_tabs);
+        sidebarView = requireView(R.id.sidebar);
+        sidebarShowButton = requireView(R.id.btn_sidebar_show);
+        terminalPanel = requireView(R.id.panel_terminal);
+        buildOutputText = requireView(R.id.txt_build_output);
+        viewerPane = requireView(R.id.viewer_pane);
+        viewerImage = requireView(R.id.img_viewer);
+        viewerInfo = requireView(R.id.txt_viewer_info);
 
         codeEdit.addTextChangedListener(editorWatcher);
         codeEdit.setOnSelectionChangedListener((start, end) -> refreshCursorSpans());
@@ -293,22 +312,17 @@ public class EditorActivity extends Activity {
         requireView(R.id.btn_back).setOnClickListener(v -> onBackPressed());
         saveButton.setOnClickListener(v -> saveOpenFile());
         requireView(R.id.btn_build).setOnClickListener(v -> startBuild());
+        requireView(R.id.btn_terminal_toggle).setOnClickListener(v -> toggleTerminalPanel());
+        requireView(R.id.btn_editor_menu).setOnClickListener(v -> showEditorMenu(v));
         requireView(R.id.btn_add_file).setOnClickListener(v -> showAddDialog(false));
         requireView(R.id.btn_add_folder).setOnClickListener(v -> showAddDialog(true));
         deleteButton.setOnClickListener(v -> confirmDeleteSelected());
-        requireView(R.id.btn_find).setOnClickListener(v -> toggleFindBar(true));
-        requireView(R.id.btn_check).setOnClickListener(v -> runCheck());
-        problemsButton.setOnClickListener(v -> toggleProblemsPanel());
-        requireView(R.id.btn_goto).setOnClickListener(v -> showGoToLineDialog());
-        requireView(R.id.btn_quick_open).setOnClickListener(v -> showQuickOpenDialog());
-        requireView(R.id.btn_search_project).setOnClickListener(v -> showProjectSearchDialog());
-        undoButton.setOnClickListener(v -> doUndo());
-        redoButton.setOnClickListener(v -> doRedo());
-        requireView(R.id.btn_export_zip).setOnClickListener(v -> exportProjectZip());
+        requireView(R.id.btn_sidebar_toggle).setOnClickListener(v -> toggleSidebar(false));
+        sidebarShowButton.setOnClickListener(v -> toggleSidebar(true));
 
         setupFindBar();
         setupProblemsPanel();
-        buildExtraKeysRow();
+        updateTerminalPanelText();
 
         applyEditorSettings();
         refreshTree();
@@ -330,6 +344,7 @@ public class EditorActivity extends Activity {
         if (!last.isEmpty()) {
             showProblems(last);
         }
+        updateTerminalPanelText();
     }
 
     @Override
@@ -445,8 +460,19 @@ public class EditorActivity extends Activity {
             switchTab(existing);
             return;
         }
-        if (file.length() > MAX_EDITABLE_BYTES || isProbablyBinary(file)) {
-            Toast.makeText(this, R.string.editor_binary_file, Toast.LENGTH_LONG).show();
+        // Any file type is viewable: images open in a viewer, other
+        // binary files show an info view — never garbage text, never
+        // a crash. Only text files become editable tabs.
+        if (isImageFile(file)) {
+            showViewer(file);
+            return;
+        }
+        if (file.length() > MAX_EDITABLE_BYTES) {
+            Toast.makeText(this, R.string.editor_file_too_big, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (isProbablyBinary(file)) {
+            showViewer(file);
             return;
         }
         String text;
@@ -485,6 +511,7 @@ public class EditorActivity extends Activity {
         if (autosave != null) {
             autosave.markSaved();
         }
+        viewerPane.setVisibility(View.GONE);
         editorPane.setVisibility(View.VISIBLE);
         editorEmpty.setVisibility(View.GONE);
         saveButton.setVisibility(tab.dirty ? View.VISIBLE : View.GONE);
@@ -647,14 +674,23 @@ public class EditorActivity extends Activity {
             nameView.setText(tab.file.getName());
             TextView dot = view.findViewById(R.id.txt_tab_dot);
             dot.setVisibility(tab.dirty ? View.VISIBLE : View.GONE);
-            view.setBackgroundColor(getResources().getColor(tab == activeTab
-                    ? R.color.aixfy_surface_container_high : R.color.aixfy_surface_container));
+            boolean active = tab == activeTab;
+            view.findViewById(R.id.view_tab_top).setBackgroundColor(
+                    getResources().getColor(active
+                            ? R.color.aixfy_primary : android.R.color.transparent));
+            view.setBackgroundColor(getResources().getColor(active
+                    ? R.color.aixfy_surface_container_lowest : R.color.aixfy_surface_container));
+            nameView.setTextColor(getResources().getColor(active
+                    ? R.color.aixfy_primary : R.color.aixfy_on_surface));
             view.setOnClickListener(v -> switchTab(tab));
             view.findViewById(R.id.btn_tab_close).setOnClickListener(v -> closeTab(tab));
             tabStrip.addView(view);
         }
+        sidebarShowButton.setVisibility(
+                sidebarView.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
         tabScroll.setVisibility(
-                tabs.isEmpty() ? View.GONE : View.VISIBLE);
+                tabs.isEmpty() && sidebarView.getVisibility() == View.VISIBLE
+                        ? View.GONE : View.VISIBLE);
     }
 
     // ------------------------------------------------------------------
@@ -889,8 +925,8 @@ public class EditorActivity extends Activity {
     }
 
     private void updateUndoRedoButtons() {
-        undoButton.setEnabled(history.canUndo() && activeTab != null);
-        redoButton.setEnabled(history.canRedo() && activeTab != null);
+        // Undo/Redo now live in the toolbar overflow menu, which has
+        // no disabled state — doUndo()/doRedo() guard on the history.
     }
 
     // ------------------------------------------------------------------
@@ -1067,117 +1103,6 @@ public class EditorActivity extends Activity {
         saveButton.setVisibility(View.VISIBLE);
         updateGutter();
         scheduleHighlight();
-    }
-
-    // ------------------------------------------------------------------
-    // Extra-keys row + word/snippet completion
-    // ------------------------------------------------------------------
-
-    private static final String[] EXTRA_KEYS = {
-            "{", "}", "(", ")", "[", "]", ";", "=", "\"", "'", "/", "\\",
-            "|", "<", ">", ":", ",", ".", "_", "Tab", "←", "↑", "↓", "→", "Word"
-    };
-
-    private void buildExtraKeysRow() {
-        LinearLayout row = requireView(R.id.keys_row);
-        for (String key : EXTRA_KEYS) {
-            Button button = new Button(this);
-            button.setText(key);
-            button.setAllCaps(false);
-            button.setTypeface(android.graphics.Typeface.MONOSPACE);
-            button.setMinWidth(0);
-            button.setMinimumWidth(0);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            int margin = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2,
-                    getResources().getDisplayMetrics());
-            params.setMargins(margin, margin, margin, margin);
-            button.setLayoutParams(params);
-            button.setOnClickListener(v -> onExtraKey(key));
-            row.addView(button);
-        }
-    }
-
-    private void onExtraKey(String key) {
-        if (activeTab == null) {
-            return;
-        }
-        if (AppSettings.getHaptics(this)) {
-            codeEdit.performHapticFeedback(
-                    android.view.HapticFeedbackConstants.KEYBOARD_TAP);
-        }
-        codeEdit.requestFocus();
-        int start = codeEdit.getSelectionStart();
-        int end = codeEdit.getSelectionEnd();
-        switch (key) {
-            case "Tab":
-                insertAtCursor(spaces(tabSize));
-                break;
-            case "←":
-                codeEdit.setSelection(Math.max(0, start - 1));
-                break;
-            case "→":
-                codeEdit.setSelection(Math.min(codeEdit.length(), end + 1));
-                break;
-            case "↑": {
-                int lineStart = lineStart(codeEdit.getText(), start);
-                if (lineStart > 0) {
-                    int prevStart = lineStart(codeEdit.getText(), lineStart - 1);
-                    int col = start - lineStart;
-                    codeEdit.setSelection(Math.min(prevStart + col, lineStart - 1));
-                }
-                break;
-            }
-            case "↓": {
-                int nextStart = lineEnd(codeEdit.getText(), start) + 1;
-                if (nextStart < codeEdit.length()) {
-                    int lineStart = lineStart(codeEdit.getText(), start);
-                    int col = start - lineStart;
-                    int nextEnd = lineEnd(codeEdit.getText(), nextStart);
-                    codeEdit.setSelection(Math.min(nextStart + col, nextEnd));
-                }
-                break;
-            }
-            case "Word":
-                showCompletionPopup();
-                break;
-            default:
-                insertAtCursor(key);
-                break;
-        }
-        refreshCursorSpans();
-    }
-
-    private static int lineStart(CharSequence text, int pos) {
-        int i = Math.min(pos, text.length());
-        while (i > 0 && text.charAt(i - 1) != '\n') {
-            i--;
-        }
-        return i;
-    }
-
-    private static int lineEnd(CharSequence text, int pos) {
-        int i = Math.min(pos, text.length());
-        while (i < text.length() && text.charAt(i) != '\n') {
-            i++;
-        }
-        return i;
-    }
-
-    /** Inserts text at the cursor (replacing any selection). */
-    private void insertAtCursor(String text) {
-        Editable editable = codeEdit.getText();
-        if (editable == null) {
-            return;
-        }
-        int start = codeEdit.getSelectionStart();
-        int end = codeEdit.getSelectionEnd();
-        if (start < 0) {
-            start = end = editable.length();
-        }
-        editable.replace(Math.min(start, end), Math.max(start, end), text);
-        codeEdit.setSelection(Math.min(start, end) + text.length());
     }
 
     /** Word completion: words from the file + snippet prefixes for the word at the cursor. */
@@ -1440,9 +1365,6 @@ public class EditorActivity extends Activity {
         problemAdapter.notifyDataSetChanged();
         problemsTitle.setText(problems.isEmpty()
                 ? getString(R.string.editor_problems_none)
-                : getString(R.string.editor_problems_title, problems.size()));
-        problemsButton.setText(problems.isEmpty()
-                ? getString(R.string.editor_problems)
                 : getString(R.string.editor_problems_title, problems.size()));
         if (!problems.isEmpty()) {
             problemsPanel.setVisibility(View.VISIBLE);
@@ -1824,6 +1746,150 @@ public class EditorActivity extends Activity {
     }
 
     // ------------------------------------------------------------------
+    // Toolbar overflow menu (Stitch): every editor action that used
+    // to live in the action row now lives here — Find, Check,
+    // Problems, Go to line, Quick Open, Search, Undo, Redo, Complete
+    // word, Export ZIP. Nothing was removed, only moved.
+    // ------------------------------------------------------------------
+
+    private void showEditorMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(R.string.editor_find);
+        menu.getMenu().add(R.string.editor_check);
+        menu.getMenu().add(R.string.editor_problems);
+        menu.getMenu().add(R.string.editor_goto_line);
+        menu.getMenu().add(R.string.editor_quick_open);
+        menu.getMenu().add(R.string.editor_search);
+        menu.getMenu().add(R.string.editor_undo);
+        menu.getMenu().add(R.string.editor_redo);
+        menu.getMenu().add(R.string.editor_complete_word);
+        menu.getMenu().add(R.string.editor_export_zip);
+        menu.setOnMenuItemClickListener((MenuItem item) -> {
+            if (item.getTitle().equals(getString(R.string.editor_find))) {
+                toggleFindBar(true);
+            } else if (item.getTitle().equals(getString(R.string.editor_check))) {
+                runCheck();
+            } else if (item.getTitle().equals(getString(R.string.editor_problems))) {
+                toggleProblemsPanel();
+            } else if (item.getTitle().equals(getString(R.string.editor_goto_line))) {
+                showGoToLineDialog();
+            } else if (item.getTitle().equals(getString(R.string.editor_quick_open))) {
+                showQuickOpenDialog();
+            } else if (item.getTitle().equals(getString(R.string.editor_search))) {
+                showProjectSearchDialog();
+            } else if (item.getTitle().equals(getString(R.string.editor_undo))) {
+                doUndo();
+            } else if (item.getTitle().equals(getString(R.string.editor_redo))) {
+                doRedo();
+            } else if (item.getTitle().equals(getString(R.string.editor_complete_word))) {
+                showCompletionPopup();
+            } else if (item.getTitle().equals(getString(R.string.editor_export_zip))) {
+                exportProjectZip();
+            } else {
+                return false;
+            }
+            return true;
+        });
+        menu.show();
+    }
+
+    /** Collapsible terminal panel (Stitch editor): hidden by default. */
+    private void toggleTerminalPanel() {
+        boolean show = terminalPanel.getVisibility() != View.VISIBLE;
+        terminalPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) {
+            updateTerminalPanelText();
+        }
+    }
+
+    /** The terminal panel's one line: ready text, or the last build's problems. */
+    private void updateTerminalPanelText() {
+        if (buildOutputText == null) {
+            return;
+        }
+        if (!problems.isEmpty()) {
+            buildOutputText.setText(getString(
+                    R.string.editor_build_output_problems, problems.size()));
+        } else {
+            buildOutputText.setText(getString(
+                    R.string.editor_build_output_ready, projectDir.getName()));
+        }
+    }
+
+    /** Slide the 160dp sidebar closed / open again. */
+    private void toggleSidebar(boolean show) {
+        sidebarView.setVisibility(show ? View.VISIBLE : View.GONE);
+        refreshTabs();
+    }
+
+    // ------------------------------------------------------------------
+    // Any file type is viewable: images in a viewer, other binaries as
+    // an info view. "Runnable" stays the toolbar Build action, which
+    // builds the whole project (unchanged).
+    // ------------------------------------------------------------------
+
+    private static boolean isImageFile(File file) {
+        String name = file.getName().toLowerCase(java.util.Locale.ROOT);
+        return name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg")
+                || name.endsWith(".gif") || name.endsWith(".webp");
+    }
+
+    private void showViewer(File file) {
+        editorPane.setVisibility(View.GONE);
+        editorEmpty.setVisibility(View.GONE);
+        viewerPane.setVisibility(View.VISIBLE);
+        selectedDir = file.getParentFile();
+        deleteButton.setVisibility(View.VISIBLE);
+        if (isImageFile(file)) {
+            Bitmap bitmap = decodeSampledBitmap(file);
+            if (bitmap != null) {
+                viewerImage.setImageBitmap(bitmap);
+                viewerImage.setVisibility(View.VISIBLE);
+                viewerInfo.setText(getString(R.string.editor_image_info,
+                        file.getName(), formatBytes(file.length())));
+                return;
+            }
+            // Undecodable image: fall through to the info view.
+            viewerImage.setVisibility(View.GONE);
+        } else {
+            viewerImage.setVisibility(View.GONE);
+        }
+        viewerInfo.setText(getString(R.string.editor_binary_info,
+                file.getName(), formatBytes(file.length())));
+    }
+
+    /** Decodes an image downsampled so no side exceeds 2048px. */
+    private static Bitmap decodeSampledBitmap(File file) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return null;
+            }
+            int sample = 1;
+            while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        if (bytes < 1024 * 1024) {
+            return String.format(java.util.Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        }
+        return String.format(java.util.Locale.ROOT, "%.2f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    // ------------------------------------------------------------------
     // Build — hands off to the terminal (worker B)
     // ------------------------------------------------------------------
 
@@ -1887,17 +1953,49 @@ public class EditorActivity extends Activity {
             view.setPadding(entry.depth * 28, 0, 0, 0);
             boolean dir = entry.file.isDirectory();
             boolean collapsed = dir && collapsedDirs.contains(entry.file.getAbsolutePath());
-            boolean selected = entry.file.equals(selectedDir)
-                    || (activeTab != null && entry.file.equals(activeTab.file));
-            ((TextView) view.findViewById(R.id.txt_file_icon))
-                    .setText(dir ? (collapsed ? "▸" : "▾") : "•");
+            boolean active = activeTab != null && entry.file.equals(activeTab.file);
+            boolean selected = entry.file.equals(selectedDir) || active;
+            ImageView iconView = view.findViewById(R.id.img_file_icon);
+            TextView chevronView = view.findViewById(R.id.txt_file_chevron);
+            if (dir) {
+                chevronView.setText(collapsed ? "\u25b8" : "\u25be");
+                iconView.setImageResource(collapsed
+                        ? R.drawable.ic_folder : R.drawable.ic_folder_open);
+                iconView.setColorFilter(context.getResources().getColor(
+                        collapsed ? R.color.aixfy_outline : R.color.aixfy_primary));
+            } else {
+                chevronView.setText("");
+                iconView.setImageResource(iconForFile(entry.file.getName()));
+                iconView.setColorFilter(context.getResources().getColor(
+                        R.color.aixfy_on_surface_variant));
+            }
             TextView nameView = view.findViewById(R.id.txt_file_name);
             nameView.setText(entry.file.getName());
             nameView.setTypeface(null, dir ? android.graphics.Typeface.BOLD
                     : android.graphics.Typeface.NORMAL);
-            view.setBackgroundColor(getResources().getColor(selected
+            nameView.setTextColor(context.getResources().getColor(active
+                    ? R.color.aixfy_primary : R.color.aixfy_on_surface));
+            view.setBackgroundColor(context.getResources().getColor(selected
                     ? R.color.aixfy_surface_container_high : android.R.color.transparent));
             return view;
+        }
+
+        /** File-type icon: code / image / archive / plain text. */
+        private static int iconForFile(String name) {
+            String lower = name.toLowerCase(java.util.Locale.ROOT);
+            if (lower.endsWith(".java") || lower.endsWith(".kt") || lower.endsWith(".kts")
+                    || lower.endsWith(".xtend")) {
+                return R.drawable.ic_code;
+            }
+            if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                    || lower.endsWith(".gif") || lower.endsWith(".webp")) {
+                return R.drawable.ic_image;
+            }
+            if (lower.endsWith(".jar") || lower.endsWith(".aar") || lower.endsWith(".aix")
+                    || lower.endsWith(".zip")) {
+                return R.drawable.ic_inventory;
+            }
+            return R.drawable.ic_description;
         }
     }
 

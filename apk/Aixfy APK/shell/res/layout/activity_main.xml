@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  MainActivity: two states in one activity.
-  - onboarding_view: first-run permission + folder setup (3 steps).
-  - home_view: project list + create FAB.
-  The activity toggles visibility; no fragment, no navigation library.
+  MainActivity — Stitch Home (2026-12-09): top app bar with the Aixfy
+  logo + settings icon, search field, full-width Migrate card,
+  PROJECTS label + mono count, project rows, + FAB bottom-right.
+  Onboarding (first-run setup) is unchanged below the home view.
+  Folder path is kept as a small mono caption under the search bar;
+  the overflow menu (About / change folder / Settings) is kept.
 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -172,7 +174,7 @@
         </LinearLayout>
     </ScrollView>
 
-    <!-- ============ Home ============ -->
+    <!-- ============ Home (Stitch) ============ -->
     <LinearLayout
         android:id="@+id/home_view"
         android:layout_width="match_parent"
@@ -180,6 +182,7 @@
         android:orientation="vertical"
         android:visibility="gone">
 
+        <!-- Top app bar: logo + Aixfy + settings + overflow. -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="@dimen/toolbar_height"
@@ -188,57 +191,169 @@
             android:paddingStart="@dimen/space_4"
             android:paddingEnd="@dimen/space_2">
 
+            <ImageView
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_icon_tint"
+                android:padding="4dp"
+                android:src="@drawable/ic_launcher"
+                android:contentDescription="@string/app_name" />
+
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="@string/home_title"
-                style="@style/Text.Aixfy.HeadlineSmall" />
+                android:layout_marginStart="@dimen/space_3"
+                android:text="@string/app_name"
+                android:textColor="@color/aixfy_on_surface"
+                android:textSize="20sp"
+                android:fontFamily="sans-serif-medium" />
 
             <ImageButton
                 android:id="@+id/btn_settings"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
+                android:layout_width="@dimen/icon_button_size"
+                android:layout_height="@dimen/icon_button_size"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/home_settings"
-                android:src="@android:drawable/ic_menu_preferences"
+                android:src="@drawable/ic_settings"
                 android:tint="@color/aixfy_on_surface" />
 
             <ImageButton
                 android:id="@+id/btn_menu"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
+                android:layout_width="@dimen/icon_button_size"
+                android:layout_height="@dimen/icon_button_size"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/home_about"
-                android:src="@android:drawable/ic_menu_more"
+                android:src="@drawable/ic_more_vert"
                 android:tint="@color/aixfy_on_surface" />
         </LinearLayout>
 
+        <!-- Search field (filters the project list). -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/space_4"
+            android:layout_marginEnd="@dimen/space_4"
+            android:background="@drawable/bg_text_field"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/space_3"
+            android:paddingEnd="@dimen/space_3">
+
+            <ImageView
+                android:layout_width="@dimen/icon_size"
+                android:layout_height="@dimen/icon_size"
+                android:src="@drawable/ic_search"
+                android:tint="@color/aixfy_on_surface_variant"
+                android:contentDescription="@string/home_search_hint" />
+
+            <EditText
+                android:id="@+id/edt_search"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:layout_marginStart="@dimen/space_2"
+                android:background="@android:color/transparent"
+                android:hint="@string/home_search_hint"
+                android:inputType="text"
+                android:singleLine="true"
+                android:textColor="@color/aixfy_on_surface"
+                android:textColorHint="@color/aixfy_outline"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <!-- Projects folder, kept as a small mono caption. -->
         <TextView
             android:id="@+id/txt_folder_path"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginStart="@dimen/space_4"
             android:layout_marginEnd="@dimen/space_4"
-            android:layout_marginBottom="@dimen/space_3"
-            android:background="@drawable/bg_chip"
-            android:paddingStart="@dimen/space_3"
-            android:paddingEnd="@dimen/space_3"
-            android:paddingTop="@dimen/space_2"
-            android:paddingBottom="@dimen/space_2"
+            android:layout_marginTop="@dimen/space_2"
             android:ellipsize="middle"
             android:singleLine="true"
-            style="@style/Text.Aixfy.Label" />
+            style="@style/Text.Aixfy.Mono" />
 
-        <Button
+        <!-- Migrate card: full-width, folder_zip icon + upload icon. -->
+        <LinearLayout
             android:id="@+id/btn_migrate"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginStart="@dimen/space_4"
             android:layout_marginEnd="@dimen/space_4"
-            android:layout_marginBottom="@dimen/space_3"
-            android:text="@string/home_migrate"
-            style="@style/Widget.Aixfy.Button.Tonal" />
+            android:layout_marginTop="@dimen/space_3"
+            android:background="@drawable/bg_card"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="@dimen/space_4">
+
+            <ImageView
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_icon_tint"
+                android:padding="8dp"
+                android:src="@drawable/ic_folder_zip"
+                android:tint="@color/aixfy_primary"
+                android:contentDescription="@string/home_migrate" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="@dimen/space_3"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/home_migrate"
+                    android:textColor="@color/aixfy_on_surface"
+                    android:textSize="16sp"
+                    android:fontFamily="sans-serif-medium" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_1"
+                    android:text="@string/home_migrate_subtitle"
+                    style="@style/Text.Aixfy.Caption" />
+            </LinearLayout>
+
+            <ImageView
+                android:layout_width="@dimen/icon_size"
+                android:layout_height="@dimen/icon_size"
+                android:src="@drawable/ic_upload"
+                android:tint="@color/aixfy_on_surface_variant"
+                android:contentDescription="@string/home_migrate" />
+        </LinearLayout>
+
+        <!-- PROJECTS label + mono count. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/space_4"
+            android:layout_marginEnd="@dimen/space_4"
+            android:layout_marginTop="@dimen/space_4"
+            android:layout_marginBottom="@dimen/space_2"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/home_projects_label"
+                style="@style/Text.Aixfy.SectionHeader" />
+
+            <TextView
+                android:id="@+id/txt_project_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_2"
+                android:text="0"
+                style="@style/Text.Aixfy.Mono" />
+        </LinearLayout>
 
         <ListView
             android:id="@+id/list_projects"
@@ -276,7 +391,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <Button
+    <ImageButton
         android:id="@+id/fab_create"
         android:layout_width="@dimen/fab_size"
         android:layout_height="@dimen/fab_size"
@@ -285,9 +400,8 @@
         android:background="@drawable/bg_fab"
         android:elevation="@dimen/fab_elevation"
         android:contentDescription="@string/home_create"
-        android:text="+"
-        android:textColor="@color/aixfy_on_primary"
-        android:textSize="28sp"
+        android:src="@drawable/ic_add"
+        android:tint="@color/aixfy_on_primary"
         android:visibility="gone" />
 
 </FrameLayout>

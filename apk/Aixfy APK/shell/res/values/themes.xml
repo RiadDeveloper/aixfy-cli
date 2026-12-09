@@ -4,6 +4,9 @@
   Components library, so the shell compiles with plain javac +
   android.jar). The Material 3 look comes from the palette in
   colors.xml + shape drawables, not from the M3 library.
+  Since the 2026-12-09 Stitch redesign the dark palette is the
+  Stitch palette (deep charcoal #111317, teal #48F5E2); the light
+  palette keeps the old violet theme.
 
   Theme choice (AppSettings): the night qualifier follows the
   system by default. An explicit Light/Dark choice is applied in
@@ -70,33 +73,40 @@
         <item name="android:textSize">12sp</item>
         <item name="android:textColor">@color/aixfy_on_surface_variant</item>
     </style>
-    <!-- Section header inside Settings: small, brand-coloured, spaced. -->
+    <!-- Section header (Stitch): small uppercase label in on-surface-variant. -->
     <style name="Text.Aixfy.SectionHeader" parent="android:Widget.TextView">
-        <item name="android:textSize">13sp</item>
-        <item name="android:textColor">@color/aixfy_primary</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/aixfy_on_surface_variant</item>
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:letterSpacing">0.08</item>
+        <item name="android:textAllCaps">true</item>
+    </style>
+    <!-- Monospace text (badges, paths, timestamps — Stitch uses Geist Mono). -->
+    <style name="Text.Aixfy.Mono" parent="android:Widget.TextView">
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/aixfy_on_surface_variant</item>
+        <item name="android:typeface">monospace</item>
     </style>
 
-    <!-- Filled primary button (rounded 20dp, violet). -->
+    <!-- Filled primary button (8dp corners, teal in dark / violet in light). -->
     <style name="Widget.Aixfy.Button.Primary" parent="android:Widget.Material.Button">
         <item name="android:background">@drawable/bg_button_primary</item>
         <item name="android:textColor">@color/aixfy_on_primary</item>
         <item name="android:textSize">15sp</item>
         <item name="android:fontFamily">sans-serif-medium</item>
-        <item name="android:minHeight">52dp</item>
+        <item name="android:minHeight">48dp</item>
         <item name="android:paddingStart">24dp</item>
         <item name="android:paddingEnd">24dp</item>
         <item name="android:textAllCaps">false</item>
     </style>
 
-    <!-- Tonal button (lavender container, dark text). -->
+    <!-- Tonal button (surface-container-high, primary-coloured text). -->
     <style name="Widget.Aixfy.Button.Tonal" parent="android:Widget.Material.Button">
         <item name="android:background">@drawable/bg_button_tonal</item>
-        <item name="android:textColor">@color/aixfy_on_primary_container</item>
+        <item name="android:textColor">@color/aixfy_primary</item>
         <item name="android:textSize">15sp</item>
         <item name="android:fontFamily">sans-serif-medium</item>
-        <item name="android:minHeight">52dp</item>
+        <item name="android:minHeight">48dp</item>
         <item name="android:paddingStart">24dp</item>
         <item name="android:paddingEnd">24dp</item>
         <item name="android:textAllCaps">false</item>

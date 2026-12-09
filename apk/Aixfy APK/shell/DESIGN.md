@@ -30,16 +30,17 @@ available without androidx/Gradle, and pulling it in would violate
 the no-external-libraries rule):
 
 - **Palette** (`res/values/colors.xml`, dark in `values-night/`):
-  built from the official logo's lavender (`#D6C9FB`).
-  Light: primary deep violet `#5B3DF5`, primary container lavender
-  `#E4DBFF`, surface near-white `#FDFBFF`, on-surface `#1D1B20`,
-  secondary violet `#7C6CF0`, tertiary teal `#00B8A9` (used for the
-  Build action's success states), error `#B3261E`, success `#1B7A3D`.
-  Dark: same brand, surfaces `#141218`, primary lifts to `#D0BCFF`,
-  containers deepen to `#4F378B` — M3 dark-theme inversion.
-- **Shape:** cards and text fields 16dp corners, buttons 24dp
-  (fully rounded), chips fully round. Shape drawables in
-  `res/drawable/bg_*` — no nine-patches, no images.
+  since the 2026-12-09 Stitch redesign the dark palette is the Stitch
+  palette — background/surface `#111317`, containers `#0C0E12` /
+  `#1A1C20` / `#1E2024` / `#282A2E` / `#333539`, primary electric teal
+  `#48F5E2` (on-primary `#003732`), secondary `#5ADACE`, tertiary
+  `#FFD6AA`, success `#4ADE80`, error `#FFB4AB` — and Dark is the
+  default theme (`AppSettings.DEFAULT_THEME`). Light keeps the old
+  violet theme (primary `#5B3DF5`, surface near-white `#FDFBFF`) for
+  users who pick Light in Settings; the Stitch copy target is Dark.
+- **Shape:** cards and text fields 12dp corners, buttons 8dp,
+  dialog 16dp, chips fully round (`dimens.xml`: corner 6/8/12/16/24).
+  Shape drawables in `res/drawable/bg_*` — no nine-patches, no images.
 - **Spacing:** 4dp base unit (`space_1` … `space_12` in `dimens.xml`).
   Screen padding 24dp, card padding 16dp, rows 12dp apart, list
   padding 16dp sides. One scale, used everywhere.
@@ -99,9 +100,12 @@ the no-external-libraries rule):
   cannot be passed to git or the CLI, so a tree the app cannot map
   to a path falls back to manual entry instead of silently breaking
   builds.
-- **Editor caps at 1 MB and refuses binary files** (NUL sniff).
-  Editing is for sources; large/generated files stay out of the
-  editor rather than freezing the UI thread on load.
+- **Editor caps at 1 MB for text editing** (NUL sniff). Since the
+  Stitch redesign binary files are no longer refused outright: images
+  (png/jpg/gif/webp) open in a downsampled viewer and other binaries
+  show an info view (name + size) instead of garbage text. Editing
+  is still for sources; large/generated files stay out of the editor
+  rather than freezing the UI thread on load.
 
 ## Contracts with worker B (verified against the real files)
 
@@ -691,3 +695,131 @@ porcelain/log parsing incl. real `git status`/`git log` output
 from a scratch repo, auth-failure detection, clone-name
 derivation, `isRepo` incl. nested dirs, build-status
 parse/format/byte formatting) — all passing.
+
+## Stitch redesign (2026-12-09, Task B)
+
+The native Java UI now copies the Stitch project "Aixfy — Android
+Code Editor App" (https://stitch.google.com/projects/15703075651849082186)
+same-to-same — layouts + Java, not HTML. Design tokens: Material 3
+dark developer IDE, background/surface `#111317`, primary teal
+`#48F5E2`, radii 6/8/12/16/24, page margin 16dp, Outfit/Geist/Geist
+Mono approximated with system sans-serif + monospace (no bundled
+fonts). No bottom navigation/toolbars anywhere. Motion stays the
+shared 220ms fade+slide transition. Icons are hand-drawn single-path
+vector drawables under `res/drawable/ic_*` (Material-style paths, no
+library, no icon font); where a vector was too fiddly the closest
+system drawable is used instead — none were, all 27 are vectors.
+
+What changed per screen:
+
+- **Home (`activity_main.xml` + `MainActivity.java`):** top bar with
+  the logo + "Aixfy" + settings + overflow icons; a search field
+  that actually filters the project list; the Migrate card
+  (folder_zip icon in a teal-tinted square, "Migrate project" /
+  "Import extension archive (.zip)", upload icon); "PROJECTS" label
+  + mono count; project rows with a 40dp icon square, name, mono
+  timestamp, last-build line, language badge (Kotlin teal,
+  Java amber `#FFD6AA`, Xtend `#5ADACE`) and a chevron; teal + FAB.
+  Kept: the folder-path caption (now a small mono line under the
+  search bar), the overflow menu (Settings / change folder / About),
+  the long-press Git/Terminal menu, the extension logo in the row.
+- **Editor (`activity_editor.xml` + `EditorActivity.java`):** toolbar
+  (back, project name, Save icon, Build/play teal icon, Terminal
+  toggle, overflow menu), left 160dp EXPLORER sidebar with the file
+  tree (expandable folders, create file/folder + delete in the
+  sidebar header, slide open/close via the chevron / show button),
+  tabs row (active tab = surface-container-lowest + 2px teal top
+  border + close), code area on surface-container-lowest `#0C0E12`
+  with Stitch syntax colours (keyword teal, annotation/type amber,
+  string/number secondary teal, comment outline grey), collapsible
+  terminal panel ("BUILD OUTPUT" + "fast build", hidden by default),
+  Problems panel. The bottom extra-keys row is DELETED
+  (`buildExtraKeysRow` / `onExtraKey` / `EXTRA_KEYS` are gone);
+  word/snippet completion (`CompletionHelper`) is kept and now lives
+  in the overflow menu ("Complete word"). The old action row is
+  gone too — Find, Check, Problems, Go to line, Quick Open, Search
+  project, Undo, Redo, Export ZIP all moved into the toolbar
+  overflow menu, features unchanged. Find bar, gutter + line
+  numbers, auto-save pill, tab session restore all kept.
+- **Build Terminal (`TerminalActivity.java` + `TerminalView.java`):**
+  top bar (back + "<Project> — Build" + copy-log icon + Stop +
+  overflow menu), thin 2px progress bar (indeterminate teal while
+  running, 100% on exit), status line (green check + "BUILD
+  SUCCESSFUL"/"BUILD FAILED" + mono timing with two decimals, e.g.
+  `47.99s`), terminal card, output card with the .aix path + size
+  and a Share action (same Downloads/Aixfy copy + dialog as before).
+  The bottom Build/Share bar is DELETED; Build lives in the
+  overflow menu and the editor's play action, Share on the output
+  card. The terminal's extra-keys row is DELETED too (spec section
+  3); history recall and Tab completion still work from a hardware
+  keyboard, and Stop lives in the toolbar. Terminal colours are the
+  Stitch ones (surface `#0C0E12`, input `#1A1C20`, prompt teal).
+  Stop / Clear / Commands / natural-language preview / Problems
+  publishing / BuildStatus recording all kept.
+- **Commands (`CommandsActivity.java`):** toolbar (back +
+  "Commands"), search field, "CLI REFERENCE" label + mono count,
+  one card per command (mono teal name, description, flags/example)
+  with a copy icon button that turns into a green check on copy.
+  All 24 commands from `CommandCatalog` kept; tapping a row still
+  inserts the command into the terminal.
+- **Settings (`SettingsActivity.java`):** grouped cards — Editor
+  (Auto Save switch, Theme picker row showing "Dark (VS Code)",
+  editor font-size slider 11–20 with live "14px" readout), Terminal,
+  System & Diagnostics (Storage permission row with a Granted/Not
+  granted badge, Diagnostics row with "Crash log · N recent events"
+  + chevron), Projects, About. Every pre-existing setting is still
+  there (tab size, line numbers, word wrap, auto-save delay,
+  terminal font, verbosity, resolver, haptics, projects folder,
+  versions); theme/verbosity/resolver are chevron rows opening a
+  picker dialog instead of spinners. `CrashLog.countEvents` counts
+  the "--- " entries for the diagnostics subtitle.
+- **Create dialog (`dialog_create_project.xml` + `MainActivity`):**
+  headline "New extension" + subtitle + close icon, the three
+  fields, and language as a 3-column selectable grid (selected =
+  primary border + primary/15 background + teal text) instead of the
+  Spinner. Same validation + `aixfy create` call.
+- **Migrate (`MigrateActivity.java` + `activity_migrate.xml`, new,
+  declared in the manifest):** archive card (folder_zip icon,
+  filename, size, Change picker), detected-format 3-way grid driven
+  by `ProjectImport.detect` (aixfy/Rush/Fast; template/AI2 highlight
+  none and show `build.xml`), conversion progress bar + checklist
+  driven by the real run, success card ("Migration complete" +
+  "Saved to projects/<name>" + full-width "Open project"). Reuses
+  `ProjectImport` + the CLI migrate path unchanged; the old
+  `MainActivity.runMigrate`/`runCliMigrate` implementation moved
+  here and was removed from MainActivity.
+- **Any file type viewable:** text files edit as before; images open
+  in a viewer (downsampled to max 2048px a side); other binaries show
+  an info view (name, size) instead of garbage. "Runnable" is the
+  toolbar Build action, unchanged — it builds the whole project.
+
+Deliberate deviations from Stitch (features kept over pixels):
+
+- The editor's action-row buttons moved into a toolbar overflow
+  menu instead of disappearing; the terminal's Stop/Commands/Clear
+  live in its toolbar + overflow menu for the same reason.
+- Light theme kept as-is (old violet palette); the Stitch palette
+  is the dark theme and Dark is now the default. A user who had
+  explicitly chosen System before keeps System (the default only
+  applies when no theme was ever stored).
+- The sidebar open/close is an instant toggle (plus the show button
+  in the tabs row), not an animated slide — no per-view animators
+  in this shell by design.
+- The terminal panel in the editor shows a ready line (or the last
+  build's problem count), not a live build log — builds run in
+  `TerminalActivity`, which owns the log.
+- The Migrate format grid highlights none of the three for
+  template/AI2 imports (they are neither aixfy, Rush nor Fast).
+- The editor font-size slider is 11–20 in Settings (Stitch) while
+  `AppSettings` still allows 10–24 programmatically; a stored value
+  outside 11–20 is clamped by the slider's initial position.
+- Icons are hand-drawn vectors, not the Material Symbols font
+  Stitch uses — same glyphs, same 20/24dp sizes, tinted per row.
+
+Verification (same as before, plus the new screen): `aapt2 compile`
++ `aapt2 link` over the whole res tree + manifest, `javac` over
+every shell + termux source against android-36 with the real
+`R.java`, `go build ./...`, and the targeted Go tests. Not
+verifiable in the sandbox: anything on a real phone — the Stitch
+look itself, the sidebar slide, the viewer, the Migrate screen's
+picker, the copy-check feedback. The user's phones are the verdict.
