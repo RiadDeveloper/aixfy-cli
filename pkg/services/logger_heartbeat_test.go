@@ -30,6 +30,29 @@ func TestTaskHeartbeatFiresAfterSilence(t *testing.T) {
 	}
 }
 
+// A silent task must beat REGULARLY, once per interval — not
+// skip beats at random. The heartbeat line used to reset the
+// silence clock itself (logLocked stamps lastLogAt), so the next
+// tick compared against the heartbeat's own print time and
+// randomly skipped (the 2026-12-09 PC log: 1m0s, 1m15s, [90s
+// missing], 1m45s, ...). With a 100ms interval over ~550ms of
+// silence, five ticks fire; require at least four, leaving room
+// for scheduler jitter while still failing the old behaviour,
+// which skipped roughly every other beat.
+func TestTaskHeartbeatFiresRegularly(t *testing.T) {
+	lgr := NewLogger()
+	lgr.hbInterval = 100 * time.Millisecond
+	out := captureStdout(t, func() {
+		lgr.StartTask("Regular task")
+		time.Sleep(550 * time.Millisecond)
+		lgr.StopTask(true)
+	})
+	n := strings.Count(out, "Still working: Regular task")
+	if n < 4 {
+		t.Fatalf("heartbeat fired only %d times in ~550ms at a 100ms interval, want at least 4: %q", n, out)
+	}
+}
+
 // A task that keeps logging must never get a heartbeat line stapled
 // onto its own output: every logged line resets the silence clock.
 func TestTaskHeartbeatSilentWhenLogging(t *testing.T) {

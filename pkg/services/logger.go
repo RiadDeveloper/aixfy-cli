@@ -395,7 +395,18 @@ func (l *Logger) taskHeartbeatLoop(stop <-chan struct{}, done chan<- struct{}) {
 				continue
 			}
 			msg := fmt.Sprintf("Still working: %s (%s elapsed)", l.taskTitle, tick.Sub(l.taskStart).Round(time.Second))
+			// The heartbeat line itself must not reset the silence
+			// clock: logLocked stamps lastLogAt with now, and the
+			// next tick would then compare against the heartbeat's
+			// own print time — a razor's-edge comparison that
+			// randomly skipped beats (1m0s, 1m15s, [90s missing],
+			// 1m45s, ... on the 2026-12-09 PC log). Restore the
+			// pre-heartbeat value, so beats fire every interval
+			// while the task stays silent; a real log line still
+			// resets the clock through logLocked as before.
+			prevLogAt := l.lastLogAt
 			l.logLocked(msg)
+			l.lastLogAt = prevLogAt
 			l.mu.Unlock()
 		}
 	}
