@@ -104,6 +104,39 @@ func TestTaskHeartbeatStopsAtStopTask(t *testing.T) {
 	}
 }
 
+// ProgressThrottled on a pipe prints a full line, but at most
+// once per interval: rapid calls collapse to the first line, and
+// the next line only appears after the interval passes. No \r
+// ever leaks into piped output, and the final ProgressDone line
+// still lands.
+func TestProgressThrottledPiped(t *testing.T) {
+	lgr := NewLogger()
+	lgr.pipedProgressInterval = 50 * time.Millisecond
+	out := captureStdout(t, func() {
+		lgr.ProgressThrottled("Downloading 1/4 files")
+		lgr.ProgressThrottled("Downloading 2/4 files")
+		lgr.ProgressThrottled("Downloading 3/4 files")
+		time.Sleep(60 * time.Millisecond)
+		lgr.ProgressThrottled("Downloading 4/4 files")
+		lgr.ProgressDone("Downloaded 4 files")
+	})
+	if !strings.Contains(out, "Downloading 1/4 files") {
+		t.Fatalf("first throttled line missing: %q", out)
+	}
+	if strings.Contains(out, "Downloading 2/4 files") || strings.Contains(out, "Downloading 3/4 files") {
+		t.Fatalf("throttled lines leaked within the interval: %q", out)
+	}
+	if !strings.Contains(out, "Downloading 4/4 files") {
+		t.Fatalf("line after the interval missing: %q", out)
+	}
+	if !strings.Contains(out, "Downloaded 4 files") {
+		t.Fatalf("final summary missing: %q", out)
+	}
+	if strings.Contains(out, "\r") {
+		t.Fatalf("carriage return leaked into piped output: %q", out)
+	}
+}
+
 // Progress lines are a TTY-only feature: under test stdout is a
 // pipe, so LiveProgress is false, Progress prints nothing, and
 // ProgressDone degrades to a plain log line.

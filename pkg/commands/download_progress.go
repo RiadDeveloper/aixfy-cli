@@ -18,10 +18,12 @@ import (
 //
 // On a TTY it renders one live summary line, refreshed at most
 // ~5 times a second through Logger.Progress (a \r rewrite, no
-// ANSI erase, so it works on cmd.exe). On a pipe it prints one
-// line per file when it starts and one when it finishes, like
-// the old "Downloaded <coord>" lines — nothing scrolls past
-// unread, and nothing leaks \r into a log file.
+// ANSI erase, so it works on cmd.exe). On a pipe it prints the
+// same single summary line, throttled to one full line every ~2s
+// through Logger.ProgressThrottled — never one line per file, so
+// piped output and the app's line-by-line terminal stay readable.
+// The final summary is one line on both forms; a warm sync
+// (nothing downloaded) prints nothing at all.
 type downloadTracker struct {
 	mu sync.Mutex
 
@@ -80,9 +82,6 @@ func (t *downloadTracker) progress(coord, fileName string, downloaded, total int
 	if !f.started {
 		f.started = true
 		f.start = time.Now()
-		if !t.live {
-			t.lgr.Info(fmt.Sprintf("Downloading %s (%d/%d)", fileName, len(t.order), t.totalFiles))
-		}
 	}
 	f.download = downloaded
 	if total >= 0 && f.total != total {
@@ -121,14 +120,6 @@ func (t *downloadTracker) downloaded(coord string) {
 	f.finished = true
 	t.doneFiles++
 	t.doneSize = t.sumDownloadedLocked()
-	if !t.live {
-		if f.download > 0 {
-			t.lgr.Info(fmt.Sprintf("Downloaded %s (%s, %s)", coord, formatBytes(f.download), time.Since(f.start).Round(100*time.Millisecond)))
-		} else {
-			t.lgr.Info("Downloaded " + coord)
-		}
-		return
-	}
 	t.renderLocked()
 }
 
@@ -157,12 +148,16 @@ func (t *downloadTracker) finish() {
 	t.lgr.Info(summary)
 }
 
-// renderLocked refreshes the live summary line, at most ~5 times
-// a second — the resolver already throttles its events to ~100ms
-// per file, and eight files at once would still flood the
-// terminal without this second throttle. No-op off a TTY.
+// renderLocked refreshes the live summary line: on a TTY at most
+// ~5 times a second — the resolver already throttles its events
+// to ~100ms per file, and eight files at once would still flood
+// the terminal without this second throttle — and on a pipe
+// through Logger.ProgressThrottled, which prints a full line at
+// most once per ~2s. No per-file lines anywhere: the one summary
+// line is the whole download display.
 func (t *downloadTracker) renderLocked() {
 	if !t.live {
+		t.lgr.ProgressThrottled(t.summaryLocked())
 		return
 	}
 	now := time.Now()
@@ -174,9 +169,10 @@ func (t *downloadTracker) renderLocked() {
 }
 
 // summaryLocked builds the live line: counts and bytes first, then
-// up to three in-flight files with their percent, then "+N more".
+// the speed, then up to three in-flight files with their percent,
+// then "+N more".
 //
-//	Downloading 3/7 files · 5.1/12.3 MB (41%) · play-services-ads-lite-25.5.0.aar 47% · gson-2.10.1.jar 82%
+//	Downloading 3/7 files · 5.1/12.3 MB (41%) · 420 KB/s · play-services-ads-lite-25.5.0.aar 47% · gson-2.10.1.jar 82%
 func (t *downloadTracker) summaryLocked() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Downloading %d/%d files", t.doneFiles, t.totalFiles)
@@ -188,6 +184,11 @@ func (t *downloadTracker) summaryLocked() string {
 		fmt.Fprintf(&b, " · %s/%s (%d%%)", formatBytes(t.doneSize), formatBytes(t.totalSize), pct)
 	} else if t.doneSize > 0 {
 		fmt.Fprintf(&b, " · %s", formatBytes(t.doneSize))
+	}
+	// Speed over the phase so far (omitted in the first ~100ms,
+	// when the division would be meaningless noise).
+	if elapsed := time.Since(t.started); elapsed >= 100*time.Millisecond && t.doneSize > 0 {
+		fmt.Fprintf(&b, " · %s/s", formatBytes(t.doneSize*int64(time.Second)/int64(elapsed)))
 	}
 	active := 0
 	shown := 0

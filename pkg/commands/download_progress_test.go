@@ -78,6 +78,42 @@ func TestDownloadTrackerFinish(t *testing.T) {
 	}
 }
 
+// Piped output gets ONE throttled progress line for the whole
+// download, never one line per file: twenty progress events in
+// quick succession collapse to a single "Downloading ..." line,
+// no per-file "Downloading <file> (n/N)" start line and no
+// per-file "Downloaded <coord>" finish line ever appear, and the
+// one final summary still lands. (The 2026-12-09 PC log drowned
+// in 209 per-file lines; the single throttled line replaces them.)
+func TestDownloadTrackerPipedNoPerFileLines(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newDownloadTracker(lgr, 4)
+	out := captureStdout(t, func() {
+		for i := 0; i < 20; i++ {
+			tr.progress("com.example:a:1.0", "a-1.0.jar", int64(100*(i+1)), 2000)
+			tr.progress("com.example:b:1.0", "b-1.0.jar", int64(50*(i+1)), 1000)
+		}
+		tr.downloaded("com.example:a:1.0")
+		tr.downloaded("com.example:b:1.0")
+		tr.finish()
+	})
+	if strings.Contains(out, "Downloading a-1.0.jar (") || strings.Contains(out, "Downloading b-1.0.jar (") {
+		t.Fatalf("per-file start line leaked into piped output: %q", out)
+	}
+	if strings.Contains(out, "Downloaded com.example:a:1.0") || strings.Contains(out, "Downloaded com.example:b:1.0") {
+		t.Fatalf("per-file finish line leaked into piped output: %q", out)
+	}
+	if n := strings.Count(out, "Downloading "); n != 1 {
+		t.Fatalf("want exactly 1 throttled progress line, got %d in %q", n, out)
+	}
+	if !strings.Contains(out, "Downloaded 2 files") {
+		t.Fatalf("final summary missing from piped output: %q", out)
+	}
+	if strings.Contains(out, "\r") {
+		t.Fatalf("carriage return leaked into piped output: %q", out)
+	}
+}
+
 // Parallel downloads are actually parallel: four jars that each
 // take 400ms on the server must land in well under the 1.6s a
 // sequential sync would need, with every artifact file filled in.

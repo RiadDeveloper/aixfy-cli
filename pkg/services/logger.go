@@ -55,6 +55,15 @@ type Logger struct {
 	// rewrites with spaces so no ANSI erase is needed, and the
 	// next Log ends the line before printing.
 	progressLen int
+	// lastPipedProgressAt is the last time a throttled progress
+	// line was printed on a pipe (see ProgressThrottled):
+	// piped output gets a full line, never a \r rewrite, and at
+	// most one every pipedProgressInterval.
+	lastPipedProgressAt time.Time
+	// pipedProgressInterval overrides the piped progress throttle
+	// (tests only — production always uses
+	// defaultPipedProgressInterval).
+	pipedProgressInterval time.Duration
 	// JSON, when true, makes Log/StartTask/StopTask emit one JSON
 	// object per line instead of human text — the machine-readable
 	// output mode for the Android app's log parser
@@ -517,6 +526,13 @@ func (l *Logger) LiveProgress() bool {
 	return !l.Discard && !l.JSON && stdoutIsTTY()
 }
 
+// defaultPipedProgressInterval is the fastest a throttled
+// progress line may repeat on piped output: one full line every
+// ~2s. A pipe (or the Android app, which reads line by line) can
+// never show a \r rewrite, so the progress display degrades to
+// these spaced full lines instead of the per-file flood.
+const defaultPipedProgressInterval = 2 * time.Second
+
 // Progress rewrites the current terminal line in place with msg
 // (carriage return, no newline): the live download summary. A
 // no-op unless LiveProgress. The line is padded with spaces to
@@ -539,6 +555,37 @@ func (l *Logger) Progress(msg string) {
 	l.progressLen = r
 }
 
+// ProgressThrottled renders one progress line in the form the
+// output can show: on a TTY it rewrites the line in place
+// (Progress — the caller throttles that to ~5/s); on a pipe it
+// prints a full line, but at most once per ~2s, so a download
+// never floods piped output or the app's line-by-line terminal
+// with a line per file. In JSON mode the line is one JSON object,
+// throttled the same way. A discarding logger prints nothing.
+// The first call in a phase always prints; ProgressDone resets
+// the throttle so the next phase starts fresh.
+func (l *Logger) ProgressThrottled(msg string) {
+	if l.Discard {
+		return
+	}
+	if l.LiveProgress() {
+		l.Progress(msg)
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	interval := l.pipedProgressInterval
+	if interval <= 0 {
+		interval = defaultPipedProgressInterval
+	}
+	now := time.Now()
+	if !l.lastPipedProgressAt.IsZero() && now.Sub(l.lastPipedProgressAt) < interval {
+		return
+	}
+	l.lastPipedProgressAt = now
+	l.logLocked(msg)
+}
+
 // ProgressDone ends a live progress line (if one is on screen) and
 // prints msg as a normal log line. When no live line is active it
 // just logs — so callers do not need to track which form they used.
@@ -548,6 +595,7 @@ func (l *Logger) ProgressDone(msg string) {
 		fmt.Print("\r" + strings.Repeat(" ", l.progressLen) + "\r")
 		l.progressLen = 0
 	}
+	l.lastPipedProgressAt = time.Time{}
 	l.mu.Unlock()
 	l.Log(msg)
 }
