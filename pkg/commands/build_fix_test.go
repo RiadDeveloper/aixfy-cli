@@ -1216,6 +1216,39 @@ func TestGetJavaMajorVersionEA(t *testing.T) {
 	}
 }
 
+// TestGetJavaMajorVersionCached: the `java -version` probe spawns a
+// whole JVM, and a Kotlin build asks for the major twice (kotlinc,
+// desugarer) — on the phone each probe is a cold JVM start through
+// the jvm-runner. The first call probes; the second must answer
+// from the cache even after the JDK behind it breaks (a re-probe
+// would fail here), because the JDK cannot change mid-build.
+func TestGetJavaMajorVersionCached(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := services.NewFileService(dir, services.NewLogger())
+	if err != nil {
+		t.Fatalf("NewFileService: %v", err)
+	}
+	fs.SetJavaHome(fakeEAJava(t, "17.0.9"))
+	bc := &BuildCommand{fs: fs, lgr: services.NewLogger()}
+	got, err := bc.getJavaMajorVersionE()
+	if err != nil || got != 17 {
+		t.Fatalf("first getJavaMajorVersionE = %d, %v — want 17, nil", got, err)
+	}
+	// Swap in a JDK whose probe fails outright: a cached answer
+	// must survive it, an uncached one would error here.
+	badDir := t.TempDir()
+	badBin := filepath.Join(badDir, "bin")
+	if err := os.MkdirAll(badBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeFakeExe(t, badBin, "java", fakeExeBehavior{ExitCode: 1})
+	fs.SetJavaHome(badDir)
+	got, err = bc.getJavaMajorVersionE()
+	if err != nil || got != 17 {
+		t.Fatalf("second getJavaMajorVersionE = %d, %v — want cached 17, nil", got, err)
+	}
+}
+
 // TestListSourceFilesFollowsSymlinkedSubdir (A-P2-7): a symlinked
 // src/ subdir must have its sources collected — WalkDir never
 // follows symlinked dirs, so they used to be silently skipped and

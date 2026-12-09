@@ -164,6 +164,14 @@ type BuildCommand struct {
 	// times per D8/shrinker step, and the listing alone dominates
 	// the scan once hashing goes lazy.
 	jarClassCache map[string]jarClassScan
+	// javaMajorVersion caches the `java -version` probe (see
+	// getJavaMajorVersionE): the probe spawns a whole JVM, and a
+	// Kotlin build asks for the major twice (kotlinc, desugarer)
+	// — on the phone each probe is a cold JVM start through the
+	// jvm-runner. The JDK cannot change mid-build, so one probe
+	// per build is enough; a failed probe is never cached.
+	javaMajorVersion   int
+	javaMajorVersionOK bool
 	// heldLogLine holds one subprocess output line that may be the
 	// header of a multi-line R8 diagnostic (see logLine): it is
 	// printed unless the next line turns out to be known R8 noise,
@@ -6786,6 +6794,14 @@ func writeArgsFile(path string, args []string) error {
 // desugarer need on JDK 9+, and the build then failed later with a
 // cryptic module error instead of saying the JDK could not be read.
 func (bc *BuildCommand) getJavaMajorVersionE() (int, error) {
+	// Cached per build: the probe spawns a whole JVM (`java
+	// -version`), and the Kotlin path asks twice per build
+	// (kotlinc, desugarer) — on the phone each probe is a cold
+	// JVM start through the jvm-runner. The JDK cannot change
+	// mid-build, so the second probe would only repeat the first.
+	if bc.javaMajorVersionOK {
+		return bc.javaMajorVersion, nil
+	}
 	// The probe goes through ProcessRunner, not exec.Command
 	// directly: on Android `java` is the jvm-runner, and the
 	// runner's argv translation (plus its -version handling)
@@ -6811,22 +6827,28 @@ func (bc *BuildCommand) getJavaMajorVersionE() (int, error) {
 		return 0, fmt.Errorf("could not parse a version from %s -version output: %q", bc.javaExe(), output)
 	}
 	verStr := output[start : start+end]
+	var major int
 	if strings.HasPrefix(verStr, "1.") {
 		parts := strings.Split(verStr, ".")
 		if len(parts) > 1 {
 			if v, err := leadingMajor(parts[1]); err == nil {
-				return v, nil
+				major = v
 			}
 		}
 	} else {
 		parts := strings.Split(verStr, ".")
 		if len(parts) > 0 {
 			if v, err := leadingMajor(parts[0]); err == nil {
-				return v, nil
+				major = v
 			}
 		}
 	}
-	return 0, fmt.Errorf("could not parse Java version %q from %s -version", verStr, bc.javaExe())
+	if major == 0 {
+		return 0, fmt.Errorf("could not parse Java version %q from %s -version", verStr, bc.javaExe())
+	}
+	bc.javaMajorVersion = major
+	bc.javaMajorVersionOK = true
+	return major, nil
 }
 
 // leadingMajor parses the major version out of one dotted version
