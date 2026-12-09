@@ -900,3 +900,53 @@ func TestDesugarLibsRequiredForGOOS(t *testing.T) {
 		}
 	}
 }
+
+// TestDeepValidJarFilesParallel: doctor deep-validates ~100 jars;
+// the parallel validator must agree with the sequential check on
+// every file and keep input order — a corrupt jar in the middle
+// must not be masked, skipped, or reported at another position.
+func TestDeepValidJarFilesParallel(t *testing.T) {
+	dir := t.TempDir()
+	good1 := filepath.Join(dir, "good1.jar")
+	good2 := filepath.Join(dir, "good2.jar")
+	big := make([]byte, 4096)
+	for i := range big {
+		big[i] = byte('A' + i%26)
+	}
+	writeZipWithEntry(t, good1, "a/A.class", big)
+	writeZipWithEntry(t, good2, "b/B.class", []byte{0xCA, 0xFE, 0xBA, 0xBE, 4, 5, 6})
+	// Corrupt the body of a copy: same size, headers and central
+	// directory intact, one compressed byte flipped — the shallow
+	// check passes it, the deep check must fail it. The data
+	// starts after the 30-byte local header plus the name and
+	// extra fields (lengths at offsets 26 and 28).
+	raw, err := os.ReadFile(good1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrupt := filepath.Join(dir, "corrupt.jar")
+	nameLen := int(raw[26]) | int(raw[27])<<8
+	extraLen := int(raw[28]) | int(raw[29])<<8
+	raw[30+nameLen+extraLen+5] ^= 0xFF
+	if err := os.WriteFile(corrupt, raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	notZip := filepath.Join(dir, "notajar.jar")
+	if err := os.WriteFile(notZip, []byte("this is not a jar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{good1, corrupt, good2, notZip, filepath.Join(dir, "missing.jar")}
+	got := deepValidJarFiles(paths)
+	want := []bool{true, false, true, false, false}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("deepValidJarFiles(%s)[%d] = %v, want %v (full: %v)", filepath.Base(paths[i]), i, got[i], want[i], got)
+		}
+		if got[i] != isDeepValidJarFile(paths[i]) {
+			t.Fatalf("parallel result for %s disagrees with the sequential check", paths[i])
+		}
+	}
+	if got := deepValidJarFiles(nil); len(got) != 0 {
+		t.Fatalf("deepValidJarFiles(nil) = %v, want empty", got)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"aixfy/pkg/config"
@@ -593,15 +594,29 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 		{"Android runtime jar", d.lib.AndroidJarPath, "Restore the tool tree from git."},
 	}
 
+	// Resolve every jar first, then deep-validate the resolved
+	// ones in parallel (deepValidJarFiles): each validation
+	// decompresses the whole jar, and sequential it cost doctor
+	// ~8s. The checks are emitted in list order afterwards, so
+	// the output is identical to the sequential version.
 	var checks []doctorCheck
-	for _, j := range jars {
+	pending := make([]doctorCheck, len(jars))
+	var toValidate []string
+	var validateIdx []int
+	for i, j := range jars {
 		path, err := j.resolve()
 		if err != nil {
-			checks = append(checks, doctorCheck{j.name, "fail", jarResolveDetail(err), j.fix})
+			pending[i] = doctorCheck{j.name, "fail", jarResolveDetail(err), j.fix}
 			continue
 		}
-		checks = append(checks, d.checkJarFile(j.name, path, j.fix))
+		toValidate = append(toValidate, path)
+		validateIdx = append(validateIdx, i)
 	}
+	valid := deepValidJarFiles(toValidate)
+	for k, i := range validateIdx {
+		pending[i] = d.checkJarFileValid(jars[i].name, toValidate[k], jars[i].fix, valid[k])
+	}
+	checks = append(checks, pending...)
 
 	// Xtend compiler jar (B-R3): one of the seven own jars, but
 	// doctor never checked it — a tampered driver passed
@@ -635,8 +650,9 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 		}
 	} else {
 		bad := false
-		for _, p := range pgJars {
-			if !isDeepValidJarFile(p) {
+		valid := deepValidJarFiles(pgJars)
+		for i, p := range pgJars {
+			if !valid[i] {
 				checks = append(checks, doctorCheck{"ProGuard jars", "fail", filepath.Base(p) + " is not a valid jar", "Restore optimizers/proguard/ from git."})
 				bad = true
 				break
@@ -674,12 +690,13 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 			checks = append(checks, doctorCheck{"Runtime jars", "fail", "none found", "Restore runtime/ from git."})
 		} else {
 			bad := ""
-			for _, p := range jars {
+			valid := deepValidJarFiles(jars)
+			for i, p := range jars {
 				if isLFSpointerFile(p) {
 					bad = filepath.Base(p) + " is a Git LFS pointer, not the real jar"
 					break
 				}
-				if !isDeepValidJarFile(p) {
+				if !valid[i] {
 					bad = filepath.Base(p) + " is not a valid jar file"
 					break
 				}
@@ -720,12 +737,13 @@ func (d *DoctorCommand) checkToolJars() []doctorCheck {
 			checks = append(checks, doctorCheck{"Bundled AARs", "warn", "none found", "Restore tools/apk-aars/ from git."})
 		} else {
 			bad := ""
-			for _, p := range aars {
+			valid := deepValidJarFiles(aars)
+			for i, p := range aars {
 				if isLFSpointerFile(p) {
 					bad = filepath.Base(p) + " is a Git LFS pointer, not the real AAR"
 					break
 				}
-				if !isDeepValidJarFile(p) {
+				if !valid[i] {
 					bad = filepath.Base(p) + " is not a valid jar file"
 					break
 				}
@@ -837,6 +855,14 @@ func jarResolveDetail(err error) string {
 }
 
 func (d *DoctorCommand) checkJarFile(name, path, fix string) doctorCheck {
+	return d.checkJarFileValid(name, path, fix, isDeepValidJarFile(path))
+}
+
+// checkJarFileValid is checkJarFile with the deep validation
+// already done: checkToolJars validates all its jars in parallel
+// (deepValidJarFiles) and then emits the per-jar checks in order
+// through this, so the output order never changes.
+func (d *DoctorCommand) checkJarFileValid(name, path, fix string, valid bool) doctorCheck {
 	if isLFSpointerFile(path) {
 		return doctorCheck{name, "fail", filepath.Base(path) + " is a Git LFS pointer, not the real jar", "Run `git lfs pull` to download it."}
 	}
@@ -844,7 +870,7 @@ func (d *DoctorCommand) checkJarFile(name, path, fix string) doctorCheck {
 	// verified), not the header+bounds check — a jar whose entry
 	// bytes were corrupted in place passes the shallow check and
 	// must fail here, so the R-22 invalid-jar filter refuses it.
-	if !isDeepValidJarFile(path) {
+	if !valid {
 		return doctorCheck{name, "fail", filepath.Base(path) + " is not a valid jar file", fix}
 	}
 	info, err := os.Stat(path)
@@ -853,6 +879,49 @@ func (d *DoctorCommand) checkJarFile(name, path, fix string) doctorCheck {
 		size = fmt.Sprintf(" (%.1f KB)", float64(info.Size())/1024)
 	}
 	return doctorCheck{name, "ok", filepath.Base(path) + size, ""}
+}
+
+// deepValidJarFiles deep-validates every path in parallel and
+// returns one bool per path, in input order. Doctor deep-checks
+// ~100 jars (tool jars, 82 runtime jars, ProGuard jars, bundled
+// AARs); sequential, the CRC/decompression passes cost ~8s of
+// single-core time, while the checks are independent and
+// read-only — parallel they track the core count (the phone has
+// 8). Workers are capped at 8 so a many-core machine does not
+// open a hundred jars at once. Callers scan the results in input
+// order, so the first bad jar named is the same one as before.
+func deepValidJarFiles(paths []string) []bool {
+	out := make([]bool, len(paths))
+	if len(paths) == 0 {
+		return out
+	}
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(paths) {
+		workers = len(paths)
+	}
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				out[i] = isDeepValidJarFile(paths[i])
+			}
+		}()
+	}
+	for i := range paths {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	return out
 }
 
 // checkToolJarVersions probes what existence/zip-validity cannot: the
