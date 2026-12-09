@@ -1012,7 +1012,7 @@ func (bc *BuildCommand) relocateAarClasses(plan repackagePlan, cfg *config.Confi
 	}
 	inJar := filepath.Join(plan.extracted, "classes.jar")
 	relocatedJar := filepath.Join(workDir, stem+".relocated.jar")
-	args := []string{"-jar", relocatorJar, inJar, relocatedJar, specPath}
+	args := append(fastJVMArgs(), "-jar", relocatorJar, inJar, relocatedJar, specPath)
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	// Token "relocator": the relocator jar's main validates it.
 	if err := pr.RunExecutableWithToken(bc.javaExe(), args, nil, jarsecurity.JarIDRelocator); err != nil {

@@ -120,11 +120,11 @@ func (bc *BuildCommand) runStripTool(jarPath string, extraArgs ...string) error 
 			}
 			pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 			cp := asmJar + string(filepath.ListSeparator) + classDir
-			args := []string{
+			args := append(fastJVMArgs(),
 				"-cp", cp,
 				"StripDebug",
 				jarPath,
-			}
+			)
 			args = append(args, extraArgs...)
 			// A4-L2: kotlin-reflect can ship whole (shared_deps,
 			// resource AARs shipped as-is) without merging — the
@@ -151,11 +151,11 @@ func (bc *BuildCommand) runStripTool(jarPath string, extraArgs ...string) error 
 	defer os.Remove(javaFile)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	args := []string{
+	args := append(fastJVMArgs(),
 		"-cp", asmJar,
 		javaFile,
 		jarPath,
-	}
+	)
 	args = append(args, extraArgs...)
 	// A4-L2: see the precompiled branch above.
 	args = append(args, bc.refOnlyJars...)

@@ -135,7 +135,7 @@ func (bc *BuildCommand) relocateArtJar(artJarPath string, cfg *config.Config) er
 	}
 
 	outPath := artJarPath + ".relocated"
-	args := []string{"-jar", relocatorJar, artJarPath, outPath, specPath}
+	args := append(fastJVMArgs(), "-jar", relocatorJar, artJarPath, outPath, specPath)
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	// Token "relocator": the relocator jar's main validates it.
 	if err := pr.RunExecutableWithToken(bc.javaExe(), args, nil, jarsecurity.JarIDRelocator); err != nil {

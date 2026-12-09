@@ -1249,6 +1249,28 @@ func TestGetJavaMajorVersionCached(t *testing.T) {
 	}
 }
 
+// TestFastJVMArgsAndroid: -XX:TieredStopAtLevel=1 must reach the
+// JVM on the phone too — the jvm-runner passes `-XX:` options
+// through as JNI options (is_jvm_option in
+// aixfy-jvm-runner/jvm_runner.c), so a `java` invocation gets
+// C1-only exactly like on desktop. Only the -J javac form stays
+// Android-blocked: the runner runs javac in-process as
+// com.sun.tools.javac.Main, which would reject -J flags.
+func TestFastJVMArgsAndroid(t *testing.T) {
+	if got := fastJVMArgs(); len(got) != 1 || got[0] != "-XX:TieredStopAtLevel=1" {
+		t.Fatalf("fastJVMArgs() = %q, want [-XX:TieredStopAtLevel=1]", got)
+	}
+	if got := fastJavacArgsForGOOS("android"); got != nil {
+		t.Fatalf("fastJavacArgsForGOOS(android) = %q, want nil (javac runs in-process as Main)", got)
+	}
+	if got := fastJavacArgsForGOOS("linux"); len(got) != 1 || got[0] != "-J-XX:TieredStopAtLevel=1" {
+		t.Fatalf("fastJavacArgsForGOOS(linux) = %q, want [-J-XX:TieredStopAtLevel=1]", got)
+	}
+	if got := fastJavacArgsForGOOS("windows"); len(got) != 1 || got[0] != "-J-XX:TieredStopAtLevel=1" {
+		t.Fatalf("fastJavacArgsForGOOS(windows) = %q, want [-J-XX:TieredStopAtLevel=1]", got)
+	}
+}
+
 // TestListSourceFilesFollowsSymlinkedSubdir (A-P2-7): a symlinked
 // src/ subdir must have its sources collected — WalkDir never
 // follows symlinked dirs, so they used to be silently skipped and

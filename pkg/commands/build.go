@@ -2112,26 +2112,38 @@ func (bc *BuildCommand) javaLangArgs(cfg *config.Config) []string {
 }
 
 // fastJVMArgs are the JVM flags for short-lived compiler JVMs
-// (javac, D8, kotlinc, Xtend, desugarer): -XX:TieredStopAtLevel=1
-// stops the JIT at C1. A compiler JVM never runs long enough for
-// C2 to pay back, and the flag roughly halves a cold javac
-// (measured on the sandbox: the pre-pass went 1.66s -> 0.80s).
-// R8/ProGuard are long-lived and keep the default tiers. Desktop
-// only: on Android the jvm-runner translates javac calls into
-// com.sun.tools.javac.Main, which would reject the -J form of the
-// flag, so no flag is added there at all.
+// (D8, kotlinc, Xtend, desugarer, strip tool, deannotate,
+// obfuscate-strings, relocator): -XX:TieredStopAtLevel=1 stops the
+// JIT at C1. A compiler JVM never runs long enough for C2 to pay
+// back, and the flag roughly halves a cold javac (measured on the
+// sandbox: the pre-pass went 1.66s -> 0.80s). R8/ProGuard are
+// long-lived and keep the default tiers.
+// The flag applies on Android too: the jvm-runner passes `-XX:`
+// options through to the JVM as JNI options (is_jvm_option in
+// aixfy-jvm-runner/jvm_runner.c), so a `java` invocation on the
+// phone gets C1-only exactly like on desktop. Only the -J javac
+// form is Android-blocked (see fastJavacArgs): in javac mode the
+// runner translates the call into com.sun.tools.javac.Main, and a
+// -J flag would reach Main as a javac argument.
 func fastJVMArgs() []string {
-	if runtime.GOOS == "android" {
-		return nil
-	}
 	return []string{"-XX:TieredStopAtLevel=1"}
 }
 
-// fastJavacArgs is fastJVMArgs in the -J form javac takes.
+// fastJavacArgs is fastJVMArgs in the -J form javac takes. Android
+// stays excluded: the jvm-runner runs javac in-process as
+// com.sun.tools.javac.Main, which would reject the -J form, so no
+// flag is added there at all.
 func fastJavacArgs() []string {
-	args := fastJVMArgs()
-	out := make([]string, 0, len(args))
-	for _, a := range args {
+	return fastJavacArgsForGOOS(runtime.GOOS)
+}
+
+// fastJavacArgsForGOOS is fastJavacArgs for a named GOOS.
+func fastJavacArgsForGOOS(goos string) []string {
+	if goos == "android" {
+		return nil
+	}
+	out := make([]string, 0, len(fastJVMArgs()))
+	for _, a := range fastJVMArgs() {
 		out = append(out, "-J"+a)
 	}
 	return out
@@ -6655,11 +6667,11 @@ public class Deannotate {
 			}
 			pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 			cp := desugarJar + string(filepath.ListSeparator) + asmJar + string(filepath.ListSeparator) + classDir
-			args := []string{
+			args := append(fastJVMArgs(),
 				"-cp", cp,
 				"Deannotate",
 				sourcesJarPath,
-			}
+			)
 			return pr.RunExecutable(bc.javaExe(), args, env)
 		}
 	}
@@ -6679,11 +6691,11 @@ public class Deannotate {
 	defer os.Remove(javaFile)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	args := []string{
-		"-cp", desugarJar + string(filepath.ListSeparator) + asmJar,
+	args := append(fastJVMArgs(),
+		"-cp", desugarJar+string(filepath.ListSeparator)+asmJar,
 		javaFile,
 		sourcesJarPath,
-	}
+	)
 
 	return pr.RunExecutable(bc.javaExe(), args, env)
 }

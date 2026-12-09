@@ -60,11 +60,11 @@ func (bc *BuildCommand) obfuscateStrings(sourcesJarPath string, cfg *config.Conf
 			}
 			pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 			cp := asmJar + string(filepath.ListSeparator) + classDir
-			args := []string{
+			args := append(fastJVMArgs(),
 				"-cp", cp,
 				"ObfuscateStrings",
 				sourcesJarPath,
-			}
+			)
 			return pr.RunExecutable(bc.javaExe(), args, env)
 		}
 	}
@@ -84,11 +84,11 @@ func (bc *BuildCommand) obfuscateStrings(sourcesJarPath string, cfg *config.Conf
 	defer os.Remove(javaFile)
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
-	args := []string{
+	args := append(fastJVMArgs(),
 		"-cp", asmJar,
 		javaFile,
 		sourcesJarPath,
-	}
+	)
 
 	return pr.RunExecutable(bc.javaExe(), args, env)
 }
