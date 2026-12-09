@@ -149,6 +149,22 @@ func (l *Logger) Dbg(msg string) {
 	}
 }
 
+// MarkActivity records that the running task produced output even
+// though nothing was printed: a subprocess line folded away as
+// known noise (see BuildCommand.logLine) still means the child is
+// alive, so the heartbeat's silence clock must not pretend the
+// task went quiet — otherwise the fold itself manufactures a
+// "Still working" line next to the child's own heartbeat. A stuck
+// child prints nothing, so a genuinely silent task still beats.
+func (l *Logger) MarkActivity() {
+	if l.Discard {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lastLogAt = time.Now()
+}
+
 func (l *Logger) Info(msg string) {
 	l.Log(msg, color.CyanString("ℹ info  "))
 }

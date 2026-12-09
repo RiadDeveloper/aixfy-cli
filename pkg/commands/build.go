@@ -377,9 +377,13 @@ func (bc *BuildCommand) logLine(line string) {
 	// KotlinCompiler.kt:78), the desugarer's input/output paths,
 	// and the StripDebug tool's metadata byte counts. Demoted to
 	// debug: the task lines already say each step ran, and -v
-	// still shows the detail.
+	// still shows the detail. The line still marks the task
+	// active (see MarkActivity): the child is alive and talking,
+	// so folding it must not manufacture a "Still working" line
+	// next to the child's own heartbeat.
 	if isFoldedBuildChatter(line) {
 		bc.lgr.Dbg(line)
+		bc.lgr.MarkActivity()
 		return
 	}
 	bc.emitLogLine(line)
@@ -389,7 +393,10 @@ func (bc *BuildCommand) logLine(line string) {
 // chatter (see logLine): exact shapes only, so a real message that
 // happens to contain one of the phrases still prints.
 func isFoldedBuildChatter(line string) bool {
-	trimmed := strings.TrimSpace(line)
+	// AixfyC logs through its own logger ("info  Picked ..."),
+	// so strip one level prefix before matching — the same strip
+	// logLine uses for the R8 header shape check.
+	trimmed := strings.TrimSpace(stripLogLevelPrefix(line))
 	if strings.HasPrefix(trimmed, "Starting clean-room desugaring of: ") ||
 		strings.HasPrefix(trimmed, "Desugaring completed successfully. Output written to: ") ||
 		strings.HasPrefix(trimmed, "Dropped kotlin.Metadata from ") ||

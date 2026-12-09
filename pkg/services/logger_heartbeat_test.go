@@ -108,6 +108,34 @@ func TestTaskHeartbeatStopsAtStopTask(t *testing.T) {
 	}
 }
 
+// A task that stays alive only through folded output must never
+// get a heartbeat line either: MarkActivity records that output
+// without printing it, so the silence clock sees the child
+// talking. The interval is 100ms against a mark every 20ms, so a
+// beat needs a full 100ms scheduling stall to fire — the same
+// margin as the logging twin above.
+func TestTaskHeartbeatSilentWhenMarkedActive(t *testing.T) {
+	lgr := NewLogger()
+	lgr.hbInterval = 100 * time.Millisecond
+	out := captureStdout(t, func() {
+		lgr.StartTask("Folded task")
+		stop := time.After(300 * time.Millisecond)
+		for {
+			select {
+			case <-stop:
+				lgr.StopTask(true)
+				return
+			default:
+				lgr.MarkActivity()
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+	})
+	if strings.Contains(out, "Still working") {
+		t.Fatalf("heartbeat fired on a task kept alive by folded output: %q", out)
+	}
+}
+
 // ProgressThrottled on a pipe prints a full line, but at most
 // once per interval: rapid calls collapse to the first line, and
 // the next line only appears after the interval passes. No \r
