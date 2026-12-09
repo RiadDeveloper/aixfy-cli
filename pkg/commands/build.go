@@ -2165,16 +2165,46 @@ func (bc *BuildCommand) javaLangArgs(cfg *config.Config) []string {
 // JIT at C1. A compiler JVM never runs long enough for C2 to pay
 // back, and the flag roughly halves a cold javac (measured on the
 // sandbox: the pre-pass went 1.66s -> 0.80s). R8/ProGuard are
-// long-lived and keep the default tiers.
-// The flag applies on Android too: the jvm-runner passes `-XX:`
-// options through to the JVM as JNI options (is_jvm_option in
-// aixfy-jvm-runner/jvm_runner.c), so a `java` invocation on the
-// phone gets C1-only exactly like on desktop. Only the -J javac
-// form is Android-blocked (see fastJavacArgs): in javac mode the
-// runner translates the call into com.sun.tools.javac.Main, and a
-// -J flag would reach Main as a javac argument.
+// long-lived but get the flag too: on a CPU-starved machine C2's
+// compiler threads steal cores from the shrinker's own worker
+// threads, and the capped JIT is ~2x faster (AdMob R8: ~65s ->
+// ~32s, byte-identical output; D8: 22s -> 8s). See r8JavaArgs /
+// proguardJavaArgs. The flag applies on Android too: the
+// jvm-runner passes `-XX:` options through to the JVM as JNI
+// options (is_jvm_option in aixfy-jvm-runner/jvm_runner.c), so a
+// `java` invocation on the phone gets C1-only exactly like on
+// desktop. Only the -J javac form is Android-blocked (see
+// fastJavacArgs): in javac mode the runner translates the call
+// into com.sun.tools.javac.Main, and a -J flag would reach Main
+// as a javac argument.
 func fastJVMArgs() []string {
 	return []string{"-XX:TieredStopAtLevel=1"}
+}
+
+// r8JavaArgs builds the `java` argv for the R8 shrinker run:
+// the capped-JIT flags first, then the R8 main class with its
+// args file. Extracted so TestShrinkerJavaArgs can pin the flag.
+func r8JavaArgs(r8Jar, argsFile string) []string {
+	return append(fastJVMArgs(),
+		"-cp", r8Jar,
+		"com.android.tools.r8.R8",
+		argsFileRef(argsFile),
+	)
+}
+
+// proguardJavaArgs builds the `java` argv for the ProGuard
+// shrinker run, same shape as r8JavaArgs. Extracted so
+// TestShrinkerJavaArgs can pin the flag.
+func proguardJavaArgs(pgJars, libraryJars []string, artJarPath, optimizedJar, tempRulesFile, mappingPath string) []string {
+	return append(fastJVMArgs(),
+		"-cp", strings.Join(shortPaths(pgJars), getCpSeparator()),
+		"proguard.ProGuard",
+		"-injars", getShortPath(artJarPath),
+		"-outjars", getShortPath(optimizedJar),
+		"-libraryjars", strings.Join(shortPaths(libraryJars), getCpSeparator()),
+		"-include", getShortPath(tempRulesFile),
+		"-printmapping", getShortPath(mappingPath),
+	)
 }
 
 // fastJavacArgs is fastJVMArgs in the -J form javac takes. Android
@@ -3983,15 +4013,11 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	// .aix itself, which would cost Designer bytes for a file MIT
 	// never reads.
 	mappingPath := filepath.Join(bc.fs.BuildFilesDir(), "mapping.txt")
-	args := []string{
-		"-cp", strings.Join(shortPaths(pgJars), getCpSeparator()),
-		"proguard.ProGuard",
-		"-injars", getShortPath(artJarPath),
-		"-outjars", getShortPath(optimizedJar),
-		"-libraryjars", strings.Join(shortPaths(libraryJars), getCpSeparator()),
-		"-include", getShortPath(tempRulesFile),
-		"-printmapping", getShortPath(mappingPath),
-	}
+	// fastJVMArgs: same reason as R8 (see r8JavaArgs) — the
+	// capped JIT keeps ProGuard's own threads from fighting C2
+	// compiler threads for cores on a CPU-starved machine.
+	// Pinned by TestShrinkerJavaArgs.
+	args := proguardJavaArgs(pgJars, libraryJars, artJarPath, optimizedJar, tempRulesFile, mappingPath)
 
 	// A5-L1: snapshot the .kotlin_module files before ProGuard
 	// runs, exactly like execR8 does — ProGuard rewrites every
@@ -4005,9 +4031,11 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	}
 
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Shrinking bytecode with ProGuard"}
+	pgT0 := time.Now()
 	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
 		return err
 	}
+	bc.profile("proguard run", pgT0)
 
 	// A shrunk build without its mapping is a broken promise:
 	// the .aix would ship obfuscated with nothing to retrace it
@@ -4231,16 +4259,22 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	}
 	defer os.Remove(argsFile)
 
-	args := []string{
-		"-cp", r8Jar,
-		"com.android.tools.r8.R8",
-		argsFileRef(argsFile),
-	}
+	args := r8JavaArgs(r8Jar, argsFile)
 
+	// fastJVMArgs (-XX:TieredStopAtLevel=1) caps the JIT at C1:
+	// on a CPU-starved machine the C2 compiler threads steal
+	// cores from R8's own worker threads and the run takes ~2x
+	// longer (D8 proved it live: 22s default-tiered vs 8s capped
+	// on the AdMob shrunk jar, byte-identical output; AdMob R8
+	// itself: ~65s -> ~32s). R8 is a long run, but its threads
+	// are the work — C2's wins never repay the contention here,
+	// same as D8. Pinned by TestShrinkerJavaArgs.
 	pr := &utils.ProcessRunner{LogCallback: bc.logLine, SlowNote: "Shrinking bytecode with R8"}
+	r8T0 := time.Now()
 	if err := pr.RunExecutable(bc.javaExe(), args, nil); err != nil {
 		return err
 	}
+	bc.profile("r8 run", r8T0)
 
 	// A shrunk build without its mapping is a broken promise:
 	// the .aix would ship obfuscated with nothing to retrace it

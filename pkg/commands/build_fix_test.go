@@ -1271,6 +1271,29 @@ func TestFastJVMArgsAndroid(t *testing.T) {
 	}
 }
 
+// TestShrinkerJavaArgs: R8 and ProGuard must run with the capped
+// JIT (fastJVMArgs) — on a CPU-starved machine C2's compiler
+// threads steal cores from the shrinker's own workers and the run
+// takes ~2x longer (AdMob R8: ~65s -> ~32s, byte-identical .aix;
+// D8: 22s -> 8s). Both shrinkers used to build their `java` argv
+// inline without the flag.
+func TestShrinkerJavaArgs(t *testing.T) {
+	r8 := r8JavaArgs("/x/d8.jar", "/y/r8.args")
+	if len(r8) < 4 || r8[0] != "-XX:TieredStopAtLevel=1" {
+		t.Fatalf("r8JavaArgs = %q, want TieredStopAtLevel=1 first", r8)
+	}
+	if r8[3] != "com.android.tools.r8.R8" {
+		t.Fatalf("r8JavaArgs = %q, want R8 main class at [3]", r8)
+	}
+	pg := proguardJavaArgs([]string{"/x/pg.jar"}, []string{"/x/lib.jar"}, "/a/in.jar", "/a/out.jar", "/a/rules.pro", "/a/map.txt")
+	if len(pg) < 4 || pg[0] != "-XX:TieredStopAtLevel=1" {
+		t.Fatalf("proguardJavaArgs = %q, want TieredStopAtLevel=1 first", pg)
+	}
+	if pg[3] != "proguard.ProGuard" {
+		t.Fatalf("proguardJavaArgs = %q, want ProGuard main class at [3]", pg)
+	}
+}
+
 // TestListSourceFilesFollowsSymlinkedSubdir (A-P2-7): a symlinked
 // src/ subdir must have its sources collected — WalkDir never
 // follows symlinked dirs, so they used to be silently skipped and
