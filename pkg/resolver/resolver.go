@@ -24,6 +24,18 @@ type ArtifactResolver struct {
 	// line is honest about what landed; sources jars report as
 	// "<coordinate> (sources)".
 	OnDownload func(coordinate string)
+	// OnWarn, when set, receives warning messages that used to go
+	// straight to stderr as raw "Warning: ..." lines — mid-build,
+	// mid-sync, with no Logger prefix, and even in --format=json
+	// mode. The commands layer sets it to lgr.Warn, so warnings
+	// get the "⚠ warn" prefix, the task indent, and JSON-mode
+	// handling like every other warning. Nil keeps the old raw
+	// stderr line, so library-style uses and tests that never set
+	// it behave exactly as before. The remote repositories' own
+	// hook is wired to this one by NewArtifactResolver (see
+	// below); the Pom parser reports through ParseWarnings on the
+	// Pom instead (it has no resolver to call).
+	OnWarn func(msg string)
 	// OnDownloadProgress, when set, is called while an artifact
 	// file downloads: (coordinate — "<coordinate> (sources)" for
 	// a sources jar — file name, bytes read so far, total bytes
@@ -85,13 +97,29 @@ func NewArtifactResolver(userRepos []string) *ArtifactResolver {
 	// own progress hook: the repo reports by path, the resolver
 	// translates the path to the downloading artifact's coordinate
 	// (reportFetchProgress) and drops everything it did not
-	// register — POMs, metadata, checksum sidecars.
+	// register — POMs, metadata, checksum sidecars. The repo's
+	// warnings take the same road: rr.OnWarn forwards to ar.warn,
+	// which reads ar.OnWarn at call time, so a hook set later by
+	// the commands layer still catches repo warnings.
 	for _, repo := range ar.repos {
 		if rr, ok := repo.(*RemoteRepository); ok {
 			rr.OnFetchProgress = ar.reportFetchProgress
+			rr.OnWarn = ar.warn
 		}
 	}
 	return ar
+}
+
+// warn routes a warning through OnWarn when set, or to raw stderr
+// ("Warning: ...") when not — the old behavior, kept so a resolver
+// used without a Logger still says something instead of swallowing
+// the warning.
+func (ar *ArtifactResolver) warn(msg string) {
+	if ar.OnWarn != nil {
+		ar.OnWarn(msg)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Warning: %s\n", msg)
 }
 
 // registerFetchProgress records that the artifact file at path is
@@ -294,7 +322,7 @@ func (ar *ArtifactResolver) resolvePomChain(coordinate string, visited map[strin
 	res, err := ar.localRepo.FetchPom(coord)
 	if err == nil && res != nil {
 		if verr := ar.localRepo.verifyCached(coord.PomPath(), res.Content); verr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: cached %s failed checksum (%v) — re-downloading.\n", coord.PomPath(), verr)
+			ar.warn(fmt.Sprintf("cached %s failed checksum (%v) — re-downloading.", coord.PomPath(), verr))
 			err = verr
 			res = nil
 		}
@@ -346,6 +374,13 @@ func (ar *ArtifactResolver) resolvePomChainForPom(pom *Pom, pomPath string, visi
 		basedir = filepath.Dir(pomPath)
 	}
 	pom.applyActivatedProfiles(basedir)
+	// Warnings the profile pass collected (a profile skipped
+	// because its activation cannot be evaluated, ...) go out
+	// through the resolver's hook, like every other warning —
+	// the parser only records them, it never prints.
+	for _, w := range pom.ParseWarnings {
+		ar.warn(w)
+	}
 
 	// <distributionManagement><relocation>: the artifact moved — the
 	// old coordinates have no jar. Re-resolve at the new coordinates
@@ -1008,7 +1043,7 @@ func (ar *ArtifactResolver) supplementMissingDeps(pom *Pom, existing []Dependenc
 	}
 	artifact, version := ar.coroutinesAtomicfuVersion(pom.Version)
 	if version == "" {
-		fmt.Fprintf(os.Stderr, "Warning: cannot determine the kotlinx-atomicfu version for kotlinx-coroutines-core-jvm %s — the Gradle module metadata is unavailable and the version is not in the known table, so atomicfu is not added to the closure and ProGuard may fail on unresolved kotlinx.atomicfu.* references.\n", pom.Version)
+		ar.warn(fmt.Sprintf("cannot determine the kotlinx-atomicfu version for kotlinx-coroutines-core-jvm %s — the Gradle module metadata is unavailable and the version is not in the known table, so atomicfu is not added to the closure and ProGuard may fail on unresolved kotlinx.atomicfu.* references.", pom.Version))
 		return nil
 	}
 	if !ar.atomicfuPomAvailable(artifact, version) {
@@ -1018,7 +1053,7 @@ func (ar *ArtifactResolver) supplementMissingDeps(pom *Pom, existing []Dependenc
 		// machine) would turn a previously fine resolution into
 		// a hard "unable to find POM" failure. The build then
 		// behaves exactly as before the fix.
-		fmt.Fprintf(os.Stderr, "Warning: kotlinx-atomicfu %s is not available in any configured repository, so it is not added to the kotlinx-coroutines-core-jvm %s closure and ProGuard may fail on unresolved kotlinx.atomicfu.* references.\n", version, pom.Version)
+		ar.warn(fmt.Sprintf("kotlinx-atomicfu %s is not available in any configured repository, so it is not added to the kotlinx-coroutines-core-jvm %s closure and ProGuard may fail on unresolved kotlinx.atomicfu.* references.", version, pom.Version))
 		return nil
 	}
 	edgeScope := ScopeCompileMediated
@@ -1650,7 +1685,7 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 	res, err := ar.localRepo.FetchRaw(path)
 	if err == nil && res != nil {
 		if verr := ar.localRepo.verifyCached(path, res.Content); verr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: cached %s failed checksum (%v) — re-downloading.\n", path, verr)
+			ar.warn(fmt.Sprintf("cached %s failed checksum (%v) — re-downloading.", path, verr))
 			err = verr
 			res = nil
 		}
@@ -1702,7 +1737,7 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	res, err := ar.localRepo.FetchRaw(sourcesPath)
 	if err == nil && res != nil {
 		if verr := ar.localRepo.verifyCached(sourcesPath, res.Content); verr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: cached %s failed checksum (%v) — re-downloading.\n", sourcesPath, verr)
+			ar.warn(fmt.Sprintf("cached %s failed checksum (%v) — re-downloading.", sourcesPath, verr))
 			err = verr
 			res = nil
 		}

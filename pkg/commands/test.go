@@ -244,6 +244,7 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 	}
 
 	res := resolver.NewArtifactResolver(cfg.Repositories)
+	wireResolverWarn(res, tc.lgr)
 	defer res.CloseHttpConn()
 	consoleJars, err := tc.resolveTool(res, consoleStandaloneCoord)
 	if err != nil {

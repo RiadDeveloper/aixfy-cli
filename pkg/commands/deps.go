@@ -838,6 +838,7 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 			userRepos = cfg.Repositories
 		}
 		res := resolver.NewArtifactResolver(userRepos)
+		wireResolverWarn(res, dc.lgr)
 		defer res.CloseHttpConn()
 
 		providedSynced, err := dc.syncArtifacts(res, dc.lib.Ai2ProvidedDepsBox, ai2ProvidedToFetch, nil, opts.NoSources, false)
@@ -1582,7 +1583,7 @@ func parseGradleDepLine(line string) (coord, filePath, extension, classifier str
 // keyed by box key, all with the given scope. A missing file is an
 // error: the task always writes both files, so a missing one means
 // the resolver build changed shape.
-func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, noSources bool) (map[string]resolver.Artifact, error) {
+func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, noSources bool, lgr *services.Logger) (map[string]resolver.Artifact, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("gradle did not produce %s: %v", filepath.Base(path), err)
@@ -1592,6 +1593,7 @@ func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, n
 	// project); the Gradle output only lists the artifacts Gradle
 	// itself downloaded, not their sources.
 	srcRes := resolver.NewArtifactResolver(cfg.Repositories)
+	wireResolverWarn(srcRes, lgr)
 	defer srcRes.CloseHttpConn()
 
 	out := make(map[string]resolver.Artifact)
@@ -1916,6 +1918,17 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 		}
 	}
 	return all, nil
+}
+
+// wireResolverWarn routes a resolver's warnings through the
+// command's Logger (lgr.Warn) instead of raw stderr — see
+// ArtifactResolver.OnWarn. Call it on every resolver a command
+// creates, right after NewArtifactResolver: without it, warnings
+// raised mid-build or mid-sync (a missing checksum, the
+// kotlinx-atomicfu fallback) print as bare "Warning: ..." lines
+// with no prefix, even in --format=json mode.
+func wireResolverWarn(res *resolver.ArtifactResolver, lgr *services.Logger) {
+	res.OnWarn = func(msg string) { lgr.Warn(msg) }
 }
 
 // downloadArtifactsParallel downloads every artifact in all in
@@ -3153,6 +3166,7 @@ func (dc *DepsCommand) syncProjectDeps(cfg *config.Config, providedCoords, compi
 
 func (dc *DepsCommand) syncArtifactsWithMaven(cfg *config.Config, providedCoords, compileCoords []string, noSources bool) error {
 	res := resolver.NewArtifactResolver(cfg.Repositories)
+	wireResolverWarn(res, dc.lgr)
 	defer res.CloseHttpConn()
 
 	// Provided first
@@ -3769,11 +3783,11 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	// root (okio, via okhttp) is stored provided and never merged
 	// — the single-file form scoped only the direct roots and
 	// shipped such transitives as program classes (J14).
-	compileArts, err := parseGradleDepFile(filepath.Join(resolverDir, "dependencies.txt"), resolver.ScopeCompile, cfg, noSources)
+	compileArts, err := parseGradleDepFile(filepath.Join(resolverDir, "dependencies.txt"), resolver.ScopeCompile, cfg, noSources, dc.lgr)
 	if err != nil {
 		return err
 	}
-	providedArts, err := parseGradleDepFile(filepath.Join(resolverDir, "provided-dependencies.txt"), resolver.ScopeProvided, cfg, noSources)
+	providedArts, err := parseGradleDepFile(filepath.Join(resolverDir, "provided-dependencies.txt"), resolver.ScopeProvided, cfg, noSources, dc.lgr)
 	if err != nil {
 		return err
 	}

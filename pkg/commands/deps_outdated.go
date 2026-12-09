@@ -162,6 +162,7 @@ func (dc *DepsCommand) RunOutdated(update bool) int {
 	// rewrite below, and the inner sync is told it is already
 	// held (LockHeld) so it does not take it again.
 	res := resolver.NewArtifactResolver(cfg.Repositories)
+	wireResolverWarn(res, dc.lgr)
 	defer res.CloseHttpConn()
 
 	sections := []struct {

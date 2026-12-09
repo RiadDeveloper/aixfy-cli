@@ -193,6 +193,7 @@ func (ls *LibService) AndroidJarPathFor(level int, userRepos []string) (string, 
 		return "", ls.unavailableCompileSDKError(level)
 	}
 	r := resolver.NewArtifactResolver(userRepos)
+	r.OnWarn = func(msg string) { ls.lgr.Warn(msg) }
 	defer r.CloseHttpConn()
 	path, err := r.DownloadArtifact(resolver.Artifact{Coordinate: coord, Packaging: "jar"})
 	if err != nil {

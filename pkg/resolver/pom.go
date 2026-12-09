@@ -232,6 +232,12 @@ type Pom struct {
 	Licenses               []License               `xml:"licenses>license"`
 	Scm                    *Scm                    `xml:"scm"`
 	DistributionManagement *DistributionManagement `xml:"distributionManagement"`
+	// ParseWarnings collects the warnings parsing this POM produced
+	// (skipped profiles, ...). ParsePom records them here and never
+	// prints: the caller (the resolver) reports them through its
+	// own warning hook, so they get the Logger prefix like every
+	// other warning instead of a raw stderr line.
+	ParseWarnings []string `xml:"-"`
 }
 
 func (p *Pom) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
@@ -388,7 +394,10 @@ func (p *Pom) applyActivatedProfiles(basedir string) {
 		}
 		if !active {
 			if whyNot[i] != "" {
-				fmt.Fprintf(os.Stderr, "Warning: skipping profile '%s' in %s:%s — %s.\n", prof.ID, p.GroupID, p.ArtifactID, whyNot[i])
+				// Recorded, not printed: ParsePom has no resolver
+				// to report through — the caller reports
+				// ParseWarnings via its warning hook.
+				p.ParseWarnings = append(p.ParseWarnings, fmt.Sprintf("skipping profile '%s' in %s:%s — %s.", prof.ID, p.GroupID, p.ArtifactID, whyNot[i]))
 			}
 			continue
 		}

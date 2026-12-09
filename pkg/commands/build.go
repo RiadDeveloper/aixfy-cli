@@ -3551,6 +3551,7 @@ func (bc *BuildCommand) fetchKotlinStdlib(ktVer string, cfg *config.Config) erro
 	coord := "org.jetbrains.kotlin:kotlin-stdlib:" + ktVer
 	dc := NewDepsCommand(bc.fs, bc.lgr, bc.lib)
 	res := resolver.NewArtifactResolver(repos)
+	wireResolverWarn(res, bc.lgr)
 	defer res.CloseHttpConn()
 	bc.lgr.Info("Resolving " + coord + " (Kotlin stdlib fallback)")
 	coords := map[resolver.Scope][]string{resolver.ScopeCompile: {coord}}

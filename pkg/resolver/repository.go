@@ -545,6 +545,13 @@ type RemoteRepository struct {
 	// included) — the listener filters by path. Nil means no
 	// reporting; the read itself is unchanged.
 	OnFetchProgress func(path string, downloaded, total int64)
+	// OnWarn, when set, receives warning messages that used to go
+	// straight to stderr as raw "Warning: ..." lines (a cached
+	// file failing its checksum, an artifact with no checksum
+	// published). NewArtifactResolver wires it to the resolver's
+	// hook, so the commands layer's lgr.Warn is the only printer.
+	// Nil keeps the old raw stderr line.
+	OnWarn func(msg string)
 }
 
 // fetchProgressReader wraps a response body and reports bytes read
@@ -587,6 +594,18 @@ func (p *fetchProgressReader) Read(b []byte) (int, error) {
 		p.lastReport = now
 	}
 	return n, err
+}
+
+// warn routes a warning through OnWarn when set, or to raw stderr
+// ("Warning: ...") when not — the old behavior, kept so a repo
+// used without a Logger still says something instead of swallowing
+// the warning.
+func (r *RemoteRepository) warn(msg string) {
+	if r.OnWarn != nil {
+		r.OnWarn(msg)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Warning: %s\n", msg)
 }
 
 // progressReportInterval throttles fetch progress reports: a fast
@@ -926,7 +945,7 @@ func (r *RemoteRepository) fetchWithCache(path string, verifyChecksum bool) (*Fe
 			// no checksum on disk are still trusted (hand-placed
 			// files have none).
 			if verr := r.LocalCache.verifyCached(path, cached.Content); verr != nil {
-				fmt.Fprintf(os.Stderr, "Warning: cached %s failed checksum (%v) — re-downloading.\n", path, verr)
+				r.warn(fmt.Sprintf("cached %s failed checksum (%v) — re-downloading.", path, verr))
 			} else {
 				return cached, nil
 			}
@@ -1038,7 +1057,7 @@ func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
 	// failing here would break legitimate builds) — but silently
 	// accepting it used to hide the fact from the user entirely.
 	// Say so, naming the path.
-	fmt.Fprintf(os.Stderr, "Warning: no checksum published for %s — artifact accepted unverified.\n", path)
+	r.warn(fmt.Sprintf("no checksum published for %s — artifact accepted unverified.", path))
 	return nil
 }
 

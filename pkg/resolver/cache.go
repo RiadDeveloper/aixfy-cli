@@ -31,6 +31,24 @@ type CacheBox struct {
 	// handle's stale in-memory map and losing a concurrent
 	// writer's keys (D-P2-19). Like dirty, it is cleared on save.
 	deleted map[string]bool
+	// OnWarn, when set, receives warning messages that used to go
+	// straight to stderr as raw "Warning: ..." lines (a corrupt
+	// cache file on load). LibService sets it to lgr.Warn, so the
+	// warning gets the Logger prefix like every other warning.
+	// Nil keeps the old raw stderr line.
+	OnWarn func(msg string)
+}
+
+// warn routes a warning through OnWarn when set, or to raw stderr
+// ("Warning: ...") when not — the old behavior, kept so a box
+// used without a Logger still says something instead of swallowing
+// the warning.
+func (b *CacheBox) warn(msg string) {
+	if b.OnWarn != nil {
+		b.OnWarn(msg)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Warning: %s\n", msg)
 }
 
 func OpenCacheBox(dirPath string, name string) (*CacheBox, error) {
@@ -89,9 +107,9 @@ func (b *CacheBox) load() error {
 			badPath = fmt.Sprintf("%s.corrupt.%d", b.filepath, time.Now().Unix())
 		}
 		if err := os.Rename(b.filepath, badPath); err == nil {
-			fmt.Fprintf(os.Stderr, "Warning: dependency cache %s is corrupt (%v) — moved to %s and starting empty; run `aixfy sync` if dependencies go missing.\n", b.filepath, unmarshalErr, badPath)
+			b.warn(fmt.Sprintf("dependency cache %s is corrupt (%v) — moved to %s and starting empty; run `aixfy sync` if dependencies go missing.", b.filepath, unmarshalErr, badPath))
 		} else {
-			fmt.Fprintf(os.Stderr, "Warning: dependency cache %s is corrupt (%v) — starting empty; run `aixfy sync` if dependencies go missing.\n", b.filepath, unmarshalErr)
+			b.warn(fmt.Sprintf("dependency cache %s is corrupt (%v) — starting empty; run `aixfy sync` if dependencies go missing.", b.filepath, unmarshalErr))
 		}
 		b.data = make(map[string]Artifact)
 		return nil

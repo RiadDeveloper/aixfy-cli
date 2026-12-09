@@ -126,11 +126,16 @@ func NewLibService(fs *FileService, lgr *Logger) (*LibService, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Route box warnings (a corrupt cache file on load) through
+	// the Logger instead of raw stderr — same hook as the
+	// resolver's OnWarn.
+	providedBox.OnWarn = func(msg string) { lgr.Warn(msg) }
 
 	buildLibsBox, err := resolver.OpenCacheBox(cacheDir, utils.BuildLibsBoxName)
 	if err != nil {
 		return nil, err
 	}
+	buildLibsBox.OnWarn = func(msg string) { lgr.Warn(msg) }
 
 	var extBox *resolver.CacheBox
 	configFile := fs.ConfigFile()
@@ -139,6 +144,7 @@ func NewLibService(fs *FileService, lgr *Logger) (*LibService, error) {
 		if err != nil {
 			return nil, err
 		}
+		extBox.OnWarn = func(msg string) { lgr.Warn(msg) }
 	}
 
 	return &LibService{

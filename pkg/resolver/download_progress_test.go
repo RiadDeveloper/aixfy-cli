@@ -152,6 +152,79 @@ func TestDownloadProgressFiresForArtifactOnly(t *testing.T) {
 	}
 }
 
+// Warnings go through OnWarn when set: the "no checksum
+// published" line for an artifact (and its POM) must arrive at
+// the hook — and therefore at lgr.Warn in the CLI — not as a raw
+// stderr line. The hook is set after NewArtifactResolver wired
+// the repos to ar.warn, so this also proves the repo hook reads
+// ar.OnWarn at call time rather than at construction.
+func TestOnWarnReceivesChecksumWarning(t *testing.T) {
+	pom := `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>lib</artifactId><version>1.0</version><packaging>jar</packaging></project>`
+	jar := make([]byte, 1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, ".pom"):
+			w.Write([]byte(pom))
+		case strings.HasSuffix(r.URL.Path, ".jar"):
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(jar)))
+			w.Write(jar)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("AIXFY_HOME", t.TempDir())
+	ar := NewArtifactResolver([]string{srv.URL})
+	var mu sync.Mutex
+	var warnings []string
+	ar.OnWarn = func(msg string) {
+		mu.Lock()
+		defer mu.Unlock()
+		warnings = append(warnings, msg)
+	}
+	if _, err := ar.DownloadArtifact(Artifact{Coordinate: "com.example:lib:1.0"}); err != nil {
+		t.Fatalf("DownloadArtifact returned error: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	found := false
+	for _, w := range warnings {
+		if strings.Contains(w, "no checksum published for com/example/lib/1.0/lib-1.0.jar") {
+			found = true
+		}
+		if strings.HasPrefix(w, "Warning:") {
+			t.Fatalf("hook message must not carry its own Warning prefix: %q", w)
+		}
+	}
+	if !found {
+		t.Fatalf("expected the no-checksum warning via OnWarn, got %v", warnings)
+	}
+}
+
+// ParsePom records skipped-profile warnings on the Pom instead of
+// printing them: a file-activated profile in a remote POM cannot
+// be evaluated, so it lands in ParseWarnings when the resolver
+// applies the profiles, for the resolver to report through its
+// own hook.
+func TestParsePomCollectsProfileWarnings(t *testing.T) {
+	pom := `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>lib</artifactId><version>1.0</version><packaging>jar</packaging><profiles><profile><id>with-file</id><activation><file><exists>src/foo.txt</exists></file></activation><properties><foo>bar</foo></properties></profile></profiles></project>`
+	p, err := ParsePom([]byte(pom))
+	if err != nil {
+		t.Fatalf("ParsePom returned error: %v", err)
+	}
+	// Profiles are applied by the resolver (resolvePomChainForPom),
+	// not by the parse itself — a remote POM has no basedir, so
+	// the file activation cannot be evaluated.
+	p.applyActivatedProfiles("")
+	if len(p.ParseWarnings) == 0 {
+		t.Fatal("expected a skipped-profile warning in ParseWarnings")
+	}
+	if !strings.Contains(p.ParseWarnings[0], "with-file") || !strings.Contains(p.ParseWarnings[0], "cannot be evaluated") {
+		t.Fatalf("unexpected ParseWarnings: %v", p.ParseWarnings)
+	}
+}
+
 // IsCached is the sync's up-front probe: a present non-empty file
 // counts, a missing or empty one does not.
 func TestIsCachedProbe(t *testing.T) {
