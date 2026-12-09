@@ -76,10 +76,6 @@ func (t testFile) fqcn() string {
 	return t.pkg + "." + t.class
 }
 
-func (tc *TestCommand) logLine(line string) {
-	tc.lgr.Log(line)
-}
-
 // kotlinTestRuntimeJars fetches the Kotlin runtime jars for a Java
 // project that has Kotlin tests. A fetch failure used to be
 // swallowed silently, so the tests then failed later with a
@@ -2001,7 +1997,7 @@ func (tc *TestCommand) compileJavaTests(bc *BuildCommand, cfg *config.Config, te
 	if err := writeArgsFile(argsFile, argsList); err != nil {
 		return err
 	}
-	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	return pr.RunExecutable(bc.javacExe(), append(fastJavacArgs(), "@"+getShortPath(argsFile)), nil)
 }
 
@@ -2046,7 +2042,7 @@ func (tc *TestCommand) compileKotlinTestsWithAixfyC(bc *BuildCommand, cfg *confi
 		"com.riaddeveloper.aixfy.kotlincompiler.AixfyCompilerKt",
 		"@"+getShortPath(argsFile),
 	)
-	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	// Token "kotlin-driver": AixfyC validates it on startup (same
 	// dual-jar note as the build's compileKtFilesWithAixfyC — the
 	// processor also runs inside this JVM via kapt).
@@ -2072,7 +2068,7 @@ func (tc *TestCommand) compileKotlinTestsWithKotlinc(bc *BuildCommand, cfg *conf
 		"-no-stdlib",
 	}
 	args = append(args, shortPaths(files)...)
-	pr := &utils.ProcessRunner{LogCallback: tc.logLine}
+	pr := &utils.ProcessRunner{LogCallback: bc.logLine}
 	return pr.RunExecutable(bc.javaExe(), args, nil)
 }
 
