@@ -72,9 +72,12 @@ import kotlin.system.exitProcess
  * Lifecycle (the stray-process rules — a daemon is a JVM
  * holding phone RAM/battery, so it must never outstay its
  * welcome):
- * - Idle timeout (default 120s): no compile for that long and
- *   the daemon exits by itself. This is the main stray guard:
- *   it needs no help from the app or the CLI.
+ * - Idle timeout (default 600s / 10 min): no compile for that
+ *   long and the daemon exits by itself. This is the main stray
+ *   guard: it needs no help from the app or the CLI. 10 minutes,
+ *   not 2: a real edit-build-fix-build loop is minutes apart, and
+ *   a 120s idle meant the daemon died between almost every build
+ *   in real use, so the warm path rarely paid.
  * - Max compiles (default 25) and max lifetime (default 30
  *   min): bound the memory the compiler leaks across repeated
  *   in-process runs (K2JVMCompiler is built for reuse — the
@@ -106,7 +109,7 @@ fun main(args: Array<String>) {
     var stateFile: String? = null
     var fingerprint = ""
     var nonce = ""
-    var idleSeconds = 120L
+    var idleSeconds = 600L
     var maxCompiles = 25
     var maxLifetimeSeconds = 1800L
     var i = 0
@@ -120,7 +123,7 @@ fun main(args: Array<String>) {
             // daemon (same fingerprint, dead port) can never be
             // mistaken for this start's readiness.
             "--nonce" -> { nonce = args.getOrNull(++i) ?: "" }
-            "--idle-seconds" -> { idleSeconds = args.getOrNull(++i)?.toLongOrNull() ?: 120L }
+            "--idle-seconds" -> { idleSeconds = args.getOrNull(++i)?.toLongOrNull() ?: 600L }
             "--max-compiles" -> { maxCompiles = args.getOrNull(++i)?.toIntOrNull() ?: 25 }
             "--max-lifetime-seconds" -> { maxLifetimeSeconds = args.getOrNull(++i)?.toLongOrNull() ?: 1800L }
             else -> System.err.println("warning: unknown option '${args[i]}' ignored")

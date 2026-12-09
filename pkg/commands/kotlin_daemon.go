@@ -56,9 +56,13 @@ import (
 // hears nothing for this long exits by itself, so it can never
 // outstay its welcome holding phone RAM. They match the daemon's
 // defaults; the client passes them explicitly so a default change
-// on either side cannot silently drift apart.
+// on either side cannot silently drift apart. Idle is 10 minutes,
+// not 2: a real edit-build-fix-build loop is minutes apart, and a
+// 120s idle meant the daemon died between almost every build in
+// real use, so the warm path rarely paid. The 25-compile /
+// 30-minute lifetime caps still bound the total residency.
 const (
-	kotlinDaemonIdleSeconds    = 120
+	kotlinDaemonIdleSeconds    = 600
 	kotlinDaemonMaxCompiles    = 25
 	kotlinDaemonMaxLifetimeSec = 1800
 )
