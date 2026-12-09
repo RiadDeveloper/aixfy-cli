@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <jni.h>
 #include <limits.h>
+#include <malloc.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -44,6 +45,43 @@
  * (csize/usize) before reading a byte. Refuse anything over
  * this bound instead of trusting the header. */
 #define MAX_MANIFEST_ENTRY_SIZE (1u << 20)
+
+/* Heap pointer tagging opt-out (vivo Y33s / Android 13 abort).
+ * Android 11+ tags native heap pointers in the top byte (scudo
+ * TBI heap tagging) on devices whose kernel supports Top-Byte
+ * Ignore, and bionic aborts the process when a tagged pointer is
+ * freed after its tag was stripped ("Pointer tag for 0x... was
+ * truncated"). The bundled OpenJDK's native code does exactly
+ * that, so on a TBI-capable device every javac run aborts during
+ * "Compiling sources", while the same APK builds fine on a device
+ * whose kernel evidently does not tag (Galaxy A50, Android 11).
+ * Disable heap tagging for this process before any JVM code runs:
+ * mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL,
+ * M_HEAP_TAGGING_LEVEL_NONE). The NDK documents this mallopt as
+ * callable at any time; on bionic older than API 31 it is a
+ * harmless no-op (unknown mallopt options are ignored). This is
+ * the same escape hatch as the manifest's
+ * android:allowNativeHeapPointerTagging="false", applied in the
+ * process that actually crashes — the manifest flag is applied by
+ * the zygote to the app process, while this exec'd JVM child
+ * re-initialises bionic on its own. */
+#ifndef M_BIONIC_SET_HEAP_TAGGING_LEVEL
+#define M_BIONIC_SET_HEAP_TAGGING_LEVEL (-204)
+#endif
+#ifndef M_HEAP_TAGGING_LEVEL_NONE
+#define M_HEAP_TAGGING_LEVEL_NONE 0
+#endif
+
+static void disable_heap_pointer_tagging(void) {
+    /* Look mallopt up at runtime: it only exists in bionic from
+     * API 26, and the runner targets API 24 — a link-time
+     * reference would break loading on Android 7.0/7.1. An
+     * unknown mallopt option is ignored by bionic, so on
+     * API < 31 this is a harmless no-op. */
+    typedef int (*mallopt_fn)(int param, int value);
+    mallopt_fn fn = (mallopt_fn)dlsym(RTLD_DEFAULT, "mallopt");
+    if (fn) fn(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE);
+}
 
 static void die(const char *fmt, ...) {
     va_list ap;
@@ -838,6 +876,11 @@ static int run_main(const char *main_class, char **prog_args, int n_prog) {
 }
 
 int main(int argc, char **argv) {
+    /* First thing: disable heap pointer tagging for this process
+     * (see disable_heap_pointer_tagging above) — before any JVM
+     * code runs, and before the re-exec in ensure_ld_path(), which
+     * re-enters main() and runs this again. */
+    disable_heap_pointer_tagging();
     bool javac_mode = false;
     int i = 1;
     if (argc > 1 && strcmp(argv[1], "--javac") == 0) {

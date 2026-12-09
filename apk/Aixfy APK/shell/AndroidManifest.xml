@@ -32,13 +32,25 @@
         android:minSdkVersion="24"
         android:targetSdkVersion="36" />
 
+    <!-- android:allowNativeHeapPointerTagging="false": Google's
+         documented escape hatch for the tagged-pointer abort.
+         Android 11+ tags native heap pointers (TBI) and aborts
+         when a tagged pointer is freed after its tag was
+         stripped; the bundled OpenJDK's native code does that,
+         so javac aborts on TBI-capable devices (vivo Y33s,
+         Android 13) while building fine on devices that do not
+         tag (Galaxy A50, Android 11). The JVM child gets the
+         same opt-out in-process from the jvm-runner (mallopt),
+         since this flag only reaches the zygote-spawned app
+         process. Ignored on API < 31. -->
     <application
         android:allowBackup="true"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@drawable/ic_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Aixfy">
+        android:theme="@style/Theme.Aixfy"
+        android:allowNativeHeapPointerTagging="false">
 
         <activity
             android:name=".MainActivity"

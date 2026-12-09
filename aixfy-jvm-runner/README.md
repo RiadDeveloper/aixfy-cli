@@ -63,3 +63,16 @@
 # No jar code is changed by this program, and it never logs
 # environment variables (the AIXFY_TOKEN it inherits is a
 # one-time secret — see docs/jar-security.md).
+#
+# Heap pointer tagging: the runner disables bionic heap tagging
+# for its own process at startup (mallopt
+# M_BIONIC_SET_HEAP_TAGGING_LEVEL / M_HEAP_TAGGING_LEVEL_NONE).
+# Android 11+ tags native heap pointers on TBI-capable devices
+# and aborts when a tagged pointer is freed after its tag was
+# stripped; the bundled OpenJDK's native code does that, so
+# without this every javac run aborts on such devices (vivo
+# Y33s, Android 13) while building fine elsewhere (Galaxy A50,
+# Android 11). The manifest carries the same opt-out
+# (android:allowNativeHeapPointerTagging="false") for the app
+# process; the runner needs its own because it is an exec'd
+# child, not a zygote child.

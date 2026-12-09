@@ -761,6 +761,14 @@ func TestPackageApkSeam(t *testing.T) {
 		if rel == "pkg/commands/apk_ld_library_path_test.go" {
 			return true
 		}
+		// The heap-tagging opt-out test lives in the same APK
+		// seam: it reads the shell AndroidManifest.xml (for the
+		// allowNativeHeapPointerTagging flag) and the JVM runner
+		// source, so it names the "Aixfy APK" template dir like
+		// the seam files do.
+		if rel == "pkg/commands/apk_heap_tagging_test.go" {
+			return true
+		}
 		if rel == "scripts/release.sh" {
 			return true
 		}
