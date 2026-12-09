@@ -255,6 +255,12 @@ func (bc *BuildCommand) warnOnce(msg string) {
 //   - The StripDebug tool's "Stripped SourceFile/LineNumberTable
 //     attributes: ..." line is dropped; the shrink summary after
 //     the shrinker step says what was shrunk.
+//   - Build chatter that only repeats what the build already
+//     says — AixfyC's duplicate "Picked N source file(s)", the
+//     desugarer's input/output paths, the StripDebug metadata byte
+//     counts — is demoted to debug level (see
+//     isFoldedBuildChatter); the R8 note lines in the shrink
+//     summary are debug-only too.
 //
 // R8 diagnostics arrive as a header line ("Info in <file> at line N,
 // column 1:" / "Info in <jar>:<class>:") followed by the body, so the
@@ -364,7 +370,39 @@ func (bc *BuildCommand) logLine(line string) {
 	if strings.Contains(line, "Stripped SourceFile/LineNumberTable attributes:") {
 		return
 	}
+	// Tool chatter that only repeats what the build already says,
+	// with paths and byte counts nobody reads in a normal build:
+	// AixfyC's own "Picked N source file(s)" (the build logs its
+	// own count just before compiling — see
+	// KotlinCompiler.kt:78), the desugarer's input/output paths,
+	// and the StripDebug tool's metadata byte counts. Demoted to
+	// debug: the task lines already say each step ran, and -v
+	// still shows the detail.
+	if isFoldedBuildChatter(line) {
+		bc.lgr.Dbg(line)
+		return
+	}
 	bc.emitLogLine(line)
+}
+
+// isFoldedBuildChatter reports whether a subprocess line is build
+// chatter (see logLine): exact shapes only, so a real message that
+// happens to contain one of the phrases still prints.
+func isFoldedBuildChatter(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, "Starting clean-room desugaring of: ") ||
+		strings.HasPrefix(trimmed, "Desugaring completed successfully. Output written to: ") ||
+		strings.HasPrefix(trimmed, "Dropped kotlin.Metadata from ") ||
+		strings.HasPrefix(trimmed, "kotlin.Metadata kept (kotlin-reflect present): ") {
+		return true
+	}
+	// AixfyC's "Picked N source file(s)" — digits only in the
+	// middle, so a real sentence starting with "Picked" survives.
+	if strings.HasPrefix(trimmed, "Picked ") && strings.HasSuffix(trimmed, " source file(s)") {
+		mid := strings.TrimSuffix(strings.TrimPrefix(trimmed, "Picked "), " source file(s)")
+		return isAllDigits(mid)
+	}
+	return false
 }
 
 // emitLogLine is the single funnel logLine prints through: the logger
@@ -391,10 +429,11 @@ func (bc *BuildCommand) flushHeldLogLine() {
 }
 
 // logShrinkerSummary prints what a shrinker step did, in plain
-// words: how many classes and bytes the merged code shrank by, and
-// one line each for the R8 diagnostics logLine folded away (see
-// logLine). beforeClasses/beforeSize describe the merged jar before
-// the shrinker ran; the after values are read from the same path.
+// words: how many classes and bytes the merged code shrank by. The
+// R8 diagnostics logLine folded away (unmatched keep rules,
+// malformed inner-class attributes) are debug-only: on a small
+// extension they fire on every build and read like warnings, while
+// the one-line summary above already says what the shrinker did.
 func (bc *BuildCommand) logShrinkerSummary(name, artJarPath string, beforeClasses int, beforeSize int64) {
 	bc.flushHeldLogLine()
 	afterClasses := -1
@@ -409,10 +448,10 @@ func (bc *BuildCommand) logShrinkerSummary(name, artJarPath string, beforeClasse
 		bc.lgr.Info(fmt.Sprintf("%s shrunk the merged code from %d %s (%s) to %d %s (%s) — your extension's components and the runtime classes they use were kept", name, beforeClasses, pluralClass(beforeClasses), formatBytes(beforeSize), afterClasses, pluralClass(afterClasses), formatBytes(afterSize)))
 	}
 	if bc.r8UnmatchedRules > 0 {
-		bc.lgr.Info(fmt.Sprintf("%s note: %d keep rules matched nothing in this extension — expected for a small extension (the same rules cover bigger ones); safe to ignore", name, bc.r8UnmatchedRules))
+		bc.lgr.Dbg(fmt.Sprintf("%s note: %d keep rules matched nothing in this extension — expected for a small extension (the same rules cover bigger ones); safe to ignore", name, bc.r8UnmatchedRules))
 	}
 	if bc.r8MalformedInner > 0 {
-		bc.lgr.Info(fmt.Sprintf("%s note: %d classes in the bundled runtime jars have malformed inner-class attributes (a known quirk of those jars); safe to ignore", name, bc.r8MalformedInner))
+		bc.lgr.Dbg(fmt.Sprintf("%s note: %d classes in the bundled runtime jars have malformed inner-class attributes (a known quirk of those jars); safe to ignore", name, bc.r8MalformedInner))
 	}
 }
 

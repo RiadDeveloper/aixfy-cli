@@ -1,8 +1,10 @@
 package commands
 
 import (
+	"archive/zip"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -198,6 +200,99 @@ func TestLogLineDropsStripDebugByteLine(t *testing.T) {
 	}
 	if !strings.Contains(out, "something else still prints") {
 		t.Fatalf("normal line lost:\n%s", out)
+	}
+}
+
+// logLine demotes build chatter to debug level: AixfyC's duplicate
+// "Picked N source file(s)" (the build logs its own count), the
+// desugarer's input/output paths, and the StripDebug metadata byte
+// counts. A normal build prints none of them; -v still shows them
+// as debug lines. A real sentence starting with "Picked" is not
+// chatter and must still print.
+func TestLogLineFoldsBuildChatter(t *testing.T) {
+	bc := newLogLineBuildCommand()
+
+	out := captureBuildStdout(t, func() {
+		bc.logLine("Picked 1 source file(s)")
+		bc.logLine("Starting clean-room desugaring of: /home/u/x/.AIXFY/build/debug/sources.jar")
+		bc.logLine("Desugaring completed successfully. Output written to: /home/u/x/.AIXFY/build/debug/sources.dsgr.jar")
+		bc.logLine("Dropped kotlin.Metadata from 952 classes: 1942090 -> 1555131 bytes")
+		bc.logLine("kotlin.Metadata kept (kotlin-reflect present): 1942090 -> 1942090 bytes")
+		bc.logLine("Picked the wrong file, retrying")
+		bc.logLine("something else still prints")
+	})
+	for _, leaked := range []string{"Picked 1 source", "clean-room desugaring of:", "Desugaring completed successfully", "Dropped kotlin.Metadata", "kotlin.Metadata kept"} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("build chatter leaked into normal output (%q):\n%s", leaked, out)
+		}
+	}
+	if !strings.Contains(out, "Picked the wrong file, retrying") || !strings.Contains(out, "something else still prints") {
+		t.Fatalf("real lines lost:\n%s", out)
+	}
+
+	// With -v the same lines show as debug lines, not dropped.
+	dbgLgr := services.NewLogger()
+	dbgLgr.Debug = true
+	bcDbg := &BuildCommand{lgr: dbgLgr}
+	outDbg := captureBuildStdout(t, func() {
+		bcDbg.logLine("Picked 1 source file(s)")
+		bcDbg.logLine("Dropped kotlin.Metadata from 952 classes: 1942090 -> 1555131 bytes")
+	})
+	if !strings.Contains(outDbg, "Picked 1 source file(s)") || !strings.Contains(outDbg, "Dropped kotlin.Metadata from 952 classes") {
+		t.Fatalf("build chatter missing from -v output:\n%s", outDbg)
+	}
+}
+
+// logShrinkerSummary keeps the one-line shrink result in normal
+// output and demotes the R8 notes (unmatched keep rules, malformed
+// inner-class attributes) to debug: on a small extension they fire
+// on every build and read like warnings, while the summary already
+// says what the shrinker did.
+func TestLogShrinkerSummaryNotesAreDebugOnly(t *testing.T) {
+	dir := t.TempDir()
+	jarPath := filepath.Join(dir, "AndroidRuntime.jar")
+	f, err := os.Create(jarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, name := range []string{"com/example/Foo.class", "com/example/Bar.class"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte{0xCA, 0xFE}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	bc := newLogLineBuildCommand()
+	bc.r8UnmatchedRules = 19
+	bc.r8MalformedInner = 7
+	out := captureBuildStdout(t, func() {
+		bc.logShrinkerSummary("R8", jarPath, 1027, 1555131)
+	})
+	if !strings.Contains(out, "R8 shrunk the merged code from 1027 classes") || !strings.Contains(out, "to 2 classes") {
+		t.Fatalf("shrink summary line missing:\n%s", out)
+	}
+	if strings.Contains(out, "keep rules matched nothing") || strings.Contains(out, "malformed inner-class attributes") {
+		t.Fatalf("R8 notes leaked into normal output:\n%s", out)
+	}
+
+	dbgLgr := services.NewLogger()
+	dbgLgr.Debug = true
+	bcDbg := &BuildCommand{lgr: dbgLgr, r8UnmatchedRules: 19, r8MalformedInner: 7}
+	outDbg := captureBuildStdout(t, func() {
+		bcDbg.logShrinkerSummary("R8", jarPath, 1027, 1555131)
+	})
+	if !strings.Contains(outDbg, "19 keep rules matched nothing") || !strings.Contains(outDbg, "7 classes in the bundled runtime jars have malformed inner-class attributes") {
+		t.Fatalf("R8 notes missing from -v output:\n%s", outDbg)
 	}
 }
 
