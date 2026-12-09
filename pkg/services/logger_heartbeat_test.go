@@ -55,12 +55,16 @@ func TestTaskHeartbeatFiresRegularly(t *testing.T) {
 
 // A task that keeps logging must never get a heartbeat line stapled
 // onto its own output: every logged line resets the silence clock.
+// The interval is 100ms against a log every 20ms, so a beat needs
+// a full 100ms scheduling stall to fire — the old 50ms interval
+// fired under parallel-suite load on this 1.5-CPU box, where the
+// logging goroutine can stall past 50ms between lines.
 func TestTaskHeartbeatSilentWhenLogging(t *testing.T) {
 	lgr := NewLogger()
-	lgr.hbInterval = 50 * time.Millisecond
+	lgr.hbInterval = 100 * time.Millisecond
 	out := captureStdout(t, func() {
 		lgr.StartTask("Chatty task")
-		stop := time.After(180 * time.Millisecond)
+		stop := time.After(300 * time.Millisecond)
 		for {
 			select {
 			case <-stop:
