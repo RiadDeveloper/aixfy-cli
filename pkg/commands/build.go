@@ -2017,10 +2017,12 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	// tool or a bad .aidl file fails here, loudly, before any
 	// compilation starts.
 	if len(aidlFiles) > 0 {
+		aidlT0 := time.Now()
 		generated, err := bc.compileAidlFiles(aidlFiles)
 		if err != nil {
 			return err
 		}
+		bc.profile("aidl", aidlT0)
 		javaFiles = append(javaFiles, generated...)
 	}
 
@@ -2052,17 +2054,21 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 	// libraries on its project classpath), and its generated Java
 	// joins javaFiles for the javac passes below.
 	if len(xtendFiles) > 0 {
+		xtendT0 := time.Now()
 		generated, err := bc.compileXtendFiles(cfg, xtendFiles, compileClasspath)
 		if err != nil {
 			return err
 		}
+		bc.profile("xtend", xtendT0)
 		javaFiles = append(javaFiles, generated...)
 	}
 
 	if len(ktFiles) > 0 {
+		ktT0 := time.Now()
 		if err := bc.compileKtFiles(cfg, compileClasspath, cfg.Kotlin.CompilerVersion, ktFiles); err != nil {
 			return err
 		}
+		bc.profile("kotlin", ktT0)
 	}
 
 	if len(javaFiles) > 0 {
@@ -3760,6 +3766,7 @@ func kotlinRefJarLabel(jarPath string) string {
 }
 
 func (bc *BuildCommand) execDesugarer(sourcesJarPath string, cfg *config.Config) error {
+	defer bc.profile("desugar", time.Now())
 	// Sibling of the sources jar (build/debug/), never under
 	// raw/files/: see packageSourcesJar — a --debug build used to
 	// ship this file inside the .aix.

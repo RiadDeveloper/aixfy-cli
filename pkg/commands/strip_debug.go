@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"aixfy/pkg/utils"
 )
@@ -65,6 +66,7 @@ func (bc *BuildCommand) refOnlyHasKotlinReflect() bool {
 // below then only has the debug attributes left to do on the R8
 // path, and nothing at all left to do on the ProGuard path.
 func (bc *BuildCommand) stripKotlinMetadata(jarPath string) error {
+	defer bc.profile("strip kotlin metadata", time.Now())
 	return bc.runStripTool(jarPath, "meta-only")
 }
 
@@ -85,6 +87,7 @@ func (bc *BuildCommand) stripKotlinMetadata(jarPath string) error {
 // runs whenever it exists (it is the only form the Android JVM
 // bridge supports).
 func (bc *BuildCommand) stripDebugAttributes(jarPath string) error {
+	defer bc.profile("strip debug attributes", time.Now())
 	return bc.runStripTool(jarPath)
 }
 
