@@ -1779,6 +1779,18 @@ func (bc *BuildCommand) runPreCompileChecks(cfg *config.Config, fp string, fpErr
 	if fpErr != nil {
 		bc.lgr.Warn(fmt.Sprintf("Could not compute the build fingerprint (%v); running the pre-compile source checks without it.", fpErr))
 	}
+	// The author's own ProGuard rules fail fast here, before the
+	// whole compile+merge runs: a typo in src/proguard-rules.pro
+	// used to surface only as a raw shrinker error at the end of
+	// the build, with no pointer at the author's file. A missing
+	// file is normal; an unreadable one fails loudly later in
+	// gatherProguardRules instead.
+	if content, err := os.ReadFile(filepath.Join(bc.fs.SrcDir(), "proguard-rules.pro")); err == nil {
+		if err := validateProguardRules(string(content), filepath.Join(bc.fs.SrcDir(), "proguard-rules.pro")); err != nil {
+			bc.lgr.Err(err.Error())
+			return true
+		}
+	}
 	// The analyzer resolves OptionList enums from dependency jars,
 	// and the jars it must see are the resolved compile classpath
 	// — the same list javac gets. build.go used to hand that list
@@ -4058,11 +4070,16 @@ func (bc *BuildCommand) execProGuard(cfg *config.Config, artJarPath string) erro
 	}
 	defer os.Remove(dictPath)
 	rules = append(rules, "-classobfuscationdictionary "+getShortPath(dictPath))
-	tempRulesFile := filepath.Join(bc.fs.BuildFilesDir(), "proguard-rules-temp.pro")
+	// The effective rules file is KEPT, not deleted: it is the
+	// only record of exactly what the shrinker was told — the
+	// author's own rules plus every default and generated keep.
+	// It lives under .AIXFY/build/files/ and is overwritten on
+	// the next build; it never enters the .aix.
+	tempRulesFile := filepath.Join(bc.fs.BuildFilesDir(), "proguard-rules.pro")
 	if err := os.WriteFile(tempRulesFile, []byte(strings.Join(rules, "\n")), 0644); err != nil {
 		return err
 	}
-	defer os.Remove(tempRulesFile)
+	bc.lgr.Info(fmt.Sprintf("ProGuard rules kept at %s (%d rules) — open it to see exactly what the shrinker was told", getShortPath(tempRulesFile), countShrinkerRules(rules)))
 
 	// The mapping ProGuard writes (-printmapping) is the only way
 	// to read a crash report from this build afterwards: it maps
@@ -4269,7 +4286,12 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	if err := os.WriteFile(tempRulesFile, []byte(strings.Join(rules, "\n")), 0644); err != nil {
 		return err
 	}
-	defer os.Remove(tempRulesFile)
+	// The effective rules file is KEPT, not deleted: it is the
+	// only record of exactly what the shrinker was told — the
+	// author's own rules plus every default and generated keep.
+	// It lives under .AIXFY/build/files/ and is overwritten on
+	// the next build; it never enters the .aix.
+	bc.lgr.Info(fmt.Sprintf("R8 rules kept at %s (%d rules) — open it to see exactly what the shrinker was told", getShortPath(tempRulesFile), countShrinkerRules(rules)))
 
 	// R8 shrinks the merged jar the same way ProGuard does: it writes a
 	// JAR of shrunk classes (a .jar --output means class files, not DEX),
@@ -4316,7 +4338,8 @@ func (bc *BuildCommand) execR8(cfg *config.Config, artJarPath string) error {
 	if err := writeArgsFile(argsFile, r8Args); err != nil {
 		return err
 	}
-	defer os.Remove(argsFile)
+	// Kept next to the rules file: the exact R8 invocation, so a
+	// shrinker failure can be reproduced by hand.
 
 	args := r8JavaArgs(r8Jar, argsFile)
 
@@ -7920,6 +7943,13 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 			return nil, fmt.Errorf("failed to read %s (the project's own ProGuard keep rules): %w — refusing to run the shrinker without the author's keep rules", localRules, err)
 		}
 		localRulesContent = string(content)
+		// Backstop for gathers outside a build: a real build
+		// already failed fast on a bad local file in
+		// runPreCompileChecks, before compiling anything.
+		if err := validateProguardRules(localRulesContent, localRules); err != nil {
+			return nil, err
+		}
+		rules = append(rules, "# --- Your rules: src/proguard-rules.pro ---")
 		rules = append(rules, localRulesContent)
 	}
 
@@ -7971,6 +8001,7 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 					coord:   art.Coordinate,
 					merged:  (art.Scope == resolver.ScopeCompile || art.Scope == resolver.ScopeRuntime) && !shipped[art.ArtifactFile],
 				})
+				rules = append(rules, fmt.Sprintf("# --- Rules from %s (proguard.txt) ---", art.Coordinate))
 				rules = append(rules, string(content))
 			}
 		}

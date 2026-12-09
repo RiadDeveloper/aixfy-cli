@@ -101,8 +101,9 @@ func proguardClassObfuscationDictionary() []string {
 // writeProguardClassDictionary writes the dictionary to
 // <dir>/proguard-class-dictionary.txt and returns its absolute path
 // for the `-classobfuscationdictionary` rule. The file is a build
-// intermediate like proguard-rules-temp.pro: the caller removes it
-// once ProGuard has run.
+// intermediate: the caller removes it once ProGuard has run. (The
+// effective rules file next to it is kept on purpose — see
+// execProGuard.)
 func writeProguardClassDictionary(dir string) (string, error) {
 	path := filepath.Join(dir, "proguard-class-dictionary.txt")
 	content := strings.Join(proguardClassObfuscationDictionary(), "\n") + "\n"
