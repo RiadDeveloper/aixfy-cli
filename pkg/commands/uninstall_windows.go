@@ -32,6 +32,17 @@ const (
 	smtoAbortifhung       = 0x0002
 	detachedProcess       = 0x00000008
 	createNewProcessGroup = 0x00000200
+	// createNoWindow runs a console application with no console
+	// window at all (Win32 CREATE_NO_WINDOW). DETACHED_PROCESS
+	// alone only detaches the child from the parent's console —
+	// it does not promise that no window is ever created — and
+	// under Windows Terminal as the default terminal app a
+	// detached cmd.exe can still flash a console window on every
+	// spawn. The self-delete helper gets both flags, so it runs
+	// fully hidden: one spawn, no window, no flash, and the
+	// retry loop stays inside the single batch file instead of
+	// re-spawning a terminal per attempt.
+	createNoWindow = 0x08000000
 )
 
 var (
@@ -275,7 +286,7 @@ func writeBatchFile(content string) (string, error) {
 func selfDeleteCmd(exePath, installRoot string) (*exec.Cmd, string, error) {
 	logPath := selfDeleteLogPath()
 	_ = os.Remove(logPath)
-	script, err := selfDeleteScript(exePath, installRoot, logPath)
+	script, err := selfDeleteScript(exePath, installRoot, logPath, os.Getpid())
 	if err != nil {
 		return nil, "", err
 	}
@@ -290,7 +301,7 @@ func selfDeleteCmd(exePath, installRoot string) (*exec.Cmd, string, error) {
 	cmd := exec.Command("cmd", "/C")
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CmdLine:       "cmd /C " + selfDeleteCmdLine(),
-		CreationFlags: detachedProcess | createNewProcessGroup,
+		CreationFlags: detachedProcess | createNewProcessGroup | createNoWindow,
 	}
 	cmd.Env = append(os.Environ(), selfDeleteEnvScript+"="+scriptPath)
 	return cmd, scriptPath, nil
@@ -315,12 +326,15 @@ func selfDeleteCmdLine() string {
 	return `""%` + selfDeleteEnvScript + `%""`
 }
 
-// scheduleSelfDelete spawns a detached cmd that waits ~2 seconds
-// (long enough for this process to exit), then deletes the
-// running binary and the install root, retrying for a while —
-// see selfDeleteScript. Detached, so it outlives this process;
-// it shows no window. The script file is removed here only when
-// the spawn itself fails; on success the helper deletes it.
+// scheduleSelfDelete spawns a detached cmd that waits for this
+// process (its parent PID) to actually exit — the helper's batch
+// polls tasklist on the PID, it never trusts a fixed sleep —
+// then deletes the running binary and the install root, retrying
+// for a while — see selfDeleteScript. Detached and windowless
+// (DETACHED_PROCESS + CREATE_NO_WINDOW, see createNoWindow), so
+// it outlives this process and shows no window at all. The
+// script file is removed here only when the spawn itself fails;
+// on success the helper deletes it.
 func scheduleSelfDelete(exePath, installRoot string) error {
 	cmd, scriptPath, err := selfDeleteCmd(exePath, installRoot)
 	if err != nil {

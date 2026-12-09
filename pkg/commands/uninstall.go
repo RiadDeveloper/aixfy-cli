@@ -33,16 +33,15 @@ var gradleStopRunner = runGradleStop
 var gradleStopTimeout = 60 * time.Second
 var gradleStopTotalTimeout = 2 * time.Minute
 
-// selfDeleteVerifyTimeout bounds the production wait for the detached
-// Windows self-delete helper to actually remove the install root
-// (B-F5): the helper retries for ~22 s, so 30 s covers a slow but
-// working helper with room to spare.
-var selfDeleteVerifyTimeout = 30 * time.Second
-
 // pollForRemoval reports whether path disappears within timeout,
-// polling every 200 ms. The Windows self-delete helper runs after
-// this process exits, so Run uses it to verify a scheduled removal
-// instead of trusting the spawn.
+// polling every 200 ms. It is the test helper waitForRemoval's
+// wait: on Windows the install root is deleted by a detached
+// helper after this process exits, so an immediate check races
+// the helper even when it works. Run itself no longer polls —
+// polling for the root while this process is alive holds the
+// running binary locked and the helper can never delete it,
+// which is exactly how every Windows uninstall ended in a false
+// "leftovers" error (see the scheduled-removal block in Run).
 func pollForRemoval(path string, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -56,17 +55,14 @@ func pollForRemoval(path string, timeout time.Duration) bool {
 	}
 }
 
-// pollForRemovalUntil is pollForRemoval against an absolute
-// deadline: the install root and a system-wide binary outside it
-// share one self-delete wait (C1-M2) instead of each taking the
-// full timeout. A deadline already past is one last stat, not a
-// sleep.
-func pollForRemovalUntil(path string, deadline time.Time) bool {
-	if remaining := time.Until(deadline); remaining > 0 {
-		return pollForRemoval(path, remaining)
+// formatElapsed renders a duration for the uninstall progress
+// lines: sub-millisecond steps read as "<1ms", anything slower
+// as the rounded duration ("12ms", "2.5s").
+func formatElapsed(d time.Duration) string {
+	if d < time.Millisecond {
+		return "<1ms"
 	}
-	_, err := os.Stat(path)
-	return os.IsNotExist(err)
+	return d.Round(time.Millisecond).String()
 }
 
 // selfDeleteLogPath is where the detached Windows helper writes
@@ -77,17 +73,6 @@ func pollForRemovalUntil(path string, deadline time.Time) bool {
 // leaves no log behind.
 func selfDeleteLogPath() string {
 	return filepath.Join(os.TempDir(), selfDeleteLogName)
-}
-
-// helperLogEvidence appends the self-delete helper's log to a
-// failure message when it exists, or names where to look when it
-// does not — the log is the only evidence for why a scheduled
-// removal did not finish.
-func helperLogEvidence(msg string) string {
-	if log, logErr := os.ReadFile(selfDeleteLogPath()); logErr == nil && strings.TrimSpace(string(log)) != "" {
-		return msg + fmt.Sprintf(" — helper log:\n%s", strings.TrimSpace(string(log)))
-	}
-	return msg + fmt.Sprintf(" — check the helper log at %s", selfDeleteLogPath())
 }
 
 // uninstallTarget is one thing `aixfy uninstall` removes: a
@@ -178,13 +163,21 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 	// running binary, which Windows cannot delete while it runs,
 	// so the tree goes last (and on Windows the binary itself is
 	// deleted by a detached helper after this process exits).
-	removed, failed := []string{}, []string{}
-	removeDir := func(t uninstallTarget) {
-		if err := os.RemoveAll(t.path); err != nil {
-			failed = append(failed, fmt.Sprintf("%s (%s): %v", t.what, t.path, err))
+	// Every step logs what it is removing and how long it took,
+	// so the uninstall never sits silent on a slow step, and the
+	// final line carries the total time. The timer starts after
+	// the confirmation, so waiting on the user's "yes" never
+	// inflates it.
+	started := time.Now()
+	failed := []string{}
+	removeTimed := func(what, path string, remove func() error) {
+		u.lgr.Info(fmt.Sprintf("Removing %s (%s)...", what, path))
+		itemStart := time.Now()
+		if err := remove(); err != nil {
+			failed = append(failed, fmt.Sprintf("%s (%s): %v", what, path, err))
 			return
 		}
-		removed = append(removed, fmt.Sprintf("%s (%s)", t.what, t.path))
+		u.lgr.Info(fmt.Sprintf("Removed %s (%s) — %s.", what, path, formatElapsed(time.Since(itemStart))))
 	}
 	for _, t := range targets {
 		if t.what == "install root" || t.what == "binary" || t.path == "" {
@@ -199,94 +192,74 @@ func (u *UninstallCommand) Run(force, dryRun bool) int {
 		if t.what == "Gradle cache" {
 			u.stopGradleDaemons(t.path)
 		}
-		removeDir(t)
+		removeTimed(t.what, t.path, func() error { return os.RemoveAll(t.path) })
 	}
 
+	u.lgr.Info("Removing PATH entry...")
+	pathStart := time.Now()
 	if err := removeInstallDirFromPath(installRoot); err != nil {
 		failed = append(failed, fmt.Sprintf("PATH entry: %v", err))
 	} else {
-		removed = append(removed, "PATH entry")
+		u.lgr.Info(fmt.Sprintf("Removed PATH entry — %s.", formatElapsed(time.Since(pathStart))))
 	}
 
 	// The install root: everything except the running binary goes
 	// now; the binary itself is removed with the tree on Unix,
 	// and by the deferred helper on Windows. On Windows the
-	// removal may only be scheduled (the helper deletes the exe
-	// and the root after this process exits), so a scheduled
-	// removal is verified below by polling for the root — never
-	// reported as done on the spawn alone — and entries the
-	// helper will retry are warnings, not leftovers to delete
-	// by hand.
+	// removal is only scheduled — the helper deletes the exe and
+	// the root after this process exits (it waits for the parent
+	// PID, see selfDeleteScript) — so Run reports it as
+	// scheduled and exits promptly instead of polling for the
+	// root: polling here would hold the binary locked for the
+	// whole wait, the helper's deletes could never succeed, and
+	// every Windows uninstall ended in a false "leftovers"
+	// error for files that were actually going to be deleted.
+	// The helper logs its outcome to selfDeleteLogPath(); on
+	// failure the log stays as the evidence.
+	u.lgr.Info(fmt.Sprintf("Removing install root (%s)...", installRoot))
+	rootStart := time.Now()
 	selfDeleteScheduled, err := removeInstallRoot(installRoot, exePath)
 	if err != nil {
 		if selfDeleteScheduled {
-			u.lgr.Warn(fmt.Sprintf("Could not remove install root (%s) now: %v — removal was scheduled after this process exits.", installRoot, err))
+			u.lgr.Warn(fmt.Sprintf("Could not remove install root (%s) now: %v — the helper will retry those entries after this process exits.", installRoot, err))
 		} else {
 			failed = append(failed, fmt.Sprintf("install root (%s): %v", installRoot, err))
 		}
 	} else if !selfDeleteScheduled {
-		removed = append(removed, fmt.Sprintf("install root (%s)", installRoot))
+		u.lgr.Info(fmt.Sprintf("Removed install root (%s) — %s.", installRoot, formatElapsed(time.Since(rootStart))))
 	}
 	if selfDeleteScheduled {
-		// The helper runs after this process exits, so a
-		// scheduled removal is not a completed one until the
-		// root is actually gone: poll for it instead of
-		// reporting success on a promise. If the root survives
-		// the wait, the uninstall fails honestly, with the
-		// helper's log as the evidence, and the exit code says
-		// so — a script checking $? no longer concludes success
-		// for an install that is still on disk.
-		//
-		// C1-M2: the same wait covers a system-wide binary
-		// outside the root (Windows only): the helper deletes
-		// that too, but nothing re-checked it — a root gone
-		// with the exe still locked past all helper retries
-		// reported full success. Both polls share one deadline,
-		// so the wait never doubles.
-		deadline := time.Now().Add(selfDeleteVerifyTimeout)
-		if pollForRemovalUntil(installRoot, deadline) {
-			removed = append(removed, fmt.Sprintf("install root (%s)", installRoot))
-		} else {
-			msg := fmt.Sprintf("install root (%s): the scheduled removal did not finish within %s — the install root is still there", installRoot, selfDeleteVerifyTimeout)
-			failed = append(failed, helperLogEvidence(msg))
-		}
-		if runtime.GOOS == "windows" {
-			if exeDir := filepath.Dir(exePath); exeDir != installRoot {
-				if pollForRemovalUntil(exePath, deadline) {
-					removed = append(removed, fmt.Sprintf("binary (%s)", exePath))
-				} else {
-					msg := fmt.Sprintf("binary (%s): the scheduled removal did not finish within %s — the system-wide binary is still there", exePath, selfDeleteVerifyTimeout)
-					failed = append(failed, helperLogEvidence(msg))
-				}
-			}
-		}
+		u.lgr.Info(fmt.Sprintf("The install root and binary will be removed by the background helper as soon as this process exits — helper log: %s.", selfDeleteLogPath()))
 	}
 
 	// A system-wide install keeps its binary outside the tree
 	// (e.g. /usr/local/bin): try to remove it too. On Windows the
 	// running binary is locked — the deferred helper scheduled by
 	// removeInstallRootWindows deletes it after this process
-	// exits, so no direct attempt is made there; the scheduled
-	// block above verifies the helper actually removed it.
+	// exits, so no direct attempt is made there.
 	if exeDir := filepath.Dir(exePath); exeDir != installRoot && runtime.GOOS != "windows" {
+		u.lgr.Info(fmt.Sprintf("Removing binary (%s)...", exePath))
+		binStart := time.Now()
 		if err := os.Remove(exePath); err != nil {
 			failed = append(failed, fmt.Sprintf("binary (%s): %v — delete it by hand", exePath, err))
 		} else {
-			removed = append(removed, fmt.Sprintf("binary (%s)", exePath))
+			u.lgr.Info(fmt.Sprintf("Removed binary (%s) — %s.", exePath, formatElapsed(time.Since(binStart))))
 		}
 	}
 
-	for _, r := range removed {
-		u.lgr.Info("Removed " + r + ".")
-	}
+	total := formatElapsed(time.Since(started))
 	if len(failed) > 0 {
 		for _, f := range failed {
 			u.lgr.Warn("Could not remove " + f + ".")
 		}
-		u.lgr.Err("Uninstall finished with leftovers (listed above) — delete those by hand.")
+		u.lgr.Err(fmt.Sprintf("Uninstall finished with leftovers (listed above) — delete those by hand. (total %s)", total))
 		return 1
 	}
-	u.lgr.Info("Aixfy is fully uninstalled.")
+	if selfDeleteScheduled {
+		u.lgr.Info(fmt.Sprintf("Aixfy is uninstalled — the install root and binary are removed by the helper as this process exits. (total %s)", total))
+		return 0
+	}
+	u.lgr.Info(fmt.Sprintf("Aixfy is fully uninstalled. (total %s)", total))
 	return 0
 }
 
@@ -393,15 +366,23 @@ func quoteBatchArg(s string) (string, error) {
 const selfDeleteLogName = ".aixfy-self-delete.log"
 
 // selfDeleteScript builds the batch file the detached Windows
-// helper runs (see scheduleSelfDelete): wait ~2 s for this process
-// to exit, then try up to 10 times — deleting the running binary
-// and the install root, with ~2 s between attempts — until both
-// are gone. One attempt is not enough: a file locked by an AV
-// scan, an open editor or a concurrent build fails the first
-// del/rmdir, and a single attempt would leave the whole root
-// behind. After the last attempt the helper logs FAILED and exits
-// 1, and the root stays — the uninstall polls for the root and
-// fails honestly when it survives (see Run). Every attempt is
+// helper runs (see scheduleSelfDelete): first wait for the parent
+// aixfy.exe (parentPid) to actually exit — tasklist on the PID,
+// ~1 s between checks, bounded at ~60 s so a wedged parent
+// cannot hang the helper forever — and then try up to 10 times,
+// deleting the running binary and the install root, with ~2 s
+// between attempts, until both are gone. The parent wait is the
+// load-bearing part: a fixed ~2 s sleep is not a wait at all —
+// the uninstaller used to sleep 2 s and then poll for the root
+// while still running, so the exe stayed locked and every delete
+// failed with "Access is denied" for the whole 30 s, and the
+// uninstall ended in a false "leftovers" error. One delete
+// attempt is not enough: a file locked by an AV scan, an open
+// editor or a concurrent build fails the first del/rmdir, and a
+// single attempt would leave the whole root behind. After the
+// last attempt the helper logs FAILED and exits 1, and the root
+// stays — the log in %TEMP% is the evidence (Run names its path
+// when the removal is scheduled). Every attempt is
 // appended to logPath (in %TEMP% next to the script, so it
 // survives the root's removal; the helper deletes it on success
 // — see selfDeleteCmd), because a silent helper that deletes
@@ -446,7 +427,7 @@ const selfDeleteLogName = ".aixfy-self-delete.log"
 // exit /b N): the line is already read by then, and a .bat left
 // in %TEMP% after a successful uninstall would be litter.
 // %~f0 is the script's own full path, as invoked.
-func selfDeleteScript(exePath, installRoot, logPath string) (string, error) {
+func selfDeleteScript(exePath, installRoot, logPath string, parentPid int) (string, error) {
 	qExe, err := quoteBatchArg(exePath)
 	if err != nil {
 		return "", err
@@ -461,7 +442,15 @@ func selfDeleteScript(exePath, installRoot, logPath string) (string, error) {
 	}
 	lines := []string{
 		`@echo off`,
-		`ping -n 3 127.0.0.1>nul`,
+		`set /a aixfy_wait=0`,
+		`:aixfy_wait_parent`,
+		fmt.Sprintf(`tasklist /FI "PID eq %d" 2>nul | findstr "%d" >nul`, parentPid, parentPid),
+		`if errorlevel 1 goto :aixfy_parent_gone`,
+		`set /a aixfy_wait+=1`,
+		`if %aixfy_wait% gtr 60 goto :aixfy_retry`,
+		`ping -n 2 127.0.0.1>nul`,
+		`goto :aixfy_wait_parent`,
+		`:aixfy_parent_gone`,
 		`set /a aixfy_try=0`,
 		`:aixfy_retry`,
 		`set /a aixfy_try+=1`,
@@ -1067,7 +1056,11 @@ func stripInstallerPathLines(rcFile, installRoot string) error {
 // whole tree goes at once. On Windows the running exe is locked:
 // everything except the exe is removed there, and the exe + the
 // (then empty) root are deleted by a detached helper after this
-// process exits (see uninstall_windows.go). It reports
+// process exits (see uninstall_windows.go): the helper waits for
+// the parent PID to exit before touching the binary, and Run
+// exits promptly instead of polling — polling would hold the
+// binary locked and the helper could never succeed. It reports
 // (selfDeleteScheduled, err): scheduled is true only on Windows
 // when the helper was spawned, meaning the root is NOT gone yet —
-// Run reports that honestly instead of claiming a full uninstall.
+// Run reports that as scheduled, with the helper log path, and
+// exits 0 instead of printing a false leftovers error.

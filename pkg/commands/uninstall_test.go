@@ -360,6 +360,59 @@ func TestUninstallRemovesEverything(t *testing.T) {
 	}
 }
 
+// The uninstall shows its work as it goes: every item is logged
+// as it is removed, with how long that step took, and the final
+// line carries the total time — no silent stretches on a slow
+// step, and a clear success line at the end.
+func TestUninstallRunShowsProgressAndTiming(t *testing.T) {
+	home := t.TempDir()
+	setTestHome(t, home)
+	root := filepath.Join(home, ".aixfy")
+	exe := makeFakeInstall(t, root)
+	overrideExe(t, exe)
+	dataDir := filepath.Join(home, ".config", "aixfy")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gradleHome := filepath.Join(home, ".aixfy-gradle")
+	if err := os.MkdirAll(gradleHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc := filepath.Join(home, ".bashrc")
+	if err := os.WriteFile(rc, []byte("export PATH=\"$HOME/.aixfy:$PATH\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	u := newUninstallTestCommand(t, t.TempDir(), dataDir)
+	out, errOut := captureStdoutStderr(t, func() {
+		if code := u.Run(true, false); code != 0 {
+			t.Fatalf("Run(force) = %d, want 0", code)
+		}
+	})
+	combined := out + errOut
+	for _, want := range []string{
+		"Removing data dir (" + dataDir + ")...",
+		"Removed data dir (" + dataDir + ") — ",
+		"Removing Gradle cache (" + gradleHome + ")...",
+		"Removed Gradle cache (" + gradleHome + ") — ",
+		"Removing PATH entry...",
+		"Removed PATH entry — ",
+		"Removing install root (" + root + ")...",
+		"Removed install root (" + root + ") — ",
+		"Aixfy is fully uninstalled. (total ",
+	} {
+		if !strings.Contains(combined, want) {
+			t.Errorf("uninstall output %q does not contain %q", combined, want)
+		}
+	}
+	if strings.Contains(combined, "leftovers") {
+		t.Errorf("uninstall output reports leftovers for a successful uninstall: %q", combined)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Errorf("install root still exists after uninstall: %v", err)
+	}
+}
+
 func TestUninstallDryRunRemovesNothing(t *testing.T) {
 	home := t.TempDir()
 	setTestHome(t, home)
@@ -776,7 +829,11 @@ func TestQuoteBatchArg(t *testing.T) {
 //     except the ones inside the quoted paths.
 //
 // The script is CRLF (cmd's GOTO label search can fail on LF-only
-// files), retries 10 times with ~2 s between attempts, logs every
+// files), first waits for the parent aixfy.exe to actually exit
+// (tasklist on the parent PID, ~1 s between checks, bounded at
+// ~60 s — a fixed sleep is not a wait, and the old 2 s sleep
+// plus a polling parent left the exe locked on every delete),
+// then retries 10 times with ~2 s between attempts, logs every
 // attempt inside the root, and deletes its own .bat file on the
 // same line as the exit. The rmdir itself must NOT redirect into
 // that log: it would hold the log open while deleting the root
@@ -788,13 +845,25 @@ func TestSelfDeleteScript(t *testing.T) {
 	exe := `C:\Users\R%26D (x86)\.aixfy\aixfy.exe`
 	root := `C:\Users\R%26D (x86)\.aixfy`
 	log := `C:\Users\R%26D (x86)\.aixfy\.aixfy-self-delete.log`
-	script, err := selfDeleteScript(exe, root, log)
+	script, err := selfDeleteScript(exe, root, log, 1234)
 	if err != nil {
 		t.Fatalf("selfDeleteScript: %v", err)
 	}
 	for _, want := range []string{
 		"@echo off",
-		"ping -n 3 127.0.0.1>nul",
+		// The parent wait: tasklist on the parent PID, not a
+		// fixed sleep — the delete loop below must only run
+		// once the parent aixfy.exe has actually exited, or
+		// the exe stays locked and every del fails.
+		"set /a aixfy_wait=0",
+		":aixfy_wait_parent",
+		`tasklist /FI "PID eq 1234" 2>nul | findstr "1234" >nul`,
+		"if errorlevel 1 goto :aixfy_parent_gone",
+		"set /a aixfy_wait+=1",
+		"if %aixfy_wait% gtr 60 goto :aixfy_retry",
+		"ping -n 2 127.0.0.1>nul",
+		"goto :aixfy_wait_parent",
+		":aixfy_parent_gone",
 		"set /a aixfy_try=0",
 		":aixfy_retry",
 		"if %aixfy_try% gtr 10 goto :aixfy_failed",
@@ -829,12 +898,17 @@ func TestSelfDeleteScript(t *testing.T) {
 	// With paren-free paths the script must contain no parens at
 	// all: the only ( ) in the script are the ones inside the
 	// quoted paths themselves.
-	plain, err := selfDeleteScript(`C:\Users\Riad\.aixfy\aixfy.exe`, `C:\Users\Riad\.aixfy`, `C:\Users\Riad\.aixfy\.aixfy-self-delete.log`)
+	plain, err := selfDeleteScript(`C:\Users\Riad\.aixfy\aixfy.exe`, `C:\Users\Riad\.aixfy`, `C:\Users\Riad\.aixfy\.aixfy-self-delete.log`, 9876)
 	if err != nil {
 		t.Fatalf("selfDeleteScript (plain paths): %v", err)
 	}
 	if strings.ContainsAny(plain, "()") {
 		t.Errorf("self-delete script with paren-free paths contains parens: %q", plain)
+	}
+	// The parent PID is the one baked into the script, not a
+	// constant: a different PID waits on a different process.
+	if !strings.Contains(plain, `tasklist /FI "PID eq 9876" 2>nul | findstr "9876" >nul`) {
+		t.Errorf("self-delete script for PID 9876 does not wait on 9876: %q", plain)
 	}
 	// CRLF throughout: cmd's GOTO search can fail on LF-only
 	// batch files.
@@ -846,13 +920,18 @@ func TestSelfDeleteScript(t *testing.T) {
 	}
 	// No unescaped % may survive: every % is either part of a %%
 	// pair (a literal % inside a quoted path), the %aixfy_try%
-	// counter, or %~f0 (the script's own path).
+	// counter, the %aixfy_wait% parent-wait counter, or %~f0
+	// (the script's own path).
 	for i := 0; i < len(script); i++ {
 		if script[i] != '%' {
 			continue
 		}
 		if strings.HasPrefix(script[i:], "%aixfy_try%") {
 			i += len("%aixfy_try%") - 1
+			continue
+		}
+		if strings.HasPrefix(script[i:], "%aixfy_wait%") {
+			i += len("%aixfy_wait%") - 1
 			continue
 		}
 		if strings.HasPrefix(script[i:], "%~f0") {
@@ -865,7 +944,7 @@ func TestSelfDeleteScript(t *testing.T) {
 		}
 		t.Errorf("self-delete script %q has an unescaped %% at byte %d", script, i)
 	}
-	if _, err := selfDeleteScript(`C:\A"B\aixfy.exe`, root, log); err == nil {
+	if _, err := selfDeleteScript(`C:\A"B\aixfy.exe`, root, log, 1234); err == nil {
 		t.Error("selfDeleteScript accepted a path with a double quote, want an error")
 	}
 }
@@ -951,20 +1030,24 @@ func TestInstallerPathLineCaseFoldsOnDarwin(t *testing.T) {
 	}
 }
 
-// C1-M2: the root and a system-wide binary outside it share one
-// self-delete wait — pollForRemovalUntil polls against the shared
-// deadline instead of taking the full timeout per path.
-func TestPollForRemovalUntil(t *testing.T) {
-	gone := filepath.Join(t.TempDir(), "gone")
-	if !pollForRemovalUntil(gone, time.Now().Add(time.Second)) {
-		t.Error("pollForRemovalUntil on a missing path returned false, want true")
+// formatElapsed renders sub-millisecond steps as "<1ms" and
+// anything slower as the rounded duration, so the progress lines
+// never read "0s" for a fast step.
+func TestFormatElapsed(t *testing.T) {
+	cases := []struct {
+		in   time.Duration
+		want string
+	}{
+		{0, "<1ms"},
+		{500 * time.Microsecond, "<1ms"},
+		{1500 * time.Microsecond, "2ms"},
+		{12 * time.Millisecond, "12ms"},
+		{2500 * time.Millisecond, "2.5s"},
 	}
-	present := filepath.Join(t.TempDir(), "present")
-	if err := os.WriteFile(present, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if pollForRemovalUntil(present, time.Now().Add(-time.Second)) {
-		t.Error("pollForRemovalUntil on a present path with a past deadline returned true, want false")
+	for _, tc := range cases {
+		if got := formatElapsed(tc.in); got != tc.want {
+			t.Errorf("formatElapsed(%s) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 

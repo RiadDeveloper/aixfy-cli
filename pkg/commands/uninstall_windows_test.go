@@ -184,7 +184,7 @@ func TestSelfDeleteCmdIsVerbatim(t *testing.T) {
 	// helper (M-2/B-F2): the % in the path doubled to %% for the
 	// batch parser, no for-loop block anywhere — and the log
 	// path is the %TEMP% log, not one inside the root.
-	wantScript, err := selfDeleteScript(exe, root, selfDeleteLogPath())
+	wantScript, err := selfDeleteScript(exe, root, selfDeleteLogPath(), os.Getpid())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +194,21 @@ func TestSelfDeleteCmdIsVerbatim(t *testing.T) {
 	}
 	if string(content) != wantScript {
 		t.Errorf("self-delete script file %q differs from selfDeleteScript output", scriptPath)
+	}
+	// The helper must run fully hidden: DETACHED_PROCESS alone
+	// only detaches it from the parent console — under Windows
+	// Terminal as the default terminal app a detached cmd.exe
+	// can still flash a console window on every spawn — so
+	// CREATE_NO_WINDOW must be in the flags too.
+	var flags uint32
+	if cmd.SysProcAttr != nil {
+		flags = cmd.SysProcAttr.CreationFlags
+	}
+	if flags&createNoWindow == 0 {
+		t.Errorf("self-delete CreationFlags %#x has no CREATE_NO_WINDOW — the helper would flash a console window", flags)
+	}
+	if flags&detachedProcess == 0 {
+		t.Errorf("self-delete CreationFlags %#x has no DETACHED_PROCESS", flags)
 	}
 }
 
