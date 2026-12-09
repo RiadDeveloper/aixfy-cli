@@ -188,6 +188,24 @@ func TestRunExecutableNoSlowNoteNoHeartbeat(t *testing.T) {
 	}
 }
 
+// The default heartbeat is 15s: a long phase reports within 15s
+// of going quiet (the 2026-12-09 demand), not 30s. An explicit
+// SlowAfter still wins; SlowNote without one uses this.
+func TestDefaultSlowAfterIs15s(t *testing.T) {
+	pr := &ProcessRunner{SlowNote: "Compiling Xtend sources"}
+	if got := pr.slowAfter(); got != 15*time.Second {
+		t.Fatalf("slowAfter() = %v, want 15s", got)
+	}
+	pr.SlowAfter = 200 * time.Millisecond
+	if got := pr.slowAfter(); got != 200*time.Millisecond {
+		t.Fatalf("slowAfter() with explicit SlowAfter = %v, want 200ms", got)
+	}
+	pr.SlowNote = ""
+	if got := pr.slowAfter(); got != 0 {
+		t.Fatalf("slowAfter() without SlowNote = %v, want 0 (off)", got)
+	}
+}
+
 // The non-nil case still wraps the process error.
 func TestTimeoutErrorWrapsWaitErr(t *testing.T) {
 	cause := errors.New("signal: killed")

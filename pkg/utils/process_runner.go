@@ -41,7 +41,7 @@ type ProcessRunner struct {
 	ExtraFiles []*os.File
 	// SlowNote, when set, turns on the "still working" heartbeat
 	// for this command: if it runs longer than SlowAfter (default
-	// 30s) without finishing, a line naming the step and the
+	// 15s) without finishing, a line naming the step and the
 	// elapsed time goes to LogCallback, repeating every SlowAfter
 	// until the command exits. The build's long JVM phases
 	// (Xtend/kotlinc, javac, R8/ProGuard, D8) print nothing while
@@ -58,10 +58,12 @@ type ProcessRunner struct {
 }
 
 // defaultSlowAfter is the heartbeat interval when SlowAfter is
-// unset: long enough that no desktop build phase ever fires it
-// (R8 takes ~12-15s here), short enough that a phone build,
-// ~3-4x slower, reports within half a minute of going quiet.
-const defaultSlowAfter = 30 * time.Second
+// unset: short enough that a build never looks stuck (the user's
+// 2026-12-09 complaint was minutes of silence after the Gradle
+// sync with no status line) — a long phase reports within 15s of
+// going quiet and repeats every 15s — and long enough that no
+// ordinary phase spams: a chatty phase never fires it at all.
+const defaultSlowAfter = 15 * time.Second
 
 // slowAfter is the heartbeat interval for this runner: 0 when
 // the heartbeat is off (no SlowNote, or a nil LogCallback is

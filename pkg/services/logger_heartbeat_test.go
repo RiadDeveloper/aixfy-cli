@@ -1,0 +1,105 @@
+package services
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// A running task that goes quiet must say so: after a full
+// heartbeat interval with no logged line, a "Still working:
+// <title> (<elapsed> elapsed)" line appears, repeating until the
+// task ends. This is the fix for the 2026-12-09 report of minutes
+// of silence after the Gradle sync with nothing on screen.
+func TestTaskHeartbeatFiresAfterSilence(t *testing.T) {
+	lgr := NewLogger()
+	lgr.hbInterval = 50 * time.Millisecond
+	out := captureStdout(t, func() {
+		lgr.StartTask("Syncing project dependencies")
+		time.Sleep(200 * time.Millisecond)
+		lgr.StopTask(true)
+	})
+	if !strings.Contains(out, "Still working: Syncing project dependencies") {
+		t.Fatalf("heartbeat line missing from task output: %q", out)
+	}
+	if !strings.Contains(out, "elapsed") {
+		t.Fatalf("heartbeat line has no elapsed time: %q", out)
+	}
+	if !strings.Contains(out, "Done") {
+		t.Fatalf("task Done line missing after heartbeat: %q", out)
+	}
+}
+
+// A task that keeps logging must never get a heartbeat line stapled
+// onto its own output: every logged line resets the silence clock.
+func TestTaskHeartbeatSilentWhenLogging(t *testing.T) {
+	lgr := NewLogger()
+	lgr.hbInterval = 50 * time.Millisecond
+	out := captureStdout(t, func() {
+		lgr.StartTask("Chatty task")
+		stop := time.After(180 * time.Millisecond)
+		for {
+			select {
+			case <-stop:
+				lgr.StopTask(true)
+				return
+			default:
+				lgr.Info("working")
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+	})
+	if strings.Contains(out, "Still working") {
+		t.Fatalf("heartbeat fired on a logging task: %q", out)
+	}
+}
+
+// The heartbeat must stop when the task stops: no "Still working"
+// line may appear after the Done line. A leaked goroutine would
+// print several more within the post-stop sleep (30ms interval).
+func TestTaskHeartbeatStopsAtStopTask(t *testing.T) {
+	lgr := NewLogger()
+	lgr.hbInterval = 30 * time.Millisecond
+	out := captureStdout(t, func() {
+		lgr.StartTask("first")
+		time.Sleep(100 * time.Millisecond)
+		lgr.StopTask(true)
+		time.Sleep(150 * time.Millisecond)
+		lgr.StartTask("second")
+		time.Sleep(20 * time.Millisecond)
+		lgr.StopTask(true)
+	})
+	n := strings.Count(out, "Still working: first")
+	if n == 0 {
+		t.Fatalf("no heartbeat fired during the first task: %q", out)
+	}
+	if n > 4 {
+		t.Fatalf("heartbeat kept firing after StopTask (%d lines): %q", n, out)
+	}
+	if strings.Contains(out, "Still working: second") {
+		t.Fatalf("heartbeat fired during the 20ms second task: %q", out)
+	}
+}
+
+// Progress lines are a TTY-only feature: under test stdout is a
+// pipe, so LiveProgress is false, Progress prints nothing, and
+// ProgressDone degrades to a plain log line.
+func TestProgressNoopWhenNotTTY(t *testing.T) {
+	lgr := NewLogger()
+	if lgr.LiveProgress() {
+		t.Fatal("LiveProgress is true on a piped stdout, want false")
+	}
+	out := captureStdout(t, func() {
+		lgr.Progress("Downloading foo 47%")
+		lgr.ProgressDone("Downloaded 7 artifacts (12.3 MB)")
+	})
+	if strings.Contains(out, "Downloading foo") {
+		t.Fatalf("Progress printed on a non-TTY: %q", out)
+	}
+	if !strings.Contains(out, "Downloaded 7 artifacts (12.3 MB)") {
+		t.Fatalf("ProgressDone did not log the final line: %q", out)
+	}
+	if strings.Contains(out, "\r") {
+		t.Fatalf("carriage return leaked into piped output: %q", out)
+	}
+}

@@ -6,7 +6,9 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fatih/color"
 )
@@ -28,6 +30,31 @@ type Logger struct {
 	hasTaskLogged bool
 	taskTitle     string
 	taskStart     time.Time
+	// mu guards the task state and the live-progress line: Log is
+	// already called from concurrent drain goroutines (ProcessRunner
+	// streams stdout/stderr in two goroutines), and the task
+	// heartbeat below adds a third caller — without it the task
+	// fields race. Every method that touches them takes it; the
+	// print itself happens under it too, so two concurrent lines
+	// can never interleave mid-line.
+	mu sync.Mutex
+	// lastLogAt is the last time any line was logged (or a task
+	// started): the heartbeat only speaks after a full interval
+	// of silence, so a chatty task never gets a "still working"
+	// line stapled onto its own output.
+	lastLogAt time.Time
+	// hbStop/hbDone own the task heartbeat goroutine: StartTask
+	// creates them, StopTask closes hbStop and waits on hbDone.
+	hbStop chan struct{}
+	hbDone chan struct{}
+	// hbInterval overrides the heartbeat interval (tests only —
+	// production always uses defaultTaskHeartbeatAfter).
+	hbInterval time.Duration
+	// progressLen is the rune length of the live progress line
+	// currently on screen (0 when none): Progress pads shorter
+	// rewrites with spaces so no ANSI erase is needed, and the
+	// next Log ends the line before printing.
+	progressLen int
 	// JSON, when true, makes Log/StartTask/StopTask emit one JSON
 	// object per line instead of human text — the machine-readable
 	// output mode for the Android app's log parser
@@ -43,6 +70,13 @@ type Logger struct {
 	// no logger at all.
 	Discard bool
 }
+
+// defaultTaskHeartbeatAfter is the silence after which a running
+// task reports it is still working: short enough that a build never
+// looks stuck (the user's 2026-12-09 complaint was minutes of
+// silence after the Gradle sync), long enough that no ordinary
+// phase fires it more than a couple of times.
+const defaultTaskHeartbeatAfter = 15 * time.Second
 
 // JSONFormat is the process-wide switch for --format=json: the
 // cobra PersistentPreRun sets it before any command builds its
@@ -210,6 +244,16 @@ func (l *Logger) Log(message string, prefix ...string) {
 	if l.Discard {
 		return
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.logLocked(message, prefix...)
+}
+
+// logLocked is Log with the mutex held: the state reads/writes and
+// the print happen as one critical section, so concurrent callers
+// (drain goroutines, the task heartbeat) can never interleave
+// mid-line or race the task fields.
+func (l *Logger) logLocked(message string, prefix ...string) {
 	pref := ""
 	if len(prefix) > 0 {
 		pref = prefix[0]
@@ -219,7 +263,18 @@ func (l *Logger) Log(message string, prefix ...string) {
 	// cursor escapes — the app's parser reads level + message.
 	if l.JSON {
 		l.logJSON(jsonLevel(pref), strings.TrimRight(message, "\r\n"))
+		l.lastLogAt = time.Now()
 		return
+	}
+
+	// A live progress line is on screen (no trailing newline):
+	// end it first, so this line starts on a fresh line. It counts
+	// as output during the task, so the start-line rewrite below
+	// must not fire — its target line is no longer the last one.
+	if l.progressLen > 0 {
+		fmt.Println()
+		l.progressLen = 0
+		l.hasTaskLogged = true
 	}
 
 	if !l.hasTaskLogged && l.isTaskRunning && stdoutIsTTY() {
@@ -234,24 +289,41 @@ func (l *Logger) Log(message string, prefix ...string) {
 	}
 
 	fmt.Println(pref + strings.TrimRight(message, "\r\n"))
+	l.lastLogAt = time.Now()
+	// Any line printed while a task runs marks the task as logged:
+	// StopTask then prints the ╰─ Done form instead of trying to
+	// rewrite the start line — on a pipe as well as a TTY. The
+	// old code only set this in the TTY rewrite branch, so on
+	// piped output a task that logged lines still got no Done
+	// line at all (every task vanished silently from piped
+	// builds). A task with no lines at all keeps the flag false
+	// and StopTask still prints nothing (pinned by
+	// TestFixF_StopTaskNoBlankLineWhenNothingLogged).
+	l.hasTaskLogged = true
 }
 
 func (l *Logger) StartTask(title string) {
 	if l.Discard {
 		return
 	}
+	l.mu.Lock()
 	if l.JSON {
 		if l.isTaskRunning {
+			l.mu.Unlock()
 			l.logJSON("warn", "StartTask called while a task is already running — ignoring")
 			return
 		}
 		l.isTaskRunning = true
 		l.taskTitle = title
 		l.taskStart = time.Now()
+		l.lastLogAt = l.taskStart
+		l.hasTaskLogged = false
+		l.mu.Unlock()
 		b, err := json.Marshal(map[string]any{"event": "task_start", "task": title})
 		if err == nil {
 			fmt.Println(string(b))
 		}
+		l.startTaskHeartbeat()
 		return
 	}
 	if l.isTaskRunning {
@@ -259,14 +331,93 @@ func (l *Logger) StartTask(title string) {
 		// mirroring the old StopTask behaviour. Like StopTask's
 		// no-op-when-idle, a double start is a warning and a
 		// no-op: the already-running task keeps its title.
+		l.mu.Unlock()
 		l.Warn("StartTask called while a task is already running — ignoring")
 		return
 	}
 	l.taskStart = time.Now()
 	l.isTaskRunning = true
 	l.taskTitle = title
+	l.lastLogAt = l.taskStart
+	l.hasTaskLogged = false
+	l.mu.Unlock()
 
 	fmt.Printf("  %s %s %s\n", color.CyanString("⚙️ "), title, color.New(color.FgHiBlack).Sprint("..."))
+	l.startTaskHeartbeat()
+}
+
+// taskHeartbeatAfter is the heartbeat interval: the 15s default,
+// or the test override.
+func (l *Logger) taskHeartbeatAfter() time.Duration {
+	if l.hbInterval > 0 {
+		return l.hbInterval
+	}
+	return defaultTaskHeartbeatAfter
+}
+
+// startTaskHeartbeat launches the watchdog for the running task:
+// while the task runs with no logged line for a full interval, a
+// "Still working: <title> (<elapsed> elapsed)" line goes out
+// through Log, repeating until the task ends. A task that keeps
+// logging never fires it; a fast task ends before the first tick.
+// The goroutine only ever prints while the task is still running
+// (checked under the mutex), so a heartbeat can never land after
+// the task's Done line.
+func (l *Logger) startTaskHeartbeat() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hbStop != nil {
+		return
+	}
+	l.hbStop = make(chan struct{})
+	l.hbDone = make(chan struct{})
+	stop, done := l.hbStop, l.hbDone
+	go l.taskHeartbeatLoop(stop, done)
+}
+
+func (l *Logger) taskHeartbeatLoop(stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	interval := l.taskHeartbeatAfter()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case tick := <-ticker.C:
+			l.mu.Lock()
+			if !l.isTaskRunning {
+				l.mu.Unlock()
+				return
+			}
+			if time.Since(l.lastLogAt) < interval {
+				l.mu.Unlock()
+				continue
+			}
+			msg := fmt.Sprintf("Still working: %s (%s elapsed)", l.taskTitle, tick.Sub(l.taskStart).Round(time.Second))
+			l.logLocked(msg)
+			l.mu.Unlock()
+		}
+	}
+}
+
+// stopTaskHeartbeat signals the watchdog to exit and waits for it:
+// called without holding the mutex (the goroutine takes it to
+// print), so a heartbeat in flight finishes before StopTask
+// prints the Done line and no line can slip in after it.
+func (l *Logger) stopTaskHeartbeat() {
+	l.mu.Lock()
+	stop, done := l.hbStop, l.hbDone
+	l.hbStop = nil
+	l.hbDone = nil
+	l.mu.Unlock()
+	if stop == nil {
+		return
+	}
+	close(stop)
+	if done != nil {
+		<-done
+	}
 }
 
 func (l *Logger) StopTask(success ...bool) {
@@ -276,7 +427,9 @@ func (l *Logger) StopTask(success ...bool) {
 	// P0-1: callers (e.g. deps RunSync) sometimes reach StopTask on an
 	// error path after the task was already stopped. A panic there
 	// hides the real error, so a stray StopTask is a silent no-op.
+	l.mu.Lock()
 	if !l.isTaskRunning {
+		l.mu.Unlock()
 		return
 	}
 
@@ -286,19 +439,40 @@ func (l *Logger) StopTask(success ...bool) {
 	}
 
 	elapsed := time.Since(l.taskStart).Seconds()
-	if l.JSON {
-		b, err := json.Marshal(map[string]any{"event": "task_done", "task": l.taskTitle, "ok": ok, "elapsed_s": elapsed})
+	title := l.taskTitle
+	hasLogged := l.hasTaskLogged
+	hadProgress := l.progressLen > 0
+	l.progressLen = 0
+	isJSON := l.JSON
+	l.isTaskRunning = false
+	l.hasTaskLogged = false
+	l.mu.Unlock()
+
+	// Wait out the heartbeat before printing Done: a heartbeat in
+	// flight must finish first, or its line lands after the Done
+	// line. The wait holds no lock (the goroutine needs it).
+	l.stopTaskHeartbeat()
+
+	if isJSON {
+		b, err := json.Marshal(map[string]any{"event": "task_done", "task": title, "ok": ok, "elapsed_s": elapsed})
 		if err == nil {
 			fmt.Println(string(b))
 		}
-		l.isTaskRunning = false
-		l.hasTaskLogged = false
 		return
 	}
 	timeStr := fmt.Sprintf("(%.2fs)", elapsed)
 
+	// A live progress line is on screen (no trailing newline):
+	// end it, and count it as output during the task — the
+	// start-line rewrite below would target the progress line,
+	// not the start line, so the ╰─ Done form is the right one.
+	if hadProgress {
+		fmt.Println()
+		hasLogged = true
+	}
+
 	var line string
-	if l.hasTaskLogged {
+	if hasLogged {
 		status := color.GreenString("✓ Done")
 		if !ok {
 			status = color.RedString("✗ Failed")
@@ -311,7 +485,7 @@ func (l *Logger) StopTask(success ...bool) {
 		if !ok {
 			statusIcon = color.RedString("✗")
 		}
-		line = fmt.Sprintf("  %s %s %s", statusIcon, l.taskTitle, color.New(color.FgHiBlack).Sprint(timeStr))
+		line = fmt.Sprintf("  %s %s %s", statusIcon, title, color.New(color.FgHiBlack).Sprint(timeStr))
 	}
 
 	// On a non-TTY with nothing logged, line stays "": there is no
@@ -321,6 +495,48 @@ func (l *Logger) StopTask(success ...bool) {
 	if line != "" {
 		fmt.Println(line)
 	}
-	l.isTaskRunning = false
-	l.hasTaskLogged = false
+}
+
+// LiveProgress reports whether an in-place progress line can be
+// shown: a real terminal, not JSON mode (one JSON object per line)
+// and not a discarding logger. Callers use it to pick the live
+// form (one rewriting summary line) over the plain form (one line
+// per event).
+func (l *Logger) LiveProgress() bool {
+	return !l.Discard && !l.JSON && stdoutIsTTY()
+}
+
+// Progress rewrites the current terminal line in place with msg
+// (carriage return, no newline): the live download summary. A
+// no-op unless LiveProgress. The line is padded with spaces to
+// erase a longer previous line, so no ANSI erase sequence is
+// needed — plain \r works on cmd.exe too. The next Log (or
+// ProgressDone, or StopTask) ends the line before printing, so a
+// live line can never swallow a real log line.
+func (l *Logger) Progress(msg string) {
+	if !l.LiveProgress() {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r := utf8.RuneCountInString(msg)
+	pad := ""
+	if l.progressLen > r {
+		pad = strings.Repeat(" ", l.progressLen-r)
+	}
+	fmt.Print("\r" + msg + pad)
+	l.progressLen = r
+}
+
+// ProgressDone ends a live progress line (if one is on screen) and
+// prints msg as a normal log line. When no live line is active it
+// just logs — so callers do not need to track which form they used.
+func (l *Logger) ProgressDone(msg string) {
+	l.mu.Lock()
+	if l.progressLen > 0 {
+		fmt.Print("\r" + strings.Repeat(" ", l.progressLen) + "\r")
+		l.progressLen = 0
+	}
+	l.mu.Unlock()
+	l.Log(msg)
 }
