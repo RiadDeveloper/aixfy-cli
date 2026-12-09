@@ -1030,6 +1030,10 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 			}
 		}
 		if len(projectAars) > 0 {
+			// Extracting the big AARs (play-services-ads-lite and
+			// friends) takes a while on first sync with no output
+			// at all — name the count so the wait reads as work.
+			dc.lgr.Info(fmt.Sprintf("Extracting %d AARs...", len(projectAars)))
 			if err := dc.lib.ExtractAars(projectAars); err != nil {
 				dc.lgr.StopTask(false)
 				dc.lgr.Err(fmt.Sprintf("Failed to extract project AARs: %v", err))
@@ -3542,6 +3546,25 @@ func gradleResolverArgs(gradleJar, resolverDir, gradleUserHome string) []string 
 	return args
 }
 
+// gradleNoiseLine reports whether a line of the Gradle launcher's
+// streamed output is known noise to drop, not something the user
+// should ever see. The slf4j-api 2.x inside the Gradle tooling API
+// prints six "SLF4J(W): ..." lines on every sync about the stale
+// slf4j-simple 1.7 binding bundled in the launcher jar ("No SLF4J
+// providers were found", "Defaulting to no-operation (NOP) logger",
+// "Ignoring binding found at .../StaticLoggerBinder.class", plus
+// the two "See https://www.slf4j.org/codes.html#..." pointers).
+// They say nothing about the build: no provider is needed (the
+// launcher prints its own progress), and a real Gradle error never
+// starts with "SLF4J(" — so the prefix match cannot hide one. The
+// root cause (bumping the bundled slf4j-simple to 2.x) is a
+// launcher-jar rebuild that cannot be verified in this sandbox
+// (Gradle cannot run here), so the filter is the fix that ships;
+// the bump stays a follow-up.
+func gradleNoiseLine(line string) bool {
+	return strings.HasPrefix(strings.TrimSpace(line), "SLF4J(")
+}
+
 func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string, noSources bool) error {
 	resolverDir := filepath.Join(dc.fs.BuildDir(), "gradle-resolver")
 	if err := os.MkdirAll(resolverDir, 0755); err != nil {
@@ -3619,7 +3642,22 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	// the daemon started and artifacts downloaded, indistinguishable
 	// from a hang. On failure the whole captured output is still
 	// returned below, so the error keeps everything the user needs.
-	pr := &utils.ProcessRunner{Dir: resolverDir, LogCallback: func(line string) { dc.lgr.ParseAndLog(line) }}
+	// Name the roots first, like the Maven path does ("Resolving
+	// <coord>"): the Gradle script only ever names the count of
+	// direct dependencies, so without this a sync of three roots
+	// never says which ones it is fetching.
+	for _, coord := range compileCoords {
+		dc.lgr.Info("Resolving " + coord)
+	}
+	for _, coord := range providedCoords {
+		dc.lgr.Info("Resolving " + coord + " (provided)")
+	}
+	pr := &utils.ProcessRunner{Dir: resolverDir, LogCallback: func(line string) {
+		if gradleNoiseLine(line) {
+			return
+		}
+		dc.lgr.ParseAndLog(line)
+	}, SlowNote: "Resolving dependencies with Gradle"}
 	dc.lgr.Info("Resolving dependencies with Gradle...")
 	output, err := pr.RunExecutableWithTokenOutput(javaExe, args, nil, jarsecurity.JarIDGradlePackage)
 	if err != nil {
@@ -3654,6 +3692,11 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	}
 	toPut := collapseGradleDepScopes(compileArts, providedArts)
 
+	// Say what is happening: the parse above is silent, and on a
+	// cold sync this is the first line after Gradle's BUILD
+	// SUCCESSFUL — without it the run looks stuck between the
+	// Gradle output and the next task.
+	dc.lgr.Info(fmt.Sprintf("Caching %d resolved artifacts...", len(toPut)))
 	if err := cacheBox.PutAll(toPut); err != nil {
 		return err
 	}
