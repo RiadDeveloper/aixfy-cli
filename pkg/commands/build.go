@@ -382,7 +382,9 @@ func (bc *BuildCommand) logLine(line string) {
 	// so folding it must not manufacture a "Still working" line
 	// next to the child's own heartbeat.
 	if isFoldedBuildChatter(line) {
-		bc.lgr.Dbg(line)
+		// Strip the tool's own level prefix ("info  ") so the
+		// debug line does not carry two prefixes.
+		bc.lgr.Dbg(strings.TrimSpace(stripLogLevelPrefix(line)))
 		bc.lgr.MarkActivity()
 		return
 	}
