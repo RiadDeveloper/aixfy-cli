@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,10 @@ type trackedDownload struct {
 	started  bool
 	finished bool
 	start    time.Time
+	// finishedAt is when the resolver's OnDownload hook fired;
+	// start..finishedAt is the file's own download time (see
+	// finish: the slowest files are named in the summary).
+	finishedAt time.Time
 }
 
 func newDownloadTracker(lgr *services.Logger, totalFiles int) *downloadTracker {
@@ -118,6 +123,7 @@ func (t *downloadTracker) downloaded(coord string) {
 		return
 	}
 	f.finished = true
+	f.finishedAt = time.Now()
 	t.doneFiles++
 	t.doneSize = t.sumDownloadedLocked()
 	t.renderLocked()
@@ -127,7 +133,9 @@ func (t *downloadTracker) downloaded(coord string) {
 // final summary, one line, on both TTY and pipe. When nothing
 // downloaded (a warm sync), it prints nothing at all — the totals
 // line up front already said everything was cached, and
-// "Downloaded 0 files" would be noise.
+// "Downloaded 0 files" would be noise. The slowest files are
+// named with their own times, so a slow download is visible at a
+// glance instead of hidden inside the phase total.
 func (t *downloadTracker) finish() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -141,11 +149,46 @@ func (t *downloadTracker) finish() {
 		summary += " (" + formatBytes(t.doneSize) + ")"
 	}
 	summary += " in " + elapsed.String()
+	if slowest := t.slowestLocked(3); len(slowest) > 0 {
+		summary += " · slowest: " + slowest
+	}
 	if t.live {
 		t.lgr.ProgressDone(summary)
 		return
 	}
 	t.lgr.Info(summary)
+}
+
+// slowestLocked names the n slowest finished files with their own
+// download times, slowest first — "gson-2.10.1.jar 3.2s,
+// kotlin-stdlib-2.4.21.jar 1.1s". Files that never reported
+// progress have no start time and are left out, and files under
+// 100ms are left out too: a sub-100ms file is not a slow download
+// and naming it would be noise next to the phase total.
+func (t *downloadTracker) slowestLocked(n int) string {
+	type timed struct {
+		name string
+		took time.Duration
+	}
+	var done []timed
+	for _, coord := range t.order {
+		f := t.files[coord]
+		if !f.finished || f.start.IsZero() || f.finishedAt.IsZero() {
+			continue
+		}
+		if took := f.finishedAt.Sub(f.start); took >= 100*time.Millisecond {
+			done = append(done, timed{name: f.fileName, took: took})
+		}
+	}
+	sort.Slice(done, func(i, j int) bool { return done[i].took > done[j].took })
+	if len(done) > n {
+		done = done[:n]
+	}
+	var parts []string
+	for _, d := range done {
+		parts = append(parts, fmt.Sprintf("%s %s", d.name, d.took.Round(100*time.Millisecond)))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // renderLocked refreshes the live summary line: on a TTY at most

@@ -131,6 +131,26 @@ func TestGradleDownloadTrackerPiped(t *testing.T) {
 	}
 }
 
+// The slowest finished files are named with their own times in
+// the phase summary — slowest first, at most three, only files
+// that took at least 100ms.
+func TestGradleSlowest(t *testing.T) {
+	durations := []gradleFileDuration{
+		{name: "fast.jar", took: 50 * time.Millisecond},
+		{name: "slow.jar", took: 3200 * time.Millisecond},
+		{name: "mid.jar", took: 1100 * time.Millisecond},
+	}
+	if got := gradleSlowest(durations, 3); got != "slow.jar 3.2s, mid.jar 1.1s" {
+		t.Fatalf("gradleSlowest = %q, want %q", got, "slow.jar 3.2s, mid.jar 1.1s")
+	}
+	if got := gradleSlowest(durations, 1); got != "slow.jar 3.2s" {
+		t.Fatalf("gradleSlowest(1) = %q, want %q", got, "slow.jar 3.2s")
+	}
+	if got := gradleSlowest([]gradleFileDuration{{name: "fast.jar", took: 50 * time.Millisecond}}, 3); got != "" {
+		t.Fatalf("gradleSlowest with only fast files = %q, want empty", got)
+	}
+}
+
 // A warm Gradle run (nothing downloaded) prints nothing: the
 // "Resolved N artifacts" line already said the sync found
 // everything.

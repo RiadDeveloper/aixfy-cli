@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -31,9 +32,18 @@ type gradleDownloadTracker struct {
 	doneFiles    int
 	doneSize     int64 // sum of finish-event bytes
 	active       map[string]string
-	order        []string // URIs in start order
+	starts       map[string]time.Time // start time per active URI
+	durations    []gradleFileDuration // finished files, for the slowest list
+	order        []string             // URIs in start order
 
 	lastRender time.Time
+}
+
+// gradleFileDuration is one finished Gradle download with its own
+// time, for the slowest-files list in the phase summary.
+type gradleFileDuration struct {
+	name string
+	took time.Duration
 }
 
 func newGradleDownloadTracker(lgr *services.Logger) *gradleDownloadTracker {
@@ -42,6 +52,7 @@ func newGradleDownloadTracker(lgr *services.Logger) *gradleDownloadTracker {
 		live:    lgr.LiveProgress(),
 		started: time.Now(),
 		active:  make(map[string]string),
+		starts:  make(map[string]time.Time),
 	}
 }
 
@@ -63,6 +74,7 @@ func (t *gradleDownloadTracker) start(uri string) {
 		return
 	}
 	t.active[uri] = gradleFileName(uri)
+	t.starts[uri] = time.Now()
 	t.order = append(t.order, uri)
 	t.startedFiles++
 	t.renderLocked()
@@ -84,7 +96,11 @@ func (t *gradleDownloadTracker) finish(uri string, bytes int64) {
 	defer t.mu.Unlock()
 
 	if _, ok := t.active[uri]; ok {
+		if start, ok := t.starts[uri]; ok {
+			t.durations = append(t.durations, gradleFileDuration{name: gradleFileName(uri), took: time.Since(start)})
+		}
 		delete(t.active, uri)
+		delete(t.starts, uri)
 	}
 	t.doneFiles++
 	if bytes > 0 {
@@ -110,11 +126,38 @@ func (t *gradleDownloadTracker) finishPhase() {
 		summary += " (" + formatBytes(t.doneSize) + ")"
 	}
 	summary += " in " + elapsed.String()
+	if slowest := gradleSlowest(t.durations, 3); slowest != "" {
+		summary += " · slowest: " + slowest
+	}
 	if t.live {
 		t.lgr.ProgressDone(summary)
 		return
 	}
 	t.lgr.Info(summary)
+}
+
+// gradleSlowest names the n slowest finished files with their own
+// download times, slowest first. Files under 100ms are left out:
+// a sub-100ms file is not a slow download and naming it would be
+// noise next to the phase total.
+func gradleSlowest(durations []gradleFileDuration, n int) string {
+	var slow []gradleFileDuration
+	for _, d := range durations {
+		if d.took >= 100*time.Millisecond {
+			slow = append(slow, d)
+		}
+	}
+	sorted := make([]gradleFileDuration, len(slow))
+	copy(sorted, slow)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].took > sorted[j].took })
+	if len(sorted) > n {
+		sorted = sorted[:n]
+	}
+	var parts []string
+	for _, d := range sorted {
+		parts = append(parts, fmt.Sprintf("%s %s", d.name, d.took.Round(100*time.Millisecond)))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // renderLocked refreshes the live summary line: on a TTY at most

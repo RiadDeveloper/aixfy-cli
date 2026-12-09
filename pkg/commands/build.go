@@ -47,8 +47,13 @@ type BuildCommand struct {
 	// one when the build did not shrink.
 	shrinkMapping string
 	stopwatch     time.Time
-	keepKotlin    bool
-	blocks        bool
+	// profileSteps records every timed build step in order (see
+	// profile): the final banner renders the slow ones as a
+	// compact "where the time went" line, so the author sees
+	// at a glance what a build actually cost.
+	profileSteps []profileStep
+	keepKotlin   bool
+	blocks       bool
 	// versionedAix forces versioned output filenames for this build
 	// (see assemble). Set from the --versioned-aix flag.
 	versionedAix bool
@@ -212,14 +217,39 @@ type BuildCommand struct {
 	swallowXtendTrace int
 }
 
+// profileStep is one timed build step (see profile).
+type profileStep struct {
+	name string
+	took time.Duration
+}
+
 // profile logs how long a build step took, at debug level only:
 // visible with -v, silent in a normal build. The build's untimed
 // gaps (sync check, fingerprint, merge, ...) are where the wall
 // clock goes on a small project, and these lines are how that
 // time is found. Keep the step names stable: tests and the
-// speed round read them back.
+// speed round read them back. The step is also recorded in
+// order on the command, so the final banner can render the slow
+// ones as a compact breakdown.
 func (bc *BuildCommand) profile(step string, since time.Time) {
-	bc.lgr.Dbg(fmt.Sprintf("profile: %s took %s", step, time.Since(since).Round(time.Millisecond)))
+	took := time.Since(since)
+	bc.profileSteps = append(bc.profileSteps, profileStep{name: step, took: took})
+	bc.lgr.Dbg(fmt.Sprintf("profile: %s took %s", step, took.Round(time.Millisecond)))
+}
+
+// profileBreakdown renders the slow recorded steps as one
+// compact line — "kotlin 2.9s · r8 run 12.5s · dex d8 run 1.1s"
+// — in the order they ran. Steps under half a second are left
+// out; an empty string means nothing was slow enough to show.
+func (bc *BuildCommand) profileBreakdown() string {
+	var parts []string
+	for _, s := range bc.profileSteps {
+		if s.took < 500*time.Millisecond {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s %s", s.name, s.took.Round(100*time.Millisecond)))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // warnOnce logs a warning at most once per build, keyed by its exact
@@ -421,7 +451,11 @@ func isFoldedBuildChatter(line string) bool {
 }
 
 // emitLogLine is the single funnel logLine prints through: the logger
-// plus the diagnostics collector.
+// plus the diagnostics collector. The collector gets the RAW line:
+// AixfyC-relayed kotlinc messages carry their severity in the log
+// prefix ("warn  <message> (file:line:col)"), and the collector's
+// aixfyMsgRe reads that prefix — stripping it first would lose
+// whether the line is a warning or an error.
 func (bc *BuildCommand) emitLogLine(line string) {
 	bc.lgr.ParseAndLog(line)
 	if bc.diag != nil {
@@ -481,8 +515,41 @@ func jarClassCount(jarPath string) (int, error) {
 
 // stripLogLevelPrefix removes one leading level prefix — "Info: ",
 // "Warning: ", "Error: ", "Note: ", "Debug: " (either case), with or
-// without the colon ("Info in ..." is how R8 prints its diagnostics)
-// — from a tool output line, for shape checks only.
+// without the colon ("Info in ..." is how R8 prints its diagnostics),
+// and AixfyC's own short forms ("info  ", "warn  ", "error ",
+// "debug " — see AixfyLogger.kt). The first word must be exactly
+// the level word, so a message that merely starts with "info"
+// ("Information: ...") is left alone. Used for shape checks and
+// display only: the diagnostics collector reads the raw line
+// itself (its aixfyMsgRe needs the severity prefix).
+func stripLogLevelPrefix(line string) string {
+	rest := line
+	// "Warning: ..." — colon right after the level word. The
+	// colon check runs first, but a line like "Info in
+	// /path:5, column 1:" has its first colon at the end — the
+	// word before it is not a level word, so the space branch
+	// below still gets its turn (an if/else-if that skipped it
+	// broke the R8 header shape check).
+	if idx := strings.Index(rest, ":"); idx > 0 && isLogLevelWord(rest[:idx]) {
+		rest = rest[idx+1:]
+	} else if idx := strings.Index(rest, " "); idx > 0 && isLogLevelWord(rest[:idx]) {
+		// "Info in ...", "warn  w: ..." — level word then spaces.
+		rest = rest[idx+1:]
+	}
+	return strings.TrimLeft(rest, " ")
+}
+
+// isLogLevelWord reports whether word is a log level name, either
+// case, in either spelling (AixfyC's short "warn"/"info" or the
+// long "warning").
+func isLogLevelWord(word string) bool {
+	switch strings.ToLower(word) {
+	case "info", "warn", "warning", "error", "note", "debug":
+		return true
+	}
+	return false
+}
+
 // isXtendTraceFrame reports whether a stack-frame line belongs to
 // the Xtend validator's own trace: the Eclipse/Xtext/EMF validator
 // packages and the Aixfy Xtend driver. Used by logLine to fold the
@@ -501,18 +568,6 @@ func isXtendTraceFrame(line string) bool {
 		}
 	}
 	return false
-}
-
-func stripLogLevelPrefix(line string) string {
-	for _, word := range []string{"Info", "info", "Warning", "warning", "Error", "error", "Note", "note", "Debug", "debug"} {
-		if strings.HasPrefix(line, word+": ") {
-			return line[len(word)+2:]
-		}
-		if strings.HasPrefix(line, word+" ") {
-			return line[len(word)+1:]
-		}
-	}
-	return line
 }
 
 // pluralClass renders "class"/"classes" for a class count.
@@ -1913,6 +1968,35 @@ func (bc *BuildCommand) logFinalLine(success bool) {
 	timeStr := fmt.Sprintf("%.2fs", elapsed)
 
 	if success {
+		// Warnings at a glance: compiler warnings collected
+		// during the build (javac/kotlinc) are easy to miss in
+		// the scrollback, so the successful build ends with
+		// them, mirroring the "What went wrong" block on
+		// failure — same shape, same 5-item cap.
+		if bc.diag != nil && bc.diag.HasWarnings() {
+			warns := bc.diag.Warnings()
+			bc.lgr.Log("")
+			bc.lgr.Log(color.YellowString(fmt.Sprintf("⚠ %d warning(s):", len(warns))))
+			shown := warns
+			if len(shown) > 5 {
+				shown = shown[:5]
+			}
+			for _, d := range shown {
+				bc.lgr.Log("  " + diagnostics.Format(d))
+			}
+			if len(warns) > 5 {
+				bc.lgr.Log(fmt.Sprintf("  ... and %d more warning(s) — see the full log above.", len(warns)-5))
+			}
+		}
+		// Where the time went: the slow steps, in order, so the
+		// author sees at a glance what a build actually cost —
+		// the profile lines stay debug-only, this one line is
+		// the summary. Steps under half a second are noise and
+		// are left out.
+		if breakdown := bc.profileBreakdown(); breakdown != "" {
+			bc.lgr.Log("")
+			bc.lgr.Log("  " + color.New(color.FgHiBlack).Sprint("⏱ Where the time went:  ") + breakdown)
+		}
 		sizeStr := ""
 		if bc.outputAix != "" {
 			info, err := os.Stat(bc.outputAix)
@@ -2046,6 +2130,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 			return err
 		}
 		bc.profile("aidl", aidlT0)
+		bc.lgr.Info(fmt.Sprintf("AIDL generated %d file(s) in %s", len(generated), time.Since(aidlT0).Round(time.Millisecond)))
 		javaFiles = append(javaFiles, generated...)
 	}
 
@@ -2083,6 +2168,7 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 			return err
 		}
 		bc.profile("xtend", xtendT0)
+		bc.lgr.Info(fmt.Sprintf("Xtend compiled %d file(s) in %s", len(xtendFiles), time.Since(xtendT0).Round(time.Millisecond)))
 		javaFiles = append(javaFiles, generated...)
 	}
 
@@ -2092,21 +2178,26 @@ func (bc *BuildCommand) compile(cfg *config.Config) error {
 			return err
 		}
 		bc.profile("kotlin", ktT0)
+		bc.lgr.Info(fmt.Sprintf("Kotlin compiled %d file(s) in %s", len(ktFiles), time.Since(ktT0).Round(time.Millisecond)))
 	}
 
 	if len(javaFiles) > 0 {
+		javaT0 := time.Now()
 		if err := bc.compileJavaFiles(cfg, compileClasspath, javaFiles); err != nil {
 			return err
 		}
+		bc.lgr.Info(fmt.Sprintf("Java compiled %d file(s) in %s", len(javaFiles), time.Since(javaT0).Round(time.Millisecond)))
 	}
 
 	// The annotation processor runs once, here, over the Java
 	// sources plus the kapt stubs — see runProcessorPass. It must
 	// run after both compiles, never inside kapt and never as a
 	// second full javac pass over the Java files alone.
+	procT0 := time.Now()
 	if err := bc.runProcessorPass(cfg, compileClasspath, javaFiles); err != nil {
 		return err
 	}
+	bc.lgr.Info(fmt.Sprintf("Annotation processor ran in %s", time.Since(procT0).Round(time.Millisecond)))
 
 	return nil
 }

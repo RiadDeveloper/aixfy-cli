@@ -1975,9 +1975,19 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 	// cached means the download phase is a no-op pass that just
 	// fills in the paths.
 	all := make(map[string]resolver.Artifact)
+	// Count the roots first so each line says where the sync is
+	// ("Resolving 2/3 ...") instead of only naming the root —
+	// a sync of several roots used to print bare names with no
+	// sense of how many were left.
+	totalRoots := 0
+	for _, cList := range coords {
+		totalRoots += len(cList)
+	}
+	rootIdx := 0
 	for sc, cList := range coords {
 		for _, coord := range cList {
-			dc.lgr.Info("Resolving " + coord)
+			rootIdx++
+			dc.lgr.Info(fmt.Sprintf("Resolving %d/%d %s", rootIdx, totalRoots, coord))
 			resolved, err := res.ResolveArtifact(coord, sc, exclude)
 			if err != nil {
 				return nil, err
@@ -3936,11 +3946,11 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	// <coord>"): the Gradle script only ever names the count of
 	// direct dependencies, so without this a sync of three roots
 	// never says which ones it is fetching.
-	for _, coord := range compileCoords {
-		dc.lgr.Info("Resolving " + coord)
+	for i, coord := range compileCoords {
+		dc.lgr.Info(fmt.Sprintf("Resolving %d/%d %s", i+1, len(compileCoords)+len(providedCoords), coord))
 	}
-	for _, coord := range providedCoords {
-		dc.lgr.Info("Resolving " + coord + " (provided)")
+	for i, coord := range providedCoords {
+		dc.lgr.Info(fmt.Sprintf("Resolving %d/%d %s (provided)", len(compileCoords)+i+1, len(compileCoords)+len(providedCoords), coord))
 	}
 	dlTracker := newGradleDownloadTracker(dc.lgr)
 	pr := &utils.ProcessRunner{Dir: resolverDir, LogCallback: func(line string) {

@@ -73,6 +73,18 @@ var kotlincRe = regexp.MustCompile(`^([ew]): (.+\.kt): \((\d+), (\d+)\): (.*)$`)
 // kotlinc also prints the colon form: e: src/com/example/MyExt.kt:12:5: Unresolved reference: foo
 var kotlincColonRe = regexp.MustCompile(`^([ew]): (.+\.kt):(\d+):(\d+): (.*)$`)
 
+// AixfyC relays kotlinc messages in its own shape (see
+// KotlinCompiler.kt msgCollector): the severity is the log
+// prefix, the message comes first and the location trails as a
+// parenthetical — "warn  'var year: Int' is deprecated.
+// Deprecated in Java. (/path/to/Foo.kt:27:33)". There is no "w:"
+// marker, so neither kotlinc form above matches it. The message
+// group is greedy, so a message containing parentheses still
+// resolves to the LAST parenthetical — the location. Line/column
+// may be -1 when kotlinc has no position; those stay -1 and
+// Format omits them.
+var aixfyMsgRe = regexp.MustCompile(`^(warn|warning|error)\s+(.*) \(([^()]*\.(?:kt|java)):(-?\d+):(-?\d+)\)$`)
+
 // R8/D8/Gradle failures have no file:line form of their own — they
 // surface as prefixed lines ("R8: ...", "D8: ...") or Gradle's
 // "FAILURE: ..." / "Execution failed for task ..." headers. Match
@@ -209,7 +221,7 @@ func (c *Collector) Feed(line string) {
 		// error of its own, not block content — the pending window
 		// clears for those too, and the line falls through to be
 		// processed as a new error below.
-		if javacRe.MatchString(line) || kotlincRe.MatchString(line) || kotlincColonRe.MatchString(line) || errorSummaryRe.MatchString(line) || processorFileRe.MatchString(line) || toolErrorRe.MatchString(line) || gradleErrorRe.MatchString(line) {
+		if javacRe.MatchString(line) || kotlincRe.MatchString(line) || kotlincColonRe.MatchString(line) || aixfyMsgRe.MatchString(line) || errorSummaryRe.MatchString(line) || processorFileRe.MatchString(line) || toolErrorRe.MatchString(line) || gradleErrorRe.MatchString(line) {
 			c.pending = nil
 		} else {
 			c.pendingLines--
@@ -243,6 +255,14 @@ func (c *Collector) Feed(line string) {
 		ln, _ := strconv.Atoi(m[3])
 		col, _ := strconv.Atoi(m[4])
 		c.add(m[2], ln, col, strings.TrimSpace(m[5]), m[1] == "w")
+		return
+	}
+
+	// AixfyC-relayed kotlinc message: "warn  <message> (file:line:col)".
+	if m := aixfyMsgRe.FindStringSubmatch(line); m != nil {
+		ln, _ := strconv.Atoi(m[4])
+		col, _ := strconv.Atoi(m[5])
+		c.add(m[3], ln, col, strings.TrimSpace(m[2]), m[1] == "warn" || m[1] == "warning")
 		return
 	}
 

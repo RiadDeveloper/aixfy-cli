@@ -53,6 +53,34 @@ func TestDownloadTrackerUnknownTotal(t *testing.T) {
 	}
 }
 
+// finish() names the slowest downloads with their own times, so a
+// slow file is visible at a glance instead of hidden inside the
+// phase total — slowest first, at most three, and only files that
+// took at least 100ms (a faster file is not a slow download).
+func TestDownloadTrackerSlowest(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newDownloadTracker(lgr, 3)
+	now := time.Now()
+	tr.files["com.example:slow:1.0"] = &trackedDownload{coord: "com.example:slow:1.0", fileName: "slow-1.0.jar", finished: true, start: now.Add(-3200 * time.Millisecond), finishedAt: now}
+	tr.files["com.example:mid:1.0"] = &trackedDownload{coord: "com.example:mid:1.0", fileName: "mid-1.0.jar", finished: true, start: now.Add(-1100 * time.Millisecond), finishedAt: now}
+	tr.files["com.example:fast:1.0"] = &trackedDownload{coord: "com.example:fast:1.0", fileName: "fast-1.0.jar", finished: true, start: now.Add(-50 * time.Millisecond), finishedAt: now}
+	tr.order = []string{"com.example:slow:1.0", "com.example:mid:1.0", "com.example:fast:1.0"}
+
+	if got := tr.slowestLocked(3); got != "slow-1.0.jar 3.2s, mid-1.0.jar 1.1s" {
+		t.Fatalf("slowestLocked = %q, want %q", got, "slow-1.0.jar 3.2s, mid-1.0.jar 1.1s")
+	}
+	if got := tr.slowestLocked(1); got != "slow-1.0.jar 3.2s" {
+		t.Fatalf("slowestLocked(1) = %q, want %q", got, "slow-1.0.jar 3.2s")
+	}
+	// Nothing slow enough: no slowest part at all.
+	quiet := newDownloadTracker(lgr, 1)
+	quiet.files["com.example:fast:1.0"] = &trackedDownload{coord: "com.example:fast:1.0", fileName: "fast-1.0.jar", finished: true, start: now.Add(-50 * time.Millisecond), finishedAt: now}
+	quiet.order = []string{"com.example:fast:1.0"}
+	if got := quiet.slowestLocked(3); got != "" {
+		t.Fatalf("slowestLocked with only fast files = %q, want empty", got)
+	}
+}
+
 // finish() prints one final summary line, on a pipe as well as a
 // TTY — the sync's last word on what actually landed. A warm
 // sync (nothing downloaded) prints nothing: the totals line

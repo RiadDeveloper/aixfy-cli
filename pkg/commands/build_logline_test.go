@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"aixfy/pkg/diagnostics"
 	"aixfy/pkg/services"
 )
 
@@ -33,6 +34,51 @@ func captureBuildStdout(t *testing.T, f func()) string {
 
 func newLogLineBuildCommand() *BuildCommand {
 	return &BuildCommand{lgr: services.NewLogger()}
+}
+
+// A kotlinc warning relayed through AixfyC arrives in the
+// driver's own shape — "warn  <message> (file:line:col)", no "w:"
+// marker (see KotlinCompiler.kt msgCollector) — and the collector
+// must still collect it (it is displayed either way), or the
+// end-of-build warnings recap misses every Kotlin warning. The
+// same shape with an "error" prefix is an error, not a warning.
+// A bare "warn" word that is not a level prefix ("warned about
+// ...") must not be stripped.
+func TestLogLineFeedsPrefixedKotlinWarningToCollector(t *testing.T) {
+	bc := newLogLineBuildCommand()
+	bc.diag = diagnostics.NewCollector()
+	captureBuildStdout(t, func() {
+		bc.logLine("warn  'var year: Int' is deprecated. Deprecated in Java. (/tmp/x/src/com/example/Foo.kt:27:33)")
+		bc.logLine("error Unresolved reference: foo (/tmp/x/src/com/example/Foo.kt:12:5)")
+	})
+	if warns := bc.diag.Warnings(); len(warns) != 1 {
+		t.Fatalf("Warnings() = %d, want 1: %+v", len(warns), warns)
+	} else if warns[0].Line != 27 || warns[0].Col != 33 {
+		t.Fatalf("warning = %+v, want line 27 col 33", warns[0])
+	}
+	if errs := bc.diag.Errors(); len(errs) != 1 {
+		t.Fatalf("Errors() = %d, want 1: %+v", len(errs), errs)
+	} else if errs[0].Line != 12 || errs[0].Col != 5 {
+		t.Fatalf("error = %+v, want line 12 col 5", errs[0])
+	}
+
+	// The strip only fires on an exact level word: a message
+	// starting with "warned" keeps its text and still parses as
+	// a plain kotlinc line only when it is one.
+	if got := stripLogLevelPrefix("warned about the old API"); got != "warned about the old API" {
+		t.Fatalf("stripLogLevelPrefix(%q) = %q, want unchanged", "warned about the old API", got)
+	}
+	for _, tc := range []struct{ in, want string }{
+		{"warn  'var year: Int' is deprecated. (/tmp/x/Foo.kt:27:33)", "'var year: Int' is deprecated. (/tmp/x/Foo.kt:27:33)"},
+		{"info  Picked 1 source file(s)", "Picked 1 source file(s)"},
+		{"Info in /tmp/x/.AIXFY/build/files/r8-rules.pro at line 5, column 1:", "in /tmp/x/.AIXFY/build/files/r8-rules.pro at line 5, column 1:"},
+		{"Warning: something broke", "something broke"},
+		{"Information: not a prefix", "Information: not a prefix"},
+	} {
+		if got := stripLogLevelPrefix(tc.in); got != tc.want {
+			t.Fatalf("stripLogLevelPrefix(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
 }
 
 // logLine folds known noisy tool output instead of dumping it raw:
