@@ -586,19 +586,23 @@ func proguardPatternMatches(pattern string, classes map[string]bool) bool {
 }
 
 // warnProguardRulesMatchingNothing logs a loud warning for every
-// local/collected rule whose -keep* class patterns match no class
-// in the pre-relocation jar — today that is either a typo or a
-// stale name, and the shrinker silently ignores it. Rules with no
-// class positions (-dontwarn, -keepattributes, ...) are skipped, as
-// are annotation positions (the annotation type need not be a
-// program class). Nothing is warned when the pre-relocation class
-// set is unknown (info.preClasses nil, e.g. the relocation.txt
-// fallback path).
+// local rule whose -keep* class patterns match no class in the
+// pre-relocation jar — today that is either a typo or a stale
+// name, and the shrinker silently ignores it. Rules from a
+// dependency's proguard.txt only log at debug level: the author
+// cannot fix a third-party AAR's stale rules (androidx
+// versionedparcelable ships three every build), and R8 ignores
+// them safely — the debug-level R8 note already counts them.
+// Rules with no class positions (-dontwarn, -keepattributes, ...)
+// are skipped, as are annotation positions (the annotation type
+// need not be a program class). Nothing is warned when the
+// pre-relocation class set is unknown (info.preClasses nil, e.g.
+// the relocation.txt fallback path).
 func (bc *BuildCommand) warnProguardRulesMatchingNothing(local string, collected []collectedProguardRules, info *relocationInfo) {
 	if info.preClasses == nil {
 		return
 	}
-	check := func(text, where string) {
+	check := func(text, where string, loud bool) {
 		lines := strings.Split(text, "\n")
 		depth := 0
 		for _, line := range lines {
@@ -628,7 +632,12 @@ func (bc *BuildCommand) warnProguardRulesMatchingNothing(local string, collected
 						}
 					}
 					if !matched {
-						bc.lgr.Warn(fmt.Sprintf("%s: rule %q matches no class in the merged jar — the shrinker ignores it; check the class name", where, strings.TrimSpace(line)))
+						msg := fmt.Sprintf("%s: rule %q matches no class in the merged jar — the shrinker ignores it; check the class name", where, strings.TrimSpace(line))
+						if loud {
+							bc.lgr.Warn(msg)
+						} else {
+							bc.lgr.Dbg(msg)
+						}
 					}
 				}
 			}
@@ -639,11 +648,11 @@ func (bc *BuildCommand) warnProguardRulesMatchingNothing(local string, collected
 		}
 	}
 	if local != "" {
-		check(local, "local proguard-rules.pro")
+		check(local, "local proguard-rules.pro", true)
 	}
 	for _, c := range collected {
 		if c.merged {
-			check(c.content, fmt.Sprintf("proguard.txt of %s", c.coord))
+			check(c.content, fmt.Sprintf("proguard.txt of %s", c.coord), false)
 		}
 	}
 }

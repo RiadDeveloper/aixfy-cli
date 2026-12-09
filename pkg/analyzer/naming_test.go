@@ -56,8 +56,12 @@ public class mycomp extends AndroidNonvisibleComponent {
 		`Event name "onDone" should be UpperCamelCase`,
 		`Parameter "result_text" of Event "onDone" should be lowerCamelCase`,
 		`Property name "my_prop" should be UpperCamelCase`,
-		`Choice "small" in helper block "Size" should be written in upper case`,
-		`Choice "Large_Size" in helper block "Size" should be written in upper case`,
+		// Helper-block choices group into one diagnostic per
+		// enum (not one per choice): both bad choices of Size
+		// appear in the single warning, with their renames.
+		`2 choices in helper block "Size" should be written in upper case`,
+		`"small" → "SMALL"`,
+		`"Large_Size" → "LARGE__SIZE"`,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing naming warning %q; got:\n%s", want, joined)

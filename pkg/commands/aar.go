@@ -132,6 +132,12 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 	// instead. The key is lowercased: on a case-insensitive
 	// filesystem Foo.aar and foo.aar are the same staged file.
 	seenBasenames := make(map[string]string, len(bc.shippedAars))
+	// optimizedAars collects the stripped AARs for the one-line
+	// summary after the loop: one "Optimized AAR" line per AAR
+	// was 18 near-identical lines per AdMob build. The full list
+	// stays at debug level. A bare-<id> fix still logs per file:
+	// it is rare and actionable, not routine.
+	var optimizedAars []string
 	for _, aar := range bc.shippedAars {
 		base := filepath.Base(aar)
 		if prev, ok := seenBasenames[strings.ToLower(base)]; ok {
@@ -166,7 +172,7 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 			if err := stripAar(aar, dest); err != nil {
 				return fmt.Errorf("failed to optimize AAR %s: %w", aar, err)
 			}
-			bc.lgr.Info(fmt.Sprintf("Optimized AAR (resource-only): %s", filepath.Base(aar)))
+			optimizedAars = append(optimizedAars, filepath.Base(aar))
 			continue
 		}
 		// Plain copy — but a values XML file carrying a bare <id>
@@ -190,6 +196,10 @@ func (bc *BuildCommand) stageShippedAars(cfg *config.Config) error {
 		if err := copyFile(aar, dest); err != nil {
 			return fmt.Errorf("failed to stage AAR %s: %w", aar, err)
 		}
+	}
+	if len(optimizedAars) > 0 {
+		bc.lgr.Info(fmt.Sprintf("Optimized %d shipped AAR(s) to resource-only (classes already in AndroidRuntime.jar)", len(optimizedAars)))
+		bc.lgr.Dbg("Optimized AARs: " + strings.Join(optimizedAars, ", "))
 	}
 	return nil
 }

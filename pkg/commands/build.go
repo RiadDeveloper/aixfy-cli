@@ -3106,6 +3106,11 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	}
 
 	var requiredJars []string
+	// resourceOnlyAars / asIsAars collect the shipped AARs for
+	// the one-line summary after the loop: logging each of the
+	// 18 AdMob AARs was 36 near-identical lines per build. The
+	// full list stays visible at debug level.
+	var resourceOnlyAars, asIsAars []string
 	// refOnlyJars holds the classes jars of dependencies that ship
 	// whole and never merge — shared dependencies and resource AARs
 	// shipped as-is (A3-M1). Their classes are invisible to the
@@ -3117,6 +3122,16 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	addRefOnly := func(art resolver.Artifact) {
 		cJar, err := art.ClassesJar()
 		if err != nil {
+			// A pom-packaged artifact has no classes by design
+			// (same rule ClasspathJars uses, NEW-20) — a
+			// Kotlin-multiplatform root whose real classes
+			// ship in its -jvm variant. Warning about it
+			// every build is noise the author cannot act on;
+			// only a real resolution failure warns.
+			if art.Packaging == "pom" {
+				bc.lgr.Dbg(fmt.Sprintf("Skipping pom-packaged dependency %s in the Kotlin stdlib check (no classes by design)", art.Coordinate))
+				return
+			}
 			bc.lgr.Warn(fmt.Sprintf("Skipping dependency %s in the Kotlin stdlib check: cannot resolve its classes jar: %v", art.Coordinate, err))
 			return
 		}
@@ -3156,9 +3171,9 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 					bc.shippedAars = append(bc.shippedAars, art.ArtifactFile)
 					bc.shippedAarArts = append(bc.shippedAarArts, art)
 					if cfg.OptimizeAars {
-						bc.lgr.Info(fmt.Sprintf("Shipping resource-only AAR (classes merged into AndroidRuntime.jar): %s", filepath.Base(art.ArtifactFile)))
+						resourceOnlyAars = append(resourceOnlyAars, filepath.Base(art.ArtifactFile))
 					} else {
-						bc.lgr.Info(fmt.Sprintf("Shipping AAR with resources as-is: %s", filepath.Base(art.ArtifactFile)))
+						asIsAars = append(asIsAars, filepath.Base(art.ArtifactFile))
 						addRefOnly(art)
 						continue
 					}
@@ -3170,12 +3185,32 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 				// the artifact silently — the .aix shipped
 				// without its classes. Warn loudly naming the
 				// coordinate, like the D-P2-18 classpath
-				// callers fail loudly on the same error.
-				bc.lgr.Warn(fmt.Sprintf("Skipping dependency %s in the merge into AndroidRuntime.jar: cannot resolve its classes jar: %v", art.Coordinate, err))
+				// callers fail loudly on the same error. The
+				// one exception is pom packaging: a pom has no
+				// classes by design (same rule ClasspathJars
+				// uses, NEW-20), so it skips silently at debug
+				// level instead of warning every build.
+				if art.Packaging == "pom" {
+					bc.lgr.Dbg(fmt.Sprintf("Skipping pom-packaged dependency %s in the merge into AndroidRuntime.jar (no classes by design)", art.Coordinate))
+				} else {
+					bc.lgr.Warn(fmt.Sprintf("Skipping dependency %s in the merge into AndroidRuntime.jar: cannot resolve its classes jar: %v", art.Coordinate, err))
+				}
 			} else if cJar != "" {
 				requiredJars = append(requiredJars, cJar)
 			}
 		}
+	}
+
+	// One summary line per shipped-AAR kind instead of one line
+	// per AAR (AdMob: 18 AARs, 18 lines, every build). The full
+	// lists stay at debug level.
+	if len(resourceOnlyAars) > 0 {
+		bc.lgr.Info(fmt.Sprintf("Shipping %d resource-only AAR(s) (classes merged into AndroidRuntime.jar)", len(resourceOnlyAars)))
+		bc.lgr.Dbg("Resource-only AARs: " + strings.Join(resourceOnlyAars, ", "))
+	}
+	if len(asIsAars) > 0 {
+		bc.lgr.Info(fmt.Sprintf("Shipping %d AAR(s) with resources as-is", len(asIsAars)))
+		bc.lgr.Dbg("AARs shipped as-is: " + strings.Join(asIsAars, ", "))
 	}
 
 	// Record the ship-whole jars on the command (A4-L2): the

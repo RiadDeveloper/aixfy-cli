@@ -264,16 +264,34 @@ func (r *NamingConventionRule) Check(ctx *SourceContext) []Diagnostic {
 			if !isUpperCamelCase(e.name) {
 				warn(f.Path, e.line, fmt.Sprintf("Rename it to %q.", toUpperCamel(e.name)), "Helper-block enum %q should be UpperCamelCase (e.g. %q) — it names the dropdown shown in the Designer.", e.name, toUpperCamel(e.name))
 			}
+			var bad []enumConst
 			for _, c := range e.consts {
 				if !isEnumConst(c.name) {
-					diags = append(diags, Diagnostic{
-						Level:      "WARNING",
-						Message:    fmt.Sprintf("Choice %q in helper block %q should be written in upper case (e.g. %q) — the name shows verbatim in the dropdown.", c.name, e.name, toUpperSnake(c.name)),
-						File:       fmt.Sprintf("%s:%d", f.Path, c.line),
-						Suggestion: fmt.Sprintf("Rename the choice to %q.", toUpperSnake(c.name)),
-					})
+					bad = append(bad, c)
 				}
 			}
+			if len(bad) == 0 {
+				continue
+			}
+			// One diagnostic per helper block, not one per
+			// choice: an enum like BannerSize has 12 mixed-case
+			// choices, and 12 near-identical 4-line warnings
+			// drowned every build. The single warning lists
+			// every offending choice with its suggested rename.
+			var pairs []string
+			for _, c := range bad {
+				pairs = append(pairs, fmt.Sprintf("%q → %q", c.name, toUpperSnake(c.name)))
+			}
+			choiceWord := "choice"
+			if len(bad) > 1 {
+				choiceWord = "choices"
+			}
+			diags = append(diags, Diagnostic{
+				Level:      "WARNING",
+				Message:    fmt.Sprintf("%d %s in helper block %q should be written in upper case — the names show verbatim in the dropdown: %s.", len(bad), choiceWord, e.name, strings.Join(pairs, ", ")),
+				File:       fmt.Sprintf("%s:%d", f.Path, e.line),
+				Suggestion: fmt.Sprintf("Rename the %s to upper case (e.g. %q).", choiceWord, toUpperSnake(bad[0].name)),
+			})
 		}
 	}
 	return diags
