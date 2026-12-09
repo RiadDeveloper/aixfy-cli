@@ -1,0 +1,140 @@
+package commands
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"aixfy/pkg/resolver"
+	"aixfy/pkg/services"
+)
+
+// The live summary line reads at a glance: counts, bytes and
+// percent first, then each in-flight file with its percent.
+func TestDownloadTrackerSummary(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newDownloadTracker(lgr, 4)
+	tr.progress("com.example:a:1.0", "a-1.0.jar", 500, 1000)
+	tr.progress("com.example:b:1.0", "b-1.0.jar", 250, 1000)
+	tr.downloaded("com.example:a:1.0")
+
+	summary := tr.summaryLocked()
+	for _, want := range []string{
+		"Downloading 1/4 files",
+		"750 B/1.95 KB (37%)",
+		"b-1.0.jar 25%",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("summary %q must contain %q", summary, want)
+		}
+	}
+	if strings.Contains(summary, "a-1.0.jar") {
+		t.Fatalf("finished file must drop out of the summary: %q", summary)
+	}
+}
+
+// A file whose server sends no Content-Length shows bytes, never
+// a percent — the total is unknown, not zero.
+func TestDownloadTrackerUnknownTotal(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newDownloadTracker(lgr, 1)
+	tr.progress("com.example:a:1.0", "a-1.0.jar", 500, -1)
+
+	summary := tr.summaryLocked()
+	if !strings.Contains(summary, "a-1.0.jar 500 B") {
+		t.Fatalf("unknown-total file must show bytes: %q", summary)
+	}
+	if strings.Contains(summary, "%") {
+		t.Fatalf("unknown-total file must not show a percent: %q", summary)
+	}
+}
+
+// finish() prints one final summary line, on a pipe as well as a
+// TTY — the sync's last word on what actually landed.
+func TestDownloadTrackerFinish(t *testing.T) {
+	lgr := services.NewLogger()
+	tr := newDownloadTracker(lgr, 2)
+	tr.progress("com.example:a:1.0", "a-1.0.jar", 1000, 1000)
+	tr.downloaded("com.example:a:1.0")
+
+	out := captureStdout(t, func() { tr.finish() })
+	if !strings.Contains(out, "Downloaded 1 file") {
+		t.Fatalf("finish line missing from output: %q", out)
+	}
+	if !strings.Contains(out, "1000 B") {
+		t.Fatalf("finish line must carry the downloaded size: %q", out)
+	}
+}
+
+// Parallel downloads are actually parallel: four jars that each
+// take 400ms on the server must land in well under the 1.6s a
+// sequential sync would need, with every artifact file filled in.
+// AIXFY_HOME points the resolver's local store at a temp dir, so
+// the test never touches the real user cache.
+func TestDownloadArtifactsParallel(t *testing.T) {
+	const n = 4
+	const delay = 400 * time.Millisecond
+	jar := make([]byte, 8*1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".pom") {
+			parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+			// com/example/<art>/<ver>/<art>-<ver>.pom
+			art, ver := parts[2], parts[3]
+			fmt.Fprintf(w, `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>%s</artifactId><version>%s</version><packaging>jar</packaging></project>`, art, ver)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ".jar") {
+			time.Sleep(delay)
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(jar)))
+			w.Write(jar)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	t.Setenv("AIXFY_HOME", t.TempDir())
+	res := resolver.NewArtifactResolver([]string{srv.URL})
+
+	// Resolve the four roots first (POMs only — fast), exactly
+	// as syncArtifacts does before the download phase.
+	all := make(map[string]resolver.Artifact)
+	for i := 0; i < n; i++ {
+		coord := fmt.Sprintf("com.example:lib%d:1.0", i)
+		resolved, err := res.ResolveArtifact(coord, resolver.ScopeCompile, nil)
+		if err != nil {
+			t.Fatalf("ResolveArtifact(%s) returned error: %v", coord, err)
+		}
+		for _, art := range resolved {
+			all[art.Coordinate] = art
+		}
+	}
+	if len(all) != n {
+		t.Fatalf("expected %d resolved artifacts, got %d: %v", n, len(all), all)
+	}
+
+	dc := &DepsCommand{lgr: services.NewDiscardingLogger()}
+	start := time.Now()
+	if err := dc.downloadArtifactsParallel(res, all, true); err != nil {
+		t.Fatalf("downloadArtifactsParallel returned error: %v", err)
+	}
+	elapsed := time.Since(start)
+	// Sequential would need n*delay = 1.6s; parallel needs ~delay
+	// plus overhead. 1.2s leaves room for a loaded machine while
+	// still failing a sequential implementation.
+	if elapsed > 1200*time.Millisecond {
+		t.Fatalf("parallel download took %v, expected under 1.2s for %d x %v files", elapsed, n, delay)
+	}
+	for coord, art := range all {
+		if art.ArtifactFile == "" {
+			t.Fatalf("artifact %s has no ArtifactFile after the download", coord)
+		}
+		if _, err := os.Stat(art.ArtifactFile); err != nil {
+			t.Fatalf("artifact %s file %s missing: %v", coord, art.ArtifactFile, err)
+		}
+	}
+}

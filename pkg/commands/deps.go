@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"aixfy/pkg/config"
 	"aixfy/pkg/jarsecurity"
@@ -1848,19 +1849,28 @@ func gradleBoxKey(groupID, artifactID, version, extension, classifier string) st
 // closure). A failed sync now leaves the previously-good cache
 // intact, like a failed single call already did.
 func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *resolver.CacheBox, coords map[resolver.Scope][]string, exclude []string, noSources bool, deferPut bool) (map[string]resolver.Artifact, error) {
-	// Live progress for the Maven path (the Gradle path streams the
-	// launcher's own output instead — see syncArtifactsWithGradle).
-	// The resolver itself is silent, so a cold sync used to sit for
-	// minutes with nothing on screen while POMs and jars came down.
-	// One line per declared root as its resolution starts, then one
-	// per file that actually downloads (the hook fires only on a
-	// remote fetch, never on a local-store hit, so a warm sync stays
-	// quiet and fast). The resolver is created fresh at each call
-	// site and never reused after this call, so setting the hook
-	// here is local to this sync.
-	res.OnDownload = func(coord string) {
-		dc.lgr.Info("Downloaded " + coord)
-	}
+	// Two phases, in order. Phase 1 resolves every root
+	// sequentially: the POM graph walk keeps shared
+	// alreadyResolved/inProgress state that is not safe to run in
+	// parallel, and resolving first also means the download phase
+	// knows the full file list before it starts — so it can print
+	// the totals up front. Phase 2 downloads the files in
+	// parallel (8 workers): each download is an independent HTTP
+	// fetch into the local store, whose Save is atomic (temp file
+	// + rename), so concurrent downloads of different files are
+	// safe. The old shape interleaved resolve and download per
+	// root, which downloaded sequentially — one slow file stalled
+	// the whole sync — and never knew the totals until it was
+	// done.
+	//
+	// Live progress for the Maven path (the Gradle path streams
+	// the launcher's own output instead — see
+	// syncArtifactsWithGradle). One line per declared root as its
+	// resolution starts, then the totals ("N artifacts: M cached,
+	// K to download"), then a live per-file summary while the
+	// downloads run. A warm sync stays quiet and fast: every file
+	// cached means the download phase is a no-op pass that just
+	// fills in the paths.
 	all := make(map[string]resolver.Artifact)
 	for sc, cList := range coords {
 		for _, coord := range cList {
@@ -1869,33 +1879,15 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 			if err != nil {
 				return nil, err
 			}
-
-			// Download everything for this coordinate first; the box
-			// is only written once the whole coordinate resolved, so
-			// a failed sync leaves the previously-good cache intact.
-			toPut := make(map[string]resolver.Artifact)
 			for _, art := range resolved {
-				cachedPath, err := res.DownloadArtifact(art)
-				if err != nil {
-					return nil, err
-				}
-				art.ArtifactFile = cachedPath
-
-				// Download sources as well — unless --no-sources
-				// asked to skip them (they only feed the editor's
-				// source attachment; the build never needs them).
-				if !noSources {
-					if srcPath, err := res.DownloadSourcesJar(art); err == nil && srcPath != "" {
-						art.SourcesJar = srcPath
-					}
-				}
-
-				toPut[art.Coordinate] = art
+				all[art.Coordinate] = art
 			}
+		}
+	}
 
-			for k, v := range toPut {
-				all[k] = v
-			}
+	if len(all) > 0 {
+		if err := dc.downloadArtifactsParallel(res, all, noSources); err != nil {
+			return nil, err
 		}
 	}
 	// Collapse to one version per artifact before anything is stored:
@@ -1925,6 +1917,113 @@ func (dc *DepsCommand) syncArtifacts(res *resolver.ArtifactResolver, cacheBox *r
 	}
 	return all, nil
 }
+
+// downloadArtifactsParallel downloads every artifact in all in
+// parallel and fills in each ArtifactFile (and SourcesJar, unless
+// noSources). The resolver is created fresh at each call site and
+// never reused after this call, so setting its hooks here is
+// local to this sync.
+//
+// It prints the totals up front — how many artifacts there are,
+// how many are already cached, how many still need downloading —
+// then a live per-file summary while the downloads run (see
+// downloadTracker). Sources jars are best-effort editor extras,
+// exactly as before: a missing sources jar is swallowed, and
+// sources are not counted in the totals.
+//
+// A failed download does not abort the others: every file is
+// attempted, then the error lists every coordinate that failed.
+// The box is only written by the caller after this returns nil,
+// so a failed sync leaves the previously-good cache intact.
+func (dc *DepsCommand) downloadArtifactsParallel(res *resolver.ArtifactResolver, all map[string]resolver.Artifact, noSources bool) error {
+	// Deterministic order: the map above is keyed by coordinate
+	// and Go iterates maps in random order, so sort once — the
+	// download list, the totals and the progress lines then read
+	// the same way on every run.
+	list := make([]resolver.Artifact, 0, len(all))
+	for _, art := range all {
+		list = append(list, art)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Coordinate < list[j].Coordinate })
+
+	cached := 0
+	for _, art := range list {
+		if res.IsCached(art) {
+			cached++
+		}
+	}
+	toDownload := len(list) - cached
+	dc.lgr.Info(fmt.Sprintf("%d artifact%s: %d cached, %d to download", len(list), plural(len(list)), cached, toDownload))
+
+	tracker := newDownloadTracker(dc.lgr, len(list))
+	res.OnDownloadProgress = tracker.progress
+	res.OnDownload = tracker.downloaded
+	defer func() {
+		res.OnDownloadProgress = nil
+		res.OnDownload = nil
+	}()
+
+	type result struct {
+		coord string
+		art   resolver.Artifact
+		err   error
+	}
+	jobs := make(chan resolver.Artifact)
+	results := make(chan result, len(list))
+	var wg sync.WaitGroup
+	for i := 0; i < parallelDownloadWorkers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for art := range jobs {
+				cachedPath, err := res.DownloadArtifact(art)
+				if err != nil {
+					results <- result{coord: art.Coordinate, err: err}
+					continue
+				}
+				art.ArtifactFile = cachedPath
+
+				// Download sources as well — unless --no-sources
+				// asked to skip them (they only feed the editor's
+				// source attachment; the build never needs them).
+				if !noSources {
+					if srcPath, err := res.DownloadSourcesJar(art); err == nil && srcPath != "" {
+						art.SourcesJar = srcPath
+					}
+				}
+				results <- result{coord: art.Coordinate, art: art}
+			}
+		}()
+	}
+	for _, art := range list {
+		jobs <- art
+	}
+	close(jobs)
+	wg.Wait()
+	close(results)
+
+	var failures []string
+	for r := range results {
+		if r.err != nil {
+			failures = append(failures, r.coord+": "+r.err.Error())
+			continue
+		}
+		all[r.coord] = r.art
+	}
+	tracker.finish()
+	if len(failures) > 0 {
+		sort.Strings(failures)
+		return fmt.Errorf("failed to download %d artifact%s: %s", len(failures), plural(len(failures)), strings.Join(failures, "; "))
+	}
+	return nil
+}
+
+// parallelDownloadWorkers is the number of concurrent artifact
+// downloads in a sync. Eight keeps eight slow files in flight
+// without opening an unreasonable number of connections to one
+// host; the HTTP client has no per-host connection cap, so the
+// pool is the limit.
+const parallelDownloadWorkers = 8
 
 func (dc *DepsCommand) doProjectDepsNeedSync(cfg *config.Config, projectDeps []resolver.Artifact) bool {
 	if cfg == nil {

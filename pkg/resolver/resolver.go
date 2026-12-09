@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 type ArtifactResolver struct {
@@ -22,8 +23,28 @@ type ArtifactResolver struct {
 	// resolver works. Called after the download completes, so the
 	// line is honest about what landed; sources jars report as
 	// "<coordinate> (sources)".
-	OnDownload      func(coordinate string)
-	alreadyResolved map[string]bool
+	OnDownload func(coordinate string)
+	// OnDownloadProgress, when set, is called while an artifact
+	// file downloads: (coordinate — "<coordinate> (sources)" for
+	// a sources jar — file name, bytes read so far, total bytes
+	// from Content-Length, or -1 when the server sends none). It
+	// fires only for artifact/source files the resolver is
+	// downloading, never for POMs, metadata or checksum sidecars,
+	// and never for a local-store hit — the per-file progress
+	// behind the sync's live summary line. Throttled upstream
+	// (~100ms) plus a final call at EOF.
+	OnDownloadProgress func(coordinate, fileName string, downloaded, total int64)
+	// fetchProgressPaths maps a repo-relative fetch path to the
+	// display coordinate of the artifact file being downloaded
+	// there (or "<coordinate> (sources)" for a sources jar).
+	// Download workers register before fetching and unregister
+	// after, so a fetch event for a path in the map is a genuine
+	// artifact download and anything else (POMs, metadata,
+	// checksums) is ignored. Guarded by fetchProgressMu:
+	// downloads run in parallel.
+	fetchProgressPaths map[string]string
+	fetchProgressMu    sync.Mutex
+	alreadyResolved    map[string]bool
 	// inProgress tracks the coordinates on the current ResolveArtifact
 	// recursion stack. alreadyResolved is only set after the recursive
 	// calls return, so without this a dependency cycle (a -> b -> a)
@@ -53,12 +74,149 @@ func NewArtifactResolver(userRepos []string) *ArtifactResolver {
 		repos = append(repos, NewRemoteRepository(dRepo, "default", local))
 	}
 
-	return &ArtifactResolver{
-		repos:           repos,
-		localRepo:       local,
-		alreadyResolved: make(map[string]bool),
-		inProgress:      make(map[string]bool),
+	ar := &ArtifactResolver{
+		repos:              repos,
+		localRepo:          local,
+		alreadyResolved:    make(map[string]bool),
+		inProgress:         make(map[string]bool),
+		fetchProgressPaths: make(map[string]string),
 	}
+	// Forward each remote repo's fetch progress into the resolver's
+	// own progress hook: the repo reports by path, the resolver
+	// translates the path to the downloading artifact's coordinate
+	// (reportFetchProgress) and drops everything it did not
+	// register — POMs, metadata, checksum sidecars.
+	for _, repo := range ar.repos {
+		if rr, ok := repo.(*RemoteRepository); ok {
+			rr.OnFetchProgress = ar.reportFetchProgress
+		}
+	}
+	return ar
+}
+
+// registerFetchProgress records that the artifact file at path is
+// being downloaded under display coordinate coord, so fetch
+// progress events for that path reach OnDownloadProgress. The map
+// is created lazily: tests build ArtifactResolver literals
+// directly, without NewArtifactResolver's initialization.
+func (ar *ArtifactResolver) registerFetchProgress(path, coord string) {
+	ar.fetchProgressMu.Lock()
+	if ar.fetchProgressPaths == nil {
+		ar.fetchProgressPaths = make(map[string]string)
+	}
+	ar.fetchProgressPaths[path] = coord
+	ar.fetchProgressMu.Unlock()
+}
+
+// unregisterFetchProgress drops a path registered by
+// registerFetchProgress. Safe on a nil map.
+func (ar *ArtifactResolver) unregisterFetchProgress(path string) {
+	ar.fetchProgressMu.Lock()
+	delete(ar.fetchProgressPaths, path)
+	ar.fetchProgressMu.Unlock()
+}
+
+// ArtifactPath returns the repo-relative fetch path of an
+// artifact's file (timestamp-resolved for snapshots) — the same
+// path DownloadArtifact fetches. The sync uses it for its
+// up-front cache probe without downloading anything.
+func (ar *ArtifactResolver) ArtifactPath(art Artifact) (string, error) {
+	coord, err := ParseArtifactCoordinate(art.Coordinate)
+	if err != nil {
+		return "", err
+	}
+	path, err := ar.resolveSnapshotPath(coord, art.Packaging)
+	if err != nil {
+		if !errors.Is(err, errSnapshotMetadataMissing) {
+			return "", err
+		}
+		path = coord.ArtifactFilePath(art.Packaging)
+	}
+	return path, nil
+}
+
+// ArtifactSourcesPath returns the repo-relative fetch path of an
+// artifact's sources jar — the same path DownloadSourcesJar
+// fetches.
+func (ar *ArtifactResolver) ArtifactSourcesPath(art Artifact) (string, error) {
+	coord, err := ParseArtifactCoordinate(art.Coordinate)
+	if err != nil {
+		return "", err
+	}
+	return ar.artifactSourcesPath(coord)
+}
+
+// artifactSourcesPath is the path computation behind
+// ArtifactSourcesPath, factored out of DownloadSourcesJar so the
+// probe and the download agree on the path.
+func (ar *ArtifactResolver) artifactSourcesPath(coord ArtifactCoordinate) (string, error) {
+	path := coord.ArtifactFilePath("jar")
+	// Replace suffix with -sources.jar
+	sourcesPath := strings.TrimSuffix(path, ".jar") + "-sources.jar"
+	if coord.IsSnapshot() {
+		// FP2-8: a snapshot's sources publish under the timestamped
+		// name, never the literal -SNAPSHOT name — resolve it like
+		// DownloadArtifact does, with the sources classifier
+		// ("sources", or "<classifier>-sources" for a classified
+		// artifact). The literal path above 404d on every snapshot
+		// and the failure was swallowed in both callers, so the
+		// artifact kept pointing at a nonexistent literal file.
+		// Only "no metadata here" falls back to the literal path;
+		// a real metadata error propagates, like DownloadArtifact.
+		sourcesCoord := coord
+		if sourcesCoord.Classifier == "" {
+			sourcesCoord.Classifier = "sources"
+		} else {
+			sourcesCoord.Classifier += "-sources"
+		}
+		if resolved, err := ar.resolveSnapshotPath(sourcesCoord, "jar"); err == nil {
+			sourcesPath = resolved
+		} else if !errors.Is(err, errSnapshotMetadataMissing) {
+			return "", err
+		}
+	}
+	return sourcesPath, nil
+}
+
+// reportFetchProgress is the sink for RemoteRepository fetch
+// events: it translates a repo-relative path into the display
+// coordinate of the artifact file being downloaded there and
+// forwards the event to OnDownloadProgress. Paths that no
+// download registered (POMs, metadata, checksum sidecars) are
+// ignored, so a progress listener only ever sees artifact files.
+func (ar *ArtifactResolver) reportFetchProgress(path string, downloaded, total int64) {
+	ar.fetchProgressMu.Lock()
+	coord, ok := ar.fetchProgressPaths[path]
+	ar.fetchProgressMu.Unlock()
+	if !ok || ar.OnDownloadProgress == nil {
+		return
+	}
+	fileName := path
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		fileName = path[i+1:]
+	}
+	ar.OnDownloadProgress(coord, fileName, downloaded, total)
+}
+
+// IsCached reports whether the artifact's file is already in the
+// local store (present, non-empty, under the fetch limit). A
+// checksum-failed cache entry still counts here — the download
+// re-fetches it and reports it as downloaded.
+func (ar *ArtifactResolver) IsCached(art Artifact) bool {
+	path, err := ar.ArtifactPath(art)
+	if err != nil {
+		return false
+	}
+	return ar.localRepo.Has(path)
+}
+
+// IsSourcesCached is IsCached for the sources jar.
+func (ar *ArtifactResolver) IsSourcesCached(art Artifact) bool {
+	path, err := ar.ArtifactSourcesPath(art)
+	if err != nil {
+		return false
+	}
+	return ar.localRepo.Has(path)
 }
 
 func (ar *ArtifactResolver) CloseHttpConn() {
@@ -1475,6 +1633,13 @@ func (ar *ArtifactResolver) DownloadArtifact(art Artifact) (string, error) {
 		path = coord.ArtifactFilePath(art.Packaging)
 	}
 
+	// Register the fetch path before anything reads from the
+	// network, so progress events for this file reach
+	// OnDownloadProgress. A local hit reads nothing, so the
+	// entry just sits there until the defer below drops it.
+	ar.registerFetchProgress(path, art.Coordinate)
+	defer ar.unregisterFetchProgress(path)
+
 	// Fetch file (cached internally). A local hit is verified
 	// against its checksum sidecar first (F2): a corrupt or
 	// half-written jar in the local store used to be served
@@ -1520,31 +1685,15 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 		return "", err
 	}
 
-	path := coord.ArtifactFilePath("jar")
-	// Replace suffix with -sources.jar
-	sourcesPath := strings.TrimSuffix(path, ".jar") + "-sources.jar"
-	if coord.IsSnapshot() {
-		// FP2-8: a snapshot's sources publish under the timestamped
-		// name, never the literal -SNAPSHOT name — resolve it like
-		// DownloadArtifact does, with the sources classifier
-		// ("sources", or "<classifier>-sources" for a classified
-		// artifact). The literal path above 404d on every snapshot
-		// and the failure was swallowed in both callers, so the
-		// artifact kept pointing at a nonexistent literal file.
-		// Only "no metadata here" falls back to the literal path;
-		// a real metadata error propagates, like DownloadArtifact.
-		sourcesCoord := coord
-		if sourcesCoord.Classifier == "" {
-			sourcesCoord.Classifier = "sources"
-		} else {
-			sourcesCoord.Classifier += "-sources"
-		}
-		if resolved, err := ar.resolveSnapshotPath(sourcesCoord, "jar"); err == nil {
-			sourcesPath = resolved
-		} else if !errors.Is(err, errSnapshotMetadataMissing) {
-			return "", err
-		}
+	sourcesPath, err := ar.artifactSourcesPath(coord)
+	if err != nil {
+		return "", err
 	}
+
+	// Register the fetch path so progress events for the sources
+	// jar reach OnDownloadProgress as "<coordinate> (sources)".
+	ar.registerFetchProgress(sourcesPath, art.Coordinate+" (sources)")
+	defer ar.unregisterFetchProgress(sourcesPath)
 
 	// A local hit is verified against its checksum sidecar first
 	// (F2), exactly as DownloadArtifact does above: on mismatch

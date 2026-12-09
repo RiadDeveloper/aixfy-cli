@@ -1,0 +1,232 @@
+package commands
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"aixfy/pkg/services"
+)
+
+// downloadTracker renders live per-dependency download progress
+// during a sync: each file's name, size and percent, the totals
+// up front, and a final summary. It is fed by the resolver's
+// OnDownloadProgress (per-file byte counts) and OnDownload
+// (completion) hooks, which fire from parallel download workers
+// — every method takes the mutex.
+//
+// On a TTY it renders one live summary line, refreshed at most
+// ~5 times a second through Logger.Progress (a \r rewrite, no
+// ANSI erase, so it works on cmd.exe). On a pipe it prints one
+// line per file when it starts and one when it finishes, like
+// the old "Downloaded <coord>" lines — nothing scrolls past
+// unread, and nothing leaks \r into a log file.
+type downloadTracker struct {
+	mu sync.Mutex
+
+	lgr  *services.Logger
+	live bool // lgr.LiveProgress()
+
+	totalFiles int
+	doneFiles  int
+	files      map[string]*trackedDownload
+	order      []string // display coords, first-seen order
+
+	started   time.Time
+	totalSize int64 // sum of known per-file totals (0 = none known yet)
+	doneSize  int64 // sum of bytes downloaded so far
+
+	lastRender time.Time
+}
+
+type trackedDownload struct {
+	coord    string // display coord: "g:a:v" or "g:a:v (sources)"
+	fileName string
+	total    int64 // -1 when the server sent no Content-Length
+	download int64
+	started  bool
+	finished bool
+	start    time.Time
+}
+
+func newDownloadTracker(lgr *services.Logger, totalFiles int) *downloadTracker {
+	return &downloadTracker{
+		lgr:        lgr,
+		live:       lgr.LiveProgress(),
+		totalFiles: totalFiles,
+		files:      make(map[string]*trackedDownload),
+		started:    time.Now(),
+	}
+}
+
+// progress records a byte-count event for one file. Unknown
+// coordinates are ignored — the resolver only reports files the
+// sync registered, but a stale event after the phase ends must
+// never create a phantom entry.
+func (t *downloadTracker) progress(coord, fileName string, downloaded, total int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	f, ok := t.files[coord]
+	if !ok {
+		if len(t.files) >= t.totalFiles {
+			return
+		}
+		f = &trackedDownload{coord: coord, fileName: fileName, total: -1}
+		t.files[coord] = f
+		t.order = append(t.order, coord)
+	}
+	if !f.started {
+		f.started = true
+		f.start = time.Now()
+		if !t.live {
+			t.lgr.Info(fmt.Sprintf("Downloading %s (%d/%d)", fileName, len(t.order), t.totalFiles))
+		}
+	}
+	f.download = downloaded
+	if total >= 0 && f.total != total {
+		// A file's total is fixed by its Content-Length; when it
+		// changes (it should not), re-sum the known totals.
+		if f.total > 0 {
+			t.totalSize -= f.total
+		}
+		f.total = total
+		if total > 0 {
+			t.totalSize += total
+		}
+	}
+	if f.total > 0 && f.download > f.total {
+		f.download = f.total
+	}
+	t.doneSize = t.sumDownloadedLocked()
+	t.renderLocked()
+}
+
+// downloaded records a file's completion (the resolver's
+// OnDownload hook, fired after a successful fetch). A file that
+// never reported progress (a tiny file, one read) completes with
+// no size — the line then reads like the old plain one.
+func (t *downloadTracker) downloaded(coord string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	f, ok := t.files[coord]
+	if !ok {
+		return
+	}
+	if f.finished {
+		return
+	}
+	f.finished = true
+	t.doneFiles++
+	t.doneSize = t.sumDownloadedLocked()
+	if !t.live {
+		if f.download > 0 {
+			t.lgr.Info(fmt.Sprintf("Downloaded %s (%s, %s)", coord, formatBytes(f.download), time.Since(f.start).Round(100*time.Millisecond)))
+		} else {
+			t.lgr.Info("Downloaded " + coord)
+		}
+		return
+	}
+	t.renderLocked()
+}
+
+// finish ends the phase: it clears the live line and prints the
+// final summary, one line, on both TTY and pipe.
+func (t *downloadTracker) finish() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	elapsed := time.Since(t.started).Round(100 * time.Millisecond)
+	summary := fmt.Sprintf("Downloaded %d file%s", t.doneFiles, plural(t.doneFiles))
+	if t.doneSize > 0 {
+		summary += " (" + formatBytes(t.doneSize) + ")"
+	}
+	summary += " in " + elapsed.String()
+	if t.live {
+		t.lgr.ProgressDone(summary)
+		return
+	}
+	t.lgr.Info(summary)
+}
+
+// renderLocked refreshes the live summary line, at most ~5 times
+// a second — the resolver already throttles its events to ~100ms
+// per file, and eight files at once would still flood the
+// terminal without this second throttle. No-op off a TTY.
+func (t *downloadTracker) renderLocked() {
+	if !t.live {
+		return
+	}
+	now := time.Now()
+	if !t.lastRender.IsZero() && now.Sub(t.lastRender) < 200*time.Millisecond {
+		return
+	}
+	t.lastRender = now
+	t.lgr.Progress(t.summaryLocked())
+}
+
+// summaryLocked builds the live line: counts and bytes first, then
+// up to three in-flight files with their percent, then "+N more".
+//
+//	Downloading 3/7 files · 5.1/12.3 MB (41%) · play-services-ads-lite-25.5.0.aar 47% · gson-2.10.1.jar 82%
+func (t *downloadTracker) summaryLocked() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Downloading %d/%d files", t.doneFiles, t.totalFiles)
+	if t.totalSize > 0 {
+		pct := int64(0)
+		if t.totalSize > 0 {
+			pct = t.doneSize * 100 / t.totalSize
+		}
+		fmt.Fprintf(&b, " · %s/%s (%d%%)", formatBytes(t.doneSize), formatBytes(t.totalSize), pct)
+	} else if t.doneSize > 0 {
+		fmt.Fprintf(&b, " · %s", formatBytes(t.doneSize))
+	}
+	active := 0
+	shown := 0
+	for _, coord := range t.order {
+		f := t.files[coord]
+		if !f.started || f.finished {
+			continue
+		}
+		active++
+		if shown >= 3 {
+			continue
+		}
+		shown++
+		b.WriteString(" · ")
+		b.WriteString(f.fileName)
+		b.WriteString(" ")
+		if f.total > 0 {
+			fmt.Fprintf(&b, "%d%%", f.download*100/f.total)
+		} else if f.download > 0 {
+			b.WriteString(formatBytes(f.download))
+		} else {
+			b.WriteString("…")
+		}
+	}
+	if active > shown {
+		fmt.Fprintf(&b, " · +%d more", active-shown)
+	}
+	return b.String()
+}
+
+func (t *downloadTracker) sumDownloadedLocked() int64 {
+	var sum int64
+	for _, f := range t.files {
+		sum += f.download
+	}
+	return sum
+}
+
+// formatBytes lives in native.go (the size breakdown's renderer:
+// "842 KB", "2.40 MB") and is reused here so the progress line
+// and the size report spell the same number the same way.
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}

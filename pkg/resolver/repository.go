@@ -429,6 +429,22 @@ func (l *LocalRepository) FetchRaw(path string) (*FetchResult, error) {
 	}, nil
 }
 
+// Has reports whether a usable cached file exists at path: present,
+// non-empty, and under the fetch size limit. A cheap existence
+// probe for the sync totals (how many artifacts are already
+// cached) — unlike FetchRaw it never reads the file, and unlike a
+// download it never verifies the checksum, so a corrupt cached
+// file still counts here and is re-downloaded (and reported as
+// such) by the download itself.
+func (l *LocalRepository) Has(path string) bool {
+	full := filepath.Join(l.RepositoryPath, path)
+	info, err := os.Stat(full)
+	if err != nil || info.Size() == 0 || info.Size() > maxFetchBytes {
+		return false
+	}
+	return true
+}
+
 func (l *LocalRepository) Save(path string, content []byte) (string, error) {
 	full := filepath.Join(l.RepositoryPath, path)
 	// R2-R1: refuse any path that escapes the store, whatever
@@ -520,7 +536,62 @@ type RemoteRepository struct {
 	URL        string
 	LocalCache *LocalRepository
 	client     *http.Client
+	// OnFetchProgress, when set, is called while a response body is
+	// read: (repo-relative path, bytes read so far, total bytes from
+	// Content-Length, or -1 when the server sends none). Throttled
+	// to ~100ms between calls, plus a final call at EOF, so a
+	// listener can render live per-file progress without being
+	// flooded. It fires for every fetch (POMs, metadata, checksums
+	// included) — the listener filters by path. Nil means no
+	// reporting; the read itself is unchanged.
+	OnFetchProgress func(path string, downloaded, total int64)
 }
+
+// fetchProgressReader wraps a response body and reports bytes read
+// to onProgress: at most once per progressReportInterval, plus
+// always at EOF (so the finished count is reported even for a tiny
+// file that arrives in a single read). total is the response's
+// Content-Length (-1 when unknown). A nil onProgress reads
+// straight through.
+type fetchProgressReader struct {
+	r            io.Reader
+	path         string
+	total        int64
+	downloaded   int64
+	lastReported int64
+	lastReport   time.Time
+	onProgress   func(path string, downloaded, total int64)
+}
+
+func (p *fetchProgressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.downloaded += int64(n)
+	}
+	if p.onProgress == nil {
+		return n, err
+	}
+	now := time.Now()
+	switch {
+	case err == io.EOF:
+		// Final read: report the finished count, unless the
+		// previous report already carried it.
+		if p.downloaded != p.lastReported {
+			p.onProgress(p.path, p.downloaded, p.total)
+			p.lastReported = p.downloaded
+			p.lastReport = now
+		}
+	case n > 0 && now.Sub(p.lastReport) >= progressReportInterval:
+		p.onProgress(p.path, p.downloaded, p.total)
+		p.lastReported = p.downloaded
+		p.lastReport = now
+	}
+	return n, err
+}
+
+// progressReportInterval throttles fetch progress reports: a fast
+// download must not call the listener per 32KB chunk.
+const progressReportInterval = 100 * time.Millisecond
 
 func NewRemoteRepository(urlStr string, id string, cache *LocalRepository) *RemoteRepository {
 	if !strings.HasSuffix(urlStr, "/") {
@@ -1008,8 +1079,16 @@ func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 			// slurped whole with io.ReadAll and could OOM the
 			// process — the 30s timeout bounds time, not bytes.
 			// Read one byte past the limit so an over-limit body
-			// is detected instead of silently truncated.
-			data, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
+			// is detected instead of silently truncated. The
+			// progress reader reports bytes as they arrive (see
+			// OnFetchProgress); it changes nothing about the
+			// bytes read.
+			data, err := io.ReadAll(&fetchProgressReader{
+				r:          io.LimitReader(resp.Body, maxFetchBytes+1),
+				path:       path,
+				total:      resp.ContentLength,
+				onProgress: r.OnFetchProgress,
+			})
 			resp.Body.Close()
 			if err != nil {
 				return nil, err
