@@ -1583,6 +1583,18 @@ func parseGradleDepLine(line string) (coord, filePath, extension, classifier str
 // keyed by box key, all with the given scope. A missing file is an
 // error: the task always writes both files, so a missing one means
 // the resolver build changed shape.
+//
+// Two phases. Phase 1 parses every line with NO network. Phase 2
+// downloads the missing -sources jars in PARALLEL (8 workers, the
+// same pool shape as downloadArtifactsParallel) behind one
+// throttled progress line. The old shape fetched each sources jar
+// sequentially inside the parse loop: one HTTP round-trip per
+// repository per artifact, 48 artifacts x 2 repos on a slow
+// connection — the 4m30s+ silent stall after BUILD SUCCESSFUL on
+// the 2026-12-09 PC log, with the "Caching N resolved artifacts"
+// line never reached. Sources are still fetched (they feed the
+// IDE files), and a missing sources jar still never fails the
+// sync: per-artifact errors are swallowed exactly as before.
 func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, noSources bool, lgr *services.Logger) (map[string]resolver.Artifact, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -1596,7 +1608,16 @@ func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, n
 	wireResolverWarn(srcRes, lgr)
 	defer srcRes.CloseHttpConn()
 
-	out := make(map[string]resolver.Artifact)
+	// Phase 1: parse only. The Coordinate stays plain g:a:v until
+	// the sources phase is done: DownloadSourcesJar parses it,
+	// and the box key (g:a:packaging:v) does not parse back to
+	// the same coordinate.
+	type parsedArt struct {
+		key      string
+		art      resolver.Artifact
+		needsSrc bool
+	}
+	var parsed []parsedArt
 	for _, line := range strings.Split(string(content), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -1619,18 +1640,15 @@ func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, n
 			Packaging:    extension,
 		}
 
+		p := parsedArt{art: art}
 		sourcesFile := strings.TrimSuffix(filePath, "."+extension) + "-sources.jar"
 		if _, err := os.Stat(sourcesFile); err == nil {
 			// A sources jar already on disk stays attached even
 			// with --no-sources: the flag skips DOWNLOADING, it
 			// does not delete what is already there.
-			art.SourcesJar = sourcesFile
+			p.art.SourcesJar = sourcesFile
 		} else if !noSources {
-			if srcPath, err := srcRes.DownloadSourcesJar(art); err == nil && srcPath != "" {
-				// Same as the Maven path: fetch the -sources jar from
-				// the repositories when it is not next to the artifact.
-				art.SourcesJar = srcPath
-			}
+			p.needsSrc = true
 		}
 
 		// Key by the canonical coordinate (F3/F6): g:a:v for a plain
@@ -1641,9 +1659,91 @@ func parseGradleDepFile(path string, scope resolver.Scope, cfg *config.Config, n
 		// conflict key g:a:1.7.0, so Gradle+AAR projects re-synced
 		// on every build and cross-resolver dedup broke; and two
 		// classified variants used to collapse to one entry.
-		key := gradleBoxKey(groupId, artifactId, version, ext, classifier)
-		art.Coordinate = key
-		out[key] = art
+		p.key = gradleBoxKey(groupId, artifactId, version, ext, classifier)
+		parsed = append(parsed, p)
+	}
+
+	// Phase 2: fetch the missing sources jars in parallel. Two
+	// box keys can share one g:a:v coordinate (jar + aar of the
+	// same artifact), and the sources path derives from the
+	// coordinate alone — fetch once per coordinate and attach
+	// the result to every entry that shares it.
+	if !noSources {
+		byCoord := make(map[string][]int)
+		for i := range parsed {
+			if parsed[i].needsSrc {
+				byCoord[parsed[i].art.Coordinate] = append(byCoord[parsed[i].art.Coordinate], i)
+			}
+		}
+		if len(byCoord) > 0 {
+			total := 0
+			seen := make(map[string]bool)
+			for _, p := range parsed {
+				if !seen[p.key] {
+					seen[p.key] = true
+					total++
+				}
+			}
+			lgr.Info(fmt.Sprintf("%d artifacts: %d sources cached, %d to fetch", total, total-len(byCoord), len(byCoord)))
+
+			tracker := newDownloadTracker(lgr, len(byCoord))
+			srcRes.OnDownloadProgress = tracker.progress
+			srcRes.OnDownload = tracker.downloaded
+
+			type fetchResult struct {
+				coord   string
+				srcPath string
+			}
+			coords := make([]string, 0, len(byCoord))
+			for coord := range byCoord {
+				coords = append(coords, coord)
+			}
+			sort.Strings(coords)
+			jobs := make(chan string)
+			results := make(chan fetchResult, len(coords))
+			var wg sync.WaitGroup
+			for i := 0; i < parallelDownloadWorkers; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for coord := range jobs {
+						art := parsed[byCoord[coord][0]].art
+						// Same as the Maven path: fetch the
+						// -sources jar from the repositories
+						// when it is not next to the artifact.
+						// A missing sources jar is swallowed:
+						// it must never fail the sync.
+						srcPath, err := srcRes.DownloadSourcesJar(art)
+						if err != nil || srcPath == "" {
+							continue
+						}
+						results <- fetchResult{coord: coord, srcPath: srcPath}
+					}
+				}()
+			}
+			for _, coord := range coords {
+				jobs <- coord
+			}
+			close(jobs)
+			wg.Wait()
+			close(results)
+			srcRes.OnDownloadProgress = nil
+			srcRes.OnDownload = nil
+
+			for r := range results {
+				for _, i := range byCoord[r.coord] {
+					parsed[i].art.SourcesJar = r.srcPath
+				}
+			}
+			tracker.finish()
+		}
+	}
+
+	out := make(map[string]resolver.Artifact, len(parsed))
+	for _, p := range parsed {
+		art := p.art
+		art.Coordinate = p.key
+		out[p.key] = art
 	}
 	return out, nil
 }
