@@ -498,12 +498,49 @@ func profileActive(act *ProfileActivation, pom *Pom, basedir string) (bool, stri
 	return true, ""
 }
 
+// knownJDKVersion is the JDK version the commands layer already
+// resolved for this run (see SetKnownJDKVersion). It wins over
+// every other source below: on the phone the bundled JDK lives at
+// a digit-less path (".../jdk") with no JAVA_HOME in the environment
+// and no `java` on PATH — the jvm-runner is the only java — so the
+// env/dir-name/probe chain all come up empty and every <jdk>
+// profile (guava-parent's javadocs-jdk11-12, open-jre-modules,
+// javac-for-jvm18plus, ...) warns "no JDK version known" on every
+// build, even though the CLI knows exactly which JDK it runs with.
+var knownJDKVersionMu sync.RWMutex
+var knownJDKVersion string
+
+// SetKnownJDKVersion pins the JDK version <jdk> profile activation
+// and ${java.version} interpolation use for the rest of this
+// process. The commands layer calls it from the JDK it already
+// resolved (its `release` file, else its own `java -version`
+// probe through the Android-aware runner). An empty value clears
+// the pin. It is process-global by design — one CLI run uses one
+// JDK — and tests must reset it with SetKnownJDKVersion("").
+func SetKnownJDKVersion(v string) {
+	knownJDKVersionMu.Lock()
+	defer knownJDKVersionMu.Unlock()
+	knownJDKVersion = strings.TrimSpace(v)
+}
+
+// KnownJDKVersion returns the pinned JDK version, or "" when the
+// commands layer has not pinned one.
+func KnownJDKVersion() string {
+	knownJDKVersionMu.RLock()
+	defer knownJDKVersionMu.RUnlock()
+	return knownJDKVersion
+}
+
 // jdkVersionForActivation finds the JDK version the build runs with:
-// JAVA_VERSION wins, else the version number in JAVA_HOME's directory
-// name (jdk-17, java-21-openjdk, ...), else a bounded `java -version`
-// probe (D-P2-16: a JAVA_HOME without digits — or no JAVA_HOME at all
-// — used to leave ${java.version} unresolved). "" means unknown.
+// the commands layer's pinned version wins, else JAVA_VERSION,
+// else the version number in JAVA_HOME's directory name (jdk-17,
+// java-21-openjdk, ...), else a bounded `java -version` probe
+// (D-P2-16: a JAVA_HOME without digits — or no JAVA_HOME at all —
+// used to leave ${java.version} unresolved). "" means unknown.
 func jdkVersionForActivation() string {
+	if v := KnownJDKVersion(); v != "" {
+		return v
+	}
 	if v := strings.TrimSpace(os.Getenv("JAVA_VERSION")); v != "" {
 		return v
 	}

@@ -680,6 +680,16 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 	bc.stopwatch = time.Now()
 	bc.lgr.StartTask("Initializing build")
 
+	// Tell the resolver the JDK version up front (release file
+	// only, no probe — a probe here would spawn a JVM on the
+	// fingerprint-skip path and turn a 0.16s repeat build into a
+	// cold start): otherwise every <jdk> profile warns "no JDK
+	// version known" whenever the env/probe chain comes up empty,
+	// which on the phone is always. The auto-sync below re-runs
+	// this with probing allowed, so a real build is covered
+	// either way.
+	publishKnownJDKVersion(bc.fs, bc.lgr, false)
+
 	// Serialize builds and cleans of this project: two concurrent
 	// builds would race on the same build dirs and .aix file.
 	// Skipped when the caller already holds the lock (B3-L6:

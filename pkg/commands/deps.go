@@ -419,6 +419,13 @@ func (dc *DepsCommand) RunSyncWithOptions(onlyDev, onlyProject, force, useGradle
 		return 1
 	}
 
+	// Tell the resolver the JDK version before it parses any POM
+	// (probing allowed here — a sync is about to spawn JVMs
+	// anyway): otherwise every <jdk> profile warns "no JDK
+	// version known" whenever the env/probe chain comes up empty,
+	// which on the phone is always.
+	publishKnownJDKVersion(dc.fs, dc.lgr, true)
+
 	cfg, err := config.LoadConfig(dc.fs.ConfigFile())
 	if err != nil {
 		// A config that exists but does not parse is always a loud
