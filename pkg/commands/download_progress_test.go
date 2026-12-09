@@ -54,7 +54,9 @@ func TestDownloadTrackerUnknownTotal(t *testing.T) {
 }
 
 // finish() prints one final summary line, on a pipe as well as a
-// TTY — the sync's last word on what actually landed.
+// TTY — the sync's last word on what actually landed. A warm
+// sync (nothing downloaded) prints nothing: the totals line
+// already said everything was cached.
 func TestDownloadTrackerFinish(t *testing.T) {
 	lgr := services.NewLogger()
 	tr := newDownloadTracker(lgr, 2)
@@ -67,6 +69,12 @@ func TestDownloadTrackerFinish(t *testing.T) {
 	}
 	if !strings.Contains(out, "1000 B") {
 		t.Fatalf("finish line must carry the downloaded size: %q", out)
+	}
+
+	warm := newDownloadTracker(lgr, 2)
+	out = captureStdout(t, func() { warm.finish() })
+	if out != "" {
+		t.Fatalf("warm sync must print no finish line, got %q", out)
 	}
 }
 

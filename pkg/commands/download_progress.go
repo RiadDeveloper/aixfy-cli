@@ -133,11 +133,17 @@ func (t *downloadTracker) downloaded(coord string) {
 }
 
 // finish ends the phase: it clears the live line and prints the
-// final summary, one line, on both TTY and pipe.
+// final summary, one line, on both TTY and pipe. When nothing
+// downloaded (a warm sync), it prints nothing at all — the totals
+// line up front already said everything was cached, and
+// "Downloaded 0 files" would be noise.
 func (t *downloadTracker) finish() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	if t.doneFiles == 0 {
+		return
+	}
 	elapsed := time.Since(t.started).Round(100 * time.Millisecond)
 	summary := fmt.Sprintf("Downloaded %d file%s", t.doneFiles, plural(t.doneFiles))
 	if t.doneSize > 0 {
