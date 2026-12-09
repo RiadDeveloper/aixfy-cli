@@ -3,6 +3,7 @@ package com.riaddeveloper.aixfy.gradlepackage
 import org.gradle.tooling.GradleConnector
 import org.gradle.tooling.events.OperationType
 import org.gradle.tooling.events.ProgressListener
+import org.gradle.tooling.events.download.FileDownloadFinishEvent
 import org.gradle.tooling.events.download.FileDownloadStartEvent
 import java.io.File
 import java.util.EnumSet
@@ -168,27 +169,26 @@ fun main(args: Array<String>) {
             val build = connection.newBuild()
             build.forTasks(*tasks.toTypedArray())
 
-            // Live download progress: the Tooling API reports every
-            // file Gradle downloads through its progress listener,
-            // and without one the sync prints nothing at all while
-            // 48 artifacts come down — the silence the user
-            // reported. One line per file when its download starts
-            // ("Downloading play-services-ads-lite-25.5.0.aar
-            // (#12)..."), with a running count. The API carries no
-            // byte counts (FileDownloadProgressEvent has no sizes),
-            // so a per-file percent is not available here — the
-            // Maven path, where Go owns the HTTP download, is the
-            // one that shows bytes and percent. Finish events are
-            // deliberately not printed: the "Resolved N artifacts"
-            // line after the build already closes the phase, and a
-            // second line per file would only double the output.
-            var downloadCount = 0
+            // Machine-readable download events for the Go side's
+            // single-line tracker: one event per download start
+            // and one per finish, on stdout, never printed raw.
+            // The Tooling API carries no byte counts on the start
+            // event (FileDownloadProgressEvent has only the
+            // descriptor URI), but the finish event's result
+            // reports bytes downloaded — so the Go side renders
+            // MB-so-far + speed + started/finished counts from
+            // these two lines. No per-file println: the old
+            // "Downloading <file> (#n)..." line flooded the
+            // terminal with one line per file (209 on the
+            // 2026-12-09 PC log), which the user explicitly
+            // rejected. A download that ends without a result
+            // (e.g. not found) reports 0 bytes, never a crash.
             build.addProgressListener(
                 ProgressListener { event ->
                     if (event is FileDownloadStartEvent) {
-                        downloadCount++
-                        val fileName = event.descriptor.uri.toString().substringAfterLast('/')
-                        println("Downloading $fileName (#$downloadCount)...")
+                        println("AIXFY-DL-START ${event.descriptor.uri}")
+                    } else if (event is FileDownloadFinishEvent) {
+                        println("AIXFY-DL-FINISH ${event.descriptor.uri} ${event.result.bytesDownloaded}")
                     }
                 },
                 EnumSet.of(OperationType.FILE_DOWNLOAD)

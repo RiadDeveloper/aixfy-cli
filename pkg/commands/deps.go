@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -3778,6 +3779,63 @@ func gradleNoiseLine(line string) bool {
 	return strings.HasPrefix(strings.TrimSpace(line), "SLF4J(")
 }
 
+// parseGradleDownloadEvent splits one launcher download-event
+// line — "AIXFY-DL-START <uri>" or "AIXFY-DL-FINISH <uri>
+// <bytes>" — into its kind, URI and byte count. Anything else is
+// not an event: the line goes through the normal log path. The
+// event lines are machine-readable only and must never reach the
+// user's output raw.
+func parseGradleDownloadEvent(line string) (kind, uri string, bytes int64, ok bool) {
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "AIXFY-DL-START ") {
+		uri = strings.TrimSpace(strings.TrimPrefix(line, "AIXFY-DL-START "))
+		if uri == "" {
+			return "", "", 0, false
+		}
+		return "start", uri, 0, true
+	}
+	if strings.HasPrefix(line, "AIXFY-DL-FINISH ") {
+		rest := strings.TrimSpace(strings.TrimPrefix(line, "AIXFY-DL-FINISH "))
+		uri, num, found := strings.Cut(rest, " ")
+		if !found || uri == "" {
+			return "", "", 0, false
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(num), 10, 64)
+		if err != nil || n < 0 {
+			return "", "", 0, false
+		}
+		return "finish", uri, n, true
+	}
+	return "", "", 0, false
+}
+
+// parseLegacyGradleDownloadLine matches the OLD launcher's
+// per-file line, "Downloading <file> (#<n>)...": a jar from
+// before the event protocol still prints it, and the Go side
+// feeds it to the tracker as a start event instead of letting it
+// flood the output again. Returns the file name, or "", false.
+func parseLegacyGradleDownloadLine(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "Downloading ") || !strings.HasSuffix(line, "...") {
+		return "", false
+	}
+	rest := strings.TrimSuffix(strings.TrimPrefix(line, "Downloading "), "...")
+	i := strings.LastIndex(rest, " (#")
+	if i < 0 || !strings.HasSuffix(rest, ")") {
+		return "", false
+	}
+	num := rest[i+3 : len(rest)-1]
+	if num == "" {
+		return "", false
+	}
+	for _, c := range num {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	return rest[:i], true
+}
+
 func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *resolver.CacheBox, providedCoords, compileCoords []string, noSources bool) error {
 	resolverDir := filepath.Join(dc.fs.BuildDir(), "gradle-resolver")
 	if err := os.MkdirAll(resolverDir, 0755); err != nil {
@@ -3865,14 +3923,33 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 	for _, coord := range providedCoords {
 		dc.lgr.Info("Resolving " + coord + " (provided)")
 	}
+	dlTracker := newGradleDownloadTracker(dc.lgr)
 	pr := &utils.ProcessRunner{Dir: resolverDir, LogCallback: func(line string) {
 		if gradleNoiseLine(line) {
+			return
+		}
+		// Launcher download events feed the single-line tracker
+		// and never reach the output raw; the old jar's
+		// per-file "Downloading ... (#n)..." line is caught the
+		// same way, so a stale jar cannot flood the terminal
+		// again either.
+		if kind, uri, nbytes, ok := parseGradleDownloadEvent(line); ok {
+			if kind == "start" {
+				dlTracker.start(uri)
+			} else {
+				dlTracker.finish(uri, nbytes)
+			}
+			return
+		}
+		if fileName, ok := parseLegacyGradleDownloadLine(line); ok {
+			dlTracker.startFile(fileName)
 			return
 		}
 		dc.lgr.ParseAndLog(line)
 	}, SlowNote: "Resolving dependencies with Gradle"}
 	dc.lgr.Info("Resolving dependencies with Gradle...")
 	output, err := pr.RunExecutableWithTokenOutput(javaExe, args, nil, jarsecurity.JarIDGradlePackage)
+	dlTracker.finishPhase()
 	if err != nil {
 		return fmt.Errorf("gradle build failed: %v\nOutput: %s", err, output)
 	}
@@ -3904,6 +3981,16 @@ func (dc *DepsCommand) syncArtifactsWithGradle(cfg *config.Config, cacheBox *res
 		return err
 	}
 	toPut := collapseGradleDepScopes(compileArts, providedArts)
+
+	// Totals for the resolved set, from the box: how many of
+	// these artifacts were already cached, how many are new.
+	cached := 0
+	for k := range toPut {
+		if art, err := cacheBox.Get(k); err == nil && art != nil {
+			cached++
+		}
+	}
+	dc.lgr.Info(fmt.Sprintf("Resolved %d artifacts (%d already cached, %d new)", len(toPut), cached, len(toPut)-cached))
 
 	// Say what is happening: the parse above is silent, and on a
 	// cold sync this is the first line after Gradle's BUILD
