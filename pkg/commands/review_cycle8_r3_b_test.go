@@ -9,6 +9,7 @@ import (
 	"aixfy/pkg/config"
 	"aixfy/pkg/resolver"
 	"aixfy/pkg/services"
+	"aixfy/pkg/utils"
 )
 
 // B8R3-01: the B8-03 fix guarded only `create` — the refresh
@@ -318,13 +319,26 @@ func TestCycle8B3_VSCodeWritersSkipStaleProvidedJar(t *testing.T) {
 	// The strict (build) path is unchanged by this fix: a missing
 	// jar still flows through to the compiler, which fails loudly
 	// on it — the editor guard must never silently compile a
-	// build against a partial classpath.
+	// build against a partial classpath. Item 8: the dead path is
+	// followed by the bundled Kotlin runtime jars, which the
+	// Java-only branch appends (it used to fail to resolve them
+	// in tests and append nothing).
 	jars, err = compileClasspathWithDeps(lib, cfg, []resolver.Artifact{stale}, nil, true)
 	if err != nil {
 		t.Fatalf("strict compileClasspathWithDeps must not fail on a missing jar file: %v", err)
 	}
-	if len(jars) != 1 || jars[0] != dead {
-		t.Fatalf("strict jars = %v, want the dead path passed through unchanged", jars)
+	rtJars, err := lib.KotlinRuntimeJars(utils.DefaultKtVersion)
+	if err != nil {
+		t.Fatalf("bundled Kotlin runtime jars must resolve: %v", err)
+	}
+	wantStrict := append([]string{dead}, rtJars...)
+	if len(jars) != len(wantStrict) {
+		t.Fatalf("strict jars = %v, want %v", jars, wantStrict)
+	}
+	for i := range wantStrict {
+		if jars[i] != wantStrict[i] {
+			t.Fatalf("strict jars = %v, want %v", jars, wantStrict)
+		}
 	}
 }
 

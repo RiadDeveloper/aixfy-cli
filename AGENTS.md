@@ -13,8 +13,12 @@ installed tree exactly:
   `annotations.jar`, ...).
 - `compilers/kotlin-compiler/kotlin-compiler-2.4.21.jar` (AixfyC),
   `compilers/xtend-compiler/aixfy-xtend-compiler-2.38.0.jar`
-  (AixfyXtend), `compilers/kotlinc/` (stock kotlinc distribution,
-  fetched by `aixfy sync` — NOT in the repo).
+  (AixfyXtend), `compilers/kotlinc/2.4.21/lib/kotlin-stdlib.jar`
+  (the Kotlin runtime, bundled since item 8 of the 2026-12-10
+  speed round so no build ever downloads the stdlib — the stock
+  compiler jars themselves are still NOT in the repo; a
+  runtime-only lib dir must never count as a compiler, see
+  `kotlinLibDirHasCompiler` in `pkg/services/lib_service.go`).
 - `optimizers/proguard/proguard-7.10.0.jar`,
   `optimizers/r8/d8.jar` (R8/D8 9.5.33).
 - `tools/` — processor, desugar, relocator, Gradle launcher,

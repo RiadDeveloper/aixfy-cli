@@ -227,9 +227,10 @@ func (c *CreateCommand) Run(name string, orgName string, author string, lang str
 	ideaDir := filepath.Join(projectDir, ".idea")
 
 	// Get provided deps for IDE configuration. For a Kotlin project
-	// the stdlib is not a provided dep (the template declares it
-	// under `dependencies:`, bundled) — it reaches the initial IDE
-	// files through the KotlinRuntimeJars fallback below instead.
+	// the stdlib is not a provided dep (the CLI bundles it and the
+	// build merges it automatically — the template does not declare
+	// it) — it reaches the initial IDE files through the
+	// KotlinRuntimeJars fallback below instead.
 	isKotlin := lang == "kotlin"
 	isXtend := lang == "xtend"
 	var createCfg *config.Config
@@ -1047,13 +1048,16 @@ xtend: true
 		depLines = `# Runtime dependencies [Remote and Local].
 # The Kotlin standard library is NOT provided by the App Inventor
 # runtime (MIT's nb207 ships no kotlin anywhere), so the extension
-# must bundle it: it is declared here, under dependencies:, like
-# any other runtime library. (Declaring it under compile_time:
-# would only put it on the compile classpath — it would never reach
-# the .aix, and the extension would crash with NoClassDefFoundError
-# on first use.)
-dependencies:
-  - '` + services.KotlinGroupId + `:kotlin-stdlib:` + utils.DefaultKtVersion + `'
+# must bundle it — but you do not declare it here: the CLI ships
+# the stdlib itself (compilers/kotlinc/<version>/lib/kotlin-stdlib.jar)
+# and the build merges it into the .aix automatically, so a fresh
+# Kotlin project builds with no download at all. Declare it
+# explicitly only to pin a different version than kotlin_version:
+# then it downloads once, like any other declared dependency.
+# (Declaring it under compile_time: would only put it on the compile
+# classpath — it would never reach the .aix, and the extension would
+# crash with NoClassDefFoundError on first use.)
+# dependencies:
 #   - 'com.squareup.okhttp3:okhttp:4.10.0'   # Remote Maven artifact
 #   - 'my-library.jar'                        # Local JAR in the "deps" directory
 #   - 'my-library.aar'                        # Local AAR in the "deps" directory

@@ -1604,8 +1604,34 @@ func (ls *LibService) HasLocalKotlin(ktVersion string) bool {
 	if jar, err := ls.AixfycJar(); err == nil && jar != "" {
 		return true
 	}
-	_, err := ls.getKotlinLibDir(ktVersion)
-	return err == nil
+	// The lib dir counts only when it holds a compiler: since
+	// item 8 ships the Kotlin runtime (kotlin-stdlib.jar) in
+	// compilers/kotlinc/<version>/lib, a bare dir lookup would
+	// call a runtime-only install "local Kotlin" and sync would
+	// stop fetching the compiler/kapt jars the KaptCli fallback
+	// needs — then a build without the AixfyC jar would fail
+	// with "kapt jar not resolved" instead of fetching them.
+	libDir, err := ls.getKotlinLibDir(ktVersion)
+	if err != nil {
+		return false
+	}
+	return kotlinLibDirHasCompiler(libDir)
+}
+
+// kotlinLibDirHasCompiler reports whether a kotlinc lib dir holds
+// a Kotlin compiler: the stock distribution's kotlin-compiler.jar
+// or the Maven embeddable variant. The runtime jars alone
+// (kotlin-stdlib.jar, annotations-13.0.jar — shipped in the tool
+// tree since item 8 so builds never download the stdlib) are not
+// a compiler, and must not make HasLocalKotlin or KotlincJars
+// treat the dir as one.
+func kotlinLibDirHasCompiler(libDir string) bool {
+	for _, name := range []string{"kotlin-compiler-embeddable.jar", "kotlin-compiler.jar"} {
+		if _, err := os.Stat(filepath.Join(libDir, name)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (ls *LibService) getKotlinLibDir(ktVersion string) (string, error) {
@@ -1688,6 +1714,12 @@ func (ls *LibService) KotlinRuntimeJars(ktVersion string) ([]string, error) {
 		// fall through to the cache lookup below, which errors
 		// when the stdlib is nowhere to be found.
 		if stdlibFound {
+			// Item 8: the stdlib ships bundled in the tool
+			// tree (compilers/kotlinc/<version>/lib) — say
+			// so at debug level, so a "where did the stdlib
+			// come from" question has an answer in the log
+			// instead of a download to go looking for.
+			ls.lgr.Dbg(fmt.Sprintf("Kotlin stdlib %s from bundled compilers/kotlinc/%s/lib (no download)", ktVersion, ktVersion))
 			return jars, nil
 		}
 	}
@@ -1718,7 +1750,7 @@ func (ls *LibService) KotlinRuntimeJars(ktVersion string) ([]string, error) {
 }
 
 func (ls *LibService) KotlincJars(ktVersion string) ([]string, error) {
-	if libDir, err := ls.getKotlinLibDir(ktVersion); err == nil {
+	if libDir, err := ls.getKotlinLibDir(ktVersion); err == nil && kotlinLibDirHasCompiler(libDir) {
 		var jars []string
 		entries, err := os.ReadDir(libDir)
 		if err == nil {

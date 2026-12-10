@@ -150,3 +150,39 @@ func TestPortableModeCwdLibSetsHomeToCwd(t *testing.T) {
 		t.Fatalf("icon.png did not resolve under the cwd: %q %v", p, ok)
 	}
 }
+
+// Item 8: a runtime-only kotlinc lib dir (kotlin-stdlib.jar
+// shipped in the tool tree so builds never download it) is NOT
+// a Kotlin toolchain. HasLocalKotlin must stay false without a
+// compiler jar — otherwise sync stops fetching the compiler/kapt
+// jars the KaptCli fallback needs — and KotlincJars must fall
+// through to the box instead of handing back a stdlib-only
+// "compiler" classpath.
+func TestRuntimeOnlyKotlincLibIsNotLocalKotlin(t *testing.T) {
+	ls := fakeKotlincLib(t, "2.4.21", "kotlin-stdlib.jar")
+	if ls.HasLocalKotlin("2.4.21") {
+		t.Fatal("runtime-only lib dir counted as local Kotlin")
+	}
+	if jars, err := ls.KotlincJars("2.4.21"); err == nil {
+		t.Fatalf("runtime-only lib dir returned compiler jars: %v", jars)
+	}
+
+	// With a compiler jar beside the stdlib, the dir counts.
+	ls = fakeKotlincLib(t, "2.4.21", "kotlin-stdlib.jar", "kotlin-compiler-embeddable.jar")
+	if !ls.HasLocalKotlin("2.4.21") {
+		t.Fatal("lib dir with a compiler jar did not count as local Kotlin")
+	}
+	jars, err := ls.KotlincJars("2.4.21")
+	if err != nil {
+		t.Fatalf("lib dir with a compiler jar but KotlincJars failed: %v", err)
+	}
+	if len(jars) != 2 {
+		t.Fatalf("want both lib-dir jars, got %v", jars)
+	}
+
+	// The stock distribution's name counts too.
+	ls = fakeKotlincLib(t, "2.4.21", "kotlin-stdlib.jar", "kotlin-compiler.jar")
+	if !ls.HasLocalKotlin("2.4.21") {
+		t.Fatal("lib dir with kotlin-compiler.jar did not count as local Kotlin")
+	}
+}

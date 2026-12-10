@@ -401,6 +401,16 @@ func TestCompileClasspathWithDepsStrictFailsOnClassesJarError(t *testing.T) {
 		t.Fatalf("lenient path must warn once naming the coordinate, got: %v", warned)
 	}
 	want := map[string]bool{leafJar: true}
+	// Item 8: the Kotlin runtime ships bundled in the tool tree
+	// now, so the Java-only branch appends it here too — it used
+	// to fail to resolve the runtime in tests and append nothing.
+	// The pin is still the leaf jar only; the runtime jars ride
+	// along by design (they silence javac's kotlin-enum warnings).
+	if rtJars, err := lib.KotlinRuntimeJars(utils.DefaultKtVersion); err == nil {
+		for _, j := range rtJars {
+			want[j] = true
+		}
+	}
 	if len(jars) != len(want) {
 		t.Fatalf("lenient jars = %v, want exactly %v", jars, want)
 	}
