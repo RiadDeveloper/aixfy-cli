@@ -201,8 +201,11 @@ func (tc *TestCommand) Run(filter string, init, noBuild, list, robolectric bool)
 			dc := NewDepsCommand(tc.fs, tc.lgr, tc.lib)
 			// The test holds the build lock already (B2-L1:
 			// LockHeld), so its internal sync must not take it
-			// again — the lock is not re-entrant.
-			if code := dc.RunSyncWithOptions(false, false, false, false, false, SyncOptions{LockHeld: true}); code != 0 {
+			// again — the lock is not re-entrant. NoSources for
+			// the same reason as the build's internal sync: the
+			// test compile never needs -sources.jar, and fetching
+			// them on a cold sync can stall the run.
+			if code := dc.RunSyncWithOptions(false, false, false, false, false, SyncOptions{LockHeld: true, NoSources: true}); code != 0 {
 				return code
 			}
 		}

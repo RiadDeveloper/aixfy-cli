@@ -2191,6 +2191,15 @@ func (dc *DepsCommand) downloadArtifactsParallel(res *resolver.ArtifactResolver,
 				if !noSources {
 					if srcPath, err := res.DownloadSourcesJar(art); err == nil && srcPath != "" {
 						art.SourcesJar = srcPath
+					} else if err != nil && resolver.IsDownloadStall(err) {
+						// A sources jar that simply is not
+						// published is normal and stays silent
+						// (the missing marker records it). A
+						// stalled download is not: name the
+						// file loudly — but the build never
+						// needs sources jars, so it proceeds
+						// without this one.
+						dc.lgr.Warn(fmt.Sprintf("Sources jar download stalled for %s (%v) — continuing without it; the build does not need sources jars.", art.Coordinate, err))
 					}
 				}
 				// A SourcesJar that names a file that is not on

@@ -1235,7 +1235,15 @@ func (bc *BuildCommand) Run(debugBuild, pgBuild, r8Build, zipOptimize, r8Dex, bl
 		// about the same unlisted files a second time. It also
 		// runs under the build lock this command already holds
 		// (B2-L1: LockHeld), so it must not take the lock again.
-		if code := dc.RunSyncWithOptions(bc.syncOnlyDev, bc.syncOnlyProject, false, useGradle, useMaven, SyncOptions{SkipLocalDepsCheck: true, LockHeld: true}); code != 0 {
+		// NoSources: the build never compiles against
+		// -sources.jar (editor-only attachment) — fetching them
+		// on a cold phone sync stalled a build on a slow guava
+		// -sources.jar (Dwegh, 2026-12-10). `aixfy sync` still
+		// fetches them by default, so editor attachment keeps
+		// working; already-cached ones stay attached (the
+		// os.Stat clearing in downloadArtifactsParallel keeps
+		// on-disk ones).
+		if code := dc.RunSyncWithOptions(bc.syncOnlyDev, bc.syncOnlyProject, false, useGradle, useMaven, SyncOptions{SkipLocalDepsCheck: true, LockHeld: true, NoSources: true}); code != 0 {
 			bc.logFinalLine(false)
 			return code
 		}

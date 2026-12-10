@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -442,5 +443,60 @@ func TestResolveTrackerFinishSummary(t *testing.T) {
 
 	if got := tr.finishSummary(); got != "Resolved 2 dependencies in 3.2s" {
 		t.Fatalf("finishSummary = %q, want %q", got, "Resolved 2 dependencies in 3.2s")
+	}
+}
+
+// With --no-sources (the build's internal sync), no -sources.jar
+// may be requested at all — not even a 404 probe: on a cold phone
+// sync the guava -sources.jar fetch stalled the whole build.
+func TestDownloadArtifactsParallelNoSourcesMakesNoSourcesRequests(t *testing.T) {
+	jar := make([]byte, 8*1024)
+	var sourcesHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "-sources.jar") {
+			sourcesHits.Add(1)
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ".pom") {
+			parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+			art, ver := parts[2], parts[3]
+			fmt.Fprintf(w, `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>%s</artifactId><version>%s</version><packaging>jar</packaging></project>`, art, ver)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ".jar") {
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(jar)))
+			w.Write(jar)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	t.Setenv("AIXFY_HOME", t.TempDir())
+	res := resolver.NewArtifactResolver([]string{srv.URL})
+
+	all := make(map[string]resolver.Artifact)
+	resolved, err := res.ResolveArtifact("com.example:lib0:1.0", resolver.ScopeCompile, nil)
+	if err != nil {
+		t.Fatalf("ResolveArtifact returned error: %v", err)
+	}
+	for _, art := range resolved {
+		all[art.Coordinate] = art
+	}
+
+	dc := &DepsCommand{lgr: services.NewDiscardingLogger()}
+	if err := dc.downloadArtifactsParallel(res, all, true); err != nil {
+		t.Fatalf("downloadArtifactsParallel returned error: %v", err)
+	}
+	if sourcesHits.Load() != 0 {
+		t.Fatalf("noSources=true made %d -sources.jar requests, want 0", sourcesHits.Load())
+	}
+	art := all["com.example:lib0:1.0"]
+	if _, err := os.Stat(art.ArtifactFile); err != nil {
+		t.Fatalf("binary jar %s missing after the download: %v", art.ArtifactFile, err)
+	}
+	if art.SourcesJar != "" {
+		t.Fatalf("SourcesJar = %q, want empty with noSources=true", art.SourcesJar)
 	}
 }

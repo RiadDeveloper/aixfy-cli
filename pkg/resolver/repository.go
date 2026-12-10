@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"aixfy/pkg/paths"
@@ -582,6 +583,12 @@ type fetchProgressReader struct {
 	downloaded   int64
 	lastReported int64
 	lastReport   time.Time
+	// lastByteNano is the UnixNano time of the last Read that
+	// returned bytes — the stall watchdog in
+	// readBodyWithStallWatch watches it while ReadAll is blocked
+	// in Read, so a download that stops delivering bytes can be
+	// aborted instead of freezing the progress line.
+	lastByteNano atomic.Int64
 	onProgress   func(path string, downloaded, total int64)
 }
 
@@ -589,6 +596,7 @@ func (p *fetchProgressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
 		p.downloaded += int64(n)
+		p.lastByteNano.Store(time.Now().UnixNano())
 	}
 	if p.onProgress == nil {
 		return n, err
@@ -1091,6 +1099,101 @@ func (r *RemoteRepository) verifyChecksums(path string, content []byte) error {
 	return nil
 }
 
+// fetchStallTimeout bounds how long a single file download may go
+// without receiving any bytes. The http.Client timeout bounds the
+// whole request at 30s, but a server (or proxy) that holds the
+// connection open without sending — the guava -sources.jar stall
+// on a phone — used to freeze the progress line with only the
+// "Still working" heartbeat to show for it: each repo attempt
+// burned its own 30s, and DownloadSourcesJar walked four repos in
+// turn. A file that delivers zero bytes for 20s is stalled, not
+// slow — a slow-but-moving download keeps resetting the clock.
+// A var, not a const, so tests can lower it.
+var fetchStallTimeout = 20 * time.Second
+
+// downloadStallError reports a body read that delivered no bytes
+// for fetchStallTimeout: the file, the repo, and how far it got.
+// It is retried once inside FetchRaw, then surfaces loudly — the
+// caller must name the file instead of hanging silently.
+type downloadStallError struct {
+	path     string
+	repo     string
+	received int64
+	total    int64
+}
+
+func (e *downloadStallError) Error() string {
+	total := "unknown size"
+	if e.total > 0 {
+		total = formatStallBytes(e.total)
+	}
+	return fmt.Sprintf("download stalled: %s from %s — no bytes received for %s (%s of %s received)", e.path, sanitizeURL(e.repo), fetchStallTimeout, formatStallBytes(e.received), total)
+}
+
+// IsDownloadStall reports whether err is (or wraps) a
+// downloadStallError.
+func IsDownloadStall(err error) bool {
+	var se *downloadStallError
+	return errors.As(err, &se)
+}
+
+// formatStallBytes renders a byte count for a stall message
+// (B, KB, MB with two decimals).
+func formatStallBytes(n int64) string {
+	switch {
+	case n >= 1024*1024:
+		return fmt.Sprintf("%.2f MB", float64(n)/1024.0/1024.0)
+	case n >= 1024:
+		return fmt.Sprintf("%.2f KB", float64(n)/1024.0)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+// readBodyWithStallWatch reads one 200 response body, aborting the
+// read when no bytes arrive for fetchStallTimeout. The watchdog
+// ticks every second and closes the body when the last byte is
+// older than the timeout; the close unblocks ReadAll, and the
+// stall is reported as a downloadStallError naming the file and
+// the repo. The caller still closes the body afterwards (a second
+// Close is a no-op for an http response body).
+func (r *RemoteRepository) readBodyWithStallWatch(resp *http.Response, path string) ([]byte, error) {
+	pr := &fetchProgressReader{
+		r:          io.LimitReader(resp.Body, maxFetchBytes+1),
+		path:       path,
+		total:      resp.ContentLength,
+		onProgress: r.OnFetchProgress,
+	}
+	pr.lastByteNano.Store(time.Now().UnixNano())
+	done := make(chan struct{})
+	defer close(done)
+	var stallFired atomic.Bool
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				if time.Since(time.Unix(0, pr.lastByteNano.Load())) > fetchStallTimeout {
+					stallFired.Store(true)
+					resp.Body.Close()
+					return
+				}
+			}
+		}
+	}()
+	data, err := io.ReadAll(pr)
+	if err != nil {
+		if stallFired.Load() {
+			return nil, &downloadStallError{path: path, repo: r.URL, received: pr.downloaded, total: pr.total}
+		}
+		return nil, err
+	}
+	return data, nil
+}
+
 func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 	fullURL, err := url.Parse(r.URL)
 	if err != nil {
@@ -1112,6 +1215,12 @@ func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 	// corrupt data, not a transient failure. Each attempt keeps the
 	// 30s per-request timeout.
 	attempts := 0
+	// stalledOnce tracks the single retry a stalled body gets: a
+	// slow proxy or a hiccuping repo may serve the second GET
+	// fine, and one stall must not fail a build a retry would
+	// have saved. The second stall fails loudly (see
+	// downloadStallError) instead of hanging silently.
+	stalledOnce := false
 	for attempt := 1; attempt <= maxFetchAttempts; attempt++ {
 		attempts = attempt
 		resp, err := r.client.Get(targetURL)
@@ -1131,15 +1240,15 @@ func (r *RemoteRepository) FetchRaw(path string) (*FetchResult, error) {
 			// is detected instead of silently truncated. The
 			// progress reader reports bytes as they arrive (see
 			// OnFetchProgress); it changes nothing about the
-			// bytes read.
-			data, err := io.ReadAll(&fetchProgressReader{
-				r:          io.LimitReader(resp.Body, maxFetchBytes+1),
-				path:       path,
-				total:      resp.ContentLength,
-				onProgress: r.OnFetchProgress,
-			})
+			// bytes read. The stall watch aborts a body that
+			// stops delivering bytes (see readBodyWithStallWatch).
+			data, err := r.readBodyWithStallWatch(resp, path)
 			resp.Body.Close()
 			if err != nil {
+				if IsDownloadStall(err) && !stalledOnce {
+					stalledOnce = true
+					continue
+				}
 				return nil, err
 			}
 			if int64(len(data)) > maxFetchBytes {

@@ -1834,6 +1834,11 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 	// must not be recorded as one — the next sync has to try
 	// again instead of trusting a marker written on a bad day.
 	allNotFound := true
+	// stallErr remembers a stalled sources fetch across repos: a
+	// stall is not "no sources jar published" either, and it must
+	// surface loudly with the file named instead of vanishing
+	// into the generic not-found text below.
+	var stallErr *downloadStallError
 	for _, repo := range ar.repos {
 		res, err = repo.FetchRaw(sourcesPath)
 		if err == nil && res != nil {
@@ -1862,8 +1867,19 @@ func (ar *ArtifactResolver) DownloadSourcesJar(art Artifact) (string, error) {
 		}
 		if err != nil {
 			allNotFound = false
+			var se *downloadStallError
+			if errors.As(err, &se) && stallErr == nil {
+				stallErr = se
+			}
 		}
 		attempts = append(attempts, repoAttempt(repo, err))
+	}
+	// A stalled sources fetch is not an absent sources jar: name
+	// the file loudly (the caller warns and continues — the build
+	// never needs sources jars) instead of recording a marker
+	// or returning the generic not-found text.
+	if stallErr != nil {
+		return "", fmt.Errorf("sources jar download stalled for %s: %w", art.Coordinate, stallErr)
 	}
 	// Every repository 404d: record the absence, so the next
 	// sync skips the probes entirely. Best-effort — a missing

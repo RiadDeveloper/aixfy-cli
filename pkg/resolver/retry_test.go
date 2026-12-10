@@ -267,6 +267,132 @@ func TestDefaultReposIncludeGoogleCentralMirror(t *testing.T) {
 	t.Fatalf("default repos must include %s", want)
 }
 
+// A body that stops delivering bytes must fail fast with a stall
+// error naming the file — not hang until the 30s client timeout —
+// and must be retried exactly once: two GETs, then the loud error.
+// (The guava -sources.jar stall on a phone froze the whole sync
+// with only the "Still working" heartbeat to show for it.)
+func TestFetchRawStallRetriesOnceThenFailsLoudly(t *testing.T) {
+	old := fetchStallTimeout
+	fetchStallTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { fetchStallTimeout = old })
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Length", "8192")
+		w.WriteHeader(http.StatusOK)
+		w.Write(make([]byte, 1024))
+		w.(http.Flusher).Flush()
+		// Then nothing: the body stalls mid-file, like the guava
+		// -sources.jar on the phone.
+		time.Sleep(3 * time.Second)
+	}))
+	defer srv.Close()
+
+	remote := NewRemoteRepository(srv.URL, "test", NewLocalRepository(t.TempDir(), "local"))
+	start := time.Now()
+	_, err := remote.FetchRaw("com/example/lib/1.0/lib-1.0-sources.jar")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("a stalled body must return an error")
+	}
+	if !IsDownloadStall(err) {
+		t.Fatalf("error must be a download stall, got %v", err)
+	}
+	for _, want := range []string{"lib-1.0-sources.jar", "stalled"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("stall error %q must contain %q", err.Error(), want)
+		}
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("a stall must be retried exactly once (2 GETs), got %d", hits.Load())
+	}
+	// Two stalls at ~300ms each, not two 30s client timeouts.
+	if elapsed > 10*time.Second {
+		t.Fatalf("stalled fetch took %v, want well under the 30s client timeout", elapsed)
+	}
+}
+
+// A download that keeps delivering bytes — however slowly — is
+// slow, not stalled: the watchdog measures zero-progress time,
+// not total time, so it must complete.
+func TestFetchRawSlowButMovingDownloadDoesNotStall(t *testing.T) {
+	old := fetchStallTimeout
+	fetchStallTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { fetchStallTimeout = old })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "10")
+		w.WriteHeader(http.StatusOK)
+		fl := w.(http.Flusher)
+		for i := 0; i < 10; i++ {
+			w.Write([]byte("x"))
+			fl.Flush()
+			time.Sleep(100 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+
+	remote := NewRemoteRepository(srv.URL, "test", NewLocalRepository(t.TempDir(), "local"))
+	res, err := remote.FetchRaw("com/example/lib/1.0/lib-1.0.jar")
+	if err != nil {
+		t.Fatalf("a slow-but-moving download must succeed, got %v", err)
+	}
+	if res == nil || len(res.Content) != 10 {
+		t.Fatalf("expected 10 bytes, got res=%v", res)
+	}
+}
+
+// A stalled -sources.jar fetch must surface as a stall error naming
+// the coordinate — not vanish into the generic "not found" text —
+// and must NOT be recorded as "no sources published" (no marker).
+func TestDownloadSourcesJarStallSurfacesLoudly(t *testing.T) {
+	old := fetchStallTimeout
+	fetchStallTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { fetchStallTimeout = old })
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Length", "8192")
+		w.WriteHeader(http.StatusOK)
+		w.Write(make([]byte, 1024))
+		w.(http.Flusher).Flush()
+		time.Sleep(3 * time.Second)
+	}))
+	defer srv.Close()
+
+	local := NewLocalRepository(t.TempDir(), "local")
+	ar := &ArtifactResolver{
+		repos:              []Repository{NewRemoteRepository(srv.URL, "test", local)},
+		localRepo:          local,
+		alreadyResolved:    make(map[string]bool),
+		fetchProgressPaths: make(map[string]string),
+	}
+	art := Artifact{Coordinate: "com.example:lib0:1.0", Packaging: "jar"}
+	_, err := ar.DownloadSourcesJar(art)
+	if err == nil {
+		t.Fatal("a stalled sources fetch must return an error")
+	}
+	if !IsDownloadStall(err) {
+		t.Fatalf("error must be a download stall, got %v", err)
+	}
+	for _, want := range []string{"com.example:lib0:1.0", "sources", "stalled"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("stall error %q must contain %q", err.Error(), want)
+		}
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("a stall must be retried exactly once (2 GETs), got %d", hits.Load())
+	}
+	// A stall is not an absence: no missing-sources marker may be
+	// recorded, or the next sync would never try again.
+	if ar.SourcesJarKnownMissing(art) {
+		t.Fatal("a stalled sources fetch must not record a missing-sources marker")
+	}
+}
+
 // A 429 from the first repo must not fail resolution when a later repo
 // serves the POM — this is the Google-mirror fallback that keeps the
 // build green while Maven Central rate-limits the CI egress IP.
