@@ -345,6 +345,209 @@ func TestLogShrinkerSummaryNotesAreDebugOnly(t *testing.T) {
 	}
 }
 
+// logLine folds ProGuard's Kotlin-metadata verification flood:
+// ProGuard 7.10.0's metadata reader predates Kotlin 2.4, so every
+// Kotlin build reports "errors" for the stdlib modules and the MIT
+// annotation classes, then counts them — while the build succeeds
+// and the output is unaffected (metadata stripped pre-shrink,
+// modules restored after). The lines are the raw ProGuard output,
+// exactly as ProGuard prints them. A real warning after the flood
+// must still print.
+func TestLogLineFoldsProGuardKotlinMetadataNoise(t *testing.T) {
+	bc := newLogLineBuildCommand()
+
+	out := captureBuildStdout(t, func() {
+		// Three stdlib modules, each with detail lines.
+		bc.logLine("Warning: Kotlin module errors encountered in module kotlin-stdlib-jdk7. Not processing the metadata for this module.")
+		bc.logLine("Mismatch between multi-file class parts and references: 3 != 0")
+		bc.logLine("Kotlin module part 'kotlin.io.path' has no referenced file facade for 'kotlin.io.path.PathTreeWalkKt'.")
+		bc.logLine("Warning: Kotlin module errors encountered in module kotlin-stdlib-jdk8. Not processing the metadata for this module.")
+		bc.logLine("Mismatch between multi-file class parts and references: 2 != 0")
+		bc.logLine("Kotlin module part 'kotlin.collections' has no referenced file facade for 'kotlin.collections.jdk8.CollectionsJDK8Kt'.")
+		bc.logLine("Warning: Kotlin module errors encountered in module kotlin-stdlib. Not processing the metadata for this module.")
+		bc.logLine("Mismatch between multi-file class parts and references: 14 != 0")
+		bc.logLine("Kotlin module part 'kotlin' has no referenced file facade for 'kotlin.ArrayIntrinsicsKt'.")
+		bc.logLine("Warning: there were 121 errors during Kotlin metadata verification.")
+		// Five MIT annotation classes, each with dangling lines.
+		for _, class := range []string{"Component", "Designer", "Event", "Function", "Property"} {
+			bc.logLine("Warning: Kotlin metadata errors encountered in com/google/appinventor/components/annotations/" + class + ". Not processing the metadata for this class.")
+			bc.logLine("  Kotlin annotation has dangling class reference for its annotation class.")
+			bc.logLine("  Kotlin annotation has dangling class reference for its annotation argument enum referenced.")
+			bc.logLine("  Kotlin annotation has dangling class reference for its annotation class.")
+		}
+		bc.logLine("Warning: there were 20 errors during Kotlin metadata verification.")
+		// A real warning after the flood must still print.
+		bc.logLine("Warning: something real happened after the flood")
+	})
+	if bc.pgKotlinModules != 3 {
+		t.Fatalf("pgKotlinModules = %d, want 3", bc.pgKotlinModules)
+	}
+	if bc.pgKotlinClasses != 5 {
+		t.Fatalf("pgKotlinClasses = %d, want 5", bc.pgKotlinClasses)
+	}
+	if bc.pgKotlinMetadataErrors != 141 {
+		t.Fatalf("pgKotlinMetadataErrors = %d, want 141", bc.pgKotlinMetadataErrors)
+	}
+	if bc.expectPgDuplicateURL {
+		t.Fatal("folding left expectPgDuplicateURL behind")
+	}
+	for _, leaked := range []string{"Kotlin module errors", "Kotlin metadata errors", "errors during Kotlin metadata verification", "Mismatch between multi-file", "has no referenced file facade", "dangling class reference"} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("ProGuard metadata noise leaked (%q):\n%s", leaked, out)
+		}
+	}
+	if !strings.Contains(out, "something real happened after the flood") {
+		t.Fatalf("real warning after the flood was swallowed:\n%s", out)
+	}
+}
+
+// logLine folds ProGuard's duplicate-class notes: the per-class
+// notes and the "there were N duplicate class definitions"
+// summary are counted (the summary's N already covers the
+// per-class notes, so it takes the max), and the troubleshooting
+// URL on the next line is swallowed with them — the logger demotes
+// the "Note:" head to debug, so without the fold the URL prints
+// as a stray link. A real line after the summary, when the URL
+// never comes, must still print: the flag is consumed by exactly
+// one line.
+func TestLogLineFoldsProGuardDuplicateNotes(t *testing.T) {
+	bc := newLogLineBuildCommand()
+
+	out := captureBuildStdout(t, func() {
+		bc.logLine("Note: duplicate definition of library class [org.intellij.lang.annotations.Flow]")
+		bc.logLine("Note: duplicate definition of library class [org.intellij.lang.annotations.Language]")
+		bc.logLine("Note: there were 2 duplicate class definitions.")
+		bc.logLine("      (https://www.guardsquare.com/proguard/manual/troubleshooting#duplicateclass)")
+		bc.logLine("Warning: something real after the duplicates")
+	})
+	if bc.pgDuplicateClasses != 2 {
+		t.Fatalf("pgDuplicateClasses = %d, want 2", bc.pgDuplicateClasses)
+	}
+	for _, leaked := range []string{"duplicate definition", "duplicate class definitions", "troubleshooting#duplicateclass"} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("ProGuard duplicate noise leaked (%q):\n%s", leaked, out)
+		}
+	}
+	if !strings.Contains(out, "something real after the duplicates") {
+		t.Fatalf("real warning after the duplicates was swallowed:\n%s", out)
+	}
+
+	// Summary without per-class notes: the summary's N is the count.
+	bc2 := newLogLineBuildCommand()
+	captureBuildStdout(t, func() {
+		bc2.logLine("Note: there were 7 duplicate class definitions.")
+		bc2.logLine("      (https://www.guardsquare.com/proguard/manual/troubleshooting#duplicateclass)")
+	})
+	if bc2.pgDuplicateClasses != 7 {
+		t.Fatalf("summary-only pgDuplicateClasses = %d, want 7", bc2.pgDuplicateClasses)
+	}
+
+	// The URL flag is consumed by one line: when the URL never
+	// comes, the next real line still prints.
+	bc3 := newLogLineBuildCommand()
+	out3 := captureBuildStdout(t, func() {
+		bc3.logLine("Note: there were 1 duplicate class definitions.")
+		bc3.logLine("Warning: the next line is real, not a URL")
+	})
+	if !strings.Contains(out3, "the next line is real, not a URL") {
+		t.Fatalf("real line after the summary was swallowed:\n%s", out3)
+	}
+	if bc3.expectPgDuplicateURL {
+		t.Fatal("folding left expectPgDuplicateURL behind")
+	}
+}
+
+// The ProGuard count parsers read the number out of the exact
+// summary shapes and refuse anything else.
+func TestParsePgCountLines(t *testing.T) {
+	if n, ok := parsePgKotlinMetadataErrorCount("Warning: there were 121 errors during Kotlin metadata verification."); !ok || n != 121 {
+		t.Errorf("metadata error count = %d, %v, want 121, true", n, ok)
+	}
+	if n, ok := parsePgDuplicateClassCount("Note: there were 7583 duplicate class definitions."); !ok || n != 7583 {
+		t.Errorf("duplicate count = %d, %v, want 7583, true", n, ok)
+	}
+	// Each parser refuses the other's shape, non-numeric counts,
+	// and lines missing the trailing period — but accepts the
+	// exact shape with any level prefix.
+	for _, line := range []string{
+		"Warning: there were many errors during Kotlin metadata verification.",
+		"Warning: there were 12 errors during Kotlin metadata verification", // no trailing period
+		"Warning: there were 12 duplicate class definitions.",
+		"a normal line",
+	} {
+		if _, ok := parsePgKotlinMetadataErrorCount(line); ok {
+			t.Errorf("metadata count accepted %q", line)
+		}
+	}
+	for _, line := range []string{
+		"Warning: there were 121 errors during Kotlin metadata verification.",
+		"Note: there were many duplicate class definitions.",
+		"Note: there were 12 duplicate class definitions", // no trailing period
+		"a normal line",
+	} {
+		if _, ok := parsePgDuplicateClassCount(line); ok {
+			t.Errorf("duplicate count accepted %q", line)
+		}
+	}
+}
+
+// logShrinkerSummary keeps the ProGuard notes debug-only too: the
+// Kotlin-metadata verification counts and the duplicate-class
+// count read like failures in normal output, while the one-line
+// shrink result already says what the shrinker did.
+func TestLogShrinkerSummaryProGuardNotesAreDebugOnly(t *testing.T) {
+	dir := t.TempDir()
+	jarPath := filepath.Join(dir, "AndroidRuntime.jar")
+	f, err := os.Create(jarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, name := range []string{"com/example/Foo.class", "com/example/Bar.class"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte{0xCA, 0xFE}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	bc := newLogLineBuildCommand()
+	bc.pgKotlinModules = 3
+	bc.pgKotlinClasses = 5
+	bc.pgKotlinMetadataErrors = 141
+	bc.pgDuplicateClasses = 1
+	out := captureBuildStdout(t, func() {
+		bc.logShrinkerSummary("ProGuard", jarPath, 1027, 1555131)
+	})
+	if !strings.Contains(out, "ProGuard shrunk the merged code from 1027 classes") || !strings.Contains(out, "to 2 classes") {
+		t.Fatalf("shrink summary line missing:\n%s", out)
+	}
+	if strings.Contains(out, "could not verify Kotlin metadata") || strings.Contains(out, "duplicate class definitions") {
+		t.Fatalf("ProGuard notes leaked into normal output:\n%s", out)
+	}
+
+	dbgLgr := services.NewLogger()
+	dbgLgr.Debug = true
+	bcDbg := &BuildCommand{lgr: dbgLgr, pgKotlinModules: 3, pgKotlinClasses: 5, pgKotlinMetadataErrors: 141, pgDuplicateClasses: 1}
+	outDbg := captureBuildStdout(t, func() {
+		bcDbg.logShrinkerSummary("ProGuard", jarPath, 1027, 1555131)
+	})
+	if !strings.Contains(outDbg, "3 modules and 5 classes (141 errors)") || !strings.Contains(outDbg, "predates Kotlin 2.4") {
+		t.Fatalf("Kotlin metadata note missing from -v output:\n%s", outDbg)
+	}
+	if !strings.Contains(outDbg, "1 duplicate class definitions") {
+		t.Fatalf("duplicate note missing from -v output:\n%s", outDbg)
+	}
+}
+
 func TestFlushHeldLogLine(t *testing.T) {
 	bc := newLogLineBuildCommand()
 

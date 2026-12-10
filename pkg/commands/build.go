@@ -225,6 +225,30 @@ type BuildCommand struct {
 	// shrinker step.
 	r8UnmatchedRules int
 	r8MalformedInner int
+	// pgKotlinModules / pgKotlinClasses / pgKotlinMetadataErrors
+	// count the ProGuard Kotlin-metadata diagnostics logLine folded
+	// away, for the summary printed after the shrinker step:
+	// ProGuard 7.10.0's metadata reader predates Kotlin 2.4, so
+	// every Kotlin build floods it with "Kotlin module errors"
+	// and "there were N errors during Kotlin metadata
+	// verification" — while the build already handles it (the
+	// metadata is stripped before shrinking, the .kotlin_module
+	// files are snapshotted and restored after, A5-L1).
+	pgKotlinModules        int
+	pgKotlinClasses        int
+	pgKotlinMetadataErrors int
+	// pgDuplicateClasses counts the ProGuard "duplicate
+	// definition of program/library class" notes logLine folded
+	// away, for the same summary.
+	pgDuplicateClasses int
+	// expectPgDuplicateURL is set after a ProGuard "there were N
+	// duplicate class definitions" note: the troubleshooting URL
+	// on the next line belongs to that note (whose head the
+	// logger demotes to debug), so it is swallowed with it
+	// instead of printing as a stray link. The flag is consumed
+	// by exactly one line, so a real warning's URL is never
+	// eaten by a stale flag.
+	expectPgDuplicateURL bool
 	// swallowJavacWarningCount is set after logLine replaces the
 	// javac "bootstrap class path not set" warning with a plain
 	// note: the next line is javac's "N warning(s)" count for that
@@ -310,6 +334,17 @@ func (bc *BuildCommand) warnOnce(msg string) {
 //     replaced by one summary line after the shrinker step.
 //   - R8's "Malformed inner-class attribute" dumps about the
 //     bundled runtime jars (kawa) are counted the same way.
+//   - ProGuard's Kotlin-metadata verification flood — "Kotlin
+//     module errors" per stdlib module, "Kotlin metadata errors"
+//     per MIT annotation class, and "there were N errors during
+//     Kotlin metadata verification" — is counted the same way:
+//     ProGuard 7.10.0's metadata reader predates Kotlin 2.4, so
+//     these read like a failed build while the build already
+//     handles them (metadata stripped pre-shrink, modules
+//     restored after). Its duplicate-class notes and the
+//     troubleshooting URL after their summary are folded the same
+//     way; the URL would otherwise print as a stray link, since
+//     the logger demotes the "Note:" head to debug.
 //   - The StripDebug tool's "Stripped SourceFile/LineNumberTable
 //     attributes: ..." line is dropped; the shrink summary after
 //     the shrinker step says what was shrunk.
@@ -410,6 +445,69 @@ func (bc *BuildCommand) logLine(line string) {
 		}
 		bc.emitLogLine(held)
 	}
+	// ProGuard's Kotlin-metadata verification flood: ProGuard
+	// 7.10.0's metadata reader predates Kotlin 2.4, so on every
+	// Kotlin build it reports "errors" for the stdlib modules
+	// (kotlin-stdlib, -jdk7, -jdk8) and for the MIT annotations,
+	// then counts them — "there were 121 errors during Kotlin
+	// metadata verification" reads like a failed build, while
+	// the build succeeds and the output is unaffected: the
+	// @Metadata was already stripped before shrinking and the
+	// .kotlin_module files are snapshotted and restored after
+	// (A5-L1). Fold the whole block into the shrinker summary:
+	// the headers are counted, the detail lines (multi-file part
+	// mismatches, missing file facades, dangling class
+	// references) are swallowed by shape — they are meaningless
+	// without their header, and matching by shape (not by a
+	// swallow flag) keeps the fold correct when ProGuard's
+	// stdout/stderr drains interleave a foreign line mid-block.
+	if strings.Contains(line, "Kotlin module errors encountered in module ") {
+		bc.pgKotlinModules++
+		return
+	}
+	if strings.Contains(line, "Kotlin metadata errors encountered in ") {
+		bc.pgKotlinClasses++
+		return
+	}
+	if n, ok := parsePgKotlinMetadataErrorCount(line); ok {
+		bc.pgKotlinMetadataErrors += n
+		return
+	}
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, "Mismatch between multi-file class parts and references:") ||
+		strings.HasPrefix(trimmed, "Kotlin module part '") ||
+		strings.HasPrefix(trimmed, "Kotlin annotation has dangling class reference") {
+		return
+	}
+	// ProGuard's duplicate-class notes: the same class shipped in
+	// two jars (program + library, e.g. annotations.jar vs
+	// AndroidRuntime.jar) — expected, the shrinker keeps the
+	// first copy. The per-class notes and the "there were N
+	// duplicate class definitions" summary are counted (the
+	// summary's N already covers the per-class notes, so it
+	// takes the max, never the sum), and the troubleshooting URL
+	// on the line after the summary is swallowed with it: the
+	// logger demotes "Note:" lines to debug, so without the fold
+	// the URL printed as a stray link with no context.
+	if strings.Contains(line, "duplicate definition of program class") ||
+		strings.Contains(line, "duplicate definition of library class") {
+		bc.pgDuplicateClasses++
+		return
+	}
+	if n, ok := parsePgDuplicateClassCount(line); ok {
+		if n > bc.pgDuplicateClasses {
+			bc.pgDuplicateClasses = n
+		}
+		bc.expectPgDuplicateURL = true
+		return
+	}
+	if bc.expectPgDuplicateURL {
+		bc.expectPgDuplicateURL = false
+		if strings.HasPrefix(trimmed, "(https://www.guardsquare.com/proguard/manual/troubleshooting#") {
+			return
+		}
+		// Not the URL after all — fall through and print it.
+	}
 	// Hold a possible R8 diagnostic header for one line. The header
 	// arrives with R8's level prefix ("Info in <file> ...:", no
 	// colon after Info), so strip that prefix for the shape check
@@ -505,6 +603,11 @@ func (bc *BuildCommand) flushHeldLogLine() {
 // malformed inner-class attributes) are debug-only: on a small
 // extension they fire on every build and read like warnings, while
 // the one-line summary above already says what the shrinker did.
+// The ProGuard notes are the same shape: its Kotlin-metadata
+// verification "errors" and duplicate-class notes fire on every
+// Kotlin build and read like failures, while the build already
+// handles them (metadata stripped pre-shrink, modules restored
+// after; duplicates keep the first copy).
 func (bc *BuildCommand) logShrinkerSummary(name, artJarPath string, beforeClasses int, beforeSize int64) {
 	bc.flushHeldLogLine()
 	afterClasses := -1
@@ -523,6 +626,12 @@ func (bc *BuildCommand) logShrinkerSummary(name, artJarPath string, beforeClasse
 	}
 	if bc.r8MalformedInner > 0 {
 		bc.lgr.Dbg(fmt.Sprintf("%s note: %d classes in the bundled runtime jars have malformed inner-class attributes (a known quirk of those jars); safe to ignore", name, bc.r8MalformedInner))
+	}
+	if bc.pgKotlinModules > 0 || bc.pgKotlinClasses > 0 {
+		bc.lgr.Dbg(fmt.Sprintf("%s note: ProGuard could not verify Kotlin metadata for %d modules and %d classes (%d errors) — its metadata reader predates Kotlin 2.4; safe to ignore: the metadata was already stripped before shrinking and the .kotlin_module files are restored afterwards", name, bc.pgKotlinModules, bc.pgKotlinClasses, bc.pgKotlinMetadataErrors))
+	}
+	if bc.pgDuplicateClasses > 0 {
+		bc.lgr.Dbg(fmt.Sprintf("%s note: %d duplicate class definitions — the same class shipped in two jars; the shrinker kept the first copy; safe to ignore", name, bc.pgDuplicateClasses))
 	}
 }
 
@@ -598,6 +707,45 @@ func pluralClass(n int) string {
 		return "class"
 	}
 	return "classes"
+}
+
+// parsePgKotlinMetadataErrorCount reads the N out of ProGuard's
+// "there were N errors during Kotlin metadata verification."
+// line, for the shrinker summary. Anything else reports false.
+func parsePgKotlinMetadataErrorCount(line string) (int, bool) {
+	return parsePgCountLine(line, "there were ", " errors during Kotlin metadata verification.")
+}
+
+// parsePgDuplicateClassCount reads the N out of ProGuard's "there
+// were N duplicate class definitions." line, for the shrinker
+// summary. Anything else reports false.
+func parsePgDuplicateClassCount(line string) (int, bool) {
+	return parsePgCountLine(line, "there were ", " duplicate class definitions.")
+}
+
+// parsePgCountLine extracts the number between prefix and suffix
+// in a ProGuard summary line ("there were 121 errors ..."). The
+// match is exact: a line that merely contains the words in
+// another order, or a non-numeric count, reports false.
+func parsePgCountLine(line, prefix, suffix string) (int, bool) {
+	i := strings.Index(line, prefix)
+	if i < 0 {
+		return 0, false
+	}
+	rest := line[i+len(prefix):]
+	j := strings.Index(rest, suffix)
+	if j < 0 {
+		return 0, false
+	}
+	num := rest[:j]
+	if !isAllDigits(num) {
+		return 0, false
+	}
+	n := 0
+	for _, r := range num {
+		n = n*10 + int(r-'0')
+	}
+	return n, true
 }
 
 // isAllDigits reports whether s is a non-empty run of decimal digits.
