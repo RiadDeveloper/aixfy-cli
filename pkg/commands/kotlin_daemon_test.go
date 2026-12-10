@@ -1,12 +1,15 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"aixfy/pkg/services"
 )
@@ -62,6 +65,107 @@ func testDaemonClient(t *testing.T) (*kotlinDaemonClient, string) {
 	c := newKotlinDaemonClient(fs, nil, nil, false, "java", 17, jar)
 	c.dirOverride = filepath.Join(dir, "daemon")
 	return c, dir
+}
+
+// hungDaemon serves daemon requests on a loopback listener but
+// never replies: it accepts, reads a whole COMPILE request
+// (counting it), then waits forever until the client closes. It
+// models the wedged daemon from the Ghhfed phone screenshot —
+// listening socket open, handler never answers.
+func hungDaemon(t *testing.T) (net.Listener, *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	requests := &atomic.Int32{}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				var buf strings.Builder
+				chunk := make([]byte, 4096)
+				for {
+					n, err := conn.Read(chunk)
+					if n > 0 {
+						buf.Write(chunk[:n])
+						if strings.Contains(buf.String(), "\nEND\n") {
+							requests.Add(1)
+							buf.Reset()
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+	return ln, requests
+}
+
+// TestKotlinDaemonCompileTimeoutKillsStaleDaemonAndFallsBack is
+// the Ghhfed phone stall: a daemon whose listening socket is
+// open but whose handler never answers used to hang the build
+// for the 30-minute request deadline, then "restart" it with a
+// bare TCP dial that succeeded against the same wedged daemon,
+// and hang for a second 30 minutes. Now the compile request has
+// a short deadline: on a timeout the client kills the stale
+// daemon, clears its state file, and falls back to cold —
+// quickly, loudly (the error), and with exactly one request
+// (no retry of the same daemon).
+func TestKotlinDaemonCompileTimeoutKillsStaleDaemonAndFallsBack(t *testing.T) {
+	oldWarm := kotlinDaemonCompileTimeoutWarm
+	kotlinDaemonCompileTimeoutWarm = 300 * time.Millisecond
+	t.Cleanup(func() { kotlinDaemonCompileTimeoutWarm = oldWarm })
+
+	c, _ := testDaemonClient(t)
+	fp, err := c.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, requests := hungDaemon(t)
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := os.MkdirAll(c.dir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// PID 999999 does not exist: killStaleDaemon must treat the
+	// kill as best-effort and still clear the state file.
+	state := fmt.Sprintf(`{"version":1,"port":%d,"pid":999999,"fingerprint":%q,"startedUnix":1700000000}`, port, fp)
+	if err := os.WriteFile(c.stateFile(), []byte(state), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Now()
+	served, _, err := c.compile("/tmp/fake.args")
+	elapsed := time.Since(t0)
+	if served {
+		t.Error("a daemon that never answers must fall back to cold (served=false)")
+	}
+	var timeoutErr *daemonCompileTimeoutError
+	if !errors.As(err, &timeoutErr) {
+		t.Fatalf("compile err = %v, want a daemonCompileTimeoutError", err)
+	}
+	if elapsed > 5*time.Second {
+		t.Errorf("compile took %v, want well under the old 30-minute deadline (and no retry)", elapsed)
+	}
+	// The request reached the daemon (so the timeout was real,
+	// not a dial failure) — and exactly once.
+	deadline := time.Now().Add(2 * time.Second)
+	for requests.Load() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Errorf("daemon received %d COMPILE requests, want exactly 1 (no retry of a wedged daemon)", got)
+	}
+	if _, err := os.Stat(c.stateFile()); !os.IsNotExist(err) {
+		t.Error("the stale daemon's state file must be removed, so the next build starts a fresh daemon")
+	}
 }
 
 func TestKotlinDaemonEnabled(t *testing.T) {

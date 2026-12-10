@@ -2937,7 +2937,10 @@ func (bc *BuildCommand) compileKtFiles(cfg *config.Config, classpath []string, k
 // warm daemon (see kotlin_daemon.go). It returns:
 //
 //	(false, nil): the daemon is disabled or unavailable —
-//	  compile cold, exactly like before the daemon.
+//	  compile cold, exactly like before the daemon. A daemon
+//	  that timed out warns loudly first (see below) so the user
+//	  knows the daemon path did not serve this build — the
+//	  build still completes through the cold compile.
 //	(true, nil): the daemon compiled cleanly.
 //	(true, err): the daemon answered and the compile failed —
 //	  do NOT retry cold; the compiler's own errors were already
@@ -2959,6 +2962,15 @@ func (bc *BuildCommand) tryKotlinDaemonCompile(aixfycJar string, javaMajor int, 
 	}
 	served, started, err := client.compile(argsFile)
 	if !served {
+		if err != nil {
+			// The daemon timed out (wedged — its handler
+			// never answered) and was killed; the cold
+			// compile below still runs, so this is a
+			// warning, not a failure — but it must be loud:
+			// before this fix the same stall showed only
+			// the 15s "Still working" heartbeat, forever.
+			bc.lgr.Warn(fmt.Sprintf("%v — falling back to a direct compile", err))
+		}
 		return false, nil
 	}
 	if started && !announcedStart {

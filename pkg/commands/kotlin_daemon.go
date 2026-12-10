@@ -36,6 +36,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -68,14 +69,49 @@ const (
 )
 
 // kotlinDaemonDialTimeout bounds the connect to a daemon that is
-// listed but not answering (a wedged JVM, a stale port). A compile
-// itself may legitimately take minutes, so the request has its own
-// much longer deadline (kotlinDaemonCompileTimeout).
-const (
-	kotlinDaemonDialTimeout    = 10 * time.Second
-	kotlinDaemonCompileTimeout = 30 * time.Minute
-	kotlinDaemonStartTimeout   = 60 * time.Second
+// listed but not answering (a wedged JVM, a stale port).
+// kotlinDaemonCompileTimeoutWarm bounds one compile served by an
+// already-running daemon; kotlinDaemonCompileTimeoutFirst bounds
+// the first compile after the daemon was (re)started, when the
+// JVM is still loading the compiler. A compile that answers
+// nothing within its budget is treated as a wedged daemon: the
+// client kills it and falls back to a cold compile instead of
+// hanging — a wedged daemon's listening socket still accepts TCP,
+// so a longer wait (or a retry of the same daemon) would only
+// repeat it. The budgets are vars, not consts, so tests can lower
+// them. Values: sandbox cold kotlinc 18.7–20.5s / warm 3.57s,
+// phone ~3–4x slower, so a legitimate first compile is ~60–90s;
+// 3–5 min gives ~3x headroom, and a false trip only costs a cold
+// compile (the build still completes), never a failure.
+var (
+	kotlinDaemonDialTimeout         = 10 * time.Second
+	kotlinDaemonCompileTimeoutWarm  = 3 * time.Minute
+	kotlinDaemonCompileTimeoutFirst = 5 * time.Minute
+	kotlinDaemonStartTimeout        = 60 * time.Second
 )
+
+// daemonCompileTimeoutError reports a COMPILE request that got no
+// reply within its deadline: the daemon is wedged (or far slower
+// than any legitimate compile), and retrying the same daemon
+// would only repeat the wait — compile() must kill it and fall
+// back to a cold compile instead.
+type daemonCompileTimeoutError struct {
+	timeout time.Duration
+	cause   error
+}
+
+func (e *daemonCompileTimeoutError) Error() string {
+	return fmt.Sprintf("Kotlin daemon did not answer the compile request within %s", e.timeout)
+}
+
+func (e *daemonCompileTimeoutError) Unwrap() error { return e.cause }
+
+// isTimeoutError reports whether err is a network timeout (a
+// connection deadline firing, not a refusal or reset).
+func isTimeoutError(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
 
 // kotlinDaemonEnabled reports whether Kotlin builds may use the warm
 // daemon. noDaemon is the --no-daemon flag: it wins over everything.
@@ -221,16 +257,36 @@ func (c *kotlinDaemonClient) compile(argsFile string) (served bool, started bool
 	// One retry after a (re)start: a missing/stale/unreachable
 	// daemon is restarted once, then the compile is attempted
 	// against the fresh one. Anything else falls back to cold.
+	// A daemon that TIMES OUT on the compile itself is never
+	// retried: it is wedged (its single-threaded handler never
+	// answers), and its listening socket still accepts TCP, so
+	// the liveness dial in ensureRunning would "prove" it alive
+	// and the retry would burn a second full deadline. Kill the
+	// stale daemon and fall back to cold at once, with the
+	// timeout error so the caller can say so loudly.
 	for attempt := 0; attempt < 2; attempt++ {
 		st, stateErr := c.readState()
 		if stateErr == nil && st.Fingerprint == fp {
-			code, output, reqErr := c.compileRequest(st.Port, argsFile)
+			// A compile served by a daemon this call just
+			// started gets the first-compile budget (the JVM
+			// is still loading the compiler); a warm daemon
+			// gets the shorter one.
+			timeout := kotlinDaemonCompileTimeoutWarm
+			if started {
+				timeout = kotlinDaemonCompileTimeoutFirst
+			}
+			code, output, reqErr := c.compileRequest(st.Port, argsFile, timeout)
 			if reqErr == nil {
 				c.feedOutput(output)
 				if code == 0 {
 					return true, started, nil
 				}
 				return true, started, fmt.Errorf("Kotlin compile failed (exit %d) — see the compiler errors above", code)
+			}
+			var timeoutErr *daemonCompileTimeoutError
+			if errors.As(reqErr, &timeoutErr) {
+				c.killStaleDaemon(st)
+				return false, started, timeoutErr
 			}
 			c.debugf("Kotlin daemon on port %d did not answer (%v) — restarting it", st.Port, reqErr)
 		} else if stateErr == nil {
@@ -264,11 +320,31 @@ func (c *kotlinDaemonClient) feedOutput(output []byte) {
 	}
 }
 
+// killStaleDaemon kills the daemon recorded in st and clears its
+// state file, so the next build starts a fresh daemon instead of
+// stalling on the wedged one again. Best effort: a daemon that is
+// already gone is no error, and the state file is removed either
+// way. The PID is only trusted here because the timeout proves
+// the daemon is still alive — a dead daemon would have EOF'd the
+// compile request instead of timing out — so the PID cannot have
+// been recycled to an unrelated process.
+func (c *kotlinDaemonClient) killStaleDaemon(st *kotlinDaemonState) {
+	if st != nil && st.PID > 0 {
+		if proc, err := os.FindProcess(int(st.PID)); err == nil {
+			_ = proc.Kill()
+		}
+	}
+	_ = os.Remove(c.stateFile())
+}
+
 // compileRequest sends one COMPILE request and reads the reply.
 // reqErr is non-nil on any transport failure or an ERROR reply
 // (both mean "fall back to cold"); on an EXIT reply it returns
-// the exit code and the raw captured output.
-func (c *kotlinDaemonClient) compileRequest(port int, argsFile string) (code int, output []byte, reqErr error) {
+// the exit code and the raw captured output. A request that gets
+// no reply within timeout returns a daemonCompileTimeoutError —
+// the daemon is wedged, not merely slow — so the caller can kill
+// it instead of retrying it.
+func (c *kotlinDaemonClient) compileRequest(port int, argsFile string, timeout time.Duration) (code int, output []byte, reqErr error) {
 	token, err := jarsecurity.MintToken(jarsecurity.JarIDKotlinDriver)
 	if err != nil {
 		return 0, nil, fmt.Errorf("cannot mint the per-compile token: %w", err)
@@ -278,7 +354,7 @@ func (c *kotlinDaemonClient) compileRequest(port int, argsFile string) (code int
 		return 0, nil, err
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(kotlinDaemonCompileTimeout))
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 	verboseFlag := "0"
 	if c.debug {
 		verboseFlag = "1"
@@ -287,9 +363,16 @@ func (c *kotlinDaemonClient) compileRequest(port int, argsFile string) (code int
 	// line or in a log. The daemon validates it and never logs it.
 	req := "COMPILE\nARGS " + argsFile + "\nTOKEN " + token + "\nVERBOSE " + verboseFlag + "\nEND\n"
 	if _, err := conn.Write([]byte(req)); err != nil {
+		if isTimeoutError(err) {
+			return 0, nil, &daemonCompileTimeoutError{timeout: timeout, cause: err}
+		}
 		return 0, nil, err
 	}
-	return readDaemonReply(conn)
+	code, output, err = readDaemonReply(conn)
+	if err != nil && isTimeoutError(err) {
+		return 0, nil, &daemonCompileTimeoutError{timeout: timeout, cause: err}
+	}
+	return code, output, err
 }
 
 // stopRequest sends one STOP request. The daemon answers EXIT 0
