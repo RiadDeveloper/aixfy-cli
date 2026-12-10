@@ -218,15 +218,17 @@ func editDistance(a, b string) int {
 	return prev[len(br)]
 }
 
-// countShrinkerRules counts the effective (non-comment,
-// non-blank) lines of a joined rules list — the number printed
-// next to the kept rules file so the author sees at a glance how
-// much the shrinker was told.
+// countShrinkerRules counts the actual rules in a gathered rules
+// list — one per directive (a { } block counts once, however many
+// lines it spans) — the number printed next to the kept rules file
+// so the author sees at a glance how much the shrinker was told.
+// The old version counted slice elements, so a whole local file or
+// AAR proguard.txt appended as one element counted as one rule
+// whatever it held (AdMob printed 89 for a file holding 134).
 func countShrinkerRules(rules []string) int {
 	n := 0
-	for _, line := range rules {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+	for _, u := range splitProguardRuleUnits(rules) {
+		if u.rule {
 			n++
 		}
 	}

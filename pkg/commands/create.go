@@ -992,12 +992,13 @@ func pgRules(org string) string {
 }
 
 # The kawa keeppackagenames rule used to live here, but it is gone
-# on purpose: the build adds "-keeppackagenames gnu.kawa**,
-# gnu.expr**" itself on every shrinker run (gatherProguardRules),
-# so a copy in the template only bought a warning — the local rule
-# matches no class in a fresh project's merged jar, and the
-# shrinker ignores it. Projects that already carry the rule keep
-# working; it is simply redundant there too.
+# on purpose: kawa/gnu.expr classes ship in runtime/kawa*.jar as
+# library jars, never as program classes, so "-keeppackagenames
+# gnu.kawa**, gnu.expr**" matched nothing in any merged jar — and
+# the tool's own defaults carried the same dead rule until item 15
+# of the 2026-12-10 speed round removed it there too. Projects that
+# already carry the rule keep working; the build warns that it
+# matches nothing, so the line can simply be deleted.
 #
 # Repackages all the optimized classes into ` + org + `.repackaged package in resulting
 # AIX. Repackaging is necessary to avoid clashes with the other extensions that

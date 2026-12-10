@@ -7904,7 +7904,16 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 	rules = append(rules, "    public static **[] values();")
 	rules = append(rules, "    public static ** valueOf(java.lang.String);")
 	rules = append(rules, "}")
-	rules = append(rules, "-keeppackagenames gnu.kawa**, gnu.expr**")
+	// No "-keeppackagenames gnu.kawa**, gnu.expr**" here, on
+	// purpose: kawa/expr classes ship in runtime/kawa*.jar as
+	// -libraryjars, never as program classes — no merged jar
+	// carries them (0 entries in every merged jar checked) — so
+	// the rule matched nothing in any build, while the tool still
+	// warned the author about their own copy of it in
+	// src/proguard-rules.pro. The create template dropped its
+	// copy in item 3; this drops the tool's own. Projects that
+	// still carry the rule in their local file keep working, and
+	// the matches-nothing warning names it so the line can go.
 	rules = append(rules, "-dontwarn java.lang.invoke.LambdaMetafactory")
 	// javac --release 11+ (java_version 11/17/21) compiles string
 	// concatenation ("a" + b) to invokedynamic StringConcatFactory,
@@ -8410,5 +8419,16 @@ func (bc *BuildCommand) gatherProguardRules(cfg *config.Config, artJarPath strin
 		}
 	}
 
-	return rules, nil
+	// The same rule routinely arrives twice — the author's local
+	// file repeating a default, two AARs shipping the same
+	// proguard.txt rule — so drop exact duplicates (first wins)
+	// and any section left with no rule at all. A duplicate is
+	// the same rule twice, so the shrinker is told the same thing
+	// either way; the kept file just stops listing it twice.
+	// Named at debug level so -v still shows what went.
+	deduped, dropped := deduplicateProguardRules(rules)
+	for _, d := range dropped {
+		bc.lgr.Dbg(fmt.Sprintf("Dropped duplicate ProGuard rule %q — already present above", d))
+	}
+	return deduped, nil
 }
