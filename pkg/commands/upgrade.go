@@ -951,13 +951,31 @@ func (u *UpgradeCommand) downloadFile(url string, dest string, token string) err
 		}
 	}()
 
+	// The download used to run in total silence: a ~350 MB archive
+	// on a slow link showed one "Downloading ..." line and then
+	// nothing — no progress, no time, not even a heartbeat (this
+	// runs outside any task). The progress reader below renders
+	// one throttled live line while it reads ("Downloading <name>
+	// · X/Y MB (P%) · Z/s", the sync trackers' shape) and the
+	// finish line names the size and the time it took. A nil
+	// logger disables it entirely (tests build UpgradeCommand
+	// without one); on failure the caller's error line ends the
+	// live line, and no finish line prints.
+	name := filepath.Base(dest)
+	progress := newUpgradeDownloadProgress(u.lgr, name, resp.ContentLength)
+	body := io.Reader(resp.Body)
+	if progress != nil {
+		body = progress.reader(body)
+	}
+	started := time.Now()
+
 	// Verify the size before the caller installs anything: a
 	// truncated download used to be written and installed as-is.
 	// C3-L6: cap the total bytes read, even when the length is
 	// unknown (a chunked response skips the Content-Length check
 	// below entirely) — the LimitReader stops the copy at the cap
 	// instead of filling the disk first.
-	n, err := io.Copy(out, io.LimitReader(resp.Body, maxArchiveDownloadBytes+1))
+	n, err := io.Copy(out, io.LimitReader(body, maxArchiveDownloadBytes+1))
 	if err != nil {
 		return err
 	}
@@ -967,8 +985,102 @@ func (u *UpgradeCommand) downloadFile(url string, dest string, token string) err
 	if resp.ContentLength > 0 && n != resp.ContentLength {
 		return fmt.Errorf("download is truncated: got %d bytes, expected %d", n, resp.ContentLength)
 	}
+	if progress != nil {
+		progress.finish(n, time.Since(started))
+	}
 	failed = false
 	return nil
+}
+
+// upgradeDownloadProgress renders one archive download's live
+// progress and its finish line: the sync trackers' shape, for the
+// upgrade path that never had a tracker. The live line shows the
+// file name, MB so far over the total (when the server sent a
+// Content-Length), the percent, and the speed so far; the finish
+// line names the size and the time the download took, so a slow
+// archive is visible at a glance instead of hidden inside the
+// upgrade's total time.
+type upgradeDownloadProgress struct {
+	lgr        *services.Logger
+	live       bool // lgr.LiveProgress()
+	name       string
+	total      int64 // -1/0 when the server sent no Content-Length
+	started    time.Time
+	downloaded int64
+	lastRender time.Time
+}
+
+func newUpgradeDownloadProgress(lgr *services.Logger, name string, total int64) *upgradeDownloadProgress {
+	if lgr == nil {
+		return nil
+	}
+	return &upgradeDownloadProgress{
+		lgr:     lgr,
+		live:    lgr.LiveProgress(),
+		name:    name,
+		total:   total,
+		started: time.Now(),
+	}
+}
+
+// reader wraps the response body: each Read counts the bytes and
+// refreshes the live line at most every ~200ms (a TTY rewrite) —
+// on a pipe the logger throttles it further to one full line per
+// ~2s, so a fast download never floods the terminal.
+func (p *upgradeDownloadProgress) reader(r io.Reader) io.Reader {
+	return &upgradeProgressReader{p: p, r: r}
+}
+
+type upgradeProgressReader struct {
+	p *upgradeDownloadProgress
+	r io.Reader
+}
+
+func (pr *upgradeProgressReader) Read(b []byte) (int, error) {
+	n, err := pr.r.Read(b)
+	if n > 0 {
+		pr.p.downloaded += int64(n)
+		pr.p.render()
+	}
+	return n, err
+}
+
+// render refreshes the live line, throttled: the same ~200ms
+// floor the sync trackers use, so a TTY rewrite stays readable
+// and a pipe stays at the logger's own ~2s throttle.
+func (p *upgradeDownloadProgress) render() {
+	now := time.Now()
+	if !p.lastRender.IsZero() && now.Sub(p.lastRender) < 200*time.Millisecond {
+		return
+	}
+	p.lastRender = now
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Downloading %s", p.name)
+	if p.total > 0 {
+		pct := p.downloaded * 100 / p.total
+		fmt.Fprintf(&sb, " · %s/%s (%d%%)", formatBytes(p.downloaded), formatBytes(p.total), pct)
+	} else if p.downloaded > 0 {
+		fmt.Fprintf(&sb, " · %s", formatBytes(p.downloaded))
+	}
+	if elapsed := time.Since(p.started); elapsed >= 100*time.Millisecond && p.downloaded > 0 {
+		fmt.Fprintf(&sb, " · %s/s", formatBytes(p.downloaded*int64(time.Second)/int64(elapsed)))
+	}
+	if p.live {
+		p.lgr.Progress(sb.String())
+		return
+	}
+	p.lgr.ProgressThrottled(sb.String())
+}
+
+// finish ends the download: it clears the live line and prints
+// the one-line summary — size and time — on both TTY and pipe.
+func (p *upgradeDownloadProgress) finish(n int64, took time.Duration) {
+	summary := fmt.Sprintf("Downloaded %s (%s) in %s", p.name, formatBytes(n), took.Round(100*time.Millisecond))
+	if p.live {
+		p.lgr.ProgressDone(summary)
+		return
+	}
+	p.lgr.Info(summary)
 }
 
 // verifyChecksum downloads the expected SHA-256 (a "<sha256>  <filename>"

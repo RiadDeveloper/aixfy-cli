@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"aixfy/pkg/services"
 )
 
 // TestDownloadFileSizeCap (C3-L6): `aixfy upgrade`'s archive
@@ -73,5 +76,71 @@ func TestDownloadFileSizeCap(t *testing.T) {
 	}
 	if got, err := os.ReadFile(dest3); err != nil || len(got) != 512 {
 		t.Fatalf("small downloaded file is %d bytes, want 512 (err %v)", len(got), err)
+	}
+}
+
+// A large archive download shows the process and how long it took:
+// one throttled live line while it reads, then a finish line with
+// the size and the time. Before this, `aixfy upgrade` printed one
+// "Downloading ..." line and then nothing for a ~350 MB archive.
+func TestDownloadFileShowsProgressAndTime(t *testing.T) {
+	u := &UpgradeCommand{lgr: services.NewLogger()}
+
+	// A slow body with a known length: 4 chunks, ~300ms apart, so
+	// the live line has time to render more than once.
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fl, ok := w.(http.Flusher)
+		if !ok {
+			t.Error("test server cannot flush")
+			return
+		}
+		const total = 4 * 256 * 1024
+		w.Header().Set("Content-Length", "1048576")
+		for i := 0; i < 4; i++ {
+			_, _ = w.Write(bytes.Repeat([]byte("z"), 256*1024))
+			fl.Flush()
+			time.Sleep(300 * time.Millisecond)
+		}
+	}))
+	defer slow.Close()
+
+	dest := filepath.Join(t.TempDir(), "dl.zip")
+	out := captureBuildStdout(t, func() {
+		if err := u.downloadFile(slow.URL, dest, ""); err != nil {
+			t.Fatalf("slow download failed: %v", err)
+		}
+	})
+	if got, err := os.ReadFile(dest); err != nil || len(got) != 1048576 {
+		t.Fatalf("downloaded file is %d bytes, want 1048576 (err %v)", len(got), err)
+	}
+	if !strings.Contains(out, "Downloading dl.zip") {
+		t.Fatalf("no live progress line in output:\n%s", out)
+	}
+	if !strings.Contains(out, "Downloaded dl.zip (1.00 MB) in ") {
+		t.Fatalf("no finish line with size and time in output:\n%s", out)
+	}
+}
+
+// A failed download prints progress while it reads but never a
+// finish line: "Downloaded ..." must mean the file actually landed.
+func TestDownloadFileNoFinishLineOnFailure(t *testing.T) {
+	origCap := maxArchiveDownloadBytes
+	t.Cleanup(func() { maxArchiveDownloadBytes = origCap })
+	maxArchiveDownloadBytes = 1024
+
+	u := &UpgradeCommand{lgr: services.NewLogger()}
+	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("z"), 4096))
+	}))
+	defer big.Close()
+
+	dest := filepath.Join(t.TempDir(), "big.zip")
+	out := captureBuildStdout(t, func() {
+		if err := u.downloadFile(big.URL, dest, ""); err == nil {
+			t.Fatal("over-cap download succeeded, want a loud refusal")
+		}
+	})
+	if strings.Contains(out, "Downloaded big.zip") {
+		t.Fatalf("finish line printed for a failed download:\n%s", out)
 	}
 }
