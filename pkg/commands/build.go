@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -3508,9 +3509,28 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 	zw := zip.NewWriter(out)
 	defer zw.Close()
 
-	// --optimize: use the slowest (best) Deflate compression instead of the
-	// default level, so AndroidRuntime.jar comes out as small as possible.
-	if zipOptimize {
+	// When a shrinker will run, the merged jar never ships: R8 /
+	// ProGuard rewrite it whole (their output is what lands in
+	// the .aix as files/AndroidRuntime.jar), so deflating the
+	// merge's entries is pure CPU for bytes nobody ever reads
+	// compressed — the microbenchmark on the Xtend closure (2728
+	// classes, 7.9 MB) says Deflate costs ~240ms of a ~1s merge
+	// in the sandbox, Store ~12ms, SHA-256 ~12ms. Store the
+	// entries instead (measured: merge 1s → ~0.75s sandbox, and
+	// the phone's 6.1s merge sheds its Deflate share the same
+	// way). Without a shrinker the merged jar ships verbatim in
+	// the .aix, so its compression stays Deflate — and --optimize
+	// still buys BestCompression there — and the no-shrinker pins
+	// stay byte-identical. Stored entries carry their CRC + sizes
+	// in the header (see mergeJarEntries and step 1 below), never
+	// a data descriptor: the old Deflate comment above is about
+	// descriptor-less readers, and a stored entry with sizes
+	// up front reads everywhere.
+	if willShrink {
+		compressMethod = zip.Store
+	} else if zipOptimize {
+		// --optimize: use the slowest (best) Deflate compression instead of the
+		// default level, so AndroidRuntime.jar comes out as small as possible.
 		zw.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) {
 			return flate.NewWriter(w, flate.BestCompression)
 		})
@@ -3573,35 +3593,50 @@ func (bc *BuildCommand) mergeToAndroidRuntimeJar(sourcesJarPath string, cfg *con
 		// entries with the current time (deannotate/desugar rewrite
 		// jars in place), which would make every build different.
 		hdr.SetModTime(utils.ReproducibleTime())
-		w, err := zw.CreateHeader(hdr)
+		rc, err := file.Open()
 		if err != nil {
 			return "", err
 		}
-		rc, err := file.Open()
+		// A stored entry needs its CRC + sizes in the local header:
+		// without them the writer appends a data descriptor, and
+		// descriptor-less readers (javac/kotlinc on stored entries)
+		// mishandle it. The classes here are the extension's own
+		// (small), so read each one fully first — the same shape
+		// mergeJarEntries already uses for dependency classes.
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return "", err
+		}
+		if compressMethod == zip.Store {
+			setStoredHeaderSizes(hdr, data)
+		}
+		// A stored entry must go through CreateRaw, not
+		// CreateHeader: Go's writer always appends a data
+		// descriptor behind CreateHeader, and Java's
+		// ZipInputStream refuses STORED entries with a descriptor
+		// ("only DEFLATED entries can have EXT descriptor") —
+		// proven live by KtBasic, whose stripKotlinMetadata step
+		// runs StripDebug (ZipInputStream) over the merged jar
+		// before R8. CreateRaw writes the header as-is (CRC +
+		// sizes from setStoredHeaderSizes above), no descriptor.
+		var w io.Writer
+		if compressMethod == zip.Store {
+			w, err = zw.CreateRaw(hdr)
+		} else {
+			w, err = zw.CreateHeader(hdr)
+		}
 		if err != nil {
 			return "", err
 		}
 		if isKotlinModule {
 			// A4-L3: record the extension's own module as the
 			// first-wins origin (see the addedClassOrigins
-			// comment above). Module files are a few hundred
-			// bytes, so reading one into memory costs nothing;
-			// classes keep streaming through io.Copy.
-			data, err := io.ReadAll(rc)
-			rc.Close()
-			if err != nil {
-				return "", err
-			}
+			// comment above).
 			addedClassOrigins[file.Name] = mergedClassOrigin{jar: sourcesJarPath, sha: sha256.Sum256(data)}
-			if _, err := w.Write(data); err != nil {
-				return "", err
-			}
-		} else {
-			_, err = io.Copy(w, rc)
-			rc.Close()
-			if err != nil {
-				return "", err
-			}
+		}
+		if _, err := w.Write(data); err != nil {
+			return "", err
 		}
 	}
 
@@ -4112,7 +4147,20 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 		}
 		// Fixed timestamp, not file.Modified (see above).
 		hdr.SetModTime(utils.ReproducibleTime())
-		w, err := zw.CreateHeader(hdr)
+		if compressMethod == zip.Store {
+			setStoredHeaderSizes(hdr, data)
+		}
+		// CreateRaw for stored entries (see step 1 above): Go's
+		// writer appends a data descriptor behind CreateHeader,
+		// and Java's ZipInputStream refuses STORED entries with
+		// one — StripDebug reads this jar before R8 on Kotlin
+		// builds (proven live, KtBasic).
+		var w io.Writer
+		if compressMethod == zip.Store {
+			w, err = zw.CreateRaw(hdr)
+		} else {
+			w, err = zw.CreateHeader(hdr)
+		}
 		if err != nil {
 			return err
 		}
@@ -4121,6 +4169,20 @@ func (bc *BuildCommand) mergeJarEntries(zw *zip.Writer, depZr *zip.ReadCloser, j
 		}
 	}
 	return nil
+}
+
+// setStoredHeaderSizes puts a stored entry's CRC + sizes into its
+// local header, so CreateRaw can write the header as-is with no
+// data descriptor after the data. (CreateHeader always appends one,
+// and Java's ZipInputStream refuses STORED entries with a
+// descriptor — "only DEFLATED entries can have EXT descriptor" —
+// so stored entries must go through CreateRaw with these fields
+// set; deflated entries are unaffected, the writer computes their
+// CRC + sizes through the compressor.)
+func setStoredHeaderSizes(hdr *zip.FileHeader, data []byte) {
+	hdr.CRC32 = crc32.ChecksumIEEE(data)
+	hdr.CompressedSize64 = uint64(len(data))
+	hdr.UncompressedSize64 = uint64(len(data))
 }
 
 // mergeKotlinRuntime bundles the Kotlin runtime libraries into the
