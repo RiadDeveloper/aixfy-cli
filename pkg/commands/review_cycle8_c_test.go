@@ -589,7 +589,7 @@ func TestSyncUpgradeCheckSharedDeadline(t *testing.T) {
 
 	start := time.Now()
 	var out bytes.Buffer
-	notifyNewerVersionAvailable(&out)
+	notifyNewerVersionAvailable(&out, "")
 	elapsed := time.Since(start)
 	if elapsed > 350*time.Millisecond {
 		t.Errorf("black-holed upgrade check took %v, want under 350ms — one shared deadline for the pair, not one timeout per repo (C8-07)", elapsed)

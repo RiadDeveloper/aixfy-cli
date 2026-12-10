@@ -2,10 +2,13 @@ package commands
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -118,7 +121,7 @@ func TestSyncUpgradeCheckNotifiesWhenNewer(t *testing.T) {
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
 
 	var out bytes.Buffer
-	notifyNewerVersionAvailable(&out)
+	notifyNewerVersionAvailable(&out, "")
 	if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
 		t.Errorf("newer release: want upgrade notice, got %q", out.String())
 	}
@@ -159,7 +162,7 @@ func TestSyncUpgradeCheckUsesEnvToken(t *testing.T) {
 			t.Setenv("GITHUB_TOKEN", tc.githubTok)
 
 			var out bytes.Buffer
-			notifyNewerVersionAvailable(&out)
+			notifyNewerVersionAvailable(&out, "")
 			if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
 				t.Fatalf("want upgrade notice, got %q", out.String())
 			}
@@ -177,7 +180,7 @@ func TestSyncUpgradeCheckSilentWhenCurrentOrOlder(t *testing.T) {
 		t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
 
 		var out bytes.Buffer
-		notifyNewerVersionAvailable(&out)
+		notifyNewerVersionAvailable(&out, "")
 		if out.Len() != 0 {
 			t.Errorf("latest %s: want silence, got %q", tag, out.String())
 		}
@@ -191,7 +194,7 @@ func TestSyncUpgradeCheckSilentOnAPIFailure(t *testing.T) {
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
 
 	var out bytes.Buffer
-	notifyNewerVersionAvailable(&out)
+	notifyNewerVersionAvailable(&out, "")
 	if out.Len() != 0 {
 		t.Errorf("404 from API: want silence, got %q", out.String())
 	}
@@ -203,7 +206,7 @@ func TestSyncUpgradeCheckSilentOnAPIFailure(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("AIXFY_UPGRADE_API_BASE", srv.URL)
 	out.Reset()
-	notifyNewerVersionAvailable(&out)
+	notifyNewerVersionAvailable(&out, "")
 	if out.Len() != 0 {
 		t.Errorf("500 from API: want silence, got %q", out.String())
 	}
@@ -211,7 +214,7 @@ func TestSyncUpgradeCheckSilentOnAPIFailure(t *testing.T) {
 	// And so is an unreachable API base.
 	t.Setenv("AIXFY_UPGRADE_API_BASE", "http://127.0.0.1:1")
 	out.Reset()
-	notifyNewerVersionAvailable(&out)
+	notifyNewerVersionAvailable(&out, "")
 	if out.Len() != 0 {
 		t.Errorf("unreachable API: want silence, got %q", out.String())
 	}
@@ -230,7 +233,7 @@ func TestSyncUpgradeCheckSilentOnTimeout(t *testing.T) {
 
 	start := time.Now()
 	var out bytes.Buffer
-	notifyNewerVersionAvailable(&out)
+	notifyNewerVersionAvailable(&out, "")
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Errorf("timed-out check took %v, want well under a second", elapsed)
 	}
@@ -246,7 +249,7 @@ func TestSyncUpgradeCheckRespectsEnvOptOut(t *testing.T) {
 	t.Setenv("AIXFY_NO_UPGRADE_CHECK", "1")
 
 	var out bytes.Buffer
-	notifyNewerVersionAvailable(&out)
+	notifyNewerVersionAvailable(&out, "")
 	if out.Len() != 0 {
 		t.Errorf("opted out: want silence, got %q", out.String())
 	}
@@ -295,7 +298,7 @@ func TestSyncUpgradeCheckVerboseLogsOutcome(t *testing.T) {
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
 	logs, log := collectLog()
 	var out bytes.Buffer
-	notifyNewerVersionAvailableVerbose(&out, log)
+	notifyNewerVersionAvailableVerbose(&out, log, "")
 	if out.Len() != 0 {
 		t.Errorf("up to date: want no notice, got %q", out.String())
 	}
@@ -307,7 +310,7 @@ func TestSyncUpgradeCheckVerboseLogsOutcome(t *testing.T) {
 	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
 	logs, log = collectLog()
 	out.Reset()
-	notifyNewerVersionAvailableVerbose(&out, log)
+	notifyNewerVersionAvailableVerbose(&out, log, "")
 	if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
 		t.Errorf("newer: want upgrade notice, got %q", out.String())
 	}
@@ -320,7 +323,7 @@ func TestSyncUpgradeCheckVerboseLogsOutcome(t *testing.T) {
 	t.Setenv("AIXFY_UPGRADE_API_BASE", api2.server.URL)
 	logs, log = collectLog()
 	out.Reset()
-	notifyNewerVersionAvailableVerbose(&out, log)
+	notifyNewerVersionAvailableVerbose(&out, log, "")
 	if out.Len() != 0 {
 		t.Errorf("API failure: want no notice, got %q", out.String())
 	}
@@ -332,9 +335,186 @@ func TestSyncUpgradeCheckVerboseLogsOutcome(t *testing.T) {
 	t.Setenv("AIXFY_NO_UPGRADE_CHECK", "1")
 	logs, log = collectLog()
 	out.Reset()
-	notifyNewerVersionAvailableVerbose(&out, log)
+	notifyNewerVersionAvailableVerbose(&out, log, "")
 	if len(*logs) != 1 || !strings.Contains((*logs)[0], "skipped") || !strings.Contains((*logs)[0], "disabled") {
 		t.Errorf("opted out: want one 'skipped ... disabled' log line, got %v", *logs)
+	}
+}
+
+// Item 11 (2026-12-10 speed round): the sync-time version check
+// used to hit the GitHub releases API on EVERY sync (mirror, then
+// source on failure — two sequential round-trips when the mirror
+// 404s), ~1.4s of wall time per warm sync in the sandbox. The
+// answer is now cached: a live check is recorded, and a fresh
+// record answers without touching the network.
+
+func TestSyncUpgradeCheckCachesAnswer(t *testing.T) {
+	api := newFakeReleaseAPIServer(t)
+	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
+	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	cache := filepath.Join(t.TempDir(), "upgrade-check.json")
+
+	// First call checks live, prints the notice, and records it.
+	var out bytes.Buffer
+	notifyNewerVersionAvailable(&out, cache)
+	if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
+		t.Fatalf("first check: want upgrade notice, got %q", out.String())
+	}
+	if api.pathCount() == 0 {
+		t.Fatalf("first check: want an API hit, got none")
+	}
+	raw, err := os.ReadFile(cache)
+	if err != nil {
+		t.Fatalf("first check: cache file missing: %v", err)
+	}
+	var rec upgradeCheckCache
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		t.Fatalf("first check: cache file is not JSON: %v", err)
+	}
+	if rec.Latest != "9.9.9" || !rec.Newer || rec.Version != utils.PackageVersion {
+		t.Errorf("first check: cache record = %+v, want latest 9.9.9 newer version %s", rec, utils.PackageVersion)
+	}
+
+	// Second call answers from the cache: same notice, no new hit.
+	hits := api.pathCount()
+	out.Reset()
+	notifyNewerVersionAvailable(&out, cache)
+	if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
+		t.Errorf("cached check: want the notice again, got %q", out.String())
+	}
+	if api.pathCount() != hits {
+		t.Errorf("cached check: want no new API hit, paths now %v", api.pathsSnapshot())
+	}
+
+	// An up-to-date answer is cached the same way: silent, no hit.
+	api.releases["latest"] = api.release("v"+utils.PackageVersion, api.server.URL+"/v"+utils.PackageVersion)
+	fresh := filepath.Join(t.TempDir(), "upgrade-check.json")
+	writeUpgradeCheckCache(fresh, &upgradeCheckCache{Latest: utils.PackageVersion})
+	hits = api.pathCount()
+	out.Reset()
+	var logs []string
+	notifyNewerVersionAvailableVerbose(&out, func(s string) { logs = append(logs, s) }, fresh)
+	if out.Len() != 0 {
+		t.Errorf("cached up-to-date: want silence, got %q", out.String())
+	}
+	if api.pathCount() != hits {
+		t.Errorf("cached up-to-date: want no new API hit, paths now %v", api.pathsSnapshot())
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "up to date") || !strings.Contains(logs[0], "(cached)") {
+		t.Errorf("cached up-to-date: want one '(cached)' up-to-date log line, got %v", logs)
+	}
+}
+
+func TestSyncUpgradeCheckStaleCacheRechecksLive(t *testing.T) {
+	api := newFakeReleaseAPIServer(t)
+	api.releases["latest"] = api.release("v9.9.9", api.server.URL+"/v9.9.9")
+	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	cache := filepath.Join(t.TempDir(), "upgrade-check.json")
+
+	// A record older than the success TTL is ignored: live check.
+	writeUpgradeCheckCacheFile(t, cache, &upgradeCheckCache{
+		CheckedAt: time.Now().Add(-25 * time.Hour),
+		Latest:    utils.PackageVersion,
+		Version:   utils.PackageVersion,
+	})
+	var out bytes.Buffer
+	notifyNewerVersionAvailable(&out, cache)
+	if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
+		t.Errorf("stale cache: want a live check and the notice, got %q", out.String())
+	}
+	if api.pathCount() == 0 {
+		t.Errorf("stale cache: want an API hit, got none")
+	}
+
+	// A record for another running version is ignored too (the
+	// user upgraded since the check ran): live check again.
+	writeUpgradeCheckCacheFile(t, cache, &upgradeCheckCache{
+		CheckedAt: time.Now(),
+		Latest:    "9.9.9",
+		Newer:     true,
+		Version:   "0.0.0-test",
+	})
+	api.resetPaths()
+	out.Reset()
+	notifyNewerVersionAvailable(&out, cache)
+	if api.pathCount() == 0 {
+		t.Errorf("wrong-version cache: want an API hit, got none")
+	}
+
+	// A corrupt record is ignored, never fatal.
+	if err := os.WriteFile(cache, []byte("{not json"), 0o644); err != nil {
+		t.Fatalf("write corrupt cache: %v", err)
+	}
+	api.resetPaths()
+	out.Reset()
+	notifyNewerVersionAvailable(&out, cache)
+	if api.pathCount() == 0 {
+		t.Errorf("corrupt cache: want an API hit, got none")
+	}
+	if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
+		t.Errorf("corrupt cache: want the notice, got %q", out.String())
+	}
+}
+
+// A failed check is cached only for the (shorter) failure TTL: a
+// sync an hour after a failure retries the network, but the sync
+// right after does not pay for the same failure twice.
+func TestSyncUpgradeCheckCachesFailuresBriefly(t *testing.T) {
+	api := newFakeReleaseAPIServer(t)
+	t.Setenv("AIXFY_UPGRADE_API_BASE", api.server.URL)
+	cache := filepath.Join(t.TempDir(), "upgrade-check.json")
+
+	// No "latest" release: the fake API 404s, like a private repo
+	// without a token. The failure is recorded.
+	var out bytes.Buffer
+	notifyNewerVersionAvailable(&out, cache)
+	if out.Len() != 0 {
+		t.Fatalf("failed check: want silence, got %q", out.String())
+	}
+	if api.pathCount() == 0 {
+		t.Fatalf("failed check: want an API hit, got none")
+	}
+	raw, err := os.ReadFile(cache)
+	if err != nil {
+		t.Fatalf("failed check: cache file missing: %v", err)
+	}
+	var rec upgradeCheckCache
+	if err := json.Unmarshal(raw, &rec); err != nil || rec.Skipped == "" {
+		t.Fatalf("failed check: want a cache record naming the failure, got %q / %+v", raw, rec)
+	}
+
+	// The sync right after answers from the cached failure: no hit.
+	hits := api.pathCount()
+	out.Reset()
+	notifyNewerVersionAvailable(&out, cache)
+	if api.pathCount() != hits {
+		t.Errorf("cached failure: want no new API hit, paths now %v", api.pathsSnapshot())
+	}
+
+	// Past the failure TTL the network is tried again.
+	writeUpgradeCheckCacheFile(t, cache, &upgradeCheckCache{
+		CheckedAt: time.Now().Add(-61 * time.Minute),
+		Skipped:   rec.Skipped,
+		Version:   utils.PackageVersion,
+	})
+	out.Reset()
+	notifyNewerVersionAvailable(&out, cache)
+	if api.pathCount() == hits {
+		t.Errorf("expired failure cache: want an API hit, got none")
+	}
+}
+
+// writeUpgradeCheckCacheFile writes a cache record by hand —
+// tests need stale, wrong-version and failed records that
+// writeUpgradeCheckCache never produces.
+func writeUpgradeCheckCacheFile(t *testing.T, path string, c *upgradeCheckCache) {
+	t.Helper()
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatalf("marshal cache: %v", err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatalf("write cache: %v", err)
 	}
 }
 
@@ -347,11 +527,11 @@ func TestNotifyUpgradeCheckFlagSkip(t *testing.T) {
 
 	var out bytes.Buffer
 	var logs []string
-	notifyUpgradeCheck(&out, false, true, func(s string) { logs = append(logs, s) })
+	notifyUpgradeCheck(&out, false, true, func(s string) { logs = append(logs, s) }, "")
 	if out.Len() != 0 || len(logs) != 0 {
 		t.Errorf("flag skip without -v: want silence, got out %q logs %v", out.String(), logs)
 	}
-	notifyUpgradeCheck(&out, true, true, func(s string) { logs = append(logs, s) })
+	notifyUpgradeCheck(&out, true, true, func(s string) { logs = append(logs, s) }, "")
 	if out.Len() != 0 || len(logs) != 1 || !strings.Contains(logs[0], "skipped") {
 		t.Errorf("flag skip with -v: want one 'skipped' log line, got out %q logs %v", out.String(), logs)
 	}

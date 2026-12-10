@@ -1040,7 +1040,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 			// stdout, and printing it there would corrupt the
 			// one-JSON-object-per-line contract.
 			if code == 0 && !jsonEnabled() {
-				notifyUpgradeCheck(os.Stdout, verboseFlag, noUpgradeCheckFlag, lgr.Dbg)
+				notifyUpgradeCheck(os.Stdout, verboseFlag, noUpgradeCheckFlag, lgr.Dbg, upgradeCheckCachePath(fs))
 			}
 			os.Exit(code)
 		},
@@ -1188,7 +1188,7 @@ func registerSubcommands(rootCmd *cobra.Command) {
 					// one: a plain-text stdout line would corrupt
 					// the one-JSON-object-per-line contract.
 					if code == 0 && !jsonEnabled() {
-						notifyUpgradeCheck(os.Stdout, verboseFlag, sbNoUpgradeCheckFlag, lgr.Dbg)
+						notifyUpgradeCheck(os.Stdout, verboseFlag, sbNoUpgradeCheckFlag, lgr.Dbg, upgradeCheckCachePath(fs))
 					}
 					return code
 				},

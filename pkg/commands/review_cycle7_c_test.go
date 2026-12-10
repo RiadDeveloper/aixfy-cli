@@ -152,7 +152,7 @@ func TestSyncUpgradeCheckSourceFallback(t *testing.T) {
 	srv, paths := twoRepoServer(t, "", "v9.9.9")
 	t.Setenv("AIXFY_UPGRADE_API_BASE", srv.URL)
 	var out bytes.Buffer
-	notifyNewerVersionAvailable(&out)
+	notifyNewerVersionAvailable(&out, "")
 	if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
 		t.Errorf("source-only release: want upgrade notice, got %q", out.String())
 	}
@@ -169,7 +169,7 @@ func TestSyncUpgradeCheckSourceFallback(t *testing.T) {
 	srv2, paths2 := twoRepoServer(t, "v9.9.9", "v8.8.8")
 	t.Setenv("AIXFY_UPGRADE_API_BASE", srv2.URL)
 	out.Reset()
-	notifyNewerVersionAvailable(&out)
+	notifyNewerVersionAvailable(&out, "")
 	if !strings.Contains(out.String(), "A newer version v9.9.9 is available") {
 		t.Errorf("mirror release: want notice for v9.9.9, got %q", out.String())
 	}
